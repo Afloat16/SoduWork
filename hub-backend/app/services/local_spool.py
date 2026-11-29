@@ -163,7 +163,8 @@ def follow(run_dir: str, spec: dict, callback: Callable[[str, str, int], None], 
                 for reader in readers:
                     reader.pump(final=True)
                 return code, 'completed' if code is not None else 'status-missing'
-            time.sleep(0.05)
+            if not moved:
+                time.sleep(0.05)
     finally:
         for reader in readers:
             reader.close()
