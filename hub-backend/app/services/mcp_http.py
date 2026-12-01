@@ -162,6 +162,38 @@ def _matching_reply(message, request_id):
     return message["result"]
 
 
+def _sse_lines(chunks):
+    pending = bytearray()
+    prefix, at_start, skip_lf = b"", True, False
+    for chunk in chunks:
+        if skip_lf:
+            chunk = chunk[1:] if chunk.startswith(b"\n") else chunk
+            skip_lf = False
+        if at_start:
+            # Ignore one leading BOM, including when network reads split it.
+            prefix += chunk
+            bom = b"\xef\xbb\xbf"
+            if len(prefix) < len(bom) and bom.startswith(prefix):
+                continue
+            chunk = prefix[len(bom):] if prefix.startswith(bom) else prefix
+            prefix, at_start = b"", False
+        start = 0
+        # Scan only new bytes. The mutable buffer grows across reads without
+        # repeatedly copying and searching an entire unfinished data line.
+        for match in re.finditer(rb"\r\n?|\n", chunk):
+            line = chunk[start:match.start()]
+            if pending:
+                pending.extend(line)
+                line = bytes(pending)
+                pending.clear()
+            start = match.end()
+            # CR completes a line immediately; its optional LF may arrive later.
+            skip_lf = match[0] == b"\r" and start == len(chunk)
+            yield line
+        pending.extend(chunk[start:])
+    # An unterminated final line cannot complete an SSE event.
+
+
 def _read_reply(response, request_id, deadline: float):
     content_type = str(response.headers.get("Content-Type", "")).split(";")[0].strip().lower()
     if content_type == "application/json":
@@ -174,54 +206,28 @@ def _read_reply(response, request_id, deadline: float):
         if result is not None:
             return result
     elif content_type == "text/event-stream":
-        pending, data_lines, skip_lf = b"", [], False
-        at_start = True
-        for chunk in _response_chunks(response, deadline):
-            if skip_lf:
-                chunk = chunk[1:] if chunk.startswith(b"\n") else chunk
-                skip_lf = False
-            pending += chunk
-            if at_start:
-                # SSE ignores one leading UTF-8 BOM, including when its bytes
-                # arrive in different network reads. Later BOMs are content.
-                bom = b"\xef\xbb\xbf"
-                if len(pending) < len(bom) and bom.startswith(pending):
+        data_lines = []
+        for line in _sse_lines(_response_chunks(response, deadline)):
+            if not line:
+                if not data_lines:
                     continue
-                if pending.startswith(bom):
-                    pending = pending[len(bom):]
-                at_start = False
-            while True:
-                match = re.search(rb"[\r\n]", pending)
-                if not match:
-                    break
-                line, pending = pending[:match.start()], pending[match.end():]
-                if match[0] == b"\r":
-                    # CR ends a line immediately, even when the stream stays
-                    # open. Swallow its optional LF across chunk boundaries.
-                    if pending.startswith(b"\n"):
-                        pending = pending[1:]
-                    elif not pending:
-                        skip_lf = True
-                if not line:
-                    if not data_lines:
-                        continue
-                    if not b"".join(data_lines):
-                        data_lines = []
-                        continue
-                    try:
-                        message = json.loads(b"\n".join(data_lines))
-                    except (ValueError, UnicodeError):
-                        raise ValueError("MCP SSE 返回的不是合法 JSON") from None
+                if not b"".join(data_lines):
                     data_lines = []
-                    result = _matching_reply(message, request_id)
-                    if result is not None:
-                        # SSE may remain open after the reply. Never wait for EOF.
-                        return result
-                elif line.startswith(b"data:"):
-                    value = line[5:]
-                    data_lines.append(value[1:] if value.startswith(b" ") else value)
-                elif line == b"data":
-                    data_lines.append(b"")
+                    continue
+                try:
+                    message = json.loads(b"\n".join(data_lines))
+                except (ValueError, UnicodeError):
+                    raise ValueError("MCP SSE 返回的不是合法 JSON") from None
+                data_lines = []
+                result = _matching_reply(message, request_id)
+                if result is not None:
+                    # SSE may remain open after the reply. Never wait for EOF.
+                    return result
+            elif line.startswith(b"data:"):
+                value = line[5:]
+                data_lines.append(value[1:] if value.startswith(b" ") else value)
+            elif line == b"data":
+                data_lines.append(b"")
         # An event is complete only after its blank line, not at a network EOF.
     else:
         raise ValueError("MCP 返回不支持的内容类型，需要 JSON 或 SSE")
