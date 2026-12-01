@@ -189,6 +189,24 @@ class TaskParseSelectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fields.get("flow"), "release")
         self.assertEqual(fields.get("flowRequested"), "Bug 修复·上线trial")
 
+    async def test_repeated_catalog_aliases_keep_the_same_explicit_workflow(self):
+        flows = [{"key": "release", "name": "Bug 修复·上线trial", "displayName": "【企业研发流程】Bug 修复·上线trial", "desc": ""}]
+        for instruction in (
+                "使用【企业研发流程】Bug 修复·上线trial，按 release 流程执行",
+                "使用流程 release，使用流程 RELEASE"):
+            with self.subTest(instruction=instruction):
+                fields = await self.parse({}, instruction, flows=flows)
+                self.assertEqual(fields.get("flow"), "release")
+                self.assertTrue(fields.get("flowExplicit"))
+                self.assertFalse(fields.get("flowProblem"))
+                self.assertEqual(len(fields.get("flowReferences", [])), 2)
+
+    async def test_known_and_unknown_workflow_names_still_need_confirmation(self):
+        fields = await self.parse({}, "使用 bugfix 流程，再使用【未登记方法】流程")
+        self.assertEqual(fields.get("flowProblem"), "ambiguous")
+        self.assertFalse(fields.get("flow"))
+        self.assertEqual(fields.get("flowReferences"), ["bugfix", "未登记方法"])
+
 
 if __name__ == "__main__":
     unittest.main()

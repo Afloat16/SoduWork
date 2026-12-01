@@ -129,7 +129,8 @@ def _flow(clauses, flows):
                 **({"flowCleared": True, "flowRequested": "、".join(names)} if cleared else {})}
     names = list(dict.fromkeys(name for name, _ in references))
     choices = set().union(*(matches for _, matches in references))
-    if len(names) > 1 or len(choices) > 1 or cleared:
+    unresolved = any(not matches for _, matches in references)
+    if len(choices) > 1 or cleared or (len(names) > 1 and unresolved):
         return {"flow": "", "flowExplicit": False, "flowRequested": "、".join(names), "flowReferences": names, "flowProblem": "ambiguous"}
     if not choices:
         return {"flow": "", "flowExplicit": False, "flowRequested": names[0], "flowReferences": names, "flowProblem": "unavailable"}
