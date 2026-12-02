@@ -110,3 +110,55 @@ test('archive replacement during a page invalidates the result and preserves ret
   }), /正在更新/);
   assert.equal((await f.read(f.file, {})).items[0].id, 'changed');
 });
+
+test('image-bearing archive lines copy at most a linear amount of input', async t => {
+  const f = fixture(t);
+  const image = JSON.stringify({ type: 'message', id: 'image', message: { role: 'user', content: [
+    { type: 'text', text: 'Inspect this image 多语言 😀' },
+    { type: 'image', mimeType: 'image/png', data: 'A'.repeat(2 * 1024 * 1024) },
+  ] } });
+  const source = image + '\r\n' + message('reply');
+  fs.writeFileSync(f.file, source);
+  const original = Buffer.concat;
+  let copiedBytes = 0;
+  t.mock.method(Buffer, 'concat', (parts, length) => {
+    copiedBytes += length ?? parts.reduce((sum, part) => sum + part.length, 0);
+    return original(parts, length);
+  });
+  const result = await f.read(f.file, { limit: 50 });
+  assert.deepEqual(result.items.map(row => row.id), ['image', 'reply']);
+  assert.equal(result.items[0].text, 'Inspect this image 多语言 😀');
+  assert.equal(result.items[0].hasNonTextContent, true);
+  assert.equal(result.nextOffset, null);
+  assert.ok(copiedBytes <= 2 * Buffer.byteLength(source),
+    'reading a long image record must not copy its growing prefix for every read chunk');
+});
+
+test('fragmented lines preserve byte checkpoints and final unterminated records', async t => {
+  const f = fixture(t);
+  const long = id => JSON.stringify({ type: 'message', id, metadata: 'x'.repeat(170000),
+    message: { role: 'assistant', content: '多语言 😀 ' + id } });
+  const source = [message('first'), long('second'), '{}', long('last')].join('\r\n');
+  fs.writeFileSync(f.file, source);
+  let offset = 0;
+  for (const [index, id] of ['first', 'second', 'last'].entries()) {
+    const page = await f.read(f.file, { offset, limit: 1 });
+    assert.deepEqual(page.items.map(row => row.id), [id]);
+    assert.equal(page.items[0].text, '多语言 😀 ' + id);
+    assert.equal(page.nextOffset, index === 2 ? null : index + 1);
+    offset = page.nextOffset;
+  }
+  assert.equal(fs.readFileSync(f.file, 'utf8'), source);
+});
+
+test('unfinished fragments retain the archive line budget and cancellation guard', async t => {
+  const f = fixture(t);
+  fs.writeFileSync(f.file, 'x'.repeat(8 * 1024 * 1024 + 65536));
+  await assert.rejects(f.read(f.file, {}), /单行过大/);
+  let calls = 0;
+  await assert.rejects(f.read(f.file, {}, () => {
+    if (++calls === 3) throw Error('account changed');
+  }), /account changed/);
+  fs.writeFileSync(f.file, message('retry'));
+  assert.equal((await f.read(f.file, {})).items[0].id, 'retry');
+});
