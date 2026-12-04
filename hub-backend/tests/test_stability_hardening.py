@@ -1,18 +1,23 @@
 """Regression tests for the stability hardening changes: atomic background-execution
 slot accounting (no check-then-act race across the llm.load await), slot release when
-workspace creation fails, and the bounded LRU runner-routing cache.
+workspace creation fails, complete output collection, and the bounded LRU routing cache.
 """
 
 import asyncio
+import io
 import os
 import tempfile
 import time
 import unittest
+import zipfile
 from contextlib import asynccontextmanager
+from pathlib import Path
 from unittest.mock import patch
 
 from app import models
-from app.services import agent_runner, ai_remote, cluster_bus, task_requirements
+from app.api import delivery
+from app.services import agent_runner, ai_local, ai_remote, cluster_bus, task_requirements, workflow_inputs
+from tests.test_delivery_collections import DeliveryCollectionsTestCase
 
 
 def _task(task_id: str) -> models.Task:
@@ -127,6 +132,52 @@ class WhereCacheTests(unittest.TestCase):
             self.assertEqual(ai_remote._WHERE.get("ref-a"), "runner-a2")
         finally:
             ai_remote._WHERE_MAX = original_cap
+
+
+class AgentOutputCollectionTests(DeliveryCollectionsTestCase):
+    async def check_outputs(self, expected):
+        workspace = self.root / "workspace"
+        workspace.mkdir()
+        (workspace / "opencode.json").write_text("{}")
+        for name, data in expected.items():
+            path = workspace / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        async with self.sessions() as session:
+            session.add_all([models.User(id="alice", username="alice"),
+                             models.Client(id="desktop", user_ref="alice")])
+            await session.flush()
+            session.add(models.Task(id="collected-output", title="Reports", status="doing",
+                                    owner_client_id="desktop", owner_user_id="alice"))
+            names = await agent_runner._collect_files(session, "collected-output", str(workspace))
+            await session.commit()
+            files = await workflow_inputs.all_files(session, "collected-output")
+        self.assertCountEqual(names, expected)
+        self.assertEqual({name: data for name, data, _ in files}, expected)
+
+        # Session input staging may rename physical copies, but must retain
+        # each logical input name and its bytes for the next executor.
+        with patch.object(ai_local, "_store_dir", return_value=str(self.root / "session")):
+            staged = ai_local._stage_inputs("next-execution", files)
+        self.assertEqual({item["name"]: Path(item["path"]).read_bytes() for item in staged}, expected)
+        self.assertEqual(len({item["path"] for item in staged}), len(expected))
+
+        self.app.include_router(delivery.router)
+        response = await self.http.get("/api/v1/tasks/collected-output/artifacts.zip")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(int(response.headers["X-Artifact-Count"]), len(expected))
+        with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+            self.assertCountEqual(archive.namelist(), expected)
+            self.assertEqual({name: archive.read(name) for name in archive.namelist()}, expected)
+
+    async def test_nested_reports_with_matching_basenames_remain_distinct(self):
+        await self.check_outputs({
+            "en/report.md": b"# English report\n",
+            "zh/report.md": "# 中文报告\n".encode(),
+        })
+
+    async def test_root_outputs_keep_names_and_exclude_agent_configuration(self):
+        await self.check_outputs({"report.md": b"# Report\n", "notes.txt": b"Supporting notes"})
 
 
 if __name__ == "__main__":

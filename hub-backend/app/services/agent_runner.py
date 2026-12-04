@@ -206,7 +206,8 @@ def _collect_files_sync(ws: str, task_id: str) -> list[dict]:
             ctype = mimetypes.guess_type(fn)[0] or "application/octet-stream"
             key = f"agent/{task_id}/{uuid.uuid4().hex[:8]}-{fn}"
             backend = storage.put(key, data, ctype)
-            got.append({"filename": fn, "content_type": ctype, "size": size,
+            name = os.path.relpath(fp, ws).replace(os.sep, "/")
+            got.append({"filename": name, "content_type": ctype, "size": size,
                         "storage_key": key, "backend": backend})
     return got
 
