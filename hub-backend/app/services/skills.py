@@ -2,17 +2,18 @@
 from __future__ import annotations
 
 import asyncio
-from concurrent.futures import Future, ThreadPoolExecutor
-from copy import deepcopy
 import json
 import logging
 import os
 import sys
 import threading
 import time
+from collections.abc import Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
+from copy import deepcopy
 
-from .local_base import _data_root
 from . import skill_policy
+from .local_base import _data_root
 
 log = logging.getLogger("uvicorn.error")
 
@@ -101,10 +102,9 @@ def _parse_front(path: str, fallback_name: str = "") -> dict | None:
     return {key: fields[key] for key in ("name", "description", "compatibility")}
 
 
-def _walk(root: str) -> list[dict]:
-    found: list[dict] = []
+def _walk(root: str) -> Iterator[dict]:
     if not os.path.isdir(root):
-        return found
+        return
     base_depth = root.rstrip("\\/").count(os.sep)
     for cur, dirs, files in os.walk(root):
         if cur.count(os.sep) - base_depth >= _MAX_SCAN_DEPTH:
@@ -114,10 +114,8 @@ def _walk(root: str) -> list[dict]:
         if "SKILL.md" in files:
             meta = _parse_front(os.path.join(cur, "SKILL.md"), os.path.basename(cur))
             if meta:
-                found.append({**meta, "path": cur, "root": root,
-                              "dir": os.path.basename(cur)})
+                yield {**meta, "path": cur, "root": root, "dir": os.path.basename(cur)}
             dirs[:] = []                   # Stop descending once a skill directory is found.
-    return found
 
 
 def scan_root(root: str) -> list[dict]:
@@ -140,6 +138,8 @@ def scan(extra_roots: list[str] | None = None, owner_client_id: str = "") -> lis
     except Exception as exc:  # noqa: BLE001 - one bad index must not break built-ins
         log.warning("导入技能索引读取失败：%s", type(exc).__name__)
     for root in (default_roots() + list(extra_roots or [])):
+        if len(seen) >= _MAX_SKILLS:
+            break
         for s in _walk(root):
             if s["name"] not in seen:
                 seen[s["name"]] = s
@@ -441,6 +441,7 @@ async def bootstrap(session) -> bool:
     """Reopen existing built-ins once; subsequent starts retain explicit opt-outs."""
     from sqlalchemy import select, update
     from sqlalchemy.exc import IntegrityError
+
     from ..models import AppSetting
     for _ in range(3):
         raw = (await session.execute(select(AppSetting.value).where(
@@ -511,6 +512,7 @@ async def prepare_policy_change(session, cfg: dict) -> tuple[dict, dict, list[di
 
 async def save_cfg(session, cfg: dict) -> dict:
     from sqlalchemy import select, update
+
     from .. import models
     current, clean, rows = await prepare_policy_change(session, cfg)
     raw = (await session.execute(select(models.AppSetting.value).where(
@@ -545,6 +547,7 @@ async def allow_shared_skill(session, name: str) -> None:
     """Merge one publication into policy without losing concurrent approvals."""
     from sqlalchemy import select, update
     from sqlalchemy.exc import IntegrityError
+
     from ..models import AppSetting
     for _ in range(6):
         raw = (await session.execute(select(AppSetting.value).where(

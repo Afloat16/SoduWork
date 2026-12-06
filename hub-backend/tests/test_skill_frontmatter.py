@@ -5,6 +5,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 import yaml
 
@@ -169,6 +170,76 @@ class SkillFrontmatterTests(unittest.TestCase):
         for value in ["!!bool yes", "!!bool bananas", "!!float 1:2.3", "!!float 42", "!!int 12:34", "!!null anything"]:
             with self.subTest(value=value), self.assertRaises(ValueError):
                 skill_packages.parse(archive(document("name: fixture\ndescription: good\nmetadata: " + value)))
+
+
+class SkillDiscoveryLimitTests(unittest.TestCase):
+    def write_skill(self, root, name, description="Discovery fixture"):
+        path = Path(root) / name / "SKILL.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(document(f"name: {name}\ndescription: {description}"), encoding="utf-8")
+        return path
+
+    def test_scan_stops_file_io_at_the_catalog_limit_across_all_roots(self):
+        with tempfile.TemporaryDirectory() as directory:
+            roots = [str(Path(directory) / name) for name in ("first", "second", "extra")]
+            for root, count in zip(roots, (225, 125, 125)):
+                for index in range(count):
+                    self.write_skill(root, f"{Path(root).name}-{index:03d}")
+            with patch.object(skills, "default_roots", return_value=roots[:2]), \
+                    patch.object(skill_packages, "active", return_value=[]), \
+                    patch.object(skills, "_parse_front", wraps=skills._parse_front) as parse, \
+                    patch.object(skills.os, "walk", wraps=skills.os.walk) as walk:
+                rows = skills.scan(extra_roots=roots[2:])
+            self.assertEqual((len(rows), parse.call_count, [call.args[0] for call in walk.call_args_list]),
+                             (200, 200, roots[:1]))
+            self.assertTrue(all(row["root"] == roots[0] for row in rows))
+            self.assertEqual([row["name"] for row in rows], sorted(row["name"] for row in rows))
+
+    def test_invalid_and_duplicate_files_do_not_consume_unique_skill_slots(self):
+        with tempfile.TemporaryDirectory() as directory:
+            first, second = [str(Path(directory) / name) for name in ("first", "second")]
+            self.write_skill(first, "shared", "Stale filesystem copy")
+            self.write_skill(first, "local-one", "First root wins")
+            invalid = self.write_skill(first, "invalid")
+            invalid.write_text(document("name: invalid"), encoding="utf-8")
+            self.write_skill(second, "local-one", "Later root loses")
+            self.write_skill(second, "local-two")
+            imported = {"name": "shared", "description": "Imported package", "scope": "personal"}
+            with patch.object(skills, "_MAX_SKILLS", 3), \
+                    patch.object(skills, "default_roots", return_value=[first, second]), \
+                    patch.object(skill_packages, "active", return_value=[imported]) as active:
+                rows = skills.scan(owner_client_id="fixture-owner")
+            self.assertEqual([row["name"] for row in rows], ["local-one", "local-two", "shared"])
+            self.assertEqual(rows[0]["description"], "First root wins")
+            self.assertEqual(rows[0]["root"], first)
+            self.assertEqual(rows[-1], imported)
+            active.assert_called_once_with(owner_client_id="fixture-owner")
+
+    def test_imported_packages_fill_the_budget_without_being_truncated(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.write_skill(directory, "filesystem-extra")
+            for count in (2, 3):
+                imported = [{"name": f"imported-{index}", "scope": "company"} for index in range(count)]
+                with self.subTest(imported=count), \
+                        patch.object(skills, "_MAX_SKILLS", 2), \
+                        patch.object(skills, "default_roots", return_value=[directory]), \
+                        patch.object(skill_packages, "active", return_value=imported), \
+                        patch.object(skills.os, "walk", wraps=skills.os.walk) as walk:
+                    self.assertEqual(skills.scan(), imported)
+                    walk.assert_not_called()
+
+    def test_explicit_root_scan_keeps_its_complete_catalog_and_directory_boundaries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for name in ("zulu", "alpha", "bravo", "charlie", "delta"):
+                self.write_skill(directory, name)
+            self.write_skill(Path(directory) / "alpha", "nested-skill")
+            self.write_skill(Path(directory) / ".hidden", "hidden-skill")
+            self.write_skill(Path(directory) / "node_modules", "dependency-skill")
+            with patch.object(skills, "_MAX_SKILLS", 2):
+                rows = skills.scan_root(directory)
+                missing = skills.scan_root(str(Path(directory) / "missing"))
+            self.assertEqual([row["name"] for row in rows], ["alpha", "bravo", "charlie", "delta", "zulu"])
+            self.assertEqual(missing, [])
 
 
 if __name__ == "__main__":
