@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 from unittest.mock import patch
 
 
@@ -59,6 +60,90 @@ class ReportSocket:
 
     async def send_json(self, event):
         self.events.append(event)
+
+
+async def check_fallback_periods(session) -> None:
+    if not hasattr(time, "tzset"):
+        print("  SKIP  Local-time report boundaries require time.tzset")
+        return
+
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from app.api import reports, tasks
+    from app.db import get_session
+    from app.deps import current_client
+
+    session.add_all([
+        models.User(id="u-tz", username="report-timezone", is_active=True),
+        models.Client(id="c-tz", name="Report timezone fixture", user_ref="u-tz"),
+        models.Task(id="t-tz", title="Timezone completion", status="done",
+                    owner_client_id="c-tz", progress=[],
+                    actual_end_at=datetime(2026, 8, 16, 20, tzinfo=timezone.utc)),
+    ])
+    await session.commit()
+
+    async def fixture_session():
+        yield session
+
+    async def fixture_client():
+        return await session.get(models.Client, "c-tz")
+
+    application = FastAPI()
+    application.include_router(reports.router)
+    application.add_api_route("/api/v1/tasks/{tid}", tasks.update_task, methods=["PATCH"])
+    application.dependency_overrides[get_session] = fixture_session
+    application.dependency_overrides[current_client] = fixture_client
+    previous_tz = os.environ.get("TZ")
+    try:
+        async with AsyncClient(transport=ASGITransport(app=application),
+                               base_url="http://testserver") as client:
+            response = await client.patch("/api/v1/tasks/t-tz", json={"actualEnd": None})
+            task = await session.get(models.Task, "t-tz")
+            check("Clearing actualEnd through PATCH retains the done task and fallback",
+                  response.status_code == 200 and response.json()["actualEnd"] is None
+                  and task.status == "done" and task.actual_end_at is None
+                  and not task.progress, response.text)
+
+            # POSIX fixed offsets avoid reliance on installed zoneinfo data.
+            # Include both sides of Sunday/Monday and exact local midnight.
+            cases = [
+                ("UTC-8", "2026-08-16T20:00:00+00:00", "2026-08-17"),
+                ("UTC-8", "2026-08-16T16:00:00+00:00", "2026-08-17"),
+                ("UTC+8", "2026-08-17T04:00:00+00:00", "2026-08-16"),
+                ("UTC+8", "2026-08-17T08:00:00+00:00", "2026-08-17"),
+                ("UTC0", "2026-08-16T20:00:00+00:00", "2026-08-16"),
+                ("UTC0", "2026-08-17T00:00:00+00:00", "2026-08-17"),
+            ]
+            for zone, timestamp, local_day in cases:
+                os.environ["TZ"] = zone
+                time.tzset()
+                task.updated_at = datetime.fromisoformat(timestamp)
+                await session.commit()
+                for representation in ("aware UTC", "SQLite naive UTC"):
+                    if representation == "SQLite naive UTC":
+                        session.expire_all()
+                        task = await session.get(models.Task, "t-tz")
+                        check(f"{zone} {timestamp}: SQLite returns naive UTC",
+                              task.updated_at.tzinfo is None)
+                    for period in ("daily", "weekly"):
+                        anchors = [work_report.shift_anchor(period, local_day, shift)
+                                   for shift in (-1, 0, 1)]
+                        counts = []
+                        for anchor in anchors:
+                            result = await client.get("/api/v1/reports", params={
+                                "period": period, "anchor": anchor, "scope": "mine",
+                            })
+                            result.raise_for_status()
+                            counts.append(result.json()["personal"]["doneCount"])
+                        check(f"{zone} {timestamp}: {representation} {period} counts once",
+                              counts == [0, 1, 0], (anchors, counts))
+    finally:
+        if previous_tz is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = previous_tz
+        time.tzset()
 
 
 async def main() -> None:
@@ -277,6 +362,8 @@ async def main() -> None:
               (await session.get(models.Task, "t-backfilled")).actual_end_at
               == datetime.fromtimestamp(at("2026-08-10") / 1000, timezone.utc).replace(tzinfo=None)
               and "t-backfilled" not in later["done"], later)
+
+        await check_fallback_periods(session)
 
     api_source = (BACKEND / "app" / "api" / "reports.py").read_text(encoding="utf-8")
     check("客户端 API 同时保护个人与团队边界",
