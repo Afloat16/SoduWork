@@ -1,19 +1,42 @@
 """Database paging, data representation, and driver compatibility regressions."""
-from contextlib import closing
-from decimal import Decimal
 import json
-from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
+from decimal import Decimal
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from app.services import connector_database as db, connector_database_extra as extra
+from app.services import connector_database as db
+from app.services import connector_database_extra as extra
 from app.services.connector_mysql_auth import CachingSha2Authentication
-from test_connector_database_extra import spec, result, http_server
+from test_connector_database_extra import http_server, result, spec
 
 
 class DatabaseRegressions(unittest.TestCase):
+    def test_sqlite_table_listing_preserves_names_without_the_reserved_underscore(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "catalog.db"
+            names = ["sqlite", "sqlitecache", "SQLiteEvents", "sqlites", "ordinary", "items"]
+            with sqlite3.connect(path) as conn:
+                for name in names:
+                    conn.execute(f'CREATE TABLE "{name}" (id INTEGER PRIMARY KEY AUTOINCREMENT, value TEXT)')
+                    conn.execute(f'INSERT INTO "{name}" (value) VALUES (?)', (name,))
+                conn.execute("CREATE VIEW cache_view AS SELECT * FROM sqlitecache")
+                self.assertIsNotNone(conn.execute(
+                    "SELECT name FROM sqlite_schema WHERE name='sqlite_sequence'").fetchone())
+
+            target = spec("sqlite", SQLITE_PATH=str(path))
+            listed = result(target, "list_tables", {})
+            self.assertEqual(listed["rows"], [[name] for name in sorted(names)])
+            pages = [result(target, "list_tables", {"limit": 3, "offset": offset})["rows"]
+                     for offset in (0, 3)]
+            self.assertEqual(pages[0] + pages[1], listed["rows"])
+            for name in names:
+                with self.subTest(table=name):
+                    self.assertEqual(result(target, "read_rows", {"table": name})["rows"], [[1, name]])
+
     def test_document_writes_are_hidden_and_refused_outside_saved_scope(self):
         cases = [
             ("redis", {"REDIS_HOST": "localhost"}, "REDIS_INSERT_PREFIXES", "handoff:",
