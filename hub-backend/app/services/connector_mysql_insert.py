@@ -18,6 +18,8 @@ def insert_parameters(columns, values):
             kind = "integer"
         elif kind in {"char", "varchar", "tinytext", "text", "mediumtext", "longtext"}:
             kind = "text"
+        elif kind in {"float", "double"}:
+            kind = "real"
         generated = any(flag in extra.lower() for flag in ("auto_increment", "stored generated", "virtual generated"))
         schema.append(Column(name, kind, nullable == "YES", default is not None, generated,
                              length=length, bits=bits, unsigned="unsigned" in column_type.lower().split(),

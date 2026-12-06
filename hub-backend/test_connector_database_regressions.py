@@ -1,16 +1,17 @@
 """Database paging, data representation, and driver compatibility regressions."""
-from contextlib import closing
-from decimal import Decimal
 import json
-from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
+from decimal import Decimal
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from app.services import connector_database as db, connector_database_extra as extra
+from app.services import connector_database as db
+from app.services import connector_database_extra as extra
 from app.services.connector_mysql_auth import CachingSha2Authentication
-from test_connector_database_extra import spec, result, http_server
+from test_connector_database_extra import http_server, result, spec
 
 
 class DatabaseRegressions(unittest.TestCase):
@@ -142,6 +143,42 @@ class DatabaseRegressions(unittest.TestCase):
                 with patch.object(db, "connect") as connect, self.assertRaisesRegex(ValueError, "未授权"):
                     db.execute(target, "call", "insert_row", {"table": "items", "values": {"name": "demo"}})
                 connect.assert_not_called()
+
+    def test_mysql_floating_columns_accept_numbers_and_keep_warning_rollback(self):
+        target = spec("mysql", MYSQL_HOST="localhost", MYSQL_DATABASE="fixture", MYSQL_USER="writer",
+                      MYSQL_PASSWORD="fixture", ALLOW_WRITES="true", MYSQL_INSERT_TABLES="measurements")
+        for kind, precision in (("float", 24), ("double", 53)):
+            for value, warnings in ((1.25, 0), (2, 0), (-3.5, 0), (True, 0), ("1.25", 0), (1.25, 1)):
+                with self.subTest(kind=kind, value=value, warnings=warnings):
+                    connection = MagicMock()
+                    cursor = connection.cursor.return_value.__enter__.return_value
+                    cursor.fetchall.return_value = [
+                        ("reading", kind, "NO", kind, None, precision, None, None, ""),
+                    ]
+                    cursor.fetchone.side_effect = [("InnoDB",), (warnings,)]
+                    cursor.rowcount, cursor.lastrowid = 1, 0
+                    numeric = type(value) in (int, float)
+                    with patch.object(db, "connect", return_value=connection):
+                        args = {"table": "measurements", "values": {"reading": value}}
+                        if numeric and not warnings:
+                            self.assertEqual(result(target, "insert_row", args),
+                                             {"table": "measurements", "inserted": 1, "insertId": None})
+                        else:
+                            with self.assertRaises(extra.InputError):
+                                result(target, "insert_row", args)
+                    inserts = [call for call in cursor.execute.call_args_list if call.args[0].startswith("INSERT")]
+                    if numeric:
+                        self.assertEqual(len(inserts), 1)
+                        self.assertEqual(inserts[0].args,
+                                         ("INSERT INTO `measurements` (`reading`) VALUES (%s)", (value,)))
+                    else:
+                        self.assertEqual(inserts, [])
+                    if numeric and not warnings:
+                        connection.commit.assert_called_once()
+                    else:
+                        connection.commit.assert_not_called()
+                    connection.rollback.assert_called_once()
+                    connection.close.assert_called_once()
 
     def test_insert_shape_follows_metadata_and_preserves_server_defaults(self):
         from app.services.connector_mysql_insert import insert_parameters
