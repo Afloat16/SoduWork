@@ -87,10 +87,11 @@ function parse(input, filename = '') {
     let role = '', buffer = [], fence = '', markdownSections = 0;
     const flush = () => { add(role, buffer.join('\n')); buffer = []; };
     for (const line of source.split(/\r?\n/)) {
-      const marker = /^\s*([~]{3,}|[\x60]{3,})/.exec(line);
+      const marker = /^ {0,3}([~]{3,}|[\x60]{3,})(.*)$/.exec(line);
       if (marker) {
-        if (!fence) fence = marker[1];
-        else if (marker[1][0] === fence[0] && marker[1].length >= fence.length) fence = '';
+        if (!fence) {
+          if (marker[1][0] !== '\x60' || !marker[2].includes('\x60')) fence = marker[1];
+        } else if (marker[1][0] === fence[0] && marker[1].length >= fence.length && /^[ \t]*$/.test(marker[2])) fence = '';
       }
       const match = !fence && /^#{1,6}\s+(User|Assistant|Codex|用户|助手)\s*[:：]?\s*$/i.exec(line);
       if (match) { flush(); role = /^(user|用户)$/i.test(match[1]) ? 'user' : 'assistant'; }
