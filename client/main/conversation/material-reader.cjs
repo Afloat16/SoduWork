@@ -4,6 +4,7 @@ const fs = require('node:fs/promises');
 const { createReadStream } = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { decodePrefix } = require('./material-text.cjs');
 
 const MAX_TOTAL_TEXT = 240000;
 const MAX_FILE_BYTES = 12 * 1024 * 1024;
@@ -104,11 +105,11 @@ async function readMaterials(snapshot, options = {}) {
       try {
         if (TEXT_EXTENSIONS.has(ext)) {
           const available = Math.max(0, totalLimit - totalText);
-          // Keep enough UTF-8 bytes for the character budget and an optional BOM;
+          // Keep enough Unicode bytes for the character budget and an optional BOM;
           // hashing still covers the complete source, without retaining it.
           const { prefix, bytes, hash } = await readText(file,
             Math.floor(Math.min(fileLimit, available * 4 + 3)), controller.signal);
-          let text = prefix.toString('utf8').replace(/^\uFEFF/, '');
+          let text = decodePrefix(prefix, bytes > prefix.length);
           const partial = text.length > available || bytes > prefix.length;
           if (text.length > available) text = text.slice(0, available);
           totalText += text.length;

@@ -10,6 +10,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const materialReader = require('./material-reader.cjs');
+const { decodePrefix } = require('./material-text.cjs');
 
 const MAX_SNIPPET = 12000;
 const MAX_TOTAL_SNIPPET = 36000;
@@ -125,7 +126,7 @@ function readSnippet(source) {
       if (!count) break;
       length += count;
     }
-    return buffer.toString('utf8', 0, length).slice(0, MAX_SNIPPET);
+    return decodePrefix(buffer.subarray(0, length), length === buffer.length).slice(0, MAX_SNIPPET);
   } finally { fs.closeSync(fd); }
 }
 function readSimpleMaterials(files) {
