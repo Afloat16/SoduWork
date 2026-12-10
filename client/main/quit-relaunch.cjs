@@ -11,23 +11,26 @@ const firstChat = require('./first-chat-links.cjs');
  */
 function create(app, { argv = process.argv } = {}) {
   let quitting = false;
+  let updateQuit = false;
   let requested = false;
   const pending = new Set();
   let setupLink = '';
   // Cleanup may re-enter before-quit several times. Schedule once at the final
   // boundary, so later launches during cleanup can still contribute their files.
   app.once('will-quit', () => {
-    if (requested) {
+    if (requested && !updateQuit) {
       const args = fileOpen.relaunchArgs(argv, [...pending]).filter(arg => !firstChat.view(arg));
-      if (setupLink) args.push(setupLink);
+      if (setupLink && !updateQuit) args.push(setupLink);
       app.relaunch({ args });
     }
   });
   return {
     markQuitting() { quitting = true; },
-    get quitting() { return quitting; },
+    setUpdateQuit(value) { updateQuit = Boolean(value); },
+    get quitting() { return quitting || updateQuit; },
     // Returns true when the launch was deferred until this process exits.
     deferLaunch(files = [], link = '') {
+      if (updateQuit) return true;
       if (!quitting) return false;
       requested = true;
       if (firstChat.view(link)) setupLink = link;

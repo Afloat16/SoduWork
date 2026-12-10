@@ -25,6 +25,7 @@ _TERMINAL = {
     "done", "failed", "stopped", "interrupted", "cancelled", "canceled",
     *_STATE_ALIASES.keys(),
 }
+_CONFIRMED_STOP = {"stopped", "cancelled"}
 
 
 def canonical_state(value, default: str = "") -> str:
@@ -296,6 +297,14 @@ def settlement_is_current(row: am.ExecutionSession, mark: dict | None = None) ->
     return not (settled_at and started_at and settled_at < started_at)
 
 
+def needs_terminal_settlement(row: am.ExecutionSession) -> bool:
+    if not is_terminal(row.state):
+        return False
+    mark = (row.metadata_ or {}).get("terminalSettlement") or {}
+    return (not settlement_is_current(row, mark) or
+            mark.get("state") not in {"done", "done_no_output", "delegated", "superseded", "failed"})
+
+
 def session_api(row: am.ExecutionSession, *, items: list | None = None) -> dict:
     from .queued_dispatch_lease import status_fields
     meta = dict(row.metadata_ or {})
@@ -308,7 +317,8 @@ def session_api(row: am.ExecutionSession, *, items: list | None = None) -> dict:
         "workflowRunId": row.workflow_run_id, "nodeRunId": row.node_run_id,
         "runnerId": row.runner_id, "runnerClientId": row.runner_client_id,
         "host": row.host, "engine": row.engine, "model": row.model,
-        "activeExecutionSelection": {"agentId": row.engine or "", "modelName": row.model or "",
+        "activeExecutionSelection": {"agentId": row.engine or "", "modelName": meta.get("modelSelectionName") or row.model or "",
+            **({"providerId": meta["providerId"]} if meta.get("providerId") else {}),
             "reasoningEffort": str(meta.get("reasoningEffort") or "")},
         "status": state, "seq": int(row.seq or 0), "last": int(row.seq or 0),
         "persistedThrough": int(row.persisted_seq or 0),
@@ -481,7 +491,8 @@ def apply_admission_receipt(row: am.ExecutionSession, receipt: dict) -> bool:
 
 
 async def record_dispatch(session: AsyncSession, task: models.Task, dispatch: dict, *,
-                          workflow_run_id: str = "", node_run_id: str = "") -> am.ExecutionSession | None:
+                          workflow_run_id: str = "", node_run_id: str = "",
+                          desktop_conversation: bool | None = None) -> am.ExecutionSession | None:
     """Persist an execution immediately after successful dispatch, before its first heartbeat. This
     establishes authoritative routing for terminals, directories, artifacts, and cancellation;
     later heartbeats idempotently update the same ref.
@@ -528,6 +539,8 @@ async def record_dispatch(session: AsyncSession, task: models.Task, dispatch: di
     if dispatch.get("model"):
         row.model = str(dispatch.get("model") or "")[:160]
     meta = dict(row.metadata_ or {})
+    if desktop_conversation is not None:
+        meta["desktopConversation"] = desktop_conversation
     meta.setdefault("round", max(1, int(dispatch.get("round") or 1)))
     if applied and dispatch.get("runnerBootId"):
         # Bind the acknowledged receipt to the process that supplied it.
@@ -566,8 +579,10 @@ async def record_dispatch(session: AsyncSession, task: models.Task, dispatch: di
         from . import task_events
         task_events.record(session, task.id, "ai.rework_taken",
                            {"ref": ref, "by": "dispatch"})
-    await project_context.record_dispatch(
-        session, task, dispatch, execution_ref=ref)
+    from .dispatch_instructions import desktop_execution
+    if not desktop_execution(task, row):
+        await project_context.record_dispatch(
+            session, task, dispatch, execution_ref=ref)
     return row
 
 
@@ -702,7 +717,7 @@ async def reconcile_lost_dispatches(session: AsyncSession, days: int = 30) -> in
     return healed
 
 
-async def ingest_event_page(session: AsyncSession, row, items: list, round_no=None) -> set[int]:
+async def ingest_event_page(session: AsyncSession, row, items: list, round_no=None, *, task=None) -> set[int]:
     """Retain an authorized page without changing execution state, identity or billing."""
     events = [x for x in items if isinstance(x, dict) and int(x.get("seq") or 0) > 0]
     seqs = {int(x["seq"]) for x in events}
@@ -751,7 +766,7 @@ async def ingest_event_page(session: AsyncSession, row, items: list, round_no=No
         if row.last_event_at is None or _dt(row.last_event_at) < at:
             row.last_event_at = at
     from . import endpoint_events
-    for values in await endpoint_events.externalize(session, row, prepared):
+    for values in await endpoint_events.externalize(session, row, prepared, task=task):
         await _insert_event_once(session, values)
     await advance_persisted_sequence(session, row)
     return seqs
@@ -815,7 +830,18 @@ async def ingest_runner_snapshots(session: AsyncSession, runner, snapshots: list
         task = tasks.get(str(snap.get("taskId") or ""))
         if task is None or not await _allowed(session, runner, task, ref=str(snap.get("ref") or "")):
             continue
+        from . import conversation_content
         ref = str(snap.get("ref") or "")[:180]
+        from .dispatch_instructions import desktop_execution
+        desktop_chat = desktop_execution(task, existing.get(ref), ref=ref)
+        if conversation_content.is_cloud_task(task) or desktop_chat:
+            # A legacy Runner may still send historical deltas. Leave their
+            # cursor unacknowledged until it can store those bodies itself.
+            if snap.get("items") and not conversation_content.supported(runner.id):
+                continue
+            snap = conversation_content.cloud_snapshot(snap)
+            if desktop_chat and snap.get("error"):
+                snap["error"] = "执行失败，请在执行机查看详情"
         row = existing.get(ref)
         if row is None:
             row = await _get_or_create_session(session, task.id, ref)
@@ -823,6 +849,8 @@ async def ingest_runner_snapshots(session: AsyncSession, runner, snapshots: list
         runner_id = str(getattr(runner, "id", "") or "")[:80]
         if row.task_id != task.id or (row.runner_id and row.runner_id != runner_id):
             continue
+        if desktop_chat and not (row.metadata_ or {}).get("desktopConversation"):
+            row.metadata_ = {**(row.metadata_ or {}), "desktopConversation": True}
         old_state = canonical_state(row.state)
         previous_meta = dict(row.metadata_ or {})
         previous_round = int(previous_meta.get("round") or 1)
@@ -835,10 +863,11 @@ async def ingest_runner_snapshots(session: AsyncSession, runner, snapshots: list
         if (incoming_round < previous_round or
                 (incoming_round == previous_round and (
                     stale_queue or int(snap.get("seq") or 0) < int(row.seq or 0) or
-                    (old_state in _TERMINAL and incoming_state not in _TERMINAL)))):
-            # Delayed transport may repair historical gaps but cannot rewind a
-            # newer round, its billing identity, approvals or terminal settlement.
-            await ingest_event_page(session, row, snap.get("items") or [], snap.get("round"))
+                    (old_state in _TERMINAL and incoming_state not in _TERMINAL) or
+                    (old_state in _CONFIRMED_STOP and incoming_state != old_state)))):
+            # Delayed packets can repair history without replacing a newer round
+            # or a stop already confirmed for the current round.
+            await ingest_event_page(session, row, snap.get("items") or [], snap.get("round"), task=task)
             changed.append({"taskId": task.id, "clientId": task.owner_client_id or "",
                             "session": session_api(row)})
             continue
@@ -881,6 +910,7 @@ async def ingest_runner_snapshots(session: AsyncSession, runner, snapshots: list
                           ("queued", "queued"),
                           ("queuePosition", "queuePosition"),
                           ("queueClass", "queueClass"), ("reasoningEffort", "reasoningEffort"),
+                          ("modelSelectionName", "modelSelectionName"), ("providerId", "providerId"),
                           ("tokens", "tokens"), ("ctxPct", "ctxPct"),
                           ("usage", "usage"), ("firstStarted", "firstStarted"),
                           ("ctxWindow", "ctxWindow"), ("ctxWindowKnown", "ctxWindowKnown"),
@@ -914,15 +944,7 @@ async def ingest_runner_snapshots(session: AsyncSession, runner, snapshots: list
         if not row.model and "model" not in snap:
             row.model = str(meta["executionIdentity"].get("model") or "")[:160]
         row.metadata_ = meta
-        settlement = dict(meta.get("terminalSettlement") or {})
-        settlement_state = str(settlement.get("state") or "")
-        needs_terminal_settlement = (
-            row.state in _TERMINAL
-            and (not settlement_is_current(row, settlement) or
-                 settlement_state not in {"done", "done_no_output", "delegated", "superseded", "failed"})
-        )
-
-        seqs = await ingest_event_page(session, row, snap.get("items") or [], snap.get("round"))
+        seqs = await ingest_event_page(session, row, snap.get("items") or [], snap.get("round"), task=task)
         row.seq = max(int(row.seq or 0), int(snap.get("seq") or 0),
                       max(seqs) if seqs else 0)
         from . import usage_ledger
@@ -948,7 +970,7 @@ async def ingest_runner_snapshots(session: AsyncSession, runner, snapshots: list
             item["task"] = await task_to_api_live(session, task)
         # Do not settle terminal outputs inside the Runner WebSocket receive coroutine.
         # That coroutine must keep reading RPC replies; emit an idempotent settlement signal that heartbeats can retry until persisted.
-        if needs_terminal_settlement:
+        if needs_terminal_settlement(row):
             item["settleTerminal"] = row.state
         changed.append(item)
     return changed
@@ -986,6 +1008,8 @@ async def ingest_live_snapshot(session: AsyncSession, task: models.Task, ref: st
         "cli": live.get("cli") or dispatch.get("assigneeCli") or "",
         "model": live.get("model", dispatch.get("model") or ""),
         "reasoningEffort": (live.get("activeExecutionSelection") or {}).get("reasoningEffort", ""),
+        "modelSelectionName": (live.get("activeExecutionSelection") or {}).get("modelName", ""),
+        "providerId": (live.get("activeExecutionSelection") or {}).get("providerId", ""),
         "status": live.get("status") or live.get("state") or "running",
         "state": live.get("status") or live.get("state") or "running",
         "seq": live.get("seq") or live.get("last") or 0,

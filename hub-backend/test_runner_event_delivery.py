@@ -7,17 +7,20 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from handoff_test_support import HandoffFixture
-from sqlalchemy import insert, select
+from sqlalchemy import insert, select, update
 from app import db, models
 from app.automation_models import ExecutionEvent, ExecutionSession
 from app.api import runner_ws
 from app.services import execution_sessions, runner_event_delivery
 from app.services.runner_event_outbox import Outbox, OutboxFull, snapshot_digest
+from app.task_notification_models import RunnerNotificationOutbox
 import runner_main
 
 
@@ -241,6 +244,96 @@ class OutboxTests(unittest.TestCase):
             second = box.pending(after_ref=first[-1]["ref"])
             self.assertEqual([p["ref"] for p in second[:2]], ["ref-12", "ref-13"])
 
+    def test_batch_selection_does_not_scan_the_retained_backlog(self):
+        with tempfile.TemporaryDirectory() as root:
+            box = Outbox(root, "fixture")
+            refs = ["ref-%04d" % number for number in range(512)]
+            for ref in refs:
+                box.append(snapshot(ref=ref), (ref, 1, "done"))
+            connect = box._connect
+            steps = 0
+
+            def progress():
+                nonlocal steps
+                steps += 100
+
+            @contextmanager
+            def counted_connection():
+                with connect() as connection:
+                    connection.set_progress_handler(progress, 100)
+                    yield connection
+
+            with patch.object(box, "_connect", counted_connection):
+                for position in (0, 256, 508, 512):
+                    expected = (refs[position:] + refs[:position])[:12]
+                    for mode in ("pending", "replay"):
+                        with self.subTest(position=position, mode=mode):
+                            steps = 0
+                            if mode == "pending":
+                                packets = box.pending(after_ref=refs[position - 1] if position else "")
+                            else:
+                                packets = [packet for _, packet in box.replay_pending(after_id=position)]
+                            self.assertEqual([packet["ref"] for packet in packets], expected)
+                            # Count actual SQLite work, not elapsed time or a particular query plan.
+                            self.assertLess(steps, 2000)
+
+    def test_cyclic_batches_preserve_limits_and_oldest_unacknowledged_packets(self):
+        with tempfile.TemporaryDirectory() as root:
+            box = Outbox(root, "fixture")
+            for ref in ("c", "a", "b"):
+                for seq in (1, 2):
+                    box.append(snapshot(ref=ref, seqs=(seq,)), (ref, seq, "running"))
+            for limit in (0, 1, 3, 10, -1):
+                with self.subTest(limit=limit):
+                    expected = ["c", "a", "b"]
+                    if limit >= 0:
+                        expected = expected[:limit]
+                    packets = box.pending(limit, after_ref="b")
+                    self.assertEqual([(p["ref"], p["deliverySeq"]) for p in packets],
+                                     [(ref, 1) for ref in expected])
+                    ids = [5, 6, 1, 2, 3, 4]
+                    self.assertEqual([row[0] for row in box.replay_pending(limit, after_id=4)],
+                                     ids[:limit] if limit >= 0 else ids)
+            box.acknowledge(box.pending(after_ref="b")[0])
+            self.assertEqual([(p["ref"], p["deliverySeq"]) for p in box.pending(3, after_ref="b")],
+                             [("c", 2), ("a", 1), ("b", 1)])
+            # A removed cursor still selects the next retained packet before wrapping.
+            self.assertEqual([row[0] for row in box.replay_pending(6, after_id=1)], [2, 3, 4, 5, 6])
+
+    def test_wraparound_reads_one_snapshot_when_another_connection_acknowledges(self):
+        for mode in ("pending", "replay"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as root:
+                box = Outbox(root, "fixture")
+                writer = Outbox(root, "fixture")
+                for ref in ("a", "b", "c"):
+                    box.append(snapshot(ref=ref), (ref, 1, "done"))
+                acknowledged = box.pending(1)[0]
+                connect = box._connect
+                changed = False
+
+                @contextmanager
+                def concurrent_connection():
+                    with connect() as connection:
+                        def execute(sql, parameters=()):
+                            nonlocal changed
+                            cursor = connection.execute(sql, parameters)
+                            if sql.lstrip().upper().startswith("SELECT") and not changed:
+                                rows = cursor.fetchall()
+                                changed = True
+                                self.assertTrue(writer.acknowledge(acknowledged))
+                                return SimpleNamespace(fetchall=lambda: rows)
+                            return cursor
+                        yield SimpleNamespace(execute=execute)
+
+                with patch.object(box, "_connect", concurrent_connection):
+                    if mode == "pending":
+                        packets = box.pending(3, after_ref="b")
+                    else:
+                        packets = [packet for _, packet in box.replay_pending(3, after_id=2)]
+                self.assertTrue(changed)
+                self.assertEqual([packet["ref"] for packet in packets], ["c", "a", "b"])
+                self.assertEqual([packet["ref"] for packet in box.pending()], ["b", "c"])
+
 
 class DurableDeliveryTests(HandoffFixture, unittest.IsolatedAsyncioTestCase):
 
@@ -283,17 +376,22 @@ class DurableDeliveryTests(HandoffFixture, unittest.IsolatedAsyncioTestCase):
         await self.seed()
         message = self.message(state="done")
         self.runner.send.side_effect = [ConnectionError("fixture ACK lost"), None]
-        with patch.object(runner_ws, "_publish_task_owner", new_callable=AsyncMock) as publish, \
+        from app.services import task_notifications
+        with patch.object(task_notifications, "publish_reliably", new_callable=AsyncMock) as publish, \
              patch.object(runner_ws, "_schedule_terminal_settlement") as settle:
             await runner_ws._ingest_delivery(self.runner, message)
-            notifications = [call.args for call in publish.await_args_list]
-            self.assertEqual([(tid, event["type"]) for tid, event in notifications],
-                             [(self.tid, "execution.updated"), (self.tid, "task.updated")])
-            session = notifications[0][1]["session"]
+            while await task_notifications.run_once(execution=True):
+                pass
+            notifications = {call.args[1]["type"]: call for call in publish.await_args_list}
+            self.assertEqual(publish.await_count, 2)
+            self.assertEqual(set(notifications), {"execution.updated", "task.updated"})
+            self.assertTrue(all(call.args[0] == self.client_id for call in notifications.values()))
+            session = notifications["execution.updated"].args[1]["session"]
             self.assertEqual((session["ref"], session["status"]), (self.ref, "done"))
-            self.assertEqual(notifications[1][1]["task"]["id"], self.tid)
+            self.assertEqual(notifications["task.updated"].args[1]["task"]["id"], self.tid)
             settle.assert_called_once_with(self.tid, self.ref)
             await runner_ws._ingest_delivery(self.runner, message)
+            self.assertFalse(await task_notifications.run_once(execution=True))
             self.assertEqual(publish.await_count, 2)
             settle.assert_called_once_with(self.tid, self.ref)
         row, events = await self.stored()
@@ -325,6 +423,8 @@ class DurableDeliveryTests(HandoffFixture, unittest.IsolatedAsyncioTestCase):
             await runner_ws._ingest_delivery(self.runner, self.message())
         publish.assert_not_awaited()
         self.runner.send.assert_not_called()
+        async with db.SessionLocal() as session:
+            self.assertIsNone(await session.scalar(select(RunnerNotificationOutbox.id)))
         row, events = await self.stored()
         self.assertEqual((row.delivery_seq, len(events)), (0, 0))
         await self.accept(self.message())
@@ -445,6 +545,77 @@ class DurableDeliveryTests(HandoffFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual((row.metadata_["round"], row.state, row.delivery_seq), (2, "running", 2))
         self.assertEqual(len(events), 3)
         self.assertNotIn("terminalSettlement", row.metadata_)
+
+    async def test_new_packet_during_publication_remains_pending(self):
+        from app.services import task_notifications
+
+        await self.seed()
+        await self.accept(self.message())
+
+        async def publish_next_packet(*_args, **_kwargs):
+            await self.accept(self.message(2, (2,)))
+
+        with patch.object(task_notifications, "publish_reliably",
+                          AsyncMock(side_effect=publish_next_packet)) as sent:
+            self.assertTrue(await task_notifications.run_once(execution=True))
+            self.assertEqual(sent.await_args.args[1]["session"]["persistedThrough"], 1)
+        with patch.object(task_notifications, "publish_reliably", AsyncMock()) as sent:
+            self.assertTrue(await task_notifications.run_once(execution=True))
+            self.assertFalse(await task_notifications.run_once(execution=True))
+        sent.assert_awaited_once()
+        self.assertEqual(sent.await_args.args[1]["session"]["persistedThrough"], 2)
+
+    async def test_publish_failure_is_retried_without_runner_replay(self):
+        from app.services import task_notifications
+
+        await self.seed()
+        await runner_ws._ingest_delivery(self.runner, self.message())
+        self.assertEqual(self.runner.send.await_args.args[0]["op"], "session.ack")
+        with patch.object(task_notifications, "publish_reliably",
+                          AsyncMock(side_effect=OSError("fixture transport failed"))):
+            self.assertTrue(await task_notifications.run_once(execution=True))
+            self.assertFalse(await task_notifications.run_once(execution=True))
+        async with db.SessionLocal() as session:
+            job = (await session.scalars(select(RunnerNotificationOutbox))).one()
+            self.assertEqual(job.attempts, 1)
+            self.assertIsNone(job.lease_token)
+            job.available_at = datetime.now(timezone.utc)
+            await session.commit()
+        with patch.object(task_notifications, "publish_reliably", AsyncMock()) as sent:
+            self.assertTrue(await task_notifications.run_once(execution=True))
+            self.assertFalse(await task_notifications.run_once(execution=True))
+        sent.assert_awaited_once()
+        self.runner.send.assert_awaited_once()
+
+    async def test_delayed_execution_update_respects_device_account_change(self):
+        from app.services import task_notifications
+
+        await self.seed()
+        async with db.SessionLocal() as session:
+            task = await session.get(models.Task, self.tid)
+            task.owner_user_id = self.user_id
+            await session.commit()
+        await self.accept(self.message())
+        async with db.SessionLocal() as session:
+            await session.execute(update(models.Client).where(models.Client.id == self.client_id)
+                .values(user_ref=self.prefix + "-foreign-owner"))
+            await session.commit()
+        with patch.object(task_notifications, "publish_reliably", AsyncMock()) as sent:
+            self.assertTrue(await task_notifications.run_once(execution=True))
+        sent.assert_not_awaited()
+
+    async def test_late_completion_after_stop_keeps_terminal_state_and_history(self):
+        await self.seed()
+        await self.accept(self.message(1, (1,), state="stopped"))
+        before, _ = await self.stored()
+        await self.accept(self.message(2, (2,), state="done"))
+        await self.accept(self.message(3, (3,), state="running"))
+        row, events = await self.stored()
+        self.assertEqual((row.state, row.finished_at, row.delivery_seq), ("stopped", before.finished_at, 3))
+        self.assertEqual([event.seq for event in events], [1, 2, 3])
+        await self.accept(self.message(4, (4,), round_no=2, state="done"))
+        row, _ = await self.stored()
+        self.assertEqual((row.state, row.metadata_["round"]), ("done", 2))
 
     async def test_same_owner_cannot_rebind_ref_to_another_runner(self):
         await self.seed()

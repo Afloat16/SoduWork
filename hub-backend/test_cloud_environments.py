@@ -16,6 +16,7 @@ from app.api import cloud_environments as api
 from app.automation_models import ExecutionSession, RunnerNode
 from app.conversation_handoff_models import ConversationHandoff
 from app.services import ai_exec, ai_remote, conversation_handoffs, runner_hub, runner_registry, storage
+from app.services.runner_content_store import Store
 from sqlalchemy import select
 
 
@@ -168,8 +169,19 @@ class CloudEnvironmentsTests(HandoffFixture, unittest.IsolatedAsyncioTestCase):
         archive = out.getvalue()
         return archive, hashlib.sha256(archive).hexdigest()
 
+    def live_content_runner(self, name):
+        node = self.live(name)
+        store = Store(str(self.work / node.id / "content"))
+
+        async def send_json(packet):
+            reply = await asyncio.to_thread(store.handle, packet)
+            node.resolve(packet["id"], reply)
+
+        node.ws = SimpleNamespace(send_json=send_json)
+        return node
+
     async def test_automatic_matching_capacity_and_pinned_retry(self):
-        owned = self.live("owned")
+        owned = self.live_content_runner("owned")
         await self.enroll_personal(owned)
         # Saturated execution slots still accept work while the task queue has room.
         owned.busy, owned.max_concurrent = 1, 1
@@ -231,6 +243,9 @@ class CloudEnvironmentsTests(HandoffFixture, unittest.IsolatedAsyncioTestCase):
             row = await session.get(ConversationHandoff, conversation_handoffs.identity(self.client_id, "auto-pinned"))
             self.assertEqual(row.options["assigneeId"], target)
             self.assertEqual(row.phase, "prepared")
+            archive_ref = row.options["archiveRef"]
+            self.assertEqual(archive_ref["runnerId"], owned.id)
+            self.assertEqual(archive_ref["sha256"], digest)
         # Free shared/colleague nodes and another own desktop are never a fallback.
         no_capacity = await self.http.get(endpoint + "/targets?agentId=codex")
         self.assertEqual(no_capacity.json()["targets"], [])
@@ -242,7 +257,7 @@ class CloudEnvironmentsTests(HandoffFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(no_agent.json()["diagnostics"]["nodes"][0]["code"], "agent_unavailable")
 
     async def test_two_prepared_handoffs_still_reserve_capacity_at_commit(self):
-        node = self.live("one-slot")
+        node = self.live_content_runner("one-slot")
         await self.enroll_personal(node)
         node.max_concurrent, node.task_queue_capacity = 1, 1
         archive, digest = self.snapshot()

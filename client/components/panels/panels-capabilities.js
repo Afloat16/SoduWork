@@ -484,8 +484,8 @@
         viewRevision++; tab = 'market'; query = ''; render();
       },
       createWithAgent: async function (existingDraft, pluginId) {
-        if (existingDraft?.template === "app" && pluginId) {
-          try { await window.PluginBuilderEntry.editApp(pluginId); closeModal(); }
+        if (existingDraft?.template === "app" && (pluginId || existingDraft.sharedMedia && existingDraft.sourcePluginId)) {
+          try { await window.PluginBuilderEntry.editApp(pluginId || existingDraft.sourcePluginId, existingDraft); closeModal(); }
           catch (error) { say(errorText(error, "没有打开即用改进会话")); }
           return;
         }

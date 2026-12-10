@@ -31,6 +31,16 @@ function fixture(t) {
 const create = (f, body = {}) => f.call('createItem', { kind: 'document', title: body.filename ? body.filename.replace(/\.[^.]+$/, '') : '说明', content: '原始内容', format: 'txt', ...body });
 const data = value => Buffer.from(value).toString('base64');
 
+test('local library search treats percent and underscore as filename characters', async t => {
+  const f = fixture(t);
+  for (const name of ['50%预算.txt', '无关文件.txt', '保存.txt', 'A_B!.txt'])
+    await f.call('upload', { name, dataBase64: data('sample') });
+  for (const [query, expected] of [['%', '50%预算.txt'], ['_', 'A_B!.txt'], ['!', 'A_B!.txt']]) {
+    const result = await f.call('list', { scope: 'all', query });
+    assert.deepEqual(result.items.map(row => row.filename), [expected]);
+  }
+});
+
 async function legacyItem(f, filename, content, patch = {}) {
   const { item } = await f.call('upload', { name: require('node:crypto').randomUUID() + '.bin', dataBase64: data(content) });
   const indexPath = path.join(f.account(), 'index.json'), index = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
@@ -375,6 +385,30 @@ test('parallel duplicate saves commit only one original and moves/restores canno
   await assert.rejects(f.call('restoreItem', { id: original.id }), /同名/);
   assert.equal((await f.call('list', { scope: 'trash' })).items[0].id, original.id);
   assert.equal((await f.call('readContent', { id: sibling.id })).content, '原始内容');
+});
+
+test('duplicate imports scan occupied names once while retaining the first available suffix', async t => {
+  const f = fixture(t), count = 600;
+  await f.call('upload', { name: 'report.txt', dataBase64: data('original') });
+  const indexPath = path.join(f.account(), 'index.json');
+  const index = JSON.parse(fs.readFileSync(indexPath, 'utf8')), original = index.items[0];
+  for (let number = 1; number < count; number++) {
+    const uuid = require('node:crypto').randomUUID(), filename = `report（${number}）.txt`;
+    const key = `objects/${uuid}/${filename}`, target = path.join(f.account(), key);
+    fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, 'original');
+    index.items.push({ ...original, id: 'local-' + uuid, filename, title: filename, _object: key });
+  }
+  fs.writeFileSync(indexPath, JSON.stringify(index));
+  const normalize = String.prototype.normalize; let comparisons = 0;
+  t.mock.method(String.prototype, 'normalize', function (...args) {
+    comparisons++; return Reflect.apply(normalize, this, args);
+  });
+  const result = await f.call('upload', { name: 'report.txt', dataBase64: data('new import') });
+  t.mock.restoreAll();
+  assert.equal(result.item.filename, `report（${count}）.txt`);
+  assert.equal((await f.call('readContent', { id: result.item.id })).content, 'new import');
+  assert.equal((await f.call('list', { scope: 'all' })).items.length, count + 1);
+  assert.ok(comparisons <= count * 5, `${comparisons} name normalizations for ${count} occupied names`);
 });
 
 test('legacy renamed metadata exports the visible name and blocks its duplicates without moving the original object', async t => {

@@ -122,10 +122,10 @@ class BuildTests(unittest.TestCase):
                 patch.object(build, 'ROOT', self.root), patch.object(build, 'prepare_python'), \
                 patch.object(build.platform, 'system', return_value='Windows'), \
                 patch.object(build.platform, 'machine', return_value='AMD64'), \
-                patch.object(build, 'run') as run:
+                patch.object(build, 'run'), patch.object(build, 'build_signed_windows') as signed:
             build.package_native(self.ctx | {'component': 'client'}, 'windows', self.root)
-        environment = next(call.kwargs['env'] for call in run.call_args_list
-                           if call.args[:3] == ('npm.cmd', 'run', 'build'))
+        signed.assert_called_once()
+        environment = signed.call_args.args[2]
         self.assertEqual(environment['SODUWORK_RUNTIME_MIRROR_ONLY'], '1')
         # Exercise the actual consumer before any cache or download can mask an
         # incomplete build environment. Selection reads no archives or network.

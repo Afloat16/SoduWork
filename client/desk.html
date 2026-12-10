@@ -48,6 +48,7 @@
 <link rel="stylesheet" href="components/client-auth/client-auth.css">
 <link rel="stylesheet" href="components/client-auth/quota-notice.css">
 <link rel="stylesheet" href="components/client-auth/account-center.css">
+<link rel="stylesheet" href="components/client-auth/device-direct.css">
 <link rel="stylesheet" href="components/client-auth/legal-html.css">
 <link rel="stylesheet" href="components/panels/panels-base.css">
 <link rel="stylesheet" href="components/panels/im-remote.css">
@@ -74,6 +75,7 @@
 <link rel="stylesheet" href="components/shared/app-confirm-dialog.css">
 <link rel="stylesheet" href="components/panels/library-share-dialog.css">
 <link rel="stylesheet" href="components/panels/library-preview-pane.css">
+<link rel="stylesheet" href="components/panels/library-downloads.css">
 <link rel="stylesheet" href="components/panels/panels-plugin-maker.css">
 <link rel="stylesheet" href="components/panels/capability-type-scale.css">
 <link rel="stylesheet" href="components/panels/plugin-presentation.css">
@@ -463,6 +465,7 @@
 <script src="components/client-auth/email-auth.js"></script>
 <script src="components/client-auth/account-verification.js"></script>
 <script src="components/client-auth/account-center.js"></script>
+<script src="components/client-auth/device-direct.js"></script>
 <script src="components/client-auth/client-auth.js"></script>
 <script src="components/client-auth/legal-updates.js"></script>
 <script src="components/panels/task-priority.js"></script>
@@ -568,6 +571,7 @@
 <script src="components/panels/library-file-icons.js"></script>
 <script src="components/panels/library-preview-html.js"></script>
 <script src="components/panels/library-preview-archive.js"></script>
+<script src="components/panels/library-downloads.js"></script>
 <script src="components/panels/library-preview-pane.js"></script>
 <script src="components/panels/panels-library.js"></script>
 <script src="components/panels/panels-plugin-maker-utils.js"></script>
@@ -614,6 +618,7 @@
 <script src="components/panels/cloud-environment-setup.js"></script>
 <script src="components/panels/custom-agents.js"></script>
 <script src="components/panels/panels-codeacct.js"></script>
+<script src="core/usage-metrics.js"></script>
 <script src="components/panels/panels-usage.js"></script>
 <!-- Unified creation routes one input to a task confirmation card or native local Pi chat. Load ComposeDraft and NativeChat before the composer. -->
 <script src='components/panels/work-intent.js'></script>
@@ -628,6 +633,7 @@
 <script src="components/panels/panels-compose-voice.js"></script>
 <script src="components/panels/library-transfer.js"></script>
 <script src="components/panels/library-delivery.js"></script>
+<script src="core/input-attachment-types.js"></script>
 <script src="components/panels/conversation-attachments.js"></script>
 <script src="components/requirements/requirement-fields.js"></script>
 <script src="components/panels/compose-candidate-navigation.js"></script>
@@ -661,6 +667,7 @@
 <!-- Render Markdown outputs with marked and highlight code with highlight.js; see vendor/markdown/README.md for vendored dependencies. -->
 <script src="vendor/markdown/marked.umd.js"></script>
 <script src="core/markdown.js"></script>
+<script src="core/media-declaration.js"></script>
 <script src="vendor/markdown/highlight.min.js"></script>
 <script src="vendor/markdown/hljs-theme.js"></script>
 <script src="vendor/markdown/diff.min.js"></script>
@@ -684,6 +691,7 @@
 <script src="components/panels/chat-plugin-draft-placement.js"></script>
 <link rel="stylesheet" href="components/panels/chat-media.css">
 <script src="components/panels/chat-media.js"></script>
+<script src="core/named-deliverables.js"></script>
 <script src="components/panels/chat-output-links.js"></script>
 <script src="components/panels/chat-deliveries.js"></script>
 <script src="components/panels/chat-workbench-annotations.js"></script>
@@ -716,6 +724,7 @@
 <script src="components/panels/chat-read-aloud-core.js"></script>
 <script src="components/panels/chat-read-aloud.js"></script>
 <script src="components/panels/chat-model-failure.js"></script>
+<script src="core/floor-plan-request.js"></script>
 <script src="components/panels/chat-message-renderer.js"></script>
 <script src="components/panels/chat-send-queue.js"></script>
 <script src="components/panels/chat-work-intent.js"></script>
@@ -760,6 +769,7 @@
 <script src="components/workspace/workspace-sidebar-projects.js"></script>
 <script src="components/shared/icon-registry.js"></script>
 <script src="components/shared/app-confirm-dialog.js"></script>
+<script src="components/workspace/workspace-first-sends.js"></script>
 <script src="components/workspace/workspace-chat-list.js"></script>
 <script src="components/workspace/workspace-shell.js"></script>
 <script src="components/workspace/workspace-navigation.js"></script>

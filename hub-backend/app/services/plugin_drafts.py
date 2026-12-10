@@ -251,6 +251,8 @@ def _expected_outputs(nodes: list[dict]) -> list[str]:
 
 def build(body: dict, signature: dict | None = None) -> bytes:
     """Return a standard zip package; callers still run normal parse/install."""
+    if body.get('sharedMedia'):
+        raise ValueError('此即用含共享媒体，请提交包含素材的完整 .soduwork-plugin 文件')
     from . import plugin_resources
     resources = plugin_resources.normalize(body.get('resources'))
     template = _text(body.get("template"), 20).lower()

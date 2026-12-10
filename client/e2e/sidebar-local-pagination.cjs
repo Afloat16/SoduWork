@@ -14,16 +14,21 @@ if (typeof electron === 'string') {
   fs.mkdirSync(output, { recursive: true });
   app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-local-pages-')));
   const report = { ok: false, cases: [], screenshots: [] }, calls = [];
-  let win, revision = 1;
+  let win, revision = 1, workspace = 'pagination-fixture', discoveryUnavailable = true, unavailable = false;
   const rows = Array.from({ length: 123 }, (_, i) => ({ id: 'saved-' + i, title: 'Saved ' + i, at: 123 - i, adapterId: 'pi' }));
   ipcMain.handle('pi-session-history', (_event, options) => {
     if (options?.source === 'account') return { ok: true, chats: [] };
     assert.equal(options?.source, 'local'); calls.push(options);
+    assert.equal(options.viewer.user, 'employee');
+    if (unavailable) return { ok: false, reason: 'Local catalog unavailable', chats: [] };
+    if (options.workspace && options.workspace !== workspace)
+      return { ok: false, reason: 'Local history workspace changed', code: 'LOCAL_HISTORY_WORKSPACE_CHANGED', chats: [] };
     const start = options.after ? rows.findIndex(row => row.id === options.after.id) + 1 : 0;
     const chats = rows.slice(start, start + options.limit), last = chats.at(-1);
     return { ok: true, chats, next: start + chats.length < rows.length ? { id: last.id, at: last.at } : null,
-      localCatalog: { workspace: 'pagination-fixture', revision,
-        ...(options.catalogRevision === revision ? {} : { items: rows.map(row => ({ id: row.id, historyAliasIds: [] })) }) } };
+      ...(options.refresh && discoveryUnavailable ? { refreshError: 'Native inventory unavailable' } : {}),
+      localCatalog: { workspace, revision,
+        ...(options.workspace === workspace && options.catalogRevision === revision ? {} : { items: rows.map(row => ({ id: row.id, historyAliasIds: [] })) }) } };
   });
   const js = code => win.webContents.executeJavaScript(code, true);
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -54,7 +59,15 @@ if (typeof electron === 'string') {
       offscreen: true, backgroundThrottling: false,
     } });
     await win.loadFile(path.join(__dirname, 'fixtures/sidebar-projects.html'));
-    await until(count + '===50'); await clickMore(100); await clickMore(123);
+    await until(count + '===50');
+    await until('document.querySelector("#wsLocalHistoryActions span")?.textContent === "部分会话暂时无法读取"');
+    await clickMore(100); await clickMore(123);
+    assert.equal(await js('document.querySelector("#wsLocalHistoryActions button").hidden'), true);
+    discoveryUnavailable = false;
+    await js('document.querySelector("#wsLocalHistoryActions button:last-child").click()');
+    await until('document.querySelector("#wsLocalHistoryActions").hidden');
+    assert.equal(calls.at(-1).refresh, true);
+    report.cases.push('A partial native discovery failure leaves all verified pages accessible and can be retried independently');
     assert.equal(await js('document.querySelector("#wsLocalHistoryActions").hidden'), true);
     for (let i = 0; i < 20; i++) rows.push({ id: 'older-' + i, title: 'Older import ' + i, at: -i - 1 });
     revision++;
@@ -76,6 +89,58 @@ if (typeof electron === 'string') {
     assert.equal(await js('new Set([...document.querySelectorAll("#wsChats .ws-chat")].map(row=>row.dataset.chatId)).size'), 163);
     assert.deepEqual(await js('errors'), []);
     report.cases.push('A catalog revision during append keeps the restart button visible and its mouse click loads records before the old cursor');
+    unavailable = true;
+    await js('WorkspaceShell.refreshConversationHistory()');
+    const reload = 'document.querySelector("#wsLocalHistoryActions button:last-child")';
+    await until(reload + '?.checkVisibility() && !' + reload + '.disabled');
+    const beforeReload = calls.length;
+    unavailable = false;
+    workspace = 'restored-fixture';
+    revision = 1;
+    rows.splice(0, rows.length, { id: 'restored-chat', title: 'Verified after sign-in', at: 1, adapterId: 'pi' });
+    await js(reload + '.click()');
+    await until('row("restored-chat") && !row("saved-0") && document.querySelector("#wsLocalHistoryActions").hidden');
+    const reloadCalls = calls.slice(beforeReload);
+    assert.equal(reloadCalls.length, 2);
+    assert.equal(reloadCalls[0].workspace, 'pagination-fixture');
+    assert.equal(reloadCalls[1].workspace, undefined);
+    assert.equal(reloadCalls[1].catalogRevision, undefined);
+    assert.equal(reloadCalls[1].after, undefined);
+    assert.equal(reloadCalls[1].viewer.user, 'employee');
+    assert.equal(await js(count), 1);
+    assert.deepEqual(await js('errors'), []);
+    report.cases.push('Reload recovers the signed-in workspace in one fresh request and replaces previously displayed rows');
+
+    const chatA = { id: 'new-chat-a', title: 'New chat A', at: 10, adapterId: 'pi' };
+    for (const view of ['create', 'history', 'apps']) {
+      rows.splice(0, rows.length, chatA);
+      revision++;
+      await js('WorkspaceShell.refreshConversationHistory()');
+      await until('row("new-chat-a") && !row("new-chat-b")');
+      if (view === 'create') rows.unshift({ id: 'new-chat-b', title: 'New chat B', at: 20, adapterId: 'pi' });
+      const previousWorkspace = workspace;
+      workspace = 'signed-in-' + view;
+      revision = 1;
+      const before = calls.length;
+      if (view === 'apps') await js('document.querySelector("[data-rail-view=apps]").click()');
+      else await js(`document.querySelector('.ws-nav-item[data-view="${view}"]').click()`);
+      const navigation = await js('opens.at(-1)');
+      assert.equal(navigation.key, view);
+      if (view === 'create') assert.equal(navigation.options.newSession, true);
+      await js('WorkspaceShell.refreshConversationHistory()');
+      const expectedB = view === 'create' ? 'row("new-chat-b")' : '!row("new-chat-b")';
+      await until('row("new-chat-a") && ' + expectedB + ' && document.querySelector("#wsLocalHistoryActions").hidden');
+      assert.equal(calls.length, before + 2);
+      assert.equal(calls[before].workspace, previousWorkspace);
+      assert.equal(calls[before + 1].workspace, undefined);
+      await js('row("new-chat-a").querySelector(".ws-chat").click()');
+      const reopened = await js('opens.at(-1)');
+      assert.equal(reopened.key, 'create');
+      assert.equal(reopened.options.chatId, chatA.id);
+      assert.equal(reopened.options.chatTitle, chatA.title);
+      report.cases.push('A remains in history and sends its original ID to the chat host after navigating to ' + view);
+    }
+    assert.deepEqual(await js('errors'), []);
     report.ok = true;
   }).catch(async error => {
     report.error = error.stack; console.error(error.stack);

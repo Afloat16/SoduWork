@@ -219,8 +219,9 @@ async def _conversation_dispatch_contract():
     from app.services import task_dispatch, workflow_engine, schedule_conversations as chats
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     async with engine.begin() as connection:
-        for table in (models.Client.__table__, models.AiSchedule.__table__, models.AiScheduleRun.__table__, models.Task.__table__):
-            await connection.run_sync(table.create)
+        for model in (models.Client, models.AiSchedule, models.AiSchedulePlanVersion, models.AiScheduleRun,
+                      models.ScheduleInstallationReset, models.Task):
+            await connection.run_sync(model.__table__.create)
     try:
         async with async_sessionmaker(engine, expire_on_commit=False)() as session:
             client = models.Client(id="client-smoke", user_ref="owner",
@@ -246,7 +247,11 @@ async def _conversation_dispatch_contract():
                 chk("同一触发重试复用记录", again.get("deduplicated") and first["scheduleRunId"] == again["scheduleRunId"])
                 chk("旧企业绑定不会启动任务或工作流", task_rpc.await_count == 0 and workflow_rpc.await_count == 0)
             run = await session.get(models.AiScheduleRun, first["scheduleRunId"])
-            envelope = run.receipt["conversationInput"]
+            chk("Hub 已保存计划版本与回执", bool(run.receipt["conversationInput"].get("planVersion"))
+                and "形成可审阅简报" not in str(run.receipt))
+            await session.refresh(client)
+            claimed = await chats.claim(session, client, run.id, "worker-smoke")
+            envelope = claimed["input"]
             chk("执行前生成稳定标识", envelope["runId"] == run.id)
             chk("触发类型保留", run.trigger == "timer")
             chk("能力合同固化到会话", envelope["capabilities"] == ["browser", "computer"])
@@ -254,8 +259,6 @@ async def _conversation_dispatch_contract():
             chk("完整说明和公开参数不丢失", "形成可审阅简报" in envelope["text"] and "团队周报" in envelope["text"])
             chk("旧工作流路由被清除", not plan.plugin_binding_id and not plan.flow)
             chk("不制造隐藏任务", await session.scalar(select(models.Task.id)) is None)
-            await session.refresh(client)  # A duplicate claim rolled back and expired ORM identities.
-            claimed = await chats.claim(session, client, run.id, "worker-smoke")
             plan.note, plan.plugin_inputs = "新说明", {"topic": "后来修改"}
             await session.commit()
             replay = await chats.claim(session, client, run.id, "worker-smoke")

@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import models
 from ..account_conversation_models import AccountConversation
+from ..agent_catalog import AGENTS
 from ..timestamps import iso_utc
 from .usage_ledger import chat_source_match, source_reference
 from .usage_values import MAX_REPORTED_COUNTER
@@ -237,9 +238,13 @@ async def overview(
     last_page = max(1, (detail_count + _PAGE_SIZE - 1) // _PAGE_SIZE)
     page = max(1, min(page, last_page))
     recent_rows = (await session.execute(select(
-        daily, event, models.Task.title, models.User.display_name, models.User.username,
-        AccountConversation.source_session_id, AccountConversation.title,
-    ).select_from(joined).outerjoin(models.Task, models.Task.id == event.task_id).
+        daily, event, case(
+            (models.Task.origin.in_(("cloud-conversation", "conversation-handoff")), "云端会话"),
+            else_=models.Task.title,
+        ), models.User.display_name, models.User.username,
+        AccountConversation.source_session_id,
+    ).select_from(joined).outerjoin(models.Task, (models.Task.id == event.task_id)
+        & daily.source_type.in_(("task", "workflow"))).
         outerjoin(AccountConversation, chat_source_match()
                   & (daily.billing_user_id == event.billing_user_id)
                   & (daily.client_id == event.client_id)
@@ -249,13 +254,10 @@ async def overview(
         offset((page - 1) * _PAGE_SIZE).limit(_PAGE_SIZE))).all()
 
     recent = []
-    for daily_row, event_row, task_title, display_name, username, verified_session, chat_title in recent_rows:
+    for daily_row, event_row, task_title, display_name, username, verified_session in recent_rows:
         reference = source_reference(event_row, verified_session)
-        title = task_title or event_row.source_title
-        if event_row.reported_chat_session_id is not None:
-            # Only display a chat title when the usage report included one.
-            title = chat_title if event_row.source_title else None
-        elif daily_row.source_type == "chat" and event_row.source_type != "chat":
+        title = task_title
+        if daily_row.source_type == "chat" and event_row.source_type != "chat":
             # Before source types were anchored, a later receipt could relabel the event.
             reference = {"sourceId": "", "conversationId": "", "sourceVerification": "unverified"}
             title = None
@@ -297,6 +299,7 @@ async def overview(
             "estimatedUsageMicrousd": _sum_value(cost_rows, "estimatedUsageMicrousd"),
             "unknownTokens": str(_sum_value(cost_rows, "unknownTokens")), "currency": "USD"},
         "quality": {**quality, "coveragePct": round(reliable * 100 / total_rows)},
+        "agentNames": {key: row["displayName"] for key, row in AGENTS.items()},
         "filters": {
             "sources": [{"key": key, "label": value} for key, value in SOURCE_LABELS.items()],
             "agents": sorted({str(item["agent"] or "unknown") for item in agents}),

@@ -56,6 +56,153 @@ class LocalRpcTests(unittest.IsolatedAsyncioTestCase):
         machine._drop_message_transfers = AsyncMock()
         return machine
 
+    async def test_local_absence_query_counts_dispatch_waiting_before_admission(self):
+        from app.services.dispatch_identity import execution_ref
+        machine = self.runner()
+        machine._dispatching_refs = set()
+        machine.boot_id = "fixture"
+        async def dispatch(message):
+            if message["op"] == "job.dispatch":
+                return {"ok": False, "error": "Rejected before admission"}
+            return await machine._local_rpc_dispatch(message)
+        server = self.create(dispatch)
+        machine._pending_rpc_requests = server.workers.pending
+        gate = server.semaphores["work"] = asyncio.Semaphore(0)
+        ref = execution_ref("fixture-waiting")
+        query = {"op": "job.has", "ref": ref, "admissionKey": "dispatch:" + ref}
+        await server.submit("first", {"op": "job.dispatch", "dispatchId": "fixture-waiting"})
+        self.assertNotIn("localWorkPending", (await machine._job(query))["data"])
+        await server.submit("blocked", {**query, "checkPendingWork": True})
+        blocked = (await self.reply("blocked"))["result"]["data"]
+        self.assertTrue(blocked["has"])
+        self.assertTrue(blocked["inflight"])
+        self.assertFalse(blocked["persisted"])
+        self.assertTrue(blocked["localWorkPending"])
+        gate.release()
+        await asyncio.gather(*server.tasks)
+        await server.submit("finished", {**query, "checkPendingWork": True})
+        finished = (await self.reply("finished"))["result"]["data"]
+        self.assertFalse(finished["localWorkPending"])
+        self.assertFalse(finished["has"])
+
+    async def test_image_receipts_run_on_the_local_query_lane_with_the_runner_store(self):
+        server = self.create(self.runner()._local_rpc_dispatch)
+        request = {"op": "runtime.history.imageReceipts", "ref": "synthetic-local-chat",
+                   "revision": 4, "calls": [{"callId": "read-1", "path": "/synthetic.png"}]}
+        receipt = {"ref": request["ref"], "revision": 4, "callIds": ["read-1"]}
+        with patch("app.services.local_base._STORE", "/trusted/runner/local-runs"), \
+                patch("app.services.codex_image_history.lookup", return_value=receipt) as lookup:
+            await server.submit("lookup", request)
+            self.assertEqual((await self.reply("lookup"))["result"], {"ok": True, "data": receipt})
+            root, forwarded = lookup.call_args.args
+            self.assertEqual(root, "/trusted/runner/local-runs")
+            self.assertTrue(forwarded["_localParent"])
+            self.assertEqual(forwarded["calls"], request["calls"])
+
+    async def test_session_permission_contract_remains_available_during_cli_discovery(self):
+        from app.services import access_policy
+        server = self.create(self.runner()._local_rpc_dispatch)
+        gate = server.semaphores["probe"] = asyncio.Semaphore(0)
+        for agent in ("codex", "codex-harness", "opencode", "qwen", "kimi", "dsh"):
+            with self.subTest(agent=agent), patch.object(agent_setup, "detect", return_value={"installed": True}) as detect:
+                request = {"op": "runtime.detect", "key": agent}
+                await server.submit(agent + "-discovery", request)
+                try:
+                    await server.submit(agent + "-access", {**request, "accessControlOnly": True})
+                    reply = (await self.reply(agent + "-access"))["result"]
+                    self.assertEqual(reply, {"ok": True, "data": {"accessControl": access_policy.capability(agent)}})
+                    detect.assert_not_called()
+                finally:
+                    gate.release()
+                    await self.reply(agent + "-discovery")
+                    await gate.acquire()
+                detect.assert_called_once_with(agent, has_model=True)
+
+    async def test_background_command_lookup_uses_only_the_local_query_lane(self):
+        server = self.create(self.runner()._local_rpc_dispatch)
+        request = {"op": "runtime.history.codexBackgroundCommands", "ref": "chat", "adapterId": "codex-harness",
+                   "revision": 5, "callIds": ["exec"]}
+        with patch("app.services.local_base._STORE", "/trusted/local-runs"), \
+                patch("app.services.codex_background_history.lookup", return_value={"callIds": ["exec"]}) as lookup:
+            await server.submit("background", request)
+            self.assertEqual((await self.reply("background"))["result"]["data"], {"callIds": ["exec"]})
+            root, forwarded = lookup.call_args.args
+            self.assertEqual(root, "/trusted/local-runs")
+            self.assertTrue(forwarded["_localParent"])
+            self.assertEqual(forwarded["callIds"], ["exec"])
+
+    async def test_account_models_follow_the_native_binding_and_executing_cli(self):
+        from app.services import codex_account_home as account, codex_runtime_home
+        dispatch = self.runner()._local_rpc_dispatch
+
+        async def catalog(ref=None, available=True):
+            packet = await dispatch({"op": "runtime.models", "key": "codex", **({"ref": ref} if ref else {})})
+            self.assertTrue(packet["ok"], packet)
+            self.assertIs(packet["data"]["catalogAvailable"], available)
+            return packet["data"]["models"]
+
+        def write(home, name, version="0.1.0"):
+            home.mkdir(parents=True, exist_ok=True)
+            (home / "models_cache.json").write_text(json.dumps({"client_version": version, "models": [
+                {"slug": name, "display_name": "Native model", "visibility": "list", "default_reasoning_level": "low",
+                 "supported_reasoning_levels": [{"effort": "low"}, {"effort": "unsupported"}], "private": "omitted"},
+                {"slug": "review-only", "visibility": "hide"}, {"slug": name, "visibility": "list"},
+            ]}, indent=2), encoding="utf-8")
+
+        def scoped_cli(executable, args, env, *unused, status_output=False):
+            if args == ["login", "status"]:
+                self.assertTrue(status_output)
+                return b"Not logged in"
+            self.assertFalse(status_output)
+            if args == ["--version"]:
+                return b"codex-cli 0.1.0"
+            if args == ["debug", "models", "--bundled"]:
+                return b'{"models":[]}'
+            self.assertEqual(args, ["debug", "models"])
+            cached = Path(env["CODEX_HOME"]) / "models_cache.json"
+            return cached.read_bytes() if cached.exists() else b'{"models":[]}'
+
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(agent_setup, "_bin_of", return_value="synthetic-codex.exe"), \
+                patch("app.services.codex_model_catalog._run", side_effect=scoped_cli), \
+                patch.dict(os.environ, {"SODUWORK_DATA_ROOT": temp, "CODEX_HOME": str(Path(temp) / "desktop")}):
+            root = Path(temp)
+            write(root / "desktop", "desktop-only", "0.2.0")
+            self.assertEqual(await catalog(available=False), [])
+            self.assertEqual(await catalog("new", available=False), [])
+            self.assertFalse((root / "agents").exists(), "Browsing models must not allocate a conversation")
+            write(root / "desktop", "source-account")
+            self.assertEqual(await catalog(available=False), [])
+            write(Path(account.connected_home(temp)), "connected-account")
+            self.assertEqual([r["id"] for r in await catalog()], ["connected-account"])
+            legacy = root / "agents/codex" / codex_runtime_home._folder("old")
+            write(legacy, "session-only")
+            account.activate(temp)
+            selected = Path(account.account_home(temp))
+            self.assertEqual(await catalog(available=False), [], "A private account cannot fall back to a desktop cache")
+            write(selected, "account-model")
+            self.assertEqual([r["id"] for r in await catalog()], ["account-model"])
+            self.assertEqual([r["id"] for r in await catalog("new")], ["account-model"])
+            self.assertEqual(await catalog("old"), [{"id": "session-only", "label": "Native model",
+                            "reasoningLevels": ["low"], "defaultReasoning": "low"}])
+            bound = root / "agents/codex" / codex_runtime_home._folder("bound")
+            self.assertEqual(account.runtime_home(temp, str(bound)), str(selected))
+            self.assertEqual([r["id"] for r in await catalog("bound")], ["account-model"])
+            write(selected, "other-cli", "0.2.0")
+            self.assertEqual(await catalog("bound", available=False), [])
+            cache = selected / "models_cache.json"
+            cache.write_text(json.dumps({"clientVersion": "0.1.0", "models": [{"id": "old-format",
+                             "supportedReasoningLevels": [{}, [], {"name": "high"}, {"effort": []}],
+                             "defaultReasoningLevel": {"unexpected": "value"}}]}), encoding="utf-8")
+            self.assertEqual(await catalog("bound"), [{"id": "old-format", "label": "old-format",
+                             "reasoningLevels": ["high"], "defaultReasoning": ""}])
+            cache.write_text(json.dumps({"client_version": "0.1.0", "models": [{"slug": "hidden", "visibility": "hide"}]}))
+            self.assertEqual(await catalog("bound"), [])
+            self.assertEqual([r["id"] for r in await catalog("old")], ["session-only"])
+            (legacy / "models_cache.json").unlink()
+            os.link(root / "desktop/models_cache.json", legacy / "models_cache.json")
+            self.assertEqual(await catalog("old", available=False), [])
+
     async def test_slow_native_detection_does_not_block_other_session_status_or_stop(self):
         machine = self.runner()
         server = self.create(machine._local_rpc_dispatch)
@@ -423,6 +570,10 @@ asyncio.run(machine._local_rpc_loop())
                 try:
                     send("detect", "runtime.detect", key="codex")
                     receive("detector-entered")
+                    send("access", "runtime.detect", key="codex", accessControlOnly=True)
+                    contract = receive("access")["result"]
+                    self.assertTrue(contract["ok"], contract)
+                    self.assertIn("full", contract["data"]["accessControl"]["modes"])
                     send("dispatch", "job.dispatch", cli="opencode", dispatchId="chat:pipe-isolation",
                          task={"id": "pipe-fixture"}, ctx={"conversationMode": "chat"})
                     admitted = receive("dispatch")["result"]

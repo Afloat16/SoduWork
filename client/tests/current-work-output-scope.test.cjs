@@ -99,9 +99,10 @@ test('URI-encoded nested image links own the exact current output without crossi
     assert.deepEqual(info.currentWorkFiles(current('[查看图片](' + target + ')'), files, 'C:/Project'), [], target);
   }
   const literalPercent = [file('outputs/image%20result.png'), file('outputs/image result.png')];
-  for (const target of ['outputs/image%20result.png', 'outputs/image%2520result.png', 'file:///C:/Project/outputs/image%2520result.png']) {
+  for (const [target, expected] of [['outputs/image%20result.png', literalPercent[1]], ['outputs/image%2520result.png', literalPercent[0]],
+    ['file:///C:/Project/outputs/image%2520result.png', literalPercent[0]]]) {
     assert.deepEqual(info.currentWorkFiles(current('[查看图片](' + target + ')'), literalPercent, 'C:/Project')
-      .map(row => row.relative), ['outputs/image%20result.png'], 'decode exactly once: ' + target);
+      .map(row => row.relative), [expected.relative], 'decode exactly once: ' + target);
   }
   const malformedLiteral = file('outputs/raw%zz.png');
   assert.deepEqual(info.currentWorkFiles(current('[查看图片](outputs/raw%zz.png)'), [malformedLiteral], 'C:/Project'),
@@ -217,6 +218,44 @@ test('settled delivery receipt exposes an unmentioned primary result only to aut
       files: [{ path: 'outputs/site.html', action: 'modified', after: { exists: true } }] } };
   assert.deepEqual(info.currentDeliveryFiles(nextTurn, [generated]), [],
     'a prior turn journal cannot auto-open again after the user starts a new turn');
+});
+
+test('a resumed conversation keeps earlier revisions manual across draft input, attachment submission and late scans', () => {
+  const turns = info.previewTurns(), old = file('gallery/cat.png', { changedInTurn: true });
+  const receipt = { currentTurn: true, artifactVersions: [{ id: old.artifactId, at: old.at, size: old.size }] };
+  const history = { messageIndices: [80, 83], totalMessages: 84 };
+  const snapshot = { history, status: 'idle', messages: [message('user', 'draw a cat', 1000),
+    message('assistant', '[cat](gallery/cat.png)', 1300)], deliverySync: receipt };
+  const wb = { files: [], services: [] }, ctx = { ref: 'archive', sessionId: 'A', outputsReady: false };
+  turns.restore({ ...snapshot, localReplica: true });
+  assert.equal(turns.update(snapshot, [], [], wb, ctx), false);
+  // Promotion attaches a new native ref before the optimistic message or output index arrives.
+  turns.restore(snapshot, true); ctx.ref = 'live';
+  assert.equal(turns.update(snapshot, [], [], wb, { ...ctx, pending: 'use the attached image' }), false);
+  const next = { ...snapshot, history: { messageIndices: [80, 83, 84], totalMessages: 85 },
+    messages: [...snapshot.messages, { role: 'user', sentAt: 2000, attachments: [{ name: 'next.png' }] }] };
+  assert.equal(turns.update(next, [old], [], wb, { ...ctx, outputsReady: true }), true);
+  assert.equal(turns.allows(old), false, 'the previous receipt remains recognizable even when the file index arrives late');
+  assert.equal(turns.allows({ ...old, at: 2400 }), true, 'a new revision at the same path can preview');
+  assert.equal(turns.allows(file('gallery/dog.png')), true);
+});
+
+test('returning to a streaming turn observes the initial files and services before auto-previewing later work', () => {
+  const turns = info.previewTurns(), previous = file('site/index.html', { at: 7000 });
+  const saved = file('site/index.html', { artifactId: 'version:first', originalArtifactId: previous.artifactId, at: 6000 });
+  const service = { id: 'server-1', url: 'http://localhost:3000' };
+  const wb = { files: [], services: [] }, ctx = { ref: 'runtime', sessionId: 'A', outputsReady: true };
+  const snapshot = { status: 'streaming', history: { leadingUserMessageIndex: 18, messageIndices: [20], totalMessages: 21 },
+    messages: [message('assistant', 'the server is running', 1200)] };
+  turns.restore(snapshot);
+  assert.equal(turns.update(snapshot, [previous, saved], [service], wb, ctx), false);
+  assert.equal(turns.update(snapshot, [previous, saved], [service], wb, ctx), true);
+  assert.equal(turns.allows(previous), false, 'a frozen revision must not overwrite the known mutable revision');
+  assert.equal(turns.allowsService(service), false);
+  assert.equal(turns.allowsService({ ...service, id: 'server-2' }), true);
+  assert.equal(turns.allows({ ...previous, at: 8000 }), true);
+  assert.equal(turns.update(snapshot, [previous], [service], wb, { ...ctx, pending: 'follow up' }), false);
+  assert.equal(info.currentWorkJournal({ ...snapshot, fileChanges: { capturedAt: 9999, userMessageIndex: 12 } }), null);
 });
 
 test('the real workbench sends scoped summary rows and never auto-opens another conversations newer output', () => {

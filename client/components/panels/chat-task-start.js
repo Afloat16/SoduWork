@@ -1,16 +1,16 @@
 /* Dispatch reuses the original conversation state, view generation, and persistent binding without copying controller state. */
 (function (global) {
   'use strict';
+  const idleExecution = new Set(['', 'failed', 'cancelled', 'canceled', 'stopped', 'interrupted']);
   function isPickableTask(task) {
     if (!task || !task.id || task.readOnly || task.canViewExecution === false || task.archivedAt ||
         task.requirementStage === 'reviewing' ||
         ['intake', 'clarifying'].includes(task.triageStage) || task.status !== 'todo') return false;
-    const idle = new Set(['', 'failed', 'cancelled', 'canceled', 'stopped', 'interrupted']);
     const receipt = (task.workRouting || {}).conversationTurn || {};
     const ai = task.ai || {};
-    return idle.has(String(receipt.state || '').toLowerCase()) &&
-      idle.has(String(ai.state || '').toLowerCase()) &&
-      idle.has(String(ai.executionState || '').toLowerCase());
+    return idleExecution.has(String(receipt.state || '').toLowerCase()) &&
+      idleExecution.has(String(ai.state || '').toLowerCase()) &&
+      idleExecution.has(String(ai.executionState || '').toLowerCase());
   }
 
   function dispatchScope(task) {
@@ -73,11 +73,16 @@
       }
       if (prompt.kind === 'dispatch') {
         box.innerHTML = '<span class=nts-copy><b>选择执行 Agent</b><i>沿用需求已保存的工程、分支和模型配置</i></span>' +
-          '<select id=nchatTaskAgent class=nts-agent-select>' +
-          (prompt.agents || []).map((row) => '<option value=' + ctx.esc(row.id) + '>' +
-            ctx.esc(row.name || row.label || row.id) + '</option>').join('') +
-          '</select><button class=nts-create data-task-start-dispatch>开始执行</button>' +
+          '<select id=nchatTaskAgent class=nts-agent-select></select>' +
+          '<button class=nts-create data-task-start-dispatch>开始执行</button>' +
           '<button class=nts-close data-task-start-cancel aria-label=取消>×</button>';
+        const chooser = box.querySelector('#nchatTaskAgent');
+        for (const row of prompt.agents || []) {
+          const option = box.ownerDocument.createElement('option');
+          option.value = String(row.id ?? '');
+          option.textContent = String((row.name || row.label || row.id) ?? '');
+          chooser.append(option);
+        }
       } else if (prompt.kind === 'confirm') {
         box.innerHTML = '<span class="nts-mark"><svg viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></svg></span>' +
           '<span class="nts-copy"><b>开始执行这个需求？</b><i>' + ctx.esc(prompt.title || '当前需求') +
@@ -106,7 +111,7 @@
         // The collaboration index has taskId and display fields only. Unlike
         // Hub tasks it has neither routing nor execution context; never start
         // from that partial snapshot while its background refresh is pending.
-        const indexOnly = String(item.taskId || '') === id &&
+        const indexOnly = (String(item.taskId || '') === id || ctx._collabTasks.get(id)?.passive === true) &&
           !Object.hasOwn(item, 'workRouting') && !Object.hasOwn(item, 'executionContext');
         if ((indexOnly || item.readOnly || item.canViewExecution === false || item.archivedAt ||
             ['intake', 'clarifying'].includes(item.triageStage)) && typeof api.getTask === 'function') {
@@ -121,7 +126,8 @@
             throw new Error('这条需求暂时不能开始，请先在需求池确认准备阶段和执行权限');
         } else if (indexOnly) throw new Error('需求详情暂时无法读取，请重新打开后重试');
         if (item.readOnly || item.canViewExecution === false || item.archivedAt ||
-            ['intake', 'clarifying'].includes(item.triageStage)) {
+            ['intake', 'clarifying'].includes(item.triageStage) ||
+            (opts.fromComposer && !opts.retry && !isPickableTask(item))) {
           if (typeof global.petSay === 'function') global.petSay('这条需求暂时不能开始，请先在需求池确认准备阶段和执行权限');
           return false;
         }
@@ -167,7 +173,8 @@
           if (!controlled && ctx._ref && wanted && wanted.replace(/^local:/, '') !== String(ctx._sessionOptions.adapterId || 'pi'))
             throw new Error('需求选择的 Agent 与当前对话不同，请确认执行配置，已有对话不会被更换底座');
         }
-        const ready = await ctx._ensure();
+        const ready = ctx._snap?.execution?.canContinueOnDevice
+          ? await ctx._ensure(ctx._sessionId, ctx._ref) : await ctx._ensure();
         if (!current()) return false;
         current = _viewGuard();
         if (!ready) throw new Error('当前会话还没有准备好');
@@ -194,6 +201,7 @@
         });
         if (!current()) return Boolean(accepted);
         if (!accepted) _setCollabEntryStatus(entry, 'failed', 'failed');
+        else if (entry.queueState === 'queued') _setCollabEntryStatus(entry, 'queued');
         ctx._render(); ctx.refreshHistory(); return Boolean(accepted);
       } catch (error) {
         if (!current()) return false;

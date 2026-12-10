@@ -40,6 +40,7 @@ async function open(opts) {
     get desktopControlScope() { return desktopControlScope; }, set desktopControlScope(value) { desktopControlScope = value; },
     get displayTitle() { return displayTitle; }, set displayTitle(value) { displayTitle = value; },
     get effectiveCwd() { return effectiveCwd; },
+    get outputRoot() { return require('../conversation/delivery-workspace.cjs').root(effectiveCwd, opts.deliveryWorkspace); },
     get failedLastTurn() { return failedLastTurn; }, set failedLastTurn(value) { failedLastTurn = value; },
     get finishTurnJournal() { return finishTurnJournal; },
     get goal() { return goal; },
@@ -102,8 +103,11 @@ async function open(opts) {
   _openTiming('open-start', openStarted);
   const { app, identity, cwd } = opts || {};
   const failureTarget = model => require('./model-failure-target.cjs').capture(model, prep.model, identity);
-  try { await require('../local-model-privacy.cjs').prepare(app); }
-  catch (_) { return { ok: false, reason: '本地模型隐私保护初始化失败，请检查本机安全存储后重试' }; }
+  try { await require('../local-model-privacy.cjs').prepare(app, opts?.resumePath); }
+  catch (error) {
+    if (error.code === 'LOCAL_MODEL_ARCHIVE_DAMAGED') return { ok: false, code: error.code, reason: error.message };
+    return { ok: false, reason: '本地模型隐私保护初始化失败，请检查本机安全存储后重试' };
+  }
   const loaded = await loadSdk(app);
   _openTiming('sdk-loaded', openStarted);
   if (!loaded.ok) return { ok: false, reason: loaded.reason };
@@ -138,7 +142,7 @@ async function open(opts) {
   const savedModel = archiveEntries && [...archiveEntries].reverse().find(entry =>
     entry.type === 'custom' && entry.customType === 'soduwork.model.selection');
   const explicitModel = typeof opts.modelName === 'string';
-  let archivedLocalModel = '';
+  let archivedModel = '';
   if (!explicitModel && !savedModel?.data?.name && archiveEntries) {
     // Older sessions could persist an empty default choice. Only this archive's
     // active branch may identify that choice; models.json belongs to all chats.
@@ -146,52 +150,66 @@ async function open(opts) {
       entry.type === 'message' && entry.message?.role === 'assistant' && entry.message.model &&
         entry.message.model !== 'task-executor');
     const name = String(recorded?.type === 'model_change' ? recorded.modelId : recorded?.message?.model || '');
-    if (name.startsWith('local:')) archivedLocalModel = name;
-    else if (recorded?.localOnly === true || recorded?.message?.usageLocalOnly === true) {
+    if (!name.startsWith('local:') && (recorded?.localOnly === true || recorded?.message?.usageLocalOnly === true)) {
       return { ok: false, code: 'LOCAL_HISTORY_MODEL_UNAVAILABLE',
         reason: '历史会话的原本地模型无法确定，请主动选择可用模型后继续' };
     }
+    archivedModel = name;
   }
-  let modelName = explicitModel ? opts.modelName : savedModel?.data?.name || archivedLocalModel;
+  let modelName = explicitModel ? opts.modelName : savedModel?.data?.name || archivedModel;
+  // 持久化的选择带 providerId：同名模型（不同 provider 或显示名）时恢复态需要它做精确匹配，
+  // 旧 entry 没有该字段时保持空串并回退既有行为。
+  const savedProviderId = String(savedModel?.data?.providerId || '').trim();
   const localChoice = name => String(name || '').startsWith('local:') ||
     require('./image-model').imageChoice(name)?.name.startsWith('local:');
   if (require('./image-model').imageChoice(modelName) && ((goal.intent === 'goal' && restoredMode.visible) || opts.taskRef)) {
     return { ok: false, reason: '直接生图请使用普通对话；目标和需求可通过图片插件生成图片' };
   }
   let resetSavedModel = false;
-  const allowHistoricalModel = Boolean(opts.resumePath || opts.resumedConversation);
-  let prep = await modelConfig.prepare(app, identity, modelName, { allowHistorical: allowHistoricalModel });
+  const allowHistoricalModel = !opts.startDeviceSegment && Boolean(opts.resumePath || opts.resumedConversation);
+  // Identical model names across providers are distinct picker rows. An explicit
+  // composer pick carries the picked provider id; a resumed selection reuses its
+  // persisted provider so the restore matches the same row instead of a
+  // name-only lookup that can land on another provider's model.
+  const prepProviderId = explicitModel ? String(opts.modelProviderId || '').trim() : savedProviderId;
+  let prep = await modelConfig.prepare(app, identity, modelName, {
+    allowHistorical: allowHistoricalModel, providerId: prepProviderId, resumePath: opts.resumePath,
+  });
   _openTiming('model-prepared', openStarted);
   // A conversation can outlive a personal model.  Its historical selection
   // must not make the whole conversation unopenable after that model is
   // removed from the personal model catalog; retry once with the current default and clear
   // the stale selection for future resumes.
-  const canRecoverStaleModel = Boolean(opts.resumePath || opts.resumedConversation) &&
-    !prep?.providerPinned && prep?.code !== 'LOCAL_AGENT_DEFAULT_UNAVAILABLE';
+  const canRecoverStaleModel = allowHistoricalModel &&
+    !prepProviderId && !prep?.providerPinned && prep?.code !== 'LOCAL_AGENT_DEFAULT_UNAVAILABLE';
   // Some older Hub releases returned a successful default configuration even
   // when the requested historical model had already been retired. Treat a
   // different returned model as stale in a resumed conversation so the same
   // recovery path is used instead of letting the SDK fail later with a vague
   // "model unavailable" error.
-  const returnedModel = String(prep?.model?.id || '').trim();
+  const returnedModel = String(prep?.model?.selectionName || prep?.model?.id || '').trim();
   const returnedDifferentModel = Boolean(prep.ok && !prep.model?.localOnly && modelName && returnedModel && returnedModel !== modelName);
+  if (opts.startDeviceSegment && returnedDifferentModel && !require('./image-model').imageChoice(modelName)) {
+    return { ok: false, reason: '当前账号无法使用所选模型，请重新选择模型后发送' };
+  }
   // A historical archive may predate the durable model-selection entry. In
   // that case `modelName` is empty, but the Hub can still reject its own stale
   // Agent preference. Only a resumed conversation may bypass that preference;
   // new chats keep the strict explicit/default selection behavior.
   if (canRecoverStaleModel && !localChoice(modelName) && (!prep.ok || returnedDifferentModel)) {
     const fallback = await modelConfig.prepare(app, identity, '', {
-      ignoreAgentPreference: true, allowHistorical: allowHistoricalModel,
+      ignoreAgentPreference: true, allowHistorical: allowHistoricalModel, resumePath: opts.resumePath,
     });
     if (fallback.ok) {
       modelName = '';
       prep = fallback;
-      resetSavedModel = true;
     }
   }
   if (!prep.ok) return prep;
   if (prep.model.localOnly) modelName = prep.model.modality === 'image'
     ? prep.model.imageChoice || modelName : require('./local-model-runtime-privacy.cjs').reference(prep.model);
+  else if (!modelName) modelName = prep.model.id;
+  const imageTools = resources => require('./image-generation-tool.cjs').definitions(state, resources);
   const MODEL_TICKET_REFRESH_SKEW_MS = 2 * 60 * 1000;
   const MODEL_TICKET_FALLBACK_MS = 10 * 60 * 1000;
   const contextPrompts = Array.isArray(opts.contextPrompts)
@@ -208,10 +226,12 @@ async function open(opts) {
   const pendingEntry = resumedManager && [...resumedManager.getEntries()].reverse().find(entry =>
     entry.type === 'custom' && entry.customType === 'soduwork.access.pending');
   const accessRules = require('../access-control/policy');
-  const restoredAccess = resumedManager ? accessRules.restoreState(savedAccess?.data, pendingEntry?.data, effectiveCwd) : null;
+  const rebase = value => require('../conversation/workspace-binding.cjs').rebasePolicy(value, opts.workspaceBinding);
+  const restoredAccess = resumedManager ? accessRules.restoreState(rebase(savedAccess?.data), rebase(pendingEntry?.data), effectiveCwd) : null;
   let accessPolicy = savedAccess
     ? restoredAccess.accessPolicy
-    : accessRules.normalize(opts.accessPolicy, effectiveCwd);
+    : accessRules.normalize(opts.accessPolicy, effectiveCwd) || (opts.workspaceBinding?.unverifiedAliases.length
+      ? accessRules.create(opts.readOnly ? 'readonly' : 'standard', effectiveCwd) : null);
   if (accessPolicy) opts.readOnly = accessPolicy.mode === 'readonly';
   let access = null;
   let resources;
@@ -283,7 +303,7 @@ async function open(opts) {
      * Wrap the SDK Bash tool with a default timeout while retaining its native cancellation
      * and process-tree termination behavior.
      */
-    args.customTools = [prepared[1],
+    args.customTools = [prepared[1], ...imageTools(resources),
       require('./vision-read-tool').create(sdk, args.cwd, identity, () => prep.model)];
     created = await require('./background-process').run(() => sdk.createAgentSession(args));
     require('../access-control/pi-tool-selection').restore(created.session, sdk,
@@ -300,12 +320,22 @@ async function open(opts) {
       if (!closed) _emit({ kind: 'permission' });
     });
   };
-  access = require('../access-control/pi').install(piSession, accessPolicy, effectiveCwd, accessChanged, { readScope });
-  if (access && (!savedAccess || savedAccess.data?.mode !== access.policy.mode)) {
+  const checkWorkspace = opts.workspaceBinding
+    ? () => require('../conversation/workspace-binding.cjs').check(opts.workspaceBinding, effectiveCwd) : undefined;
+  const grantStore = require('../access-control/conversation-grants.cjs').create(app, identity,
+    opts.accessConversationId || opts.runtimeConversationId || opts.workConversationId ||
+      piSession.sessionId || piSession.sessionManager.getSessionId(), effectiveCwd);
+  access = require('../access-control/pi').install(piSession, accessPolicy, effectiveCwd, accessChanged, { readScope, grantStore, checkWorkspace });
+  if (access && (!savedAccess || savedAccess.data?.mode !== access.policy.mode || savedAccess.data?.workspaceRoot !== access.policy.workspaceRoot)) {
     piSession.sessionManager.appendCustomEntry('soduwork.access.policy', access.policy);
   }
-  if (resetSavedModel || ((explicitModel || prep.model.localOnly) && savedModel?.data?.name !== modelName)) {
-    piSession.sessionManager.appendCustomEntry('soduwork.model.selection', { name: modelName });
+  if (resetSavedModel || ((explicitModel || prep.model.localOnly) &&
+      (savedModel?.data?.name !== modelName || savedProviderId !== prepProviderId))) {
+    // An explicit picker pick persists its provider as a pair; identical model
+    // names across providers would restore as name-only rows otherwise.
+    piSession.sessionManager.appendCustomEntry('soduwork.model.selection', { name: modelName,
+      ...(explicitModel && modelName && !prep.model.localOnly && prepProviderId
+        ? { providerId: prepProviderId } : {}) });
   } else if (require('./image-model').imageChoice(modelName) && !savedModel) {
     piSession.sessionManager.appendCustomEntry('soduwork.model.selection', { name: modelName });
   }
@@ -353,7 +383,7 @@ async function open(opts) {
   );
   const acc = stream.create();
   const seeded = opts.resumePath
-    ? _seed(acc, piSession, { goal, internalGoal: internalGoalHistory, maxMessages: 240, nativeAgentId: 'pi' }) : 0;
+    ? _seed(acc, piSession, { goal, internalGoal: internalGoalHistory, maxMessages: 240, archivePages: true, nativeAgentId: 'pi' }) : 0;
   const lastStoredScope = [...sessionEntries].reverse().find((item) => item &&
     item.type === 'custom' && item.customType === SCOPE_ENTRY_TYPE);
   let persistedScope = String(lastStoredScope && lastStoredScope.data &&
@@ -384,7 +414,7 @@ async function open(opts) {
     pending: restoredPending && restoredPending.revision > (accessPolicy?.revision || 0) ? restoredPending : null,
     current: () => ({ session: piSession, access, policy: accessPolicy }),
     changed: accessChanged,
-    readScope,
+    readScope, grantStore, checkWorkspace,
     commitPolicy(policy) {
       accessPolicy = policy; opts.accessPolicy = policy; opts.readOnly = policy.mode === 'readonly';
     },
@@ -410,7 +440,7 @@ async function open(opts) {
         settingsManager: nextResources.settingsManager, resourceLoader: nextResources.resourceLoader,
         sessionManager: previous.sessionManager,
         ...(policy.mode === 'readonly' ? { tools: ['read', 'list', 'glob', 'grep'] } : {}),
-        customTools: [bash,
+        customTools: [bash, ...imageTools(nextResources),
           require('./vision-read-tool').create(sdk, effectiveCwd, identity, () => prep.model)],
       }));
       try {
@@ -440,10 +470,14 @@ async function open(opts) {
   const materializedMedia = new Set();
   const turnQueue = createTurnQueue(undefined, result => result?.summaryOnly ? undefined : handle.captureDelivery?.());
   const modelRecovery = require('./model-recovery').create({
-    beforeRetry: async ({ authExpired } = {}) => {
+    beforeRetry: async ({ authExpired, modelName, modelProviderId } = {}) => {
       if (!authExpired) return;
+      // The queue applies a newly selected model before normal send preflight.
+      if (typeof modelName === 'string' && modelSelection.needsApply(modelName, modelProviderId)) return;
       const refreshed = await refreshModelTicketIfNeeded(true);
-      if (!refreshed.ok) throw new Error(refreshed.reason || '模型会话凭据刷新失败');
+      if (!refreshed.ok) throw Object.assign(new Error(refreshed.reason || '模型会话凭据刷新失败'), {
+        failureKind: 'model-ticket-renewal', retrySafe: refreshed.retryable === true,
+      });
     },
   });
   let failedLastTurn = opts.retainedExecutionFailure === true;
@@ -505,12 +539,14 @@ async function open(opts) {
   // protected by the bounded no-progress guard in session-events instead.
   const maxToolSteps = maxSteps;
   const taskExecutions = new Map();
-  let modelTicketExpiresAt = prep.historical ? 0 : Number(prep.model && prep.model.proxyExpiresAt) > Date.now()
-    ? Number(prep.model.proxyExpiresAt) : Date.now() + MODEL_TICKET_FALLBACK_MS;
+  function ticketExpiry(next) {
+    const expiry = Number(next?.proxyExpiresAt);
+    return expiry > 0 ? expiry : Date.now() + MODEL_TICKET_FALLBACK_MS;
+  }
+  let modelTicketExpiresAt = prep.historical ? 0 : ticketExpiry(prep.model);
   let modelTicketRefresh = null;
   function rememberModelTicket(next) {
-    const expiry = Number(next && next.proxyExpiresAt);
-    modelTicketExpiresAt = expiry > Date.now() ? expiry : Date.now() + MODEL_TICKET_FALLBACK_MS;
+    modelTicketExpiresAt = ticketExpiry(next);
     if (next && next.key) process.env[modelConfig.ENV_KEY] = String(next.key);
     else delete process.env[modelConfig.ENV_KEY];
     if (next && next.mcpKey) {
@@ -531,9 +567,9 @@ async function open(opts) {
     }
   }
   const modelSelection = require('../conversation/model-selection').create({
-    name: modelName, model: prep.model,
+    name: modelName, model: prep.model, providerId: prepProviderId,
     generation: modelConfig.generation,
-    resolve: async name => {
+    resolve: async (name, providerId) => {
       // Keep strict Hub deployments usable after the 30-minute device session
       // expires.  The fallback request still handles older compatibility
       // deployments, but renewing here avoids sending a stale session at all.
@@ -543,9 +579,10 @@ async function open(opts) {
           if (fresh) identity.session = fresh;
         } catch (_) { /* fetchSelection will perform the bounded secret fallback */ }
       }
-      return modelConfig.fetchSelection(identity, name, 8000, global.fetch, false, 'pi', { app });
+      return modelConfig.fetchSelection(identity, name, 8000, global.fetch, false, 'pi', { app, providerId });
     },
-    persist: name => piSession.sessionManager.appendCustomEntry('soduwork.model.selection', { name }),
+    persist: (name, providerId) => piSession.sessionManager.appendCustomEntry('soduwork.model.selection',
+      { name, ...(String(providerId || '').trim() ? { providerId: String(providerId).trim() } : {}) }),
     changed: () => _emit({ kind: 'model-selection' }),
     async apply(next) {
       if (next.modality === 'image') {
@@ -570,13 +607,14 @@ async function open(opts) {
       return { ok: false, reason: '原本地模型已删除或不可用，请先选择一个当前可用模型后再发送' };
     }
     if (prep.model.localOnly && !force) return { ok: true };
-    if (!force && modelTicketExpiresAt > Date.now() + MODEL_TICKET_REFRESH_SKEW_MS) return { ok: true };
+    if (!force && modelTicketExpiresAt > Date.now() + MODEL_TICKET_REFRESH_SKEW_MS &&
+        !modelConfig.ticketRejected(identity, prep.model)) return { ok: true };
     if (modelTicketRefresh) return modelTicketRefresh;
     modelTicketRefresh = (async () => {
       // A queued task may use a different model from the composer's future
       // selection. Renew the model already applied to this turn, never swap it.
       const name = prep.model.localOnly ? prep.model.modelRef || modelSelection.view().activeName || ''
-        : prep.model.id || modelSelection.view().activeName || '';
+        : prep.model.selectionName || prep.model.id || modelSelection.view().activeName || '';
       if (prep.model.localOnly && !String(name).startsWith('local:')) {
         return { ok: false, reason: 'Local model reference is unavailable; select the local model again.' };
       }
@@ -586,9 +624,13 @@ async function open(opts) {
           if (fresh) identity.session = fresh;
         } catch (_) { /* the request helper can still use the compatibility bridge */ }
       }
-      const next = await modelConfig.fetchSelection(identity, name, 8000, global.fetch, true, 'pi', { app });
+      const next = await modelConfig.fetchSelection(identity, name, 8000, global.fetch, true, 'pi',
+        { app, providerId: prep.model.quotaProvider || '' });
       if (!next || !next.ok || !next.model) {
         return { ok: false, reason: (next && next.reason) || '模型对话凭据刷新失败，请重试',
+          retryable: !prep.model.localOnly && (['MODEL_CONFIG_TIMEOUT', 'MODEL_CONFIG_NETWORK_ERROR',
+            'HUB_PROXY_TICKET_REJECTED'].includes(next?.code) ||
+            Boolean(next?.status && require('./model-errors').describe({ status: next.status, code: next.code }).retryable)),
           ...require('../../core/token-quota').fields(next) };
       }
       if (next.model.modality === 'image') return { ok: true };
@@ -601,6 +643,9 @@ async function open(opts) {
       prep.model = next.model;
       if (handle) handle.model = next.model;
       rememberModelTicket(next.model);
+      if (!next.model.localOnly && (modelTicketExpiresAt <= Date.now() || modelConfig.ticketRejected(identity, next.model))) {
+        return { ok: false, retryable: true, reason: '模型对话凭证已失效，请重新获取后重试' };
+      }
       return { ok: true };
     })().catch(error => ({
       ok: false,
@@ -631,13 +676,13 @@ async function open(opts) {
         modelRuntime: runtime, cwd: effectiveCwd, agentDir: prep.agentDir,
         settingsManager: nextResources.settingsManager, resourceLoader: nextResources.resourceLoader,
         sessionManager: previous.session.sessionManager,
-        customTools: [bash,
+        customTools: [bash, ...imageTools(nextResources),
           require('./vision-read-tool').create(sdk, effectiveCwd, identity, () => prep.model)],
       }));
       try {
         require('../access-control/pi-tool-selection').restore(next.session, sdk,
           nextResources.settingsManager, effectiveCwd, previous.policy);
-        const nextAccess = require('../access-control/pi').install(next.session, previous.policy, effectiveCwd, accessChanged, { readScope });
+        const nextAccess = require('../access-control/pi').install(next.session, previous.policy, effectiveCwd, accessChanged, { readScope, grantStore, checkWorkspace });
         try {
           await initializeExtensions(next.session, nextResources);
           return { session: next.session, access: nextAccess };
@@ -658,7 +703,7 @@ async function open(opts) {
       (value, config) => require('./background-process').run(() =>
         liveAccess.run(() => options?.pluginRepair
           ? piSession.sendCustomMessage({ customType: 'soduwork.plugin.repair', display: false, content: value }, { triggerTurn: true })
-          : _rawPromptComplete(value, config)),
+          : _rawPromptComplete(value, config), options?.canResume),
         { desktopScope: desktopControlScope }), prompt, options)
       .finally(() => _openTiming('prompt-end', openStarted));
   };
@@ -697,9 +742,12 @@ async function open(opts) {
     const next = turnQueue.take();
     if (!next) return;
     modelRecovery.clear();
+    if (!goalVisible && !taskBinding.taskId && !next.options.controlled && !next.options.taskId && !next.options.internal)
+      next.preparingAt = Date.now();
     const completion = turnQueue.run(next, async () => {
       if (next.options.controlled) return next.options.controlled.execute(handle, next.text, next.attachments);
-      await modelSelection.applyForTurn(next.options.modelName);
+      await modelSelection.applyForTurn(next.options.modelName, next.options.modelProviderId);
+      next.preparingAt = 0;
       if (next.stopRequested) return { ok: true, cancelled: true, manualStop: true };
       if (next.options.summaryReceipt) return modelRecovery.summarize(state, next);
       next.messageFrom = piSession.messages?.length || 0;
@@ -774,7 +822,8 @@ async function open(opts) {
   // accepted the generation request.  A persistent attachment index prevents
   // repeated downloads every time the conversation is reopened.
   queueMicrotask(() => {
-    mediaArtifacts.recover(identity, handle.sessionId, effectiveCwd).then(({ files, errors }) => {
+    Promise.resolve().then(() => mediaArtifacts.recover(identity, handle.sessionId, state.outputRoot, undefined,
+      require('../conversation/delivery-workspace.cjs').fileGuard(effectiveCwd, opts.deliveryWorkspace))).then(({ files, errors }) => {
       if (closed) return;
       for (const file of files || []) {
         if (file.artifactId) materializedMedia.add(String(file.artifactId));

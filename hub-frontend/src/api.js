@@ -85,7 +85,8 @@ function responseError(res, data) {
   if (Array.isArray(detail)) detail = detail.map(validationMessage).filter(Boolean).join('；')
   else if (detail && typeof detail === 'object') detail = detail.message || ''
   if (typeof detail !== 'string' || /^\s*</.test(detail)) detail = ''
-  const code = res.headers.get('X-Error-Code') || ''
+  const bodyCode = data?.detail?.code
+  const code = res.headers.get('X-Error-Code') || (typeof bodyCode === 'string' ? bodyCode : '')
   if (code) detail = serverMessage({ key: code }, detail)
   const error = new Error(detail || tx("请求失败（HTTP {0}）", [res.status]))
   error.status = res.status
@@ -145,22 +146,30 @@ async function call(method, path, body, timeout = REQUEST_TIMEOUT) {
     body: body != null ? JSON.stringify(body) : undefined }, timeout)
 }
 
-async function upload(path, file) {
+async function upload(path, file, timeout = 90000) {
   const fd = new FormData(); fd.append('file', file)
-  return authenticatedData(path, { method: 'POST', body: fd }, 90000)
+  return authenticatedData(path, { method: 'POST', body: fd }, timeout)
 }
 
+
+function pluginUploadTimeout(files, minimum) {
+  // Allow for a 256 KiB/s upstream on media packages as well as server validation.
+  const bytes = Array.from(files || []).reduce((total, file) => total + (Number(file?.size) || 0), 0)
+  return Math.max(minimum, 60000 + Math.ceil(bytes / (256 * 1024)) * 1000)
+}
 
 async function uploadForm(path, form, timeout = 120000) {
   return authenticatedData(path, { method: 'POST', body: form }, timeout)
 }
-async function download(path, filename, timeout = 120000) {
+async function download(path, filename, timeout = 120000, revokeDelay = 1000) {
+  const generation = authGeneration
   const data = await authenticatedData(path, {}, timeout,
     response => response.ok ? response.blob() : responseData(response))
+  if (generation !== authGeneration) throw authenticationChanged()
   const url = URL.createObjectURL(data)
   const link = document.createElement('a')
   link.href = url; link.download = filename; document.body.appendChild(link); link.click(); link.remove()
-  setTimeout(() => URL.revokeObjectURL(url), 1000)
+  setTimeout(() => URL.revokeObjectURL(url), revokeDelay)
 }
 
 export const api = {
@@ -382,10 +391,10 @@ export const api = {
     Array.from(files || []).forEach((file) => form.append('files', file))
     form.append('rightsConfirmed', rightsConfirmed ? 'true' : 'false')
     form.append('sourceLabel', sourceLabel || '')
-    return uploadForm('/admin/plugins/bulk-import', form, 180000)
+    return uploadForm('/admin/plugins/bulk-import', form, pluginUploadTimeout(files, 180000))
   },
   pluginActivity: (id, limit = 40) => call('GET', '/admin/plugins/' + id + '/activity?limit=' + limit),
-  importPlugin: (file) => upload('/admin/plugins/import', file),
+  importPlugin: (file) => upload('/admin/plugins/import', file, pluginUploadTimeout([file], 90000)),
   downloadPluginStarter: () => download('/admin/plugins/starter', 'soduwork-workflow-starter.soduwork-plugin'),
   pluginPublishers: () => call('GET', '/admin/plugin-publishers'),
   pluginPublisherCandidate: (versionId) =>
@@ -453,17 +462,10 @@ export const api = {
     new URLSearchParams({ checksum, path, offset })),
   reviewSkillSubmission: (id, body) => call('POST',
     '/admin/capabilities/skill-submissions/' + encodeURIComponent(id) + '/review', body),
-  downloadSkillSubmission: async (id, checksum, path, name) => {
-    const { res, data } = await fetchSafe('/api/v1/admin/capabilities/skill-submissions/' +
-      encodeURIComponent(id) + '/download?' + new URLSearchParams({ checksum, path: path || '' }),
-      { headers: { Authorization: 'Bearer ' + token } }, 60000,
-      response => response.ok ? response.blob() : responseData(response))
-    if (!res.ok) throw responseError(res, data)
-    const url = URL.createObjectURL(data)
-    const link = document.createElement('a')
-    link.href = url; link.download = path ? path.split('/').pop() : name + '.skill'; link.click()
-    setTimeout(() => URL.revokeObjectURL(url), 30000)
-  },
+  downloadSkillSubmission: (id, checksum, path, name) => download(
+    '/admin/capabilities/skill-submissions/' + encodeURIComponent(id) + '/download?' +
+    new URLSearchParams({ checksum, path: path || '' }),
+    path ? path.split('/').pop() : name + '.skill', 60000, 30000),
   capabilityCatalog: () => call('GET', '/admin/capabilities'),
   previewCapabilityPolicy: (cfg) => call('POST', '/admin/capabilities/policy/preview', { cfg }),
   saveCapabilityPolicy: (cfg) => call('PUT', '/admin/capabilities', { cfg }),

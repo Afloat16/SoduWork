@@ -36,6 +36,15 @@ function installElectron({ installer = path.join(__dirname, '../node_modules/ele
 }
 
 if (require.main === module) {
+  // Electron prints only the outer fetch error. Observe the underlying request
+  // in this download child without changing how it fetches or handles failures.
+  require('node:diagnostics_channel').subscribe('undici:request:error', ({ request, error }) => {
+    const code = error.cause?.code || error.code;
+    if (typeof code !== 'string' || !/^[A-Z][A-Z0-9_]{1,63}$/.test(code)) return;
+    const target = URL.parse(request.origin);
+    const origin = target && ['http:', 'https:'].includes(target.protocol) ? ' ' + target.origin : '';
+    console.error(`[SoduWork Electron] Download request failed (${code}).${origin}`);
+  });
   try { installElectron(); }
   catch (error) { console.error(error.message); process.exitCode = 1; }
 }

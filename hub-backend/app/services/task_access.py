@@ -151,14 +151,22 @@ async def require_owned_task(session: AsyncSession, client: models.Client,
     return task
 
 
-async def publish_owner(session: AsyncSession, task: models.Task, event: dict) -> bool:
+async def prepare_owner_event(session: AsyncSession, task: models.Task, event: dict) -> tuple | None:
     """Do not deliver execution data to a subsequent login on the device."""
     client = await session.get(models.Client, task.owner_client_id,
                                populate_existing=True) if task.owner_client_id else None
-    if is_owner(task, client):
-        await hub.publish(client.id, event, user_id=task.owner_user_id or "")
-        return True
-    return False
+    if client is not None and is_owner(task, client):
+        return client.id, event, task.owner_user_id or ""
+    return None
+
+
+async def publish_owner(session: AsyncSession, task: models.Task, event: dict) -> bool:
+    delivery = await prepare_owner_event(session, task, event)
+    if delivery is None:
+        return False
+    client_id, payload, user_id = delivery
+    await hub.publish(client_id, payload, user_id=user_id)
+    return True
 
 
 async def reserve_task_write(session: AsyncSession, tid: str, owner_id: str) -> None:

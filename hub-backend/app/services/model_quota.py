@@ -106,7 +106,7 @@ async def revalidate_selection(session, conf):
     except device_auth.DeviceAuthError as exc:
         raise UpstreamError(exc.status, "", str(exc)) from exc
     await assert_ai_access(session, str(client.user_ref or ""))
-    fresh = await model_catalog.resolve(session, client, conf.get("model", ""),
+    fresh = await model_catalog.resolve(session, client, conf.get("selectionName") or conf.get("model", ""),
         conf.get("modality", "chat"), provider_id=conf.get("provider", ""))
     fresh["quotaScope"] = fresh.get("fundingScope", "platform")
     if not fresh or binding(fresh) != binding(conf):

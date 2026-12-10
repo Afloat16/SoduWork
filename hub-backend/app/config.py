@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     soduwork_env: str = "development"
     # auto: upgrade/adopt at startup (single-instance/dev); check: release job migrates first.
     db_migration_mode: str = "auto"
+    proxy_usage_shadow_enabled: bool = False
     # Enable before transcript migration; old peers then cannot refill Hub bodies.
     # Rolling upgrades keep legacy reads until every endpoint has acknowledged.
     soduwork_conversation_metadata_only: bool = False
@@ -68,9 +69,9 @@ class Settings(BaseSettings):
 
     # Bootstrap a superuser only when users is empty; later configuration changes do not update existing accounts.
     # Never retain known default passwords in source code or configuration defaults.
-    # Development generates an unset password; other environments require explicit credentials.
+    # Supply an explicit password before starting with an empty users table.
     admin_user: str = "admin"
-    admin_pass: str = ""
+    admin_pass: str = Field(default="", repr=False)
 
     # The HMAC signing secret controls token authenticity and must remain confidential.
     # Development generates an unset secret and persists it in .auth_secret.
@@ -78,7 +79,7 @@ class Settings(BaseSettings):
     auth_secret: str = ""
     token_ttl_hours: int = 168  # Seven days.
 
-    cors_origins: str = "*"
+    cors_origins: str | None = None
     offline_after_seconds: int = 30
     # IM ingress and its worker require an explicit deployment opt-in.
     im_enabled: bool = False
@@ -147,6 +148,7 @@ class Settings(BaseSettings):
     # Task attachment storage: MinIO or S3-compatible storage.
     # Use MinIO when minio_endpoint is set; otherwise use ignored local uploads/ storage for development.
     # Keep AK/SK credentials in .env, outside the database and repository.
+    artifact_staging_dir: str = ""
     minio_endpoint: str = ""          # For example, minio.example.com, without a URL scheme.
     minio_access_key: str = ""
     minio_secret_key: str = ""
@@ -155,7 +157,6 @@ class Settings(BaseSettings):
     attach_max_mb: int = 20           # Maximum size per file in MB.
     attach_owner_quota_bytes: int | None = Field(default=None, ge=0)
     attach_org_quota_bytes: int | None = Field(default=None, ge=0)
-    artifact_staging_dir: str = ""
     # Independent document-library storage.
     # local is the default; remote selects the first fully configured protocol; auto falls back to local when none is configured.
     # Existing files retain their recorded backend; all backends isolate object keys by user hash.
@@ -222,33 +223,26 @@ class Settings(BaseSettings):
         return "sqlite" in self.database_url.lower()
 
     @property
+    def is_production(self) -> bool:
+        return self.soduwork_env.strip().lower() in {"prod", "production", "customer"}
+
+    @property
     def cors_list(self) -> list[str]:
-        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+        if self.cors_origins is None:
+            if self.is_dev and not self.is_production:
+                return ["null", "http://localhost:5173", "http://127.0.0.1:5173"]
+            return []
+        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
 
     def resolve_secrets(self) -> None:
-        """Generate missing credentials only in development; other environments leave them unset
-        for validate_security to reject. Persist the first generated auth_secret in the ignored
-        .auth_secret file so restarts retain it. Generate an unset bootstrap admin password only
-        for initial account setup and report setup through the development log."""
-        production = self.soduwork_env.strip().lower() in {"prod", "production", "customer"}
-        if production:
-            return
-        if not self.auth_secret:
+        """Persist an unset development signing secret so restarts retain it."""
+        if not self.is_production and not self.auth_secret:
             self.auth_secret = _load_or_create_auth_secret()
             log.warning("AUTH_SECRET 未配置：已生成随机签名密钥并持久化到 .auth_secret（该文件已 gitignore，请勿提交或外发）")
-        if not self.admin_pass:
-            self.admin_pass = secrets.token_urlsafe(18)
-            password_file = _write_dev_admin_pass(self.admin_pass)
-            # Never log the complete bootstrap password because startup logs may be collected or forwarded.
-            log.warning(
-                "ADMIN_PASS 未配置：已为本次启动生成随机引导密码 %s****（仅 users 表为空时使用一次）；"
-                "完整口令已写入 %s —— 请尽快用它在管理端登录并改掉",
-                self.admin_pass[:4], password_file,
-            )
 
     def validate_security(self) -> None:
         """Reject missing or known default secrets and passwords outside development."""
-        production = self.soduwork_env.strip().lower() in {"prod", "production", "customer"}
+        production = self.is_production
         if self.is_dev and not production:
             return
         issues = []
@@ -258,7 +252,7 @@ class Settings(BaseSettings):
             issues.append("admin_pass 至少需要 16 个字符，请在 .env 设强随机密码")
         if len(self.auth_secret) < 32:
             issues.append("auth_secret 至少需要 32 个字符，请在 .env 设强随机签名密钥")
-        if production and self.cors_origins.strip() == "*":
+        if production and "*" in self.cors_list:
             issues.append("production forbids CORS_ORIGINS=*; configure explicit origins")
         if production and self.device_auth_compat:
             issues.append("production requires DEVICE_AUTH_COMPAT=false")
@@ -268,30 +262,6 @@ class Settings(BaseSettings):
             msg = "安全配置检查未通过（生产/测试环境禁止默认密钥）：\n  - " + "\n  - ".join(issues)
             log.error(msg)
             raise RuntimeError(msg)
-
-
-def _write_dev_admin_pass(value: str) -> str:
-    """Persist the development bootstrap password in the ignored .admin_pass file with mode 0600;
-    logs expose only a masked prefix.
-    """
-    path = Path(".admin_pass")
-    try:
-        fd, tmp = tempfile.mkstemp(dir=str(path.parent or "."), prefix=".admin_pass.", suffix=".tmp")
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(value + "\n")
-        try:
-            os.replace(tmp, path)
-        except OSError:
-            # Transparent encryption drivers may reject same-volume os.replace; fall back to copy and delete.
-            shutil.copyfile(tmp, path)
-            os.unlink(tmp)
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            pass
-    except OSError:
-        log.exception("无法写入 .admin_pass：引导口令只在本次启动日志里出现过一次")
-    return str(path)
 
 
 def _load_or_create_auth_secret() -> str:

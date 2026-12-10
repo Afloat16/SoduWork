@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <!--
+    If you are serving your web app in a path other than the root, change the
+    href value below to reflect the base path you are serving from.
+
+    The path provided below has to start and end with a slash "/" in order for
+    it to work correctly.
+
+    For more details:
+    * https://developer.mozilla.org/en-US/docs/Web/HTML/Element/base
+
+    This is a placeholder for base href that will be replaced by the value of
+    the `--base-href` argument provided to `flutter build`.
+  -->
+  <base href="$FLUTTER_BASE_HREF">
+
+  <meta charset="UTF-8">
+  <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta name="description" content="SoduWork enterprise mobile workspace">
+
+  <!-- iOS meta tags & icons -->
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="apple-mobile-web-app-title" content="SoduWork">
+  <link rel="apple-touch-icon" href="icons/soduwork-1024.png?v=20261024">
+
+  <!-- Favicon -->
+  <link rel="icon" type="image/png" href="favicon.png?v=20261024"/>
+
+  <title>SoduWork</title>
+  <link rel="manifest" href="manifest.json">
+  <style>
+    /* Flutter paints pressed states; Chrome must not tint the entire canvas. */
+    flutter-view { -webkit-tap-highlight-color: transparent; }
+    /* Safari checks the editor size on focus, sometimes before Flutter applies
+       the field's inline font. Preserve pinch zoom and larger text settings. */
+    @supports (-webkit-touch-callout: none) {
+      flutter-view .flt-text-editing { font-size: 16px; }
+    }
+    /* Modal semantics containers must not intercept embedded PC controls.
+       Interactive Flutter nodes keep their own hit targets and accessibility. */
+    flt-semantics:not([flt-tappable]):not([role]):has(flt-semantics[aria-owns]) {
+      pointer-events: none !important;
+    }
+    /* The startup surface is visible before Flutter restores its own theme. */
+    #app-start {
+      position: fixed;
+      inset: 0;
+      z-index: 2147483646;
+      display: grid;
+      place-content: center;
+      justify-items: center;
+      gap: 12px;
+      background: #fff;
+      color: #546078;
+      font: 16px system-ui, sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      html:not([data-start-appearance="light"]) #app-start {
+        background: #000;
+        color: #d1d9e3;
+      }
+    }
+    html[data-start-appearance="dark"] #app-start {
+      background: #000;
+      color: #d1d9e3;
+    }
+    #app-start strong { font-size: 21px; }
+    #app-start button {
+      padding: 8px 16px;
+      border: 0;
+      border-radius: 10px;
+      background: #335bd8;
+      color: #fff;
+      font: inherit;
+    }
+  </style>
+  <script>
+    try {
+      const mode = JSON.parse(localStorage.getItem('flutter.soduwork_mobile.appearance'));
+      const legacyDark = JSON.parse(localStorage.getItem('flutter.soduwork_mobile.dark_appearance'));
+      document.documentElement.dataset.startAppearance =
+        mode || (legacyDark === null ? 'system' : legacyDark ? 'dark' : 'light');
+      if (JSON.parse(localStorage.getItem('flutter.soduwork_mobile.language')) === 'english') {
+        document.documentElement.lang = 'en';
+      }
+    } catch (_) {
+      // System appearance still works when browser storage is unavailable.
+    }
+  </script>
+</head>
+<body>
+  <div id="app-start" role="status">
+    <strong>SoduWork</strong>
+    <span>正在打开工作台…</span>
+    <button type="button" hidden>重新载入</button>
+  </div>
+  <script>
+    (() => {
+      const panel = document.getElementById('app-start');
+      const label = panel.querySelector('span');
+      const retry = panel.querySelector('button');
+      const english = document.documentElement.lang === 'en';
+      if (english) {
+        label.textContent = 'Opening workspace…';
+        retry.textContent = 'Reload';
+      }
+      function offerRetry(text) {
+        label.textContent = text;
+        retry.hidden = false;
+      }
+      function onResourceError(event) {
+        const script = event.target;
+        if (script instanceof HTMLScriptElement && /flutter_bootstrap|main\.dart|canvaskit/.test(script.src)) {
+          offerRetry(english ? 'Startup resources could not load. Please retry.' : '启动资源未能载入，请重试。');
+        }
+      }
+      const timer = setTimeout(() => {
+        if (retry.hidden) {
+          offerRetry(english ? 'Startup is taking longer. You can wait or reload.' : '启动时间较长，可以继续等待或重试。');
+        }
+      }, 20000);
+      window.addEventListener('error', onResourceError, true);
+      window.addEventListener('flutter-first-frame', () => {
+        clearTimeout(timer);
+        window.removeEventListener('error', onResourceError, true);
+        panel.remove();
+      }, {once: true});
+      retry.addEventListener('click', () => location.reload());
+    })();
+  </script>
+  <!--
+    You can customize the "flutter_bootstrap.js" script.
+    This is useful to provide a custom configuration to the Flutter loader
+    or to give the user feedback during the initialization process.
+
+    For more details:
+    * https://docs.flutter.dev/platform-integration/web/initialization
+  -->
+  <script src="ios-keyboard.js"></script>
+  <script src="flutter_bootstrap.js" async></script>
+</body>
+</html>

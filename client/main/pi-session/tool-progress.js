@@ -38,6 +38,9 @@ function observe(state, event) {
     state.recent.add(result);
     if (state.recent.size > HISTORY_SIZE) state.recent.delete(state.recent.values().next().value);
   }
+  if (!event.isError && !event.result?.isError && event.state !== 'cancelled') return result || undefined;
 }
 function blocked(state) { return state.noProgress >= MAX_NO_PROGRESS; }
-module.exports = { create, observe, blocked, MAX_NO_PROGRESS };
+// Only live tool rows carry verified receipts. These keys never enter persisted snapshots.
+const receipts = new WeakMap();
+module.exports = { create, observe, blocked, MAX_NO_PROGRESS, receipts };

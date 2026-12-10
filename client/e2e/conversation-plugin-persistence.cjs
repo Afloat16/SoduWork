@@ -59,6 +59,7 @@ function installSend() {
   const source = read('main/pi-session/ipc.js');
   const code = source.slice(source.indexOf('  async function sendConversation('), source.indexOf("  ipcMain.handle('pi-session-send',"));
   const context = vm.createContext({ app, BrowserWindow, path, Promise, Date,
+    firstTurnTitle: require('../main/conversation/first-turn-title').create({ app }),
     _uiWindow: require('../main/pi-session/ui-window').create(),
     _cloudHandoff: { guard: () => false },
     require: require('node:module').createRequire(path.join(client, 'main/pi-session/ipc.js')),
@@ -104,9 +105,12 @@ app.whenReady().then(async () => {
   win.webContents.on('console-message', event => { if (event.level === 'error') errors.push(event.message); });
   installSend();
   ipcMain.handle('pi-session-open', () => ({ ok: true, ref: handle.ref, sessionId: handle.sessionId, adapterId: 'pi',
-    cwd: fixture.cwd, model: { label: 'Local regression model' }, snapshot: handle.uiSnapshot() }));
+    cwd: fixture.cwd, model: { id: 'fixture-model', label: 'Local regression model' }, snapshot: handle.uiSnapshot() }));
   ipcMain.handle('pi-session-snapshot', () => ({ ok: true, snapshot: handle.uiSnapshot() }));
-  for (const [channel, value] of Object.entries({ 'pi-session-history': { ok: true, chats: [] }, 'pi-session-outputs': { ok: true, items: [] },
+  for (const [channel, value] of Object.entries({ 'pi-session-open-application': { ok: true, handled: false },
+    'pi-session-runtimes': { ok: true, runtimes: [{ id: 'pi', displayName: 'Pi', modelMode: 'managed' }] },
+    'access-preferences-get': { ok: true, mode: 'standard', revision: 0 },
+    'pi-session-history': { ok: true, chats: [] }, 'pi-session-outputs': { ok: true, items: [] },
     'pi-session-release': { ok: true }, 'pi-session-runtime-models': { ok: true, items: [] },
     'work-preview-hide': { ok: true }, 'work-preview-destroy': { ok: true },
     'work-preview-reset-embedded': { ok: true } })) ipcMain.handle(channel, () => value);
@@ -123,7 +127,8 @@ app.whenReady().then(async () => {
   for (const file of ['core/i18n-dom.js', 'core/i18n.js', 'components/panels/compose-candidate-navigation.js',
     'components/panels/chat-plugin-mention-model.js', 'components/panels/chat-plugin-mention.js']) await js(read(file) + '\nvoid 0;');
   for (const script of scripts) await js(script + '\nvoid 0;');
-  await js(`SoduWorkAPI.pluginCatalog=async()=>({items:[{pluginId:'meeting-fixture',key:'meeting-fixture',name:'会议查询 · 回归验证',personal:true,enabled:true,
+  await js(`SoduWorkAPI.myModels=async()=>({usable:[{name:'fixture-model',id:'fixture-model',label:'Local regression model'}]});
+    SoduWorkAPI.pluginCatalog=async()=>({items:[{pluginId:'meeting-fixture',key:'meeting-fixture',name:'会议查询 · 回归验证',personal:true,enabled:true,
     inputs:[{key:'format',label:'Format',type:'text',default:'qa-format-marker'}]}]});void 0;`);
   ready = true;
   stage('Open conversation');
@@ -152,6 +157,8 @@ app.whenReady().then(async () => {
   await js(`NativeChat.reset();NativeChat.enter('',${JSON.stringify(handle.sessionId)},{adapterId:'pi'});`);
   await until(() => js("document.querySelector('#nchatList')?.textContent.includes('已查询到 2 场会议')"), 'reopened history');
   await until(() => js('NativeChat.hasSession()'), 'reopened session ready');
+  assert.equal(await js("document.querySelector('.nmsg.user .nmessage-plugin-label')?.textContent"), '会议查询 · 回归验证',
+    'the original user message keeps its selected plugin after reopening');
   assert.equal(await js("document.querySelectorAll('.nplugin-chip').length"), 0, 'reopening must not repopulate composer');
   await send('重新打开后再次查询', 3);
   assert.deepEqual(executions, ['1', '2', '3']); assert.equal(grants.size, 0);

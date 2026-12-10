@@ -6,9 +6,9 @@ explicit migration support. Forward streaming and non-streaming responses with u
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
-import inspect
 import re
 import time
 from urllib.parse import quote
@@ -16,25 +16,26 @@ from urllib.parse import quote
 import anyio
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from starlette.background import BackgroundTask
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.background import BackgroundTask
 
-from ..db import get_session
 from ..config import get_settings
+from ..db import get_session
 from ..deps import current_ai_client, current_model_client, enforce_client_quota
 from ..models import Client
 from ..services import (
     device_auth,
     local_context_policy,
+    model_capabilities,
     model_catalog,
+    model_errors,
     model_runtime,
     model_transport,
-    model_errors,
     multimodal_proxy,
-    vision_router,
-    model_capabilities,
     runtime_telemetry,
+    vision_router,
 )
+from ..services.proxy_usage_shadow import ProxyObservation
 
 log = logging.getLogger("uvicorn.error")
 
@@ -49,8 +50,15 @@ async def _resolve_catalog(session, client, model_name="", modality="chat", *, a
     ticket_provider = getattr(client, "_proxy_provider_id", "") if modality == "chat" else ""
     if ticket_provider and available is not None:
         available = [row for row in available if row.get("providerId") == ticket_provider]
-        if not available or (model_name and not any(row["name"] == model_name for row in available)):
+        ticket_choice = getattr(client, "_proxy_selection_name", "")
+        if ticket_choice:
+            # SDKs send the upstream model name. The ticket remembers which
+            # configuration of that same service/model the user authorized.
+            available = [row for row in available if row.get("selectionName") == ticket_choice]
+        if not available or (model_name and not any(model_catalog.match_choice(row, model_name) for row in available)):
             raise HTTPException(409, "模型凭据已变化，请重新选择模型后继续")
+        if ticket_choice:
+            model_name = ticket_choice
     resolver = model_catalog.resolve
     try:
         parameters = inspect.signature(resolver).parameters.values()
@@ -122,7 +130,7 @@ def _upstream_message(status: int, detail: str, *, responses: bool = False) -> s
     if status in (502, 503, 504):
         return f"模型服务暂时不可用（HTTP {status}），上游连接超时或被重置，请稍后重试"
     if status == 429:
-        return "模型服务当前繁忙或额度受限，请稍后重试"
+        return "模型服务当前繁忙或额度受限（HTTP 429），请稍后重试"
     hint = {
         401: "密钥不对或已过期",
         403: "模型请求被拒绝",
@@ -169,7 +177,7 @@ def _err(status: int, msg: str, upstream: str = "") -> JSONResponse:
     return JSONResponse(status_code=status, content=body)
 
 
-async def _stream_upstream_response(resp, outcome=None):
+async def _stream_upstream_response(resp, outcome=None, observation=None):
     """Forward bytes unchanged; never pretend a truncated stream completed."""
     iterator = resp.chunks().__aiter__()
     pending = None
@@ -187,6 +195,8 @@ async def _stream_upstream_response(resp, outcome=None):
                 break
             pending = None
             if chunk:
+                if observation is not None:
+                    observation.feed(chunk)
                 tail = (tail + chunk)[-4:]
                 # Never insert a comment into a partially transmitted SSE event.
                 boundary = tail.endswith(b"\n\n") or tail.endswith(b"\r\n\r\n")
@@ -300,7 +310,7 @@ def _fmt_observation(obs: dict) -> str:
                     for key in ("prompt", "completion", "total", "cached", "reasoning"))
 
 
-def _usage_passthrough(raw: bytes, *, model: str, provider: str, mode: str) -> bytes:
+def _usage_passthrough(raw: bytes, *, model: str, provider: str, mode: str, observation=None) -> bytes:
     """Normalize supported token-detail aliases, preserving unknown values.
 
     Do not synthesize zero counts when the upstream does not report details.
@@ -311,9 +321,13 @@ def _usage_passthrough(raw: bytes, *, model: str, provider: str, mode: str) -> b
     except Exception:  # noqa: BLE001  Preserve non-JSON upstream responses, including error pages.
         return raw
     if not isinstance(obj, dict) or not isinstance(obj.get("usage"), dict):
+        if observation is not None:
+            observation.observe(obj)
         return raw
     usage = obj["usage"]
     fixed = _standardize_usage_object(usage)
+    if observation is not None:
+        observation.observe({**obj, "usage": fixed if fixed is not None else usage})
     if fixed is not None:
         obj["usage"] = fixed
         usage = fixed
@@ -334,7 +348,7 @@ class _OwnedStreamingResponse(StreamingResponse):
             await self.body_iterator.aclose()
 
 
-async def _open_then_stream(request: Request, open_call, *, responses: bool = False) -> StreamingResponse:
+async def _open_then_stream(request: Request, open_call, *, responses: bool = False, observation=None) -> StreamingResponse:
     """Emit SSE heartbeats while opening upstream, then forward its body unchanged. Disconnects
     cancel opening; cleanup releases sockets and capacity leases idempotently. Opening failures
     become in-stream errors under HTTP 200. Record opening timings in logs because
@@ -362,7 +376,7 @@ async def _open_then_stream(request: Request, open_call, *, responses: bool = Fa
                 opened.timing["mode"] = "stream"
             log.info("[ai-proxy] upstream open ok openMs=%.1f",
                      (time.perf_counter() - started) * 1000)
-            upstream = _stream_upstream_response(opened, holder)
+            upstream = _stream_upstream_response(opened, holder, observation)
             async for chunk in upstream:
                 yield chunk
             completed = True
@@ -421,6 +435,11 @@ async def _open_then_stream(request: Request, open_call, *, responses: bool = Fa
                     except asyncio.CancelledError:
                         cancelled = True
             cleanup.result()
+            if observation is not None:
+                if completed:
+                    holder["observationOutcome"] = outcome
+                else:
+                    await observation.save(outcome)
             if cancelled:
                 raise asyncio.CancelledError
 
@@ -428,12 +447,20 @@ async def _open_then_stream(request: Request, open_call, *, responses: bool = Fa
         resp = holder.get("resp")
         if resp is not None:
             await resp.aclose()
+        if observation is not None and "observationOutcome" in holder:
+            await observation.save(holder.pop("observationOutcome"))
 
     return _OwnedStreamingResponse(gen(), media_type="text/event-stream",
                              background=BackgroundTask(_bg),
                              headers={"Cache-Control": "no-cache",
                                       "X-Accel-Buffering": "no",       # Disable nginx buffering.
                                       "Connection": "keep-alive"})
+
+
+def _observed_response(response, observation, outcome):
+    if observation is not None:
+        response.background = BackgroundTask(observation.save, outcome)
+    return response
 
 
 def _proxy_error(exc, *, responses=False):
@@ -529,6 +556,7 @@ def _protocol_guidance(conf):
 async def proxy_config(
     model: str = "",
     agent: str = "pi",
+    provider: str = "",
     ignore_preference: bool = False,
     client: Client = Depends(current_model_client),
     session: AsyncSession = Depends(get_session),
@@ -548,10 +576,18 @@ async def proxy_config(
                 "reason": "此底座不使用企业模型配置，请检查执行底座"}
     # Match controlled dispatch: explicit choice > Agent preference > company
     # default. A removed preference is an actionable error, never a silent swap.
+    # The picker's explicit provider must be read from the request parameter
+    # BEFORE agent_choice: an explicit model override resets the stored
+    # preference's provider, so reading it afterwards always yields "".
+    requested_provider = str(provider or "").strip()
     want, provider = model_catalog.agent_choice(client, cli, model)
+    # Explicit provider from the picker disambiguates same-named models across
+    # providers (the billing account follows this id, not the bare name).
+    if requested_provider and str(model or "").strip():
+        want, provider = str(model).strip(), requested_provider
     # History recovery may discard an obsolete name-only preference. A provider
     # selection also identifies the account being billed and must survive recovery.
-    if custom_acp or (ignore_preference and not provider):
+    if (custom_acp and not requested_provider) or (ignore_preference and not provider):
         want, provider = str(model or "").strip(), ""
     # Signed proxy tickets and usage receipts bind funding to this exact runtime.
     client._proxy_quota_runtime = cli
@@ -559,7 +595,7 @@ async def proxy_config(
     pinned_error = {"providerPinned": True} if provider else {}
     if provider:
         usable = [row for row in usable if row.get("providerId") == provider]
-    if want and not any(item["name"] == want for item in usable):
+    if want and not any(model_catalog.match_choice(item, want) for item in usable):
         return {"ok": False, "path": PROXY_PATH, **pinned_error,
                 "reason": f"你选择的模型「{want}」现在不可用，请重新选择"}
     conf = await _resolve_catalog(session, client, want, available=usable)
@@ -570,12 +606,16 @@ async def proxy_config(
         return {"ok": False, "path": PROXY_PATH, "code": "unsupported_model_protocol",
                 **pinned_error, "protocol": conf.get("kind"), "supportedProtocols": ["openai-compat"],
                 "reason": _protocol_guidance(conf)}
-    hit = next((m for m in usable if m["name"] == conf["model"]), {})
+    selected = conf.get("selectionName") or conf["model"]
+    hit = next((m for m in usable if model_catalog.match_choice(m, selected)
+                and m.get("providerId") == conf.get("provider")), {})
     image_models = await model_catalog.usable(session, client, "image")
     video_models = await model_catalog.usable(session, client, "video")
     from ..services import model_quota
     proxy_key, expires_in = device_auth.issue_proxy_ticket(client, quota_runtime=cli,
-        quota_binding=model_quota.binding(conf), provider_id=provider)
+        quota_binding=model_quota.binding(conf),
+        provider_id=provider or (conf["provider"] if conf.get("selectionName") else ""),
+        selection_name=conf.get("selectionName", ""))
     mcp_key, mcp_expires_in = device_auth.issue_mcp_ticket(client)
     image_routing = model_catalog.normalize_image_routing(conf.get("imageRouting"))
     # Catalog values may come from an administrator-edited JSON payload. Keep
@@ -612,6 +652,7 @@ async def proxy_config(
             "key": proxy_key, "expiresIn": expires_in,
             "mcpKey": mcp_key, "mcpExpiresIn": mcp_expires_in,
             "model": conf["model"],
+            **({"selectionName": conf["selectionName"]} if conf.get("selectionName") else {}),
             "providerKey": conf.get("provider") or "",
             # Native pixels stay with the selected, declared-capable model.
             # A non-native route needs a separately configured optional adapter.
@@ -857,27 +898,29 @@ async def chat_completions(
         finally:
             await _release_catalog_connection(session)
 
+    observation = ProxyObservation.start(client, conf, "chat")
     await _release_catalog_connection(session)
     if stream:
         # Send SSE heartbeats while awaiting upstream headers; see _open_then_stream.
         return await _open_then_stream(request, lambda: model_transport.until_disconnect(
-            request, multimodal_proxy.open_request(conf, "/chat/completions", payload, _observe)))
+            request, multimodal_proxy.open_request(conf, "/chat/completions", payload, _observe)),
+            observation=observation)
 
     try:
         resp = await model_transport.until_disconnect(request,
             multimodal_proxy.open_request(conf, "/chat/completions", payload, _observe))
     except model_errors.UpstreamError as e:
-        return _proxy_error(e)
+        return _observed_response(_proxy_error(e), observation, "failed")
     if getattr(resp, "timing", None):
         request.state.model_timing = resp.timing
         resp.timing["mode"] = "complete"
     try:
         raw = await model_transport.until_disconnect(request, resp.read())
         raw = _usage_passthrough(raw, model=conf["model"],
-                                 provider=conf.get("provider") or "", mode="complete")
-        return Response(content=raw, media_type="application/json")
+                                 provider=conf.get("provider") or "", mode="complete", observation=observation)
+        return _observed_response(Response(content=raw, media_type="application/json"), observation, "completed")
     except model_errors.UpstreamError as exc:
-        return _proxy_error(exc)
+        return _observed_response(_proxy_error(exc), observation, "failed")
 
 
 @router.post("/v1/responses")
@@ -921,25 +964,26 @@ async def responses(
     stream = bool(body.get("stream"))
     log.info("[ai-proxy:responses] %s → %s（%s，%s）", client.id, conf["model"],
              conf.get("provider") or "", "流式" if stream else "整包")
+    observation = ProxyObservation.start(client, conf, "responses")
     await _release_catalog_connection(session)
     if stream:
         # Keep ingress active with SSE heartbeats during long upstream prefill.
         return await _open_then_stream(request, lambda: model_transport.until_disconnect(
             request, multimodal_proxy.open_request(conf, "/responses", payload, _observe)),
-            responses=True)
+            responses=True, observation=observation)
 
     try:
         resp = await model_transport.until_disconnect(request,
             multimodal_proxy.open_request(conf, "/responses", payload, _observe))
     except model_errors.UpstreamError as exc:
-        return _proxy_error(exc, responses=True)
+        return _observed_response(_proxy_error(exc, responses=True), observation, "failed")
     if getattr(resp, "timing", None):
         request.state.model_timing = resp.timing
         resp.timing["mode"] = "complete"
     try:
         raw = await model_transport.until_disconnect(request, resp.read())
         raw = _usage_passthrough(raw, model=conf["model"],
-                                 provider=conf.get("provider") or "", mode="responses")
-        return Response(content=raw, media_type="application/json")
+                                 provider=conf.get("provider") or "", mode="responses", observation=observation)
+        return _observed_response(Response(content=raw, media_type="application/json"), observation, "completed")
     except model_errors.UpstreamError as exc:
-        return _proxy_error(exc)
+        return _observed_response(_proxy_error(exc), observation, "failed")

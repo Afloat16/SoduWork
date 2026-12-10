@@ -2,21 +2,90 @@ name: Source checks
 
 on:
   push:
-    branches-ignore: ['release/**']
     tags-ignore: ['**']
   pull_request:
+  merge_group:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      reuse_source:
+        type: boolean
+        default: false
+      source_commit:
+        description: Validated source revision supplied by the calling workflow
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
 concurrency:
-  group: source-${{ github.workflow }}-${{ github.ref }}
+  group: source-${{ github.workflow }}-${{ inputs.source_commit && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    outputs:
+      mode: ${{ steps.route.outputs.mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: route
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REUSE_SOURCE: ${{ inputs.reuse_source }}
+          REQUESTED_SHA: ${{ inputs.source_commit }}
+          PUBLIC_RELEASE_REPOSITORY: ${{ vars.PUBLIC_RELEASE_REPOSITORY }}
+          PROTECTED: ${{ github.ref_protected }}
+        run: python3 tools/github/check_plan.py
+
+  overlaps:
+    if: github.event_name == 'pull_request' && github.event.action == 'opened'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      pull-requests: read
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Report overlapping pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/github/check_plan.py --overlaps
+
+  docs:
+    needs: plan
+    if: needs.plan.outputs.mode == 'docs'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          node tools/check-docs.cjs
+          node tools/check-public-source.cjs
+          node tools/check-third-party.cjs
+          node tools/check-repository-layout.cjs
+
+  scan:
+    needs: plan
+    if: needs.plan.outputs.mode != 'pr' && (github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'merge_group')
+    uses: ./.github/workflows/security.yml
+
   startup:
+    needs: plan
+    if: needs.plan.outputs.mode == 'full'
     name: Source HTTP startup (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -29,6 +98,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.source_commit }}
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -61,6 +131,9 @@ jobs:
           node tools/check-docs.cjs
           node --test tools/source-manifest.test.cjs tools/check-docs.test.cjs tools/check-source-provenance.test.cjs tools/ci/test-release-transfer.cjs client/tests/repository-layout.test.cjs
           python -m unittest discover -s tools/github -p 'test_*.py'
+      - name: Check client promotion contracts
+        if: inputs.source_commit == '' || inputs.source_commit == github.sha
+        run: node --test tools/github/test-promotion.cjs
       - name: Verify isolated HTTP startup, persistence, and shutdown
         if: runner.os != 'Windows'
         run: python tools/dev/verify_local_start.py
@@ -91,6 +164,8 @@ jobs:
           fi
 
   javascript-quality:
+    needs: plan
+    if: needs.plan.outputs.mode == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -99,25 +174,31 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.source_commit }}
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
-          package-manager-cache: false
+          cache: npm
+          cache-dependency-path: tools/js-quality/package-lock.json
       - run: npm ci --ignore-scripts
       - run: npm run lint
 
   frontend:
+    needs: plan
+    if: needs.plan.outputs.mode == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.source_commit }}
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
-          package-manager-cache: false
+          cache: npm
+          cache-dependency-path: hub-frontend/package-lock.json
       - run: npm ci
         working-directory: hub-frontend
       - run: npm run build
@@ -126,15 +207,21 @@ jobs:
         working-directory: hub-frontend
 
   client:
+    needs: plan
+    if: needs.plan.outputs.mode == 'full'
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-22.04, windows-2022]
+        suite: [e2e, '1/2', '2/2']
+        include:
+          - {os: macos-26, suite: e2e}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.source_commit }}
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -142,8 +229,15 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
-          package-manager-cache: false
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+      - name: Prepare image validator for macOS drawing tests
+        if: runner.os == 'macOS'
+        run: |
+          python -m venv hub-backend/.venv
+          hub-backend/.venv/bin/python -m pip install -r hub-backend/requirements-image.txt
       - name: Prepare backend interpreter used by client contracts
+        if: runner.os != 'macOS'
         shell: bash
         run: |
           python -m venv hub-backend/.venv
@@ -153,22 +247,28 @@ jobs:
             hub-backend/.venv/bin/python -m pip install -r hub-backend/requirements-test.txt
             sudo apt-get update
             sudo apt-get install -y xvfb xauth libgtk-3-0 libnss3 libasound2 ripgrep
+            rg --version
           fi
-      - name: Install ripgrep for Windows client tests
+      - name: Prepare ripgrep for Windows client tests
         if: runner.os == 'Windows'
-        shell: bash
-        working-directory: ${{ runner.temp }}
+        shell: pwsh
         run: |
-          version=15.2.0
-          package="ripgrep-$version-x86_64-pc-windows-msvc"
-          curl --fail --location --retry 3 --output "$package.zip" \
-            "https://github.com/BurntSushi/ripgrep/releases/download/$version/$package.zip"
-          echo "71b2fef860abe467217a538ff31de02f5258807c0129f771846f87bd029aafc5  $package.zip" | sha256sum --check
-          python -m zipfile -e "$package.zip" .
-          cygpath -aw "$package" >> "$GITHUB_PATH"
-      - name: Verify ripgrep is on the client test PATH
-        run: rg --version
+          if (Get-Command rg -ErrorAction SilentlyContinue) {
+            rg --version
+            exit $LASTEXITCODE
+          }
+          $package = 'ripgrep-16.0.0-x86_64-pc-windows-msvc'
+          $archive = Join-Path $env:RUNNER_TEMP "$package.zip"
+          Invoke-WebRequest "https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/$package.zip" -OutFile $archive -MaximumRetryCount 3
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne 'f418ae83e63046a94a7b5f3a44bf3a169f66e689164856ecee02547131c73931') {
+            throw 'The ripgrep archive SHA-256 does not match the pinned release.'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
+          $bin = Join-Path $env:RUNNER_TEMP $package
+          Add-Content $env:GITHUB_PATH $bin
+          & (Join-Path $bin 'rg.exe') --version
       - name: Verify local attachment storage and live Hub upgrades
+        if: runner.os != 'macOS' && matrix.suite == 'e2e'
         shell: bash
         working-directory: hub-backend
         run: |
@@ -178,20 +278,48 @@ jobs:
           "$python" -m unittest -v test_cloud_conversations.CloudConversationTests.test_concurrent_submissions_keep_one_input_object
           "$python" -m unittest -v test_requirement_maintenance
           "$python" tests/local_storage_upgrade_http.py
-      - run: npm ci
-        working-directory: client
-      - run: xvfb-run -a npm test
-        if: runner.os == 'Linux'
-        working-directory: client
-      - run: npm test
-        if: runner.os == 'Windows'
-        working-directory: client
       - name: Verify library storage under long Windows data directories
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && matrix.suite == 'e2e'
         run: .venv/Scripts/python.exe -m unittest -v test_library_storage_long_paths
         working-directory: hub-backend
+      - run: npm ci
+        working-directory: client
+      - name: Verify conversation switching, active-turn steering and delivery previews
+        if: matrix.suite == 'e2e'
+        shell: bash
+        working-directory: client
+        run: |
+          launcher=()
+          if [ "$RUNNER_OS" = "Linux" ]; then launcher=(xvfb-run -a); fi
+          "${launcher[@]}" node e2e/output-reopen.cjs
+          "${launcher[@]}" node e2e/chat-generated-files-lifecycle.cjs --scenario media-declarations
+          "${launcher[@]}" node e2e/legacy-runner-plugin-history.cjs
+          "${launcher[@]}" node e2e/cloud-delivery-preview.cjs
+          "${launcher[@]}" node e2e/new-chat-consent.cjs ../outputs/new-chat-consent --disable-gpu
+          "${launcher[@]}" node e2e/home-compose-single-model.cjs "$GITHUB_WORKSPACE/outputs/home-compose-single-model"
+          "${launcher[@]}" node e2e/queue-send-now.cjs
+      - run: xvfb-run -a npm test
+        if: runner.os == 'Linux' && matrix.suite != 'e2e'
+        env:
+          SODUWORK_TEST_SHARD: ${{ matrix.suite }}
+        working-directory: client
+      - run: npm test
+        if: runner.os == 'Windows' && matrix.suite != 'e2e'
+        env:
+          SODUWORK_TEST_SHARD: ${{ matrix.suite }}
+        working-directory: client
+      - name: Verify drawing delivery and conversation preview on macOS
+        if: runner.os == 'macOS'
+        working-directory: client
+        run: |
+          node --test tests/pi-drawing-delivery.test.cjs tests/chat-image-generation.test.cjs tests/reasoning-output-recovery.test.cjs
+          node e2e/delivery-finalization.cjs
+          node e2e/website-delivery-preview.cjs
+          node e2e/first-send-workspace.cjs
 
   runner-compatibility:
+    needs: plan
+    if: needs.plan.outputs.mode == 'full'
     name: Runner TLS and process cleanup (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -204,6 +332,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.source_commit }}
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -240,13 +369,19 @@ jobs:
           retention-days: 14
 
   backend:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    needs: plan
+    if: needs.plan.outputs.mode == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.source_commit }}
           persist-credentials: false
-          # The PR merge commit's first parent is the base used by the lint comparison.
           fetch-depth: 2
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -257,27 +392,32 @@ jobs:
           package-manager-cache: false
       - run: python -m pip install -r hub-backend/requirements-test.txt
       - name: Lint the Hub application
+        if: matrix.shard == 1
         run: python -m ruff check app
         working-directory: hub-backend
       - name: Check for new lint violations in the pull request
-        if: github.event_name == 'pull_request'
+        if: matrix.shard == 1 && github.event_name == 'pull_request'
         run: python scripts/check_changed_lint.py HEAD^1
         working-directory: hub-backend
       - name: Report Hub type errors
+        if: matrix.shard == 1
         continue-on-error: true
         run: python -m mypy app
         working-directory: hub-backend
       - name: Check for new Hub type errors
-        if: github.event_name == 'pull_request'
+        if: matrix.shard == 1 && github.event_name == 'pull_request'
         run: python -m scripts.check_changed_types HEAD^1
         working-directory: hub-backend
-      - run: python quality_gate.py --profile release --scope backend
+      - run: python quality_gate.py --profile release --scope backend --shard-index ${{ matrix.shard }} --shard-count 2
         working-directory: hub-backend
       - name: Verify every Runner dialogue profile through real fixture subprocesses
+        if: matrix.shard == 1
         run: python -m unittest -v test_runner_dialogue
         working-directory: hub-backend
 
   postgres:
+    needs: plan
+    if: needs.plan.outputs.mode == 'full'
     name: PostgreSQL migration, backup and restore
     runs-on: ubuntu-22.04
     timeout-minutes: 20
@@ -296,6 +436,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.source_commit }}
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -315,3 +456,63 @@ jobs:
       - run: python tools/github/postgres.py
         env:
           DATABASE_URL: postgresql+asyncpg://soduwork:soduwork-ci-only@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/soduwork_ci
+
+
+  backend-required:
+    name: backend
+    needs: [plan, backend]
+    if: always() && needs.plan.outputs.mode == 'full'
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.backend.result }}" = success
+
+  client-required:
+    name: client (${{ matrix.os }})
+    needs: [plan, client]
+    if: always() && needs.plan.outputs.mode == 'full'
+    strategy:
+      matrix:
+        os: [ubuntu-22.04, windows-2022]
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.client.result }}" = success
+
+  source-secrets:
+    needs: [plan, scan]
+    if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.scan.result }}" = success
+
+  full:
+    name: Full source checks
+    needs: [plan, startup, javascript-quality, frontend, client, runner-compatibility, backend, postgres]
+    if: always() && needs.plan.outputs.mode == 'full'
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: python3 -c "import json, os; assert all(j['result'] == 'success' for j in json.loads(os.environ['RESULTS']).values())"
+
+  verdict:
+    name: ${{ github.event_name == 'push' && 'Push checks verdict' || 'Source checks verdict' }}
+    needs: [plan, scan, docs, full]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          MODE: ${{ needs.plan.outputs.mode }}
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          jobs = json.loads(os.environ['RESULTS'])
+          required = ['plan']
+          mode = os.environ['MODE']
+          assert mode in ('pr', 'docs', 'full', 'verified')
+          if mode in ('docs', 'full'):
+              required.append(mode)
+              if os.environ['GITHUB_EVENT_NAME'] in ('push', 'pull_request', 'merge_group'):
+                  required.append('scan')
+          assert all(jobs[k]['result'] == 'success' for k in required)
+          PY

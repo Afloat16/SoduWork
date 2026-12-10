@@ -176,10 +176,40 @@ function turnEndBlock() {
     return [];
   }`;
 }
-function fixtureSource(version) {
+// Complete native tool-admission method from the same Apache-2.0 bundles.
+function toolCallBlock(version, plugin = false) {
+  let block = `  onToolCall(data) {
+    const callId = asString(data["callId"]);
+    const name5 = asString(data["name"]) ?? "tool";
+    if (callId === void 0) return [];
+    const rawArguments = typeof data["arguments"] === "string" ? data["arguments"] : "{}";
+    const facts = this.toolCallFacts(name5, rawArguments);
+    const current = this.toolCalls.get(callId);
+    const state = { callId, name: name5, arguments: rawArguments, facts, status: "in_progress" };
+    this.toolCalls.set(callId, state);
+    if (current === void 0) return [this.toolCallCreated(state)];
+    if (current.status === "in_progress" && current.arguments === rawArguments && current.name === name5) return [];
+    return [{
+      sessionUpdate: "tool_call_update",
+      toolCallId: callId,
+      title: facts.title,
+      name: name5,
+      kind: facts.kind,
+      status: "in_progress",
+      rawInput: facts.rawInput,
+      locations: facts.locations,
+      ...facts.diffs.length > 0 ? { content: diffContents(facts.diffs) } : {}
+    }];
+  }`;
+  if (version === '0.4.40') block = block.replace('      locations: facts.locations,\n      ...facts.diffs.length > 0 ? { content: diffContents(facts.diffs) } : {}', '      locations: facts.locations');
+  return plugin ? block.replaceAll('name5', 'name6') : block;
+}
+function fixtureSource(version, plugin = false) {
   return [
+    'const asString = value => typeof value === "string" ? value : undefined;',
     'export class Projection {',
     turnEndBlock(),
+    toolCallBlock(version, plugin),
     '}',
     'const internalError = detail => new Error(detail);',
     'const errorChain2 = error => error?.message || String(error);',
@@ -277,6 +307,8 @@ test('DSH source transform fails closed for unknown versions and changed or dupl
     assert.throws(() => transformBridgeSource('export const unrelated = true;', version));
     assert.throws(() => transformBridgeSource(source.replace('this.toolCalls.clear()', 'this.toolCalls.changedClear()'), version));
     assert.throws(() => transformBridgeSource(source + '\n' + turnEndBlock(), version));
+    assert.throws(() => transformBridgeSource(source.replace('status: "in_progress"', 'status: "pending"'), version));
+    assert.throws(() => transformBridgeSource(source + '\n' + toolCallBlock(version), version));
   }
 });
 
@@ -326,7 +358,7 @@ test('DSH Node preload patches all three packaged bridges and preserves unrelate
     { env, cwd: temporary, encoding: 'utf8', timeout: 5000, windowsHide: true });
   for (const version of ['0.4.40', '0.4.41']) {
     await fs.writeFile(path.join(adapter, 'package.json'), JSON.stringify({ name: '@openma/deepseek-harness-acp', type: 'module', version }));
-    await Promise.all(['bridge.js', 'server.js', 'plugin.js'].map(name => fs.writeFile(path.join(adapter, 'dist', name), fixtureSource(version))));
+    await Promise.all(['bridge.js', 'server.js', 'plugin.js'].map(name => fs.writeFile(path.join(adapter, 'dist', name), fixtureSource(version, name === 'plugin.js'))));
     const result = run();
     assert.equal(result.error, undefined);
     assert.equal(result.status, 0, result.stderr);
@@ -354,9 +386,9 @@ for (const version of ['0.4.40', '0.4.41']) {
         streamedToolOutput: new Map([['completed', 'result']]),
         toolResultValues: new Map([['completed', {}]])
       });
-      assert.deepEqual(projection.onTurnEnd({ turn: 3, reason }), reason?.kind === 'max-tokens' ? [{
+      assert.deepEqual(projection.onTurnEnd({ turn: 3, reason }), ['max-tokens', 'error'].includes(reason?.kind) ? [{
         sessionUpdate: 'tool_call_update', toolCallId: 'pending', status: 'failed',
-        _meta: { soduwork: { toolOutcome: 'not-executed', reason: 'output-limit' } }
+        _meta: { soduwork: { toolOutcome: 'not-executed', reason: reason.kind === 'error' ? 'model-error' : 'output-limit' } }
       }] : []);
       for (const name of ['toolCalls', 'toolCallBlocks', 'streamedToolOutput', 'toolResultValues']) {
         assert.equal(projection[name].size, 0, name + ' retains its native cleanup');
@@ -368,5 +400,29 @@ for (const version of ['0.4.40', '0.4.41']) {
       if (reason?.kind === 'error') assert.equal(projection.window.error.message, 'synthetic failure');
       assert.deepEqual(projection.onTurnEnd({ turn: 3, reason }), [], 'no duplicate preview ending');
     }
+  });
+
+  test('DSH ' + version + ' native admission stays protected after a later pending delta', async () => {
+    const { Projection } = await promptFixture(version);
+    const projection = new Projection();
+    Object.assign(projection, {
+      window: { turnEnds: new Map() }, toolCalls: new Map(), toolCallBlocks: new Map(),
+      streamedToolOutput: new Map(), toolResultValues: new Map(),
+      toolCallFacts: () => ({ title: 'Synthetic tool', kind: 'execute', rawInput: {}, locations: [], diffs: [] }),
+      toolCallCreated: state => ({ sessionUpdate: 'tool_call', toolCallId: state.callId, status: state.status })
+    });
+    projection.onToolCall({callId:'executing',name:'bash',arguments:'{}'});
+    projection.toolCalls.get('executing').status = 'pending';
+    projection.toolCalls.set('preview', {callId:'preview',status:'pending'});
+    const reason = {kind:'error',error:{message:'Original model error'}};
+    assert.deepEqual(projection.onTurnEnd({turn:1,reason}), [{
+      sessionUpdate:'tool_call_update',toolCallId:'preview',status:'failed',
+      _meta:{soduwork:{toolOutcome:'not-executed',reason:'model-error'}}
+    }]);
+    assert.equal(projection.window.error.message,'Original model error');
+    assert.equal(projection.soduworkStartedTools.size,0);
+    projection.toolCalls.set('preview',{callId:'preview',status:'pending'});
+    assert.equal(projection.onTurnEnd({turn:2,reason})[0].toolCallId,'preview',
+      'a new native turn may reuse a previously discarded preview identity');
   });
 }

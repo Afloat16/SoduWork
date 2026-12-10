@@ -23,6 +23,8 @@ function protectionSummary(record) {
   if (record?.version !== 1 || typeof record.sessionId !== 'string' || typeof record.owner !== 'string' || !Array.isArray(record.cards))
     throw Error('Invalid work card metadata');
   return { version: 1, owner: record.owner,
+    ...(record.protection?.hasPrivateCards || record.cards.some(card => card?.actionId !== 'work.requirement.create')
+      ? { hasPrivateCards: true } : {}),
     hasRequirement: record.protection?.hasRequirement === true ||
       record.cards.some(card => card?.actionId === 'work.requirement.create') };
 }
@@ -50,10 +52,14 @@ function protectionSnapshot(app, file) {
       if (header.version !== 1 || typeof header.sessionId !== 'string' || !header.sessionId ||
           location(app, header.sessionId) !== file || typeof header.owner !== 'string') throw Error('Invalid work card identity');
       legacyOwner = header.owner;
-      if (summary?.version === 1 && summary.owner === header.owner && typeof summary.hasRequirement === 'boolean')
-        return { revision, summary: cacheProtection(file, revision, summary) };
+      if (summary?.version === 1 && summary.owner === header.owner && typeof summary.hasRequirement === 'boolean') {
+        // Older headers identified requirements only. A nonempty legacy form
+        // still contains private work data, even when its attachments are large.
+        const privateCard = !summary.hasRequirement && !prefix.startsWith(',"cards":[]', boundary);
+        return { revision, summary: cacheProtection(file, revision, privateCard ? { ...summary, hasPrivateCards: true } : summary) };
+      }
     }
-    if (snapshot.stat.size > BigInt(2 * 1024 * 1024)) return { revision, summary: { unknown: true, owner: legacyOwner } };
+    if (snapshot.byteLength > metadataSnapshot.MAX_BYTES) return { revision, summary: { unknown: true, owner: legacyOwner } };
     const full = metadataSnapshot.read(app.getPath('userData'), file);
     revision = 'full:' + full.revision;
     const cached = protectionCache.get(file);
@@ -64,7 +70,7 @@ function protectionSnapshot(app, file) {
     return { revision, summary: cacheProtection(file, revision, protectionSummary(record)) };
   } catch (error) {
     protectionCache.delete(file);
-    if (error.code === 'ENOENT') return { revision: 'missing', summary: null };
+    if (error.code === 'ENOENT' && revision === 'invalid') return { revision: 'missing', summary: null };
     return { revision, summary: { invalid: true } };
   }
 }
@@ -129,7 +135,7 @@ function normalizeCard(value) {
 }
 function normalizeDraftSelection(value) {
   const limits = { adapterId: 160, modelName: require('../../core/model-choice').nameLimit(value?.modelName),
-    modelLabel: 300, reasoningEffort: 40, thinkingLevel: 40 };
+    modelLabel: 300, modelProviderId: 160, reasoningEffort: 40, thinkingLevel: 40 };
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
       Object.keys(value).some(key => !Object.hasOwn(limits, key))) throw Error('草稿执行选项包含不支持的字段');
   const result = { adapterId: 'pi', modelName: '', modelLabel: '', reasoningEffort: '', thinkingLevel: '' };
@@ -166,8 +172,8 @@ function restoredRequirementCard(card, captured) {
     return ownerScope === state.ownerScope ? card : { ...card, state: { ...state, ownerScope } };
   } catch (_) { return card; }
 }
-function visibleHistory(app, rows, identity) {
-  return require('./history-access').visible(app, rows, identity).map(row => {
+function visibleHistory(app, rows, identity, desktop = false, captured) {
+  return require('./history-access').visible(app, rows, identity, desktop, captured).map(row => {
     // Draft selection is separate from the Pi archive format and execution
     // provenance. Read only the bounded header, never card attachments.
     let selected = '';
@@ -189,11 +195,22 @@ function visibleHistory(app, rows, identity) {
     return { ...row, draftAdapterId: selected };
   });
 }
+async function storedText(app, file) {
+  const stat = await fsp.lstat(file);
+  if (!stat.isFile()) return null;
+  try {
+    return await metadataSnapshot.readText(app.getPath('userData'), file, MAX_STORE_BYTES);
+  } catch (error) {
+    if (error.code === 'CONVERSATION_METADATA_TOO_LARGE') return null;
+    if (error.code === 'ENOENT') throw Error('工作表单存档已变化，请重新打开会话');
+    throw error;
+  }
+}
 async function diskRecord(app, id) {
   try {
-    const file = location(app, id), stat = await fsp.lstat(file);
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_STORE_BYTES) throw Error('工作表单存档大小或路径无效');
-    const row = JSON.parse(await fsp.readFile(file, 'utf8'));
+    const text = await storedText(app, location(app, id));
+    if (text === null) throw Error('工作表单存档大小或路径无效');
+    const row = JSON.parse(text);
     if (row.version !== 1 || row.sessionId !== id || typeof row.owner !== 'string' || !Array.isArray(row.cards)) throw Error('工作表单存档格式无效');
     if (Object.hasOwn(row, 'draftSelection')) {
       row.draftSelection = normalizeDraftSelection(row.draftSelection);
@@ -279,7 +296,7 @@ function removeReservedSelection(app, created, owner, selection) {
   } catch (_) { /* Keep a later writer's card or selection record. */ }
 }
 
-function create({ app, identityOf, session, accountHistory, sharedHistory, newCwd, loadStorageSdk: load, replace = fsp.rename, notify = () => {} }) {
+function create({ app, identityOf, session, accountHistory, sharedHistory, cloudHistory, newCwd, loadStorageSdk: load, replace = fsp.rename, notify = () => {} }) {
   async function auth() {
     const identity = await identityOf(app);
     if (!identity) throw Error('请先登录 SoduWork');
@@ -289,16 +306,16 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, newCw
     const now = await auth();
     if (captured.owner !== now.owner || captured.connection !== now.connection) throw Error('账号或服务已切换，请在当前会话重试');
   }
-  async function resolve(id, captured, { allowMissing = false } = {}) {
+  async function nativeRow(id, captured, lookup) {
     await guard(captured);
     const live = session.findBySessionId?.(id);
     const row = live ? live.historyRow?.() || { id, adapterId: live.adapterId }
-      : await session.archivedConversation(app, id);
-    if (!row) {
-      if (allowMissing) return null;
-      throw Error('这条会话已经不存在，工作表单未保存');
-    }
+      : await session.archivedConversation(app, id, lookup);
     await guard(captured);
+    return row;
+  }
+  function ownedRow(id, captured, row) {
+    if (!row) throw Error('这条会话已经不存在，工作表单未保存');
     const access = require('./history-access');
     access.assertReadable(app, id, access.actor(app, captured.identity), { ...row, id });
     if (row.cached === true) throw Error('这条会话是只读历史副本，不能保存工作表单');
@@ -312,8 +329,12 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, newCw
     if (linked && !scopeMatches(linked.owner, captured.identity, accountCandidates(app))) throw Error('这条需求会话属于另一个账号');
     return { ...row, id };
   }
+  async function resolve(id, captured) {
+    return ownedRow(id, captured, await nativeRow(id, captured));
+  }
   function owner(record, captured) {
-    if (record && !scopeMatches(record.owner, captured.identity, accountCandidates(app))) throw Error('工作表单属于另一个账号，请切回原账号');
+    if (record && record.owner !== captured.owner && !scopeMatches(record.owner, captured.identity, captured.candidates || accountCandidates(app)))
+      throw Error('工作表单属于另一个账号，请切回原账号');
   }
   const attempt = async action => {
     try { return await action(); }
@@ -347,10 +368,16 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, newCw
     } finally { await fsp.unlink(temp).catch(() => {}); }
     await guard(captured);
   }
-  function publicPresence(row, selection) {
+  function publicPresence(row, selection, workOnly = draftOnly(row.id, row)) {
     const { workOwner, ...rest } = titles.decorate(app, row);
-    const workOnly = draftOnly(row.id, row);
     return { ...rest, workOnly, draftAdapterId: workOnly ? selection?.adapterId || '' : '' };
+  }
+  function restoredCards(id, row, record, captured) {
+    const workOnly = draftOnly(id, row);
+    return { ok: true, sessionId: id, cards: (record?.cards || []).map(card => restoredRequirementCard(card, captured)),
+      presence: publicPresence(row, record?.draftSelection, workOnly), workOnly,
+      draftSelection: workOnly ? record?.draftSelection || null : null,
+      draftSelectionRevision: workOnly ? record?.draftSelectionRevision || 0 : 0 };
   }
   async function reserve(raw = {}) {
     return attempt(async () => {
@@ -362,6 +389,7 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, newCw
         // tests. Production always delegates SDK work to the runtime process.
         if (load) { sdk = await load(app); await guard(captured); }
         const cwd = newCwd(raw);
+        const workspaces = require('./workspace-binding.cjs'), workspace = workspaces.capture(cwd);
         if (sdk) {
           const manager = sdk.SessionManager.create(cwd,
             sdk.getDefaultSessionDir(cwd, path.join(app.getPath('userData'), 'pi-agent')));
@@ -397,6 +425,7 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, newCw
         await guard(captured);
         const presence = publicPresence({ id, title, cwd, adapterId: 'pi', at: Date.now(), count: 0,
           usedHarnesses: [], state: 'idle', workOnly: true }, selected.draftSelection);
+        workspaces.write(app, id, workspace, null);
         notify({ kind: 'work-conversation-created', sessionId: id, ref: '', presence });
         return { ok: true, sessionId: id, title, presence, workOnly: true,
           draftSelection: selected.draftSelection, draftSelectionRevision: selected.draftSelectionRevision,
@@ -415,23 +444,119 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, newCw
       }
     });
   }
-  async function read(rawId) {
+  async function read(rawId, deviceActor) {
     return attempt(async () => {
       let id = sessionId(rawId);
-      const captured = await auth();
       // Cached local transcripts have no native work-card archive. Their scoped
       // index authorizes passive preparation only, never card writes or execution.
-      const cached = sharedHistory?.store
-        ? await sharedHistory.store.get(id) : await session.indexedHistoryRow?.(id);
-      await guard(captured);
-      if (cached?.cached === true && require('./shared-history.cjs').isLocalIdentity(cached, id)) {
-        if (cached.deleted) throw Error('这条会话已经不存在，工作表单未保存');
+      const lookupIndex = key => sharedHistory?.store ? sharedHistory.store.get(key) : session.indexedHistoryRow?.(key);
+      const emptyCards = sessionId => ({ ok: true, sessionId, cards: [], workOnly: false, draftSelection: null, draftSelectionRevision: 0 });
+      const access = require('./history-access');
+      if (id.startsWith('rq-view-')) throw Error('请切回原账号打开需求会话');
+      const { isLocalIdentity } = require('./shared-history.cjs');
+      const partitions = require('./requirement-partitions.cjs');
+      if (deviceActor) partitions.assertVisible(app, id, deviceActor);
+      // Capture authorization before yielding on the index. For a trusted
+      // desktop read the currently signed-in local profile is sufficient.
+      let captured = deviceActor ? null : await auth();
+      if (deviceActor && sharedHistory?.store)
+        await require('./legacy-history-devices.cjs').prepare(app, deviceActor, sharedHistory.store);
+      const cached = await lookupIndex(id);
+      if (deviceActor) access.assertLocalCurrent(app, deviceActor);
+      else await guard(captured);
+      const indexed = isLocalIdentity(cached, id) ? cached : null;
+      if (indexed?.deleted) throw Error('这条会话已经不存在，工作表单未保存');
+      if (deviceActor && !deviceActor.readScope) {
+        if (!indexed || !access.usesDeviceChatContext(app, { chatId: indexed.id }, indexed))
+          throw Error('请先登录后查看工作表单');
+        access.assertDeviceReadable(app, indexed.id, deviceActor, indexed);
+        return emptyCards(indexed.id);
+      }
+      if (deviceActor?.authenticated && deviceActor.identity?.session && indexed?.localReplica &&
+          scopeMatches(indexed.workOwner, deviceActor.identity, deviceActor.candidates)) {
+        const started = require('./requirement-history-preview.cjs').eligible(indexed) &&
+          (!indexed.workOnly || indexed.nativeSessionStarted);
+        const draft = !started && indexed.workOnly && !indexed.nativeSessionStarted && !(indexed.count > 0) &&
+          require('./requirement-history-preview.cjs').localRow(indexed) && protection(app, indexed.id)?.hasRequirement;
+        if (started || draft) {
+          // The SQLite index and owner-stamped form can restore the editor and
+          // timeline locally. A stale workOnly flag must not hide an executed chat.
+          const live = session.findBySessionId?.(indexed.id)?.historyRow?.();
+          const evidence = live ? require('./history-evidence.cjs').mergeNativeEvidence(indexed, live) : indexed;
+          const record = await diskRecord(app, indexed.id);
+          access.assertCurrent(app, deviceActor);
+          access.assertReadable(app, indexed.id, deviceActor, evidence);
+          owner(record, deviceActor);
+          return restoredCards(indexed.id, { ...indexed, workOnly: Boolean(draft) }, record, deviceActor);
+        }
+      }
+      if (!captured) {
+        captured = await auth();
+        const renewed = access.actor(app, captured.identity);
+        if (deviceActor.connectionEpoch !== renewed.connectionEpoch ||
+            deviceActor.readScope !== renewed.readScope) throw Error('账号或服务已切换，请重新打开会话');
+      }
+      if (indexed?.cached === true) {
+        if (require('./history-cache-policy.cjs').automaticAccountCache(cached))
+          throw Error('这条会话已经不存在，工作表单未保存');
         const access = require('./history-access');
         access.assertReadable(app, cached.id, access.actor(app, captured.identity), cached);
         return { ok: true, sessionId: cached.id, cards: [], presence: publicPresence({ ...cached, workOnly: false }),
           workOnly: false, draftSelection: null, draftSelectionRevision: 0 };
       }
-      let row = await resolve(id, captured, { allowMissing: true });
+      if (indexed) id = sessionId(indexed.id);
+      const retained = indexed && (indexed.deviceHistory || indexed.deviceTransferId || indexed.historyContentState === 'missing');
+      let native;
+      try {
+        native = await nativeRow(id, captured, retained ? { nativeOnly: true, metadataOnly: true } : undefined);
+      } catch (error) {
+        if (error.historyAccessFailure || error.code !== 'RUNNER_HISTORY_UNAVAILABLE' || !indexed?.deviceHistory || !indexed.adapterId) throw error;
+        // A stopped Runner can mask a separate Pi index error. Only a verified
+        // retained ordinary chat may skip forms; the transcript independently
+        // checks archive ownership and tool receipts before displaying or continuing.
+        const pi = await session.historyEntry?.(app, id, { strict: true });
+        const requested = sessionId(rawId), latest = await lookupIndex(requested);
+        await guard(captured);
+        if ((!pi?.ok && pi?.notFound !== true) || (pi?.ok && (pi.entry?.id !== id || indexed.adapterId === 'pi')) || !isLocalIdentity(latest, requested) ||
+            latest.id !== id || latest.deleted || latest.cached || !latest.deviceHistory || latest.adapterId !== indexed.adapterId) throw error;
+        const access = require('./history-access');
+        const nativePi = pi.ok ? pi.entry : null;
+        if (!access.usesDeviceChatContext(app, { chatId: id }, latest, nativePi)) throw error;
+        const evidence = require('./history-evidence.cjs').mergeNativeEvidence(latest, nativePi);
+        access.assertDeviceReadable(app, id, access.actor(app, captured.identity), evidence);
+        return emptyCards(id);
+      }
+      let row = native || (retained ? indexed : null);
+      const evidence = native && indexed ? require('./history-evidence.cjs').mergeNativeEvidence(indexed, native) : row;
+      if (evidence && !evidence.workOnly && !native?.workOnly && isLocalIdentity(evidence, id)) {
+        const access = require('./history-access');
+        if (access.assertDeviceReadable(app, evidence.id, access.actor(app, captured.identity), evidence)?.sharedOnDevice) {
+          // The desktop opens the transcript separately. Never project another
+          // account's draft choices, form attachments or editable presence.
+          return emptyCards(evidence.id);
+        }
+      }
+      if (row) {
+        try { row = ownedRow(id, captured, row); }
+        catch (error) {
+          // Some Pi archives predate native ownership markers. The indexed creator
+          // can authorize viewing the transcript, but cannot authorize private forms.
+          if (deviceActor && ['HISTORY_OWNER_MISSING', 'HISTORY_HUB_MISSING'].includes(error.code) &&
+              indexed?.creator && native?.id === id && !native.creator &&
+              access.usesDeviceChatContext(app, { chatId: id }, indexed, native) && !protection(app, id))
+            return emptyCards(id);
+          throw error;
+        }
+      }
+      if (!row && await (cloudHistory?.isRemoteKnown?.(id) ?? false)) {
+        // Card restoration runs before Agent opening. Cloud handoff and
+        // Hub-side branch conversations have no local work-card store; the
+        // ordinary opener still authorizes their readonly contents through
+        // the remote runtime once its handle reopens the handoff.
+        await guard(captured);
+        return { ok: true, sessionId: id, cards: [], workOnly: false,
+          draftSelection: null, draftSelectionRevision: 0 };
+      }
       if (accountHistory && (!row || row.accountProjection || row.adapterId === 'account-sync')) {
         // Card restoration runs before Agent opening. Resolve a trusted account
         // alias here as well, without starting a runtime or trusting renderer flags.
@@ -453,12 +578,8 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, newCw
       const record = await diskRecord(app, id);
       owner(record, captured); await guard(captured);
       const latest = row.workOnly ? await resolve(id, captured) : row;
-      const cards = (record?.cards || []).map(card => restoredRequirementCard(card, captured));
       await guard(captured);
-      const workOnly = draftOnly(id, latest);
-      return { ok: true, sessionId: id, cards, presence: publicPresence({ ...latest, workOnly }, record?.draftSelection), workOnly,
-        draftSelection: workOnly ? record?.draftSelection || null : null,
-        draftSelectionRevision: workOnly ? record?.draftSelectionRevision || 0 : 0 };
+      return restoredCards(id, latest, record, captured);
     });
   }
   async function save(rawId, value) {
@@ -519,9 +640,9 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, newCw
       catch (error) { if (error.code !== 'ENOENT') throw error; files = []; }
       for (const file of files) {
         if (!file.isFile() || !/^[a-f0-9]{64}\.json$/.test(file.name)) continue;
-        const target = path.join(directory(app), file.name), stat = await fsp.lstat(target);
-        if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_STORE_BYTES) continue;
-        const row = JSON.parse(await fsp.readFile(target, 'utf8'));
+        const target = path.join(directory(app), file.name), text = await storedText(app, target);
+        if (text === null) continue;
+        const row = JSON.parse(text);
         if (row.version !== 1 || typeof row.sessionId !== 'string' ||
             location(app, row.sessionId) !== target || !Array.isArray(row.cards) ||
             !scopeMatches(row.owner, captured.identity, accountCandidates(app))) continue;
@@ -549,8 +670,12 @@ function install({ ipcMain, BrowserWindow, ...options }) {
   for (const [channel, method] of [['pi-session-reserve-work', 'reserve'], ['pi-session-work-cards', 'read'],
     ['pi-session-save-work-card', 'save'], ['pi-session-save-work-draft-selection', 'saveDraftSelection'],
     ['pi-session-find-task-creation', 'findTaskCreation']]) {
-    ipcMain.handle(channel, (event, ...args) => require('../access-control/preferences').isTrusted(event)
-      ? controller[method](...args) : { ok: false, reason: '请在 SoduWork 工作区中操作工作表单' });
+    ipcMain.handle(channel, (event, ...args) => {
+      if (!require('../access-control/preferences').isTrusted(event))
+        return { ok: false, reason: '请在 SoduWork 工作区中操作工作表单' };
+      if (method === 'read') return controller.read(args[0], require('./history-access').actor(options.app));
+      return controller[method](...args);
+    });
   }
   return controller;
 }

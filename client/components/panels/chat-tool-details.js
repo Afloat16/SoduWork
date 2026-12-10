@@ -89,6 +89,8 @@
     return request;
   }
   function bodyHtml(ctx, tool, view) {
+    if (tool.historyDetailsTruncated) return '<div class="nd-skip">' + global.ChatTools.esc(
+      translate('此处仅显示工具记录节选，完整内容保存在原会话中。')) + '</div>' + (view.body || '');
     // Command summaries have no details; restored expansion state must not trigger receipt reads.
     if (view?.commandOnly) return view.body || '';
     if (!tool.detailsDeferred) return view.body || '';
@@ -197,12 +199,55 @@
       copy.focus();
     } catch (_) { if (current()) status.textContent = t('无法读取这次失败记录'); }
   }
-
-  function reset(ctx) {
-    dialogs.get(ctx)?.remove(); dialogs.delete(ctx);
-    states.delete(ctx);
-    const listener = listeners.get(ctx);
-    listener?.root.removeEventListener('click', listener.cancel, true); listeners.delete(ctx);
+  const translate = value => global.SoduWorkI18n?.translateText?.(value) || value;
+  function earlierButton(snapshot) {
+    return typeof snapshot.history?.toolPageBefore === 'string' && snapshot.history.toolPageBefore
+      ? '<button type="button" class="nchat-history-gap" data-chat-node="history-tools" data-earlier-tools>' +
+        global.ChatTools.esc(translate('加载更早的操作')) + '</button>' : '';
   }
-  global.ChatToolDetails = Object.freeze({ bodyHtml, activate, openSkillFailure, reset });
+  async function loadEarlier(ctx, snapshot, button, isCurrent, paint) {
+    const history = snapshot?.history, cursor = history?.toolPageBefore, scope = scopeOf(ctx);
+    if (!cursor || button.disabled) return;
+    const current = () => scopeOf(ctx) === scope && isCurrent();
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+    try {
+      const response = await ctx._api().snapshot(ctx._ref, { messageEnd: history.messageEnd,
+        messageLimit: history.messageEnd - history.messageStart, toolBefore: cursor });
+      if (!current()) return;
+      const next = response?.snapshot, page = next?.history;
+      if (!response?.ok || !page || page.messageStart !== history.messageStart || page.messageEnd !== history.messageEnd ||
+          (page.pageRevision || '') !== (history.pageRevision || '') || page.toolPageBefore === cursor ||
+          !Array.isArray(next.tools)) throw Error('Invalid tool history page');
+      const indices = history.messageIndices || snapshot.messages.map((_, i) => history.messageStart + i);
+      const positions = new Map(indices.map((absolute, i) => [absolute, i]));
+      const seen = new Set((snapshot.tools || []).map(tool => tool.id)), earlier = [];
+      for (const tool of next.tools) {
+        if (seen.has(tool.id)) continue;
+        const at = page.messageIndices?.[tool.after] ?? page.messageStart + tool.after;
+        const after = positions.get(at);
+        if (after === undefined) continue;
+        earlier.push({ ...tool, after });
+        seen.add(tool.id);
+      }
+      // Preserve the loaded message window and its IDs. Only its tool cursor
+      // and summaries advance; duplicate overlap retains the existing summary.
+      const updated = { ...snapshot, tools: [...earlier, ...(snapshot.tools || [])],
+        history: { ...history, toolPageBefore: page.toolPageBefore || '', pageBytes:
+          (history.pageBytes || 0) + (history.pageBytes ? 2 * JSON.stringify(earlier).length : 0) } };
+      paint(updated);
+    } catch {
+      if (current()) button.textContent = translate('加载失败，点击重试');
+    } finally {
+      button.disabled = false;
+      button.removeAttribute('aria-busy');
+    }
+  }
+  function reset(ctx) {
+  dialogs.get(ctx)?.remove(); dialogs.delete(ctx);
+  states.delete(ctx);
+  const listener = listeners.get(ctx);
+  listener?.root.removeEventListener('click', listener.cancel, true); listeners.delete(ctx);
+}
+  global.ChatToolDetails = Object.freeze({ bodyHtml, activate, openSkillFailure, reset, earlierButton, loadEarlier });
 })(typeof window !== 'undefined' ? window : globalThis);

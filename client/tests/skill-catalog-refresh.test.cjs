@@ -46,6 +46,16 @@ test('installed-skill invalidation coalesces a trailing current catalog and disc
   assert.deepEqual(f.paints, [['code-motion-film']]);
 });
 
+test('closed chat skill menus defer installation refreshes until opened', async () => {
+  const f = fixture();
+  f.ctx._skillPicker.invalidate = () => false;
+  for (let i = 0; i < 100; i++) f.emit('soduwork:skills-changed');
+  assert.equal(f.requests.length, 0);
+  const first = f.binding._loadChatSkills(true);
+  f.requests[0].resolve(result('installed')); await first;
+  assert.deepEqual(f.paints, [['installed']]);
+});
+
 test('account changes clear old catalog and fence its pending response without creating an extra burst', async () => {
   const f = fixture();
   const first = f.binding._loadChatSkills();

@@ -43,8 +43,11 @@ if (typeof electron === 'string') {
     const fixture = path.join(out, 'fixture.html');
     fs.writeFileSync(fixture, html.replace('<meta charset="utf-8">', '<meta charset="utf-8"><base href="' + require('node:url').pathToFileURL(path.dirname(source) + path.sep).href + '">'));
     await win.loadFile(fixture);
-    await js(`window.calls=[];window.replies=[];window.historyFor=id=>({status:'idle',messages:[{role:'assistant',blocks:[{kind:'text',text:'History '+id}]}],tools:[],usage:null,adapterId:'pi'});
+    await js(`window.calls=[];window.replies=[];window.fixtureModel={name:'fixture-text',label:'Fixture model'};
+      window.historyFor=id=>({status:'idle',messages:[{role:'assistant',blocks:[{kind:'text',text:'History '+id}]}],tools:[],usage:null,adapterId:'pi',
+        modelSelection:{name:fixtureModel.name,model:{id:fixtureModel.name,label:fixtureModel.label}}});
       window.soduWorkAPI={conversationSession:{
+        runtimes:async()=>({ok:true,runtimes:[{id:'pi',modelMode:'managed'}]}),
         open:async options=>({ok:true,ref:'ref-'+options.chatId,sessionId:options.chatId,adapterId:'pi',displayName:'Pi',cwd:'C:/fixture',snapshot:historyFor(options.chatId)}),
         history:async()=>({ok:true,chats:[]}),outputs:async()=>({ok:true,items:[]}),release:async()=>({ok:true}),onEvent:()=>()=>{},
         send:(ref,text,files,options)=>new Promise((resolve,reject)=>{calls.push({ref,text,files,options});replies.push({resolve,reject});})
@@ -52,6 +55,7 @@ if (typeof electron === 'string') {
     for (const file of ['compose-candidate-navigation', 'chat-plugin-mention-model', 'chat-plugin-mention'])
       await js(fs.readFileSync(path.join(client, 'components/panels', file + '.js'), 'utf8') + '\nvoid 0;');
     for (const script of scripts) await js(script + '\nvoid 0;');
+    await js("SoduWorkAPI.myModels=async()=>({usable:[fixtureModel]});void 0;");
     for (const response of ['reject', 'not-ok']) {
       const a = 'a-' + response, b = 'b-' + response;
       await enter(a); await type('Original ' + a);

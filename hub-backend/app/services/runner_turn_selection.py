@@ -31,9 +31,17 @@ def validate(ref, raw, cfg):
         local_only = llm.get("localOnly") is True
         if not (llm.get("base") and llm.get("model") and (llm.get("key") or local_only)):
             raise selection.SelectionError("请先选择并授权可用模型")
-        if wanted["modelName"] and wanted["modelName"] != llm["model"]:
+        choice_name = llm.get("selectionName") or llm["model"]
+        if wanted["modelName"] and wanted["modelName"] != choice_name:
             raise selection.SelectionError("本轮模型授权与所选模型不匹配")
-        wanted["modelName"] = str(llm["model"])
+        wanted["modelName"] = str(choice_name)
+        provider = str(llm.get("quotaProvider") or "")
+        if wanted.get("providerId") and wanted["providerId"] != provider:
+            raise selection.SelectionError("本轮模型授权与所选服务不匹配")
+        if provider:
+            wanted["providerId"] = provider
+    elif wanted.get("providerId"):
+        raise selection.SelectionError("账号型底座不使用企业模型服务")
     elif wanted["agentId"] == "codex":
         if wanted["modelName"] != str(cfg.get("codex_model") or ""):
             raise selection.SelectionError("本轮 Codex 模型配置不匹配")
@@ -82,7 +90,8 @@ def resume(ref, text, cfg):
             if not _PROFILES[wanted["agentId"]].get("needs_llm"):
                 merged.pop("llm", None)
             merged["local_cli"] = wanted["agentId"]
-            run.update(cli=wanted["agentId"], model=wanted["modelName"],
+            run.update(cli=wanted["agentId"], model=(merged.get("llm") or {}).get("model") or wanted["modelName"],
+                       modelSelectionName=wanted["modelName"], providerId=wanted.get("providerId", ""),
                        modelLocalOnly=(merged.get("llm") or {}).get("localOnly") is True,
                        reasoningEffort=wanted["reasoningEffort"], cfg=merged,
                        contextSegments=segments, segment=int(run.get("segment") or 1) + 1,

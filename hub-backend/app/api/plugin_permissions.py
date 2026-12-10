@@ -92,9 +92,7 @@ async def employee_permissions(plugin_id: str, client=Depends(current_client),
     return {"pluginId": plugin_id, **permissions}
 
 
-@router.get("/{plugin_id}/draft")
-async def editable_plugin(plugin_id: str, client=Depends(current_client),
-                          session: AsyncSession = Depends(get_session)):
+async def _editable_version(session, client, plugin_id):
     actor, plugin, versions, permissions = await _employee(session, client, plugin_id)
     if not permissions["canEdit"]:
         raise HTTPException(403, "你没有这个插件的编辑改进权限，或权限已被管理员收回")
@@ -105,6 +103,21 @@ async def editable_plugin(plugin_id: str, client=Depends(current_client),
                                and v.trust_state == "quarantined"), None)
     if version is None:
         raise HTTPException(409, "插件没有可供编辑的版本")
+    return plugin, version
+
+
+@router.api_route("/{plugin_id}/versions/{version_id}/edit-media/{name:path}", methods=["GET", "HEAD"])
+async def editable_media(plugin_id: str, version_id: str, name: str, client=Depends(current_client),
+                         session: AsyncSession = Depends(get_session)):
+    from .plugin_media import version_file
+    _, version = await _editable_version(session, client, plugin_id)
+    return await version_file(version, version_id, name)
+
+
+@router.get("/{plugin_id}/draft")
+async def editable_plugin(plugin_id: str, client=Depends(current_client),
+                          session: AsyncSession = Depends(get_session)):
+    plugin, version = await _editable_version(session, client, plugin_id)
     try:
         parsed = await file_io.run(plugin_packages.parse_file, version.package_path)
         if parsed["checksum"] != version.checksum:

@@ -1,17 +1,26 @@
 """Library isolation and failure recovery; no live database or storage."""
+import asyncio
+from contextlib import asynccontextmanager
 from io import BytesIO
+from pathlib import Path
+import tempfile
+import threading
 import unittest
 from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
+import httpx
+from fastapi import Request
+from sqlalchemy import event
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from tests.test_library import LibraryHttpTestCase
 from app.api import library
+from app.db import Base, get_session
 from app.deps import current_client
-from app.library_models import LibraryFolder
-from app.services import library_formats
+from app.library_models import LibraryFolder, LibraryItem
+from app.services import library_formats, library_storage
 
 
 class LibraryIntegrityTests(LibraryHttpTestCase):
@@ -341,6 +350,302 @@ class LibraryIntegrityTests(LibraryHttpTestCase):
         self.assertEqual(library._safe_name("../../safe\r\n.txt"), "safe.txt")
         invalid_mime = await self.request("POST", "/items", json={"kind": "file", "contentType": "x" * 161})
         self.assertEqual(invalid_mime.status_code, 400, invalid_mime.text)
+
+
+class LibraryTrashConcurrencyTests(LibraryHttpTestCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.storage_patch.stop()
+        await self.engine.dispose()
+        self.directory = tempfile.TemporaryDirectory(prefix="soduwork-library-trash-")
+        self.addCleanup(self.directory.cleanup)
+        root = Path(self.directory.name)
+        database = "sqlite+aiosqlite:///" + (root / "library.db").as_posix()
+        self.engine = create_async_engine(database)
+        self.sessions = async_sessionmaker(self.engine, expire_on_commit=False)
+        # Distinct engines cannot share an in-process lock or a connection.
+        self.peer_engine = create_async_engine(database, connect_args={"timeout": 1})
+        self.addAsyncCleanup(self.peer_engine.dispose)
+        self.peer_sessions = async_sessionmaker(self.peer_engine, expire_on_commit=False)
+        async with self.engine.begin() as connection:
+            await connection.run_sync(lambda sync: Base.metadata.create_all(
+                sync, tables=[LibraryFolder.__table__, LibraryItem.__table__]))
+        self.object_root = root / "objects"
+        settings = library_storage.get_settings().model_copy(update={
+            "library_storage_backend": "local", "library_storage_dir": str(self.object_root),
+        })
+        settings_patch = patch.object(library_storage, "get_settings", return_value=settings)
+        settings_patch.start()
+        self.addCleanup(settings_patch.stop)
+
+        async def session_override(request: Request):
+            factory = self.peer_sessions if request.headers.get("X-Test-Worker") == "peer" else self.sessions
+            async with factory() as session:
+                yield session
+
+        self.app.dependency_overrides[get_session] = session_override
+        await self.http.aclose()
+        self.http = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=self.app, raise_app_exceptions=False), base_url="http://test")
+
+    async def _overlap_restore_and_purge(self, *, bulk, restore_first):
+        path, stored_file = await self._trashed_file("retained user bytes")
+        self.assertEqual(stored_file.read_bytes(), b"retained user bytes")
+
+        loop = asyncio.get_running_loop()
+        entered, second_reached = loop.create_future(), loop.create_future()
+        resume_restore, resume_delete = asyncio.Event(), threading.Event()
+        real_commit, real_storage = AsyncSession.commit, library._storage_call
+        first = second = None
+
+        def signal(future, stage):
+            if not future.done():
+                future.set_result(stage)
+
+        async def paused_commit(session):
+            if restore_first and asyncio.current_task() is first:
+                signal(entered, "restore has read the trashed row")
+                await resume_restore.wait()
+            return await real_commit(session)
+
+        def paused_storage(name, *args, backend=None):
+            if name == "delete" and not restore_first:
+                loop.call_soon_threadsafe(signal, entered, "purge has read the trashed row")
+                if not resume_delete.wait(10):
+                    raise RuntimeError("purge storage deletion was not released")
+            result = real_storage(name, *args, backend=backend)
+            if name == "delete" and restore_first:
+                loop.call_soon_threadsafe(signal, second_reached, "competing deletion reached storage")
+            return result
+
+        def competing_write(connection, cursor, statement, *args):
+            # The restore is paused before committing. A competing SQLite
+            # write cannot finish until that transaction releases its writer.
+            if restore_first and statement.lstrip().upper().startswith("UPDATE"):
+                signal(second_reached, "competing operation requested a writer")
+
+        restore = ("POST", path + "/restore")
+        purge = ("DELETE", "/trash" if bulk else path + "/purge")
+        with patch.object(AsyncSession, "commit", paused_commit), \
+                patch.object(library, "_storage_call", paused_storage):
+            event.listen(self.peer_engine.sync_engine, "before_cursor_execute", competing_write)
+            first = asyncio.create_task(self.request(*(restore if restore_first else purge)))
+            try:
+                await asyncio.wait_for(entered, 5)
+                second = asyncio.create_task(self.request(
+                    *(purge if restore_first else restore), headers={"X-Test-Worker": "peer"}))
+                second.add_done_callback(lambda _: signal(second_reached, "competing operation completed"))
+                await asyncio.wait_for(second_reached, 5)
+            finally:
+                event.remove(self.peer_engine.sync_engine, "before_cursor_execute", competing_write)
+                resume_restore.set()
+                resume_delete.set()
+                tasks = [first] + ([second] if second is not None else [])
+                responses = await asyncio.wait_for(asyncio.gather(*tasks), 5)
+
+        restored, purged = responses if restore_first else reversed(responses)
+        if restore_first:
+            self.assertEqual(restored.status_code, 200, restored.text)
+            self.assertEqual(purged.status_code, 200 if bulk else 409, purged.text)
+            if bulk:
+                self.assertEqual(purged.json()["purged"], 0)
+            downloaded = await self.request("GET", path + "/download")
+            self.assertEqual(downloaded.status_code, 200, downloaded.text)
+            self.assertEqual(downloaded.content, b"retained user bytes")
+            self.assertEqual(stored_file.read_bytes(), downloaded.content)
+        else:
+            self.assertEqual(purged.status_code, 200, purged.text)
+            self.assertEqual(restored.status_code, 404, restored.text)
+            self.assertFalse(stored_file.exists())
+
+    async def test_restore_before_single_purge_preserves_the_file(self):
+        await self._overlap_restore_and_purge(bulk=False, restore_first=True)
+
+    async def test_restore_before_empty_trash_preserves_the_file(self):
+        await self._overlap_restore_and_purge(bulk=True, restore_first=True)
+
+    async def test_single_purge_before_restore_returns_not_found(self):
+        await self._overlap_restore_and_purge(bulk=False, restore_first=False)
+
+    async def test_empty_trash_before_restore_returns_not_found(self):
+        await self._overlap_restore_and_purge(bulk=True, restore_first=False)
+
+    async def _trashed_file(self, title):
+        item = await self.create_item(title=title, content="retained user bytes")
+        path = f"/items/{item['id']}"
+        response = await self.request("DELETE", path)
+        self.assertEqual(response.status_code, 200, response.text)
+        async with self.sessions() as session:
+            row = await session.get(LibraryItem, item["id"])
+            return path, self.object_root / row.storage_key
+
+    @asynccontextmanager
+    async def _paused_purge(self, endpoint, *, pause_on=1):
+        loop = asyncio.get_running_loop()
+        entered, finished = asyncio.Event(), asyncio.Event()
+        resume = threading.Event()
+        original = library._storage_call
+        calls = 0
+
+        def wait_at_delete(name, *args, **kwargs):
+            nonlocal calls
+            if name == "delete":
+                calls += 1
+                if calls == pause_on:
+                    loop.call_soon_threadsafe(entered.set)
+                    try:
+                        if not resume.wait(10):
+                            raise RuntimeError("storage deletion was not released")
+                        return original(name, *args, **kwargs)
+                    finally:
+                        loop.call_soon_threadsafe(finished.set)
+            return original(name, *args, **kwargs)
+
+        with patch.object(library, "_storage_call", wait_at_delete):
+            request = asyncio.create_task(self.request("DELETE", endpoint))
+            try:
+                await asyncio.wait_for(entered.wait(), 5)
+                yield request
+            finally:
+                resume.set()
+                await asyncio.wait_for(asyncio.gather(request, return_exceptions=True), 5)
+                if entered.is_set():
+                    await asyncio.wait_for(finished.wait(), 5)
+
+    async def test_unrelated_sqlite_writer_commits_while_storage_deletion_is_paused(self):
+        for bulk in (False, True):
+            with self.subTest(bulk=bulk):
+                path, _ = await self._trashed_file("first")
+                if bulk:
+                    await self._trashed_file("second")
+                # Pause the second object in a batch to catch an uncommitted
+                # metadata write left over from the first successful deletion.
+                async with self._paused_purge("/trash" if bulk else path + "/purge",
+                                              pause_on=2 if bulk else 1) as purge:
+                    async with self.peer_sessions() as session:
+                        session.add(LibraryFolder(owner_key="bob", name=f"unrelated-{bulk}"))
+                        await session.commit()
+                self.assertEqual(purge.result().status_code, 200, purge.result().text)
+
+    async def test_concurrent_empty_trash_counts_each_item_once(self):
+        _, stored = await self._trashed_file("overlapping trash requests")
+        async with self._paused_purge("/trash") as first:
+            # Finish the retry before releasing the first worker. Both
+            # responses must agree on the total even if both delete the key.
+            second = await asyncio.wait_for(
+                self.request("DELETE", "/trash", headers={"X-Test-Worker": "peer"}), 5)
+        responses = [first.result(), second]
+        for response in responses:
+            self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(sum(response.json()["purged"] for response in responses), 1)
+        self.assertFalse(stored.exists())
+        self.assertEqual((await self.list_items("trash"))["items"], [])
+
+    async def test_storage_failure_retains_restorable_bytes(self):
+        path, _ = await self._trashed_file("storage rejection")
+        original = library._storage_call
+
+        def unavailable(name, *args, **kwargs):
+            if name == "delete":
+                raise library_storage.LibraryStorageError()
+            return original(name, *args, **kwargs)
+
+        with patch.object(library, "_storage_call", unavailable):
+            failed = await self.request("DELETE", path + "/purge")
+        self.assertEqual(failed.status_code, 503, failed.text)
+        restored = await self.request("POST", path + "/restore")
+        self.assertEqual(restored.status_code, 200, restored.text)
+        self.assertEqual((await self.request("GET", path + "/download")).content, b"retained user bytes")
+        self.assertEqual((await self.request("DELETE", path)).status_code, 200)
+        self.assertEqual((await self.request("DELETE", path + "/purge")).status_code, 200)
+
+    async def test_restore_rechecks_storage_after_another_failed_purge(self):
+        path, stored = await self._trashed_file("stale storage check")
+        original = library._storage_call
+        loop = asyncio.get_running_loop()
+        opened, resume = asyncio.Event(), threading.Event()
+        deletes = 0
+
+        def storage(name, *args, **kwargs):
+            nonlocal deletes
+            if name == "delete":
+                deletes += 1
+                if deletes == 2:
+                    original(name, *args, **kwargs)
+                raise library_storage.LibraryStorageError()
+            if name == "open_stream":
+                # Capture a real successful read, then delay its response.
+                # Closing the file also permits the peer to unlink on Windows.
+                with original(name, *args, **kwargs) as stream:
+                    content = stream.read()
+                loop.call_soon_threadsafe(opened.set)
+                if not resume.wait(10):
+                    raise RuntimeError("storage check was not released")
+                return BytesIO(content)
+            return original(name, *args, **kwargs)
+
+        with patch.object(library, "_storage_call", storage):
+            first = await self.request("DELETE", path + "/purge")
+            self.assertEqual(first.status_code, 503, first.text)
+            restore = asyncio.create_task(self.request("POST", path + "/restore"))
+            try:
+                await asyncio.wait_for(opened.wait(), 5)
+                async with self.peer_sessions() as session:
+                    session.add(LibraryFolder(owner_key="bob", name="during storage check"))
+                    await session.commit()
+                retry = await self.request("DELETE", path + "/purge", headers={"X-Test-Worker": "peer"})
+                self.assertEqual(retry.status_code, 503, retry.text)
+                self.assertFalse(stored.exists())
+            finally:
+                resume.set()
+                restored = await asyncio.wait_for(restore, 5)
+        self.assertEqual(restored.status_code, 404, restored.text)
+
+    async def _assert_missing_object_stays_unrestorable(self, path, stored):
+        self.assertFalse(stored.exists())
+        restored = await self.request("POST", path + "/restore")
+        self.assertIn(restored.status_code, (404, 409), restored.text)
+        retried = await self.request("DELETE", "/trash")
+        self.assertEqual(retried.status_code, 200, retried.text)
+        self.assertEqual((await self.list_items("trash"))["items"], [])
+        self.assertEqual((await self.request("GET", path + "/download")).status_code, 404)
+        async with self.sessions() as session:
+            self.assertIsNone(await session.get(LibraryItem, path.rsplit("/", 1)[1]))
+
+    async def test_cancelled_purge_cannot_restore_a_missing_object(self):
+        path, stored = await self._trashed_file("cancelled purge")
+        async with self._paused_purge(path + "/purge") as purge:
+            purge.cancel()
+        await self._assert_missing_object_stays_unrestorable(path, stored)
+
+    async def test_storage_error_after_unlink_cannot_restore_a_missing_object(self):
+        path, stored = await self._trashed_file("lost storage response")
+        original = library._storage_call
+
+        def lose_response(name, *args, **kwargs):
+            result = original(name, *args, **kwargs)
+            if name == "delete":
+                raise library_storage.LibraryStorageError()
+            return result
+
+        with patch.object(library, "_storage_call", lose_response):
+            failed = await self.request("DELETE", path + "/purge")
+        self.assertEqual(failed.status_code, 503, failed.text)
+        await self._assert_missing_object_stays_unrestorable(path, stored)
+
+    async def test_failed_final_commit_cannot_restore_a_missing_object(self):
+        path, stored = await self._trashed_file("failed metadata commit")
+        original = AsyncSession.commit
+
+        async def fail_after_unlink(session):
+            if not stored.exists():
+                raise RuntimeError("injected failure after object deletion")
+            await original(session)
+
+        with patch.object(AsyncSession, "commit", fail_after_unlink):
+            failed = await self.request("DELETE", path + "/purge")
+        self.assertGreaterEqual(failed.status_code, 500, failed.text)
+        await self._assert_missing_object_stays_unrestorable(path, stored)
 
 
 if __name__ == "__main__":

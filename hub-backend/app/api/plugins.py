@@ -17,11 +17,12 @@ from ..deps import has_perm, require_any_perm, require_perm
 from ..models import Project, Task, User
 from ..services import (
     audit,
+    file_io,
     plugin_audience,
     plugin_evaluations,
     plugin_governance,
     plugin_lifecycle_notifications,
-    plugin_marketplace,
+plugin_marketplace,
     plugin_mcp_gateway,
     plugin_packages,
     plugin_rollout,
@@ -136,10 +137,7 @@ async def bulk_import_plugins(
     for file in files:
         filename = str(file.filename or "plugin.zip")[:180]
         try:
-            data = await file.read(10 * 1024 * 1024 + 1)
-            if len(data) > 10 * 1024 * 1024:
-                raise ValueError("Plugin package exceeds 10 MB")
-            parsed = plugin_packages.parse(data)
+            parsed = await file_io.run(plugin_packages.parse, file.file)
             proof = await plugin_signatures.inspect(session, parsed, user.org_id)
             plugin_signatures.assert_importable(proof)
             open_source = dict(parsed["manifest"].get("openSource") or {})
@@ -147,8 +145,8 @@ async def bulk_import_plugins(
                 raise ValueError(
                     "No verifiable permissive license. Confirm enterprise import rights")
             out = await plugin_service.install(
-                session, data, user, user.org_id,
-                source_channel="external-batch",
+                session, file.file, user, user.org_id,
+                source_channel="external-batch", parsed_package=parsed,
                 source_name=source_label + " / " + filename)
             plugin = out["plugin"]
             results.append({
@@ -200,9 +198,8 @@ async def preflight_plugin(
     session: AsyncSession = Depends(get_session),
 ):
     """Inspect an upload without persisting a plugin or creating a version."""
-    data = await file.read(10 * 1024 * 1024 + 1)
     try:
-        parsed = plugin_packages.parse(data)
+        parsed = await file_io.run(plugin_packages.parse, file.file)
         proof = await plugin_signatures.inspect(session, parsed, user.org_id)
         plugin_signatures.assert_importable(proof)
         return plugin_packages.public_summary(parsed, proof)
@@ -414,10 +411,9 @@ async def import_plugin(
     user: User = Depends(require_perm("plugin.manage")),
     session: AsyncSession = Depends(get_session),
 ):
-    data = await file.read(10 * 1024 * 1024 + 1)
     try:
         out = await plugin_service.install(
-            session, data, user, user.org_id,
+            session, file.file, user, user.org_id,
             source_channel="admin-import", source_name=file.filename or "")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
@@ -528,8 +524,11 @@ async def trust_version(
             "advisory": dict(
                 (version.capability_report or {}).get("qualitySummary") or {}),
         }
-    await plugin_service.approve_version(
-        session, version, enabled, user.display_name or user.username, commit=False)
+    try:
+        await plugin_service.approve_version(
+            session, version, enabled, user.display_name or user.username, commit=False)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
     notices = []
     if not enabled and previous_state == "approved" and was_enabled:
         notices = await plugin_lifecycle_notifications.create(
@@ -961,13 +960,18 @@ async def start_run(
         source = await session.get(am.WorkflowRun, source_id) if source_id else None
         if source_id and source is None:
             raise ValueError("要续接的历史流程不存在")
-        starter = workflow_engine.start_from_evidence if source else workflow_engine.start
-        extra = ({"source_run": source, "target_key": str(body.get("startAtNode") or "")}
-                 if source else {})
-        run = await starter(
-            session, task, binding, inputs, actor_id=str(user.id),
-            execution=body.get("execution"), instruction=str(body.get("instruction") or ""),
-            repo_id=str(body.get("repoId") or ""), **extra)
+        actor_id = str(user.id)
+        execution, instruction = body.get("execution"), str(body.get("instruction") or "")
+        repo_id = str(body.get("repoId") or "")
+        if source is not None:
+            run = await workflow_engine.start_from_evidence(
+                session, task, binding, inputs, source_run=source,
+                target_key=str(body.get("startAtNode") or ""), actor_id=actor_id,
+                execution=execution, instruction=instruction, repo_id=repo_id)
+        else:
+            run = await workflow_engine.start(
+                session, task, binding, inputs, actor_id=actor_id, execution=execution,
+                instruction=instruction, repo_id=repo_id)
     except ValueError as e:
         raise _conflict(e) from e
     await audit.log(session, user, "plugin.run", "workflow_run", run.id, task.title,

@@ -148,6 +148,20 @@ class LibraryHttpTestCase(unittest.IsolatedAsyncioTestCase):
 
 
 class LibraryHttpTests(LibraryHttpTestCase):
+    async def test_search_matches_literal_percent_underscore_and_escape_in_names(self):
+        names = ["50%预算.txt", "无关文件.txt", "保存.txt", "A_B!.txt"]
+        for name in names:
+            response = await self.request("POST", "/items/upload", files={"file": (name, b"sample", "text/plain")})
+            self.assertEqual(response.status_code, 200, response.text)
+        await self.create_folder("50%预算")
+        await self.create_folder("无关")
+        for query, expected in [("%", names[0]), ("_", names[3]), ("!", names[3]), ("预算", names[0])]:
+            response = await self.request("GET", "", params={"scope": "all", "query": query})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual([row["filename"] for row in response.json()["items"]], [expected])
+            self.assertEqual([row["name"] for row in response.json()["folders"]],
+                             ["50%预算"] if query in ("%", "预算") else [])
+
     async def test_storage_failure_is_machine_readable_for_library_view(self):
         failure = library_storage.LibraryStorageError(
             "LIBRARY_STORAGE_NOT_CONFIGURED", retryable=False

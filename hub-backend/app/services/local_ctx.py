@@ -9,13 +9,22 @@ import time
 import uuid
 from pathlib import Path
 
+from .local_base import (
+    _COMPACT_AT,
+    _CTX_WINDOW_DEFAULT,
+    _LOCK,
+    _PROFILES,
+    _RUNS,
+    _WIN,
+    _append_events,
+    _env_for,
+    _opencode_bin,
+    _save_meta,
+    _store_dir,
+    history_write_error,
+)
 from .opencode_runtime_config import OpenCodeEnvironmentError
 from .opencode_session_migration import OpenCodeSessionMigrationError
-
-from .local_base import (_COMPACT_AT, _CTX_WINDOW_DEFAULT, _LOCK, _MEM_LINES, _PROFILES,
-                         _RUNS, _WIN, _append_events)
-from .local_base import _env_for, _opencode_bin
-from .local_base import _save_meta, _store_dir
 
 log = logging.getLogger("uvicorn.error")
 
@@ -34,10 +43,11 @@ def _oc_compact(run: dict) -> bool:
     """Compact OpenCode's persisted session through a temporary server's summarize API. Avoid the
     unsupported compact command path.
     """
-    from .local_stream import _kill_pid_tree
     import urllib.error
     import urllib.request
     from urllib.parse import quote
+
+    from .local_stream import _kill_pid_tree
     exe = _opencode_bin()
     sid = run.get("cliSid")
     if not (exe and sid):
@@ -94,14 +104,11 @@ def _note(ref: str, text: str, kind: str = "sys") -> None:
         if run is None:
             return
         seq = int(run.get("seq") or 0) + 1
-        run["seq"] = seq
         it = {"seq": seq, "kind": kind, "tool": "", "text": text,
               "at": _now_iso(), "seg": run.get("segment", 1)}
         from . import turn_correlation
         turn_correlation.stamp(run, it)
-        run["lines"] = (run.get("lines") or []) + [it]
-        del run["lines"][:-_MEM_LINES]
-    _append_events(ref, [it])
+        _append_events(ref, [it])
 
 
 def _same_execution(ref: str, run: dict, worker) -> bool:
@@ -222,7 +229,9 @@ def _relay(ref: str, prompt: str) -> bool:
         if run.get("stopping") or _goal_recovery_blocked(run):
             return False
         old_sid = run.get("cliSid") or (ref if prof.get("own_session") else "")
-        run.setdefault("contextSegments", []).append({"sid": old_sid, "segment": run.get("segment", 1)})
+        if run.get("contextSegments") is None:
+            run["contextSegments"] = []
+        run["contextSegments"].append({"sid": old_sid, "segment": run.get("segment", 1)})
         run["segment"] = int(run.get("segment") or 1) + 1
         native_sid = str(uuid.uuid4())
         run["cliSid"] = native_sid if prof.get("own_session") else ""
@@ -254,6 +263,8 @@ def prepare_resume(ref: str, text: str, cfg: dict | None, *, recovery: bool = Fa
         run = _RUNS.get(ref)
         if not run:
             return {"ok": False, "error": "这个本地会话已经不在了"}
+        if error := history_write_error(run):
+            return {"ok": False, "error": error}
         if run.get('_hostCleanup'):
             return {"ok": False, "error": "The previous execution host is still stopping"}
         if recovery and (run.get("_accessTransition") or {}).get("cancelled"):
@@ -290,6 +301,14 @@ def prepare_resume(ref: str, text: str, cfg: dict | None, *, recovery: bool = Fa
             skill_read_scope.for_run(scoped, fresh, recovery=recovery)
         except (ValueError, OSError) as exc:
             return {"ok": False, "error": str(exc)}
+        # The original capability gate owns terminal access across credential
+        # scrubbing and restarts; a new skill selection never creates a grant.
+        if "requiredCapabilities" not in fresh and run.get("terminalCapability") is True:
+            fresh["requiredCapabilities"] = ["terminal"]
+            cfg = fresh
+        if run.get("cli") == "pi":
+            fresh["skillPaths"] = [row["path"] for row in scoped.get("skillSelection") or []]
+            cfg = fresh
         old_policy = run.get("accessPolicy")
         from . import codex_account_acp
         if issue := codex_account_acp.legacy_policy_issue(run, fresh.get("accessPolicy", old_policy)):
@@ -326,6 +345,8 @@ def prepare_resume(ref: str, text: str, cfg: dict | None, *, recovery: bool = Fa
             fresh["_soduwork_agent_mode"] = run["mode"]
             cfg = fresh
         if cfg:
+            if "requiredCapabilities" in cfg:
+                run["terminalCapability"] = "terminal" in (cfg["requiredCapabilities"] or [])
             run["cfg"] = _merge_runtime_cfg(run.get("cfg"), cfg)
             win, known = _window_for(run["cfg"])
             if known or (cfg.get("llm") or {}).get("model"):

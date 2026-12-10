@@ -49,8 +49,8 @@ test('cloud continuation copies HTML and supporting assets into a new private lo
   f.handle.passiveCloudView = true;
   for (const item of cache.items) { const stat = await fs.stat(item.path); Object.assign(item, {
     relative: path.relative(cache.cwd,item.path), name: path.basename(item.path), size: stat.size, at: Math.round(stat.mtimeMs) }); }
-  const projected = { ...f.handle, cwd: cache.cwd, cloudArtifactCache: true };
-  const action = f.install({ app: {getPath:()=>f.cwd}, resolveSession:async()=>projected, snapshotFiles:()=>({items:cache.items}) }, 'continue-local');
+  const projected = { ...f.handle, cwd: cache.cwd, cloudArtifactCache: true, outputSnapshotAsync: async () => ({ files: cache.items }) };
+  const action = f.install({ app: {getPath:()=>f.cwd}, resolveSession:async()=>projected, snapshotFiles:()=>({items:cache.items.slice(0, 1)}) }, 'continue-local');
   const result = await action([cache.ids[0]]);
   assert.equal(result.ok,true,result.reason); assert.equal(result.preview,true); assert.notEqual(result.cwd,cache.cwd);
   assert.equal(await fs.readFile(path.join(result.cwd,'site/assets/app.js'),'utf8'),'# current local file');
@@ -64,7 +64,7 @@ test('cloud continuation copies HTML and supporting assets into a new private lo
 test('local continuation rejects non-cloud sessions and changed supporting files', async t => {
   const f=await fixture(t);
   assert.equal((await f.install({},'continue-local')()).code,'DELIVERY_INVALID_SELECTION');
-  const projected={...f.handle,cloudArtifactCache:true};
+  const projected={...f.handle,cloudArtifactCache:true,outputSnapshotAsync:async()=>({files:f.items})};
   const stat=await fs.stat(f.items[0].path);
   Object.assign(f.items[0],{relative:'report.md',size:stat.size,at:Math.round(stat.mtimeMs)-1000});
   const result=await f.install({app:{getPath:()=>f.cwd},resolveSession:async()=>projected},'continue-local')();

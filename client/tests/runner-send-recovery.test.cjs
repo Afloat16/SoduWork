@@ -23,6 +23,7 @@ async function fixture(t, config = {}) {
     }
     if (op === 'job.comment') { comments++; return config.comment ? config.comment(input) : { ok: true, data: { ok: true } }; }
     if (op === 'job.stop') return config.stop ? config.stop(input) : { ok: true, data: { ok: true } };
+    if (op === 'job.has' && config.has) return config.has(input);
     if (op === 'job.session') return read ? read(input) : { ok: true, data: { ok: true, ref, status,
       items: status === 'done' ? [{ seq: comments + 1, kind: 'say', text: 'Recovered reply ' + comments }] : [] } };
     throw Error('Unexpected recovery operation: ' + op);
@@ -41,6 +42,104 @@ async function fixture(t, config = {}) {
   return { app, handle, session, calls, ref, setRead: value => { read = value; }, setStatus: value => { status = value; },
     get dispatches() { return dispatches; }, get comments() { return comments; } };
 }
+
+for (const queuedBeforeStop of [false, true]) test(queuedBeforeStop
+  ? 'verified Kimi cleanup holds older queued work until an explicit queue resume'
+  : 'verified Kimi cleanup admits the next explicit message once without redispatch', async t => {
+  const f = await fixture(t);
+  const reason = '后台工具收尾超过时限，本轮已停止；工具回执已保存，可以继续对话。';
+  let ended = false, reads = 0;
+  f.setRead(input => {
+    reads++;
+    const resumed = f.comments > 0;
+    const rows = [{ seq: 1, kind: 'do', callId: 'cleanup-call', tool: 'Bash', arguments: { command: 'sleep 120' } }];
+    if (ended) rows.push({ seq: 2, kind: 'out', callId: 'cleanup-call', tool: 'Bash',
+      text: 'SoduWork prompt cleanup deadline', isError: true });
+    if (resumed) rows.push({ seq: 3, kind: 'say', text: 'Explicit continuation completed' });
+    return { ok: true, data: { ok: true, ref: f.ref, status: resumed ? 'done' : ended ? 'stopped' : 'running',
+      ...(ended && !resumed ? { failureKind: 'tool_cleanup_deadline', error: reason } : {}),
+      seq: rows.length, items: rows.filter(row => row.seq > input.since) } };
+  });
+  const first = f.handle.submit('Run the isolated task', []);
+  await until(() => f.dispatches === 1 && reads > 0);
+  const queued = queuedBeforeStop ? f.handle.submit('Previously queued instruction', []) : null;
+  if (queued) assert.equal(queued.queued, true);
+  ended = true;
+  assert.equal((await first.completion).ok, false);
+  await until(() => !f.handle.snapshot().execution.turnQueue.activeQueueId);
+  await delay(25);
+  const stopped = f.handle.snapshot();
+  assert.equal(stopped.status, 'aborted');
+  assert.equal(stopped.statusText, reason);
+  assert.equal(stopped.completion.reason, 'cancelled');
+  assert.equal(stopped.tools[0].state, 'error');
+  assert.equal(f.comments, 0, 'Cleanup must not automatically send another instruction');
+  if (queued) {
+    assert.equal(stopped.queued, 1);
+    assert.equal(stopped.execution.turnQueue.paused, true);
+    assert.equal(f.handle.updateQueue(queued.queueId, 'resume').ok, true);
+    assert.equal((await queued.completion).ok, true);
+  } else {
+    assert.equal(stopped.queued, 0);
+    const next = f.handle.submit('Explicit instruction after cleanup', []);
+    assert.equal(next.accepted, true);
+    assert.equal((await next.completion).ok, true);
+  }
+  await delay(25);
+  assert.equal(f.dispatches, 1, 'Continuation must retain the original native conversation');
+  assert.equal(f.comments, 1, 'The explicit message or queue resume must admit exactly one instruction');
+  assert.equal(f.handle.snapshot().status, 'idle');
+});
+
+test('a delayed local requirement status read preserves progress and recovers the same turn', async t => {
+  const f = await fixture(t);
+  let reads = 0;
+  f.setRead(async () => {
+    if (++reads === 2) throw Error('Runner request timed out');
+    const status = reads === 1 ? 'running' : 'done';
+    return { ok: true, data: { ref: f.ref, status, items: reads === 1
+      ? [{ seq: 1, kind: 'step', text: '正在检查网页布局' }] : [{ seq: 2, kind: 'say', text: '布局检查完成' }] } };
+  });
+  const pending = f.handle.submit('检查星空网页', [], { taskId: 'req-local' });
+  await until(() => f.handle.snapshot().execution.observingLocally && reads === 2);
+  const snapshot = f.handle.snapshot();
+  assert.equal(snapshot.execution.recoveryRequired, true);
+  assert.equal(snapshot.statusText, '正在检查网页布局');
+  assert.equal(snapshot.status, 'streaming');
+  assert.equal((await pending.completion).ok, true);
+  assert.equal(f.dispatches, 1);
+  assert.equal(f.comments, 0);
+  assert.equal(f.handle.snapshot().execution.observingLocally, false);
+  assert.match(JSON.stringify(f.handle.snapshot().messages), /布局检查完成/);
+});
+
+test('a sustained local observation failure still offers verification without another dispatch', async t => {
+  const f = await fixture(t);
+  const now = Date.now();
+  let reads = 0;
+  f.setRead(async () => {
+    if (++reads === 2) t.mock.method(Date, 'now', () => now + 125000);
+    throw Error('本地进程未响应');
+  });
+  const result = await f.handle.submit('执行本机需求', [], { taskId: 'req-local' }).completion;
+  const snapshot = f.handle.snapshot();
+  assert.equal(result.ok, false);
+  assert.match(snapshot.statusText, /暂时无法确认本机执行状态.*本地进程未响应/);
+  assert.equal(snapshot.execution.observingLocally, false);
+  assert.equal(snapshot.execution.recoveryRequired, true);
+  assert.equal(f.dispatches, 1);
+});
+
+test('an actual local process exit is visible immediately and keeps the admitted requirement fenced', async t => {
+  const f = await fixture(t);
+  f.setRead(async () => { throw Object.assign(Error('Runner exited'), { code: 'RUNNER_PROCESS_EXITED' }); });
+  const result = await f.handle.submit('执行本机需求', [], { taskId: 'req-local' }).completion;
+  assert.equal(result.ok, false);
+  assert.match(result.reason, /本机执行进程已停止/);
+  assert.equal(f.handle.snapshot().execution.recoveryRequired, true);
+  assert.equal(f.calls.filter(call => call.op === 'job.session').length, 1);
+  assert.equal(f.dispatches, 1);
+});
 
 test('closed Runner handles ignore late task callbacks and retain durable history on reopen', async t => {
   const f = await fixture(t, { persist: true });
@@ -81,12 +180,128 @@ test('a dispatch admitted after close still sends stop without writing a closed 
   finally { log.close(); }
 });
 
+for (const action of ['cancel', 'close']) test(action + ' while a follow-up is awaiting admission stops the accepted turn', async t => {
+  let admitted = false;
+  const ack = deferred(), f = await fixture(t, { comment: () => ack.promise,
+    stop: async () => admitted ? { ok: true, data: { ok: true } }
+      : { ok: true, data: { ok: false, error: 'No current execution' } } });
+  await f.handle.submit('First', []).completion;
+  const pending = f.handle.submit('Follow-up', []);
+  await until(() => f.comments === 1);
+  f.handle[action]();
+  await pending.completion;
+  const { conversationTranscriptMessages } = require('../main/conversation/conversation-transcript.cjs');
+  assert.ok(conversationTranscriptMessages(f.handle.snapshot().messages).some(row => row.text === 'Follow-up'),
+    'the original input stays in history when the native acknowledgement is still outstanding');
+  if (action === 'cancel') assert.equal(f.handle.snapshot().statusText, '正在停止…');
+  assert.equal(f.calls.filter(row => row.op === 'job.stop').length, 0);
+  admitted = true;
+  ack.resolve({ ok: true, data: { ok: true, state: 'running' } });
+  await until(() => f.calls.some(row => row.op === 'job.stop'));
+  assert.deepEqual(f.calls.filter(row => row.op === 'job.stop').map(row => row.input.ref), [f.ref]);
+  assert.equal(f.comments, 1);
+});
+
+test('cancelling local follow-up preparation leaves the completed execution alone and permits a fresh request', async t => {
+  const prepare = deferred(), entered = deferred(), f = await fixture(t);
+  await f.handle.submit('Completed', []).completion;
+  const pending = f.handle.submit('Waiting for preparation', [], {
+    beforeTurn: () => { entered.resolve(); return prepare.promise; },
+  });
+  await entered.promise;
+  f.handle.cancel();
+  const next = f.handle.submit('Fresh user request', []);
+  assert.equal(next.queued, true);
+  assert.equal(f.comments, 0);
+  prepare.resolve();
+  assert.equal((await pending.completion).cancelled, true);
+  assert.equal((await next.completion).ok, true);
+  assert.deepEqual(f.calls.filter(row => row.op === 'job.comment').map(row => row.input.text), ['Fresh user request']);
+  assert.equal(f.calls.some(row => row.op === 'job.stop'), false);
+});
+
+for (const followUp of [false, true]) test('stopping a preparing ' + (followUp ? 'follow-up' : 'first turn') +
+    ' drops only the unsubmitted input from live and independent history', async t => {
+  const f = await fixture(t);
+  const text = 'The same request';
+  if (followUp) await f.handle.submit(text, [], { submissionId: 'earlier' }).completion;
+  const { conversationTranscriptMessages } = require('../main/conversation/conversation-transcript.cjs');
+  const gate = require('../main/pi-session/plugin-generation-gate.cjs'), begin = gate.begin;
+  const entered = deferred(), release = deferred();
+  t.mock.method(gate, 'begin', async (...args) => {
+    entered.resolve();
+    await release.promise;
+    return begin(...args);
+  });
+  const pending = f.handle.submit(text, [], { submissionId: 'cancel-this' });
+  await entered.promise;
+  const dialogue = () => conversationTranscriptMessages(f.handle.snapshot().messages);
+  try {
+    assert.ok(f.handle.snapshot().messages.some(row => row.submissionId === 'cancel-this'));
+    assert.equal(dialogue().filter(row => row.text === text).length, Number(followUp));
+    assert.equal(f.handle.cancel().cancelledBeforeDispatch, 'cancel-this');
+  } finally { release.resolve(); }
+  assert.equal((await pending.completion).cancelled, true);
+  assert.equal(f.handle.snapshot().messages.some(row => row.submissionId === 'cancel-this'), false);
+  assert.equal(dialogue().filter(row => row.text === text).length, Number(followUp));
+  assert.equal(f.dispatches, Number(followUp));
+  assert.equal(f.comments, 0);
+});
+
+test('a cancelled follow-up explicitly refused before admission releases the next user request', async t => {
+  const ack = deferred();
+  let firstComment = true;
+  const f = await fixture(t, { comment: () => {
+    if (!firstComment) return { ok: true, data: { ok: true } };
+    firstComment = false;
+    return ack.promise;
+  } });
+  await f.handle.submit('First', []).completion;
+  const refused = f.handle.submit('Follow-up', []);
+  await until(() => f.comments === 1);
+  f.handle.cancel();
+  await refused.completion;
+  ack.resolve({ ok: false, error: 'Refused before admission' });
+  await until(() => !f.handle.inFlight());
+  assert.equal(f.calls.filter(row => row.op === 'job.stop').length, 0);
+  const next = f.handle.submit('New instruction', []);
+  assert.equal(next.queued, false);
+  assert.equal((await next.completion).ok, true);
+  assert.equal(f.comments, 2);
+});
+
+test('cancel before a lost follow-up acknowledgement waits for evidence of that specific turn', async t => {
+  const ack = deferred(), f = await fixture(t, { comment: () => ack.promise });
+  await f.handle.submit('First', []).completion;
+  const pending = f.handle.submit('Follow-up', []);
+  await until(() => f.comments === 1);
+  f.handle.cancel();
+  await pending.completion;
+  ack.reject(Error('Unknown comment admission'));
+  await new Promise(setImmediate);
+  f.setRead(async () => ({ ok: true, data: { ok: true, ref: f.ref, status: 'done', admissionKey: 'old', items: [] } }));
+  f.handle.updateQueue('', 'resume'); await new Promise(setImmediate);
+  assert.equal(f.handle.snapshot().execution.recoveryRequired, true);
+  assert.equal(f.calls.filter(row => row.op === 'job.stop').length, 0);
+  const key = 'comment:' + f.calls.find(row => row.op === 'job.comment').input.turnId;
+  let status = 'running';
+  f.setRead(async () => ({ ok: true, data: { ok: true, ref: f.ref, status, admissionKey: key, items: [] } }));
+  f.handle.updateQueue('', 'resume');
+  await until(() => f.calls.some(row => row.op === 'job.stop'));
+  status = 'stopped';
+  f.handle.updateQueue('', 'resume');
+  await until(() => !f.handle.snapshot().execution.recoveryRequired);
+  assert.equal(f.handle.inFlight(), false);
+  assert.equal(f.comments, 1);
+});
+
 test('the real offline Runner proves no write occurred and never traps a new explicit submission', async t => {
   const f = await fixture(t, { realRunner: true });
   const first = f.handle.submit('Hello', []);
   const result = await first.completion;
   assert.equal(result.ok, false);
   assert.equal(result.retrySafe, true);
+  assert.equal(result.notSent, true);
   await new Promise(setImmediate);
   assert.equal(f.handle.snapshot().execution.recoveryRequired, false);
   assert.equal(Boolean(busy(f.handle)), false);
@@ -97,7 +312,7 @@ test('the real offline Runner proves no write occurred and never traps a new exp
 
 test('a definite admission refusal is switchable after settling while generic unknown failure stays fenced', async t => {
   const f = await fixture(t, { dispatch: async () => ({ ok: false, error: 'Admission refused' }) });
-  await f.handle.submit('Hello', []).completion;
+  assert.equal((await f.handle.submit('Hello', []).completion).notSent, true);
   await new Promise(setImmediate);
   assert.equal(Boolean(busy(f.handle)), false);
   assert.equal(Boolean(busy({ snapshot: () => ({ status: 'unreachable' }), inFlight: () => false })), true);
@@ -111,6 +326,7 @@ test('lost dispatch ACK recovers the same active session without replay or resum
   const failure = await first.completion;
   assert.equal(failure.ok, false);
   assert.notEqual(failure.retrySafe, true);
+  assert.notEqual(failure.notSent, true);
   await new Promise(setImmediate);
   assert.equal(f.handle.snapshot().execution.recoveryRequired, true);
   const result = await f.handle.updateQueue('', 'resume');
@@ -337,6 +553,43 @@ test('a cancelled unknown admission stays fenced when verification still cannot 
   assert.equal(f.handle.inFlight(), true);
   assert.equal(f.calls.filter(row => row.op === 'job.stop').length, 0);
   assert.equal(f.dispatches, 1);
+});
+
+test('after cancelling an unacknowledged first dispatch only ordered durable absence releases it', async t => {
+  const ack = deferred();
+  let workPending = true, samePipe = true, oldRunner = false;
+  const f = await fixture(t, { dispatch: (_, n) => n === 1 ? ack.promise : { ok: true, data: { ref: f.ref } },
+    has: async input => ({ ok: true, data: {
+      has: false, inflight: false, persisted: false, admissionDurable: true, bootId: 'boot',
+      admissionKey: input.admissionKey || '',
+      ...(!oldRunner && input.checkPendingWork ? { localWorkPending: workPending } : {}),
+    } }) });
+  const missing = { ok: true, data: { ok: false, code: 'NATIVE_HISTORY_MISSING', ref: f.ref, items: [] } };
+  f.setRead(async () => missing);
+  const first = f.handle.submit('Original request', []);
+  await until(() => f.dispatches === 1);
+  f.handle.cancel(); await first.completion;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  ack.reject(Object.assign(Error('Runner request timed out'), { sameDispatchConnection: () => samePipe }));
+  await new Promise(setImmediate);
+  const verify = async () => { f.handle.updateQueue('', 'resume'); await new Promise(setImmediate); };
+  t.mock.timers.tick(10000); await new Promise(setImmediate);
+  assert.equal(f.calls.find(row => row.op === 'job.session').input.historyRead, true);
+  assert.equal(f.handle.inFlight(), true, 'a request can still be waiting on the work lane');
+  workPending = false; oldRunner = true; await verify();
+  assert.equal(f.handle.inFlight(), true, 'older Runners cannot certify transport absence');
+  oldRunner = false; samePipe = false; await verify();
+  assert.equal(f.handle.inFlight(), true, 'a fresh empty Runner cannot certify the original write');
+  samePipe = true; await verify();
+  assert.equal(f.handle.inFlight(), false);
+  assert.equal(f.dispatches, 1); assert.equal(f.comments, 0);
+  assert.equal(f.calls.some(row => row.op === 'job.stop'), false);
+  t.mock.timers.reset();
+  f.setRead(null);
+  const next = f.handle.submit('Fresh request', []);
+  assert.equal(next.queued, false); assert.equal((await next.completion).ok, true);
+  assert.deepEqual(f.calls.filter(row => row.op === 'job.dispatch').map(row => row.input.ctx.conversationUserText),
+    ['Original request', 'Fresh request']);
 });
 
 test('all 501 recovered events and the native status remain fenced until pagination is applied', async t => {

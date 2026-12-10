@@ -1,6 +1,7 @@
 """Isolated real OpenCode + Runner acceptance; select --binary explicitly."""
 from __future__ import annotations
 import argparse
+import base64
 import json
 import os
 from pathlib import Path
@@ -12,10 +13,28 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
 
+def drawing_step(scratch, step, pixels):
+    source = ("import base64\nfrom pathlib import Path\n"
+              f"Path('hummingbird.png').write_bytes(base64.b64decode('{pixels}'))")
+    calls = [('write', {'filePath': str(scratch / 'draw.py'), 'content': source}),
+             ('bash', {'command': f'{Path(sys.executable).name} draw.py',
+                       'workdir': str(scratch), 'description': 'Render the illustration'}),
+             ('read', {'filePath': str(scratch / 'hummingbird.png')})]
+    if step >= len(calls):
+        return {'role': 'assistant', 'content': 'I saved the illustration. [View](hummingbird.png)'}, 'stop'
+    name, arguments = calls[step]
+    return {'role': 'assistant', 'tool_calls': [{'index': 0, 'id': 'drawing-' + name, 'type': 'function',
+            'function': {'name': name, 'arguments': json.dumps(arguments)}}]}, 'tool_calls'
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', required=True)
-    binary = str(Path(parser.parse_args().binary).resolve(strict=True))
+    parser.add_argument('--scratch-image', action='store_true', help='Run the private scratch image delivery case.')
+    args = parser.parse_args()
+    binary = str(Path(args.binary).resolve(strict=True))
+    draft_key = "12345678-1234-4321-8765-012345678901"
+    pixels = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPgMvoAAAF2AS0I82MqAAAAAElFTkSuQmCC"
     reports = []
     with tempfile.TemporaryDirectory(prefix='soduwork-opencode-outcome-e2e-') as folder:
         root = Path(folder).resolve()
@@ -32,7 +51,9 @@ def main():
                 compact = self.server.compact
                 delta = {'role': 'assistant', self.server.content_key: 'SODUWORK _ AG ENT _OK'}
                 finish = self.server.reason
-                if compact and step == 0:
+                if args.scratch_image:
+                    delta, finish = drawing_step(self.server.scratch, step, pixels)
+                elif compact and step == 0:
                     delta = {'role': 'assistant', 'tool_calls': [{'index': 0, 'id': 'fixture-write', 'type': 'function',
                              'function': {'name': 'write', 'arguments': json.dumps({
                                  'filePath': str(self.server.work / 'progress.txt'), 'content': 'preserved progress'})}}]}
@@ -61,8 +82,8 @@ def main():
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            for transport in ('native', 'acp'):
-                for content in ('content', 'reasoning_content', 'auto_compaction'):
+            for transport in (('acp',) if args.scratch_image else ('native', 'acp')):
+                for content in (('drawing',) if args.scratch_image else ('content', 'reasoning_content', 'auto_compaction')):
                     name = transport + '-' + content
                     case = root / name
                     work = case / 'workspace'
@@ -84,15 +105,22 @@ def main():
                         clean[key] = str(target)
                     cfg = {'llm': {'base': f'http://127.0.0.1:{server.server_port}/v1', 'model': 'fixture',
                                    'key': 'synthetic-e2e-key', 'kind': 'openai-compat'}}
+                    if args.scratch_image:
+                        cfg['local_workspace_root'] = str(work)
                     with patch.dict(os.environ, clean, clear=True):
-                        env = local_base._env_for(local_base._PROFILES['opencode'], cfg)
+                        env = local_base._env_for(local_base._PROFILES['opencode'], cfg, runtime_ref=name)
                     config = json.loads(env['OPENCODE_CONFIG_CONTENT'])
                     config['agent'] = {'title': {'disable': True}}
+                    if args.scratch_image:
+                        server.scratch = Path(env['TMPDIR']) / 'opencode'
+                        server.scratch.mkdir(exist_ok=True)
+                        env['PATH'] = str(Path(sys.executable).parent) + os.pathsep + env['PATH']
+                        config['permission'] = {'external_directory': 'allow', 'bash': 'allow', 'edit': 'allow', 'read': 'allow'}
                     env['OPENCODE_CONFIG_CONTENT'] = json.dumps(config)
                     from tests.opencode_native_dependencies import seed
                     seed(binary, case / 'runner')
                     sid = ''
-                    for reason in ('length', 'stop'):
+                    for reason in (('stop',) if args.scratch_image else ('length', 'stop')):
                         server.reason = reason
                         server.content_key = content if reason == 'length' and content != 'auto_compaction' else 'content'
                         server.compact = content == 'auto_compaction'
@@ -104,6 +132,9 @@ def main():
                                 command += ['--session', sid]
                         else:
                             command = [sys.executable, acp_bridge.__file__, '--cwd', str(work), '--agent-name', 'opencode']
+                            if args.scratch_image:
+                                command += ['--opencode-scratch', str(server.scratch), '--expected-chat-file', 'image',
+                                            '--delivery-workspace-key', draft_key]
                             if sid:
                                 command += ['--session', sid]
                             command += ['--', binary, 'acp']
@@ -114,15 +145,21 @@ def main():
                                                    text=True, encoding='utf-8', errors='replace', **flags)
                         before = len(server.calls)
                         try:
-                            stdout, stderr = process.communicate('Reply briefly without using tools.', timeout=60)
+                            prompt = 'Draw a hummingbird' if args.scratch_image else 'Reply briefly without using tools.'
+                            stdout, stderr = process.communicate(prompt, timeout=60)
                         except subprocess.TimeoutExpired:
                             local_stream._kill_pid_tree(process.pid, process)
                             process.communicate(timeout=5)
                             raise AssertionError('Isolated native OpenCode timed out')
                         assert 'SODUWORK_OPENCODE_OUTCOME:' not in stdout + stderr
                         assert 'synthetic-e2e-key' not in stdout + stderr
-                        probe_ok = agent_setup_probe.probe_succeeded(stdout, process.returncode, 'SODUWORK_AGENT_OK')
-                        assert probe_ok == (reason == 'stop'), (name, reason, stdout, stderr)
+                        if args.scratch_image:
+                            saved = work / '.soduwork-drafts' / draft_key / 'hummingbird.png'
+                            assert process.returncode == 0 and server.step == 4, (name, stdout, stderr)
+                            assert saved.read_bytes() == base64.b64decode(pixels) == (server.scratch / saved.name).read_bytes()
+                        else:
+                            probe_ok = agent_setup_probe.probe_succeeded(stdout, process.returncode, 'SODUWORK_AGENT_OK')
+                            assert probe_ok == (reason == 'stop'), (name, reason, stdout, stderr)
                         events = [json.loads(line) for line in stdout.splitlines() if line.startswith('{')]
                         current_sid = next((event['sessionID'] for event in events if event.get('sessionID')), '')
                         assert current_sid and (not sid or sid == current_sid), (name, reason, events, stderr)
@@ -149,8 +186,14 @@ def main():
                                 assert server.step >= 3, (name, events, server.step)
                             assert server.calls[before:] and all(call == ('/v1/chat/completions', 'fixture')
                                                                 for call in server.calls[before:])
+                            if transport == 'acp':
+                                expected_tokens = 4 * server.step + (123999 if server.compact else 0)
+                                assert (run.get('usage') or {}).get('total') == expected_tokens, (
+                                    name, reason, expected_tokens, run.get('usage'))
+                            observed = ({'modelSteps': server.step, 'verifiedDraft': True} if args.scratch_image
+                                        else {'sameSession': True})
                             reports.append({'transport': transport, 'content': content, 'stopReason': reason,
-                                            'exit': process.returncode, 'state': run['state'], 'sameSession': True})
+                                            'exit': process.returncode, 'state': run['state'], **observed})
                         finally:
                             local_base._RUNS.pop(ref, None)
         finally:

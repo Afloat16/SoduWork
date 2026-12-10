@@ -292,6 +292,14 @@ if (typeof electron === 'string') {
     } catch (error) {report.failure = String(error.stack || error); await shot('failure');}
 
     async function auditWorkspace() {
+      if (process.argv.includes('--usage-only')) {
+        await navigate('usage');
+        await require('./page-audit-usage.cjs')({js, click, until, win, delay, shot});
+        report.uiErrors = await js('fixtureErrors');
+        assert.deepEqual(report.uiErrors, []);
+        report.ok = true;
+        return;
+      }
       const views = {create:'composePanel',history:'historyBoard',skills:'capPanel',schedules:'schPanel',
         library:'libraryPanel',notices:'noticePanel',aidesk:'aiDeskPanel',briefs:'briefPanel',team:'teamPanel',
         memory:'sessionMemoryPanel',usage:'usagePanel',agents:'agPanel',models:'mdPanel',cloud:'cloudEnvironmentPanel',

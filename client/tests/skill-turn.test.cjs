@@ -116,14 +116,20 @@ test('production IPC captures only valid names and publishes a recoverable skill
   vm.createContext(context);
   vm.runInContext(source.slice(source.indexOf('  async function sendConversation('), source.indexOf("  ipcMain.handle('pi-session-send'")) + '\nglobalThis.send = sendConversation;', context);
   const input = ['alpha'];
-  assert.equal((await context.send('ref', '#alpha', [], { skills: input, skillDirs: ['C:/malicious'], context: 'untrusted', submissionId: 'one' })).ok, true);
+  assert.equal((await context.send('ref', '#alpha', [], { skills: input, skillDirs: ['C:/malicious'], context: 'untrusted',
+    inputPreparation: { userText: 'Use the selected guide', instructions: 'untrusted' }, submissionId: 'one' })).ok, true);
   input[0] = 'beta'; await delay(0);
   assert.deepEqual(Array.from(sent[0].options.skills), ['alpha']);
+  assert.deepEqual({ ...sent[0].options.inputPreparation }, { userText: 'Use the selected guide', fallback: false });
   assert.equal(sent[0].options.skillDirs, undefined); assert.equal(sent[0].options.context, undefined);
   assert.equal(events[0].event.failureKind, 'skill-selection'); assert.equal(events[0].event.retrySafe, true);
   assert.equal(events[0].event.submissionId, 'one'); assert.equal(events[0].current, snapshot);
   assert.equal((await context.send('ref', '#bad', [], { skills: [{ name: 'alpha', path: '/bad' }] })).failureKind, 'skill-selection');
   assert.equal(sent.length, 1);
+  assert.equal((await context.send('ref', 'Process the attached note', [], { inputPreparation: { userText: '', fallback: true } })).ok, true);
+  assert.deepEqual({ ...sent[1].options.inputPreparation }, { userText: '', fallback: true });
+  assert.equal((await context.send('ref', 'A separate follow-up', [], {})).ok, true);
+  assert.equal(sent[2].options.inputPreparation, undefined);
 });
 
 test('real Pi turn loads new skills without altering base skills, tool policy, model or subsequent turns', { timeout: 30000 }, async t => {
@@ -190,4 +196,17 @@ test('real Pi revoked queued skill sends no model request and preserves later in
   assert.match(JSON.stringify(fixture.requests.at(-1).messages), /retain/);
   assert.deepEqual(handle.snapshot().messages.filter(row => row.role === 'user').map(row => row.text),
     ['Create an isolated report', 'First', '#revoked Do not silently omit', 'Later original input']);
+});
+
+test('downloadable turn selections skip local discovery and retain the policy version', async () => {
+  const owner = identity(), row = { name: 'remote', checksum: 'published', downloadable: true };
+  const resolve = skills.resolver({ identity: owner, identityOf: async () => owner,
+    skillDirs: () => assert.fail('downloadable skills have no local fallback'),
+    fetchPolicy: async () => ({ ok: true, skills: [row, { name: 'another' }], enabled: ['another'] }),
+    ensure: async opts => {
+      assert.deepEqual(opts.localDirs, []); assert.equal(opts.selectedOnly, true);
+      assert.deepEqual(opts.policy.skills, [row]); assert.deepEqual(opts.names, ['remote']);
+      return { ok: true, contracts: [{ ...row, path: '/trusted/published', installed: true }] };
+    } });
+  assert.equal((await resolve(['remote'])).items[0].checksum, 'published');
 });

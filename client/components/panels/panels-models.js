@@ -143,7 +143,9 @@ async function _mdLoad(options) {
     const r = await Promise.race([
       // The ordinary save calls this loader itself. Only its external reloads wait for it.
       Promise.resolve(options?.saved ? _mdDeleteFlight : _mdSaveFlight).catch(() => {})
-        .then(() => current() ? SoduWorkAPI.myModels({ fresh: options?.saved === true || options?.fresh === true }) : null),
+        .then(() => current() ? SoduWorkAPI.myModels({
+          localDefaults: false, fresh: options?.saved === true || options?.fresh === true, ...(options?.refreshManaged ? { refreshManaged: true, recoverManagedFailure: true } : {}),
+        }) : null),
       new Promise((_, reject) => { timer = setTimeout(() => {
         const error = new Error('Model catalog load timed out');
         error.code = 'MODEL_LOAD_TIMEOUT'; reject(error);
@@ -193,16 +195,23 @@ async function _mdLoad(options) {
     _mdLoadState = 'error';
     const storageMessage = !rendering ? _mdStorageErrorMessage(error) : '';
     const message = rendering ? '页面显示遇到问题，请重试。已有模型配置未被修改。' :
-      error?.code === 'MODEL_CATALOG_INVALID' ? '模型清单格式异常，请重试。已有模型配置未被修改。' :
+      error?.code === 'LOCAL_MODEL_CATALOG_UNAVAILABLE' ? storageMessage || '本地模型目录暂时不可用' :
+      ['MODEL_CATALOG_INVALID', 'BAD_JSON'].includes(error?.code) ? '模型清单格式异常，请重试。已有模型配置未被修改。' :
       error?.status === 401 ? '登录状态已失效，请重新登录后重试。' :
       error?.status === 403 ? '暂时无法访问模型清单，请检查账号权限后重试。' :
+      error?.status >= 500 && error.status < 600 ? 'Hub 服务暂时不可用，请稍后重试。' :
       ['MODEL_LOAD_TIMEOUT', 'DEVICE_AUTH_INIT_TIMEOUT'].includes(error?.code) || error?.name === 'TimeoutError' || error?.name === 'AbortError' ?
         '加载超时，请检查服务连接后重试。' :
       storageMessage || '暂时无法获取模型清单，请检查服务连接后重试。';
+    const status = error?.status;
+    const diagnostic = !rendering && Number.isInteger(status) && status >= 400 && status < 600 ? 'HTTP ' + status :
+      !rendering && ['LOCAL_MODEL_CATALOG_UNAVAILABLE', 'MODEL_CATALOG_INVALID', 'BAD_JSON',
+        'MODEL_LOAD_TIMEOUT', 'DEVICE_AUTH_INIT_TIMEOUT'].includes(error?.code) ? error.code : '';
     box.innerHTML = '<div class="md-blank" role="alert" data-md-load-error>' + _MD_ICON +
       '<b>模型页面未能加载</b><span>' + esc(message) + '</span>' +
+      (diagnostic ? '<small>' + diagnostic + '</small>' : '') +
       '<button class="md-addbtn" id="mdRetry">重新加载</button></div>';
-    document.getElementById('mdRetry')?.addEventListener('click', () => _mdLoad({ fresh: true }));
+    document.getElementById('mdRetry')?.addEventListener('click', () => _mdLoad({ fresh: true, refreshManaged: true }));
     return false;
   } finally {
     clearTimeout(timer);
@@ -994,7 +1003,7 @@ function _mdBackgroundRefresh() {
     previous.open === _mdOpen && previous.query === _mdQuery;
   let timer, rendering = false;
   const flight = Promise.race([
-    Promise.resolve().then(() => SoduWorkAPI.myModels()),
+    Promise.resolve().then(() => SoduWorkAPI.myModels({ localDefaults: false })),
     new Promise((_, reject) => { timer = setTimeout(() => reject(Error('Model catalog refresh timed out')), 20000); })
   ]).then(result => {
     if (!current() || !result || !['providers', 'usable', 'myModels'].every(key => Array.isArray(result[key])) ||

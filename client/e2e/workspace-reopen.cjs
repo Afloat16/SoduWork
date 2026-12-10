@@ -41,7 +41,7 @@ if (typeof electron === 'string') {
   const report = { ok: false, scope: 'Production window route/preload/renderer; synthetic auth, Hub and Agent; no external model or user data', checks: [], timings: [] };
   const client = path.resolve(__dirname, '..'), windows = new Map();
   let owner = 'fixture-hub|account-a', sends = 0, opens = 0;
-  const snapshotRequests = [];
+  const snapshotRequests = [], openRequests = [];
   const uiWindow = require('../main/pi-session/ui-window').create(), handles = new Map();
   const state = require('../main/workspace-state.cjs').create({ ownerOf: () => owner });
   state.install({ ipcMain, BrowserWindow, getWorkspace: () => windows.get('workspace') });
@@ -64,6 +64,7 @@ if (typeof electron === 'string') {
   handle('pi-session-open-application', () => ({ ok: true, handled: false }));
   handle('pi-session-open', (event, input) => {
     assert.ok(input.chatId, 'restoration must name an existing chat, never create execution'); opens++;
+    openRequests.push(input);
     const snapshot = snapshots.get(input.chatId);
     if (!snapshot) return { ok: false, notFound: true, reason: 'Fixture conversation deleted' };
     const runtime = handles.get(input.chatId) || { uiSnapshot: options => limitSnapshot(snapshots.get(input.chatId), options) };
@@ -347,22 +348,22 @@ if (typeof electron === 'string') {
           await until(`NativeChat.sessionInfo().sessionId===${JSON.stringify(id)}`);
           (report.resumeDiagnostics ||= []).push(await js('({view:WorkspaceHost.view,reading:NativeChat.readingPosition(),messageNodes:document.querySelectorAll("#nchatMessages>*").length,scroll:!!document.getElementById("nchatScroll"),readingModule:typeof ChatReadingPosition,body:document.body.innerText.slice(-800)})'));
           await until('Boolean(document.querySelector("[data-load-older]"))');
-          await js('{const s=document.getElementById("nchatScroll");s.__soduworkScrollFollow.follow=false;s.__soduworkScrollFollow.userIntent=true;s.scrollTop=0;s.dispatchEvent(new Event("scroll"));}void 0;');
-          await click('[data-load-older]');
-          await until('NativeChat.readingPosition().messageLimit===160');
+          await js('{const s=document.getElementById("nchatScroll");s.__soduworkScrollFollow.follow=false;s.__soduworkScrollFollow.userIntent=true;s.scrollTop=0;s.dispatchEvent(new WheelEvent("wheel",{deltaY:-120}));}void 0;');
+          await until('NativeChat.readingPosition()?.messageLimit===160');
           await js('{const s=document.getElementById("nchatScroll");s.__soduworkScrollFollow.follow=false;s.scrollTop=450;s.dispatchEvent(new Event("scroll"));const i=document.getElementById("nchatInput");i.value="unsent fixture draft";i.dispatchEvent(new Event("input",{bubbles:true}));}void 0;');
           await delay(160);
           const before = await js('NativeChat.readingPosition()');
           await close();
           const savedReading = JSON.parse(state.resolve({ panel: 'workspace' }).workspaceRestore).reading;
           await open();
-          await until(`NativeChat.sessionInfo().sessionId===${JSON.stringify(id)} && NativeChat.readingPosition().messageLimit===160`);
+          await until(`NativeChat.sessionInfo().sessionId===${JSON.stringify(id)} && NativeChat.readingPosition()?.messageLimit===160`);
           await delay(100);
           const after = await js('NativeChat.readingPosition()');
           (report.readings ||= []).push({ id, before, savedReading, after });
           assert.equal(after.anchor.index, before.anchor.index);
           assert.ok(Math.abs(after.anchor.offset - before.anchor.offset) < 3);
           assert.equal(await js('document.getElementById("nchatInput").value'), 'unsent fixture draft');
+          assert.equal(openRequests.at(-1).restoreRef, id, 'Window restoration identifies the exact prior handle');
           assert.equal(sends, 0); report.checks.push('close/reopen restores ' + id + ', older history, reading anchor and unsent draft without sending');
           const live = snapshots.get(id);
           live.messages.at(-1).blocks[0].text = 'Fixture live tail after restoration';

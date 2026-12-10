@@ -184,6 +184,7 @@ test('plugin maker is split from catalog and loaded in both client window forms'
   assert.match(maker, /data-node-field="agentKind"/);
   assert.match(maker, /data-node-dependency/);
   assert.match(maker, /data-output-field="kind"/);
+  assert.match(maker, /class="cap-node-handoff"[^']*<p>' \+ h\(handoffText\)/);
   assert.match(maker, /不执行真实操作/);
   assert.match(catalog, /SoduWorkPluginMaker\.open/);
   assert.match(maker, /编辑插件新版本/);

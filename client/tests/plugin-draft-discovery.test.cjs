@@ -9,6 +9,7 @@ const runtime = require('../main/conversation/artifact-runtime');
 const drafts = require('../main/pi-session/plugin-draft');
 const personal = require('../main/personal-plugins');
 const candidates = require('../main/pi-session/plugin-draft-candidates');
+const gate = require('../main/pi-session/plugin-generation-gate.cjs');
 
 const body = { template: 'method', key: 'weekly-notes', name: '每周工作简报', version: '1.0.0',
   description: '整理资料并生成简报', instructions: '复制随包模板，生成可读的每周工作简报。',
@@ -154,8 +155,10 @@ test('a corrected same-path draft is read again from disk even if the caller hol
     options: [{ value: 'confirm', label: '每步人工确认（默认）' }], default: '每步人工确认' }] }));
   const session = handle(cwd), indexed = runtime.snapshot(session), shown = publicDraft(session);
   assert.throws(() => personal.preflight(drafts.readSession(session, shown.artifactId, indexed).body), /默认值不在选项/);
+  const displayedRevision = indexed.items.find(row => row.pluginDraft).pluginRevision;
   const corrected = JSON.parse(fs.readFileSync(file, 'utf8')); corrected.inputs[0].default = 'confirm';
   fs.writeFileSync(file, JSON.stringify(corrected));
+  assert.equal(drafts.readSession(session, shown.artifactId, indexed, undefined, displayedRevision).ok, false);
   assert.equal(personal.preflight(drafts.readSession(session, shown.artifactId, indexed).body).ok, true);
 });
 
@@ -306,6 +309,104 @@ for (const extension of ['soduwork-plugin', 'soduwork-plugin', 'soduwork-plugin'
   });
 }
 
+async function readCurrentCard(session, app) {
+  const view = await runtime.viewSnapshotAsync(session);
+  const cards = runtime.decorate(session.sessionId, view, session).filter(item => item.pluginDraft && !item.pluginSuperseded);
+  assert.equal(cards.length, 1);
+  const [card] = cards;
+  return drafts.readSessionAsync(session, card.artifactId, app, undefined, card.pluginRevision);
+}
+
+async function exportInstalled(app, plugin, directory) {
+  const archive = path.join(directory, plugin.key + '-' + plugin.version + '.soduwork-plugin');
+  await personal.exportToFile(app, { showSaveDialog: async () => ({ canceled: false, filePath: archive }) }, plugin.pluginId);
+  assert.ok(fs.statSync(archive).isFile());
+  return archive;
+}
+
+function assertPage(read, version, html) {
+  assert.equal(read.ok, true, read.reason);
+  assert.equal(read.body.version, version);
+  const page = read.body.resources.find(row => row.path === 'ui/index.html');
+  assert.equal(Buffer.from(page.content, 'base64').toString('utf8'), html);
+}
+
+for (const scenario of ['title edit', 'missing page', 'repaired page', 'export outside the workspace']) {
+  test('installed archive and development manifest: ' + scenario, async t => {
+    const { root, cwd, app } = fixture(t);
+    const store = require('../main/app-settings-store.cjs');
+    store.configure({ app, ownerOf: () => 'test-owner' });
+    t.after(() => store.configure(undefined));
+    const source = path.join(root, 'source');
+    require('../../skills/app-developer/scripts/scaffold.cjs').scaffold({ out: source, key: 'version-selection', name: 'Original title' });
+    const file = path.join(source, drafts.DRAFT_NAME);
+    const body = require('../main/plugin-resources').collect(JSON.parse(fs.readFileSync(file, 'utf8')), file, source);
+    const installed = personal.create(app, body).plugin;
+    assert.equal(installed.version, '0.1.0');
+    const { draft } = await require('../main/jiyong-edit-source.cjs').prepare({ app, pluginId: installed.pluginId, cwd });
+    const before = fs.readFileSync(draft, 'utf8');
+    assert.equal(JSON.parse(before).version, '0.1.1');
+    const directory = path.dirname(draft);
+    await exportInstalled(app, installed, scenario === 'export outside the workspace' ? root : directory);
+    const page = path.join(directory, 'ui/index.html');
+    const original = fs.readFileSync(page, 'utf8');
+    const edited = original.replace('<title>Original title</title>', '<title>Edited title</title>');
+    assert.notEqual(edited, original);
+    const session = handle(cwd);
+    let repairs = 0;
+    const repair = async () => {
+      repairs++;
+      if (scenario === 'repaired page') fs.writeFileSync(page, edited);
+      return { ok: true };
+    };
+    const turn = await gate.begin({ handle: session, app, repair });
+    if (scenario === 'missing page' || scenario === 'repaired page') fs.renameSync(page, page + '.renamed');
+    else fs.writeFileSync(page, edited);
+    const result = await turn.finish({ ok: true });
+    const [receipt] = gate.records(session);
+    assert.equal(fs.readFileSync(draft, 'utf8'), before);
+    const read = await readCurrentCard(session, app);
+    if (scenario === 'missing page') {
+      assert.equal(result.ok, false, 'the older package cannot satisfy the missing page');
+      assert.equal(result.failureKind, 'plugin-validation');
+      assert.ok(repairs > 0);
+      assert.equal(read.ok, false);
+    } else {
+      assertPage(read, '0.1.1', edited);
+      assert.equal(result.pluginValidation?.state, 'ready');
+      assert.equal(repairs, scenario === 'repaired page' ? 1 : 0);
+    }
+    assert.equal(receipt.relative, path.relative(cwd, draft).split(path.sep).join('/'));
+    assert.equal(receipt.revision, candidates.describe(cwd, { path: draft }).pluginRevision);
+    assert.equal(receipt.state, scenario === 'missing page' ? 'invalid' : 'ready');
+  });
+}
+
+for (const [version, tied] of [['1.0.0', false], ['1.1.0', false], ['1.1.0', true]]) {
+  test('installed archive and source manifest: exported version ' + version + (tied ? ' with equal timestamps' : ''), async t => {
+    const { cwd, app } = fixture(t);
+    const page = 'ui/index.html', original = '<title>Source page</title>', updated = '<title>Packaged page</title>';
+    fs.mkdirSync(path.join(cwd, 'ui'));
+    fs.writeFileSync(path.join(cwd, page), original);
+    const manifest = path.join(cwd, drafts.DRAFT_NAME);
+    fs.writeFileSync(manifest, JSON.stringify({ ...body, resources: [{ path: page, kind: 'ui' }] }));
+    const installed = personal.create(app, { ...body, version, resources: [{ path: page, kind: 'ui', encoding: 'utf8', content: updated }] }).plugin;
+    const session = handle(cwd);
+    const turn = await gate.begin({ handle: session, app });
+    const archive = await exportInstalled(app, installed, cwd);
+    if (tied) {
+      const timestamp = new Date(1700000000000);
+      fs.utimesSync(manifest, timestamp, timestamp);
+      fs.utimesSync(archive, timestamp, timestamp);
+    }
+    const result = await turn.finish({ ok: true });
+    assert.equal(result.ok, true, result.reason);
+    assertPage(await readCurrentCard(session, app), version, version === body.version ? original : updated);
+    if (tied) assertPage(await drafts.readRecentAsync([session], app), version, updated);
+    if (version !== body.version) assert.equal(result.pluginValidation?.state, 'ready');
+  });
+}
+
 test('an old archive card cannot bypass its corrected manifest after candidate merging', async t => {
   const { cwd, root } = fixture(t), source = { getPath: () => path.join(root, 'source') };
   const made = personal.create(source, { ...body, resources: [] }).plugin;
@@ -377,6 +478,27 @@ test('merge: package name without its version tail matches the manifest slug', (
   assert.equal(candidates.packageSlug({ name: 'sales-qa-1.0.0.soduwork-plugin' }), 'sales-qa');
   assert.equal(candidates.packageSlug({ name: 'sales-qa-v2.3.soduwork-plugin' }), 'sales-qa');
   assert.equal(candidates.packageSlug({ name: '销售数据问答-1.0.0.soduwork-plugin' }), candidates.slugName('销售数据问答'));
+});
+
+test('merge: only a verified older archive loses to its colocated manifest', () => {
+  const directory = path.resolve('workspace');
+  const manifest = { path: path.join(directory, drafts.DRAFT_NAME), pluginKey: 'report', pluginName: 'Report', at: 10 };
+  const archive = { path: path.join(directory, 'report.soduwork-plugin'), name: 'report.soduwork-plugin',
+    relative: 'report.soduwork-plugin', pluginKey: 'report', pluginPackage: true, at: 20 };
+  for (const [draftVersion, archiveVersion, older] of [
+    ['0.10.0', '0.9.20', true], ['1.0.0', '1.0.0-rc.10', true],
+    ['1.0.0-rc.10', '1.0.0-rc.2', true], ['1.0.0-rc.2', '1.0.0', false],
+    ['1.0.0+first', '1.0.0+second', false], ['invalid', '1.0.0', false],
+  ]) {
+    const source = { ...manifest, pluginVersion: draftVersion };
+    const pack = { ...archive, pluginVersion: archiveVersion };
+    const current = candidates.mergePluginCandidates([source, pack]).filter(row => !row.pluginSuperseded);
+    assert.deepEqual(current, [older ? source : pack], archiveVersion + ' beside ' + draftVersion);
+    assert.equal(source.pluginDeliveryPaths, undefined, 'distinct packages do not become delivery aliases');
+  }
+  const source = { ...manifest, pluginVersion: '1.1.0' };
+  const other = { ...archive, pluginKey: 'other', pluginVersion: '1.0.0' };
+  assert.deepEqual(candidates.mergePluginCandidates([source, other]).filter(row => !row.pluginSuperseded), [source, other]);
 });
 
 test('merge: numeric plugin name remains distinct from its exported version suffix', () => {
@@ -461,6 +583,7 @@ test('end-to-end: real archive beside a real manifest is merged before the rende
     'same-directory package never reaches the item set as its own draft');
   const shown = publicDraft(handle(cwd));
   assert.ok(shown);
+  assert.ok(shown.pluginDeliveryPaths.includes(path.basename(packaged)));
   assert.equal(shown.pluginIdentity, 'key:' + body.key);
   assert.equal(shown.pluginSuperseded, false, 'public artifact carries an explicit, not-undefined flag');
 });
@@ -493,4 +616,40 @@ test('archive discovery stops inflation at the declared entry size', t => {
   const item = candidates.describe(cwd, { path: file });
   assert.equal(item.pluginName, '');
   assert.equal(item.pluginKey, '', 'invalid metadata cannot merge with another plugin');
+});
+
+test('reading a selected draft preserves its discovered manifest and resource revisions', t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-read-revision-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const relative = 'ui/index.html';
+  const resource = path.join(cwd, relative);
+  const file = path.join(cwd, drafts.DRAFT_NAME);
+  fs.mkdirSync(path.dirname(resource));
+  fs.writeFileSync(resource, '<p>First</p>');
+  const body = { template: 'method', name: 'Sample', resources: [{ path: relative, kind: 'ui' }] };
+  fs.writeFileSync(file, JSON.stringify(body));
+  const select = () => ({ handle: { cwd }, file: candidates.describe(cwd, { path: file }) });
+  const selected = select();
+  const readSelected = candidate => drafts.readCandidate(candidate, undefined, { verifyRevision: true });
+  const read = fs.readSync;
+  let saving = true;
+  const finalSave = t.mock.method(fs, 'readSync', (...args) => {
+    const count = read(...args);
+    if (saving && args[1].toString() === '<p>First</p>') {
+      saving = false;
+      fs.writeFileSync(resource, '<p>Complete</p>');
+    }
+    return count;
+  });
+  const busy = readSelected(selected);
+  finalSave.mock.restore();
+  assert.equal(saving, false);
+  assert.equal(busy.code, 'EAGAIN');
+  assert.equal(readSelected(selected).ok, false, 'a later stable version still needs a new selection');
+  const fresh = select();
+  const current = readSelected(fresh);
+  assert.equal(current.ok, true, current.reason);
+  assert.equal(Buffer.from(current.body.resources[0].content, 'base64').toString(), '<p>Complete</p>');
+  fs.writeFileSync(file, JSON.stringify({ ...body, name: 'Changed' }));
+  assert.equal(readSelected(fresh).ok, false);
 });

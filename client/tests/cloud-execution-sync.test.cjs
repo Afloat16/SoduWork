@@ -209,6 +209,91 @@ test('queue receipt warnings and stale timing clear when the same cloud executio
   assert.equal(f.calls.some(call => /ai-dispatch|ai-say|ai-stop/.test(call.route)), false);
 });
 
+test('a private title comes from the existing cloud page and survives later directory refreshes', async t => {
+  const row = { ...remote(), title: '云端会话', titleFromContent: true };
+  const f = await fixture(t, [row]), cloud = f.controller();
+  assert.equal((await cloud.synchronization.tick()).ok, true);
+  assert.equal((await cloud.history()).chats[0].title, 'Work while closed');
+  assert.equal(f.calls.filter(call => call.route.startsWith('/cloud-execution-sync/')).length, 1);
+  assert.equal((await cloud.synchronization.tick()).ok, true);
+  assert.equal((await cloud.history()).chats[0].title, 'Work while closed');
+  assert.ok(f.calls.every(call => call.route.startsWith('/cloud-execution-sync')));
+});
+
+for (const [label, flag] of [['云端会话', undefined], ['Cloud conversation', false]]) {
+  test('cold upgrade repairs a cached ' + label + ' receipt with provenance ' + flag, async t => {
+    const row = { ...remote(), title: label }, f = await fixture(t, [row]);
+    const events = [{ seq: 1, kind: 'say', text: 'Ready' },
+      { seq: 2, kind: 'user', text: 'Original question' }];
+    f.intercept((_who, route) => {
+      if (!route.startsWith('/cloud-execution-sync/')) return;
+      const since = Number(new URL(route, 'https://fixture.invalid').searchParams.get('since'));
+      const items = events.filter(item => item.seq > since).slice(0, 1), last = items[0]?.seq || since;
+      return { conversation: row, page: { ref: row.execution.ref, status: 'done', last, persistedThrough: events.length,
+        hasMore: last < events.length, items } };
+    });
+    const legacy = f.controller();
+    assert.equal((await legacy.synchronization.tick()).ok, true);
+    const [original] = (await legacy.history()).chats;
+    const file = path.join(f.root, 'conversation-handoffs', crypto.createHash('sha256').update(original.id).digest('hex') + '.json');
+    const record = JSON.parse(await fs.readFile(file, 'utf8'));
+    assert.deepEqual(record.syncState.pages, ['0-1.json', '1-2.json']);
+    record.titleFromContent = flag;
+    delete record.firstUserTitleRead;
+    await fs.writeFile(file, JSON.stringify(record));
+    const labels = require('../main/conversation/titles');
+    labels.save(f.app, original.id, '云端会话');
+    Object.assign(row, { title: '云端会话', titleFromContent: true });
+    events.push({ seq: 3, kind: 'user', text: 'Later question' });
+    const restarted = f.controller(), pushed = [];
+    restarted.onSynchronized(presence => pushed.push(presence));
+    f.calls.length = 0;
+    assert.equal((await restarted.synchronization.tick()).ok, true);
+    const [repaired] = (await restarted.history()).chats;
+    assert.equal(repaired.title, 'Original question');
+    assert.equal(repaired.titleFromContent, false);
+    assert.equal(pushed.at(-1).title, repaired.title);
+    assert.equal(pushed.at(-1).titleFromContent, false);
+    assert.equal(labels.decorate(f.app, repaired).customTitle, '云端会话');
+    const detail = f.calls.filter(call => call.route.startsWith('/cloud-execution-sync/'));
+    assert.equal(detail.length, 1);
+    assert.match(detail[0].route, /since=2&/);
+    assert.equal((await f.controller().history()).chats[0].title, repaired.title);
+  });
+}
+
+test('cloud page titles follow numeric transcript order and preserve unnumbered legacy order', () => {
+  const { pageTitle } = require('../main/conversation/cloud-title.cjs');
+  const record = { title: '云端会话', titleFromContent: true };
+  const items = [{ kind: 'user', seq: '10', text: 'Later prompt' }, { kind: 'user', seq: '2', text: 'First prompt' }];
+  assert.equal(pageTitle(record, items).title, 'First prompt');
+  assert.deepEqual(items.map(item => item.seq), ['10', '2']);
+  const legacy = items.map(item => ({ kind: item.kind, text: item.text }));
+  assert.equal(pageTitle(record, legacy).title, 'Later prompt');
+});
+
+test('a literal directory label or an attachment-only first turn never takes a later question as its title', async t => {
+  for (const first of ['云端会话', '']) {
+    const row = { ...remote(), title: '云端会话', titleFromContent: true };
+    const f = await fixture(t, [row]);
+    f.intercept((_who, route) => {
+      if (!route.startsWith('/cloud-execution-sync/')) return;
+      const since = Number(new URL(route, 'https://fixture.invalid').searchParams.get('since'));
+      const items = [{ seq: 1, kind: 'user', text: first }, { seq: 2, kind: 'user', text: 'Later question' }]
+        .filter(item => item.seq > since).slice(0, 1);
+      const last = items[0]?.seq || since;
+      return { conversation: row, page: { ref: row.execution.ref, status: 'done', last, persistedThrough: 2,
+        hasMore: last < 2, items } };
+    });
+    for (const cloud of [f.controller(), f.controller()]) {
+      assert.equal((await cloud.synchronization.tick()).ok, true);
+      const [saved] = (await cloud.history()).chats;
+      assert.equal(saved.title, '云端会话');
+      assert.equal(saved.titleFromContent, !first);
+    }
+  }
+});
+
 test('cold start discovers, persists and reopens cloud work without opening a view or starting a local runtime', async t => {
   const f = await fixture(t), cloud = f.controller();
   assert.equal((await cloud.history()).chats.length, 0);
@@ -531,6 +616,60 @@ test('a history gap preserves cached output and cursor, remains actionable, and 
   const recovered = await restarted.reopen(id, 'filled'); f.views.push(recovered);
   assert.equal(recovered.snapshot().messages.filter(item => item.role === 'assistant').length, 2);
   assert.equal(recovered.snapshot().cloudHandoff.historyGap, null);
+});
+
+test('an unchanged completed checkpoint upgrades legacy split answers from its raw events', async t => {
+  const conversation = remote();
+  conversation.receipt.source.adapterId = 'codex-harness';
+  conversation.execution.engine = 'codex-harness';
+  const f = await fixture(t, [conversation]);
+  const ref = conversation.execution.ref;
+  const first = '可读取，内容为矢量风格鸭子插画。\n\n- 底座';
+  const second = '：**云端**';
+  const legacyRows = [
+    { seq: 1, kind: 'user', text: '查看作品' },
+    { seq: 2, kind: 'say', text: first },
+    { seq: 3, kind: 'say', text: second },
+  ];
+  const rawRows = [legacyRows[0], ...legacyRows.slice(1).map(item => ({
+    ...item, streamId: 'answer', delta: true, done: false,
+  }))];
+  let rows = legacyRows;
+  f.intercept((_who, route) => {
+    if (!route.startsWith('/cloud-execution-sync/')) return;
+    const since = Number(new URL(route, 'https://fixture.invalid').searchParams.get('since'));
+    const status = rows === legacyRows ? 'running' : 'done';
+    return { conversation, page: { ref, status, last: 3, persistedThrough: 3, hasMore: false,
+      items: rows.filter(item => item.seq > since) }, attachments: [] };
+  });
+  const legacy = f.controller();
+  assert.equal((await legacy.synchronization.tick()).ok, true);
+  const id = (await legacy.history()).chats[0].id;
+  const receiptFile = path.join(f.root, 'conversation-handoffs', crypto.createHash('sha256').update(id).digest('hex') + '.json');
+  const record = JSON.parse(await fs.readFile(receiptFile, 'utf8'));
+  const owner = require('../main/conversation/cloud-execution-sync').scope(identity());
+  const rawPage = path.join(f.root, 'cloud-execution-sync', owner,
+    crypto.createHash('sha256').update(conversation.id + '\0' + ref).digest('hex'), record.syncState.pages[0]);
+  const saved = JSON.stringify({ from: 0, through: 3, items: rawRows });
+  await fs.writeFile(rawPage, saved);
+  record.syncSnapshot.status = 'done';
+  record.remoteState = 'done';
+  delete record.syncState.outputProjectionVersion;
+  await fs.writeFile(receiptFile, JSON.stringify(record));
+  rows = rawRows;
+  f.calls.length = 0;
+
+  const upgraded = f.controller();
+  assert.equal((await upgraded.synchronization.tick()).ok, true);
+  assert.ok(f.calls.some(({ route }) => route.startsWith('/cloud-execution-sync/') && route.includes('since=3&')));
+  const updated = JSON.parse(await fs.readFile(receiptFile, 'utf8'));
+  assert.equal(updated.syncState.cursor, 3);
+  assert.ok(updated.syncState.outputProjectionVersion);
+  assert.equal(await fs.readFile(rawPage, 'utf8'), saved);
+  const view = await upgraded.reopen(id, 'legacy-stream-upgrade'); f.views.push(view);
+  const assistants = view.snapshot().messages.filter(row => row.role === 'assistant');
+  assert.deepEqual(assistants.map(row => row.blocks.map(block => block.text)), [[first + second]]);
+  assert.equal(assistants[0].done, true);
 });
 
 test('closed-view reconciliation downloads results and clears only an authoritative empty attachment index', async t => {

@@ -10,6 +10,27 @@ const personal = require('../main/personal-plugins');
 const root = path.join(__dirname, '..');
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
 
+test('generated single-page apps normalize to the canonical manifest before installation', () => {
+  const builder = require('../main/plugin-builder-plugin.cjs');
+  assert.ok(builder.body().instructions.includes(builder.packagedUiExample));
+  const { ui } = JSON.parse(builder.packagedUiExample);
+  const page = ui.contributions[0];
+  const app = { template: 'app', name: page.title, description: 'Fixture app', instructions: 'Open the page.',
+    resources: [{ path: page.source.entry, kind: 'ui', encoding: 'utf8', content: '<p>Ready</p>' }] };
+  const build = ui => personal.build({ ...app, ui });
+  const { title, slot, ...rest } = page;
+  assert.deepEqual(build({ contributions: [{ ...rest, label: title, target: slot }] }).manifest, build(ui).manifest);
+  const canonical = { contributions: [{ title, slot, source: page.source }] };
+  assert.deepEqual(build([page.source.entry]).manifest, build(canonical).manifest);
+  assert.throws(() => build(['ui/missing.html']), /未包含在 ui 资源/);
+  assert.throws(() => build(['../index.html']), /HTML 相对路径/);
+  assert.throws(() => build({ contributions: [{ ...page, slot: 'unknown', target: slot }] }), /ui\.contributions\[0\]\.slot/);
+  assert.throws(() => build([page, page]), /ui\.contributions 必须是界面入口数组/);
+  const pages = Array.from({ length: 13 }, (_, i) => ({ ...page, id: 'page' + i }));
+  assert.equal(build({ contributions: pages.slice(0, 12) }).manifest.ui.contributions.length, 12);
+  assert.throws(() => build({ contributions: pages }), /12 个入口，当前有 13 个/);
+});
+
 function hostWith(items) {
   const api = { pluginCatalog: async () => ({ items }) };
   const window = { SoduWorkAPI: api };

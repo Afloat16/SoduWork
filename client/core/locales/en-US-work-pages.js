@@ -541,6 +541,8 @@
     "当前 Hub 版本不支持附件清单校验，请升级 Hub 后重新预览，或关闭弹窗重新选择直接派发。": "This Hub version cannot verify the attachment list. Upgrade Hub and preview again, or reopen the dialog to choose direct dispatch.",
     "当前 Hub 版本不支持附件清单校验。你可以直接派发，或升级 Hub 后重新预览。": "This Hub version cannot verify the attachment list. You can dispatch directly or upgrade Hub and preview again.",
     "未纳入派发的附件": "Attachments excluded from dispatch",
+    "当前 Hub 版本不支持附件清单校验，请升级 Hub 后重新预览。继续派发将使用上次已确认的清单。": "This Hub version cannot verify attachment manifests. Upgrade the Hub to preview again. Dispatch will use the last confirmed manifest.",
+    "当前 Hub 版本不支持附件清单校验，请升级 Hub 后重新预览。也可以直接派发当前需求。": "This Hub version cannot verify attachment manifests. Upgrade the Hub to preview again. You can also dispatch this issue directly.",
     "忙碌": "Busy",
     "暂无可接收任务的同事": "No teammates available to receive issues",
     "暂无可显示的同事": "No teammates to display",

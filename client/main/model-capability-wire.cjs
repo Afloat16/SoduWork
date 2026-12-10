@@ -2,6 +2,7 @@
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const meaningful = value => typeof value === 'string' && Boolean(value.trim());
+const TRUNCATED_REASONS = Object.freeze(['length', 'max_tokens', 'max_output_tokens']);
 class ProbeIssue extends Error {
   constructor(code, detailCode) { super(code); this.code = code; this.detailCode = detailCode; }
 }
@@ -19,8 +20,11 @@ function envelope(value, usageOnly = false) {
   return Object.entries(value.usage).every(([key, item]) => key.endsWith('_tokens_details')
     ? item === null || object(item) && Object.values(item).every(part => part === null || count(part)) : count(item));
 }
-function finishReason(reason) {
-  if (['length', 'max_tokens', 'max_output_tokens'].includes(reason)) throw new ProbeIssue('response_truncated');
+function finishReason(reason, allowTruncated = false) {
+  if (TRUNCATED_REASONS.includes(reason)) {
+    if (!allowTruncated) throw new ProbeIssue('response_truncated');
+    return;
+  }
   if (reason === 'content_filter') throw new ProbeIssue('content_filtered');
   if (reason != null && !['stop', 'tool_calls', 'function_call'].includes(reason)) invalid();
 }
@@ -95,9 +99,11 @@ class StreamEvidence {
     const choices = value.choices;
     if (choices === undefined || Array.isArray(choices) && choices.length === 0) {
       if (!envelope(value, true)) invalid();
+      this.usage = value.usage;
       return;
     }
     if (!envelope(value) || !Array.isArray(choices) || choices.length !== 1) invalid();
+    if (value.usage) this.usage = value.usage;
     const choice = choices[0];
     if (!object(choice) || choice.index !== undefined && choice.index !== 0) invalid();
     if (choice.logprobs != null && !object(choice.logprobs)) invalid();
@@ -159,12 +165,13 @@ async function* chunks(response, signal) {
     reader.releaseLock();
   }
 }
-async function collect(response, stream, tools = false, signal) {
+async function collect(response, stream, tools = false, signal, allowTruncated = false, onUsage) {
+  let evidence, usage;
   try {
     if (!response.body) invalid();
     if (stream) {
       if (!response.headers.get('content-type')?.toLowerCase().startsWith('text/event-stream')) throw new ProbeIssue('stream_not_observed');
-      const evidence = new StreamEvidence();
+      evidence = new StreamEvidence();
       for await (const bytes of chunks(response, signal)) evidence.feed(bytes);
       return evidence.finish(!tools);
     }
@@ -174,19 +181,21 @@ async function collect(response, stream, tools = false, signal) {
     let data;
     try { data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw)); }
     catch (error) { if (error instanceof SyntaxError || error instanceof TypeError) invalid(); throw error; }
+    usage = data?.usage;
     if (!object(data) || data.error != null || data.type === 'error' || !Array.isArray(data.choices) || data.choices.length !== 1) invalid();
     const choice = data.choices[0];
     if (!object(choice) || choice.index !== undefined && choice.index !== 0) invalid();
     if (choice.logprobs != null && !object(choice.logprobs)) invalid();
-    messageFields(choice.message, true); finishReason(choice.finish_reason);
+    messageFields(choice.message, true); finishReason(choice.finish_reason, allowTruncated);
     return { message: choice.message, finish: choice.finish_reason,
       reasoning: ['reasoning_content', 'reasoning', 'thinking'].some(key => meaningful(choice.message[key])) };
   } catch (error) {
     if (!stream && error instanceof ProbeIssue && error.detailCode === 'invalid_stream_shape') throw new ProbeIssue(error.code);
     throw error;
   } finally {
+    onUsage?.(evidence?.usage ?? usage);
     // Cleanup must not extend the operation deadline if a transport stalls.
     if (response.body && !response.body.locked) response.body.cancel().catch(() => {});
   }
 }
-module.exports = { collect, meaningful, ProbeIssue };
+module.exports = { collect, meaningful, ProbeIssue, TRUNCATED_REASONS };

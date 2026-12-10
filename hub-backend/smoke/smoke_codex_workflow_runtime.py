@@ -8,12 +8,14 @@ from unittest.mock import patch
 
 os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///./.smoke-codex-workflow.db"
 
+from public_source import is_public_snapshot
+
 from app.services import (  # noqa: E402
     agent_execution_options,
     agent_route_selection,
     agent_setup,
     ai_remote,
-    cli_account_auth,
+    codex_account_home,
     local_base,
     workflow_runs,
 )
@@ -136,27 +138,28 @@ def auth_contracts() -> None:
     check("authenticated agent is dispatchable",
           ai_remote._agent_usable({"key": "codex", "auth": "authed"}))
     check("legacy runner remains compatible", ai_remote._agent_usable({"key": "pi"}))
-    # The local CLI status is authoritative. Unavailable status remains
+    # The native execution account is authoritative. Unavailable status remains
     # unknown; key presence and cached files cannot prove native login.
     with (
         tempfile.TemporaryDirectory(prefix="soduwork-codex-auth-") as home,
-        patch.dict(os.environ, {"CODEX_HOME": home, "OPENAI_API_KEY": ""}),
+        patch.dict(os.environ, {"CODEX_HOME": home, "SODUWORK_DATA_ROOT": home, "OPENAI_API_KEY": ""}),
         patch.object(agent_setup, "_bin_of", return_value="fixture-codex"),
-        patch.object(cli_account_auth, "_run", return_value=None) as status,
+        patch.object(codex_account_home, "status", return_value=("", "")) as status,
     ):
+        codex_account_home.connected_home(home, create=True)
         check("unavailable CLI status remains explicitly unknown",
               agent_setup._auth_probe("codex")[0] == "")
         with patch.dict(os.environ, {"OPENAI_API_KEY": "smoke-key"}):
             check("a static API key cannot replace unavailable CLI status",
                   agent_setup._auth_probe("codex")[0] == "")
-            status.return_value = (1, "Not logged in")
+            status.return_value = ("unauthed", "")
             check("explicit CLI logout takes precedence over static API key",
                   agent_setup._auth_probe("codex")[0] == "unauthed")
-            status.return_value = (0, "Logged in using ChatGPT")
+            status.return_value = ("authed", "")
             check("explicit CLI login is authenticated",
                   agent_setup._auth_probe("codex")[0] == "authed")
-        check("auth probe asks only the local login status command",
-              status.call_args.args == ("fixture-codex", ["login", "status"]))
+        check("auth probe asks the native runtime in its connected profile",
+              status.call_args.args[1]["CODEX_HOME"] == codex_account_home.connected_home(home))
 
 
 def main() -> None:

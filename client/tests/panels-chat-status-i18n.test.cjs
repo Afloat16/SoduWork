@@ -46,6 +46,26 @@ function mergedCatalog(locale) {
     require(path.join(LOCALES, locale + '-gap-pages.js')));
 }
 
+test('verified background cleanup stops have a localized explanation without model settings advice', () => {
+  const reason = '后台工具收尾超过时限，本轮已停止；工具回执已保存，可以继续对话。';
+  for (const locale of ['en-US', 'ja-JP', 'ko-KR']) {
+    const text = loadI18n(locale).translateText(reason);
+    assert.notEqual(text, reason);
+    assert.doesNotMatch(text, /check.*model.*settings|Local model request failed/i);
+  }
+});
+
+test('historical conversations localize delivery status and continuation notices', () => {
+  const keys = ['发送未确认',
+    '已保留最后一条用户消息，暂时无法确认执行底座是否收到。为避免重复执行，当前只能查看。', '最后一条消息的发送状态已变化，请重新打开会话后确认。',
+    '请在打开这条历史的桌面普通会话中发送。', '正在核对上一条消息的发送状态，请稍后再试。',
+    '本机执行机暂忙，未能核验历史。请稍后重新打开会话'];
+  for (const locale of ['en-US', 'ja-JP', 'ko-KR']) {
+    const i18n = loadI18n(locale);
+    for (const key of keys) assert.notEqual(i18n.translateText(key), key, locale + ': ' + key);
+  }
+});
+
 test('Runner admission positions and long startup diagnostics translate without model-work claims', () => {
   const status = require('../components/panels/panels-chat-status');
   for (const [locale, expected] of [['en-US','Queued · Position 2'],['ja-JP','待機中 · 順番 2'],['ko-KR','대기 중 · 순서 2']]) {
@@ -200,6 +220,34 @@ test('model interruption notices translate their system envelope and safe diagno
   assert.equal(status.notice(transient), transient);
 });
 
+test('model authentication notices translate the recovery action and retain the Hub trace', () => {
+  const status = require('../components/panels/panels-chat-status');
+  const trace = ' [soduwork-trace:0123456789abcdef0123456789abcdef]';
+  const reasons = [
+    'Hub 对话凭证已失效，可恢复这一轮以刷新凭证',
+    '模型供应商拒绝了 Hub 配置的凭据，请检查该模型的配置或联系管理员',
+    '设备授权或归属已变更，请重新连接 Hub',
+    '本地模型凭据已失效，请检查本地模型配置',
+  ];
+  for (const [locale, expected] of [
+    ['en-US', ['Resume this turn', 'administrator', 'Reconnect', 'local model settings']],
+    ['ja-JP', ['このターンを再開', '管理者', '再接続', 'ローカルモデルの設定']],
+    ['ko-KR', ['이 턴을 재개', '관리자', '다시 연결', '로컬 모델 설정']],
+  ]) {
+    loadI18n(locale);
+    for (const [index, reason] of reasons.entries()) {
+      const detail = reason + '（HTTP 401）' + trace;
+      const notice = status.notice('模型服务在回答过程中中断了这一轮（' + detail + '）。已有内容和工具结果已保留，可恢复这一轮继续。');
+      assert.ok(notice.includes(expected[index]), notice);
+      assert.ok(notice.includes('HTTP 401') && notice.includes(trace), notice);
+    }
+    const unknown = '原始报错（HTTP 401）' + trace;
+    assert.equal(status.notice(unknown), unknown);
+    const rejected = '服务返回了已被拒绝的模型对话凭证，请重试';
+    assert.ok(!status.notice('开不了对话（' + rejected + '）').includes(rejected));
+  }
+});
+
 test('repair failure banners localize only catalog model diagnostics and retain unknown text', () => {
   const status = require('../components/panels/panels-chat-status');
   const reason = require('../main/pi-session/model-errors').describe('HTTP 403').publicText;
@@ -334,4 +382,26 @@ test('status catalogs still cover every static status phrase (ja/ko)', () => {
     const catalog = JSON.stringify(mergedCatalog(locale));
     for (const phrase of phrases) assert.ok(catalog.includes(phrase), locale + ' catalog missing: ' + phrase);
   }
+});
+
+
+test('incomplete archives and failed working copies show the applicable recovery in English', () => {
+  loadI18n('en-US');
+  const status = require('../components/panels/panels-chat-status.js');
+  const current = { ref: 'chat', snap: { status: 'idle', localReplica: true, execution: { canContinueOnDevice: false } } };
+  const view = status.createThinking(() => current);
+  const reasons = [
+    ['本轮成果未能完整核对，未自动归档。请在会话生成目录中查看原文件。', /verified/],
+    ['本轮有 2 个文件超过 32 MiB，未自动归档。请在会话生成目录中查看原文件。', /32 MiB.+2/],
+    ['本轮成果归档失败。请在会话生成目录中查看原文件。', /Archiving failed/],
+    ['部分会话成果未完成归档，请保留工作目录中的文件。', /Keep the files/],
+    ['已归档的原件可从历史成果卡另存。工作副本未能投递，请检查目录权限和可用空间。', /disk space/],
+    ['会话成果原件已保存。工作目录已有不同内容的同名副本，可从历史成果卡另存。', /different contents/],
+  ];
+  for (const [warning, expected] of reasons) {
+    current.snap.artifactCaptureWarning = warning;
+    assert.match(view.statusHtml(false), expected);
+    assert.doesNotMatch(view.statusHtml(false), /[\u4e00-\u9fff]/u);
+  }
+  view.stopThinkingClock();
 });

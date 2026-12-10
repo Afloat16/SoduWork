@@ -6,9 +6,12 @@ const stream = require('../pi-session/event-stream');
 const windowed = require('../pi-session/snapshot-window');
 const outputs = require('../pi-session/outputs');
 const journal = require('./task-output-journal');
+const cloudJournalRows = require('./cloud-journal-rows.cjs');
+const cloudText = require('./cloud-text-stream.cjs');
 const toolArgs = require('../../components/shared/execution-tool-args');
 const preparation = require('../pi-session/tool-preparation');
 const attachmentContract = require('../pi-session/attachment-contract');
+const isTextDelta = row => row.kind === 'runtime' && row.item.kind === 'cloud-text-delta';
 
 async function create({ app, ref, record, saved, recordOf = () => record,
   artifactDirectory: resolvedDirectory, sendRemote, stopRemote }) {
@@ -22,7 +25,8 @@ async function create({ app, ref, record, saved, recordOf = () => record,
     return String(current.resultCwd || (current.entryKind === 'cloud' ? saved.cwd || '' : '') || '');
   };
   const base = saved.snapshot;
-  const acc = stream.create(), listeners = new Set(), keys = new Set(), tools = new Set();
+  const listeners = new Set();
+  const journalRows = cloudJournalRows.create();
   const knownAttachments = new Map();
   for (const message of [...(base.messages || []), base.pendingUser]) {
     if (message?.role !== 'user') continue;
@@ -38,13 +42,11 @@ async function create({ app, ref, record, saved, recordOf = () => record,
         size: file.size || known.size, previewRef: file.previewRef || known.previewRef };
     });
   }
-  const runtimeMessages = require('../agent-runtime/runner-messages').create(acc.state);
   const log = await journal.create(app, 'cloud:' + record.transferId);
+  let acc, runtimeMessages, textStream;
   let closed = false, cachedSnapshot = null, cachedUi = null, cachedState;
   function apply(row) {
     if (row.kind === 'message') {
-      if (keys.has(row.taskOutputKey)) return;
-      keys.add(row.taskOutputKey);
       if (row.role === 'user') preparation.clear(acc.state);
       if (row.role === 'user') acc.state.messages.push({ role: 'user', text: row.text,
         attachments: displayAttachments(row.files || []), taskId: row.taskId, taskOutputKey: row.taskOutputKey,
@@ -54,10 +56,20 @@ async function create({ app, ref, record, saved, recordOf = () => record,
         message.taskId = row.taskId; message.taskOutputKey = row.taskOutputKey;
       }
     } else if (row.kind === 'runtime') {
-      if (keys.has(row.taskOutputKey)) return;
-      keys.add(row.taskOutputKey);
+      if (row.item.kind === 'task-stream-end') {
+        textStream.finish(row.item.streamPrefix, row.item.through, row.item.at);
+        return;
+      }
       const count = acc.state.messages.length;
+      const activeText = row.item.kind === 'usage' ? acc.state.messages.filter(message =>
+        !message.done && message.taskOutputKey?.startsWith('task-stream:text:')) : [];
       runtimeMessages.apply(row.item, String(row.item.full || row.item.text || ''));
+      // A usage receipt can arrive before the last body delta. Keep the usage
+      // attribution but let the text event or terminal cursor own completion.
+      for (const message of activeText) {
+        message.done = message.blocks[0].done = false;
+        message.completedAt = 0;
+      }
       // The ordinary accumulator caches completed message projections. Native
       // usage/final snapshots can amend them after their first visible reply.
       if (acc.state._snapshotCache && (row.item.kind === 'usage' || row.item.done)) {
@@ -67,24 +79,58 @@ async function create({ app, ref, record, saved, recordOf = () => record,
         message.taskId = row.taskId; message.taskOutputKey = row.taskOutputKey;
       }
     } else if (row.kind === 'tool') {
-      const key = row.event.type + ':' + row.event.toolCallId;
-      if (tools.has(key)) return;
-      tools.add(key);
       acc.push(row.event.type === 'tool_execution_start'
         ? { ...row.event, args: toolArgs.normalize(row.event) } : row.event);
     }
   }
-  await log.restore(Number.MAX_SAFE_INTEGER, apply);
+  function rebuild() {
+    acc = stream.create();
+    runtimeMessages = require('../agent-runtime/runner-messages').create(acc.state);
+    textStream = cloudText.create(acc.state, saved.adapterId);
+    const byStream = new Map();
+    for (const row of journalRows.rows) {
+      if (!isTextDelta(row)) continue;
+      if (!byStream.has(row.item.streamId)) byStream.set(row.item.streamId, []);
+      byStream.get(row.item.streamId).push(row);
+    }
+    // Legacy journals skipped whitespace and empty completion events. Keep the
+    // first visible position but order all parts using their original event seq.
+    for (const row of journalRows.rows) {
+      if (!isTextDelta(row)) { apply(row); continue; }
+      const parts = byStream.get(row.item.streamId);
+      if (!parts) continue;
+      textStream.applyBatch(parts.sort((a, b) => Number(a.item.seq) - Number(b.item.seq)));
+      byStream.delete(row.item.streamId);
+    }
+  }
+  function applyBatch(rows) {
+    for (let start = 0; start < rows.length;) {
+      const first = rows[start];
+      if (!isTextDelta(first)) { apply(first); start++; continue; }
+      let end = start + 1;
+      while (end < rows.length && isTextDelta(rows[end]) && rows[end].item.streamId === first.item.streamId) end++;
+      textStream.applyBatch(rows.slice(start, end));
+      start = end;
+    }
+  }
+  const restored = [];
+  await log.restore(Number.MAX_SAFE_INTEGER, row => restored.push(row));
+  journalRows.append(restored);
+  rebuild();
   function emit(kind) {
     const snap = handle.uiSnapshot();
     for (const fn of listeners) { try { fn({ kind }, snap); } catch (_) { /* independent view observers */ } }
   }
   function appendRows(rows) {
     if (closed || !rows.length) return;
+    const batch = journalRows.plan(rows);
+    if (!batch.appended.length) return;
     // Persist the entire delivered page before advancing the view/cursor. A
     // failed write stays retryable; no timer can lose the final tool receipt.
-    log.appendMany(rows.map(row => ({ after: 0, ...row })), { flush: true });
-    for (const row of rows) apply(row);
+    log.appendMany(batch.appended.map(row => ({ after: 0, ...row })), { flush: true });
+    batch.commit();
+    if (batch.rebuild || batch.appended.some(row => isTextDelta(row) && textStream.needsReplay(row.item))) rebuild();
+    else applyBatch(batch.appended);
     cachedSnapshot = cachedUi = null;
     emit('task-message');
   }
@@ -101,6 +147,8 @@ async function create({ app, ref, record, saved, recordOf = () => record,
   const taskId = () => recordOf()?.taskId || '';
   const handle = {
     ref, get cwd() { return artifactDirectory(); }, sessionId: record.sessionId, adapterId: saved.adapterId, passiveCloudView: true,
+    taskMessageStreaming: true,
+    hasPendingTaskText: (prefix, through) => textStream.hasPending(prefix, through),
     remoteContinuation: typeof sendRemote === 'function',
     displayName: base.displayName || saved.adapterId, model: saved.model, ui: {}, intent: '',
     get taskRef() { return taskId(); }, taskTitle: record.title,
@@ -129,44 +177,32 @@ async function create({ app, ref, record, saved, recordOf = () => record,
     },
     uiSnapshot(options) {
       const snapshot = handle.snapshot();
+      if (windowed.requestedEnd(options) !== null) return windowed.limitSnapshot(snapshot, options, { requirementTools: false });
       const { messageLimit, toolLimit } = windowed.limits(options);
       const key = messageLimit + ':' + toolLimit;
-      if (!cachedUi || cachedUi.key !== key) cachedUi = { key, value: windowed.limitSnapshot(snapshot, options) };
+      if (!cachedUi || cachedUi.key !== key) cachedUi = { key, value: windowed.limitSnapshot(snapshot, options, { requirementTools: false }) };
       return cachedUi.value;
     },
     toolDetail(id) { return require('../pi-session/tool-detail').find(acc.state.tools, id) ||
       require('../pi-session/tool-detail').find(base.tools, id); },
-    appendTaskBatch(operations) {
-      const seen = new Set();
-      const rows = operations.map(batchRow).filter(row => {
-        const key = row.kind === 'tool' ? row.event.type + ':' + row.event.toolCallId : row.taskOutputKey;
-        const existing = row.kind === 'tool' ? tools : keys;
-        const token = row.kind + ':' + key;
-        if (existing.has(key) || seen.has(token)) return false;
-        seen.add(token); return true;
-      });
-      appendRows(rows);
-    },
+    appendTaskBatch(operations) { appendRows(operations.map(batchRow)); },
     status: () => recordOf()?.remoteState || 'idle',
     inFlight: () => ['running', 'queued'].includes(recordOf()?.remoteState), goalView: () => null,
     on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     historyRow() {
       const current = recordOf() || record;
-      return { id: record.sessionId, ref, title: current.title, cwd: '',
+      return { id: record.sessionId, ref, title: current.title, titleFromContent: current.titleFromContent === true, cwd: '',
       workspaceName: '云端环境', workspaceLabel: '云端环境', location: 'cloud', locationMode: 'remote', cloud: true,
       adapterId: saved.adapterId, at: current.at || 0, state: current.remoteState || 'idle',
       taskId: taskId(), taskIds: handle.taskIds, remoteProjection: current.remoteProjection === true,
       canSend: handle.remoteContinuation, readOnly: !handle.remoteContinuation }; },
     appendTaskMessage(role, text, files, taskId, taskOutputKey) {
-      if (keys.has(taskOutputKey)) return;
       append({ kind: 'message', role, text, files, taskId, taskOutputKey, at: Date.now() });
     },
     appendTaskTool(event, taskId) {
-      if (tools.has(event.type + ':' + event.toolCallId)) return;
       append({ kind: 'tool', event, taskId });
     },
     appendTaskRuntimeEvent(item, taskId, taskOutputKey) {
-      if (keys.has(taskOutputKey)) return;
       append({ kind: 'runtime', item, taskId, taskOutputKey });
     },
     outputs: () => outputs.list(artifactDirectory(), 0), outputSnapshot: () => outputs.scan(artifactDirectory(), 0),

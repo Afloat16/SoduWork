@@ -51,7 +51,7 @@
     let positionFrame = null;
     let observingPosition = false;
     let sizeObserver = null;
-    let catalogAt = 0;
+    let catalogAt = 0, invalidated = false;
     const catalogTtl = 30000;
 
     const tags = document.createElement('div');
@@ -238,7 +238,7 @@
       // mutations also invalidate the owners immediately through their event.
       if (match && !wasOpen) {
         if (typeof opts.onRefresh === 'function') {
-          if (!loading && Date.now() - catalogAt >= catalogTtl) opts.onRefresh();
+          if (!loading && (!catalogAt || Date.now() - catalogAt >= catalogTtl)) opts.onRefresh(invalidated || Boolean(catalogAt));
         } else {
           // Older hosts refresh on each opening. Prefer the bounded refresh
           // callback when both contracts are supplied to avoid duplicate work.
@@ -288,6 +288,10 @@
     });
 
     return {
+      invalidate() {
+        catalogAt = 0; invalidated = true; items = []; loading = false; loadError = '';
+        return Boolean(match);
+      },
       setLoading(value, message) {
         loading = value !== false;
         if (message) loadMessage = String(message);
@@ -304,7 +308,7 @@
       setItems(next) {
         loading = false;
         loadError = '';
-        catalogAt = Date.now();
+        catalogAt = Date.now(); invalidated = false;
         items = Array.isArray(next) ? next.slice() : [];
         paintTags();
         if (match) paintMenu();

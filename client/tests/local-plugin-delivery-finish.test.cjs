@@ -19,6 +19,17 @@ test('native selection cancel reads nothing; archives preserve exact bytes',asyn
  const dir=fixture(t),file=path.join(dir,'test.zip'),bytes=Buffer.from([0,80,75,255]);fs.writeFileSync(file,bytes);
  const x=await picker.choose({showOpenDialog:async()=>({filePaths:[file]})});assert.equal(x.content,bytes.toString('base64'));
 });
+test('plugin import opens the owning window’s native file dialog in the system-selected location', async () => {
+  const owner = {}, calls = [];
+  const dialog = {showOpenDialog: async (...args) => { calls.push(args); return {canceled: true}; }};
+  assert.deepEqual(await picker.choose(dialog, undefined, owner), {canceled: true});
+  assert.equal(calls.length, 1);
+  const [window, options] = calls[0];
+  assert.equal(window, owner);
+  assert.deepEqual(options.properties, ['openFile']);
+  assert.deepEqual(options.filters[0].extensions, ['json', 'zip', 'soduwork-plugin']);
+  assert.equal(options.defaultPath, undefined);
+});
 test('native import rejects missing files and junction escapes instead of dropping resources',async t=>{
  const dir=fixture(t),other=fixture(t),file=path.join(dir,'draft.json');
  fs.writeFileSync(file,JSON.stringify({...draft,resources:[{path:'templates/data.txt',kind:'template'}]}));

@@ -43,6 +43,9 @@ test('packaged desktop dependencies keep the audited security baseline', () => {
       const minimum = { 2: '2.4.8', 3: '3.1.9', 4: '4.2.3' }[parts(row.version)[0]];
       assert.ok(minimum && atLeast(row.version, minimum), `${name}@${row.version} needs a reviewed URI fix`);
     }
+    if (name.endsWith('/minimatch') && parts(row.version)[0] >= 7) {
+      assert.ok(atLeast(row.version, '11.0.8'), `${name}@${row.version} needs a reviewed minimatch fix`);
+    }
     if (row.dev) continue;
     if (name.endsWith('/brace-expansion')) assert.ok(atLeast(row.version, '5.0.12'));
   }

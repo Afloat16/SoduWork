@@ -101,6 +101,37 @@ test('unavailable cloud discovery leaves unknown archives to local ownership che
   assert.equal(requests, 1, 'invalid credentials never reach the cloud directory');
 });
 
+test('a verified remote alias repairs the visible title of a legacy receipt for the same task', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cloud-legacy-label-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+  const actor = identity(), sessionId = 'cloud-sync-old', taskId = 'task-old', ref = 'run-old';
+  const receipts = path.join(root, 'conversation-handoffs');
+  await fs.mkdir(receipts);
+  const file = require('node:crypto').createHash('sha256').update(sessionId).digest('hex') + '.json';
+  await fs.writeFile(path.join(receipts, file), JSON.stringify({ sessionId, taskId, ref, transferId: 'old',
+    entryKind: 'cloud', phase: 'committed', title: '云端会话', titleFromContent: false,
+    owner: require('../main/platform-connections/runtime.cjs').connectionScope(actor) }));
+  const cloud = create({ app: { getPath: () => root }, identityOf: () => actor, remoteDirectory: true,
+    request: async (_, route) => {
+      if (route.startsWith('/cloud-conversations?')) return { chats: [{ sessionId: 'mobile-old', taskId, ref,
+        title: '云端会话', titleFromContent: true, adapterId: 'pi' }] };
+      if (route.includes('/ai-session?')) return { ref, status: 'running', last: 1, persistedThrough: 1,
+        hasMore: false, items: [{ seq: 1, kind: 'user', text: 'Original mobile request' }] };
+      assert.fail('Unexpected request ' + route);
+    } });
+  const before = (await cloud.history({ includeAliases: true })).chats;
+  assert.deepEqual(before.map(row => row.titleFromContent), [true, true]);
+  const view = await cloud.reopen('mobile-old', 'remote-alias');
+  t.after(() => view.close());
+  for (let i = 0; view.historyRow().titleFromContent && i < 100; ++i) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(view.historyRow().title, 'Original mobile request');
+  assert.equal(view.historyRow().titleFromContent, false);
+  const [receipt] = (await cloud.history()).chats;
+  assert.equal(receipt.id, sessionId);
+  assert.equal(receipt.title, view.historyRow().title);
+  assert.equal(receipt.titleFromContent, false);
+});
+
 test('remote directory and persisted sync receipt expose one history row per task', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'soduwork-cloud-history-alias-'));
   t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
@@ -133,6 +164,7 @@ test('remote directory and persisted sync receipt expose one history row per tas
   assert.deepEqual(result.chats.map(row => row.id), [cachedId, 'mobile-other']);
   assert.deepEqual(result.chats[0].historyAliasIds, ['mobile-p3']);
   assert.equal(result.chats[0].title, '自动验收 · P3 · 第2版', 'old replay receipt must not erase the authoritative review label');
+  assert.equal(result.chats[0].titleFromContent, false);
   assert.equal(result.chats[1].title, 'P3', 'namesake ordinary conversation is unchanged');
 
   // Work cards are restored before opening the passive execution view. A

@@ -38,6 +38,24 @@
       cancelButton.type = 'button'; cancelButton.dataset.rqActionCancel = '';
       const confirmButton = make('button', 'rq-action-danger', options.confirmLabel || '删除');
       confirmButton.type = 'button'; confirmButton.dataset.rqActionConfirm = '';
+      const preview = options.delivery;
+      const choices = [];
+      if (preview) {
+        confirmButton.className = 'rq-action-submit';
+        const add = (item, category, text) => {
+          const label = make('label', 'rq-delivery-option'), input = make('input', '');
+          input.type = 'checkbox'; input.checked = true;
+          label.append(input, document.createTextNode(text)); body.append(label);
+          choices.push({item, category, input});
+        };
+        const categories = {primary: '主成果', supporting: '配套文件', evidence: '验证材料'};
+        for (const item of preview.items) add(item.id, item.category, categories[item.category] + ' · ' + item.name);
+        if (preview.url) add(null, 'url', '交付链接 · ' + preview.url);
+        const required = choices.filter(choice => ['primary', 'url'].includes(choice.category));
+        body.addEventListener('change', () => {
+          confirmButton.disabled = required.length > 0 && !required.some(choice => choice.input.checked);
+        });
+      }
       footer.append(cancelButton, confirmButton); dialog.append(header, body, footer);
       let settled = false;
       const finish = value => {
@@ -48,7 +66,11 @@
         dialog.remove(); active = null;
         const target = options.returnFocus?.() || previous;
         if (target?.isConnected && target.getClientRects().length) target.focus({preventScroll: true});
-        resolve(accepted);
+        if (accepted && preview) {
+          const selected = choices.filter(choice => choice.input.checked);
+          resolve({digest: preview.digest, ids: selected.filter(choice => choice.item).map(choice => choice.item).sort(),
+            includeUrl: selected.some(choice => choice.category === 'url')});
+        } else resolve(accepted);
       };
       active = {finish};
       closeButton.addEventListener('click', () => finish(false));
@@ -80,5 +102,11 @@
   }
   global.addEventListener('soduwork-data-scope-changed', cancel);
   global.addEventListener('pagehide', cancel);
-  global.RequirementConfirm = {open, cancel, isOpen: () => !!active};
+  function delivery(preview, valid) {
+    const hasOutputs = preview.items.length || preview.url;
+    return open({title: '确认提交验收', name: preview.title,
+      description: '需求版本 ' + preview.requirementVersion + (hasOutputs ? '。请选择要提交的交付物。' : '。本轮没有文件或链接，确认提交空交付。'),
+      confirmLabel: '提交验收', delivery: preview, valid});
+  }
+  global.RequirementConfirm = {open, delivery, cancel, isOpen: () => !!active};
 })(window);

@@ -62,6 +62,23 @@ test('concurrent same-name tools are matched by call ID and failures stay failur
   assert.deepEqual(acc.snapshot().tools.map(t => t.state), ['done', 'error']);
 });
 
+test('task output retains only explicit trusted unexecuted cancellations', () => {
+  const { acc, handle } = target(), output = live.create(handle, 't');
+  const reasons = ['access-change', 'output-limit', 'model-error'];
+  const rows = reasons.map(cancelReason => ({ state: 'cancelled', cancelReason, isError: false }));
+  rows.push({ state: 'cancelled', cancelReason: 'model-error', isError: true },
+    { state: 'cancelled', cancelReason: 'model-error' },
+    { state: 'cancelled', cancelReason: 'untrusted', isError: false });
+  output.consume('r', rows.flatMap((fields, i) => [
+    { seq: i * 2 + 1, kind: 'do', tool: 'write', callId: String(i) },
+    { seq: i * 2 + 2, kind: 'out', tool: 'write', callId: String(i), ...fields },
+  ]));
+  const tools = acc.snapshot().tools;
+  assert.deepEqual(tools.map(tool => tool.state), ['cancelled', 'cancelled', 'cancelled', 'error', 'done', 'done']);
+  assert.deepEqual(tools.slice(0, 3).map(tool => tool.cancelReason), reasons);
+  assert.ok(tools.slice(3).every(tool => !tool.cancelReason));
+});
+
 test('legacy tool start without call ID is closed by the identified result', () => {
   const { acc, handle } = target(), output = live.create(handle, 't');
   output.consume('r', [{seq:1,kind:'do',tool:'bash'},
@@ -183,6 +200,29 @@ test('Runner journal restores task interleaving and forwards context only until 
   await restored.restore(3, x => rows.push(x)); assert.equal(rows.length, 2);
   await restored.restore(4, x => rows.push(x)); assert.equal(rows.length, 2);
   restored.append(4, { kind: 'context-sent' }); assert.equal(await (await make()).context(), '');
+});
+
+test('Runner task context preserves unexecuted outcomes after reopening without neutralizing failures', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-task-cancel-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const make = () => require('../main/conversation/task-output-journal').create({ getPath: () => root }, 'runner:cancel');
+  const journal = await make();
+  t.after(() => journal.close());
+  const outcomes = ['access-change', 'output-limit', 'model-error'].map(cancelReason =>
+    ({ state: 'cancelled', cancelReason, isError: false }));
+  outcomes.push({ state: 'cancelled', cancelReason: 'model-error', isError: true },
+    { state: 'cancelled', cancelReason: 'model-error' },
+    { state: 'cancelled', cancelReason: 'untrusted', isError: false });
+  for (const fields of outcomes) journal.append(1, { kind: 'tool', taskId: 't', event: {
+    type: 'tool_execution_end', toolName: 'write', result: { content: [] }, ...fields } });
+  const reopened = await make();
+  t.after(() => reopened.close());
+  assert.equal(reopened.context(), journal.context());
+  const rows = JSON.parse(reopened.context().split('\n').at(-1));
+  assert.deepEqual(rows.slice(0, 3).map(row => [row.state, row.cancelReason, row.isError]),
+    ['access-change', 'output-limit', 'model-error'].map(reason => ['cancelled', reason, false]));
+  assert.equal(rows[3].isError, true);
+  assert.ok(rows.slice(3).every(row => !row.state && !row.cancelReason));
 });
 
 test('passive cloud replay preserves native reasoning and usage once across pages and reopening', async t => {

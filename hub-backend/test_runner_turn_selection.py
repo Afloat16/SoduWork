@@ -60,6 +60,19 @@ class RunnerTurnSelectionTests(unittest.TestCase):
             self.assertFalse(result["ok"], changed)
             self.assertEqual(self.row["cli"], "pi")
 
+    def test_provider_and_catalog_choice_match_the_runtime_grant(self):
+        raw = {"agentId": "qwen", "modelName": "row-alias", "providerId": "service-b"}
+        cfg = {**self.cfg(), "_executionSelection": raw}
+        cfg["llm"].update(selectionName="row-alias", quotaProvider="service-a")
+        self.assertEqual(switching.resume(self.ref, "test", cfg)["code"], "EXECUTION_SELECTION_INVALID")
+        cfg["llm"]["quotaProvider"] = "service-b"
+        wanted = switching.validate(self.ref, raw, cfg)
+        self.assertEqual((wanted["modelName"], wanted["providerId"]), ("row-alias", "service-b"))
+        self.assertEqual(cfg["llm"]["model"], "b")
+        self.assertNotIn("providerId", execution_selection.normalize({"agentId": "pi", "modelName": "b"}))
+        with self.assertRaises(execution_selection.SelectionError):
+            execution_selection.normalize({**raw, "providerId": ["service-b"]})
+
     def test_goal_session_cannot_lose_its_native_executor(self):
         self.row["conversationMode"] = "goal"
         result = switching.resume(self.ref, "next", self.cfg())

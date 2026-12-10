@@ -14,6 +14,21 @@ function fixture() {
 }
 const ids = rows => Array.from(rows, row => row.id);
 
+test('a delayed first-send receipt respects manual organization and removed projects after restart', () => {
+  const f = fixture(), initial = f.create();
+  const original = initial.saveProject({ name: 'Original' }), moved = initial.saveProject({ name: 'Moved' });
+  const row = id => ({ id, title: id });
+  for (const [id, target] of [['moved', moved], ['recent', 'recent'], ['pinned', 'pinned']])
+    initial.move(row(id), target, '', [row(id)]);
+  const s = f.create(), claim = (id, project = original) => s.fileChat(id, project, row(id), { ifUnassigned: true });
+  for (const id of ['fresh','fresh','moved','recent','pinned']) assert.equal(claim(id), true);
+  assert.deepEqual(Array.from(s.get().projects[0].chatIds), ['fresh']);
+  assert.deepEqual(Array.from(s.get().projects[1].chatIds), ['moved']);
+  assert.ok(s.get().recent.includes('recent')); assert.ok(s.get().pins.includes('pinned'));
+  s.archiveProject(moved); claim('moved'); assert.ok(s.get().archivedProjects[0].chatIds.includes('moved'));
+  s.removeProject(original); assert.equal(claim('removed'), true); assert.equal(s.get().projects.length, 0);
+});
+
 test('mobile task memberships display existing PC projections once without rewriting saved IDs', () => {
   const f = fixture(), s = f.create();
   s.applyRemoteProject({id:'project-mobile', name:'Mobile', chatIds:['cloud-task:task-one', 'native', 'task:task-two', 'cloud-sync-one']});
@@ -38,6 +53,17 @@ test('moving a mobile project member out and back removes aliases and preserves 
   assert.deepEqual(ids(s.view([one,two]).recent), []);
   s.removeProject('project-mobile');
   assert.deepEqual(ids(s.view([one,two]).recent).sort(), ['cloud-sync-one','cloud-sync-two']);
+});
+
+test('canonical cloud project members reopen a handoff retaining its native conversation ID', () => {
+  const f = fixture(), store = f.create();
+  const cloud = { id: 'original-native-id', cloud: true, taskId: 'handoff-task', title: 'Cloud handoff' };
+  store.applyRemoteProject({ id: 'project-handoff', name: 'Shared', chatIds: ['cloud-task:handoff-task'] });
+  assert.deepEqual(ids(store.view([cloud]).projects[0].items), [cloud.id]);
+  store.remember([cloud]);
+  assert.deepEqual(ids(f.create().view([]).projects[0].items), [cloud.id]);
+  store.move(cloud, 'recent', '', [cloud]);
+  assert.deepEqual(Array.from(store.get().projects[0].chatIds), []);
 });
 
 test('task aliases do not guess among multiple projections or match unrelated native conversations', () => {
@@ -82,6 +108,7 @@ test('account project sync imports groups, preserves PC folders and applies only
   const f = fixture(), store = f.create();
   const id = store.saveProject({name: '本地项目', folders: ['C:/work']});
   store.fileChat('native-chat', id, {id: 'native-chat', title: '会话'});
+  store.fileChat('cloud-one', id, {id: 'cloud-one', cloud: true, taskId: 'task-one'});
   const remote = new Map(), writes = [], errors = [];
   const sync = f.api.projectSync({store, storage: f.storage, key: 'one', error: e => errors.push(e), api: {
     conversationProjects: async () => ({items: [...remote.values()]}),
@@ -91,11 +118,13 @@ test('account project sync imports groups, preserves PC folders and applies only
     },
   }});
   await sync.run(); assert.equal(writes.length, 1);
+  assert.deepEqual(Array.from(remote.get(id).chatIds), ['cloud-task:task-one']);
   remote.set(id, {...remote.get(id), name: '手机改名', revision: 2});
-  remote.set('project-phone', {id: 'project-phone', name: '手机项目', chatIds: [], revision: 1});
+  remote.set('project-phone', {id: 'project-phone', name: '手机项目', chatIds: ['cloud-task:phone-task'], revision: 1});
   await sync.run();
   const project = store.get().projects.find(p => p.id === id);
   assert.equal(project.name, '手机改名'); assert.deepEqual(Array.from(project.folders), ['C:/work']);
+  assert.ok(project.chatIds.includes('native-chat'));
   remote.delete('project-phone'); await sync.run();
   assert.ok(store.get().projects.some(p => p.id === 'project-phone'), 'missing records do not imply deletion');
   remote.set('project-phone', {id: 'project-phone', name: '手机项目', chatIds: [], revision: 2, deleted: true});
@@ -106,6 +135,7 @@ test('account project sync imports groups, preserves PC folders and applies only
 test('project sync preserves edits made in flight and does not publish application groups', async () => {
   const f = fixture(), store = f.create(), remote = new Map();
   const id = store.saveProject({name: '初始'});
+  store.fileChat('cloud-one', id, {id: 'cloud-one', cloud: true, taskId: 'task-one'});
   store.recordAppChat('app-local', '应用专用', a);
   let release, pause = true;
   const sync = f.api.projectSync({store, storage: f.storage, key: 'one', api: {
@@ -128,7 +158,8 @@ test('deleting a chat while another project saves cannot restore its old project
     if (autoSync) void sync.run();
   }});
   const first = store.saveProject({name: 'First'}), second = store.saveProject({name: 'Second'});
-  store.fileChat('deleted-chat', second, {id: 'deleted-chat', title: 'Deleted conversation'});
+  store.fileChat('first-cloud', first, {id: 'first-cloud', cloud: true, taskId: 'first-task'});
+  store.fileChat('deleted-chat', second, {id: 'deleted-chat', title: 'Deleted conversation', cloud: true, taskId: 'deleted-task'});
   sync = f.api.projectSync({store, storage: f.storage, key: 'one', error: e => errors.push(e), api: {
     conversationProjects: async () => ({items: [...remote.values()]}),
     saveConversationProject: async (id, body) => {
@@ -152,7 +183,7 @@ test('deleting a chat while another project saves cannot restore its old project
 });
 
 test('project push during a pending read is reconciled once without recursive remote-write loops', async () => {
-  const f = fixture(); let sync, release, calls = 0, remote = {id: 'project-phone', name: 'Old', revision: 1, chatIds: []};
+  const f = fixture(); let sync, release, calls = 0, remote = {id: 'project-phone', name: 'Old', revision: 1, chatIds: ['cloud-task:phone-task']};
   const store = f.api.create({storage: f.storage, key: 'one', onChange: () => { void sync?.run(); }});
   sync = f.api.projectSync({store, storage: f.storage, key: 'one', api: {
     conversationProjects: async () => {
@@ -171,6 +202,7 @@ test('project push during a pending read is reconciled once without recursive re
 test('project revision conflict and account changes cannot overwrite local groups', async () => {
   const f = fixture(), store = f.create(), errors = [];
   const id = store.saveProject({name: '保留本地'});
+  store.fileChat('cloud-one', id, {id: 'cloud-one', cloud: true, taskId: 'task-one'});
   const sync = f.api.projectSync({store, storage: f.storage, key: 'one', error: e => errors.push(e), api: {
     conversationProjects: async () => ({items: []}),
     saveConversationProject: async () => {throw Error('409 conflict');},
@@ -446,3 +478,163 @@ test('new-conversation placeholders stay visible until the real session id arriv
   assert.equal(s.get().recent.includes('undefined'), false);
   assert.equal(s.view([pending, a, b]).recent[0].localId, 'pending-one');
 });
+test('drag-reordered projects persist their order across restarts, rebuilds and new projects', () => {
+  const f = fixture(), s = f.create();
+  const first = s.saveProject({name: 'First'}), second = s.saveProject({name: 'Second'});
+  const third = s.saveProject({name: 'Third'});
+  s.reorderProjects([third, second, first]);
+  assert.deepEqual(ids(s.get().projects), [third, second, first]);
+  assert.deepEqual(ids(f.create().get().projects), [third, second, first]);
+  const fourth = s.saveProject({name: 'Fourth'});
+  assert.deepEqual(ids(s.get().projects), [third, second, first, fourth]);
+  assert.deepEqual(ids(f.create().get().projects), [third, second, first, fourth]);
+  s.saveProject({id: second, name: 'Second renamed'});
+  assert.deepEqual(ids(s.get().projects), [third, second, first, fourth]);
+  assert.deepEqual(ids(f.create().get().projects), [third, second, first, fourth]);
+});
+test('project sync does not revert a drag-reordered mixed project order', async () => {
+  const f = fixture(), store = f.create(), remote = new Map();
+  const local = store.saveProject({name: '本地项目'});
+  store.fileChat('cloud-task:one', local, {id: 'cloud-task:one', taskId:'one', cloud:true, title: '会话'});
+  const sync = f.api.projectSync({store, storage: f.storage, key: 'one', api: {
+    conversationProjects: async () => ({items: [...remote.values()]}),
+    saveConversationProject: async (key, body) => {
+      const value = {...body, id: key, revision: body.revision + 1}; remote.set(key, value); return value;
+    },
+  }});
+  await sync.run();
+  remote.set('project-pc', {id: 'project-pc', name: 'PC项目', chatIds: ['cloud-task:two'], revision: 1});
+  await sync.run();
+  assert.deepEqual(ids(store.get().projects), [local, 'project-pc']);
+  store.reorderProjects(['project-pc', local]);
+  assert.deepEqual(ids(store.get().projects), ['project-pc', local]);
+  remote.set(local, {...remote.get(local), name: '手机改名', revision: 2});
+  await sync.run();
+  assert.deepEqual(ids(store.get().projects), ['project-pc', local]);
+  assert.deepEqual(ids(f.create().get().projects), ['project-pc', local]);
+  assert.equal(store.get().projects.find(p => p.id === local).name, '手机改名');
+});
+
+
+for (const status of [200, 409, 'lost response']) {
+  test(`desktop project move saves one batch and handles status ${status}`, async () => {
+    const f = fixture(), source = 'project-source', target = 'project-target';
+    const one = 'cloud-task:one', two = 'cloud-task:two';
+    let rows = [
+      {id: source, name: 'Source', revision: 1, chatIds: [one, two]},
+      {id: target, name: 'Target', revision: 1, chatIds: []},
+    ];
+    const original = JSON.stringify(rows);
+    let projects = rows.map(row => ({...row})), failure;
+    const requests = [];
+    const store = {
+      get: () => ({projects}),
+      applyRemoteProject: row => { projects = projects.map(old => old.id === row.id ? {...row} : old); },
+      cloudProjectMembers: ids => Array.from(ids),
+    };
+    const sync = f.api.projectSync({store, storage: f.storage, key: 'one', error(e) { failure = e; }, api: {
+      conversationProjects: async () => ({supportsEmptyProjects: true, directoryRevision: 'directory', items: rows}),
+      saveConversationProject: async () => assert.fail('must not save individual projects'),
+      saveConversationProjects: async (directoryRevision, edits) => {
+        assert.equal(directoryRevision, 'directory');
+        requests.push(JSON.parse(JSON.stringify(edits)));
+        if (status === 409) throw Object.assign(Error('destination was edited'), {status});
+        rows = Array.from(edits, edit => ({...edit, revision: edit.revision + 1}));
+        if (status === 'lost response') throw Error('connection dropped after commit');
+        return {items: rows};
+      },
+    }});
+    await sync.run();
+    const originalCheckpoint = f.storage.getItem('one:sync');
+    projects = projects.map(row => ({...row, chatIds: row.id === source ? [two] : [one]}));
+    await sync.run();
+    assert.equal(requests.length, 1);
+    assert.deepEqual(requests[0].map(({id, revision, chatIds}) => ({id, revision, chatIds})), [
+      {id: source, revision: 1, chatIds: [two]}, {id: target, revision: 1, chatIds: [one]},
+    ]);
+    if (status === 409) {
+      assert.equal(failure?.status, 409);
+      assert.equal(JSON.stringify(rows), original);
+      assert.equal(f.storage.getItem('one:sync'), originalCheckpoint);
+    } else {
+      if (status === 'lost response') {
+        assert.match(String(failure), /connection dropped/);
+        failure = undefined;
+        await sync.run();
+        assert.equal(requests.length, 1);
+      }
+      assert.equal(failure, undefined);
+      assert.deepEqual(rows.map(row => row.chatIds), [[two], [one]]);
+      assert.equal(JSON.parse(f.storage.getItem('one:sync'))[target].revision, 2);
+    }
+  });
+}
+
+
+test('refreshing a project in place keeps sidebar order across restart and deletion', () => {
+  const f = fixture(), store = f.create();
+  const first = store.saveProject({ name: 'First' }), middle = store.saveProject({ name: 'Middle' });
+  const last = store.saveProject({ name: 'Last' });
+  store.applyRemoteProject({ id: middle, name: 'Renamed', chatIds: ['cloud-task:one'] });
+  const restored = f.create();
+  assert.deepEqual(ids(restored.get().projects), [first, middle, last]);
+  assert.equal(restored.get().projects[1].name, 'Renamed');
+  restored.applyRemoteProject({ id: middle, deleted: true });
+  restored.applyRemoteProject({ id: 'project-new', name: 'New', chatIds: [] });
+  assert.deepEqual(ids(f.create().get().projects), [first, last, 'project-new']);
+});
+
+
+for (const status of [200, 409, 'lost response']) {
+  test('desktop project move saves one batch and handles ' + status, async () => {
+    const f = fixture(), source = 'project-source', target = 'project-target';
+    const one = 'cloud-task:one', two = 'cloud-task:two', three = 'cloud-task:three';
+    let rows = [
+      {id: source, name: 'Source', revision: 1, chatIds: [one, two]},
+      {id: target, name: 'Target', revision: 1, chatIds: [three]},
+    ];
+    const original = JSON.stringify(rows);
+    let projects = rows.map(row => ({...row})), failure;
+    const requests = [];
+    const store = {
+      get: () => ({projects}),
+      applyRemoteProject: row => { projects = projects.map(old => old.id === row.id ? {...row} : old); },
+      cloudProjectMembers: ids => Array.from(ids),
+    };
+    const sync = f.api.projectSync({store, storage: f.storage, key: 'one', error(e) { failure = e; }, api: {
+      conversationProjects: async () => ({directoryRevision: 'directory', items: rows}),
+      saveConversationProject: async () => assert.fail('must not save individual projects'),
+      saveConversationProjects: async (directoryRevision, edits) => {
+        assert.equal(directoryRevision, 'directory');
+        requests.push(JSON.parse(JSON.stringify(edits)));
+        if (status === 409) throw Object.assign(Error('destination was edited'), {status});
+        rows = Array.from(edits, edit => ({...edit, revision: edit.revision + 1}));
+        if (status === 'lost response') throw Error('connection dropped after commit');
+        return {items: rows};
+      },
+    }});
+    await sync.run();
+    const originalCheckpoint = f.storage.getItem('one:sync');
+    projects = projects.map(row => ({...row, chatIds: row.id === source ? [two] : [three, one]}));
+    await sync.run();
+    assert.equal(requests.length, 1);
+    assert.deepEqual(requests[0].map(({id, revision, chatIds}) => ({id, revision, chatIds})), [
+      {id: source, revision: 1, chatIds: [two]}, {id: target, revision: 1, chatIds: [three, one]},
+    ]);
+    if (status === 409) {
+      assert.equal(failure?.status, 409);
+      assert.equal(JSON.stringify(rows), original);
+      assert.equal(f.storage.getItem('one:sync'), originalCheckpoint);
+    } else {
+      if (status === 'lost response') {
+        assert.match(String(failure), /connection dropped/);
+        failure = undefined;
+        await sync.run();
+        assert.equal(requests.length, 1);
+      }
+      assert.equal(failure, undefined);
+      assert.deepEqual(rows.map(row => row.chatIds), [[two], [three, one]]);
+      assert.equal(JSON.parse(f.storage.getItem('one:sync'))[target].revision, 2);
+    }
+  });
+}

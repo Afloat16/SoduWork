@@ -15,26 +15,46 @@ import tempfile
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
+from ..agent_catalog import install_specs
+from . import agent_npm_network, agent_npm_runtime, dsh_runtime, managed_agents
+from .acp_agents import runtime_issue as _acp_runtime_issue
+from .agent_messages import decorate as _decorate_agent
+from .agent_npm_runtime import node_env
+from .agent_setup_probe import (
+    _clean as _probe_console_text,
+)
+from .agent_setup_probe import (
+    _why_failed,
+)
+from .agent_setup_probe import (
+    probe_succeeded as _probe_succeeded,
+)
+from .agent_setup_runtime import (
+    _codex_dependency_version,
+    _codex_native_binary,
+    _codex_native_matches,
+    _codex_native_name,
+    _codex_native_spec,  # noqa: F401  re-exported for smoke_acp_team_admin
+    _codex_native_version,
+    _short,
+)
+from .agent_version_probe import probe as _cached_version_probe
+from .cli_account_auth import probe as _account_auth_probe
 from .local_base import (
-    _PROFILES, _WIN, _bundled_pi_cli_js, _bundled_pi_node,
-    _command_argv, _data_root, _npm_root, _pi_cli_js,
+    _PROFILES,
+    _WIN,
+    _bundled_pi_cli_js,
+    _bundled_pi_node,
+    _command_argv,
+    _data_root,
+    _npm_root,
+    _pi_cli_js,
     bind_command_environment,
 )
-from .acp_agents import runtime_issue as _acp_runtime_issue
-from ..agent_catalog import install_specs
-from . import dsh_runtime, managed_agents, agent_npm_runtime, agent_npm_network
-from .agent_npm_runtime import node_env
-from .agent_setup_runtime import (
-    _short, _codex_native_name, _codex_native_spec, _codex_dependency_version,
-    _codex_native_version, _codex_native_matches, _codex_native_binary,
-)
-from .cli_account_auth import probe as _account_auth_probe
-from .agent_version_probe import probe as _cached_version_probe
-from .agent_setup_probe import (
-    _clean as _probe_console_text, _why_failed, probe_succeeded as _probe_succeeded,
-)
-from .agent_messages import decorate as _decorate_agent
+
+_CODEX_LOOKUP_ISSUE = "暂时无法读取 Codex 安装信息，请检查目录权限后重新探测。"
 
 log = logging.getLogger("uvicorn.error")
 
@@ -162,7 +182,10 @@ def _runtime_issue(key: str) -> str:
         return managed_agents.runtime_issue()
     if key == "codex":
         from .codex_account_acp import runtime_issue
-        return runtime_issue()
+        try:
+            return runtime_issue()
+        except OSError:
+            return _CODEX_LOOKUP_ISSUE
     if key == "dsh":
         return _acp_runtime_issue("dsh")
     if key != "codex-harness":
@@ -203,10 +226,12 @@ def _save_probe(key: str, rec: dict) -> None:
             log.warning("探活结果没存下来: %s", type(e).__name__)
 
 
-def _bin_of(key: str) -> str:
+def _bin_of(key: str, *, errors: list[Exception] | None = None) -> str:
     try:
         return ((_PROFILES.get(key) or {}).get("bin") or (lambda: None))() or ""
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        if errors is not None:
+            errors.append(exc)
         return ""
 
 
@@ -240,6 +265,11 @@ def _version_of(key: str) -> tuple[str, str, str]:
         warning = ("找得到程序，但版本自检失败。建议重装。" if binp else
                    "保留了安装记录，但找不到执行程序。请点「重装」补齐。" if recorded else "")
         return recorded, source if recorded else "", warning
+    if key == "codex" and binp:
+        from .agent_installation import macos_codex_cli
+        if binp == macos_codex_cli():
+            version = _cached_version_probe(binp, ["--version"], run=_short)
+            return version, "cli", "" if version else "Codex 版本自检失败"
     ver = _pkg_version(spec.get("pkg", ""))
     if ver:
         return ver, "bundled" if is_bundled(key) else "pkg", (
@@ -261,17 +291,37 @@ def _version_of(key: str) -> tuple[str, str, str]:
 def _auth_probe(key: str) -> tuple[str, str]:
     """Probe native account status in the same scope used by execution."""
     if key == "codex":
-        from . import codex_account_home
+        from . import codex_account_home, codex_login_flow
         try:
-            if codex_account_home.selected_home(_data_root()):
-                state, _ = _account_auth_probe(key, _bin_of(key),
-                    env=codex_account_home.environment(_data_root()))
-                if state == "authed":
-                    return "authed", "SoduWork 独立 Codex 账号已登录；新对话使用此账号"
-                return state, "独立 Codex 账号未通过本机验证，请点击「登录 Codex」后新建对话"
+            env = codex_login_flow.environment(_data_root())
+            if not os.path.isdir(env["CODEX_HOME"]):
+                return "unauthed", "还没登录：请在 Agent 管理中连接 Codex"
+            return codex_account_home.status(_bin_of(key), env)
         except Exception:
             return "", "Codex 独立登录设置无法读取，请检查 Runner 数据目录后重新登录"
     return _account_auth_probe(key, _bin_of(key))
+
+
+def _private_codex_present() -> bool:
+    """Only the personal package and its launchers establish a private installation."""
+    package = os.path.join(agent_npm_runtime.private_root(), "@openai", "codex")
+    # An empty scope directory or the shared Harness package can survive uninstall.
+    # Propagate access errors so they cannot be mistaken for missing files.
+    try:
+        with open(os.path.join(package, "package.json"), "rb"):
+            return True
+    except FileNotFoundError:
+        pass
+    directory = agent_npm_runtime.private_bin_dir()
+    launchers = ("codex", "codex.cmd", "codex.ps1", "codex.exe") if _WIN else ("codex",)
+    paths = [os.path.join(directory, name) for name in launchers]
+    for path in [os.path.join(package, "bin", "codex.js"), *paths]:
+        try:
+            os.lstat(path)
+            return True
+        except FileNotFoundError:
+            continue
+    return False
 
 
 def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> dict:
@@ -281,7 +331,8 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
     if key not in _PROFILES:
         raise ValueError("该执行底座已不可用，请选择其他底座")
     prof, spec = _PROFILES[key], _SPECS.get(key) or {}
-    binp = _bin_of(key)
+    lookup_errors: list[Exception] = []
+    binp = _bin_of(key, errors=lookup_errors) if key == "codex" else _bin_of(key)
     pkg = spec.get("pkg", "")
     needs_llm = bool(prof.get("needs_llm"))
     bundled = is_bundled(key)
@@ -363,13 +414,45 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
         why = auth_detail
     if not installed:
         setup_state = "broken" if present or runtime_issue else "missing"
-        if setup_state in {"setup", "disabled"}:
-            warn_now = ""
+        if key == "codex":
+            from .codex_account_acp import MISSING_ADAPTER
+            try:
+                private_install = _private_codex_present()
+            except OSError as exc:
+                lookup_errors.append(exc)
+                private_install = False
+            if lookup_errors or runtime_issue == _CODEX_LOOKUP_ISSUE:
+                setup_state = "unknown"
+                why = warn_now = runtime_issue = _CODEX_LOOKUP_ISSUE
+            elif private_install and not binp:
+                present, setup_state = True, "broken"
+                why = warn_now = runtime_issue = "保留了安装记录，但找不到执行程序。请点「重装」补齐。"
+            elif not private_install and binp and runtime_issue == MISSING_ADAPTER:
+                # Package metadata alone cannot establish a healthy, standalone external CLI.
+                if ver_from == "cli" and ver:
+                    setup_state = "missing"
+                    why = warn_now = runtime_issue = "检测到系统 Codex，点「装上」安装 SoduWork 所需的权限适配器。"
+                else:
+                    setup_state = "unknown"
+                    why = warn_now = runtime_issue = "暂时无法确认系统 Codex 的安装状态，请重新探测。"
     p = (probes if probes is not None else _load_probes()).get(key) or {}
-    # Persisted probes are not bound to the current binary, account or model.
-    # Return history explicitly without mutating the stored record.
+    revision = ""
+    if key == "codex" and installed:
+        from . import codex_account_home, codex_login_flow
+        try:
+            revision = codex_account_home.probe_revision(codex_login_flow.environment(_data_root())["CODEX_HOME"], binp)
+        except (OSError, RuntimeError):
+            pass
     if p:
-        p = {**p, "historical": True}
+        current = bool(revision and revision == p.get("runtimeRevision"))
+        if current and revision.startswith("opaque-"):
+            # Only a recent test can describe an account that may rotate outside the Runner.
+            at = p.get("at")
+            current = isinstance(at, (int, float)) and not isinstance(at, bool) and 0 <= time.time() - at < 60
+        p = {**p, "historical": not current}
+        if current and setup_state == "ready" and p.get("ok") is False:
+            setup_state, why = "bad", p.get("detail") or "已安装，实际测试未通过。"
+
     agent = {
         "key": key,
         "name": prof.get("name") or key,
@@ -380,6 +463,7 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
         "installed": installed,
         "present": present,
         "setupState": setup_state,
+        **({"runtimeRevision": revision} if revision else {}),
         "runtimeIssue": runtime_issue,
         "bundled": bundled,
         "canUninstall": can_uninstall(key),
@@ -393,6 +477,7 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
         "loginAvailable": key == "codex" and bool(binp),
         "loginFlowVersion": 1 if key == "codex" and binp else 0,
         "isolatedLoginAvailable": key == "codex" and bool(binp),
+        "managedLoginHome": key == "codex" and bool(binp),
         "version": ver,
         "verFrom": ver_from,        # Distinguish package metadata from CLI fallback version detection.
         "warnNow": warn_now,        # Separate this machine's issue from general runtime requirements.
@@ -425,7 +510,14 @@ def detect_all(*, has_model: bool = True) -> list[dict]:
     probes = _load_probes()
     # Discovery can release the GIL while the private desktop pipe adds an ACP
     # declaration. Snapshot identities so that scan remains a coherent batch.
-    return [detect(k, has_model=has_model, probes=probes) for k in list(_SPECS)]
+    keys = list(_SPECS)
+    # Each detect() runs independent read-only CLI probes and subprocesses;
+    # run them concurrently so the slowest probe bounds the whole discovery
+    # instead of their sum (measured 38s serial on Windows). _cached_version_probe
+    # coalesces concurrent same-key calls under its lock, and detect() only reads
+    # shared module state, so this is thread-safe.
+    with ThreadPoolExecutor(max_workers=min(len(keys), 8)) as pool:
+        return list(pool.map(lambda k: detect(k, has_model=has_model, probes=probes), keys))
 
 
 # Installation, version-check, and probe jobs.
@@ -472,7 +564,7 @@ def job(jid: str, *, owner_id: str | None = None, include_private: bool = False)
             return {"id": j["id"], "key": j["key"], "action": "probe", "state": j["state"],
                     "ok": j["ok"], "detail": j["detail"] or "正在本机实际测试 Agent", "lines": [],
                     "private": True, "startedAt": j["startedAt"], "endedAt": j["endedAt"]}
-        if (j and owner_id is not None and j.get("action") in {"login", "login-isolated"}
+        if (j and owner_id is not None and j.get("action") in {"login", "login-reuse", "login-isolated"}
                 and j.get("_owner", "") != owner_id):
             return None
         return {k: v for k, v in j.items() if not k.startswith("_")} if j else None
@@ -578,7 +670,7 @@ def start_install(key: str, action: str, *, owner_id: str = "") -> str:
     """Start an explicit lifecycle or account-login job and return its polling ID."""
     if key not in _SPECS:
         raise ValueError("该执行底座已不可用，请选择其他底座")
-    if action not in {"install", "update", "uninstall", "check", "login", "login-isolated"}:
+    if action not in {"install", "update", "uninstall", "check", "login", "login-reuse", "login-isolated"}:
         raise ValueError("Unsupported Agent installation action")
     if action.startswith("login") and key != "codex":
         raise ValueError("Account login is supported only for Codex")
@@ -628,9 +720,9 @@ def _run_codex_login(jid: str) -> None:
             if jid in _JOBS:
                 _JOBS[jid]["auth"] = dict(auth)
     with _JOB_LOCK:
-        isolated = (_JOBS.get(jid) or {}).get("action") == "login-isolated"
+        action = (_JOBS.get(jid) or {}).get("action")
     ok, detail, code = codex_login_flow.run(jid, _bin_of("codex"), _data_root(),
-                                         publish=publish, isolated=isolated)
+                                         publish=publish, isolated=action == "login-isolated", reuse=action == "login-reuse")
     _done(jid, ok, detail, code)
 
 
@@ -639,7 +731,7 @@ def cancel_login(jid: str, *, owner_id: str = "") -> dict:
     from . import codex_login_flow
     with _JOB_LOCK:
         current = _JOBS.get(jid)
-        if (not current or current.get("key") != "codex" or current.get("action") not in {"login", "login-isolated"}
+        if (not current or current.get("key") != "codex" or current.get("action") not in {"login", "login-reuse", "login-isolated"}
                 or current.get("_owner", "") != owner_id):
             raise ValueError("没有这个 Codex 授权任务，或任务不属于当前账号")
         if current["state"] == "done":
@@ -878,6 +970,8 @@ def _run_probe_once(jid: str, key: str, llm: dict, *, workspace=None,
     prof = _PROFILES.get(key) or {}
     steps: list[dict] = []
 
+    revision = ""
+
     def _fin(ok: bool, detail: str) -> None:
         if private:
             # Do not expose completion before the private configuration is removed.
@@ -886,6 +980,8 @@ def _run_probe_once(jid: str, key: str, llm: dict, *, workspace=None,
                     _JOBS[jid]["_privateOutcome"] = bool(ok)
             return
         rec = {"ok": ok, "detail": detail, "at": time.time(), "steps": steps}
+        if revision:
+            rec["runtimeRevision"] = revision
         _save_probe(key, rec)
         _done(jid, ok, detail)
 
@@ -931,9 +1027,14 @@ def _run_probe_once(jid: str, key: str, llm: dict, *, workspace=None,
                 "workspaceRoot": os.path.abspath(ws)})
             args = _probe_args(key, start(sid, "plan", ws, cfg))
             env = _env_for(prof, cfg, runtime_ref="probe-" + sid)
+            from . import codex_account_home
+            revision = codex_account_home.probe_revision(env.get("CODEX_HOME", ""), binp)
         else:
             if private:
                 from . import access_policy
+                if key == "opencode" and managed_agents.managed_binary() == binp:
+                    from .opencode_dependencies import copy_for_probe
+                    copy_for_probe(_data_root(), runtime_root, ver)
                 cfg["local_workspace_root"] = ws
                 cfg["accessPolicy"] = access_policy.normalize({
                     "schema": access_policy.SCHEMA, "mode": "readonly", "revision": 1,

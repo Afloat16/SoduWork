@@ -172,6 +172,16 @@ def evidence(previous_sha, current, root=ROOT):
             for sha in commits]
 
 
+def repeats_reviewed_branch(commit, root):
+    """Recognize a no-fast-forward merge that adds no changes beyond its branch."""
+    parents = git("show", "-s", "--format=%P", commit, root=root).split()
+    if len(parents) != 2:
+        return False
+    first, branch = parents
+    return (git("merge-base", first, branch, root=root) == first and
+            git("rev-parse", commit + "^{tree}", root=root) == git("rev-parse", branch + "^{tree}", root=root))
+
+
 def generate(ctx, output, root=ROOT):
     require(git("rev-parse", "HEAD", root=root) == ctx["commit"], "Checkout differs from release commit")
     if output.exists():
@@ -184,13 +194,14 @@ def generate(ctx, output, root=ROOT):
     if reviewed.exists():
         result = read(reviewed)
         require(result["previousTag"] == tag and result["previousCommit"] == sha, "Reviewed notes use a different baseline")
-        # A reviewed file cannot cite the commit that adds itself. Only notes-only
-        # commits may be excluded automatically; all code changes require coverage.
+        # Notes cannot cite their own commit or the later merge of the reviewed branch.
         covered = {s for row in result["sources"] for s in row["commits"]} | {r["commit"] for r in result["omitted"]}
         for change in changes:
             if change["commit"] not in covered:
-                require(change["files"] and all(f.startswith("docs/releases/") for f in change["files"]), "Reviewed notes omit code changes")
-                result["omitted"].append({"commit": change["commit"], "reason": "maintenance"})
+                notes_only = change["files"] and all(f.startswith("docs/releases/") for f in change["files"])
+                if not notes_only:
+                    require(repeats_reviewed_branch(change["commit"], root), "Reviewed notes omit code changes")
+                result["omitted"].append({"commit": change["commit"], "reason": "maintenance" if notes_only else "duplicate"})
     else:
         provider.log_event("started", commit_count=len(changes))
         try:

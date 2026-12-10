@@ -14,6 +14,7 @@ test('runtime identity cache observes same-size owner and alias changes despite 
     segments: [{ sessionId: 'child-aa', adapterId: 'pi' }], active: { sessionId: 'child-aa', adapterId: 'pi' } };
   await segments.save(app, record);
   const file = path.join(root, 'conversation-runtime-segments', require('node:crypto').createHash('sha256').update(record.id).digest('hex') + '.json');
+  const originalByteLength = fs.readFileSync(file).byteLength;
   const original = fs.lstatSync, stat = original(file), big = original(file, { bigint: true });
   fs.lstatSync = function (target, options) {
     return String(target) === file ? options?.bigint ? big : stat : original.apply(this, arguments);
@@ -24,7 +25,7 @@ test('runtime identity cache observes same-size owner and alias changes despite 
     const changed = { ...record, owner: 'owner-b', segments: [{ sessionId: 'child-bb', adapterId: 'pi' }],
       active: { sessionId: 'child-bb', adapterId: 'pi' } };
     const bytes = JSON.stringify(changed);
-    assert.equal(Buffer.byteLength(bytes), stat.size);
+    assert.equal(Buffer.byteLength(bytes), originalByteLength);
     fs.writeFileSync(file, bytes);
     const refreshed = segments.read(app, record.id);
     assert.notStrictEqual(refreshed, first);

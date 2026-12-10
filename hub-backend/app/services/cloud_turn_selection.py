@@ -31,7 +31,8 @@ async def prepare(session, client, ctx, handoff, raw=None):
         "agentId": handoff.options.get("agentId") or
                    (handoff.options.get("targetSnapshot") or {}).get("agentId") or
                    str(handoff.options["assigneeId"]).rsplit(":", 1)[-1],
-        "modelName": handoff.options.get("model", ""), "reasoningEffort": ""}
+        "modelName": handoff.options.get("model", ""), "reasoningEffort": "",
+        **execution_selection.provider_choice(handoff.options)}
     try:
         chosen = execution_selection.normalize(raw if raw is not None else previous)
     except execution_selection.SelectionError as exc:
@@ -43,7 +44,8 @@ async def prepare(session, client, ctx, handoff, raw=None):
                                     (handoff.receipt or {}).get("issueId") or ""))
         runner_id = runner.id if runner else ""
     options = {**handoff.options, "assigneeId": "runner:" + runner_id + ":" + chosen["agentId"],
-               "agentId": chosen["agentId"], "model": chosen["modelName"]}
+               "agentId": chosen["agentId"], "model": chosen["modelName"],
+               "providerId": chosen.get("providerId", "")}
     # Consent authorized only the initial local-to-Pi handoff. A subsequent
     # explicit turn selection has its own validation and must not be restricted
     # by (or mutate) that immutable initial consent receipt.
@@ -58,6 +60,8 @@ async def prepare(session, client, ctx, handoff, raw=None):
     # committed validation, which preserves main's revalidation contract.
     from . import runner_hub
     original_runner = runner_hub.get(runner_id)
+    # The caller owns the cloud task, while its original device owns the personal model credentials.
+    credential_options = {"credential_client": credential_client} if credential_client is not client else {}
     if original_runner and original_runner.client_id == client.id:
         # Durable recovery reapplies the saved selection even on an ordinary
         # follow-up. Its original desktop must not be excluded by the roster
@@ -72,9 +76,9 @@ async def prepare(session, client, ctx, handoff, raw=None):
             # Re-run the exact pinned target through the normal roster path.
             # This keeps legacy/test adapters compatible while retaining the
             # committed destination's same-device allowance when available.
-            picked = await conversation_handoffs.destination(session, client, options, handoff.source)
+            picked = await conversation_handoffs.destination(session, client, options, handoff.source, **credential_options)
     else:
-        picked = await conversation_handoffs.destination(session, client, options, handoff.source)
+        picked = await conversation_handoffs.destination(session, client, options, handoff.source, **credential_options)
     if raw is not None:
         from . import runner_hub
         runner = runner_hub.get(runner_id)
@@ -83,7 +87,8 @@ async def prepare(session, client, ctx, handoff, raw=None):
     try:
         ctx, native = await task_execution_model.prepare(
             session, client, ctx, picked, chosen["modelName"],
-            chosen["reasoningEffort"], credential_client=credential_client)
+            chosen["reasoningEffort"], credential_client=credential_client,
+            **({"provider_id": chosen["providerId"]} if chosen.get("providerId") else {}))
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
     out = dict(ctx)

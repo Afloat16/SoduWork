@@ -2,15 +2,17 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 import json
+import logging
+import re
 import threading
 import time
 import uuid
+from typing import TypeGuard
 
+from ..agent_catalog import AGENTS
 from . import execution_capabilities
 from .runner_identity_error import RunnerIdentityConflict
-from ..agent_catalog import AGENTS
 
 log = logging.getLogger("uvicorn.error")
 
@@ -21,6 +23,7 @@ _RPC_TIMEOUT = 60.0          # Default RPC timeout; dispatch can request a longe
 _BEAT_DEAD_S = 90            # Heartbeat expiry interval.
 CLIENT_TAG = "soduwork-client"   # Reserved tag identifying desktop-embedded Runners.
 _MAX_CONCURRENT_LIMIT = 20
+_PORTABLE_AGENT_KEY = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]*(?::[A-Za-z0-9][A-Za-z0-9_.-]*)?')
 
 
 def clean_protocol_caps(value) -> list[str]:
@@ -60,6 +63,11 @@ def clean_percent(value, default: float = 0.0) -> float:
     return max(0.0, min(100.0, number))
 
 
+def is_portable_agent_key(value: object) -> TypeGuard[str]:
+    """Recognize a portable Agent key with an optional legacy namespace."""
+    return isinstance(value, str) and _PORTABLE_AGENT_KEY.fullmatch(value) is not None
+
+
 def clean_agent_inventory(value) -> list[dict]:
     """Keep runner inventory aligned with the active Agent catalog.
 
@@ -75,8 +83,10 @@ def clean_agent_inventory(value) -> list[dict]:
     for row in value:
         if not isinstance(row, dict):
             continue
-        key = str(row.get("key") or row.get("id") or "").strip()
-        base = key.split(":", 1)[-1].strip()
+        key = row.get("key") or row.get("id")
+        if not is_portable_agent_key(key):
+            continue
+        base = key.split(":", 1)[-1]
         if base not in active and not base.startswith("custom-"):
             continue
         result.append(row)

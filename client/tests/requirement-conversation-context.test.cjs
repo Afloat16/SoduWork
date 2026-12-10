@@ -288,6 +288,30 @@ test('repository symlinks cannot escape the work root, and a changed repo mappin
   f.repos[0].localDir = 'repo-two'; await assert.rejects(f.validate(), /工程目录/);
 });
 
+test('a saved requirement can reuse a workspace whose native path expands a short parent name', async t => {
+  const f = fixture(t);
+  const shortRoot = path.join(f.root, 'SHORT~1');
+  fs.symlinkSync(f.workRoot, shortRoot, process.platform === 'win32' ? 'junction' : 'dir');
+  const shortCwd = path.join(shortRoot, 'repo-one');
+  f.handle.cwd = shortCwd;
+  f.handle.workspaceBinding = require('../main/conversation/workspace-binding.cjs').capture(shortCwd);
+  const original = fs.realpathSync;
+  // Simulate Windows 8.3 lookup on every platform. The native lookup still
+  // resolves the full path and the v1 context retains its original spelling.
+  t.mock.method(fs, 'realpathSync', function (directory, ...options) {
+    if (typeof directory === 'string' && [shortRoot, shortCwd].some(alias => !path.relative(alias, directory)))
+      return directory;
+    return original(directory, ...options);
+  });
+  const runtime = { ...f.runtime(), workRoot: shortRoot };
+  const requested = { reuseConversation: true };
+  for (const task of [f.tasks.one, f.tasks.two]) {
+    await context.validate(runtime, task, requested, executionSpec(task, requested), f.request);
+    const record = context.read(f.app, f.handle.sessionId);
+    assert.equal(record.cwd, process.platform === 'win32' ? shortCwd.toLowerCase() : shortCwd);
+  }
+});
+
 test('workflow, remote, squad, Agent/model mismatches and unauthorized tasks fail before any native work', async t => {
   const f = fixture(t);
   for (const patch of [{ workflowBindingId: 'workflow' }, { workRouting: { selectedStrategy: 'workflow', workflowBindingId: 'wf' } },

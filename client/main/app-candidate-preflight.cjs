@@ -34,6 +34,10 @@ async function execute(app,body,checksum) {
   let result;
   const failures=[];
   try {
+    if (body.sharedMedia) {
+      await require('./app-resource-cache.cjs').request({ action:'copy-candidate-media', profile:app.getPath('userData'),
+        destination:path.join(folder, 'profile'), key:body.key, sourcePluginId:body.sourcePluginId, sharedMedia:body.sharedMedia });
+    }
     fs.writeFileSync(input,JSON.stringify(body),{mode:0o600});
     const binary=process.versions.electron ? process.execPath : require('electron');
     const env={...process.env};

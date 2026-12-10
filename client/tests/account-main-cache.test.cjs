@@ -15,6 +15,55 @@ const readers = [
   ['model credentials', id => models.fetchModel(id), result => result.model.key],
 ];
 
+test('a rejected Hub ticket is retired across default and named cache entries for its route', async t => {
+  clear(); t.after(clear);
+  const owner = identity('one'), other = identity('two');
+  let issued = 'original-fixture', issuedModel = 'fixture-model', requests = 0;
+  t.mock.method(global, 'fetch', async () => {
+    requests++;
+    return Response.json({ ok: true, key: issued, model: issuedModel, expiresIn: 1800 });
+  });
+  const read = (actor, name = '', force = false) => models.fetchModel(actor, name, 1000, global.fetch, force);
+  const original = (await read(owner)).model;
+  await read(owner, original.id);
+  await read(other);
+  issuedModel = 'another-model';
+  await read(owner, issuedModel);
+  models.rejectTicket(owner, original);
+  assert.equal(models.ticketRejected(owner, { ...original, localOnly: true }), false);
+  assert.equal(models.ticketRejected(other, original), false);
+  assert.equal(models.ticketRejected({ ...owner, hub: 'https://other.invalid' }, original), false);
+  assert.equal(models.ticketRejected({ ...owner, clientId: 'other-device' }, original), false);
+  assert.equal((await read(other)).model.key, original.key);
+  assert.equal((await read(owner, issuedModel)).model.key, original.key);
+  assert.equal(requests, 4);
+
+  issuedModel = original.id;
+  assert.equal((await read(owner)).code, 'HUB_PROXY_TICKET_REJECTED');
+  issued = 'renewed-fixture';
+  const renewed = (await read(owner, original.id, true)).model;
+  models.rejectTicket(owner, original);
+  assert.equal(models.ticketRejected(owner, renewed), false);
+  assert.equal((await read(owner, original.id)).model.key, renewed.key);
+  assert.equal((await read(owner)).model.key, renewed.key);
+  assert.equal(requests, 7);
+});
+
+test('a delayed configuration response cannot replace the forced renewal in the same cache entry', async t => {
+  clear(); t.after(clear);
+  const owner = identity('one');
+  let finish, requests = 0;
+  t.mock.method(global, 'fetch', async () => ++requests === 1
+    ? new Promise(resolve => { finish = resolve; }) : response('new'));
+  const old = models.fetchModel(owner, 'fixture-model');
+  await new Promise(resolve => setImmediate(resolve));
+  const renewed = await models.fetchModel(owner, 'fixture-model', 1000, global.fetch, true);
+  finish(response('old'));
+  assert.notEqual((await old).model.key, renewed.model.key);
+  assert.equal((await models.fetchModel(owner, 'fixture-model')).model.key, renewed.model.key);
+  assert.equal(requests, 2);
+});
+
 for (const [name, read, value] of readers) {
   test(name + ' never reuses a different account cache on the same device', async t => {
     clear(); t.after(clear); let requests = 0;

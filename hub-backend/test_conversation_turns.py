@@ -112,6 +112,7 @@ class ConversationTurnsTests(unittest.IsolatedAsyncioTestCase):
             await conversation_turns.apply(None, self.task, {**self.body, "action": "wait",
                 "deliveryIssue": {"code": code, "reason": "Please retry delivery"}})
             self.assertEqual(self.task.work_routing["conversationTurn"].get("deliveryIssue", {}).get("code"), code)
+            self.assertNotIn("Please retry delivery", str(self.task.work_routing))
         await self.apply("fail")
         self.body["turnId"] = "repair"
         await self.apply("prepare")

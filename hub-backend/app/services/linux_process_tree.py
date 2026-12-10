@@ -20,10 +20,10 @@ class Process:
 
 def read_process(pid: int) -> Process | None:
     try:
-        # comm may contain spaces or ')'; the remaining fields start at state.
-        fields = (Path('/proc') / str(pid) / 'stat').read_text().rsplit(') ', 1)[1].split()
+        # comm contains raw bytes and may include spaces or ')'; the suffix is ASCII.
+        fields = (Path('/proc') / str(pid) / 'stat').read_bytes().rsplit(b') ', 1)[1].split()
         return Process(pid, int(fields[1]), int(fields[2]), int(fields[3]),
-                       int(fields[19]), fields[0])
+                       int(fields[19]), fields[0].decode('ascii'))
     except (FileNotFoundError, ProcessLookupError):
         return None
 

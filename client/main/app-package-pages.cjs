@@ -4,6 +4,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const contract = require('../core/plugin-package-page.cjs');
 const resources = require('./plugin-resources');
+const media = require('./package-media-request.cjs');
 const configured = new WeakMap();
 const MIME = { '.html': 'text/html', '.htm': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript',
   '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png',
@@ -77,9 +78,33 @@ async function prepare(deps, raw) {
     session.setPermissionCheckHandler(() => false);
     session.protocol.handle('https', async request => {
       const target = new URL(request.url), page = pages.get(target.origin);
-      // This partition only hosts package resources. Reserved origins never reach DNS.
-      if (!page || !['GET', 'HEAD'].includes(request.method)) return new Response('', { status: 403 });
+      if (!['GET', 'HEAD'].includes(request.method)) return new Response('', { status: 403 });
       try {
+        if (!page) {
+          const installed = pages.get(origin);
+          if (!installed || request.mode === 'navigate' || !installed.declaredMedia.has(request.url)) return new Response(null, { status: 403 });
+          const { row } = await installed();
+          if (deps.offlinePackagePreflight && row.source.mediaUrls?.includes(request.url))
+            return new Response(null, { status: 204 });
+          return await media.serve(request, row.source.mediaUrls || [], origin, installed.assertActive,
+            deps.packageMediaTransport);
+        }
+        if (target.pathname.startsWith('/shared-media/')) {
+          const pathname = decodeURIComponent(target.pathname.slice(1));
+          const { definition } = await page();
+          if (!Object.hasOwn(definition.sharedMedia || {}, pathname)) return new Response(null, { status: 404 });
+          if ((definition.versionId || definition.checksum) !== page.mediaVersion) return new Response(null, { status: 409 });
+          const binding = { pluginId: page.pluginId, origin: target.origin, key: definition.key, sourcePluginId:definition.sourcePluginId, sharedMedia: definition.sharedMedia };
+          if (page.pluginId.startsWith('local:')) {
+            if (binding.sourcePluginId && !deps.offlinePackagePreflight) {
+              await require('./plugin-source-access').check({ app:deps.app, identityOf:deps.authenticatedIdentityOf || deps.identityOf,
+                fetchImpl:deps.fetchImpl, sourceIds:[binding.sourcePluginId], action:'use' });
+              page.assertActive();
+            }
+            return await require('./personal-plugin-shared-media.cjs').response(deps.app, binding, request, pathname, page.assertActive);
+          }
+          return await require('./plugin-shared-media.cjs').response(deps, binding, definition.versionId, request, pathname, page.assertActive);
+        }
         if((target.pathname.startsWith('/_app-files/')||target.pathname.startsWith('/_app-sources/'))) {
           const { row, definition:installed } = await page();
           if(!row.source.bridge?.capabilities?.includes('data.read') || !installed.jiyong || installed.jiyong.storage?.location==='cloud')return new Response('',{status:403});
@@ -89,19 +114,23 @@ async function prepare(deps, raw) {
         const file = await page('resource', pathname);
         if (!file) return new Response('', { status: 404 });
         const name = resources.resourcePath(file.path);
+        if (/\.html?$/i.test(name)) page.declaredMedia = new Set(file.mediaUrls || []);
         const bytes = Buffer.from(file.bytes);
         return new Response(request.method === 'HEAD' ? null : bytes, { headers: {
           'Content-Type': (MIME[path.extname(name).toLowerCase()] || 'application/octet-stream') + (/[.](?:html?|css|m?js|json|txt)$/i.test(name) ? '; charset=utf-8' : ''),
           'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
-          'Content-Security-Policy': "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'",
+          'Content-Security-Policy': media.policy(file.mediaUrls),
         } });
       } catch (_) { return new Response('', { status: 403 }); }
     });
   }
   read.pluginId=pluginId;read.scope=scope;
+  read.mediaVersion = initial.definition.versionId || initial.definition.checksum;
+  read.declaredMedia = new Set(initial.row.source.mediaUrls || []);
+  read.assertActive = () => { if (ownerScope(deps.app, pluginId, origin) !== scope) throw Error('应用账号已变化'); };
   pages.set(origin, read);
   return { url: origin + '/' + initial.row.source.entry, partition, revision: initial.revision,
-    assertActive: () => { if (ownerScope(deps.app, pluginId, origin) !== scope) throw Error('Application account changed'); },
+    assertActive: read.assertActive,
     bridge: { appId: 'plugin:' + pluginId, contributionId, origin, version: 1,
       capabilities: initial.row.source.bridge?.capabilities || [] } };
 }

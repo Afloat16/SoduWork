@@ -10,9 +10,9 @@ const EMPTY = {
   defaultRoleId: '',
 }
 
-function Switch({ checked, onChange, label }) {
+function Switch({ checked, onChange, label, disabled }) {
   const uiLocale = useLocale();
-  return <button type="button" role="switch" aria-checked={checked}
+  return <button type="button" role="switch" aria-checked={checked} disabled={disabled}
     className={'cap-switch ' + (checked ? 'on' : '')}
     onClick={() => onChange(!checked)}>
     <i /><span>{label}</span>
@@ -87,16 +87,16 @@ export default function ClientAccessPolicy() {
         <article className="cap-card">
           <div className="cap-card-title"><span><Icon name="users" /></span><div><h3>{tx("员工注册")}</h3>
             <p>{tx("使用邮箱验证码完成注册，并设置登录密码。")}</p></div></div>
-          <Switch checked={form.allowSelfRegistration}
+          <Switch checked={form.allowSelfRegistration} disabled={saving}
             onChange={(value) => setForm((old) => ({ ...old, allowSelfRegistration: value }))}
             label={form.allowSelfRegistration ? tx("允许自助注册") : tx("关闭自助注册")} />
           <div className="cap-fields">
-            <label><span>{tx("新用户默认部门")}</span><SelectMenu value={form.defaultOrgId || ''}
+            <label><span>{tx("新用户默认部门")}</span><SelectMenu value={form.defaultOrgId || ''} disabled={saving}
               onChange={(e) => setForm((old) => ({ ...old, defaultOrgId: e.target.value }))}>
               <option value="">{tx("自动选择根部门")}</option>
               {orgs.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
             </SelectMenu></label>
-            <label><span>{tx("新用户默认角色")}</span><SelectMenu value={form.defaultRoleId || ''}
+            <label><span>{tx("新用户默认角色")}</span><SelectMenu value={form.defaultRoleId || ''} disabled={saving}
               onChange={(e) => setForm((old) => ({ ...old, defaultRoleId: e.target.value }))}>
               <option value="">{tx("暂不授予角色")}</option>
               {roles.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}

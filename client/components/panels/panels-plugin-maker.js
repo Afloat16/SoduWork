@@ -426,6 +426,7 @@
         ...(draft.locales != null ? {locales:clone(draft.locales)} : {}),
         ...(draft.appWindow != null ? { appWindow: clone(draft.appWindow) } : {}),
         ...(draft.coverUrl ? { coverUrl: draft.coverUrl } : {}),
+        ...(template === 'app' && draft.sharedMedia ? { sharedMedia: clone(draft.sharedMedia) } : {}),
         ...(preservedResources.length ? { resources: clone(preservedResources) } : {}),
         ...(provenance.sourceKind ? { sourceKind: provenance.sourceKind } : {}),
         ...(provenance.importChecksum ? { importChecksum: provenance.importChecksum } : {}),
@@ -575,6 +576,12 @@
       const skills = rawBase.skills, mcp = values(rawBase.mcpServers), runtime = rawBase.runtimeCapabilities;
       const agent = routeMeta(item.agentKind);
       const canPickModel = agent.modelPick !== false;
+      const handoffText = item.dependsOn.length ? item.dependsOn.map(key => {
+        const source = nodes.find(node => node.key === key);
+        if (!source) return key;
+        const outputLabels = source.outputs.map(output => output.label).join('、');
+        return source.name + '的 ' + (outputLabels || '完成状态');
+      }).join('；') : '需求原始输入';
       return '<section class="cap-workflow-inspector"><header><div><span>' + h(item.key) + '</span><b>' + h(TYPES[item.type][0]) +
         '</b></div><nav><button type="button" data-node-action="up"' + (selected === 0 ? ' disabled' : '') + '>↑</button>' +
         '<button type="button" data-node-action="down"' + (selected === nodes.length - 1 ? ' disabled' : '') + '>↓</button>' +
@@ -602,9 +609,7 @@
             '<textarea data-node-field="configJson" spellcheck="false">' + h(item.configJson) + '</textarea></section>' : '') +
         '<section class="cap-node-section"><header><b>交付给下游</b><button type="button" data-node-action="add-output"' + (!ai ? ' disabled' : '') + '>＋ 添加产出</button></header>' +
           '<div class="cap-output-list">' + outputRows(item) + '</div></section>' +
-        '<section class="cap-node-handoff"><b>本节点将收到</b><p>' + (item.dependsOn.length ? item.dependsOn.map(key => {
-          const source = nodes.find(x => x.key === key); return source ? source.name + '的 ' + (source.outputs.map(x => x.label).join('、') || '完成状态') : key;
-        }).join('；') : '需求原始输入') + '</p></section></section>';
+        '<section class="cap-node-handoff"><b>本节点将收到</b><p>' + h(handoffText) + '</p></section></section>';
     }
 
     function renderWorkflow() {

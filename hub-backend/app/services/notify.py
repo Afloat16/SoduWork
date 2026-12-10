@@ -109,11 +109,18 @@ def _payload(text: str) -> bytes:
 
 async def alert(session: AsyncSession, text: str, *, task=None) -> bool:
     """Send an alert only when a destination is configured and return whether delivery succeeded."""
+    return await alert_status(session, text, task=task) == "sent"
+
+
+async def alert_status(session: AsyncSession, text: str, *, task=None) -> str:
+    """Report the configured channel's acknowledgement separately from a disabled channel."""
     row = (await session.execute(select(models.AppSetting).where(
         models.AppSetting.key == ALERT_URL_KEY))).scalars().first()
     url = str((row.value if row else "") or "").strip()
+    if not url:
+        return "unconfigured"
     if not url.startswith(("http://", "https://")):
-        return False
+        return "failed"
     title = str(getattr(task, "title", "") or "").strip()
     body = ("【SoduWork】%s\n%s" % (title, text)) if title else ("【SoduWork】" + text)
 
@@ -128,10 +135,10 @@ async def alert(session: AsyncSession, text: str, *, task=None) -> bool:
         accepted = await asyncio.to_thread(_post)
         if not accepted:
             log.warning("告警 webhook 未确认接收")
-        return accepted
+        return "sent" if accepted else "failed"
     except Exception as e:  # noqa: BLE001 - Alert delivery failure must not interrupt the main operation.
         log.warning("告警 webhook 发送失败：%s", type(e).__name__)
-        return False
+        return "failed"
 
 
 async def notify_and_alert(session: AsyncSession, task, text: str,

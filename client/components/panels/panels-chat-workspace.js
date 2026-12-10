@@ -46,7 +46,7 @@
     get restoreReadImageSnapshot() { return restoreReadImageSnapshot; },
   };
   const controls = global.ChatWorkspaceControls || (typeof require === 'function' ? require('./chat-workspace-controls') : null);
-  const { loadText, normalizedPath, inputPath, matchesInput, fileChangeFor, fileKey, fileLocation, promoteFileTab, restoreFileView, canEditFile, isCodeFile, isEditorFile, codeMode, destroyEditor, editorSource, mountEditor, diffTexts, mergeFileChanges, codeModeToolbar, codeEditorBody, diffBody, tabBody, copyText, closeTab, cycleTab, focusAddress, bindWorkbench, hydrateRemoteMedia } = controls.create(controlsContext);
+  const { loadText, normalizedPath, inputPath, matchesInput, fileChangeFor, fileKey, fileLocation, promoteFileTab, restoreFileView, canEditFile, isCodeFile, isEditorFile, codeMode, destroyEditor, editorSource, mountEditor, diffTexts, codeModeToolbar, codeEditorBody, diffBody, tabBody, copyText, closeTab, cycleTab, focusAddress, bindWorkbench, hydrateRemoteMedia } = controls.create(controlsContext);
   const links = global.ChatOutputLinks || (typeof require === 'function' ? require('./chat-output-links') : null);
   const split = global.ChatWorkspaceSplit || (typeof require === 'function' ? require('./chat-workspace-split') : null);
   const tools = global.ChatTools;
@@ -63,12 +63,14 @@
   const ICONS = global.ChatWorkbenchIcons || info.ICONS || {};
   const WB = {
     root: null, context: null, open: false, maximized: false, manualClosed: false, autoOpened: false,
-    autoPreviewed: false, autoPreviewKey: '',
+    autoPreviewed: false, autoPreviewKey: '', settledTurn: '', pendingPreviews: new Map(),
     active: '', files: [], summaryFiles: [], changes: [], services: [], tabs: [], states: Object.create(null),
     signature: '', seq: 0, epoch: 0, previewKey: '', previewText: '', previewError: '', previewLoading: false,
-    fileChanges: null, editor: null, editorDrafts: Object.create(null),
+    linkJournal: null, editor: null, editorDrafts: Object.create(null), deferredOutput: null,
     observer: null, visibilityObserver: null, unlisten: null, unlistenElement: null, nativeShown: '', nativePending: false, frame: 0, nativeRequest: 0,
   };
+  let autoTurns = info.previewTurns();
+  let allowAutoPreview = true;
   const READ_IMAGE_CACHE_BYTES = 64 * 1024 * 1024, READ_IMAGE_CACHE_TABS = 4;
   let readImageRevision = 0, readImageUse = 0;
   function sessionApi() {
@@ -195,31 +197,54 @@
     const kind = previewKind(file);
     return kind === 'web' || kind === 'pdf';
   }
+  function currentTurnOriginal(file) {
+    return WB.settledTurn && file.versionId && file.turnId === WB.settledTurn &&
+      file.primary === true && !file.deleted && !file.processEvidence;
+  }
   function canAutoPreview(file) {
-    const kind = previewKind(file);
     // Automatic output handling stays inside the right pane. Other results
     // remain conversation cards until the user chooses an explicit file action.
-    return kind !== 'external' && (kind !== 'pdf' || Boolean(file?.path));
+    return allowAutoPreview && autoTurns.allows(file) && !WB.historyPreview && (!file.archivedReadOnly || currentTurnOriginal(file) || file.pluginPageEntry && file.turnId === WB.settledTurn && WB.settledTurn) && !requiresExternalOpen(file, previewKind(file));
   }
-  function openPendingCloud(file, activate = true, automatic = false) {
-    if (!file?.cloudPending || !links?.materialize) return false;
-    const ref = context().ref, current = previewOwner();
-    const id = fileKey(file), activeId = WB.active, request = {};
-    if (!WB.openingTaskFiles) WB.openingTaskFiles = new Set();
-    const opening = WB.openingTaskFiles;
-    if (opening.has(id)) return true;
-    opening.add(id);
-    if (activate) { WB.cloudOpenRequest = request; WB.manualClosed = false; }
-    links.materialize(file, sessionApi(), ref, { previewOnly: automatic }).then(local => {
-      if (!current()) return;
+  function requiresExternalOpen(file, kind) {
+    return kind === 'external' || (kind === 'pdf' && !((WB.historyPreview || file.archivedReadOnly) ? file.artifactId : file.path));
+  }
+  async function openExternalFile(file) {
+    const current = previewOwner();
+    try {
+      const reply = await artifactRequest(sessionApi(), context().ref, file, 'open');
+      if (reply?.ok === false) throw Error(reply.reason || '文件暂时不可用');
+    } catch (error) { if (current()) global.petSay?.(error.message || '文件暂时不可用'); }
+  }
+  function materializePreview(file, materialize, activate, automatic) {
+    const id = fileKey(file), pending = WB.pendingPreviews;
+    const existing = pending.get(id);
+    const request = existing || { automatic, user: autoTurns.user };
+    // Reuse the bytes in flight, but let an explicit click after closing or
+    // changing tabs take focus again. A later manual close still wins.
+    if (activate && (!existing || !automatic)) {
+      WB.cloudOpenRequest = request;
+      WB.manualClosed = false;
+      request.active = WB.active;
+      request.automatic = automatic;
+    }
+    if (existing) return true;
+    pending.set(id, request);
+    const current = previewOwner();
+    materialize(file, sessionApi(), context().ref, { previewOnly: automatic }).then(local => {
+      if (!current() || request.automatic && (request.user !== autoTurns.user || context().pending ||
+          WB.manualClosed || !canAutoPreview(file))) return;
       WB.files = WB.files.map(item => fileKey(item) === id ? local : item);
-      const shouldActivate = activate && WB.cloudOpenRequest === request && WB.active === activeId && !WB.manualClosed;
-      const tab = openFile(local, shouldActivate, automatic);
+      const focus = WB.cloudOpenRequest === request && WB.active === request.active && !WB.manualClosed;
+      const tab = openFile(local, focus, request.automatic);
       if (tab) tab.autoPreview = false;
       paint();
-    }).catch(error => { if (current()) global.petSay?.(error.message || '云端成果暂时无法打开'); })
-      .finally(() => opening.delete(id));
+    }).catch(error => { if (current()) global.petSay?.(error.message || '成果暂无法打开'); })
+      .finally(() => pending.delete(id));
     return true;
+  }
+  function openPendingCloud(file, activate = true, automatic = false) {
+    return Boolean(file?.cloudPending && links?.materialize && materializePreview(file, links.materialize, activate, automatic));
   }
   function openTaskPdfPreview(file) {
     // Canvas renderers disable plugins, so PDFs would download instead of displaying.
@@ -242,22 +267,7 @@
     const kind = previewKind(file);
     if (kind === 'pdf') return openTaskPdfPreview(file);
     if (kind !== 'web' || !links?.materializeTask) return false;
-    if (!WB.openingTaskFiles) WB.openingTaskFiles = new Set();
-    const id = fileKey(file), opening = WB.openingTaskFiles, activeId = WB.active, request = {};
-    if (opening.has(id)) return true;
-    opening.add(id);
-    if (activate) { WB.cloudOpenRequest = request; WB.manualClosed = false; }
-    const ref = context().ref, current = previewOwner();
-    links.materializeTask(file, sessionApi(), ref, { previewOnly: automatic }).then(local => {
-      if (!current()) return;
-      WB.files = WB.files.map(item => fileKey(item) === id ? local : item);
-      const shouldActivate = activate && WB.cloudOpenRequest === request && WB.active === activeId && !WB.manualClosed;
-      const tab = openFile(local, shouldActivate, automatic);
-      if (tab) tab.autoPreview = false;
-      paint();
-    }).catch(error => { if (current() && typeof global.petSay === 'function') global.petSay(error.message || '成果暂无法保存到本地'); })
-      .finally(() => opening.delete(id));
-    return true;
+    return materializePreview(file, links.materializeTask, activate, automatic);
   }
   function openFile(file, activate, automatic = false) {
     if (automatic && !canAutoPreview(file)) return null;
@@ -272,14 +282,14 @@
     const id = fileKey(file);
     if (!id) return null;
     const kind = previewKind(file);
-    if (kind === 'external' || (kind === 'pdf' && !file.path)) {
-      artifactRequest(sessionApi(), context().ref, file, 'open');
+    if (requiresExternalOpen(file, kind)) {
+      void openExternalFile(file);
       return null;
     }
     const change = fileChangeFor(file);
     // Declared results open as usable content. Source files and explicit
     // change links still use the editor/diff surface.
-    const deliverablePreview = file.primary !== false && ['web', 'markdown', 'image', 'video', 'pdf'].includes(kind);
+    const deliverablePreview = (file.primary !== false || file.pluginRelativePath) && ['web', 'markdown', 'image', 'video', 'pdf'].includes(kind);
     const editorFile = !deliverablePreview && (isCodeFile(file) || (kind === 'markdown' && Boolean(change)));
     return addTab({ key: 'file:' + workScope() + ':' + id,
       kind, label: kind === 'web' ? file.title || file.name : file.name, file,
@@ -287,33 +297,77 @@
       // directly in CodeMirror. Existing edits still open in Diff by default.
       view: editorFile ? (change && change.action !== 'created' ? 'diff' : 'code') : 'preview' }, activate);
   }
-  function openOutput(target) {
+  function openOutput(target, { source } = {}) {
     const value = String(target || '');
-    const file = WB.files.find((item) => fileKey(item) === value || item.path === value);
-    if (!file) return false;
+    if (!value) return false;
+    if (deferOutput(value, source)) return true;
+    const row = source?.closest('.noutput-library-row');
+    const cardAttachment = row && links.taskOutputId(row.dataset?.outputTaskId, row.dataset?.outputAttachmentId);
+    const files = source && (cardAttachment || !value.startsWith('version:')) ? links.scoped(source, WB.files) : WB.files;
+    const remoteId = cardAttachment || (value.startsWith('task-output:') ? value : '');
+    // Materialization replaces the placeholder key with a local path or artifact ID.
+    // The Hub task and attachment pair still identifies exactly the same bytes.
+    const attachmentKey = item => links.taskOutputId(item.cloudTaskId || item.taskId, item.remoteAttachmentId || item.attachmentId);
+    const candidates = remoteId ? files.filter(item => attachmentKey(item) === remoteId) : files;
+    let file = candidates.find(item => fileKey(item) === value || item.path === value);
+    if (!file && remoteId && candidates.length === 1) file = candidates[0];
+    const owner = source?.closest('[data-output-task]')?.dataset;
+    if (!file?.versionId && (owner?.deliveryTurn || owner?.deliveryArchiveIds)) {
+      // A task's mutable copy may still be indexed alongside the reply's
+      // archived bytes. Retained controls can carry its original ID or path.
+      const originals = new Set([value]);
+      for (const item of WB.files) if (!item.versionId && item.path === value && item.artifactId) originals.add(item.artifactId);
+      const archiveIds = new Set((owner.deliveryArchiveIds || '').split(' '));
+      const versions = files.filter(item => item.versionId && originals.has(item.originalArtifactId) &&
+        (!remoteId || !attachmentKey(item) || attachmentKey(item) === remoteId) &&
+        ((owner?.deliveryTurn && item.turnId === owner.deliveryTurn) || archiveIds.has(item.artifactId)));
+      if (versions.length) file = versions.length === 1 ? versions[0] : null;
+    }
+    if (!file && !remoteId && WB.linkJournal?.files?.length) {
+      // A control painted before the archive index arrived can still carry its
+      // journal path. Resolve it against that journal and the reply's receipts.
+      const journal = WB.linkJournal;
+      const recorded = links.workspaceFileTarget(value, journal.files.map(change =>
+        ({ relative: change.path, change, journalOrigin: journal })), journal.cwd);
+      if (recorded) file = links.archivedJournalWebsite(recorded, files);
+    }
+    if (!file) {
+      if (source) global.petSay?.('这条会话中没有可打开的对应文件');
+      return false;
+    }
+    clearDeferredOutput();
+    return openIndexedOutput(file);
+  }
+  function openIndexedOutput(file) {
     if (openPendingCloud(file, true)) return true;
     if (isTaskPreview(file)) { openTaskPreview(file, true); return true; }
     if (openTaskOutput(file)) return true;
     const kind = previewKind(file);
-    if (kind === 'external' || (kind === 'pdf' && !file.path)) {
-      artifactRequest(sessionApi(), context().ref, file, 'open');
+    if (requiresExternalOpen(file, kind)) {
+      void openExternalFile(file);
       return true;
     }
     WB.manualClosed = false;
     if (WB.previewError) WB.previewKey = '';
     const tab = openFile(file, true);
-    if (tab) tab.autoPreview = false;
+    if (tab) {
+      tab.autoPreview = false;
+      if (needsNative(tab) && stateFor(tab).error) { tab.nativeReady = false; tab.reloadNative = true; }
+    }
     paint();
     return true;
   }
   function linkTarget(value, files) {
-    const file = links && links.fileTarget(value, files);
+    const target = links?.markdownPath ? links.markdownPath(value) : value;
+    const file = target && (links?.workspaceFileTarget?.(target, files) || links?.packageLink?.(target, files)) ||
+      (target && !WB.historyPreview && links?.fileTarget(value, files));
     if (file) return { kind: 'file', file };
     const raw = String(value || '').trim();
     if (!raw || raw.startsWith('#')) return null;
     const remote = /^(?:https?:\/\/|\/\/)/i.test(raw) ||
       /^(?:localhost|127(?:\.\d{1,3}){3}|[\w.-]+\.[a-z]{2,})(?::\d+)?(?:\/|$)/i.test(raw);
     if (!remote) return null;
+    if (!raw.includes('/') && tools.hasExternalFileExtension(raw)) return null;
     // A bare code/document filename can look like a hostname (for example
     // hello.js). Only explicit URLs should open the browser for these names.
     if (!/^(?:https?:\/\/|\/\/)/i.test(raw) &&
@@ -324,7 +378,7 @@
     return url ? { kind: 'url', url } : null;
   }
   function outputMentions(value, files) { return links ? links.mentions(String(value || ''), files) : []; }
-  function linkifyOutputs(root, files, filesSig) { return links ? links.linkify(root, files, filesSig) : 0; }
+  function linkifyOutputs(root, files, filesSig, snapshot) { return links ? links.linkify(root, files, filesSig, snapshot?.localReplica === true, snapshot) : 0; }
   function openTaskOutput(file) {
     if (!file || !file.taskId || !file.attachmentId) return false;
     if (previewKind(file) !== 'external') return false;
@@ -337,20 +391,174 @@
     }).finally(() => opening.delete(id));
     return true;
   }
+  function clearDeferredOutput() {
+    if (!WB.deferredOutput) return;
+    clearTimeout(WB.deferredOutput.timeout);
+    WB.deferredOutput = null;
+  }
+  function deferredPath(value) {
+    let target = String(value || '').trim().replace(/^sandbox:\/mnt\/data\//i, '');
+    try {
+      if (/^file:/i.test(target)) {
+        const file = new URL(target);
+        if ((file.hostname && file.hostname !== 'localhost') || file.search || file.hash) return '';
+        target = file.pathname.replace(/^\/(?=[a-z]:\/)/i, '');
+      } else if (/^[a-z][\w+.-]*:/i.test(target) && !/^[a-z]:[\\/]/i.test(target)) return '';
+    } catch (_) { return ''; }
+    try { target = decodeURIComponent(target); } catch (_) { /* A literal percent can be part of a filename. */ }
+    target = target.replace(/\\/g, '/');
+    return !target || target.startsWith('//') || target.split('/').includes('..') ||
+      /[\u0000-\u001f]/.test(target) || previewKind({ name: target }) === 'external' ? '' : target;
+  }
+  function outputReply(source) {
+    return source?.closest('.nmsg.ai[data-message-owner]');
+  }
+  function deferredOutputCurrent(request) {
+    const ctx = context();
+    return WB.root === request.root && WB.epoch === request.epoch && ctx.viewEpoch === request.viewEpoch &&
+      ctx.sessionId === request.sessionId && (!request.ref || request.ref === ctx.ref) &&
+      global.SoduWorkAPI?.taskStorageKey?.('ops') === request.account &&
+      WB.active === request.active && WB.open === request.open && !ctx.openBlocked;
+  }
+  // A cached reply can be visible before either the native handle or its
+  // trusted output index. Remember the explicit click, not a file to open.
+  function deferArchivedOutput(value, source) {
+    const ctx = context();
+    if (!source || !ctx.sessionId || ctx.ref && ctx.outputsReady !== false) return false;
+    value = String(value || '');
+    const reply = source.closest('.nmsg.ai[data-message-owner]');
+    if (!reply || !/^\d+$/.test(reply.dataset.messageOwner)) return false;
+    const scoped = links.scoped(source, WB.files);
+    const target = links.markdownPath(value).replace(/^sandbox:\/mnt\/data\//i, '');
+    const recorded = scoped.find(file => fileKey(file) === value) || links.workspaceFileTarget(target, scoped) ||
+      links.workspaceFileTarget(target, WB.files.filter(file => file.journalOrigin));
+    const currentReply = !WB.historyPreview && reply.dataset.deliveryCurrent === 'true' && !reply.dataset.deliveryRestored;
+    if (ctx.ref && recorded && (!recorded.journalOrigin || currentReply)) return false;
+    const version = source.dataset?.openApp === value && value.startsWith('version:') ? value : '';
+    const path = recorded?.artifactId === value ? recorded.relative : target;
+    const change = recorded?.change;
+    const journal = change && recorded.journalOrigin && { journalOrigin: recorded.journalOrigin,
+      change: { path: change.path, after: { exists: change.after?.exists, path: change.after?.path, hash: change.after?.hash } } };
+    if (!version && (!path || linkTarget(value, [])?.kind === 'url' ||
+        !recorded && previewKind({ name: path }) === 'external' && !tools.hasExternalFileExtension(path))) return false;
+    const scope = global.SoduWorkAPI?.taskStorageKey?.('ops');
+    const pending = { sessionId: ctx.sessionId, scope, message: reply.dataset.messageOwner, path, version, journal };
+    WB.manualClosed = false;
+    addTab({ key: 'pending:' + JSON.stringify(pending), kind: 'pending-output',
+      label: baseName(path) || source.textContent, pendingOutput: pending, autoPreview: false }, true);
+    paint();
+    return true;
+  }
+  function restoreArchivedOutput(tab) {
+    const pending = tab.pendingOutput;
+    if (!pending) return;
+    const ctx = context();
+    if (!ctx.ref || ctx.sessionId !== pending.sessionId ||
+        pending.scope !== global.SoduWorkAPI?.taskStorageKey?.('ops')) return;
+    const reply = WB.root.querySelector('.nmsg.ai[data-message-owner="' + pending.message + '"]');
+    if (!reply) return;
+    const archivedIds = (reply.dataset.deliveryArchiveIds || '').split(' ');
+    const scoped = links.scoped(reply, WB.files).filter(file => file.artifactId && !file.deleted);
+    const versions = scoped.filter(file => file.versionId && (file.turnId && file.turnId === reply.dataset.deliveryTurn ||
+      archivedIds.includes(fileKey(file))));
+    const cwd = ctx.cwd;
+    let file = pending.version ? versions.find(file => fileKey(file) === pending.version) :
+      links.workspaceFileTarget(pending.path, versions, cwd) || links.archivedJournalWebsite(pending.journal, versions);
+    if (!file && !pending.version && reply.dataset.deliveryCurrent === 'true' && !reply.dataset.deliveryRestored &&
+        !versions.some(item => links.workspaceFileTarget(pending.path, [item], cwd))) {
+      file = links.workspaceFileTarget(pending.path, scoped.filter(item => !item.versionId && item.changedInTurn), cwd);
+    }
+    if (!file) return;
+    if (requiresExternalOpen(file, previewKind(file))) {
+      const selected = WB.open && !WB.manualClosed && WB.active === tab.id;
+      delete tab.pendingOutput;
+      closeTab(tab.id);
+      if (selected) void openExternalFile(file);
+      return true;
+    }
+    // Reuse the tab selected by the initial click without stealing focus if
+    // another tab was selected while the conversation was opening.
+    const key = 'file:' + workScope() + ':' + fileKey(file);
+    const existing = WB.tabs.find(other => other.key === key || other.inputFile && matchesInput(file, other.inputFile));
+    if (existing) {
+      if (WB.active === tab.id) WB.active = existing.id;
+      WB.tabs = WB.tabs.filter(other => other !== tab);
+    } else {
+      delete tab.pendingOutput;
+      tab.key = key;
+      openFile(file, false);
+    }
+    return true;
+  }
+  function deferOutput(value, source) {
+    const ctx = context(), reply = outputReply(source);
+    if (ctx.openBlocked) return false;
+    if (reply && (reply.dataset.deliveryTurn || reply.dataset.deliveryArchiveIds || reply.dataset.deliveryRestored || String(value).startsWith('version:') ||
+        tools.hasExternalFileExtension(links.markdownPath(value))))
+      return deferArchivedOutput(value, source);
+    if (!ctx.sessionId || ctx.ref && ctx.outputsReady !== false ||
+        !reply || !/^\d+$/.test(reply.dataset.messageOwner)) return false;
+    const target = deferredPath(value);
+    if (!target) return false;
+    clearDeferredOutput();
+    const request = {
+      target, root: WB.root, epoch: WB.epoch, viewEpoch: ctx.viewEpoch,
+      sessionId: ctx.sessionId, ref: ctx.ref, account: global.SoduWorkAPI?.taskStorageKey?.('ops'),
+      messageOwner: reply.dataset.messageOwner, taskId: reply.dataset.outputTask || '',
+      active: WB.active, open: WB.open,
+    };
+    request.timeout = setTimeout(() => {
+      if (WB.deferredOutput !== request) return;
+      if (deferredOutputCurrent(request)) global.petSay?.('无法打开成果');
+      clearDeferredOutput();
+    }, 35000);
+    WB.deferredOutput = request;
+    global.petSay?.('正在准备预览…');
+    return true;
+  }
+  function restoreDeferredOutput() {
+    const request = WB.deferredOutput;
+    if (!request) return false;
+    if (!deferredOutputCurrent(request)) { clearDeferredOutput(); return false; }
+    const ctx = context();
+    if (!ctx.ref || ctx.outputsReady !== true) return false;
+    const reply = WB.root.querySelector('.nmsg.ai[data-message-owner="' + request.messageOwner + '"]');
+    if (!reply || (reply.dataset.outputTask || '') !== request.taskId) {
+      clearDeferredOutput();
+      return false;
+    }
+    const indexed = WB.files.filter(file => file.artifactId && !file.deleted);
+    const ownerOf = file => file.taskId || file.cloudTaskId || '';
+    const scoped = indexed.filter(file => ownerOf(file) === request.taskId);
+    // Older local outputs can lack a task tag even in a task reply. Use the
+    // same fallback as link decoration, with exact paths and local IDs only.
+    const candidates = request.taskId && !scoped.length
+      ? indexed.filter(file => !ownerOf(file) && !file.attachmentId)
+      : scoped;
+    const file = links.workspaceFileTarget(request.target, candidates, ctx.cwd);
+    if (!file || (requiresExternalOpen(file, previewKind(file)) && !isTaskPreview(file))) return false;
+    clearDeferredOutput();
+    return openIndexedOutput(file);
+  }
   function openLink(value, options = {}) {
-    const target = linkTarget(value, WB.files);
+    if (options.deferredOnly) return deferOutput(value, options.source);
+    if (options.source && deferOutput(value, options.source)) return true;
+    const target = linkTarget(value, options.source ? links.scoped(options.source, WB.files) : WB.files);
+    if (target?.kind !== 'url' && !context().ref && outputReply(options.source)) return deferOutput(value, options.source);
+    if (target?.kind !== 'url' && !target?.file?.artifactId && deferOutput(value, options.source)) return true;
     if (!target) return false;
     const mediaType = ['image', 'video'].includes(options.mediaType) ? options.mediaType : '';
     if (mediaType && target.kind === 'url') {
       const parsed = new URL(target.url);
       if (parsed.username || parsed.password) return false;
     }
+    clearDeferredOutput();
     if (target.kind === 'file' && openPendingCloud(target.file, true)) return true;
     if (target.kind === 'file' && openTaskOutput(target.file)) return true;
     WB.manualClosed = false;
     if (target.kind === 'file' && !isTaskPreview(target.file) &&
-        (previewKind(target.file) === 'external' || (previewKind(target.file) === 'pdf' && !target.file.path))) {
-      artifactRequest(sessionApi(), context().ref, target.file, 'open');
+        requiresExternalOpen(target.file, previewKind(target.file))) {
+      void openExternalFile(target.file);
       return true;
     }
     if (target.kind === 'file') { const tab = openFile(target.file, true); if (tab) tab.autoPreview = false; }
@@ -450,6 +658,10 @@
         label: file.name, file, view: hasImages ? 'preview' : 'code', autoPreview: false }, true);
       paint();
       return true;
+    }
+    if (WB.historyPreview) {
+      const recorded = links.workspaceFileTarget(value, WB.files);
+      return recorded?.artifactId ? openOutput(recorded.artifactId) : false;
     }
     let file = WB.files.find((item) => {
       const names = [item.path, item.relative, item.name].map(normalizedPath).filter(Boolean);
@@ -595,6 +807,7 @@
       }).join('') + '</div>' : '<div class="ncw-files-empty">本次对话还没有可查看的文件。</div>') + '</section>';
   }
   function libraryUploadButton(file) {
+    if (WB.historyPreview || file?.archivedReadOnly) return '';
     return global.LibraryTransfer?.button(file, context().ref, 'data-wb-library-upload') || '';
   }
 
@@ -615,7 +828,7 @@
     try { const pending = api.hide(); pending?.catch?.(() => {}); } catch (_) { /* preview already closed */ }
   }
   function scheduleNative() {
-    if (WB.frame && global.cancelAnimationFrame) global.cancelAnimationFrame(WB.frame);
+    if (WB.frame) return;
     const run = async () => {
       WB.frame = 0;
       const tab = activeTab();
@@ -631,25 +844,41 @@
       slot.setAttribute('data-native-preview-tab', tab.id);
       if (!tab.nativeReady) {
         if (tab.reloadNative) payload.reload = true;
-        if (tab.kind === 'web' && tab.file.artifactId) {
+        if ((tab.kind === 'web' || ((WB.historyPreview || tab.file?.archivedReadOnly) && tab.kind === 'pdf')) && tab.file.artifactId) {
           Object.assign(payload, { kind: 'artifact', artifactId: tab.file.artifactId });
         } else if (tab.kind === 'web' || tab.kind === 'pdf') {
           Object.assign(payload, { kind: 'file', target: tab.file.path });
         }
         else Object.assign(payload, { kind: 'url', url: tab.url });
       }
-      WB.nativePending = true;
+      // Keep the same opening alive across transcript paints and resize
+      // notifications. A new tab, revision or geometry still takes priority.
+      const sourceKey = () => JSON.stringify([tab.file && fileKey(tab.file), tab.file?.at, tab.file?.size]);
+      const source = sourceKey();
+      const pending = JSON.stringify([payload, source]);
+      if (WB.nativePending === pending) return;
+      WB.nativePending = pending;
       const request = ++WB.nativeRequest;
       let result;
-      try { result = await api.show(payload); } catch (_) { if (request === WB.nativeRequest) WB.nativePending = false; return; }
+      try {
+        // A passive transcript may still contain an old workspace journal.
+        // Its recorded path can name an unrelated file even on this device.
+        result = WB.historyPreview && tab.file?.journalOrigin && payload.kind === 'file' && !tab.inputFile
+          ? { ok: false, reason: '历史成果仅支持查看已核验的文件' } : await api.show(payload);
+      }
+      catch (error) { result = { ok: false, reason: error?.message || '页面没有打开' }; }
       if (request !== WB.nativeRequest) return;
       WB.nativePending = false;
       if (WB.active !== tab.id) return;
+      if (source !== sourceKey()) { scheduleNative(); return; }
       if (result && result.ok) {
         tab.nativeReady = true; tab.reloadNative = false; WB.nativeShown = tab.id;
         if (result.state) receiveNativeState(result.state);
       } else {
         tab.nativeReady = false;
+        // A failed open leaves the previous native page attached above the
+        // renderer. Reveal the selected tab's error until its source recovers.
+        hideNative();
         WB.states[tab.id] = { ...(WB.states[tab.id] || {}), error: result && result.reason || '页面没有打开' };
         updateNativeChrome();
       }
@@ -694,6 +923,8 @@
     if (browser) browser.classList.toggle('is-loading', Boolean(state.loading));
     const error = WB.root.querySelector('.ncw-browser-error');
     if (error) { error.hidden = !state.error; error.textContent = state.error || ''; }
+    const preparing = WB.root.querySelector('[data-wb-native] > span');
+    if (preparing) preparing.hidden = Boolean(state.error);
     const inspect = WB.root.querySelector('[data-wb-inspect]');
     if (inspect) {
       inspect.disabled = !(['browser', 'service', 'web'].includes(tab.kind) && Boolean(state.url || tab.url));
@@ -773,11 +1004,30 @@
   }
   function renderWorkbench(root, snapshot, files) {
     WB.root = root; ensure(root);
+    WB.historyPreview = snapshot?.localReplica === true;
     const turnTools = currentTurnTools(snapshot || {});
     const nextChanges = changes(turnTools);
-    WB.fileChanges = info.currentWorkJournal(snapshot);
-    const nextFiles = mergeFileChanges(files, WB.fileChanges);
-    const selection = info.currentWorkSelection(snapshot || {}, nextFiles, context().cwd || context().intent?.cwd);
+    // A retained link can name an old workspace after a follow-up. Its journal
+    // can identify an archived website even when it no longer describes current work.
+    WB.linkJournal = snapshot?.fileChanges || snapshot?.execution?.fileChanges || null;
+    const currentJournal = info.currentWorkJournal(snapshot);
+    const nextFiles = links.mergeFileChanges(files, currentJournal);
+    // Text and HTML can open through their workspace path before the artifact
+    // index arrives. Binary previews need the indexed file's read action.
+    for (const file of nextFiles) {
+      if (!file.artifactId && !file.deleted && !file.processEvidence && typeof file.change?.after?.text === 'string' &&
+          ['markdown', 'web'].includes(previewKind(file))) file.primary = true;
+    }
+    const settled = !global.ChatDeliveries || global.ChatDeliveries.isSettled(snapshot || {});
+    const hasVersions = nextFiles.some(file => file.versionId);
+    const turn = hasVersions ? links.deliveryTurns(snapshot || {}, nextFiles).at(-1) : '';
+    WB.settledTurn = !WB.historyPreview && settled ? turn : '';
+    const currentFiles = hasVersions ? links.filesForTurn(nextFiles, turn, true) : nextFiles;
+    // The completed turn's immutable IDs are delivery evidence even when the
+    // working copy has disappeared or the reply does not name its output.
+    const frozen = currentFiles.filter(currentTurnOriginal);
+    const deliveryFiles = settled ? [...frozen, ...info.currentDeliveryFiles(snapshot || {}, currentFiles.filter(file => !file.versionId))] : [];
+    const selection = info.currentWorkSelection(snapshot || {}, currentFiles, context().cwd || context().intent?.cwd);
     const nextSummaryFiles = selection.files;
     // A remote Runner prints the same localhost URL as a local dev server, but
     // that loopback belongs to the Runner machine. The committed cloud target
@@ -790,24 +1040,34 @@
     const nextServices = services(turnTools, { cloud: remote, cloudHost })
       .map((item) => ({ ...item, titleSource: item.title, stateSource: item.state,
         title: tr(item.title), state: tr(item.state) }));
+    allowAutoPreview = autoTurns.update(snapshot, nextFiles, nextServices, WB, context());
     const scope = workScope();
-    const signature = scope + '::' + nextFiles.map((item) => artifactKey(item) + ':' + item.at + ':' + item.size + ':' + (item.title || '') + ':' + (item.change?.action || '')).join('|') + '::' +
-      nextSummaryFiles.map(artifactKey).join('|') + '::' +
+    const outputsLoading = context().outputsReady === false;
+    const signature = scope + ':' + outputsLoading + '::' + nextFiles.map((item) => artifactKey(item) + ':' + item.at + ':' + item.size + ':' + (item.title || '') + ':' + (item.change?.action || '')).join('|') + '::' +
+      [WB.historyPreview, allowAutoPreview, autoTurns.user, context().outputsReady, settled, turn, deliveryFiles.map(artifactKey).join('|')].join(':') + '::' +
+      nextSummaryFiles.map(item => artifactKey(item) + ':' + Boolean(item.changedInTurn)).join('|') + '::' +
       selection.images.map(item => artifactKey(item) + ':' + Boolean(item.changedInTurn)).join('|') + '::' +
       JSON.stringify(nextChanges.map(item => [item.id, item.action, item.path, item.state])) + '::' +
-      (WB.fileChanges?.capturedAt || 0) + '::' +
+      (currentJournal?.capturedAt || 0) + '::' +
       nextServices.map((item) => item.id + ':' + item.state + ':' + item.url).join('|');
-    if (signature === WB.signature) { scheduleNative(); return; }
+    if (signature === WB.signature) {
+      let restored = false;
+      for (const tab of WB.tabs) if (tab.pendingOutput && restoreArchivedOutput(tab)) restored = true;
+      if (restored) paint();
+      else if (!restoreDeferredOutput()) scheduleNative();
+      return;
+    }
     WB.signature = signature;
     WB.files = nextFiles; WB.summaryFiles = nextSummaryFiles; WB.changes = [
       ...nextChanges,
-      ...(Array.isArray(WB.fileChanges?.files) ? WB.fileChanges.files.filter(item =>
-        links.workspaceFileTarget(item.path, WB.summaryFiles, WB.fileChanges.cwd)).map(item => ({
+      ...(Array.isArray(currentJournal?.files) ? currentJournal.files.filter(item =>
+        links.workspaceFileTarget(item.path, WB.summaryFiles, currentJournal.cwd)).map(item => ({
         id: 'file:' + item.path, action: item.action === 'created' ? '新增' : item.action === 'deleted' ? '删除' : item.action === 'renamed' ? '重命名' : '修改',
         name: baseName(item.path), path: item.path, state: '已完成', fileChange: item,
       })) : []),
     ]; WB.services = nextServices;
     WB.tabs.forEach((tab) => {
+      if (tab.pendingOutput) restoreArchivedOutput(tab);
       if (tab.file && !tab.file.readSnapshot) {
         const next = WB.files.find((item) => artifactKey(item) === artifactKey(tab.file) ||
           (tab.inputFile && matchesInput(item, tab.inputFile))) || promoteFileTab(tab, WB.files);
@@ -826,8 +1086,12 @@
         if (next && next.url !== tab.url) { tab.service = next; tab.url = next.url; tab.nativeReady = false; }
       }
     });
-    const previewFiles = WB.summaryFiles.filter(canAutoPreview);
-    const firstWeb = latestTurnWebFile(previewFiles, WB.changes);
+    if (restoreDeferredOutput()) return;
+    if ((!context().ref && outputsLoading) || WB.deferredOutput) { paint(); return; }
+    const eligibleFile = file => canAutoPreview(file) && (!outputsLoading || Boolean(file.artifactId));
+    const previewFiles = WB.summaryFiles.filter(eligibleFile);
+    const packageEntry = previewFiles.find(file => file.pluginPageEntry && file.versionId && file.turnId === WB.settledTurn);
+    const firstWeb = packageEntry || latestTurnWebFile(previewFiles, WB.changes);
     const firstVideo = previewFiles.filter((item) => previewKind(item) === 'video' && item.changedInTurn && item.primary !== false && !item.processEvidence)
       .sort((left, right) => Number(right.at || 0) - Number(left.at || 0))[0];
     const firstDocument = previewFiles.filter((item) => previewKind(item) === 'markdown' &&
@@ -836,7 +1100,7 @@
     const firstImage = previewFiles.filter((item) => previewKind(item) === 'image' &&
       item.changedInTurn && item.primary !== false && !item.processEvidence)
       .sort((left, right) => Number(right.at || 0) - Number(left.at || 0))[0];
-    const explicitImage = selection.images.filter(item => canAutoPreview(item) && item.changedInTurn)
+    const explicitImage = selection.images.filter(item => eligibleFile(item) && item.changedInTurn)
       .sort((left, right) => Number(right.at || 0) - Number(left.at || 0))[0];
     const firstPreview = firstWeb || firstVideo || firstDocument || firstImage;
     /*
@@ -848,9 +1112,6 @@
      * deliverables may become the automatic candidate.  Historical,
      * supporting and process-evidence files remain manual-only.
      */
-    const settled = !global.ChatDeliveries || global.ChatDeliveries.isSettled(snapshot || {});
-    const deliveryFiles = settled && typeof info.currentDeliveryFiles === 'function'
-      ? info.currentDeliveryFiles(snapshot || {}, nextFiles) : [];
     const deliveryRank = file => {
       const kind = previewKind(file);
       if (kind === 'web') return 0;
@@ -861,13 +1122,13 @@
       return 99;
     };
     const firstDelivery = deliveryFiles
-      .filter(file => canAutoPreview(file) && deliveryRank(file) < 99)
+      .filter(file => eligibleFile(file) && deliveryRank(file) < 99)
       .sort((left, right) => deliveryRank(left) - deliveryRank(right) ||
         Number(right.at || 0) - Number(left.at || 0))[0];
-    const live = WB.services.find((item) => item.url && !/失败|停止|failed|stopped/i.test(item.stateSource || item.state || ''));
+    const live = (!WB.historyPreview || snapshot?.cloudHandoff?.taskId) && WB.services.find((item) => item.url && autoTurns.allowsService(item) && !/失败|停止|failed|stopped/i.test(item.stateSource || item.state || ''));
     // An explicitly presented new screenshot may replace an automatic page,
     // while the existing manual-focus/close guards below remain authoritative.
-    const candidate = explicitImage ? { kind: 'file', item: explicitImage,
+    const candidate = !allowAutoPreview ? null : explicitImage ? { kind: 'file', item: explicitImage,
       key: scope + ':artifact:' + artifactKey(explicitImage) }
       : live ? { kind: 'service', item: live,
       key: scope + ':service:' + live.id + ':' + live.url }
@@ -891,6 +1152,9 @@
   }
   function resetWorkbench() {
     const previousRoot = WB.root;
+    clearDeferredOutput();
+    WB.historyPreview = false;
+    autoTurns = info.previewTurns(); allowAutoPreview = true;
     WB.tabs.forEach(tab => tab.dispose?.());
     if (WB.frame) (global.cancelAnimationFrame || clearTimeout)(WB.frame);
     WB.nativeRequest++;
@@ -910,11 +1174,11 @@
       visibilityObserver: null, unlisten: null, unlistenElement: null };
     Object.assign(WB, {
       open: false, maximized: false, manualClosed: false, autoOpened: false,
-      autoPreviewed: false, autoPreviewKey: '',
+      autoPreviewed: false, autoPreviewKey: '', settledTurn: '', pendingPreviews: new Map(),
       active: '', files: [], summaryFiles: [], changes: [], services: [],
       tabs: [], states: Object.create(null), signature: '', previewKey: '', previewText: '', previewError: '',
       previewRequest: null, cloudOpenRequest: null, openingTaskFiles: new Set(),
-      previewLoading: false, fileChanges: null, editor: null, editorDrafts: Object.create(null),
+      previewLoading: false, linkJournal: null, editor: null, editorDrafts: Object.create(null),
       nativeShown: '', nativePending: false, frame: 0, ...keep,
     });
     if (previousRoot) {
@@ -967,6 +1231,7 @@
     return true;
   }
   global.ChatWorkbench = { bind: bindWorkbench, render: renderWorkbench, reset: resetWorkbench,
+                           restoreConversation: (snapshot, continuingHistory) => autoTurns.restore(snapshot, continuingHistory),
                            toggle: toggleWorkbench, maximize: maximizeWorkbench,
                            openOutput, openInput, openLink, openPath, openSavedDelivery, state: workbenchState, syncAnnotations };
   global.addEventListener?.('soduwork-data-scope-changed', resetWorkbench);

@@ -1,0 +1,105 @@
+/* The fallback keeps the desktop editor, menus and send/stop listeners mounted. */
+.nchat .nbox.mobile-action-composer {--wc-placeholder-step:24px;--mobile-editor-start:14px;position:relative;margin-top:48px;overflow:visible;}
+.nchat .nbox.mobile-action-composer:has(> .mobile-camera-shortcut:not([hidden])) {--mobile-editor-start:51px;}
+.mobile-action-header {position:absolute;z-index:5;inset: auto 0 calc(100% + 4px);display:flex;align-items:center;gap:4px;height:44px;min-width:0;}
+.mobile-action-rail {display:flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto;overflow-x:auto;overscroll-behavior-inline:contain;scrollbar-width:none;}
+html:not([data-theme=dark]) .mobile-action-rail {--mobile-chip-border:color-mix(in srgb,var(--ink) 14%,var(--bg-1));}
+.mobile-action-rail::-webkit-scrollbar {display:none;}
+.mobile-action-groups {display:contents;}
+.mobile-action-composer .mobile-action-chip {position:relative;isolation:isolate;display:inline-flex;align-items:center;justify-content:center;gap:5px;flex:none;min-height:44px;padding:0 11px;
+  border:0;background:transparent;color:var(--ink-2);font:600 13px/1.3 var(--font-ui);white-space:nowrap;}
+.mobile-action-rail .mobile-action-chip::before {content:'';position:absolute;z-index:-1;inset:5px 0;border:1px solid var(--mobile-chip-border,color-mix(in srgb,var(--ink-2) 32%,var(--bg-1)));border-radius:7px;background:var(--bg-1);}
+.mobile-action-rail .mobile-action-chip[aria-expanded=true]::before {background:var(--accent-soft);border-color:var(--accent);}
+.mobile-action-rail .mobile-action-chip[aria-expanded=true] {color:var(--accent);}
+
+.mobile-config-trigger > span {min-width:0;overflow:hidden;text-overflow:ellipsis;}
+.mobile-action-composer :is(.mobile-action-chip,.mobile-attach-primary,.mobile-camera-shortcut) svg,.mobile-action-menu .mobile-action-choice svg {flex:none;width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:2.15;stroke-linecap:round;stroke-linejoin:round;}
+.mobile-action-composer .mobile-action-chip:disabled,.mobile-action-composer .mobile-action-choice:disabled {color:var(--ink-4);}
+.mobile-action-composer :is(.mobile-action-chip,.mobile-attach-primary,.mobile-camera-shortcut):focus-visible,.mobile-attachment-menu button:focus-visible {outline:2px solid var(--accent);outline-offset:-3px;}
+.nchat .nbox.mobile-action-composer > .wc-toolbar {position:absolute;inset:auto 4px 4px auto;min-height:44px;max-width:96px;padding:0;}
+.nchat .nbox.mobile-action-composer > .wc-input {min-height:52px;padding:14px 54px 14px var(--mobile-editor-start);line-height:24px;}
+.nchat .nbox.mobile-action-composer:has(> .nplugin-strip:not([hidden])) > .wc-input {padding-block:14px;}
+.nchat .mobile-action-composer:has(.mobile-attach-secondary:not([hidden])) > .wc-input {padding-inline-end:94px;}
+.nchat .nbox.mobile-action-composer > .wc-placeholder-rail {inset:14px 54px auto var(--mobile-editor-start);line-height:24px;}
+.nchat .mobile-action-composer > .catt-tray.show {flex-wrap:nowrap;overflow-x:auto;overscroll-behavior-inline:contain;max-width:100%;box-sizing:border-box;}
+.nchat .mobile-action-composer > .catt-tray > .catt-item {flex:none;}
+.nchat .mobile-action-composer > .wc-toolbar > #nchatContext {display:none;}
+.nchat .mobile-action-composer .mobile-attach-secondary {width:40px;height:44px;min-width:40px;padding:0;border:0;background:transparent;}
+.nchat .mobile-action-composer > .wc-toolbar .wc-actions {justify-content:flex-end;}
+.nchat .mobile-action-composer:not(.mobile-has-send) #nchatSend {display:none;}
+.nchat .mobile-action-composer :is(.mobile-attach-primary,.mobile-camera-shortcut) {position:relative;display:grid;place-items:center;flex:none;width:44px;height:44px;min-width:44px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--ink-2);}
+.nchat .mobile-action-composer .mobile-attach-primary::before {content:'';position:absolute;inset:8px;border:1.8px solid currentColor;border-radius:50%;pointer-events:none;}
+.nchat .mobile-action-composer .mobile-attach-primary > svg {width:20px;height:20px;stroke-width:2.15;}
+.nchat .nbox.mobile-action-composer > .mobile-camera-shortcut {position:absolute;inset:auto auto 4px 4px;}
+.nchat .mobile-action-composer .mobile-camera-shortcut svg {width:22px;height:22px;}
+.nchat .mobile-action-composer .mobile-attach-primary[aria-expanded=true] > svg {transform:rotate(45deg);}
+.nchat .mobile-action-composer [hidden]:is(.mobile-attach-primary,.mobile-camera-shortcut,.mobile-action-chip,.mobile-action-menu,.mobile-config-menu) {display:none;}
+/* These desktop controls still supply the handlers and source elements for
+   capability projection. The mobile rail contains only named actions. */
+.nchat .mobile-action-composer > .wc-toolbar .wc-chat-more,
+.nchat .nchat-foot:has(.mobile-action-composer) .mobile-library-button {display:none;}
+.mobile-action-menu,.mobile-config-menu {z-index:140;position:fixed;box-sizing:border-box;padding:6px;max-width:calc(100vw - 20px);border:1px solid var(--line);border-radius:16px;background:var(--bg-1);box-shadow:0 8px 32px #0002;color:var(--ink);}
+.mobile-action-menu {display:grid;overflow-y:auto;overscroll-behavior:contain;}
+.mobile-action-menu[hidden] {display:none;}
+.mobile-attachment-menu {position:static;display:flex;flex-direction:column;gap:12px;max-width:none;max-height:min(32dvh,244px);margin:6px 0 0;padding:2px 0 6px;border:0;border-radius:0;background:transparent;box-shadow:none;}
+.mobile-attachment-menu[hidden] {display:none;}
+.mobile-attachment-sources {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;}
+.mobile-action-menu .mobile-action-choice {min-width:0;min-height:44px;display:flex;align-items:center;gap:9px;padding:8px 10px;border:0;border-radius:11px;background:transparent;color:var(--ink);text-align:left;font:500 14px/1.4 var(--font-ui);}
+.mobile-attachment-menu .mobile-action-choice {min-height:64px;justify-content:center;flex-direction:column;gap:4px;padding:7px 3px;border-radius:12px;background:var(--bg-2);font-size:13px;color:var(--ink-2);}
+.mobile-attachment-menu .mobile-action-choice svg {width:21px;height:21px;}
+.mobile-attachment-recent[hidden] {display:none;}
+.mobile-recent-caption {display:block;margin:0 2px 6px;color:var(--ink-3);font:500 12px/1.4 var(--font-ui);}
+.mobile-recent-photos {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;}
+.mobile-recent-photo {width:100%;aspect-ratio:1;overflow:hidden;display:block;padding:0;border:0;border-radius:8px;background:var(--bg-2);}
+.mobile-recent-photo img {display:block;width:100%;height:100%;object-fit:cover;}
+.mobile-action-menu .mobile-action-choice:hover,.mobile-config-row:hover {background:var(--bg-2);}
+.mobile-config-row {position:relative;display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:44px;padding:0 8px;border-radius:10px;cursor:pointer;}
+.mobile-config-label {flex:none;color:var(--ink-3);font:500 13px/1.4 var(--font-ui);}
+.mobile-config-value {display:none;min-width:0;text-overflow:ellipsis;white-space:nowrap;overflow:hidden;color:var(--ink-2);font:500 13px/1.4 var(--font-ui);}
+.mobile-config-fixed {cursor:default;}
+.mobile-config-fixed > .mobile-config-value {display:block;}
+.mobile-config-row :is(#nchatModel,.mobile-execution-location):has(> button[hidden]) {display:none;}
+.nchat .mobile-action-composer .mobile-config-row .wc-agent-badge {flex:0 1 auto;width:auto;max-width:80%;padding:0 2px;}
+.nchat .mobile-action-composer .mobile-config-row .wc-agent-badge > b,.nchat .mobile-action-composer .mobile-config-row .mobile-location-label {display:block;}
+.nchat .mobile-action-composer .mobile-config-row .mobile-location-label {position:static;width:auto;height:auto;overflow:visible;clip-path:none;white-space:normal;}
+.nchat .mobile-action-composer .mobile-config-row .mobile-execution-location-button {width:auto;max-width:none;gap:6px;padding:0 2px;}
+.nchat .mobile-action-composer .mobile-config-row #nchatModel {max-width:76%;}
+.nchat .mobile-action-composer .mobile-config-row .nmodel-button > span {max-width:100%;overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere;text-align:end;font-weight:500;}
+.nchat .mobile-action-composer .mobile-config-row .nmodel-button {height:auto;min-height:44px;padding-block:4px;}
+.mobile-config-value {white-space:normal;overflow:visible;overflow-wrap:anywhere;text-align:end;}
+
+@media (max-width:380px) {
+  .mobile-action-rail {gap:4px;}
+  .mobile-action-composer .mobile-action-chip {padding-inline:9px;}
+}
+@media (max-width:345px) {
+  .mobile-action-rail {gap:3px;}
+  .mobile-action-composer .mobile-action-chip {padding-inline:5px;gap:4px;}
+}
+
+
+.mobile-config-menu {left:var(--config-left);bottom:var(--config-bottom);width:var(--config-width);max-height:var(--config-space);overflow:auto;overscroll-behavior:contain;}
+.mobile-config-navigation {display:flex;align-items:center;gap:7px;min-height:38px;padding:0 2px 3px 8px;border-bottom:1px solid var(--line);color:var(--ink);font:600 14px/1.4 var(--font-ui);}
+.mobile-config-navigation > strong {min-width:0;overflow:hidden;text-overflow:ellipsis;}
+.mobile-config-navigation button {display:grid;place-items:center;flex:none;width:38px;height:38px;border:0;border-radius:10px;background:transparent;color:var(--ink-2);}
+.mobile-config-navigation button[hidden] {display:none;}
+.mobile-config-navigation svg {width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;}
+.mobile-config-close {margin-inline-start:auto;}
+.mobile-config-detail {overflow:visible;}
+.mobile-config-detail > .mobile-config-row {height:0;min-height:0;padding-block:0;visibility:hidden;pointer-events:none;}
+.mobile-config-detail > .mobile-config-navigation {border:0;padding-block:0;}
+/* The desktop model picker uses the browser top layer. Use the same
+   viewport coordinates for every picker and keep the back row available. */
+.nchat .mobile-config-detail :is(.mobile-execution-menu,.nchat-runtime-pop,.nmodel-pop):not([hidden]) {
+  position:fixed!important;inset:auto auto calc(var(--config-bottom) + 53px) var(--config-left)!important;
+  width:var(--config-width)!important;min-width:0!important;max-width:calc(100vw - 20px)!important;max-height:calc(var(--config-space) - 56px)!important;
+  margin:0!important;box-sizing:border-box;overflow-y:auto;visibility:visible;pointer-events:auto;
+  border:1px solid var(--line);border-radius:16px;background:var(--bg-1);box-shadow:0 8px 32px #0002;
+}
+
+.mobile-action-rail .mobile-action-chip[aria-pressed=true] {color:var(--accent);}
+.mobile-action-rail .mobile-action-chip[aria-pressed=true]::before {border-color:color-mix(in srgb,var(--accent) 46%,var(--bg-0));background:color-mix(in srgb,var(--accent) 5%,var(--bg-0));}
+.mobile-action-rail .mobile-action-chip::before {inset-block:7px;border-radius:8px;}
+.mobile-action-rail .mobile-action-chip > span {max-width:10em;overflow:hidden;text-overflow:ellipsis;}
+.mobile-action-rail .mobile-picked-artwork {width:17px;height:17px;object-fit:contain;border-radius:4px;}
+.mobile-selection-in-rail :is(.cp-skill-tags,.nplugin-strip):not(:has(.nplugin-debug-button)) {display:none;}

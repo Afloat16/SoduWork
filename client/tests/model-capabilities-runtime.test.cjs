@@ -122,6 +122,10 @@ test('required unsupported combinations fail clearly while unknown capabilities 
  const runner=require('../main/agent-runtime/runner-config.cjs');
  assert.throws(()=>runner.create(model,'qwen',['browser']),/工具/);
  assert.doesNotThrow(()=>runner.create(model,'qwen',[]));
+ assert.equal(runner.createForConversation(model,'qwen',['browser']).requiredCapabilities,undefined);
+ assert.throws(()=>runner.createForConversation(model,'qwen',['browser'],true),/工具/);
+ assert.throws(()=>runner.createForConversation(model,'qwen',[],true),/工具/);
+ assert.doesNotThrow(()=>runner.createForConversation(model,'qwen',[]));
 });
 
 test('streaming Runner runtimes reject known unsupported streaming before launch',()=>{

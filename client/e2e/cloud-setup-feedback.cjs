@@ -81,9 +81,31 @@ app.whenReady().then(async () => {
   assert.match(connection, /尚未连接|等待.*上线/);
   assert.doesNotMatch(connection, /正在刷新|不应使用/);
   assert.deepEqual(await js('fixture.calls'), ['test','test','save','create','install']);
+  await js(`(() => {
+    const offline={ok:true,environments:[{id:'target',status:'offline',online:false}],permissions:{}};
+    fixture.statusChecks=0;
+    SoduWorkAPI.cloudEnvironments=()=>++fixture.statusChecks===1
+      ? new Promise(resolve=>{fixture.finishOfflineCheck=()=>resolve(offline);}) : Promise.resolve(offline);
+    const button=document.querySelector('dialog [data-ce-check]');
+    button.click(); button.click();
+  })()`);
+  await until('typeof fixture.finishOfflineCheck === "function"');
+  assert.equal(await js('fixture.statusChecks'), 1, 'a pending status lookup cannot be duplicated');
+  assert.equal(await js('document.querySelector("dialog [data-ce-connection]").textContent'), connection, 'last Runner state remains visible during recheck');
+  assert.equal(await js('document.querySelector("dialog [data-ce-progress]").hidden'), true, 'status lookup has no flashing setup spinner');
+  await js('fixture.finishOfflineCheck(); void 0');
+  await until('!document.querySelector("dialog").hasAttribute("aria-busy")');
+  const feedback = await js('document.querySelector("dialog [data-ce-check-feedback]").textContent');
+  assert.match(feedback, /检查|更新/);
+  assert.doesNotMatch(feedback, /正在/);
+  assert.match(await js('document.querySelector("dialog [data-ce-connection]").textContent'), /尚未连接|等待.*上线/);
+  assert.deepEqual(await js('fixture.calls'), ['test','test','save','create','install'], 'status lookup uses no SSH action');
   await js('SoduWorkAPI.cloudEnvironments=async()=>({ok:true,environments:[{id:"unrelated",online:false},{id:"target",online:true,statusText:"已连接"}],permissions:{}}); document.querySelector("dialog [data-ce-check]").click(); void 0');
   await until('!document.querySelector("dialog").hasAttribute("aria-busy")');
   assert.equal(await js('document.querySelector("dialog [data-ce-connection]").textContent'), '已连接');
+  await js('SoduWorkAPI.cloudEnvironments=async()=>({ok:true,environments:[{id:"unrelated",online:true}],permissions:{}}); document.querySelector("dialog [data-ce-check]").click(); void 0');
+  await until('document.querySelector("dialog [data-ce-connection]")?.dataset.state === "unknown"');
+  assert.match(await js('document.querySelector("dialog [data-ce-connection]").textContent'), /未在.*执行机|无法确认/);
   await js('SoduWorkAPI.cloudEnvironments=async()=>{throw Error("连接检查失败（隔离测试）")}; document.querySelector("dialog [data-ce-check]").click(); void 0');
   await until('!document.querySelector("dialog").hasAttribute("aria-busy")');
   assert.match(await js('document.querySelector("dialog [role=alert]").textContent'), /连接检查失败/);
@@ -92,6 +114,33 @@ app.whenReady().then(async () => {
   assert.equal(await js('localStorage.length'), 0);
   await js('document.querySelector("dialog [type=submit]").click(); void 0');
   await until('!document.querySelector("dialog")');
+  await js(`(() => {
+    fixture.recoveryRunner={id:'target',name:'Target',status:'offline',online:false,canManage:true,mode:'standard'};
+    fixture.recoveryRequests=[];
+    fixture.recoveryLookups=0;
+    SoduWorkAPI.cloudEnvironments=async()=>{
+      fixture.recoveryLookups++;
+      return {ok:true,environments:[fixture.recoveryRunner,{id:'unrelated',name:'Other',online:true,status:'ready'}],permissions:{}};
+    };
+    soduWorkAPI.cloudComputer.status=async()=>({ok:true,configured:true,
+      profile:{platform:'linux',hostFingerprint:'sha256:'+'a'.repeat(64)}});
+    soduWorkAPI.cloudComputer.recover=input=>{
+      fixture.recoveryRequests.push(input);
+      return new Promise(resolve=>{fixture.finishRecovery=resolve;});
+    };
+    CloudEnvironments.refresh();
+  })()`);
+  await until('document.querySelector("[data-ce-recover=target]")');
+  await js('(() => { const button=document.querySelector("[data-ce-recover=target]"); button.click(); button.click(); })()');
+  await until('document.querySelector("[data-ce-recovery=target]")?.dataset.state === "recovering"');
+  assert.deepEqual(await js('fixture.recoveryRequests'), [{ runnerId: 'target' }]);
+  await js('fixture.recoveryLookups=0; fixture.finishRecovery({ok:true,code:"RUNNER_START_REQUESTED"}); void 0');
+  await until('fixture.recoveryLookups > 0 && document.querySelector("[data-ce-recovery=target]")?.dataset.state === "waiting"');
+  await js('fixture.recoveryRunner={...fixture.recoveryRunner,online:true,status:"ready"}; CloudEnvironments.refresh(); void 0');
+  await until('document.querySelector("[data-ce-recovery=target]")?.dataset.state === "online"');
+  assert.deepEqual(await js('fixture.recoveryRequests'), [{ runnerId: 'target' }], 'Hub rechecks do not restart Runner recovery');
+  await js('fixture.recoveryRunner={...fixture.recoveryRunner,online:false,status:"offline"}; CloudEnvironments.refresh(); void 0');
+  await until('!document.querySelector("[data-ce-recovery=target]") && document.querySelector("[data-ce-recover=target]")');
   await js(`(() => {
     SoduWorkAPI.cloudEnvironments=async()=>({ok:true,environments:[],permissions:{canCreate:true},service:{recommendedHub:'https://fixture.invalid'}});
     CloudEnvironmentSetup.open({environments:[],permissions:{canCreate:true},service:{recommendedHub:'https://fixture.invalid'}});
@@ -104,7 +153,7 @@ app.whenReady().then(async () => {
   await js('fixture.owner="other-account"; CloudEnvironmentSetup.invalidate(); fixture.pending.test({ok:true}); void 0');
   await until('!document.querySelector("dialog")');
   assert.deepEqual(await js('fixture.calls'), ['test','test','save','create','install','test'], 'stale probe cannot save credentials or enroll under a new account');
-  const report={ok:true,cases:['visible truthful request stages','single-flight and private-key freeze','SSH failure preserves draft and retry','target Runner online status checked automatically','manual status retry restores controls','narrow layout and reduced motion','account changes discard stale setup']};
+  const report={ok:true,cases:['visible truthful request stages','single-flight and private-key freeze','SSH failure preserves draft and retry','target Runner online status checked automatically','manual offline lookup preserves status and gives persistent feedback','manual status retry restores controls','recovery waits for the selected Runner to come online','narrow layout and reduced motion','account changes discard stale setup']};
   fs.writeFileSync(path.join(output,'report.json'),JSON.stringify(report,null,2));
   console.log(JSON.stringify(report)); win.destroy(); app.exit(0);
 }).catch(error=>{ console.error(error.stack||error); if(win&&!win.isDestroyed())win.destroy(); app.exit(1); });

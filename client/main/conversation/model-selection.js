@@ -22,6 +22,8 @@ function publicModel(model) {
   const m = model || {};
   const resolved = contextWindow.resolveContextWindow(m);
   return { id: String(m.id || ''), label: String(m.label || m.name || m.id || '默认模型'),
+    ...(!m.localOnly && (m.quotaProvider || m.providerId) ? { providerId: m.quotaProvider || m.providerId } : {}),
+    ...(!m.localOnly && m.selectionName ? { selectionName: m.selectionName } : {}),
     ...(m.localOnly === true ? { localOnly: true } : {}),
     ...(m.historicalLocal === true ? { historicalLocal: true, unavailable: true,
       label: '原本地模型已删除或不可用' } : {}),
@@ -37,43 +39,67 @@ function publicModel(model) {
 }
 
 // A choice belongs to future submissions, never to the currently streaming turn.
-// Queue items capture a name, not credentials. The runtime changes only at a turn boundary.
-function create({ name = '', model, resolve, apply, persist = () => {}, changed = () => {}, generation = () => 0 }) {
+// Queue only public model/provider identifiers. Credentials are resolved at the turn boundary.
+function create({ name = '', model, providerId = '', resolve, apply, persist = () => {}, changed = () => {}, generation = () => 0 }) {
   name = canonicalName(name, model);
-  let selected = name, active = name, selectedModel = model, activeModel = model;
+  // Older Hubs support name-only account admission. Only infer a pinned route
+  // from the versioned reply that can also verify it at the next turn.
+  const resolvedProvider = row => row?.quotaVersion === 2 ? row.quotaProvider || '' : '';
+  let selected = name, active = name, selectedModel = model, activeModel = model,
+    selectedProvider = String(providerId || '').trim(), activeProvider = selectedProvider || resolvedProvider(model);
   let selecting = false;
   let appliedGeneration = generation();
-  const needsApply = name => name !== active || generation() !== appliedGeneration ||
-    (name === selected && (selectedModel?.runtimeRevision || selectedModel?.configRevision) !==
+  // Two catalog rows can share a name while pointing at different provider
+  // credentials. A switch between them keeps the name unchanged, so the stored
+  // provider ids must be compared too before a turn reuses the applied runtime.
+  const effectiveName = (name, row) => name || (resolvedProvider(row) ? row.selectionName || row.id : '');
+  const selectedName = () => effectiveName(selected, selectedModel);
+  const selectedRoute = () => selectedProvider || resolvedProvider(selectedModel);
+  const matchesSelection = (name, provider) => (name === selected || name === selectedName()) && provider === selectedRoute();
+  const providerFor = name => name === selected || name === selectedName() ? selectedRoute() : '';
+  const needsApply = (name = selectedName(), provider = providerFor(name)) =>
+    (name === selected ? selectedName() : name) !== effectiveName(active, activeModel) ||
+    provider !== activeProvider || generation() !== appliedGeneration ||
+    (matchesSelection(name, provider) && (selectedModel?.runtimeRevision || selectedModel?.configRevision) !==
       (activeModel?.runtimeRevision || activeModel?.configRevision));
   return {
     capture: () => selected,
-    needsApply: name => needsApply(name === undefined ? selected : name),
-    view: () => ({ name: selected, activeName: active, model: publicModel(selectedModel),
-      activeModel: publicModel(activeModel), pending: needsApply(selected) }),
-    async select(name) {
+    captureTurn(options) {
+      const override = options?.taskId && !options.controlled && typeof options.modelName === 'string';
+      const modelName = override ? options.modelName : selectedName();
+      const modelProviderId = override && typeof options.modelProviderId === 'string'
+        ? options.modelProviderId : providerFor(modelName);
+      return { modelName, modelProviderId };
+    },
+    needsApply,
+    view: () => ({ name: selected, providerId: selectedProvider, activeName: active, model: publicModel(selectedModel),
+      activeModel: publicModel(activeModel), pending: needsApply() }),
+    async select(name, providerId) {
       if (typeof name !== 'string' || name.length > require('../../core/model-choice').nameLimit(name) || /[\r\n\0]/.test(name))
         return { ok: false, reason: '模型名称无效' };
       name = name.trim();
       if (selecting) return { ok: false, reason: '正在更新模型，请稍候' };
       selecting = true;
       try {
-        const resolved = await resolve(name);
+        // Callers that omit the provider id keep the stored provider choice;
+        // an empty string switches back to the default provider row.
+        const pickedProvider = providerId === undefined ? selectedProvider : String(providerId || '').trim();
+        const resolved = await resolve(name, pickedProvider);
         if (!resolved || !resolved.ok || !resolved.model) return { ok: false,
           reason: require('../../core/token-quota').detail(resolved)
             ? '当前 AI 使用额度暂不可用，请查看额度详情' : '该模型当前不可用，请刷新模型列表后重试',
           ...require('../../core/token-quota').fields(resolved) };
-        name = canonicalName(name, resolved.model);
-        await persist(name);
-        selected = name; selectedModel = resolved.model; changed();
+        name = canonicalName(name || resolved.model.id || '', resolved.model);
+        await persist(name, pickedProvider, resolved.model);
+        selected = name; selectedModel = resolved.model; selectedProvider = pickedProvider; changed();
         return { ok: true, selection: this.view() };
       } catch (_) { return { ok: false, reason: '模型设置未保存，请重试；当前模型未改变' }; }
       finally { selecting = false; }
     },
-    async applyForTurn(name = selected) {
-      if (!needsApply(name)) return;
+    async applyForTurn(name = selectedName(), provider = providerFor(name)) {
+      if (!needsApply(name, provider)) return;
       const applyingGeneration = generation();
-      const resolved = await resolve(name);
+      const resolved = await resolve(name, provider);
       if (!resolved || !resolved.ok || !resolved.model) throw Object.assign(
         new Error(require('../../core/token-quota').detail(resolved)
           ? '当前 AI 使用额度暂不可用，请查看额度详情' : '本轮所选模型不可用，队列已暂停，请调整模型后重试'),
@@ -81,8 +107,9 @@ function create({ name = '', model, resolve, apply, persist = () => {}, changed 
       try { await apply(resolved.model, name); }
       catch (_) { throw new Error('模型未能切换，队列已暂停，原会话与历史已保留'); }
       active = canonicalName(name, resolved.model); activeModel = resolved.model;
+      activeProvider = provider || resolvedProvider(resolved.model);
       appliedGeneration = applyingGeneration;
-      if (selected === name) selectedModel = resolved.model;
+      if (matchesSelection(name, provider)) selectedModel = resolved.model;
       changed();
     },
   };
@@ -99,23 +126,26 @@ function preference(app, ref) {
       value = JSON.parse(fs.readFileSync(file, 'utf8'));
     } catch (_) { return {}; }
     return { ...(typeof value.name === 'string' ? { name: canonicalName(value.name) } : {}),
-      ...(typeof value.reasoningEffort === 'string' ? { reasoningEffort: value.reasoningEffort } : {}) };
+      ...(typeof value.reasoningEffort === 'string' ? { reasoningEffort: value.reasoningEffort } : {}),
+      ...(typeof value.providerId === 'string' ? { providerId: value.providerId } : {}) };
   };
   return {
     read() { return readSelection().name; },
     readSelection,
-    write(name, reasoningEffort = readSelection().reasoningEffort) {
+    write(name, reasoningEffort = readSelection().reasoningEffort, providerId = readSelection().providerId) {
       if (!file) return;
       name = canonicalName(name);
       // Reopening a conversation must not rewrite an unchanged saved choice.
       // A transient destination lock may block new choices, but not restoration.
       const current = readSelection();
-      if (current.name === name && current.reasoningEffort === reasoningEffort) return;
+      if (current.name === name && current.reasoningEffort === reasoningEffort &&
+        current.providerId === providerId) return;
       fs.mkdirSync(path.dirname(file), { recursive: true });
       const tmp = file + '.' + crypto.randomUUID() + '.tmp';
       try {
         fs.writeFileSync(tmp, JSON.stringify({ name,
-          ...(typeof reasoningEffort === 'string' ? { reasoningEffort } : {}) }), { mode: 0o600, flag: 'wx' });
+          ...(typeof reasoningEffort === 'string' ? { reasoningEffort } : {}),
+          ...(typeof providerId === 'string' && providerId ? { providerId } : {}) }), { mode: 0o600, flag: 'wx' });
         replaceFileSync(tmp, file);
       } catch (cause) {
         const error = new Error('会话模型设置未能保存，请检查本机存储后重试；当前 Agent 和对话已保留', { cause });

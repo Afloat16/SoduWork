@@ -1,10 +1,12 @@
 """Real event archives stay bounded during history paging and restart recovery."""
 import json
+import os
+from collections import deque
 from pathlib import Path
 import tempfile
 import tracemalloc
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from app.services import ai_local, local_base
 
@@ -88,6 +90,118 @@ class LocalEventArchiveBoundsTests(unittest.TestCase):
         self._metadata()
         local_base.reclaim()
         self.assertEqual(local_base._RUNS[self.ref]["lines"], rows)
+
+    def test_unchanged_archive_reclaim_seeks_to_validated_tail(self):
+        total = 10_000
+        with self.events.open("w", encoding="utf-8") as stream:
+            for n in range(1, total + 1):
+                stream.write(json.dumps({"seq": n, "_stream": "out", "_streamEnd": n}) + "\n")
+        self._metadata(stream={"offsets": {"out": 0}})
+        local_base.reclaim()
+        local_base._RUNS.clear()
+        starts = []
+        events_after = local_base._events_after
+
+        def record_start(stream, since):
+            starts.append(stream.tell())
+            return events_after(stream, since)
+
+        with patch.object(local_base, "_events_after", side_effect=record_start), \
+                patch.object(local_base.json, "loads", wraps=json.loads) as decode:
+            local_base.reclaim()
+        self.assertEqual(len(starts), 1)
+        self.assertGreater(starts[0], self.events.stat().st_size // 2)
+        self.assertLessEqual(decode.call_count, local_base._MEM_LINES + 127 + 2)  # cache + meta
+        run = local_base._RUNS[self.ref]
+        self.assertEqual([row["seq"] for row in run["lines"]], list(range(6001, total + 1)))
+        self.assertEqual(run["stream"]["offsets"], {"out": total})
+
+    def test_cached_tail_preserves_filter_file_order_and_large_utf8_records(self):
+        rows = [{"seq": 1 if n % 3 else 20 - n % 7, "n": n,
+                 "text": "中文🌱" * (25_000 if n == 897 else 1)} for n in range(900)]
+        blob = "\r\n".join("\u3000" + json.dumps(row, ensure_ascii=False) + "\u00a0" for row in rows)
+        self.events.write_bytes((blob + "\r\n\r\n{torn").encode("utf-8"))
+        expected = [row for row in rows if row["seq"] > 10][-8:]
+        for _ in range(2):
+            self.assertEqual(local_base._read_events(self.ref, 10, 8, tail=True), expected)
+        self.assertTrue((self.directory / "events.tail.json").is_file())
+
+    def test_stale_and_damaged_hints_fall_back_to_authoritative_history(self):
+        rows = [{"seq": n} for n in range(1, 601)]
+        self.events.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+        def tail():
+            return local_base._read_events(self.ref, 0, 5, tail=True)
+
+        self.assertEqual(tail(), rows[-5:])
+        cache = self.directory / "events.tail.json"
+        signature, _ = json.loads(cache.read_text(encoding="utf-8"))
+        for damaged in ("{}", "[", json.dumps([signature, self.events.stat().st_size - 1])):
+            cache.write_text(damaged, encoding="utf-8")
+            self.assertEqual(tail(), rows[-5:])
+        for invalid_offset in (-1, self.events.stat().st_size, 1 << 128):
+            cache.write_text(json.dumps([signature, invalid_offset]), encoding="utf-8")
+            with self.events.open(encoding="utf-8") as source:
+                stream = Mock(wraps=source)
+                recovered = deque(maxlen=5)
+                local_base._read_event_tail(stream, str(self.directory), 0, recovered)
+                stream.seek.assert_called_once_with(0)
+                self.assertEqual(list(recovered), rows[-5:])
+        signature_for = local_base._tail_signature
+        signature_calls = 0
+
+        def append_at_validation(stream, since, limit):
+            nonlocal signature_calls
+            signature_calls += 1
+            if signature_calls == 2:
+                local_base._write_event_batch(self.ref, [{"seq": 601}])
+            return signature_for(stream, since, limit)
+
+        with patch.object(local_base, "_tail_signature", side_effect=append_at_validation):
+            self.assertEqual(tail(), rows[-4:] + [{"seq": 601}])
+        self.assertEqual(tail(), rows[-4:] + [{"seq": 601}])
+        self.events.write_text('{"seq":1}\n[]\n' + "".join(json.dumps(row) + "\n" for row in rows),
+                               encoding="utf-8")
+        self.assertEqual(tail(), [{"seq": 1}])
+
+    def test_in_range_hint_must_start_after_a_complete_line_ending(self):
+        rows = [{"seq": n} for n in range(1, 9)]
+        records = [json.dumps(row).encode() for row in rows]
+        unicode_prefix = "损坏".encode("utf-8")
+        fake_event = b'{"seq": 900}'
+        cache = self.directory / "events.tail.json"
+        for ending in (b"\n", b"\r\n", b"\r"):
+            data = ending.join([*records[:4], unicode_prefix + fake_event, *records[4:]])
+            self.events.write_bytes(data)
+            valid_start = data.index(records[3])
+            # Without a boundary check the fake event would displace real event 4.
+            invalid_starts = [data.index(fake_event), data.index(unicode_prefix) + 1]
+            if ending == b"\r\n":
+                invalid_starts.append(data.index(ending) + 1)
+            for offset in [*invalid_starts, valid_start]:
+                with self.subTest(ending=ending, offset=offset), self.events.open(encoding="utf-8") as source:
+                    signature = local_base._tail_signature(source, 0, 5)
+                    cache.write_text(json.dumps([signature, offset]), encoding="utf-8")
+                    stream = Mock(wraps=source)
+                    recovered = deque(maxlen=5)
+                    local_base._read_event_tail(stream, str(self.directory), 0, recovered)
+                    self.assertEqual(list(recovered), rows[-5:])
+                    stream.seek.assert_called_once_with(valid_start if offset == valid_start else 0)
+
+    def test_cache_write_failure_preserves_history_and_does_not_touch_link_targets(self):
+        rows = [{"seq": n} for n in range(1, 601)]
+        self.events.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        unrelated = self.root / "unrelated"
+        unrelated.write_bytes(b"keep")
+        cache = self.directory / "events.tail.json"
+        os.link(unrelated, cache)
+        with patch.object(local_base.os, "replace", side_effect=PermissionError):
+            self.assertEqual(local_base._read_events(self.ref, 0, 5, tail=True), rows[-5:])
+        self.assertEqual(cache.read_bytes(), b"keep")
+        self.assertEqual(set(self.directory.iterdir()), {self.events, cache})
+        self.assertEqual(local_base._read_events(self.ref, 0, 5, tail=True), rows[-5:])
+        self.assertNotEqual(cache.read_bytes(), b"keep")
+        self.assertEqual(unrelated.read_bytes(), b"keep")
 
     def test_semantically_invalid_tail_keeps_the_same_recovered_prefix(self):
         rows = [{"seq": number, "kind": "say", "text": str(number)} for number in range(1, 5)]

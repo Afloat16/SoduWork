@@ -76,19 +76,28 @@ if (typeof electron === 'string') {
     win.webContents.session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (_request, callback) => callback({ cancel: true }));
     add('overlay-a'); add('overlay-b');
     ipcMain.handle('pi-session-open-application', () => ({ ok: true, handled: false }));
+    const guestId = 'guest-preview', guestSteps = [], guest = add(guestId);
+    guest.data = {...base(), localReplica:true, historyPreview:true, accessPolicy:null, accessControl:null,
+      execution:{readOnly:true,canContinueOnDevice:false}, messages:[{role:'assistant',blocks:[{kind:'text',text:'Offline on this device'}]}]};
+    ipcMain.handle('pi-session-work-cards', (_event, id) => {
+      if (id === guestId) guestSteps.push('cards');
+      return {ok:true, sessionId:id, cards:[], workOnly:false, draftSelection:null, draftSelectionRevision:0};
+    });
     ipcMain.handle('pi-session-open', (_event, options) => {
       const ref = options.chatId, state = sessions.get(ref);
-      return { ok: true, ref, sessionId: ref, adapterId: 'pi', displayName: 'Pi', cwd: root, workspaceName: 'Fixture', accessControl: support, model: { label: 'Fixture model' }, snapshot: state.snapshot() };
+      if (ref === guestId) guestSteps.push(options.historyIntent);
+      return { ok: true, ref, sessionId: ref, localReplica:ref===guestId, adapterId: 'pi', displayName: 'Pi', cwd: root, workspaceName: 'Fixture', accessControl: support, model: { label: 'Fixture model' }, snapshot: state.snapshot() };
     });
     ipcMain.handle('pi-session-snapshot', (_event, ref) => ({ ok: true, snapshot: sessions.get(ref).snapshot() }));
     ipcMain.handle('pi-session-answer-ui', require('../main/access-control/ipc').answerHandler({ get: ref => sessions.get(ref) }));
-    for (const [channel, value] of Object.entries({ 'pi-session-history': { ok: true, chats: [] }, 'pi-session-outputs': { ok: true, items: [] },
+    for (const [channel, value] of Object.entries({ 'pi-session-open-application': {ok:true,handled:false}, 'pi-session-history': { ok: true, chats: [] }, 'pi-session-outputs': { ok: true, items: [] },
       'pi-session-release': { ok: true }, 'pi-session-runtime-models': { ok: true, items: [], models: [] },
       'pi-session-runtimes': { ok: true, runtimes: [{ id: 'pi', label: 'Pi', available: true, accessControl: support }] },
       'access-preferences-get': { ok: true, mode: 'standard', revision: 0 },
       'work-preview-reset-embedded': { ok: true }, 'work-preview-hide': { ok: true }, 'work-preview-destroy': { ok: true } })) {
       ipcMain.handle(channel, () => value);
     }
+    ipcMain.handle('pi-session-cancel-request', async (_event, ref) => { cancelled++; await pending(ref, []); return {ok:true}; });
     ipcMain.on('pi-session-cancel', (_event, ref) => { cancelled++; void pending(ref, []); });
     const source = path.join(client, 'e2e/fixtures/workbench-annotations.html'), scripts = [];
     const html = fs.readFileSync(source, 'utf8').replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (_match, attrs, body) => {
@@ -103,10 +112,15 @@ if (typeof electron === 'string') {
     }
     for (const file of JSON.parse(read('core/locales/manifest.json'))) await js(read('core/locales/' + file));
     for (const file of ['core/i18n-dom.js', 'core/i18n.js', 'components/panels/agent-brand.js', 'components/panels/access-controls.js',
-      'components/panels/compose-candidate-navigation.js', 'components/panels/chat-plugin-mention-model.js',
+      'components/panels/chat-work-cards.js', 'components/panels/compose-candidate-navigation.js', 'components/panels/chat-plugin-mention-model.js',
       'components/panels/chat-plugin-mention.js']) await js(read(file) + '\nvoid 0;');
     for (const script of scripts) await js(script + '\nvoid 0;');
-    await js('SoduWorkI18n.setLocale("zh-CN");'); await enter('overlay-a');
+    await js('SoduWorkI18n.setLocale("zh-CN");');
+    await enter(guestId);
+    await until('document.querySelector("#cpChat").textContent.includes("Offline on this device")', 'ordinary guest history visible');
+    assert.deepEqual(guestSteps, ['cards','view']);
+    report.cases.push('NativeChat prepares ordinary work cards and renders the signed-out passive transcript');
+    await enter('overlay-a');
     const longTarget = 'C:/资料/' + 'Detailed-workspace-folder/'.repeat(8) + 'Settings.md';
     const thought = { kind: 'thinking', index: 7, text: '正在分析输入中的条件。', done: false };
     const assistant = { role: 'assistant', blocks: [thought], done: false, usage: { input: 0, output: 0, totalTokens: 0 } };
@@ -241,10 +255,10 @@ if (typeof electron === 'string') {
         assert.equal(geometry.above, true, JSON.stringify({ width, locale, geometry }));
         assert.equal(geometry.dialogOverflow, false); assert.equal(geometry.bodyOverflow, false);
         assert.equal(geometry.label, locale === 'en-US' ? 'Allow once' : '允许一次'); assert.equal(geometry.path, longTarget); assert.equal(geometry.open, true);
-        const decisions = await js(`(()=>{const buttons=[...document.querySelectorAll('.access-request .nask-btns button')],rects=buttons.map(b=>b.getBoundingClientRect());return{order:buttons.map(b=>b.dataset.uiValue),sameRow:rects.every(r=>Math.abs(r.top-rects[0].top)<1&&Math.abs(r.height-rects[0].height)<1),fits:buttons.every(b=>b.scrollWidth<=b.clientWidth+1),full:buttons.find(b=>b.dataset.uiValue==='full').textContent}})()`);
-        assert.deepEqual(decisions.order, ['deny', 'once', 'full']);
+        const decisions = await js(`(()=>{const buttons=[...document.querySelectorAll('.access-request .nask-btns button')],rects=buttons.map(b=>b.getBoundingClientRect());return{order:buttons.map(b=>b.dataset.uiValue),sameRow:rects.every(r=>Math.abs(r.top-rects[0].top)<1&&Math.abs(r.height-rects[0].height)<1),fits:buttons.every(b=>b.scrollWidth<=b.clientWidth+1),session:buttons.find(b=>b.dataset.uiValue==='session').textContent}})()`);
+        assert.deepEqual(decisions.order, ['deny', 'once', 'session']);
         assert.equal(decisions.sameRow, true); assert.equal(decisions.fits, true);
-        assert.equal(decisions.full, locale === 'en-US' ? 'Always allow' : '始终允许');
+        assert.equal(decisions.session, locale === 'en-US' ? 'Allow for chat' : '本会话允许');
         await shot('permission-' + width + '-' + locale);
       }
     }
@@ -336,6 +350,7 @@ if (typeof electron === 'string') {
     const remembered = path.join(root, 'remembered-outside.txt');
     turn = fixture.send('write', { path: remembered, content: 'Scoped session grant' });
     await until(overlayVisible, 'real Pi write awaiting session decision');
+    assert.equal(await js('document.querySelector(".access-request [data-ui-value=session]").checkVisibility()'), true);
     await click('.access-request [data-ui-value=session]'); await turn;
     assert.equal(fs.readFileSync(remembered, 'utf8'), 'Scoped session grant');
     await fixture.send('write', { path: remembered, content: 'Scoped session grant' });

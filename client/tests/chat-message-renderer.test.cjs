@@ -91,6 +91,48 @@ test('reasoning closes when a later block starts despite a stale done flag', () 
   }
 });
 
+test('a reasoning-only length stop and the next response are distinguishable in live and saved turns', () => {
+  const { renderer, ctx } = setup();
+  const thought = { kind: 'thinking', text: 'Working', done: true };
+  const first = { role: 'assistant', stopReason: 'length', blocks: [thought] };
+  const next = { role: 'assistant', blocks: [thought] };
+  ctx._snap = { status: 'streaming', messages: [first, next] };
+  for (const historical of [false, true]) {
+    assert.match(renderer._blockHtml(0, thought, 0, ctx._snap, historical), /思考已达到输出上限/);
+    assert.match(renderer._blockHtml(1, thought, 0, ctx._snap, historical), /续接答复/);
+  }
+  ctx._snap.history = { messageIndices: [23, 40] };
+  assert.match(renderer._blockHtml(1, thought, 0), /深度思考/);
+  ctx._snap.messages.splice(1, 0, { role: 'user', text: 'Next question' });
+  assert.match(renderer._blockHtml(2, thought, 0), /深度思考/);
+});
+
+test('merged Pi thinking blocks retain native response boundaries in live, paged and restored rendering', () => {
+  const stream = require('../main/pi-session/event-stream');
+  const control = require('../main/pi-session/output-continuation').continuationPrompt(1, 'reasoning-limit');
+  const thought = thinking => ({ type: 'thinking', thinking });
+  const entries = [
+    { role: 'user', content: 'Draw a cat.' },
+    { role: 'assistant', stopReason: 'length', content: [thought('First thought'), thought('At limit')] },
+    { role: 'user', content: control },
+    { role: 'assistant', stopReason: 'stop', content: [thought('Recovered'), thought('Finished thinking'), { type: 'text', text: 'Answer' }] },
+  ];
+  const live = stream.create(), restored = stream.create();
+  for (const message of entries) live.push({ type: 'message_end', message });
+  require('../main/pi-session/history-seed').seed(restored, { state: { messages: JSON.parse(JSON.stringify(entries)) } });
+  const { renderer } = setup();
+  const labels = (snapshot, history) => snapshot.messages.flatMap((message, mi) =>
+    message.blocks.flatMap((block, i) => block.kind === 'thinking'
+      ? [renderer._blockHtml(mi, block, i, snapshot, history).match(/<span>([^<]+)<\/span>/)[1]] : []));
+  for (const acc of [live, restored]) {
+    const snapshot = acc.snapshot();
+    assert.equal(snapshot.messages.length, 2);
+    assert.deepEqual(labels(snapshot, acc === restored), ['深度思考', '思考已达到输出上限', '续接答复', '深度思考']);
+    assert.deepEqual(labels(acc.uiSnapshot({ messageLimit: 1 }), true), ['续接答复', '深度思考']);
+    assert.deepEqual(labels(acc.snapshot(), true), ['深度思考', '思考已达到输出上限', '续接答复', '深度思考']);
+  }
+});
+
 test('manual acceptance analysis is shown as a pending human review result', () => {
   const { renderer } = setup();
   const html = renderer._blockHtml(0, {
@@ -397,6 +439,7 @@ function setupRender({ earlyTool = false } = {}) {
     document: { body: null, querySelector() { return null; }, addEventListener() {} },
   };
   sandbox.window = sandbox;
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../core/floor-plan-request.js'), 'utf8'), sandbox);
   vm.runInNewContext(markdownSource, sandbox);
   vm.runInNewContext(rendererSource, sandbox);
   const ctx = {
@@ -447,6 +490,104 @@ function setupPickerRender(getTasksSnapshot) {
   ctx._collabState = controller._collabState;
   return { ...harness, controller, views, transcriptWrites: () => transcriptWrites };
 }
+
+test('read-only history keeps the draft in a visible disabled composer and releases it on navigation', () => {
+  const { ctx, renderer } = setupRender();
+  const el = ctx._mount(), query = el.querySelector.bind(el);
+  const input = { value: 'Unsent draft', placeholder: '接着说…', disabled: false, hidden: false };
+  el.querySelector = selector => selector === '#nchatInput' ? input : query(selector);
+  ctx._snap = { status: 'idle', messages: [], tools: [], localReplica: true,
+    execution: { readOnly: true, canContinueOnDevice: false } };
+  renderer._render();
+  assert.equal(input.disabled, true);
+  assert.equal(input.hidden, false);
+  assert.equal(input.placeholder, '这条历史当前仅可查看');
+  assert.equal(input.value, 'Unsent draft');
+
+  ctx._snap.execution.canContinueOnDevice = true;
+  renderer._render();
+  assert.equal(input.disabled, false);
+  assert.equal(input.placeholder, '接着说…');
+  assert.equal(input.value, 'Unsent draft');
+
+  ctx._snap.execution = {};
+  renderer._render();
+  assert.equal(input.disabled, true, 'Older replicas without a continuation grant are view-only');
+  ctx._snap = { ...ctx._snap, localReplica: false, accessPolicy: { mode: 'readonly' } };
+  renderer._render();
+  assert.equal(input.disabled, false, 'A read-only tool permission still allows chatting');
+});
+
+test('the undispatched tail appears once as a copyable user bubble without changing history or drafts', () => {
+  const { ctx, list, renderer } = setupRender();
+  const el = ctx._mount(), query = el.querySelector.bind(el);
+  const input = { value: 'my other draft', disabled: false, dispatchEvent() { assert.fail('history cannot modify the draft'); } };
+  el.querySelector = selector => selector === '#nchatInput' ? input : query(selector);
+  ctx._messageAttachments = { has: () => true };
+  ctx._send = () => assert.fail('opening history cannot submit a turn');
+  const text = '<tag>\nsecond line';
+  const prefix = [{ role: 'user', text }, { role: 'assistant', done: true, blocks: [{ kind: 'text', text: 'Previous reply' }] }];
+  ctx._pending = '';
+  ctx._sessionOptions = {};
+  ctx._snap = { status: 'idle', messages: Object.freeze(prefix), tools: [], localReplica: true,
+    execution: { canContinueOnDevice: true }, historyRecovery: { reasonCode: 'HISTORY_UNDISPATCHED_USER_TAIL', pendingUserText: text } };
+  for (let render = 0; render < 2; render++) {
+    renderer._render();
+    assert.equal((list.innerHTML.match(/class="nmsg user"/g) || []).length, 2, 'an earlier identical question remains separate');
+    const node = list.innerHTML.indexOf('data-chat-node="history-unconfirmed-user"');
+    assert.ok(node > list.innerHTML.indexOf('Previous reply'));
+    const tail = list.innerHTML.slice(node);
+    assert.match(tail, /^data-chat-node="history-unconfirmed-user" class="nmsg user"><div class="nbubble">&lt;tag&gt;\nsecond line<\/div>/);
+    assert.match(tail, /<div class="nmessage-footer"><span data-delivery-unconfirmed>发送未确认<\/span><button[^>]+data-copy-message="&lt;tag&gt;\nsecond line"/);
+    assert.doesNotMatch(tail, /<tag>|<time|data-restore-pending-user|<aside/);
+    assert.equal(input.value, 'my other draft');
+    assert.equal(ctx._snap.messages, prefix);
+  }
+
+  ctx._pending = text;
+  renderer._render();
+  assert.match(list.innerHTML, /data-chat-node="message:pending"/);
+  assert.doesNotMatch(list.innerHTML, /history-unconfirmed-user/);
+  ctx._pending = 'A different submission';
+  renderer._render();
+  assert.ok(list.innerHTML.indexOf('history-unconfirmed-user') < list.innerHTML.indexOf('A different submission'));
+  ctx._pending = '';
+  ctx._snap.history = { messageEnd: 2, totalMessages: 8 };
+  renderer._render();
+  assert.doesNotMatch(list.innerHTML, /data-delivery-unconfirmed/);
+  ctx._snap.history = {};
+  ctx._snap.execution.canContinueOnDevice = false;
+  renderer._render();
+  assert.doesNotMatch(list.innerHTML, /data-delivery-unconfirmed/);
+  ctx._snap.execution.canContinueOnDevice = true;
+  ctx._snap.localReplica = false;
+  renderer._render();
+  assert.doesNotMatch(list.innerHTML, /data-delivery-unconfirmed/);
+});
+
+test('a read-only unconfirmed tail marks only the existing final user bubble on the latest page', () => {
+  const { ctx, list, renderer } = setupRender();
+  ctx._pending = '';
+  ctx._sessionOptions = {};
+  const text = 'Repeat this question';
+  const messages = [{ role: 'user', text }, { role: 'assistant', done: true, blocks: [{ kind: 'text', text: 'First reply' }] },
+    { role: 'user', text }];
+  ctx._snap = { status: 'idle', tools: [], localReplica: true, messages, execution: { canContinueOnDevice: false },
+    history: { totalMessages: 3, messageEnd: 3 }, historyRecovery: { reasonCode: 'HISTORY_UNCONFIRMED_USER_TAIL' } };
+  renderer._render();
+  assert.equal((list.innerHTML.match(/class="nmsg user"/g) || []).length, 2);
+  assert.equal((list.innerHTML.match(/data-delivery-unconfirmed/g) || []).length, 1);
+  assert.ok(list.innerHTML.indexOf('data-delivery-unconfirmed') > list.innerHTML.indexOf('data-chat-node="message:2"'));
+  assert.doesNotMatch(list.innerHTML, /history-unconfirmed-user/);
+
+  ctx._snap = { ...ctx._snap, history: { messageEnd: 1, totalMessages: 3 }, messages: [messages[0]] };
+  renderer._render();
+  assert.doesNotMatch(list.innerHTML, /data-delivery-unconfirmed/);
+  ctx._snap = { status: 'idle', tools: [], messages, execution: {} };
+  renderer._render();
+  assert.equal((list.innerHTML.match(/class="nmsg user"/g) || []).length, 2);
+  assert.doesNotMatch(list.innerHTML, /data-delivery-unconfirmed|history-unconfirmed-user/);
+});
 
 test('passive local history renders every saved assistant answer across reopen and stream pages', async () => {
   const { create } = require('../main/conversation/local-history-view.cjs');
@@ -1045,4 +1186,83 @@ test('permanent plugin denials never render a generic resume action', () => {
   ctx._pluginAuthorization = { readOnlyConflicts: ['office'] };
   renderer._render();
   assert.doesNotMatch(list.innerHTML, /data-plugin-retry|data-plugin-new-session/);
+});
+
+test('the visible message keeps all 400 tool receipts without adding a spurious earlier page', () => {
+  const { ctx, renderer, list, sandbox } = setupRender();
+  sandbox.ChatTools.appendTimeline = (parts, tools) => {
+    for (const tool of tools) parts.push('<div data-test-receipt="' + tool.id + '"></div>');
+  };
+  ctx._pending = '';
+  ctx._sessionOptions = {};
+  const message = { role: 'assistant', done: true, blocks: [{ kind: 'text', text: 'Done' }] };
+  const receipts = Array.from({ length: 400 }, (_, i) => ({ id: 'receipt-' + i, after: 0, state: 'done' }));
+  ctx._snap = { status: 'idle', messages: [message], tools: receipts };
+  renderer._render();
+  assert.deepEqual([...list.innerHTML.matchAll(/data-test-receipt="([^"]+)"/g)].map(match => match[1]), receipts.map(tool => tool.id));
+  assert.doesNotMatch(list.innerHTML, /data-load-older/);
+
+  const preceding = Array.from({ length: 80 }, (_, i) => ({ role: 'user', text: 'Message ' + i }));
+  ctx._snap = { status: 'idle', messages: [...preceding, message], tools: [
+    { id: 'off-page', after: 0, state: 'done' }, ...receipts.map(tool => ({ ...tool, after: 80 })),
+  ] };
+  renderer._render();
+  assert.doesNotMatch(list.innerHTML, /data-test-receipt="off-page"/);
+  assert.match(list.innerHTML, /data-load-older/);
+  assert.equal([...list.innerHTML.matchAll(/data-test-receipt=/g)].length, 400);
+  ctx._messageWindowSize = 160;
+  renderer._render();
+  assert.equal([...list.innerHTML.matchAll(/data-test-receipt=/g)].length, 401);
+});
+
+test('a residential plan request with exhausted thinking offers an explicitly local, fixed download', () => {
+  for (const [status, reason] of [['incomplete', 'reasoning-limit'], ['unreachable', 'execution_incomplete'], ['idle', null]]) {
+    const { renderer, ctx, list } = setupRender();
+    ctx._pending = '';
+    ctx._snap = { status, tools: [], localReplica: status === 'idle', completion: reason && { incompleteReason: reason }, messages: [
+      { role: 'user', text: '做一个室内设计的平面图' },
+      { role: 'assistant', done: true, blocks: [{ kind: 'text', text: '两种交付方式\nA. 带家具平面图\nB. 结构图' }] },
+      { role: 'user', text: 'A' },
+      { role: 'assistant', done: true, blocks: [{ kind: 'text', text: '面积和风格希望怎么选？可以直接回复。' }] },
+      { role: 'user', text: '随便吧' },
+      { role: 'assistant', done: true, stopReason: reason ? undefined : 'length', blocks: [{ kind: 'thinking', text: 'Thinking', done: true }] },
+    ] };
+    renderer._render();
+    assert.match(list.innerHTML, /SoduWork 内置住宅示例/);
+    assert.match(list.innerHTML, /href="assets\/templates\/residential-floor-plan.html" download="residential-floor-plan.html"/);
+    assert.match(list.innerHTML, /下载可编辑户型草图/);
+  }
+});
+
+test('the local starter stays off unrelated, already delivered, active and unauthorized turns', () => {
+  const thinking = { role: 'assistant', done: true, blocks: [{ kind: 'thinking', text: 'Thinking', done: true }] };
+  const user = text => ({ role: 'user', text });
+  const answer = text => ({ role: 'assistant', done: true, blocks: [{ kind: 'text', text, done: true }] });
+  const plan = user('做一个室内设计的平面图');
+  for (const [messages, changes] of [
+    [[plan, answer('已完成。'), user('写 Python'), thinking], {}],
+    [[plan, answer('已完成。'), user('随便'), thinking], {}],
+    [[user('请为办公楼制作室内设计的平面图'), thinking], {}],
+    [[user('解释一下如何画室内设计平面图'), thinking], {}],
+    [[plan, answer('户型可以吗？'), user('改为写一首诗'), answer('需要押韵吗？'), user('随便吧'), thinking], {}],
+    [[plan, thinking, answer('Here is the requested plan.')], {}],
+    [[plan, thinking], { execution: { running: true } }],
+    [[plan, thinking], { tools: [{ id: 'write', name: 'write', after: 1, state: 'done' }] }],
+    [[plan, thinking], { completion: { reason: 'error' } }],
+    [[plan, thinking], { fileChanges: { userMessageIndex: 0, files: [{ after: { exists: true } }] } }],
+    [[plan, thinking], { history: { messageEnd: 2, totalMessages: 8 } }],
+    [[plan, thinking], { status: 'idle', localReplica: true }],
+    [[plan, { ...thinking, stopReason: 'length' }], { status: 'idle', localReplica: false }],
+    [[plan, { ...thinking, stopReason: 'length' }, user('随便'), thinking], { status: 'idle', localReplica: true }],
+    [[plan, { ...thinking, stopReason: 'length' }], { status: 'idle', localReplica: true, historyRecovery: { incomplete: true } }],
+    [[plan, thinking], { pendingPermissions: [{ id: 'permission' }] }],
+    [[plan, thinking], { execution: { limitRequest: { id: 'budget' } } }],
+    [[plan, thinking], { status: 'streaming' }],
+  ]) {
+    const {renderer, ctx, list} = setupRender();
+    ctx._pending = '';
+    ctx._snap = { status: 'incomplete', completion: { incompleteReason: 'reasoning-limit' }, tools: [], messages, ...changes };
+    renderer._render();
+    assert.doesNotMatch(list.innerHTML, /data-chat-node="local-floor-plan"/);
+  }
 });

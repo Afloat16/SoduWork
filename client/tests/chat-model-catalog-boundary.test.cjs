@@ -55,25 +55,29 @@ function fixture(settings = {}) {
   const requests = [], calls = [], selections = [], runtimeCalls = [], statuses = [];
   const window = { ...node(), innerWidth: 1000, innerHeight: 800, SoduWorkModelChoice: require('../core/model-choice'),
     setTimeout: settings.clock?.setTimeout || setTimeout, clearTimeout: settings.clock?.clearTimeout || clearTimeout,
-    SoduWorkAPI: { taskStorageKey: () => owner, myModels: () => { const item = deferred(); requests.push(item); return item.promise; } },
+    SoduWorkAPI: { taskStorageKey: () => owner, myModels: options => {
+      const item = { ...deferred(), options }; requests.push(item); return item.promise;
+    } },
     soduWorkAPI: { conversationSession: {
       runtimes: async options => { runtimeCalls.push(options); return settings.runtimes ? settings.runtimes(options) : ({ ok: true, runtimes: [{ id: 'pi', modelMode: 'managed' }, { id: 'qwen', modelMode: 'managed' }, { id: 'codex', modelMode: 'account' }] }); },
-      runtimeModels: async id => { calls.push(id); return settings.runtimeModels
-        ? settings.runtimeModels(id) : { models: [{ id: 'account-choice' }] }; },
+      runtimeModels: async (id, ref) => { calls.push(id); return settings.runtimeModels ? settings.runtimeModels(id, ref) : { models: [{ id: 'account-choice' }] }; },
       selectModel: async (ref, name) => { selections.push({ ref, name });
         if (settings.selectModel) return settings.selectModel(ref, name);
         return { ok: true, selection: { name, model: { id: name, label: name } } }; },
       onModelsChanged: fn => { changed = fn; return () => {}; },
     } } };
+  if (settings.nativeEffort) window.ComposeModelPicker = { nativeEffort: { paint() {}, levels: () => [],
+    html: () => '<div class="cp-effort-card"></div>' } };
   if (settings.runtimeWait) window.ChatRuntimePicker = { create: () => ({
     render() {}, wait: settings.runtimeWait, reset() {}, destroy() {},
   }) };
   vm.runInNewContext(source, { window, SoduWorkModelChoice: window.SoduWorkModelChoice, document: node(), AbortController, Date: settings.clock?.Date || Date });
   const controls = window.ChatComposerControls.create(el, { state: () => state, say() {},
     catalogChanged: status => statuses.push(status),
+    draft: { ready: () => true, destroy() {}, selectModel: (name, label) => ({ ok: true, selection: { name, model: { id: name, label } } }) },
     modelSelected: selection => { state.selection = selection; },
     modelAvailabilityChanged: selection => { state.selection = selection; } }); controls.render();
-  return { state, requests, calls, selections, field, label, controls, pop, search, runtimeCalls, statuses, changed: () => changed(),
+  return { state, requests, calls, selections, field, label, controls, pop, search, runtimeCalls, statuses, button, changed: () => changed(),
     owner: value => { owner = value; controls.render(); },
     open: () => button.handlers.get('click')(),
     retry: () => pop.handlers.get('click')({ target: {
@@ -82,6 +86,92 @@ function fixture(settings = {}) {
   };
 }
 const catalog = { usable: [{ name: 'managed', label: 'Managed choice' }, { name: 'local:private', localOnly: true, label: 'Private choice' }] };
+
+function preview(f, name, model = {}) {
+  Object.assign(f.state, { devicePreview: true, draftOnly: true, archivedModelName: name,
+    selection: { name, model: { id: name, label: name, ...model } } });
+  f.controls.render();
+}
+
+test('opening an authorized history shows the saved choice immediately and refreshes its exact Hub label', async () => {
+  const f = fixture(); preview(f, 'managed');
+  assert.equal(f.label.textContent, 'managed'); await tick();
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.requests[0].options.refreshManaged, true); assert.equal(f.requests[0].options.localDefaults, false);
+  f.requests[0].resolve(catalog); await tick();
+  assert.equal(f.label.textContent, 'Managed choice'); assert.equal(f.state.selection.name, 'managed');
+  assert.deepEqual(f.selections, []); f.controls.destroy();
+});
+
+test('an authoritative deletion blocks preview continuation until the user explicitly picks a model', async () => {
+  const f = fixture(); preview(f, 'deleted-hub', { label: 'Old choice' }); await tick();
+  f.requests[0].resolve(catalog); await tick();
+  assert.match(f.label.textContent, /不可用/); assert.equal(f.state.selection.model.unavailable, true);
+  const send = f.controls.waitForAccess(); await tick(); f.requests[1].resolve(catalog);
+  await assert.rejects(send, { code: 'MODEL_UNAVAILABLE' }); assert.equal(f.state.selection.name, 'deleted-hub');
+  const open = f.open(); await tick(); f.requests[2].resolve(catalog); await open;
+  assert.match(f.field.innerHTML, /Managed choice/);
+  await f.pop.handlers.get('click')({ stopPropagation() {}, target: {
+    closest: selector => selector === '[data-model-name]' ? { dataset: { modelName: 'managed' } } : null } });
+  assert.equal(f.state.selection.name, 'managed'); assert.deepEqual(f.selections, [], 'preview choices must not mutate a live handle');
+  const ready = f.controls.waitForAccess(); await tick(); f.requests.at(-1).resolve(catalog);
+  assert.equal(await ready, true); f.controls.destroy();
+});
+
+test('partial catalogs keep the saved Hub choice and a late reply cannot repaint the next account or conversation', async () => {
+  const f = fixture(); preview(f, 'managed', { label: 'Original' }); await tick();
+  f.state.ref = 'other-chat'; f.owner('other-hub/device/bob'); await tick();
+  assert.equal(f.requests.length, 2);
+  f.requests[1].resolve({ usable: [], managedCatalogUnavailable: true }); await tick();
+  f.requests[0].resolve({ usable: [{ name: 'managed', label: 'Alice private label' }] }); await tick();
+  assert.equal(f.label.textContent, 'Original'); assert.equal(f.state.selection.model.unavailable, undefined);
+  assert.deepEqual(f.selections, []); f.controls.destroy();
+});
+
+test('opening an archived local choice uses its supplied label without consulting the Hub', async () => {
+  for (const unavailable of [false, true]) {
+    const f = fixture(); preview(f, 'local:model-id', { label: unavailable ? '原本地模型已删除或不可用' : 'Local GLM', unavailable });
+    await tick(); assert.equal(f.requests.length, 0); assert.equal(f.calls.length, 0);
+    assert.equal(f.label.textContent, f.state.selection.model.label); assert.deepEqual(f.selections, []);
+    f.controls.destroy();
+  }
+});
+
+test('a model change refreshes a visible local history label and marks deletion without replacing its saved id', async () => {
+  const f = fixture(); preview(f, 'local:private', { label: 'Original local name' }); await tick();
+  assert.equal(f.requests.length, 0);
+  f.changed(); await tick(); assert.equal(f.requests.length, 1);
+  f.requests[0].resolve(catalog); await tick(); assert.equal(f.label.textContent, 'Private choice');
+  f.changed(); await tick(); f.requests[1].resolve({ usable: [{ name: 'replacement', label: 'Alternative' }] }); await tick();
+  assert.match(f.label.textContent, /不可用/); assert.equal(f.state.selection.name, 'local:private');
+  assert.equal(f.state.selection.model.unavailable, true); assert.deepEqual(f.selections, []); f.controls.destroy();
+});
+
+test('historical local aliases match only an authoritative catalog choice and keep the original archive selection', async () => {
+  const opaque = 'local:model-0123456789abcdef0123456789abcdef';
+  for (const image of [false, true]) {
+    const f = fixture();
+    const oldName = image ? 'image::demo::local:demo:glm' : 'local:demo:glm';
+    const catalogName = image ? 'image::device:demo::' + opaque : opaque;
+    const row = { providerId: 'device:demo', name: opaque, label: 'Current local label', localOnly: true };
+    const data = image ? { usable: [], mediaUsable: { image: [row] } } : { usable: [row] };
+    f.state.adapterId = 'pi'; preview(f, oldName);
+    const open = f.open(); await tick();
+    assert.equal(f.requests[0].options.historyChoice, oldName);
+    f.requests[0].resolve({ ...data, historyChoiceName: catalogName }); await open;
+    assert.match(f.label.textContent, /Current local label/);
+    assert.match(f.field.innerHTML, /aria-selected="true"/);
+    const ready = f.controls.waitForAccess(); await tick();
+    f.requests[1].resolve({ ...data, historyChoiceName: catalogName }); assert.equal(await ready, true);
+    assert.equal(f.state.selection.name, oldName); assert.deepEqual(f.selections, []);
+    if (image) preview(f, 'image::different-provider::' + opaque);
+    const blocked = f.controls.waitForAccess(); await tick();
+    f.requests[2].resolve({ ...data, historyChoiceName: '' });
+    await assert.rejects(blocked, { code: 'MODEL_UNAVAILABLE' });
+    assert.equal(f.state.selection.model.unavailable, true); assert.deepEqual(f.selections, []);
+    f.controls.destroy();
+  }
+});
 
 test('existing local managed conversations show both model sources while committed cloud conversations exclude device models', async () => {
   for (const cloud of [false, true]) {
@@ -145,6 +235,50 @@ test('late existing-chat model catalogs cannot overwrite a newer directory or an
   f.requests[2].resolve({ usable: [{ name: 'alice-private', label: 'Alice private' }] }); await tick();
   assert.doesNotMatch(f.field.innerHTML, /Alice private/);
   assert.equal(f.label.textContent, 'fresh');
+});
+
+test('chat button label and popup checkmark pick the same same-named row by provider', async () => {
+  const f = fixture();
+  f.state.selection = { name: 'managed', providerId: 'prov-2', model: { id: 'managed', label: 'Second choice' } };
+  f.controls.render();
+  const pending = f.open(); await tick();
+  f.requests[0].resolve({ usable: [
+    { name: 'managed', providerId: 'prov-1', label: 'First choice' },
+    { name: 'managed', providerId: 'prov-2', label: 'Second choice' }] });
+  await pending;
+  // 仅按 name 匹配会把第一条同名行的 label 盖在会话实际选中的模型上。
+  assert.equal(f.label.textContent, 'Second choice');
+  assert.match(f.field.innerHTML, /aria-selected="true" data-model-name="managed" data-model-provider="prov-2"/);
+});
+
+test('without a saved provider the button label falls back to the selection label, not the first name match', async () => {
+  const f = fixture();
+  f.state.selection = { name: 'managed', model: { id: 'managed', label: 'Second choice' } };
+  f.controls.render();
+  const pending = f.open(); await tick();
+  f.requests[0].resolve({ usable: [
+    { name: 'managed', providerId: 'prov-1', label: 'First choice' },
+    { name: 'managed', providerId: 'prov-2', label: 'Second choice' }] });
+  await pending;
+  assert.equal(f.label.textContent, 'Second choice');
+  assert.match(f.field.innerHTML, /aria-selected="true" data-model-name="managed" data-model-provider="prov-2"/);
+});
+
+test('legacy aliases use the resolved account and withhold a check if both label and provider are ambiguous', async () => {
+  for (const [selection, expectChecked] of [
+    [{ name: 'managed', model: { id: 'managed', providerId: 'p', label: 'B' } }, 'alias-b'],
+    [{ name: 'managed', model: { id: 'managed', providerId: 'p', label: 'managed' } }, null],
+  ]) {
+    const f = fixture(); f.state.selection = selection;
+    f.controls.render();
+    const pending = f.open(); await tick();
+    f.requests[0].resolve({ usable: ['a', 'b'].map(key => ({ name: 'managed', selectionName: 'alias-' + key,
+      providerId: 'p', label: key.toUpperCase() })) });
+    await pending;
+    const checked = f.field.innerHTML.match(/aria-selected="true" data-model-name="([^"]+)"/g) || [];
+    assert.equal(checked.length, expectChecked ? 1 : 0);
+    if (expectChecked) assert.ok(checked[0].includes(expectChecked));
+  }
 });
 
 test('a confirmed local model deletion selects the first usable replacement but storage failure does not', async () => {
@@ -232,6 +366,26 @@ test('partial and rejected catalogs preserve an absent Hub choice while local of
   assert.equal(await pending, true); assert.equal(f.state.selection.name, 'local:first');
 });
 
+test('a partial Hub catalog preserves a local choice and allows an explicitly selected Hub model to send', async () => {
+  const partial = { usable: [{ name: 'managed', label: 'Hub model' }], localCatalogUnavailable: true };
+  for (const saved of ['local:private', 'image::device:private::local:private']) {
+    const f = fixture();
+    f.state.adapterId = 'pi'; f.state.selection = { name: saved, model: { id: saved, localOnly: true } };
+    const blocked = f.controls.waitForAccess(); await tick();
+    assert.equal(f.requests[0].options.forSelection, true);
+    f.requests[0].resolve(partial);
+    await assert.rejects(blocked, { code: 'MODEL_CATALOG_UNAVAILABLE' });
+    assert.equal(f.state.selection.name, saved); assert.deepEqual(f.selections, []);
+    const open = f.open(); await tick(); f.requests[1].resolve(partial); await open;
+    assert.match(f.field.innerHTML, /Hub model/);
+    await f.pop.handlers.get('click')({ stopPropagation() {}, target: {
+      closest: selector => selector === '[data-model-name]' ? { dataset: { modelName: 'managed' } } : null } });
+    assert.equal(f.state.selection.name, 'managed');
+    const ready = f.controls.waitForAccess(); await tick(); f.requests.at(-1).resolve(partial);
+    assert.equal(await ready, true); assert.deepEqual(f.selections, [{ref: 'chat', name: 'managed'}]); f.controls.destroy();
+  }
+});
+
 test('a same-scope directory refresh preserves the pending IPC acknowledgement and revalidates before send readiness', async () => {
   const request = deferred(), f = fixture({ selectModel: () => request.promise });
   const pending = f.controls.waitForAccess(); await tick(); f.requests[0].resolve(catalog); await tick();
@@ -275,6 +429,88 @@ test('sending fails closed on a storage error and an empty confirmed catalog wit
   assert.deepEqual(f.selections, [{ ref: 'chat', name: 'local:private' }]);
 });
 
+test('consecutive sends reuse a confirmed model until a directory change', async () => {
+  const f = fixture();
+  const ready = f.controls.waitForAccess(); await tick();
+  f.requests[0].resolve({ usable: [{ name: 'selected' }], revision: 'catalog-v1' });
+  assert.equal(await ready, true);
+  for (let i = 0; i < 10; i++) assert.equal(await f.controls.waitForAccess(), true);
+  assert.equal(f.requests.length, 1);
+  f.changed(); await tick();
+  const changed = f.controls.waitForAccess(); await tick();
+  f.requests[1].resolve({ usable: [{ name: 'replacement' }], revision: 'catalog-v2' });
+  assert.equal(await changed, true);
+  assert.equal(f.state.selection.name, 'replacement');
+});
+test('local text and image sends reuse a verified device revision while Hub is offline', async () => {
+  for (const image of [false, true]) {
+    const row = { name: 'local:device-model', providerId: 'device-provider', localOnly: true };
+    const name = image ? require('../core/model-choice').imageKey(row) : row.name;
+    const f = fixture();
+    f.state.adapterId = 'pi';
+    f.state.selection = { name, model: { id: name } };
+    const catalog = { usable: image ? [] : [row], mediaUsable: { image: image ? [row] : [] },
+      localRevision: 7, managedCatalogUnavailable: true };
+    const first = f.controls.waitForAccess(); await tick();
+    assert.equal(f.requests[0].options.localDefaults, false);
+    f.requests[0].resolve(catalog);
+    assert.equal(await first, true);
+    const second = f.controls.waitForAccess(); await tick();
+    assert.equal(f.requests.length, 1);
+    assert.equal(await second, true);
+    f.changed(); await tick();
+    const removed = f.controls.waitForAccess(); await tick();
+    assert.equal(f.requests.length, 2);
+    f.requests[1].resolve({ ...catalog, localRevision: 8, usable: [], mediaUsable: { image: [] } });
+    await assert.rejects(removed, { code: 'MODEL_UNAVAILABLE' });
+    f.controls.destroy();
+  }
+});
+test('opening the picker retries the missing catalog while consecutive sends reuse the verified choice', async () => {
+  for (const missing of ['managed', 'local']) {
+    const f = fixture(), local = { name: 'local:private', label: 'Device choice', localOnly: true };
+    const managed = { name: 'managed', label: 'Hub choice' };
+    const choice = missing === 'managed' ? local : managed;
+    f.state.selection = { name: choice.name, model: { id: choice.name } };
+    const ready = f.controls.waitForAccess(); await tick();
+    f.requests[0].resolve({ usable: [choice], localRevision: 1, revision: 'current',
+      managedCatalogUnavailable: missing === 'managed', localCatalogUnavailable: missing === 'local' });
+    assert.equal(await ready, true);
+    assert.equal(await f.controls.waitForAccess(), true);
+    assert.equal(f.requests.length, 1);
+    const opened = f.open(); await tick();
+    assert.equal(f.requests.length, 2);
+    assert.equal(Boolean(f.requests[1].options.refreshManaged), missing === 'managed');
+    f.requests[1].resolve({ usable: [local, managed], localRevision: 1, revision: 'current' });
+    await opened;
+    assert.match(f.field.innerHTML, /Device choice/);
+    assert.match(f.field.innerHTML, /Hub choice/);
+    f.controls.destroy();
+  }
+});
+test('disabling the model cache revalidates each send while coalescing simultaneous reads', async t => {
+  const prior = process.env.SODUWORK_DISABLE_MODEL_CATALOG_CACHE;
+  process.env.SODUWORK_DISABLE_MODEL_CATALOG_CACHE = '1';
+  t.after(() => { if (prior === undefined) delete process.env.SODUWORK_DISABLE_MODEL_CATALOG_CACHE;
+    else process.env.SODUWORK_DISABLE_MODEL_CATALOG_CACHE = prior; });
+  const handlers = new Map();
+  require('../main/pi-session/environment-ipc').install({ app: {}, ipcMain: { handle: (id, fn) => handlers.set(id, fn) },
+    session: { runtimes: () => [{ id: 'qwen', modelMode: 'managed' }],
+      availableRuntimes() { assert.fail('catalog-only requests must not probe native runtimes'); } } });
+  const runtimes = options => handlers.get('pi-session-runtimes')({}, options);
+  const f = fixture({ runtimes });
+  for (let i = 0; i < 2; i++) {
+    const admitted = Promise.all([f.controls.waitForAccess(), f.controls.waitForAccess()]);
+    await tick(); assert.equal(f.requests.length, i + 1);
+    f.requests[i].resolve({ usable: [{ name: 'selected' }], revision: 'confirmed' });
+    assert.deepEqual(await admitted, [true, true]);
+  }
+  const beforeSwitch = f.controls.waitForAccess(); await tick();
+  f.owner('other-hub/device/bob');
+  f.requests[2].resolve({ usable: [{ name: 'old-account-choice' }], revision: 'old' });
+  assert.equal(await beforeSwitch, false); assert.deepEqual(f.selections, []);
+  f.controls.destroy();
+});
 test('concurrent send checks and an opened picker share one live catalog read', async () => {
   const f = fixture();
   const opened = f.open(), first = f.controls.waitForAccess(), second = f.controls.waitForAccess();
@@ -381,6 +617,24 @@ test('sending during a background automatic selection surfaces its failure inste
     }
     selection.resolve({ ok: false, reason: 'private provider diagnostic' }); await rejected;
     assert.equal(f.state.selection, undefined); assert.equal(f.selections.length, 1);
+  }
+});
+
+test('a failed automatic replacement keeps the remaining models listed for manual choice', async () => {
+  for (const thrown of [false, true]) {
+    const selection = deferred(), f = fixture({ selectModel: () => selection.promise });
+    const opened = f.open(); await tick();
+    f.requests[0].resolve({ usable: [{ name: 'local:replacement', localOnly: true, label: 'Replacement' }] }); await tick();
+    // The directory is already painted while the automatic replacement waits.
+    assert.match(f.field.innerHTML, /Replacement/);
+    assert.equal(f.controls.modelCatalogState().status, 'ready');
+    if (thrown) selection.reject(Error('offline')); else selection.resolve({ ok: false, reason: 'offline' });
+    await opened; await tick();
+    // The failure must not blank the picker: the remaining models stay selectable.
+    assert.match(f.field.innerHTML, /Replacement/);
+    assert.doesNotMatch(f.field.innerHTML, /data-model-retry/);
+    assert.equal(f.controls.modelCatalogState().status, 'ready');
+    assert.equal(f.selections.length, 1);
   }
 });
 
@@ -571,4 +825,44 @@ test('ordinary renders cannot restart failed catalog reads for an unconfigured d
   assert.equal(f.controls.modelCatalogState().status, 'error');
   assert.equal(f.controls.modelCatalogState().blocked, true);
   assert.match(f.field.innerHTML, /data-model-retry/);
+});
+test('an open Codex chat distinguishes a cold Runner from an empty list and recovers the same chat catalog', async () => {
+  const results = [{ ok: false, models: [] }, { ok: true, models: [], catalogAvailable: true },
+    { ok: true, models: [{ id: 'found', label: 'Found model' }], catalogAvailable: true }];
+  const refs = [];
+  const f = fixture({ nativeEffort: true, runtimeModels: (adapter, ref) => { refs.push(ref); return results.shift(); } });
+  f.state.adapterId = 'codex'; f.state.selection = { name: 'saved', model: { id: 'saved', label: 'Saved model' } };
+  f.controls.render(); await f.open();
+  assert.match(f.button.title, /暂时无法读取/);
+  assert.doesNotMatch(f.pop.innerHTML, /data-native-refresh|data-native-catalog-note/);
+  const click = key => f.pop.handlers.get('click')({ stopPropagation() {}, target: { closest: selector => selector === key } });
+  await click('[data-native-list]'); await tick();
+  assert.match(f.button.title, /暂未提供可切换的模型/);
+  assert.doesNotMatch(f.field.innerHTML, /data-model-name=/);
+  assert.equal(f.state.selection.name, 'saved');
+  f.changed(); await tick();
+  assert.match(f.field.innerHTML, /Found model/);
+  assert.deepEqual(refs, ['chat', 'chat', 'chat']);
+  assert.deepEqual(f.selections, []);
+});
+
+test('an open Codex chat admits an empty selection only with current account default evidence', async () => {
+  const verified = { ok: true, models: [], catalogAvailable: false, nativeDefaultAvailable: true };
+  let response = verified;
+  const f = fixture({ nativeEffort: true, runtimeModels: () => response });
+  f.state.adapterId = 'codex'; f.state.model = { id: '' };
+  f.controls.render(); await tick();
+  assert.equal(await f.controls.waitForAccess(), true);
+  assert.equal(f.label.textContent, 'Codex 默认');
+  assert.deepEqual(f.selections, []);
+  for (const status of [{ catalogAvailable: true }, { ok: false }, { upgradeState: 'updating' }, { nativeDefaultAvailable: false }]) {
+    response = { ...verified, ...status };
+    await assert.rejects(f.controls.waitForAccess(), { code: 'MODEL_UNAVAILABLE' });
+    assert.equal(f.label.textContent, '选择模型');
+  }
+  response = verified;
+  f.state.selection = { name: 'denied', model: { id: 'denied', unavailable: true } };
+  await assert.rejects(f.controls.waitForAccess(), { code: 'MODEL_UNAVAILABLE' });
+  assert.equal(f.state.selection.name, 'denied');
+  f.controls.destroy();
 });

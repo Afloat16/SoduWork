@@ -104,6 +104,7 @@
     "登录状态已失效，请重新登录后重试。": "Your sign-in has expired. Sign in again, then retry.",
     "暂时无法访问模型清单，请检查账号权限后重试。": "Cannot access the model catalog. Check your account permissions, then retry.",
     "加载超时，请检查服务连接后重试。": "Loading timed out. Check the service connection, then retry.",
+    "Hub 服务暂时不可用，请稍后重试。": "The Hub service is temporarily unavailable. Try again shortly.",
     "暂时无法获取模型清单，请检查服务连接后重试。": "Cannot retrieve the model catalog. Check the service connection, then retry.",
     "登录状态准备超时，请重试": "Sign-in initialization timed out. Please retry.",
     "没有成功": "Unsuccessful",

@@ -109,21 +109,17 @@ app.whenReady().then(async () => {
       ',{ref:"access-e2e",fullRevision:' + fixture.access.policy.revision + '})');
     await delay(100);
     assert.equal(await win.webContents.executeJavaScript('document.documentElement.scrollWidth<=innerWidth'), true);
-    assert.equal(await win.webContents.executeJavaScript('document.querySelector("[data-ui-value=full]").textContent'), { 'zh-CN': '完全访问', 'en-US': 'Full access', 'ja-JP': 'フルアクセス', 'ko-KR': '전체 액세스' }[lang]);
-    const group = await win.webContents.executeJavaScript('(()=>{const g=document.querySelector(".nask-btns"),buttons=[...g.children],r=buttons.map(b=>b.getBoundingClientRect());return{order:buttons.map(b=>b.dataset.uiValue),rows:new Set(r.map(x=>Math.round(x.top))).size,gap:getComputedStyle(g).gap,overflow:g.scrollWidth>g.clientWidth+1}})()');
-    assert.deepEqual(group.order, ['deny', 'once', 'session', 'full']);
-    assert.equal(group.rows, 2); assert.equal(group.gap, '8px'); assert.equal(group.overflow, false);
-    const fullStyle = await win.webContents.executeJavaScript('(()=>{const b=document.querySelector("[data-ui-value=full]"),s=getComputedStyle(b);return {background:s.backgroundColor,color:s.color}})()');
-    assert.equal(fullStyle.background, 'rgb(24, 24, 27)'); assert.equal(fullStyle.color, 'rgb(255, 255, 255)');
-    fs.writeFileSync(path.join(out, 'approval-full-' + lang + '.png'), (await win.webContents.capturePage()).toPNG());
+    assert.equal(await win.webContents.executeJavaScript('document.querySelector("[data-ui-value=full]")===null'), true);
   }
-  await click('full'); let dialog = await dialogReady();
+  const changeMode = () => win.webContents.executeJavaScript('void soduWorkAPI.conversationSession.setAccessMode("access-e2e","full",' +
+    fixture.access.policy.revision + ')');
+  await changeMode(); let dialog = await dialogReady();
   assert.equal(await dialog.webContents.executeJavaScript('document.querySelector("#consentAllow").disabled'), true);
   await clickConsent(dialog, '#consentCancel'); await delay(100);
   assert.equal(fullConfirmations, 1); assert.equal(fixture.access.policy.mode, 'standard');
   assert.equal(fs.existsSync(fullTarget), false); assert.equal(fixture.access.broker.pending().length, 1);
   assert.equal(await win.webContents.executeJavaScript('document.querySelector("[data-ui-value=once]").disabled'), false);
-  await click('full'); dialog = await dialogReady();
+  await changeMode(); dialog = await dialogReady();
   dialog.showInactive(); dialog.hide();
   for (let i = 0; i < 50 && !dialog.isDestroyed(); i++) await delay(20);
   assert.equal(dialog.isDestroyed(), true, 'hiding the native prompt should cancel the outstanding consent');

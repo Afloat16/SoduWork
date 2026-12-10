@@ -43,10 +43,150 @@ test('HTML and Office documents download once to a contained Unicode path before
   const h=harness(t);
   for(const filename of ['05_指标模块验证报告.html','资料.docx','表格.xlsx','演示.pptx']){
     assert.equal((await h.open(filename)).external,true);
-    const target=h.state.opened.at(-1);assert.equal(path.basename(target),filename);assert.equal(path.basename(path.dirname(target)),'12345678');assert.deepEqual(fs.readFileSync(target),h.state.data);
+    const target=h.state.opened.at(-1);assert.equal(path.basename(target),filename);
+    assert.match(path.relative(fs.realpathSync.native(h.root), target).split(path.sep).join('/'),
+      /^SoduWork\/attachment-preview\/session-[a-z\d]+\/document-[a-z\d]+\//i);
+    assert.deepEqual(fs.readFileSync(target),h.state.data);
   }
   assert.equal(h.state.fetched.length,4);
 });
+
+test('reopening the same remote Office attachment preserves edits to its first copy', async t => {
+  const h = harness(t), filename = '复核记录.docx';
+  h.state.type = 'application/octet-stream';
+  h.state.data = Buffer.from('first');
+  assert.equal((await h.open(filename)).external, true);
+  const first = h.state.opened.at(-1);
+  fs.writeFileSync(first, 'saved');
+
+  assert.equal((await h.open(filename)).external, true);
+  const reopened = h.state.opened.at(-1);
+  assert.equal(path.basename(reopened), filename);
+  assert.notEqual(reopened, first);
+  assert.equal(fs.readFileSync(first, 'utf8'), 'saved');
+  assert.deepEqual(fs.readFileSync(reopened), h.state.data);
+});
+
+function viewerCleanup(t) {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-viewer-cleanup-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  function start() {
+    const id = require.resolve('../main/attachment-files');
+    delete require.cache[id];
+    const files = require(id), app = new EventEmitter();
+    app.getPath = () => root;
+    let lastCopy;
+    files.install({ app, ipcMain: { handle() {} }, shell: { openPath: async target => { lastCopy = target; return ''; } } });
+    return { quit: () => app.emit('before-quit'), async copy(name, bytes = Buffer.from('first')) {
+      const result = await files.openDocumentCopy(name, bytes.length, () => require('node:stream').Readable.from([bytes]), () => {});
+      assert.equal(result.external, true);
+      return lastCopy;
+    } };
+  }
+  return { root, start };
+}
+
+test('a new session retries only unchanged copies that were locked at quit', async t => {
+  const { root, start } = viewerCleanup(t);
+  const prior = start(), concurrent = start();
+  const unchanged = await prior.copy('unchanged.xlsx'), edited = await prior.copy('edited.docx');
+  const redirected = await prior.copy('redirected.pptx'), legacy = await prior.copy('legacy.docx');
+  const sibling = path.join(path.dirname(unchanged), 'new document.docx');
+  fs.writeFileSync(sibling, 'saved separately');
+  const activeCopy = await concurrent.copy('active.xlsx');
+  const locked = new Set([unchanged, edited, redirected, legacy]);
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (target, dest) => {
+    if (locked.has(target)) throw Object.assign(Error('viewer holds file'), { code: 'EBUSY' });
+    return rename(target, dest);
+  });
+  prior.quit();
+  assert.equal(fs.existsSync(unchanged), true);
+  locked.clear();
+  const receipt = path.join(path.dirname(path.dirname(edited)), '.retry-preview-cleanup.json');
+  const rows = JSON.parse(fs.readFileSync(receipt, 'utf8'));
+  delete rows.find(row => row.name === 'legacy.docx').sha256;
+  fs.writeFileSync(receipt, JSON.stringify(rows));
+  const original = fs.lstatSync(edited, { bigint: true });
+  fs.writeFileSync(edited, 'saved');
+  for (const op of ['fstatSync', 'lstatSync']) {
+    const stat = fs[op];
+    t.mock.method(fs, op, (...args) => {
+      const current = stat(...args);
+      if (current.ino === original.ino && current.dev === original.dev) {
+        current.mtimeNs = original.mtimeNs; current.ctimeNs = original.ctimeNs;
+      }
+      return current;
+    });
+  }
+  const external = path.join(root, 'moved');
+  fs.renameSync(path.dirname(redirected), external);
+  fs.symlinkSync(external, path.dirname(redirected), process.platform === 'win32' ? 'junction' : 'dir');
+
+  const reopened = start();
+  await reopened.copy('next.xlsx');
+  await t.waitFor(() => assert.equal(fs.existsSync(receipt), false), { timeout: 5000 });
+  assert.equal(fs.existsSync(unchanged), false);
+  for (const [target, bytes] of [[edited, 'saved'], [legacy, 'first'], [sibling, 'saved separately'],
+    [path.join(external, 'redirected.pptx'), 'first'], [activeCopy, 'first']]) {
+    assert.equal(fs.readFileSync(target, 'utf8'), bytes);
+  }
+  concurrent.quit();
+  reopened.quit();
+});
+
+test('a save replacing a viewer copy during retirement survives alongside a newer save', async t => {
+  const { start } = viewerCleanup(t), prior = start(), target = await prior.copy('report.docx');
+  const rename = fs.renameSync, dir = path.dirname(target);
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (from !== target) return rename(from, to);
+    const replacement = path.join(dir, 'replacement.docx');
+    fs.writeFileSync(replacement, 'editor save');
+    rename(replacement, target);
+    rename(target, to);
+    fs.writeFileSync(target, 'a newer save');
+  });
+  prior.quit();
+  assert.equal(fs.readFileSync(target, 'utf8'), 'a newer save');
+  const copies = fs.readdirSync(dir).filter(name => name !== 'report.docx');
+  assert.equal(copies.length, 1);
+  assert.match(copies[0], /report\.docx$/);
+  assert.equal(fs.readFileSync(path.join(dir, copies[0]), 'utf8'), 'editor save');
+});
+
+test('large viewer copies are verified on a later open without a synchronous full-file read', async t => {
+  const { start } = viewerCleanup(t), prior = start();
+  const target = await prior.copy('large.docx', Buffer.alloc(5 * 1024 * 1024, 83));
+  const receipt = path.join(path.dirname(path.dirname(target)), '.retry-preview-cleanup.json');
+  prior.quit();
+  assert.equal(fs.existsSync(target), true);
+  assert.equal(fs.existsSync(receipt), true);
+  const reopened = start();
+  await reopened.copy('next.docx');
+  await t.waitFor(() => assert.equal(fs.existsSync(receipt), false), { timeout: 5000 });
+  assert.equal(fs.existsSync(target), false);
+  reopened.quit();
+});
+
+test('a Windows viewer that shares renames can save through its open handle after quit',
+  { skip: process.platform !== 'win32' }, async t => {
+    const { start } = viewerCleanup(t), prior = start();
+    const editing = await prior.copy('editing.docx'), plain = await prior.copy('unchanged.docx');
+    const editor = fs.openSync(editing, 'r+'), reader = fs.openSync(plain, 'r');
+    try {
+      prior.quit();
+      assert.equal(fs.existsSync(editing), true);
+      assert.equal(fs.existsSync(plain), true);
+      fs.writeSync(editor, Buffer.from('saved'), 0, 5, 0);
+    } finally { fs.closeSync(editor); fs.closeSync(reader); }
+    const receipt = path.join(path.dirname(path.dirname(editing)), '.retry-preview-cleanup.json');
+    const reopened = start();
+    await reopened.copy('next.docx');
+    await t.waitFor(() => assert.equal(fs.existsSync(receipt), false), { timeout: 5000 });
+    assert.equal(fs.existsSync(plain), false);
+    assert.equal(fs.readFileSync(editing, 'utf8'), 'saved');
+    reopened.quit();
+  });
 
 test('long attachment names preserve their file type for system and Markdown previews', async t=>{
   const h=harness(t);
@@ -178,6 +318,60 @@ test('downloads preserve bytes, cancellation is silent, and missing system apps 
   const h=harness(t);h.state.openError='No association';await assert.rejects(h.open('报告.html'),/系统没有可打开/);
   assert.equal((await h.api.downloadAttachment({url,filename:'报告.html'})).ok,true);assert.deepEqual(fs.readFileSync(path.join(h.root,'saved.bin')),h.state.data);
   const count=h.state.fetched.length;h.state.cancel=true;assert.deepEqual(await h.api.downloadAttachment({url,filename:'报告.html'}),{ok:false,canceled:true});assert.equal(h.state.fetched.length,count);
+});
+
+for (const existing of [true, false]) {
+  test(`failed attachment writes ${existing ? 'preserve the old file' : 'leave no partial destination'}`, async t => {
+    const h = harness(t), target = path.join(h.root, 'saved.bin');
+    const previous = Buffer.from('original document');
+    if (existing) fs.writeFileSync(target, previous);
+    const write = fs.writeFileSync;
+    t.mock.method(fs, 'writeFileSync', (file, bytes, options) => {
+      write(file, Buffer.from(bytes).subarray(0, 3), options);
+      throw Object.assign(Error('synthetic full disk'), {code: 'ENOSPC'});
+    });
+    await assert.rejects(h.api.downloadAttachment({url, filename:'报告.txt'}), {code: 'ENOSPC'});
+    if (existing) assert.deepEqual(fs.readFileSync(target), previous);
+    else assert.equal(fs.existsSync(target), false);
+    assert.deepEqual(fs.readdirSync(h.root), existing ? ['saved.bin'] : []);
+  });
+}
+
+test('a refused attachment replacement preserves the destination and removes its staging file', async t => {
+  const h = harness(t), target = path.join(h.root, 'saved.bin');
+  fs.writeFileSync(target, 'original document');
+  t.mock.method(fs, 'renameSync', () => { throw Object.assign(Error('synthetic permission failure'), {code:'EACCES'}); });
+  await assert.rejects(h.api.downloadAttachment({url, filename:'报告.txt'}), {code:'EACCES'});
+  assert.equal(fs.readFileSync(target, 'utf8'), 'original document');
+  assert.deepEqual(fs.readdirSync(h.root), ['saved.bin']);
+});
+
+test('attachment staging does not remove a file it could not create exclusively', async t => {
+  const h = harness(t), target = path.join(h.root, 'saved.bin');
+  fs.writeFileSync(target, 'original document');
+  const open = fs.openSync;
+  let collision;
+  t.mock.method(fs, 'openSync', (file, flags, mode) => {
+    if (flags !== 'wx') return open(file, flags, mode);
+    collision = file;
+    fs.writeFileSync(file, 'existing staging file');
+    return open(file, flags, mode);
+  });
+  await assert.rejects(h.api.downloadAttachment({url, filename:'报告.txt'}), {code:'EEXIST'});
+  assert.equal(fs.readFileSync(target, 'utf8'), 'original document');
+  assert.equal(fs.readFileSync(collision, 'utf8'), 'existing staging file');
+});
+
+test('completed attachment replacements retain exact bytes, empty files and long destination names', async t => {
+  const h = harness(t);
+  h.state.savePath = path.join(h.root, 'a'.repeat(220) + '.txt');
+  for (const bytes of [Buffer.from([0, 255, 42, 13, 10]), Buffer.alloc(0)]) {
+    fs.writeFileSync(h.state.savePath, 'old contents');
+    h.state.data = bytes;
+    assert.deepEqual(await h.api.downloadAttachment({url, filename:'报告.txt'}), {ok:true});
+    assert.deepEqual(fs.readFileSync(h.state.savePath), bytes);
+    assert.deepEqual(fs.readdirSync(h.root), [path.basename(h.state.savePath)]);
+  }
 });
 
 test('permission and disk failures have actionable messages without exposing local paths',()=>{
@@ -413,4 +607,184 @@ test('图片、文本和附件原件读取迟到时都不得把旧账号数据�
     await new Promise(done=>setImmediate(done));h.state.owner='bob';release();
     await assert.rejects(pending,/账号|服务/);assert.equal(h.state.opened.length,0);assert.equal(h.state.windows.length,0);
   }
+});
+
+test('local conversation cards open the recorded PDF and a separate Office copy without contacting Hub', async t => {
+  const h = harness(t);
+  const cwd = path.join(h.root, 'temp', 'chat'), dir = path.join(cwd, '.soduwork-inputs');
+  fs.mkdirSync(dir, { recursive: true });
+  const sender = { id: 41, mainFrame: {} }, event = { sender, senderFrame: sender.mainFrame };
+  const contract = require('../main/pi-session/attachment-contract');
+  const files = ['report.pdf', 'report.docx', 'private.txt', 'unnamed.exe'];
+  const token = name => contract.previewRef('.soduwork-inputs/' + name);
+  for (const name of files) fs.writeFileSync(path.join(dir, name), 'Fixture bytes for ' + name);
+  fs.mkdirSync(path.join(dir, 'folder'));
+  fs.writeFileSync(path.join(cwd, 'workspace.txt'), 'Unrelated workspace content');
+  const attachments = [files[0], files[1], files[3], 'folder'].map(name => ({ name, previewRef: token(name) }));
+  attachments.push({ name: 'workspace.txt', previewRef: contract.previewRef('workspace.txt') });
+  const handle = { cwd, attachedWindow: { webContents: sender }, snapshot: () => ({ messages: [{ role: 'user', attachments }] }) };
+  const sessions = new Map([['chat', handle]]), handlers = new Map(), revealed = [];
+  require('../main/pi-session/artifact-ipc').install({ app: {}, workDir: () => h.root, BrowserWindow: {},
+    revealInput: target => revealed.push(target), ipcMain: { handle: (name, fn) => handlers.set(name, fn) }, session: sessions });
+  const invoke = (ref, origin = event) => handlers.get('pi-session-open-input-attachment')(origin, 'chat', ref);
+  const open = (name, origin) => invoke(token(name), origin);
+  const pdf = await open('report.pdf');
+  assert.equal(pdf.native, true, pdf.reason);
+  assert.match(h.state.windows[0].url, /^data:application\/pdf;base64,/);
+  assert.deepEqual(Buffer.from(h.state.windows[0].url.split(',')[1], 'base64'), fs.readFileSync(path.join(dir, 'report.pdf')));
+  const office = await open('report.docx');
+  assert.equal(office.external, true, office.reason);
+  assert.equal(path.basename(h.state.opened[0]), 'report.docx');
+  const source = path.join(dir, 'report.docx');
+  assert.notEqual(h.state.opened[0], source);
+  assert.deepEqual(fs.readFileSync(h.state.opened[0]), fs.readFileSync(source));
+  fs.writeFileSync(h.state.opened[0], 'edited copy');
+  assert.equal(fs.readFileSync(source, 'utf8'), 'Fixture bytes for report.docx');
+  assert.equal((await open('private.txt')).ok, false);
+  assert.equal((await open('unnamed.exe')).revealed, true);
+  assert.deepEqual(revealed, [fs.realpathSync.native(path.join(dir, 'unnamed.exe'))]);
+  assert.equal((await invoke(contract.previewRef('workspace.txt'))).ok, false);
+  assert.equal((await open('folder')).ok, false);
+  assert.equal(revealed.length, 1);
+  assert.equal((await open('report.docx', { ...event, senderFrame: {} })).ok, false);
+  sessions.clear();
+  assert.equal((await open('report.docx')).ok, false);
+  assert.equal(h.state.opened.length, 1);
+  assert.equal(h.state.fetched.length, 0);
+});
+
+test('a PDF above the inline preview limit streams to a private copy for the system viewer', async t => {
+  const h = harness(t), viewer = require('../main/attachment-files');
+  const source = path.join(h.root, 'large.pdf'), bytes = viewer.MAX_ATTACHMENT_BYTES + 1;
+  fs.writeFileSync(source, '%PDF-1.7');
+  fs.truncateSync(source, bytes);
+  const file = await fs.promises.open(source, 'r');
+  try {
+    const result = await viewer.previewLocalDocument({ sender: { id: 1 } }, path.basename(source), file, await file.stat(), () => {});
+    assert.equal(result.external, true);
+    assert.equal(h.state.windows.length, 0);
+    assert.notEqual(h.state.opened[0], source);
+    assert.equal(fs.statSync(h.state.opened[0]).size, bytes);
+  } finally { await file.close(); }
+});
+
+test('a late history open and destroyed parent cannot close another conversation PDF', async t => {
+  const h = harness(t), viewer = require('../main/attachment-files');
+  const source = path.join(h.root, 'fixture.pdf');
+  fs.writeFileSync(source, '%PDF-1.7');
+  function parent(id) {
+    const win = new EventEmitter(), sender = { id };
+    win.isDestroyed = () => !!win.closed;
+    Object.defineProperty(win, 'webContents', { get() {
+      if (win.closed) throw TypeError('Object has been destroyed');
+      return sender;
+    } });
+    return win;
+  }
+  const owner = parent(41), second = parent(42), slowA = { ref: 'A' }, fastB = { ref: 'B' }, other = { ref: 'C' };
+  const sourceIpc = fs.readFileSync(require.resolve('../main/pi-session/ipc'), 'utf8');
+  const ipc = vm.createContext({ _publicationQueue: { flush() {} }, _uiWindow: { reset() {} },
+    _scheduleRelease() {}, _clearRelease() {}, require(name) { assert.equal(name, '../attachment-files'); return viewer; } });
+  vm.runInContext(sourceIpc.slice(sourceIpc.indexOf('function _unwatchOwner('), sourceIpc.indexOf('function _openReply(')), ipc);
+  async function show(parent, handle, signal) {
+    const file = await fs.promises.open(source, 'r');
+    try {
+      await viewer.previewLocalDocument({ sender: parent.webContents }, 'fixture.pdf', file, await file.stat(),
+        () => {}, { owner: handle, signal });
+      return h.state.windows.at(-1);
+    } finally { await file.close(); }
+  }
+  let finish;
+  const late = new Promise(resolve => { finish = resolve; }).then(() => ipc._attach(slowA, owner));
+  ipc._attach(fastB, owner);
+  const b = await show(owner, fastB);
+  ipc._attach(other, second);
+  const c = await show(second, other);
+  finish(); await late;
+  assert.equal(b.isDestroyed(), false, 'A historical request that returns late cannot close the current PDF');
+  ipc._detach(slowA);
+  assert.equal(b.isDestroyed(), false, 'Releasing the stale request has no effect on B');
+  owner.closed = true;
+  assert.doesNotThrow(() => owner.emit('closed'), 'Release must not access destroyed parent webContents');
+  assert.equal(b.isDestroyed(), true, 'The document follows its owning conversation');
+  assert.equal(c.isDestroyed(), false, 'A different parent window is independent');
+  const login = new AbortController();
+  const d = await show(second, other, login.signal);
+  login.abort();
+  assert.equal(d.isDestroyed(), true, 'Account invalidation closes an already visible document');
+});
+
+test('signing back into the same account never revives pending input reads or OS handoffs', async t => {
+  const h = harness(t), handlers = new Map(), revealed = [];
+  const app = { getPath: () => h.root }, ipcMain = { handle: (key, fn) => handlers.set(key, fn) };
+  const auth = require('../main/device-auth'), hub = 'https://attachment-epoch.fixture.invalid';
+  auth.install({ app, ipcMain, safeStorage: require('./helpers/device-safe-storage-fixture.cjs').createSafeStorage() });
+  t.mock.method(global, 'fetch', async (url, options) => {
+    const id = JSON.parse(options.body || '{}').device;
+    if (url.endsWith('/client-auth/logout')) return new Response('{}');
+    const now = Math.floor(Date.now() / 1000);
+    const claims = Buffer.from(JSON.stringify({ typ: 'device', cid: id, uid: 'fixture-owner', iat: now, exp: now + 300 }));
+    return new Response(JSON.stringify({ authState: 'active', expiresIn: 300,
+      session: claims.toString('base64url') + '.' + 'a'.repeat(64), user: { id: 'fixture-owner' } }));
+  });
+  const login = () => auth.login(app, { hub, account: 'fixture-owner', password: 'fixture-only' });
+  assert.equal((await login()).ok, true);
+  const sender = { id: 17, mainFrame: {} }, event = { sender, senderFrame: sender.mainFrame };
+  const cwd = path.join(h.root, 'temp', 'chat'), staging = path.join(cwd, '.soduwork-inputs');
+  fs.mkdirSync(staging, { recursive: true });
+  const names = ['input.docx', 'input.pdf', 'input.zip', 'input.png'];
+  const token = name => require('../main/pi-session/attachment-contract').previewRef('.soduwork-inputs/' + name);
+  const items = names.map(name => ({ name, previewRef: token(name) }));
+  for (const name of names) fs.writeFileSync(path.join(staging, name), name);
+  const handle = { cwd, usageIdentity: auth.identity(app), attachedWindow: { webContents: sender },
+    snapshot: () => ({ messages: [{ role: 'user', attachments: items }] }) };
+  require('../main/pi-session/artifact-ipc').install({ app, ipcMain, BrowserWindow: {}, workDir: () => h.root,
+    session: { get: () => handle }, revealInput: file => revealed.push(file) });
+  async function reauthenticate() {
+    const before = auth.lifetimeSignal(handle.usageIdentity);
+    assert.equal((await auth.logout(app)).ok, true);
+    assert.equal((await login()).ok, true);
+    assert.equal(before.aborted, true);
+    assert.equal(auth.lifetimeSignal(handle.usageIdentity).aborted, false);
+  }
+  let duringCopy = false;
+  const attachments = require('../main/pi-session/attachments'), open = attachments.openInput, read = attachments.readImage;
+  t.mock.method(attachments, 'openInput', async (...args) => {
+    const input = await open(...args);
+    if (!duringCopy) await reauthenticate();
+    return input;
+  });
+  t.mock.method(attachments, 'readImage', async (...args) => {
+    const image = await read(...args);
+    await reauthenticate();
+    return image;
+  });
+  const realStat = fs.promises.lstat;
+  const previewRoot = path.join(fs.realpathSync.native(h.root), 'SoduWork', 'attachment-preview') + path.sep;
+  t.mock.method(fs.promises, 'lstat', async (file, ...options) => {
+    const result = await realStat(file, ...options);
+    if (duringCopy && file.startsWith(previewRoot) && path.basename(file) === 'input.docx')
+      await reauthenticate();
+    return result;
+  });
+  const doc = handlers.get('pi-session-open-input-attachment');
+  for (const name of names.slice(0, 3)) {
+    const result = await doc(event, 'chat', token(name));
+    assert.equal(result.ok, false, name);
+    assert.match(result.reason, /账号|服务/);
+  }
+  for (const key of ['pi-session-attachment-image', 'pi-session-copy-attachment-image']) {
+    const result = await handlers.get(key)(event, 'chat', token('input.png'));
+    assert.equal(result.ok, false, key);
+    assert.match(result.reason, /账号|服务/);
+    assert.equal(result.data, undefined);
+  }
+  duringCopy = true;
+  const lateOffice = await doc(event, 'chat', token('input.docx'));
+  assert.equal(lateOffice.ok, false, 'Sign-out after streaming must still cancel the system handoff');
+  assert.match(lateOffice.reason, /账号|服务/);
+  assert.equal(h.state.windows.length, 0);
+  assert.deepEqual(h.state.opened, []);
+  assert.deepEqual(revealed, []);
+  for (const name of names) assert.equal(fs.readFileSync(path.join(staging, name), 'utf8'), name);
 });

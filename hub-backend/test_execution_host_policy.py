@@ -26,6 +26,19 @@ class HostPolicyTests(HandoffFixture, unittest.IsolatedAsyncioTestCase):
         gate.start()
         self.addCleanup(gate.stop)
 
+    async def test_a_pinned_cloud_selection_cannot_follow_a_replacement_device(self):
+        runner = self.live("cloud")
+        await self.enroll_personal(runner)
+        async with db.SessionLocal() as session:
+            client = await session.get(models.Client, self.client_id)
+            [picked] = await handoffs.targets(session, client, device_bound=True)
+            cfg = ai_exec._runner_cfg(handoffs.scope_for_destination({}, client, picked))
+        self.assertEqual([agent["runnerId"] for agent in ai_remote.list_assignees_sync(cfg)["agents"]], [runner.id])
+        runner.client_id = self.other_id
+        self.assertEqual(ai_remote.list_assignees_sync(cfg)["agents"], [])
+        runner.client_id, runner.owner_user_id = "", ""
+        self.assertEqual(ai_remote.list_assignees_sync(cfg)["agents"], [])
+
     async def test_defaults_and_exact_list_parsing(self):
         settings = Settings(_env_file=None, cloud_execution_runner_ids='', hub_local_execution_enabled=True)
         with patch.object(policy, 'get_settings', return_value=settings):
@@ -39,6 +52,24 @@ class HostPolicyTests(HandoffFixture, unittest.IsolatedAsyncioTestCase):
             self.assertTrue(policy.cloud_runner_allowed('employee', 'my-device'))
             settings.cloud_execution_runner_ids = ' , , '
             self.assertFalse(policy.cloud_runner_allowed('any-shared-node'))
+
+    async def test_desktop_turn_cannot_start_or_continue_on_opted_in_hub_host(self):
+        self.restrict(local=True)
+        task = models.Task(id="task", title="Business task", status="doing")
+        ctx = {"name": "local", "_desktopConversation": True}
+        with patch.object(ai_exec, "_by_ref", return_value=ai_local), \
+             patch.object(ai_local, "dispatch_sync", return_value={"ok": True}) as launch, \
+             patch.object(ai_local, "comment_sync", return_value={"ok": True}) as say, \
+             patch("app.services.local_stream.record_user_sync", return_value={"ok": True}) as record:
+            self.assertEqual(ai_exec.dispatch_sync(ctx, task, [], {"id": "local:pi"}, {})["code"],
+                             "DESKTOP_CONVERSATION_RUNNER_REQUIRED")
+            self.assertEqual(ai_exec.say_sync(ctx, "legacy", "private")["code"], "DESKTOP_CONVERSATION_RUNNER_REQUIRED")
+            launch.assert_not_called()
+            record.assert_not_called()
+            say.assert_not_called()
+            self.assertTrue(ai_exec.dispatch_sync({"name": "local"}, task, [], {"id": "local:pi"}, {})["ok"])
+            self.assertTrue(ai_exec.say_sync({"name": "local"}, "legacy", "business message")["ok"])
+            record.assert_called_once_with("legacy", "business message")
 
     async def test_allowlist_filters_targets_diagnostics_and_user_cloud_inventory(self):
         self.app.include_router(environments_api.router)

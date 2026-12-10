@@ -6,6 +6,7 @@ const attachments = require('./attachments');
 const goalReview = require('../conversation/goal-review');
 const goalQuality = require('../conversation/goal-quality');
 const sessionHelpers = require('./session-helpers');
+const resourceReads = require('../access-control/resource-read-scope');
 
 function canonicalPath(value) {
   if (!value) return '';
@@ -159,6 +160,7 @@ async function sessionResources(sdk, cwd, agentDir, skillDirs, appendSystemPromp
   let settingsManager = sdk.SettingsManager.create(cwd, agentDir);
   const requestedNoExtensions = Boolean(options && (options.noExtensions ||
     options.accessPolicy && options.accessPolicy.mode !== 'full'));
+  let turnReminder;
   const loaderOptions = {
     cwd, agentDir, settingsManager,
     additionalSkillPaths: dirs,
@@ -168,7 +170,7 @@ async function sessionResources(sdk, cwd, agentDir, skillDirs, appendSystemPromp
     // A SoduWork-owned context hook remains active when user extensions are
     // disabled. Historical tool calls must not advertise unavailable tools.
     extensionFactories: [{ name: 'soduwork-tool-context', hidden: true,
-      factory: require('./tool-context').extension }],
+      factory: pi => require('./tool-context').extension(pi, () => turnReminder) }],
   };
   let resourceLoader = new sdk.DefaultResourceLoader(loaderOptions);
   let degraded = requestedNoExtensions;
@@ -196,7 +198,13 @@ async function sessionResources(sdk, cwd, agentDir, skillDirs, appendSystemPromp
   return {
     settingsManager,
     resourceLoader,
-    skillReadScope: require('../access-control/resource-read-scope').fromSkills(skills),
+    remindForPrompt(prompt, guide) {
+      const turn = { prompt, guide };
+      turnReminder = turn;
+      return () => { if (turnReminder === turn) turnReminder = undefined; };
+    },
+    skillReadScope: resourceReads.fromSkills(skills),
+    skillCatalogRoots: resourceReads.create(dirs),
     skills: Object.freeze(skills.map((item) => item.name || path.basename(item.filePath || ''))),
     skillWarnings: Object.freeze(skillWarnings),
     degraded,
@@ -210,14 +218,14 @@ async function initializeExtensions(session, resources) {
   // The public bind operation also runs resources_discover. Keep SoduWork's read
   // scope and displayed skill names aligned with the SDK's resulting catalog.
   const skills = resources.resourceLoader.getSkills().skills || [];
-  resources.skillReadScope = require('../access-control/resource-read-scope').fromSkills(skills);
+  resources.skillReadScope = resourceReads.fromSkills(skills, resources.skillReadScope);
   resources.skills = Object.freeze(skills.map(item => item.name || path.basename(item.filePath || '')));
 }
 
 async function independentReview(options) {
   const value = options || {};
   const deterministic = goalReview.machine({
-    cwd: value.cwd,
+    cwd: value.outputRoot || value.cwd,
     profile: value.profile,
     spec: value.spec,
     evidence: value.evidence,
@@ -277,18 +285,7 @@ async function independentReview(options) {
     try {
       const rows = Array.isArray(value.outputSnapshot && value.outputSnapshot.files)
         ? value.outputSnapshot.files.slice() : [];
-      const evidenceDir = path.join(value.cwd, '.soduwork', 'evidence');
-      try {
-        fs.readdirSync(evidenceDir, { withFileTypes: true }).forEach((entry) => {
-          if (!entry.isFile() || !/\.(?:png|jpe?g|webp)$/i.test(entry.name)) return;
-          const target = path.join(evidenceDir, entry.name);
-          const stat = fs.statSync(target);
-          rows.push({
-            path: target, relative: '.soduwork/evidence/' + entry.name,
-            name: entry.name, size: stat.size, mimeType: '',
-          });
-        });
-      } catch (error) { /* UI evidence is optional for non-visual work */ }
+      rows.push(...require('../conversation/screenshot-evidence').collect(value.outputRoot || value.cwd));
       const seen = new Set();
       const visualFiles = rows.filter((file) => {
         const target = String(file && file.path || '');

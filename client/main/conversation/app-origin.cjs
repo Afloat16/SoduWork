@@ -11,9 +11,15 @@ const runtime = require('../platform-connections/runtime.cjs');
 function owner(identity) {
   return { owner: runtime.scope(identity), hub: new URL(identity.hub).origin };
 }
+function directory(app) { return path.join(app.getPath('userData'), 'conversation-app-origins'); }
+function hasBindings(app) {
+  const dir = directory(app);
+  assertNoLinks(app.getPath('userData'), dir);
+  return fs.existsSync(dir);
+}
 function location(app, id) {
   if (typeof id !== 'string' || !id || id.length > 512) throw Error('会话标识无效');
-  const file = path.join(app.getPath('userData'), 'conversation-app-origins',
+  const file = path.join(directory(app),
     crypto.createHash('sha256').update(id).digest('hex') + '.json');
   assertNoLinks(app.getPath('userData'), file);
   return file;
@@ -44,4 +50,4 @@ function bind(app, id, identity, origin) {
   catch (error) { if (error.code !== 'EEXIST') throw error; return bind(app, id, identity, origin); }
   return value;
 }
-module.exports = { read, bind, owner, exists: (app, id) => fs.existsSync(location(app, id)) };
+module.exports = { read, bind, owner, hasBindings, exists: (app, id) => fs.existsSync(location(app, id)) };

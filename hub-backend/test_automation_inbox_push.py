@@ -22,11 +22,12 @@ from app.services import automation_inbox_events as events
 
 class InboxCommitTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        await events.stop()  # A previous isolated event loop may have been cancelled with queued hints.
         events.start()
         self.directory = tempfile.TemporaryDirectory(prefix="inbox-push-")
         self.engine = create_async_engine("sqlite+aiosqlite:///" + str(Path(self.directory.name) / "test.db"))
         async with self.engine.begin() as connection:
-            for table in (models.Client.__table__, models.AiSchedule.__table__, models.AiScheduleRun.__table__):
+            for table in (models.Client.__table__, models.AiSchedule.__table__, models.AiSchedulePlanVersion.__table__, models.AiScheduleRun.__table__):
                 await connection.run_sync(table.create)
         self.factory = async_sessionmaker(self.engine, expire_on_commit=False)
         self.session = self.factory()
@@ -70,6 +71,68 @@ class InboxCommitTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(observations, [("pc", "alice", "automation-inbox", conversations.PROTOCOL)])
         self.assertEqual(await conversations.inbox(self.session, self.client), [{"id": "run", "state": "waiting"}])
         self.assertEqual(self.wake.await_count, 1, "a read cannot wake itself")
+
+    async def test_explicit_target_wakes_only_the_execution_desktop(self):
+        await conversations.prepare(self.session, self.plan, self.client, None, "run", "pi", {},
+                                    target={"targetClientId": "pc-b", "targetRunnerId": "runner-b"})
+        await self.commit()
+        self.wake.assert_awaited_once_with("pc-b", "alice", "automation-inbox")
+
+    async def test_simultaneous_workers_only_admit_one_send(self):
+        await self.prepare()
+        await self.commit()
+
+        async def claim(worker):
+            async with self.factory() as session:
+                client = await session.get(models.Client, "pc")
+                return await conversations.claim(session, client, self.run.id, worker, structured=True)
+
+        first, second = await asyncio.gather(claim("one"), claim("two"))
+        self.assertEqual(sum("input" in reply for reply in (first, second)), 1)
+        self.assertEqual(sum(reply.get("busy") is True for reply in (first, second)), 1)
+
+    async def test_delete_and_claim_in_parallel_preserve_only_admitted_runs_until_their_last_receipt(self):
+        from app.services import schedule_content
+        await self.prepare()
+        second = models.AiScheduleRun(id="second", schedule_id="plan", owner_client_id="pc",
+            owner_user_id="alice", state="waiting", receipt={})
+        self.session.add(second)
+        await self.session.flush()
+        await conversations.prepare(self.session, self.plan, self.client, None, second.id, "pi", {})
+        version = self.run.receipt["conversationInput"]["planVersion"]
+        self.assertEqual(second.receipt["conversationInput"]["planVersion"], version)
+        await self.commit()
+
+        async def delete():
+            async with self.factory() as session:
+                await schedule_content.delete_plan(session, await session.get(models.AiSchedule, "plan"))
+                await session.commit()
+
+        async def claim(run_id):
+            async with self.factory() as session:
+                client = await session.get(models.Client, "pc")
+                return await conversations.claim(session, client, run_id, "worker", structured=True)
+
+        _, claimed = await asyncio.gather(delete(), claim(self.run.id))
+        self.assertIn("Original instruction", claimed["input"]["instructionParts"])
+        self.assertIn("Original instruction", (await claim(second.id))["input"]["instructionParts"])
+        late = models.AiScheduleRun(id="late", schedule_id="plan", owner_client_id="pc",
+            owner_user_id="alice", state="waiting", receipt={})
+        self.session.add(late)
+        await self.session.flush()
+        from fastapi import HTTPException
+        with self.assertRaisesRegex(HTTPException, "计划已删除"):
+            await conversations.prepare(self.session, self.plan, self.client, None, late.id, "pi", {})
+        await self.session.rollback()
+
+        async with self.factory() as session:
+            client = await session.get(models.Client, "pc")
+            for run_id, remaining in [("run", True), ("second", False)]:
+                await conversations.acknowledge(session, client, run_id, {
+                    "instanceId": "worker", "conversationId": run_id + "-chat", "state": "succeeded"})
+                stored = await session.scalar(select(models.AiSchedulePlanVersion.id).where(
+                    models.AiSchedulePlanVersion.id == version))
+                self.assertEqual(bool(stored), remaining)
 
     async def test_claim_and_running_lease_refresh_do_not_form_push_poll_feedback(self):
         await self.prepare(); await self.commit()

@@ -2,20 +2,30 @@
 
 // Exercise entrypoints through production NativeChat and trusted Chromium input, with synthetic IPC receipts.
 const electron = require('electron');
+const fs = require('node:fs'), path = require('node:path');
 if (typeof electron === 'string') {
+  if (!path.isAbsolute(process.argv[2] || '')) throw Error('Absolute evidence directory required');
   const env = { ...process.env };
   for (const key of ['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS']) delete env[key];
-  const child = require('node:child_process').spawnSync(electron, [__filename, ...process.argv.slice(2)],
-    { env, stdio: 'inherit', timeout: 180000 });
+  const child = require('./lib/isolated-profile.cjs').withTemporaryRoot('soduwork-send-entrypoints-', root =>
+    require('node:child_process').spawnSync(electron, [__filename, ...process.argv.slice(2)], {
+      env: { ...env, SODUWORK_SEND_ENTRYPOINTS_ROOT: root }, windowsHide: true, stdio: 'inherit', timeout: 180000,
+    }));
+  if (child.status === 0) {
+    const filename = path.join(process.argv[2], 'report.json');
+    const report = JSON.parse(fs.readFileSync(filename, 'utf8'));
+    report.cleanup = { ok: true };
+    fs.writeFileSync(filename, JSON.stringify(report, null, 2));
+  }
   process.exit(child.status ?? 1);
 }
 const { app, BrowserWindow } = electron;
-const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
 const assert = require('node:assert/strict'), { pathToFileURL } = require('node:url');
 const client = path.resolve(__dirname, '..'), output = process.argv[2];
 assert.ok(output && path.isAbsolute(output), 'Absolute evidence directory required');
 const read = file => fs.readFileSync(path.join(client, file), 'utf8');
-const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-send-entrypoints-'));
+const temporary = process.env.SODUWORK_SEND_ENTRYPOINTS_ROOT;
+if (!temporary) throw Error('Run this fixture through its Node launcher');
 fs.mkdirSync(output, { recursive: true }); app.setPath('userData', path.join(temporary, 'profile')); app.disableHardwareAcceleration();
 const report = { ok: false, platform: process.platform, electron: process.versions.electron, chromium: process.versions.chrome, checks: [], errors: [], network: [], cleanup: { ok: false },
   boundary: 'Real Electron Chromium, production NativeChat entry/openTask, archive restoration, composer bindings, controls, task controller, attachments, Skill/plugin pickers, send controller and queue renderer. Real mouse/keyboard and CDP file-input events. Hub, native IPC, archive snapshots, permissions and acknowledgements are synthetic. Shell, goal rail, work-form controllers and collaboration rendering use existing unit-fixture doubles. No native inference, actual provider, OS permission dialog, remote dispatch, task approval persistence or production account.' };
@@ -25,7 +35,7 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const state = () => js(`({input:document.querySelector('#nchatInput')?.value,disabled:document.querySelector('#nchatSend')?.disabled,
  title:document.querySelector('#nchatSend')?.title,ref:fixtureContext?._ref,sendState:fixtureContext?._sendState,
  stopState:fixtureContext?._stopState,snapshot:fixtureContext?._snap,session:fixtureContext?._sessionOptions,selection:fixtureContext?._snap?.modelSelection,
- calls,errors,toasts,notice:document.querySelector('.nbad.show')?.textContent})`);
+ rework:fixtureContext?._composerRework?.(), reworkBanner:document.querySelector('[data-chat-rework]')?.outerHTML, calls,errors,toasts,notice:document.querySelector('.nbad.show')?.textContent})`);
 async function until(code, ms = 6000) {
   const end = Date.now() + ms;
   while (Date.now() < end) { if (await js(code)) return; await delay(25); }
@@ -55,7 +65,7 @@ async function setup(kind = 'hub', options = {}) {
     void 0;`);
   if (options.task) {
     await js(`activeTask=true;task.status=${JSON.stringify(options.rework ? 'todo' : 'reviewing')};
-      ${options.rework ? "task.workRouting.reworkPending={feedback:'Correct the missing section'};" : ''}
+      ${options.rework ? "task.canContinueExecution=true;task.workRouting.reworkPending={requestId:'review-fixture',feedback:'Correct the missing section',requestId:'review-rework-fixture'};" : ''}
       void 0;`);
     const launch = { task: null, chatId: options.rework ? '' : 'matrix-chat', source: options.acceptance ? 'acceptance' : 'requirement',
       ...(options.acceptance ? { acceptanceExecutionSession: true, acceptanceMode: options.acceptance, approvalId: 'review-fixture' } : {}),
@@ -92,8 +102,9 @@ app.whenReady().then(async () => {
       window.runtimeRows=['pi','qwen','codex'].map(id=>({id,displayName:id,modelMode:['codex'].includes(id)?'account':'managed',accessControl:ac}));
       idle=()=>({status:'idle',messages:[{role:'assistant',text:'Synthetic archive content',done:true}],tools:[],adapterId:runtimeId,
         execution:{running:false,taskExecutions:[]},modelSelection:{name:model.id,model},accessPolicy:{mode:currentAccess,revision:1},accessControl:ac});
-      low.open=async options=>{calls.push({kind:'open',options});return {ok:true,ref:'matrix-ref',sessionId:'matrix-chat',adapterId:runtimeId,model,
-        workdir:{dir:'',name:'Synthetic workspace'},snapshot:idle(),taskIds:activeTask?[task.id]:[],
+      low.open=async options=>{calls.push({kind:'open',options});const other=options.chatId==='other-chat';
+        return {ok:true,ref:other?'other-ref':'matrix-ref',sessionId:other?'other-chat':'matrix-chat',adapterId:runtimeId,model,
+        workdir:{dir:'',name:'Synthetic workspace'},snapshot:idle(),taskIds:activeTask&&!other?[task.id]:[],
         ...(options.intent==='goal'?{goal:{intent:'goal',goal:options.goal,acceptance:options.acceptance}}:{})};};
       low.send=async(ref,text,attachments,options)=>{calls.push({kind:'send',ref,text,attachments:attachments.map(file=>({...file,data:file.data?Array.from(file.data):undefined})),options});
         if(holdNextSend){holdNextSend=false;await new Promise(resolve=>releaseSend=resolve);}
@@ -132,9 +143,8 @@ app.whenReady().then(async () => {
     for (const kind of ['hub', 'local']) {
       await setup(kind, { task: true });
       const followup = await send('Clarify the current requirement');
-      assert.equal(followup.options.taskId, 'task-fixture'); assert.equal(followup.options.taskExecution.reuseConversation, true);
-      assert.equal(followup.options.taskExecution.followUp, true); assert.equal(followup.options.taskExecution.acceptanceOnly, undefined);
-      mark(kind + ' requirement follow-up retains task ownership without becoming acceptance');
+      assert.equal(followup.options.taskId, ''); assert.equal(followup.options.taskExecution, undefined);
+      mark(kind + ' free-form question in a requirement conversation stays ordinary');
       for (const acceptance of ['manual', 'auto']) {
         await setup(kind, { task: true, acceptance });
         await until(`document.querySelector('#nchatInput').value.startsWith(${JSON.stringify(acceptance === 'auto' ? '【自动验收】' : '【验收分析】')})`);
@@ -147,11 +157,85 @@ app.whenReady().then(async () => {
       await until(`document.querySelector('#nchatInput').value.includes('Correct the missing section')`);
       const rework = await send('');
       assert.equal(rework.options.taskExecution.reworkSession, true); assert.equal(rework.options.taskExecution.followUp, false);
+      assert.equal(rework.options.taskExecution.expectedReworkRequestId, 'review-fixture');
       assert.equal(rework.options.taskExecution.acceptanceOnly, undefined);
+      assert.equal(rework.options.taskExecution.expectedReworkRequestId, 'review-rework-fixture');
       const later = await send('Explain the rework result', { expected: 2 });
-      assert.equal(later.options.taskExecution.reworkSession, undefined); assert.equal(later.options.taskExecution.followUp, true);
+      assert.equal(later.options.taskId, ''); assert.equal(later.options.taskExecution, undefined);
       mark(kind + ' rework preserves feedback on the first send and clears the one-time rework flag for later messages');
     }
+
+    await setup('local', { task: true });
+    await js("task.status='doing';task.canContinueExecution=true;task.workRouting.reworkPending={requestId:'review-rework-reopened',feedback:'Convert the current report to HTML'};void 0");
+    assert.equal(await js("NativeChat.openTask(task.id,task.title,{source:'rework',navigation:true,chatId:'matrix-chat',reworkSession:true,task})"), true);
+    await until("document.querySelector('#nchatInput').value.includes('Convert the current report to HTML')");
+    await type(' Include the same headings.');
+    const originalRework = await js("document.querySelector('#nchatInput').value");
+    await js("NativeChat.reset();NativeChat.enter('','matrix-chat',{adapterId:runtimeId,modelName:model.id,accessMode:'standard'})");
+    await until("fixtureContext._ref&&document.querySelector('[data-chat-rework]')?.hidden===false");
+    assert.equal(await js("document.querySelector('#nchatInput').value"), originalRework);
+    await js("fixtureContext._activeCollabTaskId='different-task';void 0");
+    await click('#nchatSend');
+    await until("toasts.some(message=>message.includes('原需求'))");
+    assert.equal(await js("calls.filter(row=>row.kind==='send').length"), 0);
+    assert.equal(await js("document.querySelector('#nchatInput').value"), originalRework);
+    await js("fixtureContext._activeCollabTaskId='task-fixture';void 0");
+    const restoredRework = await send('');
+    assert.equal(restoredRework.options.taskId, 'task-fixture');
+    assert.equal(restoredRework.options.taskExecution.expectedReworkRequestId, 'review-rework-reopened');
+    assert.equal(restoredRework.text, originalRework);
+    mark('Archived rework keeps its edited draft and rejected approval after reload and a wrong active task');
+    await setup('hub', { task: true });
+    const offerRevision = async () => {
+      await js(`task.canContinueExecution=true;
+        task.workRouting.reworkPending={requestId:'edited-review',feedback:'Publish the revision as HTML'};
+        fixtureContext._collabTasks.get(task.id).task=task;
+        fixtureContext._offerReworkDraft(task.id,'edited-review');void 0;`);
+      await until("document.querySelector('[data-chat-rework]').hidden===false");
+    };
+    await offerRevision();
+    const editedRevision = '请把当前交付改为 HTML';
+    await click('#nchatInput');
+    await js("document.querySelector('#nchatInput').select()");
+    await win.webContents.insertText(editedRevision);
+    await until("document.querySelector('#nchatInput').value===" + JSON.stringify(editedRevision));
+    await js("NativeChat.enter('', 'other-chat', {modelName:model.id})");
+    await until("fixtureContext._sessionId==='other-chat' && document.querySelector('[data-chat-rework]').hidden");
+    await js("NativeChat.enter('', 'matrix-chat', {modelName:model.id})");
+    await until("fixtureContext._sessionId==='matrix-chat' && document.querySelector('#nchatInput').value===" + JSON.stringify(editedRevision));
+    const edited = await send('');
+    assert.equal(edited.text, editedRevision);
+    assert.equal(edited.options.taskId, 'task-fixture');
+    assert.equal(edited.options.taskExecution.expectedReworkRequestId, 'edited-review');
+    assert.equal(edited.options.taskExecution.reworkSession, true);
+    mark('Replacing the entire suggested rework and reopening the execution chat preserves the exact task and review');
+    await setup('hub', { task: true });
+    await offerRevision();
+    await js("fixtureContext._activeCollabTaskId='another-task';fixtureContext._render();void 0;");
+    assert.equal(await js("document.querySelector('[data-chat-rework]').hidden"), false);
+    await click('#nchatSend');
+    await until("toasts.some(message=>message.includes('暂时无法确认返修需求'))");
+    assert.equal(await js("calls.filter(call=>call.kind==='send').length"), 0);
+    await click('[data-chat-rework-exit]');
+    await until("document.querySelector('[data-chat-rework]').hidden");
+    await click('#nchatInput'); await js("document.querySelector('#nchatInput').select()");
+    await win.webContents.insertText('An independent question');
+    const independent = await send('');
+    assert.equal(independent.text, 'An independent question');
+    assert.equal(independent.options.taskId, '');
+    assert.equal(independent.options.taskExecution, undefined);
+    mark('A conflicting active task keeps the rework visible and the explicit exit permits ordinary chat');
+    await setup('hub', { task: true });
+    await offerRevision();
+    await click('#nchatInput'); await js("document.querySelector('#nchatInput').select()");
+    await win.webContents.insertText(editedRevision);
+    await js("task.workRouting.reworkPending.requestId='newer-review';void 0;");
+    await click('#nchatSend');
+    await until("toasts.some(message=>message.includes('验收轮次已变化'))");
+    assert.equal(await js("calls.filter(call=>call.kind==='send').length"), 0);
+    assert.equal((await state()).input, editedRevision);
+    mark('A replaced review blocks the old edited draft and leaves its text intact');
+    await click('[data-chat-rework-exit]');
 
     await setup('local');
     const attachment = path.join(temporary, 'evidence.txt'); fs.writeFileSync(attachment, 'Synthetic attachment evidence');
@@ -276,8 +360,9 @@ app.whenReady().then(async () => {
     try { report.failureState = await state(); fs.writeFileSync(path.join(output, 'failure.png'), (await win.webContents.capturePage()).toPNG()); }
     catch (failure) { report.errors.push(failure.stack || String(failure)); }
   } finally {
-    try { win?.destroy(); fs.rmSync(temporary, { recursive: true, force: true }); report.cleanup.ok = true; }
-    catch (error) { report.cleanup.error = error.stack || String(error); report.ok = false; }
+    try {
+      win?.destroy();
+    } catch (error) { report.cleanup.error = error.stack || String(error); report.ok = false; }
     fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify(report, null, 2));
     console.log(JSON.stringify({ ok: report.ok, checks: report.checks.length, output, errors: report.errors }));
     app.exit(report.ok ? 0 : 1);

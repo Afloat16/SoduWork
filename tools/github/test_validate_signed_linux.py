@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import linux_signing
 import release
-import validate_signed_linux as validation
+import validate_signed_packages as validation
 
 
 class SignedLinuxValidationTests(unittest.TestCase):

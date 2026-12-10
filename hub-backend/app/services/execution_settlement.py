@@ -95,6 +95,8 @@ async def _settle_terminal(session: AsyncSession, task_id: str, ref: str,
     workflow_target = _workflow_target(row)
     workflow_managed = bool(row.workflow_run_id or row.node_run_id)
     meta = dict(row.metadata_ or {})
+    from .dispatch_instructions import desktop_execution
+    desktop_chat = desktop_execution(task, row)
     expected_state, round_no = row.state, int(meta.get("round") or 1)
     previous = dict(meta.get("terminalSettlement") or {})
     if (previous.get("state") in _SUCCESS_MARKS and
@@ -114,7 +116,7 @@ async def _settle_terminal(session: AsyncSession, task_id: str, ref: str,
     route = dict(dispatch.detail or {}) if dispatch is not None else {}
     latest_ref = str(route.get("ref") or route.get("issueId") or "")
     if latest_ref and latest_ref != ref:
-        mark = {
+        mark: dict = {
             "state": "superseded",
             "round": int(meta.get("round") or 1), "executionState": state,
             "at": datetime.now(timezone.utc).isoformat(),
@@ -134,7 +136,10 @@ async def _settle_terminal(session: AsyncSession, task_id: str, ref: str,
         return result
 
     if state != "done":
-        error = str(meta.get("error") or "AI 执行进程异常退出")[:300]
+        from .conversation_content import is_cloud_task
+        error = "云端执行失败，请查看执行机上的详细信息" if is_cloud_task(task) else str(meta.get("error") or "AI 执行进程异常退出")[:300]
+        if desktop_chat:
+            error = "执行失败，请在执行机查看详情"
         mark = {
             "state": "failed",
             "round": int(meta.get("round") or 1),
@@ -271,8 +276,14 @@ async def _settle_terminal(session: AsyncSession, task_id: str, ref: str,
         "missing": list(receipt.get("missing") or [])[:50],
         **({"error": acceptance_error or delivery_error} if acceptance_error or delivery_error else {}),
     }
+    from .conversation_content import is_cloud_task
+    if is_cloud_task(task) or desktop_chat:
+        if mark.get("error"):
+            mark["error"] = "验收或交付尚未完成，请检查执行机上的详细信息"
+        if mark["missing"]:
+            mark["missingCount"] = len(mark.pop("missing"))
     if not await _save_mark(session, row, mark, expected_state=expected_state,
-                            error=acceptance_error or delivery_error or ("" if previous.get("state") == "incomplete" else None)):
+                            error=mark.get("error") or ("" if previous.get("state") == "incomplete" else None)):
         return {"ok": False, "retry": False, "reason": "execution-advanced"}
     await project_context.record_completion(session, task, row, status, receipt)
     await session.commit()

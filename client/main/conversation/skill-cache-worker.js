@@ -13,7 +13,7 @@ if (!isMainThread && ['soduwork-skill-install', 'soduwork-skill-scan'].includes(
     const app = { getPath: () => workerData.userData, skillRuntimeEntry: workerData.runtimeEntry };
     const cache = require('./skill-cache');
     const bytes = workerData.bytes && Buffer.from(workerData.bytes.buffer, workerData.bytes.byteOffset, workerData.bytes.byteLength);
-    const result = bytes ? cache.install(app, bytes, workerData.checksum, workerData.tempToken) : cache._scan(app);
+    const result = bytes ? cache.install(app, bytes, workerData.checksum, workerData.tempToken) : cache._scan(app, workerData.versions);
     parentPort.postMessage({ result });
   } catch (error) {
     parentPort.postMessage({ error: String(error.message || error) });
@@ -31,9 +31,9 @@ function install(app, data, checksum) {
   return run(app, data, checksum);
 }
 
-function scan(app) { return run(app); }
+function scan(app, versions) { return run(app, undefined, undefined, versions); }
 
-function run(app, data, checksum) {
+function run(app, data, checksum, versions) {
   const userData = path.resolve(app.getPath('userData'));
   const entry = runtimeEntry(app, true);
   const job = tail.then(() => new Promise((resolve, reject) => {
@@ -42,7 +42,7 @@ function run(app, data, checksum) {
     const temp = data && path.join(cacheRoot, checksum + '.tmp-' + tempToken);
     const bytes = data && Uint8Array.from(data);
     const worker = new Worker(__filename, { workerData: {
-      kind: data ? 'soduwork-skill-install' : 'soduwork-skill-scan', userData, bytes, checksum, tempToken, runtimeEntry: entry,
+      kind: data ? 'soduwork-skill-install' : 'soduwork-skill-scan', userData, bytes, checksum, tempToken, runtimeEntry: entry, versions,
     }, transferList: bytes ? [bytes.buffer] : [] });
     let result, failure;
     const timer = setTimeout(() => {

@@ -1,0 +1,497 @@
+/* Phone host layout only. Message markup and composer behavior come from PC. */
+html, body {height:100%; margin:0; overflow:hidden; background:var(--bg-0); color:var(--ink); font-family:var(--font-ui);}
+body {font-size:15px; -webkit-text-size-adjust:100%;}
+button, input, textarea {font:inherit;}
+button {touch-action:manipulation;}
+#cpChat {position:absolute; inset:0; min-width:0;}
+.nchat .nchat-head {display:none;}
+.nchat .nchat-inner {width:100%; max-width:860px; margin:0 auto; padding:8px 16px; box-sizing:border-box;}
+/* The shared renderer already bounds the loaded message window. Keep its
+   mobile row geometry real in both follow modes: replacing offscreen height
+   estimates on the first upward gesture otherwise clamps the scroll offset
+   to a new bottom and consumes that gesture. Desktop containment is unchanged. */
+.nchat .nchat-inner > [data-chat-node] {content-visibility:visible;}
+.nchat .nchat-scroll {overscroll-behavior-y:contain; -webkit-overflow-scrolling:touch; scrollbar-width:thin;}
+.nchat .nchat-scroll:focus {outline:none;}
+.nchat .nchat-scroll:focus-visible {outline:1px solid var(--mobile-focus,#9f8abb);outline-offset:-1px;}
+.nchat .nchat-foot {padding:4px 12px max(2px,env(safe-area-inset-bottom)); background:var(--bg-0);}
+.nchat .nchat-footin {width:100%; max-width:860px; margin:0 auto;}
+.nchat .nbox.work-composer {min-width:0; width:100%; box-sizing:border-box; border:0; outline:none; border-radius:24px; background:var(--bg-1); box-shadow:0 2px 12px #00000006;}
+.nchat .ai-disclaimer {margin:4px 0 0;padding:0;font-size:11px;line-height:14px;color:var(--ink-4);}
+.nchat .nbox.work-composer {max-height:none; flex-shrink:0;}
+.nchat .nbox.work-composer > .wc-input {font-size:16px; min-height:44px; max-height:212px; padding:10px 16px; line-height:24px; box-sizing:border-box; flex:0 0 auto; field-sizing:fixed; resize:none; overflow-y:hidden;}
+/* Android WebView may keep a native focus/tap decoration after closing a picker.
+   The composer owns the surface; the editor never draws a second rectangle. */
+.nchat .nbox.work-composer > .wc-input:is(textarea,:focus,:focus-visible) {appearance:none;-webkit-appearance:none;border:0;outline:none;box-shadow:none;background:transparent;border-radius:0;}
+.nchat .nbox.work-composer :is(button,textarea) {-webkit-tap-highlight-color:transparent;}
+/* Keep draft files inside the composer with independent, touch-sized remove controls. */
+.nchat .work-composer > .catt-tray {padding:12px 14px 4px;gap:8px;flex-shrink:0;}
+.nchat .work-composer > .catt-tray > .catt-item:not(.catt-image) {
+  width:280px;max-width:100%;grid-template-columns:36px minmax(0,1fr) 44px;
+  gap:10px;padding:8px 4px 8px 10px;border:1px solid var(--line);border-radius:14px;
+  background:var(--bg-0);box-shadow:none;
+}
+.nchat .catt-copy {gap:2px;}
+.nchat .catt-copy b {font-size:13px;line-height:20px;font-weight:500;color:var(--ink);}
+.nchat .catt-copy small {font-size:11px;line-height:16px;color:var(--ink-3);}
+.nchat .catt-file {font-size:10px;letter-spacing:.03em;background:var(--bg-2);color:var(--ink-3);}
+.nchat .catt-item > [data-catt-remove] {width:44px;height:44px;padding:0;border-radius:12px;font-size:22px;color:var(--ink-3);}
+.nchat .catt-item.catt-image {width:88px;height:88px;border-radius:14px;}
+.nchat .catt-item.catt-image > [data-catt-remove] {opacity:1;width:36px;height:36px;top:2px;right:2px;border-radius:50%;}
+.nchat .catt-item > [data-catt-remove]:focus-visible {outline:2px solid var(--accent);outline-offset:-3px;}
+.catt-preview-card > header .catt-preview-close {width:44px;height:44px;flex-shrink:0;}
+/* Sent files stay subordinate to the message instead of becoming full-size media. */
+.nchat .nuser-atts {
+  display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;
+  min-width:0;max-width:100%;margin-top:8px;
+}
+.nchat .nuser-atts > .nuser-att:not(.nuser-att-image) {
+  display:flex;align-items:center;gap:9px;box-sizing:border-box;
+  width:fit-content;max-width:min(280px,100%);min-height:44px;padding:10px 12px;
+  border:1px solid var(--line);border-radius:14px;background:var(--bg-1);color:var(--ink-3);
+}
+.nchat .nuser-atts .nuser-att > svg {
+  display:block;flex:0 0 18px;width:18px;height:18px;max-width:18px;max-height:18px;
+  fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;
+}
+.nchat .nuser-atts b {
+  display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-size:13px;line-height:20px;font-weight:500;color:var(--ink-2);
+}
+.nchat .nuser-att-image {max-width:100%;min-height:56px;border-radius:14px;}
+.nchat .nuser-att-image.has-thumb {
+  width:fit-content;max-width:min(190px,100%);display:flex;flex-direction:column;
+  align-items:stretch;gap:5px;padding:5px;
+}
+.nchat .nuser-att-image.has-thumb .nuser-att-thumb {
+  width:auto;height:auto;display:block;border-radius:10px;line-height:0;background:transparent;
+}
+.nchat .nuser-att-image.has-thumb .nuser-att-thumb > svg {display:none;}
+.nchat .nuser-att-image.has-thumb .nuser-att-thumb img {
+  position:static;width:auto;height:auto;max-width:100%;max-height:158px;object-fit:contain;
+}
+.nchat .nuser-att-image.has-thumb .nuser-att-copy {padding:0 4px 3px;}
+.nchat .nuser-att-copy small {font-size:11px;line-height:16px;color:var(--ink-3);}
+.nchat .nuser-att-thumb svg {
+  width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;
+}
+/* The compact face leaves the trailing part of the remove target unpainted. */
+.nchat .nbox.work-composer > .nplugin-strip:not([hidden]),
+.nchat .nbox.work-composer > .cp-skill-tags.show {
+  position:relative;z-index:3;box-sizing:border-box;min-height:44px;
+  padding:2px 10px 0;gap:4px;flex-wrap:nowrap;overflow-x:auto;
+  scrollbar-width:none;overscroll-behavior-inline:contain;
+}
+.nchat .nbox.work-composer:has(> .nplugin-strip:not([hidden])) > .wc-input {
+  padding-top:8px;
+}
+.nchat .work-composer :is(.nplugin-chip,.cp-skill-tag) {
+  position:relative;isolation:isolate;flex:none;box-sizing:border-box;max-width:100%;
+  min-height:44px;height:auto;padding:0;padding-inline-start:7px;gap:4px;
+  color:var(--accent);background:transparent;border:0;box-shadow:none;
+  font:500 12px/1.25 var(--font-ui);
+}
+.nchat .work-composer :is(.nplugin-chip,.cp-skill-tag)::before {
+  content:"";position:absolute;z-index:-1;inset-block:10px;inset-inline:0 22px;
+  border-radius:12px;background:var(--accent-soft);pointer-events:none;
+}
+.nchat .work-composer .nplugin-chip > i {
+  flex:none;width:13px;height:13px;border:0;border-radius:0;background:transparent;color:inherit;
+}
+.nchat .work-composer .nplugin-chip > i > svg {width:13px;height:13px;}
+.nchat .work-composer .nplugin-chip .cap-plugin-custom-icon {padding:0;}
+.nchat .work-composer .cp-skill-tag > i {font-size:11px;}
+.nchat .work-composer :is(.nplugin-chip > span,.cp-skill-tag > b) {
+  min-width:0;max-width:min(184px,calc(100vw - 142px));padding-block:12px;font:inherit;
+}
+.nchat .work-composer :is(.nplugin-chip,.cp-skill-tag) > button {
+  flex:none;box-sizing:border-box;display:grid;align-items:center;justify-content:start;
+  width:44px;height:44px;padding:0;color:var(--ink-3);font:400 15px/1 var(--font-ui);
+  background:transparent;
+}
+.nchat .work-composer :is(.nplugin-chip,.cp-skill-tag) > button:focus-visible {
+  outline:2px solid var(--accent);outline-offset:-4px;
+}
+/* Let the phone composer's own surface paint its rounded corners; keep popovers unclipped. */
+.nchat .nbox.work-composer > .wc-toolbar {display:flex; min-width:0; min-height:44px; padding:0 4px; gap:0; flex-wrap:nowrap; border-top:0; background:transparent; border-bottom-left-radius:inherit; border-bottom-right-radius:inherit;}
+.nchat .nbox.work-composer .wc-toolbar button:focus:not(:focus-visible) {outline:none;}
+.nchat .nbox.work-composer .wc-toolbar button:focus-visible {outline:2px solid var(--mobile-focus,#9f8abb);outline-offset:-3px;}
+.nchat .wc-tools {gap:0; min-width:0; flex:0 0 auto;}
+.nchat .nbox.work-composer .wc-actions {gap:0; min-width:0; margin-left:auto; flex:1 1 auto;}
+.nchat .nbox.work-composer .wc-send, .nchat .nbox.work-composer .wc-voice, .nchat .nbox.work-composer .cp-more-button {width:44px; height:44px; min-width:44px; min-height:44px; margin:0;}
+.nchat .nbox.work-composer .wc-send {box-sizing:border-box; border:5px solid transparent; background:var(--ink) padding-box; color:var(--bg-0); box-shadow:none;}
+.nchat .nbox.work-composer .wc-send:not(:disabled):hover {background:var(--ink-2) padding-box;color:var(--bg-0);box-shadow:none;transform:none;}
+.nchat .nbox.work-composer .wc-send:disabled {background:var(--bg-2) padding-box; color:var(--ink-4);}
+.nchat .nbox.work-composer .wc-send.stop {background:var(--ink) padding-box; color:var(--bg-0); box-shadow:none;}
+.nchat .nbox.work-composer :is(.wc-send,.wc-voice) > svg {width:18px;height:18px;}
+/* The plus and up arrow paths occupy only the middle of their 24-unit viewBox. */
+.nchat .nbox.work-composer :is(.wc-send:not(.stop),.cp-more-button) > svg {width:24px;height:24px;}
+.nchat .wc-context-button {min-height:36px;}
+.nchat #nchatWd, .nchat #nchatMode, .nchat #nchatMeta, .nchat [data-chat-execution] {display:none;}
+.nchat .nbox.work-composer > .wc-placeholder-rail {top:8px; left:16px; right:16px;}
+/* Browser autofill/programmatic value restoration need not emit input. */
+.nchat .nbox.work-composer:has(> .wc-input:not(:placeholder-shown)) > .wc-placeholder-rail {
+  opacity:0; visibility:hidden;
+}
+.nchat .wc-placeholder-item {font-size:13px;}
+.nchat .nmodel-pop, .nchat .nchat-access-pop {max-width:calc(100vw - 24px); border-radius:20px; box-shadow:0 8px 36px #0002;}
+.nchat .nmodel-pop input, .nchat .nchat-access-pop input {font-size:16px;}
+.nchat .nmodel-options {overscroll-behavior:contain;}
+.nchat .nmodel-options button {min-height:46px;}
+.nchat .wc-chat-more-pop {width:min(320px,calc(100vw - 32px)); border-radius:20px;}
+.nchat .wc-more-row {min-height:44px;}
+.nchat .nmd {font-size:15px; line-height:1.65; overflow-wrap:anywhere;}
+.nchat .nmd pre {max-width:100%; overflow-x:auto;}
+.nchat .nmd table {display:block; max-width:100%; overflow-x:auto;}
+.nchat .nmsg {min-width:0;}
+#conversationBoot {position:absolute; inset:0; box-sizing:border-box; display:grid; place-content:center; text-align:center; padding:24px; background:var(--bg-0); color:var(--ink-3); font-size:14px; line-height:1.6; z-index:100;}
+#conversationBoot button {margin-top:16px; padding:10px 20px; border:1px solid var(--line); border-radius:12px; background:var(--bg-1); color:var(--ink);}
+/* Center archive loading within the phone's message viewport, not the desktop top gutter. */
+.nchat .nchat-opening {position:absolute;inset:0;box-sizing:border-box;width:100%;margin:0;padding:24px;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none;}
+.nchat .nchat-opening-status {max-width:100%;min-width:0;font-size:14px;line-height:1.6;}
+.nchat .nchat-opening-preview {width:min(100%,280px);margin-top:24px;gap:20px;}
+#conversationNotice {position:fixed; top:12px; left:16px; right:16px; padding:12px 16px; border-radius:16px; background:var(--bg-2); box-shadow:0 4px 20px #0001; z-index:200;}
+#conversationNotice[hidden] {display:none;}
+html[data-theme=dark] {color-scheme:dark; --bg-0:#171717; --bg-1:#202020; --bg-2:#2c2c2c; --bg-3:#363636; --ink:#ececec; --ink-2:#ddd; --ink-3:#aaa; --ink-4:#999; --ink-5:#777; --line:#ffffff18;}
+@media (max-width:360px) {.nchat .nchat-inner {padding-left:14px; padding-right:14px;}}
+@media (prefers-reduced-motion:reduce) {.nchat .wc-placeholder-track {animation:none;}}
+
+.nchat .wc-execution-mode {display:none;}
+
+.nchat .wc-context {display:none;}
+/* Only the model name flexes; its neighbors retain their full touch targets. */
+.nchat .nbox.work-composer :is(.nmodel-button,.wc-agent-badge) {
+  appearance:none;display:inline-flex;align-items:center;justify-content:center;
+  height:44px;min-height:44px;min-width:44px;
+  padding:0;gap:0;border:0;border-radius:50%;background:transparent;box-shadow:none;color:var(--ink-3);
+}
+.nchat .nbox.work-composer :is(.nmodel-button,.wc-agent-badge):is(:hover,[aria-expanded=true]):not(:disabled) {background:var(--bg-2);border:0;box-shadow:none;color:var(--ink-2);}
+.nchat .nbox.work-composer :is(.nmodel-button,.wc-agent-badge):disabled {background:transparent;border:0;box-shadow:none;}
+.nchat .nbox.work-composer :is(.nmodel-button,.wc-agent-badge)[hidden] {display:none;}
+.nchat .nbox.work-composer :is(.nmodel-button,.wc-agent-badge):focus-visible {outline:2px solid var(--mobile-focus,#9f8abb);outline-offset:-3px;}
+.nchat .nbox.work-composer :is(.nmodel-button,.wc-agent-badge):focus:not(:focus-visible) {outline:none;}
+.nchat .nbox.work-composer .nmodel-button > :is(i,svg:not(.nmodel-icon)),
+.nchat .nbox.work-composer .wc-agent-badge > b {display:none;}
+.nchat .nbox.work-composer #nchatModel {flex:0 1 auto;min-width:44px;width:auto;max-width:100%;}
+.nchat .nbox.work-composer .nmodel-button {width:100%;max-width:100%;gap:5px;padding:0 4px;border-radius:12px;}
+.nchat .nbox.work-composer .nmodel-button > .nmodel-icon {display:block;flex:none;width:18px;height:18px;stroke:currentColor;}
+.nchat .nbox.work-composer .nmodel-button > span {display:block;flex:0 1 auto;min-width:0;max-width:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:500 13px/1.25 var(--font-ui);}
+.nchat .nbox.work-composer .wc-agent-badge {flex:0 0 44px;width:44px;max-width:44px;}
+.nchat .nbox.work-composer .wc-agent-badge .agent-brand {--agent-brand-size:18px;width:18px;height:18px;flex-basis:18px;border:0;background:transparent;box-shadow:none;}
+.nchat .nbox.work-composer .wc-agent-badge .agent-brand > img {display:block;width:18px;height:18px;}
+@media (max-width:360px) {
+  .nchat .nbox.work-composer > .wc-toolbar {padding-inline:3px;}
+  .nchat .nbox.work-composer .nmodel-button {gap:4px;padding-inline:2px;}
+  .nchat .nbox.work-composer .nmodel-button > span {font-size:12px;}
+}
+.nchat .nqueue-toolbar button[data-queue-action="add"] {display:none;}
+.nchat .nchat-scroll {position:relative;}
+.nchat .nchat-scroll:has(#nchatList:empty) {display:flex;flex-direction:column;}
+.nchat .nchat-scroll:has(#nchatList:empty) .nchat-inner:empty {padding-block:0;}
+.nchat .nchat-scroll:has(#nchatList:empty)::before {content:var(--mobile-empty-label,'今天想完成什么？');display:block;flex:none;margin:auto 24px 0;text-align:center;font-size:26px;line-height:1.35;font-weight:600;letter-spacing:-.5px;color:var(--ink);pointer-events:none;}
+.nchat .nchat-scroll:has(#nchatList:empty)::after {content:var(--mobile-empty-detail,'想法、资料或任务，从这里开始。');display:block;flex:none;margin:8px 24px auto;text-align:center;font-size:14px;line-height:1.6;color:var(--ink-3);pointer-events:none;}
+
+/* The remote host has no queue-add operation yet. Hide its entire empty dock,
+   including the desktop curve, rather than leaving a hollow crown. */
+.nchat .nqueue-stack.is-empty {display:none;}
+.nchat .nqueue-add-dock {display:none;}
+.nchat .nchat-entry-dock {--task-dock-rise:0px;}
+
+/* Desktop-only filesystem actions do not exist on a phone. */
+.nchat [data-delivery-reveal], .nchat [data-delivery-archive], .nchat [data-delivery-local] {display:none;}
+.nchat .ndelivery {max-width:100%;margin:16px 0;padding:8px;border-radius:22px;background:var(--bg-1);box-shadow:none;}
+.nchat .ndelivery > header {flex-wrap:nowrap;gap:12px;padding:4px;min-height:52px;}
+.nchat .ndelivery-icon {width:44px;height:44px;border-radius:13px;background:var(--bg-2);overflow:hidden;}
+.nchat .ndelivery-icon .library-native-file-icon {width:40px;height:40px;}
+.nchat .ndelivery-icon img {width:26px;height:26px;}
+.nchat .ndelivery-icon .library-file-extension, .nchat .ndelivery-extension {max-width:38px;overflow:hidden;text-overflow:ellipsis;font:650 10px/1.2 var(--font-ui);letter-spacing:.02em;border:0;padding:0;}
+.nchat .ndelivery-heading {min-width:0;flex:1;}
+.nchat .ndelivery-heading > button {min-height:44px;display:flex;align-items:center;}
+.nchat .ndelivery-heading b {font-size:15px;font-weight:600;line-height:1.4;}
+.nchat .ndelivery-meta {position:static;width:auto;height:auto;padding:0;margin:-6px 0 2px;overflow:hidden;clip:auto;white-space:normal;display:flex;flex-wrap:wrap;gap:4px 8px;color:var(--ink-3);font-size:12px;line-height:1.5;}
+.nchat .ndelivery-meta [data-delivery-format] {display:none;}
+.nchat .ndelivery-actions {flex-wrap:nowrap;}
+.nchat .ndelivery-action {width:44px;height:44px;min-width:44px;min-height:44px;border:0;background:transparent;color:var(--ink-2);}
+.nchat .ndelivery-files button {min-height:44px;overflow-wrap:anywhere;}
+.nchat .ndelivery-url footer {display:none;}
+.nchat .noutput-image figcaption button, .nchat .noutput-video figcaption button {font-size:0;}
+.nchat .noutput-image figcaption button::after, .nchat .noutput-video figcaption button::after {content:'打开成果';font-size:13px;}
+
+.nchat .nmate-card {max-width:calc(100vw - 32px);max-height:min(560px,75dvh);overflow-y:auto;overscroll-behavior:contain;border-radius:20px;}
+.nchat .nmate-card-head {position:sticky;top:0;background:var(--bg-1);z-index:1;}
+.nchat .nmate-card-text {font-size:16px;}
+.nchat .nmate-card button {min-height:40px;}
+.nchat .nmate-menu {max-height:40dvh;overflow-y:auto;}
+
+.nchat .nmate-card-text {height:128px;min-height:100px;max-height:180px;}
+
+/* Keep the shared parameter form usable without desktop-sized columns. */
+.pui-layer {padding:12px;box-sizing:border-box;}
+.pui-layer .pui-dialog {width:100%;max-width:100%;max-height:90dvh;border-radius:22px;overflow-y:auto;}
+.pis-fields {grid-template-columns:1fr;}
+.pis-sheet .pis-head {padding:16px;}
+.pis-sheet .pis-form {padding:16px;}
+.pis-sheet .pis-foot {position:sticky;bottom:0;flex-wrap:wrap;background:var(--bg-1);padding:12px 0;}
+.pis-field input,.pis-field textarea,.pis-field select {font-size:16px;}
+
+html[data-conversation-workflow=true] #nchatModel,
+html[data-conversation-workflow=true] #nchatRuntime,
+html[data-conversation-workflow=true] [data-delivery-retry],
+html[data-conversation-workflow=true] [data-delivery-open],
+html[data-conversation-workflow=true] [data-delivery-continue],
+html[data-conversation-workflow=true] .ndelivery footer {display:none;}
+html[data-conversation-workflow=true] .wc-tools::after {content:'按插件流程执行';font-size:12px;color:var(--ink-3);padding:0 8px;}
+
+.nchat #nchatRuntime[data-mobile-unavailable="true"] .agent-brand {display:none;}
+.nchat #nchatRuntime[data-mobile-unavailable="true"]::after {
+  content:'';display:block;width:18px;height:18px;background:currentColor;
+  mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m12 3 9 5-9 5-9-5 9-5ZM3 12l9 5 9-5M3 16l9 5 9-5'/%3E%3C/svg%3E") center/contain no-repeat;
+}
+.nchat .mobile-model-option {display:block;width:100%;text-align:left;border:0;background:transparent;padding:12px;border-radius:12px;color:var(--ink);}
+.nchat .nmodel-options button[aria-selected=true] {background:var(--accent-soft);color:var(--accent);font-weight:600;}
+.nchat .nmodel-switch[aria-checked=true] i {background:var(--on-accent);}
+.nchat .cp-runtime-pop .cp-runtime-row[aria-selected=true] {background:var(--accent-soft);}
+.nchat .cp-runtime-row[aria-selected=true] .cp-runtime-head b {color:var(--accent);}
+.nchat .mobile-model-fallback .nchat-access-note {margin:10px 4px 2px;line-height:1.5;}
+
+/* Mobile opens the authorized bundle; desktop-local file controls do not apply. */
+html[data-conversation-workflow=false] .ndelivery [data-delivery-open],
+html[data-conversation-workflow=false] .ndelivery [data-delivery-retry]:not([data-mobile-delivery-status] button) {display:none;}
+.nchat [data-mobile-delivery-actions] {display:flex;flex-wrap:wrap;gap:6px;padding:6px 4px 4px;}
+.nchat [data-mobile-delivery-action], .nchat [data-mobile-delivery-status] button {min-height:44px;padding:10px 12px;border:0;border-radius:14px;background:var(--bg-2);color:var(--ink-2);font:500 13px/1.5 var(--font-ui);cursor:pointer;}
+.nchat [data-mobile-delivery-action] {flex:1 1 auto;}
+.nchat .nplugin-draft :is([data-install-plugin-draft],[data-mobile-review-plugin-draft]) {min-height:44px;padding:10px 16px;border:0;border-radius:12px;background:var(--accent);color:var(--on-accent,#fff);font:500 14px/1.5 var(--font-ui);cursor:pointer;}
+.nchat .nplugin-draft :is([data-install-plugin-draft],[data-mobile-review-plugin-draft]):focus-visible {outline:2px solid var(--accent);outline-offset:3px;}
+.nchat .nplugin-draft :is([data-install-plugin-draft],[data-mobile-review-plugin-draft]):disabled {opacity:.6;cursor:wait;}
+.nchat [data-mobile-delivery-action]:hover:not(:disabled) {background:var(--bg-3,var(--bg-2));color:var(--ink);}
+.nchat [data-mobile-delivery-action]:focus-visible {outline:2px solid var(--accent);outline-offset:2px;}
+[data-mobile-delivery-action]:disabled {opacity:.6;cursor:wait;}
+[data-mobile-delivery-status] {padding:14px;}
+
+/* Shared transcript controls retain their markup with phone-sized tap targets. */
+.nchat .ntool-head, .nchat .nthink-head, .nchat .ntool-batch-head {min-height:44px;}
+
+/* Use the same presentation choice as the phone shell without changing PC CSS. */
+
+/* Mobile presentation tokens align with the Flutter shell. */
+html:not([data-theme=dark]) {--bg-0:#faf9fc;--bg-1:#ffffff;--bg-2:#f2f1f5;--bg-3:#ece8f1;--ink:#24232a;--ink-2:#4b4654;--ink-3:#625e6b;--ink-4:#77727f;--line:#eae7ef;}
+html[data-theme=dark] {--bg-0:#161419;--bg-1:#211e26;--bg-2:#2a2631;--bg-3:#37313f;--ink:#f4f0f8;--ink-2:#d0c9d9;--ink-3:#aba2b6;--ink-4:#a49bab;--line:#37313f;}
+html[lang=en-US] {--mobile-empty-label:"What’s on your mind?";--mobile-empty-detail:"Start with an idea, a file, or a task.";}
+.nchat .nbox.work-composer:focus-within {border:0;outline:none;box-shadow:0 2px 12px #00000006;}
+.nchat .wc-chat-more-pop {max-height:min(65dvh,540px);overflow:auto;overscroll-behavior:contain;}
+
+/* History hydration is separate from Agent execution and never a new-chat welcome. */
+#mobileHistoryRecovery {
+  flex:0 0 auto;margin:8px 16px;padding:8px 12px;border-radius:10px;
+  background:var(--bg-1);color:var(--ink-3);font-size:13px;line-height:1.5;overflow-wrap:anywhere;
+}
+html:is([data-conversation-restoring=loading],[data-conversation-restoring=retrying]) .nchat .nchat-scroll:has(#nchatList:empty)::before,
+html:is([data-conversation-restoring=loading],[data-conversation-restoring=retrying]) .nchat .nchat-scroll:has(#nchatList:empty)::after {display:none;}
+
+/* A mobile delivery receipt is distinct from PC's local filesystem cards. */
+.nchat .ndelivery.mobile-delivery {padding:14px 16px;border:1px solid var(--line);border-radius:16px;background:var(--bg-1);box-shadow:0 2px 10px #00000004;}
+.nchat .ndelivery.mobile-delivery h3 {margin:0 0 6px;font-size:14px;font-weight:600;line-height:1.5;color:var(--ink);}
+.nchat .ndelivery.mobile-delivery p {margin:0;color:var(--ink-3);font-size:13px;line-height:1.65;overflow-wrap:anywhere;}
+.nchat .ndelivery.mobile-delivery [data-mobile-delivery-file] {margin-top:8px;padding:8px 10px;border-radius:8px;background:var(--bg-2);color:var(--ink);white-space:pre-wrap;}
+.nchat [data-mobile-delivery-error] {margin-top:8px;color:var(--ink-3);font-size:13px;}
+.nchat [data-mobile-delivery-error] summary {min-height:44px;display:flex;align-items:center;cursor:pointer;text-decoration:underline;text-underline-offset:3px;}
+.nchat [data-mobile-delivery-error] summary:focus-visible {outline:2px solid var(--accent);outline-offset:2px;}
+.nchat [data-mobile-delivery-error] p {white-space:pre-wrap;}
+.nchat .ndelivery.mobile-delivery [data-mobile-delivery-actions] {display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;padding:0;}
+.nchat .ndelivery.mobile-delivery [data-mobile-delivery-actions] button {flex:1 1 auto;min-height:44px;padding:10px 14px;border:1px solid var(--line);border-radius:12px;background:var(--bg-2);color:var(--ink-2);font:500 13px/1.5 var(--font-ui);}
+.nchat .ndelivery.mobile-delivery [data-mobile-delivery-actions] button:disabled {opacity:.55;cursor:wait;}
+.nchat .ndelivery.mobile-delivery [data-mobile-delivery-actions] button:focus-visible {outline:2px solid var(--accent);outline-offset:2px;}
+
+/* Read access remains useful even when another device owns continuation. */
+.mobile-readonly {box-sizing:border-box;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:0 8px;margin:0 0 10px;padding:10px 14px;border:1px solid var(--line);border-radius:16px;background:var(--bg-1);color:var(--ink);font-size:13px;line-height:1.5;}
+.mobile-readonly strong {display:block;font-size:14px;}
+.mobile-readonly p {grid-column:1 / -1;margin:4px 0 0;color:var(--ink-2);overflow-wrap:anywhere;}
+.mobile-readonly [data-personal-recover] {grid-column:1 / -1;justify-self:start;margin-top:8px;}
+.mobile-readonly [hidden] {display:none;}
+.mobile-readonly button {min-height:44px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--bg-0);color:var(--ink);}
+.mobile-readonly button:focus-visible {outline:2px solid var(--accent);outline-offset:2px;}
+
+.nchat .mobile-execution-location {padding:0 8px 6px; min-width:0;}
+.nchat .mobile-composer-context {display:flex;align-items:center;gap:8px;min-width:0;}
+.nchat .mobile-execution-location-button {display:inline-flex; align-items:center; justify-content:flex-start; gap:4px; flex:0 1 auto; max-width:calc(100% - 72px); min-width:0; min-height:44px; padding:0 8px; border:0; border-radius:12px; background:transparent; color:var(--ink-3); font:500 13px/1.4 var(--font-ui); cursor:pointer;}
+.nchat .mobile-execution-location-button > span:first-child {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink-2);}
+.nchat .mobile-location-chevron {display:flex;align-items:center;justify-content:center;flex:none;width:18px;height:18px;line-height:0;}
+.nchat .mobile-location-chevron svg {display:block;width:18px;height:18px;}
+.nchat .mobile-execution-location-button[aria-expanded=true] {background:var(--bg-2);color:var(--ink);}
+.nchat .mobile-execution-location-button[aria-expanded=true] .mobile-location-chevron {transform:rotate(180deg);}
+.nchat .mobile-location-chevron[hidden] {display:none;}
+.nchat .mobile-execution-location-button:focus-visible {outline:2px solid var(--accent); outline-offset:2px; border-radius:6px;}
+.nchat .mobile-execution-location p {margin:0; font-size:11px; line-height:1.5; color:var(--ink-3); overflow-wrap:anywhere;}
+.nchat .mobile-target-options {position:fixed;z-index:1000;left:12px;right:12px;bottom:max(12px,env(safe-area-inset-bottom));max-width:560px;margin:auto;max-height:65dvh;overflow:auto;overscroll-behavior:contain;box-sizing:border-box;border:1px solid var(--line);border-radius:24px;padding:16px;background:var(--bg-1);box-shadow:0 12px 48px #0003;}
+.nchat .mobile-target-options[hidden] {display:none;}
+.nchat .mobile-target-options button {display:block; width:100%; min-height:44px; padding:10px; text-align:left; border:0; border-radius:8px; background:transparent; color:var(--ink); overflow-wrap:anywhere; cursor:pointer;}
+.nchat .mobile-target-options button:hover {background:var(--bg-2);}
+.nchat .mobile-execution-menu {right:auto;max-width:calc(100vw - 24px);margin:0;padding:8px;border:0;border-radius:20px;background:var(--bg-1);box-shadow:0 6px 18px #00000024,0 2px 5px #00000012;}
+.nchat .mobile-execution-menu .mobile-target-choice {display:flex;align-items:center;gap:10px;min-height:60px;padding:10px 12px;margin:0;border:0;border-radius:12px;background:transparent;}
+.nchat .mobile-target-copy {display:flex;flex:1;min-width:0;flex-direction:column;gap:2px;}
+.nchat .mobile-target-copy strong {font-size:15px;font-weight:400;line-height:1.5;}
+.nchat .mobile-target-copy small {font-size:12px;line-height:1.5;color:var(--ink-4);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.nchat .mobile-target-check {display:flex;align-items:center;justify-content:center;flex:none;width:20px;height:20px;opacity:0;}
+.nchat .mobile-target-check svg {display:block;width:18px;height:18px;}
+.nchat .mobile-target-choice[aria-checked=true] .mobile-target-check {opacity:1;}
+.nchat .mobile-target-choice[aria-checked=true] strong {font-weight:600;}
+.nchat .mobile-target-choice:hover,.nchat .mobile-target-choice:focus-visible {background:var(--bg-2);}
+.nchat .mobile-target-choice:focus-visible {outline:2px solid var(--accent);outline-offset:-2px;}
+.nchat .mobile-target-options p {font-size:12px;line-height:1.6;padding:8px;color:var(--ink-3);}
+.nchat .mobile-target-note {margin-bottom:0;}
+.nchat .mobile-library-button {flex:none;min-height:44px;margin:0 0 0 auto;padding:8px 10px;border:0;border-radius:12px;background:transparent;color:var(--ink-3);font:500 13px/1.4 var(--font-ui);cursor:pointer;}
+.nchat .mobile-library-button[hidden], .nchat .mobile-execution-location p[hidden] {display:none;}
+.nchat .mobile-target-options input {box-sizing:border-box; width:100%; min-height:44px; padding:10px; border:1px solid var(--line); border-radius:8px; background:var(--bg-0); color:var(--ink);}
+
+/* Compact location control; the menu owns the machine details. */
+.nchat .mobile-execution-location {padding:0 6px 4px;}
+.nchat .mobile-execution-location-button {width:44px;height:44px;min-height:44px;max-width:none;padding:13px;justify-content:center;background:transparent;border:0;border-radius:10px;color:var(--ink-2);}
+.nchat .mobile-location-icon,.nchat .mobile-location-icon svg {display:block;width:18px;height:18px;flex:none;}
+.nchat .mobile-location-label {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;}
+.nchat .mobile-target-choice:disabled {opacity:.45;cursor:default;}
+.nchat .mobile-target-copy strong {font-size:14px;font-weight:500;}
+.nchat .mobile-execution-menu .mobile-target-choice[aria-checked=true] {background:var(--accent-soft);color:var(--accent);}
+.nchat .mobile-target-choice[aria-checked=true] strong {font-weight:600;}
+
+/* Acceptance stays in the conversation scroll and uses the Hub's fixed version. */
+.mobile-review-card {margin:12px 12px 16px;padding:12px;border:1px solid var(--line);border-radius:14px;background:var(--bg-1);font-size:14px;line-height:1.5;color:var(--ink);}
+.mobile-review-heading {display:flex;align-items:center;justify-content:space-between;gap:12px;}
+.mobile-review-heading strong {font-size:15px;font-weight:600;}
+.mobile-review-heading span,.mobile-review-card small {font-size:12px;color:var(--ink-3);}
+.mobile-review-heading span {padding:3px 7px;border-radius:6px;background:var(--bg-2);white-space:nowrap;}
+.mobile-review-card p {margin:8px 0;color:var(--ink-2);font-size:12px;line-height:1.5;}
+.mobile-review-card details {border-block:1px solid var(--line);margin:10px 0;}
+.mobile-review-card summary {padding:12px 0;min-height:44px;box-sizing:border-box;font-size:13px;font-weight:600;cursor:pointer;}
+.mobile-review-card li {overflow-wrap:anywhere;}
+.mobile-review-card textarea {display:block;box-sizing:border-box;width:100%;margin:6px 0 4px;padding:9px 10px;border:1px solid var(--mobile-control-line);border-radius:8px;background:var(--bg-0);color:var(--ink);font:inherit;font-size:16px;resize:vertical;}
+.mobile-review-upload {display:inline-flex;align-items:center;min-height:44px;margin-right:8px;cursor:pointer;font-size:13px;font-weight:600;text-decoration:underline;text-underline-offset:3px;}
+.mobile-review-actions {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:10px;}
+.mobile-review-actions button {min-height:44px;padding:8px;border:1px solid var(--mobile-control-line);border-radius:8px;background:var(--bg-1);color:var(--ink);font:inherit;font-size:13px;font-weight:600;}
+.mobile-review-actions button.primary {background:var(--ink);color:var(--bg-0);}
+.mobile-review-actions button:disabled {opacity:.45;}
+.mobile-review-error:empty,.mobile-review-files:empty {display:none;}
+
+.nchat .nmessage-footer:has(.nread-aloud) {opacity:1;flex-wrap:wrap;}
+.nchat .nmessage-footer:has(.nread-aloud)>* {pointer-events:auto;}
+.nchat .nread-aloud .ntext-copy {min-width:36px;min-height:36px;}
+.nchat .wc-tools .mobile-execution-location {padding:0;}
+.nchat .mobile-execution-status {margin:0 8px 4px;color:var(--ink-3);font-size:12px;}
+
+/* Compact surfaces are phone-only; retain full-sized touch targets. */
+:root {--mobile-control-line:color-mix(in srgb,var(--ink) 20%,var(--bg-1));}
+.nchat [data-mobile-save-artifact] {display:inline-flex;align-items:center;justify-content:center;min-height:44px;margin:0 3px;padding:4px 9px;border:1px solid var(--mobile-control-line);border-radius:8px;background:var(--bg-1);color:var(--ink);font:600 12px/1.3 var(--font-ui);vertical-align:middle;white-space:nowrap;cursor:pointer;}
+.nchat [data-mobile-save-artifact]:hover {background:var(--bg-2);}
+.nchat [data-mobile-save-artifact]:disabled {color:var(--ink-3);cursor:default;}
+.nchat [data-open-app] {text-decoration-color:var(--ink-3);text-underline-offset:3px;overflow-wrap:anywhere;}
+.nchat .ndelivery:has([data-mobile-delivery-action=saveLibrary]) .ndelivery-heading > [data-mobile-save-artifact] {display:none;}
+.nchat .nmd :not(pre)>code {font-size:.9em;line-height:inherit;}
+.nchat .nmd table {font-size:13px;line-height:1.55;border-radius:8px;}
+.nchat .nmd :is(th,td) {padding:8px 10px;min-width:120px;vertical-align:top;}
+.nchat .nmd th {background:var(--bg-2);color:var(--ink);font-weight:600;white-space:nowrap;}
+/* Scroll wide evidence tables locally instead of fragmenting file names. */
+.nchat .nmd table [data-open-app] {white-space:nowrap;overflow-wrap:normal;word-break:normal;}
+.nchat .ndelivery {margin:12px 0;padding:10px;border:1px solid var(--mobile-control-line);border-radius:14px;background:var(--bg-1);}
+.nchat .ndelivery > header {gap:10px;padding:0;min-height:44px;}
+.nchat .ndelivery-icon {width:36px;height:36px;flex:0 0 36px;border-radius:9px;}
+.nchat .ndelivery-heading b {font-size:14px;line-height:1.4;overflow-wrap:anywhere;}
+.nchat .ndelivery-meta {margin:2px 0 0;gap:4px 8px;font-size:12px;}
+.nchat .ndelivery-files {margin-top:8px;}
+.nchat [data-mobile-delivery-actions] {gap:6px;padding:8px 0 0;}
+.nchat [data-mobile-delivery-action],.nchat [data-mobile-delivery-status] button {min-height:44px;padding:8px 10px;border:1px solid var(--mobile-control-line);border-radius:8px;background:var(--bg-1);color:var(--ink);font-size:13px;font-weight:600;}
+.nchat [data-mobile-delivery-action=preview] {background:var(--ink);color:var(--bg-1);border-color:var(--ink);}
+.nchat [data-mobile-delivery-action=preview]:hover:not(:disabled) {background:var(--ink-2);color:var(--bg-1);}
+.nchat [data-mobile-delivery-action][data-mobile-library-saved=true] {flex:1 0 100%;min-height:28px;padding:4px 0;border:0;background:transparent;text-align:left;font-size:12px;font-weight:400;color:var(--ink-3);opacity:1;cursor:default;}
+.nchat .ndelivery.mobile-delivery {padding:12px;border-radius:14px;box-shadow:none;}
+.nchat .ndelivery.mobile-delivery p {margin:6px 0;font-size:13px;line-height:1.5;}
+.nchat :is([data-mobile-save-artifact],[data-mobile-delivery-action]):focus-visible,.mobile-review-card :is(button,summary,textarea):focus-visible {outline:2px solid var(--accent,var(--ink));outline-offset:2px;}
+/* Mobile-only sizing for embedded plugin forms; desktop sources stay untouched. */
+.pui-layer .pui-dialog {border-radius:16px;}
+.pis-sheet .pis-head {padding:12px;gap:8px;grid-template-columns:32px minmax(0,1fr) auto;}
+.pis-sheet .pis-mark {width:32px;height:32px;border-radius:8px;}
+.pis-sheet .pis-head h2 {font-size:16px;line-height:1.4;overflow-wrap:anywhere;}
+.pis-sheet .pis-head p {font-size:12px;color:var(--ink-3);}
+.pis-sheet .pis-head-actions {flex-wrap:wrap;justify-content:flex-end;max-width:88px;}
+.pis-sheet .pis-head-actions button {width:44px;height:44px;}
+.pis-sheet .pis-form {padding:12px;}
+.pis-sheet .pis-fields {gap:10px;}
+.pis-sheet .pis-section-head {align-items:start;flex-wrap:wrap;gap:4px;margin-bottom:8px;}
+.pis-sheet .pis-section-head>div {flex-wrap:wrap;}
+.pis-sheet .pis-field>span {font-size:13px;color:var(--ink-2);flex-wrap:wrap;}
+.pis-sheet .pis-field :is(input,textarea,select) {min-height:44px;border-color:var(--mobile-control-line,var(--line));border-radius:8px;}
+.pis-sheet .pis-field textarea {min-height:88px;line-height:1.5;}
+.pis-sheet .pis-foot {gap:6px;margin-top:12px;padding:8px 0;}
+.pis-sheet .pis-foot button {min-height:44px;padding:8px 12px;font-size:13px;border-radius:8px;}
+.nchat .nplugin-draft {padding:12px;gap:10px;border-radius:14px;}
+.nchat .nplugin-draft-icon {width:32px;height:32px;flex-shrink:0;}
+.nchat .nplugin-draft-copy {min-width:0;font-size:13px;line-height:1.5;overflow-wrap:anywhere;}
+.nchat .nplugin-draft :is([data-install-plugin-draft],[data-mobile-review-plugin-draft]) {padding:8px 12px;border-radius:8px;font-size:13px;}
+
+/* Match the native shell across every conversation action surface. */
+html[data-accent=neutral]:not([data-theme=dark]) {--bg-0:#fafafa;--bg-1:#fff;--bg-2:#f2f2f2;--bg-3:#eaeaea;--ink:#242424;--ink-2:#5f5f5f;--ink-3:#757575;--line:#e6e6e6;}
+html[data-theme=dark][data-accent=neutral] {--bg-0:#171717;--bg-1:#202020;--bg-2:#2c2c2c;--bg-3:#363636;--ink:#ececec;--ink-2:#ddd;--ink-3:#aaa;--line:#373737;}
+html[data-accent=blue] {--bg-0:#f5f7fb;--bg-1:#fff;--bg-2:#eef2f8;--bg-3:#e5ebf4;--ink:#121316;--ink-2:#292b30;--ink-3:#606369;--line:#dce3ee;--mobile-conversation-canvas:var(--bg-1);}
+html[data-accent] .nchat .nbox.work-composer .wc-send:not(:disabled):not(.stop) {background:var(--accent) padding-box;color:var(--on-accent);}
+html[data-accent] .nchat [data-mobile-delivery-action=preview],
+html[data-accent] .nchat :is(.nask-btn.primary,.nacceptance-result-buttons button.primary,.nchat-rename-save,.nqueue-rework-action,.nmate-card-send,.nannotation-send,.ncollab-picker-submit,.ncollab-dossier-action):not(:disabled),
+html[data-accent] .wes-result-actions .wes-result-primary:not(:disabled),
+html[data-accent] .pis-foot .pis-primary:not(:disabled),
+html[data-accent] .mobile-review-actions button.primary {
+  background:var(--accent);color:var(--on-accent);border-color:var(--accent);
+}
+html[data-accent] .ncollab-picker-row[aria-checked=true] .ncollab-picker-radio {color:var(--on-accent);}
+html[data-accent] .nchat [data-mobile-delivery-action=preview]:hover:not(:disabled) {background:var(--accent);color:var(--on-accent);box-shadow:inset 0 0 0 1px currentColor;}
+.nchat .ndelivery-files ul {padding:0;max-height:240px;scrollbar-width:thin;}
+.nchat .ndelivery-files li {display:flex;align-items:center;gap:8px;border-top:1px solid var(--line);}
+.nchat .ndelivery-files li:first-child {border-top:0;}
+.nchat .ndelivery-files li > [data-open-app] {flex:1;min-width:0;width:auto;padding:8px 0;align-items:center;font-size:13px;line-height:1.5;}
+.nchat .ndelivery-files li > [data-mobile-save-artifact] {flex:0 0 auto;width:auto;min-width:44px;padding:6px 8px;margin:0;border:0;background:transparent;color:var(--accent);font-size:12px;}
+.nchat .ndelivery-files li small {font-size:11px;white-space:nowrap;}
+.nchat .ndelivery-heading:has(> [data-mobile-save-artifact]) {display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:8px;align-items:center;}
+.nchat .ndelivery-heading > .ndelivery-meta {grid-column:1/-1;}
+.nchat .ndelivery-heading > [data-mobile-save-artifact] {width:auto;min-width:44px;margin:0;padding:6px 8px;border:0;background:transparent;color:var(--accent);font-size:12px;}
+.nchat [data-mobile-delivery-actions] {display:flex;flex-wrap:wrap;gap:6px;border-top:1px solid var(--line);margin-top:8px;}
+.nchat [data-mobile-delivery-actions] button {flex:1 1 auto;min-width:0;font-weight:500;font-size:12px;padding:8px;}
+.mobile-review-card {padding:16px;}
+.mobile-review-card ul {margin:0 0 12px;padding-left:20px;}
+.mobile-review-card li {padding:3px 0;font-size:13px;line-height:1.65;}
+.mobile-review-card label {font-size:13px;color:var(--ink-2);}
+.mobile-review-card textarea {min-height:80px;line-height:1.6;resize:none;}
+.mobile-review-upload {padding:0 10px;margin:8px 0 2px;border:1px solid var(--line);border-radius:8px;text-decoration:none;font-weight:500;}
+.mobile-review-upload + small {display:block;margin-bottom:12px;line-height:1.5;}
+.mobile-review-actions {padding-top:12px;border-top:1px solid var(--line);}
+.mobile-review-actions button {font-weight:500;}
+
+/* Mobile conversation canvas: keep input and popup color tokens unchanged. */
+html[data-accent=neutral] {--mobile-conversation-canvas:#fff;}
+html[data-theme=dark][data-accent=neutral] {--mobile-conversation-canvas:#202020;}
+html:is([data-accent=neutral],[data-accent=blue]),
+html:is([data-accent=neutral],[data-accent=blue]) body,
+html:is([data-accent=neutral],[data-accent=blue]) #cpChat > .nchat,
+html:is([data-accent=neutral],[data-accent=blue]) #cpChat .nchat-main,
+html:is([data-accent=neutral],[data-accent=blue]) #cpChat .nchat-content-area,
+html:is([data-accent=neutral],[data-accent=blue]) #cpChat .nchat-foot,
+html:is([data-accent=neutral],[data-accent=blue]) #conversationBoot {
+  background-color:var(--mobile-conversation-canvas);
+}
+
+/* Refine only the neutral new-conversation greeting, preserving state and input styles. */
+html[data-accent=neutral]:not([data-conversation-restoring=loading]):not([data-conversation-restoring=retrying]) .nchat .nchat-scroll:has(#nchatList:empty)::before {
+  font-size:24px;
+  line-height:1.4;
+  letter-spacing:-.3px;
+}
+html[data-accent=neutral]:not([data-conversation-restoring=loading]):not([data-conversation-restoring=retrying]) .nchat .nchat-scroll:has(#nchatList:empty)::after {
+  margin-top:10px;
+}
+.nchat #nchatMorePop[data-mobile-plugin-list] > :not(.wc-more-section) { display:none; }
+
+html[data-show-brand-mark=true]:not([data-conversation-restoring=loading]):not([data-conversation-restoring=retrying]) .nchat .nchat-scroll:has(#nchatList:empty)::before {
+  background: url("brand-box.png") center top / 54px 54px no-repeat;
+  padding-top:66px;
+  font-size:clamp(20px,5.5vw,23px);
+  line-height:1.4;
+  letter-spacing:-.3px;
+}
+@media (max-height:360px) {
+  html[data-show-brand-mark=true]:not([data-conversation-restoring=loading]):not([data-conversation-restoring=retrying]) .nchat .nchat-scroll:has(#nchatList:empty)::before {background:none;padding-top:0;}
+}

@@ -5,73 +5,15 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const artifactTitle = require('./artifact-title');
+const namedFiles = require('../../core/named-deliverables');
 
 const SCHEMA_VERSION = 1;
 const MAX_ITEMS = 500;
 const MANIFEST_RELATIVE = '.soduwork/delivery.json';
-const KINDS = Object.freeze({
-  '.docx': 'document',
-  '.doc': 'document',
-  '.odt': 'document',
-  '.pptx': 'presentation',
-  '.ppt': 'presentation',
-  '.odp': 'presentation',
-  '.xlsx': 'spreadsheet',
-  '.xls': 'spreadsheet',
-  '.ods': 'spreadsheet',
-  '.csv': 'spreadsheet',
-  '.pdf': 'pdf',
-  '.html': 'website',
-  '.htm': 'website',
-  '.png': 'image',
-  '.jpg': 'image',
-  '.jpeg': 'image',
-  '.webp': 'image',
-  '.gif': 'image',
-  '.svg': 'image',
-  '.mp4': 'video',
-  '.webm': 'video',
-  '.mov': 'video',
-  '.m4v': 'video',
-  '.ogv': 'video',
-  '.zip': 'archive',
-  '.skill': 'archive',
-  '.7z': 'archive',
-  '.tar': 'archive',
-  '.gz': 'archive',
-  '.md': 'document',
-  '.markdown': 'document',
-  '.txt': 'document',
-  '.json': 'file',
-});
+const { kindOf, isProcess, namesFile } = namedFiles;
 const DIRECT = new Set([
   'document', 'presentation', 'spreadsheet', 'pdf', 'video', 'archive',
 ]);
-const PROCESS_DIRS = new Set([
-  'src', 'source', 'test', 'tests', 'spec', 'specs', 'coverage',
-  'node_modules', '.git', '.pi', '.soduwork', 'log', 'logs', 'tmp', 'temp',
-]);
-const PROCESS_FILES = new Set([
-  'package.json', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock',
-  'bun.lockb', 'pyproject.toml', 'requirements.txt', 'code-review.json',
-  'delivery-review.json', 'workflow-decision.json',
-  'readme.md', 'readme.txt', 'changelog.md', 'license.txt', 'agents.md', 'contributing.md',
-]);
-const PROCESS_PREFIXES = [
-  'tsconfig', 'vite.config', 'webpack.config', 'eslint.config',
-  'test-result', 'coverage',
-];
-const PROCESS_WORDS = [
-  'test', 'spec', 'fixture', 'mock', 'cache', 'debug', 'trace', 'log',
-  'screenshot', 'screen-shot', 'command-output', 'terminal-output',
-  'browser-output', 'tool-output', '\u4e34\u65f6', '\u8349\u7a3f',
-  '\u622a\u56fe',
-];
-// A deliverable title can legitimately name a test plan or a testing tool.
-// Treat Chinese testing terms as process evidence only when
-// it names a report/result, matching the server-side delivery classifier.
-const PROCESS_PHRASES = ['\u6d4b\u8bd5\u62a5\u544a', '\u6d4b\u8bd5\u7ed3\u679c',
-  '\u6d4b\u8bd5\u8bc1\u636e', '\u9a8c\u6536\u62a5\u544a', '\u9a8c\u6536\u8bc1\u636e'];
 const FINAL_WORDS = [
   'final', 'result', 'report', 'summary', 'deliverable', 'output',
   'proposal', 'presentation', 'prototype', '\u6210\u679c', '\u7ed3\u679c',
@@ -83,8 +25,6 @@ const clean = (value, limit) =>
   String(value == null ? '' : value).trim().slice(0, limit);
 const relative = (value) =>
   String(value || '').replace(/\\/g, '/').replace(/^\/+/, '');
-const kindOf = (value) =>
-  KINDS[path.extname(String(value || '')).toLowerCase()] || '';
 const previewOf = (kind) =>
   ['website', 'pdf', 'image', 'video'].includes(kind);
 
@@ -108,20 +48,6 @@ function inside(root, target) {
 function hasWord(value, words) {
   const text = String(value || '').toLowerCase();
   return words.some((word) => text.includes(word));
-}
-
-function isProcessName(value) {
-  const text = String(value || '').toLowerCase();
-  if (PROCESS_PHRASES.some((phrase) => text.includes(phrase))) return true;
-  return PROCESS_WORDS.some((word) => {
-    // Keep short ASCII markers boundary-aware so names like “latest.md” do
-    // not become process evidence merely because they contain “test”.
-    if (/^[a-z0-9-]+$/.test(word)) {
-      const escaped = word.replace(/[.*+?^${}()|[\\]\\]/g, '\\$&');
-      return new RegExp('(^|[^a-z0-9])' + escaped + '([^a-z0-9]|$)', 'i').test(text);
-    }
-    return text.includes(word);
-  });
 }
 
 function publicFile(file, spec, cwd) {
@@ -218,6 +144,7 @@ function fromManifest(cwd, files, manifest) {
       );
       return;
     }
+    if (require('./screenshot-evidence').isReserved(rel)) return;
     let file = byRel.get(rel);
     if (!file) {
       try {
@@ -249,34 +176,6 @@ function fromManifest(cwd, files, manifest) {
   };
 }
 
-function isProcessDirectory(file) {
-  return relative(file.relative || file.name)
-    .toLowerCase()
-    .split('/')
-    .slice(0, -1)
-    .some((part) => PROCESS_DIRS.has(part));
-}
-
-function isProcess(file) {
-  const rel = relative(file.relative || file.name);
-  const name = path.basename(rel).toLowerCase();
-  const stem = name.replace(/\.[^.]+$/, '');
-  const configured = PROCESS_FILES.has(name) ||
-    PROCESS_PREFIXES.some((prefix) => {
-      return stem === prefix || stem.startsWith(prefix + '.');
-    });
-  // Browser verification commonly uses numbered shots. Classify them here,
-  // once, so the artifact index and every runtime's UI receive the same flag.
-  // A delivery manifest can still explicitly declare a requested screenshot.
-  const verificationShot = kindOf(name) === 'image' &&
-    /^(?:verify|verification)[-_.](?:(?:shot|frame)(?:[-_.]?\d+)?|top|bottom|desktop|mobile|after[-_]click)$/i.test(stem);
-  const jsonProcess = path.extname(name) === '.json' && (
-    name.startsWith('.') || name === 'npm-shrinkwrap.json' ||
-    /(?:^|[-_.])(?:config|settings|lock|credentials?|secrets?|auth|tokens?|service[-_]account)(?:[-_.]|$)/i.test(stem) ||
-    rel.split('/').slice(0, -1).some(part => part.startsWith('.') || /^(?:cache|config|configs|settings)$/i.test(part))
-  );
-  return isProcessDirectory(file) || configured || verificationShot || jsonProcess || isProcessName(stem);
-}
 
 function websiteRank(file) {
   const rel = relative(file.relative);
@@ -373,43 +272,321 @@ function classify(cwd, files) {
   return result;
 }
 
+const replyKind = name => kindOf(name) || (namedFiles.generic(name) ? 'file' : '');
+
+function replyReferences(cwd, answer, files = []) {
+  const linked = new Set(), previews = new Set(), named = new Set();
+  if (!cwd || !answer || answer.length > 256 * 1024) return { linked, previews, named };
+  const markdown = require('../../core/markdown');
+  const hidden = new WeakSet(), prose = [];
+  markdown.walkTokens(markdown.lexer(answer), token => {
+    if (hidden.has(token)) return;
+    if (['image', 'link', 'blockquote', 'del'].includes(token.type) && token.tokens)
+      markdown.walkTokens(token.tokens, child => hidden.add(child));
+    if (token.type === 'text' && !token.tokens && !token.inRawBlock) prose.push(token.text);
+    if (token.type === 'codespan') {
+      const name = token.text;
+      if (!/[\r\n]/.test(name) && !/^(?:[a-z][a-z0-9+.-]*:\/\/|[/\\]{2})/i.test(name) &&
+          !name.split(/[\\/]/).includes('..')) {
+        const target = path.resolve(cwd, name);
+        if (inside(cwd, target) && replyKind(path.relative(cwd, target))) named.add(target);
+      }
+      return;
+    }
+    if (!['image', 'link'].includes(token.type) || !token.href) return;
+    let href = token.href;
+    try { href = decodeURIComponent(href); }
+    catch (_) {
+      // A literal malformed percent sequence can still name an observed local file.
+      const literal = path.resolve(cwd, href);
+      if (!files.some(file => file.path === literal)) return;
+    }
+    if (/^(?:[a-z][a-z0-9+.-]*:|[/\\]{2}|#)/i.test(href) || href.split(/[/\\]/).includes('..')) return;
+    const target = path.resolve(cwd, href);
+    if (!inside(cwd, target) || !replyKind(path.relative(cwd, target))) return;
+    if (token.type === 'link') linked.add(target);
+    if (/\.(?:png|jpe?g|webp|gif)$/i.test(target) && /截图|screen[ -]?(?:shot|capture)/i.test(token.text || '')) previews.add(target);
+  });
+  const visible = prose.join('\n');
+  for (const file of files) {
+    if (file.path && file.relative && replyKind(file.relative) && (namesFile(visible, file.relative) ||
+        namesFile(visible, './' + file.relative) || namesFile(visible, file.path))) named.add(path.resolve(file.path));
+  }
+  return { linked, previews, named };
+}
+
+function currentJournal(cwd, snapshot, scanned) {
+  const journal = scanned.fileChanges;
+  if (!journal?.turnId || journal.truncated || !Array.isArray(journal.files) ||
+      !require('./file-change-journal').matchesRoot(cwd, journal.cwd)) return null;
+  const userIndex = snapshot?.messages?.findLastIndex(row => row.role === 'user');
+  const user = snapshot?.messages?.[userIndex];
+  if (!user) return null;
+  const index = snapshot.history?.messageIndices?.[userIndex] ?? (snapshot.history?.messageStart || 0) + userIndex;
+  if (Number.isSafeInteger(journal.userMessageIndex) && journal.userMessageIndex !== index) return null;
+  const start = Math.max(scanned.turnSince || 0, require('./message-time').epoch(user.sentAt));
+  if ((user.submissionId ? user.submissionId !== journal.turnId : !start && journal.userMessageIndex !== index) ||
+      !Number.isFinite(journal.capturedAt) || journal.capturedAt < start) return null;
+  return journal;
+}
+
+// A replaced pre-session file is never part of a workspace listing. Only the
+// originating scan and turn may use its path to reject a named delivery.
+const omittedReplacements = new WeakMap();
+function rememberReplaced(files, journal, replaced) {
+  omittedReplacements.set(files, { journal, replaced });
+}
+function replyFiles(cwd, snapshot, scanned) {
+  const files = scanned?.files || [];
+  const omitted = omittedReplacements.get(files);
+  return omitted && currentJournal(cwd, snapshot, scanned) === omitted.journal
+    ? files.concat(omitted.replaced) : files;
+}
+
+function journalReceipts(cwd, snapshot, scanned, candidates) {
+  const matches = new Map();
+  const journal = candidates?.size && currentJournal(cwd, snapshot, scanned);
+  if (!journal) return matches;
+  const receipts = new Map(journal.files.filter(row =>
+    ['created', 'modified', 'renamed'].includes(row.action) && row.after?.exists &&
+    row.path === row.after.path && /^[a-f0-9]{64}$/.test(row.after.hash)).map(row => [row.path, row.after]));
+  const hasPage = scanned.files.some(file => receipts.has(file.relative) && kindOf(file.relative) === 'website');
+  for (const file of scanned.files) {
+    if (hasPage && namedFiles.siteAsset(file.relative)) continue;
+    const after = receipts.get(file.relative);
+    if (after && file.path && candidates.has(path.resolve(file.path)) && after.size === file.size &&
+        Math.round(after.mtimeMs) === file.at) matches.set(path.resolve(file.path), after.hash);
+  }
+  return matches;
+}
+
+// Only a simple list from an earlier turn can yield to a newly verified output.
+function simpleManifest(manifest) {
+  return Boolean(manifest && !manifest.invalid && manifest.presentation !== 'summary' &&
+    !manifest.runtime && !manifest.processFiles?.length && Array.isArray(manifest.deliverables) &&
+    manifest.deliverables.every(item => item && !item.files?.length && !item.replaces?.length &&
+      item.primary !== false && !item.role));
+}
+
+// Group only interchangeable representations with the exact same relative
+// stem. A document and a diagram with the same title are independent outputs.
+function defaultExportPath(file) {
+  const rel = file.relative;
+  const ext = path.posix.extname(rel);
+  const kind = kindOf(rel);
+  const suffix = kind === 'image' ? '.png' : ['document', 'pdf'].includes(kind) ? '.md' : '';
+  return suffix ? rel.slice(0, -ext.length) + suffix : '';
+}
+
+// Verification directories and reports found only by scanning should stay
+// secondary to the final file. A user can still ask for them by name or use.
+function verificationCompanion(file, request) {
+  const name = file.relative;
+  const stem = path.posix.parse(name).name;
+  if (request.includes(name)) return false;
+  if (['document', 'pdf', 'image'].includes(kindOf(name)) && /(?:^|\/)(?:previews?|预览)\//i.test(name))
+    return !/(?:预览|截图|效果图|preview|screenshot)/i.test(request);
+  if (/^(?:verif(?:y|ication)[-_. ]report|验证报告|验收报告)$/i.test(stem))
+    return !/(?:(?:验证|验收|核验)报告|(?:verification|validation|audit)[ -]report)/i.test(request);
+  if (/^(?:delivery[-_ ]notes?|交付说明)(?:$|[-_ 与和及、])/i.test(stem))
+    return !/(?:交付说明|验收对照|delivery notes?|handoff)/i.test(request);
+  return false;
+}
+
+function exportFormats(text) {
+  const { positive: request, excluded } = require('./delivery-selection').formatExclusions(text);
+  const keep = /(?:各一份|(?:所有|多种|各种|全部|两种)格式|(?:保留|交付|生成|提供|输出)(?:原来(?:的)?|原有(?:的)?|原始|所有|全部|不同|多个|两个|两种)?(?:格式|版本|原版|旧版|原件|源文件)|\b(?:(?:both|all|every|multiple) (?:formats?|versions?)|(?:keep|retain) (?:the )?(?:(?:original|source|both) (?:files?|formats?|versions?)|(?:original|both)(?=\s*(?:$|[.,;!?]))))\b)/i.test(request);
+  // An input and a single explicit output clause describe a conversion. Do
+  // not mistake the input extension for an additional requested export.
+  const negated = /(?:不要|不用|无需|不(?:输出|导出|转换)|禁止|避免|\b(?:not|never|without|except)\b|n't)/i.test(request);
+  const direct = request.match(/^\s*(?:请\s*)?(?:改[成为]|换[成为]|只要|仅需|只(?:输出|交付)|[a-z0-9]+\s*转(?:换)?(?:为|成)?|(?:please )?(?:change (?:it )?to|only (?:deliver |output )?))\s*(\w+)\s*(?:格式|文件|文档|format|file)?[。.!！]?\s*$/i);
+  const conversion = !keep && !negated && (direct ||
+    /(?:读取|参考|根据|使用|转换|\b(?:read|use|convert)\b)/i.test(request) &&
+      request.match(/(?:输出(?:为)?|导出为|转换?[成为]|\boutput(?: as)? |\b(?:to|as) )\s*(\w+)\s*(?:格式|文件|文档|format|file)?[。.!！]?\s*$/i));
+  const supported = /\b(?:markdown|md|pdf|docx?|word|odt|txt|png|svg|jpe?g|webp|gif)\b/g;
+  const target = conversion && conversion[1].toLowerCase().match(supported);
+  const formats = new Set(target || request.toLowerCase().match(supported));
+  if (formats.has('word')) formats.add('docx');
+  if (formats.has('markdown')) formats.add('md');
+  if (formats.has('jpeg')) formats.add('jpg');
+  if (formats.has('jpg')) formats.add('jpeg');
+  const unspecified = request && !formats.size && !keep &&
+    !/(?:格式|模板|矢量|动图|可编辑|フォーマット|形式|형식|포맷|\b(?:formats?|template|animated|editable|vector)\b)/i.test(request);
+  return { formats, keep, conversion: Boolean(target), unspecified, excluded };
+}
+
+// Consult only an earlier delivery of this exact path. An old request for
+// two formats must not change the default for a different product later.
+function retainedExports(snapshot, cwd, items, candidates) {
+  const retained = new Set();
+  if (!candidates.length) return retained;
+  const selection = require('./delivery-selection');
+  const messages = snapshot?.messages || [];
+  const decided = new Set();
+  let answer;
+  for (let i = messages.findLastIndex(row => row.role === 'user') - 1; i >= 0; i--) {
+    const row = messages[i];
+    if (row.role === 'assistant') answer ||= row;
+    if (row.role !== 'user' || !answer) continue;
+    const previous = selection.turn({messages:[row, answer]});
+    answer = null;
+    const { formats, keep, excluded } = exportFormats(previous.request);
+    if ((!formats.size && !keep && !excluded.size) || !previous.answer) continue;
+    const refs = replyReferences(cwd, previous.answer, items);
+    const groups = new Set(items.filter(file => refs.linked.has(file.path) || refs.named.has(file.path))
+      .map(defaultExportPath));
+    for (const file of candidates) {
+      if (decided.has(file.relative) || !groups.has(defaultExportPath(file))) continue;
+      const ext = path.extname(file.relative).slice(1).toLowerCase();
+      if (!formats.size && !keep && !excluded.has(ext)) continue;
+      decided.add(file.relative);
+      if (!excluded.has(ext) && (formats.has(ext) || keep && !formats.size))
+        retained.add(file.relative);
+    }
+    if (decided.size === candidates.length) break;
+  }
+  return retained;
+}
+
+function selectExports(cwd, snapshot, request, items, selected, policy) {
+  const { formats, keep: keepVariants, conversion, unspecified, excluded } = policy;
+  const refused = file => excluded.has(path.extname(file.relative).slice(1).toLowerCase());
+  const nominatedDefaults = new Set(items.filter(file => selected.has(file.relative) && !refused(file) &&
+    /\.(?:png|md)$/i.test(file.relative)).map(defaultExportPath));
+  const alternate = file => !/\.(?:png|md)$/i.test(file.relative) && nominatedDefaults.has(defaultExportPath(file));
+  const retained = unspecified ? retainedExports(snapshot, cwd, items, items.filter(alternate)) : new Set();
+  const requested = file => formats.has(path.extname(file.relative).slice(1).toLowerCase());
+  const conversions = new Set(conversion ? items.filter(requested).map(defaultExportPath).filter(Boolean) : []);
+  const redundant = file => {
+    if (refused(file)) return true;
+    if (conversions.has(defaultExportPath(file))) return !requested(file);
+    if (!alternate(file) || retained.has(file.relative)) return false;
+    if (selected.has(file.relative)) return Boolean(unspecified);
+    return !requested(file) && !(keepVariants && !formats.size);
+  };
+  const removed = items.filter(redundant);
+  if (!removed.length) return items;
+  const remaining = items.filter(file => !removed.includes(file));
+  if (!remaining.some(file => !verificationCompanion(file, request))) return remaining;
+  const directories = [...new Set(removed.map(file => path.posix.dirname(file.relative)))];
+  const companion = file => verificationCompanion(file, request) && directories.some(dir => {
+    const rel = path.posix.relative(dir, file.relative);
+    return !rel.includes('/') || /^(?:previews?|预览)\//i.test(rel);
+  });
+  return remaining.filter(file => !companion(file));
+}
+
+// With no named result, narrow only existing inference backed by this turn's
+// complete journal. A filename match alone must never introduce a new root.
+function inferredExports(cwd, snapshot, scanned, request, policy, excluded) {
+  const delivery = scanned.delivery;
+  if (!policy.unspecified || scanned.truncated || delivery?.source !== 'inferred' ||
+      !scanned.fileChanges || delivery.warnings?.length || !delivery.items?.length) return scanned;
+  const receipts = journalReceipts(cwd, snapshot, scanned, new Set(delivery.items.map(file => file.path)));
+  const verified = delivery.items.filter(file => receipts.has(file.path) && !excluded?.has(file.path));
+  const chosen = selectExports(cwd, snapshot, request, verified, new Set(verified.map(file => file.relative)), policy);
+  if (chosen.length === verified.length) return scanned;
+  const removed = new Set(verified.filter(file => !chosen.includes(file)));
+  const items = delivery.items.filter(file => !removed.has(file));
+  return { ...scanned, delivery: { ...delivery, items, omittedCount: scanned.files.length - items.length } };
+}
+
+// A final reply can nominate an output already observed during this turn.
+// A link alone never grants access to a file or satisfies execution checks.
+function fromReply(cwd, snapshot, scanned, references, referenceFiles = replyFiles(cwd, snapshot, scanned)) {
+  if (!cwd || !referenceFiles.length) return scanned;
+  const existing = scanned.delivery?.source === 'manifest';
+  if (existing && (!scanned.turnSince || scanned.delivery.presentation === 'summary' || scanned.delivery.warnings?.length))
+    return scanned;
+  const selection = require('./delivery-selection');
+  const { request, answer } = selection.turn(snapshot || {});
+  if (!answer) return scanned;
+  if (answer.length > 256 * 1024) return scanned;
+  const { linked, previews, named } = references || replyReferences(cwd, answer, referenceFiles);
+  // Prose and code can name an output alongside links. A complete journal
+  // ties these weaker declarations to the bytes produced in this exact turn.
+  // Filesystems may retain a timestamp before the turn. An explicit link can
+  // recover that specific file under the same byte receipt as a named output.
+  const candidates = new Set([...named, ...linked]);
+  const rejectedReference = referenceFiles.some(file => file.unverifiedTurnReceipt && file.path &&
+    candidates.has(path.resolve(file.path)));
+  const literal = journalReceipts(cwd, snapshot, scanned, candidates);
+  const policy = exportFormats(request);
+  if (!linked.size && !literal.size && !rejectedReference) return named.size || previews.size
+    ? scanned : inferredExports(cwd, snapshot, scanned, request, policy, references?.excluded);
+  if (existing) {
+    // An explicitly updated manifest and policies for grouped, withdrawn or
+    // networked outputs remain authoritative. A stale simple list from an
+    // older producer should not mask this turn's newly verified deliverable.
+    try {
+      const file = path.join(cwd, MANIFEST_RELATIVE);
+      require('../plugin-resources').assertNoLinks(cwd, file);
+      if (fs.statSync(file).mtimeMs >= scanned.turnSince) return scanned;
+      if (!simpleManifest(readManifest(cwd))) return scanned;
+    } catch (_) { return scanned; }
+  }
+  const { portablePath, excludedName } = require('./portable-workspace');
+  const { assertNoLinks } = require('../plugin-resources');
+  const items = [], requestCaptures = selection.requestsCaptures(request);
+  let acceptedName = false;
+  for (const file of scanned.files) {
+    if (!file.path || !file.relative || file.processEvidence || file.role === 'supporting' || selection.processRoles.has(file.role)) continue;
+    const targetPath = path.resolve(file.path), kind = replyKind(file.relative);
+    const strongLink = linked.has(targetPath) && file.changedInTurn && Boolean(kindOf(file.relative)) &&
+      (!scanned.turnSince || file.at >= scanned.turnSince);
+    const fromLiteral = !strongLink && literal.has(targetPath);
+    if (!strongLink && !fromLiteral && !(file.journalConflict && candidates.has(targetPath))) continue;
+    if (!kind || (!requestCaptures && previews.has(targetPath)) ||
+        (isProcess(file) && (fromLiteral || file.journalConflict || !requestCaptures || kind !== 'image'))) continue;
+    if (file.journalConflict) throw Error('本轮成果内容已经变化，请刷新后重新交付');
+    try {
+      portablePath(file.relative);
+      if (file.relative.split('/').some(part => part.startsWith('.') || excludedName(part))) continue;
+      const realpath = fs.realpathSync.native || fs.realpathSync;
+      const root = realpath(cwd), target = path.join(root, file.relative);
+      assertNoLinks(root, target);
+      const stat = fs.lstatSync(target);
+      if (!stat.isFile() || stat.nlink !== 1 || realpath(file.path) !== target ||
+          stat.size !== file.size || Math.round(stat.mtimeMs) !== file.at) continue;
+      if (fromLiteral) {
+        const bound = require('./file-change-journal').DEFAULTS.maxHashBytes;
+        const receipt = require('./metadata-snapshot.cjs').digest(root, target, bound);
+        if (receipt.revision !== literal.get(targetPath) || receipt.stat.nlink !== 1n) continue;
+        if (named.has(targetPath) || !kindOf(file.relative)) acceptedName = true;
+      }
+      items.push(publicFile(fromLiteral ? { ...file, changedInTurn: true } : file, { primary: true }, cwd));
+      linked.delete(targetPath);
+    } catch (_) { /* A stale or non-portable link is not an output receipt. */ }
+  }
+  // When every named receipt fails verification, keep the delivery empty.
+  // Inferring again here could present an unrelated older file as this turn's result.
+  if (!items.length && (existing || !rejectedReference)) return scanned;
+  if (existing) {
+    const declared = new Set(scanned.delivery.items.map(file => file.relative));
+    if (items.every(file => declared.has(file.relative))) return scanned;
+  }
+  const selected = new Set(items.map(file => file.relative));
+  if (acceptedName) {
+    const changed = new Set(scanned.fileChanges.files.filter(row => row.after?.exists).map(row => row.path));
+    for (const file of scanned.delivery?.items || []) {
+      if (!changed.has(file.relative) || file.primary === false || file.processEvidence || isProcess(file) ||
+          selected.has(file.relative) || candidates.has(path.resolve(file.path)) || verificationCompanion(file, request)) continue;
+      items.push(file);
+    }
+  }
+  const deliverables = selectExports(cwd, snapshot, request, items, selected, policy);
+  return { ...scanned, delivery: { schemaVersion: 1, source: 'conversation', presentation: 'artifacts',
+    items: deliverables, warnings: linked.size || rejectedReference ? ['部分交付链接未匹配本轮工作区文件，请核对后重新交付'] : [],
+    workspaceFileCount: scanned.files.length, omittedCount: scanned.files.length - deliverables.length } };
+}
+
 function instructions() {
   return [
-    '[SoduWork \u4ea4\u4ed8\u6e05\u5355\u534f\u8bae]',
-    '先依据本次需求判断是否需要交付文件：说明、问答或代码变更不强制生成文件；明确要求网页、文档等成品时必须交付可实际使用的成果。最终交付、必需依赖和过程验证材料分开登记，不能用截图或测试报告代替用户要求的成品。',
-    '工程开发、修复或代码审查以变更总结、验证结果和已有提交链接收尾，不要把源码、README 或专门生成的总结文档做成成果卡。此类任务将清单写为 {"schemaVersion":1,"presentation":"summary","summary":"变更摘要","deliverables":[]}；用户明确要求可下载文件或网页成品时才登记成果。',
-    '单个文件直接交付原文件；多个文件组成一个保留结构的 ZIP。单 HTML 使用本地 HTTP 预览；需要服务的网页必须启动并验证实际运行 URL，右侧优先打开该 URL，不要用静态入口代替运行中的应用。',
-    '同一成果的附属文件可在该 deliverable 的 files 数组中列出工作区相对文件路径，保留目录结构。只列最终运行所需文件，不包含输入材料、密钥、缓存、依赖目录和中间过程文件。多文件成果以一个交付包呈现。',
-    '清单描述当前完整交付版本，不能不断追加会话中所有生成文件。修改或转换格式时更新对应条目，并用 replaces 数组记录被替代的旧相对路径；旧文件保留作历史，不再列为当前交付。用户明确要求保留两种格式时才同时列出。最终回复链接到当前成品。',
-    '浏览器验证截图、测试报告、生成脚本放在 .soduwork/evidence 等过程目录，不列入 deliverables 或 files；已有过程文件可在 processFiles 数组中登记相对路径。网页只列入口与实际使用的资源。只有用户明确要求交付截图时才把截图作为独立成果，不能自行把验证图当成最终成品。',
-    '网站如果依赖后端同源接口，在 runtime 中设置 networkPolicy:"online"，并用 externalDependencies 明确列出接口路径（如 ["/api/v1"]）。必须实际启动服务并验证接口；不要把接口伪造成静态文件。CSS、JS、图片和 Worker 仍须完整打包。',
-    [
-      '\u6e90\u7801\u3001\u4f9d\u8d56\u3001\u914d\u7f6e\u3001\u65e5\u5fd7\u3001\u6d4b\u8bd5\u3001',
-      '\u5ba1\u67e5 JSON \u548c\u622a\u56fe\u5c5e\u4e8e\u8fc7\u7a0b\u8bc1\u636e\uff0c',
-      '\u4e0d\u662f\u9ed8\u8ba4\u4ea4\u4ed8\u7269\u3002',
-    ].join(''),
-    [
-      '\u5b8c\u6210\u5e76\u9a8c\u8bc1\u540e\u521b\u5efa .soduwork/delivery.json\uff0c',
-      '\u53ea\u767b\u8bb0\u7528\u6237\u53ef\u76f4\u63a5\u6d88\u8d39\u7684\u6700\u7ec8\u6210\u679c\u3002',
-    ].join(''),
-    [
-      '\u683c\u5f0f\uff1a{"schemaVersion":1,"summary":"\u4ea4\u4ed8\u6458\u8981",',
-      '"deliverables":[{"path":"\u76f8\u5bf9\u8def\u5f84",',
-      '"kind":"document|presentation|spreadsheet|pdf|website|image|video|archive|file",',
-      '"title":"\u540d\u79f0","summary":"\u8bf4\u660e","primary":true}]}\u3002',
-    ].join(''),
-    [
-      '\u6587\u6863\u3001PPT\u3001\u8868\u683c\u548c PDF \u767b\u8bb0\u6700\u7ec8\u6587\u4ef6\uff1b',
-      '\u7f51\u7ad9\u53ea\u767b\u8bb0\u53ef\u6253\u5f00\u7684\u5165\u53e3 HTML\uff0c',
-      '\u4f18\u5148\u6784\u5efa\u4ea7\u7269 index.html\uff0c',
-      'CSS、JS、图片等运行依赖放入该入口的 files 清单，不登记为独立成果，也不能因其是源码而从交付包中遗漏。',
-    ].join(''),
-    [
-      '\u666e\u901a\u95ee\u7b54\u6ca1\u6709\u6700\u7ec8\u6587\u4ef6\u65f6',
-      '\u4e0d\u8981\u521b\u5efa\u6e05\u5355\uff1b',
-      '\u6e05\u5355\u662f\u8fd0\u884c\u65f6\u4ea4\u4ed8\u4e8b\u5b9e\uff0c',
-      '\u4e0d\u8981\u5728\u7528\u6237\u56de\u590d\u4e2d\u89e3\u91ca\u5b83\u3002',
-    ].join(''),
+    '[SoduWork 交付清单协议]',
+    '说明、问答、开发和审查以答复、实际改动及验证结果收尾。需要交付文件时，在最终答复中用 Markdown 链接逐一指向本轮完成的成品，例如 [打开网页](dist/index.html)。',
+    '使用工作区相对路径。多个文件组成一个交付包时，保留真实依赖结构并链接入口；独立成品分别给出链接。涉及服务时必须实际启动、验证接口并给出实际运行地址。',
+    '不要在用户工程中创建会话清单或进度文件。验证结果保留在工具回执和答复中；只有用户需要截图等文件时才保存到交付位置。',
+    '已存在的工程交付清单仍可读取，保留用户定义的文件、替代关系、网络依赖与导出规则。',
   ].join('\n');
 }
 
@@ -420,10 +597,15 @@ module.exports = {
   infer,
   readManifest,
   readTurnManifest,
+  simpleManifest,
   instructions,
+  fromReply,
+  replyReferences,
+  replyFiles,
+  rememberReplaced,
   _inside: inside,
   _isProcess: isProcess,
-  _isProcessDirectory: isProcessDirectory,
+  _isProcessDirectory: file => namedFiles.inProcessDirectory(relative(file.relative || file.name)),
   _kindOf: kindOf,
   _artifactId: artifactId,
 };

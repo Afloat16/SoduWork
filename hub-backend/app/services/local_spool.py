@@ -85,7 +85,7 @@ class _Reader:
         except OSError:
             self.offset = 0
         self.handle.seek(self.offset)
-        self.buffer = b''
+        self.fragments: list[bytes] = []
         self.buffer_start = self.offset
         self.stream = stream
         self.callback = callback
@@ -94,19 +94,27 @@ class _Reader:
         moved = False
         chunk = self.handle.read(64 * 1024)
         if chunk:
-            self.buffer += chunk
             moved = True
+        start = 0
         while True:
-            pos = self.buffer.find(b'\n')
+            pos = chunk.find(b'\n', start)
             if pos < 0:
+                if start < len(chunk):
+                    self.fragments.append(chunk[start:])
                 break
-            raw = self.buffer[:pos + 1]
-            self.buffer = self.buffer[pos + 1:]
+            part = chunk[start:pos + 1]
+            if self.fragments:
+                self.fragments.append(part)
+                raw = b''.join(self.fragments)
+                self.fragments.clear()
+            else:
+                raw = part
+            start = pos + 1
             self.buffer_start += len(raw)
             self.callback(self.stream, raw.decode('utf-8', 'replace'), self.buffer_start)
-        if final and self.buffer:
-            raw = self.buffer
-            self.buffer = b''
+        if final and self.fragments:
+            raw = b''.join(self.fragments)
+            self.fragments.clear()
             self.buffer_start += len(raw)
             self.callback(self.stream, raw.decode('utf-8', 'replace'), self.buffer_start)
             moved = True

@@ -11,6 +11,7 @@ const path = require('path');
 const { fetchWithDeviceAuthRetry } = require('../device-auth-request');
 const { readResponse, TOO_LARGE } = require('../library-binary.cjs');
 const zlib = require('zlib');
+const { StringDecoder } = require('node:string_decoder');
 const frontmatter = require('./skill-frontmatter');
 
 const MAX_BYTES = 30 * 1024 * 1024;
@@ -59,24 +60,49 @@ function _safeRelative(value) {
     text.split('/').every(_safePart);
 }
 
+// Local package names can differ from the directory basename. Inspect at most
+// the old 8,000-character header, then reuse its name only for the same file stamp.
+const localNames = new Map();
 function _skillName(dir) {
+  const file = path.join(String(dir || ''), 'SKILL.md');
+  const fallback = path.basename(String(dir || '')).slice(0, 64);
+  let fd;
+  const stamp = st => [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs].join(':');
   try {
-    const head = fs.readFileSync(path.join(String(dir || ''), 'SKILL.md'), 'utf8').slice(0, 8000);
-    const match = head.match(/^\s*---[\r\n]+([\s\S]*?)[\r\n]+---/);
-    const name = match && match[1].match(/^name\s*:\s*['"]?([^'"\r\n]+)['"]?\s*$/m);
-    return String(name && name[1] || path.basename(String(dir || ''))).trim().slice(0, 64);
-  } catch (error) {
-    return path.basename(String(dir || '')).slice(0, 64);
-  }
+    const version = stamp(fs.statSync(file, { bigint: true }));
+    const old = localNames.get(file);
+    if (old?.version === version) {
+      localNames.delete(file); localNames.set(file, old); return old.name;
+    }
+    fd = fs.openSync(file, 'r');
+    const chunk = Buffer.allocUnsafe(512), decoder = new StringDecoder('utf8');
+    let head = '', match;
+    do {
+      const size = fs.readSync(fd, chunk, 0, chunk.length, null);
+      if (!size) break;
+      head = (head + decoder.write(chunk.subarray(0, size))).slice(0, 8000);
+      match = head.match(/^\s*---[\r\n]+([\s\S]*?)[\r\n]+---/);
+      if (match || (head.trimStart().length >= 3 && !head.trimStart().startsWith('---'))) break;
+    } while (head.length < 8000);
+    const field = match && match[1].match(/^name\s*:\s*['"]?([^'"\r\n]+)['"]?\s*$/m);
+    const name = String(field && field[1] || fallback).trim().slice(0, 64);
+    if (version === stamp(fs.fstatSync(fd, { bigint: true }))) {
+      localNames.delete(file); localNames.set(file, { version, name });
+      if (localNames.size > 256) localNames.delete(localNames.keys().next().value);
+    }
+    return name;
+  } catch { return fallback; }
+  finally { if (fd !== undefined) fs.closeSync(fd); }
 }
 
-function _localMap(dirs) {
+function _localMap(dirs, wanted) {
   const out = new Map();
-  (dirs || []).forEach((dir) => {
+  for (const dir of dirs || []) {
+    if (wanted && out.size >= wanted.size) break;
     const name = _skillName(dir);
-    /* Directory order follows SoduWork's first-wins policy for same-name Skills. */
-    if (name && !out.has(name)) out.set(name, String(dir));
-  });
+    // Preserve first-wins ordering, including aliases from the package header.
+    if (name && (!wanted || wanted.has(name)) && !out.has(name)) out.set(name, String(dir));
+  }
   return out;
 }
 function _entries(data) {
@@ -154,7 +180,7 @@ function _readManifest(dir) {
   } catch (error) { return null; }
 }
 
-function _contracts(dir, manifest, bundleChecksum, app, issues) {
+function _contracts(dir, manifest, bundleChecksum, app, issues, versions) {
   const root = path.join(dir, 'skills');
   const counts = new Map();
   for (const item of manifest.skills || []) {
@@ -163,6 +189,7 @@ function _contracts(dir, manifest, bundleChecksum, app, issues) {
   }
   const contracts = [];
   for (const item of manifest.skills || []) {
+    if (versions && !versions.has(item?.name + '@' + String(item?.version || ''))) continue;
     try {
       const folder = String((item && item.dir) || '');
       const name = item && item.name;
@@ -230,7 +257,7 @@ function install(app, data, expected, tempToken = crypto.randomBytes(5).toString
   return _contracts(target, manifest, digest, app);
 }
 
-function _scan(app) {
+function _scan(app, versions) {
   const out = [];
   const issues = [];
   let names = [];
@@ -240,7 +267,7 @@ function _scan(app) {
     const dir = path.join(_root(app), name);
     const got = _readManifest(dir);
     if (!got || got.ready !== name) return;
-    out.push(..._contracts(dir, got.manifest, name, app, issues));
+    out.push(..._contracts(dir, got.manifest, name, app, issues, versions));
   });
   return { contracts: out, issues };
 }
@@ -306,16 +333,18 @@ async function fetchBundle(identity, names, timeoutMs = 10000, fetchImpl = globa
 async function ensure(options) {
   const opts = options || {};
   const policy = opts.policy || { skills: [], enabled: [] };
-  const requested = new Set([...(policy.enabled || []), ...(opts.names || [])].map(String));
-  const local = _localMap(opts.localDirs);
+  const explicit = new Set((opts.names || []).map(String));
+  const requested = opts.selectedOnly ? explicit : new Set([...(policy.enabled || []).map(String), ...explicit]);
+  const skills = opts.selectedOnly ? (policy.skills || []).filter(item => requested.has(item.name)) : (policy.skills || []);
+  const selectedVersions = opts.selectedOnly ? new Set(skills.map(item => item.name + '@' + String(item.checksum || ''))) : undefined;
+  const local = _localMap(opts.localDirs, opts.selectedOnly ? new Set(skills.filter(item => !item.downloadable).map(item => item.name)) : null);
   const worker = require('./skill-cache-worker');
-  let scan = await worker.scan(opts.app);
+  let scan = await worker.scan(opts.app, selectedVersions);
   let cached = scan.contracts;
   const versions = new Set(cached.map(item => item.name + '@' + item.version));
-  const remote = (policy.skills || []).filter((item) => requested.has(String(item.name || '')) &&
+  const remote = skills.filter((item) => requested.has(String(item.name || '')) &&
     item.downloadable &&
     !versions.has(String(item.name || '') + '@' + String(item.checksum || '')));
-  const explicit = new Set((opts.names || []).map(String));
   const optional = item => opts.allowUnavailableDefaults && !explicit.has(item.name);
   const warnings = [];
   const sync = items => {
@@ -352,13 +381,13 @@ async function ensure(options) {
       }));
       results.forEach((entry, index) => record([remote[index]], entry));
     } else record(remote, result);
-    scan = await worker.scan(opts.app);
+    scan = await worker.scan(opts.app, selectedVersions);
     cached = scan.contracts;
   }
   const exact = new Map();
   cached.forEach((item) => exact.set(item.name + '@' + item.version, item));
   const invalid = scan.issues.filter(issue => requested.has(issue.name) &&
-    (policy.skills || []).some(item => item.name === issue.name && String(item.checksum || '') === issue.version) &&
+    skills.some(item => item.name === issue.name && String(item.checksum || '') === issue.version) &&
     !exact.has(issue.name + '@' + issue.version));
   const requiredInvalid = invalid.filter(issue => !optional(issue));
   if (requiredInvalid.length) throw Error(requiredInvalid.map(issue => issue.reason).join('；'));
@@ -367,7 +396,7 @@ async function ensure(options) {
     warnings.push('Skill 发布版本已变化或未完整安装，请刷新能力目录后重试');
   }
   const warning = [...new Set(warnings)].slice(0, 8).join('；');
-  const shadowed = new Set((policy.skills || []).filter((item) =>
+  const shadowed = new Set(skills.filter((item) =>
     item.downloadable && exact.has(
       String(item.name || '') + '@' + String(item.checksum || '')))
     .map((item) => String(item.name || '')));
@@ -375,7 +404,7 @@ async function ensure(options) {
     .filter(([name]) => !shadowed.has(name))
     .map(([, dir]) => dir);
   const contracts = [];
-  (policy.skills || []).forEach((item) => {
+  skills.forEach((item) => {
     const name = String(item.name || '');
     const hit = exact.get(name + '@' + String(item.checksum || ''));
     if (hit) {

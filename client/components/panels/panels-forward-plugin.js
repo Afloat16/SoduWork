@@ -85,13 +85,17 @@ function _fwpModelLabel(options, name) {
     const provider = String(local.providerName || '').trim();
     return [label, provider, '本机'].filter(Boolean).join(' · ');
   }
-  if (rows.some(item => !String(item.providerName || '').trim())) return name;
+  // Dispatch identifies Hub choices by model name. Show only metadata shared
+  // by all matching rows when the catalog contains more than one provider.
+  const labels = new Set(rows.map(item => String(item.label || '').trim() || name));
+  const label = labels.size === 1 ? [...labels][0] : name;
+  if (rows.some(item => !String(item.providerName || '').trim())) return label;
   // Repeated model names can refer to different providers. Never guess which
   // provider an inherited or explicitly selected name will resolve to.
-  if (rows.length > 1 && rows.some(item => !item.providerId)) return name;
+  if (rows.length > 1 && rows.some(item => !item.providerId)) return label;
   const ids = new Set(rows.map(item => item.providerId || item.providerName));
   const names = new Set(rows.map(item => String(item.providerName).trim()));
-  return ids.size === 1 && names.size === 1 ? name + ' · ' + [...names][0] : name;
+  return ids.size === 1 && names.size === 1 ? label + ' · ' + [...names][0] : label;
 }
 
 function _fwpModelState(options, selected) {
@@ -100,8 +104,16 @@ function _fwpModelState(options, selected) {
   const models = Array.from(new Set([...(options?.modelOptions || []).filter(item => item?.available !== false && item?.unavailable !== true)
       .map(item => item.name), ...(options?.models || []), options?.defaultModel].filter(name => name && !/^(?:unavailable:|local:unavailable$)/.test(String(name)))));
   const value = String(selected || '');
-  return {models, labels: Object.fromEntries(models.map(name => [name, _fwpModelLabel(options, name)])),
-    value, stale: Boolean(value && !models.includes(value))};
+  const labels = Object.fromEntries(models.map(name => [name, _fwpModelLabel(options, name)]));
+  const seen = new Set(), duplicates = new Set();
+  for (const label of Object.values(labels)) {
+    if (seen.has(label)) duplicates.add(label);
+    seen.add(label);
+  }
+  for (const name of models) {
+    if (duplicates.has(labels[name])) labels[name] += ' (' + name + ')';
+  }
+  return {models, labels, value, stale: Boolean(value && !models.includes(value))};
 }
 
 function _fwpWorkflowModelState(options, selected) {

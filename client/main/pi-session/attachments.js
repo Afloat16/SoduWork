@@ -1,5 +1,5 @@
 /*
- * Stage conversation attachments in the workspace and expose them through agent context.
+ * Stage conversation attachments in session-owned storage and expose them through agent context.
  * Normalize trusted file-picker paths and clipboard bytes with shared limits and safe
  * names.
  */
@@ -7,6 +7,7 @@
 
 const fs = require('fs/promises');
 const path = require('path');
+const os = require('node:os');
 
 const MAX_FILES = 20;
 const MAX_BYTES = 256 * 1024 * 1024;
@@ -82,12 +83,13 @@ function inside(root, target) {
   return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel));
 }
 
-async function available(dir, name) {
+async function writeInput(dir, name, write) {
   const ext = path.extname(name);
   const stem = name.slice(0, name.length - ext.length);
   for (let index = 0; index < 1000; index++) {
     const candidate = path.join(dir, index ? `${stem}-${index + 1}${ext}` : name);
-    try { await fs.access(candidate); } catch (error) { return candidate; }
+    try { await write(candidate); return candidate; }
+    catch (error) { if (error.code !== 'EEXIST') throw error; }
   }
   throw new Error('附件重名过多');
 }
@@ -110,7 +112,15 @@ async function stageFiles(cwd, rawItems, options) {
   const warnings = [];
   const files = [];
   let bytes = 0;
-  let inputDir = '';
+  let inputDir = stagingDir;
+  async function inputDirectory() {
+    if (inputDir) {
+      options?.verifyDirectory?.();
+      await fs.mkdir(inputDir, { recursive: true, mode: 0o700 });
+      options?.verifyDirectory?.();
+    } else inputDir = await fs.mkdtemp(path.join(os.tmpdir(), 'soduwork-inputs-'));
+    return inputDir;
+  }
   if (Array.isArray(rawItems) && rawItems.length > MAX_FILES) warnings.push(`最多接收 ${MAX_FILES} 个附件，其余已忽略`);
 
   for (const item of items) {
@@ -122,10 +132,8 @@ async function stageFiles(cwd, rawItems, options) {
       if (data) {
         if (bytes + data.byteLength > MAX_BYTES) { warnings.push('附件总大小超过 256 MB，超出的文件已忽略'); break; }
         bytes += data.byteLength;
-        inputDir = inputDir || stagingDir || path.join(cwd, '.soduwork-inputs');
-        await fs.mkdir(inputDir, { recursive: true });
-        const target = await available(inputDir, safeName(item.name || '粘贴附件'));
-        await fs.writeFile(target, data);
+        const target = await writeInput(await inputDirectory(), safeName(item.name || '粘贴附件'),
+          file => fs.writeFile(file, data, { flag: 'wx', mode: 0o600 }));
         files.push({ name: safeName(item.name || target), path: target,
           relative: inside(cwd, target) ? path.relative(cwd, target).replace(/\\/g, '/') : target,
           size: data.byteLength, mimeType: String(item.type || item.mimeType || item.contentType || ''),
@@ -157,10 +165,8 @@ async function stageFiles(cwd, rawItems, options) {
        * that file. Directories remain references because copying an entire tree
        * is unbounded and is handled by the explicit folder-input contract.
        */
-      inputDir = inputDir || stagingDir || path.join(cwd, '.soduwork-inputs');
-      await fs.mkdir(inputDir, { recursive: true });
-      const target = await available(inputDir, safeName(item.name || source));
-      await fs.copyFile(source, target);
+      const target = await writeInput(await inputDirectory(), safeName(item.name || source),
+        file => fs.copyFile(source, file, fs.constants.COPYFILE_EXCL));
       files.push({
         name: safeName(item.name || target), path: target,
         relative: inside(cwd, target) ? path.relative(cwd, target).replace(/\\/g, '/') : target,
@@ -206,15 +212,39 @@ async function images(files) {
   return out;
 }
 
-async function readImage(target) {
-  const file = path.resolve(String(target || ''));
-  const mimeType = IMAGE_TYPES[path.extname(file).toLowerCase()] || '';
-  if (!mimeType) throw new Error('当前附件不是可预览的图片');
-  const stat = await fs.stat(file);
-  if (!stat.isFile()) throw new Error('图片附件已经不在了');
-  if (stat.size > IMAGE_BYTES) throw new Error('图片超过 20 MB，无法在对话中预览');
-  return { file, mimeType, size: stat.size, data: await fs.readFile(file) };
+async function openInput(target, acceptsSize = () => true) {
+  const { stamp, same } = require('../conversation/runtime-artifacts.cjs');
+  const changed = () => Error('附件文件已变化，请重新添加原文件');
+  const original = await fs.lstat(target, { bigint: true });
+  const size = Number(original.size);
+  if (!original.isFile() || original.nlink !== 1n || size > MAX_BYTES || !acceptsSize(size)) throw changed();
+  const expected = stamp(original);
+  const verify = async () => {
+    const current = await fs.lstat(target, { bigint: true });
+    if (!same(stamp(current), expected) || current.nlink !== 1n || await fs.realpath(target) !== target) throw changed();
+  };
+  const file = await fs.open(target, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+  try {
+    if (!same(stamp(await file.stat({ bigint: true })), expected)) throw changed();
+    await verify();
+    return { file, stat: { size }, verify };
+  } catch (error) { await file.close(); throw error; }
 }
 
-module.exports = { stage, prompt, images, readImage, safeName, inside, bytesFromTransport,
+async function readImage(target, acceptsSize) {
+  const file = acceptsSize ? target : await fs.realpath(path.resolve(String(target || '')));
+  const mimeType = IMAGE_TYPES[path.extname(file).toLowerCase()] || '';
+  if (!mimeType) throw new Error('当前附件不是可预览的图片');
+  const input = await openInput(file, acceptsSize);
+  try {
+    const size = input.stat.size;
+    if (size > IMAGE_BYTES) throw new Error('图片超过 20 MB，无法在对话中预览');
+    const data = await require('node:stream/consumers').buffer(input.file.createReadStream({ start: 0, end: size }));
+    await input.verify();
+    if (data.length !== size) throw Error('附件已变化，请重新打开');
+    return { file, mimeType, size, data };
+  } finally { await input.file.close(); }
+}
+
+module.exports = { stage, prompt, images, readImage, openInput, safeName, inside, bytesFromTransport,
   MAX_FILES, MAX_BYTES, IMAGE_BYTES };

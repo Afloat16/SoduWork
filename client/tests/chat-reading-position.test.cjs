@@ -152,3 +152,83 @@ test('search positioning cannot scroll a replacement conversation or override us
     assert.equal(await pending, false, change); assert.equal(view.scroll.scrollTop, 400, change);
   }
 });
+
+function pageSnapshot(start, revision) {
+  return { localReplica: true, history: { messageStart: start, messageEnd: start + 1,
+    messageIndices: [start], pageRevision: revision, pageBytes: 100 }, messages: [{ text: 'm' + start }] };
+}
+
+test('returning with an unchanged preview revision reuses bounded message data only', () => {
+  const cache = setup().global.ChatReadingPosition.createPageCache();
+  const source = { ...pageSnapshot(4, 'v1'), accessControl: { private: true } };
+  const reading = { follow: false, anchor: { index: 4, offset: 8 } };
+  cache.enter('one:chat', 'v1');
+  cache.save('one:chat', 'v1', source);
+  cache.leave('one:chat', reading);
+  cache.enter('two:chat', 'v1');
+  assert.equal(cache.find('two:chat', 'v1', () => true), null);
+  assert.equal(cache.find('one:chat', 'v1', () => true), null);
+  assert.deepEqual(cache.enter('one:chat', 'v1'), reading);
+  const page = cache.find('one:chat', 'v1', history => history.messageEnd === 5);
+  assert.equal(page.messages[0].text, 'm4');
+  assert.equal(page.accessControl, undefined);
+  cache.leave('one:chat', reading);
+  assert.deepEqual(cache.enter('one:chat', ''), reading);
+  cache.save('one:chat', '', source);
+  assert.equal(cache.find('one:chat', '', () => true), null);
+  assert.equal(cache.find('one:chat', 'v1', () => true), null);
+  cache.save('one:chat', 'v2', source);
+  assert.equal(cache.find('one:chat', 'v2', () => true), null);
+  cache.leave('one:chat', { follow: true });
+  assert.equal(cache.enter('one:chat', 'v2'), undefined);
+});
+
+test('page retention observes its byte budget, four background chats and expiry without closing a chat', async () => {
+  const { global } = setup();
+  const scheduled = new Map();
+  let now = 1;
+  global.Date = { now: () => now };
+  global.setTimeout = (fn, ms) => { scheduled.set(fn, now + ms); return fn; };
+  global.clearTimeout = fn => scheduled.delete(fn);
+  const cache = global.ChatReadingPosition.createPageCache({ ttl: 200, budget: 4800 });
+  const has = (key, start) => cache.find(key, 'version', h => h.messageStart === start) !== null;
+  const remember = (key, start) => cache.save(key, 'version', pageSnapshot(start, 'version'));
+  for (const key of ['a', 'b', 'c', 'd', 'e']) {
+    cache.enter(key, 'version'); remember(key, 0); cache.leave(key, { follow: false, anchor: { index: 0 } });
+  }
+  assert.ok(cache.enter('a', 'version'));
+  assert.equal(has('a', 0), false, 'Least-recent background conversation evicted before TTL');
+  cache.enter('e', 'version');
+  for (let start = 1; start < 8; start++) remember('e', start);
+  assert.equal(has('e', 0), false, 'Oldest pages evicted when a single chat uses the budget');
+  assert.equal(has('e', 7), true);
+  cache.leave('e', { follow: false, anchor: { index: 7 } });
+  now += 201;
+  for (const [fn, deadline] of [...scheduled]) if (deadline <= now) fn();
+  assert.equal(scheduled.size, 0, 'Last idle entry releases its expiration timer');
+  assert.ok(cache.enter('e', 'version'), 'Lightweight bookmark outlives page expiry');
+  assert.equal(has('e', 7), false);
+  remember('e', 8); cache.clear();
+  assert.equal(cache.enter('e', 'version'), undefined);
+  assert.equal(has('e', 8), false);
+});
+
+test('following the live tail records no anchor and measures no archived or live rows', () => {
+  const { reading, scroll } = setup();
+  scroll.__soduworkScrollFollow.follow = true;
+  scroll.getBoundingClientRect = () => { throw Error('unexpected geometry read'); };
+  assert.equal(reading.capture().follow, true);
+  reading.bind('a', 'one'); reading.leave('a', 'one');
+});
+
+test('a mid-open interaction suppresses restoration but a later departure saves the new bookmark', async () => {
+  const { reading, ctx } = setup();
+  reading.bind('chat', 'owner');
+  reading.leave('chat', 'owner');
+  ctx._ref = 'new handle';
+  assert.equal(await reading.resume('chat', 'owner', () => false), false);
+  reading.leave('chat', 'owner');
+  assert.ok(await reading.resume('chat', 'owner', () => true));
+  reading.clear('chat', 'owner');
+  assert.equal(await reading.resume('chat', 'owner'), false);
+});

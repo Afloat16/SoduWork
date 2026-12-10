@@ -89,8 +89,8 @@ def mask(value):
     return local[:1] + "***@" + domain
 
 
-async def _stored(session):
-    row = await session.get(AppSetting, SETTING_KEY)
+async def _stored(session, *, fresh=False):
+    row = await session.get(AppSetting, SETTING_KEY, populate_existing=fresh)
     try:
         value = json.loads(row.value) if row else {}
         if not isinstance(value, dict):
@@ -150,11 +150,16 @@ async def public_settings(session):
     }
 
 
-async def save_settings(session, patch):
-    data = await _stored(session)
+async def prepare_settings(session, patch):
+    from .model_runtime import lock_setting
+
+    # Serialize the first save as well as later patches across Hub replicas.
+    # A failed password check may commit its attempt budget, never a settings row.
+    await lock_setting(session, "account_mail_edit_lock_v1")
+    previous = await _stored(session, fresh=True)
     if not isinstance(patch, dict) or set(patch) - {*DEFAULTS, "password"}:
         raise MailConfigurationError("邮件配置包含不支持的字段")
-    data.update({k: v for k, v in patch.items() if k in DEFAULTS})
+    data = {**previous, **{k: v for k, v in patch.items() if k in DEFAULTS}}
     data["enabled"] = data.get("enabled") is True
     data = _validate(data, require_enabled=False)
     password = patch.get("password", "")
@@ -166,6 +171,18 @@ async def save_settings(session, patch):
         raise MailConfigurationError("启用邮件前，请填写客户端授权码")
     if data["enabled"]:
         unseal(data["passwordEncrypted"])
+    old_sender = previous.get("senderAddress") or previous.get("username") or ""
+    if old_sender:
+        try:
+            old_sender = address(old_sender)
+        except MailConfigurationError:
+            old_sender = ""  # Repairing an invalid legacy sender requires confirmation.
+    old_route = {"host": str(previous.get("host") or "").strip().lower(), "senderAddress": old_sender}
+    changed = [key for key, old in old_route.items() if data[key] != old]
+    return data, changed
+
+
+async def store_settings(session, data):
     row = await session.get(AppSetting, SETTING_KEY)
     encoded = json.dumps(data, ensure_ascii=False)
     if row is None:
@@ -174,6 +191,12 @@ async def save_settings(session, patch):
         row.value = encoded
     await session.flush()
     return await public_settings(session)
+
+
+async def save_settings(session, patch):
+    """Provision settings from a trusted local caller within its transaction."""
+    data, _ = await prepare_settings(session, patch)
+    return await store_settings(session, data)
 
 
 async def enqueue_mail(session, *, recipient, purpose, code, expires_at, challenge_id=""):

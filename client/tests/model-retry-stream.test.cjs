@@ -158,6 +158,29 @@ test('three transient stream failures recover automatically without replaying a 
   }
 });
 
+test('a traced upstream rate limit after a tool retains a recovery action across Hub versions', async t => {
+  const f = await fixture(t, { maxRetries: 1 });
+  const trace = '0123456789abcdef0123456789abcdef';
+  for (const statusText of ['', '（HTTP 429）']) {
+    const before = f.requests.length;
+    f.reply((_body, count) => count === before + 1 ? { tool: 'write', args: { path: 'saved.txt', content: 'kept' } }
+      : streamError(429, '模型服务当前繁忙或额度受限' + statusText + '，请稍后重试 [soduwork-trace:' + trace + ']'));
+    const turn = f.handle.submit('Write saved.txt and summarize.');
+    await turn.completion;
+    await until(() => f.handle.snapshot().execution.modelRecovery);
+    const snapshot = f.handle.snapshot();
+    assert.equal(f.requests.length - before, statusText ? 3 : 2);
+    assert.equal(snapshot.completion.retryable, true);
+    assert.ok(snapshot.completion.error.includes(trace));
+    assert.equal(snapshot.execution.modelRecovery.id, turn.queueId);
+    f.reply(() => ({ text: 'Finished from the saved result.' }));
+    assert.equal(f.handle.updateQueue(turn.queueId, 'retry-model').ok, true);
+    await until(() => !f.handle.inFlight() && f.handle.snapshot().status === 'idle');
+    assert.ok(f.requests.at(-1).messages.some(row => row.role === 'tool'));
+    assert.equal(fs.readFileSync(path.join(f.cwd, 'saved.txt'), 'utf8'), 'kept');
+  }
+});
+
 test('an explicit retry schedule controls each transient retry delay', { timeout: 15000 }, async t => {
   // This observer reads 50 ms-coalesced UI snapshots. Keep each retry visible
   // while using a schedule that differs from the default exponential backoff.

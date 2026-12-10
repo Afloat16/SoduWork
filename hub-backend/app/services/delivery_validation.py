@@ -42,7 +42,8 @@ async def recheck_components(session, task_id, *, source_ref="", round_no=0):
                     stream.release_conn()
 
         try:
-            data = await asyncio.to_thread(read)
+            from . import cloud_output_content
+            data = await cloud_output_content.read(row, session) if cloud_output_content.stored(row) else await asyncio.to_thread(read)
         except (OSError, ValueError, MinioException, HTTPError):
             continue
         if len(data) != row.size or hashlib.sha256(data).hexdigest() != meta["sha256"]:

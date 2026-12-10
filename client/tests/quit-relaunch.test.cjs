@@ -52,6 +52,21 @@ test('confirmed quit without another launch never schedules a restart', () => {
   assert.deepEqual(app.relaunches, []);
 });
 
+test('a macOS update quit suppresses relaunch and releases the guard on cancellation', () => {
+  const app = fakeApp();
+  const state = quitRelaunch.create(app);
+  state.setUpdateQuit(true);
+  assert.equal(state.quitting, true);
+  assert.equal(state.deferLaunch(), true);
+  state.setUpdateQuit(false);
+  assert.equal(state.deferLaunch(), false);
+  state.markQuitting();
+  state.deferLaunch();
+  state.setUpdateQuit(true);
+  app.emit('will-quit');
+  assert.deepEqual(app.relaunches, []);
+});
+
 test('a link received during shutdown replaces the original launch destination', () => {
   const app = fakeApp();
   const state = quitRelaunch.create(app, { argv: ['app', 'soduwork://first-chat/runtime'] });
@@ -60,6 +75,21 @@ test('a link received during shutdown replaces the original launch destination',
   app.emit('will-quit');
   const links = app.relaunches[0].args.filter(arg => arg.startsWith('soduwork://'));
   assert.deepEqual(links, ['soduwork://first-chat/model']);
+});
+
+test('a macOS update quit suppresses relaunch and releases the guard on cancellation', () => {
+  const app = fakeApp();
+  const state = quitRelaunch.create(app);
+  state.setUpdateQuit(true);
+  assert.equal(state.quitting, true);
+  assert.equal(state.deferLaunch(), true);
+  state.setUpdateQuit(false);
+  assert.equal(state.deferLaunch(), false);
+  state.markQuitting();
+  state.deferLaunch();
+  state.setUpdateQuit(true);
+  app.emit('will-quit');
+  assert.deepEqual(app.relaunches, []);
 });
 
 test('multiple launches retain distinct files once and preserve source/profile arguments', () => {

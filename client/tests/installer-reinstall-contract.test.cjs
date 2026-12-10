@@ -46,3 +46,13 @@ test('ordinary and UAC inner installs execute the same transaction with upstream
   assert.doesNotMatch(section, /UAC_IsInnerInstance|uninstallOldVersion/);
   assert.equal(JSON.parse(read('package.json')).build.nsis.script, undefined);
 });
+
+test('installation identity is created once before activation and revoked on explicit uninstall', () => {
+  const install = read('build/install-versioned.nsh');
+  const uninstall = read('build/file-open.nsh');
+  assert.match(install, /\$\{IfNot\} \$\{FileExists\} "\$soduWorkRoot\\\.soduwork-install-id"\s+System::Call 'ole32::CoCreateGuid/);
+  assert.ok(install.indexOf('StrCpy $soduworkInstallOrigin "inherited"') < install.indexOf('!insertmacro soduworkReplaceLauncher'));
+  assert.match(install, /FileWrite \$0 "\$1\$\\n\$soduworkInstallOrigin"/);
+  assert.ok(install.indexOf('install-id-write-failed') < install.indexOf('pointer-switch-failed'));
+  assert.match(uninstall, /\$\{IfNot\} \$\{isUpdated\}\s+Delete "\$INSTDIR\\\.soduwork-install-id"\s+\$\{EndIf\}/);
+});

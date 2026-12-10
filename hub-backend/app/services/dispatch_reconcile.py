@@ -122,7 +122,9 @@ async def candidates(session: AsyncSession, *, now: datetime | None = None,
         select(event).join(models.Task, models.Task.id == event.task_id).where(
             or_(legacy_batch, event.kind == ai_exec.EV_DISPATCH_UNCERTAIN,
                 and_(event.kind == ai_exec.EV_DISPATCH_STARTED,
-                     event.detail["awaitingDispatchReply"].as_boolean().is_(True))),
+                     or_(event.detail["awaitingDispatchReply"].as_boolean().is_(True),
+                         and_(event.detail["recoverReceipt"].as_boolean().is_(True),
+                              event.at <= now - timedelta(minutes=10))))),
             event.at <= now - timedelta(seconds=PROBE_AFTER_SECONDS),
             models.Task.status.in_(("todo", "doing")),
             ~newer_state,
@@ -285,8 +287,9 @@ def _same_attempt(event, candidate: Candidate) -> bool:
     if event is None:
         return False
     detail = dict(event.detail or {})
-    return ((event.kind == ai_exec.EV_DISPATCH_UNCERTAIN
-             or (event.kind == ai_exec.EV_DISPATCH_STARTED and detail.get("awaitingDispatchReply")))
+    return ((event.kind == ai_exec.EV_DISPATCH_UNCERTAIN or (
+                event.kind == ai_exec.EV_DISPATCH_STARTED and
+                bool(detail.get("awaitingDispatchReply") or detail.get("recoverReceipt"))))
             and detail.get("awaitingDispatchReply") == candidate.detail.get("awaitingDispatchReply")
             and str(detail.get("attemptId") or "") == candidate.attempt_id
             and str(detail.get("expectedRef") or "") == candidate.expected_ref)
@@ -390,7 +393,8 @@ async def apply_probe(session: AsyncSession, candidate: Candidate, result: dict,
         }
         healed.pop("error", None)
         row = await execution_sessions.record_dispatch(session, task, {
-            **healed, **(result.get("receipt") or {}), "agentCli": cli})
+            **healed, **(result.get("receipt") or {}), "agentCli": cli},
+            desktop_conversation=True if detail.get("conversationTurn") else None)
         meta = row.metadata_ or {}
         healed.update(state=row.state, queued=row.state == "queued",
                       queuePosition=meta.get("queuePosition", 0), queueClass=meta.get("queueClass", ""))

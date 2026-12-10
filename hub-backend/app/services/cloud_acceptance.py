@@ -5,7 +5,6 @@ existing acceptance service owns authorization, version checks and rework.
 """
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import re
@@ -13,8 +12,9 @@ import re
 from fastapi import HTTPException
 from sqlalchemy import select
 
-from .. import models, automation_models as am
-from . import storage, task_acceptance_review as review
+from .. import automation_models as am
+from .. import models
+from . import task_acceptance_review as review
 
 
 def clean(value):
@@ -66,7 +66,8 @@ async def inputs(session, row, *, instruction):
             raise HTTPException(409, "固定交付材料已变化，请刷新后重试")
         if attachment.size > 90 * 1024 * 1024 - total:
             raise HTTPException(413, "验收材料合计不能超过 90 MB")
-        data = await asyncio.to_thread(storage.get, attachment.storage_key, attachment.backend)
+        from . import cloud_output_content
+        data = await cloud_output_content.read(attachment, session)
         total += len(data)
         if not data or total > 90 * 1024 * 1024 or len(files) >= 20:
             raise HTTPException(413, "验收材料为空或超过大小、数量限制")
@@ -74,7 +75,7 @@ async def inputs(session, row, *, instruction):
         files.append((name, data, attachment.content_type))
         index.append({"id": aid, "attachedAs": name})
     material = {k: packet.get(k) for k in ("approvalId", "artifactVersionId", "requirementVersion",
-                "criteria", "artifact", "evidence")}
+                "criteria", "artifact", "evidence", "evidenceRefOptions")}
     material.update(taskId=binding["taskId"], title=packet["task"].get("title"),
                     note=packet["task"].get("note"), attachments=index,
                     requirementTimeline=packet["requirementTimeline"])
@@ -88,6 +89,8 @@ async def inputs(session, row, *, instruction):
               "保留固定验收标准及 criterion 编号；如新说明解释或覆盖旧标准的业务要求，"
               "逐项报告须引用说明来源和时间，并核验实际成果，不得修改固定证据或放宽权限、审批规则。\n"
               "逐项实际读取核验，不能仅按文件存在判定通过；无法证实或任一不满足必须 reject。\n"
+              "每项可选 evidenceRefs 数组可引用材料 evidenceRefOptions 中完整的 kind、ref、fingerprint，并可加 note；"
+              "不要猜测编号或指纹。引用用于定位固定版本，不能替代实际核验，evidence 文本仍必填。\n"
               "不得直接调用审批或任务修改接口。完成后由系统重新核对权限和版本并提交验收。\n"
               "将 UTF-8 JSON 报告写入工作目录文件 " + report_name(row) + "，并作为本轮输出保留。\n"
               "格式：" + json.dumps(example, ensure_ascii=False) + "\n固定版本材料：\n" +
@@ -130,7 +133,8 @@ async def settle(session, task, execution):
     file = reports[0]
     if int((file.evidence_meta or {}).get("round") or 1) != 1:
         raise HTTPException(409, "验收报告不属于本轮执行")
-    data = await asyncio.to_thread(storage.get, file.storage_key, file.backend)
+    from . import cloud_output_content
+    data = await cloud_output_content.read(file, session)
     try:
         if (len(data) > 256 * 1024 or len(data) != file.size or
                 hashlib.sha256(data).hexdigest() != (file.evidence_meta or {}).get('sha256')):

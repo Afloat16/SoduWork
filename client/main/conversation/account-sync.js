@@ -127,9 +127,38 @@ function linkCloudHistory(rows) {
   });
 }
 
-function create({ app, identityOf, localIdentityOf, store, resolveNativeSource, resolveDisplayLinks, retryMs = 5000,
+function disabledSync(store) {
+  let closing;
+  const lifecycle = async id => {
+    if (typeof id !== 'string' || !id.trim() || id.length > 512)
+      return { ok: false, disabled: true, reason: '会话标识无效' };
+    if (id.startsWith('acct-'))
+      return { ok: false, disabled: true, reason: '跨设备本地会话同步已停用，请在来源设备管理会话' };
+    // Native ownership and archive checks remain with the local lifecycle
+    // caller. Disabling directory sync must not block offline local actions.
+    return { ok: true, disabled: true, found: false, localOnly: true, aliasIds: [id], nativeIds: [] };
+  };
+  return {
+    bind: () => null,
+    flush: async () => ({ ok: true, disabled: true }),
+    history: async () => ({ ok: true, disabled: true, chats: [], lifecycle: [] }),
+    row: async () => null, openProjection: async () => null,
+    sourceProjection: () => null, isRemote: () => false, isAccountConversation: () => false,
+    onChange: () => () => {}, jobs: () => [], resolveLifecycle: lifecycle,
+    setLifecycle: async (id, action) => ['archive', 'restore', 'delete'].includes(action)
+      ? lifecycle(id) : { ok: false, disabled: true, reason: '会话操作无效' },
+    // Keep legacy checkpoints, queued content and directory caches intact.
+    // Closing an already-created store releases its worker without flushing.
+    close: () => closing ||= Promise.resolve().then(() => store?.close?.()),
+  };
+}
+
+function create({ app, identityOf, localIdentityOf, store, enabled = true, legacyOnly = false, resolveNativeSource, resolveDisplayLinks, retryMs = 5000,
   fetch = fetchWithDeviceAuthRetry, now = () => Date.now(), realtime = false,
   discovery = require('../native-discovery.cjs'), refreshOptions = {}, metadataOnly = false, preserveLegacyOutbox }) {
+  // Stop before reading even a persisted outbox: startup replay is also sync.
+  if (enabled === false && !legacyOnly) return disabledSync(store);
+  if (legacyOnly) store = {}; // Historical Hub reads never open the local upload outbox.
   const bound = new Map();
   let closed = false;
   let timer = null;
@@ -259,7 +288,8 @@ function create({ app, identityOf, localIdentityOf, store, resolveNativeSource, 
   }
 
   function rememberDirectory(item) {
-    if (!item?.id) return;
+    if (!item?.id || legacyOnly && (item.sourceClientId !== directoryClientId ||
+        (item.storageMode || 'legacy') !== 'legacy')) return;
     const id = String(item.id), previous = accountRows.get(id);
     if (previous && Number(previous.revision || 0) > Number(item.revision || 0)) return;
     if (previous) {
@@ -997,6 +1027,63 @@ function create({ app, identityOf, localIdentityOf, store, resolveNativeSource, 
     finally { for (const key of locks) lifecycleMutations.delete(key); }
   }
 
+  const branchLocks = new Map();
+  async function branch(id, { instruction, agentId } = {}) {
+    const text = String(instruction || '').trim();
+    if (!text) return { ok: false, reason: '请填写继续执行的指令后再创建分支' };
+    if (text.length > 200000) return { ok: false, reason: '继续指令过长，请精简后再创建分支' };
+    let lockedId = '';
+    try {
+      const identity = await (localIdentityOf || identityOf)?.(app);
+      if (closed || !identity?.session || !identityKey(identity)) throw Error('请先登录 SoduWork 后操作会话');
+      const captured = selectDirectory(identity), generation = historyGeneration;
+      let resolved;
+      if (legacyOnly) {
+        await loadHistory({ force: true });
+        const conversation = directoryRow(id);
+        resolved = { found: Boolean(conversation), conversation };
+      } else {
+        resolved = await lifecycleTarget(id, identity, true);
+      }
+      const check = async () => {
+        if (closed || generation !== historyGeneration || captured !== directoryScope(await (localIdentityOf || identityOf)?.(app)))
+          throw Error('账号或服务已切换，请重新打开会话');
+      };
+      if (!resolved.found) return { ok: false, reason: '该会话尚未同步到账号，暂时无法创建分支' };
+      if (resolved.pending) return { ok: false, reason: '本地会话同步尚未确认，本次操作未完成，请稍后重试' };
+      const target = accountRows.get(resolved.conversation.id) || resolved.conversation;
+      if (!target?.id || target.deleted === true) return { ok: false, reason: '该会话已关闭，无法创建分支' };
+      if ((target.storageMode || 'legacy') !== 'legacy')
+        return { ok: false, reason: '此会话正文保存在设备上，请使用设备直传或显式转云' };
+      lockedId = captured + ':' + target.id;
+      if (branchLocks.has(lockedId)) return { ok: false, reason: '这条会话正在创建分支，请稍后重试' };
+      branchLocks.set(lockedId, true);
+      await check();
+      const agent = String(agentId || '').trim() || 'pi';
+      const request = require('node:crypto').randomUUID();
+      const response = await fetch(identity, endpoint(identity, '/account-conversations/branches/' +
+        encodeURIComponent(request)), {
+        method: 'POST', redirect: 'error', signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(30000)]),
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ accountConversationId: target.id, expectedRevision: Number(target.revision || 0),
+          instruction: text, agentId: agent }),
+      });
+      const data = await response.json().catch(() => ({}));
+      await check();
+      if (!response.ok) {
+        const detail = typeof data.detail === 'string' && data.detail ? data.detail : '';
+        if (response.status === 409) return { ok: false, reason: detail || '会话记录已更新，请刷新会话后重新创建分支', changed: true };
+        if (response.status === 410) return { ok: false, reason: '该会话已关闭，无法创建分支' };
+        if (response.status === 413) return { ok: false, reason: '该会话记录过长，无法创建分支' };
+        return { ok: false, reason: detail || '分支创建未完成，请稍后重试' };
+      }
+      if (data.ok !== true || !data.sessionId || !data.taskId) throw Error('分支创建未确认，请刷新后重试');
+      return { ok: true, sessionId: data.sessionId, taskId: data.taskId, transferId: data.transferId || request,
+        accountConversationId: target.id, expectedRevision: Number(target.revision || 0) };
+    } catch (error) { return { ok: false, reason: String(error.message || error) }; }
+    finally { if (lockedId) branchLocks.delete(lockedId); }
+  }
+
   async function row(id) {
     const wanted = safeText(id, 180);
     if (!wanted) return null;
@@ -1007,6 +1094,7 @@ function create({ app, identityOf, localIdentityOf, store, resolveNativeSource, 
     const currentScope = selectDirectory(identity), generation = historyGeneration;
     const cached = directoryRow(wanted);
     if (cached && currentScope === historyScope) return cached;
+    if (legacyOnly) return null;
     const response = await fetch(identity,
       endpoint(identity, '/account-conversations/' + encodeURIComponent(wanted) + '/source'), {
         method: 'GET', redirect: 'error', signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(15000)]) });
@@ -1035,7 +1123,7 @@ function create({ app, identityOf, localIdentityOf, store, resolveNativeSource, 
     // directory read used by the sidebar before constructing the messages URL.
     let cached = directoryRow(wanted);
     if (!cached) cached = await row(wanted);
-    if (!await current()) return null;
+    if (!await current() || legacyOnly && (!cached || cached.deleted)) return null;
     let accountId = String(cached?.id || wanted);
     let metadata = null;
     let snapshotValue = null;
@@ -1044,12 +1132,12 @@ function create({ app, identityOf, localIdentityOf, store, resolveNativeSource, 
       if (refreshPromise) return refreshPromise;
       refreshPromise = (async () => {
         let recovered = false;
-        let messages = [];
+        let messages = new Map();
         let nextMetadata = null;
         for (let attempt = 0; attempt < 2; attempt++) {
           let after = 0;
           nextMetadata = null;
-          messages = [];
+          messages = new Map();
           let missing = false;
           const base = endpoint(identity, '/account-conversations/' + encodeURIComponent(accountId) + '/messages');
           for (let page = 0; page < 200; page++) {
@@ -1062,18 +1150,30 @@ function create({ app, identityOf, localIdentityOf, store, resolveNativeSource, 
             if (!response.ok || !data.conversation || !Array.isArray(data.items) || typeof data.cursor !== 'number') {
               throw Error('跨设备会话正文读取失败');
             }
+            if (legacyOnly && (data.conversation.sourceClientId !== identity.clientId ||
+                (data.conversation.storageMode || 'legacy') !== 'legacy')) return false;
             nextMetadata = data.conversation;
             for (const item of data.items) {
-              if (!item || typeof item.id !== 'string' || item.deleted) continue;
+              if (!item || typeof item.id !== 'string') continue;
+              if (item.deleted) { messages.delete(item.id); continue; }
+              const previous = messages.get(item.id);
               const at = Date.parse(String(item.createdAt || ''));
-              messages.push({ id: item.id, role: item.role, text: safeText(item.text), position: Number(item.position || 0),
-                sentAt: Number.isFinite(at) ? at : now(), done: item.done === true });
+              // Pages contain revisions, including endpoint deltas for the
+              // same stream. Keep its first position while updating its text.
+              const stream = data.format === 'events';
+              messages.set(item.id, { id: item.id, role: item.role,
+                text: safeText((item.delta === true ? previous?.text || '' : '') + safeText(item.text)),
+                position: stream && previous ? previous.position : Number(item.position || 0),
+                sentAt: stream && previous ? previous.sentAt : Number.isFinite(at) ? at : now(),
+                done: item.done === true });
             }
-            if (messages.length > MAX_MESSAGES || messages.reduce((n, item) => n + item.text.length, 0) > 32 * 1024 * 1024) {
+            if (messages.size > MAX_MESSAGES || [...messages.values()].reduce((n, item) => n + item.text.length, 0) > 32 * 1024 * 1024) {
               throw Error('跨设备会话正文超过桌面端读取上限');
             }
             const next = data.cursor;
-            if (next <= after || data.hasMore !== true) break;
+            if (data.hasMore !== true) break;
+            if (!Number.isSafeInteger(next) || next <= after) throw Error('跨设备会话正文读取失败');
+            if (page === 199) throw Error('跨设备会话正文超过桌面端读取上限');
             after = next;
           }
           if (!missing) break;
@@ -1090,10 +1190,11 @@ function create({ app, identityOf, localIdentityOf, store, resolveNativeSource, 
         metadata = directoryRow(wanted) || accountRows.get(accountId);
         if (metadata.deleted) return false;
         snapshotValue = {
-          messages: messages.sort((a, b) => a.position - b.position).map(require('./history-message.cjs').project),
+          messages: [...messages.values()].sort((a, b) => a.position - b.position).map(require('./history-message.cjs').project),
           status: safeText(metadata.state || 'idle', 24),
           adapterId: 'account-sync', displayName: '账号会话',
-          modelSelection: {}, execution: { accountConversation: true, readOnly: true },
+          modelSelection: {}, execution: { accountConversation: true, readOnly: true,
+            canBranch: (metadata.storageMode || 'legacy') === 'legacy' },
           accessControl: { mode: 'readonly', capabilities: [] },
         };
         return true;
@@ -1146,8 +1247,19 @@ function create({ app, identityOf, localIdentityOf, store, resolveNativeSource, 
     return closing;
   }
 
+  if (legacyOnly) return { ...disabledSync(), history, row, openProjection, branch, close,
+    canBranch(id, identity) {
+      const item = directoryRow(id);
+      if (!item) return false;
+      if (typeof identity === 'function') identity = identity();
+      if (!identity?.session || directoryScope(identity) !== historyScope) return false;
+      return Boolean(item && !item.deleted && item.sourceClientId === identity.clientId);
+    },
+    isAccountConversation: id => Boolean(accountIds.has(String(id))),
+  };
+
   Promise.resolve(store.jobs(1)).then(jobs => { if (jobs.length) schedule(); }).catch(() => {});
-  return { bind, flush, close, history, row, openProjection, resolveLifecycle, setLifecycle,
+  return { bind, flush, close, history, row, openProjection, resolveLifecycle, setLifecycle, branch,
     sourceProjection(id, identity) {
       if (directoryScope(identity) !== historyScope) return null;
       const row = sourceRows.get(JSON.stringify([identity.clientId, id]));

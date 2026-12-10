@@ -1,4 +1,4 @@
-﻿/* Personal cloud execution environments. */
+﻿﻿/* Personal cloud execution environments. */
 (function (global) {
   'use strict';
   const esc = value => String(value ?? '').replace(/[&<>"']/g, x => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[x]));
@@ -13,6 +13,8 @@
   const refreshIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M6.1 7a7 7 0 0 1 11.5-1L20 9M4 15l2.4 3A7 7 0 0 0 17.9 17"/></svg>';
   let panel = null, data = null, timer = null, generation = 0, loading = false, owner = '';
   const agentJobs = Object.create(null);
+  const recoveryJobs = new Map();
+  const recoveryTimeout = 22000, recoveryPollInterval = 1500;
   const ownerScope = () => String(global.SoduWorkAPI?.taskStorageKey?.('ops') || 'renderer');
   function scopeChanged() {
     const next = ownerScope();
@@ -23,6 +25,17 @@
     if (panel?.classList.contains('show')) open();
   }
   function status(row) { return row.statusText || (row.online ? '已连接' : '等待连接'); }
+  function canRecover(row) {
+    const profile = row?.localCredential;
+    return row?.status === 'offline' && row.online === false && row.canManage === true && row.mode !== 'disabled' &&
+      profile?.configured === true && profile.platform === 'linux' && /^sha256:[0-9a-f]{64}$/i.test(profile.hostFingerprint || '') &&
+      typeof global.soduWorkAPI?.cloudComputer?.recover === 'function';
+  }
+  const recoveryBusy = job => job?.state === 'recovering' || job?.state === 'waiting';
+  const recoveryButton = (row, job) => canRecover(row) ? '<button type="button" data-ce-recover="' + esc(row.id) +
+    '"' + (recoveryBusy(job) ? ' disabled aria-busy="true"' : '') + '>' + esc(tr('恢复连接')) + '</button>' : '';
+  const recoveryFeedback = (row, job) => job ? '<p class="ce-recovery" role="status" data-ce-recovery="' + esc(row.id) +
+    '" data-state="' + job.state + '">' + esc(tr(job.message)) + '</p>' : '';
   function harnessView(row, a, readOnly = false) {
     const job = agentJobs[row.id + ':' + a.id];
     const installing = job?.state === 'running' || job?.state === 'starting';
@@ -59,6 +72,7 @@
     return [family ? names[family] : os.split(/[\s-]/)[0], arch].filter(Boolean).join(' · ') || '—';
   }
   function rowView(row) {
+    const recovery = recoveryJobs.get(row.id);
     const agents = (row.agents || []).map(a => typeof a === 'string' ? { id: a, name: a, ready: row.online } : a);
     const availableAgents = (row.availableAgents || []).filter(a => a && a.installable !== false);
     const busy = Math.max(0, Number(row.busy) || 0), capacity = Math.max(1, Number(row.maxConcurrent) || 1);
@@ -76,7 +90,9 @@
       (restricted || (row.statusReason && row.status !== 'ready') ? '<p class="ce-server-description">' + esc(row.statusReason || '此执行机尚未加入当前环境的可用执行名单，请联系管理员。') + '</p>' : '') + '</div>' +
       '<dl class="ce-server-summary"><div><dt>执行容量</dt><dd>' + (row.online ? busy + ' / ' + capacity : '—') + '</dd></div><div><dt>可用 Agent</dt><dd>' + readyCount + '</dd></div><div><dt>连接信息</dt><dd>' + (localCredential.configured ? '已保存' : '未保存') + '</dd></div></dl>' +
       '<div class="ce-server-actions">' + (preparePi ? '<button type="button" data-ce-install-agent="' + esc(row.id) + '" data-ce-agent-key="pi" data-ce-agent-action="install">准备 Agent</button>' : '') +
+      recoveryButton(row, recovery) +
       (row.canManage ? '<button type="button" data-ce-connection="' + esc(row.id) + '">连接设置</button><button type="button" data-ce-edit="' + esc(row.id) + '">设置</button><details class="ce-more" data-ce-disclosure="more"><summary aria-label="更多操作"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></summary><div>' + (row.credential?.canRotate !== false ? '<button type="button" data-ce-credential="' + esc(row.id) + '">更新 Runner 密钥</button>' : '') + '<button type="button" class="ce-remove" data-ce-remove="' + esc(row.id) + '">移除</button></div></details>' : '') + '</div>' +
+      recoveryFeedback(row, recovery) +
       '<details class="ce-server-details" data-ce-disclosure="connection"><summary>查看连接详情</summary><dl>' + (row.os ? '<div><dt>系统</dt><dd translate="no">' + esc(row.os) + '</dd></div>' : '') + (row.host && row.host !== row.name ? '<div><dt>主机</dt><dd translate="no">' + esc(row.host) + '</dd></div>' : '') + '<div><dt>工作目录</dt><dd translate="no">' + esc(row.workRoot || tr('使用执行机默认目录')) + '</dd></div>' + (row.version ? '<div><dt>Runner</dt><dd translate="no">' + esc(row.version) + '</dd></div>' : '') + '</dl></details></div>' +
       '<div class="ce-server-content"><section class="ce-harnesses"><div class="ce-harnesses-head"><h3>云端底座</h3><span>在这台云电脑上一键准备</span></div>' +
       (shownAgents.length ? '<div class="ce-harness-grid">' + shownAgents.map(a => harnessView(row, a, !availableAgents.length)).join('') + '</div>' : '<p class="ce-agent-empty">尚未上报服务器信息</p>') +
@@ -86,6 +102,47 @@
     const body = panel?.querySelector('[data-ce-body]');
     if (body) delete body.dataset.signature;
     render();
+  }
+  async function readBefore(deadline) {
+    let timeout;
+    try {
+      return await Promise.race([load(), new Promise(resolve => { timeout = setTimeout(resolve, Math.max(0, deadline - Date.now())); })]);
+    } finally { clearTimeout(timeout); }
+  }
+  async function recover(row) {
+    const job = recoveryJobs.get(row?.id);
+    if (!canRecover(row) || recoveryBusy(job)) return;
+    const ticket = generation, scope = ownerScope(), runnerId = row.id;
+    const recovery = { state: 'recovering', message: '正在恢复 Runner 连接…' };
+    recoveryJobs.set(runnerId, recovery);
+    const current = () => recoveryJobs.get(runnerId) === recovery && ownerScope() === scope &&
+      ticket === generation && panel?.classList.contains('show');
+    function update(state, message) { Object.assign(recovery, { state, message }); forceRender(); }
+    forceRender();
+    try {
+      const result = await global.soduWorkAPI.cloudComputer.recover({ runnerId });
+      if (!current()) return;
+      if (result?.ok !== true) {
+        update('error', result?.error || '无法恢复 Runner 连接，请检查连接设置后重试。');
+        return;
+      }
+      update('waiting', '正在等待 Hub 确认 Runner 上线…');
+      const deadline = Date.now() + recoveryTimeout;
+      while (current() && Date.now() < deadline) {
+        const latest = await readBefore(deadline);
+        if (!current()) return;
+        const environments = Array.isArray(latest?.environments) ? latest.environments : [];
+        if (environments.find(item => item.id === runnerId)?.online === true) {
+          update('online', 'Runner 已上线。');
+          return;
+        }
+        const remaining = deadline - Date.now();
+        if (remaining > 0) await new Promise(resolve => setTimeout(resolve, Math.min(remaining, recoveryPollInterval)));
+      }
+      if (current()) update('timeout', '暂未确认 Runner 上线。请检查目标电脑和网络后刷新。');
+    } catch (_) {
+      if (current()) update('error', '无法恢复 Runner 连接，请检查连接设置后重试。');
+    }
   }
   function updateHarness(environmentId, key) {
     const row = data?.environments?.find(item => item.id === environmentId);
@@ -212,7 +269,13 @@
         const profile = { ...(local.profile || local), configured: true };
         next.environments = next.environments.map(row => ({ ...row, localCredential: profile }));
       }
+      for (const row of Array.isArray(next.environments) ? next.environments : []) {
+        const previous = recoveryJobs.get(row.id)?.state;
+        if ((row.online === false && previous === 'online') ||
+            (row.online === true && (previous === 'error' || previous === 'timeout'))) recoveryJobs.delete(row.id);
+      }
       data = next; render(); panel.querySelector('[data-ce-error]').hidden = true;
+      return next;
     } catch (error) {
       scopeChanged();
       if (ticket !== generation) return;
@@ -233,6 +296,7 @@
         if (button.hasAttribute('data-ce-refresh')) void load();
         else if (button.hasAttribute('data-ce-close')) close();
         else if (button.hasAttribute('data-ce-add')) global.CloudEnvironmentSetup?.open(data, () => load());
+        else if (button.hasAttribute('data-ce-recover')) void recover(data?.environments?.find(row => row.id === button.dataset.ceRecover));
         else if (button.hasAttribute('data-ce-connection')) global.CloudEnvironmentSetup?.credentials(data?.environments?.find(row => row.id === button.dataset.ceConnection), () => load());
         else if (button.hasAttribute('data-ce-edit')) global.CloudEnvironmentSetup?.edit(data?.environments?.find(row => row.id === button.dataset.ceEdit), () => load());
         else if (button.hasAttribute('data-ce-credential')) global.CloudEnvironmentSetup?.rotate(data?.environments?.find(row => row.id === button.dataset.ceCredential), () => load(), data?.service);
@@ -241,11 +305,11 @@
       });
       if (typeof global.makeDraggable === 'function') global.makeDraggable(panel, panel.querySelector('header'));
     }
-    owner = ownerScope(); generation++; data = null; loading = false; panel.classList.add('show'); panel.querySelector('[data-ce-error]').hidden = true; panel.querySelector('[data-ce-add]').hidden = true;
+    owner = ownerScope(); generation++; data = null; loading = false; recoveryJobs.clear(); panel.classList.add('show'); panel.querySelector('[data-ce-error]').hidden = true; panel.querySelector('[data-ce-add]').hidden = true;
     const body = panel.querySelector('[data-ce-body]'); delete body.dataset.signature; body.innerHTML = '<p class="ce-loading" role="status">正在检查你的云端环境…</p>';
     global.expandForOverlay?.(); void load();
   }
-  function close() { generation++; loading = false; clearTimeout(timer); timer = null; panel?.classList.remove('show'); global.CloudEnvironmentSetup?.close(); global.shrinkFromOverlay?.(); }
+  function close() { generation++; loading = false; recoveryJobs.clear(); clearTimeout(timer); timer = null; panel?.classList.remove('show'); global.CloudEnvironmentSetup?.close(); global.shrinkFromOverlay?.(); }
   global.CloudEnvironments = { open, close, refresh: load, esc, icon: cloudIcon };
   global.addEventListener?.('soduwork-data-scope-changed', scopeChanged);
   global.addEventListener?.('soduwork-device-auth', scopeChanged);

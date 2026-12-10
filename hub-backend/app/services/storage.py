@@ -478,5 +478,5 @@ def delete_staged(key: str, backend: str) -> bool:
         _sync_directory(directory)
     except FileNotFoundError:
         # No object directory was created before the failed write.
-        pass
+        return False  # Metadata deletion still succeeds; journaled cleanups can retry.
     return True

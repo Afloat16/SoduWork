@@ -63,19 +63,41 @@ if (typeof electron === 'string') {
     }
     const original = fs.readFileSync(file);
     const saved = JSON.stringify(await store.messages('copy'));
+    const crypto = require('node:crypto'), hub = currentIdentity.hub, retiredDevice = 'retired-e2e-device';
+    const runtime = require('../main/platform-connections/runtime.cjs');
+    const userData = app.getPath('userData'), bindings = path.join(userData, 'session-memory-bindings');
+    fs.mkdirSync(bindings, { recursive: true });
+    const bind = path.join(bindings, crypto.createHash('sha256').update(row.id).digest('hex') + '.json');
+    const backup = path.join(userData, 'device-auth.json.bak');
+    fs.writeFileSync(bind, JSON.stringify({ owner: runtime.legacyScope(hub, retiredDevice, currentIdentity), ids: [] }));
+    fs.writeFileSync(backup, JSON.stringify({ v: 1, profiles: {
+      [crypto.createHash('sha256').update(hub).digest('hex').slice(0, 24)]: { hub, clientId: retiredDevice },
+    } }));
+    const openedRetired = await history.open(row.id);
+    assert.ok(openedRetired?.snapshot().messages.some(message => message.text.includes('Native saved answer')));
+    fs.unlinkSync(backup);
+    assert.throws(() => openedRetired.snapshot(), /账号|归属/);
+    assert.throws(() => openedRetired.uiSnapshot(), /账号|归属/);
+    assert.equal((await history.list()).items.some(item => item.id === row.id), false);
+    await openedRetired.close();
+    fs.unlinkSync(bind);
+    report.cases.push('Revoking retired registration proof closes access to a previously opened history view.');
     for (const next of [fixtureIdentity('two'), { ...fixtureIdentity(), hub: 'https://another-fixture.invalid' }, null]) {
       currentIdentity = next;
       const visible = (await history.list()).items;
-      for (const id of ['copy', 'native']) {
-        assert.equal(visible.some(item => item.id === id), false);
-        await assert.rejects(history.read(id), /账号|归属|登录|不存在/);
-        assert.equal(await history.open(id), null, 'Unauthorized history cannot expose a passive view');
-      }
+      assert.equal(visible.some(item => item.id === 'copy'), false);
+      await assert.rejects(history.read('copy'), /账号|归属|登录|不存在/);
+      assert.equal(await history.open('copy'), null, 'A private cached transcript cannot expose a passive view');
+      assert.ok(visible.some(item => item.id === 'native'), 'Verified ordinary history stays available on this desktop');
+      const native = await history.open('native');
+      assert.ok(native.snapshot().messages.some(message => message.text.includes('Native saved answer')));
+      assert.equal((await native.send('Do not execute')).accepted, false);
+      await native.close();
     }
     currentIdentity = fixtureIdentity();
     assert.equal((await history.list()).items.some(item => item.id === 'copy'), true);
     report.cases.push('Cached transcript list, read and open reject other accounts and Hubs; returning to the original connection restores access.');
-    report.cases.push('Owned native history is hidden from other accounts, other Hubs and signed-out sessions; returning to its original account restores read-only access.');
+    report.cases.push('Verified ordinary native history stays read-only on this desktop across account, Hub and sign-out changes.');
     const snapshots = {};
     for (const id of ['copy', 'native']) {
       const view = await history.open(id);

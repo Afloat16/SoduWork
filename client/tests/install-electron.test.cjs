@@ -109,3 +109,34 @@ test('the real downloader dispatcher reaches an unresolved artifact host through
   assert.equal(output.trim(), 'fixture installed');
   assert.deepEqual(tunnels, ['electron-artifact.invalid:80']);
 });
+
+test('the Electron installer reports the transport error without logging private URL components', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-electron-network-error-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const electron = path.dirname(require.resolve('electron/package.json'));
+  const installer = path.join(root, 'node_modules', 'electron');
+  fs.mkdirSync(installer, { recursive: true });
+  for (const file of ['install.js', 'package.json', 'checksums.json']) {
+    fs.copyFileSync(path.join(electron, file), path.join(installer, file));
+  }
+  const script = path.join(root, 'scripts', 'install-electron.cjs');
+  fs.mkdirSync(path.dirname(script));
+  fs.copyFileSync(require.resolve('../scripts/install-electron.cjs'), script);
+
+  const mirror = http.createServer(request => request.socket.destroy());
+  await new Promise(resolve => mirror.listen(0, '127.0.0.1', resolve));
+  t.after(() => mirror.close());
+  const origin = 'http://127.0.0.1:' + mirror.address().port;
+  const env = {
+    TEMP: root, TMP: root, TMPDIR: root,
+    ELECTRON_MIRROR: origin + '/private-mirror-path/',
+    electron_config_cache: path.join(root, 'cache'),
+    NODE_PATH: [path.join(electron, 'node_modules'), path.dirname(electron)].join(path.delimiter),
+  };
+  const result = await new Promise(resolve => execFile(process.execPath, [script],
+    { env, timeout: 15000, windowsHide: true }, (error, stdout, stderr) => resolve({ error, stderr })));
+  assert.equal(result.error?.code, 1, result.stderr);
+  assert.ok(result.stderr.includes(origin), result.stderr);
+  assert.match(result.stderr, /UND_ERR_SOCKET|ECONNRESET/);
+  assert.doesNotMatch(result.stderr, /private-mirror-path/);
+});

@@ -20,24 +20,30 @@ async def _remote_execution_context(session, client, ctx, body, aid, task,
     runner = selection.get("runner")
     runner = runner if isinstance(runner, dict) else {}
     modes = {str(item.get("mode") or "") for item in (location, runner)} - {""}
+    rid = str(runner.get("runnerId") or runner.get("id") or "").strip()
+    selected_client = str(runner.get("clientId") or "")
     if "remote" not in modes:
+        if ((selected_client and selected_client != client.id)
+                or (rid and rid not in (ctx.get("_runnerAllowedRunners") or []))):
+            raise HTTPException(409, "所选本机执行机与当前设备不一致，请刷新后重新选择")
         return ctx, aid
     if modes != {"remote"} or personal_plugin:
         raise HTTPException(409, "执行位置与所选工作方法不一致，请刷新后重新选择")
-    rid = str(runner.get("runnerId") or runner.get("id") or "").strip()
     cli = ai_exec_route.cli_of(aid)
     if not rid or not cli:
         raise HTTPException(409, "请选择明确的远程执行机和执行底座")
     target_id = "runner:" + rid + ":" + cli
     if aid.startswith("runner:") and aid != target_id:
         raise HTTPException(409, "执行底座与所选执行机不一致，请刷新后重新选择")
+    from .conversation_content import is_cloud_task
+    from .dispatch_instructions import confirmed_turn
+    needs_content = is_cloud_task(task) or bool(confirmed_turn(task, body.get("conversationTurn")))
     picked = await conversation_handoffs.destination(session, client, {
         "assigneeId": target_id, "agentId": cli,
         "model": str(body.get("model") or ""),
         "targetRunnerKind": str(runner.get("runnerKind") or ""),
         "requiredSkills": list((task.work_routing or {}).get("requiredSkills") or []),
-    })
-    selected_client = str(runner.get("clientId") or "")
+    }, device_bound=True, require_content=needs_content)
     if selected_client and selected_client != str(picked.get("clientId") or ""):
         raise HTTPException(409, "目标执行机归属已变化，请刷新后重新选择")
     live = runner_hub.get(rid)
@@ -129,10 +135,15 @@ async def _attach_skills(session: AsyncSession, extra: dict, repo_ctx: dict | No
         log.warning("技能解析失败：%s", type(e).__name__)
     required = await _skills.resolve_named(
         session, extra.get("requiredSkills") or [], client)
+    if required:
+        extra["requiredSkills"] = [item["name"] for item in required]
     merged = {}
     for item in selected + required:
         merged[str(item.get("name") or "")] = item
-    extra["skills"] = list(merged.values())
+    # Hub-local execution can reuse catalog trust; a network hop requires
+    # the receiving Runner to resolve these identities on its own machine.
+    from ..services import skill_read_scope
+    extra["skills"] = skill_read_scope.trusted(merged.values())
     # MCP failure must not erase already-resolved skills; these are independent capability paths.
     if any(s.get("name") == "mcp-tools" for s in extra["skills"]):
         try:

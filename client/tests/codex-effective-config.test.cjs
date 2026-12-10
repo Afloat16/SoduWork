@@ -237,6 +237,15 @@ for (const transport of ['native', 'acp']) test('Codex ' + transport + ' launche
   const restored = f.launches().at(-1);
   assert.equal(restored.model, 'native-b'); assert.equal(restored.effort, 'high');
   if (transport === 'acp') assert.equal(restored.config.disable_response_storage, true);
+  assert.equal((await f.selectModel('')).ok, true);
+  assert.equal((await f.session.send({ text: 'USE_FIRST_ACCOUNT_MODEL' }).completion).ok, true);
+  const firstAccountModel = f.launches().at(-1);
+  assert.equal(firstAccountModel.model, 'native-a');
+  assert.equal(firstAccountModel.effort, 'high');
+  if (transport === 'acp') {
+    assert.equal(firstAccountModel.config.model, 'native-a');
+    assert.equal(firstAccountModel.config.model_reasoning_effort, 'high');
+  }
 });
 
 test('an explicit task model and effort reach the native process together without changing the conversation preference', { timeout: 60000 }, async t => {

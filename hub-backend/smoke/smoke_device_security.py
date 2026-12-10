@@ -24,6 +24,7 @@ os.environ["AUTH_SECRET"] = "device-security-smoke-secret-with-enough-entropy"
 os.environ["ADMIN_PASS"] = secrets.token_urlsafe(24)
 os.environ["CLUSTER_REDIS_URL"] = ""
 os.environ["SODUWORK_ENV"] = "development"
+os.environ.pop("CORS_ORIGINS", None)
 os.environ["DEVICE_AUTH_COMPAT"] = "false" if STRICT else "true"
 
 import httpx  # noqa: E402
@@ -113,13 +114,18 @@ async def api_contract() -> None:
     enroll_headers = {"X-Device-Key": device_key}
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://soduwork.test") as client:
-        cors = await client.options(
-            "/api/v1/config",
-            headers={"Origin": "null", "Access-Control-Request-Method": "GET",
-                     "Access-Control-Request-Headers": "authorization"},
-        )
-        ok(cors.status_code == 200 and cors.headers.get("access-control-allow-origin") == "*",
-           "file-origin Electron renderer cannot reach the Hub with webSecurity enabled")
+        headers = {"Access-Control-Request-Method": "GET",
+                   "Access-Control-Request-Headers": "authorization"}
+        for origin in ("null", "http://localhost:5173", "http://127.0.0.1:5173"):
+            cors = await client.options("/api/v1/config", headers={**headers, "Origin": origin})
+            ok(cors.status_code == 200 and cors.headers.get("access-control-allow-origin") == origin,
+               f"Hub rejected configured development origin {origin}")
+            ok("access-control-allow-credentials" not in cors.headers,
+               "Hub exposed CORS credentials on a development origin")
+        cors = await client.options("/api/v1/config",
+                                    headers={**headers, "Origin": "https://unlisted.example.invalid"})
+        ok(cors.status_code == 400 and "access-control-allow-origin" not in cors.headers,
+           "Hub accepts requests from an unlisted origin by default")
         first = await client.post(
             "/api/v1/clients/enroll", headers=enroll_headers,
             json={"device": device_id, "name": "Security workstation", "platform": "test"},

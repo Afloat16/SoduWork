@@ -50,6 +50,23 @@ class AgentDefaultsTests(IsolatedDatabase):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
 
+    async def test_cloud_turn_uses_the_selected_provider_credential_for_a_duplicate_name(self):
+        async with self.sessions() as session, session.begin():
+            session.add(ModelProvider(id='second', name='Fixture', api_key='fixture-second-key',
+                                      base_url='http://fixture.invalid/v1'))
+            session.add(ModelDef(id='second:explicit-model', provider_id='second', name='explicit-model'))
+        async with self.sessions() as session:
+            client = await session.get(Client, 'fixture')
+            for provider, key in [('second', 'fixture-second-key'), ('fixture', 'fixture-company-key')]:
+                ctx, _ = await task_execution_model.prepare(session, client, {'cfg': {}, 'localCfg': {}},
+                    {'id': 'local:pi'}, 'explicit-model', provider_id=provider)
+                for config in (ctx['cfg'], ctx['localCfg']):
+                    llm = config['llm']
+                    self.assertEqual((llm['model'], llm['quotaProvider'], llm['key']), ('explicit-model', provider, key))
+            with self.assertRaises(task_execution_model.ManagedModelUnavailable):
+                await task_execution_model.prepare(session, client, {'cfg': {}}, {'id': 'local:pi'},
+                                                   'explicit-model', provider_id='removed')
+
     async def test_every_gateway_matches_controlled_dispatch_and_preserves_capabilities(self):
         for cli in self.agents:
             config = await self.config(agent=cli)

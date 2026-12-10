@@ -38,9 +38,10 @@ function harness(t, opts={}) {
     if(op==='job.session'){
       if(opts.hold && !released) await new Promise(r=>{hold=r;});
       if(events.at(-1)?.kind==='user')events.push({seq:events.length+1,kind:'say',text:opts.reply||'completed '+count});
-      return {ok:true,data:{ok:true,status:'done',items:events.filter(e=>e.seq>payload.since)}};
+      return {ok:true,data:{ok:true,status:'done',...(count && opts.terminal),items:events.filter(e=>e.seq>payload.since)}};
     }
     if(op==='job.stop')return {ok:true,data:{ok:true}};
+    if (op === 'runtime.models') return { ok: true, data: { ok: true, catalogAvailable: true, models: [{ id: 'account-model' }] } };
     if(op==='runtime.detect')return {ok:true,data:{accessControl:{schema:'soduwork.access-policy/v1',supported:true,modes:['standard','readonly','full']}}};
     throw Error(op);
   }};
@@ -64,8 +65,8 @@ for (const adapterId of ['kimi', 'opencode']) {
       resolvePlugins: async ids => ({ items: ids.map(id => plugin(id)), grant: { servers: [], guide: 'PLUGIN-GUIDE' } }),
     } });
     const session = await h.open();
-    await session.send({ text: 'create a report' }).completion;
-    await session.send({ text: 'revise the report', options: { pluginIds: ['p1'] } }).completion;
+    await session.send({ text: '做一个室内设计的平面图' }).completion;
+    await session.send({ text: '随便吧', options: { pluginIds: ['p1'] } }).completion;
     const prompts = h.calls.filter(row => ['job.dispatch', 'job.comment'].includes(row.op))
       .map(row => row.op === 'job.dispatch' ? row.payload.task.note : row.payload.promptText);
     assert.equal(prompts.length, 2);
@@ -75,8 +76,36 @@ for (const adapterId of ['kimi', 'opencode']) {
       assert.equal(prompt.split(contract.outputLanguage(locale.getLocale())).length, 2, 'language contract appears once at the end');
     }
     assert.ok(prompts[1].indexOf(contract.BASE) < prompts[1].indexOf('PLUGIN-GUIDE'));
+    assert.match(prompts[1], /对偏好回答“随便吧”.*给出可查看的初稿/);
+    assert.equal(h.calls.find(row => row.op === 'job.comment').payload.text, '随便吧');
   });
 }
+
+test('Runner authorizes a plugin with the device grants for its executing turn', async t => {
+  let capabilityIds = ['computer'];
+  const h = harness(t, { open: {
+    resolveEnabledSkills: async () => ({ skillDirs: [], optionalSkillDirs: [], capabilityIds }),
+    resolvePlugins: async () => ({ items: [plugin('desktop', { runtime: ['computer'] })] }),
+  } });
+  const session = await h.open();
+  const send = () => session.send({ text: 'Inspect the desktop', options: { pluginIds: ['desktop'] } }).completion;
+  assert.equal((await send()).ok, true);
+  capabilityIds = [];
+  const denied = await send();
+  assert.equal(denied.ok, false);
+  assert.equal(denied.failureKind, 'plugin-grant');
+  assert.equal(h.calls.filter(row => row.op === 'job.comment').length, 0);
+});
+
+test('Runner scopes the plan starter to the request and consecutive clarification turns', async t => {
+  const h = harness(t, {reply:'请选择：\nA. 选项一\nB. 选项二'});
+  const session = await h.open();
+  for (const [text, expected] of [['你好',false], ['做一个室内设计的平面图',true], ['A',true], ['随便吧',true], ['如何画户型图',false]]) {
+    assert.equal((await session.send({text}).completion).ok, true);
+    const {op,payload} = h.calls.findLast(row => ['job.dispatch','job.comment'].includes(row.op));
+    assert.equal((op === 'job.dispatch' ? payload.task.note : payload.promptText).includes('<style>main{display:grid;'), expected, text);
+  }
+});
 
 test('Runner plugin preprocessing preserves the full original request for dispatch and continuation', async t => {
   const h = harness(t, { open: { resolvePlugins: async ids => ({ items: ids.map(id => plugin(id)), grant: { servers: [] } }) } });
@@ -130,7 +159,8 @@ test('Runner reconciles each multiline submission with its own persisted user ev
     await until(() => !getRunnerSessionDetails(session).handle.inFlight());
   }
   assert.equal(h.calls.filter(row => row.op === 'job.dispatch').length, 1);
-  assert.equal(h.calls.filter(row => row.op === 'job.comment').length, 1);
+  const comments = h.calls.filter(row => row.op === 'job.comment');
+  assert.deepEqual(comments.map(row => row.payload.conversationSubmissionId), ['user-1']);
   assert.deepEqual(session.snapshot().messages.filter(row => row.role === 'user')
     .map(row => [row.submissionId, row.sentAt, row.text, row.runnerPersisted]),
   stamps.map((sentAt, index) => ['user-' + index, sentAt, text, true]));
@@ -555,4 +585,19 @@ test('Runner uses its effective readonly policy instead of an old readOnly=false
     resolveConnectors: async options => { observed = options.readOnly; return { guide: 'READONLY-NO-CONNECTORS', servers: [] }; } });
   assert.equal((await s.send({ text: 'read-only ordinary turn' }).completion).ok, true);
   assert.equal(observed, true);
+});
+
+
+test('an exhausted native reasoning-only turn retains its typed terminal cause in the desktop snapshot', async t => {
+  const h = harness(t, {
+    userEvents: echo => [echo, { kind: 'thinking', text: 'Pending design decisions' }],
+    terminal: { status: 'failed', error: 'No answer', failureKind: 'execution_incomplete' },
+  });
+  const session = await h.open();
+  const result = await session.send({ text: '做一个室内设计的平面图' }).completion;
+  assert.equal(result.ok, false);
+  const snapshot = getRunnerSessionDetails(session).handle.snapshot();
+  assert.equal(snapshot.status, 'unreachable');
+  assert.equal(snapshot.completion.incompleteReason, 'execution_incomplete');
+  assert.equal(snapshot.messages.at(-1).blocks[0].kind, 'thinking');
 });

@@ -16,6 +16,7 @@
   const THUMB_CACHE_LIMIT = 48;
   const thumbCache = new Map();
   const thumbPending = new Map();
+  let dismissSentImage = null;
   const fileKinds = new WeakMap(); // Keep directory identity when a failed send restores the same File.
   // Only files created by this input controller carry prompt identity. An
   // uploaded TXT (or a forged File property) must remain reference material.
@@ -145,8 +146,13 @@
         "<span class='nuser-att-copy'><b data-user-content>" + esc(row.name) + '</b><small>图片' +
         (row.size ? ' · ' + esc(size(row.size)) : '') + '</small></span></button>';
     }
-    return '<span class=\'nuser-att\' title=\'' + esc(row.name) + '\'>' +
-      paperclipIcon() + "<b data-user-content>" + esc(row.name) + '</b></span>';
+    const label = paperclipIcon() + '<b data-user-content>' + esc(row.name) + '</b>';
+    if (row.previewRef) {
+      const action = global.SoduWorkInputAttachmentTypes?.isDocument(row.name) ? '打开附件' : '打开文件位置';
+      return '<button type=\'button\' class=\'nuser-att\' data-catt-message-file=\'' + esc(row.previewRef) +
+        '\' title=\'' + action + '\' aria-description=\'' + action + '\'>' + label + '</button>';
+    }
+    return '<span class=\'nuser-att\' title=\'' + esc(row.name) + '\'>' + label + '</span>';
   }
 
   function messageHtml(files) {
@@ -154,7 +160,7 @@
       name: String((file && (file.name || file.filename)) || file || '').trim(),
       type: String((file && (file.type || file.contentType)) || ''),
       size: Number((file && file.size) || 0),
-      previewRef: String((file && file.previewRef) || ''),
+      previewRef: file?.kind === 'dir' ? '' : String(file?.previewRef || ''),
     })).filter((row) => row.name);
     return rows.length
       ? '<div class=\'nuser-atts\' aria-label=\'本条消息附件\'>' + rows.map(messageAttachment).join('') + '</div>'
@@ -226,10 +232,12 @@
     overlay.className = 'catt-preview';
     overlay.innerHTML = previewMarkup(o);
     const body = overlay.querySelector('.catt-preview-body');
-    const close = () => {
+    const close = (restoreFocus = true) => {
+      if (dismissSentImage === close) dismissSentImage = null;
       document.removeEventListener('keydown', onKey, true);
+      if (!overlay.isConnected) return;
       overlay.remove();
-      if (prior && typeof prior.focus === 'function') prior.focus();
+      if (restoreFocus && prior?.isConnected) prior.focus?.();
     };
     const onKey = (event) => {
       if (event.key !== 'Escape' || event.defaultPrevented || !overlay.isConnected) return;
@@ -249,12 +257,14 @@
       copy.disabled = true;
       try {
         const result = await o.copy();
+        if (!overlay.isConnected) return;
         if (result === false || (result && result.ok === false)) {
           throw new Error((result && result.reason) || '复制失败');
         }
         copy.classList.add('done');
         copy.querySelector('span').textContent = '已复制';
       } catch (error) {
+        if (!overlay.isConnected) return;
         copy.querySelector('span').textContent = '复制失败';
         if (typeof o.say === 'function') o.say(String((error && error.message) || error));
       } finally {
@@ -265,6 +275,7 @@
         }, 1600);
       }
     });
+    if (o.sentImage) dismissSentImage = close;
     document.addEventListener('keydown', onKey, true);
     document.body.appendChild(overlay);
     overlay.querySelector('[data-catt-preview-close]').focus();
@@ -277,9 +288,14 @@
         body.innerHTML = '<div class=\'catt-preview-error\'><b>图片暂时无法打开</b><span>' +
           esc(value || '文件可能已移动或删除') + '</span></div>';
       },
-      close,
+      close, isOpen: () => overlay.isConnected,
     };
   }
+
+  function closeMessagePreview() {
+    dismissSentImage?.(false);
+  }
+  global.addEventListener?.('soduwork-data-scope-changed', closeMessagePreview);
 
   async function copyImageFile(row, nativeCopy) {
     if (!nativeCopy && (!navigator.clipboard || typeof navigator.clipboard.write !== 'function' || !global.ClipboardItem)) {
@@ -315,35 +331,56 @@
     const o = options || {};
     const api = o.api;
     const token = node && node.getAttribute('data-catt-message-image');
-    if (!token || !api || typeof api.attachmentImage !== 'function') return false;
+    if (!o.ref || !token || !api || typeof api.attachmentImage !== 'function' || o.isCurrent?.() === false) return false;
     const name = node.getAttribute('data-catt-name') || '图片';
     const bytes = Number(node.getAttribute('data-catt-size') || 0);
     let fullImage = null;
+    closeMessagePreview();
+    const isCurrent = () => view.isOpen() && o.isCurrent?.() !== false;
     const view = previewShell({
-      name, detail: bytes ? size(bytes) : '', say: o.say,
+      name, detail: bytes ? size(bytes) : '', say: o.say, sentImage: true,
       copy: typeof api.copyAttachmentImage === 'function' ? async () => {
+        if (!isCurrent()) { view.close(false); return false; }
         const result = await api.copyAttachmentImage(o.ref, token);
         if (!result || result.code !== 'IMAGE_CONVERSION_REQUIRED') return result;
+        if (!isCurrent()) { view.close(false); return false; }
         // Chromium can decode WebP/GIF even when nativeImage cannot. Convert the
         // already-authorized bytes, not a remote URL or a cross-origin canvas.
         const reply = fullImage || await api.attachmentImage(o.ref, token, 'full');
+        if (!isCurrent()) { view.close(false); return false; }
         if (!dataUrl(reply)) return { ok: false, reason: '图片内容读取失败' };
         const data = Uint8Array.from(atob(reply.data), (char) => char.charCodeAt(0));
         const file = new Blob([data], { type: reply.mimeType });
         return copyImageFile({ file, type: reply.mimeType },
-          (png) => api.copyAttachmentImage(o.ref, token, png));
+          (png) => isCurrent() && api.copyAttachmentImage(o.ref, token, png));
       } : null,
     });
     try {
       const reply = await api.attachmentImage(o.ref, token, 'full');
+      if (!isCurrent()) { view.close(false); return false; }
       const src = dataUrl(reply);
       if (!src) throw new Error((reply && reply.reason) || '图片内容读取失败');
       fullImage = reply;
       view.image(src, name);
     } catch (error) {
+      if (!isCurrent()) { view.close(false); return false; }
       view.error(String((error && error.message) || error));
     }
     return true;
+  }
+
+  async function openMessageFile(node, { ref, api, say, isCurrent }) {
+    if (isCurrent && !isCurrent()) return;
+    const token = node.getAttribute('data-catt-message-file');
+    let reason = '附件没有打开成功';
+    try {
+      const result = ref && token && await api?.openInputAttachment?.(ref, token);
+      if (result?.ok || result?.canceled) return;
+      if (result?.reason) reason = result.reason;
+    } catch {
+      // A disconnected native bridge has no user-facing reason.
+    }
+    if (!isCurrent || isCurrent()) say?.(global.SoduWorkI18n?.translateText?.(reason) || reason);
   }
 
   function taskAttachmentError(error, fallback) {
@@ -626,7 +663,7 @@
       view.text(text.slice(0, 200000));
     }
 
-    async function refs(api) {
+    async function refs(api, { unreadable } = {}) {
       const out = [];
       for (const row of rows.slice()) {
         if (row.nativePath) {
@@ -637,15 +674,24 @@
         try { localPath = api && typeof api.pathForFile === 'function' ? api.pathForFile(row.file) : ''; }
         catch (_) { localPath = ''; }
         if (localPath) {
+          // Browser-backed large files still refer to the original path. Check one
+          // byte while the starter can keep its draft. Directories are references.
+          if (unreadable && row.kind !== 'dir' && row.file?.slice) {
+            try { await row.file.slice(0, 1).arrayBuffer(); }
+            catch { unreadable.push(row.name); continue; }
+          }
           out.push({ name: row.name, size: row.size, type: row.type, path: localPath,
             ...(row.kind === 'dir' ? { kind: 'dir' } : {}) });
           continue;
         }
         if (row.kind === 'dir') {
-          notify('文件夹「' + row.name + '」无法取得本地路径，请从文件管理器重新拖入');
+          if (unreadable) unreadable.push(row.name);
+          else notify('文件夹「' + row.name + '」无法取得本地路径，请从文件管理器重新拖入');
           continue;
         }
-        if (!row.file || typeof row.file.arrayBuffer !== 'function') continue;
+        if (!row.file || typeof row.file.arrayBuffer !== 'function') {
+          unreadable?.push(row.name); continue;
+        }
         let data;
         try { data = new Uint8Array(await row.file.arrayBuffer()); }
         catch (_) {
@@ -653,7 +699,8 @@
            * Report the specific attachment that disappeared after initial validation instead of
            * silently omitting it at send time.
            */
-          notify('附件「' + row.name + '」读取失败已跳过：可能来自企业微信临时缓存，请另存后拖入');
+          if (unreadable) unreadable.push(row.name);
+          else notify('附件「' + row.name + '」读取失败已跳过：可能来自企业微信临时缓存，请另存后拖入');
           continue;
         }
         out.push({ name: row.name, size: data.byteLength, type: row.type, data });
@@ -798,7 +845,7 @@
   }
 
   global.ConversationAttachments = {
-    create, size, messageHtml, hydrateMessageImages, openMessageImage, openTaskAttachment, taskAttachmentError, copyOutputImage, MAX_FILES, MAX_BYTES,
+    create, size, messageHtml, hydrateMessageImages, openMessageImage, closeMessagePreview, openMessageFile, openTaskAttachment, taskAttachmentError, copyOutputImage, MAX_FILES, MAX_BYTES,
     ANALYSIS_MAX_FILES, ANALYSIS_MAX_BYTES, sniffMime, fileIdentity, understandingHint,
     inputText: file => inputTexts.get(file),
   };

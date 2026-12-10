@@ -279,7 +279,7 @@ async def trace(session: AsyncSession, task: models.Task,
     task_id = task.id
     rows = list((await session.execute(select(models.Attachment).where(
         models.Attachment.task_id == task_id
-    ).order_by(models.Attachment.created_at))).scalars().all())
+    ).order_by(*models.Attachment.chronological_order()))).scalars().all())
     attachments = [attachment_to_api(x) for x in rows]
 
     async def _branch(loader):

@@ -47,7 +47,7 @@
 .requirements-board .rq-create-menu button:hover svg,.requirements-board .rq-create-menu button:focus svg{color:var(--accent)}
 .requirements-board .rq-create-menu button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 @keyframes rq-create-enter{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:translateY(0)}}
-.requirements-board #hbApprovalInbox{display:inline-flex;align-items:center;gap:7px;color:var(--ink-2);white-space:nowrap}
+.requirements-board #hbApprovalInbox{display:none;align-items:center;gap:7px;color:var(--ink-2);white-space:nowrap}
 .requirements-board #hbApprovalInbox:hover{background:var(--bg-1);border-color:color-mix(in srgb,var(--accent) 28%,var(--line))}
 .requirements-board #hbApprovalInbox em{display:inline-grid;place-items:center;min-width:20px;height:20px;padding:0 5px;box-sizing:border-box;border-radius:999px;background:var(--accent-soft);color:var(--rq-emphasis);font-size:var(--ui-font-12, 12px);font-style:normal;font-variant-numeric:tabular-nums;line-height:1;font-weight:650}
 .requirements-board #hbApprovalInbox em[hidden]{display:none}

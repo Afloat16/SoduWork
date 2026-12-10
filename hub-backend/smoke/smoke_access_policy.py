@@ -149,6 +149,22 @@ class AccessPolicyTests(unittest.TestCase):
         second.join(3)
         self.assertEqual(result2, ["deny"])
 
+    def test_revocation_removes_only_the_selected_live_grant_and_survives_channel_restart(self):
+        self.channel_env()
+        thread, result, row = self.request()
+        access_broker.respond(self.ref, row["requestId"], "session", 1)
+        thread.join(3)
+        self.assertEqual(result, ["once"])
+        key = row["grantDigest"]
+        self.assertEqual(access_broker.manage_grants(self.ref, 1)["keys"], [key])
+        self.assertFalse(access_broker.manage_grants(self.ref, 2, key)["ok"])
+        self.assertEqual(access_broker.manage_grants(self.ref, 1, key)["keys"], [])
+        self.channel_env()
+        thread, result, pending = self.request()
+        access_broker.respond(self.ref, pending["requestId"], "deny", 1)
+        thread.join(3)
+        self.assertEqual(result, ["deny"])
+
     def test_session_grant_exact_input_and_cross_run(self):
         self.channel_env()
         thread, result, row = self.request()

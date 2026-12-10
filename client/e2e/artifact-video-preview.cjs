@@ -133,6 +133,7 @@ async function run() {
     report.suffix = { requestRange: 'bytes=-1024', status: suffix.status, contentRange: suffix.range,
       bodyLength: suffix.body.length, bytesMatch: suffix.body.equals(bytes.subarray(-1024)) };
 
+    await evaluate(fs.readFileSync(path.resolve(__dirname, '../core/media-declaration.js'), 'utf8'));
     await evaluate(fs.readFileSync(path.resolve(__dirname, '../components/panels/chat-media.js'), 'utf8'));
     await evaluate(`(() => {
       const figure = ChatMedia.card(document, 'video', 'Synthetic video'); document.querySelector('#preview').append(figure);

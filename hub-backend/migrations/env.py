@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 
 from alembic import context
+from migrations.shared_114 import record_offline_heads
 from sqlalchemy import Column, MetaData, String, Table, inspect, pool, text
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
@@ -50,6 +51,7 @@ def run_migrations_offline() -> None:
         url=url,
         target_metadata=target_metadata,
         literal_binds=True,
+        on_version_apply=record_offline_heads,
         dialect_opts={"paramstyle": "named"},
         compare_type=True,
         render_as_batch=url.lower().startswith("sqlite"),

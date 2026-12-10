@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import copy
 import sys
+import tempfile
+from pathlib import Path
 import unittest
 from contextlib import ExitStack
 from unittest.mock import patch
@@ -45,6 +47,60 @@ class AgentSetupStateTests(unittest.TestCase):
         self.assertEqual(item.get("setupState"), "missing")
         self.assertEqual(item["warnNow"], "")
         self.version.assert_not_called()
+
+    def test_current_codex_execution_failure_expires_on_account_or_adapter_change(self):
+        from app.services import codex_account_acp, codex_account_home
+        with tempfile.TemporaryDirectory() as root:
+            home = Path(codex_account_home.connected_home(root, create=True))
+            login_file = home / "auth.json"
+            login_file.write_text("synthetic login")
+            adapter = Path(root, "adapter")
+            adapter.write_text("synthetic adapter")
+            with (patch.object(agent_setup, "_runtime_issue", return_value=""),
+                  patch.object(agent_setup, "_data_root", return_value=root),
+                  patch.object(codex_account_acp, "adapter_bin", return_value=str(adapter)),
+                  patch.object(agent_setup, "_short", return_value="1.2.3"),
+                  patch.object(agent_setup, "_probe_ws", return_value=root),
+                  patch.object(local_base, "_env_for", return_value={"CODEX_HOME": str(home)}),
+                  patch.object(agent_setup, "_command_argv", return_value=[sys.executable]),
+                  patch.object(agent_setup, "_stream", return_value=(2, '{"error":{"name":"AcpBridgeError","message":"Authentication required"}}')),
+                  patch.object(agent_setup, "_PROBE_FILE", str(Path(root, "probe.json")))):
+                for change in [lambda: login_file.write_text("replacement credential"),
+                               lambda: adapter.write_text("replacement adapter"),
+                               lambda: codex_account_home.activate(root, connected=True)]:
+                    agent_setup._run_probe("fixture", "codex", {})
+                    saved = agent_setup._load_probes()
+                    item = self.detect("codex", probes=saved)
+                    self.assertEqual(item["setupState"], "bad")
+                    self.assertFalse(item["probe"]["historical"])
+                    self.assertNotIn(root, str(saved))
+                    change()
+                    refreshed = self.detect("codex", probes=saved)
+                    self.assertEqual(refreshed["setupState"], "ready")
+                    self.assertTrue(refreshed["probe"]["historical"])
+
+    def test_keychain_codex_failure_only_blocks_the_current_runtime_briefly(self):
+        from app.services import codex_account_acp, codex_account_home
+        with tempfile.TemporaryDirectory() as root:
+            home = codex_account_home.connected_home(root, create=True)
+            with (patch.object(agent_setup, "_runtime_issue", return_value=""),
+                  patch.object(agent_setup, "_data_root", return_value=root),
+                  patch.object(codex_account_acp, "adapter_bin", return_value=sys.executable),
+                  patch.object(agent_setup.time, "time", return_value=1000) as now):
+                revision = codex_account_home.probe_revision(home, sys.executable)
+                self.assertTrue(revision.startswith("opaque-"))
+                saved = {"codex": {"ok": False, "at": 1000, "runtimeRevision": revision}}
+                for elapsed, expected_state in [(0, "bad"), (59, "bad"), (60, "ready"), (-1, "ready")]:
+                    now.return_value = 1000 + elapsed
+                    result = self.detect("codex", probes=saved)
+                    self.assertEqual(result["setupState"], expected_state)
+                    self.assertEqual(result["probe"]["historical"], expected_state == "ready")
+                now.return_value = 1010
+                self.assertEqual(self.detect("codex", probes={"codex": {**saved["codex"], "ok": True}})["setupState"], "ready")
+                codex_account_home.activate(root, connected=True)
+                self.assertTrue(self.detect("codex", probes=saved)["probe"]["historical"])
+                self.assertNotEqual(revision, codex_account_home.probe_revision(
+                    codex_account_home.account_home(root, create=True), sys.executable))
 
     def test_unknown_codex_auth_cannot_dispatch_through_an_old_hub(self):
         from app.services import ai_remote

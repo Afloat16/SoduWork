@@ -25,6 +25,24 @@ function boot(locale) {
   return context;
 }
 
+test('the review card tells users in every supported locale to send the prepared draft', () => {
+  const labels = {
+    'zh-CN': ['打开自动验收草稿', '点击「发送」开始验收'],
+    'en-US': ['Open automatic review draft', 'select Send to start'],
+    'ja-JP': ['自動検収の下書きを開く', '「送信」を選んで検収を開始'],
+    'ko-KR': ['자동 검수 초안 열기', '‘보내기’를 선택해 검수를 시작'],
+  };
+  for (const [locale, [label, instruction]] of Object.entries(labels)) {
+    const context = boot(locale);
+    const html = context.TaskTraceApproval.html([{id: 'review-1', status: 'pending', action: 'review'}],
+      {variant: 'task', taskId: 'task-1'});
+    const action = html.match(/data-tfd-acceptance-session="auto">([^<]+)<\/button>/)[1];
+    const guidance = html.match(/<p data-tfd-mode-auto>([^<]+)<\/p>/)[1];
+    assert.equal(context.SoduWorkI18n.translateText(action), label, locale);
+    assert.ok(context.SoduWorkI18n.translateText(guidance).includes(instruction), locale);
+  }
+});
+
 test('automatic review preflight emits actionable errors in every supported locale before navigation', async () => {
   const messages = {
     'zh-CN': ['自动验收需要明确的验收标准和固定交付版本，请切换为“手动验收”，核对交付成果后确认。', '暂时无法读取验收条件，请刷新后重试'],

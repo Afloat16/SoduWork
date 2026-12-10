@@ -5,9 +5,14 @@ const fs = require('node:fs');
 const segments = require('../conversation/runtime-segments');
 const titles = require('../conversation/titles');
 const windowed = require('../pi-session/snapshot-window');
+const inputAttachments = require('../conversation/presented-input-attachments.cjs');
+const taskTools = require('../pi-session/requirement-tool-page.cjs');
 const clone = value => JSON.parse(JSON.stringify(value));
 const nativeSource = require('../conversation/native-agent-source.cjs');
 const harnesses = require('../conversation/used-harnesses');
+const localModels = require('../local-model-store.cjs');
+const agentModels = require('../local-agent-model-store.cjs');
+const capabilities = require('../model-capability-contract.cjs');
 const BUSY = '请等待本轮和排队消息完成后切换 Agent';
 
 function busy(handle) {
@@ -29,16 +34,43 @@ function goalSwitchBlocked(snapshot) {
   const state = String(execution.harness?.state || '').toLowerCase();
   return !TERMINAL_GOAL_STATES.has(state);
 }
+function implicitDeviceModel(identity, agentId) {
+  try {
+    // Let the model resolver honor a saved preference, including a removed model.
+    if (agentModels.configured() && agentModels.fromIdentity(identity, agentId).configured) return '';
+    const required = agentId === 'pi' ? ['streaming'] : [];
+    return localModels.get().usable.find(model => !capabilities.incompatibility(model, required))?.name || '';
+  } catch {
+    // An unreadable device catalog must still allow normal default resolution.
+    return '';
+  }
+}
 function descriptor(raw, history = raw.historyRow?.()) {
   const nativeDispatchId = history?.nativeDispatchId;
   return { sessionId: raw.sessionId, adapterId: raw.adapterId, ref: raw.ref,
+    ...(typeof history?.nativeSessionStarted === 'boolean' ? { started: history.nativeSessionStarted } : {}),
     ...(nativeDispatchId ? { nativeDispatchId } : {}),
     path: raw.resumeLocation?.() || (raw.adapterId !== 'pi' ? raw.sessionId : '') };
 }
 function resumeOptions(options) {
-  const row = segments.read(options.app, options.runtimeConversationId);
+  let row = segments.read(options.app, options.runtimeConversationId);
   if (!row) return { options, row: null };
-  segments.assertOwner(options.app, row, options.identity);
+  if (options.deviceContinuationGrant) {
+    const granted = require('../conversation/device-local-continuation.cjs').assert(
+      options.deviceContinuationGrant, options.app, options.identity, row.id);
+    if (!row.deviceShared || row.executionOwner !== granted.executionOwner)
+      throw Error('执行账号已变化，请从本机历史新建执行段');
+  } else {
+    segments.assertOwner(options.app, row, options.identity);
+    if (row.deviceShared && row.executionOwner !== segments.scope(options.identity))
+      throw Error('执行账号已变化，请在本机桌面重新打开会话');
+  }
+  if (options.workspaceBinding) {
+    const workspaces = require('../conversation/workspace-binding.cjs');
+    workspaces.check(options.workspaceBinding);
+    row = { ...row, cwd: options.workspaceBinding.cwd,
+      accessPolicy: workspaces.rebasePolicy(row.accessPolicy, options.workspaceBinding) };
+  }
   const runner = row.active.adapterId !== 'pi';
   const canResume = runner ? row.active.path : row.active.path && fs.existsSync(row.active.path);
   return { row, options: { ...options, adapterId: row.active.adapterId, cwd: row.cwd,
@@ -51,15 +83,21 @@ function resumeOptions(options) {
     // recover an unavailable saved model from the current default instead of
     // treating the stale selection as a new-chat explicit choice.
     resumedConversation: true, sessionTitle: segments.title(row),
-    modelName: row.active.modelName,
+    modelName: row.active.adapterId === 'codex' ? row.active.modelName : row.active.modelName || undefined,
     reasoningEffort: row.active.reasoningEffort ?? options.reasoningEffort,
     accessPolicy: row.accessPolicy, readOnly: row.readOnly, activePluginIds: row.activePluginIds,
-    contextPrompts: [...(options.contextPrompts || []), segments.brief(row.prefix)] } };
+    contextPrompts: [...(options.contextPrompts || []), row.deviceHistoryComplete
+      ? require('../conversation/device-history-handover.cjs').brief(row.prefix, { row: row.deviceHistoryContext || row,
+        cwd: row.cwd, attachments: row.deviceHistoryContext?.attachments || row.historyRecovery?.attachments || [] })
+      : segments.brief(row.prefix)] } };
 }
-function create({ raw: initial, options, restored, openNative, disposeNative, probe, catalog, changed }) {
+function create({ raw: initial, options, restored, openNative, disposeNative, probe, catalog, changed,
+  verifyRecoveredTurn, checkpointRetiringRunner }) {
   let raw = initial, record = restored, switching = false, closed = false, unsub = null, switchingCompletion = null, pendingModel = null;
+  let pendingPiAdmission = null, piAdmissionError = null;
   let prefix = restored?.prefix || { messages: [], tools: [] }, persistError = '';
   const listeners = new Set(), overlays = Object.create(null), methods = new Map();
+  const pagedInputs = inputAttachments.create();
   const publicId = restored?.id || initial.sessionId, publicRef = options.ref || initial.ref;
   let generatedTitle = options.app?.getPath && titles.read(options.app, publicId)?.generatedTitle;
   // UI/service decorations live on the conversation, not the disposable native segment.
@@ -73,6 +111,8 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
   const environment = { hub: options.identity?.hub, clientId: options.identity?.clientId };
   function switchIdentity(selection) {
     const current = selection.identity || options.identity;
+    if (options.deviceContinuationGrant) require('../conversation/device-local-continuation.cjs').assert(
+      options.deviceContinuationGrant, options.app, current, publicId);
     if (!owner || segments.scope(current) !== owner || current.hub !== environment.hub || current.clientId !== environment.clientId)
       throw Error('账号或服务已变化，请重新打开这条会话');
     return current;
@@ -80,7 +120,9 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
   function snapshot(value) {
     const s = nativeSource.snapshot(value || raw.snapshot(), raw.adapterId);
     if (!record) return { ...s, runtimeSwitching: switching };
-    return { ...s, runtimeSwitching: switching,
+    return { ...s, runtimeSwitching: switching, ...(record.historyRecovery ? {
+      historyRecovery: { ...record.historyRecovery, prefixMessageCount: prefix.messages.length },
+    } : {}),
       usageReceipts: [...(prefix.usageReceipts || []), ...(s.usageReceipts || [])],
       turnMetrics: [...(prefix.turnMetrics || []), ...(s.turnMetrics || []).map(metric => ({ ...metric,
         fromMessage: metric.fromMessage + prefix.messages.length, toMessage: metric.toMessage + prefix.messages.length }))],
@@ -91,12 +133,85 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
     const snap = snapshot(value);
     for (const fn of listeners) { try { fn(event, snap); } catch (_) { /* independent observers */ } }
   }
+  function admitPiTurn(key, args) {
+    const native = raw, access = require('../conversation/history-access');
+    const actor = options.app && access.actor(options.app);
+    const workspace = handle.workspaceBinding || options.workspaceBinding;
+    const refuse = error => {
+      const result = { ok: false, reason: String(error.message || error) };
+      return key === 'submit' ? { accepted: false, result } : result;
+    };
+    if (piAdmissionError) return refuse(piAdmissionError);
+    // Pi creates its journal lazily. The manifest queue dispatches all turns
+    // waiting on this first fence, or restores the previous state if none ran.
+    if (!pendingPiAdmission) {
+      const before = record;
+      const attempt = { requests: [], sealed: false, identity: require('node:crypto').randomUUID() };
+      pendingPiAdmission = attempt;
+      record = { ...before, active: { ...before.active, piAdmissionAttempt: attempt.identity, started: true } };
+      attempt.done = segments.save(options.app, record, undefined, current => {
+        if (!current || current.owner !== before.owner || current.executionOwner !== before.executionOwner ||
+            current.active.sessionId !== native.sessionId || current.active.piAdmissionVersion !== 1 || current.active.started !== false)
+          throw Error('会话的执行段已变化，请重新打开');
+      }, () => {
+        attempt.sealed = true;
+        let entered = false;
+        for (const request of attempt.requests) if (request.dispatch()) entered = true;
+        return entered;
+      }).then(entered => {
+        if (entered === false) record = before;
+      }, error => {
+        // A failed write or a changed manifest cannot license a retry unless
+        // the original allocation is still explicitly marked as unstarted.
+        let current;
+        try { current = segments.read(options.app, publicId, true); } catch { /* Keep an uncertain allocation fenced. */ }
+        if (current && current.owner === before.owner && current.executionOwner === before.executionOwner &&
+            current.active.sessionId === native.sessionId && current.active.piAdmissionVersion === 1 &&
+            current.active.started === false) record = before;
+        else piAdmissionError = error;
+        for (const request of attempt.requests) request.deny(error);
+      }).finally(() => { pendingPiAdmission = null; });
+    }
+    const attempt = pendingPiAdmission;
+    if (attempt.sealed) return attempt.entered ? native[key](...args) : refuse(Error('会话状态正在确认，请稍后重试'));
+    const admission = new Promise((resolve, reject) => {
+      attempt.requests.push({
+        deny: error => resolve(refuse(error)),
+        dispatch() {
+          try {
+            if (closed || switching || native !== raw) throw Error('会话已变化，请重新打开');
+            if (actor) access.assertLocalCurrent(options.app, actor);
+            if (workspace) require('../pi-session/resume-cwd').check(workspace, native.cwd);
+            if (options.deviceContinuationGrant) switchIdentity({});
+          } catch (error) {
+            // Complete the rejection after the safe rollback has finished.
+            void attempt.done.then(() => resolve(refuse(error)));
+            return false;
+          }
+          attempt.entered = true;
+          try {
+            const reply = native[key](...args);
+            void Promise.all([reply, attempt.done]).then(([value]) => resolve(value), reject);
+          } catch (error) { reject(error); }
+          return true;
+        },
+      });
+    });
+    if (key === 'send') return admission;
+    // Local callers await receipt.completion directly. The desktop IPC awaits
+    // admission first so a denied turn can keep its unsent composer draft.
+    return {
+      accepted: true, queued: true,
+      get completion() { return admission.then(reply => reply.completion || reply.result || reply); },
+      then(resolve, reject) { return admission.then(resolve, reject); },
+    };
+  }
   function subscribe() {
     unsub?.(); unsub = raw.on?.((event, value) => {
       if (closed) return;
       // A newly-created Runner segment has no archive until the first dispatch.
       // Persist admission immediately, then recovery can load its native journal.
-      if (record && event.kind !== 'block') {
+      if (record && event.kind !== 'block' && !(pendingPiAdmission && !pendingPiAdmission.entered)) {
         const snap = value || raw.snapshot();
         const current = raw.historyRow?.();
         const next = { ...record, title: segments.title(record) || current?.title || '', accessPolicy: snap.nextAccessPolicy || snap.accessPolicy || record.accessPolicy,
@@ -106,7 +221,8 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
             ...(raw.adapterId === 'codex' ? { reasoningEffort: snap.thinking?.level || '' } : {}),
             usedHarnesses: harnesses.merge(record.active.usedHarnesses,
               current?.usedHarnesses || harnesses.fromSnapshot(snap, raw.adapterId)),
-            started: typeof current?.nativeSessionStarted === 'boolean' ? current.nativeSessionStarted
+            started: record.active.piAdmissionVersion === 1 ? record.active.started
+              : typeof current?.nativeSessionStarted === 'boolean' ? current.nativeSessionStarted
               : record.active.started || Number(current?.count || 0) > 0 } };
         if (next.title !== record.title || JSON.stringify(next.active) !== JSON.stringify(record.active) ||
             JSON.stringify(next.accessPolicy) !== JSON.stringify(record.accessPolicy) ||
@@ -120,43 +236,72 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
   }
   async function selectAgent(agentId, selection = {}) {
     if (closed || switching) return { ok: false, reason: '正在切换会话，请稍候' };
+    if (pendingPiAdmission) return { ok: false, code: 'EXECUTION_SWITCH_BUSY', reason: BUSY };
     if (pendingModel) return { ok: false, reason: '正在切换模型，请稍候再切换 Agent' };
     if (String(agentId) === raw.adapterId) return { ok: true, snapshot: snapshot() };
     if (busy(raw)) return { ok: false, code: 'EXECUTION_SWITCH_BUSY', reason: BUSY };
     let before = snapshot();
     if (goalSwitchBlocked(before))
       return { ok: false, reason: '请先结束目标模式，再切换 Agent' };
-    if (!catalog.runtime(agentId)) return { ok: false, reason: '未知 Agent，请刷新后重试' };
+    const target = catalog.runtime(agentId);
+    if (!target) return { ok: false, reason: '未知 Agent，请刷新后重试' };
     switching = true; emit({ kind: 'runtime-switching' });
     let candidate = null;
     try {
       // Routine process projections deliberately defer large tool bodies.
       // Freeze the complete old segment before it is disposed, so historical
       // tool details and a later reopen retain the original receipts.
-      if (typeof raw.snapshotAsync === 'function') {
-        before = snapshot(await raw.snapshotAsync());
+      const archive = raw.adapterId === 'pi' && before.archiveWindow;
+      if (archive || typeof raw.snapshotAsync === 'function') {
+        const options = archive ? { completeHistory: true } : undefined;
+        const full = typeof raw.snapshotAsync === 'function' ? await raw.snapshotAsync(options) : raw.snapshot(options);
+        if (archive && full.archiveWindow) throw Error('未能取得完整的会话历史，请重新打开后再切换 Agent');
+        before = snapshot(full);
         if (closed || busy(raw)) throw Error(closed ? '会话已关闭，本次切换已取消' : BUSY);
         if (goalSwitchBlocked(before)) throw Error('请先结束目标模式，再切换 Agent');
       }
       await selection.validate?.();
       const identity = switchIdentity(selection);
       if (persistError) { await segments.save(options.app, record); persistError = ''; }
+      let recovery = record?.historyRecovery;
+      if (recovery?.retiredRunnerSources?.length && raw.adapterId !== 'pi') {
+        await segments.flush(options.app, publicId);
+        const sources = await checkpointRetiringRunner?.(publicId, raw);
+        if (!sources?.length) throw Error('无法核验当前执行段的原始记录，请稍后再切换 Agent');
+        recovery = { ...recovery, retiredRunnerSources: sources };
+      }
+      if (recovery?.transcriptTail) {
+        const visible = require('../conversation/conversation-transcript.cjs').conversationTranscriptMessages;
+        const index = recovery.transcriptTail.prefixLength;
+        const displayed = visible(before.messages)[index];
+        if (displayed) {
+          // Once retired, this segment will be read from the frozen display.
+          // Commit the user's actual native receipt while the source is active.
+          await segments.flush(options.app, publicId);
+          const confirmed = await verifyRecoveredTurn?.(publicId);
+          const signed = visible(confirmed?.prefix?.messages)[index];
+          if (displayed.role !== 'user' || signed?.role !== 'user' || displayed.text !== signed.text)
+            throw Error('这条消息的执行回执尚未确认，请稍后再切换 Agent');
+          const { transcriptTail, ...settled } = recovery;
+          recovery = settled;
+        }
+      }
       const ready = await probe(options.app, agentId);
       if (!ready?.ok) throw Error(ready?.reason || '此 Agent 尚不可用');
       const policy = before.nextAccessPolicy || before.accessPolicy;
-      const support = ready.accessControl || catalog.runtime(agentId).accessControl;
+      const support = ready.accessControl || target.accessControl;
       if (policy && (!support?.supported || !support.modes?.includes(policy.mode))) {
         throw Error(support?.supported === false
           ? '目标 Agent 不支持统一权限，请在新会话中选择该 Agent'
           : '目标 Agent 不支持当前权限模式，请先选择兼容的权限');
       }
-      let modelName = typeof selection.modelName === 'string' ? selection.modelName :
-        catalog.runtime(agentId).modelMode !== 'account' &&
-          catalog.runtime(agentId).modelMode === catalog.runtime(raw.adapterId)?.modelMode ? before.modelSelection?.name || '' : '';
-      // Entering Codex uses the same first available native model as a new chat.
-      if (agentId === 'codex' && !modelName)
-        modelName = require('./native-model-catalog').list('codex').models?.[0]?.id || '';
+      let modelName = typeof selection.modelName === 'string' ? selection.modelName : '';
+      if (typeof selection.modelName !== 'string' && target.modelMode === 'managed') {
+        const carried = catalog.runtime(raw.adapterId)?.modelMode === 'managed' && before.modelSelection?.name;
+        modelName = carried || implicitDeviceModel(identity, agentId);
+      }
       const nextOptions = { ...options, ref: 'chat-' + crypto.randomUUID(), cwd: raw.cwd, adapterId: agentId,
+        accessConversationId: publicId,
         sessionTitle: segments.title(record) || raw.historyRow?.()?.title || '',
         modelName, reasoningEffort: '', resumePath: '', resumeCwd: '', runtimeConversationId: '',
         nativeDispatchId: '', nativeSessionStarted: undefined, verifyLegacySegment: false,
@@ -178,41 +323,54 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
       // Freeze the exact trusted index before retiring the old native segment.
       // Its original scan boundary cannot be reconstructed from chat text later.
       const artifactSnapshot = await require('../conversation/artifact-runtime').snapshotAsync(handle);
-      const artifactHistory = require('../conversation/runtime-artifacts.cjs').capture(old.cwd,
-        artifactSnapshot, { sessionId: old.sessionId, adapterId: old.adapterId });
+      const versions = require('../conversation/runtime-artifacts.cjs');
+      const artifactHistory = versions.capture(require('../conversation/delivery-workspace.cjs').root(old.cwd, old.deliveryWorkspace), artifactSnapshot, { sessionId: old.sessionId, adapterId: old.adapterId },
+        versions.continuedPlugins(handle)?.receipt);
       await selection.validate?.();
       switchIdentity(selection);
       if (closed || busy(raw)) throw Error(closed ? '会话已关闭，本次切换已取消' : BUSY);
-      const historical = clone({ messages: before.messages || [], tools: before.tools || [],
-        usageReceipts: before.usageReceipts || [], turnMetrics: before.turnMetrics || [] });
-      // Native tools may reuse small IDs. Namespace only the newly-finished
-      // segment, keeping previously displayed IDs stable across later switches.
-      const ids = new Map(historical.tools.slice(prefix.tools.length).map(t => [t.id, old.sessionId + ':' + t.id]));
-      for (const tool of historical.tools.slice(prefix.tools.length)) tool.id = ids.get(tool.id);
-      for (const message of historical.messages.slice(prefix.messages.length)) for (const block of message.blocks || [])
+      // The sealed prefix is immutable. Copy only this runtime's new messages
+      // before namespacing native IDs, keeping old references stable.
+      const messages = clone((before.messages || []).slice(prefix.messages.length));
+      const tools = clone((before.tools || []).slice(prefix.tools.length));
+      const ids = new Map(tools.map(tool => [tool.id, old.sessionId + ':' + tool.id]));
+      for (const tool of tools) tool.id = ids.get(tool.id);
+      for (const message of messages) for (const block of message.blocks || [])
         if (block.toolCall?.id && ids.has(block.toolCall.id)) block.toolCall.id = ids.get(block.toolCall.id);
-      const nextRecord = { version: 1, id: publicId, owner,
+      const historical = { messages: [...prefix.messages, ...messages], tools: [...prefix.tools, ...tools],
+        usageReceipts: [...(prefix.usageReceipts || []), ...clone((before.usageReceipts || []).slice(prefix.usageReceipts?.length || 0))],
+        turnMetrics: [...(prefix.turnMetrics || []), ...clone((before.turnMetrics || []).slice(prefix.turnMetrics?.length || 0))] };
+      const nextRecord = { version: 1, id: publicId, owner: record?.deviceShared ? record.owner : owner,
+        ...(record?.deviceShared ? { deviceShared: true, executionOwner: owner } : {}),
+        ...(record?.deviceHistoryComplete ? { deviceHistoryComplete: true, usedHarnesses: record.usedHarnesses, deviceTransferId: record.deviceTransferId || '',
+          deviceHistoryContext: record.deviceHistoryContext, historyRecovery: recovery } : {}),
         title: segments.title(record) || old.historyRow?.()?.title || '', cwd: old.cwd, originAdapter,
         at: Date.now(), prefix: historical, artifactHistory,
         accessPolicy: policy, readOnly: options.readOnly,
         activePluginIds: before.activePlugins || [],
         segments: [...(record?.segments || []), oldDescriptor],
-        active: { ...descriptor(next), modelName,
+        active: { ...descriptor(next), modelName: next.snapshot()?.modelSelection?.name ?? modelName,
+          ...(record?.deviceShared ? { executionOwner: owner } : {}),
+          ...(record?.deviceHistoryComplete && agentId === 'pi' ? { piAdmissionVersion: 1 } : {}),
           ...(agentId === 'codex' ? { reasoningEffort: next.snapshot()?.thinking?.level || '' } : {}),
           started: false, usedHarnesses: [] } };
       if (closed) throw Error('会话已关闭，本次切换已取消');
-      await segments.save(options.app, nextRecord);
+      await segments.save(options.app, nextRecord, prefix);
       if (closed) {
         if (record) await segments.save(options.app, record);
         else await segments.remove(options.app, publicId);
         throw Error('会话已关闭，本次切换已取消');
       }
       record = nextRecord; prefix = record.prefix; raw = next;
+      overlays.bindSwitchedBackgroundProof?.(record.historyRecovery);
+      pagedInputs.clear();
       changed(candidate); subscribe(); candidate = null;
       // Old native close must not unsubscribe the conversation's memory observer.
       if (old.ui === overlays.ui) old.ui = {};
       raw.ui = overlays.ui;
-      if (typeof overlays.captureDelivery === 'function') raw.captureDelivery = overlays.captureDelivery;
+      for (const key of ['captureDelivery', 'captureArtifactTurn']) {
+        if (typeof overlays[key] === 'function') raw[key] = overlays[key];
+      }
       await disposeNative(oldDescriptor).catch(() => {});
       overlays.usageAgentKey = agentId;
       switching = false; emit({ kind: 'runtime-changed' });
@@ -227,6 +385,61 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
     const job = selectAgent(...args).finally(() => { if (switchingCompletion === job) switchingCompletion = null; });
     switchingCompletion = job; return job;
   }
+  function segmentWindow(value) {
+    const end = windowed.requestedEnd(value);
+    return { ...windowed.limits(value), toolBefore: value?.toolBefore, ...(end === null ? {} : { messageEnd: Math.max(0, end - prefix.messages.length) }) };
+  }
+  function recoveryPage(page) {
+    if (!record.historyRecovery) return page;
+    const prefixMessageCount = prefix.messages.length;
+    const first = page.history.messageIndices[0];
+    // A page can begin at an old reply whose user message is on the preceding
+    // page. Use its original turn when resolving archived delivery links.
+    if (first < prefixMessageCount && page.messages[0]?.role === 'assistant') {
+      for (let i = first - 1; i >= 0; i--) {
+        if (prefix.messages[i]?.role !== 'user') continue;
+        page.history.leadingUserMessageIndex = i;
+        delete page.history.leadingUserSubmissionId;
+        delete page.history.leadingUserSentAt;
+        delete page.history.leadingInstallOnly;
+        Object.assign(page.history, windowed.leadingUserMetadata(prefix.messages[i]));
+        break;
+      }
+    }
+    return { ...page, historyRecovery: { ...record.historyRecovery, prefixMessageCount } };
+  }
+  function combinedArchivePage(value, nativePage) {
+    const page = nativeSource.snapshot(nativePage, raw.adapterId), nativeHistory = page.history;
+    const { messageLimit, toolLimit } = windowed.limits(value), offset = prefix.messages.length;
+    const total = offset + nativeHistory.totalMessages, end = Math.min(windowed.requestedEnd(value) ?? total, total);
+    const prefixEnd = Math.min(offset, end);
+    // A synchronous Pi process projection may contain only its latest 240 raw
+    // rows. Never put frozen prefix entries on the other side of an unread gap.
+    const prefixCount = nativeHistory.messageStart === 0 ? prefixEnd - Math.max(0, end - messageLimit) : 0;
+    const requirement = taskTools.bound(page), cursor = requirement && taskTools.cursor(value);
+    const cursorInPrefix = cursor && prefix.tools.some(tool => tool.id === cursor);
+    const earlier = prefixCount > 0 ? windowed.limitSnapshot(prefix, {
+      messageEnd: prefixEnd, messageLimit: prefixCount, toolLimit, ...(cursorInPrefix ? { toolBefore: cursor } : {}),
+    }, { requirementTools: requirement }) : null;
+    const leading = earlier?.messages.length || 0;
+    const messages = [...(earlier?.messages || []), ...page.messages];
+    const laterTools = page.tools.map(tool => ({ ...tool, after: leading + tool.after }));
+    const joined = requirement && taskTools.join({ tools: earlier?.tools || [], before: earlier?.history?.toolPageBefore },
+      { tools: laterTools, before: nativeHistory.toolPageBefore });
+    const tools = joined ? joined.tools : windowed.selectTools([...(earlier?.tools || []), ...laterTools], 0, toolLimit);
+    const indices = [...(earlier?.history.messageIndices || []), ...nativeHistory.messageIndices.map(index => offset + index)];
+    const start = earlier?.history.messageStart ?? Math.min(end, offset + nativeHistory.messageStart);
+    const totalTools = prefix.tools.length + nativeHistory.totalTools;
+    return recoveryPage({ ...page, runtimeSwitching: switching,
+      messages, tools, turnMetrics: [...(earlier?.turnMetrics || []), ...(page.turnMetrics || []).map(turn => ({
+        ...turn, fromMessage: offset + turn.fromMessage, toMessage: offset + turn.toMessage }))],
+      toolPreparations: (page.toolPreparations || []).map(row => ({ ...row, after: leading + row.after })),
+      history: { ...nativeHistory, ...(requirement ? { toolPageBefore: joined.before } : {}), ...(leading ? { leadingUserSubmissionId: earlier.history.leadingUserSubmissionId,
+        leadingUserSentAt: earlier.history.leadingUserSentAt, leadingInstallOnly: earlier.history.leadingInstallOnly } : {}),
+        ...(end < offset ? { nextIsUser: prefix.messages[end]?.role === 'user' } : {}),
+        messageLimit, messageStart: start, messageEnd: end, messageIndices: indices, totalMessages: total, totalTools,
+        loadedMessages: messages.length, loadedTools: tools.length, truncated: start > 0 || end < total || !requirement && tools.length < totalTools } });
+  }
   const own = {
     selectAgent: beginSwitch, snapshot,
     toolDetail(id) {
@@ -236,33 +449,52 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
       const fallback = value => value || raw.snapshot().tools?.find(tool => String(tool.id) === String(id)) || null;
       return detail?.then ? Promise.resolve(detail).then(fallback) : fallback(detail);
     },
-    uiSnapshot: value => record ? windowed.limitSnapshot(snapshot(), value) :
-      { ...nativeSource.snapshot(raw.uiSnapshot?.(value) || windowed.limitSnapshot(snapshot(), value), raw.adapterId), runtimeSwitching: switching },
+    uiSnapshot(value) {
+      if (!record) return { ...nativeSource.snapshot(raw.uiSnapshot?.(value) || windowed.limitSnapshot(snapshot(), value), raw.adapterId), runtimeSwitching: switching };
+      const state = raw.snapshot();
+      if (raw.adapterId === 'pi' && state.archiveWindow && raw.uiSnapshot) return combinedArchivePage(value, raw.uiSnapshot(segmentWindow(value)));
+      return recoveryPage(windowed.limitSnapshot(snapshot(state), value));
+    },
+    async readHistoryPage(value) {
+      if (!raw.readHistoryPage || (record && (raw.adapterId !== 'pi' || !raw.snapshot().archiveWindow))) return own.uiSnapshot(value);
+      const owner = raw, request = record ? segmentWindow(value) : value;
+      const page = await owner.readHistoryPage(request);
+      if (closed || raw !== owner || switching) throw Error('执行底座已变化，请重新打开历史');
+      const result = record ? combinedArchivePage(value, page) : { ...nativeSource.snapshot(page, owner.adapterId), runtimeSwitching: switching };
+      pagedInputs.remember(result.messages);
+      return result;
+    },
+    hasPresentedInputAttachment(token, size) {
+      return !closed && !switching && (pagedInputs.has(token, size) || inputAttachments.contains(snapshot().messages, token, size));
+    },
     on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     applyGeneratedTitle(title) {
       generatedTitle = title;
       emit({ kind: 'renamed' });
     },
-    inFlight: () => switching || Boolean(raw.inFlight?.()),
+    inFlight: () => switching || Boolean(pendingPiAdmission || raw.inFlight?.()),
     historyRow(s) {
       const current = raw.historyRow?.(s);
       if (!current && (!record || (!raw.taskIds?.length && !segments.hasHistory(record)))) return null;
       const base = current || { ...segments.row(record), count: (prefix.messages || []).length };
       return { ...base, id: publicId, ref: publicRef,
+        ...(record?.deviceShared ? { workOwner: record.owner } : {}),
         usedHarnesses: harnesses.merge(harnesses.fromRecord(record),
           current?.usedHarnesses || harnesses.fromSnapshot(raw.snapshot(), raw.adapterId)),
         ...(record ? { title: segments.title(record) || current?.title || '' } : {}),
         ...(generatedTitle ? { title: generatedTitle } : {}), adapterId: raw.adapterId };
     },
-    async close() { closed = true; unsub?.(); listeners.clear(); overlays.ui?.memorySubscription?.();
+    async close() { closed = true; unsub?.(); listeners.clear(); pagedInputs.clear(); overlays.ui?.memorySubscription?.();
       await switchingCompletion;
       await pendingModel;
+      await pendingPiAdmission?.done;
       if (record) await segments.flush(options.app, publicId); return true; },
   };
   const handle = new Proxy({}, {
     get(_target, key) {
       if (key === 'ref') return publicRef;
       if (key === 'sessionId') return publicId;
+      if (key === 'nativeSessionId') return raw.sessionId;
       if (key === 'runtimeOriginAdapter') return originAdapter;
       if (key === 'artifactHistory') return record?.artifactHistory;
       if (key === 'artifactState') return record ? raw.snapshot() : undefined;
@@ -272,7 +504,12 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
       const value = raw[key];
       if (typeof value !== 'function') return value;
       if (methods.get(key)?.source !== value) methods.set(key, { source: value, call: (...args) => {
-        if ((closed || switching) && ['send', 'submit', 'selectModel', 'setThinkingLevel', 'setAccessPolicy', 'bindTask'].includes(key)) {
+        if (options.deviceContinuationGrant && ['submit', 'send', 'bindTask'].includes(key)) {
+          const continuation = require('../conversation/device-local-continuation.cjs');
+          continuation.assert(options.deviceContinuationGrant, options.app, options.identity, publicId);
+          continuation.assertSelections(key === 'bindTask' ? { taskId: args[0] } : args[2]);
+        }
+        if ((closed || switching) && ['send', 'submit', 'selectModel', 'setThinkingLevel', 'setAccessPolicy', 'manageGrants', 'bindTask'].includes(key)) {
           const result = { ok: false, reason: closed ? '会话已关闭，请重新打开' : '正在切换 Agent，请稍候再发送' };
           return key === 'submit' ? { accepted: false, result } : result;
         }
@@ -284,12 +521,14 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
           const job = Promise.resolve(result).finally(() => { if (pendingModel === job) pendingModel = null; });
           pendingModel = job; return job;
         }
+        if ((key === 'submit' || key === 'send') && record?.active.piAdmissionVersion === 1 &&
+            (piAdmissionError || pendingPiAdmission || record.active.started === false)) return admitPiTurn(key, args);
         return raw[key](...args);
       } });
       return methods.get(key).call;
     },
     set(_target, key, value) { overlays[key] = value;
-      if (key === 'captureDelivery' || typeof value !== 'function') Reflect.set(raw, key, value); return true; },
+      if (key === 'captureDelivery' || key === 'captureArtifactTurn' || typeof value !== 'function') Reflect.set(raw, key, value); return true; },
   });
   subscribe(); return handle;
 }

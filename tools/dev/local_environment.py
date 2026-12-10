@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 from functools import lru_cache
+import json
 import math
 import os
 from pathlib import Path
@@ -35,8 +36,9 @@ NPM_VERSION = re.compile(rb"v?\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*
                          rb"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?")
 PORTABLE_GIT_NETWORK_FAILURE = re.compile(
     rb'\[SoduWork shell runtime\] PortableGit download failed: Runtime download '
-    rb'(?:exceeded total time limit|failed: (?:HTTP \d{3}|ECONNREFUSED|ECONNRESET|ETIMEDOUT|'
-    rb'EAI_AGAIN|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|UND_ERR_(?:CONNECT_TIMEOUT|HEADERS_TIMEOUT|BODY_TIMEOUT|SOCKET)))\b'
+    rb'(?:exceeded total time limit|ended before the expected archive size|failed: (?:HTTP \d{3}|ECONNREFUSED|'
+    rb'ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|EPIPE|ERR_STREAM_PREMATURE_CLOSE|'
+    rb'UND_ERR_(?:CONNECT_TIMEOUT|HEADERS_TIMEOUT|BODY_TIMEOUT|RES_CONTENT_LENGTH_MISMATCH|SOCKET)))\b'
 )
 
 
@@ -46,6 +48,10 @@ class StartupError(RuntimeError):
 
 class DiskFullError(StartupError):
     """A storage failure that must not be replaced with download advice."""
+
+
+class TransientElectronDownloadError(StartupError):
+    """The Electron installer reported a retryable HTTP or transport failure."""
 
 
 def electron_download_timeout() -> float:
@@ -73,10 +79,13 @@ def electron_download_timeout() -> float:
     return value
 
 
-def command_failure(message: str, log: Path, offset: int) -> StartupError:
+def command_failure(message: str, log: Path, offset: int, *, electron_download: bool = False) -> StartupError:
     """Classify only this attempt, without echoing potentially private output."""
     prefix = f"{message}. See {log}. "
     portable_git_download_failed = False
+    electron_error_code = None
+    electron_http_status = None
+    electron_fetch_failed = False
     try:
         with log.open('rb') as output:
             output.seek(offset)
@@ -90,15 +99,42 @@ def command_failure(message: str, log: Path, offset: int) -> StartupError:
                                          'and retry; completed steps are reused.')
                 if PORTABLE_GIT_NETWORK_FAILURE.search(text):
                     portable_git_download_failed = True
+                if electron_download:
+                    # Undici can report a socket failure it recovered from. Retry
+                    # a transport error only when the installer itself failed fetching.
+                    if re.search(rb'^TypeError: (?:fetch failed|terminated)\r?$', text, re.M):
+                        electron_fetch_failed = True
+                    match = re.search(rb'^\[SoduWork Electron\] Download request failed \(([A-Z][A-Z0-9_]{1,63})\)\.',
+                                      text, re.M)
+                    if match:
+                        electron_error_code = match[1].decode('ascii')
+                    # @electron/get prints the status, reason, and URL on exit.
+                    response = re.search(rb'^HTTPError: Response code ([45][0-9]{2}) \(', text, re.M)
+                    if response:
+                        electron_http_status = response[1].decode('ascii')
                 tail = text[-128:]
     except OSError:
         pass  # Preserve the command failure even if its log cannot be read.
+    if electron_http_status:
+        electron_error_code = f'HTTP {electron_http_status}'
+    if electron_error_code:
+        retryable = (electron_http_status or electron_fetch_failed) and electron_error_code in {
+            'HTTP 408', 'HTTP 500', 'HTTP 502', 'HTTP 503', 'HTTP 504',
+            'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH',
+            'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT',
+            'UND_ERR_RES_CONTENT_LENGTH_MISMATCH', 'UND_ERR_SOCKET',
+        }
+        error_type = TransientElectronDownloadError if retryable else StartupError
+        return error_type(prefix + f'Electron 下载失败 / Electron download failed ({electron_error_code}).')
     if portable_git_download_failed:
         return StartupError(prefix + 'PortableGit 下载失败。检查代理 HTTP_PROXY / HTTPS_PROXY，'
                             '或设置镜像 SODUWORK_PORTABLE_GIT_MIRROR。已有离线包时，用 '
-                            'SODUWORK_PORTABLE_GIT_ARCHIVE 指定文件，再运行原启动命令。\n'
+                            'SODUWORK_PORTABLE_GIT_ARCHIVE 指定文件。在原数据目录用 --prepare-runtime portablegit '
+                            '单独重试。若有同源部分文件且下载源支持续传，将从中断处继续。\n'
                             'Check your proxy, set a PortableGit mirror, or specify a verified local archive, '
-                            'then rerun the same launcher. See docs/getting-started.en.md.')
+                            'then retry with --prepare-runtime portablegit and the same data directory. '
+                            'A partial download can resume if the same source supports byte ranges. '
+                            'See docs/getting-started.en.md.')
     return StartupError(prefix + 'Check the failing step in the log for the cause and retry; '
                         'completed steps are reused.')
 
@@ -150,7 +186,7 @@ def wait_child(child: subprocess.Popen, *, progress_label: str | None = None,
 
 
 def run(command: list[str], *, cwd: Path, log: Path, label: str,
-        env: dict | None = None, timeout: float | None = None) -> None:
+        env: dict | None = None, timeout: float | None = None, allowed_exit: int | None = None) -> int:
     print(label, flush=True)
     started = time.monotonic()
     with log.open("ab") as output:
@@ -167,9 +203,14 @@ def run(command: list[str], *, cwd: Path, log: Path, label: str,
             except BaseException:
                 stop_child(child)
                 raise
+    if code == allowed_exit:
+        return code
     if code:
-        raise command_failure(f"{label} failed (exit {code})", log, offset)
+        electron_download = (len(command) == 2 and Path(command[0]).stem.lower() == 'node'
+                             and Path(command[1]) == cwd / 'scripts/install-electron.cjs')
+        raise command_failure(f"{label} failed (exit {code})", log, offset, electron_download=electron_download)
     print(f"  完成 / Done ({time.monotonic() - started:.1f}s)", flush=True)
+    return code
 
 
 def _check_npm_version(npm: str) -> None:
@@ -220,10 +261,10 @@ def check_dependencies() -> tuple[str, str]:
     return node, npm
 
 
-def check_desktop_session() -> None:
+def check_desktop_session(*, require_display: bool = True) -> None:
     if not sys.platform.startswith('linux'):
         return
-    if not (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')):
+    if require_display and not (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')):
         raise StartupError("Desktop startup requires a graphical Linux session. Use start.py without --desktop on a server.")
     if os.geteuid() == 0:
         raise StartupError("Linux desktop startup cannot run as root. Run as the ordinary user logged into a graphical session, "
@@ -410,6 +451,11 @@ def venv_interpreter_error(python: Path, venv: Path, log: Path) -> StartupError:
     return StartupError(message + "\n" + details)
 
 
+def sync_client_source(state: Path) -> None:
+    sync_source(ROOT / "client", state / "application/client",
+                preserve=frozenset({'node_modules', '.runtime', '.runtime-cache'}))
+
+
 def prepare(state: Path, log: Path) -> tuple[Path, Path]:
     check_windows_source_paths(state, source_copy_targets(), probe=True)
     _, npm = check_dependencies()
@@ -425,8 +471,7 @@ def prepare(state: Path, log: Path) -> tuple[Path, Path]:
     sync_source(ROOT / "skills", runtime / "skills")
     # hub-frontend builds reference client source with relative imports (for example, ConnectorIcon.jsx ->
     # ../../../client/core/connector-brand.js), so the isolated runtime must preserve the same layout.
-    sync_source(ROOT / "client", runtime / "client",
-                preserve=frozenset({'node_modules', '.runtime', '.runtime-cache'}))
+    sync_client_source(state)
     sync_source(ROOT / "third-party", runtime / "third-party")
     shutil.copyfile(ROOT / "LICENSE", runtime / "LICENSE")
 
@@ -499,6 +544,22 @@ def electron_binary(client: Path) -> Path:
     return client / 'node_modules/electron/dist' / relative
 
 
+def electron_runtime_ready(client: Path) -> bool:
+    package = client / 'node_modules/electron'
+    dist = package / 'dist'
+    binary = electron_binary(client)
+    if not binary.is_file():
+        return False
+    try:
+        # Electron writes path.txt after extraction. A surviving binary alone
+        # does not prove that extraction finished or matches the npm package.
+        version = json.loads((package / 'package.json').read_text(encoding='utf-8'))['version']
+        return (bool(version) and (dist / 'version').read_text(encoding='utf-8').removeprefix('v') == version
+                and (package / 'path.txt').read_text(encoding='utf-8') == binary.relative_to(dist).as_posix())
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+
+
 def electron_install_environment(environment: dict | None = None) -> dict[str, str]:
     """Enable the locked downloader's proxy only in its installation process."""
     env = dict(os.environ if environment is None else environment)
@@ -516,51 +577,110 @@ def electron_install_environment(environment: dict | None = None) -> dict[str, s
     return env
 
 
-def prepare_desktop(state: Path, log: Path) -> Path:
+def installed_version_matches_lock(client: Path, package: str) -> bool:
+    directory = f'node_modules/{package}'
+    try:
+        installed = json.loads((client / directory / 'package.json').read_text(encoding='utf-8'))['version']
+        locked = json.loads((client / 'package-lock.json').read_text(encoding='utf-8'))['packages'][directory]['version']
+        return bool(locked) and installed == locked
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def prepare_desktop(state: Path, log: Path, *, runtime: str | None = None) -> Path:
     """Install only in the launcher's generated copy, leaving the checkout untouched."""
     node, npm = check_dependencies()
-    check_desktop_session()
+    check_desktop_session(require_display=runtime is None)
+    if runtime is not None:
+        # The single-runtime entry point skips prepare(), including its source copy.
+        targets = (Path('application') / path.relative_to(ROOT) for path in source_files(ROOT / 'client'))
+        check_windows_source_paths(state, targets, probe=True)
+        sync_client_source(state)
     cache_env = prepare_environment(state)
     client = state / 'application/client'
+    if runtime == 'portablegit':
+        # Local runtime self-tests and archive verification only need Node built-ins.
+        if prepare_portable_git(node, client, cache_env, log, local_only=True) == 0:
+            return client
     stamp = state / 'desktop-dependencies.sha256'
+    npm_stamp = state / 'desktop-npm.sha256'
     wanted = hashlib.sha256((client / 'package-lock.json').read_bytes()).hexdigest()
-    if read_stamp(stamp) != wanted or not electron_binary(client).is_file():
-        run([npm, 'ci', '--include=dev', '--no-audit', '--no-fund', '--ignore-scripts'], cwd=client, log=log,
-            env=cache_env,
-            label='[Desktop] 安装桌面端 / Installing the desktop application (first run needs internet)')
-        # npm versions differ in install-script policy. Download the locked Electron
-        # runtime explicitly without enabling unrelated dependencies' lifecycle scripts.
-        if not electron_binary(client).is_file():
-            print(f"桌面运行环境下载最多等待 {electron_download_timeout():.0f} 秒 / Electron download allows up to {electron_download_timeout():.0f} seconds. "
-                  "If GitHub is unreachable, configure ELECTRON_MIRROR or your proxy and retry.", flush=True)
-            try:
-                run([node, str(client / 'scripts/install-electron.cjs')], cwd=client, log=log,
-                    label='[Desktop] 下载桌面运行环境 / Downloading the Electron runtime',
-                    env=electron_install_environment(cache_env),
-                    timeout=electron_download_timeout())
-            except DiskFullError:
-                raise
-            except StartupError as exc:
-                raise StartupError(
-                    f"{exc}\nElectron 准备失败；先查看日志中的具体原因。仅网络连接失败时检查代理或 ELECTRON_MIRROR。\n"
-                    "If the log reports a download connection failure, check your proxy or set "
-                    "ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ in your shell "
-                    "if that mirror is reachable, then run the same launcher again.\n"
-                    "若下载超时且已有 Electron 下载缓存，可将 electron_config_cache 指向缓存根目录，再运行原启动命令。"
-                    "保留缓存子目录，使用与缓存相同的版本、平台、架构和下载源。\n"
-                    "To retry offline with a populated Electron cache, point electron_config_cache at its root "
-                    "and rerun the launcher. Keep its subdirectories and use the same version, platform, "
-                    "architecture and download source. "
-                    "See docs/getting-started.md for shell-specific commands."
-                ) from exc
-        if not electron_binary(client).is_file():
-            raise StartupError(f"Electron was not downloaded. Check npm install-script policy and {log}; then retry.")
+    # Earlier launchers recorded npm and Electron readiness together.
+    dependencies_current = wanted in (read_stamp(npm_stamp), read_stamp(stamp))
+    required_module = client / 'node_modules' / ('undici/index.js' if runtime == 'portablegit' else 'electron/install.js')
+    if not dependencies_current or not required_module.is_file():
+        if runtime == 'portablegit' and required_module.is_file() and installed_version_matches_lock(client, 'undici'):
+            prepare_portable_git(node, client, cache_env, log)
+            return client
+        flags = ['--include=dev', '--no-audit', '--no-fund', '--ignore-scripts']
+        if (runtime == 'portablegit' and electron_runtime_ready(client)
+                and (dependencies_current or installed_version_matches_lock(client, 'electron'))):
+            # npm ci would delete the downloaded Electron binary. npm install respects
+            # the matching lock and repairs an absent package, but ignores missing files.
+            with tempfile.TemporaryDirectory(dir=cache_env['TMP']) as temporary:
+                if required_module.parent.exists():
+                    required_module.parent.rename(Path(temporary) / 'undici')
+                run([npm, 'install', '--no-save', *flags], cwd=client, log=log, env=cache_env,
+                    label='[Desktop] 修复下载依赖 / Repairing the PortableGit download dependency')
+        else:
+            npm_stamp.unlink(missing_ok=True)
+            stamp.unlink(missing_ok=True)
+            run([npm, 'ci', *flags], cwd=client, log=log, env=cache_env,
+                label='[Desktop] 安装桌面端 / Installing the desktop application (first run needs internet)')
+    if read_stamp(npm_stamp) != wanted:
+        npm_stamp.write_text(wanted, encoding='utf-8')
+    # Download the locked runtime explicitly without enabling unrelated npm scripts.
+    if runtime != 'portablegit' and not electron_runtime_ready(client):
+        stamp.unlink(missing_ok=True)
+        timeout = electron_download_timeout()
+        print(f"桌面运行环境下载最多等待 {timeout:.0f} 秒 / Electron download allows up to {timeout:.0f} seconds. "
+              "If GitHub is unreachable, configure ELECTRON_MIRROR or your proxy and retry.", flush=True)
+        deadline = time.monotonic() + timeout
+        try:
+            for attempt in range(2):
+                try:
+                    run([node, str(client / 'scripts/install-electron.cjs')], cwd=client, log=log,
+                        label='[Desktop] 下载桌面运行环境 / Downloading the Electron runtime',
+                        env=electron_install_environment(cache_env), timeout=timeout)
+                    break
+                except TransientElectronDownloadError:
+                    if attempt:
+                        raise
+                    timeout = deadline - time.monotonic()
+                    if timeout <= 0:
+                        raise
+                    print("Electron 下载中断，正在重试 / Retrying the Electron download once.", flush=True)
+        except DiskFullError:
+            raise
+        except StartupError as exc:
+            raise StartupError(
+                f"{exc}\nElectron 准备失败；先查看日志中的具体原因。仅网络连接失败时检查代理或 ELECTRON_MIRROR。\n"
+                "If the log reports a download connection failure, check your proxy or set "
+                "ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ in your shell "
+                "if that mirror is reachable, then run the same launcher again.\n"
+                "若下载超时且已有 Electron 下载缓存，可将 electron_config_cache 指向缓存根目录，再运行原启动命令。"
+                "保留缓存子目录，使用与缓存相同的版本、平台、架构和下载源。\n"
+                "To retry offline with a populated Electron cache, point electron_config_cache at its root "
+                "and rerun the launcher. Keep its subdirectories and use the same version, platform, "
+                "architecture and download source.\n"
+                "如需单独重试 Electron，请对同一数据目录使用 --prepare-runtime electron。\n"
+                "To retry only Electron, use --prepare-runtime electron with the same data directory. "
+                "See docs/getting-started.md for shell-specific commands."
+            ) from exc
+        if not electron_runtime_ready(client):
+            raise StartupError(f"Electron was not downloaded or its installation is incomplete. See {log}; then retry.")
+    if runtime != 'portablegit' and read_stamp(stamp) != wanted:
         stamp.write_text(wanted, encoding='utf-8')
-    if sys.platform == 'win32':
-        # Electron's dependency stamp does not cover the Shell payload. The
-        # preparation script verifies its own manifest and probes the tools on
-        # every launch, reusing the verified payload or an interrupted download.
-        run([node, str(client / 'scripts/prepare-shell-runtime.cjs')], cwd=client, log=log,
-            env=cache_env,
-            label='[Desktop] 准备命令运行环境 / Preparing the command runtime')
+    if sys.platform == 'win32' and runtime != 'electron':
+        prepare_portable_git(node, client, cache_env, log)
     return client
+
+
+def prepare_portable_git(node: str, client: Path, environment: dict, log: Path, *, local_only: bool = False) -> int:
+    # The shell has its own manifest, cached archive and executable self-tests.
+    command = [node, str(client / 'scripts/prepare-shell-runtime.cjs')]
+    if local_only:
+        return run([*command, '--local-only'], cwd=client, log=log, env=environment, allowed_exit=75,
+                   label='[Desktop] 检查本地命令运行环境 / Preparing the command runtime from local files')
+    return run(command, cwd=client, log=log, env=environment,
+               label='[Desktop] 准备命令运行环境 / Preparing the command runtime')

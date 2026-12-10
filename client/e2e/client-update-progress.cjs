@@ -33,6 +33,7 @@ if (typeof electron === 'string') {
   app.whenReady().then(async () => {
     ipcMain.handle('workspace-state-context', () => null);
     const contract = require('../main/client-update-contract'), updater = require('../main/client-updater');
+    const workloads = require('../main/update-workloads');
     const appPath = path.join(root, 'app'); fs.mkdirSync(appPath);
     const pair = crypto.generateKeyPairSync('ed25519'), key = pair.publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('base64');
     fs.writeFileSync(path.join(appPath, 'update-trust.json'), JSON.stringify({ schema: 1, keys: { 'fixture-key': key } }));
@@ -66,12 +67,13 @@ if (typeof electron === 'string') {
       ipcMain, BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: (_channel, state) => publish(state) } }] },
       identityOf: async () => ({ hub: 'http://127.0.0.1:' + server.address().port, clientId: 'fixture', session: 'isolated' }),
       getWindow: () => null, dialog: { showMessageBox: async () => { prompts++; return { response: 1 }; } },
+      setLocalDrain: workloads.setDraining,
       localWorkloads: () => ({ safe: !busyWork, blockers: busyWork ? [{ kind: 'conversation', id: 'fixture-chat', ref: 'fixture-ref', title: '正在生成的报告' }] : [] }),
       // Exercise the Linux update state machine with fixture package-manager results; never install system packages.
       linuxExec: async (file, args) => {
-        if (file === 'dpkg-query') return { stdout: args[0] === '-L'
-          ? fs.realpathSync(process.execPath) : 'install ok installed' };
-        if (file === 'rpm') return { error: { code: 1 }, stdout: '' };
+        if (file === 'dpkg-query') return { stdout: args[0] === '-S'
+          ? 'soduwork: ' + fs.realpathSync(process.execPath) : 'install ok installed' };
+        if (file === 'rpm') return { error: { code: 'ENOENT' } };
         if (file === 'which') return { stdout: '/fixture/' + args[0] };
         if (file === '/fixture/pkexec') { helperCalls++; return { stdout: '' }; }
         throw Error('Unexpected fixture command: ' + file);
@@ -100,6 +102,7 @@ if (typeof electron === 'string') {
     // Exercise the production workspace route as well as the settings lifecycle.
     // Calling openSettings alone leaves the previous page and navigation active.
     await js(`window.__deskPanel='workspace';
+      window.pageOpened=()=>{}; // The isolated fixture has no desktop loading screen to dismiss.
       window.OPENERS={settings:()=>openSettings(),create:()=>{document.querySelector('main').hidden=false;}};
       window.CLOSERS={create:'closeComposePanel',settings:'closeSettings'};
       window.closeComposePanel=()=>{document.querySelector('main').hidden=true;};
@@ -112,7 +115,10 @@ if (typeof electron === 'string') {
     const download = updater.check({ interactive: false });
     await until(() => states.some(row => row.phase === 'downloading' && row.receivedBytes >= artifact.length / 4), 'actual quarter download');
     await until('document.querySelector(".update-notice [data-update-percent]").textContent==="25%"', 'visible byte progress');
+    assert.equal(workloads.guard().ok, true);
     assert.equal(prompts, 0); assert.equal(await js('document.activeElement.id'), 'workInput');
+    await win.webContents.insertText('Draft typed during the download');
+    assert.equal(await js('document.getElementById("workInput").value'), 'Draft typed during the download');
     assert.equal(helperCalls, 0);
     await click('.update-notice [data-update-notes] summary');
     assert.equal(await js('document.querySelector(".update-notice [data-update-notes]").open'), true);
@@ -185,6 +191,11 @@ if (typeof electron === 'string') {
     report.cases.push('24 组就绪态布局：盒子/玻璃皮肤、紫/蓝/红/黑主题、320/480/1150 宽度、中英文；入口与按钮同主题色，无绿色底色混入，标题仅一处，下载/校验完成与待重启准确显示；日/韩文窄屏也无溢出。');
     win.setSize(1150, 850);
     await js(`document.documentElement.dataset.skin='glass';document.documentElement.dataset.theme='azure';SoduWorkI18n.setLocale('zh-CN');ClientUpdateView.present(${JSON.stringify(ready)},document.querySelector('#wsUpdate'));`);
+    await click('.update-notice [data-update-notes] summary');
+    await js(`ClientUpdateView.present(${JSON.stringify(ready)},document.querySelector('#wsUpdate'));`);
+    assert.equal(await js('document.querySelector(".update-notice [data-update-notes]").open'), true);
+    assert.equal(await js('document.querySelector(".update-notice [data-release-notes-body]").textContent'), manifest.notes);
+    assert.equal(await js('document.querySelector(".update-notice [data-release-notes-body] img")'), null);
     await click('[data-update-details]');
     assert.equal(await js('WorkspaceHost.view'), 'settings');
     assert.equal(await js('document.documentElement.dataset.workspaceView'), 'settings');
@@ -194,13 +205,7 @@ if (typeof electron === 'string') {
     assert.equal(await js('document.activeElement.id'), 'clientUpdateAction');
     assert.equal(await js('document.querySelector(".update-notice").hidden'), true);
     assert.equal(helperCalls, 0);
-    await click('#clientUpdateNotes summary');
-    assert.equal(await js('document.querySelector("#clientUpdateNotes").open'), true);
-    assert.equal(await js('document.querySelector("#clientUpdateNotes [data-release-notes-body]").textContent'), manifest.notes);
-    assert.equal(await js('document.querySelector("#clientUpdateNotes [data-release-notes-body] img")'), null);
-    await js(`_paintClientUpdateStatus(${JSON.stringify(ready)})`);
-    assert.equal(await js('document.querySelector("#clientUpdateNotes").open'), true);
-    report.cases.push('真实签名说明经过更新 IPC 到设置详情，鼠标展开后文本及换行完整、HTML 不执行、进度刷新保留展开。');
+    report.cases.push('更新提示保留展开的签名说明及其文本，点击查看详情可打开设置中的更新卡片。');
     // Reopening details while already in settings must still reveal the card.
     await js('document.querySelector("#settingsPanel").scrollTop=0;');
     await click('#wsUpdate'); await click('[data-update-details]');
@@ -210,6 +215,7 @@ if (typeof electron === 'string') {
     await js('WorkspaceHost.open("create",{});');
     await click('#wsUpdate');
     await click('[data-update-action]'); await until(() => states.at(-1).state === 'waiting', 'real busy work drain');
+    assert.equal(workloads.guard().maintenance, true);
     await until('document.querySelector(".update-notice [data-update-title]").textContent.includes("等待")', 'waiting title');
     assert.equal(helperCalls, 0); await click('[data-update-action]');
     assert.equal(await js('WorkspaceHost.view'), 'settings');
@@ -219,6 +225,7 @@ if (typeof electron === 'string') {
     assert.ok(await js('(()=>{const r=document.querySelector("#clientUpdateAction").getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight})()'));
     assert.ok(await js('document.querySelector("#clientUpdateBlockers").textContent.includes("正在生成的报告")'));
     await click('#clientUpdateAction'); await until(() => states.at(-1).state === 'deferred', 'cancel waiting');
+    assert.equal(workloads.guard().ok, true);
     report.cases.push('实际工作阻塞时显示等待阶段、具体任务和取消等待；下载100%不会掩盖安全等待。');
     busyWork = false; await click('#clientUpdateAction'); await until(() => helperCalls === 1, 'safe handoff boundary');
     assert.ok(states.some(row => row.phase === 'verifying')); assert.ok(states.some(row => row.phase === 'restarting'));

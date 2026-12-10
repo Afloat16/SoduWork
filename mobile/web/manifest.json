@@ -1,0 +1,19 @@
+{
+  "name": "SoduWork",
+  "short_name": "SoduWork",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#F6F7F8",
+  "theme_color": "#E60012",
+  "description": "SoduWork enterprise mobile workspace",
+  "orientation": "portrait-primary",
+  "prefer_related_applications": false,
+  "icons": [
+    {
+      "src": "icons/soduwork-1024.png",
+      "sizes": "1024x1024",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

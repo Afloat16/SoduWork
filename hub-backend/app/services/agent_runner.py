@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import models
 from ..db import SessionLocal
 from ..realtime import hub
-from . import llm, storage, task_events
+from . import ai_prompts, llm, local_artifacts, storage, task_events
 
 log = logging.getLogger("uvicorn.error")
 
@@ -91,15 +91,14 @@ def _compose_prompt(t: models.Task) -> str:
     lines += [
         "",
         "交付要求：",
-        "1. 主产出写进 `结果.md`（Markdown，用任务描述的语言写），第一行用一句话说清你完成了什么。",
-        "2. 如需多个文件（方案/清单/代码样例等）就分文件写，文件名用中文或清晰英文。",
-        "3. 你没有执行命令和联网的权限，仅凭任务信息与你的知识完成；信息不足就基于合理假设完成并在结果里注明假设。",
+        ai_prompts.FILE_FORMAT_RULE,
+        "1. 主产出使用任务描述的语言，文件名用中文或清晰英文。",
+        "2. 你没有执行命令和联网的权限，仅凭任务信息与你的知识完成；信息不足就基于合理假设完成并在结果里注明假设。",
         # Return URL deliverables through the agreed manifest.
         # agent_runner reads artifact_url for review.
-        "4. 如果这个任务的交付物**不适合以文件形式给出**（例如要的是一个能访问的网站/服务/页面），"
-        "把最终可访问的地址单独写进 `产出地址.txt`（只写一行 URL，不要别的内容），"
-        "同时 `结果.md` 里说明这个地址是什么、怎么用。",
-        "5. 全部写完即结束，不要输出与产出无关的客套话。",
+        "3. 如果这个任务的交付物**不适合以文件形式给出**（例如要的是一个能访问的网站/服务/页面），"
+        "把最终可访问的地址单独写进 `产出地址.txt`（只写一行 URL，不要别的内容），在回复里说明怎么用。",
+        "4. 全部写完即结束，不要输出与产出无关的客套话。",
     ]
     return "\n".join(lines)
 
@@ -185,7 +184,8 @@ def _collect_files_sync(ws: str, task_id: str) -> list[dict]:
     file and network I/O do not block the event loop.
     """
     got: list[dict] = []
-    for root, _dirs, names in os.walk(ws):
+    for root, dirs, names in os.walk(ws):
+        local_artifacts.skip_delivery_scratch(root, dirs)
         if len(got) >= _MAX_FILES:
             break
         for fn in names:

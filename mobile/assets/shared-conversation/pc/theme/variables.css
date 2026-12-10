@@ -1,0 +1,387 @@
+/*
+ * Theme tokens use restrained colors, a 4px spacing grid, hierarchical type, and
+ * consistent corner radii. General controls start at 12px; conversations retain
+ * independent typography.
+ */
+:root{
+  /*
+   * Use platform variable fonts for Latin text and Noto Sans SC for Chinese to keep glyph
+   * weight consistent across Windows versions.
+   */
+  --font-ui:"Segoe UI Variable Text","Inter","Noto Sans SC","Source Han Sans SC",system-ui,sans-serif;
+  --font-display:"Segoe UI Variable Display","Segoe UI Variable Text","Inter","Noto Sans SC","Source Han Sans SC",system-ui,sans-serif;
+  --font-latin:"Segoe UI Variable Text","Inter","Noto Sans SC",system-ui,sans-serif;
+  --font-mono:"Alibaba Sans Code","Cascadia Code","Cascadia Mono",Consolas,"SFMono-Regular",monospace;
+  /* Neutral text shades. */
+  --ink:#1d1d1f;            /* Headings and primary text. */
+  --ink-2:#3a3a3c;          /* Secondary text. */
+  --ink-3:#6e6e73;          /* Supporting text. */
+  --ink-4:#9a9a9f;          /* Muted text. */
+  --ink-5:#c2c2c7;          /* Placeholder and disabled text. */
+  /* Background shades. */
+  --bg-0:#ffffff;           /* Cards and panels. */
+  --bg-1:#fafafa;           /* Secondary background. */
+  --bg-2:#f2f2f4;           /* Groups and containers. */
+  --bg-3:#ebebef;           /* Hover and divider colors. */
+  /* Borders. */
+  --line:rgba(0,0,0,.08);
+  --line-2:rgba(0,0,0,.05);
+  --line-3:rgba(0,0,0,.12);
+  /* Blue accent for primary actions. */
+  --accent:#3d8bff;         /* Glass-blue accent. */
+  --accent-hover:#2f78ea;
+  --accent-soft:rgba(61,139,255,.09);
+  --accent-soft-2:rgba(61,139,255,.14);
+  /* Bright status colors for glass surfaces. */
+  --s-todo:#5b93f0;  --s-todo-2:#8bb0f6;
+  --s-doing:#f5a524; --s-doing-2:#fbc056;
+  --s-done:#22c197;  --s-done-2:#54d6b3;
+  --s-cancel:#a2abbb; --s-cancel-2:#c4cbd6;
+  --liq-todo:rgba(91,141,239,.12);  --liq-doing:rgba(245,158,11,.12);
+  --liq-done:rgba(16,185,129,.12);  --liq-cancel:rgba(156,163,175,.10);
+  --liq-todo-2:rgba(91,141,239,.06); --liq-doing-2:rgba(245,158,11,.06);
+  --liq-done-2:rgba(16,185,129,.06); --liq-cancel-2:rgba(156,163,175,.05);
+  --glow-todo:rgba(91,141,239,.35); --glow-doing:rgba(245,158,11,.4);
+  --glow-done:rgba(16,185,129,.3); --glow-cancel:rgba(156,163,175,.2);
+  /* Corner radii. */
+  --r-sm:6px; --r-md:10px; --r-lg:14px; --r-xl:18px; --r-full:999px;
+  /* Neutral shadow colors. */
+  --shadow-xs:0 1px 2px rgba(0,0,0,.05);
+  --shadow-sm:0 1px 3px rgba(0,0,0,.08),0 1px 2px rgba(0,0,0,.04);
+  --shadow-md:0 4px 12px rgba(0,0,0,.08),0 2px 4px rgba(0,0,0,.04);
+  --shadow-lg:0 12px 32px rgba(0,0,0,.1),0 4px 8px rgba(0,0,0,.05);
+  --shadow-xl:0 20px 48px rgba(0,0,0,.12),0 8px 16px rgba(0,0,0,.06);
+  /* Motion tokens. */
+  --ease:cubic-bezier(.4,0,.2,1);
+  --ease-out:cubic-bezier(.16,1,.3,1);
+  --spring:cubic-bezier(.34,1.56,.64,1);
+  /* Shared pixel sizes follow the desktop font setting independently of window geometry. */
+  --ui-font-12: max(12px, calc(12px * var(--font-scale, 1)));
+  --ui-font-12-25: max(12px, calc(12.25px * var(--font-scale, 1)));
+  --ui-font-12-5: max(12px, calc(12.5px * var(--font-scale, 1)));
+  --ui-font-12-8: max(12px, calc(12.8px * var(--font-scale, 1)));
+  --ui-font-13: max(12px, calc(13px * var(--font-scale, 1)));
+  --ui-font-13-25: max(12px, calc(13.25px * var(--font-scale, 1)));
+  --ui-font-13-5: max(12px, calc(13.5px * var(--font-scale, 1)));
+  --ui-font-14: max(12px, calc(14px * var(--font-scale, 1)));
+  --ui-font-14-5: max(12px, calc(14.5px * var(--font-scale, 1)));
+  --ui-font-15: max(12px, calc(15px * var(--font-scale, 1)));
+  --ui-font-15-5: max(12px, calc(15.5px * var(--font-scale, 1)));
+  --ui-font-16: max(12px, calc(16px * var(--font-scale, 1)));
+  --ui-font-17: max(12px, calc(17px * var(--font-scale, 1)));
+  --ui-font-18: max(12px, calc(18px * var(--font-scale, 1)));
+  --ui-font-19: max(12px, calc(19px * var(--font-scale, 1)));
+  --ui-font-20: max(12px, calc(20px * var(--font-scale, 1)));
+  --ui-font-21: max(12px, calc(21px * var(--font-scale, 1)));
+  --ui-font-22: max(12px, calc(22px * var(--font-scale, 1)));
+  --ui-font-23: max(12px, calc(23px * var(--font-scale, 1)));
+  --ui-font-24: max(12px, calc(24px * var(--font-scale, 1)));
+  --ui-font-25: max(12px, calc(25px * var(--font-scale, 1)));
+  --ui-font-26: max(12px, calc(26px * var(--font-scale, 1)));
+  --ui-font-27: max(12px, calc(27px * var(--font-scale, 1)));
+  --ui-font-28: max(12px, calc(28px * var(--font-scale, 1)));
+  --ui-font-29: max(12px, calc(29px * var(--font-scale, 1)));
+  --ui-font-30: max(12px, calc(30px * var(--font-scale, 1)));
+  --ui-font-31: max(12px, calc(31px * var(--font-scale, 1)));
+  /* General typography; conversation sizes remain scoped in panels-chat.css. */
+  /* General controls may start at 12px; #cpChat retains its local body-text size. */
+  --font-min-readable:var(--ui-font-12, 12px);
+  --text-xs:12px;  --text-sm:13px;  --text-base:14px; --text-md:15px;
+  --text-lg:17px;  --text-xl:20px;  --text-2xl:24px;
+  /* Pet colors. */
+  --pet-boy-body1:#fff5ec; --pet-boy-body2:#ffd9c0; --pet-boy-body3:#ffb98e; --pet-boy-body4:#f0926a;
+  --pet-boy-ear1:#ffd0b0; --pet-boy-ear2:#f5a070; --pet-boy-earin1:#fff0e0; --pet-boy-earin2:#ffc8a8;
+  --pet-boy-bubble:#ffd9c0; --pet-boy-paw:#f5a070;
+  --pet-girl-body1:#fff5f0; --pet-girl-body2:#ffd0e0; --pet-girl-body3:#ff9db8; --pet-girl-body4:#e87098;
+  --pet-girl-ear1:#ffbed0; --pet-girl-ear2:#e87098; --pet-girl-earin1:#fff0f0; --pet-girl-earin2:#ffb0c8;
+  --pet-girl-bubble:#ffd0e0; --pet-girl-paw:#e87098; --pet-girl-bow1:#ff7e9e; --pet-girl-bow2:#e85878;
+  --pet-ds-boy:rgba(240,146,106,.32); --pet-ds-girl:rgba(232,112,152,.32);
+  --pet-cat-body1:#fff8f0; --pet-cat-body2:#ffe8d6; --pet-cat-body3:#ffcfa8; --pet-cat-body4:#ffa070;
+  --pet-cat-ear1:#ffd8b8; --pet-cat-ear2:#f0985a; --pet-cat-belly:#fff5ec; --pet-cat-stripe:#e8854a;
+  --pet-cat-paw:#ffb088; --pet-cat-nose:#ff8aaa; --pet-cat-whisker:rgba(180,120,80,.5); --pet-cat-ds:rgba(255,160,112,.3);
+  --pet-robot-body1:#e8ecf4; --pet-robot-body2:#b8c4d8; --pet-robot-body3:#7889a4; --pet-robot-body4:#4a5870;
+  --pet-robot-metal1:#d0d8e4; --pet-robot-metal2:#6878a0; --pet-robot-screen:#1a2030; --pet-robot-glow:#5ec5e8;
+  --pet-robot-antenna:#7c6cf0; --pet-robot-paw:#5a6c80; --pet-robot-ds:rgba(74,88,112,.35);
+  --pet-drop-body1:#f0f8ff; --pet-drop-body2:#c8e8ff; --pet-drop-body3:#8fd0f0; --pet-drop-body4:#5ec5e8;
+  --pet-drop-shine:#ffffff; --pet-drop-wave:#8fd0f0; --pet-drop-paw:#8fd0f0; --pet-drop-ds:rgba(94,197,232,.3);
+  --pet-orb-ring:#7c6cf0; --pet-orb-core:#e8eaf6; --pet-orb-glow:#5ec5e8; --pet-orb-ink:#2d2b3d; --pet-orb-ds:rgba(124,108,240,.28);
+  /* Glass-tube tokens. */
+  --tube-hi:255,255,255; --tube-dark:40,50,60;
+  --tube-glass:rgba(245,248,250,.28); --tube-glass-2:rgba(230,236,240,.22); --tube-border:rgba(255,255,255,.5);
+  --tube-outer:rgba(80,90,110,.16); --tube-outer-2:rgba(80,90,110,.1);
+  --tube-mouth-hi:rgba(255,255,255,.85); --tube-mouth-mid:rgba(240,245,248,.6); --tube-mouth-low:rgba(200,210,220,.45); --tube-mouth-border:rgba(255,255,255,.6);
+  --tube-shine:rgba(255,255,255,.9); --tube-shine-fade:rgba(255,255,255,.15); --tube-shine-2:rgba(255,255,255,.55);
+  --tube-bubble:rgba(255,255,255,.85); --tube-bubble-glow:rgba(255,255,255,.5);
+  --tube-seg-label-bg:rgba(255,255,255,.92); --tube-label-ink:var(--ink);
+  --tube-divider-1:rgba(255,255,255,.7); --tube-divider-2:rgba(200,210,220,.4);
+  --ball-hi:255,255,255; --ball-dark:0,0,0;
+  --brand-grad:linear-gradient(135deg,#3d8bff,#22c197); --win-on-grad:linear-gradient(135deg,#3d8bff,#2f78ea);
+  /* Transparent glass effects without backdrop-filter. */
+  --glass-wrap:rgba(255,255,255,.26);           /* Translucent tube wall. */
+  --glass-fill:linear-gradient(155deg,rgba(255,255,255,.55) 0%,rgba(255,255,255,.12) 18%,rgba(236,244,255,.05) 55%,rgba(255,255,255,.14) 100%);
+  --glass-border:rgba(255,255,255,.7);
+  --glass-hi:rgba(255,255,255,.95);             /* Inner and vertical highlights. */
+  --glass-tint:rgba(150,180,225,.16);           /* Cool inner-wall refraction. */
+  --glass-drop:rgba(40,70,120,.26);             /* Ground shadow. */
+  --glass-mouth:linear-gradient(180deg,rgba(255,255,255,.95),rgba(226,238,250,.5) 60%,rgba(255,255,255,.14));
+  --meniscus:rgba(255,255,255,.62);             /* Liquid meniscus highlight. */
+  --foam:rgba(255,255,255,.9);                  /* Rising bubbles. */
+  /* Cylindrical lighting and transmitted base light. */
+  --glass-spec:rgba(255,255,255,.92);           /* Primary glass reflection. */
+  --glass-spec-2:rgba(255,255,255,.5);          /* Secondary backlit reflection. */
+  --glass-edge-l:rgba(255,255,255,.32);         /* Lit left edge. */
+  --glass-edge-r:rgba(95,125,170,.22);          /* Shaded right edge. */
+  --glass-base-hi:rgba(255,255,255,.75);        /* Focused light beneath the curved base. */
+  --glass-base-tint:rgba(120,150,195,.16);      /* Base shading. */
+  --glass-base-shade:rgba(70,100,150,.30);      /* Liquid shadow against the curved base. */
+  /* Shared box-skin colors and neutral body tokens across views. */
+  --box-c1:#ff9f2e; --box-c1-hi:#ffbe6a; --box-c1-lo:#ef8a12;   /* Orange. */
+  --box-c2:#4f8ff5; --box-c2-hi:#7cadfa; --box-c2-lo:#3a78e6;   /* Blue. */
+  --box-c3:#1ec79b; --box-c3-hi:#52ddb9; --box-c3-lo:#12b085;   /* Green. */
+  --box-c4:#ef5f92; --box-c4-hi:#f78bb2; --box-c4-lo:#e04479;   /* Magenta. */
+  --box-seam:rgba(18,30,52,.24);          /* Dark seams between lid colors. */
+  /*
+   * Keep lid colors in --boxlid-* separate from --box-c* task-status colors. Character SVG
+   * and panel lids share these tokens without changing board status semantics.
+   */
+  --boxlid-1:var(--box-c1); --boxlid-2:var(--box-c2); --boxlid-3:var(--box-c3); --boxlid-4:var(--box-c4);
+  /* Four-part lid with seams, upper highlights, and lower-edge depth. */
+  --box-lid:linear-gradient(90deg,var(--boxlid-1) 0 24.3%,var(--box-seam) 24.3% 25.7%,var(--boxlid-2) 25.7% 49.3%,var(--box-seam) 49.3% 50.7%,var(--boxlid-3) 50.7% 74.3%,var(--box-seam) 74.3% 75.7%,var(--boxlid-4) 75.7% 100%);
+  --box-lid-sheen:linear-gradient(180deg,rgba(255,255,255,.6) 0%,rgba(255,255,255,.16) 40%,rgba(10,22,40,.04) 66%,rgba(10,22,40,.22) 100%);   /* Rounded top highlight and shaded front edge. */
+  --box-lid-gray:linear-gradient(180deg,#c3ccda,#aab4c6);   /* Gray lid for deferred tasks. */
+  /* Neutral body surface with top-to-bottom shading. */
+  --box-face:#ffffff;                      /* White front face. */
+  --box-panel-hi:#f4f4f6; --box-panel-lo:#e7e8ec;   /* Neutral container gradient. */
+  --box-groove-hi:#e9eaee; --box-groove-lo:#f0f1f5; /* Recessed inner compartments. */
+  --box-card-hi:#ffffff; --box-card-lo:#f6f7fa;      /* Near-white card gradient. */
+  --box-wall:#ffffff;                      /* Thick box walls. */
+  --box-edge:rgba(196,201,212,.9);         /* Neutral outer wall border. */
+  --box-hair:rgba(150,165,190,.42);        /* Inner compartment separators. */
+  --box-ink:#2a3648;                       /* Dark box-skin text. */
+}
+/* Skins share layout and override material tokens. */
+/* Glass material uses translucent cool surfaces and seamless crystal lid edges. */
+[data-skin="glass"]{
+  /*
+   * Keep panel backgrounds mostly opaque for readability over desktop content; retain glass
+   * character through cool colors and lid highlights.
+   */
+  --box-panel-hi:rgba(245,250,255,.93); --box-panel-lo:rgba(220,235,250,.88);
+  --box-wall:rgba(255,255,255,.9);
+  --box-edge:rgba(150,190,232,.6);
+  --box-groove-hi:rgba(255,255,255,.5); --box-groove-lo:rgba(216,232,248,.4);
+  --box-card-hi:rgba(255,255,255,.97); --box-card-lo:rgba(236,245,255,.92);
+  --box-face:rgba(255,255,255,.96);
+  --box-ink:#33547e;
+  --box-seam:rgba(120,165,210,.32);
+  --box-lid:linear-gradient(90deg,rgba(128,205,238,.62),rgba(168,226,255,.5) 34%,rgba(122,228,204,.54) 68%,rgba(150,214,246,.6));
+  --box-lid-sheen:linear-gradient(180deg,rgba(255,255,255,.72) 0%,rgba(255,255,255,.28) 42%,rgba(90,140,200,.06) 66%,rgba(60,110,175,.16) 100%);
+  --box-lid-gray:linear-gradient(180deg,rgba(210,225,240,.55),rgba(180,205,230,.42));
+  /* Soft cool status colors for headings and badges. */
+  --box-c1:#efb15e; --box-c1-hi:#ffca82; --box-c1-lo:#e29a3a;
+  --box-c2:#66a3f0; --box-c2-hi:#93bff8; --box-c2-lo:#4f8ae8;
+  --box-c3:#45ccab; --box-c3-hi:#72ddc4; --box-c3-lo:#2bba96;
+  --box-c4:#c6a3e6; --box-c4-hi:#dabff2; --box-c4-lo:#b088da;
+}
+/* Diamond material uses brighter icy surfaces and refractive lid gradients. */
+[data-skin="diamond"]{
+  /* Use opaque readable panels with crystalline highlights and icy color accents. */
+  --box-panel-hi:rgba(248,252,255,.94); --box-panel-lo:rgba(224,240,255,.89);
+  --box-wall:rgba(255,255,255,.92);
+  --box-edge:rgba(150,205,246,.62);
+  --box-groove-hi:rgba(255,255,255,.55); --box-groove-lo:rgba(222,240,255,.42);
+  --box-card-hi:rgba(255,255,255,.97); --box-card-lo:rgba(230,245,255,.93);
+  --box-face:rgba(255,255,255,.96);
+  --box-ink:#2b5a88;
+  --box-seam:rgba(120,175,225,.34);
+  --box-lid:linear-gradient(90deg,rgba(150,222,255,.62),rgba(186,202,255,.56) 28%,rgba(212,190,252,.56) 52%,rgba(178,232,238,.58) 78%,rgba(158,224,255,.62));
+  --box-lid-sheen:linear-gradient(180deg,rgba(255,255,255,.85) 0%,rgba(255,255,255,.36) 40%,rgba(120,175,225,.05) 66%,rgba(70,135,200,.18) 100%);
+  --box-lid-gray:linear-gradient(180deg,rgba(222,235,248,.6),rgba(196,216,238,.46));
+  /* Gem-tone status colors for headings and badges. */
+  --box-c1:#f0b84e; --box-c1-hi:#ffd27a; --box-c1-lo:#e0a232;
+  --box-c2:#5aa8f2; --box-c2-hi:#8ac4f9; --box-c2-lo:#4590e6;
+  --box-c3:#3fd0bb; --box-c3-hi:#6ee0d1; --box-c3-lo:#25bda6;
+  --box-c4:#b48cf0; --box-c4-hi:#ceb0f6; --box-c4-lo:#9e72e2;
+}
+/* ===== Ruby palette =====
+   Red and white. Apply red to the character, box lid, accents, and outlines.
+   Preserve the semantic colors --box-c1..4 for in-progress, pending, completed, and deferred states
+   so quadrant and board views retain distinct status colors.
+   These five --ruby-* tokens update both Ruby skins. */
+:root{
+  --ruby-red:#e60012;        /* Ruby primary red*/
+  --ruby-red-hi:#ff5a52;     /* Bright red for lit surfaces and highlights */
+  --ruby-red-lo:#c8101c;     /* Deep red for shaded surfaces */
+  --ruby-red-deep:#9e0a14;   /* Crimson for thickness and recessed edges */
+  --ruby-ink:#5c1216;        /* Dark text with a red undertone */
+}
+/* Ruby glass orb (material=ruby): a translucent red orb that preserves the glass appearance. */
+[data-skin="ruby"]{
+  /*
+   * The glass character reads these tokens. Increased fill density preserves saturated red
+   * while retaining dark edges and highlights.
+   */
+  --c-body:#dd000f; --c-dark:#6b0009; --c-accent:#ff4d4d; --c-density:1.8;
+  /* Mostly opaque warm-white panels prioritize readability. */
+  --box-panel-hi:rgba(255,249,249,.94); --box-panel-lo:rgba(251,232,232,.89);
+  --box-wall:rgba(255,255,255,.92);
+  --box-edge:rgba(212,140,144,.55);
+  --box-groove-hi:rgba(255,255,255,.55); --box-groove-lo:rgba(253,238,238,.42);
+  --box-card-hi:rgba(255,255,255,.97); --box-card-lo:rgba(255,244,244,.93);
+  --box-face:rgba(255,255,255,.96);
+  --box-ink:var(--ruby-ink);
+  --box-seam:rgba(120,10,18,.62);   /* Use sufficiently dark seams beneath translucent glass lids. */
+  --box-hair:rgba(190,130,135,.42);
+  /* Four-part translucent ruby lid. */
+  --boxlid-1:rgba(255,122,114,.72); --boxlid-2:rgba(230,0,18,.66);
+  --boxlid-3:rgba(200,16,28,.70);   --boxlid-4:rgba(158,10,20,.72);
+  --box-lid-sheen:linear-gradient(180deg,rgba(255,255,255,.74) 0%,rgba(255,255,255,.3) 42%,rgba(120,10,18,.05) 66%,rgba(120,10,18,.2) 100%);
+  --box-lid-gray:linear-gradient(180deg,rgba(238,226,226,.6),rgba(214,196,196,.46));
+}
+/* Ruby box (material=ruby-box): a white body with a red lid. */
+[data-skin="ruby-box"]{
+  /*
+   * Box character tokens preserve distinct front, side, outline, and glow brightness while
+   * shifting hue toward warm red.
+   */
+  --c-light:#ffffff; --c-body:#fbeaea; --c-dark:#9c6a70;
+  --c-side:#e0c6c6; --c-glow:#ffcdcd; --c-shade:#3a0206;
+  /* Warm neutral body beneath the red lid. */
+  --box-panel-hi:#fdf7f7; --box-panel-lo:#f4e6e6;
+  --box-wall:#ffffff;
+  --box-edge:rgba(206,168,170,.9);
+  --box-groove-hi:#f3e8e8; --box-groove-lo:#faf1f1;
+  --box-card-hi:#ffffff; --box-card-lo:#fdf6f6;
+  --box-face:#ffffff;
+  --box-ink:var(--ruby-ink);
+  /*
+   * Use opaque dark-red seam stops; translucent seams would blend against the underlying
+   * panel into pale gray gaps.
+   */
+  --box-seam:#8f0912;
+  --box-hair:rgba(196,150,154,.45);
+  /*
+   * Use a narrow range of red shades to express lid depth without losing a unified red
+   * appearance.
+   */
+  --boxlid-1:#ef3b3b; --boxlid-2:var(--ruby-red);
+  --boxlid-3:#cf0a16; --boxlid-4:#b30410;
+  --box-lid-sheen:linear-gradient(180deg,rgba(255,255,255,.52) 0%,rgba(255,255,255,.14) 40%,rgba(90,6,12,.06) 66%,rgba(90,6,12,.26) 100%);
+  --box-lid-gray:linear-gradient(180deg,#d8c6c6,#bfa9a9);
+}
+/* Ruby palette: change only accents and brand gradients; preserve semantic --s-* status colors.*/
+[data-theme="ruby"]{
+  --accent:var(--ruby-red); --accent-hover:var(--ruby-red-lo);
+  --accent-soft:rgba(230,0,18,.08); --accent-soft-2:rgba(230,0,18,.13);
+  --brand-grad:linear-gradient(135deg,#e60012,#ff5a52);
+  --win-on-grad:linear-gradient(135deg,#e60012,#c8101c);
+}
+/*
+ * Flat azure material sets matching high and low colors to collapse gradients, removes
+ * highlights and glows, and uses solid borders and spacing for depth. Preserve distinct
+ * status hues.
+ */
+[data-skin="flat"]{
+  /* Flatball highlight, body, shadow, outline, and ring colors. */
+  --c-light:#7db0ff; --c-body:#3b86f0; --c-dark:#1d5cc0; --c-accent:#bcd9ff;
+  --c-ds:rgba(29,92,192,.26);          /* Keep the flat ground shadow faint and crisp. */
+  /*
+   * Use equal gradient endpoints with clear brightness steps from body to compartments to
+   * white cards.
+   */
+  --box-panel-hi:#dee9f9; --box-panel-lo:#dee9f9;
+  --box-wall:#ffffff;
+  --box-edge:#c6d9f4;                  /* Opaque borders define flat surfaces. */
+  --box-groove-hi:#ecf2fd; --box-groove-lo:#ecf2fd;
+  --box-card-hi:#ffffff; --box-card-lo:#ffffff;
+  --box-face:#ffffff;
+  --box-ink:#173a63;                   /* Dark-blue text contrasts with white cards. */
+  --box-hair:#d3e1f6;
+  /*
+   * Separate four blue lid bands with opaque white seams to avoid muddy translucent
+   * blending.
+   */
+  --box-seam:#ffffff;
+  --boxlid-1:#7db0ff; --boxlid-2:#4b91f7; --boxlid-3:#2f74e0; --boxlid-4:#1d5cc0;
+  --box-lid-sheen:none;                /* Remove rounded lid highlights in flat material. */
+  --box-lid-gray:linear-gradient(180deg,#cfd9e6,#cfd9e6);
+  /* Preserve status hues with solid, less pastel colors. */
+  --box-c1:#f59014; --box-c1-hi:#ffab45; --box-c1-lo:#d97706;
+  --box-c2:#3b86f0; --box-c2-hi:#6ba4f6; --box-c2-lo:#2563cf;
+  --box-c3:#14b581; --box-c3-hi:#3fcda0; --box-c3-lo:#0d9668;
+  --box-c4:#e75c8e; --box-c4-hi:#f083ac; --box-c4-lo:#cf4275;
+  /* Flatten shared tube fallback surfaces by removing transparency and refraction. */
+  --glass-wrap:#eef3fc;
+  --glass-fill:linear-gradient(180deg,#eef3fc,#eef3fc);
+  --glass-border:#c9dbf4;
+  --glass-hi:#ffffff;
+  --glass-tint:transparent;
+  --glass-drop:rgba(29,92,192,.16);
+}
+/* The flat material affects interface surfaces only. Preserve glass-pet colors through character-scoped --c-* tokens. */
+[data-skin="flat"][data-character="bear"]{
+  --c-light:#8fc8ff; --c-body:#4f9be0; --c-dark:#2b5a94; --c-accent:#8fc8ff;
+  --c-density:1; --c-ds:rgba(0,0,0,.22);
+}
+/* Use flat azure accents and equal-ended brand gradients. */
+[data-theme="azure"]{
+  --accent:#2f74e0; --accent-hover:#2563cf;
+  --accent-soft:rgba(47,116,224,.08); --accent-soft-2:rgba(47,116,224,.14);
+  --brand-grad:linear-gradient(135deg,#2f74e0,#2f74e0);
+  --win-on-grad:linear-gradient(135deg,#2f74e0,#2f74e0);
+}
+[data-tube="crystal"]{--tube-hi:225,210,255;--tube-dark:80,40,140;--tube-glass:rgba(235,225,255,.38);--tube-glass-2:rgba(205,185,245,.34);--tube-border:rgba(230,210,255,.6);--tube-outer:rgba(120,80,200,.22);--tube-outer-2:rgba(120,80,200,.14);--tube-mouth-hi:rgba(245,235,255,.9);--tube-mouth-mid:rgba(225,205,255,.7);--tube-mouth-low:rgba(180,150,230,.55);--tube-mouth-border:rgba(230,210,255,.7);--tube-shine:rgba(255,240,255,.95);--tube-shine-fade:rgba(220,200,255,.2);--tube-shine-2:rgba(230,210,255,.6);--tube-bubble:rgba(255,240,255,.9);--tube-bubble-glow:rgba(200,170,255,.6);--tube-seg-label-bg:rgba(250,245,255,.94);--tube-divider-1:rgba(245,230,255,.75);--tube-divider-2:rgba(200,175,250,.45)}
+[data-tube="bamboo"]{--tube-hi:235,215,175;--tube-dark:90,55,25;--tube-glass:rgba(218,188,138,.36);--tube-glass-2:rgba(170,128,78,.32);--tube-border:rgba(225,200,155,.55);--tube-outer:rgba(110,75,30,.24);--tube-outer-2:rgba(110,75,30,.14);--tube-mouth-hi:rgba(245,228,190,.88);--tube-mouth-mid:rgba(220,195,150,.65);--tube-mouth-low:rgba(170,135,85,.5);--tube-mouth-border:rgba(230,205,160,.6);--tube-shine:rgba(255,240,210,.85);--tube-shine-fade:rgba(220,190,140,.2);--tube-shine-2:rgba(235,215,175,.5);--tube-bubble:rgba(255,240,210,.8);--tube-bubble-glow:rgba(220,180,120,.5);--tube-seg-label-bg:rgba(252,245,230,.94);--tube-divider-1:rgba(245,225,185,.72);--tube-divider-2:rgba(160,120,70,.42)}
+[data-tube="neon"]{--tube-hi:120,255,230;--tube-dark:10,15,35;--tube-glass:rgba(18,28,48,.5);--tube-glass-2:rgba(8,16,32,.55);--tube-border:rgba(100,255,220,.5);--tube-outer:rgba(0,255,200,.32);--tube-outer-2:rgba(0,220,255,.18);--tube-mouth-hi:rgba(140,255,235,.85);--tube-mouth-mid:rgba(80,220,255,.55);--tube-mouth-low:rgba(40,120,200,.4);--tube-mouth-border:rgba(120,255,220,.6);--tube-shine:rgba(150,255,240,.85);--tube-shine-fade:rgba(80,220,255,.2);--tube-shine-2:rgba(120,255,220,.5);--tube-bubble:rgba(150,255,240,.9);--tube-bubble-glow:rgba(0,255,200,.7);--tube-seg-label-bg:rgba(20,30,50,.88);--tube-label-ink:#b8f5ec;--tube-divider-1:rgba(120,255,220,.5);--tube-divider-2:rgba(40,80,120,.45)}
+[data-tube="ink"]{--tube-hi:180,185,195;--tube-dark:15,15,25;--tube-glass:rgba(38,38,52,.55);--tube-glass-2:rgba(20,20,32,.6);--tube-border:rgba(160,165,180,.4);--tube-outer:rgba(0,0,0,.32);--tube-outer-2:rgba(0,0,0,.18);--tube-mouth-hi:rgba(190,195,205,.8);--tube-mouth-mid:rgba(120,125,140,.55);--tube-mouth-low:rgba(60,65,80,.45);--tube-mouth-border:rgba(170,175,190,.45);--tube-shine:rgba(200,205,215,.7);--tube-shine-fade:rgba(140,145,160,.15);--tube-shine-2:rgba(170,175,190,.4);--tube-bubble:rgba(200,205,215,.7);--tube-bubble-glow:rgba(120,125,140,.4);--tube-seg-label-bg:rgba(45,45,60,.88);--tube-label-ink:#d8dce4;--tube-divider-1:rgba(180,185,195,.5);--tube-divider-2:rgba(40,40,55,.5)}
+[data-theme="steady"]{--ink:#1a2332;--ink-2:#2a3848;--ink-3:#4a5868;--ink-4:#7a8696;--ink-5:#aab2bc;--bg-0:#fafbfc;--bg-1:#f0f2f5;--bg-2:#e6eaef;--bg-3:#dce1e8;--line:rgba(60,80,110,.12);--line-2:rgba(60,80,110,.07);--line-3:rgba(60,80,110,.16);--accent:#2563eb;--accent-hover:#1d4ed8;--accent-soft:rgba(37,99,235,.08);--accent-soft-2:rgba(37,99,235,.12);--s-todo:#3a6ea5;--s-todo-2:#5b8dbe;--s-doing:#c47820;--s-doing-2:#d4892f;--s-done:#2d7d5a;--s-done-2:#4a9d7a;--s-cancel:#6a7280;--s-cancel-2:#9aa0aa;--liq-todo:rgba(107,140,174,.12);--liq-doing:rgba(196,120,32,.12);--liq-done:rgba(74,157,122,.12);--liq-cancel:rgba(154,160,170,.10);--liq-todo-2:rgba(107,140,174,.06);--liq-doing-2:rgba(196,120,32,.06);--liq-done-2:rgba(74,157,122,.06);--liq-cancel-2:rgba(154,160,170,.05);--glow-todo:rgba(107,140,174,.35);--glow-doing:rgba(196,120,32,.4);--glow-done:rgba(74,157,122,.3);--glow-cancel:rgba(154,160,170,.2);--pet-boy-body1:#eef1f5;--pet-boy-body2:#c8d2de;--pet-boy-body3:#94a4b8;--pet-boy-body4:#5a6c80;--pet-boy-ear1:#b8c4d0;--pet-boy-ear2:#6a7a8e;--pet-boy-earin1:#e8edf2;--pet-boy-earin2:#bcc8d4;--pet-boy-bubble:#c8d2de;--pet-boy-paw:#6a7a8e;--pet-girl-body1:#eef0f3;--pet-girl-body2:#d4d8de;--pet-girl-body3:#a0aab8;--pet-girl-body4:#687488;--pet-girl-ear1:#c4ccd4;--pet-girl-ear2:#74808e;--pet-girl-earin1:#e8ecf0;--pet-girl-earin2:#ccd2d8;--pet-girl-bubble:#d4d8de;--pet-girl-paw:#74808e;--pet-girl-bow1:#8a96a8;--pet-girl-bow2:#5a6878;--pet-ds-boy:rgba(90,108,128,.35);--pet-ds-girl:rgba(104,116,136,.35);--pet-cat-body1:#eef1f5;--pet-cat-body2:#c8d2de;--pet-cat-body3:#94a4b8;--pet-cat-body4:#5a6c80;--pet-cat-ear1:#b8c4d0;--pet-cat-ear2:#6a7a8e;--pet-cat-belly:#eef1f5;--pet-cat-stripe:#5a6c80;--pet-cat-paw:#6a7a8e;--pet-cat-nose:#9a8aaa;--pet-cat-whisker:rgba(90,108,128,.4);--pet-cat-ds:rgba(90,108,128,.35);--pet-robot-body1:#e0e4ea;--pet-robot-body2:#a8b0c0;--pet-robot-body3:#6878a0;--pet-robot-body4:#3a4858;--pet-robot-metal1:#c0c8d4;--pet-robot-metal2:#4a5870;--pet-robot-screen:#0f1419;--pet-robot-glow:#5b8dbe;--pet-robot-antenna:#2563eb;--pet-robot-paw:#4a5870;--pet-robot-ds:rgba(58,72,88,.35);--pet-drop-body1:#eef4f8;--pet-drop-body2:#c8dce8;--pet-drop-body3:#8fb0c8;--pet-drop-body4:#5b8dbe;--pet-drop-shine:#fff;--pet-drop-wave:#8fb0c8;--pet-drop-paw:#8fb0c8;--pet-drop-ds:rgba(91,141,190,.3);--pet-orb-ring:#2563eb;--pet-orb-core:#e8eef4;--pet-orb-glow:#5b8dbe;--pet-orb-ink:#1a2332;--pet-orb-ds:rgba(37,99,235,.28);--brand-grad:linear-gradient(135deg,#2563eb,#3a6ea5);--win-on-grad:linear-gradient(135deg,#2563eb,#1d4ed8)}
+[data-theme="warm"]{--accent:#f0926a;--accent-hover:#e07a52;--accent-soft:rgba(240,146,106,.1);--accent-soft-2:rgba(240,146,106,.15);--ink:#33302c;--ink-2:#4d463d;--ink-3:#7c7266;--ink-4:#a99e8f;--ink-5:#cfc4b5;--bg-0:#fffdfa;--bg-1:#fbf6f0;--bg-2:#f3ece2;--bg-3:#ece2d5;--line:rgba(90,60,30,.1);--line-2:rgba(90,60,30,.06);--line-3:rgba(90,60,30,.14);--glass-wrap:rgba(255,250,244,.32);--glass-border:rgba(255,255,255,.72);--glass-tint:rgba(210,170,130,.18);--glass-drop:rgba(120,80,50,.24);--glass-edge-r:rgba(195,155,110,.22);--glass-base-tint:rgba(205,165,120,.16);--glass-base-shade:rgba(150,110,70,.28);--brand-grad:linear-gradient(135deg,#f0926a,#f5a524);--win-on-grad:linear-gradient(135deg,#f0926a,#e07a52)}
+[data-theme="minimal"]{--ink:#1a1a1a;--ink-2:#333;--ink-3:#666;--ink-4:#999;--ink-5:#ccc;--bg-0:#fff;--bg-1:#f7f7f7;--bg-2:#f0f0f0;--bg-3:#e8e8e8;--line:rgba(0,0,0,.08);--line-2:rgba(0,0,0,.04);--line-3:rgba(0,0,0,.12);--accent:#1a1a1a;--accent-hover:#000;--accent-soft:rgba(0,0,0,.05);--accent-soft-2:rgba(0,0,0,.08);--s-todo:#555;--s-todo-2:#888;--s-doing:#b8860b;--s-doing-2:#d4a017;--s-done:#3a7a5a;--s-done-2:#5a9;--s-cancel:#777;--s-cancel-2:#aaa;--brand-grad:linear-gradient(135deg,#1a1a1a,#666);--win-on-grad:linear-gradient(135deg,#1a1a1a,#333)}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;overflow:hidden}
+body{
+  font-family:var(--font-ui);
+  font-size:max(var(--font-min-readable, 12px), calc(var(--text-base) * var(--font-scale, 1)));
+  font-variant-numeric:tabular-nums;
+  font-kerning:normal;
+  -webkit-font-smoothing:antialiased;
+  -moz-osx-font-smoothing:grayscale;
+  text-rendering:optimizeLegibility;
+  color:var(--ink);
+  background:transparent;
+  user-select:none;
+}
+.stage{position:relative;width:100vw;height:100vh;overflow:visible;z-index:2}
+
+/*
+ * Disable selection only after actual window dragging starts; restore it on release so
+ * ordinary presses still focus and select text.
+ */
+body.dragging-window,body.dragging-window *{
+  -webkit-user-select:none!important;user-select:none!important;
+}
+
+
+
+
+
+
+
+*{scrollbar-width:auto!important}
+::-webkit-scrollbar{width:5px;height:5px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-corner{background:transparent}
+::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--ink-5) 32%,transparent);border-radius:99px}
+::-webkit-scrollbar-thumb:hover{background:color-mix(in srgb,var(--ink-5) 55%,transparent)}
+
+/*
+ * Extend small icon hit regions with transparent pseudo-elements to reduce cursor changes
+ * from slight pointer movement near visible edges.
+ */
+.ws-rail-button,.ws-rail-account,.ws-project-icon-button,.ws-chat-pin,.ws-chat-more,
+.cp-more-button,.cp-tool,.cp-modelbtn,.wc-send,.wc-context-button,.nqueue-add-dock button,
+.nchat-jump-latest,.ncollab-dossier-action{position:relative}
+.ws-rail-button::after,.ws-rail-account::after,.ws-project-icon-button::after,.ws-chat-pin::after,
+.ws-chat-more::after,.cp-more-button::after,.cp-tool::after,.cp-modelbtn::after,.wc-send::after,
+.wc-context-button::after,.nqueue-add-dock button::after,.nchat-jump-latest::after,
+.ncollab-dossier-action::after{content:'';position:absolute;inset:-7px;border-radius:inherit}

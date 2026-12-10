@@ -7,9 +7,10 @@ transport, not an OS boundary against an already compromised same-user process.
 """
 from __future__ import annotations
 
-import hmac
 import hashlib
+import hmac
 import json
+import re
 import secrets
 import threading
 import time
@@ -284,14 +285,13 @@ class Channel:
             elif decision == "deny":
                 self.denials.add(row["argsDigest"])
             self.decisions[request_id] = decision
-            if decision != "once":
+            if decision == "session":
                 for other_id, other in self.pending.items():
                     if (other_id not in self.decisions
                             and other["action"] != "native.question"
-                            and (other["grantDigest"] == row["grantDigest"] if decision == "session"
-                                 else other["argsDigest"] == row["argsDigest"])
+                            and other["grantDigest"] == row["grantDigest"]
                             and other["expiresAt"] > time.time()
-                            and (decision == "deny" or other["allowSession"])):
+                            and other["allowSession"]):
                         self.decisions[other_id] = decision
             run["_accessSessionGrants"] = set(self.grants)
             run["_accessSessionDenials"] = set(self.denials)
@@ -319,14 +319,14 @@ def attach(ref: str, cfg: dict, env: dict) -> Channel | None:
         # Follow-ups must keep grants scoped to that same Agent, not an empty
         # cfg field or a caller-supplied replacement identity.
         agent = str((_RUNS.get(ref) or {}).get("cli") or cfg.get("local_cli") or "")
-    channel = Channel(ref, policy, agent)
     with _CHANNEL_LOCK:
+        channel = Channel(ref, policy, agent)
         _CHANNELS[ref] = channel
     from .skill_read_scope import channel_scope
     with _LOCK:
         read_scope = channel_scope(_RUNS.get(ref) or {}).payload()
     env["SODUWORK_APPROVAL_CHANNEL"] = json.dumps({"url": channel.url,
-                                              "readScope": read_scope,
+                                              "readScope": [] if env.get("SODUWORK_SKILL_READ_SCOPE") else read_scope,
                                               "token": channel.token,
                                               "policy": policy})
     return channel
@@ -339,6 +339,34 @@ def respond(ref: str, request_id: str, decision: str, revision, option_id=None) 
         return {"ok": False, "code": "PERMISSION_REQUEST_EXPIRED",
                 "error": "The permission channel is no longer available"}
     return channel.respond(request_id, decision, revision, option_id)
+
+
+def manage_grants(ref: str, revision, key=None) -> dict:
+    """Only called by the local parent after authenticating its conversation window."""
+    from contextlib import nullcontext
+
+    from .local_base import _LOCK, _RUNS
+    if type(revision) is not int or key is not None and (
+            not isinstance(key, str) or not re.fullmatch(r"[a-f0-9]{64}", key)):
+        return {"ok": False, "error": "Invalid permission scope"}
+    with _CHANNEL_LOCK:
+        channel = _CHANNELS.get(ref)
+        with channel.condition if channel else nullcontext():
+            with _LOCK:
+                run = _RUNS.get(ref)
+                if not run or revision != (run.get("accessPolicy") or {}).get("revision"):
+                    return {"ok": False, "error": "Permission scope changed"}
+                grants = set(run.get("_accessSessionGrants") or ())
+                if channel:
+                    if channel.policy.get("revision") != revision:
+                        return {"ok": False, "error": "Permission scope changed"}
+                    grants.update(channel.grants)
+                if key:
+                    grants.discard(key)
+                    if channel:
+                        channel.grants.discard(key)
+                    run["_accessSessionGrants"] = grants
+                return {"ok": True, "keys": sorted(grants)}
 
 
 def wake(ref: str):

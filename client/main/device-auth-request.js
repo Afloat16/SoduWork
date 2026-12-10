@@ -11,6 +11,12 @@ let identityRefresher = null;
 let requestAdmission = null;
 function setRequestAdmission(admit) { requestAdmission = typeof admit === 'function' ? admit : null; }
 function setIdentityRefresher(refresh) { identityRefresher = typeof refresh === 'function' ? refresh : null; }
+// The local login lifetime survives token renewal and aborts on logout, Hub
+// switch or account replacement. No server request is made for a grant.
+function grantLifetime(identity) {
+  try { return requestAdmission?.(identity)?.signal; }
+  catch { return AbortSignal.abort(); }
+}
 function accountId(identity) {
   // Provenance only: tokens here came from Hub through trusted main-process
   // code. Expired tokens still identify the account; Hub verifies signatures.
@@ -95,5 +101,5 @@ async function fetchWithDeviceAuthRetry(identity, url, options = {}, fetchImpl =
   return response;
 }
 
-module.exports = { authHeaders, fetchWithDeviceAuthRetry, setIdentityRefresher, setRequestAdmission, accountId, accountScopeKey,
+module.exports = { authHeaders, fetchWithDeviceAuthRetry, setIdentityRefresher, setRequestAdmission, grantLifetime, accountId, accountScopeKey,
   refreshAccountIdentity: refreshIdentity };

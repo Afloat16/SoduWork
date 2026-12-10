@@ -91,6 +91,23 @@ test('a strict history rejection cannot be bypassed through an older live applic
   assert.deepEqual(f.opened, []);
 });
 
+test('ordinary navigation never waits for history when this profile has no application chats', async t => {
+  const f = fixture(t, { realHistory: true });
+  f.history.store.get = f.history.resolve = () => assert.fail('ordinary navigation should not open history twice');
+  assert.equal((await f.router.navigate(f.event, 'local-requirement')).handled, false);
+});
+
+test('application navigation leaves an indexed requirement and its alias to the local conversation reader', async t => {
+  const f = fixture(t, { realHistory: true });
+  f.bind(); // An unrelated application exists on this computer.
+  const id = 'requirement-with-private-segment', alias = 'project-requirement';
+  await f.history.register([{ ...f.row, id, historyAliasIds: [alias], workOwner: runtime.scope(identity('two')),
+    creator: { account: 'two', hub: identity().hub }, taskId: 'requirement' }]);
+  f.history.resolve = () => assert.fail('the application router should not authorize requirement history');
+  for (const key of [id, alias]) assert.equal((await f.router.navigate(f.event, key)).handled, false);
+  assert.deepEqual(f.routed, []);
+});
+
 test('a changed indexed owner during application authorization cannot regain renderer attachment', async t => {
   const f = fixture(t, { realHistory: true }); f.bind(); await f.history.register([f.row]);
   f.beforeResolve(async () => {
@@ -236,8 +253,10 @@ test('a stale main renderer release cannot detach the original application compo
   const end = source.indexOf('\n  });', start) + 6;
   const owner = { mainFrame: {} }, other = { mainFrame: {} }, handle = { sessionId: 'one', attachedWindow: { webContents: owner } };
   let release, detached = 0;
-  vm.runInNewContext(source.slice(start, end), {
-    ipcMain: { handle: (_name, fn) => { release = fn; } }, session: { get: () => handle },
+  const lookup = source.slice(source.indexOf('  const guestHistory ='), source.indexOf('  const firstTurnTitle ='));
+  vm.runInNewContext(lookup + source.slice(start, end), {
+    ipcMain: { handle: (_name, fn) => { release = fn; } }, runtimeSession: { get: () => handle },
+    _sessionOwners: { canAccess: value => value === handle },
     _detach: () => { detached++; }, _isActive: () => true,
   });
   release({ sender: other, senderFrame: other.mainFrame }, 'one'); assert.equal(detached, 0);
@@ -272,7 +291,7 @@ test('foreground IPC redirects known app history without starting a runtime; tas
   vm.runInNewContext(source.slice(start, end), {
     ipcMain: { handle: (_name, fn) => { open = fn; } },
     applicationEntries: { navigate: async (_event, id) => { routed.push(id); return { ok: true, handled: id === 'app-chat' }; } },
-    openConversation: async (_event, raw) => { normal.push(raw); return { ok: true, ref: 'normal-ref' }; },
+    openFromRenderer: async (_event, raw) => { normal.push(raw); return { ok: true, ref: 'normal-ref' }; },
   });
   assert.equal((await open({}, { chatId: 'app-chat' })).applicationOpened, true);
   assert.equal(normal.length, 0);
@@ -281,4 +300,40 @@ test('foreground IPC redirects known app history without starting a runtime; tas
   }
   assert.equal((await open({}, { chatId: 'ordinary-chat' })).ref, 'normal-ref');
   assert.deepEqual(routed, ['app-chat', 'ordinary-chat']); assert.equal(normal.length, 5);
+});
+
+test('only matching in-flight archive opens from the same frame and history identity share a runtime', async t => {
+  const { pathToFileURL } = require('node:url');
+  const historyAccess = require('../main/conversation/history-access');
+  let actor = { owner: 'one', readScope: 'hub-one', epoch: 'login-1', identity: { clientId: 'desktop' } };
+  t.mock.method(historyAccess, 'actor', () => actor);
+  const frame = () => {
+    const mainFrame = {};
+    return { senderFrame: mainFrame, sender: { mainFrame, isDestroyed: () => false,
+      getURL: () => pathToFileURL(path.join(__dirname, '../desk.html')).href } };
+  };
+  const calls = [];
+  const open = require('../main/pi-session/archive-open-requests.cjs').create({}, () => {
+    const reply = Promise.withResolvers();
+    calls.push(reply);
+    return reply.promise;
+  });
+  const event = frame(), raw = { chatId: 'archive', taskRef: 'task', skills: ['one'] };
+  const first = open(event, raw);
+  assert.equal(open(event, structuredClone(raw)), first);
+  const otherFrame = open(frame(), raw);
+  const otherOptions = open(event, { ...raw, skills: ['two'] });
+  actor = { ...actor, epoch: 'login-2' };
+  const afterLogin = open(event, raw);
+  assert.equal(calls.length, 4);
+  calls[0].resolve('archive-ref');
+  assert.equal(await first, 'archive-ref');
+  calls[1].resolve('other-frame'); calls[2].resolve('other-options');
+  await Promise.all([otherFrame, otherOptions]);
+  calls[3].reject(Error('disconnected'));
+  await assert.rejects(afterLogin, /disconnected/);
+  const retry = open(event, raw);
+  assert.equal(calls.length, 5);
+  calls[4].resolve('retried');
+  assert.equal(await retry, 'retried');
 });

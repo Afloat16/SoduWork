@@ -25,6 +25,9 @@ def record(value):
 
 
 def prompt(text, sid, emit_text):
+    if "DRAWING_" in text:
+        from runner_drawing_checks import draw
+        return draw(text, emit_text)
     dialogue = next((name for name in ("DIALOGUE_QUESTION", "DIALOGUE_EMPTY", "DIALOGUE_SUCCESS",
         "DIALOGUE_ERROR", "DIALOGUE_EXIT", "DIALOGUE_THINKING") if name in text), "")
     if dialogue:
@@ -91,7 +94,7 @@ def acp(agent):
         elif method == "session/prompt":
             native_outcome.begin(sid)
             text = "\n".join(x.get("text", "") for x in params["prompt"])
-            assert resumed == ("STEER_FIRST" not in text and "DIALOGUE_QUESTION" not in text)
+            assert resumed == all(first not in text for first in ("STEER_FIRST", "DIALOGUE_QUESTION", "DRAWING_FIRST"))
             def say(value):
                 emit({"jsonrpc": "2.0", "method": "session/update", "params": {
                     "sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk",

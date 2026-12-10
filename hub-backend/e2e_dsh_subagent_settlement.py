@@ -14,6 +14,7 @@ from pathlib import Path
 import queue
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -35,6 +36,8 @@ SCENARIOS = (
     "bridge-child",
     "bridge-truncated-tool",
     "bridge-repeated-truncation",
+    "bridge-stream-reset-preview",
+    "bridge-stream-reset-text",
 )
 KEY = "soduwork-subagent-loopback-fixture"
 MODEL = "soduwork-subagent-fixture"
@@ -73,6 +76,8 @@ def run_bridge_case(proc, fixture, incoming, updates, report, reader):
         if item.get("type") == "text"
     )
     assert "PARENT_DONE" in text, "Python bridge did not emit the final parent answer"
+    receipts = [e["usage"]["total"] for e in updates if e.get("type") == "provider_usage"]
+    assert receipts == [14] * sum(fixture.calls.values()), "A settled parent or child model call was lost or repeated"
     report["productionPythonBridge"] = True
 
 
@@ -211,6 +216,9 @@ def run_truncated_tool_case(args, root, proc, fixture, incoming, updates, report
         return
     assert proc.returncode == 0 and not errors, "Recovery failed: " + str(errors)
     assert fixture.calls["parent"] == 3, "Expected one continuation, one write and final response"
+    assert [e["usage"]["total"] for e in updates if e.get("type") == "provider_usage"] == [14] * 3, (
+        "Truncation, continuation and tool response must each account for exactly one model call"
+    )
     assert native["turnEnds"] == ["max-tokens", "completed"], "Unexpected native turn history"
     assert native["toolCalls"] == [{"id": "fixture_finished_write", "name": "write"}], (
         "Final write did not execute exactly once"
@@ -229,6 +237,48 @@ def run_truncated_tool_case(args, root, proc, fixture, incoming, updates, report
     assert "PARENT_DONE" in text, "Recovery did not emit the final answer"
     report["truncatedCallNeverExecuted"] = True
     report["finalWriteExecutedOnce"] = True
+
+
+def run_stream_error_case(args, root, proc, fixture, incoming, updates, report, reader):
+    """A native model failure settles only previews that never reached dispatch."""
+    work = root / "work"
+    existing = work / "existing.txt"
+    existing.write_text("Preserve completed fixture work.\n", encoding="utf-8")
+    before = (existing.read_bytes(), existing.stat().st_mtime_ns)
+    proc.stdin.write("FIXTURE:parent: Perform the synthetic stream reset probe.")
+    proc.stdin.close()
+    proc.wait(timeout=25)
+    reader.join(timeout=2)
+    assert not reader.is_alive(), "Python bridge output did not close"
+    while not incoming.empty():
+        updates.append(incoming.get_nowait())
+    starts = [event for event in updates if event.get("type") == "tool_use"]
+    ends = [event for event in updates if event.get("type") == "tool_execution_end"]
+    errors = [event["error"] for event in updates if event.get("error")]
+    sessions = native_session_summary(args.node, root)
+    orphaned = sorted({e["part"]["callId"] for e in starts} - {e["toolCallId"] for e in ends})
+    report.update(productionPythonBridge=True, nativeSessions=sessions, orphanedCallIds=orphaned,
+                  toolStarts=starts, toolEnds=ends, errors=errors)
+    assert proc.returncode == 2 and errors, "Original model failure was hidden"
+    assert "SYNTHETIC_STREAM_RESET_NO_RETRY" in json.dumps(errors), "Wrong model failure surfaced"
+    assert fixture.calls["parent"] == 2, "Preview settlement added a model retry or continuation"
+    assert len(sessions) == 1 and sessions[0]["turnEnds"] == ["error"], "Native failure changed"
+    assert not sessions[0]["toolCalls"] and not sessions[0]["toolResults"], (
+        "A preview reached native tool dispatch"
+    )
+    assert not (work / "never-created.txt").exists(), "A partial preview produced side effects"
+    assert (existing.read_bytes(), existing.stat().st_mtime_ns) == before, "Existing work changed"
+    if fixture.scenario == "bridge-stream-reset-preview":
+        assert len(starts) == len(ends) == 1 and not orphaned, "Preview has no terminal receipt"
+        assert ends[0]["toolCallId"] == starts[0]["part"]["callId"], "Wrong preview settled"
+        assert ends[0].get("state") == "cancelled" and ends[0].get("isError") is False, (
+            "Unexecuted preview became a tool error or success"
+        )
+        assert ends[0].get("cancelReason") == "model-error", "Wrong cancellation reason"
+    else:
+        assert not starts and not ends and not orphaned, "Text-only failure invented a tool"
+    report["unexecutedPreviewSettled"] = bool(starts)
+    report["existingFilesPreserved"] = True
 
 
 def stop_recorded_nodes(path):
@@ -374,6 +424,18 @@ class Fixture:
             )
 
         if actor == "parent":
+            if self.scenario in {"bridge-stream-reset-preview", "bridge-stream-reset-text"}:
+                if stage == 1:
+                    return None, "stream-failure", None
+                assert stage == 0, "Model failure received an extra continuation or retry"
+                message = {"role": "assistant", "content": "Synthetic text before interrupted stream."}
+                if self.scenario == "bridge-stream-reset-preview":
+                    assert "write" in names, "Native write tool is unavailable"
+                    message = {"role": "assistant", "content": None, "tool_calls": [{
+                        "id": "fixture_preview_before_reset", "type": "function", "function": {
+                            "name": "write", "arguments": '{"file_path":"never-created.txt","content":"unfinished'
+                        }}]}
+                return message, "stream-reset", None
             if self.scenario in {"bridge-truncated-tool", "bridge-repeated-truncation"}:
                 assert "write" in names, "Native write tool is unavailable"
                 truncated = stage == 0 or self.scenario == "bridge-repeated-truncation"
@@ -462,11 +524,36 @@ def run_case(args, scenario, root, output, installation):
                 message, finish, sent = fixture.response(body)
                 usage_hook = getattr(fixture, "response_usage", None)
                 usage = usage_hook(body, message) if callable(usage_hook) else None
-                if finish == "error":
+                if scenario in {"bridge-truncated-tool", "bridge-child"}:
+                    usage = {"prompt_tokens": 10, "completion_tokens": 4, "total_tokens": 14}
+                if finish == "stream-reset":
+                    assert body.get("stream"), "Stream-error fixture requires real streaming"
+                    for index, call in enumerate(message.get("tool_calls") or []):
+                        call["index"] = index
+                    data = ("data: " + json.dumps({
+                        "id": "fixture-response", "object": "chat.completion.chunk",
+                        "created": 1, "model": MODEL,
+                        "choices": [{"index": 0, "delta": message, "finish_reason": None}],
+                    }) + "\n\n").encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Content-Length", "1000000")
+                    self.end_headers()
+                    self.wfile.write(data)
+                    self.wfile.flush()
+                    fixture.observe("partial_sse_sent", preview=bool(message.get("tool_calls")))
+                    time.sleep(0.2)
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                    self.connection.close()
+                    self.close_connection = True
+                    fixture.observe("stream_disconnected")
+                    return
+                if finish in {"error", "stream-failure"}:
                     data = json.dumps(
                         {
                             "error": {
-                                "message": "SYNTHETIC_RESUMED_PARENT_FAILURE",
+                                "message": "SYNTHETIC_STREAM_RESET_NO_RETRY" if finish == "stream-failure"
+                                else "SYNTHETIC_RESUMED_PARENT_FAILURE",
                                 "type": "invalid_request_error",
                             }
                         }
@@ -542,7 +629,7 @@ def run_case(args, scenario, root, output, installation):
                 self.wfile.flush()
                 if sent:
                     sent.set()
-            except (BrokenPipeError, ConnectionResetError):
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 fixture.observe("closed_fixture_connection")
             except Exception as exc:
                 fixture.failures.append(str(exc))
@@ -689,6 +776,8 @@ net.Socket.prototype.connect = function (...args) {
         if scenario.startswith("bridge-"):
             if scenario == "bridge-child":
                 run_bridge_case(proc, fixture, incoming, updates, report, reader)
+            elif scenario in {"bridge-stream-reset-preview", "bridge-stream-reset-text"}:
+                run_stream_error_case(args, root, proc, fixture, incoming, updates, report, reader)
             else:
                 run_truncated_tool_case(
                     args, root, proc, fixture, incoming, updates, report, reader
@@ -843,6 +932,8 @@ net.Socket.prototype.connect = function (...args) {
         server.shutdown()
         server.server_close()
         server_thread.join(timeout=2)
+        while not incoming.empty():
+            updates.append(incoming.get_nowait())
         report["fixtureFailures"] = fixture.failures
         report["calls"] = dict(fixture.calls)
         report["seconds"] = round(time.monotonic() - started, 3)
@@ -899,10 +990,14 @@ def main():
             shutil.copytree(args.runtime_root, runtime_link)
         else:
             runtime_link.symlink_to(args.runtime_root, target_is_directory=True)
-        for scenario in scenarios:
+        runs = [(scenario, repetition) for scenario in scenarios
+                for repetition in (range(1, 4) if scenario == "bridge-stream-reset-preview" else (1,))]
+        for scenario, repetition in runs:
+            folder = scenario + "-" + str(repetition) if scenario == "bridge-stream-reset-preview" else scenario
             report = run_case(
-                args, scenario, temporary_root / scenario, root / scenario, installation
+                args, scenario, temporary_root / folder, root / folder, installation
             )
+            report["repetition"] = repetition
             reports.append(report)
             print(
                 json.dumps(

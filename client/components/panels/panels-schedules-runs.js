@@ -20,7 +20,8 @@ function _schRunChatId(run) {
 }
 
 function _schCanOpenRunConversation(run) {
-  return Boolean(run && (!run.state || ['starting', 'running', 'waiting', 'succeeded'].includes(run.state)) &&
+  const readable = !run?.onOtherDesktop || run.receipt?.targetClientId && typeof globalThis.DeviceDirect?.open === 'function';
+  return Boolean(run && readable && (!run.state || ['starting', 'running', 'waiting', 'succeeded'].includes(run.state)) &&
     _schRunChatId(run));
 }
 
@@ -57,6 +58,11 @@ async function _schResolvePersonalPlugin(input) {
 async function _schOpenRunEntryConversation(run) {
   if (!_schCanOpenRunConversation(run)) return false;
   const chatId = _schRunChatId(run);
+  if (run.onOtherDesktop) {
+    if (typeof closeSchedulePanel === 'function') closeSchedulePanel();
+    await globalThis.DeviceDirect.open({ history: { deviceId: run.receipt.targetClientId, sessionId: chatId } });
+    return true;
+  }
   const sessionTitle = String(run && (run.conversationTitle || run.automationTitle) || '');
   if (globalThis.WorkspaceHost && typeof globalThis.WorkspaceHost.open === 'function') {
     if (typeof closeSchedulePanel === 'function') closeSchedulePanel();
@@ -208,6 +214,7 @@ async function _schLaunchDirectConversation(launched, scope) {
 
 async function _schLaunchRunConversation(sid, launched, scope) {
   if (scope !== _schScope || ['failed', 'cancelled'].includes(launched && launched.state)) return false;
+  if (launched?.onOtherDesktop) return false;
   if (launched && launched.conversationInput &&
       await _schLaunchDirectConversation(launched, scope)) return true;
   if (scope !== _schScope) return false;
@@ -258,11 +265,12 @@ function _schRunRowsHtml(sid) {
       '<span class="sch-run-rail" aria-hidden="true"><i></i></span>' +
       '<span class="sch-run-main"><span class="sch-run-title"><b>' + esc(title) + '</b></span><i>' +
       esc((SCH_RUN_TRIGGER[run.trigger] || run.trigger || '触发') + ' · ' +
-        _schLocal(run.startedAt) + (duration ? ' · ' + duration : '')) + '</i>' +
+        _schLocal(run.startedAt) + (duration ? ' · ' + duration : '') +
+        (run.onOtherDesktop ? ' · 会话保存在' + (run.receipt?.targetName || '原执行电脑') : '')) + '</i>' +
       (run.error ? '<em class="sch-run-error" title="' + esc(run.error) + '">' + esc(run.error) + '</em>' : '') + '</span>' +
       '<span class="sch-run-side"><em class="sch-run-state"><i></i>' + esc(state[0]) + '</em>' +
       (_schCanOpenRunConversation(run) ? '<button class="btn-mini" data-run-chat="' + esc(chatId) +
-        '" data-run-id="' + esc(run.id || '') + '">打开会话</button>' : '') +
+        '" data-run-id="' + esc(run.id || '') + '">' + (run.onOtherDesktop ? '查看原机历史' : '打开会话') + '</button>' : '') +
       '</span></article>';
   }).join('') + '</div>';
 }

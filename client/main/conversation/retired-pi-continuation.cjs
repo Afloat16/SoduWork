@@ -1,0 +1,164 @@
+'use strict';
+
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const segments = require('./runtime-segments');
+const { unresolvedTools } = require('./tool-terminal-receipts.cjs');
+
+function piSourcesInChat(record, row) {
+  const parts = record ? [...record.segments, record.active] : [];
+  const ids = new Set(parts.filter(part => part.adapterId === 'pi').map(part => part.sessionId));
+  if ((record?.originAdapter || row.adapterId || 'pi') === 'pi') ids.add(row.id);
+  return ids;
+}
+
+function sourcesFor(record, data, row) {
+  if (!data?.coverage?.complete || !Array.isArray(data.coverage.sources) ||
+      data.pendingUserTail || data.unconfirmedUserTail) return null;
+  const tools = unresolvedTools(data.snapshot);
+  if (!tools.length || JSON.stringify(tools) !== JSON.stringify(data.coverage.unresolvedTools)) return null;
+  const eligible = piSourcesInChat(record, row);
+  const prior = record?.historyRecovery?.retiredPiSources || [];
+  if (!Array.isArray(prior) || prior.some(source => !source || !eligible.has(source.id) || !Array.isArray(source.callIds))) return null;
+  const archived = new Map(prior.map(source => [source.id, source]));
+  const known = new Map(archived);
+  for (const source of data.coverage.sources) {
+    if (source.adapterId !== 'pi' || !eligible.has(source.id)) continue;
+    if (archived.has(source.id) && archived.get(source.id).revision !== source.revision) return null;
+    known.set(source.id, source);
+  }
+  const candidates = [...known.values()];
+  const calls = new Map();
+  for (const tool of tools) {
+    const matches = candidates.filter(source => typeof tool.id === 'string' && tool.id.startsWith(source.id + ':'));
+    if (matches.length !== 1) return null;
+    const [source] = matches;
+    const callId = tool.id.slice(source.id.length + 1);
+    // Legacy Pi projections omitted callId. The unambiguous original id is
+    // still present after the native session namespace. Reused ids cannot
+    // authenticate either invocation by themselves.
+    if (!callId || tool.callId !== tool.id && tool.callId !== callId || source.adapterId !== 'pi' ||
+        !/^[a-f0-9]{64}$/.test(source.revision) || archived.has(source.id) && !archived.get(source.id).callIds.includes(callId)) return null;
+    if (!calls.has(source.id)) calls.set(source.id, new Set());
+    if (calls.get(source.id).has(callId)) return null;
+    calls.get(source.id).add(callId);
+  }
+  return [...calls].map(([id, ids]) => ({ id, adapterId: 'pi', revision: known.get(id).revision, callIds: [...ids] }));
+}
+
+// Pi appends tool declarations before asking the model for its final answer.
+// A final SDK message from the same turn can establish that dispatch ended,
+// even when the archived *result* of an earlier call remains unknown.
+function ended(entries, callIds) {
+  const requested = new Set(callIds), declared = new Set(), awaiting = new Set();
+  const otherCalls = new Set(), taskTools = new Set();
+  if (requested.size !== callIds.length) return false;
+  const rows = entries.slice(1);
+  const tree = entries[0]?.version >= 2 || rows.some(entry => entry && Object.hasOwn(entry, 'parentId'));
+  const seen = new Set();
+  let parentId = null, hasUser = false, terminal = false;
+  for (const entry of rows) {
+    // A sibling branch's final answer is never evidence for a tool on the
+    // abandoned branch. Older linear formats have no parent pointers.
+    if (!entry || tree && (!entry.id || seen.has(entry.id) || entry.parentId !== parentId)) return false;
+    if (tree) { seen.add(entry.id); parentId = entry.id; }
+    if (entry.type === 'custom' && entry.customType === 'soduwork.task.tool') {
+      const event = entry.data?.event;
+      if (!event?.toolCallId || requested.has(event.toolCallId)) return false;
+      if (event.type === 'tool_execution_end') {
+        taskTools.delete(event.toolCallId); otherCalls.delete(event.toolCallId);
+      } else if (['tool_execution_start', 'tool_execution_update'].includes(event.type)) taskTools.add(event.toolCallId);
+      else return false;
+    }
+    if (entry.type !== 'message') continue;
+    const message = entry.message;
+    if (!message) return false;
+    if (message.role === 'user') {
+      if (awaiting.size || otherCalls.size || taskTools.size) return false;
+      hasUser = true; terminal = false;
+    } else if (message.role === 'toolResult') {
+      if (requested.has(message.toolCallId)) return false;
+      otherCalls.delete(message.toolCallId); taskTools.delete(message.toolCallId);
+      terminal = false;
+    } else if (message.role === 'assistant') {
+      const content = Array.isArray(message.content) ? message.content : [];
+      const calls = content.filter(block => block?.type === 'toolCall');
+      for (const call of calls) {
+        const id = call.id || call.toolCallId;
+        if (!requested.has(id)) {
+          if (!['error', 'aborted', 'length'].includes(message.stopReason)) {
+            if (!id || otherCalls.has(id)) return false;
+            otherCalls.add(id);
+          }
+          continue;
+        }
+        if (!hasUser || declared.has(id) || message.stopReason !== 'toolUse' || message.taskId || message.taskOutputKey) return false;
+        declared.add(id); awaiting.add(id);
+      }
+      terminal = hasUser && message.stopReason === 'stop' && !calls.length && !message.errorMessage &&
+        !message.taskId && !message.taskOutputKey && message.model !== 'task-executor' &&
+        content.some(block => block?.type === 'text' && typeof block.text === 'string' && block.text.trim());
+      if (terminal) awaiting.clear();
+    }
+  }
+  return terminal && !awaiting.size && !otherCalls.size && !taskTools.size && declared.size === requested.size;
+}
+
+async function idle({ app, session, row, record, sources, guard, runtime }) {
+  if (!Array.isArray(sources) || !sources.length || !path.isAbsolute(row.cwd || '')) return false;
+  const ids = [...new Set([row.id, ...sources.map(source => source.id), ...(record?.segments || []).map(part => part.sessionId),
+    ...(record ? [record.active.sessionId] : [])])];
+  const idleNow = () => session.historyExecutionsIdle?.(ids) === true;
+  if (!idleNow()) return false;
+  try {
+    const cwd = await fs.realpath(row.cwd);
+    if (!(await fs.stat(cwd)).isDirectory()) return false;
+    const toCheck = new Map();
+    const eligible = piSourcesInChat(record, row);
+    for (const source of sources) {
+      if (source?.adapterId !== 'pi' || !Array.isArray(source.callIds) || !source.callIds.length ||
+          !eligible.has(source.id) || !/^[a-f0-9]{64}$/.test(source.revision) || toCheck.has(source.id)) return false;
+      toCheck.set(source.id, source);
+    }
+    const checks = [];
+    const parts = record ? [...record.segments, record.active] : [];
+    for (const part of parts) {
+      if (part.adapterId !== 'pi') {
+        // Local handle absence cannot attest to a separate Runner process.
+        // A newly allocated, never dispatched Runner can accept its first turn.
+        if (part !== record.active || part.started !== false || !part.nativeDispatchId ||
+            require('../agent-runtime/runner-adapter').runnerRefForDispatch(part.nativeDispatchId) !== part.sessionId) return false;
+        checks.push(() => require('../agent-runtime/runner-dispatch-absence.cjs').confirmedAbsent(runtime || require('../runner-runtime'), part.sessionId));
+      } else if (!toCheck.has(part.sessionId) && part.started === false) {
+        checks.push(async () => {
+          const found = await session.historyEntry(app, part.sessionId, { strict: true });
+          guard(found?.entry);
+          return !found?.ok && found?.notFound === true &&
+            await require('./unstarted-pi-recovery.cjs').stillUnwritten(app, record, part);
+        });
+      } else if (!toCheck.has(part.sessionId)) {
+        // A frozen prefix may have outstanding calls while a later Pi session
+        // already ran. It also needs an actual closed turn and settled tools.
+        toCheck.set(part.sessionId, { id: part.sessionId, callIds: [] });
+      }
+    }
+    for (const source of toCheck.values()) {
+      const archive = await require('./device-history-native.cjs').readPiArchive(app, session, source.id, guard);
+      const nativeCwd = archive.entries[0]?.cwd;
+      if (archive.before.nlink !== 1n || source.revision && archive.revision !== source.revision ||
+          !path.isAbsolute(archive.indexedCwd || '') || !path.isAbsolute(nativeCwd || '') ||
+          path.relative(cwd, await fs.realpath(nativeCwd)) || path.relative(cwd, await fs.realpath(archive.indexedCwd)) ||
+          !ended(archive.entries, source.callIds)) return false;
+      checks.push(archive.unchanged);
+    }
+    for (const check of checks) if (!await check()) return false;
+  } catch (error) {
+    guard();
+    if (error.historyAccessFailure) throw error;
+    return false;
+  }
+  guard();
+  return segments.read(app, row.id) === record && idleNow();
+}
+
+module.exports = { sourcesFor, idle, ended };

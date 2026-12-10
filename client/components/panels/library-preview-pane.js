@@ -132,9 +132,56 @@
     let pane, body, status, item, selectedFile, files = [], request = 0, scope = '', restoreFocus;
     let fileTitle = '', fileMissing = false;
     let urls = [], htmlPreview, workspace, navigator, archive = false, archiveDownload, dragCleanup, closingAnimation;
+    let downloadFeedback, selectedDownloadStatus, archiveDownloadStatus, downloadController, downloadUnsubscribe;
     const api = () => global.SoduWorkAPI;
     const account = () => api()?.taskStorageKey?.('ops') || '';
+    const downloads = () => global.SoduWorkLibraryDownloads;
     const guidance = (local, remote) => tx(isRemote(item) ? remote : local);
+    function selectedDownloadMember() {
+      if (!selectedFile) return null;
+      if (archive) return { ...selectedFile, archive: true };
+      return item?.extra?.soduWorkDelivery ? selectedFile : null;
+    }
+    function startDownload(member) {
+      const controller = downloads();
+      if (controller && typeof controller.start === 'function') return controller.start(item.id, item.filename, member);
+      return api().downloadLibraryItem(item.id, item.filename, member);
+    }
+    function downloadBusy(button, active, available) {
+      if (!button) return;
+      if (active) {
+        button.dataset.libraryDownloadBusy = 'true'; button.disabled = true; button.setAttribute('aria-busy', 'true');
+      } else if (button.dataset.libraryDownloadBusy === 'true') {
+        delete button.dataset.libraryDownloadBusy; button.removeAttribute('aria-busy'); button.disabled = !available;
+      }
+    }
+    function bindDownloadFeedback() {
+      const controller = downloads() || null;
+      if (controller === downloadController) return controller;
+      downloadUnsubscribe?.(); downloadUnsubscribe = null; downloadController = controller;
+      if (controller && typeof controller.subscribe === 'function') {
+        downloadUnsubscribe = controller.subscribe(() => paintDownloadFeedback());
+      }
+      return controller;
+    }
+    function paintDownloadFeedback() {
+      if (!downloadFeedback) return;
+      const controller = bindDownloadFeedback();
+      const member = selectedDownloadMember();
+      const selectedAvailable = Boolean(item && selectedFile);
+      const wholeAvailable = Boolean(item && archiveDownload && !archiveDownload.hidden && (!selectedFile || member));
+      let selectedActive = false, wholeActive = false;
+      if (controller && typeof controller.paint === 'function' && selectedAvailable) {
+        selectedActive = controller.paint(selectedDownloadStatus, item.id, member);
+      } else { selectedDownloadStatus.hidden = true; selectedDownloadStatus.replaceChildren(); }
+      if (controller && typeof controller.paint === 'function' && wholeAvailable) {
+        wholeActive = controller.paint(archiveDownloadStatus, item.id, null);
+      } else { archiveDownloadStatus.hidden = true; archiveDownloadStatus.replaceChildren(); }
+      downloadFeedback.hidden = selectedDownloadStatus.hidden && archiveDownloadStatus.hidden;
+      downloadBusy(pane?.querySelector('[data-preview-download]'), selectedActive,
+        selectedAvailable && !fileMissing && !pane?.querySelector('[data-preview-download]')?.hidden);
+      downloadBusy(archiveDownload, wholeActive, wholeAvailable && !fileMissing);
+    }
     function detail(value) {
       const message = String(value || '');
       if (!isRemote(item)) return message;
@@ -158,7 +205,9 @@
       closingAnimation?.cancel(); closingAnimation = null;
       request++; release(); navigator = null;
       dragCleanup?.(); dragCleanup = null;
+      downloadUnsubscribe?.(); downloadUnsubscribe = null; downloadController = null;
       if (pane?.open) pane.close(); pane?.remove(); pane = null; item = null; files = []; selectedFile = null;
+      downloadFeedback = selectedDownloadStatus = archiveDownloadStatus = null;
       root.classList.remove('library-preview-open', 'library-preview-overlay', 'library-preview-wide');
       global.removeEventListener('soduwork-data-scope-changed', close);
       markSelection(); if (restoreFocus?.isConnected) restoreFocus.focus({ preventScroll: true }); onClose?.();
@@ -203,23 +252,31 @@
       for (const [label, attr, method] of [['下载', 'data-preview-download', 'downloadLibraryItem'], ['系统打开', 'data-preview-system', 'openLibraryExternally'], ['文件位置', 'data-preview-reveal', 'revealLibraryItem']]) {
         const b = button(label, attr, () => action(b, () => {
           if (!item || !selectedFile || (method !== 'downloadLibraryItem' && isRemote(item))) return;
-          const member = archive ? selectedFile && { ...selectedFile, archive: true } : item.extra?.soduWorkDelivery ? selectedFile : null;
-          return method === 'downloadLibraryItem' ? api()[method](item.id, item.filename, member) : api()[method](item.id, member);
+          const member = selectedDownloadMember();
+          return method === 'downloadLibraryItem' ? startDownload(member) : api()[method](item.id, member);
         }));
         decorateButton(b, method === 'downloadLibraryItem' ? 'download' : method === 'openLibraryExternally' ? 'external' : 'folder');
         actionGroup.append(b);
       }
-      archiveDownload = button('下载 ZIP', 'data-preview-download-archive', () => action(archiveDownload, () => api().downloadLibraryItem(item.id, item.filename)));
+      archiveDownload = button('下载 ZIP', 'data-preview-download-archive', () => action(archiveDownload, () => startDownload(null)));
       decorateButton(archiveDownload, 'download');
       archiveDownload.hidden = true; actionGroup.append(archiveDownload);
       header.append(actionGroup, closeButton);
       body = node('section', 'library-preview-body'); body.setAttribute('data-preview-body', '');
+      downloadFeedback = node('div', 'library-preview-download-feedback'); downloadFeedback.hidden = true;
+      downloadFeedback.setAttribute('aria-label', tx('下载状态'));
+      selectedDownloadStatus = node('div', 'library-preview-download-row'); selectedDownloadStatus.hidden = true;
+      selectedDownloadStatus.setAttribute('role', 'status'); selectedDownloadStatus.setAttribute('aria-live', 'polite');
+      archiveDownloadStatus = node('div', 'library-preview-download-row'); archiveDownloadStatus.hidden = true;
+      archiveDownloadStatus.setAttribute('role', 'status'); archiveDownloadStatus.setAttribute('aria-live', 'polite');
+      downloadFeedback.append(selectedDownloadStatus, archiveDownloadStatus);
       status = node('div', 'library-preview-status'); status.setAttribute('data-preview-status', ''); status.setAttribute('role', 'status');
-      const content = node('section', 'library-preview-content'); content.append(body, status);
+      const content = node('section', 'library-preview-content'); content.append(body, downloadFeedback, status);
       workspace = node('div', 'library-preview-workspace'); workspace.append(content);
       pane.append(header, workspace); document.body.append(pane); pane.showModal();
       dragCleanup = bindDialogDrag(pane, header);
       global.addEventListener('soduwork-data-scope-changed', close);
+      bindDownloadFeedback(); paintDownloadFeedback();
     }
     function messageCard(titleText, detail, retry = false) {
       const card = node('div', 'library-preview-message'); card.append(node('b', '', tx(titleText)), node('p', '', detail));
@@ -236,19 +293,23 @@
         b.hidden = attr !== 'download' && isRemote(item);
         b.disabled = !enabled || b.hidden;
       }
+      paintDownloadFeedback();
     }
     function browseFolder(path, children) {
       request++; release(); selectedFile = null; body.removeAttribute('aria-busy'); actions(false);
       setFileTitle(item.filename || item.title);
       message(path ? path.split('/').pop() : '浏览压缩包', tx(children.length ? '从左侧选择文件进行预览，点击文件夹查看其中的内容。' : '此文件夹为空'));
       status.textContent = path || tx('全部文件');
+      paintDownloadFeedback();
     }
     function navigation() {
       navigator = global.SoduWorkLibraryArchive.create({ files, name: item.filename || item.title, onFile: file => void preview(file), onFolder: browseFolder });
       workspace.prepend(navigator.element); pane.classList.add('has-archive'); labelButton(archiveDownload, tx('下载 ZIP')); archiveDownload.hidden = false;
+      paintDownloadFeedback();
     }
     async function loadArchive(current, ticket) {
       archive = true; actions(false); labelButton(archiveDownload, tx('下载 ZIP')); archiveDownload.hidden = false;
+      paintDownloadFeedback();
       const result = await api().getLibraryArchive(current.id);
       if (!pane || ticket !== request || account() !== scope) return;
       files = result?.archive?.files;
@@ -274,7 +335,7 @@
       selectedFile = file; const ticket = ++request, current = item;
       const valid = () => pane && item === current && request === ticket && account() === scope;
       const kind = kindOf(file), textFile = ['text', 'markdown', 'html'].includes(kind);
-      release(); actions(true); status.textContent = tx('正在读取文件…');
+      release(); actions(true); paintDownloadFeedback(); status.textContent = tx('正在读取文件…');
       setFileTitle(file.filename || file.path || current.title);
       body.setAttribute('aria-busy', 'true'); message('正在加载预览', tx('正在读取文件…'));
       try {
@@ -380,6 +441,7 @@
       const ticket = ++request; release(); files = []; selectedFile = null;
       navigator?.element.remove(); navigator = null; pane.classList.remove('has-archive'); archiveDownload.hidden = true; actions(true);
       archive = !next.extra?.soduWorkDelivery && kindOf(next) === 'archive';
+      paintDownloadFeedback();
       setFileTitle(next.title || next.filename); status.textContent = ''; message('正在加载预览', '');
       pane.focus({ preventScroll: true });
       try {

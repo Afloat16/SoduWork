@@ -1,0 +1,152 @@
+'use strict';
+
+// Real Chromium, preload, conversation IPC, SQLite and Runner adapters. The
+// native journal and model responses come from an isolated Runner transport.
+const electron = require('electron');
+const fs = require('node:fs'), path = require('node:path'), assert = require('node:assert/strict');
+const { isolateProfile, withTemporaryRoot } = require('./lib/isolated-profile.cjs');
+if (typeof electron === 'string') {
+  const env = { ...process.env };
+  for (const name of ['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'ELECTRON_NO_ATTACH_CONSOLE',
+    'CHROME_CRASHPAD_PIPE_NAME', 'CHROME_CRASHPAD_PIPE_HANDLE']) delete env[name];
+  const child = withTemporaryRoot('soduwork-legacy-plugin-', temp =>
+    require('node:child_process').spawnSync(electron, [__filename], {
+      env: { ...env, TEMP: temp, TMP: temp, TMPDIR: temp }, stdio: 'inherit', windowsHide: true, timeout: 90000 }));
+  if (child.error) console.error(child.error);
+  process.exit(child.status ?? 1);
+}
+const { app, BrowserWindow, ipcMain } = electron;
+const { pathToFileURL } = require('node:url');
+const { userData: profile } = isolateProfile(app, 'legacy-runner-plugin');
+app.disableHardwareAcceleration();
+const client = path.resolve(__dirname, '..'), cwd = path.join(profile, 'work');
+fs.mkdirSync(cwd, { recursive: true });
+fs.writeFileSync(path.join(profile, 'chat-config.json'), JSON.stringify({ workDir: cwd }));
+const actor = require('../tests/helpers/platform-session-fixture.cjs').identity();
+const owner = require('../main/platform-connections/runtime.cjs').scope(actor);
+const catalog = require('../main/agent-runtime/runtime-catalog');
+const runtime = require('../main/runner-runtime');
+const plugin = { pluginId: 'local:catalog-fixture', name: 'Catalog fixture', version: '1.0.0' };
+const admissions = [], records = new Map(), followup = 'Use the next catalog entry.';
+let win, services;
+const js = s => win.webContents.executeJavaScript(s, true);
+async function until(test, label) {
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline) {
+    if (await test()) return;
+    await new Promise(r => setTimeout(r, 25));
+  }
+  throw Error(label + ': ' + JSON.stringify(await js('({info:NativeChat.sessionInfo(),notices,errors,body:document.querySelector("#cpChat")?.innerText.slice(-800)})')));
+}
+function runTransport(method, args) {
+  if (method === 'job.session') {
+    const items = records.get(args.ref);
+    if (!items) return { ok: true, data: { ok: false, code: 'NATIVE_HISTORY_MISSING', ref: args.ref, items: [] } };
+    return { ok: true, data: { ok: true, ref: args.ref, status: 'done', seq: items.length,
+      items: items.filter(item => item.seq > (args.since || 0)).slice(0, args.limit || items.length) } };
+  }
+  if (method === 'job.dispatch' || method === 'job.comment') {
+    const first = method === 'job.dispatch';
+    const id = first ? require('../main/agent-runtime/runner-adapter').runnerRefForDispatch(args.dispatchId) : args.ref;
+    const text = first ? args.ctx.conversationUserText : args.text;
+    const submissionId = first ? args.ctx.conversationSubmissionId : args.conversationSubmissionId;
+    admissions.push({ method, id, text, submissionId });
+    const entries = records.get(id) || [];
+    entries.push({ seq: entries.length + 1, kind: 'user', text, submissionId },
+      { seq: entries.length + 2, kind: 'say', text: 'Verified next catalog entry.' },
+      { seq: entries.length + 3, kind: 'turn-end', status: 'done' });
+    records.set(id, entries);
+    return { ok: true, data: { ok: true, ref: id } };
+  }
+  if (method === 'runtime.detect') return { ok: true, data: { ready: true, accessControl: catalog.runtime(args.key)?.accessControl } };
+  if (method === 'job.runs') return { ok: true, data: { items: [] } };
+  if (method === 'job.has') return { ok: true, data: { has: records.has(args.ref), persisted: records.has(args.ref),
+    inflight: false, localWorkPending: false, admissionDurable: true, bootId: 'fixture-boot', admissionKey: args.admissionKey } };
+  throw Error('Unexpected fixture Runner operation ' + method);
+}
+async function seed(adapterId, conflict) {
+  const key = adapterId + (conflict ? '-conflict' : '-matched'), id = 'archive-' + key;
+  const original = 'Use the Catalog fixture for the following work:\nDescribe specimen ' + key + '.';
+  const saved = conflict ? original.replace('Describe specimen', 'Compare specimen') + '\n' : original + '\n';
+  const answer = 'Archived findings for specimen ' + key + '.';
+  records.set(id, [
+    { seq: 1, kind: 'user', text: original, plugins: [plugin], submissionId: 'first-' + key },
+    { seq: 2, kind: 'thinking', text: 'Looking up the catalog entry.' },
+    { seq: 3, kind: 'say', text: answer },
+    { seq: 4, kind: 'turn-end', status: 'done' },
+  ]);
+  const row = { id, title: key, adapterId, cwd, count: 3, at: Date.now(), workOwner: owner,
+    creator: { account: 'one', hub: actor.hub } };
+  const history = services.deviceHistory, store = history.store;
+  await history.register([row]);
+  const native = await history.backfill(id);
+  assert.equal(native.coverage.complete, true);
+  assert.deepEqual(native.snapshot.messages.filter(m => m.role === 'user').map(m => m.text), [original]);
+  const indexed = await store.get(id);
+  const wrote = await store.saveConversationTranscript(id, [{ role: 'user', text: saved }, { role: 'assistant', text: answer }],
+    { expectedRevision: indexed.replicaRevision, expectedCatalogRevision: indexed.revision, expectedTransferId: '' });
+  assert.equal(wrote.ok, true);
+  return { id, adapterId, original, answer };
+}
+async function open(chat) {
+  assert.equal(await js('NativeChat.enter("",' + JSON.stringify(chat.id) + ',{adapterId:' + JSON.stringify(chat.adapterId) + '})'), true);
+  await until(() => js('document.querySelector("#nchatList")?.innerText.includes(' + JSON.stringify(chat.answer) + ')'), 'Original answer opens');
+}
+async function rendered() {
+  return js('({users:[...document.querySelectorAll("#nchatList .nmsg.user")].map(n=>n.innerText),answers:[...document.querySelectorAll("#nchatList .nmsg.ai .ntext")].map(n=>n.innerText),boundary:!!document.querySelector("[data-chat-node^=history-source]"),disabled:document.querySelector("#nchatInput").disabled})');
+}
+async function main() {
+  runtime.rpc = async (method, args) => runTransport(method, args);
+  require('../main/pi-session/model-config').fetchModel = async () => ({ ok: true,
+    model: { id: 'fixture', name: 'fixture', baseUrl: 'https://fixture.invalid', key: 'fixture' } });
+  require('../main/conversation/skill-roots').discoverAsync = async () => [];
+  require('../main/conversation/requirement-context').cachedIdentity = () => actor;
+  global.fetch = async url => {
+    if (String(url).endsWith('/api/v1/skills')) return Response.json({ skills: [], enabled: [] });
+    if (String(url).endsWith('/api/v1/memories/organization-context')) return Response.json({ prompt: '' });
+    throw Error('Fixture network is disabled');
+  };
+  global.WebSocket = class { constructor() { throw Error('Fixture network is disabled'); } };
+  services = require('../main/pi-session/ipc').install({ app, BrowserWindow, ipcMain, identityOf: async () => actor });
+  require('../main/work-preview').install({ app, BrowserWindow, ipcMain, WebContentsView: electron.WebContentsView });
+  const matches = [await seed('kimi', false), await seed('qwen', false)], conflict = await seed('kimi', true);
+  const dir = path.join(__dirname, 'fixtures'), origin = pathToFileURL(path.join(client, 'desk.html')).href;
+  const html = fs.readFileSync(path.join(dir, 'workbench-annotations.html'), 'utf8')
+    .replace('<meta charset="utf-8">', '<meta charset="utf-8"><base href="' + pathToFileURL(dir + path.sep).href + '">');
+  win = new BrowserWindow({ show: false, width: 1050, height: 800, webPreferences: {
+    preload: path.join(client, 'preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
+  win.webContents.session.protocol.handle('file', req => req.url === origin
+    ? new Response(html, { headers: { 'content-type': 'text/html;charset=utf-8' } })
+    : electron.net.fetch(req.url, { bypassCustomProtocolHandlers: true }));
+  win.webContents.session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (_req, done) => done({ cancel: true }));
+  await win.loadURL(origin);
+  await js('SoduWorkAPI.myModels=async()=>({usable:[{name:"fixture",label:"Fixture"}]});void 0');
+  for (const chat of matches) {
+    const before = admissions.length;
+    await open(chat); await open(conflict);
+    assert.deepEqual([(await rendered()).boundary, (await rendered()).disabled], [true, true]);
+    await open(chat);
+    const state = await rendered();
+    assert.deepEqual([state.boundary, state.disabled], [false, false], chat.adapterId + ' should continue from matching history');
+    assert.equal(state.users.length, 1);
+    assert.equal(state.answers.filter(text => text.includes(chat.answer)).length, 1);
+    assert.equal(admissions.length, before, 'Browsing must not start a Runner turn');
+    await js('document.querySelector("#nchatInput").focus()');
+    await win.webContents.insertText(followup);
+    await js('document.querySelector("#nchatSend").click()');
+    await until(() => js('document.querySelector("#nchatList")?.innerText.includes("Verified next catalog entry.")'), 'New Runner answer');
+    assert.equal(admissions.length, before + 1);
+    assert.equal(admissions.at(-1).text, followup);
+    assert.ok(admissions.at(-1).submissionId);
+    assert.equal(await js('NativeChat.sessionInfo().sessionId'), chat.id);
+    const after = await rendered();
+    assert.equal(after.users.length, 2);
+    assert.equal(after.answers.filter(text => text.includes(chat.answer)).length, 1);
+    assert.equal(after.answers.filter(text => text.includes('Verified next catalog entry.')).length, 1);
+    console.log('PASS', chat.adapterId, 'switch away and back, one archival plugin turn and one explicit follow-up');
+  }
+  assert.deepEqual(await js('errors'), []);
+}
+app.whenReady().then(main).catch(error => { console.error(error.stack); process.exitCode = 1; }).finally(async () => {
+  await services?.dispose(); win?.destroy(); app.exit(process.exitCode || 0);
+});

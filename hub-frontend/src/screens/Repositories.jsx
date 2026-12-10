@@ -25,12 +25,18 @@ function EmptyPanel({ icon, title, text }) {
 }
 
 const fmtTime = (ms) => {
-  if (!ms) return tx("从未同步")
   const d = new Date(ms)
   return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
 const supportsIssues = (provider) => ['gitlab', 'github'].includes(String(provider || '').toLowerCase())
+
+function hasSyncAccount(source) {
+  const config = source.config || {}
+  // GitLab can still sync through an existing device credential binding.
+  return source.pullAccountSet || (String(source.type).toLowerCase() === 'gitlab' &&
+    Boolean(String(config.credentialClientId || config.credential_client_id || '').trim()))
+}
 
 const PROVIDER_META = localeMap(() => ({
   github: { mark: 'GH', label: 'GitHub', hint: '使用可读取仓库的 Personal Access Token；需要回写标签时还须有 Issue 写入权限。' },
@@ -59,7 +65,7 @@ export default function Repositories() {
 
   const sources = useMemo(() => (integrations || []).filter(
     (i) => supportsIssues(i.type) && i.enabled !== false), [integrations, uiLocale])
-  const missingAccounts = sources.filter((source) => !source.pullAccountSet).length
+  const configuredSources = sources.filter(hasSyncAccount)
 
   const catalog = useMemo(() => catalogRows(pages), [pages])
   const load = useCallback(async () => {
@@ -155,8 +161,13 @@ export default function Repositories() {
     for (const row of catalog) by[row.provider] = (by[row.provider] || 0) + 1
     return by
   }, [catalog])
+  const emptyHint = !manage ? tx('请联系管理员同步仓库目录。')
+    : syncing ? tx('等待同步结果')
+    : !configuredSources.length ? tx('请先在上方代码源卡片保存拉取账号。')
+    : configuredSources.some(source => !source.repositorySyncAt) ? tx('点击已配置代码源上的「立即同步」。')
+    : configuredSources.some(source => source.repositorySyncOk === false) ? tx('请查看失败原因，处理后重试同步。')
+    : tx('请确认拉取账号有权访问要同步的仓库。')
   return <section className="pg-work-panel rc-page">
-    {manage && missingAccounts > 0 && <div className="hintline">{tx("{0} 个代码源尚未配置固定拉取账号。", [missingAccounts])}</div>}
     {manage && integrations !== null && <div className="rc-sources">
       {sources.length ? sources.map((s) => <SourceCard key={s.id} source={s}
         syncing={syncing === s.id} anySyncing={!!syncing} stage={syncStage}
@@ -200,8 +211,8 @@ export default function Repositories() {
           {can('task.dispatch') && <button className="admin-text-action" onClick={() => setMapping(row)}>{tx("挂进项目")}</button>}
         </span>
       </div>)}
-    </div> : !search.failures.length && (sources.length > 0 || catalog.length > 0 || !manage) ? <EmptyPanel icon="box" title={catalog.length ? tx("没有匹配的仓库") : tx("目录里还没有仓库")}
-      text={catalog.length ? tx("换个关键词试试。") : manage ? tx("请查看上方各代码源的同步状态。") : tx("请联系管理员同步仓库目录。")} /> : null}
+    </div> : !catalogError && !search.failures.length && (sources.length > 0 || catalog.length > 0 || !manage) ? <EmptyPanel icon="box" title={catalog.length ? tx("没有匹配的仓库") : tx("目录里还没有仓库")}
+      text={catalog.length ? tx("换个关键词试试。") : emptyHint} /> : null}
 
     {manage && issueSettings && <RepositoryIssueSync key={issueSettings.id} row={issueSettings}
       onClose={() => setIssueSettings(null)}
@@ -247,9 +258,12 @@ function SourceCard({ source: s, syncing, anySyncing, stage, syncError, onSync, 
   const [saving, setSaving] = useState(false)
   const manage = can('integration.manage')
   const busy = saving || !!probe?.busy
-  const bad = s.repositorySyncOk === false
-  const lastStatus = bad ? tx("同步失败") : !s.repositorySyncAt ? tx("待同步")
-    : s.repositorySyncCount === 0 ? tx("未发现仓库") : tx("同步成功")
+  const canSync = hasSyncAccount(s)
+  const bad = !syncing && canSync && s.repositorySyncOk === false
+  const showLastSync = !syncing && canSync && !!s.repositorySyncAt
+  const lastStatus = syncing ? tx('同步中…') : !canSync ? tx('未配置拉取账号')
+    : bad ? tx('同步失败') : !showLastSync ? tx('尚未同步')
+    : s.repositorySyncCount === 0 ? tx('未发现仓库') : tx('同步成功')
   const scopeId = useId()
   const scope = tx("同步此代码源中拉取账号可访问的仓库，可能需要几分钟。已有项目映射保持不变。")
   const base = (s.config || {}).base_url || ''
@@ -311,9 +325,9 @@ function SourceCard({ source: s, syncing, anySyncing, stage, syncError, onSync, 
         <small>{base || meta.label}</small>
       </div>
       <div className="rc-source-nums">
-        <div><b>{s.repositorySyncCount || 0}</b><span>{tx("仓库")}</span></div>
-        <div><b className={bad ? 'bad' : 'ok'}><i />{lastStatus}</b>
-          <span>{fmtTime(s.repositorySyncAt)}</span></div>
+        {showLastSync && !bad && s.repositorySyncCount > 0 && <div><b>{s.repositorySyncCount}</b><span>{tx('仓库')}</span></div>}
+        <div><b className={bad ? 'bad' : showLastSync ? 'ok' : undefined}><i />{lastStatus}</b>
+          {showLastSync && <span>{fmtTime(s.repositorySyncAt)}</span>}</div>
       </div>
       {manage && <div className="rc-source-act">
         <button className={'rc-acct' + (s.pullAccountSet ? ' set' : '') + (open ? ' open' : '')}
@@ -323,14 +337,14 @@ function SourceCard({ source: s, syncing, anySyncing, stage, syncError, onSync, 
           <Icon name="key" />{s.pullAccountSet ? (s.pullAccountUser || tx("已配置")) : tx("配拉取账号")}
           <Icon name="chevron" />
         </button>
-        <button className="btn btn-ghost btn-sm" disabled={anySyncing} onClick={onSync} title={scope} aria-describedby={scopeId}>
-          <Icon name="refresh" />{syncing ? tx("同步中…") : tx("立即同步")}</button>
+        {canSync && <button className="btn btn-ghost btn-sm" disabled={anySyncing} onClick={onSync} title={scope} aria-describedby={scopeId}>
+          <Icon name="refresh" />{tx("立即同步")}</button>}
       </div>}
     </div>
-    {manage && <p className="rc-sync-scope" id={scopeId}>{scope}</p>}
+    {manage && canSync && <p className="rc-sync-scope" id={scopeId}>{scope}</p>}
     {syncing && <SyncProgress stage={stage} />}
     {syncError && syncError !== s.repositorySyncError && <p className="rc-sync-scope" role="status">{tx("本次同步请求：{0}", [syncError])}</p>}
-    {bad && !syncing && <div className="rc-source-err" role="alert">{s.repositorySyncError || tx("上次同步失败")}</div>}
+    {bad && <div className="rc-source-err" role="alert">{s.repositorySyncError || tx("上次同步失败")}</div>}
     {manage && open && <div className="rc-source-cfg">
       <label className="pg-field"><span>{tx("拉取账号用户名")}</span>
         <input className="f-in" value={user} disabled={busy} onChange={(e) => edit(setUser, e.target.value)} placeholder={tx("例如 gengyong.hu")} /></label>

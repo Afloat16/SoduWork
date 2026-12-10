@@ -31,6 +31,40 @@ test('unacknowledged usage survives 501 sessions and process restart without evi
   assert.equal(restored.pending(), 0);
 });
 
+test('evicted totals cannot replace pending cumulative usage with an older snapshot', async t => {
+  const { file } = fixture(t), queue = create(file);
+  queue.enqueue(row('old-session', 100));
+  for (let i = 0; i < 1000; i++) queue.enqueue(row('later-' + i, 1));
+  assert.equal(queue.enqueue(row('old-session', 10)), false);
+  await queue.persist();
+  const restored = create(file), sent = [];
+  await restored.drain(async value => sent.push(value), 2000);
+  assert.equal(sent.length, 1001);
+  assert.equal(sent.find(value => value.scope === 'old-session').payload.usage.total, 100);
+  assert.equal(restored.pending(), 0);
+});
+
+test('evicted totals retain each metric while a larger pending update waits for upload', async t => {
+  const { file } = fixture(t), queue = create(file);
+  const first = row('old-session', 100);
+  Object.assign(first.payload.usage, { input: 80, output: 20, costMicrousd: 3, costUsd: '0.0000035' });
+  queue.enqueue(first); await queue.persist();
+  let release, started;
+  const ready = new Promise(resolve => { started = resolve; });
+  const sending = queue.drain(async () => { started(); await new Promise(resolve => { release = resolve; }); });
+  await ready;
+  for (let i = 0; i < 1000; i++) queue.enqueue(row('later-' + i, 1));
+  const next = row('old-session', 101);
+  Object.assign(next.payload.usage, { input: 81, output: 10, costMicrousd: 1, costUsd: '0.0000015' });
+  assert.equal(queue.enqueue(next), true);
+  release(); await sending;
+  const sent = [];
+  await create(file).drain(async value => sent.push(value), 2000);
+  const usage = sent.find(value => value.scope === 'old-session').payload.usage;
+  assert.equal(usage.total, 101); assert.equal(usage.input, 81); assert.equal(usage.output, 20);
+  assert.equal(usage.costMicrousd, 3); assert.equal(usage.costUsd, '0.0000035');
+});
+
 test('failed checkpoints preserve session order while another session can upload', async t => {
   const { file } = fixture(t), queue = create(file), sent = [];
   queue.enqueue(row('A', 100, 'model-A')); queue.enqueue(row('A', 300, 'model-B'));

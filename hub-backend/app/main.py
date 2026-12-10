@@ -39,6 +39,7 @@ from .api import (
     conversation_projects,
     deliveries,
     delivery,
+    device_peer_identity,
     download,
     environments,
     evolution,
@@ -227,6 +228,7 @@ async def lifespan(app: FastAPI):
         ("account_mail", account_mail.worker_loop),
         ("account_privacy", account_privacy.tick_loop),
         ("task_notifications", task_notifications.loop),
+        ("runner_execution_notifications", task_notifications.execution_loop),
         ("organization_memory", org_memory.loop),
         ("poller", poller_loop),
         ("repository_catalog", repository_catalog.sync_loop),
@@ -441,6 +443,7 @@ for _r in (cloud_execution_sync.router, legal_documents.router, legal_documents.
     app.include_router(_r)
 app.include_router(personal_conversation_relay.router)
 app.include_router(first_chat.router)
+app.include_router(device_peer_identity.router)
 app.include_router(conversation_content_migrations.router)
 from .api import desktop_capabilities
 app.include_router(desktop_capabilities.router)

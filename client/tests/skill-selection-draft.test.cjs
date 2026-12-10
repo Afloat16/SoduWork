@@ -87,7 +87,7 @@ test('opening the new-conversation entry restores its picked skill draft without
   const f = fixture(), panel = element(); panel.querySelector = () => f.input;
   f.global.global = f.global;
   Object.assign(f.global, { _panel: () => panel, _accessConsent: null, _chatOpenSeq: 0,
-    _composeViewSeq: 0, _pluginResolveSeq: 0, _pluginSelectSeq: 0, _pluginResolveBusy: false,
+    _composeViewSeq: 0, _submittingView: null, _pluginResolveSeq: 0, _pluginSelectSeq: 0, _pluginResolveBusy: false,
     _pluginSelectError: '', _pluginSelectTask: Promise.resolve(), _entryContextPrompts: [],
     _setupRevision: 0, _accessExplicit: false, _workspace: {}, _usedAtts: [], _attachments: null,
     _pluginMention: null, _intent: null, _loadSetup() {}, setTab() {},
@@ -104,6 +104,7 @@ test('opening the new-conversation entry restores its picked skill draft without
   const surface = f.global.ComposeSurface.create(f.global);
   for (const key of ['_rememberComposeDraft', '_restoreComposeDraft', '_clearComposeDraft']) f.global[key] = surface[key];
   f.global.ComposeSurface.newSessionWorkspace = () => ({});
+  vm.runInNewContext(source.slice(source.indexOf('  function advanceStarterView()'), source.indexOf('  function _leaveStarterForHistory()')), f.global);
   vm.runInNewContext(source.slice(source.indexOf('  function openComposePanel(payload)'), source.indexOf('  function closeComposePanel()')), f.global);
   f.global._skillPicker = f.global.ComposeSkills.create({ input: f.input, host: element(),
     onChange: () => f.global._rememberComposeDraft() });
@@ -118,6 +119,15 @@ test('opening the new-conversation entry restores its picked skill draft without
   assert.equal(pickerClosures, 2, 'prefilled entry also dismisses the previous requirement picker');
   assert.equal(f.input.value, '/login is ordinary text');
   assert.deepEqual(Array.from(f.global._skillPicker.selected()), []);
+  // A typed question can exceed the normal plug-in prefill limit. A blank
+  // question must likewise produce a clean draft rather than restoring chips.
+  const question = '保留这个未发送的问题\n'.repeat(6000);
+  for (const text of [question, '']) {
+    f.global._skillPicker.restore(['company-research']);
+    assert.equal(f.global.openComposePanel({ newSession: true, historyDraftText: text }), true);
+    assert.equal(f.input.value, text);
+    assert.deepEqual(Array.from(f.global._skillPicker.selected()), []);
+  }
   f.finish();
 });
 

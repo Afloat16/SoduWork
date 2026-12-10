@@ -54,6 +54,18 @@ On **Usage and Cost**, open the anomaly count to see the original record IDs and
 
 Open the unpriced records to check the affected models. Enter the highest applicable provider rate in USD per million tokens to estimate the cost of that usage. With a budget for the selected period, the calculator shows the share that priced USD usage and the estimated amount would consume together. The calculation is local to the page.
 
+## Upload client installers
+
+In **Client releases**, choose one original installer and a release channel, or
+keep the current environment's default. Hub reads its version/platform, signs and
+registers it automatically; no manifest or private key is supplied by the publisher.
+Each upload finishes independently and new records stay disabled until enabled.
+A failed upload keeps the selected file for retry. An identical upload returns the
+existing record and preserves its enabled state. Beta selects a channel; it does
+not turn a plain package version into a `-beta.N` build. Such packages require manual
+installation. Environment administrators configure signing once as described in
+the [backend guide](../hub-backend/README.md#register-client-installers).
+
 ## Automation template dates
 
 Templates default to **No date limits**. Clear this option to set a start date, an end date, or both. Dates are inclusive and use the template's time zone (Asia/Shanghai by default); the existing hourly, daily or weekly rhythm determines execution times within that range. Invalid dates and reversed ranges are rejected before saving.

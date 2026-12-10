@@ -114,7 +114,7 @@
         throw nativeFailure(error);
       }
       assertScope(requestScope);
-      if (action === 'exportFile' && result?.cancelled === true) return result;
+      if (action === 'exportFile' && (payload?.requestId || result?.cancelled === true)) return result;
       if (result?.ok === false) throw failure(result.code || 'LOCAL_LIBRARY_ERROR', result.message || result.reason || '本机资料库操作失败');
       if (['deleteItem', 'deleteItems', 'restoreItem', 'purgeItem', 'emptyTrash'].includes(action)) {
         global.dispatchEvent?.(new CustomEvent('soduwork-library-changed'));
@@ -474,10 +474,12 @@
         return invoke(method === 'openLibraryExternally' ? 'openExternal' : 'reveal', { id: id });
       };
     });
-    api.downloadLibraryItem = async function (id, filename, member) {
-      if (!isLocal(id)) return remote.downloadLibraryItem(id, filename, member);
+    api.downloadLibraryItem = async function (id, filename, member, options) {
+      if (!isLocal(id)) return remote.downloadLibraryItem(id, filename, member, options);
       if (member?.path) noArchive();
-      return invoke('exportFile', { id: id, filename: filename || '' });
+      var payload = { id: id, filename: filename || '' };
+      if (options?.requestId) payload.requestId = options.requestId;
+      return invoke('exportFile', payload);
     };
     api.copyLocalLibraryItemToRemote = async function (id, target) {
       var requestScope = scope(), destination = typeof target === 'string' ? { storage: target } : target || {};

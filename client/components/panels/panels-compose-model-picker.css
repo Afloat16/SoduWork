@@ -36,6 +36,9 @@
 .cp-model-scroll .cp-mtxt b{font-size:max(var(--font-min-readable,13px),var(--ui-font-13, 13px));font-weight:550;line-height:1.4;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
 .cp-model-scroll .cp-mtxt i{font:400 max(var(--font-min-readable,12px),12px)/1.4 var(--font-ui);color:var(--ink-3);overflow-wrap:anywhere}
 .cp-model-empty{padding:14px 8px;margin:0;text-align:center;color:var(--ink-3);font-size:var(--ui-font-13, 13px)}
+.cp-model-status{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 16px 12px;color:var(--ink-3);font-size:13px}
+.cp-model-status button{flex:none;padding:5px 9px;border:1px solid var(--line);border-radius:8px;background:var(--bg-1);color:var(--ink-2);font:inherit;cursor:pointer}
+.cp-model-status button:hover{background:var(--bg-2)}
 .cp-native-models .cp-mrow{min-height:36px;padding:8px 10px}
 .cp-model-symbol{display:grid;place-items:center;flex:none;width:30px;height:30px;border:1px solid var(--line);border-radius:9px;color:var(--ink-3);background:var(--bg-0)}
 .cp-model-symbol svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.3;stroke-linejoin:round}
@@ -117,3 +120,5 @@
   .cp-effort-card *{transition:none!important;animation:none!important}
   .cp-effort-sparks{display:none}
 }
+.cp-switch-model label{display:grid;gap:6px;color:var(--ink-2)}
+.cp-switch-model select{width:100%;min-width:0;padding:8px;color:var(--ink);background:var(--bg-1);border:1px solid var(--line);border-radius:6px;font:inherit}

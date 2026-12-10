@@ -165,7 +165,7 @@ test('new compose preserves an explicit repository and clears it on a later unbo
   const panel = { classList: { add() {} }, dataset: {}, querySelector: () => ({ value: '' }) };
   const c = { _panel: () => panel, _rememberComposeDraft() {}, _restoreComposeDraft() {},
     _closeRequirementPicker() { pickerClosures++; },
-    _chatOpenSeq: 0, _composeViewSeq: 0, _pluginResolveSeq: 0, _pluginSelectSeq: 0,
+    _chatOpenSeq: 0, _composeViewSeq: 0, _submittingView: null, _pluginResolveSeq: 0, _pluginSelectSeq: 0,
     _pluginResolveBusy: false, _pluginSelectError: '', _pluginSelectTask: null, _entryContextPrompts: [],
     _setupRevision: 0, _accessExplicit: false, _mode: 'standard', _workspace: { repoId: 'old-repo' },
     _usedAtts: [], _attachments: null, _skillPicker: null, _pluginMention: null, _intent: null,
@@ -174,6 +174,7 @@ test('new compose preserves an explicit repository and clears it on a later unbo
   c.window = c; c.global = c; vm.createContext(c);
   vm.runInContext(read('compose-surface'), c);
   const source = read('panels-compose'), start = source.indexOf('  function openComposePanel(payload)');
+  vm.runInContext(source.slice(source.indexOf('  function advanceStarterView()'), source.indexOf('  function _leaveStarterForHistory()')), c);
   const end = source.indexOf('  function closeComposePanel()', start);
   assert(start >= 0 && end > start); vm.runInContext(source.slice(start, end), c);
   c.openComposePanel({ newSession: true, repoId: 'repo-current', projectId: 'project-current' });

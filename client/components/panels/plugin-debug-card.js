@@ -243,7 +243,7 @@
         body.append(el('p', 'pdebug-note is-warning', run.reason || '节点未通过校验，后续步骤已暂停'));
         if (node.canReconnect) actions.append(button('核对执行状态', () => change('reconnect', node)));
         if (node.attempt < node.maxAttempts) actions.append(button('重试本步骤', () => change('retry', node), true));
-        else body.append(el('p', 'pdebug-note', '已达到重试上限，请停止后修改插件，再重新调试。'));
+        else body.append(el('p', 'pdebug-note', '本步骤的尝试次数已用完，已校验的成果已保留。'));
       }
       const outputs = run.nodes.flatMap(item => item.outputs || []);
       if (outputs.length && (!collaboration || run.status === 'waiting' || run.status === 'failed')) {

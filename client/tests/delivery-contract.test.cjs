@@ -63,6 +63,13 @@ test('fallback recognizes Chinese result names and excludes process evidence', (
     ['\u6700\u7ec8\u4ea7\u54c1\u65b9\u6848.md']);
 });
 
+test('a test plan is a deliverable in English as well as Chinese', () => {
+  const root = path.join(os.tmpdir(), 'soduwork-test-plan');
+  const rows = ['SoduWork-test-plan.md', 'SoduWork_test_plan_v1.md', '测试方案.md', 'test-plan-debug.md', 'test-plan-screenshot.pdf',
+    'tests/test-plan.md'].map(name => file(root, name));
+  assert.deepEqual(delivery.infer(rows).items.map(item => item.relative), ['SoduWork-test-plan.md', 'SoduWork_test_plan_v1.md', '测试方案.md']);
+});
+
 test('explicit manifest is authoritative and rejects workspace escapes', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-manifest-'));
   try {
@@ -195,4 +202,92 @@ test('repository JSON is inferred only from output directories while manifests r
     }));
     assert.deepEqual(delivery.classify(root, files).items, []);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a completed reply registers its observed files without writing into the project', t => {
+  const cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-chat-delivery-')));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const target = path.join(cwd, 'final report.pdf');
+  fs.writeFileSync(target, 'synthetic');
+  const observed = require('../main/pi-session/outputs').scan(cwd, 0, Date.now() - 5000);
+  const speech = (text, extra) => ({ messages: [{ role: 'user', text: 'Generate a report' }, { role: 'assistant', text, ...extra }] });
+  const link = '[Report](final%20report.pdf)';
+  const receipt = delivery.fromReply(cwd, speech(link), observed);
+  assert.equal(receipt.delivery.source, 'conversation');
+  assert.deepEqual(receipt.delivery.items.map(item => item.path), [target]);
+  assert.deepEqual(receipt.delivery.warnings, []);
+  assert.deepEqual(fs.readdirSync(cwd), ['final report.pdf']);
+  assert.equal(delivery.fromReply(cwd, speech(link, { done: false }), observed), observed);
+  assert.equal(delivery.fromReply(cwd, speech('`' + link + '`'), observed), observed);
+  assert.equal(delivery.fromReply(cwd, speech(link + ' [Missing](other.pdf)'), observed).delivery.warnings.length, 1);
+  fs.writeFileSync(target, 'replacement bytes');
+  assert.equal(delivery.fromReply(cwd, speech(link), observed), observed);
+});
+
+test('Markdown URI destinations distinguish spaces from literal percent sequences', t => {
+  const cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-delivery-uri-')));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const cases = [['report%20final.pdf', 'report final.pdf'], ['report%2520final.pdf', 'report%20final.pdf'],
+    ['report%zz.pdf', 'report%zz.pdf']];
+  for (const [, name] of cases) fs.writeFileSync(path.join(cwd, name), name);
+  const observed = require('../main/pi-session/outputs').scan(cwd, 0, Date.now() - 5000);
+  for (const [href, name] of cases) {
+    const messages = [{ role: 'user', text: 'Generate a report' }, { role: 'assistant', text: `[Download](${href})` }];
+    const receipt = delivery.fromReply(cwd, { messages }, observed);
+    assert.deepEqual(receipt.delivery.items.map(file => file.relative), [name], href);
+    assert.deepEqual(receipt.delivery.warnings, []);
+  }
+  for (const href of ['missing%zz.pdf', 'private/%2e%2e/report%20final.pdf']) {
+    assert.equal(delivery.replyReferences(cwd, `[Download](${href})`, observed.files).linked.size, 0);
+  }
+});
+
+test('a new reply can deliver a different file after upgrading a simple legacy manifest', t => {
+  const cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-legacy-delivery-')));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const file = path.join(cwd, delivery.MANIFEST_RELATIVE);
+  fs.mkdirSync(path.dirname(file));
+  fs.writeFileSync(path.join(cwd, 'previous.txt'), 'previous');
+  const manifest = { schemaVersion: 1, deliverables: [{ path: 'previous.txt' }] };
+  const start = Date.now() - 5000;
+  fs.writeFileSync(file, JSON.stringify(manifest));
+  fs.utimesSync(file, 42, 42);
+  fs.writeFileSync(path.join(cwd, 'new.txt'), 'new');
+  const state = { messages: [{ role: 'user', text: 'Make a new report' }, { role: 'assistant', text: '[Report](new.txt)' }] };
+  const collect = () => delivery.fromReply(cwd, state, require('../main/pi-session/outputs').scan(cwd, 0, start));
+  assert.deepEqual(collect().delivery.items.map(item => item.relative), ['new.txt']);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)), manifest);
+  fs.writeFileSync(file, JSON.stringify({ ...manifest, presentation: 'summary' }));
+  fs.utimesSync(file, 42, 42);
+  assert.equal(collect().delivery.presentation, 'summary');
+});
+
+test('a filename cannot nominate a different turn, workspace, or replaced byte revision', async t => {
+  const journal = require('../main/conversation/file-change-journal');
+  const outputs = require('../main/pi-session/outputs');
+  const cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'named-output-')));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const target = path.join(cwd, '图示.png'), changedAt = new Date(Date.now() - 1000);
+  const before = await journal.snapshot(cwd);
+  fs.writeFileSync(target, 'revision A');
+  fs.utimesSync(target, changedAt, changedAt);
+  const original = journal.compare(before, await journal.snapshot(cwd), { turnId: 'original' });
+  const scan = outputs.scan(cwd, 0, changedAt.getTime() - 1000);
+  const state = (id, text = '文件：图示.png。') => ({ messages: [
+    { role: 'user', text: 'Draw an image', submissionId: id },
+    { role: 'assistant', text, done: true },
+  ] });
+  const recover = (id, proof, text) => delivery.fromReply(cwd, state(id, text), { ...scan, fileChanges: proof });
+  assert.equal(recover('original', original).delivery.source, 'conversation');
+  for (const [id, proof, text] of [
+    ['another', original], ['original', { ...original, cwd: path.dirname(cwd) }], ['original', null],
+    ['original', { ...original, truncated: true }], ['original', original, 'No file here.'],
+    ['original', original, '[`图示.png`](https://example.com/image.png)'],
+    ['original', original, '> [Output](图示.png)'], ['original', original, '~~[Output](图示.png)~~'],
+    ['original', original, '```md\n[Output](图示.png)\n```'], ['original', { ...original, userMessageIndex: 5 }],
+    ['original', original, '`../wrong/图示.png`'], ['original', original, 'file:///unrelated/图示.png'],
+  ]) assert.equal(recover(id, proof, text).delivery.source, 'inferred');
+  fs.writeFileSync(target, 'revision B');
+  fs.utimesSync(target, changedAt, changedAt);
+  assert.equal(recover('original', original).delivery.source, 'inferred');
 });

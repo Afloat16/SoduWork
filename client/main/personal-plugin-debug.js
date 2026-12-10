@@ -57,6 +57,8 @@ function createRecord(plugin, conversationId, prompt) {
     prompt: String(prompt || ''), status: 'queued', revision: 0, createdAt: Date.now(),
     nodes: order.map(key => ({ ...graph.nodes.find(node => node.key === key), status: 'pending', attempt: 0, outputsFound: [] })) };
 }
+// A finished Pi failure is a durable result. Reconnecting can only return it again.
+const canReconnect = node => Boolean(node.ref && !(node.directFinished && node.directResult?.ok === false));
 function view(record) {
   if (!record) return null;
   return { id: record.id, conversationId: record.conversationId, pluginId: record.pluginId,
@@ -64,7 +66,7 @@ function view(record) {
     revision: record.revision, createdAt: record.createdAt, updatedAt: record.updatedAt,
     mode: record.mode || 'debug', issues: record.issues || [], reason: record.reason || '', nodes: record.nodes.map(node => ({
       key: node.key, name: node.name, type: node.type, status: node.status, attempt: node.attempt,
-      pendingPermissions: node.pendingPermissions || [], canReconnect: Boolean(node.ref), maxAttempts: node.retry.maxAttempts, agent: node.agent || '', model: node.model || '', reason: node.reason || '',
+      pendingPermissions: node.pendingPermissions || [], canReconnect: canReconnect(node), maxAttempts: node.retry.maxAttempts, agent: node.agent || '', model: node.model || '', reason: node.reason || '',
       summary: node.type === 'human_review' ? node.config.summary : '',
       outputs: node.outputsFound || [],
     })) };
@@ -182,7 +184,7 @@ function create({ record, save, executeNode, stopNode, preflight, answerPermissi
         node.status = 'completed'; node.approvedAt = Date.now();
         record.status = 'running'; commit(); wake(); return view(record);
       }
-      if (command === 'reconnect' && record.status === 'failed' && node.ref) {
+      if (command === 'reconnect' && record.status === 'failed' && canReconnect(node)) {
         node.status = 'running'; record.status = 'running'; record.reason = '';
         needsCheck = true; commit(); wake(); return view(record);
       }

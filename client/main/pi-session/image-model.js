@@ -39,12 +39,19 @@ async function resolve(identity, key, fetchImpl = global.fetch, options = {}) {
       contextWindow: 128000, contextWindowKnown: true, contextWindowEstimated: true, contextWindowSource: 'safe-default', input: ['text'] } };
   } catch (_) { return { ok: false, reason: '无法加载图片模型，请检查后台连接' }; }
 }
-async function resolveLocal(selected) {
+async function resolveLocal(selected, localChatRef) {
   if (!/^local:model-[a-f0-9]{32}$/.test(String(selected?.name || ''))) return null;
   try {
     const runtime = require('../agent-runtime/process-context').current();
-    const local = typeof runtime?.localModel === 'function' ? await runtime.localModel(selected.name)
-      : require('../local-model-store.cjs').resolve(selected.name);
+    const resolve = name => typeof runtime?.localModel === 'function'
+      ? runtime.localModel(name) : require('../local-model-store.cjs').resolve(name);
+    if (localChatRef !== undefined) {
+      if (!/^local:model-[a-f0-9]{32}$/.test(localChatRef)) return null;
+      const chat = await resolve(localChatRef);
+      if (!chat?.localOnly || chat.modality !== 'chat' || chat.imageGeneration?.name !== selected.name ||
+          chat.imageGeneration.providerId !== selected.providerId) return null;
+    }
+    const local = await resolve(selected.name);
     return local?.localOnly === true && local.modality === 'image' &&
       local.modelRef === selected.name && local.provider === selected.providerId.replace(/^device:/, '') ? local : null;
   } catch (_) { return null; }

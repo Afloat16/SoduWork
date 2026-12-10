@@ -76,6 +76,9 @@ class CloudExecutionSyncTests(unittest.IsolatedAsyncioTestCase):
             seen, after = [], ""
             while True:
                 page = await sync.directory(session, caller, after=after, limit=25)
+                self.assertTrue(all(row["titleFromContent"] and row["title"] == "云端会话"
+                                    for row in page["items"]))
+                self.assertNotIn("Cloud work", str(page["items"]))
                 seen.extend(row["id"] for row in page["items"])
                 if not page["hasMore"]:
                     break

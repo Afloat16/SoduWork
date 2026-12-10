@@ -77,7 +77,9 @@ function create(file, onError = () => {}, options = {}) {
     load();
     if (blocked) return false;
     const scope = row.scope;
-    const previous = totals.get(scope);
+    const tailKey = tails.get(scope), tail = tailKey && rows[tailKey] ? [tailKey, rows[tailKey]] : null;
+    // Pending checkpoints remain authoritative after their in-memory total is evicted.
+    const previous = totals.get(scope) || tail?.[1].payload.usage;
     if (previous && ['input', 'output', 'cacheRead', 'cacheWrite', 'reasoning', 'total',
       'costMicrousd', 'requests', 'turns', 'steps', 'durationMs'].every(key =>
       (row.payload.usage[key] || 0) <= (previous[key] || 0)) &&
@@ -94,7 +96,6 @@ function create(file, onError = () => {}, options = {}) {
     if (totals.size > 1000) totals.delete(totals.keys().next().value);
     // Only coalesce an unsent tail from the same day and attribution. Changing
     // model/day preserves the earlier checkpoint even while fully offline.
-    const tailKey = tails.get(scope), tail = tailKey && rows[tailKey] ? [tailKey, rows[tailKey]] : null;
     const key = tail && tail[1] !== active && tail[1].bucket === row.bucket
       ? tail[0] : crypto.randomUUID();
     rows[key] = row;

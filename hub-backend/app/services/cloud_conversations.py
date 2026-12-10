@@ -21,8 +21,9 @@ from ..agent_catalog import AGENTS
 from ..config import get_settings
 from ..conversation_handoff_models import ConversationHandoff as Handoff
 from ..models import Attachment, Task
-from . import conversation_handoffs as handoffs, storage
-from . import cloud_code_delivery
+from . import cloud_code_delivery, conversation_content, storage
+from . import conversation_handoffs as handoffs
+from .cloud_input_upload import Upload, input_record
 from .schedule_run_contracts import is_local_model_reference
 
 MAX_FILES = 20
@@ -31,10 +32,14 @@ MAX_TOTAL_BYTES = 96 * 1024 * 1024
 
 def clean_options(raw, has_files=False):
     if not isinstance(raw, dict) or set(raw) - {
-        "sessionId", "agentId", "model", "title", "text", "userText", "inputPreparation", "requiredSkills", "targetRunnerId", "targetRunnerKind", "acceptance", "plugins"
+        "sessionId", "agentId", "model", "providerId", "title", "text", "userText", "inputPreparation", "requiredSkills", "targetRunnerId", "targetRunnerKind", "acceptance", "plugins"
     }:
         raise HTTPException(400, "云端会话选项不正确；不能指定本地目录、执行机或额外执行配置")
-    out = {}
+    from . import execution_selection
+    try:
+        out = execution_selection.provider_choice(raw)
+    except execution_selection.SelectionError as exc:
+        raise HTTPException(400, str(exc)) from exc
     for key, limit in (("sessionId", 160), ("agentId", 80), ("model", 200),
                        ("title", 200), ("text", 200000), ("userText", 200000)):
         value = raw.get(key, "")
@@ -118,11 +123,6 @@ async def read_files(files):
     return result
 
 
-async def _cleanup(objects):
-    for key, backend in objects:
-        await asyncio.to_thread(storage.delete, key, backend)
-
-
 async def _resume(session, client, row, digest, confirmation_generation):
     if row.owner_user_id != client.user_ref:
         raise HTTPException(403, "设备归属已变更，不能访问原账号的云端会话")
@@ -134,7 +134,7 @@ async def _resume(session, client, row, digest, confirmation_generation):
                                  confirmation_generation=confirmation_generation)
 
 
-async def create(session, client, request_id, raw, uploads, *, confirmation_generation=None):
+async def create(session, client, request_id, raw, uploads, *, confirmation_generation=None, device_bound=False, pinned_desktop=""):
     user = await handoffs.owner(session, client)
     row_id = handoffs.identity(client.id, request_id)
     requested = clean_options(raw, has_files=bool(uploads))
@@ -145,6 +145,8 @@ async def create(session, client, request_id, raw, uploads, *, confirmation_gene
                                       separators=(",", ":")).encode()).hexdigest()
     old = await session.get(Handoff, row_id)
     if old:
+        if inputs:
+            await Upload(session, "", user.id, row_id).recover(session)
         return await _resume(session, client, old, digest, confirmation_generation)
     if confirmation_generation:
         raise HTTPException(404, "找不到需要确认的原云端会话")
@@ -155,11 +157,15 @@ async def create(session, client, request_id, raw, uploads, *, confirmation_gene
             raise HTTPException(400, "自动验收只读取固定交付材料，请在验收前补充所需证据")
     source = {"entryKind": "cloud", "sessionId": requested["sessionId"],
               "adapterId": requested["agentId"], "modelName": requested["model"],
-              "title": requested["title"] or requested["text"][:80], "goal": ""}
+              "title": conversation_content.CLOUD_TITLE, "goal": ""}
     code = cloud_code_delivery.context(requested["text"], str(uuid.uuid5(handoffs._NS, row_id + ":task")))
     if code:
         source.update(deliveryMode="git", codeDelivery=code["codeDelivery"])
-    roster = await handoffs.targets(session, client)
+    if pinned_desktop:
+        source["targetDesktopId"] = pinned_desktop
+    if device_bound:
+        source["deviceBoundRunner"] = True
+    roster = await handoffs.targets(session, client, device_bound=device_bound)
     if requested["targetRunnerId"]:
         available = [item for item in roster
                      if item.get("runnerId") == requested["targetRunnerId"]
@@ -173,10 +179,12 @@ async def create(session, client, request_id, raw, uploads, *, confirmation_gene
             available = [item for item in available
                          if item.get("runnerKind") == requested["targetRunnerKind"]]
     if not available:
-        raise HTTPException(409, "暂时没有匹配 Agent、技能且可接单的云端环境，请在「我的 → 云端环境」检查连接、底座和负载")
+        raise HTTPException(409, "暂时没有匹配 Agent、技能且可接单的云端环境，请在「我的 → 云端环境」检查连接、底座、负载及执行机接单日志")
     instruction = requested["text"] or "请根据本轮附件和用户说明理解任务后再处理。"
     options = {"assigneeId": available[0]["id"], "agentId": requested["agentId"],
                "model": requested["model"], "instruction": instruction,
+               **({"providerId": requested["providerId"]} if requested.get("providerId") else {}),
+               "sourceTitle": requested["title"] or requested["userText"][:80],
                "userText": requested["userText"], "inputPreparation": requested["inputPreparation"],
                "requiredSkills": requested["requiredSkills"], "personalPlugins": [],
                **({"targetRunnerId": requested["targetRunnerId"]} if requested["targetRunnerId"] else {}),
@@ -197,39 +205,32 @@ async def create(session, client, request_id, raw, uploads, *, confirmation_gene
     if requested.get("acceptance"):
         options["acceptance"] = requested["acceptance"]
     tid = str(uuid.uuid5(handoffs._NS, row_id + ":task"))
-    objects, attachments, manifest = [], [], []
-    committing = False
+    upload = Upload(session, picked["runnerId"], user.id, row_id)
     try:
-        for item in inputs:
-            aid = str(uuid.uuid4())
-            key = "cloud-inputs/" + row_id + "/" + aid + "/" + item["name"]
-            backend = storage.backend_name()
-            objects.append((key, backend))  # includes a possibly partial failed write
-            backend = await asyncio.to_thread(storage.put, key, item["data"], item["contentType"])
-            objects[-1] = (key, backend)
-            attachments.append(Attachment(id=aid, task_id=tid, filename=item["name"],
-                content_type=item["contentType"], size=item["size"], storage_key=key, backend=backend,
-                uploaded_by=client.id, role="input", evidence_meta={"cloudRequestId": request_id}))
-            manifest.append({"id": aid, **{k: item[k] for k in ("name", "contentType", "size", "sha256")}})
-        options["inputs"] = manifest
-        from . import conversation_content
+        if inputs:
+            await upload.begin(session, [(index, item["sha256"]) for index, item in enumerate(inputs)])
+            options.update(inputBatch=upload.batch, inputCount=len(inputs),
+                           inputDigests=[item["sha256"] for item in inputs], inputs=[])
+            for index, item in enumerate(inputs):
+                pointer = await upload.put(session, index, item["data"])
+                options["inputs"].append({"name": item["name"], "contentType": item["contentType"], "contentRef": pointer})
         options = await conversation_content.save_options(picked["runnerId"], user.id, "handoff:" + row_id, options, session=session)
         row = Handoff(id=row_id, owner_client_id=client.id, owner_user_id=user.id,
             transfer_id=request_id, task_id=tid, sha256="", request_hash=digest,
             storage_key="", backend="", options=options, source=source,
             submitted_at=datetime.now(timezone.utc))
         task = Task(id=tid, owner_client_id=client.id, owner_user_id=user.id,
-            title=source["title"], note="" if options.get("contentRef") else instruction,
+            title=source["title"], note="",
             kind="task", status="todo", origin="cloud-conversation", created_by=user.id,
             created_by_name=user.display_name or user.username,
             work_routing={"selectedStrategy": "direct", "requiredSkills": requested["requiredSkills"],
                           "cloudConversation": {"requestId": request_id, "sessionId": requested["sessionId"]}})
-        session.add_all([row, task, *attachments])
-        committing = True
+        session.add_all([row, task])
+        await upload.before_insert(session)
         await session.commit()
     except IntegrityError:
         await session.rollback()
-        await _cleanup(objects)
+        await upload.finish(session)
         await session.refresh(client)
         old = await session.get(Handoff, row_id, populate_existing=True)
         if old is None:
@@ -237,16 +238,9 @@ async def create(session, client, request_id, raw, uploads, *, confirmation_gene
         return await _resume(session, client, old, digest, confirmation_generation)
     except BaseException:
         await session.rollback()
-        if committing:
-            # A database disconnect may lose only the commit acknowledgement.
-            # Never remove files already referenced by the durable start fence.
-            # If even this lookup fails, retain the objects for a safe retry.
-            persisted = await session.get(Handoff, row_id, populate_existing=True)
-            protected = {item.get("id") for item in (persisted.options or {}).get("inputs", [])} if persisted else set()
-            objects = [(key, backend) for key, backend in objects
-                       if key.split("/")[-2] not in protected]
-        await _cleanup(objects)
+        await upload.finish(session)
         raise
+    upload.confirmed()
     return await handoffs.commit(session, client, request_id, "", accepted_only=True)
 
 
@@ -259,7 +253,14 @@ async def dispatch_inputs(session, row, extra):
     if any(name not in selected for name in required):
         raise ValueError("云端会话所需技能已不可用，请恢复配置后重试")
     files = []
-    for item in options.get("inputs", []):
+    for index, item in enumerate(options.get("inputs", [])):
+        if options.get("inputBatch"):
+            data = await conversation_content.get(item["contentRef"], row.owner_user_id,
+                input_record(row.id, options["inputBatch"], index), session=session)
+            files.append((item["name"], data, item["contentType"]))
+            continue
+        # Existing cloud sessions may still reference their original business attachment.
+
         attachment = await session.get(Attachment, item["id"])
         if (not attachment or attachment.task_id != row.task_id
                 or attachment.uploaded_by != row.owner_client_id or attachment.role != "input"):

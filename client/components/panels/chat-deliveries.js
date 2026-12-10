@@ -22,7 +22,7 @@
     preparing: '\u6b63\u5728\u51c6\u5907\u6210\u679c', saved: '\u5df2\u4fdd\u5b58',
     savedCrossDevice: '\u5df2\u540c\u6b65 \u00b7 \u53ef\u8de8\u8bbe\u5907\u67e5\u770b',
     collecting: '\u6b63\u5728\u6536\u96c6', retry: '\u91cd\u8bd5\u540c\u6b65',
-    save: '\u4fdd\u5b58\u5230\u8d44\u6599\u5e93', openSaved: '\u9884\u89c8\u5df2\u4fdd\u5b58\u7248\u672c',
+    save: '\u4fdd\u5b58\u5230\u8d44\u6599\u5e93',
     structure: '\u4fdd\u7559\u76ee\u5f55\u7ed3\u6784',
     localSaved: '\u6587\u4ef6\u5728\u672c\u673a \u00b7 \u5df2\u4fdd\u5b58\u5230\u8d44\u6599\u5e93',
     localFiles: '\u6587\u4ef6\u5728\u672c\u673a',
@@ -31,11 +31,11 @@
   const localIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>';
   const archiveIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M10 4v3h3v3h-3v3h3v4h-3v-4"/></svg>';
   const saveIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 18.25h9a4.25 4.25 0 0 0 .56-8.46A5.75 5.75 0 0 0 6.2 8.5a4.9 4.9 0 0 0 1.3 9.75Z"/><path d="M12 16V9.5m-2.5 2.5L12 9.5l2.5 2.5"/></svg>';
+  const exportIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11m-4-4 4 4 4-4M4 15v5h16v-5"/></svg>';
   const savedIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l4 4L19 6"/></svg>';
   const tx = source => global.SoduWorkI18n?.t(source, source) || source;
-  const previewIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
   const action = (attr, label, glyph, hidden = false) => '<button type="button" class="ndelivery-action" ' + attr +
-    (hidden ? ' hidden' : '') + ' aria-label="' + esc(label) + '" title="' + esc(label) + '">' + glyph + '<span class="ndelivery-action-label">' + label + '</span></button>';
+    (hidden ? ' hidden' : '') + ' aria-label="' + esc(label) + '" title="' + esc(label) + '">' + glyph + '<span class="ndelivery-action-label">' + esc(label) + '</span></button>';
   function icon(file) {
     return global.SoduWorkLibraryFileIcons?.markup?.({ filename: file.name || file.relative || '', contentType: file.contentType }) ||
       '<span class="ndelivery-extension">' + esc((file.name || '').split('.').pop().toUpperCase().slice(0, 6)) + '</span>';
@@ -96,17 +96,20 @@
   }
   function isSettled(snapshot = {}) {
     const execution = snapshot.execution || {};
+    // Recorded tools cannot execute in a passive view. Their missing receipts
+    // still govern continuation, but do not block reading verified files.
+    const passive = snapshot.localReplica === true && execution.readOnly === true;
     const latestUser = (Array.isArray(snapshot.messages) ? snapshot.messages : []).findLastIndex(message => message?.role === 'user');
     return (!snapshot.status || ['idle', 'completed', 'done'].includes(snapshot.status)) &&
       !snapshot.deliveryPending && !snapshot.pendingUi && !execution.running && !execution.stopped &&
       !execution.limitRequest && !['executing', 'implementing', 'reviewing', 'repairing', 'blocked'].includes(execution.quality?.phase) &&
-      !(Array.isArray(snapshot.tools) ? snapshot.tools : []).some(tool => tool?.state === 'running' && (Number(tool.after) || 0) >= latestUser);
+      (passive || !(Array.isArray(snapshot.tools) ? snapshot.tools : []).some(tool => tool?.state === 'running' && (Number(tool.after) || 0) >= latestUser));
   }
   function joinPreviews(message, card) {
     // Evidence remains visible above the delivery without entering its saved files.
     if (!card) return;
     [...message.querySelectorAll('.noutput-image')]
-      .filter(node => node.closest('.nmsg.ai,[data-task-stream]') === message && !node.closest('.nacceptance-result'))
+      .filter(node => node.closest('.nmsg.ai,[data-task-stream]') === message && !node.closest('.nacceptance-result,.noutput-gallery'))
       .forEach(node => message.insertBefore(node, card));
   }
   function fileList(doc, rows, originalOf) {
@@ -126,7 +129,17 @@
         name.setAttribute('data-user-content', '');
         name.textContent = row.relative || row.name || row.path || '';
         amount.textContent = size(row.size);
-        link.appendChild(name); link.appendChild(amount); li.appendChild(link); ul.appendChild(li);
+        link.appendChild(name); link.appendChild(amount); li.appendChild(link);
+        if (original?.versionId) {
+          const save = doc.createElement('button');
+          save.type = 'button'; save.dataset.deliveryExportVersion = key(original);
+          save.className = 'ndelivery-action ndelivery-file-export';
+          save.title = tx('导出') + ' · ' + name.textContent;
+          save.setAttribute('aria-label', save.title);
+          save.innerHTML = exportIcon;
+          li.appendChild(save);
+        }
+        ul.appendChild(li);
       }
       return ul;
     };
@@ -142,10 +155,104 @@
     }
     return container;
   }
+  function filesOutsideInstallCards(root, files, ref, snapshot) {
+    const drafts = files.filter(file => file.pluginDraft);
+    if (!drafts.length) return files;
+    const byId = new Map(drafts.map(file => [key(file), file]));
+    const history = snapshot.history || {}, messages = snapshot.messages || [];
+    const singleTurn = !snapshot.historyRecovery?.incomplete && !history.truncated && !history.messageStart &&
+      (history.totalMessages == null || history.totalMessages === messages.length) &&
+      messages.filter(message => message.role === 'user').length === 1;
+    for (const card of root.querySelectorAll('.nplugin-draft[data-chat-node]')) {
+      const draft = byId.get(card.dataset.chatNode.slice('plugin-draft:'.length));
+      if (!draft) continue;
+      const paths = new Set([draft.relative, ...(draft.pluginDeliveryPaths || [])].filter(Boolean));
+      const owner = card.closest('.nmsg.ai');
+      const turns = new Set(files.filter(file => file.versionId && file.originalArtifactId === key(draft) &&
+        file.at === draft.at && file.size === draft.size).map(file => file.turnId));
+      if (owner?.dataset.deliveryTurn) turns.add(owner.dataset.deliveryTurn);
+      // Drop carried results when their owning turn has gained an install card.
+      // Legacy fallback placement only establishes which package files it represents.
+      for (const carried of owner?.querySelectorAll('[data-delivery]') || []) {
+        const group = groups.get(carried.dataset.delivery);
+        if (group?.ref !== ref || group.scope !== scope() || group.taskId) continue;
+        if (owner.dataset.installOnly === 'true') { carried.remove(); continue; }
+        const keep = group.files.filter(file => !paths.has(file.relative) ||
+          file.versionId && !turns.has(file.turnId));
+        if (keep.length !== group.files.length) {
+          if (keep.length) carried.replaceWith(deliveryCard(root.ownerDocument, keep, ref, snapshot));
+          else carried.remove();
+        }
+      }
+      // Hide only the files represented by this install card. A different
+      // turn may have independently delivered the same relative filename.
+      files = files.filter(file => {
+        if (file.taskId || !paths.has(file.relative)) return true;
+        if (file === draft) return false;
+        if (file.versionId) return !turns.has(file.turnId) && !(singleTurn && !turns.size);
+        return !snapshot.localReplica && owner?.dataset.deliveryCurrent === 'false' && file.changedInTurn;
+      });
+    }
+    return files;
+  }
+  function recoverNamedDeliveries(root, files) {
+    // Older archives kept named results as secondary files. A link resolved
+    // to that immutable version in its own final answer can recover the card.
+    const policy = global.ChatNamedDeliverables;
+    if (!policy) return files;
+    const siteTurns = new Set(files.filter(file => file.versionId && file.kind === 'website' &&
+      !file.deleted && !file.processEvidence).map(file => file.turnId));
+    const candidates = new Map(files.filter(file => file.versionId && file.artifactId && file.turnId &&
+      file.primary === false && !file.deleted && !file.processEvidence &&
+      !file.previewOf && !file.requirementScreenshot && !file.pluginDraft && !file.taskId && !file.cloudTaskId &&
+      (!file.role || file.role === 'output') && policy.generic(file.relative)).map(file => [key(file), file]));
+    if (!candidates.size) return files;
+    const named = new Set();
+    for (const link of root.querySelectorAll('.nmsg.ai[data-delivery-final="true"] .ntext button.noutput-inline[data-open-app]')) {
+      const file = candidates.get(link.dataset.openApp);
+      if (!file) continue;
+      const reply = link.closest('.nmsg.ai');
+      if (reply?.dataset.deliveryTurn !== file.turnId || link.closest('pre,blockquote,del,.ntool,.nthink,.nacceptance-result')) continue;
+      const afterTool = reply.querySelector('.nmessage-footer [data-copy-after-block]')?.dataset.copyAfterBlock;
+      if (afterTool !== undefined && Number(link.closest('.ntext').dataset.block) <= Number(afterTool)) continue;
+      // Prose linkification also recognizes a basename inside a longer path.
+      // Only a whole filename or an exact Markdown destination is a nomination.
+      if (link.dataset.exactDestination === 'false') continue;
+      if (link.dataset.exactDestination !== 'true') {
+        if (siteTurns.has(file.turnId) && policy.siteAsset(file.relative)) continue;
+        const relative = file.relative.replace(/\\/g, '/');
+        const code = link.closest('code');
+        if (code) {
+          if (code.textContent.trim().replace(/\\/g, '/').replace(/^\.\//, '') !== relative) continue;
+        } else {
+          const before = (link.previousSibling?.textContent || '').slice(-3);
+          const after = (link.nextSibling?.textContent || '').slice(0, 2);
+          const prose = (before + link.textContent + after).replace(/\\/g, '/');
+          if (!policy.namesFile(prose, relative) && !policy.namesFile(prose, './' + relative)) continue;
+        }
+      }
+      named.add(file);
+    }
+    return named.size ? files.map(file => named.has(file) ? { ...file, primary: true } : file) : files;
+  }
   function decorate(root, files, ref, snapshot = {}) {
     if (!root || !ref || !isSettled(snapshot)) return;
+    files = filesOutsideInstallCards(root, files, ref, snapshot);
     const summaryOnly = snapshot.delivery?.presentation === 'summary' || snapshot.deliveryPresentation === 'summary' ||
       snapshot.deliveryMode === 'git' || snapshot.cloudHandoff?.deliveryMode === 'git';
+    if (!summaryOnly && !snapshot.cloudHandoff?.taskId) files = recoverNamedDeliveries(root, files);
+    if (snapshot.localReplica === true && !snapshot.cloudHandoff?.taskId) {
+      if (!summaryOnly) decorateHistoryFiles(root, files, ref, snapshot);
+      return;
+    }
+    const versions = files.filter(file => file.versionId);
+    if (versions.length && !summaryOnly) {
+      const active = [...root.querySelectorAll('.nmsg.ai')].filter(message =>
+        message.dataset.deliveryCurrent !== 'false' && message.dataset.deliveryFinal !== 'false').at(-1);
+      const activeTurn = active?.dataset.deliveryTurn;
+      decorateHistoryFiles(root, versions.filter(file => file.turnId !== activeTurn), ref, snapshot);
+    }
+    files = files.filter(file => !file.versionId);
     const cloudTaskId = String(snapshot.cloudHandoff?.taskId || '');
     const artifactUrl = artifactUrlFor(
       snapshot.artifactUrl || snapshot.cloudHandoff?.artifactUrl || snapshot.execution?.artifactUrl ||
@@ -167,9 +274,18 @@
     };
     const messages = [...root.querySelectorAll('.nmsg.ai,[data-task-stream]')].filter(n => n.dataset.deliveryFinal !== 'false').reverse();
     for (const message of messages) {
+      if (message.dataset.installOnly === 'true') {
+        message.querySelectorAll('.ndelivery').forEach(card => card.remove());
+        continue;
+      }
       if (message.querySelector('.nacceptance-result')) continue;
       const existing = message.querySelector('.ndelivery');
-      if (existing && !existing.classList.contains('ndelivery-preview-only')) {
+      let inferredOriginals;
+      if (message.dataset.deliveryArchiveIds && message.dataset.deliveryCurrent === 'true' && !message.dataset.deliveryRestored) {
+        const ids = new Set(message.dataset.deliveryArchiveIds.split(' '));
+        inferredOriginals = new Set(versions.filter(file => ids.has(key(file))).map(file => file.originalArtifactId));
+      }
+      if (existing && !existing.classList.contains('ndelivery-preview-only') && !inferredOriginals?.size) {
         joinPreviews(message, existing, groups.get(existing.dataset.delivery)); continue;
       }
       if (summaryOnly) { joinPreviews(message, existing); continue; }
@@ -182,8 +298,12 @@
       const currentTurn = message.dataset.deliveryCurrent !== 'false';
       if (cloudTaskId && latestForTask && currentTurn && !snapshot.codeDelivery && !/^https?:\/\/(?:github\.com|gitlab\.com|bitbucket\.org)(?:\/|$)/i.test(artifactUrl)) appendArtifactUrl(message, artifactUrl);
       const captured = f => (snapshot.deliverySync?.artifactVersions || []).some(v => v.id === key(f) && String(v.at || 0) === String(f.at || 0) && Number(v.size || 0) === Number(f.size || 0));
+      const versionsForReply = versions.filter(file => file.turnId === message.dataset.deliveryTurn);
       const ownerRound = outputRound(message, snapshot);
-      const available = groupFiles(files, taskId, ownerRound).filter(f => !used.has(key(f)) && !alreadyDelivered(f) && (
+      // Once the turn is archived, every action on its delivery card must
+      // resolve the frozen bytes, even if a replacement has the same size and mtime.
+      const available = groupFiles(versionsForReply.length ? versionsForReply : message.dataset.deliveryRestored ? [] : files, taskId, ownerRound)
+        .filter(f => !used.has(key(f)) && !inferredOriginals?.has(key(f)) && !alreadyDelivered(f) && (f.versionId ||
         (taskId && ownerRound > 0 && Number(f.round) === ownerRound) ||
         mentioned.has(key(f)) ||
         ((currentTurn && snapshot.deliverySync?.currentTurn !== false && (f.changedInTurn || captured(f)) && f.primary !== false && message === messages[0])) ||
@@ -192,56 +312,176 @@
         joinPreviews(message, message.querySelector('.ndelivery')); continue;
       }
       available.forEach(f => used.add(key(f)));
-      const matchesReceipt = (message === messages[0] || snapshot.deliverySync?.currentTurn === false) && available.every(captured);
-      const id = jobKey(ref, available) + (matchesReceipt && snapshot.deliverySync?.revision ? ':' + snapshot.deliverySync.revision : '');
-      const old = groups.get(id);
-      const rounds = [...new Set(available.map(file => Number(file.round) || 0))];
-      const executionRefs = [...new Set(available.map(file => file.sourceRef || ''))];
-      const selection = old?.selection || { round: rounds.length === 1 ? rounds[0] : 0,
-        executionRef: executionRefs.length === 1 ? executionRefs[0] : '' };
-      const group = { id, ref, files: available, selection, scope: scope(), taskId, snapshot, remote: Boolean(cloudTaskId), current: message === messages[0], ...(old?.delivery ? { delivery: old.delivery } : {}) };
-      groups.set(id, group);
-      available.sort((a, b) => Number(b.primary !== false && b.role !== 'supporting') - Number(a.primary !== false && a.role !== 'supporting'));
-      const first = available[0], count = available.length, amount = totalSize(available);
-      const card = root.ownerDocument.createElement('section');
-      card.className = 'ndelivery'; card.dataset.delivery = id; card.dataset.chatNode = 'delivery:' + id;
-      card.setAttribute('aria-label', text.title);
-      card.innerHTML = '<header><span class="ndelivery-icon">' + icon(count > 1 ? { name: '成果包.zip' } : first) + '</span>' +
-        '<div class="ndelivery-heading"><small>' + text.title + '</small>' +
-        '<button type="button" ' + (count > 1 || /\.zip$/i.test(first.name || '') ? 'data-delivery-archive' : 'data-open-app="' + esc(key(first)) + '"') + ' title="' + text.preview + '"><b data-delivery-title data-user-content>' + esc(first.title || first.name || text.file) + '</b></button>' +
-        '<div class="ndelivery-meta"><span data-delivery-format>' + (count > 1 ? 'ZIP 成果包' : esc(first.name || text.file)) + '</span><span data-delivery-files-count>' + count + ' ' + text.files + '</span>' + (amount ? '<span>' + esc(size(amount)) + '</span>' : '') + '</div></div>' +
-        '<div class="ndelivery-actions">' + action('data-delivery-reveal', '打开所在位置', folderIcon) +
-        action('data-delivery-archive', '打开压缩包', archiveIcon, count < 2 && !/\.zip$/i.test(first.name || '')) +
-        action('data-delivery-retry', text.save, saveIcon) + action('data-delivery-open', text.openSaved, previewIcon, true) +
-        action('data-delivery-local', '在本地继续', localIcon, !group.remote) +
-        '</div></header>' +
-        '<details class="ndelivery-files" open><summary data-delivery-count>' + count + ' ' + text.files + '</summary><div data-delivery-file-list></div></details>' +
-        '<footer><span data-delivery-status role="status">' + text.preparing + '</span></footer>';
-      card.querySelector('[data-delivery-file-list]').replaceWith(fileList(root.ownerDocument, available, file => file));
-      paint(card, group);
+      const matchesReceipt = (message === messages[0] || snapshot.deliverySync?.currentTurn === false) &&
+        snapshot.deliverySync?.artifactVersions?.length === available.length && available.every(captured);
+      const revision = matchesReceipt && snapshot.deliverySync?.revision;
+      const card = deliveryCard(root.ownerDocument, available, ref, snapshot, { taskId, current: message === messages[0], revision });
       message.appendChild(card);
-      joinPreviews(message, card, group);
+      joinPreviews(message, card);
       if (existing?.classList.contains('ndelivery-preview-only')) existing.remove();
     }
-    while (groups.size > 120) { const old = groups.keys().next().value; groups.delete(old); if (!jobs.get(old)?.busy) jobs.delete(old); }
   }
-  function canPreviewSaved(group, delivery) {
-    if (!delivery || group.files.length !== 1) return false;
-    const rows = delivery.files || group.files;
-    if (rows.length !== 1) return false; // Multi-file results are displayed as ZIP packages.
-    const file = group.files[0];
-    const savedFile = { ...file, name: delivery.filename || rows[0].path || file.name };
-    // Saving changes storage, not preview support. Use the same policy as the chat workbench.
-    return [file, savedFile].every(item => {
-      const kind = global.ChatTools?.previewKind?.(item);
-      return Boolean(kind && kind !== 'external');
-    });
+  function deliveryHeading(files, archive) {
+    const first = files[0], count = files.length, amount = totalSize(files);
+    const preview = archive ? 'data-delivery-archive' : 'data-open-app="' + esc(key(first)) + '"';
+    return '<span class="ndelivery-icon">' + icon(archive && count > 1 ? { name: '成果包.zip' } : first) + '</span>' +
+      '<div class="ndelivery-heading"><small>' + text.title + '</small>' +
+      '<button type="button" ' + preview + ' title="' + text.preview + '"><b data-delivery-title data-user-content>' + esc(first.title || first.name || text.file) + '</b></button>' +
+      '<div class="ndelivery-meta"><span data-delivery-format>' + (archive && count > 1 ? 'ZIP 成果包' : esc(first.name || text.file)) + '</span><span data-delivery-files-count>' + count + ' ' + text.files + '</span>' + (amount ? '<span>' + esc(size(amount)) + '</span>' : '') + '</div></div>';
+  }
+  function deliverySection(doc, content) {
+    const card = doc.createElement('section');
+    card.className = 'ndelivery'; card.setAttribute('aria-label', text.title);
+    card.innerHTML = content;
+    return card;
+  }
+  function deliveryCard(doc, available, ref, snapshot, { taskId = '', current = false, revision } = {}) {
+    const id = jobKey(ref, available) + (revision ? ':' + revision : '');
+    const old = groups.get(id);
+    const rounds = [...new Set(available.map(file => Number(file.round) || 0))];
+    const executionRefs = [...new Set(available.map(file => file.sourceRef || ''))];
+    const selection = old?.selection || { round: rounds.length === 1 ? rounds[0] : 0,
+      executionRef: executionRefs.length === 1 ? executionRefs[0] : '' };
+    const group = { id, ref, files: available, selection, scope: scope(), taskId, snapshot, remote: Boolean(taskId), current, ...(old?.delivery ? { delivery: old.delivery } : {}) };
+    groups.set(id, group);
+    while (groups.size > 120) { const old = groups.keys().next().value; groups.delete(old); if (!jobs.get(old)?.busy) jobs.delete(old); }
+    available.sort((a, b) => Number(b.primary !== false && b.role !== 'supporting') - Number(a.primary !== false && a.role !== 'supporting'));
+    const first = available[0], count = available.length;
+    const card = deliverySection(doc, '<header>' + deliveryHeading(available, count > 1 || /\.zip$/i.test(first.name || '')) +
+      '<div class="ndelivery-actions">' + action('data-delivery-reveal', '打开所在位置', folderIcon) +
+      action('data-delivery-archive', '打开压缩包', archiveIcon, count < 2 && !/\.zip$/i.test(first.name || '')) +
+      action('data-delivery-retry', text.save, saveIcon) +
+      action('data-delivery-local', '在本地继续', localIcon, !group.remote) +
+      '</div></header>' +
+      '<details class="ndelivery-files" open><summary data-delivery-count>' + count + ' ' + text.files + '</summary><div data-delivery-file-list></div></details>' +
+      '<footer><span data-delivery-status role="status">' + text.preparing + '</span></footer>');
+    card.dataset.delivery = id; card.dataset.chatNode = 'delivery:' + id;
+    card.querySelector('[data-delivery-file-list]').replaceWith(fileList(doc, available, file => file));
+    paint(card, group);
+    return card;
+  }
+  function historyDeliveryTurns(snapshot, replies) {
+    const history = snapshot.history || {}, messages = Array.isArray(snapshot.messages) ? snapshot.messages : [];
+    if (snapshot.historyRecovery?.incomplete) return [];
+    const partial = history.truncated || history.messageStart > 0 ||
+      (history.totalMessages != null && history.totalMessages !== messages.length);
+    const owners = new Map(replies.map(reply => [reply.dataset.chatNode, reply]));
+    const turns = [];
+    const time = value => Number(value) || Date.parse(value || '') || 0;
+    if (messages[0]?.role === 'assistant' && history.leadingUserSentAt) turns.push({ start: time(history.leadingUserSentAt) });
+    for (const [index, message] of messages.entries()) {
+      if (message?.role === 'user') {
+        turns.push({ start: time(message.sentAt || message.timestamp) });
+      } else if (message?.role === 'assistant' && turns.length) {
+        const turn = turns.at(-1);
+        turn.reply = message.done !== false && owners.get('message:' + index);
+        turn.end = time(message.completedAt);
+      }
+    }
+    // A clipped page cannot claim the whole index. Only hide a legacy file
+    // from a known installation reply when its timestamp falls inside that turn.
+    return partial ? turns.filter(turn => turn.reply?.dataset.installOnly === 'true' && turn.start > 0 && turn.end >= turn.start)
+      .map(turn => ({ ...turn, bounded: true })) : turns;
+  }
+  function decorateHistoryFiles(root, files, ref, snapshot) {
+    const recorded = new Set(files.filter(file => file.versionId).map(file => file.originalArtifactId));
+    const remaining = new Map(groupFiles(files.filter(file => file.versionId || !recorded.has(key(file))), '').filter(file => file.artifactId && !file.deleted &&
+      file.primary === true && file.role !== 'supporting').map(file => [key(file), file]));
+    const append = (owner, rows) => {
+      if (!rows.length) return;
+      const doc = root.ownerDocument;
+      const mount = (card, nodeKey = 'history-deliverables') => {
+        if (owner === root) {
+          card.dataset.chatNode = nodeKey;
+          card.setAttribute('aria-label', tx('会话成果'));
+        }
+        owner.appendChild(card);
+        if (owner !== root && card.dataset.delivery) joinPreviews(owner, card);
+      };
+      // One verified version is sufficient for its own title and file actions.
+      // Bundles must still belong to a single recorded turn.
+      const turn = owner !== root && owner.dataset.deliveryTurn;
+      const frozen = rows.filter(file => file.versionId && (rows.length === 1 || turn && file.turnId === turn));
+      if (frozen.length) {
+        mount(deliveryCard(doc, frozen, ref, snapshot));
+        rows = rows.filter(file => !frozen.includes(file));
+        if (!rows.length) return;
+      }
+      // Independently archived versions retain their preview and export actions.
+      // A shared filename or session does not establish a common delivery package.
+      const separate = rows.filter(file => file.versionId);
+      for (const file of separate) {
+        const id = key(file);
+        const card = deliverySection(doc, '<header>' + deliveryHeading([file], false) +
+          '<div class="ndelivery-actions">' + action('data-delivery-export-version="' + esc(id) + '"', tx('导出'), exportIcon) + '</div></header>');
+        if (canPreviewFile(file)) card.dataset.previewFile = '';
+        mount(card, 'history-file:' + id);
+      }
+      rows = rows.filter(file => !file.versionId);
+      if (!rows.length) return;
+      const card = deliverySection(doc, owner === root && rows.length > 1 ? '' : '<header>' + deliveryHeading(rows, false) + '</header>');
+      if (rows.length === 1 && canPreviewFile(rows[0])) card.dataset.previewFile = '';
+      if (rows.length > 1) {
+        const details = doc.createElement('details'); details.open = true; details.className = 'ndelivery-files';
+        const summary = doc.createElement('summary'); summary.textContent = tx(owner === root ? '会话成果' : text.title);
+        details.append(summary, fileList(doc, rows, file => file)); card.append(details);
+      }
+      mount(card);
+    };
+    const replies = [...root.querySelectorAll('.nmsg.ai,[data-task-stream]')].filter(reply =>
+      reply.dataset.deliveryFinal !== 'false' && !reply.querySelector('.nacceptance-result')).reverse();
+    const rowsByReply = new Map(replies.map(reply => [reply, []]));
+    for (const reply of replies) {
+      const legacy = new Set((reply.dataset.deliveryArchiveIds || '').split(' '));
+      for (const [id, file] of remaining) {
+        if (file.versionId && (reply.dataset.deliveryTurn === file.turnId || legacy.has(id))) {
+          rowsByReply.get(reply).push(file);
+          remaining.delete(id);
+        }
+      }
+      for (const node of reply.querySelectorAll('[data-open-app],[data-output-image],[data-output-video]')) {
+        const id = node.dataset.openApp || node.dataset.outputImage || node.dataset.outputVideo;
+        if (remaining.has(id) && !remaining.get(id).versionId) { rowsByReply.get(reply).push(remaining.get(id)); remaining.delete(id); }
+      }
+    }
+    // A complete single-turn transcript owns the session's verified outputs.
+    // In longer histories, only a bounded turn can claim an unmentioned file.
+    const turns = historyDeliveryTurns(snapshot, replies);
+    for (const [id, file] of remaining) {
+      if (file.versionId) continue;
+      const at = Number(file.at);
+      const owners = turns.length === 1 && !turns[0].bounded ? turns : turns.filter((turn, index) => {
+        const next = turns[index + 1]?.start;
+        return turn.start > 0 && at >= turn.start && (turn.end > 0 || next > 0) &&
+          (!turn.end || at <= turn.end) && (!next || at < next);
+      });
+      if (owners.length === 1 && owners[0].reply) {
+        rowsByReply.get(owners[0].reply).push(file);
+        remaining.delete(id);
+      }
+    }
+    const groupsWithFiles = [...rowsByReply].filter(([reply, rows]) => rows.length && reply.dataset.installOnly !== 'true');
+    if (remaining.size && groupsWithFiles.length === 1) {
+      const [reply, rows] = groupsWithFiles[0];
+      // A legacy install result can name only part of its export set. Keep
+      // the whole index at session scope when the remaining owners are unknown.
+      if (reply.querySelector('.nplugin-draft') || rows.some(file => file.pluginDraft)) {
+        append(root, [...rows, ...remaining.values()]);
+        return;
+      }
+    }
+    for (const [reply, rows] of groupsWithFiles) append(reply, rows);
+    append(root, [...remaining.values()]);
+  }
+  function canPreviewFile(file) {
+    const kind = global.ChatTools?.previewKind?.(file);
+    return Boolean(kind && kind !== 'external');
   }
   function paint(card, group) {
     const job = jobs.get(group.id), result = job?.delivery || group.delivery;
     const status = card.querySelector('[data-delivery-status]');
     if (status) status.textContent = job?.localError
-      ? job.localError + (job.localUnavailable && result ? ' · ' + text.openSaved : '')
+      ? job.localError + (job.localUnavailable && result ? ' · ' + tx('已保存到资料库，点击查看') : '')
       : job?.error ? (text.title + ' · ' + text.retry + ' · ') + job.error
       : result ? (result.storage === 'local' || !group.remote ? text.localSaved : text.savedCrossDevice)
       : job?.busy ? (group.remote ? text.collecting : text.preparing) : (group.remote ? text.collecting : text.localFiles);
@@ -252,10 +492,8 @@
         .map(value => document.createTextNode(value)));
     }
     const retry = card.querySelector('[data-delivery-retry]');
-    const open = card.querySelector('[data-delivery-open]');
     card.classList.toggle('has-error', Boolean(job?.localError || job?.error));
     card.classList.toggle('is-busy', Boolean(job?.busy));
-    if (open) { open.hidden = !canPreviewSaved(group, result); open.classList.toggle('is-saved', Boolean(result)); }
     if (retry) {
       retry.hidden = false;
       retry.disabled = Boolean(job?.busy);
@@ -273,14 +511,22 @@
     if (format) format.textContent = count > 1 ? 'ZIP 成果包' : (group.files[0]?.name || text.file);
     const title = card.querySelector('[data-delivery-title]');
     const primary = group.files.filter(file => file.primary !== false && file.role !== 'supporting');
-    const websiteTitle = primary.length === 1 && primary[0].kind === 'website'
-      ? String(primary[0].title || '').trim() : '';
+    const website = primary.length === 1 && primary[0].kind === 'website' ? primary[0] : null;
+    if (website || count === 1 && group.files.length === 1 && canPreviewFile(group.files[0])) card.dataset.previewFile = '';
+    else delete card.dataset.previewFile;
     // CSS/JS dependencies enlarge the package, not the number of website results.
     if (title && count > 1) {
-      title.textContent = (websiteTitle || result?.title || job?.manifest?.title || group.package?.title || '成果包').replace(/\.zip$/i, '') + '.zip';
-      title.parentElement?.removeAttribute('data-open-app');
-      title.parentElement?.setAttribute('data-delivery-archive', '');
-      title.parentElement?.setAttribute('title', '打开压缩包');
+      title.textContent = (String(website?.title || '').trim() || result?.title || job?.manifest?.title || group.package?.title || '成果包').replace(/\.zip$/i, '') + '.zip';
+      const button = title.parentElement;
+      if (website) {
+        button.removeAttribute('data-delivery-archive');
+        button.setAttribute('data-open-app', key(website));
+        button.title = text.openWeb;
+      } else {
+        button.removeAttribute('data-open-app');
+        button.setAttribute('data-delivery-archive', '');
+        button.title = '打开压缩包';
+      }
       const mark = card.querySelector('.ndelivery-icon');
       const nativeIcon = mark?.querySelector('[data-native-file-icon]');
       if (nativeIcon && nativeIcon.dataset.nativeFileIcon !== 'zip') {
@@ -295,15 +541,28 @@
       }
     }
     card.querySelector('[data-delivery-files-count]')?.replaceChildren(document.createTextNode(count + ' ' + text.files));
-    if (rows?.length === 1) card.querySelector('.ndelivery-files').hidden = true;
+    const details = card.querySelector('.ndelivery-files');
+    details.hidden = count === 1;
     if (rows?.length > 1) {
-      const details = card.querySelector('.ndelivery-files'); details.hidden = false;
       card.querySelector('[data-delivery-count]').textContent = rows.length + ' ' + text.files + ' · ' + text.structure;
-      const expanded = details.querySelector('.ndelivery-more')?.open;
-      details.querySelector('[data-delivery-file-list]').replaceWith(fileList(card.ownerDocument, rows,
-        row => group.files.find(f => (f.relative || f.name) === row.path)));
-      const more = details.querySelector('.ndelivery-more');
-      if (expanded && more) more.open = true;
+      const previous = details.querySelector('[data-delivery-file-list]');
+      const next = fileList(card.ownerDocument, rows, row => group.files.find(f => (f.relative || f.name) === row.path));
+      if (previous.querySelector('.ndelivery-more')?.open) next.querySelector('.ndelivery-more')?.setAttribute('open', '');
+      if (previous.isEqualNode(next)) return;
+      const focused = card.ownerDocument.activeElement;
+      let target;
+      if (previous.contains(focused)) {
+        if (focused.matches('summary')) target = next.querySelector('.ndelivery-more > summary');
+        else {
+          const action = focused.hasAttribute('data-delivery-export-version') ? 'data-delivery-export-version' : 'data-open-app';
+          const id = focused.getAttribute(action);
+          if (id) target = next.querySelector('[' + action + '="' + CSS.escape(id) + '"]');
+        }
+      }
+      previous.replaceWith(next);
+      if (target?.checkVisibility({ checkVisibilityCSS: true }) && card.ownerDocument.activeElement === card.ownerDocument.body) {
+        target.focus({ preventScroll: true });
+      }
     }
   }
   function repaint(group) {
@@ -355,18 +614,26 @@
   async function hydrateLocalStatus(group, manifest) {
     // A read-only receipt lookup must not hold up metadata inspection for other
     // cards, or restore stale account data after the scope was cleared.
-    if (jobs.get(group.id)?.manual || !manifest?.sessionId || !manifest?.revision ||
+    const job = jobs.get(group.id);
+    if (!job || job.manual || job.receiptLookup?.revision === manifest?.revision || !manifest?.sessionId || !manifest.revision ||
         typeof global.SoduWorkAPI?.getLibraryDeliveryStatus !== 'function') return;
+    const lookup = { revision: manifest.revision };
+    job.receiptLookup = lookup;
     try {
       const response = await global.SoduWorkAPI.getLibraryDeliveryStatus(manifest);
-      if (group.scope !== scope() || groups.get(group.id) !== group || jobs.get(group.id)?.manual) return;
+      const current = groups.get(group.id), state = jobs.get(group.id);
+      // Rendering the same revision may replace its card while the library is reading.
+      if (group.scope !== scope() || !current || state?.receiptLookup !== lookup || state.manual ||
+          state.manifest?.revision !== manifest.revision) return;
       const saved = response?.delivery;
       if (saved && (saved.sessionId !== manifest.sessionId || saved.revision !== manifest.revision)) return;
       if (saved) {
-        const job = jobs.get(group.id) || {}; jobs.set(group.id, job);
-        job.delivery = group.delivery = saved; repaint(group);
+        state.delivery = current.delivery = saved; repaint(current);
       }
-    } catch { /* Offline lookup leaves the explicit save action available. */ }
+    } catch {
+      const state = jobs.get(group.id);
+      if (state?.receiptLookup === lookup) delete state.receiptLookup;
+    }
   }
   function inspect(group, api) {
     if (!api?.inspectDelivery || group.inspectRequested || group.delivery || jobs.get(group.id)?.manifest ||
@@ -388,7 +655,7 @@
       if (!group || group.ref !== ref || group.scope !== scope()) return;
       const saved = snapshot?.deliverySync;
       const receiptRevision = group.receiptRevision || group.snapshot?.deliverySync?.revision;
-      if (!group.taskId && (!receiptRevision || receiptRevision === saved?.revision) && (group.current || saved?.currentTurn === false) && saved?.artifactVersions?.length && group.files.every(f => saved.artifactVersions.some(v => v.id === key(f) && String(v.at || 0) === String(f.at || 0) && Number(v.size || 0) === Number(f.size || 0)))) {
+      if (!group.taskId && (!receiptRevision || receiptRevision === saved?.revision) && (group.current || saved?.currentTurn === false) && saved?.artifactVersions?.length === group.files.length && group.files.every(f => saved.artifactVersions.some(v => v.id === key(f) && String(v.at || 0) === String(f.at || 0) && Number(v.size || 0) === Number(f.size || 0)))) {
         const current = jobs.get(group.id);
         if (!current?.manual) {
           // A local index contains no save receipt. It must not erase a real
@@ -402,7 +669,11 @@
         if (saved.revision) group.receiptRevision = saved.revision;
       }
       hydrateRemoteStatus(group);
-      if (isSettled(snapshot)) inspect(group, api);
+      if (isSettled(snapshot)) {
+        const state = jobs.get(group.id);
+        if (!group.taskId && state?.manifest && !state.delivery) void hydrateLocalStatus(group, state.manifest);
+        else inspect(group, api);
+      }
       paint(card, group);
       // Hydration is read-only. Save only through the explicit icon action.
     });
@@ -445,7 +716,18 @@
     if (!opened) throw Error('本地会话未能打开，请重试');
     return true;
   }
-  async function handle(node, api) {
+  async function handle(node, api, ref) {
+    const save = node.closest('[data-delivery-export-version]');
+    if (save) {
+      if (save.disabled) return true;
+      save.disabled = true;
+      try {
+        const result = await api.saveDelivery(ref, [save.dataset.deliveryExportVersion]);
+        if (!result?.ok && !result?.canceled) throw Error(result?.reason || tx('保存失败'));
+      } catch (error) { global.petSay?.(error.message); }
+      finally { save.disabled = false; }
+      return true;
+    }
     const external = node.closest('[data-cloud-artifact-url]');
     if (external) {
       const url = String(external.dataset.url || external.dataset.cloudArtifactUrl || '').trim();
@@ -457,7 +739,7 @@
       return true;
     }
     const card = node.closest('[data-delivery]'), group = card && groups.get(card.dataset.delivery);
-    if (!group || group.scope !== scope()) return false;
+    if (!group || (ref && group.ref !== ref) || group.scope !== scope()) return false;
     if (node.closest('[data-delivery-local]')) {
       const button = node.closest('[data-delivery-local]');
       if (button.disabled) return true;
@@ -486,22 +768,6 @@
       if (group.remote) global.dispatchEvent?.(new CustomEvent('soduwork-cloud-delivery-continue', { detail: { taskId: group.taskId, ref: group.ref } }));
       return true;
     }
-    if (node.closest('[data-delivery-open]')) {
-      const delivery = jobs.get(group.id)?.delivery || group.delivery;
-      if (!canPreviewSaved(group, delivery)) return true;
-      if (delivery?.id?.startsWith('local-')) {
-        try { await global.LibraryTransfer.openSavedItem(delivery, { preview: true }); }
-        catch (error) { if (group.scope === scope()) global.petSay?.(error.message); }
-        return true;
-      }
-      if (delivery && !(global.ChatWorkbench?.openSavedDelivery || global.LibraryDelivery?.open)?.(delivery.id, { title: delivery.title || group.files[0]?.title || '已保存版本', openLocal: async () => {
-        await materialize(group, api);
-        if (group.scope !== scope()) throw Error('账号已变化，请重新打开成果');
-        const result = await api.openLocalDelivery(group.ref, group.files.map(f => f.artifactId).filter(Boolean));
-        if (!result?.ok) throw Error(result?.reason || '本地成果暂时不可用');
-      } })) global.petSay?.('请在对话预览区域中打开已保存版本');
-      return true;
-    }
     if (node.closest('[data-delivery-retry]')) {
       const delivery = jobs.get(group.id)?.delivery || group.delivery;
       if (delivery) {
@@ -517,7 +783,8 @@
       if (job.opening) return true;
       job.opening = true; job.localError = ''; job.localUnavailable = false; repaint(group);
       try {
-        if (!api?.openLocalDelivery) throw Error('\u65e0\u6cd5\u5728 SoduWork \u4e2d\u6253\u5f00\u672c\u673a\u6210\u679c');
+        const action = node.closest('[data-delivery-archive]') ? api?.openDeliveryArchive : api?.openLocalDelivery;
+        if (!action) throw Error('请重新打开客户端后操作成果');
         await materialize(group, api);
         if (group.scope !== scope()) return true;
         // Cloud receipts identify the server collection. Inspect its verified
@@ -528,8 +795,6 @@
           if (!metadata?.ok) throw Error(metadata?.reason || '成果文件尚未准备好');
           job.manifest = metadata.manifest; job.filename = metadata.filename;
         }
-        const action = node.closest('[data-delivery-archive]') ? api.openDeliveryArchive : api.openLocalDelivery;
-        if (!action) throw Error('请重新打开客户端后操作成果');
         const manifest = job.manifest || group.delivery;
         const revision = job.manifest?.revision || (!group.remote ? group.delivery?.revision : undefined);
         const result = await action(group.ref, group.files.map(f => f.artifactId).filter(Boolean), {

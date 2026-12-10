@@ -8,35 +8,82 @@
 """
 from __future__ import annotations
 
-import logging
-import hashlib
 import calendar
+import hashlib
+import logging
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import HTTPException
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import models
-from . import resource_leases
-from . import schedule_timing
+from . import resource_leases, schedule_timing
 from .schedule_execution import (
-    CAPABILITY_SKILLS, _capability_remediation, capability_save_blocker,
-    preflight_execution, required_skill_names, validate_direct_execution,
-    validate_execution, normalize_conversation_schedule,
+    CAPABILITY_SKILLS as CAPABILITY_SKILLS,
+)
+from .schedule_execution import (
+    _capability_remediation as _capability_remediation,
+)
+from .schedule_execution import (
+    capability_save_blocker as capability_save_blocker,
+)
+from .schedule_execution import (
+    normalize_conversation_schedule,
+    required_skill_names,
+    validate_execution,
+)
+from .schedule_execution import (
+    preflight_execution as preflight_execution,
+)
+from .schedule_execution import (
+    validate_direct_execution as validate_direct_execution,
 )
 from .schedule_repo_scope import resolve_repo
 from .schedule_run_contracts import (
-    DIRECT_CAPABILITIES, PERSONAL_PLUGIN_VERSION_POLICIES,
-    RUN_ACTIVE, RUN_TRIGGERS, derive_run_state,
-    _run_iso, _run_time, apply_attempt_outcome, apply_outcome,
-    automation_conversation_title, begin_run, claim_run,
-    clean_personal_plugin_checksum, clean_personal_plugin_key,
-    clean_personal_plugin_version, clean_personal_plugin_version_policy,
-    clean_plugin_inputs, clean_required_capabilities, is_local_model_reference,
-    sanitize_schedule_model_payload, schedule_model_source,
-    error_text, normalize_personal_plugin_snapshot, personal_plugin_spec,
+    DIRECT_CAPABILITIES as DIRECT_CAPABILITIES,
+)
+from .schedule_run_contracts import (
+    PERSONAL_PLUGIN_VERSION_POLICIES as PERSONAL_PLUGIN_VERSION_POLICIES,
+)
+from .schedule_run_contracts import (
+    RUN_ACTIVE,
+    _run_iso,
+    _run_time,
+    apply_attempt_outcome,
+    apply_outcome,
+    automation_conversation_title,
+    begin_run,
+    claim_run,
+    clean_required_capabilities,
+    derive_run_state,
+    error_text,
+    is_local_model_reference,
+    personal_plugin_spec,
+    sanitize_schedule_model_payload,
+    schedule_model_source,
+)
+from .schedule_run_contracts import (
+    RUN_TRIGGERS as RUN_TRIGGERS,
+)
+from .schedule_run_contracts import (
+    clean_personal_plugin_checksum as clean_personal_plugin_checksum,
+)
+from .schedule_run_contracts import (
+    clean_personal_plugin_key as clean_personal_plugin_key,
+)
+from .schedule_run_contracts import (
+    clean_personal_plugin_version as clean_personal_plugin_version,
+)
+from .schedule_run_contracts import (
+    clean_personal_plugin_version_policy as clean_personal_plugin_version_policy,
+)
+from .schedule_run_contracts import (
+    clean_plugin_inputs as clean_plugin_inputs,
+)
+from .schedule_run_contracts import (
+    normalize_personal_plugin_snapshot as normalize_personal_plugin_snapshot,
 )
 
 log = logging.getLogger("uvicorn.error")
@@ -386,22 +433,25 @@ async def execute_one(session: AsyncSession, s, trigger: str = "timer",
         if trigger != "manual" or session.sync_session.expire_on_commit:
             await session.refresh(s)
         await session.refresh(run)
-        if not claimed and (
+        if (not claimed or run.state == "cancelled") and (
                 run.state != "starting" or run.task_id or run.workflow_run_id or
                 dict(run.receipt or {}).get("executionMode")):
             recovered = {}
             handed_off = bool(run.task_id or run.workflow_run_id or dict(run.receipt or {}).get("executionMode") or
                               run.state in ("running", "waiting", "succeeded"))
-            if (getattr(s, "every", "") == "once" or
+            withdrawn = run.state == "cancelled" and not handed_off
+            if (withdrawn or getattr(s, "every", "") == "once" or
                     dict(run.receipt or {}).get("timing", {}).get("every") == "once"):
-                # Recovery writes the same consumption marker as normal settlement.
-                # Refresh under its row lock before checking a possibly replaced plan.
+                # Check a withdrawn occurrence or fixed appointment against the
+                # locked plan so recovery never consumes a replacement date.
                 s = await schedule_timing.locked_schedule(session, s.id)
             if (s is not None and getattr(s, "every", "") == "once" and not s.once_fired and run.trigger == "timer" and
-                    schedule_timing.matches(s, run) and (run.state != "cancelled" or handed_off)):
+                    schedule_timing.matches(s, run) and not withdrawn):
                 recovered = schedule_timing.settle(s, run, {"ok": handed_off, "error": run.error},
                                                    outcome_of=apply_outcome)
                 await session.flush()
+            if withdrawn and s is not None:
+                schedule_timing.consume_withdrawn_occurrence(s, run)
             return {
                 "ok": run.state != "failed", "deduplicated": True,
                 "error": run.error or "",
@@ -423,8 +473,20 @@ async def execute_one(session: AsyncSession, s, trigger: str = "timer",
         await session.flush()
         return {"ok": True, "deduplicated": True, "scheduleRunId": run.id,
                 "scheduleRunState": run.state, "staleTiming": True}
+    # A tick can persist its old generation only after a reinstall and resume.
+    # Stop before adapter preflight can turn that receipt into a new retry.
+    if (run.owner_user_id and trigger in ("timer", "retry") and
+            (run.receipt or {}).get("triggerOrigin") != "manual" and
+            (not s.enabled or schedule_timing.iso(run.plan_activation_at) != schedule_timing.iso(s.activation_at or s.created_at))):
+        from .schedule_installation import retired_installation
+        if await session.scalar(select(retired_installation(run))):
+            plan = await schedule_timing.locked_schedule(session, s.id)
+            await session.refresh(run)
+            schedule_timing.withhold_dispatch(plan, run, reinstalled=True)
+            await session.flush()
+            return {"ok": True, "deduplicated": True, "scheduleRunId": run.id, "scheduleRunState": run.state}
     if getattr(s, "every", "") == "once" and trigger != "manual" and not s.enabled:
-        run.receipt = {**dict(run.receipt or {}), "phase": "paused_before_dispatch"}
+        schedule_timing.withhold_dispatch(s, run)
         await session.flush()
         return {"ok": True, "deduplicated": True, "scheduleRunId": run.id,
                 "scheduleRunState": run.state}
@@ -460,11 +522,14 @@ async def execute_one(session: AsyncSession, s, trigger: str = "timer",
                     out = {"ok": False, "error": error_text(exc.detail)}
                 else:
                     return {**out, "scheduleRunId": run_id, "scheduleRunState": run.state}
+    if out.get('deduplicated'):
+        return out
     out.setdefault('conversationTitle', conversation_title)
+    automatic_failure = trigger != 'manual' and not out.get('ok')
     # The conversation handoff may commit while preparing the local receipt.
     # Refresh both rows before settling so async ORM never lazy-loads expired state.
     try:
-        if once_attempt:
+        if once_attempt or automatic_failure:
             fresh = await schedule_timing.locked_schedule(session, schedule_id)
             if fresh is not None:
                 s = fresh
@@ -475,6 +540,13 @@ async def execute_one(session: AsyncSession, s, trigger: str = "timer",
     except Exception:  # noqa: BLE001 - 计划行可能刚被删除；结算尽力而为
         if once_attempt:
             plan_exists = False
+    if automatic_failure:
+        # Serialize failure settlement with reset, including on SQLite. A
+        # cancelled claim must never create a fresh retry after reinstallation.
+        run_table = models.AiScheduleRun
+        await session.execute(update(run_table).where(
+            run_table.id == run_id, run_table.state.in_(RUN_ACTIVE),
+        ).values(state="failed").execution_options(synchronize_session=False))
     try:
         await session.refresh(run)
     except Exception:  # noqa: BLE001
@@ -482,6 +554,8 @@ async def execute_one(session: AsyncSession, s, trigger: str = "timer",
         # 这次失败就从执行记录里凭空消失。把对象加回去重插（id/started_at 还在），
         # 失败也必须留痕。
         session.add(run)
+    if run.state == "cancelled":
+        return {"ok": True, "deduplicated": True, "scheduleRunId": run.id, "scheduleRunState": run.state}
     if trigger == "manual" and not out.get("ok") and idempotency_key:
         out["manualSubmissionRejected"] = True
         run.receipt = {**dict(run.receipt or {}), "manualSubmissionRejected": True}
@@ -635,16 +709,25 @@ async def reconcile_runs(session: AsyncSession, *, schedule_id: str = "",
     return active
 
 
-def run_to_api(run) -> dict:
+def run_to_api(run, viewer_client_id="") -> dict:
     started = _run_time(run.started_at)
     finished = _run_time(run.finished_at)
     duration = max(0, int((finished - started).total_seconds())) if started and finished else None
+    receipt = sanitize_schedule_model_payload(dict(run.receipt or {}))
+    receipt.pop("conversationInput", None)
+    receipt.pop("inputSnapshot", None)
+    target = receipt.get("targetClientId") or getattr(run, "owner_client_id", None)
+    other_desktop = bool(viewer_client_id and target and target != viewer_client_id
+                         and receipt.get("executionMode") == "soduwork.automation-conversation/v1")
+    if other_desktop:
+        receipt.setdefault("targetClientId", target)
     return {
+        "onOtherDesktop": other_desktop,
         "id": run.id, "scheduleId": run.schedule_id, "trigger": run.trigger,
         "state": run.state, "attempt": int(run.attempt or 1),
         "startedAt": _run_iso(run.started_at),
         "finishedAt": _run_iso(run.finished_at), "durationSeconds": duration,
-        "error": run.error, "receipt": sanitize_schedule_model_payload(dict(run.receipt or {})),
+        "error": run.error, "receipt": receipt,
         "conversationId": dict(run.receipt or {}).get('conversationId', ''),
         "conversationTitle": dict(run.receipt or {}).get('conversationTitle', ''),
     }
@@ -652,7 +735,8 @@ def run_to_api(run) -> dict:
 
 async def list_runs(session: AsyncSession, schedule_id: str, *,
                     owner_client_id: str = "", owner_user_id: str | None = None,
-                    limit: int = 20, max_limit: int = 100) -> list[dict]:
+                    limit: int = 20, max_limit: int = 100, viewer_client_id: str = "") -> list[dict]:
+
     q = select(models.AiScheduleRun).where(
         models.AiScheduleRun.schedule_id == schedule_id)
     if owner_client_id:
@@ -663,7 +747,7 @@ async def list_runs(session: AsyncSession, schedule_id: str, *,
     rows = list((await session.execute(
         q.order_by(models.AiScheduleRun.started_at.desc()).limit(
             max(1, min(max_limit, int(limit or 20)))))).scalars().all())
-    return [run_to_api(item) for item in rows]
+    return [run_to_api(item, viewer_client_id) for item in rows]
 
 
 async def run_one(session: AsyncSession, s, who: str = "SoduWork（定时）",
@@ -686,11 +770,8 @@ async def run_one(session: AsyncSession, s, who: str = "SoduWork（定时）",
         return {"ok": False, "error": str(exc)[:300]}
 
     from . import schedule_conversations
-    # Mobile/Web schedules may target another personal desktop or an
-    # independent cloud Runner. Use the account-scoped cloud conversation path
-    # directly so the target does not depend on the creator device's inbox.
-    # The request id is deterministic per occurrence, so retrying resumes one
-    # handoff instead of dispatching twice.
+    from .schedule_execution import mobile_origin
+    # Mobile plans hand off to the selected Runner. Desktop plans use the target inbox.
     aid = str(s.assignee_id or '')
     if aid.startswith('runner:'):
         from . import cloud_conversations, runner_hub
@@ -719,9 +800,33 @@ async def run_one(session: AsyncSession, s, who: str = "SoduWork（定时）",
                 return {'ok': False, 'code': 'CLOUD_AUTOMATION_UNSUPPORTED_BINDING',
                         'error': '云端自动化当前只支持普通会话；个人插件和企业工作流请选择已授权的执行端'}
             cli = parts[2]
-            # Cloud handoff identifiers allow only letters, digits and hyphens.
             from .schedule_run_contracts import cloud_schedule_request_id
             request_id = cloud_schedule_request_id(s.id, schedule_run_id)
+            legacy_handoff = bool(runner.client_id and mobile_origin(client))
+            if runner.client_id and not legacy_handoff and not getattr(s, "target_desktop_id", ""):
+                # An old release may have committed a cloud handoff on this PC before
+                # committing its receipt. Recover it instead of dispatching a second chat.
+                from ..conversation_handoff_models import ConversationHandoff
+                from .conversation_handoffs import identity
+                legacy_handoff = bool(await session.scalar(select(ConversationHandoff.id).where(
+                    ConversationHandoff.id == identity(client.id, request_id))))
+            if runner.client_id and not legacy_handoff:
+                from .schedule_execution import desktop_target
+                try:
+                    target = await desktop_target(session, client, runner, cli,
+                        clean_required_capabilities(s.required_capabilities))
+                    target_repo = await resolve_repo(session, s, client=target)
+                    adapter = schedule_conversations.adapter_for(s, target)
+                    if not adapter:
+                        raise ValueError("目标电脑不支持所选的普通会话底座")
+                    result = await schedule_conversations.prepare(session, s, target, target_repo,
+                        schedule_run_id, adapter, {}, target={
+                            "targetClientId": target.id, "targetRunnerId": runner.id,
+                            "targetRunnerKind": "work-computer", "targetName": target.name or runner.host})
+                except (ValueError, HTTPException) as exc:
+                    return {"ok": False, "code": "AUTOMATION_TARGET_UNAVAILABLE",
+                            "error": str(getattr(exc, "detail", exc))[:300]}
+                return {**result, "onOtherDesktop": True, "targetName": target.name or runner.host}
             title = str(s.title or '自动化')
             instruction = title + '\n\n' + str(s.note or '')
             if repo:
@@ -731,7 +836,7 @@ async def run_one(session: AsyncSession, s, who: str = "SoduWork（定时）",
             instruction = instruction_prefix + format_trigger_time(s, run.started_at)
             from .schedule_instruction import for_run
             required = clean_required_capabilities(s.required_capabilities)
-            runner_kind = 'work-computer' if runner.client_id else 'cloud'
+            runner_kind = 'work-computer' if legacy_handoff else 'cloud'
             request = {
                 'sessionId': request_id, 'agentId': cli,
                 'model': str(getattr(s, 'model_name', '') or ''),
@@ -739,8 +844,11 @@ async def run_one(session: AsyncSession, s, who: str = "SoduWork（定时）",
                 'requiredSkills': required_skill_names(required),
                 'targetRunnerId': runner.id, 'targetRunnerKind': runner_kind,
             }
+            device_bound = bool(s.device_bound_runner and not legacy_handoff)
+            pinned_desktop = (s.target_desktop_id or runner.client_id) if legacy_handoff else ""
             try:
-                result = await cloud_conversations.create(session, client, request_id, request, [])
+                result = await cloud_conversations.create(session, client, request_id, request, [],
+                                                          device_bound=device_bound, pinned_desktop=pinned_desktop)
             except HTTPException as exc:
                 if exc.status_code != 409 or exc.detail != (
                         '此云端会话请求编号已用于另一条消息或附件，请使用原请求重试'):
@@ -750,7 +858,7 @@ async def run_one(session: AsyncSession, s, who: str = "SoduWork（定时）",
                 legacy_instruction = instruction_prefix + _utc(run.started_at).astimezone(schedule_zone(s)).isoformat()
                 result = await cloud_conversations.create(session, client, request_id, {
                     **request, 'text': legacy_instruction, 'userText': legacy_instruction,
-                }, [])
+                }, [], device_bound=device_bound, pinned_desktop=pinned_desktop)
             await session.refresh(run)
             receipt = dict(run.receipt or {})
             receipt.update({

@@ -48,6 +48,38 @@ test('creation lookup uses owned durable receipts and ignores deleted or unrelat
   assert.deepEqual(await f.store.findTaskCreation('task'),{ok:true,sessionId:''});
 });
 
+test('work cards use the logical size when reopening a form or looking up its task receipt', async t => {
+  const f = await fixture(t), made = await f.store.reserve({ title: 'Managed work card' });
+  const saved = await f.store.save(made.sessionId, card({ state: { phase: 'succeeded', receipt: { id: 'task' } } }));
+  assert.equal(saved.ok, true, saved.reason);
+  const target = f.module.location(f.app, made.sessionId), limit = f.module.MAX_STORE_BYTES;
+  const lstat = fsp.lstat;
+  t.mock.method(fsp, 'lstat', async (file, options) => {
+    const stat = await lstat(file, options);
+    if (file === target) stat.size = options?.bigint ? BigInt(limit + 1) : limit + 1;
+    return stat;
+  });
+  const reopened = await f.store.read(made.sessionId);
+  assert.equal(reopened.ok, true, reopened.reason);
+  assert.deepEqual(reopened.cards[0], saved.card);
+  assert.deepEqual(await f.store.findTaskCreation('task'), { ok: true, sessionId: made.sessionId });
+  f.changeIdentity(identity('account-b'));
+  assert.deepEqual(await f.store.findTaskCreation('task'), { ok: true, sessionId: '' });
+});
+
+test('a work card that disappears during lookup does not reopen as an empty form', async t => {
+  const f = await fixture(t), made = await f.store.reserve({ title: 'Changing work card' });
+  const saved = await f.store.save(made.sessionId, card());
+  assert.equal(saved.ok, true, saved.reason);
+  const target = f.module.location(f.app, made.sessionId), lstat = fsp.lstat;
+  t.mock.method(fsp, 'lstat', async (file, options) => {
+    const stat = await lstat(file, options);
+    if (file === target) await fsp.rename(target, target + '.moved');
+    return stat;
+  });
+  assert.equal((await f.store.read(made.sessionId)).ok, false);
+});
+
 test('draft selection restores the complete encoded local model reference', async t => {
   const f = await fixture(t);
   const modelName = require('../main/local-model-store.cjs').ref('p'.repeat(48), '模'.repeat(160));
@@ -233,7 +265,7 @@ test('work-card protection refreshes same-size owner changes using only the boun
     bytesRead = 0;
     assert.strictEqual(module.protection(app, id), first.summary, 'unchanged header bytes reuse the parsed summary');
     assert.ok(bytesRead <= 8192, 'even a cache check reads only the bounded header');
-    assert.equal(Buffer.byteLength(make('owner-b')), stat.size);
+    assert.equal(Buffer.byteLength(make('owner-b')), Buffer.byteLength(make('owner-a')));
     fs.writeFileSync(file, make('owner-b')); bytesRead = 0;
     const changed = module.protectionSnapshot(app, file);
     assert.equal(changed.summary.owner, 'owner-b'); assert.notEqual(changed.revision, first.revision);
@@ -261,6 +293,31 @@ test('legacy work-card protection hashes bounded contents beyond the header desp
     const changed = module.protectionSnapshot(app, file);
     assert.equal(changed.summary.hasRequirement, true); assert.notEqual(changed.revision, first.revision);
   } finally { fs.lstatSync = original; }
+});
+
+test('a legacy work card that disappears after the header read still restricts device history', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-work-cards-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const app = { getPath: () => root }, cards = require('../main/conversation/work-conversation-cards');
+  const metadata = require('../main/conversation/metadata-snapshot.cjs');
+  const access = require('../main/conversation/history-access');
+  const id = 'legacy-card', file = cards.location(app, id), viewer = identity('account-b');
+  const row = { id, nativeHistory: true, creator: { account: 'account-a', hub: viewer.hub } };
+  const visible = () => access.visibleOnDevice(app, [row], viewer);
+  fs.mkdirSync(path.dirname(file));
+  fs.writeFileSync(file, JSON.stringify({ version: 1, sessionId: id, owner: scope(identity()),
+    cards: [{ actionId: 'work.requirement.create' }] }));
+  assert.deepEqual(visible(), []);
+
+  const read = metadata.read;
+  t.mock.method(metadata, 'read', (root, target, options) => {
+    const result = read(root, target, options);
+    if (target === file && options?.prefix) fs.renameSync(file, file + '.moved');
+    return result;
+  });
+  assert.deepEqual(visible(), [], 'an incomplete protection read cannot expose the conversation');
+  assert.equal(fs.existsSync(file + '.moved'), true);
+  assert.deepEqual(visible(), [row], 'a later lookup can establish that the native chat has no card');
 });
 
 test('work-card protection snapshots reject mismatched filenames and outside paths', t => {
@@ -293,6 +350,7 @@ for (const actionId of ['work.automation.create', 'work.requirement.create']) {
     assert.ok(boundary > 0 && boundary < 8192);
     const header = JSON.parse(text.slice(0, boundary) + '}');
     assert.deepEqual(header.protection, { version: 1, owner: scope(f.current()),
+      ...(actionId === 'work.automation.create' ? { hasPrivateCards: true } : {}),
       hasRequirement: actionId === 'work.requirement.create' });
     assert.deepEqual(f.module.protection(f.app, made.sessionId), header.protection);
     const row = (await sessions.historyEntry(f.app, made.sessionId)).entry;
@@ -493,7 +551,7 @@ test('恢复身份末检等待期间已启动会话不能返回草稿执行选�
 });
 
 test('仅表单会话独立保存执行选择，跨实例恢复且不读取表单 seed', async t => {
-  const f = await fixture(t), selection = draftSelection();
+  const f = await fixture(t), selection = draftSelection({modelProviderId: 'provider-b'});
   const made = await f.store.reserve({ title: '保存执行选择', draftSelection: selection });
   assert.equal(made.ok, true, made.reason);
   assert.deepEqual(made.draftSelection, selection);
@@ -989,6 +1047,7 @@ test('较大附件及长正文保留完整字节，不受正则回溯或隐式�
 
 test('真实 IPC 只接受桌面主帧，创建后广播真实会话 presence', async t => {
   const f = await fixture(t), routes = new Map(), sent = [];
+  t.mock.method(require('../main/conversation/requirement-context'), 'cachedIdentity', f.current);
   f.module.install({ ...f.dependencies, ipcMain: { handle: (name, handler) => routes.set(name, handler) },
     BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: (...args) => sent.push(args) } }] } });
   const frame = {}, sender = { mainFrame: frame, isDestroyed: () => false,
@@ -1003,7 +1062,9 @@ test('真实 IPC 只接受桌面主帧，创建后广播真实会话 presence', 
   assert.equal(sent[0][1].presence.id, made.sessionId);
   assert.equal(sent[0][1].kind, 'work-conversation-created');
   assert.equal((await routes.get('pi-session-save-work-card')(event, made.sessionId, card())).ok, true);
-  assert.equal((await routes.get('pi-session-work-cards')(event, made.sessionId)).cards.length, 1);
+  const read = await routes.get('pi-session-work-cards')(event, made.sessionId);
+  assert.equal(read.ok, true, read.reason);
+  assert.equal(read.cards.length, 1);
   const writeSelection = routes.get('pi-session-save-work-draft-selection');
   assert.equal((await writeSelection({ sender, senderFrame: {} }, made.sessionId,
     { selection: draftSelection(), revision: 0 })).ok, false);
@@ -1108,4 +1169,29 @@ test('迟到失败不会删除被其他会话替换或已经出现消息的存�
     assert.equal((await f.store.reserve({ title: '不可删除另一个写入者' })).ok, false);
     assert.equal(fs.existsSync(f.planned().file), true);
   }
+});
+
+test('云端交接会话恢复为只读结果，本地未知会话仍报缺失错误', async t => {
+  const remoteId = 'cloud-sync-' + 'a'.repeat(40);
+  const f = await fixture(t, { cloudHistory: { isRemoteKnown: async id => id === remoteId } });
+  const restored = await f.store.read(remoteId);
+  assert.equal(restored.ok, true, restored.reason);
+  assert.equal(restored.sessionId, remoteId);
+  assert.deepEqual(restored.cards, []);
+  assert.equal(restored.workOnly, false);
+  assert.equal(restored.draftSelection, null);
+  assert.equal(restored.draftSelectionRevision, 0);
+  // A local id without a handoff record still reports the ordinary
+  // missing-conversation error, so the renderer keeps its blocked banner.
+  assert.equal((await f.store.read('chat-missing')).ok, false);
+});
+
+test('Hub-side branch conversations pass through the cloud directory as readonly results', async t => {
+  const branchId = 'cloud-9ecef1a8-8ac2-4694-9f5c-dcd2af560fcf';
+  const f = await fixture(t, { cloudHistory: { isRemoteKnown: async id => id === branchId } });
+  const restored = await f.store.read(branchId);
+  assert.equal(restored.ok, true, restored.reason);
+  assert.equal(restored.sessionId, branchId);
+  assert.deepEqual(restored.cards, []);
+  assert.equal(restored.workOnly, false);
 });

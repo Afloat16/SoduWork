@@ -6,6 +6,35 @@
     const current = Number(currentSize) || 80, grown = current + addedCount;
     return Math.max(current, Math.min(grown, current <= 400 ? 400 : 2000));
   }
+  function floorPlanStarter(snapshot, latestUser, outputs) {
+    const history = snapshot.history || {};
+    if (latestUser < 0 || history.messageEnd < history.totalMessages ||
+        snapshot.historyRecovery?.incomplete || snapshot.historyRecovery?.reasonCode) return false;
+    const messages = snapshot.messages;
+    const last = messages[messages.length - 1];
+    const savedLimit = last?.done === true && truncatedReasoning(last);
+    if (snapshot.status === 'idle') {
+      if (!snapshot.localReplica || !savedLimit) return false;
+    } else if (!['reasoning-limit', 'missing-answer', 'execution_incomplete'].includes(snapshot.completion?.incompleteReason) &&
+        !(snapshot.status === 'incomplete' && savedLimit)) return false;
+    const user = messages[latestUser];
+    if (!global.FloorPlanRequest?.forTurn(user.text || '', messages, latestUser)) return false;
+    const absolute = history.messageIndices?.[latestUser] ?? (history.messageStart || 0) + latestUser;
+    if (outputs.some(file => !file.deleted && (file.userMessageIndex === absolute ||
+        user.submissionId && (file.turnId === user.submissionId || file.publishedTurnId === user.submissionId)))) return false;
+    const journal = snapshot.fileChanges || snapshot.execution?.fileChanges;
+    if (journal?.userMessageIndex === absolute && journal.files?.some(file => file.after?.exists)) return false;
+    const blocks = messages.slice(latestUser + 1).flatMap(message => message.blocks || []);
+    return blocks.some(block => block.kind === 'thinking' && block.text?.trim()) &&
+      blocks.every(block => block.kind === 'thinking' || block.kind === 'text' && !block.text?.trim()) &&
+      !(snapshot.tools || []).some(tool => tool.after >= latestUser &&
+        !/^(?:ask_user|ask_user_question|AskUserQuestion|request_user_input)$/i.test(tool.name || ''));
+  }
+  function truncatedReasoning(row) {
+    return row?.role === 'assistant' && ['length', 'max_tokens'].includes(row.stopReason) &&
+        row.blocks?.some(block => block.kind === 'thinking') &&
+        row.blocks.every(block => block.kind === 'thinking' || block.kind === 'text' && !block.text?.trim());
+  }
   function create(ctx) {
   const uiText = value => global.SoduWorkI18n?.translateText?.(value) || value;
   const pluginBadges = global.ChatMessagePlugins?.create(ctx, () => { liveStreamShape = null; _render(); });
@@ -21,8 +50,9 @@
     for (const node of root.querySelectorAll('[' + attribute + ']')) { if (node.getAttribute(attribute) === String(value)) return node; }
     return null;
   });
-  let lastList = null, lastMessageCount = 0;
+  let lastList = null, lastMessageCount = 0, lastHistoryStart = 0;
   let outputScope = '';
+  let publicationIndex = null, publishedFiles = [];
   let liveStreamShape = null;
   let approvalMarkup = '';
   let streamMarkup = new WeakMap();
@@ -69,7 +99,7 @@
     _releaseScrollFollow();
     markdown.reset();
     global.ChatOutputLinks?.resetDecorateCache?.();
-    lastList = null; lastMessageCount = 0; liveStreamShape = null; thinkingRef = null; outputScope = '';
+    lastList = null; lastMessageCount = 0; liveStreamShape = null; thinkingRef = null; outputScope = ''; publicationIndex = null; publishedFiles = [];
     streamMarkup = new WeakMap();
     liveThinkingKeys.clear();
     acceptance.reset();
@@ -81,11 +111,16 @@
   const CARET = '<svg class="nthink-caret" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
   const THINK_ICON = '<svg class="nthink-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6a3 3 0 0 0-5.8-1A3.5 3.5 0 0 0 4 11a3.5 3.5 0 0 0 1.8 6.4A3.2 3.2 0 0 0 12 19V6Zm0 0a3 3 0 0 1 5.8-1A3.5 3.5 0 0 1 20 11a3.5 3.5 0 0 1-1.8 6.4A3.2 3.2 0 0 1 12 19"/><path d="M7 9c2 0 3 1 3 3m-4 3c0-1.5.7-2.4 2-2.8M17 9c-2 0-3 1-3 3m4 3c0-1.5-.7-2.4-2-2.8"/></svg>';
   const COPY_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><g class="ncopy-default"><rect x="8.5" y="7.5" width="10.5" height="12" rx="2"/><path d="M15.5 7.5V6A2.5 2.5 0 0 0 13 3.5H6A2.5 2.5 0 0 0 3.5 6v8A2.5 2.5 0 0 0 6 16.5h2.5"/></g><path class="ncopy-check" d="m5.5 12.5 3.2 3.2 9.8-10"/></svg>';
+  const BRANCH_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>';
   function _copyButton(text, className, afterBlock = -1) {
     return '<button type="button" class="' + (className || 'ntext-copy') +
       '" data-copy-message="' + ctx.esc(String(text || '')) +
       '"' + (afterBlock >= 0 ? ' data-copy-after-block="' + afterBlock + '"' : '') +
       ' title="复制内容" aria-label="复制内容">' + COPY_ICON + '</button>';
+  }
+  function _branchButton() {
+    return '<button type="button" class="nmessage-branch" data-branch-conversation' +
+      ' title="在新对话中创建分支" aria-label="在新对话中创建分支">' + BRANCH_ICON + '</button>';
   }
 
   // Use persisted event times only; opening an older transcript must not create a new time.
@@ -113,7 +148,9 @@
     const copy = String(text || '').trim() ? _copyButton(text, user ? 'nmessage-copy' : 'ntext-copy', afterBlock) : '';
     const speech = !user && message.done !== false && String(text || '').trim()
       ? global.SoduWorkReadAloud?.button(text, ctx._ref, messageIndex, ctx.esc) || '' : '';
-    return time || copy || speech ? '<div class="nmessage-footer">' + time + speech + copy + '</div>' : '';
+    const delivery = user && message.deliveryUnconfirmed ? '<span data-delivery-unconfirmed>' + ctx.esc(uiText('发送未确认')) + '</span>' : '';
+    const branch = !user && message.done !== false && ctx._snap?.execution?.canBranch ? _branchButton() : '';
+    return time || copy || speech || delivery || branch ? '<div class="nmessage-footer">' + delivery + time + speech + copy + branch + '</div>' : '';
   }
 
   // A provider message can end before a tool runs. Only the last substantive
@@ -139,7 +176,7 @@
     };
     messages.forEach((message, index) => {
       if (message.role === 'user') { finish(index, true); return; }
-      if (message.role !== 'assistant') return;
+      if (message.role !== 'assistant' || message.nativeStatusOnly) return;
       const blocks = (message.blocks || []).filter(block => block.kind === 'toolcall' || String(block.text || '').trim());
       const incomplete = message.done === false || message.errorMessage ||
         /^(tool_?use|tool_?calls?|error|aborted|cancelled|canceled|length|max_tokens)$/i.test(message.stopReason || '');
@@ -238,6 +275,10 @@
     return a.length === b.length && a.every((value, index) => value === b[index]);
   }
 
+  function assistantMarkup(html, streaming) {
+    return global.ChatOutputLinks?.presentDeliveryPaths?.(html, streaming) ?? html;
+  }
+
   function _patchLiveStream(list, snap, messages, tools) {
     if (!list || !snap || snap.status !== 'streaming' || !liveStreamShape) return false;
     const shape = _streamStructure(snap, messages, tools);
@@ -263,11 +304,23 @@
       const text = node && node.querySelectorAll('.ntext')[block.textIndex];
       if (!text) { valid = false; return; }
       const copy = node.querySelector('.nmessage-footer [data-copy-message]');
-      const html = _streamText(block.text);
+      const html = assistantMarkup(_streamText(block.text), true);
       if (streamMarkup.get(text) !== html) {
         const next = text.cloneNode(false);
         next.innerHTML = html;
+        const lines = html.includes('<p data-media-candidate=');
+        if ((ctx._outs?.length || lines) && global.ChatOutputLinks) {
+          const owner = node.cloneNode(false);
+          owner.appendChild(next);
+          if (lines) ChatOutputLinks.recoverMediaLines(owner, ctx._outs || [], ctx._ref, snap, text);
+          if (ctx._outs?.length) ChatOutputLinks.linkify(owner, ctx._outs, ctx._outAt || '', false, snap);
+        }
         _patchStreamNode(text, next);
+        if (lines && ctx._outs?.length && global.ChatOutputLinks) {
+          const options = { ref: ctx._ref, api: ctx._api() };
+          ChatOutputLinks.hydrateImages(text, ctx._outs, options);
+          ChatOutputLinks.hydrateVideos(text, ctx._outs, options);
+        }
         streamMarkup.set(text, html);
       }
       const copyText = (messages[block.index]?.blocks || []).filter(item => item.kind === 'text').map(item => item.text || '').join('\n\n');
@@ -309,31 +362,77 @@
     return true;
   }
 
-  function _blockHtml(mi, b, blockIndex) {
+  function historyOmission(message) {
+    return message.historyDisplayTruncated ? '<div class="nruntime-notice is-info">' +
+      ctx.esc(uiText('单条历史消息过大，请在原执行底座查看完整内容')) + '</div>' : '';
+  }
+
+  function userMessageHtml(message, goal = {}, deliveryUnconfirmed = false) {
+    const { text, attachments, plugins, sentAt } = message;
+    const footer = _messageFooter({ role: 'user', sentAt, deliveryUnconfirmed }, text);
+    const files = global.ConversationAttachments ? ConversationAttachments.messageHtml(attachments) : '';
+    const badges = pluginBadges?.html(plugins) || (plugins || []).map(item => '<span class="nmessage-plugin"><span class="nmessage-plugin-label">' + ctx.esc(item.name || item.key || 'Plugin') + '</span></span>').join('');
+    const tail = (badges ? '<div class="nmessage-plugins">' + badges + '</div>' : '') + files + historyOmission(message) + footer + _workflowSlot(message);
+    return global.WorkIntent && typeof WorkIntent.userMessage === 'function'
+      ? WorkIntent.userMessage(text, goal, tail)
+      : '<div class="nmsg user"><div class="nbubble"><span data-user-content>' + ctx.esc(text) + '</span>' +
+        '</div>' + tail + '</div>';
+  }
+
+  function installOnly(plugins, history) {
+    return (plugins === undefined ? history?.leadingInstallOnly : global.ChatNamedDeliverables?.packageAuthoring(plugins))
+      ? ' data-install-only="true"' : '';
+  }
+  // Older pages use the same reply presentation as the live transcript.
+  function _historyMessageHtml(snapshot, index, final, lastTool, turnPlugins) {
+    const message = snapshot.messages[index], owner = _messageOwner(index, snapshot);
+    if (message.role === 'user') return userMessageHtml(message, owner === '0' ? ctx._sessionOptions : {});
+    const blocks = message.blocks || [];
+    const text = blocks.slice(lastTool + 1).filter(block => block.kind === 'text').map(block => block.text).join('\n\n');
+    return '<div class="nmsg ai"' + installOnly(turnPlugins, snapshot.history) + ' data-chat-node="message:' + index + '" data-message-owner="' + owner +
+      '" data-delivery-current="false" data-delivery-final="' + final + '" data-output-task="' + ctx.esc(message.taskId || '') + '">' +
+      blocks.map((block, at) => _blockHtml(index, block, at, snapshot, true)).join('') + historyOmission(message) +
+      (final ? _messageFooter(message, text, lastTool, owner) : '') + _workflowSlot(message) + '</div>';
+  }
+  function _historyReviewCards(snap) {
+    return acceptance.timeline(ctx._collabEntries(), snap.messages, 0, snap, true);
+  }
+
+  function _blockHtml(mi, b, blockIndex, snapshot = ctx._snap, historicalPage = false) {
+    if (b.kind === 'status') return '<div class="nruntime-notice"><span aria-hidden="true"></span><p data-user-content>' +
+      ctx.esc(b.text) + '</p></div>';
     if (b.kind === 'thinking') {
       if (thinkingRef !== ctx._ref) { thinkingRef = ctx._ref; liveThinkingKeys.clear(); }
-      const k = mi + ':' + (b.index ?? blockIndex);
-      const messages = ctx._snap?.messages || [];
+      const k = (historicalPage ? 'history-' + _messageOwner(mi, snapshot) : mi) + ':' + (b.index ?? blockIndex);
+      const messages = snapshot?.messages || [];
       const message = messages[mi];
-      const active = ctx._snap?.status === 'streaming' && mi === messages.length - 1 &&
+      const previous = messages[mi - 1], indices = snapshot?.history?.messageIndices;
+      const followsLimit = blockIndex === 0 && (!indices || indices[mi] === indices[mi - 1] + 1) &&
+        truncatedReasoning(previous) && previous.sourceAgent?.agentId === message?.sourceAgent?.agentId &&
+        previous.sourceAgent?.runId === message?.sourceAgent?.runId;
+      const limit = b.reasoningPhase === 'limit' || truncatedReasoning(message) &&
+        blockIndex === message.blocks.findLastIndex(block => block.kind === 'thinking');
+      const label = b.reasoningPhase === 'recovery' || !b.reasoningPhase && followsLimit
+        ? '续接答复' : limit ? '思考已达到输出上限' : '深度思考';
+      const active = !historicalPage && snapshot?.status === 'streaming' && mi === messages.length - 1 &&
         !message?.done && !b.done && blockIndex === (message?.blocks || []).length - 1;
       if (active) liveThinkingKeys.add(k);
       else if (liveThinkingKeys.delete(k)) { ctx._openThink.delete(k); ctx._closedThink?.delete(k); }
       const open = ctx._openThink.has(k) || (active && !ctx._closedThink?.has(k));
       return '<div class="nthink' + (open ? ' open' : '') + (active ? ' is-live' : '') + '">' +
         '<button type="button" class="nthink-head" data-think="' + k + '" aria-expanded="' + open + '">' + THINK_ICON +
-          '<span>深度思考</span>' + CARET + '</button>' +
+          '<span>' + ctx.esc(uiText(label)) + '</span>' + CARET + '</button>' +
         '<div class="nthink-body" data-thinking-body="' + k + '" data-user-content>' + ctx.esc(b.text) + '</div></div>';
     }
     if (b.kind === 'text') {
-      if (acceptance.supersededText(mi, blockIndex)) return '';
+      if (acceptance.supersededText(mi, blockIndex, snapshot)) return '';
       // Stream Markdown at a bounded rate without discarding earlier content;
       // settled blocks use the ordinary sanitized Markdown cache.
-      const streaming = ctx._snap && ctx._snap.status === 'streaming' &&
+      const streaming = !historicalPage && snapshot?.status === 'streaming' &&
         ctx._liveTextKey === mi + ':' + blockIndex;
       const content = streaming ? _streamText(b.text) :
-        (acceptance.html(b.text, _messageOwner(mi, ctx._snap) + ':' + blockIndex, mi) || rich(b.text));
-      return '<div class="ntext" data-block="' + blockIndex + '">' + content + '</div>';
+        (acceptance.html(b.text, _messageOwner(mi, snapshot) + ':' + blockIndex, mi, snapshot, historicalPage) || rich(b.text));
+      return '<div class="ntext" data-block="' + blockIndex + '">' + assistantMarkup(content, streaming) + '</div>';
     }
     return '';        // Tool cards already represent toolcall blocks; do not render them twice.
   }
@@ -413,9 +512,36 @@
       '<div class="ntool-body">' + (hydrate ? _toolBody(t) : '') + '</div></div>';
   }
 
+  function pendingUserText(snapshot) {
+    const recovery = snapshot?.historyRecovery;
+    return snapshot?.localReplica === true && snapshot.execution?.canContinueOnDevice === true &&
+      recovery?.reasonCode === 'HISTORY_UNDISPATCHED_USER_TAIL' && typeof recovery.pendingUserText === 'string'
+      ? recovery.pendingUserText : '';
+  }
+
   function _render() {
     const el = ctx._mount();
     if (!el) return;
+    const draft = ctx._composerRework?.();
+    let reworkMode = el.querySelector('[data-chat-rework]');
+    if (draft && !reworkMode) {
+      el.querySelector('.nbox')?.insertAdjacentHTML('afterbegin',
+        '<div class="nchat-rework-mode" data-chat-rework hidden>' +
+        '<span>返修草稿</span><span data-chat-rework-title></span>' +
+        '<button type="button" data-close-chat-rework>退出返修</button></div>');
+      reworkMode = el.querySelector('[data-chat-rework]');
+    }
+    if (reworkMode) {
+      reworkMode.hidden = !draft;
+      const title = reworkMode.querySelector('[data-chat-rework-title]');
+      if (title) title.textContent = draft ? ctx._collabTasks?.get(draft.taskId)?.task?.title || '' : '';
+    }
+    const input = el.querySelector('#nchatInput');
+    const viewOnly = ctx._snap?.localReplica === true && ctx._snap.execution?.canContinueOnDevice !== true;
+    if (input && input.disabled !== viewOnly) {
+      input.disabled = viewOnly;
+      input.placeholder = viewOnly ? '这条历史当前仅可查看' : '接着说…';
+    }
     global.ChatCloudHandoff?.sync(el, ctx._snap);
     global.AccessControls?.sync(el, ctx._ref, ctx._snap, ctx.esc, button =>
       ctx._answerUi('permission', button.dataset.uiValue, button));
@@ -452,12 +578,14 @@
     const allMessages = Array.isArray(ctx._snap.messages) ? ctx._snap.messages : [];
     // Keep the reader's older page mounted while new messages arrive below it.
     // Never shrink an explicitly widened window; cap automatic growth only.
-    if (lastList === list && !stick && allMessages.length > lastMessageCount) {
+    const historyStart = Number(ctx._snap.history?.messageStart) || 0;
+    if (lastList === list && !stick && historyStart >= lastHistoryStart && allMessages.length > lastMessageCount) {
       ctx._messageWindowSize = growMessageWindow(ctx._messageWindowSize, allMessages.length - lastMessageCount);
     }
-    lastList = list; lastMessageCount = allMessages.length;
+    lastList = list; lastMessageCount = allMessages.length; lastHistoryStart = historyStart;
     const windowSize = Math.max(80, Number(ctx._messageWindowSize) || 80);
     const messageStart = Math.max(0, allMessages.length - windowSize);
+    ctx._alignEarlier?.(ctx._snap, ctx._snap.history?.messageIndices?.[messageStart] ?? historyStart + messageStart);
     const visibleMessages = allMessages.slice(messageStart).map((message, offset) => ({
       message, index: messageStart + offset,
     }));
@@ -497,9 +625,19 @@
         ctx._liveTextKey = index + ':' + blockIndex;
       }
     }
-    const toolStart = Math.max(0, allTools.length - windowSize * 2);
-    const visibleTools = allTools.filter((tool, index) => index >= toolStart || tool.state === 'running');
+    // A single visible message may own hundreds of receipts. Keep it intact
+    // when paging and retain active operations that started on an older page.
+    const visibleTools = messageStart ? allTools.filter(tool =>
+      (Number(tool.after) || 0) >= messageStart || tool.state === 'running') : allTools;
     ctx._renderQueue(el);
+    // _pullOuts replaces the array only when the authorized index changes.
+    // Ordinary structural updates and token paints need no extra DOM scan.
+    const hadPublications = publishedFiles.length > 0;
+    if (publicationIndex !== ctx._outs) {
+      publicationIndex = ctx._outs;
+      publishedFiles = (publicationIndex || []).filter(file => file.taskId && file.publishedTurnId);
+      liveStreamShape = null; // New local files also need live links and a refreshed workbench.
+    }
     // One index per frame, rather than rescanning the transcript DOM for every
     // work card. Missing slots still force the full structural renderer.
     const mountedCardIds = workCards.length
@@ -516,12 +654,10 @@
     }
     streamMarkup = new WeakMap(); // The full renderer may replace cached node contents.
     const history = ctx._snap.history || {};
-    if (messageStart > 0 || toolStart > 0 || history.truncated) {
-      const olderCount = Number(history.messageStart || messageStart || 0);
-      const hint = olderCount > 0 ? olderCount + ' 条更早消息' : '更多历史记录';
-      parts.push('<div data-chat-node="history-older" class="nchat-history-older">' +
-        '<button type="button" data-load-older>加载更早记录（' + hint + '）</button></div>');
+    if (messageStart > 0 || history.truncated) {
+      parts.push('<span hidden data-chat-node="history-older" data-load-older></span>');
     }
+    if (history.toolPageBefore && global.ChatToolDetails) parts.push(global.ChatToolDetails.earlierButton(ctx._snap));
     const goalMode = ctx._sessionOptions.intent === 'goal' || ctx._sessionOptions.mode === 'goal';
     const snapshotTools = (ctx._snap && ctx._snap.tools) || [];
     _syncComputerGlow(snapshotTools.some((tool) => tool && tool.state === 'running' && _computerTool(tool)));
@@ -591,18 +727,11 @@
     let firstUser = !allMessages.slice(0, messageStart).some(m => m.role === 'user');
     const keyed = (html, key, index) => String(html).replace('<div class="nmsg',
       '<div data-chat-node="' + ctx.esc(key) + '"' + (index === undefined ? '' : ' data-message-owner="' + _messageOwner(index) + '"') + ' class="nmsg');
-    const userHtml = (text, attachments, plugins, key, sentAt, message, index) => {
+    const userHtml = (message, key, index, deliveryUnconfirmed = false) => {
       const goal = firstUser && (ctx._sessionOptions.intent === 'goal' || ctx._sessionOptions.mode === 'goal')
         ? ctx._sessionOptions : {};
       firstUser = false;
-      const footer = _messageFooter({ role: 'user', sentAt }, text);
-      const files = global.ConversationAttachments ? ConversationAttachments.messageHtml(attachments) : '';
-      const badges = pluginBadges?.html(plugins) || (plugins || []).map(item => '<span class="nmessage-plugin"><span class="nmessage-plugin-label">' + ctx.esc(item.name || item.key || 'Plugin') + '</span></span>').join('');
-      const tail = (badges ? '<div class="nmessage-plugins">' + badges + '</div>' : '') + files + footer + _workflowSlot(message);
-      const html = global.WorkIntent && typeof WorkIntent.userMessage === 'function'
-        ? WorkIntent.userMessage(text, goal, tail)
-        : '<div class="nmsg user"><div class="nbubble"><span data-user-content>' + ctx.esc(text) + '</span>' +
-          '</div>' + tail + '</div>';
+      const html = userMessageHtml(message, goal, deliveryUnconfirmed);
       return keyed(html, key, index);
     };
 
@@ -649,6 +778,13 @@
       rows.push(tool); toolsByMessage.set(after, rows);
     });
     const latestUser = allMessages.findLastIndex(message => message.role === 'user');
+    const atHistoryEnd = !(history.messageEnd < history.totalMessages);
+    const pendingHistoryText = atHistoryEnd ? pendingUserText(ctx._snap) : '';
+    const preflight = ctx._sendPreflight;
+    const historyMessage = preflight?.historyMessage && preflight.view === ctx._viewEpoch &&
+      preflight.scope === ctx._draftScopeEpoch && preflight.owner === ctx._draftOwnerScope() ? preflight.historyMessage : null;
+    const unconfirmedTailInMessages = atHistoryEnd && ctx._snap.localReplica === true &&
+      ctx._snap.historyRecovery?.reasonCode === 'HISTORY_UNCONFIRMED_USER_TAIL';
     const turnMetrics = () => ctx._turnMetricsHtml?.(busy) || '';
     /* A freshly sent goal can be acknowledged by a tool event before the
        native snapshot persists its user message.  Render the optimistic
@@ -656,13 +792,13 @@
     let pendingRendered = false;
     const appendPending = () => {
       if (!ctx._pending || pendingRendered) return;
-      parts.push(userHtml(ctx._pending, ctx._pendingAttachmentNames, ctx._pendingPlugins,
-        'message:pending', ctx._pendingSentAt));
+      parts.push(userHtml({ text: ctx._pending, attachments: ctx._pendingAttachmentNames,
+        plugins: ctx._pendingPlugins, sentAt: ctx._pendingSentAt }, 'message:pending'));
       parts.push(turnMetrics());
       pendingRendered = true;
     };
     if (!allMessages.length) appendWorkCards(0);
-    if (ctx._pending && allMessages.length === 0 && !approvalCards.length) appendPending();
+    if (ctx._pending && allMessages.length === 0 && !approvalCards.length && !pendingHistoryText) appendPending();
     // One identity stack per user turn, including tool-only participants.
     const crewOf = global.ChatCrew || null;
     const turnCrews = crewOf?.turnsOf(allMessages, allTools, st === 'streaming');
@@ -683,7 +819,7 @@
       },
     });
     const pluginsByReply = new Map();
-    let turnPlugins = [];
+    let turnPlugins;
     allMessages.forEach((message, index) => {
       if (message.role === 'user') turnPlugins = message.plugins || [];
       else pluginsByReply.set(index, turnPlugins);
@@ -707,22 +843,27 @@
     if (priorTools.length) agents?.breakRun();
     if (!ctx._pending && latestUser < messageStart && latestUser >= 0 && !summaryTurns.has(messageStart)) parts.push(turnMetrics());
     visibleMessages.forEach(({ message: m, index: mi }) => {
+      if (ctx._snap?.localReplica && m.historyTranscriptBoundary) {
+        parts.push('<div class="nruntime-notice is-info" data-chat-node="history-source:' + mi + '">' +
+          ctx.esc(uiText('以下是本机保存的对话，与上方执行记录存在差异')) + '</div>');
+      }
       appendWorkCards(mi);
       if (m.role === 'user') {
         agents?.breakRun?.();   // turn boundary: next turn's same-run messages repaint the crew head; tool-group dedup resets too
         agents?.before(parts, null, 'message:' + mi);
-        parts.push(userHtml(m.text, m.attachments, m.plugins, 'message:' + mi, m.sentAt, m, mi));
+        parts.push(userHtml(m, 'message:' + mi, mi,
+          unconfirmedTailInMessages && mi === allMessages.length - 1));
         appendSummary(mi);
         if (!ctx._pending && mi === latestUser && !summaryTurns.has(mi)) parts.push(turnMetrics());
       } else {
         appendSummary(mi);
-        const inner = (m.blocks || []).map((b, blockIndex) => _blockHtml(mi, b, blockIndex)).join('');
+        const inner = (m.blocks || []).map((b, blockIndex) => _blockHtml(mi, b, blockIndex)).join('') + historyOmission(m);
         const lastTool = summaryTurns.get(mi)?.lastToolBlock ?? -1;
         const reply = (m.blocks || []).filter((block, index) => block.kind === 'text' &&
           (!finalReplies.has(mi) || index > lastTool)).map(block => block.text || '').join('\n\n');
         const footer = finalReplies.has(mi) && reply.trim() ? _messageFooter(m, reply, lastTool, _messageOwner(mi)) : '';
         if (inner) agents?.before(parts, m.sourceAgent, 'message:' + mi, true);
-        if (inner) parts.push('<div class="nmsg ai" data-streaming="' + (st === 'streaming' && ctx._liveTextKey.startsWith(mi + ':')) + '" data-delivery-final="' + finalReplies.has(mi) + '" data-delivery-current="' + (mi > latestUser && !ctx._pending) + '" data-output-task="' + ctx.esc(m.taskId || '') + '" data-message-owner="' + _messageOwner(mi) + '" data-chat-node="message:' + mi + '">' + inner + footer + _workflowSlot(m) + '</div>');
+        if (inner) parts.push('<div class="nmsg ai"' + installOnly(pluginsByReply.get(mi), ctx._snap?.history) + ' data-streaming="' + (st === 'streaming' && ctx._liveTextKey.startsWith(mi + ':')) + '" data-delivery-final="' + finalReplies.has(mi) + '" data-delivery-current="' + (mi > latestUser && !ctx._pending) + '" data-output-task="' + ctx.esc(m.taskId || '') + '" data-message-owner="' + _messageOwner(mi) + '" data-chat-node="message:' + mi + '">' + inner + footer + _workflowSlot(m) + '</div>');
       }
       /* Tools may anchor to the previous visible user after internal review messages are hidden; preserve their chronological placement. */
       const mine = toolsByMessage.get(mi) || [];
@@ -775,6 +916,11 @@
           '<button type="button" data-chat-workflow-retry="' + ctx.esc(entry.taskId) + '">重试本步骤</button>' +
           '<button type="button" data-task-receipt="' + ctx.esc(entry.taskId) + '">查看详情</button></div></section>' : '') + '</div>');
     });
+    // An unsent historical tail belongs in the transcript UI only. The native
+    // snapshot remains authoritative for summaries, tools and the next send.
+    if (pendingHistoryText && pendingHistoryText !== ctx._pending && pendingHistoryText !== historyMessage?.text) {
+      parts.push(userHtml({ text: pendingHistoryText }, 'history-unconfirmed-user', undefined, true));
+    }
     const runtimeNotices = (Array.isArray(ctx._snap.notices) ? ctx._snap.notices : [])
       .filter((item) => item && String(item.message || '').trim());
     const latestNotice = runtimeNotices[runtimeNotices.length - 1];
@@ -796,6 +942,8 @@
     }
     if (ctx._pending && !pendingRendered) {
       appendPending();
+    } else if (!ctx._pending && historyMessage) {
+      parts.push(userHtml(historyMessage, 'message:preflight'));
     } else if (latestUser < 0 && allMessages.length && !summaryTurns.has(allMessages.length - 1)) parts.splice(parts[0]?.includes('nchat-agent-source') ? 1 : 0, 0, turnMetrics());
 
     if (global.WorkIntent) WorkIntent.showGoal(el, ctx._sessionOptions, 'nchat', {
@@ -833,14 +981,24 @@
       (!quotaBlocked && (runtimeFailed || budgetStopped) ? ' show' : '') + '">' +
       '<span class="nbad-copy" translate="no" data-runtime-notice="' + ctx.esc(runtimeNotice || '') + '">' +
       ctx.esc((global.ChatStatus?.notice || uiText)(runtimeNotice)) + '</span>' +
-      (sessionOpenFailure ?
-        '<button type="button" data-session-retry>' + uiText('重新打开会话') + '</button>' :
+      (sessionOpenFailure && ctx._snap.sessionOpenCode === 'HISTORY_TOO_LARGE' ?
+        '<button type="button" data-new-chat-from-history>' + uiText('新建对话') + '</button>' : sessionOpenFailure ?
+        '<button type="button" data-session-retry>' + uiText(ctx._snap?.sessionOpenCode === 'WORKSPACE_RELOCATION_REQUIRED' ? '重新定位工作目录' : '重新打开会话') + '</button>' :
        execution.modelRecovery && execution.modelRecovery.available && ctx._ref ?
         '<button type="button" data-model-retry="' + ctx.esc(execution.modelRecovery.id) + '">' + uiText(execution.modelRecovery.mode === 'text-summary' ? '切换模型并总结已有结果' : '恢复这一轮') + '</button>' :
         ctx._retryDraft && ctx._pluginAuthorization?.missing?.length
           ? '<button type="button" data-plugin-new-session>' + uiText('新建会话并继续') + '</button>'
           : ctx._retryDraft && !pluginAuthorizationBlocked
             ? '<button type="button" data-plugin-retry>' + uiText('恢复这一轮') + '</button>' : '') + '</div>');
+    if (!busy && !paused && !budgetStopped && !quotaBlocked && !sessionOpenFailure && !pluginAuthorizationBlocked &&
+        !ctx._pending && !ctx._snap.pendingUi && !ctx._snap.pendingPermissions?.length &&
+        ((failed && ['incomplete', 'unreachable'].includes(st)) || (st === 'idle' && ctx._snap.localReplica)) &&
+        floorPlanStarter(ctx._snap, latestUser, ctx._outs || [])) {
+      parts.push('<div class="nplan-starter" data-chat-node="local-floor-plan">' +
+        '<span>' + ctx.esc(uiText('SoduWork 内置住宅示例')) + '</span>' +
+        '<a href="assets/templates/residential-floor-plan.html" download="residential-floor-plan.html">' +
+        ctx.esc(uiText('下载可编辑户型草图')) + '</a></div>');
+    }
     if (!busy && failed) {
       const selected = ctx._retryDraft?.plugins?.length ? ctx._retryDraft.plugins :
         allMessages[latestUser]?.plugins?.length ? allMessages[latestUser].plugins : ctx._snap.activePlugins || [];
@@ -863,11 +1021,15 @@
         node.classList.contains('open'), node.classList.contains('is-live')]);
     parts.splice(parts[0]?.includes('nchat-history-older') ? 1 : 0, 0,
       '<div class="nworkflow-history-slot" data-chat-node="workflow-history" data-workflow-ref="' + ctx.esc(ctx._ref) + '"></div>');
+    const historyIndexLoading = ctx._snap.localReplica === true && ctx._outAt === '' && typeof ctx._api?.()?.outputs === 'function';
+    if (historyIndexLoading && ctx._snap.hasArchivedOutputs)
+      parts.push('<div class="nhistory-outputs-loading" data-chat-node="history-outputs-loading" role="status">' + uiText('正在读取成果…') + '</div>');
     const rawMessageHtml = parts.join('');
     /* Structural stream updates retain preceding final cards. Token-only
        updates still use _patchLiveStream above; current files are decorated
        only after the whole turn has settled. */
-    const deliverySnapshot = { ...ctx._snap, deliveryPending: Boolean(ctx._pending || ctx._snap?.deliveryPending) };
+    const deliverySnapshot = { ...ctx._snap, deliveryPending: Boolean(ctx._pending || ctx._snap?.deliveryPending),
+      historyImagesLoading: historyIndexLoading };
     const settledNow = !global.ChatDeliveries || global.ChatDeliveries.isSettled(deliverySnapshot);
     const restoreReading = _preserveReadingPosition(scroll, list);
     const finishThinkingFold = global.ChatThinkingCollapse?.capture(list, scroll, String(ctx._ref || '') + '|' + nextOutputScope);
@@ -875,11 +1037,23 @@
     const messageHtml = global.ChatOutputLinks && (ctx._snap.status !== 'streaming' || global.ChatDeliveries)
       ? ChatOutputLinks.decorate(rawMessageHtml, ctx._outs, ctx._ref, deliverySnapshot, outputScope === nextOutputScope ? list : null) : rawMessageHtml;
     outputScope = nextOutputScope;
-    if (global.ChatTools && ChatTools.patchList) ChatTools.patchList(list, messageHtml, { preserveDeco: Boolean(carriedCards) });
+    const quotedMediaHint = !settledNow && messageHtml.includes('代码围栏内写');
+    const archivedImages = !settledNow && ctx._outs?.some(file => file.versionId && global.ChatOutputLinks?.isImage(file));
+    if (global.ChatTools && ChatTools.patchList) ChatTools.patchList(list, messageHtml, {
+      preserveDeco: Boolean(carriedCards),
+      // Resolve earlier inline declarations before diffing so their decoded
+      // pixels survive a later running or incomplete turn.
+      prepareFragment: !settledNow && (archivedImages || quotedMediaHint || /data-(?:local-media-declaration|media-candidate|output-image-ref)/.test(messageHtml))
+        ? fragment => global.ChatOutputLinks?.restorePreviousImages(fragment, ctx._outs, ctx._ref, deliverySnapshot, quotedMediaHint) : undefined,
+    });
     else list.innerHTML = messageHtml;
     modelFailure?.bind(list);
     ctx._workCards?.paint?.();
     if (carriedCards && global.ChatDecorateCarry) ChatDecorateCarry.reconcile(list, ctx._outs, carriedCards, deliverySnapshot);
+    if (!settledNow) global.ChatOutputLinks?.failedPluginDrafts?.(list, ctx._outs, ctx._ref, deliverySnapshot);
+    if (!settledNow && !deliverySnapshot.cloudHandoff?.taskId && (publishedFiles.length || hadPublications)) {
+      global.LibraryTransfer?.decorateOutputs(list, publishedFiles, ctx._ref, deliverySnapshot, publicationIndex || []);
+    }
     finishThinkingFold?.();
     turnSummary?.apply(list);
     restoreReading();
@@ -933,7 +1107,7 @@
     }
     global.ChatDeliveries?.hydrate(list, { ref: ctx._ref, api: ctx._api(), snapshot: ctx._snap });
     if (global.ChatTools && typeof ChatTools.linkifyOutputs === 'function') {
-      ChatTools.linkifyOutputs(list, ctx._outs, String(ctx._ref || '') + '\u0000' + (ctx._outAt || ''));
+      ChatTools.linkifyOutputs(list, ctx._outs, String(ctx._ref || '') + '\u0000' + (ctx._outAt || ''), ctx._snap);
     }
     global.PluginDebugCard?.reconcile?.({ ref: ctx._ref, snapshot: ctx._snap, list });
     ctx._renderTaskStartPrompt();
@@ -943,7 +1117,7 @@
     else _updateScrollButton(scrollState);
 
     ChatTools.paintSendButton(el, busy, ctx._messageAttachments, ctx._stopState,
-      ['streaming', 'queued'].includes(st) || execution.running === true || qualityBusy, ctx._sendState);
+      ['streaming', 'queued'].includes(st) || execution.running === true || execution.waitingForStart === true || qualityBusy, ctx._sendState);
 
     if (ctx._snap.modelSelection) ctx._model = ctx._snap.modelSelection.activeModel;
     if (ctx._composerControls) ctx._composerControls.render();
@@ -989,7 +1163,7 @@
     return '<div class="nask-ui show"><b>' + title + '</b>' + (msg ? '<i>' + msg + '</i>' : '') +
       '<div class="nask-btns">' + btns + '</div></div>';
   }
-    return { reset, _messageFooter, _finalReplyIndexes, rich, _richPlain, CARET, _ensureHlCss, _inject, _blockHtml, _MCP_SAY, _friendlyTool, _toolHtml, _render, _ctxText, _tokenText, _ctxHtml, _uiHtml };
+    return { reset, _messageFooter, _historyMessageHtml, _historyReviewCards, _finalReplyIndexes, rich, _richPlain, CARET, _ensureHlCss, _inject, _blockHtml, _MCP_SAY, _friendlyTool, _toolHtml, _render, _ctxText, _tokenText, _ctxHtml, _uiHtml };
   }
   global.ChatMessageRenderer = { create, _growMessageWindow: growMessageWindow };
 })(window);

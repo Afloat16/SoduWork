@@ -16,9 +16,11 @@
   }
   function describe(status = {}) {
     const state = String(status.state || 'idle');
+    const macDmg = status.macDmg === true;
     const terminal = ['failed', 'manual', 'deferred', 'installed', 'current', 'development', 'idle'];
     const phase = terminal.includes(state) ? state : String(status.phase ||
       ({ available: 'downloading', downloaded: 'ready' }[state] || state));
+    const quittingForDmg = macDmg && ['installing', 'restarting'].includes(phase);
     const active = ['checking', 'downloading', 'verifying', 'preparing', 'installing', 'restarting'].includes(phase);
     const rawProgress = Object.hasOwn(status, 'phaseProgress') ? status.phaseProgress
       : phase === 'downloading' ? status.progress : null;
@@ -31,6 +33,8 @@
       ? bytes(Math.min(Number(status.receivedBytes) || 0, status.totalBytes)) + ' / ' + bytes(status.totalBytes) : '';
     let detail = phase === 'downloading' ? '正在后台下载，你可以继续工作。'
       : phase === 'verifying' ? '正在确认安装包完整，校验后才会安装。'
+      : macDmg && (phase === 'ready' || quittingForDmg)
+        ? '退出后，安装包会在 Finder 中打开。将 SoduWork 拖到“应用程序”，选择“替换”，再从“应用程序”打开。'
       : phase === 'ready' ? '重启后即可使用新版本。'
       : phase === 'waiting' ? (count ? count + ' 项工作尚未结束。' : '正在确认当前工作已结束。') + '结束后自动继续，不会中断任务。'
       : phase === 'preparing' ? '正在准备安全安装，请稍候。'
@@ -45,14 +49,18 @@
     if (status.actionMessage) detail += ' ' + status.actionMessage;
     const stage = phase === 'downloading' || phase === 'checking' ? 0
       : phase === 'verifying' ? 1 : phase === 'installed' ? 3 : 2;
+    const readyStep = macDmg ? '待打开安装包' : '待重启';
     const steps = ['ready', 'waiting', 'installed'].includes(phase)
-      ? ['下载完成', '校验通过', phase === 'ready' ? '待重启' : phase === 'waiting' ? '安装前等待' : '安装完成']
+      ? ['下载完成', '校验通过', phase === 'ready' ? readyStep
+        : phase === 'waiting' ? '安装前等待' : '安装完成']
       : ['下载', '校验', '安装'];
     return { state, phase, percent, metrics, amount, target, active, stage, steps, currentStage: active ? stage : -1, detail,
-      title: phases[phase] || ({ current: '当前版本已就绪', idle: '客户端更新', development: '开发模式' }[phase] || '客户端更新'),
+      title: quittingForDmg ? '正在退出 SoduWork' : phases[phase] ||
+        ({ current: '当前版本已就绪', idle: '客户端更新', development: '开发模式' }[phase] || '客户端更新'),
       visible: !['idle', 'current', 'development'].includes(phase) && (phase !== 'checking' || status.interactive === true) &&
         !(phase === 'failed' && status.interactive !== true && !target),
       installable: ['ready', 'deferred'].includes(phase) && Boolean(target),
+      installAction: macDmg ? '退出并打开安装包' : '',
       progressVisible: !['idle', 'current', 'development', 'manual', 'failed', 'deferred'].includes(phase),
     };
   }
@@ -165,7 +173,7 @@
     const action = notice.querySelector('[data-update-action]');
     action.hidden = !(view.installable || ['failed', 'manual', 'waiting'].includes(view.phase));
     action.disabled = pending && view.phase !== 'waiting';
-    action.textContent = translate(pending && view.phase !== 'waiting' ? '正在准备…' : view.installable ? '重启并更新'
+    action.textContent = translate(pending && view.phase !== 'waiting' ? '正在准备…' : view.installable ? (view.installAction || '重启并更新')
       : view.phase === 'waiting' ? '查看等待中的工作' : '重新检查');
   }
   function paintBadge(view) {

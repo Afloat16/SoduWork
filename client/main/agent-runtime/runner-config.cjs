@@ -7,7 +7,7 @@ const capabilityContract = require('../model-capability-contract.cjs');
 
 // Ordinary turns and workflow nodes use the same managed-model contract,
 // including when a running node receives a renewed model ticket.
-function create(model, adapterId, capabilityIds) {
+function create(model, adapterId, capabilityIds, toolsRequired = false) {
   const cfg = { local_cli: String(adapterId || 'codex-harness') };
   if (adapterId === 'codex') cfg.codex_model = String(model && model.id || '');
   const requiredCapabilities = Array.from(new Set((Array.isArray(capabilityIds)
@@ -15,7 +15,7 @@ function create(model, adapterId, capabilityIds) {
   if (requiredCapabilities.length) cfg.requiredCapabilities = requiredCapabilities;
   capabilityContract.assertRequired(model, [
     ...(adapterId === 'pi' ? ['streaming'] : []),
-    ...(requiredCapabilities.length ? ['toolCalling'] : []),
+    ...(toolsRequired || requiredCapabilities.length ? ['toolCalling'] : []),
   ]);
   // Local providers may intentionally have no API key (for example an
   // Ollama-compatible endpoint). Keep the opaque local reference out of the
@@ -30,9 +30,10 @@ function create(model, adapterId, capabilityIds) {
     cfg.llm = {
       base: String(model.baseUrl), key: String(model.key || ''), model: wireModel,
       ...(model.localOnly ? { localOnly: true, authMode: model.authMode || 'api-key' } : {}),
+      ...(!model.localOnly && model.quotaProvider ? { quotaProvider: model.quotaProvider } : {}),
+      ...(!model.localOnly && model.selectionName ? { selectionName: model.selectionName } : {}),
       ...(model.quotaVersion === 2 && model.quotaUsageToken && !model.localOnly ? {
         quotaVersion: 2, quotaUsageToken: model.quotaUsageToken,
-        quotaProvider: model.quotaProvider || '',
       } : {}),
       maxOutputTokens: modelSelection.outputLimit(model),
       ...(['none', 'always', 'controllable'].includes(model.thinkingMode)
@@ -58,4 +59,16 @@ function create(model, adapterId, capabilityIds) {
   return cfg;
 }
 
-module.exports = { create };
+function createForConversation(model, adapterId, capabilityIds, toolsRequired = false) {
+  // Available desktop integrations place no tool requirement on ordinary text.
+  const textOnly = model?.capabilityProfile?.toolCalling?.state === 'unsupported';
+  const config = create(model, adapterId, textOnly ? [] : capabilityIds, toolsRequired);
+  if (config.llm?.localOnly) {
+    // The child can attribute receipts without receiving a selectable vault ID.
+    const key = require('./local-usage.cjs').usageModelKey(model.modelRef || model.id);
+    if (key) config.llm.usageModelKey = key;
+  }
+  return config;
+}
+
+module.exports = { create, createForConversation };

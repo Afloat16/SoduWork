@@ -34,6 +34,7 @@ cd SoduWork
 | macOS / Linux | `sh start.sh --desktop` |
 | Windows PowerShell | `.\start.cmd --desktop` |
 | Windows Command Prompt | `start.cmd --desktop` |
+| Android / iOS / Web | [Mobile development and Hub setup](mobile/README.md) |
 
 For source setup, we recommend [Python 3.12.x](https://www.python.org/downloads/) and [Node.js 22.x](https://nodejs.org/) (22.19.0 or later in that series). The clone command uses [Git](https://git-scm.com/downloads).
 

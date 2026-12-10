@@ -280,6 +280,12 @@ app.whenReady().then(async()=>{
   await js(`localStorage.setItem('soduwork_work_user_id','e2e-bob');dispatchEvent(new CustomEvent('soduwork-data-scope-changed'))`);await loaded();
   assert.equal(await js('document.querySelectorAll(".library-card").length'),0);
   report.cases.push('Account change clears the old list, previews and dialogs before loading the new owner');
+  await createDoc('50%预算','budget');await createDoc('无关文件','unrelated');
+  await click('[data-library-scope="all"]');await loaded();
+  await type('[data-library-search]','%');
+  await until('document.querySelectorAll(".library-file-card").length===1 && document.querySelector(".library-file-card").textContent.includes("50%预算")');
+  await shot('historical-library-literal-percent');
+  report.cases.push('Historical Hub storage searches uploaded filenames for a literal percent character');
   report.missing=await js('SoduWorkI18n.getMissing()');assert.deepEqual(report.missing,[]);report.ok=true;
 }).catch(async e=>{report.error=e.stack;if(win&&!win.isDestroyed()){report.previewState=await js('({title:document.querySelector("[data-preview-title]")?.textContent,body:document.querySelector("[data-preview-body]")?.textContent,notice:window.notices})').catch(()=>null);await shot('failure').catch(()=>{});}}).finally(async()=>{
   if(!report.ok)report.backendLog=logs;

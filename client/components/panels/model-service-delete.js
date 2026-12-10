@@ -43,7 +43,7 @@ async function _mdPrepareServiceDelete(pid) {
     loadId: _mdLoadId, scope: SoduWorkAPI.taskStorageKey?.('ops'),
     draftOnly: _mdNew?.id === pid && !_mdData.providers.some(row => row.id === pid) };
   if (plan.draftOnly) return { ...plan, count: 0, hasKey: false, body: null };
-  const catalog = plan.local ? await SoduWorkAPI.localModels() : await SoduWorkAPI.myModels();
+  const catalog = plan.local ? await SoduWorkAPI.localModels() : await SoduWorkAPI.myModels({ localDefaults: false });
   if (!_mdDeleteCurrent(plan)) throw _mdDeleteError(_mdDeleteText('配置页面已变化，请重新打开删除确认。'));
   if (!catalog || !Array.isArray(catalog.providers) || !Array.isArray(catalog.myModels) || catalog.revision == null)
     throw _mdDeleteError(_mdDeleteText('无法确认服务配置，请检查连接后重试。'));
@@ -133,7 +133,7 @@ function _mdDeleteService(plan) {
       // The write has committed. A read/picker/display failure is a separate warning.
       if (!plan.local && _mdDeleteCurrent(plan)) {
         try {
-          const candidate = await SoduWorkAPI.myModels();
+          const candidate = await SoduWorkAPI.myModels({ localDefaults: false });
           if (candidate?.revision != null && Array.isArray(candidate.providers) && Array.isArray(candidate.myModels)) {
             const own = _mdDeleteManagedCatalog(candidate.providers, candidate.myModels);
             if (_mdDeleteCatalogState(own.providers, own.models) ===

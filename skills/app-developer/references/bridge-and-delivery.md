@@ -103,6 +103,8 @@ node scripts/scaffold.cjs --out /work/new-candidate --key example-app --name "�
 
 在生成目录完善业务 instructions、核心操作和实际所需的业务技能/资源；资源逐项声明 path/kind。不需要的执行能力不添加。已有业务技能按现有 skills/MCP 契约复用，不复制成假接口。
 
+如果所有安装者都需看到同一张海报、视频或字体，已有可长期访问的公共素材时，在包内入口的 `source.mediaUrls` 列出每个最终 HTTPS 地址，HTML/CSS 使用相同地址。仅用于免登录的图片、音视频或 WOFF 字体，选择正确的响应 MIME；重定向、临时签名和凭据地址不可用。用户业务数据继续走所选数据存储。离线使用时随包提供素材；脚本和样式使用包内相对路径。隔离预检检查声明，交付前在已安装窗口实际加载媒体。
+
 `resources[].path` 相对于草稿所在目录，必须以 `templates/`、`examples/`、`assets/`、`scripts/`、`references/` 或 `ui/` 开头，并指向实际文件。例如页面 `ui/index.html`（kind `ui`）、图片 `assets/icon.png`（kind `asset`）、脚本 `scripts/server.cjs`（kind `script`）。不能把根目录的 `server.cjs`、`start.cmd`、`package.json`、`data/board.json` 或 `../` 路径直接列入资源，也不能只改清单而不移动文件及更新引用。作者预览服务和启动命令不是单机静态即用的安装依赖；单机即用使用包内入口与宿主 SQLite（浏览器存储仅少量可丢弃界面状态），不把临时 localhost 端口交给用户当可分发入口。确有在线服务需求时，服务部署与即用安装分别验证，安装不启动服务；宿主本地数据按 host-sdk.md 的声明式 JSON 执行初始化。
 
 `resources[].kind` 只接受六个单数值：`template`、`example`、`asset`、`script`、`reference`、`ui`，对应上述六个目录。不能把复数目录名当成 kind，也没有 `icon` 类型。图标源文件可声明为 `{"path":"assets/icon.svg","kind":"asset"}`；SVG 可以作为随包图片资源，但不能直接作为草稿顶层 `icon`。顶层 `icon` 必须另填真实 PNG 的 `data:image/png;base64,...`，两处用途与校验规则不同。
@@ -115,7 +117,7 @@ node scripts/validate.cjs --draft /work/new-candidate/soduwork-plugin-draft.json
 
 使用本轮随包的真实脚本路径、实际草稿路径和当前会话目录。校验脚本复用安装器同源的路径、文件收集与草稿规范，拒绝根目录资源、越界/链接、缺失文件、校验不符和无效包内入口。失败先修复，再读取最终磁盘文件重新验证；退出码为 0 后才登记成果并提示“检查并安装”。校验不修改文件、不安装、不启动脚本，也不能证明页面或业务运行成功。不要用 `JSON.parse`、HTML 语法检查或开发预览正常代替这一步。
 
-读取实际 JSON、检查全部文件，合并当前工作目录 `.soduwork/delivery.json` 的已有成果，唯一 primary 指向真实 `soduwork-plugin-draft.json`。清单必须使用 `{"schemaVersion":1,"deliverables":[{"path":"soduwork-plugin-draft.json","kind":"file","title":"即用草稿","primary":true}]}`，字段是 deliverables，不能写成 items。脚手架生成在子目录时，应把子目录内交付路径合并到当前会话的成果清单，不覆盖其他成果。不能声称安装会自动启动本地服务；只有真实服务已运行时页面才能打开。
+读取磁盘中的最终 JSON，按草稿声明逐项检查依赖资源。在最终回复中链接已验证的草稿，例如 `[即用草稿](my-app/soduwork-plugin-draft.json)`。路径以当前会话工作目录为起点，包含实际子目录。不能声称安装会自动启动本地服务；只有真实服务已运行时页面才能打开。
 
 使用本次回复旁的“检查并安装”：现有链路收集当前会话资源、预检并安装个人即用；不让用户去隐藏目录复制 JSON。需要分发时用原有导出入口生成 `.soduwork-plugin`，升版不覆盖旧版本。个人安装与企业审核/远端上架分别报告。
 
@@ -126,3 +128,5 @@ node scripts/validate.cjs --draft /work/new-candidate/soduwork-plugin-draft.json
 至少验证：草稿预检与资源完整；安装后出现在“即用→我的”；独立窗口打开真实页面；业务操作发送到该即用右侧会话；真实技能执行与业务读回；壳刷新后页面反映记录且对话保留；切主菜单窗口保留、多个即用不串会话；缺连接、重复点击、跨域未授权和发送失败处理；小屏与中英文。
 
 按证据分别记录代码检查、隔离 Chromium/原生桥夹具、真实模型/真实业务实测和部署状态。测试夹具不能证明生产闭环，程序注入点击不能证明原生鼠标穿透。涉及图片/视频收费操作时遵循用户实际授权；没有条件的项目写明未实测，不能用静态成功替代。
+
+面向每位安装者的高分辨率图片或音视频放在草稿旁的 `shared-media/`，页面使用以 `/shared-media/` 开头的路径。桌面草稿通过 `sharedMedia` 声明路径、SHA-256 和字节数。共享媒体采用 ZIP_STORED，整包最多 512 MiB，普通内容、内联资源仍有独立预算。

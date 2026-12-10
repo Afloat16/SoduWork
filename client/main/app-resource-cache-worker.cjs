@@ -19,13 +19,58 @@ function select(row, request, action = request.action) {
   if (action === 'resource') {
     const names = [request.pathname, path.posix.join(path.posix.dirname(contribution.source.entry), request.pathname)];
     const file = names.map(name => row.index.get(name)).find(Boolean);
-    return file ? { path: file.path, bytes: file.bytes } : null;
+    return file ? { path: file.path, bytes: file.bytes,
+      ...(/\.html?$/i.test(file.path) ? { mediaUrls: contribution.source.mediaUrls } : {}) } : null;
   }
   return { row: contribution, definition: row.definition, revision: row.revision };
 }
 function run(request) {
+  if (request.action === 'history-package-cards' || request.action === 'read-history-package') {
+    const plugins = require('./conversation/device-history-plugins.cjs'), receipts = new Map(request.receipts);
+    if (request.action === 'read-history-package')
+      return plugins.load(request.root, request.relative, receipts, request.skillRuntimeEntry, request.profile, new Map(request.mediaOrigins));
+    const nativeSkills = request.files.filter(file => !plugins.candidate(file.relative));
+    const skills = require('./conversation/device-history-skills.cjs').inspect(request.root, nativeSkills, request.skillRuntimeEntry);
+    return plugins.inspect(request.root, request.files.filter(file => plugins.candidate(file.relative)), receipts, request.skillRuntimeEntry, new Map(request.mediaOrigins))
+      .then(cards => [...skills, ...cards]);
+  }
+  if (request.action === 'prime-local-media')
+    return require('./personal-plugin-shared-media.cjs').receipts({ getPath:() => request.profile }, request, request.fresh === true);
+  if (request.action === 'read-loose-media-draft') {
+    const { cwd, file, profile } = request;
+    return require('./pi-session/plugin-draft').readCandidate({handle:{cwd},file},
+      {getPath:()=>profile}, {staticValidation:true, stageMedia:true});
+  }
+  if (request.action === 'restore-edit-media') {
+    require('./personal-plugin-shared-media.cjs').restore({ getPath: () => request.profile }, request, request.destination);
+    return true;
+  }
+  if (request.action === 'stage-edit-media') {
+    require('./personal-plugin-shared-media.cjs').collect(request, request.folder, request.folder, request.profile);
+    return true;
+  }
+  if (request.action === 'copy-candidate-media') {
+    require('./personal-plugin-shared-media.cjs').copyToProfile({ getPath: () => request.profile }, request, request.destination);
+    return true;
+  }
+  if (request.action === 'verify-local-media') {
+    require('./personal-plugin-shared-media.cjs').files({ getPath: () => request.profile }, {
+      key: request.key, sourcePluginId:request.sourcePluginId, sharedMedia: { [request.name]: request.row },
+    });
+    return true;
+  }
   if (request.action === 'draft-candidates')
     return require('./pi-session/plugin-draft-candidates').collect(request.cwd, request.snapshot);
+  if (request.action === 'read-media-draft' || request.action === 'draft-check' && request.file.pluginMediaArchive) {
+    const { cwd, file } = request;
+    const read = request.action === 'read-media-draft';
+    resources.assertNoLinks(path.resolve(cwd), path.resolve(file.path));
+    if (!/^[a-f0-9]{64}$/.test(file.pluginManifestDigest || ''))
+      return { ok: false, code: 'EAGAIN', retryable: true, reason: '插件包已更新，请重新检查' };
+    return require('./personal-media-archive.cjs').read(file.path, read ? request.profile : undefined, file.pluginManifestDigest)
+      .then(({ body }) => read || request.readOnly ? { ok:true, body } : require('./personal-plugins').preflight(body))
+      .catch(error => ({ ok:false, code:error.code, retryable:error.code === 'EAGAIN', reason:error.message }));
+  }
   if (request.action === 'draft-check') {
     const { cwd, file, profile, skillRuntimeEntry } = request;
     const app = profile || skillRuntimeEntry
@@ -39,7 +84,7 @@ function run(request) {
         { ok: false, reason: failures.map(row => row.label || row.key).join('; ') };
     } catch (error) { return { ok: false, reason: error.message }; }
   }
-  if (request.action === 'import-file') return require('./plugin-package-picker-worker.cjs').read(request.file);
+  if (request.action === 'import-file') return require('./plugin-package-picker-worker.cjs').read(request.file, request.profile);
   if (request.action === 'preflight') return require('./personal-plugins').preflight(request.body);
   if (request.action === 'preflight-archive') return require('./personal-plugins').preflightArchive(request.content);
   prune();
@@ -74,7 +119,7 @@ function run(request) {
         registryReads++;
         const plugin = require('./personal-plugins').get({ getPath: () => request.profile }, request.pluginId);
         if (!plugin.enabled) throw Error('请先安装并启用该应用');
-        value = { ui: plugin.ui, resources: plugin.localDraft.resources, jiyong: plugin.jiyong || plugin.localDraft.jiyong,
+        value = { key: plugin.key, sourcePluginId:plugin.localDraft.sourcePluginId, sharedMedia: plugin.localDraft.sharedMedia, ui: plugin.ui, resources: plugin.localDraft.resources, jiyong: plugin.jiyong || plugin.localDraft.jiyong,
           version: plugin.version, checksum: plugin.checksum };
       }
       const files = resources.normalize(value.resources, { allowLegacyContent: true });
@@ -93,7 +138,10 @@ function run(request) {
     return select(row, request);
   } catch (error) { remove(key); throw error; }
 }
-parentPort.on('message', request => {
-  try { parentPort.postMessage({ id: request.id, result: run(request) }); }
+parentPort.on('message', async request => {
+  try {
+    const result = run(request);
+    parentPort.postMessage({ id: request.id, result: result instanceof Promise ? await result : result });
+  }
   catch (error) { parentPort.postMessage({ id: request.id, error: error.message }); }
 });

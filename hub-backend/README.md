@@ -8,6 +8,12 @@ Hub provides identity, authorization, execution governance, plugins, shared mate
 
 The first-chat checklist combines the available model catalog with the signed-in administrator’s latest desktop report. The device sends two readiness flags for its runtime and model selection. After five minutes without a fresh report, the Hub shows those steps as awaiting the desktop.
 
+## Changing account email settings
+
+Only a super administrator can save the platform's SMTP settings. To set or change the SMTP host or sender address, enter the current administrator login password. API clients send it as `currentPassword` in the same `PUT /api/v1/admin/mail-settings` request. The separate `password` field is the SMTP provider's credential. A save that retains the same host and sender address does not need a new confirmation.
+
+To receive change alerts, configure the platform's **Alert channel** webhook in the administration UI. After a confirmed change, the Hub records an audit entry and sends the webhook the actor, time and names of the changed fields. The save response reports the alert result separately. If the channel was unconfigured or delivery failed, check the channel settings; the SMTP change has already been saved.
+
 ## Task completion receipts
 
 A completion with a requester produces one stored receipt. Retrying that completion reuses the receipt. Reopening the task and completing it again produces a separate receipt. Live notifications use at-least-once delivery. The admin receipts list defaults to 50 records per page and allows up to 200.
@@ -17,6 +23,64 @@ Creating or editing a task through the tasks API accepts up to 200 characters fo
 ## Personal Git credentials
 
 The personal Git connection test sends an HTTPS token only to a host and port from an HTTPS repository visible to the current account in the Hub. A manually entered repository on that origin is supported. Use the final HTTPS URL for the test. Tasks use their assigned repository and SSH uses its separate key. Update both Hub and Runner to apply the credential-helper change on remote runs.
+
+## Register client installers
+
+With `client.update`, send one `installer` multipart file to
+`POST /api/v1/admin/client-releases/upload`. Optional `channel` is `stable` or
+`beta`; omitted uses `SODUWORK_PUBLIC_DOWNLOAD_CHANNEL` if configured, otherwise
+beta for a `-beta.N` version and stable for a plain version. Hub reads the packaged
+version and native architecture, checks the filename, hashes the original bytes,
+signs the update manifest and registers a disabled release. Success means registration
+finished. Identical retries return the original record without changing its enabled
+state; different bytes for the same channel/version/artifact identity return 409.
+Each package is independent; no GitHub integration or six-package batch is required.
+
+Configure `CLIENT_UPDATE_SIGNING_KEY_FILE` and `CLIENT_UPDATE_SIGNING_KEY_ID` once
+per publishing environment. The file contains one canonical Base64-encoded 32-byte
+Ed25519 seed, readable by the Hub account, with POSIX mode 0400 or 0600 (equivalent
+restricted ACLs on Windows). Mount it read-only in containers, whose service runs
+as UID/GID 10001. Its public key must match Hub's trust store and already be trusted
+by installed clients. Never generate a key at startup or include private keys in
+images, source, API responses or installers. Missing, unreadable or untrusted
+signing configuration rejects publication with 503; existing downloads still work.
+
+Desktop inspection needs a maintained `7zz` or `7z` on PATH, or an executable path
+in `CLIENT_UPDATE_ARCHIVE_TOOL`; APK inspection needs `aapt` on PATH. The self-host
+image includes both in its `deps` stage. When reusing `HUB_BASE_IMAGE`, rebuild that
+dependency image to include these tools, or use `HUB_BASE_IMAGE=deps`; the runtime
+build rejects bases missing either tool. EXE, DMG, ZIP, DEB, RPM, tar.gz and AppImage inspection never
+executes uploaded code. Temporary extraction is bounded by time, size and nesting.
+APKs use Android manifest metadata. Preserve original package names. The optional
+`bundle` field still accepts offline-signed installers without server signing
+configuration; deployment-run uploads are unchanged. Selecting beta does not rewrite
+the version: plain versions in beta are for manual installation, not automatic updates.
+
+## Direct device identity
+
+During authenticated sign-in or enrollment, `POST /api/v1/client-auth/peer-identity` registers a P-256 public key and issues a 30-minute mutual TLS certificate. The desktop encrypts the private key using system-protected storage. Hub binds the account, device and registered application role. Schema revision `0093_device_peer_identity` preserves this binding across changes to editable platform metadata and refuses a downgrade that would discard enrolled keys.
+
+HKDF derives a separate certificate authority for peer credentials using the configured `HUB_PUBLIC_URL`. Clients acquire its public certificate during authenticated HTTPS sign-in. Isolated source development also supports loopback HTTP. Rotating `AUTH_SECRET` or changing the public Hub URL changes this authority. A registration or secure-storage failure preserves the existing private key.
+
+The receiving desktop explicitly enables a listener and accepts a short-lived pairing request. Both peers verify the account, registered role, certificate and TLS public key locally. Desktop peers on the same account must both be online for a transfer and require approval for each transfer. Cross-device browsing and continuation are available to a paired mobile client on its selected desktop. Pairing information, addresses, conversation history and execution grants travel directly between peers. The repository supplies the desktop service for this protocol.
+
+Local sign-out or an account change invalidates current direct requests. Offline peers can continue to accept previously issued certificates until expiry. Renewal requires authenticated sign-in or enrollment. Run `python3 -m unittest test_device_peer_identity test_integrated_migration_history` for certificate and database migration checks. The desktop transport tests use real loopback TLS with synthetic identities.
+
+## Model proxy usage observations
+
+For a limited reconciliation run, upgrade the Hub database as described under Database configuration,
+set `PROXY_USAGE_SHADOW_ENABLED=true` and restart Hub. The default is false.
+The Chat Completions and Responses routes record upstream token evidence in
+`proxy_usage_observation`. Group by protocol, provider, model, agent, funding and
+evidence status. Compare only reported counts. Missing receipts are unknown;
+contradictory counts are conflicts. Outcome describes proxy transport completion.
+The provider response ID is hashed for matching. Model messages and keys are excluded.
+
+These observations are best effort and have no effect on quotas or the usage dashboard.
+The scope is requests through the two proxy routes. Direct Runner calls, separate
+vision calls and device-only models are outside this sample. A disconnect, oversized
+stream event or failed observation write can leave a gap. Disable the flag and
+restart after sampling; existing rows remain available for comparison.
 
 ## Register client installers
 
@@ -75,9 +139,13 @@ macOS / Linux:
 .venv/bin/python -m uvicorn app.main:app --reload --port 9080
 ```
 
-Direct development uses local configuration and data; keep it separate from real deployments. Configure bootstrap identity with `ADMIN_USER` / `ADMIN_PASS` in a private environment; no shared default password is supplied. The root launcher handles this interactively instead.
+Direct development uses local configuration and data; keep it separate from real deployments. Before starting with an empty database, configure `ADMIN_USER` and a strong random `ADMIN_PASS` in a private environment. The root launcher handles this interactively instead.
 
 API documentation: **http://127.0.0.1:9080/docs**. Health check: `GET /healthz`.
+
+### Upgrading library recycle-bin handling
+
+For migration `0100_library_purge_attempts`, drain the old Hub workers before serving library requests with the upgraded version. Each permanent deletion now commits its intent before contacting storage. If a worker stops during deletion, retry the item's permanent deletion or empty the recycle bin again to finish cleanup. Before downgrading, resolve outstanding purges by retrying them or restoring items whose storage deletion failed.
 
 ### Upgrading local attachment storage
 
@@ -181,6 +249,8 @@ Desktop-private and Hub RPCs use bounded work, read, discovery and control lanes
 
 Process creation runs outside the shared session lock. Cancellation retains the exact launch identity until process-tree cleanup is confirmed; an unconfirmed exit does not free its execution slot or authorize a replacement. Event-retention failures preserve the unsaved batch and retry it before resuming Hub-bound admission. An empty current snapshot or an unrelated acknowledgement cannot discard that batch. Desktop-local admission remains independent of Hub event retention.
 
+After a Runner confirms a stop, conflicting snapshots for the same round can fill gaps in history while the stopped state remains authoritative. The Hub commits durable event acknowledgements and pending notifications together. A separate worker retries notifications after connection or publish failures and projects the current state for authorized recipients.
+
 Model metadata carries its privacy classification from snapshot capture to remote projection. Switching to a Hub model while a read is pending cannot expose an older local model identity or its token counts. Attachment reads and follow-up workers also retain cancellation ownership until the underlying operation finishes.
 
 Run `python3 -m unittest test_runner_local_rpc test_runner_remote_rpc test_runner_event_delivery test_runner_usage_receipts test_runner_input_cleanup test_local_process_cleanup test_task_goal_stop_races` in the backend test environment. The private-pipe test uses a real Runner process and durable queue with synthetic discovery; process-cleanup tests use isolated operating-system children. These checks do not establish real-provider or Windows acceptance when run on another platform.
@@ -205,6 +275,8 @@ python3 quality_gate.py --profile extended --scope all
 ```
 
 The manifest in `quality_manifest.py` registers checks and their profiles. Unregistered checks block the gate. `live` checks connect to real Hubs, Runners, providers, or business data; they are not part of default offline acceptance.
+
+Signed-in executors can preview the current round with `GET /tasks/{id}/review-delivery`. Updated desktops pass the confirmed inventory digest and selected IDs to `submit-review`. Hub binds them to the account and requirement version, freezes the selected subset, and keeps a receipt for the original submission ID.
 
 Manual acceptance submission commits its review request and notification job together. The HTTP receipt does not wait for device notification delivery, so slow connections cannot leave a successfully submitted requirement looking retryable. The existing notification worker retries failed delivery and projects each recipient's current permissions. Run `python3 -m unittest test_local_requirement_delivery` for receipt, idempotency and transaction rollback regressions.
 
@@ -247,10 +319,12 @@ offline lifecycle and loader regressions. From `hub-backend`, run
 for isolated acceptance against an explicitly selected installed adapter and a
 synthetic loopback model. This does not exercise a production model or desktop UI.
 
-On `max_tokens`, the reviewed adapter marks only native pending tool previews as
-not executed before clearing them. DSH discards these calls before execution;
-started tools remain unsettled until their real result arrives. The host preserves
-this distinction through live and archived tool cards, including a later failure.
+On `max_tokens` or a final model error, the reviewed adapter marks only native
+pending tool previews that never entered execution as not executed before clearing
+them. This includes a connection failure during streamed tool arguments. Started
+tools still require their real result, even if a later argument delta says pending.
+The original model error remains visible. Live cards, task output and archived
+history retain the cancellation; a later real tool failure remains a failure.
 
 Once tool activity has settled, DeepSeek Harness can continue within the same
 native session from saved results using smaller calls. Recovery is bounded to
@@ -305,10 +379,35 @@ pins after compatibility validation; discovery does not replace installed softwa
 Kimi Code 2.6.2 and Qwen Code 0.27.4 can also translate a native output limit
 into a successful ACP response. Host-only preloads preserve their native final
 outcome, verify the complete reviewed source hashes, and reject unknown versions
-with an update instruction. The preloads never change installed packages or tool
-execution. They are packaged for macOS, Linux and Windows; Qwen now requires
+with an update instruction. The preloads do not rewrite installed packages.
+They are packaged for macOS, Linux and Windows; Qwen now requires
 Node 22.15 or later for the host loader, even if an older package declares a lower
 engine requirement.
+
+Managed Kimi ACP hosts belong to one prompt. When the model finishes before a
+started background tool, the host retains that tool's turn context and waits up
+to 30 seconds for its actual terminal receipt. It then asks the native runtime
+to stop only tasks bound to that prompt, allowing up to 10 more seconds for
+confirmed results. Cancellation skips the initial wait. A stop request alone
+does not establish completion; unverified cleanup remains an error with unknown
+tool results. Explicit background jobs have the same bounded host lifetime.
+After a verified deadline stop, Runner records a controlled stopped turn with
+saved tool receipts and pauses queued work and goals. The status explains tool
+cleanup without advising changes to model settings. Genuine model failures and
+unverified host cleanup remain errors.
+Before the prompt settles, the native task terminal state and delivery of its
+actual result must also be saved and flushed. Saving the Runner receipt alone
+does not acknowledge a native completion notification: cold recovery could
+otherwise start a notification turn ahead of the next user message. A queued
+ACP user submission must wait for its own launch; queue admission is not a
+completed answer and must not cause the command to be submitted again.
+Launch waiting is limited to 40 seconds. Timeout and cancellation target that
+prompt identity; an unrelated notification turn cannot count as its launch or
+completion.
+Launched ACP turns also flush native history before returning, including plain
+text replies, so process teardown cannot discard an answer already displayed.
+This does not add model calls or replay commands. Existing histories with missing
+receipts are not retroactively repaired.
 
 Kimi preserves the final provider stop reason across tool validation and rejects
 native failed turns. Qwen retains its own bounded output recovery and propagates
@@ -316,8 +415,16 @@ recovery errors; its separate session-input budget is not relabeled as an output
 limit. SoduWork's invocation-local Qwen settings select native
 `model.loopProtection = "stop"`, so a detected repeated failure stops instead of
 only warning. This overrides `warn`/`off` for the managed invocation without
-changing operator files or lowering the general task budget. Neither harness
-receives an additional host retry for exhausted output recovery.
+changing operator files or lowering the general task budget. Qwen's terminal
+output-limit result remains final after native recovery.
+
+During interactive ACP chats, the Runner can request a concise draft once when
+a prompt ends with reasoning and no answer or new action. DeepSeek and OpenCode
+also support this continuation on a confirmed output limit. Kimi supports it
+after a human answers a native question. The same live session retains its
+model, output limit and permissions. A queued message, access change, pending
+tool or cancelled question prevents this recovery. Repeated exhaustion stays
+incomplete; a previous clarification is not a delivered answer.
 
 Codex ACP negotiates its versioned `sessionFailure` capability and reads the
 current prompt's typed failure before accepting `end_turn`; error prose alone is
@@ -359,6 +466,30 @@ refuses to narrow columns while overlong data exists. Back up the database and
 matching application before upgrading.
 
 ## Database configuration
+
+Run `alembic upgrade head` from the backend directory. Revision
+`0095_schedule_device_scope` follows `0094_merge_proxy_peer_identity` and records
+device-scoped Runner selection for newly created personal schedules and explicit
+target changes. Existing schedules retain their configured execution targets.
+Revision `0096_schedule_target_desktop` pins an explicitly selected personal desktop
+and stores immutable versions of the business plan shared by its occurrences.
+The selected desktop claims each run and stores the ordinary conversation locally.
+Independent cloud Runners continue to use the cloud handoff. Run receipts contain
+the plan version, execution destination and outcome. Deleting the plan prevents
+new occurrences. Already-admitted runs can still finish from their frozen
+version, which is removed when its last active run settles. Back up the application and
+database together before upgrading. Downgrade from 0096 requires an empty plan
+version table and no explicit desktop targets.
+
+Other devices on the same account can review, pause or delete a plan. Editing,
+enabling or running it immediately requires the original device. Downgrade is
+available until the first device-scoped schedule is saved.
+
+Migration `0101_attachment_write_order` adds a database-assigned sequence number
+to break timestamp ties between new attachments. Older rows keep their timestamps
+and use their existing IDs to break ties. Run the migration before starting the
+updated Hub. If PostgreSQL migrations run under a separate owner, the Hub writer
+role needs `USAGE` on `attachment_write_order_seq`.
 
 Domain ordering accepts signed 32-bit integers and legacy decimal strings.
 Malformed values, booleans, fractions and overflow return HTTP 400 before any
@@ -418,7 +549,7 @@ Run `SODUWORK_TEST_OPENCODE_BIN=/absolute/path/to/opencode python3 -m unittest t
 
 ## OpenCode turn completion
 
-Native and ACP OpenCode executions preserve the current turn's provider finish reason. An output-token limit is reported as incomplete even when partial text exists and the native process exits successfully; existing progress and the session remain available for manual continuation. The ACP adapter observes only native session/turn identifiers and stop reasons through an invocation-local plugin, and rejects missing completion evidence without retrying tools or changing permissions. Run `python3 e2e_opencode_turn_outcome.py --binary /path/to/opencode` for isolated loopback-provider acceptance using an explicitly selected installed binary.
+Native and ACP OpenCode executions preserve the current turn's provider finish reason. An output-token limit is reported as incomplete even when partial text exists and the native process exits successfully; existing progress and the session remain available for manual continuation. The ACP adapter observes native session/turn identifiers, stop reasons and settled token counts through an invocation-local plugin, and rejects missing completion evidence without retrying tools or changing permissions. Run `python3 e2e_opencode_turn_outcome.py --binary /path/to/opencode` for isolated loopback-provider acceptance using an explicitly selected installed binary.
 
 ## OpenCode installation and network diagnostics
 
@@ -465,7 +596,11 @@ For chat usage, supply the local session ID in `sourceId` or `conversationId`. I
 
 Disabling an account invalidates its existing device sessions and AI/tool tickets, returns devices to pending sign-in, and closes their event, terminal and Runner channels. Device keys, configuration and historical ownership are retained. Another active account can sign in on the same device; re-enabling the original account requires a new sign-in and never restores old sessions. Explicit administrator device bans remain revoked and block every account. Devices already revoked by older account-disable behavior require an administrator to review and activate them; account re-enablement does not automatically lift device bans.
 
-Account conversation directory and source projections include `contentLocation`: `hub` for legacy Hub content, `source` for content retained by the original endpoint, `replica` for a valid migrated copy at the current source revision, or `unknown` when the reference cannot be established. The field does not expose private replica identifiers or grant access; clients must retain existing account, Hub, and execution checks. An unknown location must not be used to discard a potentially independent local copy.
+PC history and its directory belong to the owning device. The retired `POST /api/v1/account-conversations/sync` returns HTTP 410 with `LOCAL_CONVERSATION_SYNC_DISABLED`. Access to retained legacy titles, messages, lifecycle operations and change notifications requires the original account and device. Explicit recovery delivers old Hub archives to that device. The old branch route returns HTTP 410. A user can still explicitly hand a conversation to a cloud environment. The Hub rejects legacy endpoint history reads before contacting a desktop, and plugin receipts contain only plugin data. Cloud conversations and verified cloud project members remain shared with authorized devices on the account.
+
+Legacy `personal-conversation-relay` lookup, creation and claim routes return HTTP 410. Compatibility polls return an empty result, including for requests prepared before upgrade. Authorized historical receipts can still be reconciled. When the original PC explicitly imports an old Hub archive, the server accepts a fixed receipt containing the identity, checksum and size.
+
+Source-device legacy directory and source projections include `contentLocation`: `hub` for legacy Hub content, `source` for content retained by the original endpoint, `replica` for a valid migrated copy at the current source revision, or `unknown` when the reference cannot be established. The field does not expose private replica identifiers or grant access; clients must retain existing account, Hub, and execution checks. An unknown location must not be used to discard a potentially independent local copy.
 
 See [OAuth deployment and validation](CONNECTOR_OAUTH.en.md) for connector credentials and authorization.
 
@@ -488,6 +623,8 @@ The library uses the same optional limit and offset across folders first, then f
 Task APIs retain their public contract. `requirementContent` contains requirement text; execution `title/note` can contain private context. Updates carry `requirementVersion` and write only authorized projections. `canEditRequirement` and `canViewExecution` are separate capabilities.
 
 Requirement project selection uses the existing active Hub business-project catalog from `GET /api/v1/projects`, including its organization scope and public projects. Only the task's owning device and account may change or clear `projectId`, before any execution history, with the current `requirementVersion`; `null` clears the association. A repository-linked task's project stays fixed. Explicit new associations must be visible, active, and consistent with any repository. Unchanged legacy associations and repository-only callers retain their existing behavior; personal conversation projects are not Hub business projects.
+
+AI acceptance can retain optional per-check references to fixed gate evidence while preserving existing text reports. See [structured acceptance evidence](../docs/acceptance-evidence.en.md) for the additive contract, version checks and deployment order.
 
 Migration 0053 preserves original records in `legacy_requirements` and records creator/requester/manager scope in `task_requirement_access`. Users with access to only some original requirements may read their own snapshots and materials, but cannot edit the combined requirement or read the others. Sharing a requirement does not grant access to execution records, comments, or output attachments. Lists, details, attachments, and WebSockets share these rules. Restore archived requirements before dispatching them; archiving completed work preserves its acceptance and completion state.
 

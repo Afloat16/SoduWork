@@ -376,7 +376,7 @@ async def me(
 
 @router.get("/client-auth/authorize-ai")
 @quota_prefetch
-async def authorize_ai(response: Response, model: str = "", agent: str = "",
+async def authorize_ai(response: Response, model: str = "", agent: str = "", provider: str = "",
                        client: Client = Depends(authenticated_client),
                        session: AsyncSession = Depends(get_session)):
     """A fresh admission check for cached personal models and queued desktop turns."""
@@ -385,8 +385,9 @@ async def authorize_ai(response: Response, model: str = "", agent: str = "",
     conf = {}
     runtime = model_quota.managed_runtime(agent)
     if runtime:
-        want, provider = model_catalog.agent_choice(client, runtime, model)
-        conf = await model_catalog.resolve(session, client, want, provider_id=provider)
+        want, preferred_provider = model_catalog.agent_choice(client, runtime, model)
+        picked_provider = provider.strip() if model.strip() and provider.strip() else preferred_provider
+        conf = await model_catalog.resolve(session, client, want, provider_id=picked_provider)
         if not conf:
             raise HTTPException(400, "所选模型不可用，请刷新模型列表后重试")
         conf["quotaScope"] = conf.get("fundingScope", "platform")
@@ -395,7 +396,8 @@ async def authorize_ai(response: Response, model: str = "", agent: str = "",
     return {"ok": True, "quota": status, "platformQuota": platform,
             "quotaScope": conf.get("quotaScope", "platform"), "quotaVersion": model_quota.VERSION,
             "personalQuotaSupported": bool(runtime),
-            "resolvedModel": conf.get("model", ""), "providerId": conf.get("provider", "")}
+            "resolvedModel": conf.get("model", ""), "providerId": conf.get("provider", ""),
+            **({"selectionName": conf["selectionName"]} if conf.get("selectionName") else {})}
 
 
 @router.get("/admin/client-auth-policy")

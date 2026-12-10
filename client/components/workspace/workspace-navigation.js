@@ -4,7 +4,7 @@
   'use strict';
   let context = null, contextRequest = null, epoch = 0, reportSequence = 0;
   let view = '', selected = '', restoring = 0, scrollTimer = null;
-  let unrestoredReading = null;
+  let applicationRoute = null, unrestoredReading = null;
   let ready = !global.__deskArgs, markReady;
   const workspaceReady = ready ? Promise.resolve() : new Promise(resolve => { markReady = resolve; });
   global.addEventListener?.('soduwork-workspace-ready', () => { ready = true; markReady?.(); });
@@ -39,6 +39,7 @@
     const chatId = selected || current.sessionId || global.WorkspaceShell?.activeChatId || '';
     if (!chatId) return row;
     row.chatId = String(chatId);
+    if (current.sessionId === row.chatId && current.ref) row.restoreRef = current.ref;
     const scroll = chatScroll();
     if (scroll && String(current.sessionId || '') === row.chatId) {
       row.reading = global.NativeChat?.readingPosition?.() || { top: Math.max(0, Number(scroll.scrollTop) || 0),
@@ -102,7 +103,10 @@
       restoring = 0;
       return open('create', { newSession: true }, opener);
     }
-    const opened = await opener(viewKey, payload);
+    // A restored window has its own saved destination, including following
+    // the latest message. A second per-chat seek could fetch the wrong page.
+    const opened = await opener(viewKey, saved.chatId ? { ...payload, restoreReadingPosition: false,
+      ...(saved.restoreRef ? { restoreRef: saved.restoreRef } : {}) } : payload);
     if (!active(ticket)) return false;
     const verified = await readContext(true);
     if (!active(ticket)) return false;
@@ -143,6 +147,7 @@
     const payload = { ...(raw || {}) }, saved = parseRestore(payload.workspaceRestore);
     delete payload.workspaceRestore;
     const ticket = ++epoch;
+    applicationRoute = null;
     const begin = () => {
       reportSequence++; view = viewKey; selected = String(payload.chatId || '');
       unrestoredReading = null;
@@ -164,14 +169,25 @@
       if (!result?.ok) throw Error(result?.reason || '应用会话暂时无法打开');
       // Keep the current main page, draft and attachment intact when another
       // native application window owns this conversation.
-      return result.handled ? true : begin();
+      if (result.handled) return true;
+      applicationRoute = { ticket, chatId: String(payload.chatId), scope: capturedScope };
+      payload.applicationRoute = applicationRoute;
+      return begin();
     }).catch(error => {
       if (active(ticket) && scope() === capturedScope) global.petSay?.(String(error.message || error));
       return false;
     });
   }
 
+  function consumeApplicationRoute(receipt, chatId) {
+    if (!receipt || receipt !== applicationRoute || receipt.ticket !== epoch ||
+        receipt.chatId !== String(chatId) || receipt.scope !== scope()) return false;
+    applicationRoute = null;
+    return true;
+  }
+
   function scopeChanged() {
+    applicationRoute = null;
     unrestoredReading = null;
     epoch++; reportSequence++; restoring = 0; selected = ''; context = null; contextRequest = null;
     const ticket = epoch;
@@ -183,7 +199,7 @@
     global.WorkspaceHost?.open('create', { newSession: true });
   }
 
-  global.WorkspaceNavigation = { record, chatChanged, open, scopeChanged };
+  global.WorkspaceNavigation = { record, chatChanged, open, scopeChanged, consumeApplicationRoute, get generation() { return epoch; } };
   if (global.__deskPanel !== 'workspace') return;
   global.addEventListener?.('soduwork-data-scope-changed', scopeChanged);
   global.addEventListener?.('soduwork-device-auth', () => {

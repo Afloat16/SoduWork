@@ -366,6 +366,7 @@ function build(raw) {
   if (body.icon) manifest.icon = body.icon;
   if (body.coverUrl) manifest.coverUrl = body.coverUrl;
   if (body.appWindow) manifest.appWindow = body.appWindow;
+  if (body.sharedMedia) manifest.sharedMedia = body.sharedMedia;
   if (body.jiyong) manifest.jiyong = body.jiyong;
   if (body.ui.contributions.length) manifest.ui = body.ui;
   if (body.resources) manifest.resources = pluginResources.summary(body.resources);
@@ -519,7 +520,7 @@ function normalizeBuiltinBody(body) {
 }
 
 function builtinPlugins(app, ids) {
-  const items = [builderPlugin()];
+  const items = !ids || ids.includes(BUILDER_ID) ? [builderPlugin()] : [];
   if (!ids || ids.includes(APP_DEVELOPER_ID)) {
     try {
       const body = normalizeBuiltinBody(require('./app-developer-plugin.cjs').body(app)), version = build(body);
@@ -587,6 +588,11 @@ function exportDraft(app, pluginId) {
   };
 }
 
+async function writeArchive(app, destination, draft, sign) {
+  const ordinary = buildPluginArchive(draft);
+  if (draft.sharedMedia || sign) return require('./personal-media-archive.cjs').write(app, destination, draft, ordinary, sign);
+  await fs.promises.writeFile(destination, ordinary, { mode: 0o600 });
+}
 async function exportToFile(app, dialog, pluginId) {
   if (!dialog || typeof dialog.showSaveDialog !== 'function') {
     throw new Error('系统文件保存窗口不可用');
@@ -610,8 +616,7 @@ async function exportToFile(app, dialog, pluginId) {
     throw new Error('同名插件压缩包已存在，请重新导出并在保存窗口选择该文件或使用其他名称');
   }
   {
-    const archive = buildPluginArchive(draft);
-    fs.writeFileSync(archivePath, archive, { mode: 0o600 });
+    await writeArchive(app, archivePath, draft);
     return { ok: true, canceled: false, filePath: archivePath,
       filename: path.basename(archivePath), version: draft.version,
       resourceCount: resources.length, archive: true };
@@ -673,15 +678,17 @@ function create(app, raw) {
   }
   const same = plugin.versions.find((item) => item.version === version.body.version);
   if (same && same.checksum !== version.checksum) throw new Error('同一版本内容已经变化，请提升版本号后再安装');
+  if (version.body.sharedMedia) require('./personal-plugin-shared-media.cjs').files(app, version.body, true);
   if (!same) plugin.versions.unshift({ ...version, version: version.body.version, createdAt: now() });
   if (version.body.sourcePluginId) plugin.sourcePluginId = version.body.sourcePluginId;
-  plugin.versions = plugin.versions.slice(0, MAX_VERSIONS);
+  const dropped = plugin.versions.splice(MAX_VERSIONS);
   plugin.name = version.body.name;
   plugin.description = version.body.description;
   plugin.currentVersion = version.body.version;
   plugin.enabled = true;
   plugin.updatedAt = now();
   write(app, state);
+  if (dropped.length) require('./personal-plugin-shared-media.cjs').discard(app, dropped, plugin.versions);
   return { ok: true, created: !same, plugin: publicPlugin(plugin, true), message: '个人插件已安装，仅你在这台 SoduWork 上可见' };
 }
 
@@ -713,10 +720,12 @@ function setVersion(app, pluginId, versionName) {
 
 function remove(app, pluginId) {
   const state = read(app);
+  const removed = state.plugins.find(item => item.id === String(pluginId || ''));
   const before = state.plugins.length;
   state.plugins = state.plugins.filter((item) => item.id !== String(pluginId || ''));
   if (before === state.plugins.length) throw new Error('个人插件不存在');
   write(app, state);
+  require('./personal-plugin-shared-media.cjs').discard(app, removed.versions, []);
   return { ok: true };
 }
 
@@ -733,9 +742,24 @@ function configure(app, pluginId, checksum, config) {
   return { ok: true, plugin: publicPlugin(plugin, true) };
 }
 
-function resolve(app, rawIds, options = {}) {
+async function resolveForUse(app, ids, options = {}) {
+  let plugins = read(app).plugins;
+  const sources = sourceAccess.sourcesForIds(plugins, ids);
+  if (sources.length) {
+    await sourceAccess.check({ app, identityOf: options.identityOf, fetchImpl: options.fetchImpl,
+      timeoutMs: options.timeoutMs, action: 'use', sourceIds: sources });
+    // An enterprise check can outlive a local install or disable. Resolve
+    // the latest selections and admit only sources checked on this turn.
+    plugins = read(app).plugins;
+    if (sourceAccess.sourcesForIds(plugins, ids).some(id => !sources.includes(id)))
+      throw Error('插件来源已变化，请重新选择插件');
+  }
+  return resolve(app, ids, options, plugins);
+}
+
+function resolve(app, rawIds, options = {}, plugins = read(app).plugins) {
   const ids = [...new Set((Array.isArray(rawIds) ? rawIds : []).map(String))].slice(0, 3);
-  const all = [...builtinPlugins(app, ids), ...read(app).plugins];
+  const all = [...builtinPlugins(app, ids), ...plugins];
   const readRoots = [], resourceBundles = [];
   const items = ids.map((id) => {
     const plugin = all.find((row) => row.id === id);
@@ -762,12 +786,12 @@ function resolve(app, rawIds, options = {}) {
         throw new Error('本机插件资源与版本清单不一致，请重新导入可信插件版本');
       }
     }
-    const resourceBundle = options.cwd ? pluginResources.materialize(version.body.resources,
-      options.cwd, plugin.key, { allowLegacyContent: true }) : null;
+    const resourceBundle = options.cwd ? pluginResources.forTurn(version.body.resources,
+      app, options, plugin.key, { allowLegacyContent: true }) : null;
     const resourceGuide = resourceBundle ? pluginResources.guidance(resourceBundle) : '';
     if (resourceBundle?.directory) {
       readRoots.push(resourceBundle.directory);
-      resourceBundles.push({ pluginId: plugin.id, key: plugin.key, digest: resourceBundle.digest,
+      resourceBundles.push({ pluginId: plugin.id, key: plugin.key, digest: resourceBundle.digest, cacheScope: resourceBundle.cacheScope,
         resources: pluginResources.normalize(version.body.resources, { allowLegacyContent: true }) });
     }
     return {
@@ -817,11 +841,12 @@ function service({ app, identityOf, fetchImpl, beforeWrite = async () => {}, val
     async create(body) {
       const authorized=await access.body(body), checked=await preflightCandidate(app,authorized,{identityOf,fetchImpl});
       if(checked.ok===false)return {ok:false,installed:false,reason:checked.checks.filter(row=>row.ok===false).map(row=>row.label).join('\n'),checks:checked.checks};
+      if (authorized.sharedMedia) await require('./personal-plugin-shared-media.cjs').prime(app, authorized, { fresh: true });
       const current=await access.body(body);
       if(build(current).checksum!==build(authorized).checksum)throw Error('即用候选内容已变化，请重新检查后安装');
-      require('./jiyong-edit-source.cjs').assertInstallCurrent(app,current);
       await beforeWrite(current);
       validateWrite(current);
+      require('./jiyong-edit-source.cjs').assertInstallCurrent(app,current);
       const result=create(app,current);
       try{result.initialization=await require('./jiyong-initialization.cjs').initialize({app,identityOf,fetchImpl},result.plugin.pluginId,result.plugin);return result;}
       catch(error){return {ok:false,installed:true,plugin:result.plugin,reason:'即用已保存，但数据初始化未完成：'+error.message};}
@@ -833,7 +858,12 @@ function install({ app, ipcMain, dialog, safeStorage, identityOf, fetchImpl }) {
   _safeStorage = safeStorage;
   const access = sourceAccess.authorizer({ app, identityOf, fetchImpl, read, normalizeBody });
   const shared = service({ app, identityOf, fetchImpl });
-  ipcMain.handle('personal-plugin-choose-package', () => require('./plugin-package-picker').choose(dialog));
+  ipcMain.handle('personal-plugin-edit-media', (event, pluginId, versionId) => {
+    if (!require('./platform-connections/index.cjs').trustedSender(event)) throw Error('只允许桌面客户端读取企业插件草稿');
+    return require('./enterprise-edit-media.cjs').hydrate({ app, identityOf, fetchImpl }, pluginId, versionId);
+  });
+  ipcMain.handle('personal-plugin-choose-package', event => require('./plugin-package-picker').choose(
+    dialog, app, require('electron').BrowserWindow.fromWebContents(event.sender)));
   ipcMain.handle('personal-plugin-list', async (_event, options) => ({ ok: true,
     items: await require('./personal-plugin-catalog-worker.cjs').catalog(app, Boolean(options && options.includeDisabled)) }));
   ipcMain.handle('personal-plugin-get', (_event, pluginId) => ({ ok: true, plugin: get(app, pluginId) }));
@@ -857,12 +887,16 @@ function install({ app, ipcMain, dialog, safeStorage, identityOf, fetchImpl }) {
     await access.ids([pluginId], 'use'); return setVersion(app, pluginId, version);
   });
   ipcMain.handle('personal-plugin-delete', (_event, pluginId) => remove(app, pluginId));
-  ipcMain.handle('personal-plugin-resolve', async (_event, ids) => {
-    await access.ids(ids, 'use'); return resolve(app, ids);
-  });
+  ipcMain.handle('personal-plugin-resolve', (_event, ids) => resolveForUse(app, ids, { identityOf, fetchImpl }));
   ipcMain.handle('personal-plugin-export', async (_event, pluginId) => {
     await access.ids([pluginId], 'edit'); return exportToFile(app, dialog, pluginId);
   });
+  ipcMain.handle('personal-plugin-publish-archive', (_event, pluginId, options) =>
+    require('./personal-plugin-publication.cjs').submit({ app, identityOf, fetchImpl, access,
+      signArchive: (draft, publisher, contentChecksum) => signPayload(app, {
+        schema: SIGNATURE_SCHEMA, algorithm: SIGNATURE_ALGORITHM, keyId: publisher.keyId,
+        signedAt: new Date().toISOString(), pluginKey: draft.key, version: draft.version, contentChecksum,
+      }).signature }, pluginId, options));
   ipcMain.handle('personal-plugin-publisher-identity', () => publisherIdentity(app));
   ipcMain.handle('personal-plugin-sign', async (_event, payload) => {
     await access.key(payload?.pluginKey); return signPayload(app, payload);
@@ -871,7 +905,7 @@ function install({ app, ipcMain, dialog, safeStorage, identityOf, fetchImpl }) {
 
 module.exports = {
   BUILDER_ID, APP_DEVELOPER_ID, SKILL_STUDIO_ID, MCP_STUDIO_ID, PRODUCT_INCUBATOR_ID, build, catalog, get, create, preflight, resolve, setVersion,
-  exportDraft, exportToFile, install, publisherIdentity, signPayload, normalizeInstallSetup, configure, pruneUnavailableInherited,
+  resolveForUse, exportDraft, exportToFile, writeArchive, install, publisherIdentity, signPayload, normalizeInstallSetup, configure, pruneUnavailableInherited,
   preflightArchive, preflightCandidate, service,
   _canonicalBytes: canonicalBytes, _read: read, _publicPlugin: publicPlugin,
 };

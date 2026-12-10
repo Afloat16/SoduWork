@@ -1,4 +1,5 @@
 """Offline regression for credential redaction in Uvicorn/WebSocket logs."""
+import json
 import logging
 from urllib.parse import unquote
 
@@ -72,14 +73,19 @@ for logger_name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
 record = logging.LogRecord("uvicorn.error", logging.INFO, __file__, 1,
                            "%s", ({"refresh_token": "refresh-fixture-value",
                                    "nested": [{"Password": "password-fixture-value",
+                                               "currentPassword": "confirmation-fixture-value",
                                                "Authorization": "Device device-fixture-value"}],
                                    "status": "failed", "count": 3},), None)
 SensitiveLogFilter().filter(record)
 rendered = record.getMessage()
 ok(not any(value in rendered for value in (
-    "refresh-fixture-value", "password-fixture-value", "device-fixture-value")),
+    "refresh-fixture-value", "password-fixture-value", "confirmation-fixture-value", "device-fixture-value")),
    "nested structured credentials are removed by field name")
 ok("failed" in rendered and "3" in rendered, "structured operational context remains")
+
+payload = {"currentPassword": "fixture'with\"quotes\\and a suffix", "action": "save"}
+ok(json.loads(redact_log_text(json.dumps(payload))) == {**payload, "currentPassword": "<redacted>"},
+   "the whole administrator confirmation password is redacted from JSON")
 
 for raw_value in [
     "Authorization: Device device-fixture-value",

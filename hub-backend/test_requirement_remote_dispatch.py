@@ -6,6 +6,7 @@ No live database, model, Runner process, or user workspace is accessed.
 import asyncio
 import hashlib
 import importlib
+import hashlib
 import io
 import os
 import sqlite3
@@ -27,10 +28,10 @@ from fastapi import FastAPI, HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app import models, automation_models as am
-from app.api import tasks
+from app.api import attachments, task_options, tasks
 from app.conversation_handoff_models import ConversationHandoff
 from app.db import get_session
-from app.deps import current_client
+from app.deps import authenticated_client, current_client
 from app.services import (ai_exec, ai_remote, cloud_conversations, conversation_handoffs, dispatch_attempts,
                           dispatch_identity, dispatch_reconcile, execution_sessions, runner_hub, task_dispatch,
                           task_execution_model, task_execution_options)
@@ -71,9 +72,14 @@ class RequirementRemoteDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.runner = runner_hub._Runner(None, {
             "runnerId": "cloud", "host": "Cloud fixture", "version": "999.0.0",
             "workRoot": "/isolated/runner", "agents": [{"key": "pi", "name": "Pi"}],
-            "skills": [], "caps": ["handoff1"],
+            "skills": [], "caps": ["handoff1", "conversationContent1", "admit1"],
             "capabilities": {"schemaVersion": 3, "available": ["files", "terminal"]},
         })
+        from app.services.runner_content_store import Store
+        store = Store(self.enterContext(tempfile.TemporaryDirectory()))
+        async def content_rpc(op, packet, **kwargs):
+            return store.handle({"op": op, **packet})
+        self.runner.call = content_rpc
         self.runner.owner_user_id = "owner"
         self.runner.org_id = "team"
         self.runner.ready = True
@@ -87,6 +93,7 @@ class RequirementRemoteDispatchTests(unittest.IsolatedAsyncioTestCase):
             self.dispatched_files.append(files)
             return {"ok": True, "issueId": dispatch_identity.execution_ref(extra["dispatchId"]),
                     "runnerId": picked["runnerId"], "runnerClientId": picked["clientId"],
+                    "files": len(files or []),
                     "host": picked["host"], "assigneeId": picked["id"],
                     "assigneeCli": "pi", "state": "running"}
 
@@ -107,7 +114,9 @@ class RequirementRemoteDispatchTests(unittest.IsolatedAsyncioTestCase):
             patch.object(ai_exec, "load", new=AsyncMock(return_value={
                 "provider": "local", "cfg": {"git": {"token": "fixture-git"}},
             })),
-            patch("app.services.task_execution_model.prepare", new=model),
+            patch("app.services.model_catalog.resolve", AsyncMock(return_value={
+                "provider": "fixture", "base": "http://fixture.invalid", "key": "fixture",
+                "model": "fixture", "configRevision": "config-a", "runtimeRevision": "runtime-a"})),
             patch.object(ai_exec, "with_project_context",
                          new=AsyncMock(side_effect=lambda session, extra, *args: extra)),
             patch.object(ai_remote, "dispatch_sync", side_effect=dispatch),
@@ -118,6 +127,8 @@ class RequirementRemoteDispatchTests(unittest.IsolatedAsyncioTestCase):
             self.addCleanup(item.stop)
         app = FastAPI()
         app.include_router(tasks.router)
+        app.include_router(attachments.router)
+        app.include_router(task_options.router)
 
         async def db():
             async with self.sessions() as session:
@@ -125,6 +136,7 @@ class RequirementRemoteDispatchTests(unittest.IsolatedAsyncioTestCase):
 
         app.dependency_overrides[get_session] = db
         app.dependency_overrides[current_client] = lambda: self.client
+        app.dependency_overrides[authenticated_client] = lambda: self.client
         self.http = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://fixture")
         self.addAsyncCleanup(self.http.aclose)
 
@@ -137,12 +149,145 @@ class RequirementRemoteDispatchTests(unittest.IsolatedAsyncioTestCase):
     async def post(self, body=None):
         return await self.http.post("/api/v1/tasks/r3/ai-dispatch", json=self.body() if body is None else body)
 
-    async def test_catalog_cloud_selection_dispatches_exact_runner_once(self):
+    async def catalog(self, **body):
+        response = await self.http.post("/api/v1/task-execution-options", json=body)
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    async def bind_desktop_runner(self, *, task_on_desktop=False):
         async with self.sessions() as session:
-            targets = await conversation_handoffs.targets(session, self.client)
-        catalog = task_execution_options.substrate_options(
-            [{**target, "cli": target["agentId"], "online": True, "remote": True} for target in targets],
-            ["files", "terminal"], self.client.id)
+            row = await session.get(am.RunnerNode, self.runner.id)
+            row.owner_user_id = None
+            row.client_id = "desktop"
+            if task_on_desktop:
+                self.client = await session.get(models.Client, "desktop")
+                task = await session.get(models.Task, "r3")
+                task.owner_client_id = self.client.id
+            await session.commit()
+        self.runner.owner_user_id = ""
+        self.runner.client_id = "desktop"
+        self.runner.tags = [runner_hub.CLIENT_TAG]
+
+    async def test_handoff_checks_confirmed_model_at_commit_and_at_dispatch(self):
+        original = {"base": "http://fixture.invalid", "key": "fixture", "provider": "provider-a",
+                    "model": "same-name", "configRevision": "config-a", "runtimeRevision": "runtime-a"}
+        changed = {**original, "configRevision": "config-b"}
+        source = {"adapterId": "pi", "modelName": "same-name", "sessionId": "fixture", "title": "handoff", "goal": ""}
+        digest = hashlib.sha256(b"archive").hexdigest()
+        options = {"sha256": digest, "assigneeId": "runner:cloud:pi", "model": "same-name",
+                   "instruction": "Continue the review"}
+        for timing in ("before-commit", "at-dispatch"):
+            revisions = [original, changed] if timing == "before-commit" else [original] * 3 + [changed]
+            with (
+                self.subTest(timing=timing),
+                patch("app.services.model_catalog.resolve", AsyncMock(side_effect=revisions)),
+                patch("app.services.portable_workspace.validate", return_value={"source": source}),
+                patch("app.services.storage.put", return_value="local"),
+            ):
+                async with self.sessions() as session:
+                    await conversation_handoffs.prepare(session, self.client, timing, b"archive", options)
+                    row = await conversation_handoffs.get(session, self.client, timing)
+                    self.assertEqual(row.options["managedModelSelection"],
+                        {k: original[k] for k in ("provider", "model", "configRevision", "runtimeRevision")})
+                    if timing == "before-commit":
+                        with self.assertRaises(HTTPException) as caught:
+                            await conversation_handoffs.commit(session, self.client, timing, digest)
+                        self.assertEqual(caught.exception.status_code, 409)
+                        self.assertIn("配置版本已变化", caught.exception.detail)
+                    else:
+                        # commit() reloads its authenticated client on rollback.
+                        client = await session.get(models.Client, self.client.id)
+                        with self.assertRaises(conversation_handoffs.ModelConfirmationRequired):
+                            await conversation_handoffs.commit(session, client, timing, digest)
+                        receipt = conversation_handoffs.public(await conversation_handoffs.get(session, client, timing))
+                        self.assertEqual(receipt["phase"], "prepared")
+                        self.assertIn("配置版本已变化", receipt["error"])
+            self.assertEqual(self.calls, [])
+
+    async def test_dispatch_requires_every_selected_preview_attachment(self):
+        async with self.sessions() as session:
+            for index in range(6):
+                session.add(models.Attachment(id=str(index), task_id="r3", filename=f"{index}.txt",
+                    size=4, storage_key=str(index), evidence_meta={"sha256": hashlib.sha256(b"good").hexdigest()}))
+            await session.commit()
+        preview = await self.http.post("/api/v1/tasks/r3/ai-preview", json={})
+        self.assertEqual(preview.status_code, 200, preview.text)
+        self.assertEqual(preview.json()["carried"]["files"], [f"{index}.txt" for index in range(5)])
+        self.assertEqual(preview.json()["carried"]["omittedFiles"], ["5.txt"])
+        self.assertIn("5.txt", preview.json()["description"])
+
+        for failure in (FileNotFoundError(), b"bad!", b"x", b"large"):
+            opened = []
+
+            def read(key, backend):
+                opened.append(key)
+                if key == "1":
+                    if isinstance(failure, Exception):
+                        raise failure
+                    return io.BytesIO(failure)
+                return io.BytesIO(b"good")
+
+            with self.subTest(failure=failure), patch("app.services.storage.open_stream", side_effect=read):
+                response = await self.post()
+                self.assertEqual(response.status_code, 409, response.text)
+                self.assertIn("1.txt", response.json()["detail"]["message"])
+                self.assertEqual(opened, ["0", "1"])
+                self.assertEqual(self.calls, [])
+        with patch("app.services.storage.open_stream", side_effect=lambda *args: io.BytesIO(b"good")):
+            response = await self.post()
+            self.assertEqual(response.status_code, 200, response.text)
+        async with self.sessions() as session:
+            event = await ai_exec.last_dispatch_event(session, "r3")
+            digest = hashlib.sha256(b"good").hexdigest()
+            self.assertEqual(event.detail["carried"]["inputManifest"], [
+                {"id": str(i), "name": f"{i}.txt", "size": 4, "sha256": digest} for i in range(5)])
+
+    async def test_confirmed_inputs_reject_deletion_and_same_name_replacement_until_previewed_again(self):
+        digest = hashlib.sha256(b"good").hexdigest()
+        async with self.sessions() as session:
+            session.add(models.Attachment(id="original", task_id="r3", filename="brief.txt",
+                size=4, storage_key="original", evidence_meta={"sha256": digest}))
+            await session.commit()
+        preview = await self.http.post("/api/v1/tasks/r3/ai-preview", json={})
+        self.assertEqual(preview.status_code, 200, preview.text)
+        confirmed = preview.json()["carried"]["inputManifest"]
+        self.assertEqual(confirmed, [{"id": "original", "name": "brief.txt", "size": 4, "sha256": digest}])
+        with patch("app.services.storage.delete"):
+            deleted = await self.http.delete("/api/v1/attachments/original")
+        self.assertEqual(deleted.status_code, 200, deleted.text)
+        body = {**self.body(), "inputManifest": confirmed}
+        response = await self.post(body)
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertIn("重新预览", response.json()["detail"]["message"])
+        self.assertIn("brief.txt", response.json()["detail"]["message"])
+        self.assertEqual(self.calls, [])
+        # Legacy rows have no stored checksum. Their preview is still bound to the exact bytes.
+        async with self.sessions() as session:
+            session.add(models.Attachment(id="replacement", task_id="r3", filename="brief.txt",
+                size=4, storage_key="replacement"))
+            await session.commit()
+        with patch("app.services.storage.open_stream", side_effect=lambda *args: io.BytesIO(b"good")):
+            response = await self.post(body)
+            self.assertEqual(response.status_code, 409, response.text)
+            self.assertIn("brief.txt", response.json()["detail"]["message"])
+            self.assertEqual(self.calls, [])
+            preview = await self.http.post("/api/v1/tasks/r3/ai-preview", json={})
+            self.assertEqual(preview.status_code, 200, preview.text)
+            body["inputManifest"] = preview.json()["carried"]["inputManifest"]
+        self.assertEqual(body["inputManifest"], [{**confirmed[0], "id": "replacement"}])
+        with patch("app.services.storage.open_stream", side_effect=lambda *args: io.BytesIO(b"edit")):
+            response = await self.post(body)
+            self.assertEqual(response.status_code, 409, response.text)
+            self.assertEqual(self.calls, [])
+        with patch("app.services.storage.open_stream", side_effect=lambda *args: io.BytesIO(b"good")):
+            response = await self.post(body)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(len(self.calls), 1)
+
+    async def test_catalog_cloud_selection_dispatches_exact_runner_once(self):
+        result = await self.catalog(taskId="r3")
+        self.assertEqual([target["runnerId"] for target in result["executionTargets"]], ["cloud"])
+        catalog = result["substrates"]
         self.assertEqual(len(catalog), 1)
         location = catalog[0]["locations"][0]
         self.assertEqual(location["runnerKind"], "cloud")
@@ -323,7 +468,8 @@ class RequirementRemoteDispatchTests(unittest.IsolatedAsyncioTestCase):
 
         for exists in (True, False):
             with self.subTest(exists=exists):
-                data = {"has": exists, "persisted": exists, "inflight": False, "bootId": self.runner.boot_id}
+                data = {"has": exists, "persisted": exists, "inflight": False, "bootId": self.runner.boot_id,
+                        "admissionDurable": True, "admissionKey": "dispatch:" + ref}
                 with patch.object(self.runner, "call", AsyncMock(return_value={"ok": True, "data": data})) as rpc:
                     result = await dispatch_reconcile.probe(candidate)
                     self.assertEqual(result["state"], "confirmed" if exists else "not-started")
@@ -458,23 +604,24 @@ class RequirementRemoteDispatchTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_offline_selected_target_never_falls_back_to_another_runner(self):
         async with self.sessions() as session:
-            session.add(am.RunnerNode(id="alternative", client_id="desktop", org_id="team"))
+            session.add(am.RunnerNode(id="alternative", client_id=self.client.id, org_id="team"))
             await session.commit()
         self.runner.id = "alternative"
         self.runner.owner_user_id = ""
-        self.runner.client_id = "desktop"
+        self.runner.client_id = self.client.id
         self.runner.tags = [runner_hub.CLIENT_TAG]
         with patch.dict(runner_hub._RUNNERS, {"alternative": self.runner}, clear=True):
-            async with self.sessions() as session:
-                targets = await conversation_handoffs.targets(session, self.client)
-                self.assertEqual([row["id"] for row in targets], ["runner:alternative:pi"])
+            catalog = await self.catalog(taskId="r3")
+            self.assertEqual([row["runnerId"] for row in catalog["substrates"][0]["locations"]],
+                             ["alternative"])
             response = await self.post()
         self.assertEqual(response.status_code, 409, response.text)
         self.assertFalse(self.calls)
 
     async def test_ownership_change_after_catalog_read_is_rejected(self):
+        catalog = await self.catalog(taskId="r3")
+        self.assertEqual([row["runnerId"] for row in catalog["executionTargets"]], ["cloud"])
         async with self.sessions() as session:
-            self.assertTrue(await conversation_handoffs.targets(session, self.client))
             row = await session.get(am.RunnerNode, "cloud")
             row.owner_user_id = "other"
             await session.commit()
@@ -482,18 +629,51 @@ class RequirementRemoteDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 409, response.text)
         self.assertFalse(self.calls)
 
-    async def test_peer_desktop_owned_by_same_account_is_authorized(self):
+    async def test_peer_desktop_is_hidden_and_rejected_for_requirement_execution(self):
+        await self.bind_desktop_runner()
+        directory = await self.catalog(taskId="r3")
+        self.assertEqual(directory["availability"]["remoteTargetCount"], 0)
+        self.assertFalse(directory["executionTargets"])
+        self.assertFalse(directory["substrates"])
         async with self.sessions() as session:
-            row = await session.get(am.RunnerNode, "cloud")
-            row.owner_user_id = None
-            row.client_id = "desktop"
-            await session.commit()
-        self.runner.owner_user_id = ""
-        self.runner.client_id = "desktop"
-        self.runner.tags = [runner_hub.CLIENT_TAG]
-        response = await self.post(self.body(clientId="desktop"))
+            # Explicit conversation handoff retains its independent same-account scope.
+            handoff_targets = await conversation_handoffs.targets(session, self.client)
+            self.assertEqual([row["clientId"] for row in handoff_targets], ["desktop"])
+        for body in (self.body(clientId="desktop"), self.body(),
+                     {"assigneeId": "runner:cloud:pi"}):
+            with self.subTest(body=body):
+                response = await self.post(body)
+                self.assertEqual(response.status_code, 409, response.text)
+        response = await self.http.post("/api/v1/tasks/r3/ai-plan", json={"assigneeId": "runner:cloud:pi"})
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertFalse(self.calls)
+        async with self.sessions() as session:
+            self.assertNotIn("executionContext", (await session.get(models.Task, "r3")).work_routing)
+
+    async def test_same_desktop_can_select_and_dispatch_its_embedded_runner(self):
+        await self.bind_desktop_runner(task_on_desktop=True)
+        directory = await self.catalog(taskId="r3")
+        self.assertFalse(directory["executionTargets"])
+        locations = directory["substrates"][0]["locations"]
+        self.assertEqual([(item["mode"], item["runnerId"]) for item in locations], [("local", "cloud")])
+        body = self.body(clientId="desktop")
+        selection = body["executionContext"]
+        selection["location"]["mode"] = "local"
+        selection["runner"]["mode"] = "local"
+        selection["runner"]["runnerId"] = "stale-local"
+        response = await self.post(body)
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertFalse(self.calls)
+        selection["runner"]["runnerId"] = locations[0]["runnerId"]
+        response = await self.post(body)
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(self.calls[0][1]["clientId"], "desktop")
+
+    async def test_plan_default_selects_the_owner_device(self):
+        await self.bind_desktop_runner(task_on_desktop=True)
+        response = await self.http.post("/api/v1/tasks/r3/ai-plan", json={})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(self.calls[0][0]["allowedClients"], ["desktop"])
 
     async def test_conflicting_location_and_agent_are_rejected(self):
         bodies = [self.body(), self.body(), self.body(clientId="other-device")]
@@ -642,14 +822,14 @@ class RequirementRemoteDispatchTests(unittest.IsolatedAsyncioTestCase):
             ])
             await session.commit()
 
-        expected_ids = list("abcde")
+        expected_ids = list("fedcb")
         expected = [{"id": key, "name": key + ".txt", "size": 1, "sha256": digest} for key in expected_ids]
         preview = await self.http.post("/api/v1/tasks/r3/ai-preview", json={})
         self.assertEqual(preview.status_code, 200, preview.text)
         carried = preview.json()["carried"]
         self.assertTrue(carried["confirmedDispatch"])
         self.assertEqual(carried["inputManifest"], expected)
-        self.assertEqual(carried["omittedFiles"], ["large.txt", "f.txt"])
+        self.assertEqual(carried["omittedFiles"], ["a.txt", "large.txt"])
 
         with patch("app.services.storage.open_stream", side_effect=lambda *_: io.BytesIO(b"x")) as read:
             result = await self.http.post("/api/v1/tasks/r3/ai-dispatch-confirmed",

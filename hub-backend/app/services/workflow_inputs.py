@@ -10,8 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import automation_models as am
 from .. import models
-from . import plugin_packages, skills, storage, workflow_contracts
-
+from . import file_io, plugin_packages, skills, storage, workflow_contracts
 
 _DECISION_REASONS = {
     "ready", "missing_toolchain", "missing_credentials", "missing_input",
@@ -59,7 +58,7 @@ async def code_review_report(session: AsyncSession, task_id: str, started_at=Non
     """
     rows = list((await session.execute(select(models.Attachment).where(
         models.Attachment.task_id == task_id
-    ).order_by(models.Attachment.created_at.desc(), models.Attachment.id.desc()))).scalars().all())
+    ).order_by(*models.Attachment.chronological_order(newest_first=True)))).scalars().all())
     row = next((item for item in rows if item.id == attachment_id), None) if attachment_id \
         else next((item for item in rows
                    if item.filename.replace("\\", "/").rsplit("/", 1)[-1] == "code-review.json"
@@ -128,7 +127,7 @@ async def node_decision(session: AsyncSession, task_id: str, path: str,
     wanted = str(path or "").strip().replace(chr(92), "/").lstrip("/")
     rows = list((await session.execute(select(models.Attachment).where(
         models.Attachment.task_id == task_id
-    ).order_by(models.Attachment.created_at.desc(), models.Attachment.id.desc()))).scalars().all())
+    ).order_by(*models.Attachment.chronological_order(newest_first=True)))).scalars().all())
 
     def matches(item) -> bool:
         filename = str(item.filename or "").replace(chr(92), "/").lstrip("/")
@@ -192,14 +191,14 @@ async def all_files(session: AsyncSession, task_id: str, *,
     """Load the latest logical task inputs for an executor.
 
     Attachments remain append-only in the database for audit. Dispatch input is
-    a materialized current view: latest file wins, deterministic ties use the
-    attachment id, and control outputs can be excluded by the caller. This is
+    a materialized current view: latest file wins, ties follow database write
+    order, and control outputs can be excluded by the caller. This is
     deliberately filename based rather than content based because two website
     paths may validly contain identical bytes.
     """
     rows = list((await session.execute(select(models.Attachment).where(
         models.Attachment.task_id == task_id
-    ).order_by(models.Attachment.created_at, models.Attachment.id))).scalars().all())
+    ).order_by(*models.Attachment.chronological_order()))).scalars().all())
     excluded = {_logical_filename(name) for name in (exclude_names or set())}
     latest: dict[str, tuple[int, models.Attachment]] = {}
     for index, row in enumerate(rows):
@@ -226,7 +225,7 @@ async def requirement_manifest(session: AsyncSession, task: models.Task,
     wanted = [str(x) for x in (config.get("files") or ["requirements.md"])]
     rows = list((await session.execute(select(models.Attachment).where(
         models.Attachment.task_id == task.id
-    ).order_by(models.Attachment.created_at))).scalars().all())
+    ).order_by(*models.Attachment.chronological_order()))).scalars().all())
     latest = {}
     for row in rows:
         if row.filename in wanted:
@@ -281,8 +280,7 @@ async def requirement_manifest(session: AsyncSession, task: models.Task,
 async def plugin_skills(session: AsyncSession, version: am.PluginVersion,
                         names: list[str] | None = None) -> list[dict]:
     report = dict(version.capability_report or {})
-    bundled = plugin_packages.materialize_skills(
-        version.package_path, version.checksum, report)
+    bundled = await file_io.run(plugin_packages.materialize_skills, version.package_path, version.checksum, report)
     selected = set(str(x) for x in names) if names is not None else None
     bundled_names = {x["name"] for x in bundled}
     bundled = [x for x in bundled if selected is None or x["name"] in selected]
@@ -307,7 +305,7 @@ async def plugin_skills(session: AsyncSession, version: am.PluginVersion,
 
 async def validate(session: AsyncSession, task: models.Task, node: dict) -> dict:
     rows = list((await session.execute(select(models.Attachment).where(
-        models.Attachment.task_id == task.id))).scalars().all())
+        models.Attachment.task_id == task.id).order_by(*models.Attachment.chronological_order()))).scalars().all())
     by_name = {x.filename: x for x in rows}
     results = []
     for rule in dict(node.get("config") or {}).get("rules") or []:

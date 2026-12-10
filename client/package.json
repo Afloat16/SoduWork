@@ -1,13 +1,13 @@
 {
   "name": "soduwork",
   "productName": "SoduWork",
-  "version": "1.13.19",
+  "version": "1.14.3",
   "description": "SoduWork - \u4f01\u4e1a\u7ea7 AI Native \u5de5\u4f5c\u5e73\u53f0",
   "main": "main.js",
   "scripts": {
     "start": "node scripts/start-client.cjs",
     "start:raw": "electron .",
-    "test": "node --test --test-concurrency=1 --test-timeout=120000 tests/*.test.cjs tests/*.test.js main/agent-runtime/*.test.js main/agent-runtime/*.test.cjs main/conversation/*.test.js main/pi-session/*.test.js main/conversation/*.test.cjs main/*.test.cjs",
+    "test": "node scripts/run-tests.cjs tests/*.test.cjs tests/*.test.js tests/integration/device-*.test.cjs main/agent-runtime/*.test.js main/agent-runtime/*.test.cjs main/conversation/*.test.js main/pi-session/*.test.js main/conversation/*.test.cjs main/*.test.cjs",
     "check:branding": "node ../tools/brand-keyword-gate.cjs",
     "check:layout": "node ../tools/check-repository-layout.cjs",
     "check:source-size": "node ../tools/check-source-size.cjs",
@@ -45,13 +45,15 @@
   "desktopName": "soduwork.desktop",
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.7.0",
+    "@xmldom/xmldom": "0.8.15",
     "openai": "7.19.0",
     "ssh2": "1.17.0",
     "undici": "7.30.1"
   },
   "devDependencies": {
     "electron": "^44.9.1",
-    "electron-builder": "^26.15.3"
+    "electron-builder": "^26.15.3",
+    "typescript": "6.0.3"
   },
   "build": {
     "appId": "com.soduwork.app",
@@ -96,11 +98,13 @@
       "!node_modules/**"
     ],
     "extraResources": [
+      { "from": "main/personal_media_archive.py", "to": "plugin-media/personal_media_archive.py" },
+      { "from": "../hub-backend/app/services/plugin_shared_media.py", "to": "plugin-media/plugin_shared_media.py" },
       { "from": "node_modules/openai", "to": "node_modules/openai" },
       { "from": "node_modules/undici", "to": "node_modules/undici" },
       { "from": "runtime-manifest.json", "to": "runtime-manifest.json" },
       { "from": "../hub-backend/app/services/generated_image.py", "to": "generated_image.py" },
-      { "from": ".runtime/node", "to": "node" },
+      { "from": ".runtime/node", "to": "node", "filter": ["**/*", "!.soduwork-node-runtime.json"] },
       { "from": ".runtime/python", "to": "python", "filter": ["**/*", "!Lib/idlelib/help.html", "!**/__pycache__/**", "!**/*.pyc"] },
       {
         "from": "../LICENSE",
@@ -318,9 +322,9 @@
     "undici": "7.30.1",
     "cross-spawn": "7.1.2",
     "@earendil-works/pi-coding-agent@1.7.0": {
-      "undici": "8.12.4",
-      "minimatch": "11.0.10"
+      "undici": "8.12.4"
     },
+    "minimatch@>=7.0.0 <11.0.8": "11.0.10",
     "node-gyp": {
       "undici": "6.29.1"
     },

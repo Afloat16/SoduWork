@@ -28,6 +28,23 @@ const DEFAULT_CTX = contextWindow.DEFAULT_CONTEXT_WINDOW;                 // Fal
 const MODEL_CACHE_MS = 30000;
 const _modelCache = new Map();
 const _modelPending = new Map();
+const rejectedTickets = new Map();
+function ticketFingerprint(identity, model) {
+  if (!model?.key || model.localOnly || !identity?.hub || !identity.clientId) return '';
+  const scope = [String(identity.hub).replace(/\/+$/, ''), identity.clientId, accountScopeKey(identity), model.id, model.key];
+  return require('node:crypto').createHash('sha256').update(JSON.stringify(scope)).digest('hex');
+}
+function rejectTicket(identity, model) {
+  const key = ticketFingerprint(identity, model);
+  if (!key) return;
+  const now = Date.now();
+  for (const [fingerprint, expiry] of rejectedTickets) if (expiry <= now) rejectedTickets.delete(fingerprint);
+  // The token can be bound to other open chats or cached under the default model name.
+  rejectedTickets.set(key, Math.max(now + MODEL_CACHE_MS, Number(model.proxyExpiresAt) || now + 10 * 60 * 1000));
+}
+function ticketRejected(identity, model) {
+  return rejectedTickets.size > 0 && rejectedTickets.get(ticketFingerprint(identity, model)) > Date.now();
+}
 let configGeneration = 0;
 function invalidate() {
   configGeneration++;
@@ -168,7 +185,7 @@ async function fetchModel(identity, modelName = '', timeoutMs = 8000, fetchImpl 
       baseUrl: local.baseUrl, key: local.key, id: local.runtimeId || local.modelRef,
       wireModelId: local.name, label: local.label || local.name,
       provider: local.provider, providerName: local.providerName, authMode: local.authMode,
-      keyFrom: 'local', modelRef: local.modelRef,
+      keyFrom: 'local', modelRef: local.modelRef, imageGeneration: local.imageGeneration,
       configRevision: local.configRevision, runtimeRevision: local.runtimeRevision,
       ...capabilities, modality: local.modality || 'chat',
       ...contextWindow.resolveContextWindow({ contextWindow: local.ctxWindow, advertisedContextWindow: local.advertisedContextWindow,
@@ -190,13 +207,18 @@ async function fetchModel(identity, modelName = '', timeoutMs = 8000, fetchImpl 
   const agent = custom ? 'custom-acp' : requestedAgent;
   const accountScope = accountScopeKey(identity);
   const cacheKey = hub + '|' + String(identity.clientId || '') + '|' + accountScope + '|' + agent + '|' +
-    String(modelName || '') + '|' + (ignoreAgentPreference ? 'without-preference' : 'with-preference');
+    String(modelName || '') + '|' + (ignoreAgentPreference ? 'without-preference' : 'with-preference') + '|' +
+    String(options.providerId || '');
   const cacheable = fetchImpl === global.fetch && !!accountScope;
   if (cacheable && force) {
     _modelCache.delete(cacheKey);
     _modelPending.delete(cacheKey);
   }
-  const cached = cacheable && _modelCache.get(cacheKey);
+  let cached = cacheable && _modelCache.get(cacheKey);
+  if (cached && ticketRejected(identity, cached.value.model)) {
+    _modelCache.delete(cacheKey);
+    cached = null;
+  }
   const now = Date.now();
   if (cached && cached.expiresAt > now) return cached.value;
   // The in-memory cache can expire before the signed proxy ticket does. A
@@ -215,8 +237,10 @@ async function fetchModel(identity, modelName = '', timeoutMs = 8000, fetchImpl 
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
   try {
+    const providerId = String(options.providerId || '').trim();
     const query = '?agent=' + encodeURIComponent(agent) + (String(modelName || '').trim()
       ? '&model=' + encodeURIComponent(String(modelName).trim()) : '') +
+      (providerId ? '&provider=' + encodeURIComponent(providerId) : '') +
       (ignoreAgentPreference ? '&ignore_preference=1' : '');
     const res = await fetchWithDeviceAuthRetry(identity,
       hub + '/api/v1/ai-proxy/config' + query, {
@@ -241,6 +265,10 @@ async function fetchModel(identity, modelName = '', timeoutMs = 8000, fetchImpl 
     if (!d || !d.ok) return { ok: false, ...(d?.providerPinned === true ? { providerPinned: true } : {}), reason: custom && d?.reason === '此底座不使用企业模型配置，请检查执行底座'
       ? '后台尚不支持新底座的模型配置，请更新后台后重试' : (d && d.reason) || '后台没给出可用的模型' };
     if (!d.key || !d.model) return { ok: false, reason: '后台回的配置不完整（缺 key 或 model）' };
+    if ((providerId && (d.providerKey || d.provider) !== providerId) ||
+        ((providerId || modelName.startsWith('personal-row:')) && d.model !== modelName && d.selectionName !== modelName)) {
+      return { ok: false, providerPinned: true, reason: '后台未确认所选模型服务，请刷新并重新选择模型' };
+    }
     const thinkingConflict = thinkingCapabilities.conflict({ ...d, id: d.model });
     if (thinkingConflict) {
       if (options.allowHistorical && options.app) return historicalModel(options.app, identity, modelName);
@@ -261,6 +289,7 @@ async function fetchModel(identity, modelName = '', timeoutMs = 8000, fetchImpl 
         key: d.key,
         mcpKey: d.mcpKey || '',
         id: d.model,
+        ...(d.selectionName ? { selectionName: d.selectionName } : {}),
         quotaProvider: d.providerKey || d.provider || '',
         ...(d.quotaVersion === 2 && ['personal', 'platform'].includes(d.quotaScope) ? {
           quotaVersion: 2, quotaScope: d.quotaScope,
@@ -285,6 +314,7 @@ async function fetchModel(identity, modelName = '', timeoutMs = 8000, fetchImpl 
         // Image forwarding is an explicit server-side opt-in.  Older servers
         // advertised every model as image-capable, which made text-only
         // gateways reject an attached image with an opaque HTTP 400.
+        imageGeneration: require('../conversation/chat-image-generation.cjs').managedRoute(d.mediaModels?.image),
         imageRouting: d.imageRouting === 'native' ? 'native' : 'vision-fallback',
         visionFallbackAvailable: d.visionFallbackAvailable === true,
         input: d.imageRouting === 'native' && Array.isArray(d.input) && d.input.includes('image')
@@ -308,7 +338,10 @@ async function fetchModel(identity, modelName = '', timeoutMs = 8000, fetchImpl 
       return { ok: false, code: 'MODEL_CAPABILITY_INCOMPATIBLE', reason: incompatible };
     }
     const ticketMs = Math.max(1000, expiresIn * 1000 - 5000);
-    if (cacheable && generation === configGeneration) {
+    if (ticketRejected(identity, value.model)) {
+      return { ok: false, code: 'HUB_PROXY_TICKET_REJECTED', reason: '服务返回了已被拒绝的模型对话凭证，请重试' };
+    }
+    if (cacheable && generation === configGeneration && _modelPending.get(cacheKey) === request) {
       _modelCache.set(cacheKey, {
         value, expiresAt: Date.now() + Math.min(MODEL_CACHE_MS, ticketMs),
       });
@@ -320,7 +353,9 @@ async function fetchModel(identity, modelName = '', timeoutMs = 8000, fetchImpl 
     // an unrelated runtime cancellation must not become a quota refusal.
     if (ctl.signal.aborted) return { ok: false, code: 'MODEL_CONFIG_TIMEOUT', reason: '服务响应超时，可稍后重试' };
     const why = String((e && e.message) || e);
-    return { ok: false, reason: '连不上后台（' + why + '）' };
+    const network = (e?.name === 'TypeError' && why === 'fetch failed') ||
+      ['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT'].includes(e?.cause?.code || e?.code);
+    return { ok: false, ...(network ? { code: 'MODEL_CONFIG_NETWORK_ERROR' } : {}), reason: '连不上后台（' + why + '）' };
   } finally {
     clearTimeout(timer);
   }
@@ -457,8 +492,11 @@ async function fetchSelection(identity, name = '', timeoutMs = 8000, fetchImpl =
 }
 
 async function prepare(app, identity, modelName = '', options = {}) {
-  try { await require('../local-model-privacy.cjs').prepare(app); }
-  catch (_) { return { ok: false, reason: '本地模型隐私保护初始化失败，请检查本机安全存储后重试' }; }
+  try { await require('../local-model-privacy.cjs').prepare(app, options.resumePath); }
+  catch (error) {
+    if (error.code === 'LOCAL_MODEL_ARCHIVE_DAMAGED') return { ok: false, code: error.code, reason: error.message };
+    return { ok: false, reason: '本地模型隐私保护初始化失败，请检查本机安全存储后重试' };
+  }
   const got = await fetchSelection(identity, modelName, 8000, global.fetch, false, 'pi', { ...options, app });
   if (!got.ok) return got;
   const dir = agentDir(app);
@@ -487,5 +525,5 @@ module.exports = {
   _resetWarmup: () => { _lastWarmupAt = 0; },
   ENV_KEY, ENV_MCP_KEY, ENV_AGENT_DIR, DEFAULT_CTX,
   _modelCache, _modelPending,
-  invalidate, generation: () => configGeneration,
+  invalidate, rejectTicket, ticketRejected, generation: () => configGeneration,
 };

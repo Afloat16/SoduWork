@@ -98,7 +98,10 @@ def _parse_front(path: str, fallback_name: str = "") -> dict | None:
     except (OSError, ValueError) as exc:
         log.warning("Skill 无法加载：%s", exc)
         return None
-    return {key: fields[key] for key in ("name", "description", "compatibility")}
+    meta = {key: fields[key] for key in ("name", "description", "compatibility")}
+    if fields.get("disable-model-invocation") is True:
+        meta["disableModelInvocation"] = True
+    return meta
 
 
 def _walk(root: str) -> list[dict]:

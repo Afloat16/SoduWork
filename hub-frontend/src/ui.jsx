@@ -24,6 +24,7 @@ const P = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   refresh: '<path d="M4 12a8 8 0 0 1 8-8 8 8 0 0 1 6.9 4M20 4v4h-4M20 12a8 8 0 0 1-8 8 8 8 0 0 1-6.9-4M4 20v-4h4"/>',
   external: '<path d="M14 4h6v6M20 4l-8.5 8.5M18 14v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h5"/>',
+  home: '<path d="M3.5 10.5 12 3.5l8.5 7"/><path d="M5.5 9v12h13V9"/><path d="M9.5 21v-6.5h5V21"/>',
   logout: '<path d="M10 5H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h4M14 8l4 4-4 4M18 12H9"/>',
   copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
   trash: '<path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6"/>',

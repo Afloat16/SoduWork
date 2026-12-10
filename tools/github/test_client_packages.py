@@ -42,6 +42,88 @@ class ClientPackagesTests(unittest.TestCase):
             self.assertEqual(packages.package_context(env, self.root)["defaultHubUrl"], "https://service.soduwork.ai")
         self.assertNotIn("tag", self.ctx)
 
+    def test_all_targets_share_one_reviewed_source_with_distinct_origins(self):
+        env = {**self.env, "SODUWORK_ARTIFACT_LABEL": "all", "SODUWORK_DEFAULT_HUB_URL": "",
+               "GITHUB_REF": "refs/heads/release1.13.x", "SODUWORK_UPGRADE_FROM": "1.13.18",
+               "SODUWORK_NOTES_BASELINE": "1.12.9"}
+        for target in ("stage", "aws", "intranet"):
+            env["SODUWORK_" + target.upper() + "_HUB_URL"] = f"https://{target}.example.test"
+        plans = packages.plan_builds(env, self.root)
+        self.assertEqual([p["artifactLabel"] for p in plans], ["stage", "aws", "intranet"])
+        self.assertEqual({p["commit"] for p in plans}, {self.env["GITHUB_SHA"]})
+        self.assertEqual({p["patchBaseVersion"] for p in plans}, {"1.12.9"})
+        for change in [{"GITHUB_REF": "refs/heads/release1.12.x"}, {"SODUWORK_NOTES_BASELINE": "1.13.20"},
+                       {"SODUWORK_UPGRADE_FROM": "1.13.19"}, {"SODUWORK_DEFAULT_HUB_URL": env["SODUWORK_AWS_HUB_URL"]},
+                       {"SODUWORK_STAGE_HUB_URL": env["SODUWORK_AWS_HUB_URL"]}]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                packages.plan_builds({**env, **change}, self.root)
+
+    def test_internal_patch_requires_the_correct_hub_branch_and_newer_version(self):
+        env = {**self.env, "SODUWORK_ARTIFACT_LABEL": "intranet-patch",
+               "SODUWORK_DEFAULT_HUB_URL": "https://intranet.example.test/",
+               "SODUWORK_INTRANET_HUB_URL": "https://intranet.example.test",
+               "GITHUB_REF": "refs/heads/build-default-hub-1.13.18"}
+        self.assertEqual(packages.package_context(env, self.root)["patchBaseVersion"], "1.13.18")
+        for key, value in [("GITHUB_REF", "refs/heads/build-default-hub-1.13.19"),
+                           ("GITHUB_REF", "refs/heads/build-default-hub-1.12.18"),
+                           ("GITHUB_REF", "refs/heads/release/1.13.x"),
+                           ("GITHUB_REF_PROTECTED", "false"),
+                           ("SODUWORK_INTRANET_HUB_URL", ""),
+                           ("SODUWORK_DEFAULT_HUB_URL", "https://service.soduwork.ai")]:
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                packages.package_context({**env, key: value}, self.root)
+
+    def test_environment_labels_select_their_own_hub_for_releases_and_patches(self):
+        origins = {name: f"https://{name}.example.test" for name in ("stage", "aws", "intranet")}
+        env = {**self.env, **{f"SODUWORK_{name.upper()}_HUB_URL": url for name, url in origins.items()},
+               "GITHUB_REF": "refs/heads/build-default-hub-1.13.18", "SODUWORK_DEFAULT_HUB_URL": ""}
+        for target, url in origins.items():
+            for suffix in ("", "-patch"):
+                inputs = {**env, "SODUWORK_ARTIFACT_LABEL": target + suffix}
+                with self.subTest(label=target + suffix):
+                    ctx = packages.package_context(inputs, self.root)
+                    self.assertEqual(ctx["defaultHubUrl"], url)
+                    self.assertEqual("patchBaseVersion" in ctx, bool(suffix))
+                    with self.assertRaisesRegex(ValueError, "differs"):
+                        packages.package_context({**inputs, "SODUWORK_DEFAULT_HUB_URL": "https://wrong.example.test"}, self.root)
+        with self.assertRaisesRegex(ValueError, "Unknown patch environment"):
+            packages.package_context({**env, "SODUWORK_ARTIFACT_LABEL": "staging-patch"}, self.root)
+
+    def test_preflight_rejects_reserved_versions_and_notes_from_another_baseline(self):
+        folder, _, manifest = self.published_inputs()
+        ctx = {**self.ctx, "version": "1.13.20", "patchBaseVersion": self.ctx["version"]}
+        with patch.object(packages, "api", side_effect=[None, {"ref": "refs/tags/client-v1.13.20"}]), self.assertRaisesRegex(ValueError, "already tagged"):
+            packages.prepare_notes(ctx, folder, self.root)
+        with patch.object(packages, "api", return_value=None), patch.object(packages, "fetch_published_notes"):
+            generated = {"previousTag": manifest["tag"], "previousCommit": manifest["commit"]}
+            with patch("release_notes.generate", return_value=generated) as generate:
+                packages.prepare_notes(ctx, folder, self.root)
+                generate.assert_called_once_with(ctx, folder / "patch-notes.json", self.root)
+            with patch("release_notes.generate", return_value={**generated, "status": "unavailable"}):
+                with self.assertRaisesRegex(ValueError, "published baseline"):
+                    packages.prepare_notes(ctx, folder, self.root)
+            with patch("release_notes.generate", return_value={"previousTag": manifest["tag"], "previousCommit": "f" * 40}):
+                with self.assertRaisesRegex(ValueError, "published baseline"):
+                    packages.prepare_notes(ctx, folder, self.root)
+
+    def test_patch_bundles_both_versions_and_rejects_unrelated_provenance(self):
+        folder, record, manifest = self.published_inputs()
+        ctx = {**self.ctx, "version": "1.13.20", "patchBaseVersion": self.ctx["version"]}
+        patch_notes = {**record, "version": ctx["version"], "runId": ctx["runId"],
+                       "sourceCommit": ctx["commit"], "previousTag": manifest["tag"],
+                       "previousCommit": manifest["commit"]}
+        write(self.root / "client/main/release-history.json", {"releases": []})
+        write(folder / "patch-notes.json", patch_notes)
+        receipts = packages.bundle_notes(ctx, folder, self.root)
+        self.assertEqual(receipts["publishedReleaseNotes"]["version"], "1.13.19")
+        self.assertEqual(receipts["patchReleaseNotes"]["sourceCommit"], ctx["commit"])
+        history = json.loads((self.root / "client/main/release-history.json").read_text())
+        self.assertEqual([entry["version"] for entry in history["releases"]], ["1.13.20", "1.13.19"])
+        for key, value in [("previousCommit", "e" * 40), ("runId", "999")]:
+            write(folder / "patch-notes.json", {**patch_notes, key: value})
+            with self.assertRaises(ValueError):
+                packages.bundle_notes(ctx, folder, self.root)
+
     def test_untrusted_build_identity_labels_and_urls_fail(self):
         for key, value in [("GITHUB_EVENT_NAME", "pull_request"), ("GITHUB_REF_PROTECTED", "false"),
                            ("PUBLIC_RELEASE_REPOSITORY", "other/repo"), ("GITHUB_REF", "refs/tags/v1.13.19"),
@@ -194,12 +276,47 @@ class ClientPackagesTests(unittest.TestCase):
                     patch.object(packages, "download", side_effect=download), self.assertRaisesRegex(ValueError, "digest"):
                 packages.fetch_published_notes(self.ctx, self.root / ("invalid-" + str(index)))
 
+    def test_draft_installer_keeps_original_acceptance_and_rejects_other_hubs(self):
+        import draft_packages
+        inputs = self.root / "draft-inputs"
+        inputs.mkdir()
+        asset = self.root / "SoduWork-1.14.2-Setup.exe"
+        asset.write_bytes(b"accepted installer")
+        item = packages.fingerprint(asset)
+        (inputs / "release-notes.json").write_bytes(b"draft notes")
+        sha, url = "c" * 40, "https://aws.example.test"
+        acceptance = {"ok": True, "sourceCommit": sha, "pipelineId": "111", "defaultHubUrl": url,
+                      "releaseNotesSha256": packages.fingerprint(inputs / "release-notes.json")["sha256"]}
+        receipt = {"shard": "windows", "commit": sha, "runId": "111", "acceptance": acceptance, "artifacts": [item]}
+        packages.write(inputs / "draft-assets.json", {"windows": {"id": 123}})
+        manifest = {"version": "1.14.2", "repository": "org/repo", "commit": sha, "runId": "111",
+                    "assets": [item], "receipts": [receipt]}
+        packages.write(inputs / "release-manifest.json", manifest)
+        out = self.root / "restored"
+        with self.assertRaisesRegex(ValueError, "acceptance"):
+            draft_packages.reuse(inputs, out, "windows", "stage", "https://stage.example.test")
+        def restore(repo, artifact, names, folder):
+            shutil.copyfile(asset, folder / asset.name)
+        with patch.dict(os.environ, {"GITHUB_RUN_ID": "222"}), patch.object(draft_packages, "extract_artifact", side_effect=restore):
+            draft_packages.reuse(inputs, out, "windows", "aws", url)
+        record = packages.read(out / "client-packages.json")
+        self.assertEqual((record["runId"], record["draftRunId"]), ("222", "111"))
+        self.assertEqual(record["acceptance"], acceptance)
+        asset.write_bytes(b"changed")
+        with patch.object(draft_packages, "extract_artifact", side_effect=restore):
+            with self.assertRaisesRegex(ValueError, "differs"):
+                draft_packages.reuse(inputs, self.root / "changed", "windows", "aws", url)
+
     def test_workflow_only_uploads_actions_artifacts_and_reuses_native_quality_gates(self):
         workflow = (packages.ROOT / ".github/workflows/client-packages.yml").read_text()
-        for text in ["workflow_dispatch:", "environment: public-release", "needs: [preflight, quality, security]",
+        native = (packages.ROOT / ".github/workflows/client-native.yml").read_text()
+        for text in ["workflow_dispatch:", "needs: [preflight, quality, security]",
                      "./.github/workflows/ci.yml", "./.github/workflows/security.yml", "inputs.default_hub_url",
-                     "actions/upload-artifact@", "client-${{ needs.preflight.outputs.version }}-${{ needs.preflight.outputs.label }}"]:
+                     "actions/upload-artifact@", "needs: [preflight, stage-build]", "needs: promotion-inputs"]:
             self.assertIn(text, workflow)
+        for text in ["environment: public-release", "client-${{ inputs.version }}-${{ inputs.label }}",
+                     "Build once and run native installation acceptance"]:
+            self.assertIn(text, native)
         for text in ["contents: write", "release.py draft", "RELEASE_PASSWORD"]:
             self.assertNotIn(text, workflow)
         for line in workflow.splitlines():

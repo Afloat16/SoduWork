@@ -44,7 +44,8 @@ function ReviewDialog({ item, onClose, onReviewed }) {
   const data = useAsync(() => api.skillSubmission(item.id), [item.id])
   const [path, setPath] = useState('SKILL.md')
   const [content, setContent] = useState(null)
-  const [error, setError] = useState('')
+  const [readError, setReadError] = useState('')
+  const [reviewError, setReviewError] = useState('')
   const [loading, setLoading] = useState(false)
   const [pendingAction, setPendingAction] = useState('')
   const busy = Boolean(pendingAction)
@@ -56,14 +57,14 @@ function ReviewDialog({ item, onClose, onReviewed }) {
 
   async function read(selected, append = false) {
     const ticket = ++revision.current
-    setLoading(true); setError('')
+    setLoading(true); setReadError('')
     if (!append) setContent(null)
     try {
       const result = await api.skillSubmissionContent(item.id, item.checksum, selected,
         append ? content.nextOffset : 0)
       if (ticket !== revision.current) return
       setContent(append ? { ...result, text: (content?.text || '') + result.text } : result)
-    } catch (err) { if (ticket === revision.current) setError(err.message) }
+    } catch (err) { if (ticket === revision.current) setReadError(err.message) }
     finally { if (ticket === revision.current) setLoading(false) }
   }
   useEffect(() => { read(path); return () => { revision.current++ } }, [path, item.id])
@@ -76,12 +77,13 @@ function ReviewDialog({ item, onClose, onReviewed }) {
   }
   async function review(decision) {
     setPendingAction('review')
+    setReviewError('')
     try {
       const result = await api.reviewSkillSubmission(item.id, { checksum: item.checksum, decision, note })
       toast(decision === 'reject' ? tx("已退回修改") : result.allowed ?
         tx("已审核并发布，其他客户端刷新后可选择使用") : tx("已审核，请在公司能力库中确认开放状态"))
       onReviewed()
-    } catch (err) { setError(err.message) }
+    } catch (err) { setReviewError(err.message) }
     finally { setPendingAction('') }
   }
   return <div className="skill-review"><Modal dirty={Boolean(note)} scope="skill-review" wide title={tx("审核 Skill · ") + item.name} busy={reviewing} onClose={onClose}
@@ -114,8 +116,9 @@ function ReviewDialog({ item, onClose, onReviewed }) {
             onClick={() => read(path, true)}>{tx("继续加载 · ")}{content.nextOffset} / {content.totalCharacters}{tx(" 字符")}</button>}
         </section>
       </div>
-      {error && <div role="alert" className="skill-review-error">{error}
+      {readError && <div role="alert" className="skill-review-error">{readError}
         <button className="btn btn-ghost btn-sm" onClick={() => read(path)}>{tx("重读文件")}</button></div>}
+      {reviewError && <div role="alert" className="skill-review-error">{reviewError}</div>}
       {current.status === 'pending' ? <div className="skill-review-decision">
         <label><span>{tx("审核意见 ")}<small>{tx("退回时必填")}</small></span><textarea value={note} maxLength={2000}
           onChange={e => setNote(e.target.value)} placeholder={tx("使用范围、环境要求或需要修改的问题")} /></label>

@@ -29,6 +29,21 @@ test('preflight failure belongs to its submission and survives snapshots until a
 const root = path.join(__dirname, '..');
 const read = (...parts) => fs.readFileSync(path.join(root, ...parts), 'utf8');
 
+test('editing a queued attachment request preserves an unchanged fallback and replaces it with an explicit instruction on edit', () => {
+  const queue = createTurnQueue();
+  const text = 'Workspace context\r\nAttachment details\rPlease process the attachment.';
+  const file = { name: 'note.txt' };
+  const item = queue.add({ text, attachments: [file], options: { inputPreparation: { userText: '', fallback: true } } });
+  assert.equal(queue.edit(item.id, text.replace(/\r\n?/g, '\n')), true);
+  assert.equal(item.text, text);
+  assert.equal(queue.edit(item.id, '   '), false);
+  assert.deepEqual(item.options.inputPreparation, { userText: '', fallback: true });
+  assert.equal(queue.edit(item.id, 'Extract the dates.'), true);
+  assert.equal(item.options.inputPreparation?.userText ?? item.text, 'Extract the dates.');
+  assert.equal(Boolean(item.options.inputPreparation?.fallback), false);
+  assert.deepEqual(item.attachments, [file]);
+});
+
 test('conversation follow-ups remain FIFO and expose stable queue positions', async () => {
   let tick = 1000;
   const queue = createTurnQueue(() => ++tick);

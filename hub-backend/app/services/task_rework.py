@@ -206,6 +206,8 @@ async def acknowledge_continuation(session, task_id, ref, submitted_at, *, actor
         return False
     if request is None or request.task_id != task_id or request.status != "rejected":
         return False
+    if controlled and turn.get("reworkRequestId") and request.id != turn["reworkRequestId"]:
+        return False
     boundary = request.resolved_at or request.created_at
     def utc(value):
         return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value

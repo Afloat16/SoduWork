@@ -10,7 +10,7 @@ const runtime = require('../main/conversation/artifact-runtime');
 const outputs = require('../main/pi-session/outputs');
 
 function fixture(t) {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-retained-artifacts-'));
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-retained-artifacts-')));
   const cwd = path.join(base, 'workspace'); fs.mkdirSync(cwd);
   t.after(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 3 }));
   const session = { cwd, snapshot: () => ({ messages: [], tools: [] }),
@@ -51,6 +51,55 @@ test('unchanged retained versions stay historical even if a resumed runtime scan
   assert.equal(view.items[0].historical, true);
   assert.equal(view.got.files.length, 0);
   assert.equal(view.delivery.items.length, 0);
+});
+
+test('a scanned result survives both timestamp rounding boundaries and still requires its original version', t => {
+  const f = fixture(t), target = f.write('report.txt');
+  const statSync = fs.statSync, lstatSync = fs.lstatSync;
+  let milliseconds, nanoseconds;
+  // Node's timestamp setters cannot express these filesystem nanoseconds on every platform.
+  t.mock.method(fs, 'statSync', (file, options) => {
+    const stat = statSync(file, options);
+    if (file === target && !options?.bigint) stat.mtimeMs = milliseconds;
+    return stat;
+  });
+  t.mock.method(fs, 'lstatSync', (file, options) => {
+    const stat = lstatSync(file, options);
+    if (file === target && options?.bigint) stat.mtimeNs = nanoseconds;
+    return stat;
+  });
+  for (const [ns, ms] of [[1796105866000499841n, 1796105866000.4998], [1796105866002499878n, 1796105866002.5]]) {
+    nanoseconds = ns;
+    milliseconds = ms;
+    const saved = f.retain();
+    assert.equal(saved.items.length, 1, 'retain the unchanged scanned file at ' + ns);
+    assert.equal(saved.items[0].metadata.at, Math.round(ms));
+    assert.equal(history.restore(f.cwd, saved).length, 1);
+
+    // Older receipts used a different conversion but still carry the full identity.
+    const legacy = structuredClone(saved);
+    legacy.items[0].metadata.at = Math.round(Number(ns) / 1e6);
+    assert.notEqual(legacy.items[0].metadata.at, Math.round(ms));
+    assert.equal(history.forContinuation(f.cwd, legacy).items[0].metadata.at, Math.round(ms));
+    const unverified = runtime.snapshot(f.session);
+    unverified.items[0].at = legacy.items[0].metadata.at;
+    assert.deepEqual(history.capture(f.cwd, unverified).items, []);
+    nanoseconds += 1n;
+    assert.deepEqual(history.restore(f.cwd, saved), []);
+    assert.equal(history.forContinuation(f.cwd, legacy), undefined);
+  }
+});
+
+test('reopening an archived copy preserves the source file timestamp', async t => {
+  const f = fixture(t), target = f.write('report.txt');
+  const archive = require('../main/conversation/device-artifact-archive.cjs');
+  const sourceTime = 1600000000;
+  fs.utimesSync(target, sourceTime, sourceTime);
+  const saved = await archive.preserve(f.base, 'archive-test', f.retain(), null, () => {});
+  const projected = archive.projection(f.base, 'archive-test', saved);
+  const archivedFile = path.join(projected.root, 'report.txt');
+  assert.notEqual(Math.round(fs.statSync(archivedFile).mtimeMs), sourceTime * 1000);
+  assert.equal(history.restore(projected.root, projected)[0].at, sourceTime * 1000);
 });
 
 test('a completed reply in the active segment can explicitly deliver an unchanged historical file again', t => {

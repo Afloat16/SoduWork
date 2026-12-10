@@ -48,6 +48,48 @@ function _skillNames(definition) {
 
 const CAPABILITY_SKILLS = new Set(DEFINITIONS.flatMap(_skillNames));
 
+function disabledGuides(policy) {
+  const listed = new Set((policy.skills || []).map(row => row.name));
+  const enabled = new Set(policy.enabled || []), revoked = new Set(policy.revoked || []);
+  return DEFINITIONS.filter(definition => {
+    const names = _skillNames(definition);
+    return names.some(name => revoked.has(name)) ||
+      (names.some(name => listed.has(name)) && !names.some(name => listed.has(name) && enabled.has(name)));
+  }).map(definition => definition.skillName);
+}
+
+function guidePreferenceFile(app, identity) {
+  const account = require('../device-auth-request').accountId(identity);
+  if (!app?.getPath || !account) return null;
+  const owner = [String(identity.hub).replace(/\/+$/, ''), identity.clientId, account];
+  const key = require('node:crypto').createHash('sha256').update(JSON.stringify(owner)).digest('hex');
+  return path.join(app.getPath('userData'), 'skill-guide-opt-outs-' + key + '.json');
+}
+
+// Persist only negative decisions for bundled guides. Disk state can never
+// add a package to the catalog or grant a browser, computer or Office tool.
+function readGuidePreferences(file) {
+  if (!file) return;
+  try {
+    const bytes = require('./metadata-snapshot.cjs').read(path.dirname(file), file, { maxBytes: 512 }).bytes;
+    const names = JSON.parse(bytes);
+    if (Array.isArray(names) && names.every(name => CAPABILITY_SKILLS.has(name))) return names;
+  } catch { /* Unseen profiles keep the established offline device defaults. */ }
+}
+
+function rememberGuidePreferences(file, policy) {
+  if (!file) return;
+  const next = JSON.stringify(disabledGuides(policy)), previous = readGuidePreferences(file);
+  if (next === JSON.stringify(previous || [])) return;
+  const tmp = file + '.' + require('node:crypto').randomUUID() + '.tmp';
+  try {
+    fs.writeFileSync(tmp, next, { flag: 'wx', mode: 0o600 });
+    require('../verified-file-replace.cjs').replaceFileSync(tmp, file);
+  } catch { /* The current online policy is still authoritative. */ }
+  finally { try { fs.unlinkSync(tmp); } catch { /* Already published. */ } }
+}
+
+
 function _dirMap(skillDirs) {
   const out = new Map();
   (skillDirs || []).forEach((dir) => out.set(path.basename(String(dir || '')), dir));
@@ -227,13 +269,18 @@ function _probeCachedAsync(definition, skillDir) {
 // Allow a cold enterprise catalog to finish while staying inside the capability
 // view's 12-second bound. A timeout still fails closed for governed skills.
 const POLICY_TIMEOUT_MS = 10000;
-async function fetchPolicy(identity, timeoutMs = POLICY_TIMEOUT_MS, fetchImpl = global.fetch, force = false) {
+async function fetchPolicy(identity, timeoutMs = POLICY_TIMEOUT_MS, fetchImpl = global.fetch, force = false, app) {
   const hub = String((identity && identity.hub) || '').replace(/\/+$/, '');
   if (!hub || !identity.clientId || (!identity.session && !identity.secret)) {
     return { ok: false, skills: [], enabled: [], reason: '这台 SoduWork 尚未连接企业后台' };
   }
   const accountScope = accountScopeKey(identity);
-  const cacheKey = hub + '|' + String(identity.clientId || '') + '|' + accountScope;
+  const file = guidePreferenceFile(app, identity);
+  const cacheKey = JSON.stringify([hub, identity.clientId, accountScope, file]);
+  const offline = reason => {
+    const revoked = readGuidePreferences(file);
+    return { ok: false, skills: [], enabled: [], reason, ...(revoked ? { revoked } : {}) };
+  };
   const cacheable = fetchImpl === global.fetch && !!accountScope;
   if (cacheable && force) {
     _policyCache.delete(cacheKey);
@@ -249,7 +296,7 @@ async function fetchPolicy(identity, timeoutMs = POLICY_TIMEOUT_MS, fetchImpl = 
     const response = await fetchWithDeviceAuthRetry(identity, hub + '/api/v1/skills', {
       signal: ctl.signal,
     }, fetchImpl);
-    if (!response.ok) return { ok: false, skills: [], enabled: [], reason: '企业能力策略暂时不可用（HTTP ' + response.status + '）' };
+    if (!response.ok) return offline('企业能力策略暂时不可用（HTTP ' + response.status + '）');
     const data = await response.json();
     const value = {
       ok: true,
@@ -258,12 +305,13 @@ async function fetchPolicy(identity, timeoutMs = POLICY_TIMEOUT_MS, fetchImpl = 
       revoked: Array.isArray(data && data.revoked) ? data.revoked.map(String) : [],
     };
     if (cacheable && _policyPending.get(cacheKey) === request) {
+      if (Array.isArray(data?.skills) && Array.isArray(data.enabled)) rememberGuidePreferences(file, value);
       _policyCache.set(cacheKey, { value, expiresAt: Date.now() + POLICY_TTL });
     }
     return value;
   } catch (error) {
     const reason = error && error.name === 'AbortError' ? '读取企业能力策略超时' : '暂时连不上企业能力策略';
-    return { ok: false, skills: [], enabled: [], reason };
+    return offline(reason);
   } finally {
     clearTimeout(timer);
   }
@@ -281,10 +329,15 @@ async function inspect(options) {
   const input = options || {};
   // Directory discovery and the policy request are independent; await both
   // without serializing disk preparation ahead of authentication/network.
-  const [policy, skillDirsInput] = await Promise.all([
-    input.policy || fetchPolicy(input.identity, input.timeoutMs, input.fetchImpl, input.forcePolicy === true),
+  const [fetchedPolicy, skillDirsInput] = await Promise.all([
+    input.policy || fetchPolicy(input.identity, input.timeoutMs, input.fetchImpl, input.forcePolicy === true, input.app),
     input.skillDirs || [],
   ]);
+  const revoked = new Set(fetchedPolicy.revoked || []);
+  const policy = revoked.size ? { ...fetchedPolicy,
+    skills: (fetchedPolicy.skills || []).filter(row => !revoked.has(row.name)),
+    enabled: (fetchedPolicy.enabled || []).filter(name => !revoked.has(name)),
+  } : fetchedPolicy;
   const opts = { ...input, skillDirs: skillDirsInput };
   let runtime = {
     dirs: opts.skillDirs || [],
@@ -393,6 +446,11 @@ async function resolve(options) {
   const capabilityDirs = [];
   selected.forEach((item) => {
     const names = _skillNames(item);
+    // A ready device integration keeps its own permission contract. When the
+    // Hub lists a guide, its personal switch independently controls discovery.
+    const governed = catalog.skillCatalog.filter(row => names.includes(row.name));
+    if (names.some(name => catalog.policy.revoked?.includes(name)) ||
+        (governed.length && !governed.some(row => personal.has(row.name) || explicit.has(row.name)))) return;
     const dir = allDirs.find((candidate) => names.includes(path.basename(String(candidate || ''))));
     if (dir) capabilityDirs.push(dir);
   });
@@ -426,7 +484,7 @@ async function resolve(options) {
 }
 
 module.exports = {
-  DEFINITIONS, CAPABILITY_SKILLS, fetchPolicy, inspect, resolve,
+  DEFINITIONS, CAPABILITY_SKILLS, disabledGuides, fetchPolicy, inspect, resolve,
   _probe, _probeAsync, _probeCached, _probeCachedAsync, _probeCache, _probePending,
   _browserPath, _versionMajor, _policyCache, _policyPending,
 };

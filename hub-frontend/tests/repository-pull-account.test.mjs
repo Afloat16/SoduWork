@@ -143,11 +143,41 @@ test('the sync action describes scope and duration and distinguishes an empty su
   assert.match(action.props.title, /此代码源.*几分钟.*项目映射/)
   assert.equal(page.nodes(node => node.props.id === action.props['aria-describedby'])[0].props.children, action.props.title)
   assert.match(JSON.stringify(page.render()), /未发现仓库/)
-  page.render({ source: { id: 'source', type: 'gitlab', repositorySyncAt: 1700000000000, repositorySyncOk: true, repositorySyncCount: 2 },
+  page.render({ source: { id: 'source', type: 'gitlab', pullAccountSet: true,
+    repositorySyncAt: 1700000000000, repositorySyncOk: true, repositorySyncCount: 2 },
     syncError: 'request timed out' })
   assert.match(JSON.stringify(page.render()), /同步成功/)
   assert.equal(page.nodes(node => node.props.role === 'status')[0].props.children, '本次同步请求：request timed out')
   assert.equal(page.nodes(node => node.props.role === 'alert').length, 0)
+})
+
+test('source cards show one sync state and gate the action on usable account configuration', async (t) => {
+  const { page } = await host(t, {}, { pullAccountSet: false }, false)
+  const state = () => page.nodes(node => node.props.className === 'rc-source-nums')[0]
+  const syncButton = () => page.nodes(node => node.type === 'button' && node.props.children?.includes?.('立即同步'))[0]
+  assert.match(JSON.stringify(state()), /未配置拉取账号/)
+  assert.doesNotMatch(JSON.stringify(state()), /待同步|从未同步|"仓库"/)
+  assert.equal(syncButton(), undefined)
+
+  const source = { id: 'source', type: 'gitlab', pullAccountSet: true }
+  page.render({ source })
+  assert.match(JSON.stringify(state()), /尚未同步/)
+  assert.equal(syncButton().props.disabled, undefined)
+
+  const failed = { ...source, repositorySyncOk: false, repositorySyncAt: 1700000000000,
+    repositorySyncError: 'Authentication expired' }
+  page.render({ source: failed })
+  assert.match(JSON.stringify(state()), /同步失败/)
+  assert.equal(page.nodes(node => node.props.role === 'alert')[0].props.children, 'Authentication expired')
+
+  page.render({ source: failed, syncing: true, anySyncing: true })
+  assert.match(JSON.stringify(state()), /同步中/)
+  assert.doesNotMatch(JSON.stringify(state()), /同步失败/)
+
+  page.render({ syncing: false, source: { ...source, pullAccountSet: false, config: { credential_client_id: 'legacy-device' } } })
+  assert.ok(syncButton(), 'GitLab can still sync through the existing device credential fallback')
+  page.render({ source: { ...source, type: 'github', pullAccountSet: false, config: { credentialClientId: 'legacy-device' } } })
+  assert.equal(syncButton(), undefined, 'GitHub requires a dedicated account')
 })
 
 test('catalog progress names the reported stage and shows elapsed time apart from announcements', async (t) => {

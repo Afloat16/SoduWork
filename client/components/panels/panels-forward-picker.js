@@ -463,7 +463,7 @@ function _fwdRenderAIPickers(tid, box) {
     _fwpBind(tid, box, null, _fwdOptions);
     model?.addEventListener('change', () => {
       if (document.getElementById('fwdConfirm')?.dataset.idleLabel != null ||
-          (model.value && !(_fwdOptions.models || []).includes(model.value))) return;
+          _fwpWorkflowModelState(_fwdOptions, model.value).stale) return;
       agentState.state.model = model.value;
       agentState.modelStale = false;
       _fwdSetStatus('');

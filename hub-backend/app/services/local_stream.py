@@ -11,12 +11,42 @@ import sys
 import time
 from datetime import datetime, timezone
 
-from .local_base import (_CTX_WINDOW_DEFAULT, _LOCK, _MEM_LINES, _PROFILES, _RUNS,
-                         _WIN, _ANSI, _opencode_bin, _COMPACT_AT, _STORE, _friendly,
-                         ctx_pct)
-from .local_base import _append_events, _append_raw, _record_event, _record_terminal, _save_meta
-from .local_base import _LAUNCH_TREE_UNCONFIRMED, _LAUNCH_TREE_UNCONFIRMED_ERROR
-from . import conversation_plugins, local_turn_outcome, local_context_policy
+from . import (
+    codex_acp_outcome,
+    conversation_plugins,
+    local_context_policy,
+    local_turn_outcome,
+)
+from .local_base import (
+    _ANSI,
+    _LAUNCH_TREE_UNCONFIRMED,
+    _LAUNCH_TREE_UNCONFIRMED_ERROR,
+    _LOCK,
+    _PROFILES,
+    _RUNS,
+    _STORE,
+    _WIN,
+    HistoryWriteError,
+    _append_events,
+    _append_raw,
+    _friendly,
+    _record_event,
+    _record_terminal,
+    _save_meta,
+    history_write_error,
+)
+from .local_base import (
+    _COMPACT_AT as _COMPACT_AT,
+)
+from .local_base import (
+    _CTX_WINDOW_DEFAULT as _CTX_WINDOW_DEFAULT,
+)
+from .local_base import (
+    _opencode_bin as _opencode_bin,
+)
+from .local_base import (
+    ctx_pct as ctx_pct,
+)
 
 log = logging.getLogger("uvicorn.error")
 
@@ -314,6 +344,8 @@ def comment_sync(cfg: dict, ref: str, text: str) -> dict:
         run = rehydrate(ref)
     if not run:
         return {"ok": False, "error": "这个本地会话已经不在了"}
+    if error := history_write_error(run):
+        return {"ok": False, "error": error}
     if run.get("_accessTransition"):
         with _LOCK:
             run.setdefault("queue", []).append(text)
@@ -356,20 +388,28 @@ def comment_sync(cfg: dict, ref: str, text: str) -> dict:
 
 
 def record_user_sync(ref: str, text: str, attachments: list[dict] | None = None,
-                     plugins: list[dict] | None = None, sent_at=None) -> dict:
+                     plugins: list[dict] | None = None, sent_at=None, *, submission_id=None) -> dict:
     """Persist a user turn in the same ordered stream as agent output."""
-    value = str(text or "").strip()
-    if not value:
+    value = str(text or "")
+    if not value.strip():
         return {"ok": False, "error": "empty user turn"}
-    from .runtime_messages import epoch_ms
-    item = _record_event(ref, {
-        "kind": "user", "tool": "", "text": value[:20000], "full": value[:50000],
-        "plugins": conversation_plugins.badges(plugins),
-        "sentAt": epoch_ms(sent_at) or int(time.time() * 1000),
-        "attachments": [{"name": str(row.get("name") or ""),
-                         "path": str(row.get("path") or "")}
-                        for row in (attachments or []) if isinstance(row, dict)],
-    })
+    from .local_base import rehydrate
+    from .runtime_messages import epoch_ms, input_attachments, user_event_text
+    from .turn_correlation import submission_fields
+    with _LOCK:
+        missing = ref not in _RUNS
+    if missing:
+        rehydrate(ref)
+    try:
+        item = _record_event(ref, {
+            "kind": "user", "tool": "", **user_event_text(value),
+            "plugins": conversation_plugins.badges(plugins),
+            **submission_fields(submission_id),
+            "sentAt": epoch_ms(sent_at) or int(time.time() * 1000),
+            "attachments": input_attachments(attachments),
+        })
+    except HistoryWriteError as exc:
+        return {"ok": False, "error": str(exc)}
     return {"ok": bool(item), "item": item}
 
 def _resume(ref: str, text: str, cfg: dict | None = None) -> dict:
@@ -482,7 +522,9 @@ def _items_from(m: dict, run=None) -> list[dict]:
     part = m.get("part")
     # OpenCode event types include text, tool_use, step_start, and step_finish.
     if isinstance(part, dict):
-        if m.get("type") == "text" and (part.get("text") or "").strip():
+        if m.get("type") == "plan" and isinstance(part.get("text"), str):
+            items.append({"kind": "step", "tool": "Plan", "text": part["text"][:600], "full": part["text"][:20000]})
+        elif m.get("type") == "text" and (part.get("text") or "").strip():
             _t = part["text"].strip()
             # Bound text for the live activity display.
             # Plan extraction reads the same events but needs complete responses.
@@ -502,9 +544,10 @@ def _items_from(m: dict, run=None) -> list[dict]:
             # Do not repeat the tool name inside display text.
             # The UI renders tool and argument text separately.
             items.append({"kind": "do", "tool": str(part.get("tool") or ""),
-                          "text": str(brief)[:300], "callId": str(part.get("callId") or part.get("id") or ""),
+                          "text": str(brief)[:300], "callId": str(part.get("callID") or part.get("callId") or part.get("id") or ""),
                           "toolKind": str(part.get("toolKind") or "")[:40],
                           "arguments": runtime_messages.short_arguments(inp)})
+            items.extend(runtime_messages.native_tool_results(run or {}, m))
         return items
     # Pi event parsing.
     # message_update wraps thinking, text, and tool-call assistant events.
@@ -550,12 +593,17 @@ def _items_from(m: dict, run=None) -> list[dict]:
             message = str(it["message"])
             if not _CODEX_TRANSPORT_NOISE.search(message):
                 items.append({"kind": "out", "tool": "提示", "text": message[:300]})
+        elif it_type == "todo_list":
+            text = "\n".join(str(entry.get("text") or "") for entry in it.get("items") or [] if isinstance(entry, dict))
+            if text:
+                items.append({"kind": "step", "tool": "Plan", "text": text[:600], "full": text[:20000]})
         elif it_type:
             # Use a conservative fallback for other item types.
             # Display the type and bounded known fields, never an unbounded full item.
             brief = (it.get("command") or it.get("path") or it.get("text") or "")
             items.append({"kind": "do", "tool": it_type, "text": str(brief)[:300],
                           "callId": str(it.get("id") or ""), "arguments": runtime_messages.short_arguments(it)})
+            items.extend(runtime_messages.native_tool_results(run or {}, m))
         return items
     # Top-level Codex error messages may describe reconnect attempts and remain activity output.
     # turn.failed carries the terminal error through the common failure path.
@@ -570,6 +618,8 @@ def _items_from(m: dict, run=None) -> list[dict]:
             "session", "agent_start", "turn_start", "turn_end", "agent_end", "agent_settled",
             "message_start", "message_end", "tool_execution_start",
             "thread.started", "turn.completed", "turn.failed"):
+        return items
+    if str(m.get("type") or "") == "execution_outcome":
         return items
     if str(m.get("type") or "") == "tool_execution_end":
         # Extract bounded tool-result output, especially failure diagnostics.
@@ -702,6 +752,7 @@ def _llm_gate_check(prof: dict, cfg: dict) -> str:
     import urllib.error
     import urllib.request
     from urllib.parse import urlparse
+
     from .runtime_tls import https_handler
     host = urlparse(base).hostname or base
     try:
@@ -744,7 +795,11 @@ def _on_line(ref: str, raw: str, term: dict, stream: str = "out",
         run = _RUNS.get(ref)
         if run is None:
             return
+        if error := history_write_error(run):
+            raise HistoryWriteError(error)
         run["lastOut"] = time.time()
+        if run.get("state") == "running" and run.get("failureKind") == local_turn_outcome.TOOL_CLEANUP_DEADLINE:
+            run.pop("failureKind", None)
     ln = _ANSI.sub("", raw).strip()
     if not ln:
         return
@@ -761,9 +816,10 @@ def _on_line(ref: str, raw: str, term: dict, stream: str = "out",
         blocked = str(external.group(1) or "").rstrip("*").rstrip("\\/")[:700]
         with _LOCK:
             run = _RUNS.get(ref)
-            if run is not None:
-                run["failureKind"] = "workspace_permission"
-                run["failurePath"] = blocked
+            if run is None:
+                return
+            run["failureKind"] = "workspace_permission"
+            run["failurePath"] = blocked
     new: list[dict] = []
     m = None
     if ln.startswith("{"):
@@ -774,7 +830,16 @@ def _on_line(ref: str, raw: str, term: dict, stream: str = "out",
         if m is None:
             new.append({"kind": "out", "tool": "", "text": ln[:300]})
         else:
+            if isinstance(m.get("error"), dict) and m["error"].get("name") == "AcpDeliveryMissing":
+                from .dialogue_delivery import MISSING
+                m["error"] = MISSING
             local_turn_outcome.observe(str(run.get("cli") or ""), m, term)
+            if (run is not None and local_turn_outcome.deadline_stop_event(str(run.get("cli") or ""), m)
+                    and term.get("controlledStop") == local_turn_outcome.TOOL_CLEANUP_DEADLINE):
+                term["controlledStopScope"] = local_turn_outcome.deadline_stop_scope(run)
+                # Persist a semantic boundary without publishing a claim before
+                # process/host cleanup has also finished successfully.
+                new.append({"kind": "sys", "tool": "", "text": ""})
             event_type = str(m.get("type") or "").replace("-", "_").replace(".", "_")
             if (term.get("piFinalResponse") and event_type == "message_end"
                     and str(run.get("cli") or "") == "pi"):
@@ -812,6 +877,9 @@ def _on_line(ref: str, raw: str, term: dict, stream: str = "out",
             err = m.get("error")
             if err:
                 txt = json.dumps(err, ensure_ascii=False) if isinstance(err, dict) else str(err)
+                if codex_acp_outcome.account_model_rejected(str(run.get("cli") or ""), m):
+                    txt = codex_acp_outcome.ACCOUNT_MODEL_UNAVAILABLE
+                    term.update(codexModelRejected=True, result=txt)
                 term["isError"] = True
                 term.setdefault("result", txt[:600])
                 nm = str((err or {}).get("name") or "") if isinstance(err, dict) else ""
@@ -893,12 +961,11 @@ def _on_line(ref: str, raw: str, term: dict, stream: str = "out",
             turn_correlation.stamp(run, it)
             if stream_end:
                 it["_stream"] = stream
+                it["_streamId"] = (run.get("stream") or {}).get("id") or ""
                 it["_streamEnd"] = int(stream_end)
             stamped.append(it)
         if stamped and term != terminal_before:
             stamped[-1]["_terminal"] = dict(term)
-        run["seq"] = seq
-        run["lines"] = (run.get("lines") or []) + stamped
         from . import local_task_goal
         local_task_goal.observe(run, stamped, native_event=m)
         if local_task_goal.active(run) and run["goalState"]["status"] == "reviewing":
@@ -910,11 +977,10 @@ def _on_line(ref: str, raw: str, term: dict, stream: str = "out",
                     row.update(kind="sys", text="正在核对任务交付与验证结果…")
                     for field in ("full", "streamId", "delta", "done"):
                         row.pop(field, None)
-        del run["lines"][:-_MEM_LINES]
+        _append_events(ref, stamped)
         due = time.time() - float(run.get("metaAt") or 0) > 3
         if due:
             run["metaAt"] = time.time()
-    _append_events(ref, stamped)
     # Persist runtime metadata with throttling so restart recovery includes recent progress and occupancy.
     if due:
         _save_meta(ref)
@@ -1040,16 +1106,35 @@ def _finish_task_goal(ref: str, term: dict) -> bool:
 
 def _finish(ref: str, code: int, term: dict, hard_err: str) -> None:
     from . import access_transition, local_dialogue_outcome, local_task_goal
-    if access_transition.finish(ref, code, hard_err):
+    with _LOCK:
+        observed_run = _RUNS.get(ref)
+        if history_write_error(observed_run):
+            return
+        deadline_receipt = term.get("controlledStop") == local_turn_outcome.TOOL_CLEANUP_DEADLINE
+        deadline_scope = dict(term.get("controlledStopScope") or {}) if deadline_receipt else None
+        if deadline_receipt and (observed_run is None
+                or observed_run.get("state") != "running"
+                or deadline_scope != local_turn_outcome.deadline_stop_scope(observed_run)):
+            return
+        # finish() only inspects/updates access state under this same RLock.
+        # Keep the typed origin check and this side effect together, otherwise
+        # an old worker can write an access error into a newly admitted turn.
+        if deadline_receipt and access_transition.finish(ref, code, hard_err):
+            return
+    if not deadline_receipt and access_transition.finish(ref, code, hard_err):
         return
     nxt = None
     auto_answered = False
     retry_stall = False
     completion_retried = False
     completion_recovery = {}
+    controlled_stopped = False
     with _LOCK:
         run = _RUNS.get(ref)
         if run is None:
+            return
+        if deadline_receipt and (run is not observed_run
+                or deadline_scope != local_turn_outcome.deadline_stop_scope(run)):
             return
         # Settlement may be invoked by both stream EOF and the process watchdog.
         # The first invocation owns settlement; later calls must return.
@@ -1061,7 +1146,12 @@ def _finish(ref: str, code: int, term: dict, hard_err: str) -> None:
         run["ended"] = time.time()
         timed = run.pop("timedOut", "")
         stopping = run.get("stopping")
+        if run.get("failureKind") == local_turn_outcome.TOOL_CLEANUP_DEADLINE:
+            run.pop("failureKind", None)
         overflow = bool(term.get("overflow"))
+        if term.get("codexModelRejected"):
+            # Neither context recovery nor watchdog replay can change model access.
+            timed, overflow = "", False
         # Check terminal event failures as well as the process exit code.
         # Some CLIs return zero after authentication errors while marking the result as failed.
         # Do not misreport such failures as successful executions without outputs.
@@ -1076,6 +1166,29 @@ def _finish(ref: str, code: int, term: dict, hard_err: str) -> None:
         bad = (code != 0 and not pi_settled) or term.get("isError") or hard_err
         goal_owned = local_task_goal.active(run)
         goal_configured = local_task_goal.enabled(run)
+        # Classify and commit under the same lock as the final control/scope
+        # check. A user stop, policy change or replacement turn must never be
+        # overwritten using the earlier unlocked observation.
+        if (code == 2 and local_turn_outcome.current_deadline_stop(run, term) and not (timed or stopping or hard_err)
+                and not run.get("permissionDenied") and not run.get("permissionWaiting")
+                and not run.get("pendingPermissions") and not run.get("executionPolicyViolation")
+                and not run.get("_accessTransition") and run.get("failureKind") != "execution_host_cleanup"
+                and not (goal_configured and run.get("goalTurnOwned")
+                         and (run.get("goalUserPending") or run["goalState"]["status"] in {"paused", "disabled"}))):
+            if goal_configured and run["goalState"]["status"] not in {"paused", "disabled", "completed"}:
+                local_task_goal.control(run, "pause")
+                run["goalState"]["reason"] = local_turn_outcome.TOOL_CLEANUP_DEADLINE_MESSAGE
+            run.update(state="stopped", stopping=False,
+                       failureKind=local_turn_outcome.TOOL_CLEANUP_DEADLINE,
+                       error=local_turn_outcome.TOOL_CLEANUP_DEADLINE_MESSAGE, terminal=dict(term))
+            _record_terminal(ref, run)
+            _save_meta(ref)
+            # Scrub this dispatch before releasing the stopped boundary. An
+            # explicit next turn can authorize a new config immediately after.
+            _scrub_runtime_config(ref)
+            controlled_stopped = True
+    if controlled_stopped:
+        return
     if stopping and not timed and not hard_err:
         with _LOCK:
             violation = dict(run.get("executionPolicyViolation") or {})
@@ -1093,7 +1206,9 @@ def _finish(ref: str, code: int, term: dict, hard_err: str) -> None:
     if (overflow and not hard_err and not stopping and not run.get("permissionDenied")
             and not (goal_owned and (run.get("goalUserPending") or
                                     local_task_goal.budget_reason(run)))):
-        from .local_ctx import _recover_overflow     # Defer the import because stream and context modules depend on each other.
+        from .local_ctx import (
+            _recover_overflow,  # Defer the import because stream and context modules depend on each other.
+        )
         if _recover_overflow(ref):
             return
     # A typed output-limit receipt may have bridge exit 2. Every other nonzero
@@ -1158,7 +1273,10 @@ def _finish(ref: str, code: int, term: dict, hard_err: str) -> None:
                                 "请查看最后一条实况后重试。")
         else:
             run["state"] = "failed" if bad else "done"
-            if truncated and bad:
+            if term.get("codexModelRejected"):
+                run["failureKind"] = "native_model_unavailable"
+                run["error"] = codex_acp_outcome.ACCOUNT_MODEL_UNAVAILABLE
+            elif truncated and bad:
                 run["failureKind"] = "execution_incomplete"
                 run["error"] = local_turn_outcome.TRUNCATED
             elif dialogue_failure:
@@ -1255,7 +1373,9 @@ def _finish(ref: str, code: int, term: dict, hard_err: str) -> None:
     if auto_answered:
         # Record automatic answers as system activity.
         # Preserve the fact that SoduWork supplied an assumption rather than hiding the intervention.
-        from .local_ctx import _note      # Defer imports because stream and context modules depend on each other.
+        from .local_ctx import (
+            _note,  # Defer imports because stream and context modules depend on each other.
+        )
         _note(ref, "（SoduWork 自动接管）它这一轮是拿问题收的尾。派活是无人值守的，"
                    "已经替你回了「你自己定、把假设写清楚、把活做完」，让它接着跑。"
                    "只会自动推这一次；要是它还卡着，就得你自己去看一眼了。")

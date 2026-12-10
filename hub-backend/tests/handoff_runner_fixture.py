@@ -90,7 +90,13 @@ async def run():
             if message["op"] == "fixture.close":
                 break
             try:
-                reply = await (machine._input(message) if message["op"].startswith("input.") else machine._job(message))
+                if message["op"].startswith("content."):
+                    import hashlib
+                    realm = hashlib.sha256(machine.http_base.encode()).hexdigest()
+                    store = await machine._conversation_content_store(realm)
+                    reply = await asyncio.to_thread(store.handle, message)
+                else:
+                    reply = await (machine._input(message) if message["op"].startswith("input.") else machine._job(message))
             except Exception as exc:
                 reply = {"ok": False, "error": type(exc).__name__ + ": " + str(exc)}
             data = reply.get("data")

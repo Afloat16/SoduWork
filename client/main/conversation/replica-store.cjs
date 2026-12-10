@@ -1,14 +1,18 @@
 'use strict';
 
+const { automaticAccountCache, automaticCloudCache } = require('./history-cache-policy.cjs');
+
 // Device-local replica state is independent of cloud/account lifecycle state.
 // Production callers execute all SQLite and serialization work in a worker.
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
+const { needsBackup } = require('./device-artifact-archive.cjs');
 
-const METHODS = ['register', 'join', 'importChunk', 'importPlan', 'importPage', 'sealImport', 'discardImport', 'get', 'sourceCopies', 'nativeRows', 'list', 'catalog', 'page', 'directory', 'lifecycleRows', 'remoteLifecycleRows', 'lifecycle', 'cache', 'messages', 'changes', 'ack', 'workspace', 'close'];
+const METHODS = ['register', 'join', 'importChunk', 'importPlan', 'importPage', 'sealImport', 'discardImport', 'get', 'sourceCopies', 'nativeRows', 'list', 'catalog', 'page', 'directory', 'lifecycleRows', 'remoteLifecycleRows', 'lifecycle', 'cache', 'messages', 'changes', 'ack', 'workspace', 'legacyHistoryDevices', 'close'];
 const REMOTE_LIFECYCLE = "deleted=0 AND revision>0 AND json_extract(data,'$.cached')=1 AND coalesce(json_extract(data,'$.taskId'),'')<>''";
+METHODS.push('legacyHistoryDevices', 'archiveUpgradePage', 'markArchiveReviewed', 'saveDeviceHistory', 'deviceHistory', 'deviceHistoryVersion', 'requirementHistoryWindow', 'requirementToolDetail', 'requirementOutputReceipts', 'requirementArtifactHistory', 'previewGeneration', 'deviceHistoryAnchor', 'saveConversationTranscript', 'conversationTranscript', 'conversationTranscriptDigest');
 function key(value) {
   if (typeof value !== 'string' || !value.trim() || value.length > 512 || /[\x00-\x1f]/.test(value))
     throw Error('Invalid local conversation identity');
@@ -22,6 +26,7 @@ function bounded(value, fallback, maximum) {
 function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   require('../plugin-resources').assertNoLinks(path.dirname(file), file);
+  const useTailIndex = process.env.SODUWORK_DISABLE_HISTORY_TAIL_INDEX !== '1';
   const db = new DatabaseSync(file);
   db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;');
   const version = db.prepare('PRAGMA user_version').get().user_version;
@@ -50,6 +55,14 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
       CREATE INDEX IF NOT EXISTS aliases_replica ON aliases(replica);
       CREATE TABLE IF NOT EXISTS messages(replica TEXT NOT NULL REFERENCES replicas(id),position INTEGER NOT NULL,
         data TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(replica,position));
+      CREATE TABLE IF NOT EXISTS conversation_transcript(replica TEXT NOT NULL REFERENCES replicas(id),position INTEGER NOT NULL,
+        data TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(replica,position));
+      CREATE TABLE IF NOT EXISTS artifact_archive_review(replica TEXT PRIMARY KEY REFERENCES replicas(id), digest TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS history_turn_index(replica TEXT NOT NULL, position INTEGER NOT NULL,
+        PRIMARY KEY(replica,position)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS history_turn_version(replica TEXT PRIMARY KEY,digest TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS device_history(replica TEXT PRIMARY KEY REFERENCES replicas(id),
+        data TEXT NOT NULL,digest TEXT NOT NULL,updated INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS import_chunks(replica TEXT NOT NULL,digest TEXT NOT NULL,offset INTEGER NOT NULL,
         body BLOB NOT NULL,PRIMARY KEY(replica,digest,offset));
       CREATE TABLE IF NOT EXISTS import_pages(replica TEXT NOT NULL,manifest TEXT NOT NULL,page INTEGER NOT NULL,
@@ -61,7 +74,23 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
       CREATE INDEX IF NOT EXISTS operations_pending ON operations(acked,revision);
       PRAGMA user_version=1;`);
     db.prepare("INSERT OR IGNORE INTO metadata VALUES('workspace',?)").run(crypto.randomUUID());
+    // A copied database keeps its digests, but its archived files may have new
+    // identities. Recheck them through the normal account-scoped history list.
+    if (file && file !== ':memory:') {
+      const stat = fs.statSync(file, { bigint: true });
+      const location = crypto.createHash('sha256').update(JSON.stringify([
+        fs.realpathSync(file), String(stat.dev), String(stat.ino),
+      ])).digest('hex');
+      if (!stat.ino || db.prepare("SELECT value FROM metadata WHERE key='archive_review_location'").get()?.value !== location) {
+        db.exec('DELETE FROM artifact_archive_review');
+        db.prepare("INSERT OR REPLACE INTO metadata VALUES('archive_review_location',?)").run(location);
+      }
+    }
   });
+  // Joined segment rows retire under the public identity. Delete their text
+  // with the public conversation without treating a segment as its full prefix.
+  const deleteTranscript = db.prepare(`DELETE FROM conversation_transcript WHERE replica=? OR replica IN
+    (SELECT alias FROM aliases WHERE replica=?)`);
   const exact = id => db.prepare('SELECT r.* FROM replicas r JOIN aliases a ON r.id=a.replica WHERE a.alias=?').get(key(id));
   const resolve = id => {
     const wanted = key(id), direct = exact(wanted);
@@ -87,7 +116,17 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
       .iterate(...rows.map(row => row.id))) aliases.get(row.replica).push(row.alias);
     return rows.map(row => project(row, aliases.get(row.id)));
   }
-  function register(rows, { expectedRevision } = {}) {
+  function indexTurns(id, digest, messages) {
+    const positions = new Set(db.prepare('SELECT position FROM history_turn_index WHERE replica=?').all(id).map(row => row.position));
+    const add = db.prepare('INSERT INTO history_turn_index VALUES(?,?)');
+    for (let i = 0; i < messages.length; i++) {
+      if (messages[i].role === 'user' && !positions.delete(i)) add.run(id, i);
+    }
+    const remove = db.prepare('DELETE FROM history_turn_index WHERE replica=? AND position=?');
+    for (const position of positions) remove.run(id, position);
+    db.prepare('INSERT OR REPLACE INTO history_turn_version VALUES(?,?)').run(id, digest);
+  }
+  function register(rows, { expectedRevision, expectedAbsent = false, expectedHistoryDigest } = {}) {
     if (!Array.isArray(rows) || rows.length > 500) throw Error('Invalid local history batch');
     if (expectedRevision !== undefined && (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0))
       throw Error('Invalid local history revision');
@@ -97,6 +136,11 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
       const matches = ids.map(exact).filter(Boolean), canonical = matches[0]?.id || id;
       if (matches.some(row => row.id !== canonical)) throw Error('Conflicting conversation aliases');
       const old = exact(canonical), previous = old ? JSON.parse(old.data) : {};
+      // A transfer may spend time verifying files after inspecting the target.
+      // Assert the predecessor inside the same transaction as the index write.
+      if (expectedAbsent && old) throw Error('目标会话在接收期间已创建');
+      if (expectedHistoryDigest !== undefined && db.prepare('SELECT digest FROM device_history WHERE replica=?')
+        .get(canonical)?.digest !== expectedHistoryDigest) throw Error('目标会话正文在接收期间已变化');
       // A background repair cannot overwrite a more recent execution receipt.
       if (expectedRevision !== undefined && old?.catalog_revision !== expectedRevision) return project(old);
       if (old && id !== canonical) return project(old);
@@ -104,6 +148,11 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
       // a deleted replica, change local lifecycle intent, or claim another user.
       const data = { ...previous, ...raw, id: canonical,
         creator: previous.creator || raw.creator || null, source: previous.source || raw.source || null };
+      // Both capture keys bind this same ID to the account, Hub and source conversation.
+      if (raw.titleFromContent === true && automaticCloudCache(raw) && automaticCloudCache(previous)) {
+        Object.assign(data, data.customTitle ? { title: data.customTitle, titleFromContent: false }
+          : require('./cloud-title.cjs').directoryTitle(raw, previous));
+      }
       delete data.historyAliasIds;
       const updated = Number.isFinite(Number(raw.at)) ? Number(raw.at) : Date.parse(raw.at) || old?.updated || Date.now();
       const encoded = JSON.stringify(data);
@@ -151,7 +200,10 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
       return { ...page, staged: !!prior && prior.digest === page.sha256 && prior.size === page.size && prior.count === page.count };
     }) };
   }
+  const { saveConversationTranscript, conversationTranscript, conversationTranscriptDigest, reconcileNativeTail } =
+    require('./conversation-transcript.cjs').create(db, exact, transaction);
   return {
+    legacyHistoryDevices: require('./legacy-history-devices.cjs').readDevices,
     register,
     importPlan,
     importPage(id, manifest, page, index) {
@@ -227,6 +279,7 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
             archived ? 1 : 0, deleted ? 1 : 0);
         if (deleted) db.prepare('UPDATE replicas SET deleted=1 WHERE id=?').run(id);
         db.prepare('INSERT OR IGNORE INTO aliases VALUES(?,?)').run(id, id);
+        deleteTranscript.run(id, id);
         db.prepare('DELETE FROM messages WHERE replica=?').run(id);
         (deleted || plan ? [] : messages).forEach((message, position) => {
           const data = JSON.stringify(message);
@@ -271,6 +324,7 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
         db.prepare('INSERT INTO aliases(alias,replica) VALUES(?,?) ON CONFLICT(alias) DO UPDATE SET replica=excluded.replica').run(id, id);
         db.prepare('UPDATE replicas SET archived=?,deleted=?,revision=? WHERE id=?')
           .run(lifecycle.archived, lifecycle.deleted, lifecycle.revision, winner.id);
+        if (lifecycle.deleted) deleteTranscript.run(winner.id, winner.id);
         const revision = Number(db.prepare("INSERT INTO operations(replica,action,actor,created) VALUES(?,'upsert','{}',?)")
           .run(winner.id, Date.now()).lastInsertRowid);
         db.prepare('UPDATE replicas SET catalog_revision=? WHERE id=?').run(revision, winner.id);
@@ -285,6 +339,7 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
         return { ok: true };
       });
     },
+    saveConversationTranscript, conversationTranscript, conversationTranscriptDigest,
     get: id => project(resolve(id)),
     sourceCopies(ids) {
       if (!Array.isArray(ids) || ids.length > 200) throw Error('Invalid source history batch');
@@ -346,9 +401,9 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
       if (ownership) for (const row of db.prepare('SELECT id,data,updated FROM replicas').iterate()) {
         const data = JSON.parse(row.data);
         byId.get(row.id).ownership = { id: row.id, localReplica: true, cached: data.cached,
+          automaticAccountCache: automaticAccountCache({ ...data, id: row.id }),
           creator: data.creator, source: data.source, sourceSessionId: data.sourceSessionId,
-          at: row.updated, workOwner: data.workOwner,
-          // Main-process filtering needs the protection bit, not private task
+          at: row.updated, workOwner: data.workOwner, workOnly: data.workOnly, deviceTransferId: data.deviceTransferId, importedHistory: data.importedHistory, importDigest: data.importDigest, sourceClientId: data.sourceClientId, sourceLocalId: data.sourceLocalId, location: data.location, locationMode: data.locationMode, adapterId: data.adapterId, historyNativeOwners: data.historyNativeOwners, // Main-process filtering needs the protection bit, not private task
           // contexts or payloads. It is removed before publishing the catalog.
           historyProtection: data.historyProtection === 'account' || data.cloud || data.remoteProjection ||
             data.accountProjection || data.accountConversation || data.acceptanceReview || data.requirementContext ||
@@ -414,20 +469,125 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
         const receipt = db.prepare('INSERT INTO operations(replica,action,actor,created) VALUES(?,?,?,?)').run(row.id, action, audit, Date.now());
         db.prepare('UPDATE replicas SET archived=?,deleted=?,revision=?,catalog_revision=? WHERE id=?')
           .run(action === 'archive' ? 1 : 0, action === 'delete' ? 1 : 0, Number(receipt.lastInsertRowid), Number(receipt.lastInsertRowid), row.id);
-        if (action === 'delete') db.prepare('DELETE FROM messages WHERE replica=?').run(row.id);
+        if (action === 'delete') {
+          db.prepare('DELETE FROM messages WHERE replica=?').run(row.id);
+          db.prepare('DELETE FROM artifact_archive_review WHERE replica=?').run(row.id);
+          db.prepare('DELETE FROM device_history WHERE replica=?').run(row.id);
+          db.prepare('DELETE FROM history_turn_index WHERE replica=?').run(row.id);
+          db.prepare('DELETE FROM history_turn_version WHERE replica=?').run(row.id);
+          deleteTranscript.run(row.id, row.id);
+        }
         // Migrated copies of this same local source are recovery records, not
         // independent cloud originals. A late import must obey its tombstone.
         if (action === 'delete' && !preserveCopies) {
-          const copies = db.prepare("SELECT id FROM replicas WHERE deleted=0 AND json_extract(data,'$.sourceLocalId') IN (SELECT alias FROM aliases WHERE replica=?)").all(row.id);
+          // Bind each alias directly so SQLite seeks the expression index;
+          // an IN subquery can choose a scan of every active conversation.
+          const lookup = db.prepare("SELECT id FROM replicas WHERE deleted=0 AND json_extract(data,'$.sourceLocalId')=?");
+          const copies = db.prepare('SELECT alias FROM aliases WHERE replica=?').all(row.id)
+            .flatMap(({ alias }) => lookup.all(alias));
           for (const copy of copies) {
             const revision = Number(db.prepare('INSERT INTO operations(replica,action,actor,created) VALUES(?,?,?,?)')
               .run(copy.id, action, audit, Date.now()).lastInsertRowid);
             db.prepare('UPDATE replicas SET deleted=1,revision=?,catalog_revision=? WHERE id=?').run(revision, revision, copy.id);
             db.prepare('DELETE FROM messages WHERE replica=?').run(copy.id);
+            deleteTranscript.run(copy.id, copy.id);
           }
         }
         return { ok: true, conversation: project(resolve(row.id)) };
       });
+    },
+    archiveUpgradePage(after = '') {
+      // Page metadata before opening any body. An older desktop can write
+      // back to this database: a new digest makes that replica eligible again.
+      const rows = db.prepare(`SELECT r.* FROM device_history AS h JOIN replicas AS r ON r.id=h.replica
+        LEFT JOIN artifact_archive_review AS v ON v.replica=h.replica
+        WHERE r.deleted=0 AND h.replica>? AND (v.digest IS NULL OR v.digest<>h.digest)
+        ORDER BY h.replica LIMIT 16`).all(after);
+      return projectPage(rows);
+    },
+    markArchiveReviewed(id, digest) {
+      db.prepare(`INSERT INTO artifact_archive_review(replica,digest) SELECT replica,digest FROM device_history
+        WHERE replica=? AND digest=? ON CONFLICT(replica) DO UPDATE SET digest=excluded.digest`).run(key(id), digest);
+    },
+    saveDeviceHistory(id, value, { expectedRevision, expectedTransferId, expectedHistoryDigest, expectedCatalogRevision, transcriptTail } = {}) {
+      const data = JSON.stringify(value);
+      if (!value || !Array.isArray(value.snapshot?.messages) || !Array.isArray(value.snapshot?.tools) ||
+          Buffer.byteLength(data) > 128 * 1024 * 1024) throw Error('Invalid device history snapshot');
+      return transaction(() => {
+        const row = resolve(id);
+        if (!row || row.deleted || expectedRevision !== row.revision) return { ok: false, stale: true };
+        if (expectedTransferId !== undefined && (JSON.parse(row.data).deviceTransferId || '') !== expectedTransferId)
+          return { ok: false, stale: true };
+        if (expectedHistoryDigest !== undefined &&
+            (db.prepare('SELECT digest FROM device_history WHERE replica=?').get(row.id)?.digest ?? null) !== expectedHistoryDigest)
+          return { ok: false, stale: true };
+        if (transcriptTail && expectedTransferId === '' && id === row.id && expectedCatalogRevision === row.catalog_revision &&
+            value.coverage?.complete && !value.nativeConflict && !value.historyProtection && !value.imported &&
+            !value.coverage.unresolvedTools?.length)
+          reconcileNativeTail(id, transcriptTail, value.snapshot.messages);
+        const digest = crypto.createHash('sha256').update(data).digest('hex');
+        db.prepare(`INSERT INTO device_history VALUES(?,?,?,?) ON CONFLICT(replica)
+          DO UPDATE SET data=excluded.data,digest=excluded.digest,updated=excluded.updated
+          WHERE device_history.digest<>excluded.digest`).run(row.id, data, digest, Date.now());
+        if (useTailIndex && db.prepare('SELECT digest FROM history_turn_version WHERE replica=?').get(row.id)?.digest !== digest)
+          indexTurns(row.id, digest, value.snapshot.messages);
+        if (!needsBackup(value.localArtifactHistory))
+          this.markArchiveReviewed(row.id, digest);
+        return { ok: true, digest };
+      });
+    },
+    deviceHistoryAnchor(id, digest, position) {
+      if (!useTailIndex) return null;
+      const row = resolve(id);
+      if (!row || row.deleted || !Number.isSafeInteger(position) || position < 0 || this.deviceHistoryVersion(id) !== digest) return null;
+      if (db.prepare('SELECT digest FROM history_turn_version WHERE replica=?').get(row.id)?.digest !== digest) {
+        const saved = this.deviceHistory(row.id);
+        transaction(() => indexTurns(row.id, saved.digest, saved.snapshot.messages));
+      }
+      return db.prepare('SELECT max(position) AS position FROM history_turn_index WHERE replica=? AND position<=?')
+        .get(row.id, position).position;
+    },
+    // Keep the metadata and the external-connection change counter in one SQLite read.
+    // A second process can rewrite stored bytes without changing their recorded digest.
+    previewGeneration(id, profile, refs) {
+      const version = db.prepare(`SELECT h.digest, octet_length(h.data) AS bytes, r.catalog_revision AS catalog,
+        r.revision AS lifecycle, v.data_version AS external,
+        (SELECT digest FROM conversation_transcript WHERE replica=h.replica ORDER BY position DESC LIMIT 1) AS dialogue
+        FROM device_history h JOIN replicas r ON r.id=h.replica CROSS JOIN pragma_data_version v
+        WHERE h.replica=? AND r.deleted=0`).get(key(id));
+      if (version && refs?.length) version.taskJournals = require('./requirement-runner-history.cjs').generation(profile, refs);
+      return version;
+    },
+    requirementHistoryWindow(id, limit, before, profile, journals, toolBefore) {
+      const body = require('./requirement-runner-history.cjs').project(this.deviceHistory(id), profile, journals);
+      return require('./requirement-history-preview.cjs').window(body,
+        bounded(limit, 100, 2000), bounded(before, undefined, Number.MAX_SAFE_INTEGER), toolBefore);
+    },
+    requirementToolDetail(id, toolId, profile, journals) {
+      const body = require('./requirement-runner-history.cjs').project(this.deviceHistory(id), profile, journals);
+      const tool = body && require('../pi-session/tool-detail').find(body.snapshot.tools, toolId);
+      return tool ? { digest: body.digest, tool } : null;
+    },
+    requirementArtifactHistory(id, expected, options) {
+      const body = this.deviceHistory(id);
+      if (!body || body.digest !== expected) return null;
+      return require('./requirement-history-artifacts.cjs').project(body, options);
+    },
+    requirementOutputReceipts(root, hub, owner, id) {
+      return require('./requirement-delivery-index.cjs').read({ getPath: () => root }, hub, owner, key(id));
+    },
+    deviceHistoryVersion(id) {
+      const row = resolve(id);
+      return row && !row.deleted ? db.prepare('SELECT digest FROM device_history WHERE replica=?').get(row.id)?.digest : null;
+    },
+    deviceHistory(id) {
+      const row = resolve(id);
+      if (!row || row.deleted) return null;
+      const saved = db.prepare('SELECT * FROM device_history WHERE replica=?').get(row.id);
+      if (!saved) return null;
+      if (crypto.createHash('sha256').update(saved.data).digest('hex') !== saved.digest)
+        throw Error('Device history checksum mismatch');
+      return { ...JSON.parse(saved.data), digest: saved.digest, savedAt: saved.updated };
     },
     cache(id, messages, { start = 0, expectedRevision, complete = false } = {}) {
       bounded(start, 0, 1000000000);

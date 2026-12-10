@@ -11,10 +11,17 @@ class SelectionError(ValueError):
         self.code = code
 
 
+def provider_choice(value):
+    provider = value.get("providerId", "")
+    if not isinstance(provider, str) or len(provider) > 80 or any(ord(c) < 32 for c in provider):
+        raise SelectionError("执行选择字段不正确：providerId")
+    return {"providerId": provider.strip()} if provider.strip() else {}
+
+
 def normalize(value):
-    if not isinstance(value, dict) or set(value) - {"agentId", "modelName", "reasoningEffort"}:
+    if not isinstance(value, dict) or set(value) - {"agentId", "modelName", "reasoningEffort", "providerId"}:
         raise SelectionError("执行选择格式不正确")
-    out = {}
+    out = provider_choice(value)
     for key, limit in (("agentId", 80), ("modelName", 160), ("reasoningEffort", 24)):
         item = value.get(key, "")
         if not isinstance(item, str) or len(item) > limit or any(ord(c) < 32 for c in item):
@@ -32,7 +39,10 @@ def normalize(value):
 
 
 def current(run):
-    return {"agentId": str(run.get("cli") or ""), "modelName": str(run.get("model") or ""),
+    # Runner archives store absent optional metadata as null.
+    provider = provider_choice(run) if run.get("providerId") is not None else {}
+    return {**provider, "agentId": str(run.get("cli") or ""),
+            "modelName": str(run.get("modelSelectionName") or run.get("model") or ""),
             "reasoningEffort": str(run.get("reasoningEffort") or "")}
 
 

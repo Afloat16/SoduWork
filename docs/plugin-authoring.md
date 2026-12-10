@@ -82,7 +82,13 @@
 - 任务和自动化始终由企业绑定治理，不受员工个人安装、停用或升级选择影响。
 ## 包格式与不可变版本
 
-`.soduwork-plugin` 是 zip（不超过 10 MB、300 个文件），根目录必须有 `plugin.json`。
+`.soduwork-plugin` 使用 ZIP 格式，根目录必须有 `plugin.json`，最多 300 个条目。普通内容连同 ZIP 结构最多占 10 MiB，内联资源合计最多 8 MiB。
+
+需要向同一版本的使用者分发大图、音频或视频时，把素材放在草稿旁边的 `shared-media/` 目录，页面内使用包内绝对路径，例如 `<video controls src="/shared-media/demo.mp4"></video>`。整个 ZIP 最大 512 MiB，共享媒体条目用 ZIP_STORED 保存。支持 AVIF、JPG、JPEG、GIF、PNG、WebP、MP3、OGG、WAV、M4A、MP4 和 WebM。已获授权的使用者按安装版本读取同一份素材，播放支持分段读取。个人云数据继续按账号保存。
+
+在桌面端打开已安装即用的设置，选择「申请上架」和可见范围。客户端在本机为完整归档签名，并流式提交 Hub 审核。审核通过后，范围内成员安装该版本即可查看共享素材。
+
+使用仓库的 Hub Python 环境运行 `python hub-backend/pack_plugin.py --app-draft project/soduwork-plugin-draft.json --output gallery.soduwork-plugin`，会将素材的 SHA-256 和字节数写入 `plugin.json` 的 `sharedMedia` 清单，并校验整个包。缺少该原生清单的旧包继续按普通资源处理同名目录。在 Hub 插件中心导入该文件，审核后发布。桌面端直接安装散装草稿时，草稿的 `sharedMedia` 对象按媒体路径声明小写 SHA-256 和字节数。使用反向代理部署时，请为上传请求预留 ZIP 和 multipart 边界所需的容量。 桌面客户端可通过原生文件选择器导入草稿或 ZIP，并将已安装版本导出到其他设备离线使用。仅有旧版文件选择器的浏览器可通过 Hub 管理端导入超过 10 MiB 的媒体包。
 也可以把 `workflow` 拆到同目录的 `workflow.json`。
 
 ```json
@@ -532,17 +538,19 @@ SoduWork 能识别 `.codex-plugin/plugin.json` 与 `.claude-plugin/plugin.json`�
 }
 ```
 
-- 最多 64 个文件，合计 8MB。允许目录为 `templates/`、`examples/`、`assets/`、
+已安装的包内页面可以显示来自公共 CDN 的图片、音视频和 WOFF 字体。在入口的 `source.mediaUrls` 中列出最终 HTTPS 地址，并在 HTML 或 CSS 中使用完全相同的地址。素材须使用稳定地址并返回正确的媒体类型。宿主按声明流式读取，不发送账号 Cookie 或认证头，也不跟随重定向。需要离线使用的素材随包分发。个人应用记录按登录账号隔离。
+
+- 内联资源最多 300 个文件，合计 8 MiB。允许目录为 `templates/`、`examples/`、`assets/`、
   `scripts/`、`references/`、`ui/`；拒绝越界路径、符号链接/联接点、密钥文件和明显凭据。
   凭据扫描不是完整安全审计；作者和企业审核仍须核对文件内容。
 - 手动导入时，在客户端的系统文件选择器中选择 JSON 草稿，客户端以该文件所在目录为边界，
   收集草稿声明的相邻模板和示例。缺文件或路径越界会报错，不会静默省略资源。
-  也可选择 ZIP / `.soduwork-plugin` 整包；导入文件上限为 24MB，资源内容仍受上面的 8MB 限制。
+  也可选择 ZIP 或 `.soduwork-plugin` 整包。含共享媒体的即用包总上限为 512 MiB，内联资源仍受 8 MiB 限制。
   新增文件选择接口需要客户端主进程重新启动后加载；旧进程期间仍可导入已内嵌资源的 JSON 或整包。
 - 安装时把内容和 SHA-256 随版本保存。导出的可移植 JSON 包含 Base64 内容；跨设备导入
   不依赖作者的本地路径。同版本修改文件会被拒绝，需增加版本号。
-- 本机对话启用插件时，在该会话工作目录的 `.soduwork/plugins/<key>/<资源摘要>/` 准备资源，
-  将目录位置交给当前轮次。模板应复制后编辑；已经修改的缓存不会被静默覆盖。
+- 本机对话启用插件时，在客户端私有目录 `userData/runner/data/plugin-resource-cache/<会话范围>/<key>/<资源摘要>/` 准备资源，本轮按已校验的包目录读取。
+  模板应复制到工作区后编辑。旧工程内的资源及本地备份保留在原处。最终回复用相对工作目录的 Markdown 链接交付已验证的草稿或技能包，安装时仍须预检并确认。
 - 上传生成的企业包在 `skills/<key>/` 下携带相同资源，包内清单验证路径、大小与摘要。
   回导能保留资源字节；这不表示所有外部插件语义或整个包逐字节往返不变。
 - 安装只保存文件，不自动执行脚本。`ui` 文件当前只作为资源保存，**不会自动挂载成 UI**；

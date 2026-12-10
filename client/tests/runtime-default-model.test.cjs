@@ -93,6 +93,31 @@ for (const failure of [
   assert.equal(calls[1][6].ignoreAgentPreference, undefined);
 });
 
+test('a fresh segment requires the current account selection even when it carries earlier dialogue', async t => {
+  const calls = [];
+  let reply = { ok: false, code: 'MODEL_UNAVAILABLE', reason: 'Model unavailable' };
+  t.mock.method(require('../main/local-model-privacy.cjs'), 'prepare', async () => {});
+  const pi = require('../main/pi-session/session-open').create({
+    loadSdk: async () => ({ ok: true, sdk: {} }), _openTiming() {},
+    goalContract: { normalize: () => ({ intent: 'chat' }) },
+    modelConfig: { prepare: async (_app, _identity, name, options) => { calls.push({ name, ...options }); return reply; } },
+  });
+  const adapter = createRunnerRuntimeAdapter({ runtimeSpec: runtimeCatalog.runtime('qwen'),
+    runnerRuntime: { rpc: async () => { throw Error('Unexpected execution'); } },
+    modelConfig: { fetchModel: async (_identity, name, _timeout, _fetch, _reload, _agent, options) => {
+      calls.push({ name, ...options }); return reply;
+    } } });
+  const selected = { ref: 'fresh', cwd: os.tmpdir(), modelName: 'selected-now', resumedConversation: true, startDeviceSegment: true };
+  for (const substitute of [false, true]) {
+    if (substitute) reply = { ok: true, model: { id: 'different-default' } };
+    assert.equal((await pi.open({ app: {}, identity, ...selected })).ok, false);
+    await assert.rejects(adapter.createSession({ runtimeId: 'fresh', identity, native: { runner: { openOptions: selected } } }),
+      error => error.code === 'RUNNER_MODEL_UNAVAILABLE');
+  }
+  assert.equal(calls.length, 4);
+  assert.ok(calls.every(call => call.name === 'selected-now' && call.allowHistorical === false));
+});
+
 test('every Runner gateway adapter resolves its own default at open and after model changes; account runtimes bypass it', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-runtime-default-'));
   try {
@@ -123,10 +148,11 @@ test('Runner history preserves its saved choice when omitted and persists an exp
   const app = { getPath: () => root };
   const preference = require('../main/conversation/model-selection').preference(app, 'saved-archive');
   const calls = [];
+  let defaultModel = 'opencode-default';
   const adapter = createRunnerRuntimeAdapter({ app, runtimeSpec: runtimeCatalog.runtime('opencode'),
     runnerRuntime: { rpc: async () => ({ ok: true, data: { ok: true, status: 'done', items: [] } }) },
     modelConfig: { fetchModel: async (_, name) => {
-      calls.push(name); return { ok: true, model: { id: name || 'opencode-default', key: 'fixture', baseUrl: 'http://fixture.invalid' } };
+      calls.push(name); return { ok: true, model: { id: name || defaultModel, key: 'fixture', baseUrl: 'http://fixture.invalid' } };
     } } });
   try {
     preference.write('saved-model');
@@ -134,9 +160,14 @@ test('Runner history preserves its saved choice when omitted and persists an exp
       const session = await adapter.resumeSession({ runtimeId: 'review', identity,
         native: { runner: { openOptions: { ref: 'alias', resumePath: 'saved-archive', cwd: root, ...options } } } });
       await session.dispose();
+      if (options.modelName === '') defaultModel = 'new-default';
     }
-    assert.deepEqual(calls, ['saved-model', '', '']);
-    assert.equal(preference.read(), '');
+    assert.deepEqual(calls, ['saved-model', '', 'opencode-default']);
+    assert.equal(preference.read(), 'opencode-default');
+    const fresh = await adapter.createSession({ runtimeId: 'review', identity,
+      native: { runner: { openOptions: { ref: 'fresh', cwd: root } } } });
+    assert.equal(fresh.snapshot().modelSelection.name, 'new-default');
+    await fresh.dispose();
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 

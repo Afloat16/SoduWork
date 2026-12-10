@@ -33,6 +33,59 @@ function setup(t) {
     set identity(value) { current = value; }, set live(value) { live = value; },
     switch(value) { current = value; } };
 }
+
+test('reopened Pi inputs use the indexed original ref without a provenance receipt', async t => {
+  const f = setup(t), work = path.join(f.root, 'work');
+  const original = 'chat-old-ref', other = 'chat-sibling';
+  f.row.ref = original;
+  f.row.cwd = path.join(work, 'temp', original);
+  const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6ZioAAAAASUVORK5CYII=', 'base64');
+  const stage = ref => {
+    const dir = path.join(work, 'temp', ref, '.soduwork-inputs');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'same-name.png');
+    fs.writeFileSync(file, bytes);
+    return file;
+  };
+  const first = stage(original), foreign = stage(other);
+  const duplicate = path.join(path.dirname(first), 'same-name-2.png');
+  fs.writeFileSync(duplicate, bytes);
+  fs.writeFileSync(first, Buffer.alloc(bytes.length, 1));
+  const relative = '.soduwork-inputs/same-name-2.png';
+  const workspaces = require('../main/conversation/workspace-binding.cjs');
+  workspaces.write(f.app, f.row.id, workspaces.capture(f.row.cwd), null);
+  const contract = require('../main/pi-session/attachment-contract');
+  const inputs = [relative, foreign].map(file => ({ name: 'same-name.png', path: file, size: bytes.length }));
+  fs.appendFileSync(f.file, '\n' + JSON.stringify({ type: 'message', id: 'attachment',
+    message: { role: 'user', content: contract.augment('Review this image.', inputs) } }));
+  await f.history.projectRows([f.row]);
+  const view = await f.history.open(f.row.id, { historyPreview: true });
+  const sender = { mainFrame: {} }, event = { sender, senderFrame: sender.mainFrame }, ipc = new Map();
+  view.attachedWindow = { webContents: sender };
+  require('../main/pi-session/artifact-ipc').install({ app: f.app, BrowserWindow: {},
+    session: { get: ref => ref === view.ref ? view : null }, workDir: () => work,
+    ipcMain: { handle: (name, fn) => ipc.set(name, fn) } });
+  const read = file => ipc.get('pi-session-attachment-image')(event, view.ref, contract.previewRef(file), 'full');
+  const result = await read(relative);
+  assert.equal(result.ok, true, result.reason);
+  assert.deepEqual(Buffer.from(result.data, 'base64'), bytes);
+  assert.equal((await read(foreign)).ok, false, 'A recorded path cannot grant a sibling staging ref');
+  assert.equal((await read(first)).ok, false, 'The display name is not an alternative to the exact reference');
+  fs.appendFileSync(duplicate, 'changed');
+  assert.equal((await read(relative)).ok, false, 'A modified input with a different length cannot replace the sent attachment');
+  fs.writeFileSync(duplicate, bytes);
+  const attachments = require('../main/pi-session/attachments'), readImage = attachments.readImage;
+  t.mock.method(attachments, 'readImage', async (...args) => {
+    const result = await readImage(...args);
+    f.switch(identity('two'));
+    return result;
+  });
+  const late = await read(relative);
+  assert.equal(late.ok, false, 'An account switch while reading must discard the loaded bytes');
+  assert.equal(late.data, undefined);
+  assert.equal((await read(relative)).ok, false);
+  await view.close();
+});
 test('shared local reader opens native text without starting any account runtime', async t => {
   const f = setup(t);
   const rows = await f.history.projectRows([f.row]);
@@ -43,8 +96,80 @@ test('shared local reader opens native text without starting any account runtime
   assert.equal(view.snapshot().messages[1].blocks[0].text, 'local answer');
   assert.equal((await view.send('should not execute')).accepted, false);
   f.switch(identity('two'));
-  assert.equal((await f.history.projectRows([f.row])).length, 0);
-  assert.equal(await f.history.open('one'), null);
+  assert.equal((await f.history.projectRows([f.row])).length, 1);
+  assert.equal((await f.history.open('one')).snapshot().messages[0].text, 'saved by Alice');
+  assert.throws(() => view.snapshot(), /切换/, 'A new device view does not revive the old account epoch');
+});
+
+test('legacy automatic account caches stay on disk without entering local history or source resolution', async t => {
+  const f = setup(t), actor = f.identityOf(), account = require('../main/device-auth-request').accountId(actor);
+  const copy = (sourceId, extra = {}) => ({
+    id: 'copy-' + require('node:crypto').createHash('sha256').update(JSON.stringify([actor.hub, account, sourceId])).digest('hex'),
+    cached: true, adapterId: 'account-sync', locationMode: 'account', title: 'Other PC automatic cache',
+    source: { hub: actor.hub, account, id: sourceId }, creator: { hub: actor.hub, account }, ...extra,
+  });
+  const hidden = copy('acct-old', { historyAliasIds: ['old-account-alias'], sourceSessionId: 'old-other-native' });
+  const archived = copy('acct-archived', { archived: true });
+  const manual = copy('acct-manual', { importDigest: 'explicit-import' });
+  const imported = copy('acct-imported', { importedHistory: true });
+  const recovered = copy('native-recovered', { id: 'recovered-local-outbox', archived: true });
+  const nativeEntry = f.session.historyEntry;
+  f.session.historyEntry = (app, id) => id === f.row.id ? nativeEntry(app, id) : { ok: false, notFound: true };
+  f.session.archivedConversation = async (_app, id) => id === f.row.id ? f.row : null;
+  await f.history.projectRows([f.row]);
+  await f.store.register([hidden, archived, manual, imported, recovered]);
+  await f.store.cache(hidden.id, [{ role: 'user', text: 'Retained synthetic account cache' }], { expectedRevision: 0 });
+  const retained = f.store.get(hidden.id), messages = f.store.messages(hidden.id);
+  await f.history.capture({ historyRow: () => ({ id: 'cloud-preserved', cloud: true, locationMode: 'remote' }),
+    snapshot: () => ({ messages: [{ role: 'assistant', text: 'Cloud content' }] }) }, actor);
+  const page = await f.history.page(), ids = page.chats.map(row => row.id);
+  assert.equal(ids.includes(hidden.id), false);
+  assert.ok(ids.includes('one') && ids.includes(manual.id) && ids.includes(imported.id));
+  assert.ok(page.chats.some(row => row.source?.id === 'cloud-preserved'));
+  const catalog = JSON.stringify(page.localCatalog);
+  for (const id of [hidden.id, archived.id, 'acct-old', 'old-account-alias', 'old-other-native']) {
+    assert.equal(catalog.includes(id), false);
+    assert.equal(await f.history.resolve(id), null);
+    assert.equal(await f.history.indexedRow(id), null);
+    assert.equal(await f.history.open(id), null);
+  }
+  await assert.rejects(f.history.read(hidden.id), /不存在/);
+  assert.deepEqual((await f.history.page({ archived: true })).chats.map(row => row.id), [recovered.id]);
+  assert.equal((await f.history.indexedRows(false, 200)).some(row => row.id === hidden.id), false);
+  f.session.history = f.session.archivedHistory = async () => ({ ok: true, chats: [] });
+  assert.equal((await f.history.directory()).items.some(row => row.id === hidden.id || row.id === archived.id), false);
+  assert.equal((await f.history.lifecycleRows()).some(row => row.id === archived.id), false);
+  assert.deepEqual(f.store.get(hidden.id), retained);
+  assert.deepEqual(f.store.messages(hidden.id), messages);
+  await f.history.close();
+  const restartedStore = createStore(path.join(f.root, 'replicas.sqlite'));
+  const restarted = create({ app: f.app, session: f.session, store: restartedStore, identityOf: f.identityOf });
+  try {
+    assert.equal((await restarted.page()).chats.some(row => row.id === hidden.id), false);
+    assert.equal(await restarted.resolve('old-other-native'), null);
+    assert.deepEqual(restartedStore.get(hidden.id), retained);
+    assert.deepEqual(restartedStore.messages(hidden.id), messages);
+  } finally { await restarted.close(); }
+});
+
+test('opening an account projection does not create a new automatic local cache', async t => {
+  const f = setup(t);
+  await f.history.capture({ historyRow: () => ({ id: 'acct-new', accountProjection: true, adapterId: 'account-sync' }),
+    snapshot: () => ({ messages: [{ role: 'user', text: 'Synthetic remote PC content' }] }) }, f.identityOf());
+  assert.deepEqual(f.store.catalog().items, []);
+});
+
+test('retired account cache locators cannot shadow a cold native archive', async t => {
+  const f = setup(t), actor = f.identityOf(), account = require('../main/device-auth-request').accountId(actor);
+  const source = { hub: actor.hub, account, id: 'acct-native-source' };
+  const id = require('../main/conversation/history-cache-policy.cjs').capturedCopyId(source.hub, source.account, source.id);
+  await f.store.register([{ id, cached: true, adapterId: 'account-sync', source,
+    sourceSessionId: f.row.id, creator: { hub: actor.hub, account } }]);
+  assert.equal((await f.history.resolve(f.row.id)).id, f.row.id);
+  assert.deepEqual((await f.history.open(f.row.id)).snapshot().messages.map(row => row.text),
+    ['saved by Alice', 'local answer']);
+  assert.equal(await f.history.resolve(id), null);
+  assert.ok(f.store.get(id), 'the retired cache remains retained on disk');
 });
 
 test('account switching during automatic cloud cache cleanup preserves both accounts data', async t => {
@@ -161,7 +286,7 @@ test('deleted protected receipts remain private across account, Hub and signout 
   await f.history.projectRows([f.row]);
   await f.history.lifecycle(f.row.id, 'delete');
   f.identity = identity('two');
-  await assert.rejects(remote({ action: 'read', id: f.row.id }, async () => {}), /不存在/,
+  await assert.rejects(remote({ action: 'read', id: f.row.id }, async () => {}), /不存在|账号/,
     'ordinary deletion receipts cannot disclose the previous account history');
   const resolve = f.history.resolve.bind(f.history);
   f.identity = owner;
@@ -202,7 +327,7 @@ test('ordinary local lifecycle cannot publish completion after signout', async t
   assert.equal(deliveries.length, 0);
   const retained = await f.store.get(f.row.id);
   assert.equal(retained.archived, true, 'an accepted local mutation is retained without publishing to a new actor');
-  assert.equal(await f.history.resolve(f.row.id), null);
+  assert.equal((await f.history.resolve(f.row.id)).archived, true);
   const access = require('../main/conversation/history-access');
   assert.throws(() => access.assertOwner(f.app, f.row.id, access.actor(f.app, null), retained), /登录/);
 });
@@ -388,8 +513,10 @@ test('verified same-account native history remains readable and manageable offli
   assert.equal((await f.history.lifecycle(f.row.id, 'archive')).conversation.archived, true);
   assert.equal((await f.history.lifecycle(f.row.id, 'restore')).conversation.archived, false);
   f.identity = { ...f.identityOf(), hub: 'https://another.invalid' };
-  assert.equal(await f.history.open(f.row.id), null);
-  assert.equal(await f.history.lifecycle(f.row.id, 'delete'), null);
+  const switched = await f.history.open(f.row.id);
+  assert.equal(switched.snapshot().messages[0].text, 'saved by Alice');
+  await switched.close();
+  await assert.rejects(f.history.lifecycle(f.row.id, 'delete'), /账号或服务/);
   assert.equal((await f.store.get(f.row.id)).deleted, false);
 });
 
@@ -412,6 +539,429 @@ test('catalog scope retains persisted protection without disclosing protected ID
   assert.deepEqual(denied.chats, []);
   assert.deepEqual(denied.localCatalog.items, [], 'Catalog IDs and aliases obey the full row protection boundary');
   assert.equal((await f.store.list({ limit: 20 })).items.length, signals.length, 'Filtering does not delete protected records');
+});
+
+test('a missing runtime archive cannot strand new user and assistant text behind the initial empty capture', async t => {
+  const f = setup(t);
+  fs.unlinkSync(f.file);
+  let messages = [];
+  const handle = { snapshot: () => ({ messages }), historyRow: () => f.row };
+  await f.history.capture(handle, f.identityOf());
+  messages = [{ role: 'user', text: 'A new request' }, { role: 'assistant', blocks: [{ kind: 'text', text: 'A reply' }] }];
+  await f.history.capture(handle, f.identityOf());
+  messages = [];
+  await f.history.capture(handle, f.identityOf());
+  f.switch(identity('two'));
+  const view = await f.history.open('one', { historyPreview: true, allowContinuation: true });
+  assert.deepEqual(view.snapshot().messages.map(m => m.text), ['A new request', 'A reply']);
+  assert.equal(view.snapshot().execution.canContinueOnDevice, false);
+  await assert.rejects(f.history.prepareContinuation('one'), { code: 'HISTORY_INCOMPLETE' });
+  await view.close();
+});
+
+test('a verified prefix enriches the displayed dialogue without discarding a newer turn or authorizing replay', async t => {
+  const f = setup(t);
+  f.row.workOwner = require('../main/platform-connections/runtime.cjs').scope(f.identityOf());
+  await f.history.register([f.row]);
+  const live = [{ role: 'user', text: 'saved by Alice' }, { role: 'assistant', text: 'local answer' },
+    { role: 'user', text: 'next request' }, { role: 'assistant', text: 'newest reply' }];
+  await f.history.capture({ snapshot: () => ({ messages: live }), historyRow: () => f.row }, f.identityOf());
+  const page = await f.history.read(f.row.id);
+  assert.deepEqual(page.items.map(m => m.text), live.map(m => m.text));
+  assert.ok(page.items[1].blocks.length);
+  assert.equal(page.coverage.complete, false);
+  await assert.rejects(f.history.exportPortable(f.row.id), /尚未完整/);
+  fs.appendFileSync(f.file, '\n' + live.slice(2).map((m, i) => JSON.stringify({ type: 'message', id: 'new-' + i,
+    message: { role: m.role, content: [{ type: 'text', text: m.text }] } })).join('\n') + '\n');
+  const view = await f.history.open(f.row.id, { historyPreview: true, allowContinuation: true });
+  try {
+    assert.equal(view.snapshot().execution.canContinueOnDevice, true);
+    assert.deepEqual(view.snapshot().messages.map(m => m.text), live.map(m => m.text));
+  } finally { await view.close(); }
+  const restored = await f.history.prepareContinuation(f.row.id, { refresh: true });
+  assert.deepEqual(restored.prefix.messages.map(m => m.text), live.map(m => m.text));
+});
+
+async function pendingTailFixture(t) {
+  const f = setup(t), segments = require('../main/conversation/runtime-segments');
+  const key = 'chat:recovery:qwen', ref = require('../main/agent-runtime/runner-adapter').runnerRefForDispatch(key);
+  const original = [{ role: 'user', text: 'saved by Alice' }, { role: 'assistant', text: 'local answer' }];
+  const pending = { role: 'user', text: 'a request to review before sending' };
+  const admitted = new Set(), delivered = new Set(), awaitingAdmission = new Set();
+  t.mock.method(require('../main/runner-runtime'), 'rpc', async (method, args) => {
+    if (method === 'job.session') {
+      if (delivered.has(args.ref)) return { ok: true, data: { ref: args.ref, seq: 2, items: [
+        { seq: 1, kind: 'user', text: pending.text }, { seq: 2, kind: 'say', text: 'received once' }] } };
+      return { ok: true, data: { ok: false, ref: args.ref, code: 'NATIVE_HISTORY_MISSING', items: [] } };
+    }
+    assert.equal(method, 'job.has');
+    assert.equal(args.checkPendingWork, true);
+    const persisted = Boolean(admitted.has(args.ref) && args.admissionKey);
+    return { ok: true, data: { has: persisted, persisted, inflight: false, admissionDurable: true,
+      localWorkPending: awaitingAdmission.has(args.ref),
+      bootId: 'one-boot', admissionKey: args.admissionKey || '' } };
+  });
+  f.row.workOwner = segments.scope(f.identityOf());
+  await segments.save(f.app, { version: 1, id: f.row.id, owner: f.row.workOwner, originAdapter: 'pi', cwd: f.row.cwd,
+    segments: [{ sessionId: f.row.id, adapterId: 'pi' }], active: { adapterId: 'qwen', sessionId: ref, nativeDispatchId: key, started: false } });
+  await f.history.register([f.row]);
+  const capture = messages => f.history.capture({ historyRow: () => f.row, snapshot: () => ({ messages }) }, f.identityOf());
+  await capture([...original, pending]);
+  const preview = async () => {
+    const view = await f.history.open(f.row.id, { historyPreview: true, allowContinuation: true });
+    try { return view.snapshot(); } finally { await view.close(); }
+  };
+  const strict = expectedPendingUserDigest => f.history.prepareContinuation(f.row.id,
+    { refresh: true, allowUndispatchedTail: true, expectedPendingUserDigest });
+  return { f, segments, ref, pending, original, admitted, delivered, awaitingAdmission, capture, preview, strict };
+}
+
+test('a captured history tail remains read-only while its local dispatch is waiting for admission', async t => {
+  const { ref, awaitingAdmission, preview, strict } = await pendingTailFixture(t);
+  const initial = await preview();
+  assert.equal(initial.execution.canContinueOnDevice, true);
+  awaitingAdmission.add(ref);
+  assert.equal((await preview()).execution.canContinueOnDevice, false);
+  await assert.rejects(strict(initial.historyRecovery.pendingUserDigest));
+});
+
+test('only the owner can recover a single unadmitted user message outside native execution history', async t => {
+  const { f, ref, pending, original, admitted, delivered, capture, preview, strict } = await pendingTailFixture(t);
+  const owner = await preview();
+  assert.equal(owner.execution.canContinueOnDevice, true);
+  assert.equal(owner.historyRecovery.reasonCode, 'HISTORY_UNDISPATCHED_USER_TAIL');
+  assert.equal(owner.historyRecovery.pendingUserText, pending.text);
+  assert.deepEqual(owner.messages.map(m => m.text), original.map(m => m.text));
+  const digest = owner.historyRecovery.pendingUserDigest;
+  const changed = { code: 'HISTORY_PENDING_USER_TAIL_CHANGED' };
+  await assert.rejects(strict('stale'), changed);
+  await assert.rejects(strict(null), changed);
+  const verified = await strict(digest);
+  assert.equal(verified.historyRecovery.transcriptTail.digest, owner.historyRecovery.pendingUserDigest);
+  assert.equal(verified.historyRecovery.pendingUserText, undefined);
+  assert.deepEqual(verified.prefix.messages.map(m => m.text), original.map(m => m.text));
+  await assert.rejects(f.history.prepareContinuation(f.row.id, { refresh: true }), { code: 'HISTORY_INCOMPLETE' });
+  await assert.rejects(f.history.exportPortable(f.row.id), /尚未完整/);
+  assert.deepEqual(f.store.conversationTranscript(f.row.id).at(-1), pending, 'a preview or strict check must not consume the draft');
+
+  admitted.add(ref);
+  const late = await preview();
+  assert.equal(late.execution.canContinueOnDevice, false);
+  assert.equal(late.historyRecovery.reasonCode, 'HISTORY_UNCONFIRMED_USER_TAIL');
+  assert.equal(late.historyRecovery.pendingUserText, undefined);
+  assert.equal(late.messages.at(-1).text, pending.text);
+  await assert.rejects(strict(), { code: 'HISTORY_INCOMPLETE' });
+  await assert.rejects(strict(digest), changed);
+  admitted.delete(ref);
+  f.switch(identity('two'));
+  assert.equal((await preview()).execution.canContinueOnDevice, false);
+  await assert.rejects(strict());
+  f.switch(identity());
+  await capture([...original, pending, { role: 'assistant', text: 'received once' }]);
+  assert.equal((await preview()).historyRecovery.pendingUserText, undefined);
+  await assert.rejects(strict(), { code: 'HISTORY_INCOMPLETE' });
+  delivered.add(ref);
+  await assert.rejects(strict(digest), changed);
+  assert.equal((await strict(null)).prefix.messages.at(-1).text, 'received once');
+});
+
+test('reopening after allocating a new empty recovery segment rechecks all earlier unadmitted allocations', async t => {
+  const { f, segments, ref, pending, admitted, delivered, preview, strict } = await pendingTailFixture(t);
+  const digest = (await preview()).historyRecovery.pendingUserDigest;
+  const verified = await strict(digest);
+  const before = segments.read(f.app, f.row.id);
+  const key = 'chat:recovery:next', next = require('../main/agent-runtime/runner-adapter').runnerRefForDispatch(key);
+  await segments.save(f.app, { ...before, prefix: verified.prefix, deviceHistoryComplete: true,
+    historyRecovery: verified.historyRecovery, segments: [...before.segments, before.active],
+    active: { adapterId: 'qwen', sessionId: next, nativeDispatchId: key, started: false } });
+  assert.equal((await strict(digest)).historyRecovery.transcriptTail.sourceId, ref);
+  const verifySend = () => f.history.verifyRecoverySend(f.row.id, next, verified.historyRecovery.transcriptTail);
+  await verifySend();
+  for (const receipt of [ref, next]) {
+    admitted.add(receipt);
+    assert.equal((await preview()).execution.canContinueOnDevice, false);
+    await assert.rejects(strict(digest), { code: 'HISTORY_PENDING_USER_TAIL_CHANGED' });
+    await assert.rejects(verifySend(), { code: 'HISTORY_PENDING_USER_TAIL_CHANGED' });
+    assert.deepEqual(f.store.conversationTranscript(f.row.id).at(-1), pending);
+    admitted.delete(receipt);
+  }
+  delivered.add(ref);
+  await assert.rejects(strict(digest), { code: 'HISTORY_PENDING_USER_TAIL_CHANGED' });
+  delivered.delete(ref);
+  const nativeEntry = f.session.historyEntry;
+  f.session.historyEntry = (app, id) => id === f.row.id ? nativeEntry(app, id) : { ok: false, notFound: true };
+  await segments.save(f.app, { ...segments.read(f.app, f.row.id),
+    active: { adapterId: 'pi', sessionId: 'new-pi-without-archive', started: false } });
+  assert.equal((await preview()).execution.canContinueOnDevice, false);
+  await assert.rejects(strict(digest), { code: 'HISTORY_PENDING_USER_TAIL_CHANGED' });
+  assert.deepEqual(f.store.conversationTranscript(f.row.id).at(-1), pending);
+});
+
+test('an accepted turn checkpoints its dialogue while native replay is still blocked', async t => {
+  const f = setup(t);
+  let begin, finish;
+  const started = new Promise(resolve => { begin = resolve; });
+  const gate = new Promise(resolve => { finish = resolve; });
+  const lookup = f.session.historyEntry;
+  f.session.historyEntry = async (...args) => { begin(); await gate; return lookup(...args); };
+  let messages = [], on;
+  const handle = { snapshot: () => ({ messages }), historyRow: () => f.row,
+    on(listener) { on = listener; return () => {}; }, close: async () => true };
+  f.history.observe(handle, f.identityOf());
+  await started;
+  try {
+    messages = [{ role: 'user', text: 'accepted while the archive is busy' }];
+    on({ kind: 'started' });
+    for (let i = 0; i < 20 && !f.store.conversationTranscript('one').length; i++)
+      await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(f.store.conversationTranscript('one'), messages);
+  } finally { finish(); await handle.close(); }
+});
+
+test('an accepted turn before initial registration survives even while the native read waits', async t => {
+  const f = setup(t);
+  let indexed, release, on, messages = [];
+  const registered = new Promise(resolve => { indexed = resolve; });
+  const blocked = new Promise(resolve => { release = resolve; });
+  const lookup = f.session.historyEntry;
+  f.session.historyEntry = async (...args) => { indexed(); await blocked; return lookup(...args); };
+  const handle = { snapshot: () => ({ messages }), historyRow: () => f.row,
+    on(listener) { on = listener; return () => {}; }, close: async () => true };
+  f.history.observe(handle, f.identityOf());
+  messages = [{ role: 'user', text: 'accepted before the index commit' }];
+  on({ kind: 'started' });
+  try {
+    await registered;
+    for (let i = 0; i < 20 && !f.store.conversationTranscript('one').length; i++)
+      await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(f.store.conversationTranscript('one'), messages);
+    messages = [...messages, { role: 'assistant', text: 'provisional', done: false }];
+    on({ kind: 'message' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.store.conversationTranscript('one').at(-1).text, 'provisional');
+    messages = [messages[0], { role: 'assistant', text: 'corrected', done: true }, { role: 'user', text: 'next' }];
+    on({ kind: 'message' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(f.store.conversationTranscript('one').map(item => item.text),
+      ['accepted before the index commit', 'corrected', 'next']);
+  } finally { release(); await handle.close(); }
+});
+
+test('a live task binding protects the indexed conversation before the native read completes', async t => {
+  const f = setup(t);
+  let begin, release, on, original = f.row;
+  const started = new Promise(resolve => { begin = resolve; });
+  const blocked = new Promise(resolve => { release = resolve; });
+  const lookup = f.session.historyEntry;
+  f.session.historyEntry = async (...args) => { begin(); await blocked; return lookup(...args); };
+  const handle = { snapshot: () => ({ messages: [{ role: 'user', text: 'protected' }] }), historyRow: () => original,
+    on(listener) { on = listener; return () => {}; }, close: async () => true };
+  const write = t.mock.method(f.store, 'saveConversationTranscript');
+  f.history.observe(handle, f.identityOf());
+  await started;
+  try {
+    original = { ...f.row, taskBindings: [{ taskId: 'bound-after-index' }] };
+    on({ kind: 'message' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(write.mock.callCount(), 0);
+    assert.equal(f.store.get('one').historyProtection, 'account');
+    original = f.row;
+  } finally { release(); await handle.close(); }
+  assert.equal(f.store.get('one').historyProtection, 'account');
+  f.switch(identity('two'));
+  assert.equal(await f.history.open('one'), null);
+});
+
+test('additional dialogue write failures leave native archiving available', async t => {
+  const f = setup(t);
+  f.store.saveConversationTranscript = () => { throw Error('synthetic transcript write failure'); };
+  const handle = { snapshot: () => ({ messages: [{ role: 'user', text: 'visible' }] }), historyRow: () => f.row };
+  await f.history.capture(handle, f.identityOf());
+  assert.match(handle.localHistoryError, /synthetic transcript write failure/);
+  const saved = f.store.deviceHistory('one');
+  assert.equal(saved.coverage.complete, true);
+  assert.equal(saved.snapshot.messages[0].text, 'saved by Alice');
+});
+
+test('dialogue retries a concurrent index refresh only after checking the latest protection', async t => {
+  for (const protectedRow of [false, true]) await t.test(protectedRow ? 'bound task' : 'ordinary update', async t => {
+    const f = setup(t), save = f.store.saveConversationTranscript;
+    let writes = 0;
+    f.store.saveConversationTranscript = (id, entries, expected) => {
+      if (++writes === 1) f.store.register([{ id, title: 'New catalog revision',
+        ...(protectedRow ? { taskId: 'private-task' } : {}) }]);
+      return save(id, entries, expected);
+    };
+    const messages = [{ role: 'user', text: 'Latest visible request' }];
+    await f.history.capture({ snapshot: () => ({ messages }), historyRow: () => f.row }, f.identityOf());
+    assert.deepEqual(f.store.conversationTranscript('one'), protectedRow ? [] : messages);
+    assert.equal(writes, protectedRow ? 1 : 2);
+  });
+});
+
+test('cloud message events keep the batched cloud cache schedule', async t => {
+  const f = setup(t);
+  let on, messages = [{ role: 'user', text: 'first' }];
+  const cloud = { id: 'cloud-origin', cloud: true };
+  const handle = { snapshot: () => ({ messages }), historyRow: () => cloud,
+    on(listener) { on = listener; return () => {}; }, close: async () => true };
+  const cache = t.mock.method(f.store, 'cache'), dialogue = t.mock.method(f.store, 'saveConversationTranscript');
+  f.history.observe(handle, f.identityOf());
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(cache.mock.callCount(), 1);
+  messages.push({ role: 'assistant', text: 'cloud answer' });
+  for (const kind of ['started', 'message', 'settled']) {
+    on({ kind }); await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.equal(cache.mock.callCount(), 1);
+  await handle.close();
+  assert.equal(cache.mock.callCount(), 2);
+  assert.equal(dialogue.mock.callCount(), 0);
+});
+
+test('a cold desktop preview paints committed dialogue while the native history read is blocked', async t => {
+  const f = setup(t);
+  const messages = [{ role: 'user', text: 'saved by Alice' }, { role: 'assistant', text: 'local answer' }];
+  await f.history.capture({ historyRow: () => f.row, snapshot: () => ({ messages }) }, f.identityOf());
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const lookup = f.session.historyEntry;
+  const native = require('../main/conversation/device-history-native.cjs');
+  const verification = t.mock.method(native, 'currentPreviewSource');
+  f.session.historyEntry = async (...args) => { await gate; return lookup(...args); };
+  let timer;
+  try {
+    const blocked = new Promise((_, reject) => { timer = setTimeout(() => reject(Error('Preview waited for the native runtime')), 2000); });
+    // A warm re-open must not turn optional cache validation into a runtime dependency.
+    for (let visit = 0; visit < 3; visit++) {
+      const view = await Promise.race([f.history.open('one', { historyPreview: true, allowContinuation: true }), blocked]);
+      assert.deepEqual(view.snapshot().messages.map(m => m.text), messages.map(m => m.text));
+      await view.close();
+      assert.equal(verification.mock.callCount(), visit, 'only visits reusing a cached input verify the original journal');
+    }
+    const [first, next] = verification.mock.calls;
+    assert.equal(first.arguments[3], undefined, 'SQLite supplied no process-local physical stamp');
+    assert.equal(next.arguments[3], await first.result, 'only the first reuse needs to establish the journal proof');
+  } finally { clearTimeout(timer); release(); }
+});
+
+test('directory previews can continue when only the display transcript was cached and the native archive survives', async t => {
+  const f = setup(t);
+  const [row] = await f.history.register([f.row]);
+  const messages = [{ role: 'user', text: 'saved by Alice' }, { role: 'assistant', text: 'local answer' }];
+  assert.equal((await f.store.saveConversationTranscript(row.id, messages, { expectedRevision: row.replicaRevision,
+    expectedCatalogRevision: row.revision, expectedTransferId: '' })).ok, true);
+  assert.equal(await f.store.deviceHistory(row.id), null);
+  const view = await f.history.open(row.id, { historyPreview: true, allowContinuation: true });
+  try {
+    assert.equal(view.snapshot().execution.canContinueOnDevice, true);
+    assert.deepEqual(view.snapshot().messages.map(m => m.text), messages.map(m => m.text));
+    assert.equal((await f.store.deviceHistory(row.id)).coverage.complete, true);
+  } finally { await view.close(); }
+});
+
+test('distinct saved versions keep rich native messages and mark the independent dialogue', async t => {
+  const f = setup(t);
+  const live = [{ role: 'user', text: 'saved by Alice' }, { role: 'assistant', text: 'a different confirmed reply', done: true }];
+  await f.history.capture({ historyRow: () => f.row, snapshot: () => ({ messages: live }) }, f.identityOf());
+  const view = await f.history.open('one', { historyPreview: true, allowContinuation: true });
+  const messages = view.snapshot().messages;
+  assert.deepEqual(messages.map(m => m.text), ['saved by Alice', 'local answer', 'a different confirmed reply']);
+  assert.equal(messages[2].historyTranscriptBoundary, true);
+  assert.equal(view.snapshot().execution.canContinueOnDevice, false);
+  await view.close();
+});
+
+test('a stale streaming draft allows the verified final answer and following turns to be displayed', async t => {
+  const f = setup(t);
+  const live = [{ role: 'user', text: 'saved by Alice' }, { role: 'assistant', text: 'obsolete stream', done: false }];
+  await f.history.capture({ historyRow: () => f.row, snapshot: () => ({ messages: live }) }, f.identityOf());
+  const later = { type: 'message', id: 'msg-3', message: { role: 'user', content: 'another request' } };
+  fs.appendFileSync(f.file, '\n' + JSON.stringify(later));
+  const restored = await f.history.prepareContinuation('one', { refresh: true });
+  assert.deepEqual(restored.prefix.messages.map(m => m.text), ['saved by Alice', 'local answer', 'another request']);
+});
+
+test('corruption of independent text leaves verified native history readable and explicitly blocks continuation', async t => {
+  const f = setup(t);
+  const live = [{ role: 'user', text: 'saved by Alice' }, { role: 'assistant', text: 'local answer' }];
+  await f.history.capture({ historyRow: () => f.row, snapshot: () => ({ messages: live }) }, f.identityOf());
+  const { DatabaseSync } = require('node:sqlite');
+  const db = new DatabaseSync(path.join(f.root, 'replicas.sqlite'));
+  db.prepare('UPDATE conversation_transcript SET digest=? WHERE replica=? AND position=1').run('damaged', 'one');
+  db.close();
+  const page = await f.history.read('one');
+  assert.deepEqual(page.items.map(m => m.text), live.map(m => m.text));
+  assert.equal(page.nativeReadError.code, 'TRANSCRIPT_CHECKSUM_MISMATCH');
+  await assert.rejects(f.history.prepareContinuation('one'), { code: 'HISTORY_INCOMPLETE' });
+});
+
+test('different stream boundaries for identical assistant text preserve native messages and execution evidence', async t => {
+  const f = setup(t);
+  const messages = [{ role: 'user', text: 'saved by Alice' }, { role: 'assistant', text: 'local ' },
+    { role: 'assistant', text: 'answer' }];
+  await f.history.capture({ historyRow: () => f.row, snapshot: () => ({ messages }) }, f.identityOf());
+  const view = await f.history.open('one', { historyPreview: true, allowContinuation: true });
+  assert.deepEqual(view.snapshot().messages.map(m => m.text), ['saved by Alice', 'local answer']);
+  assert.equal(view.snapshot().execution.canContinueOnDevice, true);
+  await view.close();
+  assert.equal((await f.history.prepareContinuation('one', { refresh: true })).prefix.messages.length, 2);
+});
+
+test('rapidly captured chats on different Runners reopen once and retain their own continuation', async t => {
+  const f = setup(t);
+  const { conversationTranscriptMessages } = require('../main/conversation/conversation-transcript.cjs');
+  const rows = require('../main/agent-runtime/runtime-catalog').runnerRuntimes().map(({ id: adapterId }) =>
+    ({ ...f.row, id: 'chat-' + adapterId, adapterId, path: '' }));
+  const original = id => [{ role: 'user', text: 'Hello ' }, { role: 'assistant', text: 'Reply from ' + id }];
+  const entries = new Map(rows.map(row => [row.id, row]));
+  const image = ref => path.join(f.root, 'runner', 'data', 'local-runs', ref, 'inputs', 'diagram.png');
+  const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6ZioAAAAASUVORK5CYII=', 'base64');
+  for (const row of rows) {
+    fs.mkdirSync(path.dirname(image(row.id)), { recursive: true });
+    fs.writeFileSync(image(row.id), bytes);
+  }
+  f.session.archivedConversation = async (_app, id) => entries.get(id);
+  f.session.historyEntry = async (_app, id) => entries.has(id)
+    ? { ok: true, entry: entries.get(id) } : { ok: false, notFound: true };
+  t.mock.method(require('../main/runner-runtime'), 'rpc', async (_method, { ref, since }) => ({
+    ok: true, data: { ref, seq: 2, items: [
+      { seq: 1, kind: 'user', text: 'Hello', plugins: [{ pluginId: ref, name: 'App ' + ref }],
+        attachments: [ref, rows.find(row => row.id !== ref).id].map(run =>
+          ({ name: 'diagram.png', path: image(run), type: 'image/png', size: bytes.length })) },
+      { seq: 2, kind: 'say', streamId: 'answer', text: 'Reply from ' + ref, done: true },
+    ].filter(item => item.seq > since) },
+  }));
+  await Promise.all(rows.map(async row => {
+    const messages = original(row.id);
+    await f.history.capture({ historyRow: () => row, snapshot: () => ({ messages }) }, f.identityOf());
+    await f.history.backfill(row.id);
+  }));
+  for (const row of rows.toReversed()) {
+    const view = await f.history.open(row.id, { historyPreview: true, allowContinuation: true });
+    const expected = [{ role: 'user', text: 'Hello' }, { role: 'assistant', text: 'Reply from ' + row.id }];
+    try {
+      assert.deepEqual(conversationTranscriptMessages(view.snapshot().messages), expected, row.id);
+      assert.equal(view.snapshot().execution.canContinueOnDevice, true, row.id);
+      const message = view.snapshot().messages[0];
+      assert.equal(message.plugins[0].pluginId, row.id);
+      const ipc = new Map(), sender = { mainFrame: {} };
+      view.attachedWindow = { webContents: sender };
+      require('../main/pi-session/artifact-ipc').install({ app: f.app, BrowserWindow: {},
+        session: { get: ref => ref === view.ref ? view : null }, workDir: () => path.join(f.root, 'work'),
+        ipcMain: { handle: (name, fn) => ipc.set(name, fn) } });
+      const readInput = file => ipc.get('pi-session-attachment-image')({ sender, senderFrame: sender.mainFrame },
+        view.ref, file.previewRef, 'full');
+      const result = await readInput(message.attachments[0]);
+      assert.equal(result.ok, true, result.reason);
+      assert.deepEqual(Buffer.from(result.data, 'base64'), bytes);
+      const foreign = await readInput(message.attachments[1]);
+      assert.equal(foreign.ok, false, 'A recorded path cannot authorize a different run');
+      assert.equal(foreign.data, undefined);
+      const resumed = await f.history.prepareContinuation(row.id, { refresh: true });
+      assert.deepEqual(conversationTranscriptMessages(resumed.prefix.messages), original(row.id), row.id);
+    } finally { await view.close(); }
+  }
 });
 
 test('observing an unstarted empty Runner draft does not persist an untitled replica until a turn starts', async t => {

@@ -4,13 +4,18 @@
 // an address book for history, never an expanded scan or a delivery manifest.
 const fs = require('node:fs');
 const path = require('node:path');
+const { mtimeMs } = require('../file-stat-time.cjs');
 const realpath = fs.realpathSync.native || fs.realpathSync;
 const metadataKeys = ['artifactId', 'kind', 'name', 'title', 'summary', 'relative',
-  'size', 'at', 'preview', 'primary', 'role', 'processEvidence', 'evidenceSource', 'actions',
+  'size', 'at', 'preview', 'primary', 'role', 'processEvidence', 'evidenceSource', 'evidenceToolId', 'actions',
   'pluginDraft', 'pluginPackage', 'skillPackage', 'pluginName', 'pluginVersion',
-  'pluginIdentity', 'pluginSuperseded', 'pluginRevision', 'pluginRevisionAt'];
+  'pluginRelativePath', 'pluginPageEntry', 'pluginDeliveryPaths', 'pluginIdentity', 'pluginSuperseded', 'pluginRevision', 'pluginRevisionAt'];
+function recordedEvidence(file) {
+  return file.processEvidence === true || require('./delivery-selection').processRoles.has(file.role) ||
+    require('./screenshot-evidence').isReserved(file.relative);
+}
 const stamp = stat => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].map(String);
-const same = (a, b) => Array.isArray(a) && a.length === b.length && a.every((value, index) => value === b[index]);
+const same = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((value, index) => value === b[index]);
 
 function target(root, relative) {
   if (typeof relative !== 'string' || !relative || relative.includes('\\') || relative.includes('\0') ||
@@ -21,8 +26,14 @@ function target(root, relative) {
   return path.relative(candidate, realpath(candidate)) === '' ? candidate : '';
 }
 
-function capture(cwd, snapshot, source) {
-  const root = realpath(cwd);
+function capture(cwd, snapshot, source, recordedPackages) {
+  let root;
+  try { root = realpath(cwd); }
+  catch (error) {
+    // A conversation that has never produced a file has no draft directory.
+    if (error.code === 'ENOENT' && !snapshot?.items?.length) return { version: 1, root: path.resolve(cwd), items: [] };
+    throw error;
+  }
   const items = [];
   for (const file of snapshot?.items || []) {
     if (!file.artifactId || !file.path) continue;
@@ -31,10 +42,13 @@ function capture(cwd, snapshot, source) {
       const candidate = target(root, relative);
       if (!candidate) continue;
       const stat = fs.lstatSync(candidate, { bigint: true });
-      if (!stat.isFile() || stat.isSymbolicLink() || Number(stat.size) !== Number(file.size) ||
-          Math.round(Number(stat.mtimeNs) / 1e6) !== Number(file.at)) continue;
+      if (!stat.isFile() || stat.isSymbolicLink() || Number(stat.size) !== Number(file.size)) continue;
       if (file.historical && !same(file.historicalVersion, stamp(stat))) continue;
+      const at = Math.round(mtimeMs(stat));
+      // Accept the old conversion only when the entire historical version matched above.
+      if (at !== Number(file.at) && !(file.historical && Math.round(Number(stat.mtimeNs) / 1e6) === Number(file.at))) continue;
       const metadata = Object.fromEntries(metadataKeys.filter(key => Object.hasOwn(file, key)).map(key => [key, file[key]]));
+      metadata.at = at;
       metadata.relative = relative;
       if (file.historical) metadata.primary = file.historicalPrimary;
       items.push({ metadata, stamp: stamp(stat), source: file.historicalSource || source });
@@ -43,10 +57,10 @@ function capture(cwd, snapshot, source) {
       // Deleted or replaced results remain missing; switching never recreates them.
     }
   }
-  return { version: 1, root, items };
+  return { version: 1, root, items, ...(recordedPackages?.root === root ? { recordedPackages } : {}) };
 }
 
-function restore(cwd, history, current = []) {
+function restore(cwd, history, current = [], matchesReceipt) {
   if (history?.version !== 1 || !Array.isArray(history.items)) return [];
   let root;
   try { root = realpath(cwd); } catch (_) { return []; }
@@ -55,14 +69,19 @@ function restore(cwd, history, current = []) {
   const files = [];
   for (const row of history.items) {
     const file = row?.metadata;
-    if (!file?.artifactId || indexed.has(file.artifactId)) continue;
+    if (row.archiveOnly || !file?.artifactId || indexed.has(file.artifactId)) continue;
     try {
-      const candidate = target(root, file.relative);
-      if (!candidate) continue;
-      const stat = fs.lstatSync(candidate, { bigint: true });
-      if (!stat.isFile() || stat.isSymbolicLink() || !same(row.stamp, stamp(stat))) continue;
-      files.push({ ...file, path: path.resolve(cwd, file.relative), primary: false,
-        changedInTurn: false, historical: true, historicalPrimary: file.primary !== false,
+      if (matchesReceipt) {
+        if (!matchesReceipt(root, row)) continue;
+      } else {
+        const candidate = target(root, file.relative);
+        if (!candidate) continue;
+        const stat = fs.lstatSync(candidate, { bigint: true });
+        if (!stat.isFile() || stat.isSymbolicLink() || !same(row.stamp, stamp(stat))) continue;
+      }
+      const evidence = recordedEvidence(file);
+      files.push({ ...file, path: path.resolve(cwd, file.relative), primary: false, processEvidence: evidence,
+        changedInTurn: false, historical: true, historicalPrimary: !evidence && file.primary !== false,
         historicalSource: row.source, historicalVersion: row.stamp });
       indexed.add(file.artifactId);
     } catch (_) { /* Unavailable or changed historical files do not authorize new bytes. */ }
@@ -70,4 +89,88 @@ function restore(cwd, history, current = []) {
   return files;
 }
 
-module.exports = { capture, restore };
+function forContinuation(cwd, recovered, previous) {
+  if (!recovered && !previous) return undefined;
+  const files = restore(cwd, recovered);
+  files.push(...restore(cwd, previous, files));
+  try {
+    const root = realpath(cwd);
+    const packages = require('./device-history-plugins.cjs');
+    const entries = new Map();
+    for (const input of [previous?.recordedPackages, recovered]) {
+      if (input?.root !== root || !Array.isArray(input.resources)) continue;
+      for (const row of [...input.items, ...input.resources]) {
+        const name = row.metadata?.relative;
+        if (row.archiveOnly || !name || !(packages.candidate(name) || packages.resource(name) || packages.BASELINE.test(name))) continue;
+        const older = entries.get(name);
+        if (!older || same(older.stamp, row.stamp) || restore(cwd, { version: 1, root, items: [row] }).length)
+          entries.set(name, row);
+      }
+    }
+    const items = [...entries.values()].filter(row => packages.candidate(row.metadata.relative));
+    if (!files.length && !items.length) return undefined;
+    const turnId = recovered?.packageTurnId || previous?.recordedPackages?.packageTurnId;
+    const recordedPackages = items.length ? { version: 1, root, items, packageTurnId: turnId, turnId,
+      resources: [...entries.values()].filter(row => !packages.candidate(row.metadata.relative)) } : undefined;
+    return capture(cwd, { items: files }, undefined, recordedPackages);
+  } catch (error) {
+    if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) return undefined;
+    throw error;
+  }
+}
+
+// A continued device chat keeps its original package authority even if the
+// native segment sees the same paths in a later filesystem inventory.
+const continued = new WeakMap();
+
+function continuedPlugins(handle) {
+  const base = handle?.artifactHistory?.recordedPackages;
+  if (!base) return null;
+  const deliveryWorkspaces = require('./delivery-workspace.cjs');
+  const cwd = deliveryWorkspaces.root(handle.cwd, handle.deliveryWorkspace), owner = handle.deliveryOwner, id = handle.sessionId;
+  const cached = continued.get(handle);
+  if (cached?.current()) return cached;
+  const current = () => deliveryWorkspaces.root(handle.cwd, handle.deliveryWorkspace) === cwd && handle.sessionId === id &&
+    handle.deliveryOwner === owner && handle.artifactHistory?.recordedPackages === base;
+  const guard = () => {
+    if (!current()) throw Error('会话成果来源已变化，请刷新后重试');
+  };
+  const history = require('./device-history-artifacts.cjs');
+  const packages = require('./device-history-plugins.cjs');
+  const names = new Set(base.items.map(row => row.metadata.relative).filter(packages.candidate));
+  const paths = [...names].map(name => path.resolve(cwd, name));
+  const folders = [...new Set([...names].map(name => path.posix.dirname(name)))];
+  const processed = new Set([base.packageTurnId].filter(Boolean));
+  let pending = Promise.resolve();
+  const state = { current, paths, receipt: base, view: history.view(cwd, base, guard),
+    refresh(journal) {
+      if (!journal?.turnId || journal.truncated || !Array.isArray(journal.files) || processed.has(journal.turnId)) return pending;
+      // A completed, content-matching turn can update the draft or a resource
+      // in place. Filesystem timestamps alone cannot authorize a replacement.
+      const files = journal.files.filter(row => {
+        const name = row.path;
+        if (typeof name !== 'string') return false;
+        if (packages.candidate(name)) return names.has(name);
+        return packages.BASELINE.test(name) || packages.resource(name) &&
+          folders.some(folder => folder === '.' || name.startsWith(folder + '/'));
+      });
+      if (!files.length) return pending;
+      processed.add(journal.turnId);
+      const update = pending.then(async () => {
+        guard();
+        const receipt = await history.capture({ row: { id, adapterId: handle.adapterId, cwd },
+          previous: state.receipt, journal: { ...journal, files } });
+        guard();
+        if (receipt) {
+          state.receipt = receipt;
+          state.view = history.view(cwd, receipt, guard);
+        }
+      });
+      pending = update.catch(() => { processed.delete(journal.turnId); });
+      return update;
+    } };
+  continued.set(handle, state);
+  return state;
+}
+
+module.exports = { capture, restore, forContinuation, continuedPlugins, recordedEvidence, stamp, same };

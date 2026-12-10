@@ -1,0 +1,55 @@
+.library-download-progress:not([hidden]) {
+  display: grid;
+  gap: 3px;
+  min-inline-size: 0;
+  color: var(--ink-2);
+  font-size: var(--text-sm, 13px);
+}
+.library-download-progress progress { inline-size: min(100%, 150px); block-size: 6px; accent-color: var(--accent); }
+.library-download-notices {
+  position: fixed;
+  inset: auto 20px 20px auto;
+  z-index: 990;
+  inline-size: min(340px, calc(100vw - 40px));
+  color: var(--ink);
+  font: inherit;
+}
+.file-open-notices:has(> .file-open-notice) { anchor-name: --soduwork-file-open-notices; }
+body > .library-download-notices {
+  anchor-name: --soduwork-library-download-notices;
+  position-anchor: --soduwork-file-open-notices;
+  bottom: calc(anchor(top, 8px) + 12px);
+}
+/* Named anchors can only target an earlier tree sibling. Keep whichever notice
+   arrived first at the corner and stack the later sibling above it. */
+body > .library-download-notices ~ .file-open-notices:has(> .file-open-notice) {
+  position-anchor: --soduwork-library-download-notices;
+  bottom: calc(anchor(top, 12px) + 12px);
+}
+dialog > .library-download-notices { position: absolute; max-inline-size: calc(100% - 40px); }
+.library-download-notice {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg-0);
+  box-shadow: 0 8px 28px color-mix(in srgb, var(--ink) 16%, transparent);
+}
+.library-download-notice-content { display: grid; gap: 4px; min-inline-size: 0; font-size: var(--text-sm, 13px); }
+.library-download-notice-name, .library-download-notice-detail { overflow-wrap: anywhere; color: var(--ink-2); }
+.library-download-notice-close, .library-download-notice-action {
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+.library-download-notice-close { inline-size: 26px; block-size: 26px; font-size: 20px; line-height: 1; }
+.library-download-notice-action { justify-self: start; padding: 5px 7px; color: var(--accent); }
+.library-download-notice-action:disabled { cursor: wait; opacity: .65; }
+.library-download-notice button:hover:not(:disabled) { background: var(--bg-1); }
+.library-download-notice button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

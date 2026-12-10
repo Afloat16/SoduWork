@@ -131,12 +131,19 @@ class Outbox:
 
     def pending(self, limit=12, after_ref="") -> list[dict]:
         with self._connect() as connection:
-            rows = connection.execute("""SELECT p.ref, s.stream_id, p.delivery_seq,
-                    p.digest, p.payload FROM packets p JOIN streams s ON s.ref=p.ref
-                WHERE NOT EXISTS (SELECT 1 FROM packets older
-                    WHERE older.ref=p.ref AND older.delivery_seq<p.delivery_seq)
-                ORDER BY CASE WHEN p.ref > ? THEN 0 ELSE 1 END, p.ref
-                LIMIT ?""", (after_ref, limit)).fetchall()
+            # Indexed ranges avoid sorting the whole backlog for every small batch.
+            # Keep both halves on one snapshot if another connection acknowledges.
+            connection.execute("BEGIN")
+            rows = []
+            for comparison in (">", "<="):
+                remaining = limit - len(rows) if limit >= 0 else limit
+                rows.extend(connection.execute(f"""SELECT p.ref, s.stream_id, p.delivery_seq,
+                        p.digest, p.payload FROM packets p JOIN streams s ON s.ref=p.ref
+                    WHERE p.ref {comparison} ? AND NOT EXISTS (SELECT 1 FROM packets older
+                        WHERE older.ref=p.ref AND older.delivery_seq<p.delivery_seq)
+                    ORDER BY p.ref LIMIT ?""", (after_ref, remaining)).fetchall())
+                if limit >= 0 and len(rows) >= limit:
+                    break
         return [self._packet(row) for row in rows]
 
     def archive_local(self, bindings: dict[str, str]) -> int:
@@ -198,11 +205,17 @@ class Outbox:
         alters the per-ref stop-and-wait query used by reliable delivery.
         """
         with self._connect() as connection:
-            rows = connection.execute("""SELECT p.id, p.ref, s.stream_id,
-                    p.delivery_seq, p.digest, p.payload
-                FROM packets p JOIN streams s ON s.ref=p.ref
-                ORDER BY CASE WHEN p.id > ? THEN 0 ELSE 1 END, p.id
-                LIMIT ?""", (after_id, limit)).fetchall()
+            connection.execute("BEGIN")
+            rows = []
+            for comparison in (">", "<="):
+                remaining = limit - len(rows) if limit >= 0 else limit
+                rows.extend(connection.execute(f"""SELECT p.id, p.ref, s.stream_id,
+                        p.delivery_seq, p.digest, p.payload
+                    FROM packets p JOIN streams s ON s.ref=p.ref
+                    WHERE p.id {comparison} ? ORDER BY p.id LIMIT ?""",
+                    (after_id, remaining)).fetchall())
+                if limit >= 0 and len(rows) >= limit:
+                    break
         return [(row[0], self._packet(row[1:])) for row in rows]
 
     @staticmethod

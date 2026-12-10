@@ -1,0 +1,38 @@
+/* A quiet preview of the conversation, visible only while an archive opens. */
+.nchat-opening-status{
+  display:flex;align-items:center;justify-content:center;gap:9px;
+  color:var(--ink-3);font-size:max(var(--font-min-readable, 14.5px), max(12px,calc(13px * var(--font-scale,1))));
+  font-weight:500;line-height:1.6;text-align:center;
+}
+.nchat-opening-spinner{
+  box-sizing:border-box;flex:none;width:15px;height:15px;border-radius:50%;
+  border:1.5px solid color-mix(in srgb,var(--ink-3) 16%,transparent);
+  border-top-color:var(--ink-3);animation:nchat-opening-turn 1s linear infinite;
+}
+.nchat-opening-preview{
+  display:flex;flex-direction:column;gap:25px;width:100%;margin-top:32px;
+  animation:nchat-opening-breathe 2.4s ease-in-out infinite;
+}
+.nchat-opening-prompt{
+  align-self:flex-end;width:43%;height:36px;border-radius:14px 14px 4px 14px;
+  background:color-mix(in srgb,var(--ink-3) 7%,transparent);
+}
+.nchat-opening-reply{display:flex;flex-direction:column;gap:11px;padding:0 2px}
+.nchat-opening-line{
+  display:block;height:8px;width:88%;border-radius:4px;
+  background:color-mix(in srgb,var(--ink-3) 7%,transparent);
+}
+.nchat-opening-line:nth-child(2){width:72%}
+.nchat-opening-line:nth-child(3){width:48%}
+@keyframes nchat-opening-turn{to{transform:rotate(360deg)}}
+@keyframes nchat-opening-breathe{0%,100%{opacity:.55}50%{opacity:1}}
+@media(max-width:620px){.nchat-opening-preview{gap:22px;margin-top:26px}}
+@media(prefers-reduced-motion:reduce){
+  .nchat-opening-spinner,.nchat-opening-preview{animation:none}
+}
+
+.nchat-opening-actions{flex-wrap:wrap;padding:12px 16px}
+.nchat-opening-actions button{
+  font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--line);
+  border-radius:6px;padding:3px 10px;cursor:pointer
+}

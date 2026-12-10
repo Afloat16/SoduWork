@@ -166,7 +166,7 @@ async function loadSdk(app) {
   return { ok: false, reason: _sdkError };
 }
 
-async function prewarm(app, identity, modelName = '') {
+async function prewarm(app, identity, modelName = '', providerId = '') {
   // Prepare the complete local Pi environment while the composer is idle.
   // Fetching only the model metadata leaves models.json, proxy variables and
   // MCP wiring for the first send, which is exactly the cold-start pause users
@@ -174,7 +174,7 @@ async function prewarm(app, identity, modelName = '') {
   // with the later open call, so it never creates a second request.
   const [sdk, model] = await Promise.all([
     loadSdk(app),
-    modelConfig.prepare(app, identity, modelName),
+    modelConfig.prepare(app, identity, modelName, {providerId}),
   ]);
   return { ok: !!(sdk.ok && model.ok), sdk, model };
 }
@@ -231,6 +231,26 @@ async function prewarmResources(app, options = {}) {
 const { createArchiveHistory } = require('./archive-history');
 const archiveState = require('./archive-state');
 const _historyIndexes = new Map();
+// Keep execution choices off sidebar rows shared with other local accounts.
+const _archiveModels = new WeakMap(), _archivePolicies = new WeakMap();
+async function archivedAccessPolicy(app, id, cwd, binding) {
+  const { entry } = await historyEntry(app, id, { strict: true });
+  const state = _archivePolicies.get(entry);
+  if (!state || !cwd) return null;
+  const rules = require('../access-control/policy');
+  const rebase = value => require('../conversation/workspace-binding.cjs').rebasePolicy(value, binding);
+  const selected = rules.restoreState(rebase(state.current), rebase(state.pending), cwd);
+  const latest = rules.restoreState(rebase(state.last), rebase(state.lastPending), cwd);
+  const branch = selected.nextAccessPolicy || selected.accessPolicy, last = latest.nextAccessPolicy || latest.accessPolicy;
+  if (!branch || !last) return null;
+  // A branch-local grant cannot override a later revocation elsewhere in the session.
+  const modes = ['readonly', 'standard', 'full'];
+  return modes.indexOf(last.mode) < modes.indexOf(branch.mode) ? last : branch;
+}
+async function archivedModelName(app, id) {
+  const { entry } = await historyEntry(app, id, { strict: true });
+  return _archiveModels.get(entry) || '';
+}
 function _historyIndex(app) {
   const root = path.resolve(modelConfig.agentDir(app));
   let index = _historyIndexes.get(root);
@@ -238,7 +258,7 @@ function _historyIndex(app) {
     index = createArchiveHistory({ root, project(s, entries) {
       const binding = _taskBindingFromEntries(entries);
       const archivedState = s.archivedTurnState || historyState.archivedTurnState(entries);
-      return {
+      const row = {
         id: s.id, path: s.path, cwd: s.cwd || '', usedHarnesses: s.usedHarnesses || [],
         title: s.workOwner ? s.name || '工作记录' : sessionHelpers.repairPersistedTitle(
           s.messageCount ? sessionHelpers.title(s) : binding.taskTitle || sessionHelpers.title(s),
@@ -253,6 +273,10 @@ function _historyIndex(app) {
         ...(archivedState !== 'idle' ? { state: archivedState === 'interrupted' ? 'interrupted'
           : historyState.presenceState(archivedState) } : {}),
       };
+      if (s.accessPolicy) _archivePolicies.set(row, { current: s.accessPolicy, pending: s.pendingAccessPolicy,
+        last: s.lastAccessPolicy, lastPending: s.lastPendingAccessPolicy });
+      if (s.modelName) _archiveModels.set(row, s.modelName);
+      return row;
     } });
     _historyIndexes.set(root, index);
   }
@@ -376,7 +400,17 @@ async function historyEntry(app, id, options = {}) {
     if (!row) return { ok: false, notFound: true, reason: '这条会话已经不存在了' };
     return { ok: true, entry: row };
   } catch (error) {
-    return { ok: false, reason: '找不到这条会话的安全存档：' + String(error && error.message || error) };
+    let oversizedCandidate = false;
+    if (options.strict && options.knownOversizedPath && error.oversizedCandidate?.id === wanted) {
+      try {
+        // The catalog can retain the OS spelling of userData (e.g. a Windows
+        // short name). Compare canonical paths after checking the catalog path.
+        const file = await require('../app-readonly-history.cjs').plainArchivePath(archiveRoot(app), options.knownOversizedPath);
+        oversizedCandidate = file === error.oversizedCandidate.path;
+      } catch { /* An untrusted or missing catalog path cannot authorize recovery. */ }
+    }
+    return { ok: false, reason: '找不到这条会话的安全存档：' + String(error && error.message || error),
+      ...(oversizedCandidate ? { oversizedCandidate: true } : {}) };
   }
 }
 /*
@@ -459,7 +493,7 @@ async function probe(app) {
 
 module.exports = {
   open, get, list, findBySessionId, closeAll, probe, loadSdk, prewarm, prewarmResources,
-  sessionResources, history, archivedHistory, historyEntry, archiveHistory, restoreHistory,
+  sessionResources, history, archivedHistory, historyEntry, archivedModelName, archivedAccessPolicy, archiveHistory, restoreHistory,
   permanentlyDeleteHistory, archiveRoot, isArchived, setArchived, archiveState,
   SCOPE_ENTRY_TYPE, TASK_BINDING_ENTRY_TYPE,
   _taskBindingFromEntries,

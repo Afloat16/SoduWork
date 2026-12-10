@@ -3,12 +3,31 @@
 /* Durable, provider-neutral client usage reporter.
    The outbox contains usage counters and environment identity only—never device keys. */
 const path = require('path');
-const conversationTitles = require('../conversation/titles');
 
-const { empty, add, usageFromSnapshot } = require('./usage-values');
+const { empty, add, units, usageFromSnapshot } = require('./usage-values');
 const outboxStore = require('./usage-outbox');
 
 const isLocalReference = value => typeof value === 'string' && value.trim().startsWith('local:');
+
+// This queue is shared by current sessions and checkpoints written by previous
+// desktop versions. Project the wire payload at delivery, before every retry.
+const usageFields = Object.keys(empty());
+const attributionFields = ['idempotencyKey', 'sourceId', 'conversationId', 'agent',
+  'provider', 'model', 'credentialScope', 'billingMode', 'occurredAt', 'quotaUsageToken'];
+function chatUsagePayload(checkpoint) {
+  const payload = { sourceType: 'chat', usage: {} };
+  for (const field of attributionFields) {
+    if (typeof checkpoint[field] === 'string') payload[field] = checkpoint[field];
+  }
+  for (const field of usageFields) {
+    const value = checkpoint.usage[field];
+    if (Number.isFinite(value) || typeof value === 'boolean' ||
+        (field === 'costUsd' && typeof value === 'string' && value.length <= 50 && units(value, 12) !== null)) {
+      payload.usage[field] = value;
+    }
+  }
+  return payload;
+}
 
 function quarantineUnsafeUsage(rows) {
   const scopeOf = row => row.scope || JSON.stringify([row.hub, row.clientId, row.payload?.idempotencyKey]);
@@ -103,7 +122,7 @@ function createUsageReporter(options) {
       const response = await fetchImpl(
         identity.hub.replace(/\/+$/, '') + '/api/v1/usage/events', {
           method: 'POST', headers, signal: ctl.signal,
-          body: JSON.stringify(row.payload),
+          body: JSON.stringify(chatUsagePayload(row.payload)),
         });
       const text = await response.text();
       let result = {};
@@ -162,29 +181,11 @@ function createUsageReporter(options) {
       const model = String(rawModel && typeof rawModel === 'object'
         ? (rawModel.id || rawModel.name || '') : (rawModel || ''));
       const localModel = rawModel?.localOnly === true || isLocalReference(model);
-      /*
-       * Prefer renamed titles from the title store, then the history-derived first-message
-       * title. Persist the title in the outbox for offline retries; empty titles let
-       * administration fall back to the source label.
-       */
-      let sourceTitle = '';
-      try {
-        const decorated = conversationTitles.decorate(app, { id: sessionId });
-        sourceTitle = String(decorated && decorated.title || '');
-      } catch (_) { /* best effort */ }
-      if (!sourceTitle) {
-        try {
-          const row = typeof handle.historyRow === 'function' ? handle.historyRow(snapshot) : null;
-          sourceTitle = String((row && row.title) || '');
-        } catch (_) { /* best effort */ }
-      }
-      sourceTitle = sourceTitle.replace(/\s+/g, ' ').trim().slice(0, 120);
       const base = {
         idempotencyKey: sessionId,
         sourceType: 'chat',
         sourceId: sessionId,
         conversationId: sessionId,
-        sourceTitle,
         agent: String(handle.usageAgentKey || handle.adapterId || 'unknown'),
         provider: String(handle.usageProvider || ''),
         model: localModel ? '' : model,

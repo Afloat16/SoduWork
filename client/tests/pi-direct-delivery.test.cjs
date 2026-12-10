@@ -41,6 +41,31 @@ async function capture(handle) {
   return packages.prepare(handle, files.map(file => file.artifactId), { completedTurn: true });
 }
 
+test('a Pi follow-up waiting for admission is stoppable without a native turn or a stale pending message', async t => {
+  const f = await fixture(t);
+  f.reply(() => ({ text: 'Completed.' }));
+  await f.handle.submit('First turn').completion;
+  const nativeRequests = f.requests.length;
+  let release;
+  const beforeTurn = () => new Promise(resolve => { release = resolve; });
+  const pending = f.handle.submit('Waiting for admission', [], { submissionId: 'waiting-turn', beforeTurn });
+  await until(() => Boolean(release));
+  let stopped;
+  try {
+    const waiting = f.handle.snapshot().execution;
+    assert.equal(waiting.waitingForStart, true);
+    assert.ok(waiting.startupWaitSince > 0 && waiting.startupWaitSince <= Date.now());
+    assert.equal(f.handle.uiSnapshot().execution.startupWaitSince, waiting.startupWaitSince);
+    stopped = f.handle.cancel({ userInitiated: true });
+  } finally { release(); }
+  assert.equal((await stopped).cancelledBeforeDispatch, 'waiting-turn');
+  assert.equal((await pending.completion).cancelled, true);
+  assert.notEqual(f.handle.snapshot().execution.waitingForStart, true);
+  assert.equal(f.requests.length, nativeRequests);
+  assert.equal((await f.handle.submit('Fresh turn').completion).ok, true);
+  assert.equal(f.requests.length, nativeRequests + 1);
+});
+
 test('direct Pi completion captures immutable bytes before a queued turn overwrites the same file', { timeout: 20000 }, async t => {
   const f = await fixture(t), captured = [];
   f.reply((_body, count) => count % 2 ? { tool: 'write', args: { path: 'report.md', content: '# Revision ' + count } }
@@ -64,6 +89,28 @@ test('direct Pi completion captures immutable bytes before a queued turn overwri
   assert.equal((await next.completion).ok, true);
   assert.deepEqual(captured, ['# Revision 1', '# Revision 3'], 'queued completion must not capture twice');
   assert.equal(f.handle.inFlight(), false);
+});
+
+test('a new ordinary requirement reports completion after leaving a blocked goal', { timeout: 20000 }, async t => {
+  const f = await fixture(t, { resumePath: '', intent: 'goal', goal: '用一句话回答用户', acceptance: '输出“你好。”' });
+  f.reply(() => ({ text: '暂时没有满足原目标。' }));
+  await f.handle.submit('请完成目标。').completion;
+  assert.equal(f.handle.snapshot().execution.quality.phase, 'blocked');
+  assert.equal(f.handle.disableGoal().ok, true);
+
+  const name = '冬天.md', content = '# 冬天\n雪落在屋檐上。';
+  let requests = 0;
+  f.reply(() => ++requests === 1 ? { tool: 'write', args: { path: name, content } }
+    : { text: '已写好冬天.md，可直接使用。' });
+  const receipts = [];
+  const task = f.handle.submit('请写一篇关于冬天的短文并保存为 Markdown。', [], {
+    taskId: 'new-requirement', afterTurn: status => receipts.push(status),
+  });
+  const result = await task.completion;
+  assert.equal(result.snapshot.status, 'idle');
+  assert.equal(result.snapshot.execution.quality.required, false);
+  assert.equal(fs.readFileSync(path.join(f.cwd, name), 'utf8'), content);
+  assert.deepEqual(receipts, ['completed']);
 });
 
 for (const manifestTime of ['current', 'previous', 'future']) {

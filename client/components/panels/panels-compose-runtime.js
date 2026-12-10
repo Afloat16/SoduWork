@@ -51,6 +51,7 @@
   const probes = Object.create(null);
   const pendingProbes = new Map();
   let boundOptions = null;
+  let manualSelection = null;
   function syncOwner() {
     const owner = ownerScope();
     if (owner === activeOwner) return false;
@@ -237,7 +238,7 @@
     const subheading = scope.querySelector('#cpRuntimePop .cp-runtime-heading small');
     if (subheading) subheading.textContent = location === 'cloud'
       ? _rtText('显示当前云端电脑的安装状态，可切换可用底座')
-      : _rtText('选择一个底座完成本次会话');
+      : _rtText(loadPromise && !catalog.some(row => row.id === 'codex') ? '正在读取可用 Agent…' : '选择一个底座完成本次会话');
     const count = scope.querySelector('#cpRuntimeCount');
     if (count && location === 'cloud') {
       const available = catalog.filter((row) => probes[probeKey(row.id)]?.ok).length;
@@ -260,9 +261,12 @@
         versionBadge.title = versionBadge.textContent;
         versionBadge.hidden = !version;
       }
-      const checking = row.classList.contains('checking');
-      row.classList.toggle('unavailable', Boolean(result && !result.ok));
-      if (result && result.reason) row.title = String(result.reason);
+      const localCodex = location === 'local' && adapterId === 'codex';
+      const loadingModels = localCodex && manualSelection?.id === adapterId && manualSelection.loadingModels;
+      const checking = row.classList.contains('checking') || localCodex &&
+        (pendingProbes.has(probeKey(adapterId)) || Boolean(loadPromise) || loadingModels);
+      row.classList.toggle('unavailable', !checking && Boolean(result && !result.ok));
+      if (!checking && result && result.reason) row.title = String(result.reason);
       else row.removeAttribute('title');
       const status = row.querySelector('[data-runtime-state]');
       if (check) check.hidden = !on || checking || Boolean(result && !result.ok);
@@ -274,7 +278,7 @@
         status.dataset.state = checking ? 'checking'
           : result == null ? 'unknown' : result.ok ? 'ready'
             : ['auth', 'unauthed', 'nollm'].includes(result.state) ? 'warning' : 'error';
-        status.textContent = checking ? _rtText('检测中')
+        status.textContent = loadingModels ? _rtText('正在加载模型…') : checking ? _rtText('检测中')
           : result == null ? _rtText('待检测')
             : result.ok ? _rtText('可用')
               : (['auth', 'unauthed'].includes(result.state) ? _rtText('需登录')
@@ -291,10 +295,10 @@
     }
   }
 
-  function bounded(promise) {
+  function bounded(promise, timeoutMs = 15000) {
     let timer;
     return Promise.race([Promise.resolve(promise), new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error('执行底座检测超时，请重试')), 15000);
+      timer = setTimeout(() => reject(new Error('执行底座检测超时，请重试')), timeoutMs);
     })]).finally(() => clearTimeout(timer));
   }
 
@@ -361,9 +365,18 @@
         paint(options.root);
       }
       return catalog;
-    }).finally(() => { if (loadPromise === job) loadPromise = null; });
+    }).finally(() => {
+      if (loadPromise === job) { loadPromise = null; paint(options.root); }
+    });
     loadPromise = job;
+    paint(options.root);
     return job;
+  }
+
+  function catalogForSelection(options, adapterId, force = false) {
+    const inventory = loadCatalog(options, force);
+    // Resident local Pi can be probed directly while the picker discovers other adapters.
+    return location === 'local' && adapterId === 'pi' ? Promise.resolve() : inventory;
   }
 
   function demoteUnavailableLocal(adapterId, result, root) {
@@ -472,7 +485,8 @@
       return adapterId === 'pi';
     }
     try {
-      const result = await bounded(api.probe(adapterId));
+      // The local Codex adapter can retry one interrupted 15s Runner probe.
+      const result = await bounded(api.probe(adapterId), adapterId === 'codex' ? 32000 : 15000);
       if (!valid()) return false;
       probes[key] = result || { ok: false, unverified: true };
       paint(options.root);
@@ -503,7 +517,7 @@
       probeGeneration++; locationGeneration++; pendingProbes.clear(); cloudSelectionPromise = null;
       for (const key of Object.keys(probes)) delete probes[key];
       changed();
-      accessProbePromise = loadCatalog(opts).then(() => refreshAccess()).then(() => opts.refresh());
+      accessProbePromise = catalogForSelection(opts, current).then(() => refreshAccess()).then(() => opts.refresh());
     }) || null;
     const button = root.querySelector('#cpRuntime');
     const popup = root.querySelector('#cpRuntimePop');
@@ -521,40 +535,64 @@
       else if (global.WorkspaceHost && typeof global.WorkspaceHost.open === 'function') global.WorkspaceHost.open('agents');
     });
     button.addEventListener('click', () => { void loadCatalog(opts, true).then(() => refreshAccess()); });
-    popup.addEventListener('click', async (event) => {
+    popup.addEventListener('click', (event) => {
       const row = event.target.closest('[data-runtime]');
       if (!row || row.classList.contains('checking')) return;
       const adapterId = row.dataset.runtime || 'pi';
-      global.ComposeDirectoryPreferences?.selectionStarted?.();
+      const sameDraft = global.ComposeDirectoryPreferences?.selectionStarted?.();
       syncOwner();
       const selection = ++selectionGeneration;
+      const owner = ownerScope(), from = current, catalogVersion = catalogGeneration;
+      const valid = () => selection === selectionGeneration && owner === ownerScope() && from === current &&
+        catalogVersion === catalogGeneration && (typeof sameDraft !== 'function' || sameDraft());
       row.classList.add('checking');
       row.setAttribute('aria-busy', 'true');
       paint(root);
-      const available = await probe(adapterId, opts, true);
-      row.classList.remove('checking');
-      row.removeAttribute('aria-busy');
-      paint(root);
-      if (!available || selection !== selectionGeneration) return;
-      selectCurrent(adapterId);
-      global.ComposeDirectoryPreferences?.selectionCommitted?.();
-      changed();
-      opts.refresh();
-      paint(root);
-      opts.close();
+      const job = (async () => {
+        if (!await probe(adapterId, opts, true) || !valid()) return false;
+        const target = catalog.find(item => item.id === adapterId);
+        if (!target) return false;
+        if (target.id === 'codex' && location === 'local' && current !== target.id &&
+            global.ComposeModelPicker?.hasManualChoice?.()) {
+          manualSelection.loadingModels = true;
+          paint(root);
+        }
+        const model = await global.ComposeModelPicker?.prepareRuntimeSwitch?.(target, valid, opts.say);
+        if (model === false || !valid() || catalog.find(item => item.id === adapterId)?.modelMode !== target.modelMode) return false;
+        if (!selectCurrent(adapterId)) return false;
+        model?.apply();
+        global.ComposeDirectoryPreferences?.selectionCommitted?.();
+        changed();
+        opts.refresh();
+        opts.close();
+        // A submit already waiting on the switch was written for the former
+        // model. A replacement needs its own subsequent Send action.
+        return model?.preservesModel !== false;
+      })().catch(() => {
+        if (valid()) opts.say(_rtText('模型目录暂时不可用'));
+        return false;
+      }).finally(() => {
+        row.classList.remove('checking');
+        row.removeAttribute('aria-busy');
+        if (manualSelection?.job === job) manualSelection = null;
+        paint(root);
+      });
+      manualSelection = { job, valid, id: adapterId };
+      return job;
     });
     paint(root);
-    accessProbePromise = loadCatalog(opts).then(() => probe(current, opts, false)).then(() => opts.refresh());
+    accessProbePromise = catalogForSelection(opts, current).then(() => probe(current, opts, false)).then(() => opts.refresh());
   }
 
   async function ready() {
     if (syncOwner() && boundOptions) refreshAccess();
-    let key;
+    let key, selectionChange;
     do {
       key = probeKey(current);
-      await Promise.race([pendingProbes.get(key) || accessProbePromise || Promise.resolve(), probeChanged]);
+      selectionChange = probeChanged;
+      await Promise.race([pendingProbes.get(key) || accessProbePromise || Promise.resolve(), selectionChange]);
       if (syncOwner() && boundOptions) refreshAccess();
-    } while (key !== probeKey(current) || pendingProbes.has(key));
+    } while (key !== probeKey(current) || selectionChange !== probeChanged || pendingProbes.has(key));
     // Sending must be fenced by the same probe result that powers the picker.
     // A stale local selection can survive an install removal or a Runner
     // restart; treating every local adapter as ready would open a chat that
@@ -566,7 +604,7 @@
     if (!boundOptions) return false;
     const owner = ownerScope(), selectedLocation = location, selection = ++selectionGeneration;
     const valid = () => isCurrent() && owner === ownerScope() && selectedLocation === location && selection === selectionGeneration;
-    await loadCatalog(boundOptions);
+    await catalogForSelection(boundOptions, adapterId);
     if (!valid() || !catalog.some(row => row.id === adapterId)) return false;
     const available = await probe(adapterId, boundOptions, false);
     if (!valid() || !available) return false;
@@ -581,7 +619,7 @@
     selectedByLocation[location] = 'pi'; selectCurrent('pi'); changed();
     if (!boundOptions) return Promise.resolve(false);
     boundOptions.refresh();
-    return loadCatalog(boundOptions).then(() => selection === selectionGeneration ? refreshAccess() : false);
+    return catalogForSelection(boundOptions, 'pi').then(() => selection === selectionGeneration ? refreshAccess() : false);
   }
 
   function accessState() {
@@ -616,6 +654,7 @@
   global.ComposeRuntime = {
     bind, controls, paint, accessSupported, accessState, refreshAccess, goalSupported, ready, restoreSelection, resetNewDraft, value: () => current,
     brandIcon,
+    pendingSelection: () => manualSelection?.valid() ? manualSelection.job : null,
     location: () => location,
     availability: () => ({ checking: pendingProbes.has(probeKey(current)), ...(probes[probeKey(current)] || {}) }),
     setLocation(value) {
@@ -635,7 +674,10 @@
     catalog: () => catalog.map((row) => ({ ...row })),
   };
   const ownerChanged = () => {
-    if (syncOwner() && boundOptions) { void loadCatalog(boundOptions, true).then(() => refreshAccess()); boundOptions.refresh(); }
+    if (syncOwner() && boundOptions) {
+      accessProbePromise = catalogForSelection(boundOptions, current, true).then(() => refreshAccess());
+      boundOptions.refresh();
+    }
   };
   global.addEventListener?.('soduwork-data-scope-changed', ownerChanged);
   global.addEventListener?.('soduwork-device-auth', ownerChanged);

@@ -92,7 +92,8 @@ function fixture(t, options = {}) {
     },
     authFactory: ({ identity }) => {
       const entry = { identity: { ...identity }, closed: 0,
-        publicIdentity: () => ({ hub: identity.hub, clientId: identity.clientId, session: currentIdentity.session }),
+        publicIdentity: () => ({ hub: identity.hub, clientId: identity.clientId, session: currentIdentity.session,
+          ...(entry.revoked ? { grantsRevoked: true } : {}) }),
         ensureSession: async () => currentIdentity.session,
         request: async () => ({ status: 200, statusText: 'OK', headers: [], body: new Uint8Array() }),
         close() { entry.closed++; } };
@@ -306,13 +307,36 @@ test('trusted identities use the flat capability codec and never send long-lived
 
 test('renewed identity objects for the same Hub and device reuse their trusted auth capability', async t => {
   const f = fixture(t);
+  const device = require('../../tests/helpers/platform-session-fixture.cjs').identity();
+  const claims = JSON.parse(Buffer.from(device.session.split('.')[0], 'base64url'));
   for (let index = 0; index < 60; index++) {
-    f.identity = { ...f.identity, session: 'renewed-session-' + index };
+    const payload = Buffer.from(JSON.stringify({ ...claims, jti: String(index) })).toString('base64url');
+    f.identity = { ...f.identity, ...device, session: payload + '.' + 'a'.repeat(64) };
     assert.equal(await f.host.call('renew', [{ ...f.identity }]), f.identity.session);
   }
   assert.equal(f.auths.length, 1); assert.equal(f.host.diagnostics().auths, 1);
   assert.equal(new Set(f.receivedIdentities.map(value => value.id)).size, 1);
   assert.equal(f.host.diagnostics().rpc.exported, 0);
+});
+
+test('worker capabilities separate accounts on one device, and relogin replaces an aborted capability', async t => {
+  const f = fixture(t);
+  const device = require('../../tests/helpers/platform-session-fixture.cjs');
+  const first = { ...f.identity, ...device.identity() };
+  const inspect = async identity => {
+    f.identity = identity;
+    await f.host.call('inspectIdentity', [identity]);
+    return f.receivedIdentities.at(-1);
+  };
+  const old = await inspect(first);
+  assert.equal((await inspect({ ...first, session: device.sessions().renewed })).id, old.id);
+  const other = await inspect({ ...first, session: device.sessions().two });
+  assert.notEqual(other.id, old.id, 'distinct users sharing the same enrollment secret');
+  f.auths[0].revoked = true;
+  const next = await inspect({ ...first });
+  assert.notEqual(next.id, old.id, 'fresh object after logout and same-account relogin');
+  assert.equal(next.grantsRevoked, undefined);
+  assert.deepEqual(await inspect(first), { ...old, grantsRevoked: true }, 'the retired object stays retired');
 });
 
 test('aborting a command forwards cancellation once without replaying it or replacing the runtime', async t => {

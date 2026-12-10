@@ -6,6 +6,15 @@ const { once } = require('node:events');
 const { attach } = require('../main/agent-runtime/windows-process-job.cjs');
 const { createProcessTreeGuard } = require('../main/agent-runtime/process-tree');
 
+test('Windows job rejects a mismatched Electron creation time and leaves the process running',
+  { skip: process.platform !== 'win32', timeout: 30000 }, async t => {
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { windowsHide: true, stdio: 'ignore' });
+    t.after(() => { if (child.exitCode === null) child.kill(); });
+    await once(child, 'spawn');
+    await assert.rejects(attach(child.pid, 1), /Runtime process identity changed/);
+    assert.doesNotThrow(() => process.kill(child.pid, 0));
+  });
+
 test('Windows job reaps real Git Bash descendants after their intermediary exits, preserving other processes',
   { skip: process.platform !== 'win32', timeout: 45000 }, async t => {
     const bash = require('../main/pi-session/shell-runtime').resolve({

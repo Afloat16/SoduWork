@@ -1,0 +1,18 @@
+* text=auto eol=lf
+*.jar binary
+*.ttf binary
+*.png binary
+*.bat text eol=crlf
+
+# Flutter verifies these generated desktop resources byte for byte.
+assets/shared-conversation/**/*.js text eol=lf
+assets/shared-conversation/**/*.css text eol=lf
+assets/shared-conversation/**/*.html text eol=lf
+assets/shared-conversation/**/*.json text eol=lf
+assets/shared-conversation/**/*.svg text eol=lf
+assets/shared-conversation/**/*.md text eol=lf
+assets/shared-conversation/**/*.txt text eol=lf
+assets/shared-conversation/**/LICENSE.* text eol=lf
+assets/shared-conversation/**/*.png -text
+# Preserve the pinned desktop vendor asset byte for byte.
+assets/shared-conversation/pc/vendor/markdown/highlight.min.js whitespace=-blank-at-eol

@@ -165,6 +165,16 @@ test('unknown Codex login keeps installation facts but offers connection instead
   assert.equal(status.state, 'unknown');
 });
 
+test('unknown Codex installation offers refresh in the card and details', () => {
+  const f = fixture(), agent = { ...base, key: 'codex', installed: false, setupState: 'unknown' };
+  const card = f.context._agRowHtml(agent, machine([agent]));
+  const details = f.context._agBodyHtml(agent, 'unknown', 'computer~codex');
+  for (const html of [card, details]) {
+    assert.match(html, /data-arefresh[^>]*>重新探测/);
+    assert.doesNotMatch(html, /data-ainstall/);
+  }
+});
+
 test('native login requires advertised support and remains scoped to its machine', async () => {
   const f = fixture(), calls = [];
   const codex = {...base,key:'codex',name:'Codex',loginAvailable:true};
@@ -405,6 +415,17 @@ test('version checks preserve probe evidence but newer Runner records supersede 
   assert.equal(f.context._agState(saved,'computer~opencode'),'ok');
   const changed = f.context._agPresentation({...saved,probe:{...saved.probe,at:101,ok:false,detail:'Changed on Runner'}},'computer~opencode');
   assert.equal(changed.state,'ready'); assert.equal(changed.probe.detail,'Changed on Runner');
+});
+
+test('an expired Runner-bound account probe stays historical after the drawer observed its failure', () => {
+  const f = fixture(), now = Date.now();
+  const agent = { ...base, key: 'codex', runtimeRevision: 'opaque-account' };
+  const probe = { ok: false, detail: 'Execution failed', at: now / 1000, runtimeRevision: agent.runtimeRevision };
+  f.context.agent = agent;
+  f.run(`_agJobs['computer~codex']={action:'probe',state:'done',startedAt:${now-10},finishedAt:${now},ok:false,detail:'Execution failed',context:_agProbeContext(agent)}`);
+  const item = historical => ({ ...agent, probe: { ...probe, historical } });
+  assert.equal(f.context._agState(item(false), 'computer~codex'), 'bad');
+  assert.equal(f.context._agState(item(true), 'computer~codex'), 'ready');
 });
 
 test('probe records use the Runner clock and bind only records from their own job', async () => {

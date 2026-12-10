@@ -34,6 +34,8 @@ function create(file, { persistent = false, maxBytes = 256 * 1024 * 1024 } = {})
         'CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,source TEXT NOT NULL,revision INTEGER NOT NULL,value TEXT NOT NULL,bytes INTEGER NOT NULL,scope TEXT NOT NULL,blocked INTEGER NOT NULL);' +
         'CREATE INDEX IF NOT EXISTS jobs_source ON jobs(source,revision);' +
         'CREATE INDEX IF NOT EXISTS jobs_scope ON jobs(scope,blocked);' +
+        // Capacity checks only need byte counts, not the queued JSON payloads.
+        'CREATE INDEX IF NOT EXISTS jobs_bytes ON jobs(bytes);' +
         'CREATE TABLE IF NOT EXISTS directory(scope TEXT NOT NULL,id TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(scope,id));' +
         'CREATE TABLE IF NOT EXISTS cursors(scope TEXT PRIMARY KEY,value INTEGER NOT NULL);' +
         'CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);');
@@ -119,13 +121,16 @@ function create(file, { persistent = false, maxBytes = 256 * 1024 * 1024 } = {})
     directory: scope => access(db => ({ cursor: db.prepare('SELECT value FROM cursors WHERE scope=?').get(scope)?.value || 0,
       items: db.prepare('SELECT value FROM directory WHERE scope=?').all(scope).map(row => JSON.parse(row.value)) })),
     saveDirectory: (scope, items, cursor) => access(db => transaction(db, () => {
+      // A directory page shares these statements across all of its rows.
+      const previousRow = db.prepare('SELECT value FROM directory WHERE scope=? AND id=?');
+      const saveRow = db.prepare('INSERT OR REPLACE INTO directory VALUES(?,?,?)');
       for (const item of items) {
         if (!item?.id) continue;
-        const previous = db.prepare('SELECT value FROM directory WHERE scope=? AND id=?').get(scope, item.id);
+        const previous = previousRow.get(scope, item.id);
         if (previous && Number(JSON.parse(previous.value).revision || 0) > Number(item.revision || 0)) continue;
         // Retain deletion tombstones so a native transcript cannot reappear
         // after restart while the directory cursor already passed its deletion.
-        db.prepare('INSERT OR REPLACE INTO directory VALUES(?,?,?)').run(scope, item.id, JSON.stringify(item));
+        saveRow.run(scope, item.id, JSON.stringify(item));
       }
       // A single lifecycle receipt is not a complete directory page. Advancing
       // its cursor would skip unrelated conversations changed before that row.

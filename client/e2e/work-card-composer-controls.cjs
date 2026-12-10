@@ -66,7 +66,8 @@ if (typeof electron === 'string') {
     await click('#nchatMode');await click('[data-access-mode=readonly]');await until('ctx._sessionOptions.accessMode==="readonly"');
     assert.equal(await js('ctx._sessionOptions.accessConsentId'),undefined);
     report.cases.push('完全访问复用新会话原生确认；降级清除授权，不调用运行态权限接口');
-    await js(`window.catalogOriginal=soduWorkAPI.conversationSession.runtimes;soduWorkAPI.conversationSession.runtimes=()=>new Promise(resolve=>window.finishCatalog=resolve);void 0;`);
+    await js(`window.catalogOriginal=soduWorkAPI.conversationSession.runtimes;soduWorkAPI.conversationSession.runtimes=()=>new Promise(resolve=>window.finishCatalog=resolve);
+      dispatchEvent(new Event('agent-runtimes-changed'));void 0;`);
     await click('#nchatRuntime');await until('typeof finishCatalog==="function"');
     await js(`ctx._viewEpoch++;ctx._sessionId='work-b';controls.render();finishCatalog({ok:true,runtimes});soduWorkAPI.conversationSession.runtimes=catalogOriginal;void 0;`);
     await delay(40);assert.equal(await js('document.querySelector(".nchat-runtime-pop").hidden'),true);

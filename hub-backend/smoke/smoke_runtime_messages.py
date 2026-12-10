@@ -222,7 +222,7 @@ class MessageTests(unittest.TestCase):
     def test_unexecuted_cancellation_survives_public_projection_without_hiding_failures(self):
         from types import SimpleNamespace
         from app.services.execution_sessions import _event_api
-        for reason in ("access-change", "output-limit"):
+        for reason in ("access-change", "output-limit", "model-error"):
             for failed in (False, True):
                 with self.subTest(reason=reason, failed=failed):
                     raw = {"type": "tool_execution_end", "toolCallId": "withdrawn", "toolName": "Run command",
@@ -241,14 +241,14 @@ class MessageTests(unittest.TestCase):
                         self.assertEqual(archived["cancelReason"], reason)
 
     def test_neutral_cancellation_requires_explicit_nonerror_and_a_known_reason(self):
-        for reason in ("access-change", "output-limit", "unknown", None):
+        for reason in ("access-change", "output-limit", "model-error", "unknown", None):
             for failed in (False, True, None, 0, "false"):
                 with self.subTest(reason=reason, failed=failed):
                     raw = {"type": "tool_execution_end", "toolCallId": "untrusted",
                            "result": "Fixture result", "isError": failed,
                            "state": "cancelled", "cancelReason": reason}
                     event = parse(raw, {})[0]
-                    if reason in ("access-change", "output-limit") and failed is False:
+                    if reason in ("access-change", "output-limit", "model-error") and failed is False:
                         self.assertEqual(rm.public_fields(event)["cancelReason"], reason)
                     else:
                         self.assertNotIn("cancelReason", event)

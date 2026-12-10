@@ -37,7 +37,7 @@ function fixture() {
   const context = { document: {getElementById: id => nodes.get(id) || null}, URL, structuredClone,
     esc: value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;'),
     setTimeout, clearTimeout, addEventListener: (name, callback) => listeners.set(name, callback),
-    SoduWorkAPI: {taskStorageKey: () => scope, myModels: () => new Promise((resolve, reject) => requests.push({resolve, reject}))} };
+    SoduWorkAPI: {taskStorageKey: () => scope, myModels: options => new Promise((resolve, reject) => requests.push({options, resolve, reject}))} };
   context.window = context;
   vm.createContext(context);
   for (const file of ['model-capabilities.js', 'model-catalog-editor.js', 'panels-models.js']) {
@@ -84,13 +84,25 @@ test('an account switch, new provider editor or model draft blocks a late backgr
   }
 });
 
-test('foreground load failures and the user retry keep their existing visible behavior', async () => {
-  const f = fixture(), pending = f.context._mdLoad(); await settle();
-  f.requests.shift().reject(Error('offline')); assert.equal(await pending, false);
-  assert.match(f.box.innerHTML, /data-md-load-error/); assert.equal(f.eval('_mdLoadState'), 'error');
-  const retry = f.retry.fire('click'); await settle(); f.requests.shift().resolve(catalog(3)); await retry;
-  assert.equal(f.eval('_mdData.revision'), 3); assert.equal(f.eval('_mdLoadState'), 'ready');
-  assert.doesNotMatch(f.box.innerHTML, /data-md-load-error/);
+test('settings identify local and Hub read failures and retry with a fresh catalog, independently of Agent defaults', async () => {
+  for (const [error, message] of [
+    [{code: 'LOCAL_MODEL_CATALOG_UNAVAILABLE'}, /本地模型目录暂时不可用[\s\S]*LOCAL_MODEL_CATALOG_UNAVAILABLE/],
+    [{status: 503}, /Hub 服务暂时不可用[\s\S]*HTTP 503/],
+    [{code: 'BAD_JSON'}, /模型清单格式异常[\s\S]*BAD_JSON/],
+  ]) {
+    const f = fixture(), pending = f.context._mdLoad(); await settle();
+    const first = f.requests.shift();
+    assert.equal(first.options.localDefaults, false);
+    first.reject(Object.assign(Error('fixture-private-detail'), error)); assert.equal(await pending, false);
+    assert.match(f.box.innerHTML, message); assert.doesNotMatch(f.box.innerHTML, /fixture-private-detail/);
+    assert.equal(f.eval('_mdLoadState'), 'error'); assert.equal(f.save.disabled, true);
+    const retry = f.retry.fire('click'); await settle(); const fresh = f.requests.shift();
+    assert.equal(fresh.options.refreshManaged, true); assert.equal(fresh.options.recoverManagedFailure, true);
+    assert.equal(fresh.options.localDefaults, false);
+    fresh.resolve(catalog(3)); await retry;
+    assert.equal(f.eval('_mdData.revision'), 3); assert.equal(f.eval('_mdLoadState'), 'ready');
+    assert.doesNotMatch(f.box.innerHTML, /data-md-load-error/);
+  }
 });
 
 test('Hub outage with local results offers a catalog retry even when no Hub provider is listed', async () => {

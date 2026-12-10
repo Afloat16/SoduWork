@@ -79,9 +79,41 @@ python3 quality_gate.py --list
 python3 quality_gate.py --profile release --scope backend
 ```
 
+Use the target branch or base commit available in your Git checkout for the comparisons. CI blocks new lint and mypy findings in pull requests. The full mypy report lists existing type errors.
+
 Use the target branch or base commit available in your Git checkout for the comparisons. CI blocks on application-wide Ruff checks and on new lint and mypy findings in pull requests. The full mypy report lists existing type errors.
 
 The full offline gate takes time. Start with the registered checks relevant to your change. `live` checks connect to real services or models and require your own isolated environment; they are outside default offline validation.
+
+### Observe Runner event retention
+
+When reading the event transport, start with this local Outbox exercise. It calls the real module using only the standard library, a temporary directory and synthetic events; no Hub or model configuration is needed. Save it as `hub-backend/outbox_demo.py` and run `python3 outbox_demo.py` from that directory with Python 3.12+ (`py -3 outbox_demo.py` on Windows). Delete this local example file afterwards; do not commit it.
+
+```python
+from tempfile import TemporaryDirectory
+from app.services.runner_event_outbox import Outbox
+
+with TemporaryDirectory() as directory:
+    box = Outbox(directory, "demo-hub|demo-runner")
+    snapshot = {"ref": "demo-ref", "taskId": "demo-task", "round": 1,
+                "seq": 1, "state": "running",
+                "items": [{"seq": 1, "kind": "text", "text": "demo event"}]}
+    box.append(snapshot, ("demo-ref", 1, "running"))
+    packet = box.pending()[0]
+    reopened = Outbox(directory, "demo-hub|demo-runner")
+    assert reopened.pending() == [packet]
+    print("Reopen: packet retained")
+    assert not reopened.acknowledge({**packet, "digest": "wrong"})
+    assert reopened.pending() == [packet]
+    print("Mismatched ACK: packet retained")
+    assert reopened.acknowledge(packet)
+    assert reopened.pending() == []
+    print("Exact ACK: packet removed")
+```
+
+Expect the three messages above. Read the write transaction and exact-match deletion in [`Outbox.append()` and `acknowledge()`](../hub-backend/app/services/runner_event_outbox.py) alongside the output. In [`runner_main.py`](../hub-backend/runner_main.py), `_capture_sessions()` and `_deliver_sessions()` collect and send events; the Hub commits its database transaction before sending the acknowledgement in [`_ingest_delivery()`](../hub-backend/app/api/runner_ws.py).
+
+This exercise checks only local module behavior: reopening storage, rejecting a mismatched acknowledgement, and deleting on an exact acknowledgement. It does not validate live WebSocket delivery, Agent execution, model answers or power-loss recovery. See [`test_runner_event_delivery.py`](../hub-backend/test_runner_event_delivery.py) for broader fault and capacity cases, to be run in the backend test environment.
 
 ## Desktop client
 
@@ -98,6 +130,25 @@ npm start
 An independently started source client defaults to `http://127.0.0.1:18989` when no Hub URL is saved, matching a local Hub or Docker self-hosted service on its default port. Saved addresses remain in effect; change the Hub URL on the login screen for other ports. Its profile is separate from the root launcher's `--desktop` profile, which automatically connects to the Hub started in that session and follows `--port`. Packaged and official clients still default to `https://service.soduwork.ai` when no address is saved. Quit and restart the application after main-process changes. Reopen the client after UI script changes to verify loading order and interactions.
 
 Run `npm test` and `npm run check:layout` in `client/`. Electron end-to-end checks live in `e2e/`; inspect each script's environment requirements. `dist/`, `.runtime/`, and generated `runner/` files are build outputs. Do not commit them or substitute old release binaries for current source.
+
+### Multi-device login policy
+
+Ordinary interactive desktops on the same Hub follow one account, one desktop. The [login policy](../hub-backend/app/services/desktop_login_policy.py) lowercases the device platform and recognizes `win32/windows/darwin/macos/linux`; other platforms do not trigger desktop replacement. A device with a matching `RunnerNode.client_id == Client.id` and a non-null `owner_user_id` neither triggers replacement nor gets replaced by another desktop. This exemption follows Hub records, not source versus packaged startup or local profile directories.
+
+Both login completion and administrator assignment/activation apply this policy. Other active ordinary desktops for the account become `pending`, increment `auth_version` and clear `activated_at`, retaining `user_ref` for historical attribution; their old connections are disconnected. Existing [regression tests](../hub-backend/tests/test_desktop_login_policy.py) cover desktop replacement, coexistence with phones and personal Runners, and administrator activation. See the [usage and recovery steps](getting-started.en.md#can-i-use-one-account-on-several-computers) for user-facing guidance.
+### Local conversations, memory and deliverables
+
+The desktop assigns its own conversation ID. It stores device transcripts and tool receipts in `conversation-replicas/history.sqlite` under application data. Native CLI IDs identify execution segments. Ordinary chats are readable across accounts on the same desktop. Account resources, project tasks, imported records and cloud runs retain their ownership checks.
+
+The desktop saves verified output files in `conversation-artifacts/`. Opening the history list starts a background upgrade of older workspace receipts in batches. Opening a conversation also rechecks its files. The original files must still match the recorded receipts. A title or filename in a reply cannot reconstruct a file that was removed before any copy was saved. Include desktop application data and valuable working files in device backups. Each archive generation holds up to 4,000 files and 512 MiB in total, with a 128 MiB limit per file. Recovery keeps older generations while a file still references them. History shows when an archive is incomplete. Previously saved files remain available.
+
+Ordinary local chats that select the same project keep editing its source in place. Each chat stages standalone deliverables under `.soduwork-drafts/<conversation-key>/`. At the end of a turn, the desktop checks the recorded file hashes, saves the originals in application data and publishes working copies to `会话成果/<conversation-key>/turn-<id>/` in the selected project. Each historical card opens the saved version for its turn, including verified local website dependencies. Editing or deleting a working copy leaves that version available for viewing and download. The turn journal verifies individual files up to 32 MiB. If a file exceeds that limit or the journal is incomplete, the desktop shows a warning and the draft remains in place. Files written only to shared project paths remain project changes. Older chats keep their existing verified files. An earlier version can be recovered only if its bytes were saved.
+
+The desktop can use an installed CLI binary that supports the required protocol. The Runner directs native execution segments to application-managed data directories. Personal Codex connections belong to the signed-in SoduWork account. The model catalog and conversations use the same connection. A legacy connection with unverifiable ownership requires a one-time reconnect. The terminal CLI continues to use its own configuration.
+
+Automatic project and workspace memory is saved under `memory/` in application data, scoped to the account and project or workspace. Existing handwritten project memory remains readable. The default engineering workflow records progress in task replies. New tasks can link to outputs produced during the current turn in their final reply. Existing delivery manifests remain readable.
+
+Handoff requires two online desktops on the same account, a direct connection, review of the selected files and transfer of execution ownership. The target verifies the selected bytes. Native CLI databases and model logins stay on their devices. A conversation with an unresolved tool result remains available for reading. Execution recovery and handoff require a complete tool receipt.
 
 ## Skills and plugins
 

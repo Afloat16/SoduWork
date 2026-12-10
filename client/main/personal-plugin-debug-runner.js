@@ -306,7 +306,7 @@ function create({ app, handle, plugin, identityOf, skillDirs, deviceGrants, asse
             pluginNodeName: node.name, expectedOutputs: node.outputs,
             skills: require('./agent-runtime/runner-adapter')._skillRows(capabilities.skillDirs.filter(source =>
               names.includes(path.basename(source)) || require('./conversation/capabilities').DEFINITIONS.some(def =>
-                requested.includes(def.id) && [def.skillName, ...(def.legacySkillNames || [])].includes(path.basename(source))))),
+                requested.includes(def.id) && [def.skillName, ...(def.legacySkillNames || [])].includes(path.basename(source)))), true),
             requiredAgentCapabilities: requested, conversationMode: 'adaptive',
             agentExecution: { kind: 'local:' + node.agent, model: modelName } } }).then(started => {
           if (started.ref !== node.ref) throw new Error('执行机返回了不匹配的运行标识');

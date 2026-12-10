@@ -1,0 +1,55 @@
+/* One visual identity contract for runtime picker, Agent management and AI team. */
+.agent-brand {
+  --agent-brand-size:36px;
+  --agent-brand-accent: var(--line-2);
+  width:var(--agent-brand-size);height:var(--agent-brand-size);box-sizing:border-box;
+  display:grid;place-items:center;flex:0 0 var(--agent-brand-size);overflow:hidden;
+  border:1px solid color-mix(in srgb,var(--agent-brand-accent) 24%,var(--line-2));border-radius:11px;
+  background:var(--bg-0);
+  box-shadow:0 1px 2px rgba(20,30,48,.035),inset 0 1px 0 rgba(255,255,255,.72);
+  color:var(--ink-3);
+}
+.agent-brand>img {display:block;width:64%;height:64%;object-fit:contain;scale:var(--agent-brand-mark-scale,1);pointer-events:none;user-select:none;}
+/* Solid block marks need a smaller optical size than the lighter line artwork. */
+.agent-brand-pi {--agent-brand-accent:#6b7280;--agent-brand-mark-scale:.84;}
+.agent-brand-opencode {--agent-brand-accent:#111827;--agent-brand-mark-scale:.84;}
+.agent-brand-qwen {--agent-brand-accent:#6950ef;}
+.agent-brand-kimi {--agent-brand-accent:#111827;}
+.agent-brand-dsh {--agent-brand-accent:#5786fe;}
+/* Normalize the visible longest edge: the Codex mark occupies 15.5/24 of its SVG.
+   Keep the original artwork intact. */
+.agent-brand-codex,.agent-brand-codex-harness {--agent-brand-accent:#6f52b5;--agent-brand-mark-scale:calc(24 / 15.5);}
+.agent-brand-pi>img,.agent-brand-opencode>img,.agent-brand-kimi>img {filter:brightness(0) invert(42%);}
+html[data-desk-panel="chatbar"][data-composer-theme="dark"] .agent-brand {
+  /* The bundled marks are intentionally unchanged; keep a light inner surface for dark mode. */
+  background:#f7f8fb !important;border-color:rgba(255,255,255,.18) !important;color:#242936;
+}
+.agent-brand>.agent-monogram {display:block;font-family:var(--font-ui, sans-serif);
+  font-size:max(var(--font-min-readable, 12px), calc(clamp(12px,calc(var(--agent-brand-size) * .36),16px) * var(--font-scale, 1)));font-weight:650;line-height:1;
+  letter-spacing:.02em;color:inherit;user-select:none;pointer-events:none;}
+.agent-brand>svg {width:58%!important;height:58%!important;fill:none!important;stroke:currentColor!important;
+  stroke-width:1.55!important;stroke-linecap:round;stroke-linejoin:round;}
+.agent-brand-custom {background:color-mix(in srgb,var(--bg-1) 82%,var(--bg-0));color:var(--ink-4);}
+
+/*One response identity for ordinary turns and workflow nodes alike.
+   Message attribution uses .nchat-crew bead chains; tool groups use one bare bead.
+   Both use white circular backgrounds and light shadows, with names in title/aria-label.*/
+.nchat-agent-source{
+  display:inline-flex;align-items:center;align-self:flex-start;
+  width:fit-content;max-width:100%;min-width:0;min-height:0;box-sizing:border-box;
+  padding:0;border:0;border-radius:0;
+  background:transparent;margin:10px 0 6px;
+}
+/* 30px, same spec as the message-head primary bead (one engine, one bead everywhere);
+   stroke is a real 1px border (anti-aliased ellipse stroke, closed and unbroken), not an
+   expanded box-shadow — shadow rings rasterize gaps at the circle's left/right tangents (fig-1 regression). */
+.nchat-agent-source .agent-brand{
+  --agent-brand-size:30px;flex:0 0 30px;width:30px;height:30px;
+  border:1px solid var(--line-3);border-radius:999px;
+  background:var(--bg-0);color-scheme:light;
+  box-shadow:0 1px 2px rgba(15,23,42,.12);
+}
+.nchat-agent-source .agent-brand>img{width:19px;height:19px;object-fit:contain;opacity:1;max-width:none}
+html[data-desk-panel="chatbar"][data-composer-theme="dark"] .nchat-agent-source .agent-brand {
+  background:#f7f8fb !important;border-color:rgba(255,255,255,.18) !important;color:#242936;
+}

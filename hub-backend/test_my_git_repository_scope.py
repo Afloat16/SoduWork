@@ -60,7 +60,7 @@ class MyGitRepoTests(unittest.IsolatedAsyncioTestCase):
             (await self.session.get(Repo, key)).git_url = url
         await self.session.commit()
         device = Client(user_ref="member", git_creds={"user": "tester", "token": "fixture-only"})
-        with patch("app.services.code_creds.subprocess.run") as run:
+        with patch("app.services.code_creds._run_probe_git") as run:
             run.return_value.returncode = 0
             run.return_value.stdout = ""
             run.return_value.stderr = ""

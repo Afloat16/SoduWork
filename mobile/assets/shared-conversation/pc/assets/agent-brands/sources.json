@@ -1,0 +1,100 @@
+{
+  "$meta": {
+    "schema": 2,
+    "registeredAt": "2026-11-13",
+    "provenanceStatus": "source-recorded-rights-review-pending",
+    "policy": "Brand path geometry is kept unchanged inside a SoduWork-owned container. Recorded brand colors are applied in the local SVG asset; container styling may distinguish the runtime, but must not crop, redraw, or add elements to a third-party mark.",
+    "collectionLicenseFile": "LICENSE.simple-icons.md",
+    "collectionLicenseSource": "https://github.com/simple-icons/simple-icons/blob/develop/LICENSE.md",
+    "simpleIconsDisclaimer": "https://github.com/simple-icons/simple-icons/blob/develop/DISCLAIMER.md",
+    "fallbacks": "Unknown runtimes retain the generic shield. Codex and Codex Harness use the local reference-based knot mark recorded below; it is not presented as an official OpenAI asset.",
+    "reviewEvidence": "Sources were checked against the recorded official source or brand-guideline URL before inclusion. SHA-256 values pin the exact local files."
+  },
+  "pi": {
+    "file": "pi.svg",
+    "product": "Pi",
+    "source": "https://pi.dev/favicon.svg",
+    "guidelines": "https://pi.dev",
+    "collection": "simple-icons@16.37.0",
+    "collectionLicense": "CC0-1.0",
+    "artworkOrigin": "simple-icons-official-source",
+    "rightsNote": "The artwork is distributed through Simple Icons under CC0. The Pi name and mark remain trademarks of their respective owner; no endorsement is implied.",
+    "sha256": "d38eb6b9daebe9708fcc60ae17d51eedb9f1e65661c95cad5c2e1e273b77bf21",
+    "displayColor": "#000000",
+    "colorNote": "Simple Icons brand color applied to the unchanged path geometry."
+  },
+  "opencode": {
+    "file": "opencode.svg",
+    "product": "OpenCode",
+    "source": "https://github.com/anomalyco/opencode/blob/1251a870cb384543c150c4a72fb101b55eec971b/packages/identity/mark.svg",
+    "guidelines": "https://github.com/anomalyco/opencode",
+    "collection": "simple-icons@16.37.0",
+    "collectionLicense": "CC0-1.0",
+    "artworkOrigin": "simple-icons-official-source",
+    "rightsNote": "The artwork is distributed through Simple Icons under CC0. OpenCode branding remains owned by its project; no endorsement is implied.",
+    "sha256": "c65afefdb1eb67be19a50f715d0a7a2c19558dbf0cbdc974feb367e055cd5f58",
+    "displayColor": "#000000",
+    "colorNote": "Simple Icons brand color applied to the unchanged path geometry."
+  },
+  "dsh": {
+    "file": "deepseek.svg",
+    "product": "DeepSeek",
+    "source": "https://www.deepseek.com",
+    "guidelines": "https://www.deepseek.com",
+    "collection": "simple-icons@16.37.0",
+    "collectionLicense": "CC0-1.0",
+    "artworkOrigin": "simple-icons-official-source",
+    "rightsNote": "The artwork is distributed through Simple Icons under CC0. DeepSeek branding remains owned by its owner; no endorsement is implied.",
+    "sha256": "b0b2c0dfb3acb314c57df573fd87605e567da1b7fa8b95cba9984f187463a5a3",
+    "displayColor": "#5786FE",
+    "colorNote": "Simple Icons brand color applied to the unchanged path geometry."
+  },
+  "qwen": {
+    "file": "qwen.svg",
+    "product": "Qwen",
+    "source": "https://qwen.ai",
+    "guidelines": "https://qwen.ai",
+    "collection": "simple-icons@16.37.0",
+    "collectionLicense": "CC0-1.0",
+    "artworkOrigin": "simple-icons-official-source",
+    "rightsNote": "The artwork is distributed through Simple Icons under CC0. Qwen branding remains owned by its owner; no endorsement is implied.",
+    "sha256": "189f77fb476f0a399e22ec968b05f6d24ceb9cad258c5cb3355b114f443757d2",
+    "displayColor": "#6950EF",
+    "colorNote": "Simple Icons brand color applied to the unchanged path geometry."
+  },
+  "kimi": {
+    "file": "kimi.svg",
+    "product": "Kimi",
+    "source": "https://moonshotai.github.io/Branding-Guide",
+    "guidelines": "https://moonshotai.github.io/Branding-Guide",
+    "collection": "simple-icons@16.37.0",
+    "collectionLicense": "CC0-1.0",
+    "artworkOrigin": "simple-icons-official-source",
+    "rightsNote": "The artwork is distributed through Simple Icons under CC0. Kimi and Moonshot AI branding remain owned by their owner; no endorsement is implied.",
+    "sha256": "e050b0cd0c29cdd91c049d1fe77d0296ee80b316f781d50a0323e2eb1b7c09a1",
+    "displayColor": "#000000",
+    "colorNote": "Simple Icons brand color applied to the unchanged path geometry."
+  },
+  "codex": {
+    "file": "codex.svg",
+    "product": "Codex / Codex Harness",
+    "source": "user-provided-reference",
+    "collection": "SoduWork local artwork",
+    "artworkOrigin": "soduwork-designed-reference",
+    "displayColor": "#202123",
+    "colorNote": "Reference-based black knot mark designed for SoduWork; it is not presented as an OpenAI logo or endorsement.",
+    "rightsNote": "This local mark is used to distinguish Codex entries in SoduWork. It is intentionally separate from any third-party brand asset.",
+    "sha256": "bf9112e027c16a552f3d4473beaf296a08fd9458b0c31d0a241b1c1c047a43ef"
+  },
+  "codex-harness": {
+    "file": "codex.svg",
+    "product": "Codex Harness",
+    "source": "user-provided-reference",
+    "collection": "SoduWork local artwork",
+    "artworkOrigin": "soduwork-designed-reference",
+    "displayColor": "#202123",
+    "colorNote": "Reference-based black knot mark designed for SoduWork; it is not presented as an OpenAI logo or endorsement.",
+    "rightsNote": "This local mark is used to distinguish Codex entries in SoduWork. It is intentionally separate from any third-party brand asset.",
+    "sha256": "bf9112e027c16a552f3d4473beaf296a08fd9458b0c31d0a241b1c1c047a43ef"
+  }
+}

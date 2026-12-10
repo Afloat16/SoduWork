@@ -90,6 +90,7 @@ def _git(cwd: str, *args: str, git_creds: dict | None = None,
            "-c", "user.name=SoduWork", "-c", "user.email=soduwork@local", *args]
     limit = max(1.0, float(timeout if timeout is not None else _TIMEOUT))
     proc: subprocess.Popen | None = None
+    key_prepared = False
     try:
         process_opts = {}
         if os.name == "nt":
@@ -99,10 +100,14 @@ def _git(cwd: str, *args: str, git_creds: dict | None = None,
             )
         else:
             process_opts["start_new_session"] = True
+        prepared_env = _env(git_creds, ref)
+        if git_creds and ref:
+            from .code_creds import uses_ssh_key
+            key_prepared = uses_ssh_key(git_creds)
         proc = subprocess.Popen(
             cmd,
             cwd=cwd,
-            env=_env(git_creds, ref),
+            env=prepared_env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE if raw_output else subprocess.STDOUT,
@@ -133,7 +138,7 @@ def _git(cwd: str, *args: str, git_creds: dict | None = None,
     except Exception as e:  # noqa: BLE001
         return 1, f"git 跑不起来（{type(e).__name__}）"
     finally:
-        if git_creds and git_creds.get("key") and ref:
+        if key_prepared:
             from .code_creds import forget_key
             forget_key(ref)
 

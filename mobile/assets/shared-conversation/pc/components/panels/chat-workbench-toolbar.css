@@ -1,0 +1,66 @@
+/* One compact toolbar for browser, image and document previews. */
+.ncw-body{container-type:inline-size;--ncw-toolbar-height:42px;display:flex;flex-direction:column}
+/* Subtract toolbar and truncation-notice height from the scrollable body so the final line remains visible. */
+.ncw-body>.ncw-code-modebar,.ncw-body>.ncw-truncated{flex:none}
+.ncw-body>:is(.ncw-markdown,.ncw-code,.ncw-code-surface,.ncw-diff-surface,.ncw-image,.ncw-video,.ncw-loading){flex:1 1 0;min-height:0;height:auto}
+.ncw-read-images{display:flex;flex-direction:column;align-items:center;gap:16px}
+.ncw-read-image{display:grid;place-items:center;flex:0 0 100%;min-height:0;width:100%}
+.ncw-read-image [hidden]{display:none}
+.ncw-browserbar,.ncw-dochead{box-sizing:border-box;height:var(--ncw-toolbar-height);display:flex;align-items:center;gap:7px;padding:4px 12px;border-bottom:1px solid var(--line);background:var(--bg-0);flex:none;color:var(--ink-3)}
+.ncw-browserbar button,.ncw-dochead button{appearance:none;display:inline-flex;align-items:center;justify-content:center;flex:none;gap:6px;height:28px;padding:0;width:28px;border:0;border-radius:50%;background:transparent;color:var(--ink-3);font:inherit;font-size:max(var(--font-min-readable, 14.5px), 12px);cursor:pointer;transition:background-color .14s ease,color .14s ease}
+.ncw-browserbar button:hover:not(:disabled),.ncw-dochead button:hover:not(:disabled){color:var(--ink-1);background:var(--bg-2)}
+.ncw-browserbar button:disabled,.ncw-dochead button:disabled{opacity:.35;cursor:default}
+.ncw-browserbar svg,.ncw-dochead svg{display:block;width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.ncw-browser-nav,.ncw-browser-actions,.ncw-document-actions{box-sizing:border-box;height:34px;display:inline-flex;align-items:center;gap:2px;padding:0 3px;border:1px solid var(--line);border-radius:999px;background:var(--bg-0);box-shadow:0 1px 3px color-mix(in srgb,var(--ink-1) 3%,transparent);flex:none}
+.ncw-browser-nav button:last-child{margin-left:4px;position:relative}
+.ncw-browser-nav button:last-child::before{content:"";position:absolute;left:-4px;top:7px;width:1px;height:14px;background:var(--line);pointer-events:none}
+.ncw-browserbar>.ncw-annotate-action,.ncw-dochead>.ncw-reference-action{width:auto;height:34px;padding:0 11px;border:1px solid var(--line);border-radius:999px;white-space:nowrap;color:var(--ink-2);box-shadow:0 1px 3px color-mix(in srgb,var(--ink-1) 3%,transparent)}
+.ncw-browserbar>.ncw-annotate-action[aria-pressed="true"]{color:var(--accent);background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 32%,var(--line))}
+.ncw-address,.ncw-document-name{box-sizing:border-box;height:34px;min-width:0;display:flex;align-items:center;gap:8px;flex:1;padding:0 12px;border:1px solid var(--line);border-radius:999px;background:color-mix(in srgb,var(--bg-1) 50%,var(--bg-0));color:var(--ink-4)}
+.ncw-address:focus-within{outline:2px solid color-mix(in srgb,var(--accent) 45%,transparent);outline-offset:1px}
+.ncw-browserbar input,.ncw-dochead .ncw-address input,.ncw-document-name b{min-width:0;width:100%;flex:1;margin:0;border:0;outline:0;background:transparent;color:var(--ink-2);font:400 var(--ui-font-14-5, 14.5px)/1.4 var(--font-ui,inherit);text-align:center;text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
+/* The rounded address container owns focus; suppress the workspace input outline. */
+html[data-desk-panel="workspace"] .ncw-address input:focus-visible{outline:none;outline-offset:0}
+.ncw-browserbar input[readonly]{color:var(--ink-3)}
+@container (max-width:560px){
+  .ncw-browserbar,.ncw-dochead{gap:5px;padding-inline:7px}
+  .ncw-annotate-action span,.ncw-reference-action span{display:none}
+  .ncw-browserbar>.ncw-annotate-action,.ncw-dochead>.ncw-reference-action{width:34px;padding:0}
+  .ncw-address,.ncw-document-name{padding-inline:9px;gap:6px}
+}
+@container (max-width:380px){
+  .ncw-browserbar,.ncw-dochead{gap:4px;padding-inline:5px}
+  .ncw-browser-nav,.ncw-browser-actions,.ncw-document-actions{gap:0;padding-inline:2px}
+  .ncw-browserbar button,.ncw-dochead button{width:26px}
+  .ncw-address>svg{display:none}
+}
+@media(prefers-reduced-motion:reduce){.ncw-browserbar button,.ncw-dochead button{transition:none}}
+
+/* Tab chrome shares the same icon sizing and compact controls. */
+.ncw-top{height:54px;box-sizing:border-box;display:flex;align-items:center;gap:4px;padding:7px 8px;
+  border-bottom:1px solid color-mix(in srgb,var(--line) 74%,transparent);background:var(--bg-0);flex:none}
+.ncw-tabs{height:40px;display:flex;align-items:center;gap:3px;min-width:0;flex:1;overflow-x:auto;scrollbar-width:none}
+.ncw-tabs::-webkit-scrollbar{display:none}
+.ncw-tooltab{appearance:none;border:1px solid transparent;background:transparent;color:var(--ink-4);height:32px;
+  display:inline-flex;align-items:center;gap:5px;padding:0 9px;border-radius:8px;font:inherit;font-size:max(var(--font-min-readable, 14.5px), 12px);cursor:pointer;flex:none}
+.ncw-tooltab svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.ncw-tooltab:hover,.ncw-tooltab[aria-pressed="true"]{background:var(--bg-2);color:var(--ink-2)}
+.ncw-tabwrap{position:relative;display:flex;flex:0 1 208px;min-width:92px;max-width:208px;height:34px}
+.ncw-tabwrap.fixed{flex:0 0 92px;min-width:92px}.ncw-tabwrap>button:first-child{appearance:none;border:0;background:transparent;
+  color:var(--ink-4);font:inherit;font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-12-5, 12.5px));width:100%;min-width:0;border-radius:8px;padding:0 26px 0 10px;
+  display:flex;align-items:center;gap:7px;text-align:left;cursor:pointer}
+.ncw-tabwrap.fixed>button:first-child{padding-right:10px}.ncw-tabwrap>button:first-child:hover{background:var(--bg-2);color:var(--ink-2)}
+.ncw-tabwrap>button[aria-selected="true"]{background:color-mix(in srgb,var(--bg-2) 88%,var(--bg-0));color:var(--ink)}
+.ncw-tabwrap svg{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;
+  stroke-linecap:round;stroke-linejoin:round}.ncw-tabwrap>button span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ncw-tabclose{position:absolute;right:4px;top:5px;width:24px;height:24px;border:0;border-radius:6px;background:transparent;
+  color:transparent;font:inherit;font-size:var(--ui-font-16, 16px);line-height:1;cursor:pointer}.ncw-tabwrap:hover .ncw-tabclose,
+.ncw-tabwrap:has(>button[aria-selected="true"]) .ncw-tabclose{color:var(--ink-5)}
+.ncw-tabclose:hover{background:color-mix(in srgb,var(--line) 50%,transparent)!important;color:var(--ink-2)!important}
+.ncw-newtab,.ncw-maximize,.ncw-collapse{appearance:none;border:0;background:transparent;width:30px;height:30px;border-radius:7px;
+  display:grid;place-items:center;color:var(--ink-4);font:inherit;font-size:var(--ui-font-18, 18px);line-height:1;cursor:pointer;flex:none}
+.ncw-newtab:hover,.ncw-maximize:hover,.ncw-collapse:hover{background:var(--bg-2);color:var(--ink-2)}
+.ncw-annotation-send{appearance:none;border:1px solid #c8d9ff;background:#f1f6ff;color:#2667d8;border-radius:999px;height:30px;padding:0 10px;display:inline-flex;align-items:center;gap:5px;font:inherit;font-size:max(var(--font-min-readable, 14.5px), 11.5px);cursor:pointer;white-space:nowrap}
+.ncw-annotation-send:hover{background:#e4eeff;border-color:#9fbeff}.ncw-annotation-send i{min-width:16px;height:16px;border-radius:50%;display:grid;place-items:center;background:#2f74ff;color:#fff;font-style:normal;font-size:max(var(--font-min-readable, 14.5px), 10px)}
+.ncw-annotation-send[hidden]{display:none}
+.ncw-maximize svg,.ncw-collapse svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}

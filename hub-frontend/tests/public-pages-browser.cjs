@@ -19,7 +19,7 @@ if (typeof electron === 'string') {
   app.disableHardwareAcceleration()
   let win, server, packageInfoGate, mode = 'available', loginStatus = 401, loginCalls = 0
   const results = [], errors = [], requests = [], blocked = []
-  const user = { id: 'local-public-test', username: 'test-admin', displayName: 'Local fixture', isSuper: false, permissions: [] }
+  const user = { id: 'local-public-test', username: 'test-admin', displayName: 'Local fixture', isSuper: false, permissions: ['task.view'] }
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
   const js = code => win.webContents.executeJavaScript(code)
   async function until(code, message) {
@@ -75,6 +75,67 @@ if (typeof electron === 'string') {
     await js(`${primary}.click()`)
     await until('location.pathname === "/local-mobile" && document.body.textContent.includes("Local mobile client")', 'iOS web client navigation')
   }
+  async function checkPublicHistory(origin) {
+    const publicUrl = origin + '/?view=public'
+    const publicLanding = 'new URLSearchParams(location.search).get("view") === "public" && !!document.querySelector(".public-platform-packages a")'
+    const publicDownloads = publicLanding + ' && location.hash === "#downloads"'
+    const overview = 'location.hash === "#/overview" && !new URLSearchParams(location.search).has("view") && !!document.querySelector(".gov-ledger")'
+    async function assertPublicLink(selector) {
+      const link = await js(`(() => {
+        const el = document.querySelector(${JSON.stringify(selector)})
+        return el && { href: el.href, target: el.target }
+      })()`)
+      assert.deepEqual(link, { href: publicUrl, target: '_blank' }, selector + ' opens the public homepage in a new tab')
+    }
+    win.setSize(1440, 1000)
+    await until(overview, 'signed-in overview')
+    await assertPublicLink('.brand-home')
+    await assertPublicLink('.top-home')
+    await win.loadURL(publicUrl)
+    await until(publicLanding, 'public homepage with an active session')
+    await js(`document.querySelector('.public-nav a[href="#downloads"]').click()`)
+    await until('location.hash === "#downloads"', 'public download anchor')
+    await js('document.querySelector(".public-nav-login").click()')
+    await until(overview, 'return to the overview without signing in again')
+
+    const beforeBack = requests.length
+    await js('history.back()')
+    await until(publicDownloads, 'Back restores the public downloads section')
+    const loaded = new Promise(resolve => win.webContents.once('did-finish-load', resolve))
+    win.webContents.reload()
+    await loaded
+    await until(publicDownloads, 'refresh keeps the public downloads section')
+    assert.deepEqual(requests.slice(beforeBack).filter(request => request.path.startsWith('/api/v1/admin/')), [])
+    await js('history.forward()')
+    await until(overview, 'Forward restores the signed-in overview')
+
+    const mixedUrl = publicUrl + '#/overview'
+    await win.loadURL(mixedUrl)
+    await until(publicLanding, 'explicit public view takes priority over a signed-in admin fragment')
+    await js('document.querySelector(".public-nav-login").click()')
+    await until(overview, 'explicit console entry after opening the public view with an admin fragment')
+    const previousPermissions = user.permissions
+    try {
+      user.permissions = []
+      const restricted = '!!document.querySelector(".app .landing button") && !new URLSearchParams(location.search).has("view")'
+      win.webContents.reload()
+      await until(restricted, 'account without management permissions')
+      await assertPublicLink('.app .landing a')
+      await win.loadURL(publicUrl)
+      await until(publicLanding, 'public homepage from the restricted account')
+      await js('document.querySelector(".public-nav-login").click()')
+      await until(restricted, 'public homepage returns the employee to the restricted screen')
+      await js('document.querySelector(".app .landing button").click()')
+      await until('!localStorage.getItem("soduwork_hub_admin_token")', 'employee signs out')
+    } finally {
+      user.permissions = previousPermissions
+    }
+    await win.loadURL(mixedUrl)
+    await until(publicLanding, 'explicit public view takes priority over an anonymous admin fragment')
+    await js('document.querySelector(".public-nav-login").click()')
+    await until('!!document.querySelector(".login-card")', 'anonymous console entry opens sign-in')
+    results.push({ name: 'public URL, session and console survive history navigation and refresh', ok: true })
+  }
   function report(extra = {}) {
     fs.writeFileSync(path.join(out, 'browser-report.json'), JSON.stringify({ scope: 'Local source build and synthetic API only', results, errors, requests, blocked, loginCalls, ...extra }, null, 2))
   }
@@ -113,7 +174,7 @@ if (typeof electron === 'string') {
         const requestedLocale = url.searchParams.get('locale')
         const locale = ['en-US', 'ja-JP', 'ko-KR'].includes(requestedLocale) ? requestedLocale : 'zh-CN'
         const theme = url.searchParams.get('theme') === 'dark' ? 'dark' : 'light'
-        body = Buffer.from(body.toString().replace('<head>', `<head><script>localStorage.clear();localStorage.setItem('soduwork.locale',${JSON.stringify(locale)});localStorage.setItem('soduwork-hub-theme',${JSON.stringify(theme)})</script>`))
+        body = Buffer.from(body.toString().replace('<head>', `<head><script>localStorage.setItem('soduwork.locale',${JSON.stringify(locale)});localStorage.setItem('soduwork-hub-theme',${JSON.stringify(theme)})</script>`))
       }
       res.writeHead(200, { 'content-type': file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : file.endsWith('.svg') ? 'image/svg+xml' : file.endsWith('.html') ? 'text/html' : 'application/octet-stream' }); res.end(body)
     })
@@ -165,6 +226,7 @@ if (typeof electron === 'string') {
     await until('!document.querySelector(".login-card")', 'successful local login')
     assert.equal(await js('localStorage.getItem("soduwork_hub_admin_token")'), 'local-synthetic-token')
     results.push({ name: 'successful local login calls existing application route', ok: true })
+    await checkPublicHistory(origin)
     await win.loadURL(origin + '/?locale=en-US')
     await until('document.querySelectorAll(".public-platform-packages a").length===7', 'English landing')
     for (const width of [1440, 390, 320]) await geometry('landing-en-' + width, width, 1000)

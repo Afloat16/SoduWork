@@ -91,6 +91,25 @@ class OpenCodeDependenciesTests(unittest.TestCase):
         (self.config / "node_modules/@opencode-ai/sdk/dist/index.js").unlink()
         self.assertTrue(deps.issue(str(self.data), VERSION))
 
+    def test_private_probe_copies_only_validated_dependency_packages(self):
+        with patch.object(deps, "_bootstrap", side_effect=self.bootstrap):
+            deps.prepare(str(self.binary), VERSION, str(self.data), Mock())
+        (self.config / "opencode.json").write_text('{"plugin":["private"]}')
+        extra = self.config / "node_modules" / "unlisted"
+        extra.mkdir()
+        private_root = self.root / "private"
+        deps.copy_for_probe(self.data, private_root, VERSION)
+        target = deps._config(private_root)
+        self.assertEqual(deps._validate(target, VERSION), deps._validate(self.config, VERSION))
+        self.assertFalse((target / "opencode.json").exists())
+        self.assertFalse((target / "node_modules" / "unlisted").exists())
+        sdk = "node_modules/@opencode-ai/sdk/dist/index.js"
+        (target / sdk).unlink()
+        self.assertTrue((self.config / sdk).is_file())
+        (self.config / sdk).unlink()
+        with self.assertRaises(RuntimeError):
+            deps.copy_for_probe(self.data, self.root / "incomplete", VERSION)
+
     def test_wrong_version_and_tampered_package_are_not_ready(self):
         with patch.object(deps, "_bootstrap", side_effect=self.bootstrap):
             deps.prepare(str(self.binary), VERSION, str(self.data), Mock())

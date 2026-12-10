@@ -17,6 +17,7 @@ let _caEdit = {};                   /* Unsaved field edits. */
 let _caKind = '';                   /* Selected credential type: token or ssh. */
 let _caTest = null;                 /* {state:'ing'|'ok'|'bad', detail} */
 let _caUrl = '';                    /* Repository used for credential testing. */
+let _caCustomMode = false;          /* Keep explicit custom input even when its URL is empty or registered. */
 let _caOpen = '';                   /* Identity, credential, and test sections start collapsed. */
 let _caOwner = '', _caEpoch = 0, _caLoadSeq = 0;
 let _caSaving = null, _caTesting = null;
@@ -40,7 +41,8 @@ function _caSyncOwner() {
   const owner = _caOwnerKey();
   if (owner === _caOwner) return;
   _caOwner = owner; _caEpoch++; _caLoadSeq++;
-  _caData = null; _caEdit = {}; _caTest = null; _caUrl = ''; _caOpen = ''; _caKind = '';
+  _caData = null; _caEdit = {}; _caTest = null; _caUrl = '';
+  _caCustomMode = false; _caOpen = ''; _caKind = '';
   const pending = _caPendingOps.get(owner);
   _caSaving = pending?.save || null; _caTesting = pending?.test || null;
   _caEditRevision++;
@@ -111,7 +113,7 @@ async function _caLoad() {
   if (!_caTesting) _caTest = null;
   if (!['identity', 'token', 'ssh', 'test'].includes(_caOpen)) _caOpen = 'identity';
   _caKind = r.git.keySet ? 'ssh' : 'token';
-  if (!_caUrl) _caUrl = ((r.repos || [])[0] || {}).url || '';
+  if (!_caUrl && !_caCustomMode) _caUrl = ((r.repos || [])[0] || {}).url || '';
   // Refreshes may finish while the user is typing. Keep their field nodes,
   // caret and draft; a later deliberate section switch uses the fresh data.
   if (box.contains(document.activeElement) && document.activeElement.matches('input,textarea,select')) _caMark();
@@ -203,15 +205,16 @@ function _caDetailHtml(selected, ctx) {
       '<div class="cfg-detail-scroll"><section class="cfg-detail-section"><header><b>私钥内容</b><span>需要完整、无口令的 OpenSSH 私钥</span></header>' +
         _caSshHtml(g) + '</section>' + _caSecretNote() + '</div>';
   }
+  const custom = _caUrlIsCustom(repos);
   const testState = _caTest ? _caTest.state : 'neutral';
   return _caDetailHead('CONNECTION CHECK', '连通测试', '对选定仓库执行只读探测，确认身份与凭据可以真实工作。',
     _caTest && _caTest.state === 'ok' ? '已通过' : '待验证', testState) +
     '<div class="cfg-detail-scroll"><section class="cfg-detail-section"><header><b>测试仓库</b><span>不会修改远端内容</span></header>' +
       '<div class="ca-testrow">' +
         (repos.length ? '<select class="sch-in ca-sel" id="caRepo">' + repos.map((r) => '<option value="' +
-          esc(r.url) + '"' + (r.url === _caUrl ? ' selected' : '') + '>' + esc(r.name) + '</option>').join('') +
-          '<option value="__custom__"' + (_caUrlIsCustom(repos) ? ' selected' : '') + '>其它地址…</option></select>' : '') +
-        ((!repos.length || _caUrlIsCustom(repos)) ? '<input class="sch-in" id="caUrl" value="' + esc(_caUrl) +
+          esc(r.url) + '"' + (!custom && r.url === _caUrl ? ' selected' : '') + '>' + esc(r.name) + '</option>').join('') +
+          '<option value="__custom__"' + (custom ? ' selected' : '') + '>其它地址…</option></select>' : '') +
+        ((!repos.length || custom) ? '<input class="sch-in" id="caUrl" value="' + esc(_caUrl) +
           '" placeholder="HTTPS 或 SSH 仓库地址">' : '') +
         '<button class="btn-mini primary" id="caTest"' + (_caTesting ? ' disabled' : '') + '>测一下</button></div>' +
         (_caTest ? '<div class="ca-test-r is-' + _caTest.state + '">' +
@@ -229,7 +232,7 @@ function _caRepoName(repos, url) {
 }
 
 function _caUrlIsCustom(repos) {
-  return !!_caUrl && !repos.some(r => r.url === _caUrl);
+  return _caCustomMode || (!!_caUrl && !repos.some(r => r.url === _caUrl));
 }
 
 function _caTokenHtml(g) {
@@ -328,12 +331,14 @@ function _caBind(box) {
   const sel = document.getElementById('caRepo');
   if (sel) sel.addEventListener('change', () => {
     _caEditRevision++;
-    _caUrl = sel.value === '__custom__' ? '' : sel.value;
+    _caCustomMode = sel.value === '__custom__';
+    _caUrl = _caCustomMode ? '' : sel.value;
     _caTest = null;
     _caRender();
   });
   const url = document.getElementById('caUrl');
   if (url) url.addEventListener('input', () => {
+    _caCustomMode = true;
     _caUrl = url.value.trim(); _caEditRevision++;
     if (!_caTesting) _caTest = null;
     _caMark();

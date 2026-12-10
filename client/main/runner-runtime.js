@@ -19,6 +19,7 @@ let _lastConfig = '';
 let _processCredential = '';
 let _identityOf = null;
 let _sessionOf = null;
+let _localOwnerOf = null;
 let _canConnect = () => true;
 const _ownedRunners = new Map();
 const _runnerStops = new Set();
@@ -57,6 +58,7 @@ const RUNNER_INSTANCE_ENV_DENY = Object.freeze([
   'SODUWORK_HUB', 'SODUWORK_CLIENT_ID', 'SODUWORK_DATA_ROOT', 'SODUWORK_WORK_ROOT',
   'SODUWORK_RUNNER_ID', 'SODUWORK_RUNNER_KEY', 'SODUWORK_RUNNER_TOKEN', 'SODUWORK_DEVICE_SECRET',
   'SODUWORK_RUNNER_TAGS', 'SODUWORK_RUNNER_MAX_CONCURRENT', 'SODUWORK_HUB_HTTP_BASE',
+  'SODUWORK_DESKTOP_SKILL_CACHE',
 ]);
 
 function _bundledPi(app, resourceRoot = process.resourcesPath) {
@@ -96,7 +98,7 @@ function _skillRoots(app, resourceRoot = process.resourcesPath) {
 }
 
 function _runnerEnv(base, deviceSecret, app, resourceRoot) {
-  const env = { ...(base || {}) };
+  const env = require('./source-windows-profile.cjs').childEnvironment(app, base, { ...(base || {}) });
   const denied = new Set([...RUNNER_ENV_DENY, ...RUNNER_INSTANCE_ENV_DENY]);
   Object.keys(env).forEach(key => { if (denied.has(key.toUpperCase())) delete env[key]; });
   env.SODUWORK_DEVICE_SECRET = String(deviceSecret || '');
@@ -105,6 +107,7 @@ function _runnerEnv(base, deviceSecret, app, resourceRoot) {
    * scheduled Runner tasks; plugin content stays local.
    */
   try {
+    env.SODUWORK_DESKTOP_SKILL_CACHE = path.join(app.getPath('userData'), 'skill-cache');
     env.SODUWORK_PERSONAL_PLUGINS = path.join(app.getPath('userData'), 'personal-plugins.json');
   } catch (_) { /* Treat test app objects without getPath as having no personal-plugin store. */ }
   const bundled = _bundledPi(app, resourceRoot);
@@ -232,6 +235,12 @@ function _clean(raw, dataRoot = '', secureIdentity = null) {
     dataRoot: String(dataRoot || x.dataRoot || '').trim() };
 }
 
+function desktopAccountScope(app, id) {
+  const owner = id && _localOwnerOf?.(app);
+  if (!/^[a-f0-9]{32}$/.test(owner || '')) return '';
+  return crypto.createHash('sha256').update(JSON.stringify([new URL(id.hub).origin, owner])).digest('hex');
+}
+
 function _stored(cfg) {
   return { hub: cfg.hub, clientId: cfg.clientId, workRoot: cfg.workRoot,
     tags: cfg.tags, capabilityGrantVersion: CAPABILITY_GRANT_VERSION,
@@ -325,7 +334,7 @@ function _readConfig(app) {
 }
 
 function _rejectRpc(message = 'Runner stopped') {
-  const error = message instanceof Error ? message : new Error(String(message || 'Runner stopped'));
+  const error = message instanceof Error ? message : Object.assign(new Error(String(message)), { code: 'RUNNER_PROCESS_EXITED' });
   for (const pending of _rpcPending.values()) {
     clearTimeout(pending.timer);
     pending.reject(error);
@@ -395,7 +404,11 @@ function rpc(op, payload = {}, timeoutMs = 30000) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       _rpcPending.delete(id);
-      reject(new Error('Runner request timed out'));
+      const error = new Error('Runner request timed out');
+      // A later absence check orders after this write only on the original pipe.
+      if (op === 'job.dispatch')
+        error.sameDispatchConnection = () => _proc === child && !child.killed && child.stdin?.writable === true;
+      reject(error);
     }, Math.max(1000, Number(timeoutMs) || 30000));
     _rpcPending.set(id, { resolve, reject, timer });
     const line = LOCAL_RPC_PREFIX + JSON.stringify({ id, message }) + '\n';
@@ -491,6 +504,7 @@ function _start(app) {
     // The same private pipe already owns local RPC. Pass one bounded startup
     // frame before any RPC; the Runner never reopens an Electron-written JSON.
     child.stdin.write('@@SODUWORK_RUNNER_CONFIG@@' + JSON.stringify({ ..._stored(cfg),
+      codexAccountScope: desktopAccountScope(app, _identityOf?.(app)),
       customAgents: require('./agent-runtime/custom-runtime-store.cjs').startupAgents(app) }) + '\n', 'utf8');
     child.once('error', (e) => {
       if (_proc !== child) return;
@@ -573,7 +587,13 @@ function _applyConfig(app, raw) {
   }
 }
 
-function install({ app, ipcMain, identityOf, sessionOf, canConnect }) {
+function install({ app, ipcMain, identityOf, sessionOf, canConnect, localOwnerOf, onSessionIssued }) {
+  _localOwnerOf = localOwnerOf;
+  onSessionIssued?.(() => {
+    if (!_proc) return;
+    const scope = desktopAccountScope(app, _identityOf?.(app));
+    if (scope) void rpc('runtime.codexAccount.bind', { scope }).catch(() => {});
+  });
   _canConnect = canConnect || (() => true);
   _identityOf = identityOf || null;
   _sessionOf = sessionOf;

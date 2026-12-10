@@ -8,6 +8,7 @@ function fixture(user = 'user-a', options = {}) {
   const window = { URL,
     setTimeout: options.setTimeout, clearTimeout: options.clearTimeout,
     addEventListener(name, fn) { (events.get(name) || events.set(name, []).get(name)).push(fn); },
+    dispatchEvent(event) { for (const fn of events.get(event.type) || []) fn(event); },
     SoduWorkAPI: { hubBase: () => hub, clientAuthSnapshot: () => ({ user: user ? { id: user } : null, clientId: device }),
       taskStorageKey: () => ['cache', hub, device, user || 'unbound'].join('@') },
     soduWorkAPI: { conversationSession: {
@@ -17,7 +18,7 @@ function fixture(user = 'user-a', options = {}) {
       onEventBatch(fn) { const sub = { fn, closed: false }; subscriptions.push(sub); return () => { sub.closed = true; }; },
     } },
   };
-  const sandbox = vm.createContext({ window, URL });
+  const sandbox = vm.createContext({ window, URL, Event, document: options.document });
   for (const name of ['workspace-chat-history', 'workspace-sidebar-state', 'workspace-chat-list']) {
     let source = fs.readFileSync(path.join(__dirname, '../components/workspace', name + '.js'), 'utf8');
     if (options.realHistory && name === 'workspace-chat-list') {
@@ -89,6 +90,34 @@ test('automatic cloud capture displays one original through live refresh and res
   assert.deepEqual(f.store.get(f.copy.id).historyAliasIds, [], 'Display joins cannot become lifecycle aliases');
 });
 
+test('a private cloud directory placeholder uses only its verified automatic copy for the display title', async t => {
+  const f = await cloudCacheFixture(t);
+  const original = { ...f.cloud, title: '云端会话', titleFromContent: true, canSend: true };
+  const other = { ...original, id: 'unrelated-cloud-with-the-same-task' };
+  const painted = id => f.ctx.paintedRows.find(row => row.id === id);
+  const refresh = async (...rows) => {
+    f.setRemote(rows);
+    await f.api.refreshConversationHistory(); await tick();
+  };
+  await refresh(original, other);
+  assert.equal(painted(original.id).title, f.copy.title);
+  assert.equal(painted(original.id).canSend, true);
+  assert.equal(painted(other.id).title, original.title);
+  assert.equal(f.ctx.chatItems.find(row => row.id === original.id).title, original.title);
+  await refresh({ ...original, titleFromContent: false });
+  assert.equal(painted(original.id).title, '云端会话', 'a verified literal title remains authoritative');
+  await refresh({ ...original, title: 'Recovered first question', titleFromContent: false });
+  assert.equal(painted(original.id).title, 'Recovered first question');
+  await refresh({ ...original, customTitle: 'My chosen title', titleUpdatedAt: 100 });
+  assert.equal(painted(original.id).title, 'My chosen title');
+  await refresh(original);
+  assert.equal(painted(original.id).title, 'My chosen title');
+
+  f.switchIdentity(require('./helpers/platform-session-fixture.cjs').identity('two'));
+  await f.switch('two'); await refresh(original);
+  assert.equal(painted(original.id).title, original.title);
+});
+
 test('automatic cloud cache remains a read-only fallback and keeps its display key when the original returns', async t => {
   const f = await cloudCacheFixture(t);
   f.setRemote([]);
@@ -116,19 +145,58 @@ test('automatic cloud cache remains a read-only fallback and keeps its display k
   assert.ok(f.ids().includes(f.cloud.id), 'Deleting the cache cannot hide the executable original');
 });
 
+test('capturing a later cloud directory placeholder preserves the verified cached title and updates the body', async t => {
+  const f = await cloudCacheFixture(t);
+  const capture = (row, text) => f.history.capture({ historyRow: () => row, snapshot: () => ({
+    messages: [{ role: 'user', text: 'Synthetic cloud input' }, { role: 'assistant', text }],
+  }) }, f.identity);
+  const placeholder = { ...f.cloud, title: '云端会话', titleFromContent: true };
+  await capture(placeholder, 'First reply');
+  let saved = f.store.get(f.copy.id);
+  assert.equal(saved.title, f.copy.title);
+  assert.equal(saved.titleFromContent, false);
+  const view = await f.history.open(saved.id);
+  try { assert.ok(JSON.stringify(view.snapshot().messages).includes('First reply')); }
+  finally { await view.close(); }
+  await capture({ ...f.cloud, title: 'Verified new title', titleFromContent: false }, 'First reply');
+  await capture(placeholder, 'First reply');
+  assert.equal(f.store.get(f.copy.id).title, 'Verified new title');
+  await capture({ ...placeholder, title: 'Review title', conversationReview: { mode: 'auto' } }, 'First reply');
+  assert.equal(f.store.get(f.copy.id).title, 'Review title');
+  await capture({ ...placeholder, title: 'Manual title', customTitle: 'Manual title' }, 'First reply');
+  await capture(placeholder, 'First reply');
+  saved = f.store.get(f.copy.id);
+  assert.equal(saved.title, 'Manual title');
+  assert.equal(saved.customTitle, 'Manual title');
+  f.store.register([{ ...f.manual, title: placeholder.title, titleFromContent: true }]);
+  assert.equal(f.store.get(f.manual.id).title, placeholder.title, 'an independent copy keeps its own metadata');
+});
+
 test('a confirmed cloud deletion clears the merged row through selection, stale refresh and reload', async t => {
   const f = await cloudCacheFixture(t);
+  const session = f.window.soduWorkAPI.conversationSession;
+  const history = session.history, captured = Promise.withResolvers(), release = Promise.withResolvers();
+  session.history = async options => {
+    if (options.source !== 'local') return history(options);
+    const page = await f.history.page(options);
+    if (options.refresh) {
+      // Hold the initial background scan after SQLite has produced its pre-delete page.
+      captured.resolve();
+      await release.promise;
+    }
+    return page;
+  };
   let confirmations = 0;
   f.window.SoduWorkConfirmDialog = { open: async () => { confirmations++; return true; } };
   f.window.WorkspaceHost = { open: async () => true };
-  f.window.soduWorkAPI.conversationSession.deleteHistory = async (id, options) => {
+  session.deleteHistory = async (id, options) => {
     assert.equal(id, f.cloud.id);
     if (!options?.confirmed) return { ok: false, needsConfirm: true, confirm: {} };
     f.setRemote([]);
     const copies = await f.history.deleteCloudCaches([id]);
-    return { ok: true, id, deleted: true, aliasIds: [id, ...copies] };
+    return { ok: true, id, deleted: true, aliasIds: [id, ...copies], lifecycleRevision: 1 };
   };
-  await f.api.refreshConversationHistory(); await tick();
+  await f.api.refreshConversationHistory(); await captured.promise;
   f.ctx.active = 'create'; f.ctx.activeChatId = f.cloud.id;
   assert.equal(await f.api.deleteHistoryChat(f.cloud.id), true);
   assert.equal(confirmations, 1);
@@ -136,7 +204,10 @@ test('a confirmed cloud deletion clears the merged row through selection, stale 
   f.ctx.root = { querySelectorAll: () => [] };
   f.api.setActiveChat(f.manual.id);
   f.api.updateChatState({ sessionId: f.cloud.id, presence: { ...f.cloud, state: 'completed' } });
-  await f.api.refreshConversationHistory(); await tick();
+  const refreshing = f.api.refreshConversationHistory();
+  release.resolve();
+  await refreshing; await tick();
+  assert.equal(f.store.get(f.copy.id).deleted, true);
   assert.deepEqual(f.ids(), [f.manual.id]);
   const restarted = fixture('one', { local: true, realHistory: true, history: async options => options.source === 'local'
     ? f.history.page() : { ok: true, chats: [] } });
@@ -377,6 +448,87 @@ test('local saved history paints before a hung account request and restores only
   assert.equal(f.calls.filter(call => call.refresh).length, 3, 'Each new account epoch gets one coalesced native refresh');
 });
 
+test('each account recovers its authorized private inventory through A to B to A to B while cloud requests remain pending', async () => {
+  const f = localFixture('user-a', 4);
+  for (const row of f.rows) row.taskId = 'private-task-a';
+  const ownedB = [{ id: 'owned-b', title: 'B private task history', taskId: 'private-task-b', at: 20 }];
+  void f.api.refreshConversationHistory();
+  await f.api.refreshLocalHistory(); await tick();
+  assert.deepEqual(Array.from(f.ctx.chatItems, row => row.id), f.rows.map(row => row.id));
+  for (const [owner, workspace, rows] of [
+    ['user-b', 'profile-b', ownedB], ['user-a', 'profile-one', f.rows], ['user-b', 'profile-b', ownedB],
+  ]) {
+    f.visible(rows); f.profile(workspace); await f.switch(owner);
+    await f.api.refreshLocalHistory(); await tick();
+    assert.deepEqual(Array.from(f.ctx.chatItems, row => row.id), rows.map(row => row.id));
+  }
+  for (const resolve of f.remote) resolve({ ok: true, chats: [] });
+  await tick();
+  assert.deepEqual(Array.from(f.ctx.chatItems, row => row.id), ['owned-b']);
+});
+
+test('same-PC ordinary history reloads from each current account catalog and opens its original ID without leaking private rows', async () => {
+  class Element {
+    constructor() { this.children = []; this.dataset = {}; this.handlers = {}; this.style = {}; }
+    append(...items) { this.children.push(...items); }
+    appendChild(item) { this.append(item); return item; }
+    addEventListener(name, fn) { this.handlers[name] = fn; }
+    setAttribute() {}
+    set textContent(value) { this.text = value; }
+    get textContent() { return this.text ?? this.children.map(item => item.textContent).join(''); }
+    querySelector(selector) {
+      const all = this.children.flatMap(item => [item, ...item.descendants()]);
+      return all.find(item => String(item.className || '').split(' ').includes(selector.slice(1))) || null;
+    }
+    descendants() { return this.children.flatMap(item => [item, ...item.descendants()]); }
+  }
+  let owner = 'user-a', gate = null;
+  const remote = [], opens = [];
+  const ordinary = { id: 'ordinary-on-this-pc', title: 'Shared local conversation', adapterId: 'pi', at: 100 };
+  const localRows = () => [ordinary,
+    { id: 'task-' + owner, title: 'Private task ' + owner, taskId: 'requirement-' + owner, at: 90 },
+    { id: 'cache-' + owner, title: 'Private cloud download ' + owner, cached: true, localReplica: true, at: 80 }];
+  const page = () => { const rows = localRows(); return { ok: true, chats: rows, next: null,
+    localCatalog: { workspace: 'local-view-' + owner, revision: 1,
+      items: rows.map(row => ({ id: row.id, historyAliasIds: [] })) } }; };
+  const f = fixture(owner, { local: true, realHistory: true, document: { createElement: () => new Element() },
+    history: options => options.source === 'local' ? (gate || Promise.resolve(page()))
+      : owner === 'user-b' ? new Promise(resolve => remote.push(resolve))
+        : Promise.resolve({ ok: true, chats: [{ id: 'cloud-user-a', title: 'A cloud', cloud: true }] }) });
+  const ids = () => new Set(Array.from(f.ctx.paintedRows, row => row.id));
+  const first = f.api.refreshConversationHistory();
+  await f.api.refreshLocalHistory(); await tick();
+  await first;
+  assert.deepEqual(ids(), new Set([ordinary.id, 'task-user-a', 'cache-user-a', 'cloud-user-a']));
+  let release;
+  gate = new Promise(resolve => { release = resolve; }); owner = 'user-b';
+  await f.switch(owner);
+  assert.equal(f.ctx.chatItems.length, 0, 'The previous account catalog cannot authorize the new view while its own read is pending');
+  assert.equal(f.window.WorkspaceSidebarState.localHistoryId(ordinary.id), '');
+  gate = null; release(page()); await f.api.refreshLocalHistory(); await tick();
+  assert.deepEqual(ids(), new Set([ordinary.id, 'task-user-b', 'cache-user-b']));
+  assert.equal(f.window.WorkspaceSidebarState.localHistoryRevision('local-view-user-b'), 1);
+  assert.equal(f.window.WorkspaceSidebarState.localHistoryId('task-user-a'), '');
+  assert.equal(remote.length, 1, 'Local history does not await the new account cloud directory');
+  f.ctx.icon = () => ''; f.ctx.wsT = (_key, fallback) => fallback;
+  f.ctx.setActiveChat = id => { f.ctx.activeChatId = id; };
+  f.window.WorkspaceHost = { open: (...args) => opens.push(args) };
+  const row = f.api._newChatRow(); f.api._paintChatRow(row, f.ctx.paintedRows.find(row => row.id === ordinary.id), false);
+  row.querySelector('.ws-chat').handlers.click({ stopPropagation() {} });
+  assert.equal(opens[0][0], 'create');
+  assert.deepEqual(JSON.parse(JSON.stringify(opens[0][1])), {
+    tab: 'chat', chatId: ordinary.id, chatTitle: ordinary.title, taskSession: false,
+  });
+  assert.equal(f.ctx.activeChatId, '', 'The row waits for native navigation to select the mounted transcript');
+  owner = 'user-a'; await f.switch(owner); await f.api.refreshLocalHistory();
+  await f.ctx.historyLoad;
+  remote[0]({ ok: true, chats: [{ id: 'cloud-user-b-late', title: 'Late B cloud', cloud: true }] });
+  await tick();
+  assert.deepEqual(ids(), new Set([ordinary.id, 'task-user-a', 'cache-user-a', 'cloud-user-a']));
+  assert.equal(f.window.WorkspaceSidebarState.localHistoryRevision('local-view-user-a'), 1);
+  assert.equal(f.window.WorkspaceSidebarState.localHistoryId('task-user-b'), '');
+});
+
 test('an offline shell can load main-authorized local pages without a remote read and resets them on account change', async () => {
   const f = localFixture('');
   assert.equal(await f.api.refreshConversationHistory(), true); await tick();
@@ -443,6 +595,77 @@ test('local read failure and changed-profile replies preserve the last successfu
   assert.equal(await f.api.refreshLocalHistory(), false);
   assert.deepEqual(Array.from(f.ctx.chatItems, row => row.id), f.rows.map(row => row.id));
   f.profile('profile-one'); assert.equal(await f.api.refreshLocalHistory(), true);
+});
+
+test('an authoritative workspace change clears the old sidebar and retries the first page once', async () => {
+  const calls = [], accounts = [];
+  let changed = false, finish;
+  const reply = (workspace, id) => ({ ok: true, chats: [{ id, title: id }], next: { at: 4, id },
+    localCatalog: { workspace, revision: 1, items: [{ id, historyAliasIds: ['alias-' + id] }] } });
+  const f = fixture('user-a', { local: true, realHistory: true, history: async options => {
+    if (options.source === 'account') return new Promise(resolve => accounts.push(resolve));
+    calls.push(options);
+    if (!changed) return reply('old-workspace', 'old-row');
+    if (options.workspace === 'old-workspace') return { ok: false, code: 'LOCAL_HISTORY_WORKSPACE_CHANGED' };
+    return new Promise(resolve => { finish = resolve; });
+  } });
+  f.api.subscribeConversationPresence();
+  assert.equal(await f.api.refreshLocalHistory(), true);
+  f.ctx.activeChatId = 'old-row'; f.ctx.chatNames.set('old-row', { title: 'Old name' });
+  changed = true;
+  const reloading = f.api.refreshLocalHistory({ append: true });
+  await tick();
+  assert.equal(calls.length, 3);
+  assert.equal(calls[1].after.id, 'old-row');
+  assert.equal(calls[2].after, undefined);
+  assert.equal(calls[2].workspace, undefined);
+  assert.equal(calls[2].catalogRevision, undefined);
+  assert.equal(calls[2].viewer.user, 'user-a');
+  assert.equal(f.ctx.activeChatId, ''); assert.equal(f.ctx.chatNames.size, 0);
+  assert.equal(f.window.WorkspaceSidebarState.localHistoryId('alias-old-row'), '');
+  assert.equal(f.subscriptions[0].closed, true);
+  accounts[0]({ ok: true, chats: [row('old-account-row')] });
+  f.subscriptions[0].fn({ sessionId: 'old-presence', presence: row('old-presence') });
+  await tick(); assert.equal(f.ctx.chatItems.length, 0);
+  finish(reply('new-workspace', 'new-row'));
+  assert.equal(await reloading, true);
+  assert.deepEqual(Array.from(f.ctx.chatItems, item => item.id), ['new-row']);
+  assert.equal(f.window.WorkspaceSidebarState.localHistoryId('alias-new-row'), 'new-row');
+});
+
+test('restoring the same account retries a local read after the pending authentication state', async () => {
+  const f = localFixture('user-a', 3);
+  let state = 'pending';
+  const snapshot = f.window.SoduWorkAPI.clientAuthSnapshot;
+  f.window.SoduWorkAPI.clientAuthSnapshot = () => ({ ...snapshot(), state });
+  f.fail(true); assert.equal(await f.api.refreshLocalHistory(), false);
+  await f.switch('user-a', 'soduwork-client-auth-required');
+  f.fail(false); state = 'active';
+  await f.switch('user-a', 'soduwork-device-auth');
+  assert.equal(f.ctx.chatItems.length, 3);
+  const calls = f.calls.length;
+  await f.switch('user-a', 'soduwork-device-auth');
+  assert.equal(f.calls.length, calls, 'An unchanged active credential leaves a healthy catalog in place');
+});
+
+test('workspace recovery keeps the mounted chat and restores selection only for its verified native session', async () => {
+  for (const mounted of ['running', 'new-draft']) {
+    let workspace = 'before';
+    const f = fixture('user-a', { local: true, realHistory: true, history: async options => {
+      if (options.source === 'account') return { ok: true, chats: [] };
+      if (options.workspace && options.workspace !== workspace) return { ok: false, code: 'LOCAL_HISTORY_WORKSPACE_CHANGED' };
+      return { ok: true, chats: [{ id: 'running', title: 'Active thread', live: true }],
+        localCatalog: { workspace, revision: 1, items: [{ id: 'running', historyAliasIds: ['native-running'] }] } };
+    } });
+    f.ctx.root = { querySelectorAll: () => [] };
+    f.ctx.active = 'create'; f.ctx.activeChatId = 'running';
+    f.window.NativeChat = { sessionInfo: () => ({ sessionId: mounted === 'running' ? 'native-running' : mounted }) };
+    f.window.WorkspaceHost = { open: () => assert.fail('A sidebar refresh cannot remount the chat') };
+    await f.api.refreshLocalHistory(); workspace = 'after';
+    assert.equal(await f.api.refreshLocalHistory({ refresh: true }), true);
+    assert.equal(f.ctx.activeChatId, mounted === 'running' ? 'running' : '');
+    assert.equal(f.ctx.active, 'create');
+  }
 });
 
 test('initial local tombstones do not discard an unrelated concurrently loading account directory', async () => {
@@ -844,6 +1067,19 @@ test('late history and trailing durable snapshots cannot shrink observed runtime
     await loading;
     assert.deepEqual(Array.from(f.ctx.chatItems[0].usedHarnesses), ['pi', 'qwen', 'kimi']);
   }
+});
+
+test('a directory refresh restores earlier runtimes before a shared live runtime', async () => {
+  const f = fixture('user-a', { realHistory: true });
+  const row = { id: 'mixed', title: 'Mixed conversation', usedHarnesses: ['qwen', 'kimi'] };
+  f.api.setChats([row]);
+  const loading = f.api.refreshConversationHistory(); await tick();
+  f.pending[0].resolve({ ok: true, chats: [{ ...row, usedHarnesses: ['opencode', 'codex-harness', 'qwen'] }] });
+  await loading;
+  const expected = ['opencode', 'codex-harness', 'qwen', 'kimi'];
+  assert.deepEqual(Array.from(f.ctx.chatItems[0].usedHarnesses), expected);
+  f.api.updateChatState({ kind: 'opened', presence: row });
+  assert.deepEqual(Array.from(f.ctx.chatItems[0].usedHarnesses), expected);
 });
 
 test('retained runtime provenance never crosses conversations or account epochs', async () => {

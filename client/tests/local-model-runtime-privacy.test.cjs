@@ -109,7 +109,9 @@ test('local provider error bodies stay private while retry and capacity classifi
   });
   const first = await f.runtime.streamSimple(f.model, context, { maxRetries: 0 }).result();
   assert.equal(first.stopReason, 'error');
-  assert.equal(require('../main/pi-session/model-errors').describe(first.errorMessage).authExpired, true);
+  const errors = require('../main/pi-session/model-errors');
+  assert.equal(errors.describe(first.errorMessage, false, true).authExpired, true);
+  assert.equal(errors.describe(first.errorMessage).authExpired, false);
   assertPrivate(first, f.next);
   mode = 'context';
   const second = await f.runtime.stream(f.model, context, { maxRetries: 0 }).result();

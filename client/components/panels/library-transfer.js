@@ -263,7 +263,7 @@
     else say('已保存到资料库');
     return job.status === 'saved';
   }
-  function decorateOutputs(root, files, ref, snapshot = {}) {
+  function decorateOutputs(root, files, ref, snapshot = {}, indexedFiles = files) {
     if (!root || !ref) return;
     if (snapshot.delivery?.presentation === 'summary' || snapshot.deliveryPresentation === 'summary' ||
         snapshot.deliveryMode === 'git' || snapshot.cloudHandoff?.deliveryMode === 'git') return;
@@ -274,6 +274,23 @@
       const stream = message.closest('[data-task-stream]');
       return !stream || stream === message;
     });
+    // Runner transcripts can finish with a tool call and omit taskId on
+    // every message. The published attachment still identifies its user submission.
+    const published = new Map(), otherFiles = [], submissionByMessage = [];
+    for (const file of files) {
+      if (!file.publishedTurnId) { otherFiles.push(file); continue; }
+      if (file.primary === false || file.processEvidence) continue;
+      if (!published.has(file.publishedTurnId)) published.set(file.publishedTurnId, []);
+      published.get(file.publishedTurnId).push(file);
+    }
+    if (published.size) {
+      let submission = snapshot.history?.leadingUserSubmissionId || '';
+      for (const item of snapshot.messages || []) {
+        if (item.role === 'user') submission = item.submissionId || '';
+        submissionByMessage.push(submission);
+      }
+    }
+    let filesById;
     const turns = new Map();
     let turn = 0;
     for (const message of messages) {
@@ -292,14 +309,58 @@
     });
     for (const bucket of turns.values()) {
       const current = bucket.turn === turn && bucket.messages.some(message => message.dataset.deliveryCurrent !== 'false');
-      const cards = bucket.messages.flatMap(message => [...message.children].filter(node => node.matches('.noutput-library')));
-      const message = [...bucket.messages].reverse().find(node => node.dataset.deliveryFinal !== 'false');
-      if (!message || (current && !settled)) { cards.forEach(card => card.remove()); continue; }
-      if (bucket.messages.some(node => node.querySelector('.ndelivery'))) { cards.forEach(card => card.remove()); continue; }
+      let cards = bucket.messages.flatMap(message => [...message.children].filter(node => node.matches('.noutput-library')));
+      if (bucket.messages.some(message => message.dataset.installOnly === 'true')) {
+        cards.forEach(card => card.remove());
+        continue;
+      }
+      const last = bucket.messages[bucket.messages.length - 1];
+      const index = /^message:(\d+)$/.exec(last.dataset.chatNode || '');
+      const h = snapshot.history;
+      const openFragment = bucket.turn === turn && h?.messageEnd < h?.totalMessages && !h.nextIsUser &&
+        !snapshot.turnMetrics?.some(metric => metric.toMessage === h.messageIndices?.at(-1));
+      const submission = !openFragment && index && submissionByMessage[Number(index[1])];
+      let receipts = (published.get(submission) || []).filter(file => !bucket.task || file.taskId === bucket.task);
+      if (!receipts.length) cards = cards.filter(card => {
+        if (!card.dataset.publishedSubmission) return true;
+        card.remove(); return false;
+      });
+      // A structural stream update restores only previously published
+      // submissions. Ordinary decorations retain their existing carry path.
+      if (!settled && (!receipts.length || current)) {
+        if (current) cards.forEach(card => card.remove());
+        continue;
+      }
+      const final = [...bucket.messages].reverse().find(node => node.dataset.deliveryFinal !== 'false');
+      const message = final || (receipts.length && last);
+      if (!message) { cards.forEach(card => card.remove()); continue; }
+      if (bucket.messages.some(node => node.querySelector('.ndelivery'))) {
+        // A local card for a different file must not swallow the published
+        // requirement output. A frozen copy of the same bytes can serve both.
+        if (receipts.length) {
+          filesById ||= new Map(indexedFiles.map(file => [key(file), file]));
+          const represented = new Set();
+          for (const owner of bucket.messages) for (const card of owner.querySelectorAll('.ndelivery')) {
+            const ids = new Set([...card.querySelectorAll('[data-open-app]')].map(node => node.dataset.openApp));
+            const local = [...ids].map(id => filesById.get(id)).filter(Boolean);
+            const matchingPath = (left, right) => (left.relative || left.name) === (right.relative || right.name);
+            for (const file of receipts) {
+              if (local.some(row => row.versionId && row.versionHash && row.versionHash === file.sha256 && matchingPath(row, file))) {
+                represented.add(file);
+              } else if (ids.size === 1 && local.length && !local[0].versionId && matchingPath(local[0], file)) {
+                // Prefer the published bytes to a mutable single-file card.
+                card.remove();
+              }
+            }
+          }
+          receipts = receipts.filter(file => !represented.has(file));
+        }
+        if (!receipts.length) { cards.forEach(card => card.remove()); continue; }
+      }
       // Completed earlier user turns retain their versions and saved state.
       // Repair legacy duplicates in that turn without reinterpreting their rows
       // using the current filesystem index.
-      if (!current && cards.length) {
+      if (!current && cards.length && !receipts.length) {
         const group = cards.at(-1), rows = new Map();
         cards.forEach(card => card.querySelectorAll('.noutput-library-row').forEach(row => {
           const id = row.querySelector('[data-library-output]')?.dataset.libraryOutput;
@@ -310,7 +371,6 @@
         if (group.parentElement !== message) message.appendChild(group);
         remember(group); continue;
       }
-      if (!settled) continue;
       const ids = new Set([...message.querySelectorAll('[data-open-app],[data-output-image],[data-output-video]')]
         .map(node => node.dataset.openApp || node.dataset.outputImage || node.dataset.outputVideo));
       cards.forEach(card => card.querySelectorAll('[data-library-output]').forEach(node => ids.add(node.dataset.libraryOutput)));
@@ -326,37 +386,55 @@
        * reopening an old chat cannot pull unrelated workspace files in.
        */
       const latest = current && (message === latestAnswer || Boolean(message.dataset.taskStream)) && message.dataset.deliveryCurrent !== 'false';
-      const candidates = bucket.task ? files.filter(file => (file.taskId || file.cloudTaskId) === bucket.task) : files;
+      const legacy = settled && final ? (bucket.task
+        ? otherFiles.filter(file => (file.taskId || file.cloudTaskId) === bucket.task) : otherFiles) : [];
+      const candidates = receipts.length ? legacy.concat(receipts) : legacy;
+      for (const file of receipts) ids.add(key(file));
       const available = selectOutputFiles(candidates.filter(file => !shown.has(identity(file))), ids, latest);
-      if (!available.length) { cards.forEach(card => card.remove()); continue; }
-      const group = cards.at(-1) || root.ownerDocument.createElement('div'); group.className = 'noutput-library';
-      cards.filter(card => card !== group).forEach(card => card.remove());
-      available.forEach(file => {
-        shown.add(identity(file));
-        indexed.set(JSON.stringify([ref, key(file), version(file)]), { scope: scope(), file: { ...file } });
-      });
-      const signature = JSON.stringify([ref, available.map(file => [identity(file), file.name || file.relative || '', file.contentType || ''])]);
-      if (group.dataset.libraryFiles !== signature) {
-        const expanded = group.querySelector('.noutput-library-more')?.open;
-        const rows = available.map(file => {
-        const fileKey = key(file);
+      available.forEach(file => shown.add(identity(file)));
+      renderOutputGroup(root.ownerDocument, message, cards, available, ref, submission);
+    }
+  }
+  function renderPublishedReply(message, files, ref, submission) {
+    const cards = [...message.children].filter(node => node.dataset?.publishedSubmission === submission);
+    renderOutputGroup(message.ownerDocument, message, cards, message.dataset.installOnly === 'true' ? [] : files, ref, submission);
+  }
+  function renderOutputGroup(doc, message, cards, available, ref, submission) {
+    if (!available.length) { cards.forEach(card => card.remove()); return; }
+    const group = cards.at(-1) || doc.createElement('div'); group.className = 'noutput-library';
+    cards.filter(card => card !== group).forEach(card => card.remove());
+    available.forEach(file => {
+      indexed.set(JSON.stringify([ref, key(file), version(file)]), { scope: scope(), file: { ...file } });
+    });
+    const signature = JSON.stringify([ref, available.map(file => [JSON.stringify([key(file), version(file)]), file.name || file.relative || '', file.contentType || '',
+      file.taskId || file.cloudTaskId, file.attachmentId || file.remoteAttachmentId, file.kind])]);
+    if (group.dataset.libraryFiles !== signature) {
+      const expanded = group.querySelector('.noutput-library-more')?.open;
+      const rows = available.map(file => {
         const fileName = file.name || file.relative || '';
         const fileIcon = global.SoduWorkLibraryFileIcons?.markup?.({ filename: fileName, contentType: file.contentType }) || '<span class="noutput-library-extension" aria-hidden="true">' + esc(fileName.split('.').pop().toUpperCase().slice(0, 5)) + '</span>';
-        return '<div class="noutput-library-row"><span class="noutput-library-file-icon" aria-hidden="true">' + fileIcon + '</span><button type="button" class="noutput-library-name" data-open-app="' + esc(fileKey) + '" data-user-content title="打开 ' + esc(fileName) + '">' + esc(fileName) + '</button>' + button(file, ref) + '</div>';
-        });
-        const taskIds = new Set(available.map(file => file.taskId).filter(Boolean));
-        const bundle = available.length >= 2 && taskIds.size === 1 && available.every(file => file.taskId)
-          ? '<button type="button" class="noutput-library-bundle" data-library-bundle="' + esc([...taskIds][0]) +
-            '" data-library-bundle-ids="' + esc(JSON.stringify(available.map(file => file.attachmentId))) + '">交付物.zip</button>' : '';
-        group.innerHTML = bundle + rows.slice(0, 3).join('') + (rows.length > 3
-          ? '<details class="noutput-library-more"><summary><span class="nfiles-expand-label">' + esc(tx('更多')) +
-            '</span><span class="nfiles-collapse-label">' + esc(tx('收起')) + '</span></summary>' + rows.slice(3).join('') + '</details>' : '');
-        const more = group.querySelector('.noutput-library-more');
-        if (expanded && more) more.open = true;
-      }
-      group.dataset.libraryFiles = signature;
-      if (group.parentElement !== message) message.appendChild(group);
+        const taskId = file.taskId || file.cloudTaskId, attachmentId = file.attachmentId || file.remoteAttachmentId;
+        const receipt = taskId && attachmentId ? ' data-output-task-id="' + esc(taskId) + '" data-output-attachment-id="' + esc(attachmentId) + '"' : '';
+        const kind = global.ChatTools?.previewKind?.(file);
+        const preview = kind && kind !== 'external' ? ' data-preview-file' : '';
+        return '<div class="noutput-library-row"' + receipt + '><span class="noutput-library-file-icon" aria-hidden="true">' + fileIcon +
+          '</span><button type="button" class="noutput-library-name"' + preview + ' data-open-app="' + esc(key(file)) + '" data-user-content title="打开 ' + esc(fileName) + '">' +
+          esc(fileName) + '</button>' + button(file, ref) + '</div>';
+      });
+      const taskIds = new Set(available.map(file => file.taskId).filter(Boolean));
+      const bundle = available.length >= 2 && taskIds.size === 1 && available.every(file => file.taskId)
+        ? '<button type="button" class="noutput-library-bundle" data-library-bundle="' + esc([...taskIds][0]) +
+          '" data-library-bundle-ids="' + esc(JSON.stringify(available.map(file => file.attachmentId))) + '">交付物.zip</button>' : '';
+      group.innerHTML = bundle + rows.slice(0, 3).join('') + (rows.length > 3
+        ? '<details class="noutput-library-more"><summary><span class="nfiles-expand-label">' + esc(tx('更多')) +
+          '</span><span class="nfiles-collapse-label">' + esc(tx('收起')) + '</span></summary>' + rows.slice(3).join('') + '</details>' : '');
+      const more = group.querySelector('.noutput-library-more');
+      if (expanded && more) more.open = true;
     }
+    if (available.some(file => file.publishedTurnId)) group.dataset.publishedSubmission = submission;
+    else delete group.dataset.publishedSubmission;
+    group.dataset.libraryFiles = signature;
+    if (group.parentElement !== message) message.appendChild(group);
     while (indexed.size > 400) indexed.delete(indexed.keys().next().value);
   }
   function saveDecorated(node) {
@@ -402,6 +480,6 @@
     }
     return [...ids];
   }
-  global.LibraryTransfer = { trackFile, fileStatus, retry, canSave, button, saveOutput, decorateOutputs, saveDecorated, downloadBundle, bindSession, savedItemIds, openSavedItem,
+  global.LibraryTransfer = { trackFile, fileStatus, retry, canSave, button, saveOutput, decorateOutputs, renderPublishedReply, saveDecorated, downloadBundle, bindSession, savedItemIds, openSavedItem,
     revision: () => revision, _selectOutputFiles: selectOutputFiles };
 })(typeof window !== 'undefined' ? window : globalThis);

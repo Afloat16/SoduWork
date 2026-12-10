@@ -146,7 +146,11 @@ async def update_ai_schedule(sid: str, body: dict = Body(default_factory=dict),
     blocker = await owner_change_blocker(session, s, body)
     if blocker:
         raise HTTPException(status_code=409, detail=blocker)
+    old_target = s.owner_client_id, s.assignee_id
     _sch_apply(s, body)
+    if old_target != (s.owner_client_id, s.assignee_id):
+        # Explicit administrative delegation follows the organization's execution scope.
+        s.device_bound_runner = False
     try:
         from ..services import schedules as sch
         await sch.validate_execution(
@@ -166,7 +170,8 @@ async def delete_ai_schedule(sid: str, user: User = Depends(require_perm("task.d
 
     from ..models import AiSchedule
     s = await _scoped_ai_schedule(session, sid, user)
-    await session.delete(s)
+    from ..services.schedule_content import delete_plan
+    await delete_plan(session, s)
     await session.commit()
     await audit.log(session, user, "schedule.delete", "schedule", sid, s.title, {})
     return {"ok": True}

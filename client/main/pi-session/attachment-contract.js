@@ -27,7 +27,8 @@ function publicFiles(files, options = {}) {
     name: String((typeof item === 'string' ? item : (item && (item.name || item.filename))) || '附件'),
     type: String((item && (item.type || item.mimeType || item.contentType)) || ''),
     size: Number((item && item.size) || 0),
-    previewRef: String((item && item.previewRef) || (derivePreviewRef ? previewRef(item && item.path) : '')),
+    ...(item?.kind === 'dir' ? { kind: 'dir', previewRef: '' } :
+      { previewRef: String(item?.previewRef || (derivePreviewRef ? previewRef(item?.path) : '')) }),
   }));
 }
 
@@ -37,6 +38,7 @@ function compact(files) {
     path: String(file.relative || file.path || ''),
     type: String(file.mimeType || file.type || ''),
     size: Number(file.size || 0),
+    ...(file.kind === 'dir' ? { kind: 'dir' } : {}),
   })).filter((file) => file.path);
 }
 

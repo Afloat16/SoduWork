@@ -12,10 +12,12 @@ const { connectionScope: scope } = require('../platform-connections/runtime.cjs'
 const { fetchWithDeviceAuthRetry } = require('../device-auth-request');
 const { previewPath } = require('../pi-session/attachment-contract');
 const liveOutput = require('./task-live-output');
+const executionProjection = require('./cloud-execution-projection');
 const digest = value => crypto.createHash('sha256').update(value).digest('hex');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 const outputCache = require('./cloud-output-cache');
+const { directoryTitle, isDirectoryLabel, pageTitle } = require('./cloud-title.cjs');
 const safeOutputName = outputCache.safeName;
 const outputAttachmentRows = outputCache.rows;
 
@@ -122,11 +124,23 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     if (record.sessionId !== id || !record.transferId || !record.owner) throw Error('云端交接记录损坏，请检查数据目录');
     records.set(id, record); return record;
   }
+  function aliasTitle(record, aliases) {
+    const review = aliases.find(row => row.conversationReview);
+    if (review) return { title: review.title, titleFromContent: false, conversationReview: review.conversationReview };
+    if (!record.titleFromContent && !isDirectoryLabel(record.title)) return null;
+    const directory = aliases.find(row => (!record.ref || !row.ref || record.ref === row.ref) &&
+      (row.titleFromContent || row.firstUserTitleRead));
+    if (!directory) return null;
+    const title = directoryTitle({ title: directory.title, titleFromContent: true }, record);
+    return title.titleFromContent && directory.firstUserTitleRead && !directory.titleFromContent
+      ? { title: directory.title, firstUserTitleRead: true, titleFromContent: false } : title;
+  }
   function read(id) {
     const record = readReceipt(id) || taskViews.get(id) || remoteRecords.get(id) || null;
-    const review = record && [...remoteRecords.values()].find(row => row.taskId === record.taskId &&
-      row.owner === record.owner && row.conversationReview);
-    return review ? { ...record, title: review.title, conversationReview: review.conversationReview } : record;
+    if (!record) return null;
+    const aliases = [...remoteRecords.values()].filter(row => row.taskId === record.taskId && row.owner === record.owner);
+    const title = aliasTitle(record, aliases);
+    return title ? { ...record, ...title } : record;
   }
   function save(record) {
     const id = record.sessionId, previous = records.get(id);
@@ -250,8 +264,10 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     const remoteState = ['running', 'queued', 'dispatching', 'done', 'completed', 'failed', 'stopped'].includes(rawState)
       ? rawState : 'queued';
     const numericAt = Number(row.at);
-    return { sessionId, transferId: 'remote:' + taskId, owner: scope(current), entryKind: 'cloud',
-      remoteProjection: true, phase: 'committed', title: String(row.title || 'Cloud conversation').slice(0, 200),
+    const owner = scope(current), previous = remoteRecords.get(sessionId);
+    return { sessionId, transferId: 'remote:' + taskId, owner, entryKind: 'cloud',
+      remoteProjection: true, phase: 'committed',
+      ...directoryTitle(row, previous?.owner === owner && previous.taskId === taskId ? previous : null),
       at: Number.isFinite(numericAt) ? numericAt : Date.parse(row.at) || 0,
       taskId, ref: String(row.ref || '').trim(), adapterId, remoteState,
       ownerClientId: String(row.ownerClientId || ''),
@@ -297,7 +313,8 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     finally { if (remoteDirectoryPromise === load) remoteDirectoryPromise = null; }
   }
   function remoteHistoryRow(record) {
-    return { id: record.sessionId, title: record.title, at: record.at, cwd: '',
+    return { id: record.sessionId, title: record.title, titleFromContent: record.titleFromContent === true,
+      at: record.at, cwd: '',
       workspaceName: record.target?.runnerKind === 'work-computer' ? 'work computer' : 'cloud',
       workspaceLabel: record.target?.runnerName || record.target?.host || 'cloud',
       locationMode: 'remote', location: record.target?.runnerKind || 'cloud',
@@ -318,16 +335,20 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     // A persisted sync receipt has a device-local ID but represents the same
     // Hub task as the directory entry. Keep its replayable history entry.
     const tasks = new Set((local.chats || []).map(row => row.taskId).filter(Boolean));
-    const cached = (local.chats || []).map(row => ({ ...row,
+    const cached = (local.chats || []).map(row => {
+      const aliases = remote.filter(alias => alias.taskId && alias.taskId === row.taskId);
+      const owned = aliases.find(alias => alias.ownerClientId);
+      let title = aliases.find(alias => alias.conversationReview);
+      if (!title && aliases.length && (row.titleFromContent || isDirectoryLabel(row.title))) {
+        const receipt = readReceipt(row.id);
+        if (receipt) title = aliasTitle(receipt, aliases.filter(alias => alias.owner === receipt.owner));
+      }
       // Only authenticated directory provenance can associate an account sync
       // row with a replay receipt; the receipt's local ID alone is not proof.
-      ...(remote.find(alias => alias.taskId === row.taskId && alias.ownerClientId)
-        ? { owner: remote.find(alias => alias.taskId === row.taskId && alias.ownerClientId).owner,
-          ownerClientId: remote.find(alias => alias.taskId === row.taskId && alias.ownerClientId).ownerClientId } : {}),
-      ...(remote.find(alias => alias.taskId === row.taskId && alias.conversationReview)
-        ? { title: remote.find(alias => alias.taskId === row.taskId && alias.conversationReview).title } : {}),
-      historyAliasIds: remote.filter(alias => alias.taskId && alias.taskId === row.taskId &&
-        alias.sessionId !== row.id).map(alias => alias.sessionId) }));
+      return { ...row, ...(owned ? { owner: owned.owner, ownerClientId: owned.ownerClientId } : {}),
+        ...(title ? { title: title.title, titleFromContent: title.titleFromContent } : {}),
+        historyAliasIds: aliases.filter(alias => alias.sessionId !== row.id).map(alias => alias.sessionId) };
+    });
     return { ok: true, chats: [...cached, ...remote.filter(row =>
       !hiddenTasks.has(row.taskId) && !seen.has(row.sessionId) && (includeAliases || !tasks.has(row.taskId))).map(remoteHistoryRow)] };
   }
@@ -410,6 +431,7 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     assertPortable(handle);
     const current = await identity(null, handle);
     const origin = source(handle), cwd = handle.cwd, agentId = origin.adapterId || 'pi';
+    const originProvider = handle.snapshot().modelSelection?.providerId;
     const [snapshot, matching] = await Promise.all([
       workspace.scan(cwd), request(current, '/conversation-handoffs/targets?agentId=' + encodeURIComponent(agentId)),
     ]);
@@ -424,7 +446,7 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
       }
     }
     if (guard(handle) || handle.cwd !== cwd || source(handle).adapterId !== origin.adapterId ||
-        source(handle).modelName !== origin.modelName || scope(await identity(null, handle)) !== scope(current)) {
+        source(handle).modelName !== origin.modelName || handle.snapshot().modelSelection?.providerId !== originProvider || scope(await identity(null, handle)) !== scope(current)) {
       throw Error('会话或连接已变化，请重新检查交接');
     }
     assertPortable(handle);
@@ -434,7 +456,7 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     previews.set(handle.sessionId, { token, owner: scope(current), expires: Date.now() + 5 * 60000,
       files: digest(JSON.stringify(snapshot.files.map(x => [x.path, x.size]))),
       targets: targets.targets || [], agentId: fallback ? 'pi' : agentId,
-      origin: { adapterId: origin.adapterId, modelName: origin.modelName }, cwd, fallback, model });
+      origin: { adapterId: origin.adapterId, modelName: origin.modelName, providerId: originProvider }, cwd, fallback, model });
     return { ok: true, previewId: token, files: snapshot.files.map(x => ({ path: x.path, size: x.size })),
       excluded: snapshot.excluded, total: snapshot.total, targets: targets.targets || [],
       diagnostics: targets.diagnostics, selection: targets.selection, service: serviceInfo(current),
@@ -455,7 +477,8 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
         throw Error('交接预览已过期，请重新检查文件');
       }
       const origin = source(handle);
-      if (origin.adapterId !== reviewed.origin.adapterId || origin.modelName !== reviewed.origin.modelName || handle.cwd !== reviewed.cwd) {
+      if (origin.adapterId !== reviewed.origin.adapterId || origin.modelName !== reviewed.origin.modelName ||
+          handle.snapshot().modelSelection?.providerId !== reviewed.origin.providerId || handle.cwd !== reviewed.cwd) {
         throw Error('Agent、模型或工作目录已变化，请重新检查交接');
       }
       const consent = input.agentFallback;
@@ -475,6 +498,7 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
       let record = { sessionId: handle.sessionId, transferId: crypto.randomUUID(), owner: scope(current),
         phase: 'preparing', title: source(handle).title, target, ref: '', taskId: '',
         options: { ...(target ? { assigneeId: target.id } : { agentId: reviewed.agentId }), model: reviewed.model, instruction,
+          ...(reviewed.model && reviewed.origin.providerId ? { providerId: reviewed.origin.providerId } : {}),
           ...(reviewed.fallback ? { agentFallback: { ...reviewed.fallback, accepted: true } } : {}),
           requiredSkills: [], personalPlugins: [] } };
       let uploadIssued = false;
@@ -484,7 +508,8 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
         await stopLocal(handle);
         assertPortable(handle);
         const stopped = source(handle);
-        if (stopped.adapterId !== reviewed.origin.adapterId || stopped.modelName !== reviewed.origin.modelName || handle.cwd !== reviewed.cwd) {
+        if (stopped.adapterId !== reviewed.origin.adapterId || stopped.modelName !== reviewed.origin.modelName ||
+            handle.snapshot().modelSelection?.providerId !== reviewed.origin.providerId || handle.cwd !== reviewed.cwd) {
           throw Error('Agent、模型或工作目录已变化，请重新检查交接');
         }
         const snapshot = await workspace.create(handle.cwd, source(handle));
@@ -574,7 +599,9 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     const adapterId = executionSelection.active(record).agentId || snapshot?.adapterId;
     const target = require('../agent-runtime/runtime-catalog').runtime(adapterId);
     const selected = executionSelection.active(record);
-    const model = selected.modelName || '';
+    const model = selected.modelName || '', providerId = selected.providerId || '';
+    const picked = record.pickedModel;
+    const label = picked?.name === model && picked.providerId === providerId ? picked.label : '';
     const artifactUrl = String(record.artifactUrl || watch?.artifactUrl || snapshot?.execution?.artifactUrl || snapshot?.artifactUrl || '').trim();
     const cachedDelivery = record.syncState?.ref === record.ref && Number.isSafeInteger(remote?.persistedThrough) &&
       record.syncState.cursor >= remote.persistedThrough && record.syncArtifactsPending === false;
@@ -592,7 +619,7 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
           (!cachedDelivery && (!watch || watch.artifactsKey !== record.ref + ':' + remote.status + ':' + watch.cursor)),
         adapterId, displayName: target?.displayName || adapterId,
         executionSelectionPending: Boolean(record.pendingExecutionSelection),
-        modelSelection: { name: model, model: { id: model, name: model, label: model || '执行机默认模型' } },
+        modelSelection: { name: model, providerId, model: { id: model, name: model, label: label || model || '执行机默认模型' } },
         status: queued ? 'queued' : running ? 'streaming'
           : remote?.status === 'failed' ? 'error' : 'idle',
         statusText: watch?.error || (record.syncArtifactError ? require('./cloud-execution-sync').ARTIFACT_RETRY_MESSAGE : '') ||
@@ -705,9 +732,10 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     // Keep the current desktop view pointed at the private cloud result
     // directory. The directory is deliberately separate from a handed-off
     // local workspace and is never returned as the session's working cwd.
-    const output = liveOutput.create(handle, record.taskId, { includeUser: true });
+    const output = liveOutput.create(handle, record.taskId, { includeUser: true, coalesceText: true });
     const watch = { timer: null, timerDue: 0, startedAt: -Infinity, retryAfter: 0,
-      closed: false, pending: false, cursor: 0, state: null, error: '', artifactsKey: '', wakeUntil: 0, refreshRequested: false };
+      closed: false, pending: false, cursor: 0, sawFirstUser: false, state: null, error: '', artifactsKey: '',
+      outputFinished: '', wakeUntil: 0, refreshRequested: false };
     const original = { close: handle.close, snapshot: handle.snapshot, uiSnapshot: handle.uiSnapshot,
       cancel: handle.cancel, selectModel: handle.selectModel, setAccessPolicy: handle.setAccessPolicy,
       outputs: handle.outputs, outputSnapshot: handle.outputSnapshot, outputSnapshotAsync: handle.outputSnapshotAsync };
@@ -755,18 +783,33 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
           throw Error('云端执行连续水位无效，请重新同步');
         if (watch.closed) return;
         watch.state = page; watch.error = '';
-        if (details || (live.entryKind === 'cloud' && live.remoteState !== page.status) ||
+        const latest = read(handle.sessionId);
+        const metadata = details?.conversation;
+        const source = !latest.conversationReview && metadata?.titleFromContent === true &&
+          metadata.id === latest.syncId && metadata.receipt?.taskId === latest.taskId
+          ? directoryTitle(metadata, latest) : null;
+        const title = !watch.sawFirstUser && pageTitle(source || latest, page.items);
+        if (title || details || (live.entryKind === 'cloud' && live.remoteState !== page.status) ||
             (page.activeExecutionSelection && JSON.stringify(live.activeExecutionSelection) !== JSON.stringify(page.activeExecutionSelection))) {
           // Reading execution state is not new conversation activity.
-          await save({ ...read(handle.sessionId), remoteState: page.status,
+          await save({ ...latest, ...source, ...title, remoteState: page.status,
             ...(details ? { cloudApprovals: details.approvals || [], cloudMessages: details.messages || [] } : {}),
             ...(page.activeExecutionSelection ? { activeExecutionSelection: page.activeExecutionSelection } : {}) });
         }
         const serviceUrl = serviceUrlFromPage(page.items);
         if (serviceUrl) watch.artifactUrl = serviceUrl;
         await output.consume(live.ref, page.items);
+        if (page.items?.some(item => item?.kind === 'user')) watch.sawFirstUser = true;
         watch.more = typeof page.hasMore === 'boolean' ? page.hasMore : page.items?.length >= 400 && Number(page.last) > watch.cursor;
-        watch.cursor = Math.max(watch.cursor, Number(page.last || 0));
+        const cursor = Math.max(watch.cursor, Number(page.last || 0));
+        const finishKey = live.ref + ':' + cursor;
+        if (watch.outputFinished !== finishKey && executionProjection.outputDrained(page, cursor, watch.more)) {
+          await identity(live);
+          if (watch.closed) return;
+          await output.finish(live.ref);
+          watch.outputFinished = finishKey;
+        }
+        watch.cursor = cursor;
         const artifactsKey = live.ref + ':' + page.status + ':' + watch.cursor;
         if (['done', 'completed', 'failed', 'stopped'].includes(page.status) && !watch.more &&
             watch.artifactsKey !== artifactsKey) {
@@ -830,26 +873,34 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     }
     const record = guard(handle);
     if (!record || record.phase !== 'committed') return { ok: false, reason: '云端交接尚未确认，请先恢复或撤销交接' };
-    if (attachments?.length || options.skills?.length || options.plugins?.length) return { ok: false,
-      reason: '云端会话请先通过任务附件或云端能力配置补充材料；本次内容没有发送' };
-    const message = String(text || '').trim();
-    if (!message || message.length > 50000) return { ok: false, reason: '云端补充说明需为 1 到 50000 字，长材料请使用任务附件' };
+    if (options.skills?.length || options.plugins?.length) return { ok: false,
+      reason: '请使用云端已配置的能力后重新发送' };
+    if (record.taskExecutionView && attachments?.length) return { ok: false,
+      reason: '请从需求详情上传执行所需的业务材料' };
     const current = await identity(record);
-    if (record.pendingMessage && record.pendingMessage.text !== message) return { ok: false,
-      reason: '上一条云端留言尚未确认，请先重试原消息核对回执，避免丢失或重复发送' };
+    const files = attachments?.length ? await cloudStart.readTurnFiles(attachments) : [];
+    const message = String(text || '').trim() || (files.length ? '请根据本轮附件处理。' : '');
+    if (!message || message.length > 50000) return { ok: false, reason: '云端补充说明需为 1 到 50000 字，可将长材料作为本轮附件发送' };
+    const fileSignature = files.length ? digest(JSON.stringify(files.map(file => [file.name, file.type, file.sha256]))) : '';
+    if (record.pendingMessage && (record.pendingMessage.text !== message ||
+        (record.pendingMessage.fileSignature || '') !== fileSignature)) return { ok: false,
+      reason: '上一条云端留言尚未确认，请使用原文字和附件核对回执' };
     const id = record.pendingMessage?.id || String(options.submissionId || crypto.randomUUID());
     const selection = record.pendingMessage?.executionSelection || record.pendingExecutionSelection;
-    await save({ ...record, pendingMessage: { id, text: message, ...(selection ? { executionSelection: selection } : {}) } });
+    await save({ ...record, pendingMessage: { id, text: message, ...(fileSignature ? { fileSignature } : {}), ...(selection ? { executionSelection: selection } : {}) } });
     let receipt;
     try {
       receipt = await request(current, '/tasks/' + encodeURIComponent(record.taskId) + '/ai-say',
-        json({ text: message, messageId: id, ...(selection ? { executionSelection: selection } : {}) }));
+        json({ text: message, messageId: id,
+          ...(files.length ? { files: files.map(file => ({ name: file.name, data: file.bytes.toString('base64'),
+            contentType: file.type || 'application/octet-stream' })) } : {}), ...(selection ? { executionSelection: selection } : {}) }));
       if (!receipt?.ok || receipt.pending || receipt.uncertain) throw Object.assign(
         Error(receipt?.error || '云端留言尚未确认，请重试原消息核对回执'), receipt);
     } catch (error) {
       // A proven pre-send refusal can be corrected and retried. Network or ACK
       // uncertainty must retain the original id so a retry cannot duplicate it.
-      if (error.delivery === 'rejected' && error.messageId === id) {
+      if ((error.delivery === 'rejected' && error.messageId === id) ||
+          (!record.pendingMessage && [400, 403, 404, 409, 413, 422].includes(error.status))) {
         const rejected = { ...read(handle.sessionId) }; delete rejected.pendingMessage; await save(rejected);
       }
       throw error;
@@ -858,7 +909,8 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     if (receipt.acceptedSelection) { next.activeExecutionSelection = receipt.acceptedSelection; delete next.pendingExecutionSelection; }
     await save(next);
     observe(handle);
-    return { ...receipt, ok: true, accepted: true, queued: Boolean(receipt.queued), snapshot: handle.snapshot(), inputAttachments: [] };
+    return { ...receipt, ok: true, accepted: true, queued: Boolean(receipt.queued), snapshot: handle.snapshot(),
+      inputAttachments: files.map(file => ({ name: file.name, type: file.type, size: file.bytes.length })) };
   }); }
   async function stop(handle) {
     try {
@@ -881,9 +933,23 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     try { const record = read(String(sessionId || '')); return Boolean(record && record.phase !== 'aborted'); }
     catch (_) { return false; }
   }
+  // Conversations created on the Hub side (branch requests, mobile starts)
+  // have no local handoff receipt, so the local read cannot classify them.
+  // Fall through to the cloud directory (TTL-cached); the local answer stays
+  // authoritative whenever a record exists.
+  async function isRemoteKnown(sessionId) {
+    const id = String(sessionId || '');
+    try { const record = read(id); if (record) return record.phase !== 'aborted'; }
+    catch (_) { return false; }
+    try {
+      await refreshRemoteDirectory();
+      const record = remoteRecords.get(id);
+      return Boolean(record && record.phase !== 'aborted');
+    } catch (_) { return false; }
+  }
   const executionSelection = require('./cloud-execution-selection').create({ app, read, save, guard, identity, request, view, notify, busy });
   // Directory aliases can reopen remote views, but only durable receipts can own a sync checkpoint.
-  const projection = require('./cloud-execution-projection').create({ app, root, read: readReceipt, save,
+  const projection = executionProjection.create({ app, root, read: readReceipt, save,
     materialize: materializeOutputs, directory: outputCache.directory });
   const synchronization = require('./cloud-execution-sync').create({ ...syncOptions, app, identityOf, request, open: projection.open, discovery,
     changed: presence => {
@@ -917,7 +983,7 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     }
     return cloudStart.forget(id);
   }
-  return { reopen, refreshTaskExecution, start: cloudStart.start, history, historyEntry, forget, resolveDeleteAlias, isRemote,
+  return { reopen, refreshTaskExecution, start: cloudStart.start, history, historyEntry, forget, resolveDeleteAlias, isRemote, isRemoteKnown,
     synchronization, onSynchronized(listener) { syncListeners.add(listener); return () => syncListeners.delete(listener); },
     targets: async agentId => request(await identity(), '/conversation-handoffs/targets?agentId=' + encodeURIComponent(agentId || 'pi')),
     ...Object.fromEntries(Object.entries({ selectExecution: executionSelection.selectExecution, executionRuntimes: executionSelection.executionRuntimes, preview, confirm, recover, abort, guard, view, observe, send, stop, materialize, artifactSession,

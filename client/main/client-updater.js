@@ -44,6 +44,12 @@ const REPORT_INTERVAL = 1200;
 const DOWNLOAD_TIMEOUT_MS = 20 * 60 * 1000;
 const DRAIN_POLL_MS = 2000;
 const DRAIN_TIMEOUT_MS = 30 * 60 * 1000;
+const MAC_QUIT_TIMEOUT_MS = 45000;
+const MAC_INSTALL_ACTION = '退出并打开安装包';
+const MAC_INSTALL_STEPS = '退出后，安装包会在 Finder 中打开。将 SoduWork 拖到“应用程序”，选择“替换”，再从“应用程序”打开。';
+const MAC_QUIT_ERROR = 'SoduWork 未能退出，安装包已保留，可重试。';
+const MAC_OPEN_ERROR = '无法打开安装包，可重新尝试。';
+const MAC_INCOMPLETE = '更新尚未完成，请拖入“应用程序”并替换，或重新打开安装包。';
 
 let runtime = null;
 
@@ -75,9 +81,27 @@ function _publicState() {
   // Only expose notes from the manifest already verified by check(). Never
   // expose the download URL, signature or a server's unsigned manual fallback.
   out.releaseNotes = typeof out.manifest?.notes === 'string' ? out.manifest.notes : '';
+  if (_isMacDmg(out.manifest)) out.macDmg = true;
+  else if (!out.macDmg) delete out.macDmg;
   delete out.installerPath;
   delete out.manifest;
   return out;
+}
+function _isMacDmg(manifest) {
+  return process.platform === 'darwin' && /\.dmg$/i.test(manifest?.artifact?.name || '');
+}
+
+function _macInstallBundleName() {
+  return require('./distribution.cjs').current().productName + '.app';
+}
+
+function _macBundlePath() {
+  const resources = path.dirname(runtime.app.getAppPath());
+  const contents = path.dirname(resources);
+  const bundle = path.dirname(contents);
+  if (path.basename(resources) === 'Resources' && path.basename(contents) === 'Contents' &&
+      /\.app$/i.test(bundle)) return bundle;
+  return '';
 }
 function _set(patch) {
   runtime.status = require('./client-update-progress').advance(runtime.status, patch);
@@ -257,7 +281,7 @@ async function _waitForSafeInstall() {
     await runtime.wait(retry);
   }
 }
-async function _download(manifest, attemptId) {
+async function _download(manifest, attemptId, resume = true) {
   const root = _root(runtime.app);
   await fsp.mkdir(root, { recursive: true });
   const target = contract.safeInstallerPath(root, manifest.artifact.name);
@@ -265,11 +289,13 @@ async function _download(manifest, attemptId) {
   const expected = Number(manifest.artifact.size);
   const hash = crypto.createHash('sha256');
   let received = 0, lastReport = 0, lastProgress = -1;
-  try {
-    const stat = await fsp.stat(partial);
-    if (stat.size > 0 && stat.size < expected) received = stat.size;
-    else await fsp.rm(partial, { force: true });
-  } catch (_) { /* no partial download */ }
+  if (resume) {
+    try {
+      const stat = await fsp.stat(partial);
+      if (stat.size > 0 && stat.size < expected) received = stat.size;
+      else await fsp.rm(partial, { force: true });
+    } catch (_) { /* no partial download */ }
+  }
   if (received) {
     await pipeline(fs.createReadStream(partial), new Transform({
       transform(chunk, _encoding, callback) { hash.update(chunk); callback(); },
@@ -284,8 +310,7 @@ async function _download(manifest, attemptId) {
   if (received && res.status !== 206) {
     try { await res.body.cancel(); } catch (_) { /* restart from zero */ }
     await fsp.rm(partial, { force: true });
-    received = 0;
-    return _download(manifest, attemptId);
+    return _download(manifest, attemptId, false);
   }
   if (!res.ok || !res.body) throw new Error('安装包下载失败 HTTP ' + res.status);
   let stallTimer = null, totalTimer = null;
@@ -354,12 +379,15 @@ async function _promptInstall(interactive) {
   }
   const parent = runtime.getWindow && runtime.getWindow();
   const currentVersion = String(runtime.app.getVersion() || '').trim();
+  const macDmg = _isMacDmg(manifest);
   const options = {
     type: 'info', title: 'SoduWork 已准备好更新',
     message: `SoduWork ${currentVersion} → ${manifest.version}`,
-    detail: '新版本已下载并通过安全校验，但尚未安装。\n' +
-      String(manifest.notes || '安装后将自动重新启动。'),
-    buttons: ['重启并安装', '稍后提醒'], defaultId: 0, cancelId: 1, noLink: true,
+    detail: ['新版本已下载并通过安全校验，但尚未安装。',
+      macDmg ? MAC_INSTALL_STEPS : '', manifest.notes || (macDmg ? '' : '安装后将自动重新启动。')]
+      .filter(Boolean).join('\n'),
+    buttons: [macDmg ? MAC_INSTALL_ACTION : '重启并安装', '稍后提醒'],
+    defaultId: macDmg ? 1 : 0, cancelId: 1, noLink: true,
   };
   const answer = parent && !parent.isDestroyed()
     ? await runtime.dialog.showMessageBox(parent, require("./native-locale.cjs").dialogOptions(options))
@@ -383,13 +411,16 @@ async function check(options = {}) {
   let prepared;
   runtime.preparation = new Promise(resolve => { prepared = resolve; });
   const interactive = !!options.interactive;
+  let macRecovery;
   try {
     /*
      * Replay persisted installation receipts on later checks when initial startup lacked
      * network or device authentication, eventually clearing pending state.
      */
     if (_readJson(_pendingFile(runtime.app))) await confirmPending();
-    _set({ state: 'checking', interactive, error: '', progress: 0, attemptId: '',
+    if (runtime.status.state === 'deferred' && runtime.status.installerPath &&
+        _isMacDmg(runtime.status.manifest)) macRecovery = runtime.status;
+    _set({ state: 'checking', interactive, error: '', rawError: '', actionMessage: '', progress: 0, attemptId: '', macDmg: false,
       targetVersion: '', manifest: null, installerPath: '', blockers: [], waitingSince: '' });
     const current = runtime.app.getVersion();
     const query = await require('./update-target.cjs').query(current, { exec: runtime.linuxExec });
@@ -445,6 +476,9 @@ async function check(options = {}) {
     return await _promptInstall(interactive);
   } catch (error) {
     const message = String(error.message || error);
+    if (macRecovery && !runtime.status.attemptId && !runtime.status.manifest) {
+      return _set({ ...macRecovery, interactive, rawError: message });
+    }
     const friendly = _friendlyUpdateError(error);
     _set({ state: 'failed', error: friendly, rawError: message });
     await _report('failed', runtime.status.progress || 0,
@@ -702,12 +736,70 @@ async function _installManual(installer, manifest) {
     await _report('failed', 100, { error: message });
     throw new Error(message);
   }
+  // The external installer now belongs to the user; no automatic install or quit is pending.
+  _setLocalDrain(false);
   _set({ state: 'deferred', progress: 100,
     actionMessage: '安装包已打开，请按系统提示完成安装，装好后重新启动 SoduWork。' });
   await _report('deferred', 100, { detail: { manualInstall: true } });
-  _notice('请完成安装', `SoduWork ${runtime.app.getVersion()} → ${manifest.version} 安装包已打开`,
-    '请按系统提示完成安装；装好后重新启动 SoduWork 即完成升级。');
+  if (process.platform !== 'linux') {
+    _notice('请完成安装', `SoduWork ${runtime.app.getVersion()} → ${manifest.version} 安装包已打开`,
+      '请按系统提示完成安装；装好后重新启动 SoduWork 即完成升级。');
+  }
   return _publicState();
+}
+
+async function _installMacDmg(installer, manifest) {
+  const { app } = runtime;
+  const file = _pendingFile(app);
+  let handoff;
+  let timeout;
+  let quitTimer;
+  let quitting = false;
+  const recover = async (reason) => {
+    clearTimeout(timeout);
+    clearTimeout(quitTimer);
+    app.removeListener('quit', onQuit);
+    try { handoff?.cancel(); } catch (_) { /* the helper also expires independently */ }
+    if (quitting) runtime.setUpdateQuit(false);
+    _setLocalDrain(false);
+    _set({ state: 'deferred', error: MAC_QUIT_ERROR, actionMessage: '', blockers: [], waitingSince: '' });
+    await _report('failed', 100, { error: MAC_QUIT_ERROR, detail: { macDmgHandoff: reason } });
+    return _publicState();
+  };
+  const onQuit = () => {
+    clearTimeout(timeout);
+    clearTimeout(quitTimer);
+    try { handoff.commit(); }
+    catch (_) { /* Without authorization the helper expires. Startup can retry from the receipt. */ }
+  };
+  try {
+    const bundlePath = _macBundlePath();
+    if (!bundlePath) return recover('bundle-path');
+    const bundleName = _macInstallBundleName();
+    const targetBundlePath = path.resolve('/Applications', bundleName);
+    _set({ state: 'installing', phase: 'preparing', phaseProgress: null, progress: 100 });
+    handoff = await runtime.prepareMacHandoff({ installer, bundlePath, targetBundlePath, root: _root(app) });
+    await _atomicJson(file, {
+      schema: 1, attemptId: runtime.status.attemptId, targetVersion: manifest.version,
+      createdAt: new Date().toISOString(), installer: path.basename(installer),
+      macDmg: { handoffId: path.basename(path.dirname(handoff.resultPath)), bundleName, manifest },
+    });
+    await _report('installing', 100);
+    _set({ phase: 'restarting', phaseProgress: null });
+    app.once('quit', onQuit);
+    quitTimer = runtime.schedule(() => {
+      try {
+        quitting = true;
+        runtime.setUpdateQuit(true);
+        runtime.beforeExit('update-install');
+        app.quit();
+      } catch (_) { return recover('quit-failed'); }
+    }, 100);
+    timeout = runtime.schedule(() => recover('quit-timeout'), MAC_QUIT_TIMEOUT_MS);
+    return _publicState();
+  } catch (_) {
+    return recover('handoff-preparation');
+  }
 }
 
 /*
@@ -744,10 +836,11 @@ async function _installDownloaded() {
     await _report('downloading', 100, { detail: { reused: true } });
     await _report('downloaded', 100, { detail: { reused: true } });
   }
-  _set({ actionMessage: '' });
+  _set({ actionMessage: '', error: '' });
   if (!await _waitForSafeInstall()) return _publicState();
   contract.validateManifest(manifest, _trust());
   await _verifyInstaller(installer, manifest, _verificationProgress);
+  if (_isMacDmg(manifest)) return _installMacDmg(installer, manifest);
   if (process.platform === 'linux') {
     /* Use managed installation for registered deb or rpm packages; otherwise fall back to manual installation. */
     const linux = runtime.linuxInstall || require('./update-linux-install.cjs');
@@ -801,12 +894,64 @@ async function _installDownloaded() {
   }, 5000);
   return _publicState();
 }
-async function confirmPending() {
+function confirmPending() {
+  runtime.pendingConfirmation ||= _confirmPending().finally(() => { runtime.pendingConfirmation = null; });
+  return runtime.pendingConfirmation;
+}
+
+function _macDmgReceipt(pending) {
+  if (process.platform !== 'darwin') return null;
+  if (Object.hasOwn(pending, 'macDmg')) return pending.macDmg;
+
+  // Older macOS clients recorded a DMG basename without handoff metadata.
+  const { installer } = pending;
+  if (pending.schema === 1 && typeof installer === 'string' &&
+      path.basename(installer) === installer && path.extname(installer).toLowerCase() === '.dmg') {
+    return { bundleName: _macInstallBundleName() };
+  }
+  return null;
+}
+
+async function _confirmPending() {
   const pending = _readJson(_pendingFile(runtime.app));
   if (!pending || !pending.attemptId || !contract.parseVersion(pending.targetVersion)) return;
   runtime.status.attemptId = pending.attemptId;
   runtime.status.targetVersion = pending.targetVersion;
   const current = runtime.app.getVersion();
+  const macDmg = _macDmgReceipt(pending);
+  if (macDmg) {
+    const { bundleName, handoffId, manifest } = macDmg;
+    const oldVersion = contract.newer(pending.targetVersion, current);
+    const fromApplications = typeof bundleName === 'string' && path.basename(bundleName) === bundleName &&
+      /\.app$/i.test(bundleName) && _macBundlePath() === path.resolve('/Applications', bundleName);
+    if (oldVersion || !fromApplications) {
+      const root = _root(runtime.app);
+      let receipt = null;
+      if (handoffId) {
+        const helper = require('./update-macos-handoff.cjs');
+        receipt = await helper.readResult(root, handoffId);
+        if (!receipt && oldVersion) await helper.cancelPending(root, handoffId);
+      }
+      let error = MAC_INCOMPLETE;
+      if (receipt?.status === 'open-failed') error = MAC_OPEN_ERROR;
+      else if (receipt && receipt.status !== 'opened') error = MAC_QUIT_ERROR;
+      let cached = null;
+      if (oldVersion && manifest) {
+        try {
+          const signed = contract.validateManifest(manifest, _trust());
+          if (_isMacDmg(signed) && signed.version === pending.targetVersion &&
+              signed.artifact.name === pending.installer) {
+            const installerPath = contract.safeInstallerPath(root, signed.artifact.name);
+            if (fs.existsSync(installerPath)) cached = { installerPath, manifest: signed };
+          }
+        } catch (_) { /* Recheck the Hub when the cached manifest is no longer trusted. */ }
+      }
+      _set({ state: cached ? 'deferred' : 'failed', currentVersion: current, error,
+        macDmg: true, progress: 100, ...cached });
+      await _report('failed', 100, { error, detail: { macDmgHandoff: receipt?.status || 'incomplete' } });
+      return;
+    }
+  }
   if (contract.newer(pending.targetVersion, current)) {
     const message = `安装未完成，当前仍是 ${current}`;
     _set({ state: 'failed', currentVersion: current, error: message });
@@ -827,8 +972,10 @@ function install({
   setLocalDrain = () => {},
   stopLocalWorkload = async () => { throw Error('当前版本无法直接停止会话'); },
   beforeExit = () => {},
+  setUpdateQuit = () => {},
   wait = _sleep,
   launchHelper = _launchUpdateHelper,
+  prepareMacHandoff = options => require('./update-macos-handoff.cjs').prepare(options),
   schedule = setTimeout,
   drainPollMs = DRAIN_POLL_MS,
   drainTimeoutMs = DRAIN_TIMEOUT_MS,
@@ -837,7 +984,8 @@ function install({
 }) {
   runtime = {
     app, dialog, BrowserWindow, identityOf, getWindow, shell, releaseNotesOf,
-    localWorkloads, setLocalDrain, stopLocalWorkload, beforeExit, wait, launchHelper, schedule, drainPollMs, drainTimeoutMs,
+    localWorkloads, setLocalDrain, stopLocalWorkload, beforeExit, setUpdateQuit, wait,
+    launchHelper, prepareMacHandoff, schedule, drainPollMs, drainTimeoutMs,
     linuxInstall, linuxExec,
     busy: false,
     installPromise: null,

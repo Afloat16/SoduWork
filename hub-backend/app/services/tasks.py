@@ -171,7 +171,10 @@ def normalize_output_contract(t: "models.Task") -> bool:
 
 def apply_detail(t: "models.Task", data: dict) -> None:
     """Apply only supplied camelCase metadata fields to the task."""
-    if data.get("priority"):
+    if "priority" in data:
+        from .task_requirements import validate_priority
+
+        validate_priority(data["priority"])
         t.priority = data["priority"]
     if "start" in data:
         t.start_at = ms_to_dt(data.get("start"))

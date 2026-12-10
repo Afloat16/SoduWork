@@ -28,7 +28,8 @@ function fixture() {
     input.readOnly = /\sreadonly(?:\s|>)/.test(tag);
   } });
   const slot = { ...node(), getBoundingClientRect: () => ({ left: 0, top: 0, width: 600, height: 400 }) };
-  const nodes = { '.ncw': node(), '.ncw-tabs': node(), '.ncw-body': body,
+  const errorNotice = node();
+  const nodes = { '.ncw': node(), '.ncw-tabs': node(), '.ncw-body': body, '.ncw-browser-error': errorNotice,
     '[data-wb-address]': input, '[data-wb-native]': slot };
   const root = { ...node(), offsetParent: {}, querySelector: selector => nodes[selector] || null,
     addEventListener(name, handler) { events.set(name, handler); } };
@@ -55,7 +56,7 @@ function fixture() {
       closest: selector => selector === '.ncw-markdown a' ? null : button };
     emit('click', { target: button });
   };
-  return { window, wb, root, body, input, requests, copied, commands, tabs: nodes['.ncw-tabs'], info: window.ChatWorkspaceInfo,
+  return { window, wb, root, body, input, errorNotice, requests, copied, commands, tabs: nodes['.ncw-tabs'], info: window.ChatWorkspaceInfo,
     state: value => onState({ tabId: requests.at(-1).tabId, ...value }),
     copy: () => click('data-wb-copy-location'), external: () => click('data-wb-nav', { wbNav: 'external' }),
     escape: () => emit('keydown', { target: input, key: 'Escape' }),
@@ -63,6 +64,77 @@ function fixture() {
     async flush() { for (const fn of [...frames.values()]) { frames.clear(); await fn(); } },
   };
 }
+
+test('equivalent paints share a pending native preview and a failed open can be retried', async () => {
+  const f = fixture(), file = { artifactId: 'site', name: 'index.html', kind: 'website', at: 1 };
+  const snapshot = { localReplica: true, messages: [], tools: [] };
+  f.wb.render(f.root, snapshot, [file]);
+  let rejectOpen, calls = 0;
+  f.window.soduWorkAPI.workPreview.show = () => { calls++; return new Promise((_, reject) => { rejectOpen = reject; }); };
+  f.wb.openOutput(file.artifactId);
+  const opening = f.flush();
+  f.wb.render(f.root, snapshot, [file]);
+  const repaint = f.flush();
+  assert.equal(calls, 1, 'the second layout must not supersede the same selected artifact');
+  rejectOpen(Error('Native preview temporarily unavailable'));
+  await Promise.all([opening, repaint]);
+  assert.equal(f.errorNotice.hidden, false);
+  assert.match(f.errorNotice.textContent, /Native preview temporarily unavailable/);
+  f.wb.openOutput(file.artifactId);
+  f.window.soduWorkAPI.workPreview.show = async payload => { calls++; f.requests.push(payload); return { ok: true }; };
+  await f.flush();
+  assert.equal(calls, 2);
+  assert.equal(f.requests.at(-1).artifactId, file.artifactId);
+  f.state({ error: 'A navigation failed' });
+  f.wb.openOutput(file.artifactId);
+  await f.flush();
+  assert.equal(f.requests.at(-1).reload, true, 'clicking a failed page must navigate again');
+});
+
+test('an attached history reply still waits for its archived HTML while the index is loading', async () => {
+  const f = fixture();
+  let outputsReady = false;
+  f.wb.bind(f.root, () => ({ ref: 'attached-ref', sessionId: 'restored-chat', cwd: 'C:/new-work', outputsReady }));
+  const replySelector = '.nmsg.ai[data-message-owner]';
+  const reply = { dataset: { messageOwner: '1', outputTask: '', deliveryTurn: 'turn:original', deliveryCurrent: 'true' },
+    closest(selector) { return selector === '[data-output-task]' ? this : null; } };
+  const query = f.root.querySelector;
+  f.root.querySelector = selector => selector === '.nmsg.ai[data-message-owner="1"]' ? reply : query(selector);
+  const link = { closest: selector => selector === replySelector || selector === '[data-output-task]' ? reply : null };
+  const snapshot = { localReplica: true, status: 'idle', messages: [], tools: [],
+    fileChanges: { cwd: 'C:/retired-work', turnId: 'turn:original', capturedAt: 2, files: [
+      { path: 'index.html', action: 'created', after: { exists: true, size: 14, text: '<h1>First</h1>' } },
+    ] } };
+
+  f.wb.render(f.root, snapshot, []);
+  assert.equal(f.wb.openLink('index.html', { source: link }), true);
+  await f.flush();
+  assert.match(f.body.innerHTML, /正在准备预览/);
+  assert.equal(f.requests.length, 0);
+
+  outputsReady = true;
+  const archived = { kind: 'website', name: 'index.html', relative: 'index.html', size: 14, at: 2,
+    archivedReadOnly: true, originalArtifactId: 'site' };
+  f.wb.render(f.root, snapshot, [
+    { ...archived, versionId: 'other', artifactId: 'version:other', turnId: 'turn:other' },
+    { ...archived, versionId: 'original', artifactId: 'version:original', turnId: 'turn:original' },
+  ]);
+  await f.flush();
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.requests[0]?.kind, 'artifact');
+  assert.equal(f.requests[0]?.artifactId, 'version:original');
+});
+
+test('passive history opens a PDF using its scoped artifact id', async () => {
+  const f = fixture();
+  const file = { artifactId: 'history-pdf', name: 'notes.pdf', relative: 'outputs/notes.pdf', kind: 'pdf', primary: true };
+  f.wb.render(f.root, { localReplica: true, messages: [], tools: [] }, [file]);
+  f.wb.openOutput(file.artifactId);
+  await f.flush();
+  assert.equal(f.requests.at(-1)?.kind, 'artifact');
+  assert.equal(f.requests.at(-1)?.artifactId, file.artifactId);
+  assert.equal(f.requests.at(-1)?.target, undefined);
+});
 
 test('address presentation decodes Chinese filenames, query text and fragments once', () => {
   const { displayAddress } = fixture().info;
@@ -73,6 +145,106 @@ test('address presentation decodes Chinese filenames, query text and fragments o
   assert.equal(new URL(readable).href, raw);
   assert.equal(displayAddress('file:///C:/work/%E4%B8%AD.html'), 'C:/work/中.html');
   assert.equal(displayAddress('file:///C:/work/%E4%B8%AD%20%23%25.html?q=%23%3F#part'), 'C:/work/中 #%.html?q=%23%3F#part');
+});
+
+function historyPreviewFixture() {
+  const f = fixture();
+  const owner = { sessionId: 'chat-a', ref: '', viewEpoch: 1, outputsReady: false, cwd: 'C:/work' };
+  const reply = { dataset: { messageOwner: '14', outputTask: 'task-a' } };
+  const query = f.root.querySelector;
+  f.root.querySelector = selector => selector === '.nmsg.ai[data-message-owner="14"]' ? reply : query(selector);
+  f.wb.bind(f.root, () => owner);
+  const source = { closest: selector => selector === '.nmsg.ai[data-message-owner]' ? reply : null };
+  const file = { artifactId: 'art_page', name: 'index.html', relative: 'site/index.html', kind: 'website', taskId: 'task-a' };
+  const render = files => f.wb.render(f.root, { messages: [], tools: [] }, files);
+  return { ...f, owner, reply, source, file, render };
+}
+
+test('first history click resolves the exact authorized HTML after attachment and indexing', async () => {
+  const f = historyPreviewFixture();
+  f.render([]);
+  assert.equal(f.wb.openLink('site/index.html', { source: f.source }), true);
+  await f.flush();
+  assert.equal(f.requests.length, 0);
+
+  f.owner.ref = 'attached-ref';
+  f.render([{ ...f.file, artifactId: '', path: 'C:/work/site/index.html' }]);
+  await f.flush();
+  assert.equal(f.requests.length, 0, 'a provisional workspace path cannot open native preview');
+
+  f.owner.outputsReady = true;
+  f.render([
+    { ...f.file, artifactId: 'nested-sibling', relative: 'another/index.html' },
+    { ...f.file, artifactId: 'other-task', taskId: 'task-b' },
+    f.file,
+  ]);
+  await f.flush();
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.requests[0].kind, 'artifact');
+  assert.equal(f.requests[0].ref, 'attached-ref');
+  assert.equal(f.requests[0].artifactId, f.file.artifactId);
+});
+
+test('an early task-reply click uses only its task or uniquely indexed local fallback', async () => {
+  for (const outcome of ['local', 'owned', 'ambiguous', 'unrelated']) {
+    const f = historyPreviewFixture();
+    f.render([]);
+    assert.equal(f.wb.openLink('site/index.html', { source: f.source }), true);
+    Object.assign(f.owner, { ref: 'attached-ref', outputsReady: true });
+    const unscoped = { ...f.file, taskId: '' };
+    const rows = [
+      { ...f.file, artifactId: 'other-task', taskId: 'task-b' },
+      { ...unscoped, artifactId: 'other-cloud-output', cloudTaskId: 'task-b' },
+      { ...unscoped, artifactId: 'unscoped-remote', attachmentId: 'remote-id' },
+      { ...unscoped, artifactId: 'nested-sibling', relative: 'other/index.html' },
+    ];
+    if (outcome !== 'unrelated') rows.push(unscoped);
+    if (outcome === 'owned') rows.push({ ...f.file, artifactId: 'owned-page' });
+    if (outcome === 'ambiguous') rows.push({ ...unscoped, artifactId: 'other-local' });
+    f.render(rows);
+    await f.flush();
+    assert.deepEqual(f.requests.map(row => row.artifactId),
+      outcome === 'local' ? [f.file.artifactId] : outcome === 'owned' ? ['owned-page'] : []);
+  }
+});
+
+test('a late history index cannot replay a click in a replacement view or account', async () => {
+  for (const replace of [
+    f => { f.owner.viewEpoch++; },
+    f => { f.owner.sessionId = 'chat-b'; },
+    f => { f.window.SoduWorkAPI.taskStorageKey = () => 'account-b'; },
+    f => { f.reply.dataset.outputTask = 'task-b'; },
+  ]) {
+    const f = historyPreviewFixture();
+    f.window.SoduWorkAPI = { taskStorageKey: () => 'account-a' };
+    f.render([]);
+    assert.equal(f.wb.openLink('site/index.html', { source: f.source }), true);
+    replace(f);
+    Object.assign(f.owner, { ref: 'attached-ref', outputsReady: true });
+    f.render([f.file]);
+    await f.flush();
+    assert.deepEqual(f.requests, []);
+  }
+});
+
+test('deferred local selection cannot resolve outside the workspace or replace a later web preview', async () => {
+  const f = historyPreviewFixture();
+  f.render([]);
+  assert.equal(f.wb.openLink('file:///C:/private/index.html', { source: f.source }), true);
+  Object.assign(f.owner, { ref: 'attached-ref', outputsReady: true });
+  f.render([f.file]);
+  await f.flush();
+  assert.deepEqual(f.requests, []);
+
+  Object.assign(f.owner, { ref: '', outputsReady: false });
+  f.render([]);
+  assert.equal(f.wb.openLink('site/index.html', { source: f.source }), true);
+  assert.equal(f.wb.openLink('https://example.test/other', { source: f.source }), true);
+  Object.assign(f.owner, { ref: 'attached-ref', outputsReady: true });
+  f.render([f.file]);
+  await f.flush();
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.requests[0].url, 'https://example.test/other');
 });
 
 test('copying a public document resolves its real location and a late result cannot copy from a previous tab', async () => {

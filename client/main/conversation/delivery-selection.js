@@ -3,7 +3,7 @@
 // Select delivery roots, never delete workspace history. Dependency collection
 // still owns the complete file set required to use each selected root.
 const path = require('node:path');
-const processRoles = new Set(['process', 'evidence', 'verification', 'input', 'internal']);
+const processRoles = new Set(['process', 'evidence', 'preview', 'verification', 'input', 'internal']);
 const normalize = value => String(value || '').replace(/\\/g, '/').normalize('NFC');
 function text(message) {
   if (message?.role === 'assistant') {
@@ -29,6 +29,27 @@ function turn(snapshot = {}) {
   return { request: start < 0 ? '' : text(messages[start]),
     answer: start < 0 ? '' : text(messages.slice(start + 1).findLast(message => message.role === 'assistant')) };
 }
+// Match a direct refusal of one or more file formats, never a refusal to
+// delete a file or an instruction about a PDF reader or another tool.
+const formatName = '(?:markdown|md|pdf|docx?|word|odt|txt|png|svg|jpe?g|webp|gif|html|网页|xlsx|excel|pptx?|powerpoint)';
+const refusedFormats = new RegExp(
+  "(?:不需要|无需|不用|不要|不(?:输出|导出|生成|交付)|\\b(?:without|no|do not|don't)\\s+)" +
+  '\\s*(?:(?:输出|导出|生成|交付)|(?:generate|export|deliver|include)\\s+)?\\s*(?:(?:a|an)\\s+)?' +
+  '(' + formatName + '(?:\\s*(?:、|和|或|与|and|or)\\s*' + formatName + ')*)' +
+  '(?:\\s*(?:格式|文件|版本|文档|files?|formats?|versions?|documents?))?(?=\\s*(?:$|[，,。.;；！!？?]|但|而是|\\bbut\\b))', 'gi');
+const formatAliases = { markdown:['md', 'markdown'], md:['md', 'markdown'], word:['doc', 'docx'],
+  jpg:['jpg', 'jpeg'], jpeg:['jpg', 'jpeg'], excel:['xlsx'], powerpoint:['pptx'], 网页:['html', 'htm'] };
+function formatExclusions(request) {
+  const excluded = new Set();
+  const positive = request.replace(refusedFormats, (_, names) => {
+    for (const term of names.toLowerCase().match(new RegExp(formatName, 'g'))) {
+      for (const extension of formatAliases[term] || [term]) excluded.add(extension);
+    }
+    return ' ';
+  });
+  return { positive, excluded };
+}
+
 function requestedExtension(request, {explicitOnly = false} = {}) {
   if (!/(?:生成|转换?|导出|另存|改成|改为|generate|convert|export|save\s+as)/i.test(request)) return '';
   const target = request.match(/(?:转(?:换)?(?:为|成)|改成|改为|导出为|另存为|\b(?:to|as)\s+)([^，。;\n]{1,40})/i)?.[1] || request;
@@ -53,7 +74,8 @@ function requestedExtension(request, {explicitOnly = false} = {}) {
     '(?:please\\s+)?(?:keep\\s+only|only\\s+keep)\\s+(?:the\\s+)?(?:(?:final|latest)\\s+)?)' +
     namedFormat + end, 'i');
   if (explicitOnly && !new RegExp(command + end, 'i').test(request) && !exclusive.test(request)) return '';
-  if (/(?:同时|都要|两种|两份|保留|以及|和|both|keep|alongside|as well)/i.test(request) && !exclusive.test(request)) return '';
+  const controls = request.replace(/保留\s*(?:原来(?:的)?|原有(?:的)?|原)?\s*(?:章节结构|章节顺序|文档结构)|\b(?:keep|retain|preserve) (?:the )?(?:original )?(?:section (?:structure|order)|document structure)\b/gi, '');
+  if (/(?:同时|都要|两种|两份|保留|以及|和|both|keep|alongside|as well)/i.test(controls) && !exclusive.test(request)) return '';
   return extension;
 }
 function requestsCaptures(request) {
@@ -105,18 +127,21 @@ function select(cwd, delivery, snapshot) {
   let items = (delivery.items || []).filter(item => item.primary !== false && item.role !== 'supporting' && !processRoles.has(item.role));
   const replaced = new Set(items.flatMap(item => Array.isArray(item.replaces) ? item.replaces.map(normalize) : []));
   items = items.filter(item => !replaced.has(normalize(item.relative || item.name)));
-  const extension = requestedExtension(request);
+  const { positive, excluded } = formatExclusions(request);
+  if (delivery.source !== 'manifest' && excluded.size)
+    items = items.filter(item => !excluded.has(path.extname(item.relative || item.name || '').slice(1).toLowerCase()));
+  const extension = requestedExtension(positive);
   const converted = extension ? items.filter(item => item.changedInTurn &&
     path.extname(String(item.relative || item.name || item.path || '')).toLowerCase() === extension) : [];
   if (extension && converted.length) {
     // A conversion selects its new format. Explicit requests for both formats
     // bypass this rule, and source files remain available in the inventory.
     items = converted;
-  } else if (delivery.source !== 'manifest') {
+  } else if (delivery.source !== 'manifest' && delivery.source !== 'conversation') {
     const matches = linkMatcher(answer, cwd);
     const linked = items.filter(item => item.changedInTurn && matches(item));
     if (linked.length) items = linked;
   }
   return { ...delivery, items };
 }
-module.exports = { select, turn, mentioned, linkMatcher, requestedExtension, requestsCaptures, processRoles };
+module.exports = { select, turn, mentioned, linkMatcher, requestedExtension, requestsCaptures, processRoles, formatExclusions };

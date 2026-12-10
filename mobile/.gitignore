@@ -1,0 +1,72 @@
+# Miscellaneous
+*.class
+*.log
+*.pyc
+*.swp
+.DS_Store
+.atom/
+.build/
+.buildlog/
+.history
+.svn/
+.swiftpm/
+migrate_working_dir/
+
+# IntelliJ related
+*.iml
+*.ipr
+*.iws
+.idea/
+
+# The .vscode folder contains launch configuration and tasks you configure in
+# VS Code which you may wish to be included in version control, so this line
+# is commented out by default.
+#.vscode/
+
+# Flutter/Dart/Pub related
+# Local Flutter development proxy (never package a developer's Hub endpoint).
+web_dev_config.yaml
+**/doc/api/
+**/ios/Flutter/.last_build_id
+**/.gradle/
+**/.kotlin/
+**/build/
+.gradle-local/
+*.orig
+.dart_tool/
+.flutter-plugins-dependencies
+.pub-cache/
+.pub/
+/build/
+/coverage/
+
+# Symbolication related
+app.*.symbols
+
+# Obfuscation related
+app.*.map.json
+
+# Android Studio will place build artifacts here
+/android/app/debug
+/android/app/profile
+/android/app/release
+
+# Isolated local Hub data, generated credentials and verification artifacts.
+/.local-dev/
+
+# Mobile Web build dependencies are installed independently of the admin UI.
+/node_modules/
+
+# Locally supplied signing identities and developer configuration.
+*.jks
+*.keystore
+*.p8
+*.p12
+*.pfx
+*.cer
+*.pem
+*.mobileprovision
+*.provisionprofile
+key.properties
+local.properties
+xcuserdata/

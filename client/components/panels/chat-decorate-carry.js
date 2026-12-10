@@ -49,15 +49,20 @@
       if (superseded(node, files) || (snapshot && message && placement?.matchesOwner(node, message, snapshot) === false)) node.remove();
     });
     if (!captured || !captured.size) return;
+    const canCarry = global.ChatOutputLinks?.mediaCarryCheck?.(files);
     const wanted = new Map([...list.querySelectorAll('[data-delivery-current="false"][data-delivery-final="true"]')]
       .map(node => [messageKey(node), node]));
     wanted.set('plugin-history:root', list);
     captured.forEach((cards, key) => {
       const message = wanted.get(key);
       if (!message) return;
+      if (canCarry) {
+        for (const node of [...message.children]) if (!canCarry(node)) node.remove();
+      }
       const present = new Set([...message.children].map(cardKeyOf).filter(Boolean));
       cards.forEach(card => {
         if (present.has(cardKeyOf(card))) return;
+        if (canCarry && !canCarry(card)) return;
         if (superseded && superseded(card, files)) return;
         if (snapshot && card.classList.contains('nplugin-draft') && key !== 'plugin-history:root' &&
             placement?.matchesOwner(card, message, snapshot) === false) return;

@@ -84,10 +84,10 @@ const batchMarkup = tools.batchHtml(batchItems, 'round-1', true,
   () => { throw Error('Command summaries must not render child rows'); });
 assert.match(batchMarkup, /data-tool-node="batch:commands:round-1"/);
 assert.doesNotMatch(batchMarkup, /data-tool-group|aria-expanded|ntool-batch-caret|ntool-batch-body|<button/);
-assert.match(batchMarkup, /1 项异常/, '其他命令运行时仍保留异常提示');
+assert.match(batchMarkup, /其中 1 次异常/, '其他命令运行时仍保留异常提示');
 assert.doesNotMatch(batchMarkup, /npm test|npm run lint|npm run build/);
 assert.doesNotMatch(batchMarkup, /title=/);
-assert.match(batchMarkup, />3 项</);
+assert.match(batchMarkup, />3 次调用</);
 assert.doesNotMatch(batchMarkup, /ntool-batch-bar/);
 assert.doesNotMatch(batchMarkup, /2\/3/);
 
@@ -183,4 +183,12 @@ const splitAgents = tools.groupConsecutiveCommands([
 ], toolCallOnly);
 assert.deepEqual(splitAgents.map(item=>item.after), [commandOne.after,commandTwo.after],
   '不同节点的连续命令不能合到同一个 Agent 标识下');
+const modelErrorPreview = { id: 'model-error-preview', name: 'write', args: { path: 'never-written.txt' },
+  state: 'cancelled', cancelReason: 'model-error', isError: false, result: '' };
+assert.equal(tools.render(modelErrorPreview).title, '模型调用失败，未执行');
+assert.match(tools.render(modelErrorPreview).body, /此工具调用尚未执行/);
+assert.doesNotMatch(tools.render(modelErrorPreview).body, /权限调整|输出被截断/);
+assert.equal(tools.batchSummary([modelErrorPreview]).errors, 0);
+assert.equal(tools.batchSummary([modelErrorPreview]).state, 'cancelled');
+assert.equal(tools.batchSummary([{ ...modelErrorPreview, isError: true }]).state, 'error');
 console.log('conversation workspace checks passed');

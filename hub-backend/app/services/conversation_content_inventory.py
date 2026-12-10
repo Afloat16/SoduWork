@@ -1,16 +1,24 @@
 """Metadata-only inventory for resumable transcript migration."""
 from fastapi import HTTPException
-from sqlalchemy import select, func, or_, cast, String
+from sqlalchemy import String, cast, func, or_, select
 
-from ..account_conversation_models import AccountConversation, AccountConversationMessage, PersonalConversationRelay
-from ..conversation_handoff_models import ConversationHandoff, ConversationMessageReceipt
-from ..automation_models import ExecutionSession, ExecutionEvent
-from ..models import Task, TaskEvent, Attachment, User, AiScheduleRun
+from ..account_conversation_models import (
+    AccountConversation,
+    AccountConversationMessage,
+    PersonalConversationRelay,
+)
+from ..automation_models import ExecutionEvent, ExecutionSession
+from ..conversation_handoff_models import (
+    ConversationHandoff,
+    ConversationMessageReceipt,
+)
+from ..models import AiScheduleRun, AIUsageEvent, Attachment, Task, TaskEvent, User
+from .conversation_content import CLOUD_ORIGINS, CLOUD_TITLE
 
 KINDS = ("account", "handoff", "message", "relay", "execution", "schedule")
 
 
-def query(kind, owner=None):
+def query(kind, owner=None, *, source_client_id=None):
     if kind == "account":
         model = AccountConversation
         body = select(AccountConversationMessage.id).where(AccountConversationMessage.conversation_id == model.id,
@@ -18,11 +26,12 @@ def query(kind, owner=None):
         statement, account = select(model.id).where(body), model.owner_user_id
     elif kind == "handoff":
         model = ConversationHandoff
-        note = select(Task.id).where(Task.id == model.task_id, Task.origin.in_(["cloud-conversation", "conversation-handoff"]), Task.note != "").exists()
+        task_content = select(Task.id).where(Task.id == model.task_id, Task.origin.in_(CLOUD_ORIGINS),
+            or_(Task.note != "", Task.title.not_in(("", CLOUD_TITLE)))).exists()
         brief = select(TaskEvent.id).where(TaskEvent.task_id == model.task_id,
             TaskEvent.detail["carried"]["brief"].as_string() != "").exists()
-        material = [model.options[key].as_string().is_not(None) for key in ("instruction", "userText", "inputPreparation", "sourceGoal", "legacyBlob")]
-        statement = select(model.id).where(or_(*material, model.source["goal"].as_string() != "", model.storage_key != "", note, brief))
+        material = [model.options[key].as_string().is_not(None) for key in ("instruction", "userText", "inputPreparation", "sourceGoal", "sourceTitle", "legacyBlob")]
+        statement = select(model.id).where(or_(*material, model.source["goal"].as_string() != "", model.source["title"].as_string().not_in(("", CLOUD_TITLE)), model.storage_key != "", task_content, brief))
         account = model.owner_user_id
     elif kind == "message":
         model = ConversationMessageReceipt
@@ -45,13 +54,15 @@ def query(kind, owner=None):
         account = model.owner_user_id
     else:
         raise HTTPException(422, "迁移类别无效")
+    if kind in {"account", "relay"} and source_client_id is not None:
+        statement = statement.where(model.source_client_id == source_client_id)
     return model, statement.where(account == owner) if owner is not None else statement
 
 
-async def counts(session, owner=None):
+async def counts(session, owner=None, *, source_client_id=None):
     result = {}
     for kind in KINDS:
-        _, statement = query(kind, owner)
+        _, statement = query(kind, owner, source_client_id=source_client_id)
         result[kind] = await session.scalar(select(func.count()).select_from(statement.subquery()))
     return result
 
@@ -72,6 +83,13 @@ async def audit(session):
         "orphanMessages": select(AccountConversationMessage.id).where(missing_parent, AccountConversationMessage.text != ""),
         "orphanConversationNotes": select(Task.id).where(missing_handoff,
             Task.origin.in_(["cloud-conversation", "conversation-handoff"]), Task.note != ""),
+        "orphanConversationTitles": select(Task.id).where(missing_handoff,
+            Task.origin.in_(CLOUD_ORIGINS), Task.title.not_in(("", CLOUD_TITLE))),
+        # These accounting rows have no authoritative endpoint migration
+        # target. Count only chat-attributed legacy labels, never their text.
+        "legacyConversationUsageTitles": select(AIUsageEvent.id).where(AIUsageEvent.source_title != "",
+            or_(AIUsageEvent.source_type == "chat", select(Task.id).where(
+                Task.id == AIUsageEvent.task_id, Task.origin.in_(CLOUD_ORIGINS)).exists())),
         "orphanHandoffArchives": select(Attachment.id).where(missing_attachment,
             Attachment.role == "handoff", Attachment.storage_key != ""),
         "orphanExecutionEvents": select(ExecutionEvent.id).where(

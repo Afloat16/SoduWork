@@ -47,6 +47,15 @@ function rememberScreen(id) {
 }
 const screenHash = id => '#/' + id
 const adminHash = hash => hash.startsWith('#/')
+const publicHomeHref = '/?view=public'
+
+function enterConsoleFromPublicHome() {
+  const url = new URL(window.location.href)
+  url.searchParams.delete('view')
+  if (!adminHash(url.hash)) url.hash = screenHash(savedScreen())
+  // Keep the public page and its section in browser history.
+  window.location.assign(url.href)
+}
 
 let SSO_ERROR = ''
 try {
@@ -101,10 +110,20 @@ const canLeavePage = proceed => {
   }))
 }
 
+export function PublicHome() {
+  return (
+    <>
+      <Landing onLogin={enterConsoleFromPublicHome} />
+      <LocaleSettings floating />
+      <ToastHost />
+    </>
+  )
+}
+
 export default function App() {
   const uiLocale = useLocale();
   const [authed, setAuthed] = useState(!!getToken())
-  const [showLogin, setShowLogin] = useState(!!SSO_ERROR)   // Explain SSO callback failures directly.
+  const [loginPrompt, setLoginPrompt] = useState(SSO_ERROR ? 'sso' : null)
   const [me, setMe] = useState(getUser())
   const [permissionsReady, setPermissionsReady] = useState(false)
   const [health, setHealth] = useState({ state: 'checking', version: '' })
@@ -165,10 +184,11 @@ export default function App() {
   }, [authed, closeHealth])
 
   useEffect(() => {
-    const h = () => { setAuthed(false); setMe(null); setPermissionsReady(false); setShowLogin(true) }
+    if (!authed) return
+    const h = () => { setAuthed(false); setMe(null); setPermissionsReady(false); setLoginPrompt('expired') }
     window.addEventListener('soduwork-hub-unauth', h)
     return () => window.removeEventListener('soduwork-hub-unauth', h)
-  }, [])
+  }, [authed])
 
   useEffect(() => {
     const h = (event) => setLocaleState((event.detail && event.detail.locale) || getLocale())
@@ -214,7 +234,7 @@ export default function App() {
     return () => { alive = false; window.clearInterval(timer); document.removeEventListener('visibilitychange', check) }
   }, [authed])
 
-  const loginVisible = showLogin || adminHash(hash)
+  const loginVisible = !!loginPrompt || adminHash(hash)
   useEffect(() => {
     if (!authed) {
       // OIDC returns with its own fragment. Remember the requested page in this tab.
@@ -246,11 +266,12 @@ export default function App() {
   // Explain administrator configuration and employee client roles before authentication.
   // Show the login form as the next step to avoid confusing administration with daily work.
   if (!authed) {
+    const initialError = loginPrompt === 'expired' ? tx('登录已失效，请重新登录') : SSO_ERROR
     return (
       <>
         {loginVisible
-          ? <Login initialError={SSO_ERROR} onLogin={() => { SSO_ERROR = ''; setAuthed(true); setMe(getUser()); setShowLogin(false) }} onBack={() => { SSO_ERROR = ''; routes.replace(''); setShowLogin(false) }} />
-          : <Landing onLogin={() => setShowLogin(true)} />}
+          ? <Login initialError={initialError} onLogin={() => { SSO_ERROR = ''; setAuthed(true); setMe(getUser()); setLoginPrompt(null) }} onBack={() => { SSO_ERROR = ''; routes.replace(''); setLoginPrompt(null) }} />
+          : <Landing onLogin={() => setLoginPrompt('requested')} />}
         <LocaleSettings floating />
         <ToastHost />
       </>
@@ -277,7 +298,7 @@ export default function App() {
   const query = navQuery.trim().toLocaleLowerCase()
   const matchingItems = visible.filter(item => navLabel(item).toLocaleLowerCase().includes(query))
   const logout = () => {
-    const proceed = () => { setProfileOpen(false); setToken(''); setUser(null); setAuthed(false); setMe(null); setPermissionsReady(false); setShowLogin(false); routes.replace('') }
+    const proceed = () => { setProfileOpen(false); setToken(''); setUser(null); setAuthed(false); setMe(null); setPermissionsReady(false); setLoginPrompt(null); routes.replace('') }
     if (canLeavePage(proceed)) proceed()
   }
 
@@ -289,6 +310,7 @@ export default function App() {
           <img src="/soduwork.png" alt="" className="logo-box" style={{ width: 44, height: 44 }} />
           <h2>{tx("SoduWork 管理端是管理端")}</h2>
           <p>{tx("你好，")}{(me && (me.displayName || me.username)) || tx("同事")}{tx("。日常需求、收件箱认领和工作日报都在")}<b>{tx("桌面端「SoduWork」")}</b>{tx("里完成；")}<br />{tx("这里是负责人与管理员使用的管理控制台。如需管理权限，请联系管理员为你的角色开通。")}</p>
+          <a className="btn btn-ghost" href={publicHomeHref} target="_blank" rel="noreferrer">{tx("查看公开首页")}</a>
           <button className="btn btn-ghost" onClick={logout}>{tx("退出登录")}</button>
         </div>
         <ToastHost />
@@ -309,11 +331,12 @@ export default function App() {
           menuButton.current?.focus()
         }
       }}>
-        <div className="brand">
+        <a className="brand brand-home" href={publicHomeHref} target="_blank" rel="noreferrer"
+          title={tx("查看公开首页（新标签页）")} aria-label={tx("查看公开首页（新标签页）")}>
           <img src="/soduwork.png" alt="" className="logo-box" />
           <span className="brand-copy"><b>{t('brand.title')}</b><small>{tx("企业智能工作台")}</small></span>
           <span className="brand-edition">{tx("企业")}</span>
-        </div>
+        </a>
         <button className="btn admin-menu-toggle" type="button" ref={menuButton}
           aria-controls="admin-nav" aria-expanded={menuOpen}
           onClick={() => setMenuOpen(open => !open)}>{t('nav.menu')}</button>
@@ -393,6 +416,8 @@ export default function App() {
               <h1>{cur && navLabel(cur)}</h1>
             </div>
             <div className="top-actions">
+              <a className="icon-btn top-home" href={publicHomeHref} target="_blank" rel="noreferrer"
+                title={tx("查看公开首页（新标签页）")} aria-label={tx("查看公开首页（新标签页）")}><Icon name="home" /></a>
               <details ref={healthRef} className={`env is-${health.state}`}>
                 <summary aria-label={healthTitle + " · " + tx("服务版本信息")}><span className={healthOk ? "dot" : "dot off"} aria-hidden="true" /><span className="env-copy"><b>{healthTitle}</b><small>{healthSub}</small></span></summary>
                 <dl className="env-details">

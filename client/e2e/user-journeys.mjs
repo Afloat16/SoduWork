@@ -248,10 +248,19 @@ async function cleanupTask() {
       const task = await SoduWorkAPI.getTask(id);
       return task.status === 'todo' || task.requirementStage === 'reviewing' || task.canSubmitReview || task.reviewedAt;
     }, taskId, 25000);
+    const needsSubmit = await main.run(async id => {
+      const task = await SoduWorkAPI.getTask(id);
+      return task.status !== 'todo' && !task.reviewedAt && task.requirementStage !== 'reviewing';
+    }, taskId);
+    if (needsSubmit) {
+      const submission = main.run(id => SoduWorkAPI.submitTaskReview(id, 'E2E 完成验收准备'), taskId);
+      await main.waitFor(() => document.querySelector('[data-rq-action-confirm]'), null, 20000);
+      await main.run(() => document.querySelector('[data-rq-action-confirm]').click());
+      await submission;
+    }
     await main.run(async id => {
       const task = await SoduWorkAPI.getTask(id);
       if (task.status === 'todo' || task.reviewedAt) return;
-      if (task.requirementStage !== 'reviewing') await SoduWorkAPI.submitTaskReview(id, 'E2E 完成验收准备');
       await SoduWorkAPI.reviewTask(id, 'E2E 确认完成');
       await Store.hydrate(true);
     }, taskId);

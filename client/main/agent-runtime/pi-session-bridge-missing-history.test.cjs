@@ -92,6 +92,18 @@ test('an orphan manifest checks all native aliases and removes only its metadata
   assert.equal(fs.readFileSync(output, 'utf8'), 'Keep this generated file');
 });
 
+test('an intact sealed prefix remains history after every original native transcript disappears', async t => {
+  const f = fixture(t); f.flag('public');
+  const record = await f.manifest({ prefix: { messages: [{ role: 'user', text: 'only surviving copy' }], tools: [] } });
+  for (const archived of [false, true]) {
+    if (archived) await segments.save(f.app, record, { messages: [], tools: [] });
+    assert.equal((await f.bridge.probeMissingHistory(f.app, 'public')).missing, false);
+    assert.equal((await f.bridge.removeMissingHistory(f.app, 'public')).ok, false);
+    assert.equal(segments.read(f.app, 'public').prefix.messages[0].text, 'only surviving copy');
+    assert.ok(f.flags().public);
+  }
+});
+
 test('any surviving switched segment prevents deleting the manifest or flags', async t => {
   const f = fixture(t);
   await f.manifest(); f.flag('public');

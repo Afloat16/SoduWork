@@ -25,6 +25,19 @@ class PluginAppTests(unittest.TestCase):
         imported = plugin_packages.personal_draft(parsed)
         self.assertEqual(plugin_packages.parse(plugin_drafts.build(imported))['manifest']['ui'], parsed['manifest']['ui'])
 
+    def test_static_media_urls_survive_export_import_and_require_exact_public_urls(self):
+        body = self.static_body()
+        source = body['ui']['contributions'][0]['source']
+        image = 'https://assets.example.org/photos/cover.png?w=1600'
+        source['mediaUrls'] = [image, image]
+        imported = plugin_packages.personal_draft(plugin_packages.parse(plugin_drafts.build(body)))
+        self.assertEqual(imported['ui']['contributions'][0]['source']['mediaUrls'], [image])
+        for bad in (None, ['http://assets.example.org/movie'], ['https://localhost/movie'],
+                    ['https://a.example.org/movie?token=private'], ['https://a.example.org/movie?to%6Ben=private'], ['https://a.example.org/../movie']):
+            source['mediaUrls'] = bad
+            with self.subTest(value=bad), self.assertRaises(ValueError):
+                plugin_drafts.build(body)
+
     def test_static_h5_rejects_escaping_missing_or_non_html_entry(self):
         for entry in ('../index.html', 'ui/../index.html', '/ui/index.html', 'ui/index.js',
                       'file:///private.html', 'ui/%2e%2e/index.html', 'ui/missing.html'):

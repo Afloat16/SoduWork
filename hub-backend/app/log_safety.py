@@ -19,7 +19,7 @@ from httpx import URL
 
 _QUERY_SECRET = re.compile(
     r"(?i)([?&](?:secret|token|ticket|key|api[_-]?key|access[_-]?token|"
-    r"refresh[_-]?token|password|passwd|client[_-]?secret|app[_-]?secret|"
+    r"refresh[_-]?token|password|currentPassword|passwd|client[_-]?secret|app[_-]?secret|"
     r"runner[_-]?key|code|state|nonce|id[_-]?token|corpsecret)=)"
     r"([^&\s\"'<>]+)"
 )
@@ -37,13 +37,13 @@ _HEADER_SECRET = re.compile(
 _BOT_PATH_SECRET = re.compile(r"(?i)(api\.telegram\.org/bot)[0-9]+:[A-Za-z0-9_-]+")
 _SECRET_FIELDS = (r"secret|token|api[_-]?key|access[_-]?token|refresh[_-]?token|"
                   r"id[_-]?token|runner[_-]?key|client[_-]?secret|app[_-]?secret|"
-                  r"password|passwd|authorization|cookie|set-cookie|x-soduwork-secret|"
+                  r"password|currentPassword|passwd|authorization|cookie|set-cookie|x-soduwork-secret|"
                   r"bot_token|webhook_secret|verification_token|encrypt_key|encoding_aes_key|signing_secret|"
                   r"x-telegram-bot-api-secret-token|x-acs-dingtalk-access-token")
 _STRUCTURED_SECRET = re.compile(r"(?i)(?:" + _SECRET_FIELDS + r")")
 _JSON_SECRET = re.compile(
     r"(?i)([\"'](?:" + _SECRET_FIELDS + r")"
-    r"[\"']\s*:\s*[\"'])([^\"']*)([\"'])"
+    r"[\"']\s*:\s*)(?P<quote>[\"'])(?:\\.|(?!(?P=quote))[^\\])*(?P=quote)"
 )
 
 
@@ -54,7 +54,7 @@ def redact_log_text(value: str) -> str:
     text = _AUTH_PLAIN_SECRET.sub(r"\1<redacted>", text)
     text = _HEADER_SECRET.sub(r"\1<redacted>", text)
     text = _BOT_PATH_SECRET.sub(r"\1<redacted>", text)
-    return _JSON_SECRET.sub(r"\1<redacted>\3", text)
+    return _JSON_SECRET.sub(r"\1\g<quote><redacted>\g<quote>", text)
 
 
 def _redact_value(value):

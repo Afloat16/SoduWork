@@ -3,21 +3,23 @@ PostgreSQL.
 """
 import uuid
 from datetime import datetime, timezone
+from importlib import import_module
 
 from sqlalchemy import (
-    BigInteger,
     JSON,
+    BigInteger,
     Boolean,
     DateTime,
+    FetchedValue,
     ForeignKey,
     Index,
     Integer,
     String,
     Text,
     UniqueConstraint,
-    func,
-    false,
     event,
+    false,
+    func,
     inspect,
     select,
 )
@@ -36,6 +38,24 @@ def _uuid() -> str:
     return str(uuid.uuid4())
 
 
+class ProxyUsageObservation(Base):
+    """Request-level shadow evidence, deliberately independent of quota and session ledgers."""
+    __tablename__ = "proxy_usage_observation"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+    client_id: Mapped[str] = mapped_column(String(36))
+    user_id: Mapped[str] = mapped_column(String(36))
+    agent: Mapped[str] = mapped_column(String(240))
+    provider: Mapped[str] = mapped_column(String(240))
+    model: Mapped[str] = mapped_column(String(240))
+    funding: Mapped[str] = mapped_column(String(24))
+    protocol: Mapped[str] = mapped_column(String(24))
+    outcome: Mapped[str] = mapped_column(String(24))
+    evidence: Mapped[str] = mapped_column(String(24))
+    provider_response_hash: Mapped[str] = mapped_column(String(64))
+    counts: Mapped[dict] = mapped_column(JSON)
+
+
 class TaskRequirementAccess(Base):
     """Source-scoped legacy requirement access; never grants Task execution rights."""
     __tablename__ = "task_requirement_access"
@@ -46,6 +66,14 @@ class TaskRequirementAccess(Base):
     principal_id: Mapped[str] = mapped_column(String(64))
     role: Mapped[str] = mapped_column(String(16))
     __table_args__ = (Index("ix_requirement_access_principal", "principal_kind", "principal_id"),)
+
+
+class ClientPeerIdentity(Base):
+    """Immutable application role and possession key for direct device peers."""
+    __tablename__ = "client_peer_identity"
+    client_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    role: Mapped[str] = mapped_column(String(16))
+    public_key: Mapped[str] = mapped_column(String(256))
 
 
 class Client(Base):
@@ -580,6 +608,18 @@ class Domain(Base):
 # WorkflowRun and NodeRun retain runtime state; legacy definition tables are no longer read or written.
 
 
+class McpTaskCreateReceipt(Base):
+    """One MCP create operation, retained independently of task deletion."""
+    __tablename__ = "mcp_task_create_receipt"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    request_digest: Mapped[str] = mapped_column(String(64))
+    task_id: Mapped[str] = mapped_column(String(36))
+    direct_started: Mapped[bool] = mapped_column(Boolean, server_default=false())
+    result: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    legacy_until: Mapped[int | None] = mapped_column(BigInteger)
+
+
 class TaskEvent(Base):
     """Task lifecycle audit event, including creation, advancement, rejection, and reassignment."""
     __tablename__ = "task_event"
@@ -676,9 +716,16 @@ class AiSchedule(Base):
     next_retry_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), default=None)
 
+    # Employee selection is restricted to the frozen owner device at save and every dispatch.
+    # Older explicit mobile handoffs and administrator schedules retain their original routing.
+    target_desktop_id: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    device_bound_runner: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     owner_client_id: Mapped[str] = mapped_column(String(36), default="")  # Client that owns the task.
     owner_user_id: Mapped[str | None] = mapped_column(String(36), default=None, index=True)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Server time of the latest authorization to run; legacy rows use created_at.
+    activation_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     last_task_id: Mapped[str] = mapped_column(String(36), default="")
     last_error: Mapped[str] = mapped_column(String(400), default="")
@@ -697,8 +744,30 @@ def _freeze_schedule_owner_on_insert(mapper, connection, schedule):
 
 @event.listens_for(AiSchedule, "before_update")
 def _freeze_schedule_owner_on_transfer(mapper, connection, schedule):
+    if schedule.enabled and inspect(schedule).attrs.enabled.history.has_changes():
+        schedule.activation_at = datetime.now(timezone.utc)
     if inspect(schedule).attrs.owner_client_id.history.has_changes():
         _freeze_schedule_owner_on_insert(mapper, connection, schedule)
+
+
+class ScheduleInstallationReset(Base):
+    """One acknowledged local installation change per authenticated account and desktop."""
+    __tablename__ = "schedule_installation_reset"
+
+    client_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    installation_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    reconciled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class AiSchedulePlanVersion(Base):
+    """Business instructions frozen once per plan edit, shared by all of its occurrences."""
+    __tablename__ = "ai_schedule_plan_version"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    # An admitted occurrence can outlive the editable schedule.
+    schedule_id: Mapped[str] = mapped_column(String(36), index=True)
+    definition: Mapped[dict] = mapped_column(JSON)
 
 
 class AiScheduleRun(Base):
@@ -731,6 +800,8 @@ class AiScheduleRun(Base):
     attempt: Mapped[int] = mapped_column(Integer, default=1)
     error: Mapped[str] = mapped_column(String(1200), default="")
     receipt: Mapped[dict] = mapped_column(JSON, default=dict)
+    # Freeze the authorizing generation even if the plan is later enabled again or deleted.
+    plan_activation_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc),
         server_default=func.now())
@@ -841,6 +912,27 @@ class Attachment(Base):
     node_run_id: Mapped[str] = mapped_column(String(36), default="", index=True)
     evidence_meta: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    write_order: Mapped[int | None] = mapped_column(BigInteger, index=True, server_default=FetchedValue())
+
+    @classmethod
+    def chronological_order(cls, *, newest_first=False):
+        """Only legacy rows lack a database-assigned write order. Keep their original UUID tie-break."""
+        keys = (cls.created_at, func.coalesce(cls.write_order, 0), cls.id)
+        return tuple(key.desc() for key in keys) if newest_first else keys
+
+
+@event.listens_for(Attachment, "before_insert")
+def _sqlite_attachment_time(_mapper, connection, row):
+    # SQLite CURRENT_TIMESTAMP has whole-second precision. PostgreSQL already
+    # supplies a shared, subsecond clock across all Hub instances.
+    if connection.dialect.name == "sqlite" and row.created_at is None:
+        row.created_at = datetime.now(timezone.utc)
+
+
+@event.listens_for(Attachment.__table__, "after_create")
+def _install_attachment_write_order(_table, connection, **_kwargs):
+    # Keep tables created directly from metadata in sync with migrated databases.
+    import_module("migrations.versions.0101_attachment_write_order").install_write_order(connection)
 
 
 class MateMessage(Base):
@@ -961,8 +1053,7 @@ class AIUsageEvent(Base):
     source_id: Mapped[str] = mapped_column(String(180), default="", index=True)
     # Device chat claims are resolved against the account conversation directory at read time.
     reported_chat_session_id: Mapped[str | None] = mapped_column(String(180))
-    # Client-reported conversation title, including later renames, for the recent AI work list.
-    # Runner tasks fall back to the task title.
+    # Historical column. Current usage reports do not collect client-supplied titles.
     source_title: Mapped[str] = mapped_column(String(200), default="")
     conversation_id: Mapped[str] = mapped_column(String(180), default="", index=True)
     task_id: Mapped[str] = mapped_column(String(36), default="", index=True)

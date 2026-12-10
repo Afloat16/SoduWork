@@ -27,6 +27,13 @@ async function main() {
   assert.equal(extraction.status, 0, extraction.stderr || extraction.error?.message || 'Native package self-check failed');
   assert.equal(fs.existsSync(path.join(root, '.soduwork-active')), false);
   const originalInventory = fs.readFileSync(path.join(root, '.soduwork-payload.json'));
+  const { files } = JSON.parse(originalInventory);
+  const nodeStamp = 'resources/node/.soduwork-node-runtime.json';
+  assert.equal(fs.existsSync(path.join(root, nodeStamp)), false, 'A build-only stamp cannot ship in Node resources');
+  assert.equal(files.some(file => file.path === nodeStamp), false, 'A build-only stamp cannot enter the payload inventory');
+  for (const filename of ['resources/node/node.exe', 'resources/node/node_modules/npm/bin/npm-cli.js']) {
+    assert.ok(files.some(file => file.path === filename), `Runtime file missing from inventory: ${filename}`);
+  }
   const existing = spawnSync(installer, ['/S', '/SODUWORK-PACKAGE-CHECK=' + checkId], {env:envCheck, windowsHide:true, timeout:30000});
   assert.equal(existing.status, 183); assert.deepEqual(fs.readFileSync(path.join(root, '.soduwork-payload.json')), originalInventory);
   const verifier = path.join(root, '.soduwork-verify.cjs');

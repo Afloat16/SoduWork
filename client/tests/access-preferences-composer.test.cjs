@@ -3,15 +3,17 @@ const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../components/panels/panels-compose.js'), 'utf8');
 
-function fixture({ ready, supported = true, confirm, enter, route, goalSupported = () => true, runtimeReady, runtimeId, execution, modelReady } = {}) {
+function fixture({ ready, preferenceApi, supported = true, confirm, enter, route, goalSupported = () => true, runtimeReady, runtimeId, execution, modelReady } = {}) {
   const opened = [], taskOpened = [], drafts = [], confirmations = [], revoked = [], notices = [], handlers = new Map();
-  let onPreference;
+  let onPreference, snapshot, paintAccess;
   const element = id => ({ addEventListener: (event, fn) => handlers.set(id + ':' + event, fn),
     getBoundingClientRect: () => ({ left: 12, top: 24, width: 100, height: 32 }) });
   const panel = { dataset: {}, querySelector: element, querySelectorAll: () => [] };
   const input = { value: 'Isolated task', style: {} };
+  const permissionName = { textContent: '' };
+  const fields = { cpInput: input, cpPermissionName: permissionName };
   const ctx = { window: null,
-    document: { getElementById: id => id === 'cpInput' ? input : null, querySelectorAll: () => [] },
+    document: { getElementById: id => fields[id] || null, querySelectorAll: () => [] },
     ComposeSurface: { create: () => ({ _panel: () => panel }) },
     ComposeWorkActions: { route: route || (async () => ({ handled: false })) },
     ComposeDraft: { open: (_text, options) => drafts.push(options) },
@@ -21,7 +23,7 @@ function fixture({ ready, supported = true, confirm, enter, route, goalSupported
     ...(execution ? { ComposeExecution: { bind() {}, ...execution } } : {}),
     ...(modelReady ? { ComposeModelPicker: { ready: modelReady, value: () => ({ modelName: 'test-model' }), refresh() {} } } : {}),
     AccessPreferences: { ready: ready || (async () => ({ mode: 'full', revision: 1 })),
-      subscribe: fn => { onPreference = fn; } },
+      snapshot: () => snapshot, subscribe: fn => { onPreference = fn; } },
     petSay: message => notices.push(message),
     soduWorkAPI: { conversationSession: {
       confirmNewChatAccess: async options => { confirmations.push(options); return confirm ? confirm(options) : { ok: true, consentId: 'native-receipt' }; },
@@ -32,18 +34,26 @@ function fixture({ ready, supported = true, confirm, enter, route, goalSupported
   };
   ctx.window = ctx;
   vm.createContext(ctx);
+  if (preferenceApi) {
+    ctx.soduWorkAPI.accessPreferences = preferenceApi;
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../components/settings/access-preferences.js'), 'utf8'), ctx);
+  }
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../components/panels/panels-compose-skills.js'), 'utf8'), ctx);
   const surfaceStub = ctx.ComposeSurface;
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../components/panels/compose-surface.js'), 'utf8'), ctx);
   const createSurface = ctx.ComposeSurface.create;
-  ctx.ComposeSurface.create = context => ({ ...createSurface(context), ...surfaceStub.create(context) });
+  ctx.ComposeSurface.create = context => {
+    const surface = createSurface(context);
+    paintAccess = () => { surface._paintSetup(); return permissionName.textContent; };
+    return { ...surface, ...surfaceStub.create(context) };
+  };
   // Expose only the existing entry points for timing tests, without changing
   // production behavior. NativeChat is the runtime boundary of this fixture.
   vm.runInContext(source.replace('})(window);', 'global.testEntry = { enter: _enterChat, bridge: draftBridge, pickSkills: names => { _skillPicker={selected:()=>names.slice(),consume:sent=>{names=names.filter(name=>!sent.includes(name));}}; }, submitTask: () => { _intent={current:()=>({mode:"task"}),reset(){}}; return makeDraft(); }, bind: _bindSetup, reset: () => { _composeViewSeq++; _accessConsent.reset(); _mode="standard"; _accessExplicit=false; } }; })(window);'), ctx);
   ctx.testEntry.bind(panel);
-  return { opened, taskOpened, drafts, confirmations, revoked, notices, reset: ctx.testEntry.reset, enter: ctx.testEntry.enter,
+  return { opened, taskOpened, drafts, confirmations, revoked, notices, paintAccess, reset: ctx.testEntry.reset, enter: ctx.testEntry.enter,
     bridge: ctx.testEntry.bridge, submitTask: ctx.testEntry.submitTask, pickSkills: ctx.testEntry.pickSkills,
-    publish: value => onPreference(value),
+    publish: value => { snapshot = { ...value, loaded: true }; onPreference(value); },
     choose: mode => handlers.get('#cpPermissionPop:click')({ target: { closest: () => ({ dataset: { mode } }) } }) };
 }
 
@@ -152,6 +162,57 @@ test('quick send waits for the device default before opening the model session',
   assert.equal(await sending, true);
   assert.equal(f.opened[0][2].accessMode, 'readonly');
   assert.equal(f.opened[0][2].mode, 'readonly');
+});
+
+test('new chats inherit the receiving device preference after a failed settings read', async t => {
+  const preferences = require('../main/access-control/preferences');
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'compose-access-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  for (const mode of ['full', 'readonly']) {
+    const profile = path.join(root, mode), app = { getPath: () => profile };
+    fs.mkdirSync(profile);
+    fs.writeFileSync(path.join(profile, 'access-preferences.json'), JSON.stringify({
+      schema: 2, revision: 1, mode, fullConsentVersion: mode === 'full' ? 1 : 0,
+    }));
+    for (const adapterId of ['codex', 'opencode', 'pi']) {
+      const f = fixture({ runtimeId: () => adapterId, preferenceApi: { get: async () => ({ ok: false }) } });
+      await f.enter('Create a plugin', '');
+      const opened = f.opened[0][2];
+      assert.equal(preferences.forNewChat(app, opened, true).accessMode, mode);
+      await f.choose('standard');
+      await f.enter('Use my explicit selection', '');
+      assert.equal(preferences.forNewChat(app, f.opened[1][2], true).accessMode, 'standard');
+    }
+  }
+});
+
+test('persistent preference read failures leave only supported, unselected access unresolved', async () => {
+  const preferenceApi = { get: async () => { throw Error('Settings IPC unavailable'); } };
+  const supported = fixture({ preferenceApi });
+  await supported.enter('Use the device default');
+  assert.equal(supported.opened[0][2].accessMode, '');
+  assert.equal(supported.paintAccess(), '使用设备设置');
+  await supported.choose('readonly');
+  assert.equal(supported.paintAccess(), '只读');
+  const unsupported = fixture({ supported: false, preferenceApi });
+  await unsupported.enter('Use native compatibility mode');
+  assert.equal(unsupported.paintAccess(), '兼容权限');
+});
+
+test('a new send refreshes a stale settings snapshot without changing an explicit choice', async () => {
+  let mode = 'standard', reads = 0;
+  const f = fixture({ preferenceApi: { get: async () => ({ ok: true, mode, revision: ++reads }) } });
+  await new Promise(resolve => setImmediate(resolve));
+  mode = 'full';
+  await f.enter('Use the current device setting', '');
+  assert.equal(f.opened[0][2].accessMode, 'full');
+  assert.equal(reads, 2);
+  await f.submitTask();
+  assert.equal(reads, 2);
+  await f.choose('readonly');
+  await f.enter('Use my restricted session', '');
+  assert.equal(f.opened[1][2].accessMode, 'readonly');
+  assert.equal(reads, 2);
 });
 
 test('changing execution location while local preparation waits never starts the old local request', async () => {

@@ -15,6 +15,20 @@ This directory retains verified license texts and source evidence. Project MIT t
 - Runner retains dependency metadata and wheel-provided licenses. Hub retains this directory and the project license. Bundled skills include project-owned guides and the reviewed upstream development skills declared in `tools/distribution/PUBLIC-SOURCE.json`. Each imported skill retains its original license, fixed-version provenance, and any adaptation notes; see [skill notices](../skills/THIRD-PARTY.md).
 - These checks do not constitute a complete SBOM, vulnerability scan, or legal certification.
 
+## Lightning CSS in the Hub frontend build
+
+Vite uses Lightning CSS 1.33.0 to build the administration UI. The Hub image
+copies only the generated `dist/` from the frontend build stage. The npm wrapper
+and its eleven optional native packages all declare MPL-2.0 and include the
+same [original license](licenses/lightningcss-1.33.0-LICENSE.txt). The lockfile
+review records the metadata and archive integrity for each package.
+
+If a release ships the wrapper or a native binary, preserve the upstream notices
+and tell recipients how to obtain the MPL-licensed source matching that release,
+including any modifications. The current build uses the unmodified
+[Lightning CSS 1.33.0 sources](https://github.com/parcel-bundler/lightningcss/tree/v1.33.0).
+See [MPL 2.0 sections 3.1–3.4](https://www.mozilla.org/en-US/MPL/2.0/#responsibilities).
+
 ## Runner certificate bundle
 
 The standalone Runner ships the unmodified Mozilla CA bundle from

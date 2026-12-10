@@ -9,6 +9,18 @@ def key(value):
     return value if isinstance(value, str) and _KEY.fullmatch(value) else ""
 
 
+def desktop_submission(cfg, context):
+    if cfg.get("_eventDestination") != "local":
+        return {}
+    return submission_fields(context.get("conversationSubmissionId"))
+
+
+def submission_fields(submission):
+    if isinstance(submission, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", submission):
+        return {"submissionId": submission}
+    return {}
+
+
 def stamp(run, event):
     event["round"] = max(1, int(run.get("round") or 1))
     admission = key(run.get("admissionKey"))
@@ -42,5 +54,4 @@ def terminal(run):
     identity = [admission, max(1, int(run.get("round") or 1)), state]
     if not admission or state not in TERMINAL or run.get("turnEndIdentity") == identity:
         return None
-    run["turnEndIdentity"] = identity
     return stamp(run, {"kind": "turn-end", "text": "", "turnState": state})

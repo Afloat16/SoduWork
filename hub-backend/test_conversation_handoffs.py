@@ -119,7 +119,7 @@ class HandoffTests(unittest.IsolatedAsyncioTestCase):
         caps = execution_capabilities.runtime_report(str(WORK), grants=[])
         self.runner = runner_hub._Runner(None, {"runnerId": "cloud", "host": "fixture-cloud", "version": "999.0.0",
             "workRoot": str(WORK / "workspace"), "agents": [{"key": "codex", "name": "Codex", "auth": "authed"}],
-            "skills": [], "caps": ["handoff1"], "capabilities": caps, "maxConcurrent": 4, "taskQueueCapacity": 100})
+            "skills": [], "caps": ["handoff1", "conversationContent1", "admit1", "turnFiles1", "executionSelection1", "outputSnapshot1"], "capabilities": caps, "maxConcurrent": 4, "taskQueueCapacity": 100})
         self.runner.org_id, self.runner.ready, self.runner.dispatch_mode = "org", True, "accepting"
         from app.automation_models import RunnerNode
         self.runner.owner_user_id = self.owner.id
@@ -207,7 +207,13 @@ class HandoffTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(field=field, value=value):
                 response = await self.prepare("rejected-" + str(len(str(value))), **{field: value})
                 self.assertIn(response.status_code, [400, 409], response.text)
-        with self.subTest("unknown abort fences late upload"):
+        with self.subTest("unknown abort does not reserve an identifier"):
+            unknown = await self.http.post("/api/v1/conversation-handoffs/late/abort")
+            self.assertEqual(unknown.status_code, 404, unknown.text)
+            self.assertEqual((await self.prepare("late")).json()["phase"], "prepared")
+            async with db.SessionLocal() as session:
+                draft = await session.get(ConversationHandoff, svc.identity(self.client.id, "late"))
+                archive_pointer = draft.options["archiveRef"]
             async with db.SessionLocal() as session:
                 before = set((await session.scalars(select(models.Task.id))).all())
             path = "/api/v1/conversation-handoffs/late"
@@ -218,7 +224,9 @@ class HandoffTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.json()["taskId"], "")
             async with db.SessionLocal() as session:
                 self.assertEqual(set((await session.scalars(select(models.Task.id))).all()), before)
-        with self.subTest("abort wins an already in-flight prepare"):
+            status = await self.runner.call("content.status", archive_pointer)
+            self.assertFalse(status["data"]["durable"])
+        with self.subTest("only a durable upload can be cancelled"):
             entered, release = asyncio.Event(), asyncio.Event()
             actual_destination = svc.destination
             async def pause_destination(*args, **kwargs):
@@ -228,18 +236,27 @@ class HandoffTests(unittest.IsolatedAsyncioTestCase):
                 return result
             with patch.object(svc, "destination", pause_destination):
                 inflight = asyncio.create_task(self.prepare("abort-race"))
-                await asyncio.wait_for(entered.wait(), 5)
-                aborted = await self.http.post("/api/v1/conversation-handoffs/abort-race/abort")
-                self.assertEqual(aborted.json()["phase"], "aborted", aborted.text)
-                release.set()
-                late_response = await inflight
-                self.assertEqual(late_response.json()["phase"], "aborted", late_response.text)
+                try:
+                    await asyncio.wait_for(entered.wait(), 5)
+                    unknown = await self.http.post("/api/v1/conversation-handoffs/abort-race/abort")
+                    self.assertEqual(unknown.status_code, 404, unknown.text)
+                finally:
+                    release.set()
+                self.assertEqual((await inflight).json()["phase"], "prepared")
+            aborted = await self.http.post("/api/v1/conversation-handoffs/abort-race/abort")
+            self.assertEqual(aborted.json()["phase"], "aborted", aborted.text)
         prepared = await self.prepare("transfer-1")
         self.assertEqual(prepared.status_code, 200, prepared.text)
         receipt = prepared.json()
         self.assertEqual(receipt["phase"], "prepared", receipt)
         task_id = receipt["taskId"]
         self.assertNotIn("job.dispatch", self.peer.calls)
+        async with db.SessionLocal() as session:
+            row = await session.get(ConversationHandoff, svc.identity(self.client.id, "transfer-1"))
+            self.assertTrue(row.options["archiveRef"])
+            self.assertFalse(row.storage_key)
+            self.assertIsNone(await session.scalar(select(models.Attachment.id).where(
+                models.Attachment.task_id == task_id, models.Attachment.role == "handoff")))
         repeated = await self.prepare("transfer-1")
         self.assertEqual(repeated.status_code, 200, repeated.text)
         self.assertEqual(repeated.json()["taskId"], task_id)
@@ -294,8 +311,12 @@ class HandoffTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(long_text, rows[-1]["prompt"])
         # Explicit refusal is distinct from unknown acknowledgement: the desktop
         # can correct the input with a new id without creating a permanent fence.
-        from app.services import ai_exec
-        with patch.object(ai_exec, "say_sync", return_value={"ok": False, "error": "configuration unavailable"}):
+        original_call = self.runner.call
+        async def refuse_comment(op, data, timeout=60):
+            if op == "job.comment":
+                return {"ok": False, "error": "configuration unavailable"}
+            return await original_call(op, data, timeout)
+        with patch.object(self.runner, "call", refuse_comment):
             refused = await self.http.post(f"/api/v1/tasks/{task_id}/ai-say",
                 json={"text": "Not launched", "messageId": "known-refusal"})
         self.assertEqual(refused.status_code, 200, refused.text)
@@ -340,16 +361,18 @@ class HandoffTests(unittest.IsolatedAsyncioTestCase):
         # temporarily stale; durable owner authorization is the boundary.
         self.runner.caps = []
         self.assertEqual((await self.prepare("old-runner")).status_code, 409)
-        self.runner.caps = ["handoff1"]
+        self.runner.caps = ["handoff1", "conversationContent1", "admit1", "turnFiles1", "executionSelection1", "outputSnapshot1"]
         self.runner.org_id = "other-org"
         self.assertEqual((await self.prepare("foreign-org")).status_code, 200)
         self.runner.org_id = "org"
         # Partial/unknown follow-up ACKs remain fenced across HTTP retries.
         before = self.peer.calls.count("job.comment")
-        def lose_message(runner, op, data, timeout=60):
-            result = original(runner, op, data, timeout)
-            return {"ok": False, "uncertain": True, "error": "fixture lost comment ACK"} if op == "job.comment" else result
-        with patch.object(runner_hub, "call_sync", lose_message):
+        async def lose_message(op, data, timeout=60):
+            result = await original_call(op, data, timeout)
+            if op == "job.comment":
+                raise TimeoutError("fixture lost comment ACK")
+            return result
+        with patch.object(self.runner, "call", lose_message):
             uncertain = await self.http.post(f"/api/v1/tasks/{task_id}/ai-say", json={"text": "Second followup", "messageId": "lost-message"})
         self.assertTrue(uncertain.json()["pending"], uncertain.text)
         again = await self.http.post(f"/api/v1/tasks/{task_id}/ai-say", json={"text": "Second followup", "messageId": "lost-message"})
@@ -462,7 +485,7 @@ class HandoffTests(unittest.IsolatedAsyncioTestCase):
                           "survivesDeviceDisconnect": True, "runnerRestart": True, "longFollowup": len(long_text),
                           "uncertainDispatchRecovered": True, "uncertainMessageNotReplayed": True,
                           "agents": list(AGENTS), "historyCharacters": len(long_history),
-                          "inflightAbortFenced": True, "concurrentCommit": True,
+                          "preparedAbortFenced": True, "concurrentCommit": True,
                           "queuedCrashRecovered": True, "liveCrashNoDuplicate": True,
                           "ambiguousStartFenced": True}))
 

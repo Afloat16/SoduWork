@@ -30,12 +30,16 @@ from fastapi import FastAPI, Header
 from sqlalchemy import delete, event, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.db import Base, get_session
+from app.auth import hash_password
 from app.deps import current_user
 from app.models import AppSetting, AuditLog, User
 from app.mail_models import MailOutbox
 from app.account_models import EmailChallenge, EmailRateLimit
 from app.api import admin_mail
 from app.services import account_mail as mail
+
+ADMIN_PASSWORD = "fixture-administrator-password"
+ADMIN_HASH = hash_password(ADMIN_PASSWORD)
 
 
 class SMTPHandler(socketserver.StreamRequestHandler):
@@ -98,8 +102,11 @@ class AccountMailTests(unittest.IsolatedAsyncioTestCase):
         self.engine = create_async_engine("sqlite+aiosqlite:///" + (Path(self.tmp.name) / "test.db").as_posix())
         async with self.engine.begin() as connection:
             await connection.run_sync(lambda conn: Base.metadata.create_all(conn, tables=[
-                AppSetting.__table__, AuditLog.__table__, MailOutbox.__table__, EmailChallenge.__table__, EmailRateLimit.__table__]))
+                User.__table__, AppSetting.__table__, AuditLog.__table__, MailOutbox.__table__, EmailChallenge.__table__, EmailRateLimit.__table__]))
         self.factory = async_sessionmaker(self.engine, expire_on_commit=False)
+        async with self.factory() as session:
+            session.add(User(id="fixture-admin", username="fixture-admin", password_hash=ADMIN_HASH, is_super=True))
+            await session.commit()
         self.config = dict(mail.DEFAULTS, enabled=True, username="sender@126.com",
                            senderAddress="sender@126.com", password="fake-smtp-authorization-code")
         self.app = FastAPI(); self.app.include_router(admin_mail.router)
@@ -107,8 +114,9 @@ class AccountMailTests(unittest.IsolatedAsyncioTestCase):
             async with self.factory() as session:
                 yield session
         async def user_dep(x_test_admin: str = Header(default="")):
-            return SimpleNamespace(id="fixture-admin", is_super=x_test_admin == "yes",
-                                   is_active=True, _perms={"identity.manage"} if x_test_admin == "yes" else set(), org_id=None, display_name="fixture")
+            return SimpleNamespace(id="fixture-admin", is_super=x_test_admin == "yes", password_hash=ADMIN_HASH, auth_version=1,
+                                   is_active=True, _perms={"identity.manage"} if x_test_admin in {"yes", "department"} else set(),
+                                   org_id=None, display_name="fixture")
         self.app.dependency_overrides[get_session] = session_dep
         self.app.dependency_overrides[current_user] = user_dep
         self.http = httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), base_url="http://test")
@@ -388,14 +396,109 @@ class AccountMailTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_admin_save_and_test_returns_queued_not_delivery_success(self):
         headers = {"X-Test-Admin": "yes"}
-        response = await self.http.put("/api/v1/admin/mail-settings", headers=headers, json=self.config)
+        response = await self.http.put("/api/v1/admin/mail-settings", headers=headers,
+                                       json={**self.config, "currentPassword": ADMIN_PASSWORD})
         self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["securityAlert"], {"status": "unconfigured"})
         self.assertNotIn(self.config["password"], response.text)
         response = await self.http.post("/api/v1/admin/mail-settings/test", headers=headers, json={"recipient": "user@example.com"})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertTrue(response.json()["queued"]); self.assertEqual(response.json()["delivery"]["state"], "queued")
         response = await self.http.get("/api/v1/admin/mail-deliveries", headers=headers)
         self.assertNotIn("user@example.com", response.text)
+
+    async def test_route_confirmation_and_failed_attempt_budget(self):
+        url = "/api/v1/admin/mail-settings"
+        headers = {"X-Test-Admin": "yes"}
+        scoped = await self.http.put(url, headers={"X-Test-Admin": "department"}, json=self.config)
+        self.assertEqual(scoped.status_code, 403)
+        self.assertIsInstance(scoped.json()["detail"], str)
+        with patch.object(admin_mail.notify, "alert_status", AsyncMock()) as alert:
+            missing = await self.http.put(url, headers=headers, json=self.config)
+            self.assertEqual(missing.status_code, 403)
+            self.assertEqual(missing.json()["detail"]["code"], "MAIL_REAUTH_REQUIRED")
+            for _ in range(10):
+                wrong = await self.http.put(url, headers=headers, json={**self.config, "currentPassword": self.config["password"]})
+                self.assertEqual(wrong.status_code, 403)
+                self.assertEqual(wrong.json()["detail"]["code"], "MAIL_REAUTH_FAILED")
+            limited = await self.http.put(url, headers=headers, json={**self.config, "currentPassword": ADMIN_PASSWORD})
+            self.assertEqual(limited.status_code, 429)
+            self.assertGreater(int(limited.headers["retry-after"]), 0)
+            alert.assert_not_awaited()
+        async with self.factory() as session:
+            self.assertIsNone(await session.get(AppSetting, mail.SETTING_KEY))
+            actions = list(await session.scalars(select(AuditLog.action)))
+            self.assertEqual(actions, ["mail.settings.reauth_failed"] * 10)
+
+    async def test_route_changes_are_normalized_serialized_and_notified_after_commit(self):
+        url, headers = "/api/v1/admin/mail-settings", {"X-Test-Admin": "yes"}
+        body = {**self.config, "host": "smtp.example.test", "currentPassword": ADMIN_PASSWORD}
+
+        async def acknowledged(_session, message):
+            async with self.factory() as independent:
+                current = await mail.public_settings(independent)
+                self.assertEqual(current["host"], body["host"])
+                self.assertEqual(current["senderAddress"], body["senderAddress"])
+                changes = [r for r in (await independent.scalars(select(AuditLog))).all() if "securityAlert" in r.detail]
+                self.assertEqual(len(changes), 1)
+                self.assertEqual(changes[0].detail["securityAlert"], "pending")
+                self.assertEqual(changes[0].detail["changedFields"], ["host", "senderAddress"])
+            for safe in ("fixture-admin", "UTC", "host", "senderAddress"):
+                self.assertIn(safe, message)
+            for private in (body["host"], body["senderAddress"], ADMIN_PASSWORD, self.config["password"]):
+                self.assertNotIn(private, message)
+            return "sent"
+
+        with patch.object(admin_mail.notify, "alert_status", AsyncMock(side_effect=acknowledged)) as alert:
+            responses = await asyncio.gather(*(self.http.put(url, headers=headers, json=body) for _ in range(2)))
+            self.assertEqual([response.status_code for response in responses], [200, 200])
+            self.assertEqual([r.json()["securityAlert"] for r in responses if "securityAlert" in r.json()], [{"status": "sent"}])
+            same = await self.http.put(url, headers=headers, json={"host": "  SMTP.EXAMPLE.TEST ", "senderAddress": body["senderAddress"].upper(),
+                                                                    "senderName": "Updated name"})
+            self.assertEqual(same.status_code, 200, same.text)
+            self.assertNotIn("securityAlert", same.json())
+            alert.assert_awaited_once()
+        for patch_body in ({"host": "other.example.test"}, {"username": "another@example.test", "senderAddress": ""}):
+            denied = await self.http.put(url, headers=headers, json=patch_body)
+            self.assertEqual(denied.json()["detail"]["code"], "MAIL_REAUTH_REQUIRED")
+        with patch.object(admin_mail.notify, "alert_status", AsyncMock(return_value="failed")) as alert:
+            changed = await self.http.put(url, headers=headers, json={"senderAddress": "other@example.test", "currentPassword": ADMIN_PASSWORD})
+            self.assertEqual(changed.status_code, 200)
+            self.assertEqual(changed.json()["securityAlert"], {"status": "failed"})
+            retry = await self.http.put(url, headers=headers, json={"senderAddress": "other@example.test"})
+            self.assertEqual(retry.status_code, 200)
+            alert.assert_awaited_once()
+        async with self.factory() as session:
+            details = list(await session.scalars(select(AuditLog.detail)))
+            self.assertCountEqual([d["securityAlert"] for d in details if "securityAlert" in d], ["sent", "failed"])
+            serialized = json.dumps(details) + (await session.get(AppSetting, mail.SETTING_KEY)).value
+            for secret in (ADMIN_PASSWORD, self.config["password"], "currentPassword"):
+                self.assertNotIn(secret, serialized)
+
+    async def test_required_audit_failure_rolls_back_edit_before_notification(self):
+        await self.configure()
+        with patch.object(admin_mail.audit, "add", side_effect=RuntimeError("audit unavailable")), \
+             patch.object(admin_mail.notify, "alert_status", AsyncMock()) as alert:
+            with self.assertRaisesRegex(RuntimeError, "audit unavailable"):
+                await self.http.put("/api/v1/admin/mail-settings", headers={"X-Test-Admin": "yes"},
+                                    json={"host": "replacement.example.test", "currentPassword": ADMIN_PASSWORD})
+            alert.assert_not_awaited()
+        async with self.factory() as session:
+            self.assertEqual((await mail.public_settings(session))["host"], self.config["host"])
+            self.assertIsNone(await session.scalar(select(AuditLog.id)))
+
+    async def test_stale_authenticated_admin_cannot_confirm_after_password_rotation(self):
+        async with self.factory() as session:
+            admin = await session.get(User, "fixture-admin")
+            admin.password_hash = hash_password("replacement-admin-password")
+            await session.commit()
+        with patch.object(admin_mail.notify, "alert_status", AsyncMock()) as alert:
+            response = await self.http.put("/api/v1/admin/mail-settings", headers={"X-Test-Admin": "yes"},
+                                           json={**self.config, "currentPassword": ADMIN_PASSWORD})
+            self.assertEqual(response.status_code, 401)
+            alert.assert_not_awaited()
+        async with self.factory() as session:
+            self.assertIsNone(await session.get(AppSetting, mail.SETTING_KEY))
 
 
 if __name__ == "__main__":

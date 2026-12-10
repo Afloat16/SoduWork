@@ -178,6 +178,9 @@ class OpenKeepaliveTests(unittest.IsolatedAsyncioTestCase):
         error.retry_after = 2
         response = ai_proxy._proxy_error(error)
         payload = json.loads(response.body)["error"]
+        self.assertIn("HTTP 429", payload["message"])
+        frame = ai_proxy._in_stream_error_frame(error)
+        self.assertEqual(json.loads(frame.strip().removeprefix(b"data: "))["error"], payload)
         self.assertEqual(payload["code"], 429)
         self.assertEqual(payload["retry_after_ms"], 2000)
         self.assertEqual(response.headers["retry-after"], "2")

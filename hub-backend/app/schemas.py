@@ -513,6 +513,18 @@ def attachment_role(a) -> str:
     return role
 
 
+def conversation_output_receipt(attachment) -> dict:
+    """Display index for one confirmed output; download capabilities are issued separately."""
+    meta = attachment.evidence_meta or {}
+    return {
+        "id": attachment.id, "taskId": attachment.task_id, "role": attachment.role,
+        "filename": attachment.filename, "size": attachment.size, "createdAt": _ms(attachment.created_at),
+        "sourceRef": attachment.source_ref, "category": meta.get("category"),
+        "evidenceMeta": {key: meta[key] for key in (
+            "identifier", "submissionId", "conversationId", "round", "category", "sha256") if key in meta},
+    }
+
+
 def attachment_to_api(a) -> dict[str, Any]:
     from .services import delivery_manifest, resource_access
 
@@ -521,6 +533,8 @@ def attachment_to_api(a) -> dict[str, Any]:
     by_agent = str(uploaded).startswith("agent:")
     role = attachment_role(a)
     evidence_meta = getattr(a, "evidence_meta", None) or {}
+    if "outputContent" in evidence_meta:
+        evidence_meta = {key: value for key, value in evidence_meta.items() if key != "outputContent"}
     explicit_category = str(evidence_meta.get("category") or "").strip().lower()
     if delivery_manifest.is_capture_path(a.filename):
         category = "evidence"

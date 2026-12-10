@@ -99,6 +99,8 @@ function create({ app, session = require('./agent-runtime/process-session'), tim
       await checkOwner(); ensureActive();
       entry.opening = session.open({ app, identity, cwd: dir, ref, ephemeral: true,
         modelName: modelId, skillDirs, capabilityIds: requested, accessPolicy,
+        workflowOutputFiles: (node.outputs || []).filter(item => item.required !== false && item.kind === 'file')
+          .map(item => item.path),
         readOnly: accessPolicy?.mode === 'readonly', noExtensions: true,
         resolvePlugins: async () => {
           await checkOwner(); ensureActive();

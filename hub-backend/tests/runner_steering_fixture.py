@@ -92,6 +92,10 @@ async def run():
         return (await machine._job({"op": "job.session", "ref": ref, "limit": 1000}))["data"]
 
     try:
+        if "--drawings" in sys.argv:
+            from runner_drawing_checks import exercise
+            await exercise(machine, agent, workspace, until, refs)
+            return
         if "--dialogue" in sys.argv:
             from runner_dialogue_checks import exercise
             await exercise(machine, agent, workspace, until, refs)

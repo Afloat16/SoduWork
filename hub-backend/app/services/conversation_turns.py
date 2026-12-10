@@ -15,6 +15,11 @@ from .task_access import publish_owner
 
 ACTIVE = {"queued", "running", "waiting"}
 SUBMISSION_MODES = {"manual", "auto"}
+CAPTURE_REASONS = {
+    "capture_pending": "执行已结束，正在收集交付文件；如收集中断，请检查工作区和交付清单后重新交付。",
+    "capture_failed": "交付文件收集失败，尚未提交验收；请检查工作区文件和交付清单，修复后重新交付。",
+    "sync_pending": "交付文件等待同步，请在执行电脑查看详情。",
+}
 
 MAX_DELIVERY_FILES = 60
 
@@ -105,12 +110,12 @@ def ensure_available(task, claimed=None, executor=None):
     current = (task.work_routing or {}).get("conversationTurn") or {}
     # Only the head turn may enter its configured executor. Task ownership and
     # workflow/Runner authorization are still checked by the original APIs.
-    if (isinstance(claimed, dict) and current.get("state") == "running"
-            and current.get("executor") in {"workflow", "dispatch"}
-            and (executor is None or current.get("executor") == executor)
-            and claimed.get("turnId") == current.get("turnId")
-            and claimed.get("conversationId") == current.get("conversationId")):
+    from .dispatch_instructions import confirmed_turn
+    expected_executor = executor or current.get("executor")
+    if expected_executor in {"workflow", "dispatch"} and confirmed_turn(task, claimed, expected_executor):
         return
+    if claimed is not None and current:
+        raise ValueError("需求执行轮次已变化，请从原会话刷新后重试")
     if current.get("state") in ACTIVE:
         raise ValueError("需求已在会话中执行或排队，请先在原会话中处理")
 
@@ -152,9 +157,9 @@ def _delivery_hint(reason: str, files: list[str]) -> str:
 
 
 async def deliver_artifacts(session, task, *, conversation_id: str, turn_id: str,
-                            provider: str = "", files: list,
+                            provider: str = "", files: list, submission_id: str = "",
                             categories: dict | None = None, declared_paths: set[str] | None = None,
-                            replacements: dict[str, list[str]] | None = None,
+                            output_index: list | None = None, replacements: dict[str, list[str]] | None = None,
                             outcome: str = "completed") -> dict:
     """Ingest conversation-turn outputs through shared classification, validation, versioning, and
     review. Only completed turns create candidates; incomplete turns retain evidence without
@@ -168,7 +173,8 @@ async def deliver_artifacts(session, task, *, conversation_id: str, turn_id: str
         return await _ingest_artifacts(
             session, task, conversation_id=conversation_id, turn_id=turn_id, provider=provider,
             files=files, categories=categories, declared_paths=declared_paths,
-            replacements=replacements, outcome=outcome, written=written)
+            replacements=replacements, outcome=outcome, written=written,
+            submission_id=submission_id, output_index=output_index)
     except BaseException:
         if written:
             try:
@@ -181,13 +187,15 @@ async def deliver_artifacts(session, task, *, conversation_id: str, turn_id: str
 
 
 async def _ingest_artifacts(session, task, *, conversation_id, turn_id, provider, files,
-                            categories, declared_paths, replacements, outcome, written):
-    from datetime import datetime, timezone
+                            categories, declared_paths, replacements, outcome, written, submission_id, output_index):
+
     import uuid as _uuid
+    from datetime import datetime, timezone
 
     from sqlalchemy import select
+
     from ..models import Attachment, TaskEvent
-    from . import delivery_manifest, storage
+    from . import delivery_manifest, storage, turn_correlation
     from .ai_exec import EV_ARTIFACTS
 
     if not files:
@@ -199,10 +207,14 @@ async def _ingest_artifacts(session, task, *, conversation_id, turn_id, provider
     if (current.get("turnId") != turn_id or
             current.get("conversationId") != conversation_id):
         raise HTTPException(409, "需求执行标识已变化，请刷新会话后重试")
+    anchor = turn_correlation.submission_fields(submission_id) if submission_id != turn_id else {}
+    if submission_id and submission_id != turn_id and not anchor:
+        raise HTTPException(422, "交付的会话消息编号无效")
     if current.get("state") not in {"running", "waiting"}:
         raise HTTPException(409, "这项需求的当前轮次已经结束，产出不重复收取")
     if len(files) > MAX_DELIVERY_FILES:
         raise HTTPException(413, f"产出超过 {MAX_DELIVERY_FILES} 个文件，请合并后重新交付")
+    await _restore_rework_obligation(session, task, routing, current)
 
     # Skip files already received for this turn when the client retries after a lost completion response.
     # Increment the conversation's receipt round so rework files become new versions.
@@ -229,6 +241,14 @@ async def _ingest_artifacts(session, task, *, conversation_id, turn_id, provider
         if outcome == "completed" and incomplete:
             continue
         received.update(str(x) for x in (detail.get("files") or []) if x)
+    if output_index is not None and received:
+        # Only idempotent/recovered uploads need a lookup. A normal upload
+        # reuses the ORM rows already inserted by this transaction.
+        previous = (await session.scalars(select(Attachment).where(
+            Attachment.task_id == task.id, Attachment.role == "output", Attachment.source_ref == ref,
+            Attachment.evidence_meta["identifier"].as_string() == turn_id
+        ))).all()
+        output_index.extend(previous)
     for event in receipts:
         if str((event.detail or {}).get("ref") or "") != ref:
             continue
@@ -237,7 +257,6 @@ async def _ingest_artifacts(session, task, *, conversation_id, turn_id, provider
         except (TypeError, ValueError):
             pass
 
-    from . import delivery_manifest
     who = "agent:" + (provider or "conversation")
     got: list[str] = []
     valid: set[str] = set()
@@ -296,18 +315,19 @@ async def _ingest_artifacts(session, task, *, conversation_id, turn_id, provider
         # The store may write the object before reporting an I/O error.
         written.append((key, storage.backend_name()))
         backend = storage.put(key, data, ctype)
-        session.add(Attachment(
+        attachment = Attachment(
             task_id=task.id, filename=fn, content_type=ctype, size=len(data),
             storage_key=key, backend=backend, uploaded_by=who,
             role=role, source_ref=ref,
             evidence_meta={"provider": provider or "conversation",
                            "sha256": hashlib.sha256(data).hexdigest(),
                            "identifier": turn_id, "round": round_no,
-                           "conversationId": conversation_id,
-                           "category": category, "verification": verification,
-                           **({"requestedOutput": True} if declared_paths and fn in declared_paths else {}),
-                           **({"replaces": replacements[fn]} if replacements and replacements.get(fn) else {})},
-            created_at=datetime.now(timezone.utc)))
+                           "conversationId": conversation_id, **anchor,
+                           "category": category, "verification": verification},
+            created_at=datetime.now(timezone.utc))
+        session.add(attachment)
+        if output_index is not None and role == "output":
+            output_index.append(attachment)
         got.append(fn)
         received.add(fn)
         del data
@@ -337,20 +357,21 @@ async def _ingest_artifacts(session, task, *, conversation_id, turn_id, provider
                 "deferred": True, "invalid": invalid[-100:],
                 "submissionMode": submission_mode,
                 "pendingSubmission": submission_mode == "manual"}
+    if not primary and (routing.get("executionSubmissionChoice") == "infer" or current.get("requiresReworkFiles")):
+        reason = "本轮没有校验通过的正式交付文件，请检查交付文件或清单后重新提交"
+        if invalid:
+            reason = str(invalid[0].get("reason") or reason)[:500]
+        _delivery_issue(task, "invalid_delivery", reason)
+        task_events.record(session, task.id, "artifact.delivery_rejected",
+                           {"ref": ref, "identifier": turn_id, "files": sorted(got), "reason": reason}, actor=who)
+        await session.commit()
+        from . import task_access
+        from . import tasks as tasks_svc
+        await task_access.publish_task(session, task, "task.updated", await tasks_svc.task_to_api_live(session, task))
+        return {"ok": True, "files": got, "round": round_no, "invalid": invalid[-100:],
+                "submissionMode": submission_mode, "pendingSubmission": False,
+                "deliveryBlocked": True, "reason": reason}
     if routing.get("executionSubmissionChoice") == "infer":
-        if not primary:
-            reason = "本轮没有校验通过的正式交付文件，请检查交付文件或清单后重新提交"
-            if invalid:
-                reason = str(invalid[0].get("reason") or reason)[:500]
-            _delivery_issue(task, "invalid_delivery", reason)
-            task_events.record(session, task.id, "artifact.delivery_rejected",
-                               {"ref": ref, "identifier": turn_id, "files": sorted(got), "reason": reason}, actor=who)
-            await session.commit()
-            from . import task_access, tasks as tasks_svc
-            await task_access.publish_task(session, task, "task.updated", await tasks_svc.task_to_api_live(session, task))
-            return {"ok": True, "files": got, "round": round_no, "invalid": invalid[-100:],
-                    "submissionMode": submission_mode, "pendingSubmission": False,
-                    "deliveryBlocked": True, "reason": reason}
         # Resolve the new client's default only after validating current-turn
         # primary output. Unknown historical manual choices remain untouched.
         submission_mode = "auto"
@@ -474,6 +495,42 @@ async def _cancel_turn_review(session, task, *, ref: str, turn_id: str, actor: s
                 pass
 
 
+async def _revises_files(session, task, request_id):
+    """Bind the obligation to the rejected version, independently of the chat prompt."""
+    from ..automation_models import ApprovalRequest, ArtifactVersion
+    from .delivery_truth import artifact_manifest
+    request = await session.get(ApprovalRequest, request_id)
+    if not request or request.task_id != task.id or request.status != "rejected" or not request.artifact_version_id:
+        return False
+    version = await session.get(ArtifactVersion, request.artifact_version_id)
+    if not version or version.task_id != task.id or version.kind != "files":
+        return False
+    manifest = artifact_manifest(version)
+    return bool(manifest.get("primary") and not manifest.get("url"))
+
+
+async def _received_rework_file(session, task_id, conversation_id, turn_id):
+    from sqlalchemy import select
+
+    from ..models import Attachment
+    return (await session.scalar(select(Attachment.id).where(
+        Attachment.task_id == task_id, Attachment.role == "output",
+        Attachment.source_ref == "conversation:" + conversation_id,
+        Attachment.evidence_meta["identifier"].as_string() == turn_id,
+        Attachment.evidence_meta["category"].as_string() == "primary",
+    ).limit(1))) is not None
+
+
+async def _restore_rework_obligation(session, task, routing, current):
+    # An in-flight native receipt can predate the file requirement field.
+    # Recover it only from the rejected version already bound to that receipt.
+    if (current.get("executor") == "native" and current.get("reworkRequestId") and
+            "requiresReworkFiles" not in current and current.get("state") in ACTIVE):
+        current["requiresReworkFiles"] = await _revises_files(session, task, current["reworkRequestId"])
+        routing["conversationTurn"] = current
+        task.work_routing = routing
+
+
 async def apply(session, task, body, actor=""):
     model_source = receipt_model_source(task, body)
     action = str(body.get("action") or "prepare")
@@ -495,8 +552,34 @@ async def apply(session, task, body, actor=""):
     continuation_ref = str(body.get("continuationRef") or "")
     if executor not in {"native", "workflow", "dispatch"}:
         raise HTTPException(422, "不支持的需求执行方式")
+    if same:
+        await _restore_rework_obligation(session, task, routing, current)
     native_choice = body.get("executionChoice") == "native"
     if action == "prepare":
+        expected_rework = body.get("expectedReworkRequestId")
+        rework_context = {}
+        if expected_rework is not None:
+            if not isinstance(expected_rework, str) or not expected_rework:
+                raise HTTPException(409, "返修轮次已变化，请从当前需求重新选择继续修正")
+            pending = routing.get("reworkPending") or {}
+            same_rework = (same and current.get("reworkRequestId") == expected_rework
+                           and (not pending or pending.get("requestId") == expected_rework))
+            # A retry can inherit the review round consumed by its own failed turn.
+            retry = (not pending and current.get("state") in {"failed", "cancelled"}
+                     and current.get("turnId") == body.get("retryOfTurnId")
+                     and current.get("conversationId") == conversation_id
+                     and current.get("reworkRequestId") == expected_rework)
+            if not pending and not same and not retry:
+                # Older native rejections can have verified approval and file
+                # lineage without a stored marker. Use the same authority as
+                # the requirement page while its task row is still locked.
+                from .tasks import task_to_api_live
+                projected = await task_to_api_live(session, task)
+                pending = (projected.get("workRouting") or {}).get("reworkPending") or {}
+            valid_round = same_rework if same else retry or pending.get("requestId") == expected_rework
+            if not valid_round:
+                raise HTTPException(409, "返修轮次已变化，请从当前需求重新选择继续修正")
+            rework_context = (current.get("reworkContext") or {}) if retry else pending
         choice = routing.get("executionSubmissionChoice") if executor == "native" else None
         requested_choice = body.get("submissionChoice")
         if requested_choice is not None:
@@ -535,6 +618,17 @@ async def apply(session, task, body, actor=""):
                 routing["executionSubmissionMode"] = submission_mode
             task.work_routing = routing
             return current
+        expected_rework = body.get("expectedReworkRequestId")
+        if expected_rework is not None:
+            pending = routing.get("reworkPending") or {}
+            # A model retry can inherit the round consumed by its own failed turn.
+            retry = (not pending and current.get("state") in {"failed", "cancelled"}
+                     and current.get("turnId") == body.get("retryOfTurnId")
+                     and current.get("conversationId") == conversation_id
+                     and current.get("reworkRequestId") == expected_rework)
+            if not isinstance(expected_rework, str) or not expected_rework or (
+                    pending.get("requestId") != expected_rework and not retry):
+                raise HTTPException(409, "返修轮次已变化，请从当前需求重新选择继续修正")
         if native_choice and (executor != "native" or task.status != "todo" or
                               current.get("state") == "completed"):
             raise HTTPException(409, "仅待开始且没有交付结果的需求可以重新选择执行方式")
@@ -591,6 +685,15 @@ async def apply(session, task, body, actor=""):
         else:
             routing.pop("executionSubmissionChoice", None)
         current = {"turnId": turn_id, "conversationId": conversation_id, "state": "queued", "executor": executor}
+        if expected_rework:
+            current["reworkRequestId"] = expected_rework
+            if rework_context.get("feedback"):
+                current["reworkContext"] = {"feedback": str(rework_context["feedback"])[:1000],
+                                            "actor": str(rework_context.get("actor") or "")[:160]}
+        rework_id = expected_rework or (routing.get("reworkPending") or {}).get("requestId")
+        if executor == "native" and rework_id:
+            current["reworkRequestId"] = rework_id
+            current["requiresReworkFiles"] = await _revises_files(session, task, rework_id)
         if choice == "infer":
             current["initialSubmissionMode"] = submission_mode
         if model_source == "device":
@@ -623,18 +726,28 @@ async def apply(session, task, body, actor=""):
                 task_events.record(session, task.id, "execution.started", {
                     "conversationId": conversation_id, "turnId": turn_id, "source": "native"}, actor)
             return current
+        issue = body.get("deliveryIssue")
+        if action == "complete" and current.get("requiresReworkFiles") and issue is None:
+            previous_code = current.get("deliveryIssue", {}).get("code")
+            if current.get("state") == "failed" and previous_code == "capture_failed":
+                return current
+            if (current.get("state") in {"running", "waiting"} and
+                    previous_code not in {"invalid_delivery", "review_unassigned"} and
+                    not await _received_rework_file(session, task.id, conversation_id, turn_id)):
+                # Older clients may send completion after collecting an empty inventory.
+                action = "fail"
+                issue = {"code": "capture_failed", "reason": CAPTURE_REASONS["capture_failed"]}
         state = {"start": "running", "complete": "completed", "fail": "failed",
                  "wait": "waiting", "cancel": "cancelled"}.get(action)
         if not state:
             raise HTTPException(422, "不支持的会话需求操作")
-        issue = body.get("deliveryIssue")
         if issue is not None:
             if (action not in {"wait", "fail"} or executor != "native"
                     or not isinstance(issue, dict)
-                    or issue.get("code") not in {"capture_pending", "capture_failed", "sync_pending"}
+                    or issue.get("code") not in CAPTURE_REASONS
                     or not isinstance(issue.get("reason"), str) or not issue["reason"].strip()):
                 raise HTTPException(422, "交付状态说明无效")
-            issue = {"code": issue["code"], "reason": issue["reason"][:500]}
+            issue = {"code": issue["code"], "reason": CAPTURE_REASONS[issue["code"]]}
         same_state = current.get("state") == state
         if same_state and (issue is None or issue == current.get("deliveryIssue")):
             return current
@@ -661,5 +774,6 @@ async def apply(session, task, body, actor=""):
             current.pop("deliveryIssue", None)
     routing["conversationTurn"] = current
     task.work_routing = routing
-    task_events.record(session, task.id, "conversation.turn", current, actor)
+    event = {key: value for key, value in current.items() if key != "reworkContext"}
+    task_events.record(session, task.id, "conversation.turn", event, actor)
     return current

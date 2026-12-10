@@ -11,6 +11,23 @@ async function tempDir() {
   return fs.mkdtemp(path.join(os.tmpdir(), 'soduwork-change-journal-'));
 }
 
+test('workspace receipts accept both native path spellings and reject links and foreign roots', async t => {
+  const root = await fs.realpath(await tempDir());
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const long = path.join(root, 'Conversation Workspace'), short = path.join(root, 'ALTXYZ~9');
+  const other = path.join(root, 'other'), linked = path.join(root, 'junction');
+  await Promise.all([long, short, other].map(directory => fs.mkdir(directory)));
+  await fs.symlink(long, linked, process.platform === 'win32' ? 'junction' : 'dir');
+
+  // Model a Windows 8.3 spelling without requiring the test volume to enable short names.
+  const { realpathSync } = require('node:fs'), native = realpathSync.native;
+  t.mock.method(realpathSync, 'native', value => native(value === short ? long : value));
+  for (const [left, right, expected] of [[short, long, true], [short, other, false], [linked, long, false]]) {
+    assert.equal(journal.matchesRoot(left, right), expected);
+    assert.equal(journal.matchesRoot(right, left), expected);
+  }
+});
+
 test('compare reports created, modified and deleted files with bounded content', async () => {
   const cwd = await tempDir();
   await fs.writeFile(path.join(cwd, 'changed.md'), 'before\n', 'utf8');

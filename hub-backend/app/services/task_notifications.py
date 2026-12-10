@@ -10,14 +10,20 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import and_, delete, exists, or_, select, update
+from sqlalchemy.dialects.postgresql import insert as postgres_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import aliased
 
 from .. import models
 from ..db import SessionLocal
+from ..task_notification_models import RunnerNotificationOutbox
 
 log = logging.getLogger("uvicorn.error")
 LEASE_SECONDS = 120
 DELIVERY_SECONDS = 60
+_EXECUTION_EVENT = "execution.updated"
+_EXECUTION_TASK_EVENT = "execution.task.updated"
+_EXECUTION_EVENTS = (_EXECUTION_EVENT, _EXECUTION_TASK_EVENT)
 
 
 def enqueue(session, task, event_type, **metadata):
@@ -39,32 +45,50 @@ def enqueue(session, task, event_type, **metadata):
     return job
 
 
-def _due(now):
-    row = models.TaskNotificationOutbox
+async def enqueue_execution(session, execution, sequence, *, task_changed):
+    """Keep at most one pending job of each kind per execution.
+
+    Replacing a pending sequence leaves its lease in place. A worker that
+    finishes an older sequence releases the lease without deleting newer work.
+    """
+    row = RunnerNotificationOutbox
+    insert = postgres_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
+    kinds = _EXECUTION_EVENTS if task_changed else (_EXECUTION_EVENT,)
+    for kind in kinds:
+        job_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"soduwork:runner:{kind}:{execution.id}"))
+        stmt = insert(row).values(id=job_id, task_id=execution.task_id, event_type=kind,
+                                  execution_id=execution.id, sequence=sequence)
+        await session.execute(stmt.on_conflict_do_update(index_elements=[row.id], set_={"sequence": sequence}))
+
+
+def _due(row, now):
     return (row.available_at <= now,
             or_(row.lease_until.is_(None), row.lease_until < now))
 
 
-async def claim(sessions=SessionLocal):
+async def claim(sessions=SessionLocal, *, execution=False):
     """CAS also protects against overlap during cluster leader failover."""
-    row = models.TaskNotificationOutbox
+    row = RunnerNotificationOutbox if execution else models.TaskNotificationOutbox
     now = datetime.now(timezone.utc)
     earlier = aliased(row)
     first_for_task = ~exists(select(earlier.id).where(earlier.task_id == row.task_id,
         or_(earlier.created_at < row.created_at,
             and_(earlier.created_at == row.created_at, earlier.id < row.id))))
+    due = _due(row, now)
     async with sessions() as session:
-        ids = list(await session.scalars(select(row.id).where(*_due(now), first_for_task)
-                    .order_by(row.created_at, row.id).limit(20)))
+        candidates = select(row.id).where(*due)
+        if not execution:
+            candidates = candidates.where(first_for_task)
+        ids = list(await session.scalars(candidates.order_by(row.created_at, row.id).limit(20)))
         for job_id in ids:
             token = str(uuid.uuid4())
-            result = await session.execute(update(row).where(row.id == job_id, *_due(now))
+            result = await session.execute(update(row).where(row.id == job_id, *due)
                 .values(lease_token=token, lease_until=now + timedelta(seconds=LEASE_SECONDS),
                         attempts=row.attempts + 1).execution_options(synchronize_session=False))
             if result.rowcount:
                 await session.commit()
                 job = await session.get(row, job_id)
-                metadata = dict(job.payload)
+                metadata = ({"execution_id": job.execution_id, "sequence": job.sequence} if execution else dict(job.payload))
                 if metadata.get("closed"):
                     # Existing queued jobs predate per-completion receipt IDs.
                     metadata.setdefault("closed_at", job.created_at.isoformat())
@@ -76,6 +100,9 @@ async def claim(sessions=SessionLocal):
 async def deliver(job, sessions=SessionLocal):
     from . import task_access, tasks
     job_id, _, tid, event_type, metadata, _ = job
+    if event_type in _EXECUTION_EVENTS:
+        await _deliver_execution(tid, event_type, metadata["execution_id"], sessions)
+        return
     async with sessions() as session:
         from . import org_memory
         for org_id in metadata.get("memory_orgs", []):
@@ -167,12 +194,35 @@ async def publish_reliably(device_id, event, *, user_id):
         await task_access.hub.publish(device_id, event, user_id=user_id)
 
 
-async def run_once(sessions=SessionLocal):
-    job = await claim(sessions)
+async def _deliver_execution(task_id, event_type, execution_id, sessions):
+    from ..automation_models import ExecutionSession
+    from . import execution_sessions, task_access, tasks
+
+    async with sessions() as session:
+        task = await session.get(models.Task, task_id)
+        execution = await session.get(ExecutionSession, execution_id)
+        if task is None or execution is None or execution.task_id != task.id:
+            return
+        if event_type == _EXECUTION_EVENT:
+            payload = {"type": "execution.updated", "taskId": task.id,
+                       "session": execution_sessions.session_api(execution)}
+            owner = await task_access.prepare_owner_event(session, task, payload)
+            events = [owner] if owner is not None else []
+            if execution_sessions.needs_terminal_settlement(execution):
+                from ..api.runner_ws import _schedule_terminal_settlement
+                _schedule_terminal_settlement(task.id, execution.ref)
+        else:
+            api = await tasks.task_to_api_live(session, task)
+            events = await task_access.prepare_task_events(session, task, "task.updated", api)
+    await task_access.publish_events(events, publish=publish_reliably)
+
+
+async def run_once(sessions=SessionLocal, *, execution=False):
+    job = await claim(sessions, execution=execution)
     if job is None:
         return False
-    job_id, token, _, _, _, attempts = job
-    row = models.TaskNotificationOutbox
+    job_id, token, _, _, metadata, attempts = job
+    row = RunnerNotificationOutbox if execution else models.TaskNotificationOutbox
     try:
         await asyncio.wait_for(deliver(job, sessions), DELIVERY_SECONDS)
     except asyncio.CancelledError:
@@ -187,18 +237,30 @@ async def run_once(sessions=SessionLocal):
             await session.commit()
     else:
         async with sessions() as session:
-            await session.execute(delete(row).where(row.id == job_id, row.lease_token == token))
+            leased = (row.id == job_id, row.lease_token == token)
+            completed = delete(row).where(*leased)
+            if execution:
+                completed = completed.where(row.sequence == metadata["sequence"])
+            result = await session.execute(completed)
+            if execution and result.rowcount == 0:
+                now = datetime.now(timezone.utc)
+                await session.execute(update(row).where(*leased).values(
+                    lease_token=None, lease_until=None, attempts=0, available_at=now, created_at=now))
             await session.commit()
     return True
 
 
-async def loop():
+async def loop(*, execution=False):
     while True:
         try:
-            if await run_once():
+            if await run_once(execution=execution):
                 continue
         except asyncio.CancelledError:
             raise
         except Exception:
             log.exception("task notification worker failed")
         await asyncio.sleep(0.5)
+
+
+async def execution_loop():
+    await loop(execution=True)

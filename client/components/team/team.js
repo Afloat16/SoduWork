@@ -85,14 +85,18 @@
 
   /* Team requirement board and assignment. */
   const _STMAP = { todo: '待办', doing: '进行中', done: '已完成', cancel: '搁置' };
+  function _ttPriorityBadge(priority) {
+    if (typeof priority !== 'string' || !Object.hasOwn(_PRIO, priority)) return '';
+    return `<span class="tt-prio tt-prio-${priority}">${_PRIO[priority]}</span>`;
+  }
+
   /* Compact title-and-metadata cards open task action dialogs. */
   /*
    * Hide repeated assignee labels in member groups; retain them in status groups where cards
    * provide the owner identity.
    */
   function _ttCard(t, hideAssignee) {
-    const prio = (t.priority && t.priority !== 'normal')
-      ? `<span class="tt-prio tt-prio-${t.priority}">${_PRIO[t.priority] || ''}</span>` : '';
+    const prio = _ttPriorityBadge(t.priority);
     const due = t.due ? `<span class="tt-due">截 ${_fmtD(t.due)}</span>` : '';
     const nm = _esc(t.assigneeName || '');
     const st = `<span class="tt-cst st-${t.status}">${_STMAP[t.status] || t.status || ''}</span>`;
@@ -563,8 +567,7 @@
   /* Rendering and visibility. */
   /* Team inbox for unclaimed requirements. */
   function _ibCard(t) {
-    const prio = (t.priority && t.priority !== 'normal')
-      ? `<span class="tt-prio tt-prio-${t.priority}">${_PRIO[t.priority] || ''}</span>` : '';
+    const prio = _ttPriorityBadge(t.priority);
     const dom = t.domainName ? `<span class="ib-dom">${_esc(t.domainName)}</span>` : '';
     const flags = (t.urgent ? '<span class="ib-flag urg">紧急</span>' : '') + (t.important ? '<span class="ib-flag imp">重要</span>' : '');
     const due = t.due ? `<span class="tt-due">截 ${_fmtD(t.due)}</span>` : '';

@@ -125,7 +125,7 @@ class TokenQuotaTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([(row.input_tokens, row.output_tokens) for row in stored],
                              [(8, 2), (0, 0), (0, 0), (0, 0)])
 
-    async def test_chat_source_matches_owner_and_device_after_late_conversation_sync(self):
+    async def test_chat_source_verifies_only_matching_legacy_records_without_exposing_titles(self):
         route = "/api/v1/usage/events"
         event = {"sourceId": "native", "conversationId": "native", "sourceTitle": "Unverified title",
                  "usage": {"input": 7}}
@@ -147,15 +147,13 @@ class TokenQuotaTests(unittest.IsolatedAsyncioTestCase):
         pending = (await overview())["recent"][0]
         self.assertEqual((pending["sourceVerification"], pending["sourceId"], pending["title"]),
                          ("unverified", "", "对话"))
-        with patch.object(account_conversations, "_publish_account_update", new_callable=AsyncMock):
-            synced_chat = await self.http.post("/api/v1/account-conversations/sync", headers=self.headers, json={
-                "sourceSessionId": "native", "sourceEpoch": "initial", "sourceRevision": 1,
-                "storageMode": "endpoint", "messages": [], "title": "Synced title",
-            })
-        self.assertEqual(synced_chat.status_code, 200, synced_chat.text)
+        async with self.sessions() as session:
+            session.add(AccountConversation(owner_user_id=self.user.id, source_client_id=self.devices[0].id,
+                        source_session_id="native", title="Private legacy title"))
+            await session.commit()
         synced = (await overview())["recent"][0]
         self.assertEqual((synced["sourceVerification"], synced["sourceId"], synced["title"]),
-                         ("verified", "native", "Synced title"))
+                         ("verified", "native", "对话"))
         replay = (await self.http.post(route, headers=self.headers, json=event)).json()["events"][0]
         self.assertEqual((replay["id"], replay["status"], replay["conversationId"], replay["sourceVerification"]),
                          (first["id"], "duplicate", "native", "verified"))

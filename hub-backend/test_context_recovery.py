@@ -61,6 +61,32 @@ class ContextRecoveryTests(unittest.TestCase):
             assert spawn.call_args.args[1][0] == native
 
 
+    def test_resume_reclaimed_acp_run_preserves_segment_history_across_handoffs(self):
+        ref, row, spawn = self.runtime
+        # Older archives store null until the first context handoff.
+        row.update(cli="dsh", cliSid="", state="failed", tokens={}, contextSegments=None)
+        self.mock_profile("dsh", dict(base._PROFILES["dsh"], bin=lambda: "fixture"))
+        base._save_meta(ref)
+        meta_path = Path(base._store_dir(ref)) / "meta.json"
+        base._RUNS.pop(ref)
+
+        self.assertEqual(stream._resume(ref, "continue"), {"ok": True})
+        spawn.assert_called_once()
+        first = {"sid": "", "segment": 1}
+        row = base._RUNS[ref]
+        self.assertEqual(row["contextSegments"], [first])
+
+        # Once ACP has issued a session ID, a later near-full turn appends to the saved history.
+        row.update(cliSid="native-second", state="done", tokens={"input": 9000})
+        base._save_meta(ref)
+        base._RUNS.pop(ref)
+        cfg = {"llm": {"contextWindow": 10000}}
+        self.assertEqual(stream._resume(ref, "continue again", cfg), {"ok": True})
+        self.assertEqual(spawn.call_count, 2)
+        archive = json.loads(meta_path.read_text(encoding="utf-8"))
+        self.assertEqual(archive["contextSegments"], [first, {"sid": "native-second", "segment": 2}])
+        self.assertEqual(archive["segment"], 3)
+
     def test_new_user_round_resets_retry_budget(self):
         ref, row, spawn = self.runtime
         self.mock_profile("pi", dict(base._PROFILES["pi"], bin=lambda: "fixture", compact=None))

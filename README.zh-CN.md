@@ -30,6 +30,7 @@ cd SoduWork
 | macOS / Linux | `sh start.sh --desktop` |
 | Windows PowerShell | `.\start.cmd --desktop` |
 | Windows 命令提示符 | `start.cmd --desktop` |
+| Android / iOS / Web | [移动端开发与 Hub 配置](mobile/README.zh-CN.md) |
 
 源码启动推荐使用 [Python 3.12.x](https://www.python.org/downloads/) 和 [Node.js 22.x](https://nodejs.org/)（22.19.0 及以上的 22 系列版本）。克隆命令需要 [Git](https://git-scm.com/downloads)。
 

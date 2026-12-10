@@ -27,6 +27,23 @@ def control(ref, policy, payload):
     with _LOCK:
         run = _RUNS.get(ref) or {}
         change = run.get("_accessTransition") or {}
+        if payload.get("stage") == "answer-continuation":
+            # Reserve a single continuation for this user submission. A new
+            # host process in the same round must see the consumed budget.
+            if run.get("conversationMode") != "adaptive":
+                return {}
+            round_id = run.get("round")
+            if (not round_id or run.get("answerContinuationRound") == round_id
+                    or run.get("state") != "running" or run.get("stopping") or run.get("queue")
+                    or run.get("permissionDenied") or run.get("permissionWaiting") or run.get("pendingPermissions")
+                    or run.get("executionPolicyViolation") or run.get("_hostCleanup") or active(run)
+                    or change.get("cancelled") or run.get("goalTurnOwned")
+                    or not run.get("cliSid") or run["cliSid"] != payload.get("sessionId")
+                    or not policy.get("policyHash") or policy["policyHash"] != (run.get("accessPolicy") or {}).get("policyHash")):
+                return {"continue": False}
+            run["answerContinuationRound"] = round_id
+            _save_meta(ref)
+            return {"continue": True}
         expected_hash = ((change.get("targetPolicy") or {}).get("policyHash")
                          if change.get("phase") == "in-process-applying" else change.get("oldHash"))
         if not change or change.get("phase") == "committed" or expected_hash != policy.get("policyHash"):

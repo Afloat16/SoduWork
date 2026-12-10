@@ -29,9 +29,11 @@ app.on('window-all-closed', () => {});
 const report = { ok: false, cases: [], boundary: 'Real Electron renderer IPC, production device-auth login/session state, ownership guards, queue admission, utilityProcess and Pi SDK. Hub authentication/quota and model responses are synthetic TCP fixtures; no production account, paid model or product DOM acceptance.' };
 const providerKey = require('node:crypto').randomBytes(24).toString('hex');
 const wireModel = 'private-admission-wire-model';
+const bitmap = electron.nativeImage.createFromBitmap(Buffer.alloc(4 * 4 * 4, 128), { width: 4, height: 4 }).toPNG();
 const hubRequests = [], providerRequests = [], errors = [];
 let hubServer, providerServer, win, bridge, hub, providerUrl, localRef, imageRef, account = '';
 let quotaRequests = 0, managedRequests = 0, imageRequests = 0;
+let allowManagedInference = false;
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(read, label, timeout = 30000) {
   const deadline = Date.now() + timeout;
@@ -68,7 +70,7 @@ app.whenReady().then(async () => {
           assert.equal(body.model, 'private-image-wire');
           assert.equal(req.headers.authorization, 'Bearer ' + providerKey);
           imageRequests++;
-          const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mPw01oLAAHvASadyK5SAAAAAElFTkSuQmCC', 'base64');
+          const png = Buffer.from(bitmap);
           if (body.prompt === 'Generate an incomplete image.') png[42] ^= 1;
           return reply(res, { data: [{ b64_json: png.toString('base64') }] });
         }
@@ -78,6 +80,13 @@ app.whenReady().then(async () => {
         assert.equal(req.headers.authorization, 'Bearer ' + providerKey);
         providerRequests.push({ model: body.model });
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        if (body.messages.at(-1)?.role === 'user' && JSON.stringify(body.messages.at(-1).content).includes('ordinary avatar')) {
+          assert.ok(body.tools?.some(row => row.function?.name === 'generate_image'));
+          const delta = { role: 'assistant', tool_calls: [{ index: 0, id: 'local-ordinary-image', type: 'function',
+            function: { name: 'generate_image', arguments: JSON.stringify({ prompt: 'Generate the ordinary avatar.' }) } }] };
+          return res.end('data: ' + JSON.stringify({ id: 'fixture-image', object: 'chat.completion.chunk', model: wireModel,
+            choices: [{ index: 0, delta, finish_reason: 'tool_calls' }] }) + '\n\ndata: [DONE]\n\n');
+        }
         for (const [delta, finish, usage] of [
           [{ role: 'assistant', content: 'Local admission confirmed.' }, null],
           [{}, 'stop', { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 }],
@@ -100,6 +109,7 @@ app.whenReady().then(async () => {
         if (route === '/api/v1/client-auth/logout') { account = ''; return reply(res, { ok: true }); }
         if (route === '/api/v1/client-auth/authorize-ai') {
           quotaRequests++;
+          if (allowManagedInference) return reply(res, { ok: true, quota: { enabled: false, exceeded: false } });
           return reply(res, { detail: { code: 'TOKEN_QUOTA_EXCEEDED', message: 'Synthetic account quota exhausted',
             quota: { enabled: true, exceeded: true, limit: 0, remaining: 0 } } }, 403);
         }
@@ -107,7 +117,19 @@ app.whenReady().then(async () => {
           key: 'synthetic-managed-ticket', label: 'Managed admission fixture', contextWindow: 32000,
           maxOutputTokens: 256, expiresIn: 3600, path: '/api/v1/ai-proxy/v1' });
         if (route === '/api/v1/ai-proxy/v1/chat/completions') {
-          managedRequests++; return reply(res, { error: 'Managed inference must be rejected before transport' }, 500);
+          assert.equal(allowManagedInference, true, 'Quota denial must prevent transport');
+          assert.equal(req.headers.authorization, 'Bearer synthetic-managed-ticket');
+          assert.equal(body.model, 'managed-admission');
+          assert.equal(body.stream, true);
+          assert.match(JSON.stringify(body.messages.at(-1)?.content), /unrelated damaged archive/);
+          managedRequests++;
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          for (const [delta, finish, usage] of [
+            [{ role: 'assistant', content: 'Managed admission confirmed.' }, null],
+            [{}, 'stop', { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 }],
+          ]) res.write('data: ' + JSON.stringify({ id: 'managed-fixture', object: 'chat.completion.chunk',
+            model: 'managed-admission', choices: [{ index: 0, delta, finish_reason: finish }], ...(usage ? { usage } : {}) }) + '\n\n');
+          return res.end('data: [DONE]\n\n');
         }
         if (route === '/api/v1/account-conversations/sync') return reply(res, { ok: true,
           conversationId: 'directory-' + body.sourceSessionId, sourceRevision: body.sourceRevision });
@@ -181,10 +203,10 @@ app.whenReady().then(async () => {
     .map(line => JSON.parse(line)).filter(row => row.type === 'custom' && row.customType === 'soduwork.model.selection');
   assert.equal(archivedSelections.at(-1)?.data?.name, localRef, 'The inherited default must be durably pinned to this conversation');
   assert.equal(quotaRequests, 0, 'ordinary local calls never query the Hub quota authorizer');
-  await bridge.sync();
-  assert.ok(hubRequests.some(row => row.route === '/api/v1/account-conversations/sync'));
+  assert.deepEqual(await bridge.sync(), { ok: true, disabled: true });
+  assert.equal(hubRequests.some(row => row.route === '/api/v1/account-conversations/sync'), false);
   assert.equal(hubRequests.some(row => row.route.startsWith('/api/v1/ai-proxy/config')), false);
-  mark('Signed-in production send reaches the local provider despite zero Hub allowance and retains directory sync');
+  mark('Signed-in production send reaches the local provider despite zero Hub allowance and keeps its directory local');
 
   const selected = await invoke('pi-session-select-model', opened.ref, 'managed-admission');
   assert.equal(selected.ok, true, selected.reason);
@@ -203,7 +225,7 @@ app.whenReady().then(async () => {
   await until(() => js('admissionEvents.some(row=>row.kind==="error" && row.submissionId==="readonly-image-turn" && /只读/.test(row.reason))'), 'read-only image denial');
   assert.equal(imageRequests, 0);
   mark('Local image selection retains the production read-only write restriction');
-  const imageOpened = await invoke('pi-session-open', { ...openOptions, modelName: imageChoice, accessMode: 'standard' });
+  const imageOpened = await invoke('pi-session-open', { ...openOptions, modelName: imageChoice, mode: 'standard', accessMode: 'standard' });
   assert.equal(imageOpened.ok, true, imageOpened.reason);
   const imageNative = require('../main/agent-runtime/pi-session-bridge').get(imageOpened.ref);
   const generated = await invoke('pi-session-send', imageOpened.ref, 'Generate a fixture image.', [], { submissionId: 'local-image-turn' });
@@ -216,17 +238,36 @@ app.whenReady().then(async () => {
     throw error;
   }
   assert.equal(quotaRequests, quotaBeforeImage);
-  assert.ok(fs.readdirSync(path.join(cwd, 'outputs')).some(name => /^image-.*\.png$/.test(name)));
+  const output = require('../main/conversation/delivery-workspace.cjs').root(imageNative.cwd, imageNative.deliveryWorkspace);
+  const outputDir = path.join(output, 'outputs');
+  const files = () => fs.readdirSync(outputDir).filter(name => /^image-.*\.png$/.test(name));
+  assert.equal(files().length, 1);
+  assert.deepEqual(fs.readFileSync(path.join(outputDir, files()[0])), bitmap);
   await bridge.sync();
   mark('Production local image turn reaches only its provider, writes a local artifact and bypasses Hub quota');
 
-  const outputDir = path.join(cwd, 'outputs');
+  assert.equal((await invoke('pi-session-select-model', imageOpened.ref, localRef)).ok, true);
+  const ordinary = await invoke('pi-session-send', imageOpened.ref, 'Generate an ordinary avatar.', [], { submissionId: 'ordinary-image-turn' });
+  assert.equal(ordinary.ok, true, ordinary.reason);
+  const pending = await until(() => imageNative.snapshot().pendingPermissions?.find(row => row.tool === 'generate_image'), 'image tool approval');
+  const approved = await invoke('pi-session-answer-ui', imageOpened.ref, { requestId: pending.requestId,
+    policyRevision: pending.policyRevision, decision: 'once' });
+  assert.equal(approved.ok, true, approved.reason);
+  await until(() => imageRequests === 2 && !imageNative.inFlight(), 'ordinary image tool completion');
+  assert.equal(files().length, 2);
+  assert.ok(files().every(name => fs.readFileSync(path.join(outputDir, name)).equals(bitmap)));
+  assert.equal(imageNative.snapshot().tools.filter(tool => tool.toolCallId === 'local-ordinary-image' || tool.id === 'local-ordinary-image').length, 1);
+  assert.equal(quotaRequests, quotaBeforeImage);
+  const completedRequests = providerRequests.length;
+  assert.equal(completedRequests, 3);
+  mark('Ordinary private Pi chat with zero skills publishes the image tool over real IPC, respects standard-mode approval and persists the provider PNG');
+
   const priorNames = fs.readdirSync(outputDir).sort(), indexFile = path.join(outputDir, '.soduwork-media-index.json');
   const priorIndex = fs.readFileSync(indexFile);
   const invalid = await invoke('pi-session-send', imageOpened.ref, 'Generate an incomplete image.', [], { submissionId: 'invalid-image-turn' });
   assert.equal(invalid.ok, true, invalid.reason);
   await until(() => js('admissionEvents.some(row=>row.kind==="error" && row.submissionId==="invalid-image-turn" && /图片文件无效/.test(row.reason))'), 'invalid image error');
-  assert.equal(imageRequests, 2);
+  assert.equal(imageRequests, 3);
   assert.deepEqual(fs.readdirSync(outputDir).sort(), priorNames);
   assert.deepEqual(fs.readFileSync(indexFile), priorIndex);
   mark('Corrupt pixels produce an error over renderer IPC and leave the existing output and index intact');
@@ -238,7 +279,7 @@ app.whenReady().then(async () => {
   const blockedDefault = await invoke('pi-session-open', { ...openOptions, modelName: '' });
   assert.equal(blockedDefault.ok, false);
   assert.match(blockedDefault.reason, /原本地默认模型已删除或不可用/);
-  assert.equal(providerRequests.length, 1);
+  assert.equal(providerRequests.length, completedRequests);
   mark('Deleting a saved Agent default blocks a new session without choosing a Hub model');
   await login('synthetic-owner-b');
   const otherDefaults = await invoke('local-agent-models-get');
@@ -246,16 +287,40 @@ app.whenReady().then(async () => {
   mark('A second authenticated account cannot inherit the first account local Agent default');
   const wrongOwner = await invoke('pi-session-send', opened.ref, 'Do not reuse another account session.', [], {});
   assert.equal(wrongOwner.ok, false);
-  assert.equal(providerRequests.length, 1); assert.equal(managedRequests, 0);
+  assert.equal(providerRequests.length, completedRequests); assert.equal(managedRequests, 0);
   mark('Production account switch rejects the previous account conversation reference');
   const signedOut = await auth.logout(app); assert.equal(signedOut.ok, true);
   assert.equal((await invoke('pi-session-open', openOptions)).ok, false);
-  assert.equal(providerRequests.length, 1);
+  assert.equal(providerRequests.length, completedRequests);
   mark('Explicit logout retains the local execution login gate');
 
+  assert.equal(hubRequests.some(row => row.route === '/api/v1/usage/events'), false, 'local inference has no Hub usage event');
+
+  await login('synthetic-owner-b');
+  const archives = path.join(agentDir, 'sessions');
+  fs.mkdirSync(archives, { recursive: true });
+  const damaged = path.join(archives, 'damaged-local-archive.jsonl');
+  const original = '{"type":"model_change","modelId":"local:model-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}\n{"type":"message",';
+  fs.writeFileSync(damaged, original);
+  allowManagedInference = true;
+  const managed = await invoke('pi-session-open', { ...openOptions, modelName: 'managed-admission' });
+  assert.equal(managed.ok, true, managed.reason);
+  const managedNative = require('../main/agent-runtime/pi-session-bridge').get(managed.ref);
+  assert.ok(managedNative);
+  const send = await invoke('pi-session-send', managed.ref, 'Test with unrelated damaged archive.', [],
+    { submissionId: 'managed-damaged-archive-turn' });
+  assert.equal(send.ok, true, send.reason);
+  await until(async () => {
+    const error = await js('admissionEvents.find(row => row.kind === "error" && row.submissionId === "managed-damaged-archive-turn")');
+    assert.equal(error, undefined, JSON.stringify({ error, managedRequests, errors, recentRoutes: hubRequests.slice(-5).map(row => row.route) }));
+    return managedRequests > 0 && !managedNative.inFlight();
+  }, 'managed inference completion');
+  assert.equal(managedRequests, 1);
+  assert.match(JSON.stringify(managedNative.snapshot().messages), /Managed admission confirmed/);
+  assert.equal(fs.readFileSync(damaged, 'utf8'), original);
+  mark('New managed Pi chat completes via real Electron IPC and a synthetic Hub with an unrelated damaged archive intact');
   for (const value of [wireModel, 'private-image-wire', providerKey, providerUrl, localRef, imageRef])
     assert.equal(JSON.stringify(hubRequests).includes(value), false, 'Hub request leaked private model metadata');
-  assert.equal(hubRequests.some(row => row.route === '/api/v1/usage/events'), false, 'local inference has no Hub usage event');
   assert.deepEqual(errors, []);
   report.providerRequests = providerRequests.length; report.imageRequests = imageRequests; report.quotaRequests = quotaRequests;
   report.managedRequests = managedRequests; report.ok = true;

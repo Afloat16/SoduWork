@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 from fastapi import HTTPException
 from app import models
 from app.agent_catalog import AGENTS
-from app.services import schedule_conversations as chats, schedules, schedule_execution
+from app.services import schedule_conversations as chats, schedules, schedule_execution, schedule_content
 from app.services.schedule_run_contracts import personal_plugin_spec
 from app.api.schedule_contract import apply_schedule_update, schedule_payload
 
@@ -16,7 +16,7 @@ class ConversationProtocolTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.engine = create_async_engine('sqlite+aiosqlite:///:memory:')
         async with self.engine.begin() as conn:
-            for table in [models.Client.__table__, models.AiSchedule.__table__, models.AiScheduleRun.__table__]:
+            for table in [models.Client.__table__, models.AiSchedule.__table__, models.AiSchedulePlanVersion.__table__, models.AiScheduleRun.__table__]:
                 await conn.run_sync(table.create)
         self.session = async_sessionmaker(self.engine, expire_on_commit=False)()
         self.client = models.Client(id='device', last_seen_at=datetime.now(timezone.utc),
@@ -30,6 +30,9 @@ class ConversationProtocolTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self):
         await self.session.close(); await self.engine.dispose()
+
+    async def input(self):
+        return await schedule_content.load(self.session, self.client, self.run, self.run.receipt['conversationInput'])
 
     async def prepare(self):
         return await chats.prepare(self.session, self.schedule, self.client, None, 'run', 'pi',
@@ -46,7 +49,7 @@ class ConversationProtocolTests(unittest.IsolatedAsyncioTestCase):
         self.run.started_at = datetime(2026, 10, 26, 2, 20, tzinfo=timezone.utc)
         await self.session.commit()
         await self.prepare()
-        envelope = self.run.receipt['conversationInput']
+        envelope = await self.input()
         self.assertIn(self.schedule.note, envelope['text']); self.assertIn('全部保留', envelope['text'])
         self.assertEqual(envelope['personalPlugin'], {})
         self.assertEqual(envelope['modelName'], ''); self.assertEqual(envelope['adapterId'], 'pi')
@@ -54,27 +57,32 @@ class ConversationProtocolTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('projectId', envelope)
         self.assertEqual(envelope['conversationTitle'], '自动化 · 自动化标题 · 2026-10-26 10:20')
         self.assertEqual(self.run.receipt['conversationTitle'], envelope['conversationTitle'])
+        reference = self.run.receipt['conversationInput']
+        self.assertNotIn(self.schedule.note, str(reference))
         self.schedule.note = 'later edit'
-        await self.prepare(); self.assertEqual(self.run.receipt['conversationInput'], envelope)
+        await self.session.commit()
+        await self.prepare()
+        self.assertEqual(self.run.receipt['conversationInput'], reference)
+        self.assertEqual(await self.input(), envelope)
 
     async def test_saved_creation_request_executes_work_instead_of_recreating_plan(self):
         note = '创建晨报，每天09:00，只回复 AUTO-OK，不调用工具、不读写文件、不联网，先暂停保存。'
         self.schedule.note = note
         self.schedule.enabled = False
         await self.prepare()
-        text = self.run.receipt['conversationInput']['text']
+        text = (await self.input())['text']
         self.assertTrue(text.startswith('【执行已有自动化的本轮工作】'))
         self.assertIn('不要再次创建本自动化', text)
         self.assertIn('不修改计划的启停状态', text)
         self.assertIn(note, text)
         self.assertFalse(self.schedule.enabled)
         self.assertEqual(self.schedule.note, note)
-        self.assertEqual(self.run.receipt['conversationInput']['personalPlugin'], {})
+        self.assertEqual((await self.input())['personalPlugin'], {})
 
     async def test_envelope_prefers_model_selected_on_schedule_over_client_default(self):
         self.schedule.model_name = 'schedule-model'
         await self.prepare()
-        self.assertEqual(self.run.receipt['conversationInput']['modelName'], 'schedule-model')
+        self.assertEqual((await self.input())['modelName'], 'schedule-model')
 
     async def test_legacy_local_model_references_are_not_persisted_in_hub_envelope(self):
         for model_name in ('local:private:model', 'image::private::local:private:model'):
@@ -82,7 +90,7 @@ class ConversationProtocolTests(unittest.IsolatedAsyncioTestCase):
                 self.schedule.model_name = model_name
                 self.run.receipt = {}
                 await self.prepare()
-                envelope = self.run.receipt['conversationInput']
+                envelope = await self.input()
                 self.assertEqual(envelope['modelName'], '')
                 self.assertEqual(envelope['modelSource'], 'device')
                 self.assertNotIn(model_name, str(self.run.receipt))
@@ -96,7 +104,7 @@ class ConversationProtocolTests(unittest.IsolatedAsyncioTestCase):
         await self.session.commit()
         claimed = await chats.claim(self.session, self.client, self.run.id, 'worker')
         self.assertEqual(claimed['input']['modelName'], '')
-        self.assertEqual(self.run.receipt['conversationInput']['modelName'], '')
+        self.assertEqual((await self.input())['modelName'], '')
         self.assertEqual(self.run.receipt['route']['requested']['modelName'], '')
         self.assertEqual(claimed['input']['modelSource'], 'device')
         self.assertEqual(self.run.receipt['route']['requested']['modelSource'], 'device')
@@ -165,7 +173,7 @@ class ConversationProtocolTests(unittest.IsolatedAsyncioTestCase):
                 'conversationInput': {'modelName': 'image::private::local:model-private'}})
         result = schedules.run_to_api(item)
         self.assertEqual(result['receipt']['route']['resolved']['model'], '')
-        self.assertEqual(result['receipt']['conversationInput']['modelName'], '')
+        self.assertNotIn('conversationInput', result['receipt'])
         self.assertEqual(result['receipt']['route']['resolved']['modelSource'], 'device')
 
     async def test_device_source_receipts_redact_wire_names_and_preserve_business_inputs(self):
@@ -228,7 +236,7 @@ class ConversationProtocolTests(unittest.IsolatedAsyncioTestCase):
             result = await schedules.run_one(self.session, self.schedule, schedule_run_id='run')
         self.assertTrue(result['ok'], result)
         self.assertEqual(result['executionMode'], chats.PROTOCOL)
-        self.assertEqual(self.run.receipt['conversationInput']['modelName'], 'removed-model')
+        self.assertEqual((await self.input())['modelName'], 'removed-model')
         self.assertEqual(self.schedule.model_name, 'removed-model')
 
     async def test_owner_desktop_run_keeps_catalog_failure_closed(self):
@@ -317,7 +325,7 @@ class ConversationProtocolTests(unittest.IsolatedAsyncioTestCase):
         self.schedule.personal_plugin_version = '1.0.0'
         self.schedule.personal_plugin_checksum = 'a' * 64
         await self.prepare()
-        envelope = self.run.receipt['conversationInput']
+        envelope = await self.input()
         self.assertEqual(envelope['personalPlugin'], {
             'key': 'daily-report', 'versionPolicy': 'pinned',
             'version': '1.0.0', 'checksum': 'a' * 64,
@@ -327,7 +335,7 @@ class ConversationProtocolTests(unittest.IsolatedAsyncioTestCase):
         repo = SimpleNamespace(id='repo-1', project_id='project-1', name='日报工程')
         with patch('app.services.workdirs.auto_dir', return_value=('C:/work/repo-1', None)):
             await chats.prepare(self.session, self.schedule, self.client, repo, 'run', 'pi', {})
-        envelope = self.run.receipt['conversationInput']
+        envelope = await self.input()
         self.assertEqual(envelope['repoId'], 'repo-1')
         self.assertEqual(envelope['projectId'], 'project-1')
         self.assertIn('工程：日报工程', envelope['text'])
@@ -388,7 +396,7 @@ class ConversationProtocolTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(schedules, 'validate_execution', AsyncMock()):
             result = await schedules.run_one(self.session, self.schedule, schedule_run_id='run')
         self.assertEqual(result['executionMode'], chats.PROTOCOL)
-        self.assertEqual(self.run.receipt['conversationInput']['adapterId'], 'qwen')
+        self.assertEqual((await self.input())['adapterId'], 'qwen')
 
     async def test_legacy_enterprise_binding_is_normalized_but_personal_plugin_survives(self):
         """Legacy enterprise routing is retired; local conversation plugins remain valid."""
@@ -508,7 +516,7 @@ class ConversationProtocolTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.run.finished_at)
         await chats.acknowledge(self.session, self.client, 'run',
             {'instanceId': 'worker', 'conversationId': 'chat', 'state': 'failed', 'error': 'failure'})
-        self.assertEqual(self.run.error, 'failure'); self.assertIsNotNone(self.run.finished_at)
+        self.assertEqual(self.run.error, '自动化执行失败，请在执行电脑查看详情。'); self.assertIsNotNone(self.run.finished_at)
 
     async def test_cancelled_worker_state_is_projected_as_failure(self):
         await self.prepare(); await chats.claim(self.session, self.client, 'run', 'worker')

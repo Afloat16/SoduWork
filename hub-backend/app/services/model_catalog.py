@@ -459,6 +459,44 @@ async def catalog(session: AsyncSession, client=None) -> dict:
     return {"providers": [_p_api(p) for p in ps], "models": rows}
 
 
+def personal_model_rows(rows):
+    """Give same-name personal chat rows distinct picker references, including old JSON rows."""
+    import hashlib
+    from collections import Counter
+
+    rows = [row for row in rows or [] if isinstance(row, dict)
+            and isinstance(row.get("providerId"), str) and isinstance(row.get("name"), str)]
+    groups = Counter((row.get("providerId"), row.get("name")) for row in rows
+                     if normalize_modality(row.get("modality")) == "chat")
+    occurrences: Counter[tuple[str, str, str]] = Counter()
+    occupied = {value for row in rows for value in (row["name"], row.get("selectionName"))
+                if isinstance(value, str)}
+    result = []
+    for row in rows:
+        if "selectionName" in row and not isinstance(row["selectionName"], str):
+            row = {key: value for key, value in row.items() if key != "selectionName"}
+        pair = (row.get("providerId"), row.get("name"))
+        if (groups[pair] > 1 and normalize_modality(row.get("modality")) == "chat"
+                and not row.get("selectionName")):
+            identity = (*pair, str(row.get("label") or row["name"]))
+            # Deterministic for old catalogs on every device. Once saved, the
+            # association survives display-name edits and removal of a sibling.
+            while True:
+                seed = json.dumps([*identity, occurrences[identity]], ensure_ascii=False)
+                occurrences[identity] += 1
+                ref = "personal-row:" + hashlib.sha256(seed.encode()).hexdigest()
+                if ref not in occupied:
+                    break
+            occupied.add(ref)
+            row = {**row, "selectionName": ref}
+        result.append(row)
+    return result
+
+
+def match_choice(row, name):
+    return row["name"] == name or bool(name and row.get("selectionName") == name)
+
+
 async def usable(session: AsyncSession, client=None, modality: str = "chat") -> list[dict]:
     """Return models usable by this client, checking model visibility, enabled provider, endpoint,
     and required credentials. Managed and personal services keep their own credentials;
@@ -484,7 +522,7 @@ async def usable(session: AsyncSession, client=None, modality: str = "chat") -> 
         out.append({**_m_api(m), "providerName": p["name"], "providerKind": p["kind"],
                     "keyFrom": key_from, "own": False})
     # Include personal models absent from the organization catalog.
-    for c in (getattr(client, "models", None) or []) if client is not None else []:
+    for c in personal_model_rows(getattr(client, "models", None)):
         if not isinstance(c, dict) or normalize_modality(c.get("modality")) != wanted:
             continue
         pid, nm = str(c.get("providerId") or ""), str(c.get("name") or "").strip()
@@ -500,7 +538,9 @@ async def usable(session: AsyncSession, client=None, modality: str = "chat") -> 
             "contextWindow": c.get("contextWindow") or c.get("ctxWindow"),
             "modelName": nm, "providerId": pid,
         })
-        out.append({"id": pid + ":" + nm, "providerId": pid, "name": nm,
+        selection = c.get("selectionName")
+        out.append({"id": selection or pid + ":" + nm, "providerId": pid, "name": nm,
+                    **({"selectionName": selection} if selection else {}),
                     "label": str(c.get("label") or nm), "builtin": False, "enabled": True,
                     "ctxWindow": resolved["contextWindow"],
                     "contextWindowKnown": resolved["contextWindowKnown"],
@@ -625,7 +665,7 @@ async def resolve(session: AsyncSession, client, model_name: str = "",
     if not lst:
         return {}
     requested = canonical_model_name(model_name)
-    hit = next((m for m in lst if m["name"] == requested), None) if requested else None
+    hit = next((m for m in lst if match_choice(m, requested)), None) if requested else None
     # Fail when an explicitly selected model is unavailable; never silently substitute the first catalog entry.
     # Otherwise revoked credentials could redirect work to an unintended model and invalidate results and audit records.
     if requested and hit is None:
@@ -645,6 +685,7 @@ async def resolve(session: AsyncSession, client, model_name: str = "",
     })
     from . import model_quota
     return {"base": p["baseUrl"], "key": key, "model": m["name"],
+            **({"selectionName": requested} if requested and m.get("selectionName") == requested else {}),
             "user": str(getattr(client, "user_ref", None) or getattr(client, "id", "") or "internal"),
             "quotaUserId": str(getattr(client, "user_ref", None) or ""),
             "quotaClientId": str(getattr(client, "id", None) or ""),
@@ -679,7 +720,7 @@ def agent_model(client, cli_key: str) -> str:
 
 
 def agent_choice_row(rows, name, provider):
-    return next((row for row in rows if row["name"] == name
+    return next((row for row in rows if match_choice(row, name)
                  and (not provider or row.get("providerId") == provider)), None)
 
 

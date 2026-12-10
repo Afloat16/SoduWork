@@ -5,6 +5,8 @@
    only an attachment ID, request a signed URL under the current account. */
 const fs = require('fs');
 const path = require('path');
+const { createHash, randomUUID } = require('node:crypto');
+const { Readable } = require('node:stream');
 const { marked } = require('../core/markdown.js');
 
 const ATTACHMENT_PATH = /^\/api\/v1\/attachments\/([A-Za-z0-9-]{8,64})$/;
@@ -39,7 +41,14 @@ const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 
 let DEPS = null;
 let TEMP_ROOT = '';
+const TEMP_COPIES = new Map();
+const CLEANUP_RECEIPT = '.retry-preview-cleanup.json';
+const SYNC_CLEANUP_BYTES = 4 * 1024 * 1024;
+// Node forwards numeric open flags to libuv. UV_FS_O_EXLOCK denies all sharing on Windows.
+const VIEWER_CLEANUP_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) |
+  (fs.constants.O_NONBLOCK || 0) | (process.platform === 'win32' ? 0x10000000 : 0);
 const PREVIEWS = new Map();
+const LOCAL_PREVIEWS = new WeakMap();
 
 function normalizedType(raw) {
   return String(raw || '').split(';', 1)[0].trim().toLowerCase();
@@ -211,6 +220,25 @@ async function fetchAttachment(url, identity, renew) {
   return { data, contentType: normalizedType(rawType), charset: charset ? charset[1] : 'utf-8' };
 }
 
+function saveAttachment(target, data, assertActive) {
+  // Finish writing beside the destination before replacing an existing user file.
+  const temporary = path.join(path.dirname(target), '.soduwork-attachment-' + require('node:crypto').randomUUID() + '.tmp');
+  let fd, owned = false;
+  try {
+    fd = fs.openSync(temporary, 'wx', 0o600);
+    owned = true;
+    fs.writeFileSync(fd, data);
+    fs.closeSync(fd); fd = undefined;
+    assertActive();
+    require('./verified-file-replace.cjs').replaceFileSync(temporary, target);
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+    if (owned) {
+      try { fs.unlinkSync(temporary); } catch (_) { /* Replacement consumes the staging file. */ }
+    }
+  }
+}
+
 async function saveArchive(response, target, assertActive) {
   // ZIP downloads can exceed IPC's binary limit. Stream to a sibling temporary
   // file and replace the destination only after the complete response is verified.
@@ -277,12 +305,17 @@ function closePreview(key) {
   if (current && !current.isDestroyed()) current.close();
 }
 
-async function showInline(event, filename, result, found) {
-  assertCurrent(event, found);
+function closeLocalPreview(handle) {
+  const win = LOCAL_PREVIEWS.get(handle);
+  if (win && !win.isDestroyed()) win.close();
+}
+
+async function showInline(event, filename, result, parent, assertActive, { owner, signal } = {}) {
+  assertActive();
   const key = previewKey(event);
   closePreview(key);
   const win = new DEPS.BrowserWindow({
-    parent: found.parent,
+    parent,
     modal: false,
     width: 1040,
     height: 760,
@@ -306,8 +339,13 @@ async function showInline(event, filename, result, found) {
   PREVIEWS.set(key, win);
   const previewSession = win.webContents.session;
   const denyDownload = (downloadEvent) => downloadEvent.preventDefault();
+  const closeOnSignOut = () => { if (!win.isDestroyed()) win.close(); };
+  if (owner) LOCAL_PREVIEWS.set(owner, win);
+  signal?.addEventListener('abort', closeOnSignOut, { once: true });
   win.on('closed', () => {
+    if (owner && LOCAL_PREVIEWS.get(owner) === win) LOCAL_PREVIEWS.delete(owner);
     if (PREVIEWS.get(key) === win) PREVIEWS.delete(key);
+    signal?.removeEventListener('abort', closeOnSignOut);
     previewSession.removeListener('will-download', denyDownload);
   });
   previewSession.setPermissionRequestHandler(
@@ -332,12 +370,12 @@ async function showInline(event, filename, result, found) {
   };
   // Revalidate identity before showing a native window, not only when download starts.
   win.once('ready-to-show', () => {
-    try { assertCurrent(event, found); if (!win.isDestroyed()) win.show(); }
+    try { assertActive(); if (!win.isDestroyed()) win.show(); }
     catch (_) { closeOwnWindow(); }
   });
   try {
     await win.loadURL(dataUrl);
-    assertCurrent(event, found);
+    assertActive();
     if (win.isDestroyed()) throw new Error('预览窗口已关闭');
   } catch (error) {
     closeOwnWindow();
@@ -348,23 +386,180 @@ async function showInline(event, filename, result, found) {
 
 function ensureTempRoot() {
   if (TEMP_ROOT) return TEMP_ROOT;
-  const base = path.join(DEPS.app.getPath('temp'), 'SoduWork', 'attachment-preview');
-  fs.mkdirSync(base, { recursive: true });
+  let base = fs.realpathSync.native(DEPS.app.getPath('temp'));
+  for (const name of ['SoduWork', 'attachment-preview']) {
+    base = path.join(base, name);
+    fs.mkdirSync(base, { recursive: true, mode: 0o700 });
+    if (!fs.lstatSync(base).isDirectory()) throw Error('附件临时目录不可用');
+  }
+  void retryPreviewCleanup(base);
   TEMP_ROOT = fs.mkdtempSync(path.join(base, 'session-'));
   return TEMP_ROOT;
+}
+
+function fileStamp(stat) {
+  return [stat.dev, stat.ino, stat.birthtimeNs, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+}
+
+function rememberCopy(target, stat, sha256) {
+  const dir = path.dirname(target);
+  TEMP_COPIES.set(target, { session: path.basename(path.dirname(dir)), dir: path.basename(dir),
+    name: path.basename(target), stamp: fileStamp(stat), sha256 });
+}
+
+// Return true only when a subsequent application session should retry this file.
+function retireCopy(root, row, budget) {
+  if (row?.session !== path.basename(root) || typeof row.dir !== 'string' || !/^[A-Za-z0-9-]{8,64}$/.test(row.dir)
+      || !row.name || safeFilename(row.name) !== row.name || !/^[a-f0-9]{64}$/.test(row.sha256)) return false;
+  const dir = path.join(root, row.dir), target = path.join(dir, row.name);
+  let claimed, fd;
+  function finish(matches, retry = false) {
+    try {
+      if (matches && !path.relative(dir, fs.realpathSync.native(dir))) {
+        fs.unlinkSync(claimed);
+        claimed = null;
+        try { fs.rmdirSync(dir); } catch (_) {} // Preserve separately saved documents.
+      }
+    } catch (_) { retry = true; }
+    finally {
+      if (fd !== undefined) { try { fs.closeSync(fd); } catch (_) {} }
+      // An exclusive link restores the name without overwriting a concurrent save.
+      // If both files exist, the retained copy still has its recognizable name and extension.
+      if (claimed) try {
+        if (!path.relative(dir, fs.realpathSync.native(dir))) { fs.linkSync(claimed, target); fs.unlinkSync(claimed); }
+      } catch (_) {}
+    }
+    return retry;
+  }
+  try {
+    if (!fs.lstatSync(dir).isDirectory() || path.relative(dir, fs.realpathSync.native(dir))) return false;
+    const stat = fs.lstatSync(target, { bigint: true });
+    if (!stat.isFile() || fileStamp(stat) !== row.stamp) return false;
+    const size = Number(stat.size);
+    if (!Number.isSafeInteger(size)) return false;
+    if (budget && size > budget.bytes) return true;
+    if (budget) budget.bytes -= size;
+    // A Windows viewer may allow renames while retaining a writable handle.
+    if (process.platform === 'win32') fs.closeSync(fs.openSync(target, VIEWER_CLEANUP_FLAGS));
+    // Claim the pathname before checking its contents. A later save to the viewer's
+    // original path can never be removed by this cleanup.
+    const pending = path.join(dir, 'retained-' + randomUUID() + '-' + row.name);
+    fs.renameSync(target, pending);
+    claimed = pending;
+    fd = fs.openSync(claimed, VIEWER_CLEANUP_FLAGS);
+    const opened = fs.fstatSync(fd, { bigint: true });
+    if (!opened.isFile() || opened.ino !== stat.ino || opened.dev !== stat.dev ||
+        opened.birthtimeNs !== stat.birthtimeNs || opened.size !== stat.size) return finish(false);
+    const hash = createHash('sha256');
+    const complete = () => {
+      const matches = hash.digest('hex') === row.sha256 && fileStamp(fs.fstatSync(fd, { bigint: true })) === fileStamp(opened);
+      fs.closeSync(fd); fd = undefined;
+      return finish(matches && fileStamp(fs.lstatSync(claimed, { bigint: true })) === fileStamp(opened));
+    };
+    if (!budget && size) {
+      return (async () => {
+        try {
+          const stream = fs.createReadStream(claimed, { fd, autoClose: false, start: 0, end: size - 1 });
+          for await (const chunk of stream) hash.update(chunk);
+          return complete();
+        } catch (_) { return finish(false, true); }
+      })();
+    }
+    const buffer = Buffer.allocUnsafe(Math.min(64 * 1024, size));
+    for (let at = 0; at < size;) {
+      const count = fs.readSync(fd, buffer, 0, Math.min(buffer.length, size - at), at);
+      if (!count) return finish(false);
+      hash.update(buffer.subarray(0, count)); at += count;
+    }
+    return complete();
+  } catch (error) {
+    if (!claimed && error.code === 'ENOENT') {
+      // Another starting process may have claimed this path and still need its retry receipt.
+      try {
+        return fs.readdirSync(dir).some(name => name.startsWith('retained-') && name.endsWith('-' + row.name));
+      } catch (_) { return false; }
+    }
+    return finish(false, error.code !== 'ENOENT');
+  }
+}
+
+async function retryPreviewCleanup(base) {
+  let entries;
+  try { entries = await fs.promises.readdir(base, { withFileTypes: true }); } catch (_) { return; }
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !/^session-[A-Za-z0-9]{6}$/.test(entry.name)) continue;
+    const root = path.join(base, entry.name), receipt = path.join(root, CLEANUP_RECEIPT);
+    try {
+      if (path.relative(root, fs.realpathSync.native(root))) continue;
+      const stat = fs.lstatSync(receipt);
+      if (!stat.isFile() || stat.size > 4 * 1024 * 1024) continue;
+      const rows = JSON.parse(fs.readFileSync(receipt, 'utf8'));
+      if (!Array.isArray(rows)) continue;
+      let pending = false;
+      for (const row of rows) if (await retireCopy(root, row)) pending = true;
+      if (!pending) {
+        fs.unlinkSync(receipt);
+        fs.rmdirSync(root);
+      }
+    } catch (_) {} // Active sessions have no receipt. A locked copy can be retried later.
+  }
 }
 
 async function openWithSystem(event, parsed, filename, downloaded, found) {
   if (!canOpenWithSystem(filename)) throw new Error('此类附件不支持直接打开，请下载后自行检查；不会自动运行程序或脚本');
   const result = downloaded || await fetchAttachment(parsed.url);
   assertCurrent(event, found);
-  const dir = path.join(ensureTempRoot(), parsed.id);
-  fs.mkdirSync(dir, { recursive: true });
-  const target = path.join(dir, safeFilename(filename, parsed.id));
-  fs.writeFileSync(target, result.data, { mode: 0o600 });
-  const error = await DEPS.shell.openPath(target);
-  if (error) throw new Error('\u7cfb\u7edf\u6ca1\u6709\u53ef\u6253\u5f00\u8fd9\u4e2a\u6587\u4ef6\u7684\u5e94\u7528\uff1a' + error);
-  return { ok: true, external: true };
+  return openDocumentCopy(safeFilename(filename, parsed.id), result.data.length,
+    () => Readable.from([result.data]), () => assertCurrent(event, found), '系统没有可打开这个文件的应用：');
+}
+
+// Present bytes from a file descriptor already authorized by the conversation IPC.
+async function previewLocalDocument(event, filename, file, stat, assertActive, { verifySource = async () => {}, owner, signal } = {}) {
+  const ext = path.extname(filename).toLowerCase();
+  const type = PASSIVE_PREVIEW_EXTENSIONS.get(ext) || (ext === '.tsv' || isMarkdownFilename(filename) ? 'text/plain' : '');
+  if (!require('../core/input-attachment-types.js').isDocument(filename) || (!type && !canOpenWithSystem(filename)))
+    throw Error('当前附件格式不支持直接打开');
+  assertActive();
+  const createStream = () => file.createReadStream({ start: 0, end: stat.size });
+  if (type && stat.size <= MAX_ATTACHMENT_BYTES) {
+    const stream = createStream();
+    const data = await require('node:stream/consumers').buffer(stream);
+    await verifySource();
+    if (data.length !== stat.size) throw Error('附件已变化，请重新打开');
+    const parent = DEPS.BrowserWindow.fromWebContents(event.sender);
+    await showInline(event, filename, { data, contentType: type, charset: 'utf-8' }, parent, assertActive, { owner, signal });
+    return { ok: true, native: true };
+  }
+  // Stream large documents and Office files to an independent copy for the system viewer.
+  return openDocumentCopy(filename, stat.size, createStream, async () => { await verifySource(); assertActive(); });
+}
+
+async function openDocumentCopy(filename, size, createStream, verifySource, openError = '系统无法打开这份附件：') {
+  const dir = await fs.promises.mkdtemp(path.join(ensureTempRoot(), 'document-'));
+  const copy = path.join(dir, safeFilename(filename, 'attachment'));
+  try {
+    const hash = createHash('sha256');
+    await require('node:stream/promises').pipeline(createStream(), async function* (chunks) {
+      for await (const chunk of chunks) { hash.update(chunk); yield chunk; }
+    }, fs.createWriteStream(copy, { flags: 'wx', mode: 0o600 }));
+    const stat = await fs.promises.lstat(copy, { bigint: true });
+    if (!stat.isFile() || stat.size !== BigInt(size)) throw Error('附件已变化，请重新打开');
+    rememberCopy(copy, stat, hash.digest('hex'));
+    await verifySource();
+    const error = await DEPS.shell.openPath(copy);
+    if (error) throw Error(openError + error);
+    return { ok: true, external: true };
+  } catch (error) {
+    const row = TEMP_COPIES.get(copy);
+    if (row) {
+      if (!retireCopy(path.dirname(dir), row, { bytes: SYNC_CLEANUP_BYTES })) TEMP_COPIES.delete(copy);
+    } else {
+      // The copy was never handed to a viewer.
+      await fs.promises.unlink(copy).catch(() => {});
+      await fs.promises.rmdir(dir).catch(() => {});
+    }
+    throw error;
+  }
 }
 
 async function preview(event, raw) {
@@ -397,7 +592,7 @@ async function preview(event, raw) {
     const downloadUrl = parseAttachmentUrl(payload.url, found.identity.hub);
     return openWithSystem(event, downloadUrl, filename, result, found);
   }
-  await showInline(event, filename, result, found);
+  await showInline(event, filename, result, found.parent, () => assertCurrent(event, found));
   return { ok: true, native: true };
 }
 
@@ -425,7 +620,7 @@ async function download(event, raw) {
   const source = idOnly ? await renew() : parsed;
   const result = await fetchAttachment(source.url, undefined, idOnly ? undefined : renew);
   assertCurrent(event, found);
-  fs.writeFileSync(picked.filePath, result.data);
+  saveAttachment(picked.filePath, result.data, () => assertCurrent(event, found));
   return { ok: true };
 }
 
@@ -444,7 +639,18 @@ async function readBinary(event, raw) {
 function cleanup() {
   PREVIEWS.forEach((_win, key) => closePreview(key));
   if (!TEMP_ROOT) return;
-  try { fs.rmSync(TEMP_ROOT, { recursive: true, force: true }); } catch (_) {}
+  try {
+    if (fs.lstatSync(TEMP_ROOT).isDirectory() && !path.relative(TEMP_ROOT, fs.realpathSync.native(TEMP_ROOT))) {
+      const budget = { bytes: SYNC_CLEANUP_BYTES };
+      const pending = [...TEMP_COPIES.values()].filter(row => retireCopy(TEMP_ROOT, row, budget));
+      if (pending.length) {
+        fs.writeFileSync(path.join(TEMP_ROOT, CLEANUP_RECEIPT), JSON.stringify(pending), { flag: 'wx', mode: 0o600 });
+      } else {
+        fs.rmdirSync(TEMP_ROOT);
+      }
+    }
+  } catch (_) {} // Edited viewer copies and any unrelated entries belong to the user.
+  TEMP_COPIES.clear();
   TEMP_ROOT = '';
 }
 
@@ -462,6 +668,6 @@ module.exports = {
   isInlinePreview,
   safeFilename,
   parseAttachmentUrl,
-  MAX_ATTACHMENT_BYTES, canOpenWithSystem,
+  MAX_ATTACHMENT_BYTES, canOpenWithSystem, openDocumentCopy, previewLocalDocument, closeLocalPreview,
   isMarkdownFilename, renderMarkdownPreview,
 };

@@ -10,6 +10,12 @@ const MAX_IMAGES = 60, MAX_ENTRIES = 128, MAX_BYTES = 20 * 1024 * 1024;
 const EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
 const realpath = fs.realpathSync.native || fs.realpathSync;
 
+function isReserved(relative) {
+  if (typeof relative !== 'string') return false;
+  const normalized = path.posix.normalize(relative.replace(/\\/g, '/'));
+  return /^\.soduwork\/evidence\//i.test(normalized) && EXTENSIONS.has(path.extname(normalized).toLowerCase());
+}
+
 function directory(root) {
   let target = root;
   for (const part of ['.soduwork', 'evidence']) {
@@ -43,7 +49,7 @@ function collect(cwd, options = {}) {
     dir = fs.opendirSync(folder);
   } catch (_) { return []; }
   const since = Math.max(0, Number(options.since) || 0), turnSince = Math.max(0, Number(options.turnSince) || 0);
-  const latest = Date.now() + 1000, images = [];
+  const latest = Math.min(Date.now() + 1000, Number(options.until) || Infinity), images = [];
   try {
     for (let visited = 0; visited < MAX_ENTRIES; visited++) {
       const entry = dir.readSync();
@@ -55,12 +61,13 @@ function collect(cwd, options = {}) {
         // Revalidate the directory and canonical file before reading any bytes.
         if (directory(root) !== folder) continue;
         const candidate = path.join(folder, entry.name), stat = fs.lstatSync(candidate);
-        if (!stat.isFile() || stat.isSymbolicLink() || stat.size <= 0 || stat.size > MAX_BYTES) continue;
+        if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size <= 0 || stat.size > MAX_BYTES) continue;
         const target = realpath(candidate);
         if (path.relative(folder, target) !== entry.name) continue;
         fd = fs.openSync(target, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
         const current = fs.fstatSync(fd), at = Math.round(current.mtimeMs);
-        if (!current.isFile() || current.ino !== stat.ino || current.dev !== stat.dev ||
+        if (!current.isFile() || current.nlink !== 1 || current.ino !== stat.ino || current.dev !== stat.dev ||
+            options.until && (current.ctimeMs < since || current.ctimeMs > latest) ||
             current.size <= 0 || current.size > MAX_BYTES || at < since || at > latest) continue;
         const bytes = Buffer.alloc(32), length = fs.readSync(fd, bytes, 0, bytes.length, 0);
         if (!raster(bytes.subarray(0, length), extension)) continue;
@@ -78,25 +85,43 @@ function collect(cwd, options = {}) {
   return images.sort((left, right) => right.at - left.at || left.relative.localeCompare(right.relative)).slice(0, MAX_IMAGES);
 }
 
-function toolPaths(cwd, tools = []) {
+function recordedBrowserShots(tool) {
+  if (tool?.state !== 'done' || tool.isError || !/^(shell|bash|command|exec_command)$/i.test(tool.name) ||
+      typeof tool.result !== 'string' || !tool.result.includes('已截图')) return [];
+  const output = /^Output:[ \t]*([\s\S]*?)^Error:[ \t]*\(none\)\r?$/m.exec(tool.result)?.[1];
+  if (!output || !/^Command:[^\n]*\bbrowser\.mjs["']?\s+(?:shot|do)\b/m.test(tool.result) ||
+      !/^Exit Code: 0\r?$/m.test(tool.result)) return [];
+  return Array.from(output.matchAll(/^已截图[：:][ \t]*([^\r\n]+?\.png)[ \t]*\r?$/gim), match => match[1]);
+}
+
+function toolPaths(cwd, tools = [], sources) {
   const paths = new Set();
-  const add = value => {
+  let toolId;
+  const add = (base, value) => {
     if (typeof value !== 'string' || !/\.(?:png|jpe?g|webp)$/i.test(value)) return;
-    const target = path.resolve(cwd, value), rel = path.relative(path.resolve(cwd), target);
-    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) paths.add(process.platform === 'win32' ? target.toLowerCase() : target);
+    const target = path.resolve(base, value), rel = path.relative(path.resolve(cwd), target);
+    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+      const key = process.platform === 'win32' ? target.toLowerCase() : target;
+      paths.add(key);
+      if (toolId) sources?.set(key, toolId);
+    }
   };
   for (const tool of tools) {
     if (tool?.state !== 'done' || tool.isError) continue;
+    toolId = tool.id;
     const args = tool.args || {};
+    const workingDir = args.workdir || args.cwd;
+    const base = typeof workingDir === 'string' ? path.resolve(cwd, workingDir) : cwd;
+    for (const name of recordedBrowserShots(tool)) add(base, name);
     if (/screenshot|screen_capture/i.test(tool.name || ''))
-      [args.path, args.filename, args.filePath, args.file_path].forEach(add);
+      [args.path, args.filename, args.filePath, args.file_path].forEach(value => add(base, value));
     // Recognize literal browser capture destinations, never arbitrary image mentions.
     const command = String(args.command || args.cmd || args.code || '');
-    for (const match of command.matchAll(/\.screenshot\s*\(\s*\{?\s*[\s\S]{0,120}?['"]?\bpath['"]?\s*[:=]\s*(['"])([^'"\r\n]+)\1/g)) add(match[2]);
+    for (const match of command.matchAll(/\.screenshot\s*\(\s*\{?\s*[\s\S]{0,120}?['"]?\bpath['"]?\s*[:=]\s*(['"])([^'"\r\n]+)\1/g)) add(base, match[2]);
     // CDP returns base64 bytes rather than writing a file itself. Recognize
     // literal writes of that response, not every image mentioned by a script.
     if (/Page\.captureScreenshot/.test(command)) {
-      for (const match of command.matchAll(/(?:writeFile(?:Sync)?|write_bytes)\s*\(\s*(['"])([^'"\r\n]+)\1\s*,\s*(?:Buffer\.from\([^\n]{0,160}?\.data|base64\.b64decode\()/g)) add(match[2]);
+      for (const match of command.matchAll(/(?:writeFile(?:Sync)?|write_bytes)\s*\(\s*(['"])([^'"\r\n]+)\1\s*,\s*(?:Buffer\.from\([^\n]{0,160}?\.data|base64\.b64decode\()/g)) add(base, match[2]);
     }
   }
   return paths;
@@ -119,4 +144,14 @@ function replyPreviewPaths(cwd, answer) {
   return previews;
 }
 
-module.exports = { collect, toolPaths, replyPreviewPaths };
+function capturePaths(cwd, snapshot, previews, sources) {
+  // Tool positions are relative to the snapshot's visible messages. A later
+  // turn can legitimately replace a browser capture with a requested image.
+  const start = (snapshot.messages || []).findLastIndex(message => message?.role === 'user');
+  const tools = (snapshot.tools || []).filter(tool => (tool?.after ?? 0) >= start);
+  const paths = toolPaths(cwd, tools, sources);
+  for (const target of previews) paths.add(process.platform === 'win32' ? target.toLowerCase() : target);
+  return paths;
+}
+
+module.exports = { collect, toolPaths, replyPreviewPaths, capturePaths, isReserved, raster, recordedBrowserShots };

@@ -15,7 +15,8 @@ import zipfile
 
 from fastapi import HTTPException
 
-from . import delivery_collections as collections, delivery_manifest, storage
+from . import cloud_output_content, delivery_manifest
+from . import delivery_collections as collections
 
 
 def archive_filename(title):
@@ -114,7 +115,7 @@ def _bundle(files, contents):
     return output.getvalue()
 
 
-def _merge_file(merged, item, data, limits):
+def _merge_file(merged, item, data, limits, total):
     key = item["path"].casefold()
     previous = merged.get(key)
     if previous:
@@ -124,14 +125,15 @@ def _merge_file(merged, item, data, limits):
             raise HTTPException(409, "成果包与附件的文件路径冲突：" + item["path"])
         if item["role"] == "primary":
             prior["role"] = "primary"
-        return
-    if (len(merged) >= limits.max_files
-            or sum(row[0]["size"] for row in merged.values()) + item["size"] > limits.max_unpacked):
+        return total
+    total += item["size"]
+    if len(merged) >= limits.max_files or total > limits.max_unpacked:
         raise HTTPException(413, "合并后的成果文件数量或总大小超过限制")
     merged[key] = (item, data)
+    return total
 
 
-async def collect(rows, *, primary_ids=(), force_bundle=False, validate_standalone=False, limits=None):
+async def collect(rows, *, primary_ids=(), force_bundle=False, validate_standalone=False, limits=None, session=None):
     """Read authorized immutable attachments and return their complete bytes."""
     limits = limits or collections.validation_limits()
     if any(int(row.size or 0) > limits.max_bytes for row in rows):
@@ -142,8 +144,9 @@ async def collect(rows, *, primary_ids=(), force_bundle=False, validate_standalo
                and row.filename.lower().endswith(".zip")]
     primary_ids = set(primary_ids)
     merged, original, original_paths, dependencies = {}, None, set(), []
+    total_unpacked = 0
     for row in bundles + [row for row in rows if row not in bundles]:
-        data = await asyncio.to_thread(storage.get, row.storage_key, row.backend)
+        data = await cloud_output_content.read(row, session)
         if len(data) != row.size:
             raise HTTPException(422, "成果文件不完整，拒绝返回不完整成果")
         digest = str(dict(getattr(row, "evidence_meta", None) or {}).get("sha256") or "")
@@ -158,14 +161,17 @@ async def collect(rows, *, primary_ids=(), force_bundle=False, validate_standalo
             parts, contents, online = await asyncio.to_thread(_describe_bundle, data, limits)
             dependencies.extend(online)
             for item, content in zip(parts, contents):
-                _merge_file(merged, item, content, limits)
+                # Legacy transport ZIPs could contain the desktop's preview captures.
+                # Validate the whole original archive before omitting these members.
+                if not delivery_manifest.is_capture_path(item["path"]):
+                    total_unpacked = _merge_file(merged, item, content, limits, total_unpacked)
             if len(bundles) == 1:
                 original, original_paths = data, {item["path"] for item in parts}
         else:
             dependencies.extend(await asyncio.to_thread(_online_dependencies, row.filename, data))
             role = "primary" if row.id in primary_ids else "supporting"
             item = await asyncio.to_thread(_file, row.filename, data, role, row.content_type)
-            _merge_file(merged, item, data, limits)
+            total_unpacked = _merge_file(merged, item, data, limits, total_unpacked)
     files = [item for item, _ in merged.values()]
     contents = [data for _, data in merged.values()]
     if not files:

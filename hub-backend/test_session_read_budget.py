@@ -7,6 +7,7 @@ import asyncio
 import base64
 import concurrent.futures
 import contextvars
+from contextlib import contextmanager
 import hashlib
 import json
 import tempfile
@@ -18,7 +19,7 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 from fastapi import Depends, FastAPI
-from app.services import ai_exec, ai_local, ai_remote, cluster_runtime, conversation_content
+from app.services import ai_exec, ai_local, ai_remote, cluster_bus, cluster_runtime, conversation_content
 from app.services import access_policy
 from app.services import endpoint_events, runner_hub, session_read_budget as budget
 from app.services.cluster_bus import ClusterBus
@@ -39,6 +40,26 @@ def read_app(read):
 
 def client(app):
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+
+
+@contextmanager
+def advance_read_clock():
+    """Advance both Hub clocks together, keeping real asyncio timeout/cancellation handling."""
+    loop = asyncio.get_running_loop()
+    real_time = loop.time
+    epoch_offset = time.time() - real_time()
+    skipped = 0
+
+    def now():
+        return real_time() + skipped
+
+    def advance(seconds):
+        nonlocal skipped
+        skipped += seconds
+
+    wire_clock = SimpleNamespace(time=lambda: epoch_offset + now(), monotonic=now)
+    with patch.object(loop, "time", now), patch.object(cluster_bus, "time", wire_clock):
+        yield advance
 
 
 class RoutingTests(unittest.IsolatedAsyncioTestCase):
@@ -148,13 +169,15 @@ class DeadlineTests(unittest.IsolatedAsyncioTestCase):
         caller, receiver = ClusterBus(), ClusterBus()
         caller.enabled = receiver.enabled = False
         caller.peers = {receiver.node: {}}
-        deadlines, operations = [], []
+        deadlines, operations, blocked_waiters = [], [], []
         async def to_owner(_node, packet, **_kwargs):
-            deadlines.append(packet["deadline"] - time.time())
+            deadlines.append(packet["deadline"] - cluster_bus.time.time())
             packet = {**packet, "source": caller.node}
             await asyncio.create_task(receiver._consume(packet), context=contextvars.Context())
         async def reply(_node, packet, **_kwargs):
-            await caller._consume({**packet, "deadline": time.time() + 1})
+            if blocked and len(operations) == 1:
+                advance(3)  # Delivering the first chunk consumes part of the one HTTP budget.
+            await caller._consume({**packet, "deadline": cluster_bus.time.time() + 10})
         caller.send, receiver.send = to_owner, reply
         body = json.dumps([{"seq": 8, "text": "saved complete text", "detail": {}}]).encode()
         pointer = {"schema": 1, "runnerId": "owner", "scope": conversation_content.scope("user", "events"),
@@ -164,7 +187,10 @@ class DeadlineTests(unittest.IsolatedAsyncioTestCase):
         async def send(packet):
             operations.append(packet["offset"])
             if blocked and packet["offset"] > 0:
-                return  # Keep the real Runner reply waiter pending.
+                blocked_waiters.append(node._waiters[packet["id"]])
+                # Let send() return so the independent receiver is waiting for its reply.
+                asyncio.get_running_loop().call_soon(advance, 10)
+                return
             offset = packet["offset"]
             node._waiters[packet["id"]].set_result({"ok": True, "data": {
                 **pointer, "offset": offset, "b64": base64.b64encode(body[offset:offset + 32]).decode()}})
@@ -182,16 +208,21 @@ class DeadlineTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(cluster_runtime, "bus", caller), \
                 patch.object(cluster_runtime, "check_owner", AsyncMock()), \
                 patch.object(runner_hub, "get", return_value=remote), \
-                patch.object(conversation_content, "CHUNK", 32):
-            async with client(read_app(read)) as http, patch_budget(0.08):
+                patch.object(conversation_content, "CHUNK", 32), advance_read_clock() as advance:
+            async with client(read_app(read)) as http, patch_budget(10):
                 result = await http.get(PATH + "?since=7")
                 self.assertEqual(result.status_code, 504)
                 self.assertNotIn("last", result.json())
-                await asyncio.wait_for(asyncio.gather(*receiver._handlers), 0.2)
+                if receiver._handlers:
+                    _, pending = await asyncio.wait(receiver._handlers.copy(), timeout=2)
+                    self.assertFalse(pending)
                 self.assertFalse(node._waiters)
                 self.assertFalse(caller._pending)
                 self.assertEqual(operations, [0, 32])
-                self.assertTrue(all(0 < seconds <= 0.08 for seconds in deadlines))
+                self.assertTrue(blocked_waiters[0].cancelled())
+                self.assertEqual(len(deadlines), 2)
+                self.assertTrue(all(0 < seconds <= 10 for seconds in deadlines))
+                self.assertLessEqual(deadlines[1], deadlines[0] - 2.9)
                 # A later retry rehydrates the same immutable pointer fully.
                 blocked = False
                 retried = await http.get(PATH + "?since=7")
@@ -207,17 +238,19 @@ class DeadlineTests(unittest.IsolatedAsyncioTestCase):
         async def request(_node, _method, _data, timeout):
             timeouts.append(timeout)
             if len(timeouts) == 1:
-                await asyncio.sleep(0.025)
+                advance(3)
                 return {"ok": False, "code": "RUNNER_OWNER_CHANGED"}
+            asyncio.get_running_loop().call_soon(advance, 10)
             await asyncio.Event().wait()
         bus = SimpleNamespace(request=request, refresh=AsyncMock())
         async def read():
             return await old.call("job.session", {"ref": "ref"}, timeout=30)
-        with patch.object(cluster_runtime, "bus", bus), patch.object(runner_hub, "get", return_value=new):
-            async with client(read_app(read)) as http, patch_budget(0.08):
+        with patch.object(cluster_runtime, "bus", bus), patch.object(runner_hub, "get", return_value=new), \
+                advance_read_clock() as advance:
+            async with client(read_app(read)) as http, patch_budget(10):
                 self.assertEqual((await http.get(PATH)).status_code, 504)
         self.assertEqual(len(timeouts), 2)
-        self.assertLess(timeouts[1], timeouts[0] - 0.02)
+        self.assertTrue(0 < timeouts[1] <= timeouts[0] - 3)
 
 
 class LocalSnapshotTests(unittest.TestCase):
@@ -236,7 +269,7 @@ class LocalSnapshotTests(unittest.TestCase):
     def read_during_change(self, reader, io_name, change):
         reading, release = threading.Event(), threading.Event()
 
-        def archive(*_args):
+        def archive(*_args, **_kwargs):
             reading.set()
             if not release.wait(5):
                 raise AssertionError("The archive read was not released")

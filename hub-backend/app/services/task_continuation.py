@@ -21,6 +21,11 @@ async def prepare(session, task, ctx: dict, ref: str) -> dict:
         return ctx
     if execution.task_id != task.id:
         raise ContinuationError("原执行记录不属于这条需求，未继续执行")
+    from .dispatch_instructions import desktop_execution
+    if desktop_execution(task, execution):
+        ctx = {**ctx, "_desktopConversation": True}
+        if not (execution.metadata_ or {}).get("desktopConversation"):
+            execution.metadata_ = {**(execution.metadata_ or {}), "desktopConversation": True}
     rid = str(execution.runner_id or "")
     if not rid or rid == "backend-local":
         return ctx

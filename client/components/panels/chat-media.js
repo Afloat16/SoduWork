@@ -2,25 +2,8 @@
 (function (global) {
   'use strict';
   const tr = value => global.SoduWorkI18n?.translateText(value) || value;
-  function url(value) {
-    if (typeof value !== 'string' || value.length > 16384) return '';
-    try {
-      const parsed = new URL(value);
-      return ['http:', 'https:'].includes(parsed.protocol) && !parsed.username && !parsed.password ? parsed.href : '';
-    } catch (_) { return ''; }
-  }
-  function spec(value) {
-    if (!value || !['image', 'gallery', 'video'].includes(value.type) || !Array.isArray(value.items) ||
-        !value.items.length || value.items.length > 100 || (value.type !== 'gallery' && value.items.length !== 1)) return null;
-    const items = value.items.map(item => ({ url: url(item?.url), title: String(item?.title || '').slice(0, 240) }));
-    return items.every(item => item.url) ? { type: value.type, items } : null;
-  }
-  function declaration(text) {
-    const source = String(text || '').trim();
-    try { return spec(JSON.parse(source)); } catch (_) { /* One extra quote-escape layer is a model formatting error. */ }
-    if (!/^\{\s*\\"/.test(source)) return null;
-    try { return spec(JSON.parse(source.replace(/\\"/g, '"'))); } catch (_) { return null; }
-  }
+  const { url, spec, declaration, localDeclaration } = global.SoduWorkMediaDeclaration ||
+    (typeof require === 'function' ? require('../../core/media-declaration.js') : {});
   function card(doc, type, title) {
     const figure = doc.createElement('figure'); figure.className = 'nmedia-item nmedia-' + type;
     figure.dataset.mediaState = 'idle';
@@ -39,27 +22,57 @@
     frame.append(media, status, retry); figure.append(frame);
     return figure;
   }
+  function remoteGroup(doc, data, scope, shown = new Set()) {
+    const items = data.items.filter(item => {
+      const identity = (data.type === 'video' ? 'video ' : 'image ') + item.url;
+      if (shown.has(identity)) return false;
+      shown.add(identity);
+      return true;
+    });
+    const group = doc.createElement('div'); group.className = 'nmedia-group';
+    if (data.type === 'gallery' && items.length > 1) group.classList.add('nmedia-grid');
+    group.dataset.chatMedia = JSON.stringify([String(scope || ''), { type: data.type, items }]);
+    items.forEach(item => {
+      const figure = card(doc, data.type === 'video' ? 'video' : 'image', item.title);
+      figure.dataset.mediaUrl = item.url;
+      group.append(figure);
+    });
+    return group;
+  }
   function prepare(html, scope) {
     if (!html.includes('soduwork-media')) return html;
     // The Markdown owner has already sanitized this HTML. Parse it in an inert
     // document; construct every new media node with DOM/text APIs below.
     const root = new DOMParser().parseFromString(html, 'text/html').body;
+    const shown = new Set();
     root.querySelectorAll('code').forEach(code => {
       const fenced = code.parentElement.tagName === 'PRE';
-      if (fenced && !code.classList.contains('language-soduwork-media')) return;
+      const pre = fenced && code.parentElement;
+      const label = pre && pre.previousElementSibling;
+      const split = label && label.matches('p,h1,h2,h3,h4,h5,h6') &&
+        label.textContent.trim() === 'soduwork-media' &&
+        (!code.className || code.classList.contains('language-json'));
+      if (fenced && !split && !code.classList.contains('language-soduwork-media')) return;
       const inline = !fenced && code.textContent.match(/^soduwork-media\s+([\s\S]+)$/);
       if (!fenced && !inline) return;
       // JSON only: never execute markup, scripts or model-provided styles.
-      const data = declaration(fenced ? code.textContent : inline[1]);
-      if (!data) return;
-      const group = document.createElement('div'); group.className = 'nmedia-group';
-      if (data.type === 'gallery' && data.items.length > 1) group.classList.add('nmedia-grid');
-      group.dataset.chatMedia = JSON.stringify([String(scope || ''), data]);
-      data.items.forEach(item => {
-        const figure = card(document, data.type === 'video' ? 'video' : 'image', item.title);
-        figure.dataset.mediaUrl = item.url;
-        group.append(figure);
-      });
+      const source = fenced ? code.textContent : inline[1];
+      const data = declaration(source);
+      const local = !data && localDeclaration(source, true);
+      if (split && !data && !local) return;
+      if (split) label.remove();
+      if (!data) {
+        const notice = document.createElement('span');
+        notice.className = 'noutput-image-missing';
+        notice.setAttribute('role', 'status');
+        notice.dataset.mediaDiagnostic = local ? 'pending' : 'invalid';
+        notice.textContent = tr(local ? '正在读取图片…' : '媒体声明格式无效');
+        if (local) notice.dataset.localMediaDeclaration = source;
+        (pre || code).replaceWith(notice);
+        return;
+      }
+      const group = remoteGroup(document, data, scope, shown);
+      if (!group.childElementCount) { (pre || code).remove(); return; }
       if (fenced) code.parentElement.replaceWith(group);
       else if (code.parentElement.tagName === 'P') {
         // Keep block media outside the surrounding paragraph and preserve both
@@ -114,7 +127,10 @@
     const status = figure.querySelector('.nmedia-status'), retry = figure.querySelector('.nmedia-retry');
     const failed = () => {
       if (!figure.isConnected) return;
-      figure.dataset.mediaState = 'error'; status.textContent = tr('媒体加载失败'); retry.hidden = false;
+      const address = url(figure.dataset.mediaUrl);
+      figure.dataset.mediaState = 'error';
+      status.textContent = tr('媒体加载失败') + (address ? ' · ' + new URL(address).host : '');
+      retry.hidden = false;
     };
     const ready = () => {
       if (!figure.isConnected) return;
@@ -144,7 +160,15 @@
     const target = url(figure.dataset.mediaUrl);
     if (target) global.ChatWorkbench?.openLink(target, { mediaType: figure.querySelector('video') ? 'video' : 'image' });
   }
+  function openReference(event) {
+    const link = event.currentTarget;
+    const target = url(link.getAttribute('href'));
+    if (!target || !global.ChatWorkbench) return;
+    event.preventDefault(); event.stopPropagation();
+    global.ChatWorkbench.openLink(target, { mediaType: link.dataset.mediaReference === 'video' ? 'video' : 'image' });
+  }
   function hydrate(root) {
+    root.querySelectorAll('a[data-media-reference]').forEach(link => { link.onclick = openReference; });
     root.querySelectorAll('.nmedia-group .nmedia-item').forEach(figure => {
       const src = url(figure.dataset.mediaUrl); if (!src) return;
       load(figure, () => src);
@@ -160,7 +184,7 @@
   function same(current, next) {
     return current?.dataset?.chatMedia && current.dataset.chatMedia === next?.dataset?.chatMedia;
   }
-  const api = { url, spec, declaration, card, prepare, hydrate, load, same };
+  const api = { url, spec, declaration, localDeclaration, card, remoteGroup, prepare, hydrate, load, same };
   global.ChatMedia = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -16,3 +16,6 @@ dialog.rq-action-confirm::backdrop{background:color-mix(in srgb,var(--ink) 24%,t
 .rq-action-confirm .rq-action-foot{display:flex;justify-content:flex-end;gap:10px;flex:none;padding:14px 20px;border-top:1px solid var(--line)}
 .rq-action-confirm .rq-action-danger{border-color:transparent;background:color-mix(in srgb,var(--danger,#e0454b) 85%,#000);color:#fff}
 .rq-action-confirm .rq-action-danger:hover{background:color-mix(in srgb,var(--danger,#e0454b) 75%,#000);color:#fff}
+.rq-action-confirm .rq-delivery-option{display:flex;align-items:baseline;gap:9px;padding:8px 0;overflow-wrap:anywhere}
+.rq-action-confirm .rq-action-submit{background:var(--accent);color:var(--bg-0)}
+.rq-action-confirm .rq-action-submit:disabled{opacity:.5;cursor:default}

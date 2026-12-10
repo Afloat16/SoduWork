@@ -2,27 +2,37 @@
 // Exercise generated skill delivery through the production install dialog,
 // authenticated Hub catalog and both runtime resource preparation paths.
 const electron = require('electron');
+const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
+const fixture = require('./fixtures/created-skill-history.cjs');
 if (typeof electron === 'string') {
   const env = { ...process.env };
   for (const key of ['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'ELECTRON_NO_ATTACH_CONSOLE',
     'CHROME_CRASHPAD_PIPE_NAME', 'CHROME_CRASHPAD_PIPE_HANDLE']) delete env[key];
-  require('node:child_process').spawn(electron, [__filename, ...process.argv.slice(2)],
-    { env, windowsHide: true, stdio: 'inherit' }).on('exit', code => { process.exitCode = code ?? 1; });
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-skill-e2e-')));
+  function run(args, timeout) {
+    const result = require('node:child_process').spawnSync(electron, args, { env, windowsHide: true, stdio: 'inherit', timeout });
+    if (result.error) throw result.error;
+    return result.status ?? 1;
+  }
+  try {
+    const seeded = run([require.resolve('./fixtures/created-skill-history.cjs'), root], 60000);
+    process.exitCode = seeded || run([__filename, process.argv[2] || '', root], 180000);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 } else {
   const { app, BrowserWindow, ipcMain } = electron;
-  const fs = require('node:fs'), path = require('node:path'), os = require('node:os'), net = require('node:net');
+  const net = require('node:net');
   const { spawn, execFileSync } = require('node:child_process');
   const assert = require('node:assert/strict'), { pathToFileURL } = require('node:url');
   const client = path.resolve(__dirname, '..'), repo = path.dirname(client);
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-skill-e2e-'));
+  const root = process.argv[3] || fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-skill-e2e-')));
   const out = path.resolve(process.argv[2] || path.join(repo, 'outputs/created-skill-install'));
-  const name = 'created-skill-fixture';
+  const { name, skillChat, otherChat } = fixture;
   const source = path.join(root, name);
-  let references = 'Read the supplied sample and preserve its meaning.\n';
+  let references = fixture.references;
   const report = { ok: false, cases: [], errors: [] };
   fs.mkdirSync(out, { recursive: true });
   app.setPath('userData', path.join(root, 'profile')); app.disableHardwareAcceleration();
-  let win, backend, identity, base, worker;
+  let win, backend, identity, base, worker, history, current;
   const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
   const js = code => win.webContents.executeJavaScript(code, true);
   async function until(check, label, timeout = 30000) {
@@ -48,34 +58,47 @@ if (typeof electron === 'string') {
     })()`), 'installation action: ' + label);
   }
   async function click(selector) {
-    const point = await js(`(() => {
-      const node = document.querySelector(${JSON.stringify(selector)});
-      if (!node || node.disabled) throw Error('Control unavailable');
-      node.scrollIntoView({ block: 'center' });
-      const bounds = node.getBoundingClientRect();
-      const x = Math.round(bounds.x + bounds.width / 2), y = Math.round(bounds.y + bounds.height / 2);
-      if (!node.contains(document.elementFromPoint(x, y))) throw Error('Control is occluded');
-      return { x, y };
-    })()`);
+    let point;
+    await until(async () => {
+      point = await js(`(() => {
+        const node = document.querySelector(${JSON.stringify(selector)});
+        if (!node || node.disabled) return null;
+        node.scrollIntoView({ block: 'center' });
+        const bounds = node.getBoundingClientRect();
+        const x = Math.round(bounds.x + bounds.width / 2), y = Math.round(bounds.y + bounds.height / 2);
+        if (!node.contains(document.elementFromPoint(x, y))) return null;
+        return { x, y };
+      })()`);
+      return point;
+    }, 'clickable control ' + selector, 5000);
     for (const type of ['mouseDown', 'mouseUp']) win.webContents.sendInputEvent({ type, ...point, button: 'left', clickCount: 1 });
   }
   app.whenReady().then(async () => {
     const python = process.env.SODUWORK_TEST_PYTHON;
     if (!python) throw Error('Set SODUWORK_TEST_PYTHON to an interpreter with backend test dependencies');
-    fs.mkdirSync(path.join(source, 'references'), { recursive: true });
-    fs.writeFileSync(path.join(source, 'SKILL.md'), '---\nname: ' + name +
-      '\ndescription: Preserve the meaning of a supplied sample.\n---\n\n# Created skill fixture\n\nRead [the rules](references/rules.md).\n');
-    fs.writeFileSync(path.join(source, 'references/rules.md'), references);
-    const delivery = path.join(root, 'delivery');
-    const built = require('../../skills/skill-studio/scripts/skill-package.cjs').build({ source, out: delivery, targets: 'soduwork' });
-    const packagePath = path.join(delivery, built.exports[0].file);
+    if (!process.argv[3]) await fixture.seed(app, root);
+    const cwd = path.join(root, 'workspaces', skillChat);
+    const relative = JSON.parse(fs.readFileSync(path.join(root, 'package-location.json'), 'utf8'));
+    const packagePath = path.join(cwd, relative);
+    const originalBytes = fs.readFileSync(packagePath);
+    const handle = { ref: 'live-created-skill', cwd, sessionId: skillChat, inFlight: () => false,
+      outputSnapshot: () => require('../main/pi-session/outputs').scan(cwd, 0, 1) };
     assert.match(packagePath, /\.skill$/);
-    const row = { path: packagePath, artifactId: 'created-skill', relative: path.relative(root, packagePath) };
-    const handle = { cwd: root, sessionId: 'created-skill-session', inFlight: () => false,
-      outputSnapshot: () => ({ files: [row], delivery: { items: [row] } }) };
     const artifact = require('../main/conversation/artifact-runtime').snapshot(handle).items.find(item => item.path === packagePath);
     assert.equal(artifact.pluginDraft, true, 'The generated skill must expose a conversation install action');
     assert.equal(artifact.skillPackage, true, 'The indexed artifact must retain its skill type');
+    history = fixture.historyFor(app, root);
+    const registry = { get: ref => current?.ref === ref ? current : undefined, list: () => [] };
+    require('../main/pi-session/artifact-ipc').install({ app, ipcMain, BrowserWindow, session: registry, workDir: () => root });
+    require('../main/pi-session/plugin-draft').installIpc(ipcMain, registry, app);
+    async function activate(id) {
+      if (current?.historyPreview) await current.close();
+      current = id === handle.ref ? handle : await history.open(id, { historyPreview: true, allowContinuation: true });
+      assert.ok(current);
+      const snapshot = current.historyPreview ? current.uiSnapshot() : {};
+      if (current.historyPreview) assert.equal(snapshot.messages.length, 2);
+      return js(`showDelivery(${JSON.stringify(current.ref)}, ${JSON.stringify(snapshot)})`);
+    }
     const listener = net.createServer(); await new Promise(resolve => listener.listen(0, '127.0.0.1', resolve));
     const port = listener.address().port; await new Promise(resolve => listener.close(resolve));
     base = 'http://127.0.0.1:' + port;
@@ -90,10 +113,6 @@ if (typeof electron === 'string') {
       capabilityGrantsOf: () => [], _skillDirs: () => [], workDir: () => root, _saveConf() {}, _conf: () => ({}) });
     ipcMain.handle('created-skill-auth', () => ({ ok: true, stored: true, clientId: identity.clientId,
       session: identity.session, user: { id: 'alice' }, expiresIn: 1800 }));
-    ipcMain.handle('created-skill-draft', async (_event, ref, target) => {
-      assert.equal(ref, handle.sessionId);
-      return require('../main/pi-session/plugin-draft').readSessionAsync(handle, target, app);
-    });
     ipcMain.handle('created-skill-send', async (_event, turn) => {
       const skillTurn = require('../main/pi-session/skill-turn');
       const resolveSkills = skillTurn.resolver({ app, identity, identityOf: async () => identity, skillDirs: () => [] });
@@ -107,13 +126,19 @@ if (typeof electron === 'string') {
       assert.equal(runner.ok, true, runner.reason); assert.deepEqual(runner.names, [name]);
       return { ok: true, names: prepared.names, pi: true, runner: true };
     });
+    require('../main/personal-plugins').install({ app, ipcMain, identityOf: async () => identity });
     const preload = path.join(root, 'preload.cjs');
     fs.writeFileSync(preload, `const { contextBridge, ipcRenderer } = require('electron');
       contextBridge.exposeInMainWorld('soduWorkAPI', {
         deviceAuthBootstrap: () => ipcRenderer.invoke('created-skill-auth'),
+        personalPlugins: {
+          preflight: body => ipcRenderer.invoke('personal-plugin-preflight', body),
+          create: body => ipcRenderer.invoke('personal-plugin-create', body)
+        },
         conversationSession: {
           capabilities: options => ipcRenderer.invoke('conversation-capabilities', options),
-          pluginDraft: (ref, target) => ipcRenderer.invoke('created-skill-draft', ref, target)
+          outputs: ref => ipcRenderer.invoke('pi-session-outputs', ref),
+          pluginDraft: (ref, target) => ipcRenderer.invoke('pi-session-plugin-draft', ref, target)
         }, sendFixture: turn => ipcRenderer.invoke('created-skill-send', turn)
       });`);
     win = new BrowserWindow({ show: false, width: 1280, height: 1000,
@@ -122,14 +147,14 @@ if (typeof electron === 'string') {
     win.webContents.session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (info, done) => {
       done({ cancel: !info.url.startsWith(base + '/') });
     });
+    await win.loadFile(path.join(__dirname, 'fixtures/created-skill-install.html'));
     const styles = [...fs.readFileSync(path.join(client, 'desk.html'), 'utf8').matchAll(/<link rel="stylesheet" href="([^"]+)"/g)]
-      .map(match => '<link rel="stylesheet" href="' + pathToFileURL(path.join(client, match[1])).href + '">').join('');
-    const page = path.join(root, 'page.html');
-    fs.writeFileSync(page, '<!doctype html><meta charset="utf-8">' + styles +
-      '<style>body{background:var(--bg-1);color:var(--ink)}#capPanel{position:fixed;inset:20px;width:auto;height:auto;max-height:none;transform:none}' +
-      '#delivery{padding:40px}.nplugin-draft{max-width:1000px}</style>' +
-      '<section id="delivery"><div class="nmsg ai"><p>The skill and supporting rules are ready.</p></div></section>');
-    await win.loadFile(page);
+      .map(match => pathToFileURL(path.join(client, match[1])).href);
+    await js(`Promise.all(${JSON.stringify(styles)}.map(href => new Promise((resolve, reject) => {
+      const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = href;
+      link.onload = resolve; link.onerror = () => reject(Error('Could not load fixture stylesheet'));
+      document.head.insertBefore(link, document.head.querySelector('style'));
+    }))).then(() => true)`);
     await js(`window.__SODUWORK_TEST_HUB_CONFIG__ = { allowSwitch: true };
       localStorage.setItem('soduwork_work_hub_url', ${JSON.stringify(base)});
       localStorage.setItem('soduwork_work_hub_environment_v1', 'development');
@@ -147,15 +172,85 @@ if (typeof electron === 'string') {
       'components/panels/connector-editor.js', 'components/panels/connector-selection.js',
       'components/panels/connector-directory.js', 'components/panels/panels-capability-editors.js',
       'components/panels/panels-capabilities.js', 'components/panels/panels-plugin-maker-utils.js',
-      'components/panels/chat-output-links.js']) await load(file);
+      'components/panels/chat-plugin-draft-placement.js', 'components/panels/chat-deliveries.js', 'components/panels/chat-output-links.js']) await load(file);
     await js(`(async () => {
       await SoduWorkAPI.registerClient();
-      ChatOutputLinks.pluginDrafts(document.getElementById('delivery'), ${JSON.stringify([artifact])}, ${JSON.stringify(handle.sessionId)});
+      const delivery = document.getElementById('delivery'), message = delivery.innerHTML;
+      window.showDelivery = async (ref, snapshot) => {
+        const files = await ChatOutputLinks.load(soduWorkAPI.conversationSession, ref, [], []);
+        window.indexedFiles = files;
+        delivery.innerHTML = ChatOutputLinks.decorate(message, files, ref, snapshot);
+        return delivery.querySelectorAll('[data-install-plugin-draft]').length;
+      };
       document.getElementById('delivery').onclick = event => {
         const button = event.target.closest('[data-install-plugin-draft]');
         if (button) openConversationPluginDraft(button.dataset.pluginDraftRef, button.dataset.installPluginDraft, button);
       };
     })()`);
+    assert.equal(await activate(skillChat), 1, 'A cold history view must restore the actionable skill card');
+    async function expectSkillInstallCard() {
+      assert.equal(await js("document.querySelectorAll('#delivery .nplugin-draft').length"), 1);
+      assert.equal(await js("document.querySelectorAll('#delivery .ndelivery').length"), 0);
+      const exports = await js("indexedFiles.filter(file => file.relative?.startsWith('delivery/') && /[.](?:skill|zip)$/.test(file.relative)).map(file => file.relative)");
+      assert.deepEqual([...new Set(exports)].sort(), ['claude.zip', 'codex.zip', 'copilot.zip', 'portable.zip', 'soduwork.skill']
+        .map(suffix => 'delivery/' + name + '-1.0.0-' + suffix));
+    }
+    await expectSkillInstallCard();
+    // Older Pi sessions can combine live install metadata, frozen source files
+    // and unversioned platform ZIPs. The ordinary outputs still belong to their turns.
+    const mixed = await js(`(() => {
+      const draft = indexedFiles.find(file => file.pluginDraft && file.skillPackage);
+      const source = indexedFiles.find(file => file.relative === '${name}/SKILL.md');
+      const copy = (file, turnId, index) => ({ ...file, artifactId: 'version:' + turnId + ':' + file.artifactId,
+        originalArtifactId: file.artifactId, versionId: turnId + file.artifactId, turnId, userMessageIndex: index });
+      const prior = copy(source, 'draft-doc', 0), current = copy(source, 'create-skill', 2);
+      const report = { ...current, name: 'report.pdf', kind: 'pdf', relative: 'report.pdf', title: 'Report',
+        versionId: 'independent', artifactId: 'version:independent', originalArtifactId: 'independent' };
+      const files = [...indexedFiles, prior, current, report];
+      const html = [1, 3].map(i => '<div class="nmsg ai" data-chat-node="message:' + i +
+        '" data-delivery-final="true"><p>' + (i === 3 ? '<code>' + draft.relative + '</code>' : 'Documentation') + '</p></div>').join('');
+      const snapshot = { status: 'idle', localReplica: true, messages: [
+        { role: 'user', sentAt: 1, submissionId: 'draft-doc' }, { role: 'assistant', done: true, completedAt: 2 },
+        { role: 'user', sentAt: 3, submissionId: 'create-skill' }, { role: 'assistant', done: true, completedAt: draft.at + 1000 }] };
+      const view = document.createElement('div');
+      view.innerHTML = ChatOutputLinks.decorate(html, files, 'mixed-skill-fixture', snapshot);
+      return { installs: view.querySelectorAll('[data-install-plugin-draft]').length,
+        results: [...view.querySelectorAll('.ndelivery')].map(card =>
+          [card.closest('.nmsg')?.dataset.chatNode, card.querySelector('[data-open-app]')?.dataset.openApp]),
+        prior: prior.artifactId };
+    })()`);
+    assert.equal(mixed.installs, 1);
+    assert.deepEqual(mixed.results.sort(), [['message:1', mixed.prior]]);
+    report.cases.push('A directly authored skill keeps its installation card and the earlier ordinary turn keeps its own delivery');
+    const carried = await js(`(() => {
+      const draft = indexedFiles.find(file => file.skillPackage && file.pluginDraft);
+      const source = { ...indexedFiles.find(file => file.relative === '${name}/SKILL.md'), primary: true, changedInTurn: true };
+      const pdf = { ...source, artifactId: 'report', relative: 'report.pdf', name: 'report.pdf', title: 'Report' };
+      const messages = [{ role: 'user', sentAt: draft.at - 100 }, { role: 'assistant', done: true, completedAt: draft.at + 100 }];
+      const html = current => '<div class="nmsg ai" data-chat-node="message:1" data-delivery-final="true" data-delivery-current="' + current + '">Done</div>';
+      const previous = document.createElement('div'), next = document.createElement('div');
+      previous.innerHTML = ChatOutputLinks.decorate(html(true), [source, pdf], 'pending-install', { messages });
+      const before = previous.querySelector('.ndelivery [data-delivery-title]').textContent;
+      next.innerHTML = ChatOutputLinks.decorate(html(false) + '<div class="nmsg ai" data-chat-node="message:3" data-delivery-final="true">Hello</div>',
+        [draft, { ...source, changedInTurn: false }, { ...pdf, changedInTurn: false }], 'pending-install', { messages: [...messages,
+        { role: 'user', sentAt: draft.at + 200 }, { role: 'assistant', done: true, completedAt: draft.at + 300 }] }, previous);
+      return { before, installs: next.querySelectorAll('[data-install-plugin-draft]').length,
+        remaining: [...next.querySelectorAll('.ndelivery')].map(card => [card.closest('.nmsg')?.dataset.chatNode, card.querySelector('[data-delivery-title]')?.textContent]) };
+    })()`);
+    assert.match(carried.before, /[.]zip$/);
+    assert.equal(carried.installs, 1);
+    assert.deepEqual(carried.remaining, []);
+    report.cases.push('Late install metadata replaces the carried ZIP and report cards for the owning reply');
+    const firstRef = current.ref;
+    const firstId = await js(`document.querySelector('[data-install-plugin-draft]').dataset.installPluginDraft`);
+    assert.equal(await activate(otherChat), 0, 'Switching chats must remove the former skill card');
+    assert.equal(await js(`soduWorkAPI.conversationSession.pluginDraft(${JSON.stringify(firstRef)}, ${JSON.stringify(firstId)}).then(row => row.ok)`), false);
+    assert.equal(await activate(skillChat), 1, 'Returning to the chat must rebuild the skill card');
+    await expectSkillInstallCard();
+    report.cases.push('Cold reopen and switching back show only the skill install card; all five packages remain indexed');
+    assert.notEqual(current.ref, firstRef);
+    assert.equal(await js(`document.querySelector('[data-install-plugin-draft]').dataset.pluginDraftRef`), current.ref);
+    report.cases.push('A second Electron process restores the skill action from SQLite and rebinds it after switching chats');
     await click('[data-install-plugin-draft]');
     await until(() => js('document.querySelector("#capModalTitle")?.textContent === "安装技能"'), 'skill installation dialog');
     await expectInstallAction('安装并启用', false);
@@ -203,6 +298,8 @@ if (typeof electron === 'string') {
     assert.equal((await mutations()).imports, 1, 'Re-enabling an installed skill must not overwrite its package');
     assert.equal((await request('/skills/' + name + '/details')).checksum, details.checksum);
     report.cases.push('A disabled identical skill stays installed without mutations and can be re-enabled from the Skills tab');
+    assert.equal(await activate(handle.ref), 1, 'The live conversation must also expose its installation action');
+    await expectSkillInstallCard();
     references += 'Compare the result against the original before returning it.\n';
     fs.writeFileSync(path.join(source, 'references/rules.md'), references);
     const replacementDelivery = path.join(root, 'replacement-delivery');
@@ -226,6 +323,14 @@ if (typeof electron === 'string') {
     const prepared = await js(`soduWorkAPI.sendFixture({ text: 'Apply the supplied rules', skills: [${JSON.stringify(name)}] })`);
     assert.equal(prepared.pi && prepared.runner, true);
     report.cases.push('Fresh account authorization and immutable synchronization prepare the current SKILL.md and replacement reference for Pi and Runner');
+    assert.equal(await activate(skillChat), 1, 'The historical installation card must use its archived package');
+    const historical = await js(`(() => { const button = document.querySelector('[data-install-plugin-draft]');
+      return soduWorkAPI.conversationSession.pluginDraft(button.dataset.pluginDraftRef, button.dataset.installPluginDraft); })()`);
+    assert.equal(historical.ok, true);
+    assert.deepEqual(Buffer.from(historical.skillPackage.base64, 'base64'), originalBytes);
+    assert.notDeepEqual(originalBytes, fs.readFileSync(packagePath));
+    report.cases.push('The original history card reads the exact archived package after the live workspace changes');
+    await require('./fixtures/created-plugin-history.cjs').verify({ app, root, activate, click, js, until, report });
     report.mutations = await mutations();
     assert.deepEqual(report.mutations, { imports: 2, selections: 2 });
     report.ok = true;
@@ -234,6 +339,7 @@ if (typeof electron === 'string') {
     if (win && !win.isDestroyed()) fs.writeFileSync(path.join(out, 'failure.png'), (await win.webContents.capturePage()).toPNG());
   }).finally(async () => {
     try { await worker?.closeAll?.(); } catch {}
+    await current?.close?.(); await history?.close();
     if (win && !win.isDestroyed()) win.destroy();
     if (backend && backend.exitCode === null) {
       if (process.platform === 'win32') {

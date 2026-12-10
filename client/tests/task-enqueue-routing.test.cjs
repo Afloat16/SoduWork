@@ -416,6 +416,25 @@ test('a preferred original archive opens as an ordinary chat and binds before di
   assert.equal(f.ctx._sessionId, 'original-with-messages');
 });
 
+for (const alreadyOpen of [true, false]) test('first dispatch activates an ordinary history preview, already open: ' + alreadyOpen, async () => {
+  const task = {id:'created-here', title:'First requirement', status:'todo'};
+  const chatId = 'creation-chat';
+  const preview = {status:'idle', messages:[{role:'user',text:'Build a page'}], localReplica:true,
+    execution:{readOnly:true, canContinueOnDevice:true}};
+  const f = nativeOpeningFixture(task, {open: options => options.historyIntent === 'view'
+    ? {...openedNative(options), sessionId:chatId, ref:'preview', snapshot:preview}
+    : {...openedNative(options), sessionId:chatId}});
+  const native = f.ctx._api();
+  f.ctx._api = () => ({...native, bindTask:(ref, ...args) => ref === 'preview'
+    ? {ok:false, reason:'当前客户端不支持需求会话绑定'} : native.bindTask(ref, ...args)});
+  if (alreadyOpen) Object.assign(f.ctx, {_ref:'preview', _sessionId:chatId, _snap:preview});
+  const result = await f.api.enqueueTask(task.id, {source:'task-dispatch', chatId, preferredConversation:true});
+  assert.equal(result.ok, true, result.reason);
+  assert.deepEqual(f.nativeOpens.map(options => options.historyIntent), alreadyOpen ? ['continue'] : ['view', 'continue']);
+  assert.ok(f.bound.length > 0 && f.bound.every(([ref, id]) => ref === 'fresh-native-ref' && id === task.id));
+  assert.equal(f.sent.length, 1);
+});
+
 for (const mode of ['manual', 'auto']) for (const missing of [true, false]) {
   test(`review ${mode} creates a replacement only after authoritative absence (${missing})`, async () => {
     const task = {id:'review', status:'reviewing', workRouting:{conversationTurn:{conversationId:'original'}}};

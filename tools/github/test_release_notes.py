@@ -214,6 +214,18 @@ class NotesTests(unittest.TestCase):
         self.assertIn('resolution.txt', merge['files'])
         self.assertIn('feature.txt', merge['files'])
         self.assertEqual(len(evidence), 3)
+        self.assertFalse(notes.repeats_reviewed_branch(head, self.root))
+
+        git('checkout', '-b', 'release-preparation')
+        (self.root / 'version.txt').write_text('1.2.3\n')
+        git('add', '.'); git('commit', '-m', 'Prepare version')
+        self.assertFalse(notes.repeats_reviewed_branch(git('rev-parse', 'HEAD'), self.root))
+        git('checkout', 'main')
+        git('merge', '--no-ff', '-m', 'Merge reviewed release', 'release-preparation')
+        self.assertTrue(notes.repeats_reviewed_branch(git('rev-parse', 'HEAD'), self.root))
+        (self.root / 'extra.txt').write_text('unreviewed merge edit\n')
+        git('add', '.'); git('commit', '--amend', '--no-edit')
+        self.assertFalse(notes.repeats_reviewed_branch(git('rev-parse', 'HEAD'), self.root))
 
     def generate_with_fixture_evidence(self, **model_patch):
         changes = [{'commit': sha, 'message': 'Fixture title\nLong body that must not be sent', 'files': ['client/example.js']}

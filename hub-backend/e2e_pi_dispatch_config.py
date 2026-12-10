@@ -92,7 +92,7 @@ async def run(root, executable=None):
     for directory in (desktop, personal):
         directory.mkdir(parents=True)
         (directory / "models.json").write_text(original, encoding="utf-8")
-    env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8", HOME=str(root / "profile"),
+    env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8", PI_OFFLINE="1", HOME=str(root / "profile"),
                USERPROFILE=str(root / "profile"), SODUWORK_DATA_ROOT=str(data),
                SODUWORK_BUNDLED_PI_CLI=str(client / "node_modules/@earendil-works/pi-coding-agent/dist/cli.js"),
                SODUWORK_BUNDLED_NODE=shutil.which("node") or "", SODUWORK_DEVICE_SECRET=secret,
@@ -214,8 +214,16 @@ async def run(root, executable=None):
             assert opened.get("ok"), opened
             terminal_output.append(opened.get("backlog") or "")
             assert recovered["cliSid"] in opened["info"]["cmd"]
+            answered_trust = False
             for _ in range(120):
                 output = "".join(terminal_output)
+                if not answered_trust and "Do not trust (this session only)" in output:
+                    answered_trust = True
+                    # The isolated workspace does not need project extensions.
+                    for _ in range(4):
+                        await runner_hub.term_write(runner, "fixture-pi-dispatch-task", "\x1b[B")
+                        await asyncio.sleep(0.09)
+                    await runner_hub.term_write(runner, "fixture-pi-dispatch-task", "\r")
                 if "PI_DISPATCH_OK" in output:
                     break
                 assert "No session found" not in output, output

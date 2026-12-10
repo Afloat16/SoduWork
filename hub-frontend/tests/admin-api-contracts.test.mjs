@@ -64,6 +64,17 @@ const authenticatedOperations = {
   download: api => api.downloadClientRelease('synthetic-release', 'fixture.bin'),
 }
 
+test('mail reauthentication exposes the structured 403 code and preserves the active login', async t => {
+  const f = await fixture(t)
+  for (const code of ['MAIL_REAUTH_REQUIRED', 'MAIL_REAUTH_FAILED']) {
+    f.respond(403, { detail: { code, message: 'Confirmation required' } })
+    await assert.rejects(f.api.saveMailSettings({}), error =>
+      error.status === 403 && error.code === code && error.message === 'Confirmation required')
+  }
+  assert.deepEqual(f.events, [])
+  assert.ok(f.exports.getToken())
+})
+
 test('client release upload sends one installer and channel without a signing manifest', async t => {
   const f = await fixture(t)
   f.respond(200, { ok: true, created: true })
@@ -125,6 +136,16 @@ test('invalid model configuration is rejected in each selected language', async 
       { status: 400, code, message })
   }
   assert.ok(f.requests.every(request => request.method === 'PUT' && request.path === '/api/v1/admin/model-defs'))
+})
+
+test('client release upload sends one installer and channel without a signing manifest', async t => {
+  const f = await fixture(t)
+  f.respond(200, { ok: true, created: true })
+  await f.api.uploadClientRelease(new Blob(['synthetic installer']), { channel: 'beta' })
+  assert.equal(f.requests[0].path, '/api/v1/admin/client-releases/upload')
+  assert.match(f.requests[0].body, /name="installer"/)
+  assert.match(f.requests[0].body, /name="channel"\r\n\r\nbeta/)
+  assert.doesNotMatch(f.requests[0].body, /name="bundle"/)
 })
 
 for (const [kind, operation] of Object.entries(authenticatedOperations)) {

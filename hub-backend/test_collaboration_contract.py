@@ -10,7 +10,7 @@ from app.services.execution_context import public
 class DispatchChoiceTests(unittest.TestCase):
     def test_completion_criteria_survive_remote_runner_and_local_prompt(self):
         from types import SimpleNamespace
-        from app.services import ai_local, ai_remote
+        from app.services import agent_runner, ai_local, ai_remote
         from runner_main import _Task
         task = SimpleNamespace(id="requirement", title="Deliver report", note="Research scope",
                                acceptance_criteria=["Include cited sources", "Attach editable report"])
@@ -18,6 +18,12 @@ class DispatchChoiceTests(unittest.TestCase):
         remote_task = _Task(ai_remote._task_payload(task))
         self.assertEqual(remote_task.acceptance_criteria, task.acceptance_criteria)
         self.assertEqual(ai_local._compose(remote_task, {}), local_prompt)
+        for prompt in (local_prompt, agent_runner._compose_prompt(task)):
+            self.assertIn("每项成果只生成一种", prompt)
+            self.assertIn("Markdown（.md）", prompt)
+            self.assertIn("普通静态图片用 PNG", prompt)
+            self.assertIn("用户指定的模板、格式或多个版本优先", prompt)
+            self.assertIn(".soduwork/evidence/", prompt)
         for criterion in task.acceptance_criteria:
             self.assertIn(criterion, local_prompt)
 

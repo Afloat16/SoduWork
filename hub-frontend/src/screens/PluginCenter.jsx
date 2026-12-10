@@ -639,7 +639,7 @@ function BulkImportModal({ data, busy, onClose, onConfirm }) {
         <span><b>{tx("我确认企业拥有这些插件包的导入与内部使用权")}</b><small>{tx("具有明确宽松开源许可证的包无需勾选；未知授权包会被拒绝。")}</small></span>
       </label>
       <div className="plugin-bulk-files">
-        <header><b>{tx("待导入文件")}</b><span>{files.length}{tx(" 个 · 单包不超过 10 MB")}</span></header>
+        <header><b>{tx("待导入文件")}</b><span>{files.length}{tx(" 个 · 普通内容 10 MiB，含共享媒体的即用包最多 512 MiB")}</span></header>
         {files.map((file) => <span key={file.name + file.size}><b>{file.name}</b><small>{Math.max(1, Math.round(file.size / 1024))} KB</small></span>)}
       </div>
       {result && <div className="plugin-bulk-result">

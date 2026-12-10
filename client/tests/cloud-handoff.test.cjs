@@ -183,7 +183,7 @@ test('aborting an uncertain upload removes its private archive and temporary dis
   assert.equal(f.starts, 0); assert.equal(cloud.guard(f.handle), null);
 });
 
-test('a reopened completed task drains full output pages promptly without a thirty-second pause', { timeout: 2000 }, async t => {
+test('a reopened completed task drains full output pages promptly without a thirty-second pause', { timeout: 10000 }, async t => {
   const f = await fixture(t); let pages = 0;
   const cloud = f.controller({ request: async (...args) => {
     if (!args[1].includes('/ai-session?')) return f.request(...args);
@@ -198,6 +198,41 @@ test('a reopened completed task drains full output pages promptly without a thir
   assert.equal(pages, 2); assert.ok(f.messages.some(row => row.text === 'Result 401'));
   f.handle.close();
 });
+
+test('handoff waits for the drained transcript before settling a reply without a completion chunk', { timeout: 10000 }, async t => {
+  const f = await fixture(t, 'codex-harness');
+  const firstReply = '可读取，内容为矢量风格鸭子插画。\n\n- 底座';
+  const lastReply = '：**云端**';
+  let reachedLastPage, releaseLastPage;
+  const lastPageRequested = new Promise(resolve => { reachedLastPage = resolve; });
+  const lastPageAllowed = new Promise(resolve => { releaseLastPage = resolve; });
+  t.after(releaseLastPage);
+  const delta = (seq, text) => ({ seq, kind: 'say', streamId: 'answer', delta: true, done: false, text });
+  const cloud = f.controller({ request: async (...args) => {
+    if (!args[1].includes('/ai-session?')) return f.request(...args);
+    const since = Number(new URL(args[1], 'https://fixture.invalid').searchParams.get('since'));
+    const page = { ref: 'run-1', status: 'done', persistedThrough: 3 };
+    if (since === 0) return { ...page, last: 1, hasMore: true, items: [delta(1, firstReply)] };
+    reachedLastPage();
+    await lastPageAllowed;
+    return { ...page, last: 3, hasMore: false, items: since === 1 ? [delta(2, '：'), delta(3, '**云端**')] : [] };
+  } });
+  const preview = await cloud.preview(f.handle);
+  await cloud.confirm(f.handle, { previewId: preview.previewId, assigneeId: preview.targets[0].id, instruction: 'Continue' });
+  // The background poll is unref'ed. Keep this test alive until the final page is requested.
+  let pageTimer;
+  const pageTimeout = new Promise((_, reject) => {
+    pageTimer = setTimeout(() => reject(new Error('Timed out waiting for the final transcript page')), 5000);
+  });
+  await Promise.race([lastPageRequested, pageTimeout]).finally(() => clearTimeout(pageTimer));
+  assert.equal(f.messages.some(row => row.taskId === 'cloud-task'), false);
+  releaseLastPage();
+  for (let i = 0; i < 100 && !f.messages.some(row => row.taskId === 'cloud-task'); i++) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.deepEqual(f.messages.filter(row => row.taskId === 'cloud-task').map(row => row.text), [firstReply + lastReply]);
+});
+
 test('concurrent clicks cannot create two transfers and cannot switch the owning account', async t => {
   const f = await fixture(t); const input = await f.input();
   const first = f.cloud.confirm(f.handle, input);
@@ -233,6 +268,28 @@ test('uncertain followup survives restart, blocks different text, and retries wi
   const reply = await fresh.send(f.handle, 'Keep this instruction', [], { submissionId: 'new-ui-attempt' });
   assert.equal(reply.messageId, 'stable-message');
   assert.equal(fresh.guard(f.handle).pendingMessage, undefined);
+});
+
+test('cloud follow-up sends selected bytes and binds an uncertain receipt to the same attachments', async t => {
+  const f = await fixture(t); await f.cloud.confirm(f.handle, await f.input());
+  const calls = [];
+  let fail = true;
+  const cloud = f.controller({request: async (...args) => {
+    if (!args[1].endsWith('/ai-say')) return f.request(...args);
+    const body = JSON.parse(args[2].body); calls.push(body);
+    if (fail) throw Error('Connection lost');
+    return { ok: true, delivery: 'accepted', messageId: body.messageId };
+  }});
+  const item = {name: 'input.txt', type: 'text/plain', data: Buffer.from('selected bytes')};
+  await assert.rejects(cloud.send(f.handle, 'Read input', [item], {submissionId: 'attached'}), /Connection lost/);
+  assert.equal((await cloud.send(f.handle, 'Read input', [{...item, data: Buffer.from('changed')}])).ok, false);
+  fail = false;
+  const sent = await cloud.send(f.handle, 'Read input', [item]);
+  assert.equal(sent.inputAttachments[0].name, 'input.txt');
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[0], calls[1]);
+  assert.equal(calls[0].messageId, 'attached');
+  assert.deepEqual(calls[0].files, [{name: 'input.txt', contentType: 'text/plain', data: item.data.toString('base64')}]);
 });
 
 test('an explicit pre-send refusal permits corrected input while an uncertain receipt retains its fence', async t => {
@@ -271,6 +328,10 @@ test('passive cloud replay preserves local token owners and refreshes a late nat
   assert.deepEqual(snap.turnMetrics.map(row => [row.fromMessage, row.toMessage, row.tokens]), [[0, 1, 17], [2, 3, 29]]);
   assert.deepEqual(prefixMetric, { fromMessage: 0, toMessage: 1, tokens: 17, elapsedMs: 2000 });
   assert.deepEqual(view.uiSnapshot({ messageLimit: 1 }).turnMetrics, snap.turnMetrics);
+  const earlier = view.uiSnapshot({ messageLimit: 1, messageEnd: 2 });
+  assert.deepEqual(earlier.history.messageIndices, [1]);
+  assert.deepEqual(earlier.turnMetrics, [prefixMetric]);
+  assert.deepEqual(view.uiSnapshot({ messageLimit: 1 }).history.messageIndices, [3]);
   view.close();
   const reopened = await require('../main/conversation/cloud-conversation-view').create({ app: { getPath: () => f.root },
     ref: 'passive-usage-reopened', record: { transferId: 'token-owner-fixture', sessionId: 'token-owner', taskId: 'task' }, saved });

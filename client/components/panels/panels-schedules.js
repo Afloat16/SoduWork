@@ -195,6 +195,7 @@ function openSchedulePanel(options) {
     if (request !== _schLoadRequest || !wanted || !p.classList.contains('show') || p.dataset.scheduleFocus !== wanted) return;
     p.dataset.scheduleFocus = '';
     const row = (_schRows || []).find(item => String(item.id) === wanted);
+    if (row?.isOriginDevice === false) return _schToggleRuns(wanted, true);
     if (row) _schOpenEditor(row);
     else if (typeof petSay === 'function') petSay(_schLoadError || '关联的自动化已移除或当前账号无权访问');
   });
@@ -366,6 +367,7 @@ async function _schAct(act, sid, btn) {
   const scope = _schScope;
   const s = (_schRows || []).find(x => x.id === sid);
   if (!s) return;
+  if (s.isOriginDevice === false && (act === 'run' || act === 'edit' || act === 'toggle' && !s.enabled)) return;
   if (act === 'runs') { await _schToggleRuns(sid, false, btn); return; }
   if (act === 'edit') {
     await _schPrepareEditor(s, btn);
@@ -428,7 +430,7 @@ async function _schAct(act, sid, btn) {
         return;
       }
       const automationTitle = String(s.title || '未命名自动化').trim();
-      if (typeof petSay === 'function') petSay(launched.replayed ? _schTx('已找到上次提交的执行记录。') : launched.waitingForDevice
+      if (typeof petSay === 'function') petSay(launched.replayed ? _schTx('已找到上次提交的执行记录。') : launched.onOtherDesktop ? '已发送到' + (launched.targetName || '目标电脑') + '，可在执行记录中查看状态' : launched.waitingForDevice
         ? '已开启自动化任务「' + automationTitle + '」，设备上线后将开始执行'
         : '已开启自动化任务「' + automationTitle + '」');
       runButton = _schRunButton(sid, btn);
@@ -440,7 +442,7 @@ async function _schAct(act, sid, btn) {
           .then(opened => {
             if (scope !== _schScope) return;
             _schSetRunBusy(runButton, false, sid);
-            if (!opened && typeof petSay === 'function') petSay('自动化任务已开启，会话正在准备中，请稍后在执行记录中打开');
+            if (!opened && !launched.onOtherDesktop && typeof petSay === 'function') petSay('自动化任务已开启，会话正在准备中，请稍后在执行记录中打开');
           })
           .catch(() => { if (scope === _schScope) _schSetRunBusy(runButton, false, sid); });
       }
@@ -680,6 +682,8 @@ function _wireSchForm() {
       assigneeType: 'agent',
       assigneeMode: _schAgents.find(item => String(item.id) === String(document.getElementById('schWho').value))?.mode ||
         _schAgents.find(item => String(item.id) === String(document.getElementById('schWho').value))?.locationMode || '',
+      targetDesktopId: _schAgents.find(item => item.id === document.getElementById('schWho').value)?.targetDesktopId ||
+        (_schEditing?.assigneeId === document.getElementById('schWho').value ? _schEditing.targetDesktopId : '') || '',
       assigneeClientId: _schAgents.find(item => String(item.id) === String(document.getElementById('schWho').value))?.clientId || '',
       modelName: mode === 'direct' && _schAgentAllowsModel(document.getElementById('schWho')?.value,
         document.getElementById('schModel')?.value)
@@ -927,8 +931,9 @@ function _wireSchForm() {
       if (typeof petSay === 'function') petSay('给它起个名字吧');
       return;
     }
-    if (!body.assigneeId) {
-      if (typeof petSay === 'function') petSay('先选把活交给谁'); return;
+    const savedAssignee = _schEditing?.id && _schEditing.assigneeId === body.assigneeId;
+    if (!body.assigneeId || !savedAssignee && !_schAgents.some(agent => agent.id === body.assigneeId)) {
+      if (typeof petSay === 'function') petSay('所选执行底座当前不可用，请刷新后重试'); return;
     }
     if (_schModelCatalogError && _schLocalModelAgent(_schAgents.find(item => item.id === body.assigneeId))) {
       if (typeof petSay === 'function') petSay('本地模型配置暂时无法读取，请刷新后重试'); return;

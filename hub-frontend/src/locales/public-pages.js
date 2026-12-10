@@ -129,4 +129,6 @@ export default {
   '显示': 'Show',
   '需要账号或登录帮助？请联系你的企业管理员。': 'Need an account or help signing in? Contact your administrator.',
   '权限由你的组织分配，工作在共同规则下展开。': 'Your organization manages access and the rules of collaboration.',
+  '查看公开首页': 'View public homepage',
+  '查看公开首页（新标签页）': 'View public homepage (new tab)',
 }

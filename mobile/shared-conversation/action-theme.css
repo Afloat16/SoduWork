@@ -1,0 +1,35 @@
+/* The conversation and automation documents share the Flutter night palette. */
+html[data-theme=dark][data-accent=blue] {
+  color-scheme:dark;
+  --bg-0:#090b0f; --bg-1:#000000; --bg-2:#1b2028; --bg-3:#252b34;
+  --ink:#f1f4f8; --ink-2:#d1d9e3; --ink-3:#b6c0ce; --ink-4:#a5b1c1; --ink-5:#929fae;
+  --line:#424c59; --line-1:#697687; --line-2:#353e49; --line-3:#697687;
+  --mobile-control-line:var(--line-1);
+}
+/* Both mobile HTML surfaces use the active Flutter action palette. */
+html:not([data-accent]), html[data-accent=blue] {
+  --accent:#315fd1; --accent-hover:#254db7; --on-accent:#fff;
+  --accent-soft:#eaf0ff; --accent-soft-2:#dde7ff;
+}
+html[data-accent=green] {
+  --accent:#11785d; --accent-hover:#0d644d; --on-accent:#fff;
+  --accent-soft:#e7f4ef; --accent-soft-2:#d8eee5;
+}
+html[data-accent=brand], html[data-accent=neutral] {
+  --on-accent:#fff;
+  --accent-soft:color-mix(in srgb,var(--accent) 10%,var(--bg-1));
+  --accent-soft-2:color-mix(in srgb,var(--accent) 16%,var(--bg-1));
+}
+html[data-accent=brand] {--accent:#7153a6; --accent-hover:#60448f;}
+html[data-accent=neutral] {--accent:#242424; --accent-hover:#424242;}
+html[data-theme=dark]:is(:not([data-accent]),[data-accent=blue]) {
+  --accent:#9bb6ff; --accent-hover:#bdd3ff; --on-accent:#101c38;
+  --accent-soft:#273653; --accent-soft-2:#34466a;
+}
+html[data-theme=dark][data-accent=green] {
+  --accent:#86d7b9; --accent-hover:#a4e2cc; --on-accent:#111318;
+  --accent-soft:#203d35; --accent-soft-2:#2d5045;
+}
+html[data-theme=dark][data-accent=brand] {--accent:#bfa3ea; --accent-hover:#d4bdf5; --on-accent:#111318;}
+html[data-theme=dark][data-accent=neutral] {--accent:#ececec; --accent-hover:#ddd; --on-accent:#202020;}
+html {--mobile-focus:var(--accent); accent-color:var(--accent);}

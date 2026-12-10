@@ -4,7 +4,7 @@ const fs = require('node:fs'), path = require('node:path'), os = require('node:o
 const store = require('../main/local-model-store.cjs'), image = require('../main/pi-session/image-model');
 const turn = require('../main/pi-session/image-turn'), media = require('../main/pi-session/local-image-turn.cjs');
 const quota = require('../main/conversation/quota-admission.cjs');
-const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mPw01oLAAHvASadyK5SAAAAAElFTkSuQmCC', 'base64');
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPgMvoAAAF2AS0I82MqAAAAAElFTkSuQmCC', 'base64');
 function verifyInstallCommand(command, manifests) {
   const parts = command.trim().split(/\s+/);
   assert.deepEqual(parts, ['python', '-m', 'pip', 'install',
@@ -117,10 +117,21 @@ test('local image choices survive unified selection persistence and cannot seed 
 });
 
 test('a local image turn posts only to its configured provider and retains ordinary local output artifacts', async t => {
-  const f = fixture(t), requests = [];
+  const f = fixture(t), requests = [], receipts = [];
+  f.params.onLocalUsage = row => receipts.push(row);
   const result = await f.generate(async (url, options) => { requests.push({ url, options });
     return Response.json({ data: [{ b64_json: png.toString('base64') }], model: 'private-wire', usage: { total_tokens: 99 } }); });
   assert.equal(result.ok, true);
+  assert.equal(receipts.length, 1);
+  assert.equal(receipts[0].usage.total, 99);
+  assert.equal(receipts[0].usage.costKnown, false);
+  assert.equal(receipts[0].model, f.ref);
+  assert.equal(receipts[0].localOnly, true);
+  const acc = require('../main/pi-session/event-stream').create();
+  require('../main/pi-session/history-seed').seed(acc, { state: { messages: [] },
+    sessionManager: { getEntries: () => [{ type: 'message', message: { role: 'user', content: 'draw' } },
+      { type: 'custom', customType: media.USAGE_ENTRY, data: receipts[0] }] } });
+  assert.deepEqual(acc.snapshot().usageReceipts[0], receipts[0]);
   assert.equal(requests.length, 1); assert.equal(requests[0].url, 'http://127.0.0.1:11434/v1/images/generations');
   assert.equal(requests[0].options.redirect, 'error');
   assert.equal(requests[0].options.headers.Authorization, 'Bearer synthetic-private-key');
@@ -159,6 +170,67 @@ test('valid JPEG and WebP are published without re-encoding; corrupt pixel data 
     assert.deepEqual(fs.readdirSync(output).sort(), before);
     assert.deepEqual(fs.readFileSync(path.join(output, '.soduwork-media-index.json')), index);
   }
+});
+
+test('a generated image remains available after the output volume rejects a hard link', async t => {
+  const f = fixture(t);
+  const link = t.mock.method(fs, 'linkSync', () => { throw Object.assign(Error('cross-device link'), { code: 'EXDEV' }); });
+  let calls = 0;
+  const result = await f.generate(async (_url, options) => {
+    assert.equal(options.method, 'POST');
+    calls++;
+    return Response.json({ data: [{ b64_json: png.toString('base64') }] });
+  });
+  assert.equal(calls, 1);
+  assert.equal(link.mock.callCount(), 1);
+  assert.equal(result.ok, true, result.reason);
+  const { relative, path: saved } = result.artifact;
+  assert.deepEqual(fs.readFileSync(saved), png);
+  assert.ok(f.messages.at(-1)[1].includes('(' + relative + ')'));
+  const index = JSON.parse(fs.readFileSync(path.join(f.root, 'outputs', '.soduwork-media-index.json')));
+  assert.deepEqual(Object.values(index), [relative.slice('outputs/'.length)]);
+  const inventory = require('../main/pi-session/outputs').scan(f.root, 0, 1);
+  assert.ok(inventory.delivery.items.some(item => item.relative === relative && item.kind === 'image'));
+});
+
+test('failed image index publication removes only the new fallback image', async t => {
+  const f = fixture(t), output = path.join(f.root, 'outputs');
+  fs.mkdirSync(output);
+  const previous = '{"previous":"keep.png"}';
+  fs.writeFileSync(path.join(output, '.soduwork-media-index.json'), previous);
+  fs.writeFileSync(path.join(output, 'keep.png'), png);
+  t.mock.method(fs, 'linkSync', () => { throw Object.assign(Error('links unsupported'), { code: 'ENOTSUP' }); });
+  const rename = fs.renameSync;
+  let failedIndex = false;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (path.basename(to) === '.soduwork-media-index.json') {
+      failedIndex = true;
+      throw Object.assign(Error('index write failed'), { code: 'EIO' });
+    }
+    return rename(from, to);
+  });
+  const result = await f.generate(async () => Response.json({ data: [{ b64_json: png.toString('base64') }] }));
+  assert.equal(failedIndex, true);
+  assert.equal(result.ok, false);
+  assert.deepEqual(fs.readdirSync(output).sort(), ['.soduwork-media-index.json', 'keep.png']);
+  assert.equal(fs.readFileSync(path.join(output, '.soduwork-media-index.json'), 'utf8'), previous);
+  assert.deepEqual(fs.readFileSync(path.join(output, 'keep.png')), png);
+});
+
+test('fallback publication preserves an existing image directory', async t => {
+  const f = fixture(t);
+  let existing;
+  t.mock.method(fs, 'linkSync', (_source, destination) => {
+    const folder = path.join(path.dirname(destination), path.parse(destination).name);
+    fs.mkdirSync(folder);
+    existing = path.join(folder, path.basename(destination));
+    fs.writeFileSync(existing, 'previous image');
+    throw Object.assign(Error('cross-device link'), { code: 'EXDEV' });
+  });
+  const result = await f.generate(async () => Response.json({ data: [{ b64_json: png.toString('base64') }] }));
+  assert.equal(result.ok, false);
+  assert.equal(fs.readFileSync(existing, 'utf8'), 'previous image');
+  assert.deepEqual(fs.readdirSync(path.join(f.root, 'outputs')), [path.basename(path.dirname(existing))]);
 });
 
 test('an unavailable decoder blocks a local billable POST and explains how to restore an independent development venv', async t => {

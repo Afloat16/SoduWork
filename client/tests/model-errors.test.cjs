@@ -165,19 +165,41 @@ test('permanent gateway errors remain non-retryable and both proxy envelope gene
 });
 
 test('expired model proxy tickets can refresh while generic 401 credentials stay permanent', () => {
-  for (const value of [
-    '401 AI proxy ticket expired',
-    '401 session expired',
-    '401 密钥不对或已过期',
-    { error: { type: 'soduwork_proxy_error', status: 401, message: 'AI proxy ticket is required' } },
-  ]) {
-    const info = errors.describe(value);
-    assert.equal(info.authExpired, true);
-    assert.equal(info.retryable, true);
+  assert.equal(errors.describe('401 AI proxy ticket expired').code, 'hub_proxy_ticket_invalid');
+  for (const detail of ['AI 对话凭证已失效，请重新打开对话', '设备会话已失效，请重新连接',
+    '需要有效的 AI 对话凭证', 'A valid AI proxy ticket is required', 'AI proxy ticket expired']) {
+    const wire = '401 ' + JSON.stringify({ detail });
+    for (const value of [wire, new Error(wire), { status: 401, detail },
+      'The chat model rejected this request (401): ' + detail]) {
+      const info = errors.describe(value);
+      assert.equal(info.code, 'hub_proxy_ticket_invalid');
+      assert.equal(info.authExpired, true);
+      assert.equal(info.retryable, true);
+      assert.match(info.publicText, /Hub 对话凭证/);
+    }
   }
-  const generic = errors.describe({ status: 401, message: 'invalid credentials' });
-  assert.equal(generic.authExpired, false);
-  assert.equal(generic.retryable, false);
+  for (const value of ['401 session expired', '401 status code (no body)',
+    { status: 401, message: 'invalid credentials' },
+    { error: { status: 401, type: 'soduwork_proxy_error', message: 'AI 对话凭证已失效，请重新打开对话' } },
+    '401: {"type":"soduwork_proxy_error","message":"AI proxy ticket expired"}',
+    { status: 401, code: 'invalid_api_key', message: '401 {"detail":"需要有效的 AI 对话凭证"}' },
+    'Provider refusal HTTP 401 - diagnostic metadata: {"detail":"需要有效的 AI 对话凭证"}',
+    '401 {"detail":"需要有效的 AI 对话凭证；未知原因"}',
+    '401 {"detail":"设备授权已变更，请重新连接"}', '401 {"detail":"设备归属已变更，请重新连接"}']) {
+    const info = errors.describe(value);
+    assert.equal(info.authExpired, false);
+    assert.equal(info.retryable, false);
+    assert.equal(info.code, undefined);
+  }
+  const message = 'HTTP 401：密钥不对或已过期 [soduwork-trace:0123456789abcdef0123456789abcdef] Retry after 2 seconds.';
+  for (const value of [message, '401: ' + JSON.stringify({ type: 'soduwork_proxy_error', code: 401, message })]) {
+    const info = errors.describe(value);
+    assert.equal(info.retryable, false);
+    assert.match(info.publicText, /模型供应商.*管理员/);
+    assert.match(info.publicText, /\[soduwork-trace:/);
+  }
+  const privacy = require('../main/pi-session/local-model-runtime-privacy.cjs');
+  assert.equal(privacy.safeError('401 {"detail":"需要有效的 AI 对话凭证"}'), 'HTTP 401: Local model request failed');
 });
 
 test('billing exhaustion is actionable and permanent without exposing the provider envelope', async () => {
@@ -252,6 +274,14 @@ test('legacy Hub capacity messages retain retryability without guessing unrelate
     assert.equal(errors.describe(raw).status, 429);
     assert.equal(errors.describe(raw).retryable, true);
   }
+  const trace = '0123456789abcdef0123456789abcdef';
+  const busy = '模型服务当前繁忙或额度受限，请稍后重试';
+  for (const suffix of ['', ' [soduwork-trace:' + trace + ']', ' Retry after 15 seconds.',
+    ' [soduwork-trace:' + trace + '] Retry after 2.5 seconds.']) {
+    assert.equal(errors.describe(busy + suffix).status, 429);
+    assert.equal(errors.describe(busy + suffix).retryable, true);
+  }
+  assert.equal(errors.describe(busy + ' (billing_required)').retryable, false);
   assert.equal(errors.describe('模型未授权，请稍后重试').retryable, false);
   assert.equal(errors.describe({status: 403, message: '模型并发调度连接中断，请稍后重试'}).retryable, false);
   const acc = stream.create();

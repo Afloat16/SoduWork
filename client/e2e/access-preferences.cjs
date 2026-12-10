@@ -89,7 +89,7 @@ if (typeof electron === 'string') {
     assert.equal(preferences.hasFullConsent(app, {}), false);
     assert.equal(fs.existsSync(path.join(app.getPath('userData'), 'access-preferences.json')), false);
     await js(owner, 'SoduWorkI18n.setLocale("zh-CN")'); await delay(100);
-    assert.match(await js(owner, 'document.querySelector("#defaultAccessStatus").textContent'), /新建对话会使用此模式/);
+    assert.match(await js(owner, 'document.querySelector("#defaultAccessStatus").textContent'), /此设备的新对话使用此模式/);
     await owner.webContents.capturePage(); await delay(120);
     fs.writeFileSync(path.join(out, 'new-user-default-standard-zh.png'), (await owner.webContents.capturePage()).toPNG());
     report.cases.push('Fresh profile settings select standard access and supported new chats inherit it without altering an existing saved choice.');

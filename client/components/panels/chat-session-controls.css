@@ -27,6 +27,13 @@
 .nchat-access-options>button>span{min-width:0;flex:1}.nchat-access-options svg{width:18px;height:18px;flex:none;fill:none;stroke:var(--accent);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;visibility:hidden}.nchat-access-options [aria-pressed=true] svg{visibility:visible}
 .nchat-access-note,.nchat-access-current,.nchat-access-status{margin:9px 9px 5px;font-size:max(var(--font-min-readable, 14.5px), 12px);line-height:1.6;color:var(--ink-3)}.nchat-access-note{padding-top:10px;border-top:1px solid var(--line)}.nchat-access-current{color:var(--ink-4)}.nchat-access-status{color:var(--s-urgent,var(--ink-2))}
 .nchat-access-options button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.wc-chat-more-pop>[data-list-grants][hidden]{display:none}
+.nchat-grants-dialog{box-sizing:border-box;width:min(420px,calc(100vw - 24px));max-height:70vh;padding:18px;border:1px solid var(--line);border-radius:16px;background:var(--bg-0);color:var(--ink-2);font:inherit}
+.nchat-grants-dialog::backdrop{background:color-mix(in srgb,var(--ink-1) 24%,transparent)}
+.nchat-grants-dialog header,.nchat-grant{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.nchat-grants-dialog header{margin-bottom:12px}.nchat-grant{padding:10px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.nchat-grants-dialog button{flex:none;padding:5px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg-0);color:inherit;font:inherit;cursor:pointer}
+.nchat-grants-dialog button:hover{background:var(--bg-1)}
 /* Respond to the chat column, not the window. Keep every action on one row. */
 .nbox.work-composer{container:chat-composer / inline-size}
 .nbox.work-composer .wc-toolbar{display:grid;grid-template-columns:auto minmax(0,1fr) auto;column-gap:5px;row-gap:0;align-items:center}

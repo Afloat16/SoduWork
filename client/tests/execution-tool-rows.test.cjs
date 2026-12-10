@@ -156,10 +156,12 @@ test('consecutive command groups retain a status line without a remembered expan
   assert.deepEqual(Array.from(grouped, tool => tool.after), [1, 1]);
   assert.equal(commands[1].after, 2);
   const html = tools.batchHtml(grouped, 'commands', true, () => { throw Error('Unexpected child row'); });
-  assert.match(html, /正在运行命令/); assert.match(html, />2 项</);
+  assert.match(html, /正在运行命令/); assert.match(html, />2 次调用</);
   assert.doesNotMatch(html, /npm test|data-tool-group|aria-expanded|ntool-batch-caret|ntool-batch-body| open/);
   commands[1].state = 'error';
-  assert.match(tools.batchHtml(commands, 'commands', false), /命令执行有异常/);
+  const settled = tools.batchHtml(commands, 'commands', false);
+  assert.match(settled, />2 次命令调用，其中 1 次异常</);
+  assert.doesNotMatch(settled, /ntool-batch-count|ntool-batch-detail|项异常/);
   const boundary = { id: 'read', name: 'read', args: { path: 'report.md' }, state: 'done', after: 2 };
   assert.deepEqual(Array.from(tools.groupConsecutiveCommands([commands[0], boundary, commands[1]], messages),
     tool => tool.after), [1, 2, 2], 'file operations break consecutive command groups');

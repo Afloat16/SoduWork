@@ -12,10 +12,18 @@ const LEGACY_CAPACITY_STATUS = new Map([
   ['模型等待队列已满，请稍后重试', 429],
   ['等待模型服务超时，请稍后重试', 429],
   ['模型服务当前繁忙，请稍后重试', 429],
+  ['模型服务当前繁忙或额度受限，请稍后重试', 429],
 ]);
 const TRANSIENT_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
 const TRANSIENT_RE = /time[ -]?out|timed\s*out|upstream\s+connect|disconnect\s*\/\s*reset|connection\s+reset|connection\s+refused|(?:network|connection)\s+error|fetch\s+failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|socket\s+hang\s+up|temporarily\s+unavailable|(?:bad\s+gateway|gateway\s+error)|didn'?t\s+respond\s+in\s+time/i;
-const AUTH_EXPIRED_RE = /(?:ai\s+)?proxy\s+ticket(?:\s+is)?\s+(?:expired|required|invalid)|(?:session|credential|token|key|密钥|凭据|会话).{0,30}(?:expired|expiry|expiration|过期|失效)|(?:expired|过期|失效).{0,30}(?:session|credential|token|ticket|key|密钥|凭据|会话)/i;
+const LOCAL_CREDENTIAL_EXPIRED = /(?:session|credential|token|key|密钥|凭据|会话).{0,30}(?:expired|expiry|expiration|过期|失效)|(?:expired|过期|失效).{0,30}(?:session|credential|token|key|密钥|凭据|会话)/i;
+// These are the published authentication dependency's HTTP 401 details. The
+// shared principal cache uses the device-session wording for AI proxy tickets.
+const HUB_TICKET_DETAILS = new Set(['AI 对话凭证已失效，请重新打开对话', '设备会话已失效，请重新连接',
+  '需要有效的 AI 对话凭证', 'A valid AI proxy ticket is required', 'AI proxy ticket expired']);
+const HUB_BINDING_DETAILS = new Set(['设备授权已变更，请重新连接', '设备归属已变更，请重新连接']);
+const HUB_SUFFIX = /(?: \[soduwork-trace:[a-f0-9]{32}\])?(?: Retry after \d+(?:\.\d+)? seconds\.)?$/;
+const AUTH_STATUS_PREFIX = /^(?:(?:HTTP\s+)?401\b|The chat model rejected this request \(401\))\s*[:：]?\s*/i;
 // These are the native SDK's premature-stream/transport errors, including
 // HTTP 200 responses that end before a terminal event. Exhausting the SDK's
 // retry budget must still expose the existing explicit continuation action.
@@ -58,7 +66,10 @@ function statusOf(source, payload, error) {
     .find(value => value >= 400 && value < 600);
   if (explicit >= 400 && explicit < 600) return explicit;
   const match = source.match(/\bHTTP(?:\/\d(?:\.\d)?)?\s+([45]\d{2})\b|^([45]\d{2})(?=$|[\s:<({])|(?:^|\s)([45]\d{2})(?=\s*(?:[:{<]|status\s+code|\(no body\)))|<(?:title|h1)\b[^>]*>\s*([45]\d{2})\b|rejected this request\s*\(([45]\d{2})\)/i);
-  return Number(match && match.slice(1).find(Boolean) || LEGACY_CAPACITY_STATUS.get(source) || 0);
+  if (match) return Number(match.slice(1).find(Boolean));
+  // A message-only SDK retains the optional Hub trace and Retry-After suffix.
+  const legacy = source.replace(HUB_SUFFIX, '');
+  return LEGACY_CAPACITY_STATUS.get(legacy.replace(HUB_SUFFIX, '')) || 0;
 }
 
 const NEUTRAL_403 = /^(?:(?:http\s+)?403|(?:(?:http\s+)?403\b\s*[:：-]?\s*)?(?:forbidden|request[ _-]rejected|request[ _-]denied|upstream_error|status code \(no body\)|模型请求被拒绝)[.!。]?)$/i;
@@ -90,7 +101,29 @@ function neutralForbidden(value, raw) {
   try { return neutralForbiddenBody(JSON.parse(body)); } catch { return false; }
 }
 
-function describe(value, afterToolResult = false) {
+function authFailure(raw, value, localOnly) {
+  if (localOnly) return LOCAL_CREDENTIAL_EXPIRED.test(raw) ? 'local' : '';
+  // The SDK may serialize FastAPI's detail after the HTTP status. Only the
+  // Hub authenticates the request before opening the upstream response.
+  const body = raw.replace(AUTH_STATUS_PREFIX, '');
+  const structured = value && typeof value === 'object' &&
+    (value.detail !== undefined || value.type || value.error || value.code);
+  const envelope = structured ? value : body.startsWith('{') ? payloadOf(body) : null;
+  const error = envelope?.error || envelope;
+  const message = String(error?.message || raw).trim()
+    .replace(AUTH_STATUS_PREFIX, '').replace(HUB_SUFFIX, '');
+  if (!envelope?.error && !error?.type && !error?.code) {
+    const reason = envelope?.detail ?? body;
+    if (HUB_TICKET_DETAILS.has(reason)) return 'ticket';
+    if (HUB_BINDING_DETAILS.has(reason)) return 'binding';
+  }
+  // Old Hubs send this message for an upstream HTTP 401, including inside an
+  // HTTP 200 SSE stream where the SDK discards the structured proxy envelope.
+  if (message === '密钥不对或已过期' || message === 'HTTP 401：密钥不对或已过期') return 'upstream';
+  return '';
+}
+
+function describe(value, afterToolResult = false, localOnly = false) {
   const raw = textOf(value).trim();
   const source = classificationText(raw);
   // The Hub issues an opaque correlation token; provider headers/bodies are
@@ -116,7 +149,8 @@ function describe(value, afterToolResult = false) {
     (OUTPUT_LIMIT_RE.test(combined) || /\boutput_token_limit_exceeded\b/.test(combined) || combined.includes(OUTPUT_LIMIT_MESSAGE));
   const transient = TRANSIENT_STATUS.has(status) || TRANSIENT_RE.test(combined) ||
     STREAM_INTERRUPTION_RE.test(raw) || STREAM_INTERRUPTION_RE.test(String(error && error.message || ''));
-  const authExpired = !billing && status === 401 && AUTH_EXPIRED_RE.test(combined);
+  const auth = !billing && status === 401 ? authFailure(raw, value, localOnly) : '';
+  const authExpired = auth === 'ticket' || auth === 'local';
   const permanent = billing || outputLimit || /insufficient_quota|quota exceeded|billing|out of budget|available balance|usage limit reached/i.test(combined) ||
     [400,403,404,413,422].includes(status) || (status === 401 && !authExpired);
   const retryable = authExpired || (!permanent && (transient || proxy && status === 0));
@@ -146,8 +180,17 @@ function describe(value, afterToolResult = false) {
         (hubGenericForbidden || neutralForbidden(value, raw));
       publicText = afterToolResult ? '工具已完成，请求模型继续生成时被拒绝' : '模型请求被拒绝';
     } else if (status === 401) {
-      publicText = authExpired ? '模型服务拒绝了当前凭据或模型权限' :
-        '模型服务拒绝了当前凭据或模型权限。个人服务请在「我的模型」检查个人 Key，企业服务请联系管理员核对模型授权';
+      publicText = ({
+        ticket: 'Hub 对话凭证已失效，可恢复这一轮以刷新凭证',
+        upstream: '模型供应商拒绝了 Hub 配置的凭据，请检查该模型的配置或联系管理员',
+        binding: '设备授权或归属已变更，请重新连接 Hub',
+        local: '本地模型凭据已失效，请检查本地模型配置',
+      })[auth] || ({
+        ticket: 'Hub 对话凭证已失效，可恢复这一轮以刷新凭证',
+        upstream: '模型供应商拒绝了 Hub 配置的凭据，请检查该模型的配置或联系管理员',
+        binding: '设备授权或归属已变更，请重新连接 Hub',
+        local: '本地模型凭据已失效，请检查本地模型配置',
+      })[auth] || '模型服务拒绝了当前凭据或模型权限。个人服务请在「我的模型」检查个人 Key，企业服务请联系管理员核对模型授权';
     } else if (status === 404) {
       publicText = '模型服务地址或模型不存在';
     } else if (status === 429) {
@@ -164,12 +207,13 @@ function describe(value, afterToolResult = false) {
     ...(genericForbidden ? { genericForbidden: true } : {}),
     ...(genericForbidden && hubGenericForbidden ? { hubGenericForbidden: true } : {}),
     ...(diagnosticId ? { diagnosticId } : {}),
+    ...(auth === 'ticket' ? { code: 'hub_proxy_ticket_invalid' } : {}),
     ...(billing ? { code: 'upstream_billing_error', providerCode } : {}),
     ...(outputLimit ? { code: 'output_token_limit_exceeded' } : {}) };
 }
 
-function forDisplay(value, limit = 200, afterToolResult = false) {
-  const info = describe(value, afterToolResult);
+function forDisplay(value, limit = 200, afterToolResult = false, localOnly = false) {
+  const info = describe(value, afterToolResult, localOnly);
   if (!info.raw) return '';
   if (info.publicText) return info.publicText;
   return info.raw.replace(/\s+/g, ' ').trim().slice(0, Math.max(40, Number(limit) || 200));

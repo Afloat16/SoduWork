@@ -23,7 +23,7 @@ if (typeof electron === 'string') {
     const scripts = [...desktop.matchAll(/<script src="(components\/panels\/([^/]+)\.js)"><\/script>/g)]
       .filter(match => needed.has(match[2])).map(match => match[1]);
     assert.equal(scripts.length, needed.size);
-    for (const file of scripts) {
+    for (const file of ['core/named-deliverables.js', ...scripts]) {
       await js(fs.readFileSync(path.join(client, file), 'utf8') + '\nvoid 0;');
     }
     await js(`
@@ -202,6 +202,163 @@ if (typeof electron === 'string') {
     assert.equal(await js('nchatList.querySelector("[data-task-stream=task-A] [data-library-output]").dataset.libraryOutput'), 'task-file-A');
     assert.equal(await js('nchatList.querySelector("[data-task-stream=task-B] [data-library-output]").dataset.libraryOutput'), 'task-file-B');
     report.cases.push('Nested legacy task messages never split user turns or mix same-named outputs from different tasks');
+    for (const pluginId of ['local:plugin-builder', 'local:skill-studio', 'local:app-developer']) {
+      await js(`renderer.reset();nchatList.innerHTML='';ctx._ref='authoring';
+        ctx._snap={status:'idle',execution:{},tools:[],messages:[{...user('Create it'),sentAt:10,plugins:[{pluginId:`+
+        JSON.stringify(pluginId)+`}]},{...answer('Open demo.html'),completedAt:30}]};
+        ctx._outs=[file('demo','demo.html',20),{...file('package','soduwork-plugin-draft.json',20),pluginDraft:true,
+          pluginIdentity:'fixture',pluginName:'Demo',pluginRevisionAt:20,pluginValidation:{state:'ready'}}];render();`);
+      assert.equal(await js('count()'), 0);
+      assert.equal(await js('nchatList.querySelectorAll("[data-install-plugin-draft]").length'), 1);
+      assert.equal(await js('nchatList.querySelector(".ntext [data-open-app]")?.dataset.openApp'), 'demo');
+      await js("ctx._snap.localReplica=true;render();");
+      assert.equal(await js('count()'), 0);
+      assert.equal(await js('nchatList.querySelectorAll("[data-install-plugin-draft]").length'), 1);
+    }
+    report.cases.push('Plugin, skill and quick-app authoring retain one install card and usable reply links live and on history reload');
+    await js(`renderer.reset();nchatList.innerHTML='';ctx._ref='clipped-authoring';
+      ctx._snap={status:'idle',localReplica:true,execution:{},tools:[],history:{truncated:true,messageStart:80,
+        messageEnd:81,totalMessages:81,messageIndices:[80],leadingUserSentAt:100,leadingUserSubmissionId:'create'},
+        messages:[{...answer('Open demo.html'),completedAt:300}]};
+      ctx._outs=[file('demo','demo.html',175),file('unlisted','gallery.png',180),{...file('draft','soduwork-plugin-draft.json',150),pluginDraft:true,
+        pluginIdentity:'fixture',pluginName:'Demo',pluginRevisionAt:200,pluginValidation:{state:'ready'}}];render();`);
+    assert.equal(await js('count()'), 0);
+    assert.equal(await js('nchatList.querySelector(".nmsg.ai .nplugin-draft")?.dataset.pluginDraftOwner'), '80');
+    assert.equal(await js('nchatList.querySelector(".ntext [data-open-app]")?.dataset.openApp'), 'demo');
+    await js(`ctx._snap.history.leadingInstallOnly=true;ctx._outs=ctx._outs.slice(0,2);render();`);
+    assert.equal(await js('nchatList.querySelector(".nmsg.ai")?.dataset.installOnly'), 'true');
+    assert.equal(await js('count()'), 0);
+    report.cases.push('An assistant-only page recognizes its installation turn with a verified draft or an omitted authoring user');
+    for (const module of ['vendor/markdown/purify.min.js', 'vendor/markdown/marked.umd.js', 'core/markdown.js', 'core/media-declaration.js', 'components/panels/chat-media.js']) {
+      await js(fs.readFileSync(path.join(client, module), 'utf8') + '\nvoid 0;');
+    }
+    const cat = electron.nativeImage.createFromBitmap(Buffer.alloc(1024 * 1024 * 4, 255),
+      { width: 1024, height: 1024 }).toPNG().toString('base64');
+    const catReply = '成品是 1024x1024 的 PNG 图片 [小猫.png](小猫.png)。\n\n' +
+      ['\x60\x60\x60soduwork-media', JSON.stringify({ type: 'image', items: [{ url: '小猫.png' }] }), '\x60\x60\x60'].join('\n');
+    await js(`renderer.reset();nchatList.innerHTML='';ctx._ref='pi-local-drawing';ctx._pending='';
+      window.catFile={...file('original','小猫.png'),kind:'image'};
+      window.catVersion={...catFile,artifactId:'version:cat',versionId:'cat',originalArtifactId:'original',turnId:'turn:cat',userMessageIndex:0};
+      window.imageCalls=[];ctx._api=()=>({artifactAction:async(ref,id,mode)=>{
+        imageCalls.push([ref,id,mode]);return id==='version:cat'?{ok:true,mimeType:'image/png',data:${JSON.stringify(cat)}}:{ok:false};
+      }});
+      ctx._outs=[catFile,catVersion];ctx._snap={status:'idle',execution:{},tools:[],
+        messages:[{...user('画一只小猫'),submissionId:'cat'},answer(${JSON.stringify(catReply)})]};render();`);
+    const imageState = () => js(`(async()=>{
+      const photo=nchatList.querySelector('.nmsg.ai .ntext [data-output-image] img');
+      if(photo)for(let i=0;i<60&&!photo.naturalWidth;i++) await new Promise(r=>setTimeout(r,10));
+      return [photo?.closest('[data-output-image]').dataset.outputImage,photo?.naturalWidth,
+        !!nchatList.querySelector('.nmsg.ai .ntext [data-local-media-declaration]')];
+    })()`);
+    assert.deepEqual(await imageState(), ['version:cat', 1024, false]);
+    await js(`window.firstPixels=nchatList.querySelector('.nmsg.ai .ntext img');ctx._snap.status='streaming';
+      ctx._snap.execution={running:true};ctx._snap.messages.push(user('画一只小狗'),answer('正在绘图',false));
+      ctx._outs=[{...catFile,at:2},catVersion];render();`);
+    assert.deepEqual(await imageState(), ['version:cat', 1024, false], 'a new turn must preserve the preceding drawing');
+    assert.equal(await js("nchatList.querySelector('.nmsg.ai .ntext img')===firstPixels"), true);
+    await js("ctx._snap.status='incomplete';ctx._snap.execution={};render();");
+    assert.deepEqual(await imageState(), ['version:cat', 1024, false]);
+    await js(`window.catSnapshot=ctx._snap;renderer.reset();ctx._ref='other-chat';ctx._outs=[];
+      ctx._snap={status:'idle',execution:{},tools:[],messages:[user('另一段对话'),answer('你好')]};render();`);
+    assert.equal(await js("nchatList.querySelector('.nmedia-item')===null"), true);
+    await js(`renderer.reset();ctx._snap=catSnapshot;ctx._ref='pi-local-drawing';ctx._outs=[catVersion];render();`);
+    assert.deepEqual(await imageState(), ['version:cat', 1024, false], 'returning after a failed follow-up must resolve the earlier version');
+    await js(`renderer.reset();nchatList.innerHTML='';ctx._ref='pi-history-preview';
+      ctx._snap={...catSnapshot,localReplica:true,status:'idle',execution:{readOnly:true}};render();`);
+    assert.deepEqual(await imageState(), ['version:cat', 1024, false], 'a passive archive can use the pinned drawing without its live file');
+    assert.deepEqual(await js('imageCalls'), [
+      ['pi-local-drawing', 'version:cat', 'image-full'], ['pi-local-drawing', 'version:cat', 'image-full'],
+      ['pi-history-preview', 'version:cat', 'image-full'],
+    ]);
+    const draft = '.soduwork-drafts/cat-chat/小猫.png';
+    const draftReply = catReply.replace('"url":"小猫.png"', '"url":' + JSON.stringify(draft));
+    await js(`ctx._outs=[{...catVersion,deliveryRelativePath:${JSON.stringify(draft)}}];
+      ctx._snap={...ctx._snap,messages:[catSnapshot.messages[0],answer(${JSON.stringify(draftReply)}),...catSnapshot.messages.slice(2)]};render();`);
+    assert.deepEqual(await imageState(), ['version:cat', 1024, false], 'a model may use the verified project-relative draft link on replay');
+    await js(`ctx._snap.messages[1]=answer(${JSON.stringify(draftReply.replace(draft, draft.replace("cat-chat", "other-chat")))});render();`);
+    assert.deepEqual(await imageState(), [undefined, undefined, false], 'another draft with the same basename cannot authorize a preview');
+    const echo = '小猫.png\n\nsoduwork-media 代码围栏内写 ' + JSON.stringify({ type: 'image', items: [{ url: '小猫.png' }] });
+    await js(`renderer.reset();nchatList.innerHTML='';ctx._ref='pi-local-drawing';ctx._outs=[catVersion];
+      ctx._snap={...catSnapshot,messages:[catSnapshot.messages[0],answer(${JSON.stringify(echo)}),...catSnapshot.messages.slice(2)]};render();`);
+    assert.equal(await js(`(async()=>{const photo=nchatList.querySelector('[data-output-image="version:cat"] img');
+      if(!photo)return false;await photo.decode();return photo.naturalWidth===1024&&!nchatList.textContent.includes('代码围栏内写')})()`), true);
+    report.cases.push('A Chinese-named Pi PNG keeps its original pixels through a running or incomplete follow-up, chat switching and archive replay');
+    const drawings = [
+      { agent: 'deepseek', request: '画一只可爱的熊猫', name: 'panda.png', status: 'idle', wrapped: true },
+      { agent: 'opencode', request: '画一个蜻蜓', name: 'art/蜻蜓_01.png', status: 'incomplete', wrapped: false },
+    ];
+    for (const row of drawings) {
+      const payload = JSON.stringify({ type: 'image', items: [{ url: row.name }] });
+      const line = row.wrapped ? '{soduwork-media} ' + payload + ' {/soduwork-media}' : payload;
+      const response = ['这是[生成说明](guide.txt)。', line, '已生成的文件：', '- [打开绘图](' + row.name + ')'].join('\n');
+      await js(`renderer.reset();ctx._ref=${JSON.stringify(row.agent + '-drawing')};ctx._outs=[
+        {...file('picture',${JSON.stringify(row.name)}),kind:'image'},file('guide','guide.txt')];
+        window.drawingSnap={status:${JSON.stringify(row.status)},adapterId:${JSON.stringify(row.agent)},execution:{},tools:[],
+          messages:[{...user(${JSON.stringify(row.request)}),submissionId:'drawing-turn'},answer(${JSON.stringify(response)})]};
+        ctx._snap=drawingSnap;
+        ctx._api=()=>({artifactAction:async()=>({ok:true,mimeType:'image/png',data:${JSON.stringify(cat)}})});
+        render();`);
+      const state = () => js(`(async()=>{
+        const photos=[...nchatList.querySelectorAll('.nmsg.ai [data-output-image]')];
+        if(photos.length)await photos[0].querySelector('img').decode();
+        return {ids:photos.map(n=>n.dataset.outputImage),w:photos[0]?.querySelector('img').naturalWidth,
+          raw:nchatList.textContent.includes('"items"')||nchatList.textContent.includes('{soduwork-media}'),
+          prose:nchatList.textContent.includes('已生成的文件')&&nchatList.textContent.includes('生成说明')&&nchatList.textContent.includes('打开绘图')};
+      })()`);
+      assert.deepEqual(await state(), {ids:['picture'],w:1024,raw:false,prose:true}, row.agent);
+      await js(`renderer.reset();ctx._ref='different-conversation';ctx._outs=[];
+        ctx._snap={status:'idle',execution:{},tools:[],messages:[user('Other conversation'),answer('Other reply')]};render();`);
+      assert.deepEqual(await js('nchatList.querySelectorAll("[data-output-image]").length'), 0);
+      await js(`renderer.reset();ctx._ref=${JSON.stringify(row.agent + '-history')};
+        ctx._outs=[{...file('frozen',${JSON.stringify(row.name)}),kind:'image',originalArtifactId:'picture',
+          changedInTurn:false,versionId:'frozen',turnId:'turn:frozen',userMessageIndex:0}];
+        ctx._snap={...drawingSnap,status:'idle',localReplica:true,execution:{readOnly:true}};
+        render();`);
+      assert.deepEqual(await state(), {ids:['frozen'],w:1024,raw:false,prose:true}, row.agent + ' history');
+      await js(`ctx._snap={...ctx._snap,status:'incomplete',messages:[...ctx._snap.messages,user('Follow-up'),answer('Interrupted',false)]};render();`);
+      assert.deepEqual(await state(), {ids:['frozen'],w:1024,raw:false,prose:true}, row.agent + ' prior turn');
+      await js(`ctx._outs=ctx._outs.map(f=>({...f,turnId:'turn:other',userMessageIndex:2})); render();`);
+      assert.equal((await state()).raw, true, 'another turn cannot back this declaration');
+    }
+    report.cases.push('DeepSeek brace media and OpenCode bare JSON use verified pixels before and after switching conversations and replaying a later failed turn');
+    await js(`window.renderMediaCase = (prompt,source,files,status='idle') => {
+      renderer.reset();nchatList.innerHTML='';ctx._ref='media-case';ctx._pending='';ctx._outs=files;
+      ctx._snap={status,execution:{},tools:[],messages:[{...user(prompt),submissionId:'case'},answer(source)]};
+      render();const content=nchatList.querySelector('.nmsg.ai .ntext');
+      return {text:content.textContent,images:[...content.querySelectorAll('[data-output-image]')].map(n=>n.dataset.outputImage),
+        videos:[...content.querySelectorAll('[data-output-video]')].map(n=>n.dataset.outputVideo)};
+    };void 0`);
+    const frame = (type, ...paths) => JSON.stringify({ type, items: paths.map(url => ({ url })) });
+    const source = frame('gallery', './作品/甲.gif', '作品/乙.JPEG');
+    const files = ['作品/甲.gif', '作品/乙.JPEG', '影片/成品.mp4'].map((relative, i) =>
+      ({ artifactId:'item-' + i, name:relative.split('/').pop(), relative, changedInTurn:true, primary:true }));
+    const draw = (source, prompt = '制作一组媒体', inventory = files, status = 'incomplete') =>
+      js('renderMediaCase(' + [prompt, source, inventory, status].map(value => JSON.stringify(value)).join(',') + ')');
+    const design = source + '\n\n' + source + '\n\n' + frame('video', '影片/成品.mp4');
+    const converted = await draw(design);
+    assert.deepEqual(converted.images, ['item-0','item-1']);
+    assert.deepEqual(converted.videos, ['item-2']);
+    assert.ok(!converted.text.includes('"items"'));
+    for (const [text, prompt, inventory] of [
+      [source, 'Show a JSON example.'], [source, '请原样输出 JSON'],
+      ['示例：\n' + source], ['> ' + source], ['\x60\x60\x60json\n' + source + '\n\x60\x60\x60', '解释 JSON 格式'],
+      [frame('gallery', '作品/甲.gif', '别人的目录/乙.JPEG')], [frame('image','甲.gif')],
+      [frame('image','影片/成品.mp4')], [frame('video','作品/甲.gif')], [frame('image','作品/甲.gif'), undefined,
+        [{...files[0],processEvidence:true}]], [frame('image','作品/甲.gif'),undefined,[{...files[0],deleted:true}]],
+      [frame('image','作品/甲.gif'),undefined,[{...files[0],changedInTurn:false}]],
+    ]) {
+      const display = await draw(text, prompt, inventory);
+      assert.ok(display.text.includes('"items"'), JSON.stringify({text,prompt,display}));
+      assert.deepEqual([display.images,display.videos],[[],[]],text);
+    }
+    await js(`renderer.reset();ctx._ref='streaming-drawing';ctx._outs=[file('incremental-image','drawing.png')];
+      ctx._snap={status:'streaming',execution:{running:true},tools:[],messages:[user('画只熊猫'),answer('正在绘制',false)]};render();`);
+    await js(`(async()=>{await new Promise(r=>setTimeout(r,410));ctx._snap.messages[1].blocks[0].text+='\\n\\n'+
+      ${JSON.stringify(frame('image','drawing.png'))}; render();})()`);
+    assert.equal(await js(`(async()=>{const photo=nchatList.querySelector('[data-output-image="incremental-image"] img');
+      if(!photo)return false;await photo.decode();return photo.naturalWidth===1024&&!nchatList.textContent.includes('"items"')})()`), true);
+    report.cases.push('A growing assistant block resolves its complete media line against an already available output index');
+    report.cases.push('Verified galleries and videos deduplicate repeated declarations while docs, partial galleries, missing files, and wrong media types remain text');
     report.errors = await js('errors'); assert.deepEqual(report.errors, []); report.ok = true;
   }).catch(error => { report.error = error.stack; }).finally(() => {
     fs.writeFileSync(path.join(out, 'report.json'), JSON.stringify(report, null, 2)); console.log(JSON.stringify(report));

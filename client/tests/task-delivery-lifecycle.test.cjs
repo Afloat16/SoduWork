@@ -18,6 +18,67 @@ test('an explicit file contract cannot silently complete with an empty output in
   assert.deepEqual(actions, ['prepare', 'fail']);
 });
 
+test('file-backed rework with a prose contract captures only a revision in the bound workspace', async t => {
+  const bound = workspace(t), staging = workspace(t), receipts = [], task = {
+    id: 't', workRouting: {outputContract: {kind: 'office-artifact', deliverables: ['Revised essay']}},
+  };
+  bound.write('essay.txt', 'First delivery', Date.now() - 10000);
+  staging.write('essay.html', '<p>Unrelated workspace</p>');
+  t.mock.method(global, 'fetch', async (url, options) => {
+    if (url.endsWith('/attachments')) return Response.json([]);
+    if (url.endsWith('/tasks/t')) return Response.json(task);
+    if (url.endsWith('/conversation-delivery')) {
+      receipts.push(await options.body.get('files').text());
+      return Response.json({ok: true});
+    }
+    const {action} = JSON.parse(options.body);
+    receipts.push(action);
+    return Response.json({turn: {state: 'queued', requiresReworkFiles: true}, task});
+  });
+  const prepare = id => require('../main/pi-session/task-input').prepare({hub: 'https://fixture.invalid'},
+    't', 'chat', id, 'Convert to HTML', {}, {handle: bound.handle});
+  const missing = await prepare('first');
+  await assert.rejects(missing.afterTurn('completed'), /未采集到.*交付文件/);
+  await missing.afterTurn('failed');
+  const revision = await prepare('retry');
+  bound.write('essay.html', '<p>Revised essay</p>');
+  await revision.afterTurn('completed');
+  assert.deepEqual(receipts, ['prepare', 'fail', 'prepare', '<p>Revised essay</p>', 'complete']);
+});
+
+test('legacy rework uses the rejected version instead of an older primary attachment', async t => {
+  for (const mode of ['text', 'files', 'cached', 'current', 'unavailable']) await t.test(mode, async t => {
+    const f = workspace(t), calls = [];
+    const isFile = mode === 'files' || mode === 'cached';
+    const manifest = isFile ? { primary: [{name:'old.txt'}] } : { primary: [], text: 'Text-only version' };
+    const artifact = {id:'v2', taskId:'t', kind:'files', manifest};
+    const task = {id:'t', workRouting:{reworkPending:{requestId:'review', versionId:'v2'}}};
+    t.mock.method(global, 'fetch', async (url, options) => {
+      if (url.endsWith('/tasks/t')) return Response.json(task);
+      if (url.endsWith('/attachments')) return Response.json([{id:'old', filename:'old.txt', role:'output',
+        evidenceMeta:{category:'primary'}, url:'/api/v1/attachments/old?ticket=test'}]);
+      if (url.includes('/attachments/old?')) return new Response('Old file');
+      if (url.endsWith('/trace')) {
+        calls.push('trace');
+        if (mode === 'unavailable') return Response.json({}, {status:404});
+        return Response.json({approvals:[{id:'review', taskId:'t', action:'review', status:'rejected', artifactVersionId:'v2'}],
+          artifacts:[artifact]});
+      }
+      const {action} = JSON.parse(options.body);
+      calls.push(action);
+      return Response.json({turn:{state:'queued', ...(mode === 'current' ? {requiresReworkFiles:false} : {})},
+        task:{...task, ...(mode === 'cached' ? {delivery:{artifact, manifest}} : {})}});
+    });
+    const turn = await require('../main/pi-session/task-input').prepare({hub:'https://fixture.invalid'},
+      't', 'chat', 'turn', 'Revise', {reworkSession:true, expectedReworkRequestId:'review'}, {handle:f.handle});
+    if (isFile) {
+      await assert.rejects(turn.afterTurn('completed'), /未采集到.*交付文件/);
+      await turn.afterTurn('failed');
+    } else await turn.afterTurn('completed');
+    assert.deepEqual(calls, ['prepare', ...(['cached', 'current'].includes(mode) ? [] : ['trace']), isFile ? 'fail' : 'complete']);
+  });
+});
+
 for (const contract of [{}, {kind:'repository-change'}, {kind:'office-artifact'}]) {
   test('text and kind-only contracts retain normal no-file completion: ' + (contract.kind || 'text'), async t => {
     const f = workspace(t), actions = [];
@@ -48,7 +109,7 @@ test('completed journal recovers a generated file with preserved old mtime witho
   f.write('winter-poem.md', '# Winter poem', 1000);
   const changes = journal.compare(before, await journal.snapshot(f.cwd), {turnId:'turn'});
   f.handle.outputSnapshotAsync = async () => ({
-    ...outputs.withJournal(await outputs.scanAsync(f.cwd, since, since, changes), changes), fileChanges: changes,
+    ...await outputs.scanAsync(f.cwd, since, since, changes), fileChanges: changes,
   });
   const payload = await delivery.capture(f.handle, 'completed');
   assert.deepEqual(payload?.files.map(x => x.name), ['winter-poem.md']);
@@ -60,11 +121,50 @@ test('journal-authorized capture rejects replacement content even when size and 
   const since = Date.now() - 1000, before = await journal.snapshot(f.cwd);
   f.write('report.md', '# First', 1000);
   const changes = journal.compare(before, await journal.snapshot(f.cwd), {turnId:'turn'});
-  f.handle.outputSnapshotAsync = async () => ({
-    ...outputs.withJournal(await outputs.scanAsync(f.cwd, since, since, changes), changes), fileChanges: changes,
-  });
-  f.write('report.md', '# Other', 1000);
+  f.handle.outputSnapshotAsync = async () => {
+    const scanned = await outputs.scanAsync(f.cwd, since, since, changes);
+    assert.equal(scanned.files.length, 1);
+    f.write('report.md', '# Other', 1000);
+    return { ...scanned, fileChanges: changes };
+  };
   await assert.rejects(delivery.capture(f.handle, 'completed'), /变化|更新/);
+});
+
+test('preview and task capture retain distinct outcomes for a backdated receipt', async t => {
+  const journal = require('../main/conversation/file-change-journal');
+  const artifacts = require('../main/conversation/artifact-runtime');
+  for (const state of ['original', 'same metadata', 'new size', 'new mtime', 'retimed original', 'missing', 'unreadable']) {
+    await t.test(state, async t => {
+      const f = workspace(t), since = Date.now(), target = path.join(f.cwd, 'report.md');
+      const before = await journal.snapshot(f.cwd);
+      f.write('report.md', 'First', 1000);
+      const changes = journal.compare(before, await journal.snapshot(f.cwd), { turnId: 'turn' });
+      const pack = scan => ({ ...scan, fileChanges: changes });
+      f.handle.outputSnapshot = () => pack(outputs.scan(f.cwd, since, since, changes));
+      f.handle.outputSnapshotAsync = async () => pack(await outputs.scanAsync(f.cwd, since, since, changes));
+      if (state === 'same metadata') f.write('report.md', 'Other', 1000);
+      if (state === 'new size') f.write('report.md', 'Longer', 1000);
+      if (state === 'new mtime') f.write('report.md', 'Other', 2000);
+      if (state === 'retimed original') f.write('report.md', 'First', 2000);
+      if (state === 'missing') fs.unlinkSync(target);
+      if (state === 'unreadable') {
+        const sourcePaths = new Set([target, fs.realpathSync.native(target)]);
+        for (const [api, key] of [[fs, 'openSync'], [fs.promises, 'open']]) {
+          const open = api[key].bind(api);
+          t.mock.method(api, key, (file, ...args) => {
+            if (sourcePaths.has(file)) throw Object.assign(Error('EACCES'), { code: 'EACCES' });
+            return open(file, ...args);
+          });
+        }
+      }
+      const previews = [artifacts.snapshot(f.handle), await artifacts.snapshotAsync(f.handle)];
+      for (const preview of previews) assert.equal(preview.items.some(item => item.relative === 'report.md'), state === 'original');
+      const capture = delivery.capture(f.handle, 'completed');
+      if (state === 'original') assert.equal(Buffer.from((await capture).files[0].data, 'base64').toString(), 'First');
+      else if (['retimed original', 'missing'].includes(state)) assert.equal(await capture, null);
+      else await assert.rejects(capture, /变化|更新|EACCES/);
+    });
+  }
 });
 
 function workspace(t) {

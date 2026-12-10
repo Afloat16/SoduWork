@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -9,6 +10,7 @@ const http = require('node:http');
 const https = require('node:https');
 const net = require('node:net');
 const { downloadFile, downloadLabel, errorLabel } = require('../scripts/runtime-download.cjs');
+const { prepareArchive } = require('../scripts/prepare-shell-runtime.cjs');
 
 const { certificate } = require('./helpers/tls-fixture.cjs');
 
@@ -134,6 +136,17 @@ test('trusted IPv6 HTTPS proxies connect without sending an IP literal as SNI', 
   await downloadFile(source.remote, target, options({ https_proxy: tunnel.url },
     { tls: { ca: [certificate().cert, ipv6.cert] } }));
   assert.equal(fs.readFileSync(target, 'utf8'), 'IPv6 proxy fixture');
+});
+
+test('an IPv6 HTTPS proxy with only a DNS name and a different IP SAN fails verification', async t => {
+  const source = await origin(t, (_request, response) => response.end('unexpected'));
+  const wrong = certificate('127.0.0.2');
+  const tunnel = await proxy(t, source.port, { secure: true, host: '::1', tlsMaterial: wrong });
+  const target = directory(t);
+  await assert.rejects(downloadFile(source.remote, target, options({ https_proxy: tunnel.url },
+    { tls: { ca: [certificate().cert, wrong.cert] } })), /ERR_TLS_CERT_ALTNAME_INVALID/);
+  assert.equal(source.received.length, 0);
+  assert.equal(fs.existsSync(target), false);
 });
 
 test('a trusted HTTPS proxy certificate with the wrong IP is rejected before reaching the origin', async t => {
@@ -282,6 +295,59 @@ test('Range resume appends a matching 206 response', async t => {
   assert.equal(source.received[0].headers.range, `bytes=${prefix.length}-`);
   assert.equal(fs.readFileSync(target, 'utf8'), content);
   assert.equal(fs.existsSync(target + '.part'), false);
+});
+
+test('PortableGit retries a single interrupted source and verifies the resumed archive', async t => {
+  const content = 'abcdef', cache = path.dirname(directory(t));
+  const source = await origin(t, (request, response) => {
+    if (request.headers.range === 'bytes=3-') {
+      response.writeHead(206, { 'Content-Range': 'bytes 3-5/6' });
+      response.end('def');
+    } else {
+      response.writeHead(200, { 'Content-Length': 6 });
+      response.write('abc');
+      const timer = setTimeout(() => response.destroy(), 50);
+      response.once('close', () => clearTimeout(timer));
+    }
+  });
+  const release = { url: source.url, urls: [source.url], file: 'archive.exe', size: content.length,
+    sha256: createHash('sha256').update(content).digest('hex') };
+  const target = await prepareArchive(release, { cache, environment: {}, log() {},
+    download: (url, file, settings) => downloadFile(url, file, { ...settings, tls: certificate().tls }) });
+  assert.deepEqual(source.received.map(r => r.headers.range), [undefined, 'bytes=3-']);
+  assert.equal(fs.readFileSync(target, 'utf8'), content);
+});
+
+test('transient retry is limited to one per source and skips permanent HTTP errors', async t => {
+  for (const [status, attempts] of [[503, 2], [404, 1]]) {
+    const source = await origin(t, (_request, response) => { response.writeHead(status); response.end(); });
+    await assert.rejects(downloadFile(source.url, directory(t), options({}, { retryTransient: true })),
+      new RegExp('HTTP ' + status));
+    assert.equal(source.received.length, attempts);
+  }
+});
+
+test('a source that responds after its first idle timeout recovers automatically', async t => {
+  const source = await origin(t, (_request, response) => {
+    if (source.received.length > 1) response.end('recovered');
+  });
+  const target = directory(t);
+  await downloadFile(source.url, target, options({}, { retryTransient: true, idleTimeoutMs: 100 }));
+  assert.equal(source.received.length, 2);
+  assert.equal(fs.readFileSync(target, 'utf8'), 'recovered');
+});
+
+test('a transient retry shares its source deadline', async t => {
+  const source = await origin(t, (_request, response) => {
+    const timer = setTimeout(() => {
+      if (source.received.length === 1) response.writeHead(503);
+      response.end('fixture');
+    }, 400);
+    response.once('close', () => clearTimeout(timer));
+  });
+  await assert.rejects(downloadFile(source.url, directory(t), options({}, { retryTransient: true, timeoutMs: 650 })),
+    /time limit/);
+  assert.equal(source.received.length, 2);
 });
 
 test('a server ignoring Range with 200 replaces the old partial instead of appending', async t => {

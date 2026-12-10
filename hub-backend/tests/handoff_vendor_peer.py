@@ -63,12 +63,12 @@ if agent in {"codex-harness", "qwen", "opencode", "dsh"}:
             result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"resume": {}}}}
         elif method == "session/new":
             if agent == "opencode":
-                create_session(os.environ, sid, os.getcwd())
+                create_session(os.environ, sid, params["cwd"])
             result = {"sessionId": sid}
         elif method in {"session/load", "session/resume"}:
             sid, resumed = params["sessionId"], True
             if agent == "opencode":
-                require_session(os.environ, sid, os.getcwd())
+                require_session(os.environ, sid, params["cwd"])
             result = {}
         elif method == "session/prompt":
             native_outcome.begin(sid)

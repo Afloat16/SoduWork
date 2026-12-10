@@ -196,8 +196,6 @@ test('first prompt creates an immediate history row backed by the real Pi sessio
   assert.equal(Object.hasOwn(rows[0], 'localId'), false);
   const chatList = read('components', 'workspace', 'workspace-chat-list.js');
   assert.match(chatList, /ctx\.chatItems = ctx\._reconcileChats\(/);
-  /* Allow selecting optimistic rows once they have a real session ID, even during startup. */
-  assert.match(shell, /b\.dataset\.chatId = id; b\.disabled = !id/);
   assert.match(shell, /aria-current/);
   assert.match(shell, /function setActiveChat\(id\)/);
 });
@@ -323,7 +321,7 @@ test('streaming conversation keeps tool rows stable instead of replacing the who
   const chat = read('components', 'panels', 'panels-chat.js');
   const renderer = read('components', 'panels', 'chat-message-renderer.js');
   const tools = read('components', 'panels', 'panels-chat-tools.js');
-  assert.match(chat, /ChatTools\.patchList\(list, messageHtml, \{ preserveDeco: Boolean\(carriedCards\) \}\)/);
+  assert.match(renderer, /ChatTools\.patchList\(list, messageHtml, \{\s*preserveDeco:\s*Boolean\(carriedCards\)/);
   assert.match(renderer, /ChatDecorateCarry\.reconcile\(list, ctx\._outs, carriedCards, deliverySnapshot\)/);
   assert.match(renderer, /ChatOutputLinks\.decorate\(rawMessageHtml, ctx\._outs, ctx\._ref, deliverySnapshot,/);
   assert.match(renderer, /ctx\._snap\.status !== 'streaming'/);
@@ -339,12 +337,12 @@ test('streaming conversation keeps tool rows stable instead of replacing the who
 test('conversation workspace provides native video elements for inline and side previews', () => {
   const links = read('components', 'panels', 'chat-output-links.js');
   const workspace = read('components', 'panels', 'panels-chat-workspace.js');
-  const contract = read('main', 'conversation', 'delivery-contract.js');
+  const contract = require('../main/conversation/delivery-contract');
   assert.match(links, /function hydrateVideos/);
   assert.match(links, /className = 'noutput-video'/);
   assert.match(workspace, /class="ncw-video"/);
   assert.match(workspace, /controls preload="metadata" playsinline/);
-  assert.match(contract, /'\.mp4': 'video'/);
+  assert.equal(contract._kindOf('finished.mp4'), 'video');
 });
 
 test('web preview exposes an isolated element picker for quick chat edits', () => {

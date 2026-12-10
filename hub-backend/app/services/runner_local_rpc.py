@@ -16,8 +16,9 @@ import json
 _CURRENT = contextvars.ContextVar("runner_local_request", default=None)
 _LIMITS = {"work": 8, "query": 8, "probe": 2, "control": 4}
 _QUERIES = {"job.has", "job.status", "job.info", "job.session", "agent.job",
-            "runtime.sessions", "runtime.content.read"}
-_CONTROLS = {"job.stop", "job.permission", "runtime.ping", "runtime.shutdown",
+            "runtime.sessions", "runtime.models", "runtime.history.imageReceipts", "runtime.history.qwenCancelledWrites",
+            "runtime.history.acpPlans", "runtime.history.codexBackgroundCommands", "runtime.content.read"}
+_CONTROLS = {"job.stop", "job.permission", "job.grants", "runtime.ping", "runtime.shutdown",
              "desktop.capability.reply"}
 
 
@@ -229,8 +230,11 @@ class Server:
         if self.failed:
             raise ConnectionError("Runner reply pipe is unavailable")
         op, key = str(message.get("op") or ""), request_key(message)
-        lane = ("control" if op in _CONTROLS else "probe" if op == "runtime.detect"
-                else "query" if op in _QUERIES else "work")
+        if op == "runtime.detect":
+            # The installed Runner declares its permission contract without probing the CLI.
+            lane = "query" if message.get("accessControlOnly") is True else "probe"
+        else:
+            lane = "control" if op in _CONTROLS else "query" if op in _QUERIES else "work"
         bucket = (lane, key, op) if lane == "query" else (lane, key)
         # Bound retained request bodies without allowing slow work to consume
         # the control reserve. Repeated polls of one stuck session get no queue.

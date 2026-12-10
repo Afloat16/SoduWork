@@ -6,6 +6,7 @@
 const crypto = require('node:crypto');
 const { scope } = require('./conversation/runtime-segments');
 const modelConfig = require('./pi-session/model-config');
+const { boundedJSON } = require('./model-response-json.cjs');
 
 function normalize(params) {
   if (Object.keys(params).some(key => !['input', 'instructions', 'model', 'maxOutputTokens', 'timeoutMs', 'requestId'].includes(key)))
@@ -48,24 +49,15 @@ function payload(model, params) {
   }
   return body;
 }
-async function boundedJSON(response) {
-  if (Number(response.headers?.get('content-length') || 0) > 1048576) {
-    await response.body?.cancel(); throw Error('response too large');
-  }
-  const chunks = []; let total = 0;
-  for await (const chunk of response.body) {
-    total += chunk.length;
-    if (total > 1048576) throw Error('response too large');
-    chunks.push(chunk);
-  }
-  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
-}
 async function soleModel(identity, fetchImpl, signal) {
   const local = require('./local-model-store.cjs').get();
-  const response = await require('./device-auth-request').fetchWithDeviceAuthRetry(identity,
-    String(identity.hub).replace(/\/+$/, '') + '/api/v1/my-models', { signal, redirect: 'error' }, fetchImpl);
-  if (!response.ok) { await response.body?.cancel(); return ''; }
-  const managed = await boundedJSON(response);
+  let managed = require('./native-discovery.cjs').modelCatalog(identity);
+  if (!managed) {
+    const response = await require('./device-auth-request').fetchWithDeviceAuthRetry(identity,
+      String(identity.hub).replace(/\/+$/, '') + '/api/v1/my-models', { signal, redirect: 'error' }, fetchImpl);
+    if (!response.ok) { await response.body?.cancel(); return ''; }
+    managed = await boundedJSON(response);
+  }
   const usable = row => row && row.available !== false && row.unavailable !== true &&
     !['image', 'video'].includes(row.modality) && String(row.name || '').trim() &&
     !/^(?:unavailable:|local:unavailable$)/.test(String(row.name));
@@ -76,7 +68,9 @@ async function soleModel(identity, fetchImpl, signal) {
   return names.size === 1 ? [...names][0] : '';
 }
 function create({ app, authenticatedIdentityOf, authorizeAI, fetchImpl = global.fetch,
-  resolveModel = modelConfig.fetchModel, useModelOutputLimit = false }) {
+  resolveModel = modelConfig.fetchModel, useModelOutputLimit = false, usageSource = 'app', readCompletion = choice => ({
+    text: choice?.message?.content, finishReason: choice?.finish_reason === 'length' ? 'length' : 'stop',
+  }) }) {
   const receipts = new WeakMap(), active = new Map();
   return async function generate(item, raw, assertCurrent = () => {}) {
     const params = normalize(raw);
@@ -175,17 +169,26 @@ function create({ app, authenticatedIdentityOf, authorizeAI, fetchImpl = global.
             '模型服务暂不可用（HTTP ' + response.status + '），本次未获得结果'), httpStatus: response.status };
         }
         const result = await boundedJSON(response);
+        if (model.localOnly) {
+          // A provider may have consumed tokens even when its answer is incomplete.
+          // Capture the receipt before interpreting the completion. Cached replies
+          // above never reach this point; each real dispatch has its own identity.
+          const requirement = item.appBridge?.appId === 'local-requirement-parser';
+          const record = require('./agent-runtime/local-call-usage.cjs').recorder(app, requirement ? 'requirement' : usageSource,
+            { hub: identity.hub, clientId: identity.clientId, accountScope: owner });
+          record?.(model.modelRef || model.id, result.usage);
+        }
         await current();
-        const choice = result?.choices?.[0];
-        const text = choice?.message?.content;
+        const completion = readCompletion(result?.choices?.[0]);
+        if (completion.ok === false) return completion;
+        const { text, finishReason } = completion;
         if (typeof text !== 'string' || !text.trim() || text.length > 262144)
           return { ...failure('APP_AI_EMPTY_RESULT', '模型未返回可用文字，请调整提示词或模型'),
-            ...(choice?.finish_reason === 'length' ? { finishReason: 'length' } : {}) };
+            ...(finishReason === 'length' ? { finishReason } : {}) };
         const usage = {};
         for (const [key, source] of [['inputTokens', 'prompt_tokens'], ['outputTokens', 'completion_tokens'], ['totalTokens', 'total_tokens']])
           if (Number.isSafeInteger(result.usage?.[source]) && result.usage[source] >= 0) usage[key] = result.usage[source];
-        return { ok: true, requestId: params.requestId, text, model: model.id, usage,
-          finishReason: choice.finish_reason === 'length' ? 'length' : 'stop' };
+        return { ok: true, requestId: params.requestId, text, model: model.id, usage, finishReason };
       } catch (error) {
         if (!localRequested && error?.code === 'TOKEN_QUOTA_EXCEEDED') return failure(error.code, '当前 AI 使用额度暂不可用，请查看额度详情');
         // Never surface provider bodies, headers, URLs or tickets to the app.

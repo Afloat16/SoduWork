@@ -1,0 +1,158 @@
+{
+  "version": "1.13.23",
+  "previousTag": "v1.13.22",
+  "previousCommit": "7f0ea757f9e946985a6f4c8ac35447c1fa8e8cdf",
+  "locales": {
+    "zh-CN": {
+      "summary": "改善升级后的云端会话标题、Pi 会话续聊和回答恢复。",
+      "sections": [
+        {
+          "id": "fixes",
+          "title": "问题修复",
+          "items": [
+            {
+              "id": "cloud-conversation-title",
+              "text": "修复部分已有云端会话在升级后显示为“云端会话”的问题。"
+            },
+            {
+              "id": "pi-chat-continuation",
+              "text": "当历史工具记录不完整时，可在确认上一轮结束后继续原 Pi 会话，避免重复执行历史工具。"
+            },
+            {
+              "id": "reasoning-retry-limit",
+              "text": "修复模型只返回推理内容后，首次重试可能缩减回答长度限制的问题。"
+            }
+          ]
+        }
+      ]
+    },
+    "en-US": {
+      "summary": "Improved cloud titles, Pi conversation continuity and recovery after reasoning-only replies.",
+      "sections": [
+        {
+          "id": "fixes",
+          "title": "Fixes",
+          "items": [
+            {
+              "id": "cloud-conversation-title",
+              "text": "Fixed existing cloud conversations sometimes showing a generic title after an upgrade."
+            },
+            {
+              "id": "pi-chat-continuation",
+              "text": "Continue an existing Pi chat after confirming its previous turn ended, without rerunning historical tools when a result is missing."
+            },
+            {
+              "id": "reasoning-retry-limit",
+              "text": "Preserve the configured output limit on the first retry after a reasoning-only reply."
+            }
+          ]
+        }
+      ]
+    },
+    "ja-JP": {
+      "summary": "クラウド会話のタイトル、Pi 会話の継続、回答の復旧を改善しました。",
+      "sections": [
+        {
+          "id": "fixes",
+          "title": "修正",
+          "items": [
+            {
+              "id": "cloud-conversation-title",
+              "text": "既存のクラウド会話に汎用タイトルが表示されることがある問題を修正しました。"
+            },
+            {
+              "id": "pi-chat-continuation",
+              "text": "過去のツール結果が欠けている場合でも、前のターンの終了を確認できれば、ツールを再実行せずに元の Pi 会話を続けられます。"
+            },
+            {
+              "id": "reasoning-retry-limit",
+              "text": "推論のみの応答を受けた後の最初の再試行で、設定した出力上限を維持します。"
+            }
+          ]
+        }
+      ]
+    },
+    "ko-KR": {
+      "summary": "클라우드 대화 제목과 Pi 대화 이어가기, 답변 복구를 개선했습니다.",
+      "sections": [
+        {
+          "id": "fixes",
+          "title": "수정 사항",
+          "items": [
+            {
+              "id": "cloud-conversation-title",
+              "text": "기존 클라우드 대화에 일반 제목이 표시되던 문제를 수정했습니다."
+            },
+            {
+              "id": "pi-chat-continuation",
+              "text": "과거 도구 결과가 누락되어도 이전 턴의 종료를 확인하면 도구를 다시 실행하지 않고 기존 Pi 대화를 이어갈 수 있습니다."
+            },
+            {
+              "id": "reasoning-retry-limit",
+              "text": "추론만 반환된 후 첫 재시도에서 설정한 출력 한도를 유지합니다."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "sources": [
+    {
+      "sectionId": "fixes",
+      "itemId": "cloud-conversation-title",
+      "commits": [
+        "10fdab11ae9995eb2f3ad7d52e19b829f39c0221"
+      ]
+    },
+    {
+      "sectionId": "fixes",
+      "itemId": "pi-chat-continuation",
+      "commits": [
+        "04768f59dfcd5ed03558afdebf833e3da0f5276b",
+        "0b0115b3e6560c8119687ae278907a078ea959cd",
+        "e23de6be74119d4675d565e4e491540a94942c19"
+      ]
+    },
+    {
+      "sectionId": "fixes",
+      "itemId": "reasoning-retry-limit",
+      "commits": [
+        "e23de6be74119d4675d565e4e491540a94942c19"
+      ]
+    }
+  ],
+  "omitted": [
+    {
+      "commit": "8f6a411bfa138e28a38825e727d86cdcc272282d",
+      "reason": "maintenance"
+    },
+    {
+      "commit": "123010d79fc4d33b2ecbdf5aea7142271cf86369",
+      "reason": "maintenance"
+    },
+    {
+      "commit": "89cce4a557c9ade0a2d9004a76cfef98aaae5a37",
+      "reason": "maintenance"
+    },
+    {
+      "commit": "cc52217013d135c1ec70cefb6274efb1e854b030",
+      "reason": "maintenance"
+    },
+    {
+      "commit": "9ad2e5436989fd3756d983550168b330e78d21c6",
+      "reason": "maintenance"
+    },
+    {
+      "commit": "03bb83cbe6f9d142d669f9f0f4096f01eb4f67a2",
+      "reason": "maintenance"
+    },
+    {
+      "commit": "0142981aa454c7aefd9d400bac256b0857823ca5",
+      "reason": "maintenance"
+    },
+    {
+      "commit": "2ec216b4c93039f1d6e1a8ef5ba3535b417d7cda",
+      "reason": "duplicate"
+    }
+  ]
+}

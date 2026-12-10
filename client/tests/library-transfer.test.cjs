@@ -256,3 +256,68 @@ test('navigation failure keeps the saved receipt and does not upload another cop
  assert.equal(h.calls.length,1);assert.match(h.api.button(file,'chat'),/已保存到资料库/);
  assert.match(h.messages.at(-1),/可能已移动或删除/);
 });
+
+test('same-name published requirement versions stay on their own replies after refresh or authorization changes', () => {
+  const h = harness();
+  const node = (className, dataset = {}) => ({
+    className, dataset, children: [], classList: { contains: value => className.split(' ').includes(value) },
+    matches(selector) { return selector === '.' + this.className; },
+    closest() { return null; }, querySelector() { return null; }, querySelectorAll() { return []; },
+    appendChild(child) { child.remove(); this.children.push(child); child.parentElement = this; },
+    remove() {
+      if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(child => child !== this);
+      this.parentElement = null;
+    },
+  });
+  const messages = [
+    { role: 'user', submissionId: 'first' }, { role: 'assistant' }, { role: 'assistant' },
+    { role: 'user', submissionId: 'revision' }, { role: 'assistant' }, { role: 'user' }, { role: 'assistant' },
+  ];
+  const nodes = messages.map((message, i) => node('nmsg ' + (message.role === 'user' ? 'user' : 'ai'), {
+    chatNode: 'message:' + i, deliveryFinal: String(i === 4 || i === 6), deliveryCurrent: String(i === 6),
+  }));
+  let shownNodes = nodes;
+  const root = { querySelectorAll: () => shownNodes, ownerDocument: { createElement: () => node('') } };
+  const row = (submission, attachmentId) => ({ taskId: 'requirement', attachmentId,
+    artifactId: 'task-output:' + attachmentId, name: 'index.html', primary: true, publishedTurnId: submission });
+  const files = [row('first', 'original'), row('revision', 'revised')];
+  const snapshot = { messages, localReplica: true };
+  for (let i = 0; i < 2; i++) {
+    h.api.decorateOutputs(root, files, 'ref', snapshot);
+    assert.deepEqual(nodes.map(item => item.children.length), [0, 0, 1, 0, 1, 0, 0]);
+    assert.match(nodes[2].children[0].innerHTML, /data-output-attachment-id="original"/);
+    assert.match(nodes[4].children[0].innerHTML, /data-output-attachment-id="revised"/);
+  }
+  h.api.decorateOutputs(root, [], 'ref', snapshot);
+  assert.ok(nodes.every(item => !item.children.length), 'removing an authorized index removes carried cards');
+  const local = { artifactId: 'local-old', relative: 'index.html', versionId: 'frozen', versionHash: 'verified-bytes' };
+  const card = node('ndelivery');
+  card.querySelectorAll = () => [{ dataset: { openApp: local.artifactId } }];
+  nodes[2].appendChild(card);
+  nodes[2].querySelectorAll = selector => selector === '.ndelivery' ? nodes[2].children.filter(child => child === card) : [];
+  nodes[2].querySelector = selector => nodes[2].querySelectorAll(selector)[0];
+  const original = { ...files[0], sha256: local.versionHash };
+  h.api.decorateOutputs(root, [original], 'ref', snapshot, [local, original]);
+  assert.deepEqual(nodes[2].children, [card], 'a matching frozen copy already serves the original receipt');
+  local.relative = 'independent.md';
+  h.api.decorateOutputs(root, [original], 'ref', snapshot, [local, original]);
+  assert.equal(nodes[2].children.length, 2, 'a different local output does not shadow the task receipt');
+  local.relative = 'index.html';
+  delete local.versionId;
+  h.api.decorateOutputs(root, [original], 'ref', snapshot, [local, original]);
+  assert.equal(card.parentElement, null, 'the mutable same-name card gives way to the published attachment');
+  assert.equal(nodes[2].children.length, 1);
+  h.api.decorateOutputs(root, [], 'ref', snapshot);
+  shownNodes = nodes.slice(2);
+  shownNodes[0].dataset.chatNode = 'message:0';
+  h.api.decorateOutputs(root, [files[0]], 'ref', { localReplica: true, messages: messages.slice(2) });
+  assert.ok(nodes.every(item => !item.children.length), 'a page that starts mid-turn does not guess the owning submission');
+  const history = { messageStart: 2, messageEnd: 3, totalMessages: 7, messageIndices: [2], leadingUserSubmissionId: 'first' };
+  shownNodes = [nodes[2]];
+  const partial = { localReplica: true, history, messages: [messages[2]] };
+  h.api.decorateOutputs(root, files, 'ref', partial);
+  assert.equal(nodes[2].children.length, 0, 'the visible fragment does not yet include the published turn ending');
+  h.api.decorateOutputs(root, files, 'ref', { ...partial, history: { ...history, nextIsUser: true } });
+  assert.equal(nodes[2].children.length, 1, 'a host-confirmed terminal fragment already owns its original published result');
+  assert.match(nodes[2].children[0].innerHTML, /data-output-attachment-id="original"/);
+});

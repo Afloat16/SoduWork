@@ -50,6 +50,12 @@ In a Pi conversation using an OpenAI-compatible chat completions service, the mo
 
 If the conversation offers **Switch model and summarize results**, select another chat model and use that action to summarize the confirmed outputs and remaining work. The summary runs without tools. Files already written and the original task outcome are preserved. For a Hub-routed request, this action requires a Hub version that identifies generic upstream rejections. Explicit permission and policy refusals remain blocked.
 
+## Generating an image in ordinary chat
+
+To request a new image, describe the subject, style and file format in the conversation. An enabled skill can guide the work when its intended use matches the request. Chat can also use an available image tool directly.
+
+The **Image input** capability lets a chat model read pictures. For model-generated output, use a runtime with a native image tool or configure an OpenAI-compatible image-generation model. Hub-managed chat uses the authorized image catalog. For a device-local chat model, add the image model provided by the same service under **My models**. Ordinary chat can use it when that service has a single configured image model. If you configure several image models, select the one you want in the composer's image-generation mode.
+
 ## Zhipu GLM endpoints and error 1113
 
 Zhipu documents separate endpoints and credentials for its standard API and Coding Plan. The [official configuration guide](https://zcode.z.ai/cn/docs/configuration) lists:

@@ -48,6 +48,8 @@ app.whenReady().then(async()=>{
     await executor.js(`RequirementsDetail.open('empty-delivery')`);
     await executor.click('.rq-detail-more>summary');
     await executor.click('[data-rq-submit-review]');
+    for(let i=0;i<50 && !await executor.js("!!document.querySelector('[data-rq-action-confirm]')");i++)await wait(50);
+    await executor.click('[data-rq-action-confirm]');
     let task;
     for(let i=0;i<50;i++) {task=(await call('/api/v1/tasks/empty-delivery')).body;if(task.requirementStage==='reviewing')break;await wait(100);}
     assert.equal(task.requirementStage,'reviewing');

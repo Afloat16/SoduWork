@@ -8,9 +8,10 @@ const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
 const publication = read('components/panels/plugin-publication-ux.js');
 const catalog = read('components/panels/panels-capability-plugins.js');
 
-async function submitCopy({ application = false, template = 'app', proof = 'trusted', fail = false } = {}) {
+async function submitCopy({ application = false, template = 'app', proof = 'trusted', fail = false, archiveCalls } = {}) {
   const handlers = {}, notices = [], button = { disabled: false, textContent: '' };
-  const draft = { template, name: 'Fixture', version: '1.0.0' };
+  const draft = { template, name: 'Fixture', version: '1.0.0',
+    ...(archiveCalls ? { sharedMedia: { 'shared-media/clip.mp4': { size: 10, sha256: '1'.repeat(64) } } } : {}) };
   const control = { addEventListener() {} };
   const layer = { hidden: false, querySelectorAll: () => [], querySelector(selector) {
     if (selector === '#capPublishDo') return button;
@@ -20,13 +21,16 @@ async function submitCopy({ application = false, template = 'app', proof = 'trus
   } };
   // The production stale-dialog check requires the same live button identity.
   button.addEventListener = (_type, fn) => { handlers.submit = fn; };
-  const api = { personalPlugin: async () => ({ plugin: { localDraft: draft } }),
+  const api = { personalPlugin: async () => ({ plugin: { localDraft: draft, checksum: 'published-version' } }),
     pluginAudienceCandidates: async () => ({}), personalPluginPublisherIdentity: async () => ({ identity: {} }),
     signPersonalPluginDraft: async () => ({}), publishPersonalPlugin: async () => {
       if (fail) throw Error();
       return { message: '插件已上传企业隔离区，管理员审核发布后按所选范围可用', preview: { signature: { state: proof } } };
     } };
-  const window = {};
+  const window = archiveCalls ? { soduWorkAPI: { personalPlugins: { publishArchive: async (...args) => {
+    archiveCalls.push(args);
+    return { preview: { signature: { state: proof } } };
+  } } } } : {};
   require('node:vm').runInNewContext(publication, { window });
   await window.SoduWorkPluginPublication.openPersonalPublish({ pluginId: 'fixture' }, {
     openModal: () => layer, closeModal() {}, say: text => notices.push(text), refresh() {},
@@ -43,6 +47,14 @@ test('application review copy replaces generic server plugin text including iden
   assert.equal(await submitCopy({ fail: true }), '应用没有提交成功');
   assert.match(await submitCopy({ template: 'skill' }), /^插件已上传企业隔离区/);
   assert.match(await submitCopy({ template: 'skill', proof: 'unknown-key' }), /^插件已签名并进入隔离区/);
+});
+
+test('an application with shared media submits its immutable version through the native archive publisher', async () => {
+  const archiveCalls = [];
+  assert.match(await submitCopy({ application: true, archiveCalls }), /^应用已提交审核/);
+  assert.deepEqual(JSON.parse(JSON.stringify(archiveCalls)), [['fixture', {
+    checksum: 'published-version', visibility: 'organization', userIds: [], orgUnitIds: [],
+  }]]);
 });
 
 test('personal receipts require the current key and version and select the newest server record', () => {

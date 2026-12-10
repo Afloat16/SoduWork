@@ -37,10 +37,10 @@ function decorate(app, row) {
   const saved = read(app, row.id || row.sessionId);
   return saved ? { ...row, title: saved.title, titleUpdatedAt: saved.titleUpdatedAt, customTitle: saved.title } : row;
 }
-function save(app, id, rawTitle, { automatic = false } = {}) {
+function save(app, id, rawTitle, { automatic = false, expectedRevision } = {}) {
   const file = location(app, id), title = normalize(rawTitle);
   const previous = read(app, id);
-  if (automatic && previous) return null;
+  if (automatic && previous?.titleUpdatedAt !== expectedRevision) return null;
   const generatedTitle = automatic ? title : previous?.generatedTitle;
   const record = { id, title, titleUpdatedAt: Math.max(Date.now(), (previous?.titleUpdatedAt || 0) + 1),
     ...(generatedTitle ? { generatedTitle } : {}) };

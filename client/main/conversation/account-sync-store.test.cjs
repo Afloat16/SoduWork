@@ -58,3 +58,42 @@ test('upgrading discarded tombstones resets only directory cursors once and pres
   assert.equal(restarted.directory('account-a').items.find(item => item.id === 'deleted-account-row').deleted, true);
   assert.equal(restarted.jobs().length, 1);
 });
+
+test('directory pages retain row ordering, account isolation and atomic rollback', async t => {
+  for (const factory of ['create', 'createWorker']) await t.test(factory, async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-directory-page-'));
+    const file = path.join(root, 'outbox.json');
+    const store = require('./account-sync-store')[factory](file);
+    t.after(async () => { await store.close(); fs.rmSync(root, { recursive: true, force: true }); });
+    await store.saveDirectory('account-b', [{ id: 'active', revision: 99 }], 99);
+    await store.saveDirectory('account-a', [
+      null,
+      { id: 'active', revision: 2, title: 'current' },
+      { id: 'deleted', revision: 4, deleted: true },
+      { id: 'active', revision: 1, title: 'stale' },
+      { id: 'deleted', revision: 3, deleted: false },
+      { id: 'active', revision: 5, title: 'newest' },
+    ], 8);
+    const expected = {
+      cursor: 8,
+      items: [
+        { id: 'active', revision: 5, title: 'newest' },
+        { id: 'deleted', revision: 4, deleted: true },
+      ],
+    };
+    const normalized = async () => {
+      const result = await store.directory('account-a');
+      result.items.sort((a, b) => a.id.localeCompare(b.id));
+      return result;
+    };
+    assert.deepEqual(await normalized(), expected);
+    await assert.rejects(async () => store.saveDirectory('account-a', [
+      { id: 'active', revision: 10, title: 'must roll back' },
+      { id: 'cannot-serialize', revision: 10, value: 1n },
+    ], 10));
+    assert.deepEqual(await normalized(), expected, 'a failed page preserves both rows and cursor');
+    await store.saveDirectory('account-a', [], 2);
+    assert.deepEqual(await normalized(), expected);
+    assert.deepEqual(await store.directory('account-b'), { cursor: 99, items: [{ id: 'active', revision: 99 }] });
+  });
+});

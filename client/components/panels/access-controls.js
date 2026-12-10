@@ -44,20 +44,26 @@
     const target = commandPreview || (files.length ? [...new Set(files)].join('\n') : request.target) || '';
     const missingInput = payload.inputUnavailable === true || payload.input === null;
     const detail = missingInput ? '' : typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2);
-    const canRemember = request.allowSession === true && Array.isArray(request.choices) && request.choices.includes('session') &&
-      !missingInput && !payload.inputIncomplete;
-    const canElevate = Number.isInteger(options.fullRevision);
-    const scopeNote = canRemember
-      ? text(command ? '记住这条命令；命令或目录改变后仍需确认。' : '本会话允许相同操作')
-      : canElevate ? text('始终允许') + '：' + text('仅对此会话生效，可随时调整') : text('仅允许这一次操作。');
+    const previewScope = request.sessionScope?.kind === 'browser-preview';
+    const allowSession = request.allowSession === true && !missingInput && !payload.inputIncomplete &&
+      (!request.sessionScope || previewScope);
+    const source = [request.agent === 'pi' ? 'Pi' : request.agent, request.tool].filter(Boolean).join(' · ');
+    let scopeNote = text('仅允许这一次操作。');
+    if (allowSession) {
+      if (previewScope) scopeNote = text('会话授权范围：页面预览与截图') + ' · ' +
+        text('本会话内允许页面预览、滚动和截图，截图仅保存到工作区；其他命令仍需确认。');
+      else if (command && request.agent === 'pi' && request.tool === 'bash')
+        scopeNote = text('本会话会记住上面这条完整命令。命令或参数改变时会重新询问。');
+      else scopeNote = text('本会话允许仅记住相同操作，不会开启完全访问。');
+    }
     const button = (decision, label, className = '') =>
       '<button type="button" class="nask-btn ' + className +
       '" data-ui-answer="permission" data-ui-value="' + decision + '" data-permission-request="' + esc(request.requestId) +
       '" data-permission-revision="' + Number(request.policyRevision) + '"' +
-      (decision === 'full' ? ' data-access-revision="' + options.fullRevision + '"' : '') + '>' + text(label) + '</button>';
+      '>' + text(label) + '</button>';
     return '<section class="access-request" role="dialog" aria-modal="true" aria-label="权限确认" data-permission-ref="' + esc(options.ref || '') + '">' +
       '<header class="access-head" aria-live="polite"><span class="access-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m12 3 7 3v5c0 4.6-2.7 7.9-7 10-4.3-2.1-7-5.4-7-10V6z"/><path d="m8.8 11.9 2.1 2.2 4.4-4.6"/></svg></span>' +
-      '<div><b>' + text(titles[action] || '允许使用此工具？') + '</b><i>' + text('确认后继续当前任务') + '</i></div>' +
+      '<div><b>' + text(titles[action] || '允许使用此工具？') + '</b><i>' + (source ? text('请求来源') + ' · <span data-user-content>' + esc(source) + '</span>' : text('确认后继续当前任务')) + '</i></div>' +
       '<span class="access-count" role="status"></span></header><div class="access-body">' +
       (target ? '<div class="access-target-wrap"><span class="access-target-label">' + text(targetLabels[action] || '操作对象') +
       '</span><code class="access-target" data-user-content>' + esc(target) + '</code></div>' : '') +
@@ -67,10 +73,9 @@
       (request.tool || request.agent ? '<code data-user-content>' + esc(request.tool || request.agent) + '</code>' : '') +
       '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg></summary><pre data-user-content>' + esc(detail.slice(0, 20000)) + '</pre></details>' : '') +
       '</div>' +
-      '<footer><div class="nask-btns' + (canRemember && canElevate ? ' access-four-choices' : '') + '" role="group" aria-label="' + attribute('权限确认') + '">' + button('deny', '拒绝') + button('once', '允许一次') +
-      (canRemember ? button('session', '本会话允许') : '') +
-      (canElevate ? button('full', canRemember ? '完全访问' : '始终允许', 'access-full') : '') + '</div>' +
-      '<small>' + scopeNote + '</small><p class="access-error" role="alert" hidden></p></footer></section>';
+      '<footer><div class="nask-btns" role="group" aria-label="' + attribute('权限确认') + '">' + button('deny', '拒绝') + button('once', '允许一次') +
+      (allowSession ? button('session', '本会话允许') : '') + '</div>' +
+      '<small>' + scopeNote + (allowSession && /^[a-f0-9]{64}$/.test(request.grantDigest || '') ? ' <code>#' + esc(request.grantDigest.slice(0, 8)) + '</code>' : '') + '</small><p class="access-error" role="alert" hidden></p></footer></section>';
   }
   function sync(el, ref, snapshot, escape, onAnswer) {
     if (!el) return;
@@ -170,14 +175,10 @@
       }
     };
     state.blockDock = blockDock;
-    const policy = snapshot.nextAccessPolicy || snapshot.accessPolicy;
-    const fullRevision = snapshot.accessControl?.supported && snapshot.accessControl.canChangeDuringSession === true &&
-      snapshot.accessControl.modes?.includes('full') && policy?.mode !== 'full' && Number.isInteger(policy?.revision)
-      ? policy.revision : undefined;
     const key = JSON.stringify([ref, request.requestId, request.policyRevision, request.action, request.tool,
-      request.agent, request.target, request.arguments, request.title, request.options, request.allowSession, request.choices, request.sessionScope, fullRevision]);
+      request.agent, request.target, request.arguments, request.title, request.options, request.allowSession, request.choices, request.sessionScope]);
     if (state.key !== key) {
-      state.layer.innerHTML = render(request, escape, { ref, fullRevision }); state.key = key;
+      state.layer.innerHTML = render(request, escape, { ref }); state.key = key;
     }
     blockDock(true);
     const count = state.layer.querySelector('.access-count');
@@ -222,19 +223,8 @@
     buttons.forEach(item => { item.disabled = true; }); if (error) error.hidden = true;
     let accepted = false;
     try {
-      const full = response.decision === 'full';
-      let result;
-      if (full) {
-        if (typeof api.setAccessMode !== 'function') throw Error('Unsupported access change');
-        const rect = button.getBoundingClientRect();
-        result = await withTimeout(api.setAccessMode(ref, 'full', Number(button.dataset.accessRevision), {
-          approval: { requestId: response.requestId, policyRevision: response.policyRevision, expiresAt: Date.now() + timeout },
-          anchor: {
-            left: rect.left, top: rect.top, width: rect.width, height: rect.height,
-            screenX: Number(global.screenX) + rect.left, screenY: Number(global.screenY) + rect.top,
-          },
-        }), timeout);
-      } else result = await withTimeout(api.answerUi(ref, response), timeout);
+      if (!['deny', 'once', 'session', 'answer'].includes(response.decision)) return { ok: false };
+      const result = await withTimeout(api.answerUi(ref, response), timeout);
       accepted = result?.ok === true && result.effective !== 'next-turn';
       if (accepted) card.hidden = true;
       else if (error && !result?.cancelled && !result?.canceled) {

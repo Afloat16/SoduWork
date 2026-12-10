@@ -1,6 +1,9 @@
 """ACP diagnostics and DSH output recovery preserve native execution evidence."""
 import io
 import json
+from pathlib import Path
+import shutil
+import subprocess
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -21,6 +24,57 @@ class AcpErrorMessagesTests(unittest.TestCase):
         })
         environment.start()
         self.addCleanup(environment.stop)
+
+    def test_kimi_deadline_stop_is_a_typed_non_success_without_a_new_prompt(self):
+        with TemporaryDirectory() as folder:
+            acp = bridge.AcpBridge([], folder, 'kimi', 'workspace')
+            replies = [{'protocolVersion': 1}, {'sessionId': 'owned-kimi'}, {
+                'stopReason': 'cancelled', '_meta': {'soduworkToolSettlement': {
+                    'version': 1, 'outcome': 'deadline-stopped'}}}]
+            with patch.object(acp, 'start'), patch.object(acp.access, 'apply'), \
+                    patch.object(acp, 'request', side_effect=replies) as request, patch.object(bridge, '_emit') as emit:
+                self.assertEqual(acp.run('Synthetic deadline task'), 2)
+            self.assertEqual([c.args[0] for c in request.call_args_list],
+                             ['initialize', 'session/new', 'session/prompt'])
+            events = [c.args[0] for c in emit.call_args_list]
+            self.assertEqual([e for e in events if e.get('type') == 'execution_outcome'],
+                             [bridge._KIMI_DEADLINE_STOP])
+            self.assertFalse(any(e.get('error') for e in events))
+
+    def test_kimi_deadline_marker_requires_the_exact_native_schema_and_settled_tools(self):
+        marker = {'version': 1, 'outcome': 'deadline-stopped'}
+        invalid = [None, True, 'deadline-stopped', {**marker, 'version': True},
+                   {**marker, 'version': 2}, {**marker, 'outcome': 'other'},
+                   {**marker, 'providerText': 'PRIVATE_BODY'}]
+        with TemporaryDirectory() as folder:
+            acp = bridge.AcpBridge([], folder, 'kimi', 'workspace')
+            for item in invalid:
+                with self.subTest(marker=item), self.assertRaises(bridge.BridgeError):
+                    acp._kimi_deadline_stopped({'stopReason': 'cancelled',
+                                              '_meta': {'soduworkToolSettlement': item}})
+            for reason in ('end_turn', 'max_tokens', None):
+                with self.subTest(reason=reason), self.assertRaises(bridge.BridgeError):
+                    acp._kimi_deadline_stopped({'stopReason': reason,
+                                              '_meta': {'soduworkToolSettlement': marker}})
+            with patch.object(bridge, '_emit'):
+                acp._update({'sessionUpdate': 'tool_call', 'toolCallId': 'unknown', 'status': 'in_progress'})
+                with self.assertRaisesRegex(bridge.BridgeError, 'could not be verified'):
+                    acp._kimi_deadline_stopped({'stopReason': 'cancelled',
+                                              '_meta': {'soduworkToolSettlement': marker}})
+                self.assertTrue(acp.transition.busy())
+
+    def test_deadline_marker_is_not_inferred_from_text_or_other_agents(self):
+        result = {'stopReason': 'cancelled', '_meta': {'soduworkToolSettlement': {
+            'version': 1, 'outcome': 'deadline-stopped'}}}
+        with TemporaryDirectory() as folder:
+            for agent in ('qwen', 'dsh', 'opencode', 'codex-harness'):
+                self.assertFalse(bridge.AcpBridge([], folder, agent, 'workspace')._kimi_deadline_stopped(result))
+            acp = bridge.AcpBridge([], folder, 'kimi', 'workspace')
+            self.assertFalse(acp._kimi_deadline_stopped({'stopReason': 'cancelled', 'text': json.dumps(result)}))
+            for field in ('requested', 'cancel_sent'):
+                setattr(acp.transition, field, True)
+                self.assertFalse(acp._kimi_deadline_stopped(result))
+                setattr(acp.transition, field, False)
 
     def test_known_dsh_storage_error_is_actionable_and_keeps_original(self):
         for message in (self.raw, self.raw.replace("\\", "/"),
@@ -52,6 +106,12 @@ class AcpErrorMessagesTests(unittest.TestCase):
         result = bridge._friendly_bridge_error("qwen", message)
         self.assertIn("qwen 缺少可用的模型凭据", result)
         self.assertTrue(result.endswith("原始信息：" + message))
+
+    def test_personal_codex_authentication_points_to_its_own_connection(self):
+        result = bridge._friendly_bridge_error("codex", "Authentication required")
+        self.assertIn("连接 Codex", result)
+        self.assertNotIn("模型服务", result)
+        self.assertIn("模型服务", bridge._friendly_bridge_error("codex-harness", "Authentication required"))
 
     def test_unknown_error_is_unchanged(self):
         message = "Internal error: upstream unavailable"
@@ -95,6 +155,116 @@ class AcpErrorMessagesTests(unittest.TestCase):
                 endings = [call.args[0]['part']['reason'] for call in emit.call_args_list
                            if call.args[0].get('type') == 'step_finish']
                 self.assertEqual(endings, ['max_tokens'] if incomplete else [])
+
+    def test_adaptive_reasoning_only_uses_one_checked_continuation_in_place(self):
+        for agent, stop, second, emits_answer, allowed, calls, code in (
+            ("opencode", "max_tokens", "end_turn", True, True, 2, 0),
+            ("dsh", "max_tokens", "max_tokens", False, True, 2, 2),
+            ("kimi", "end_turn", "end_turn", True, True, 2, 0),
+            ("dsh", "end_turn", "end_turn", False, True, 2, 0),
+            ("qwen", "end_turn", "end_turn", True, True, 2, 0),
+            ("codex", "end_turn", "end_turn", True, True, 2, 0),
+            ("dsh", "max_tokens", "", False, False, 1, 2),
+            ("qwen", "max_tokens", "", False, True, 1, 2),
+            ("kimi", "max_tokens", "", False, True, 1, 2),
+        ):
+            with self.subTest(agent=agent, stop=stop, allowed=allowed), TemporaryDirectory() as folder:
+                acp = bridge.AcpBridge([], folder, agent, "readonly")
+                prompts = []
+
+                def request(method, params):
+                    if method == "initialize":
+                        return {"protocolVersion": 1}
+                    if method == "session/new":
+                        return {"sessionId": "native"}
+                    self.assertEqual(method, "session/prompt")
+                    self.assertEqual(params["sessionId"], "native")
+                    prompts.append(params["prompt"][0]["text"])
+                    if len(prompts) == 1 or not emits_answer:
+                        for event, text in [("agent_thought_chunk", "work"), ("agent_message_chunk", ""),
+                                            ("agent_thought_chunk", "ing")]:
+                            acp._update({"sessionUpdate": event, "content": {"type": "text", "text": text}})
+                    else:
+                        acp._update({"sessionUpdate": "agent_message_chunk",
+                                     "content": {"type": "text", "text": "The floor plan is ready."}})
+                    return {"stopReason": stop if len(prompts) == 1 else second,
+                            "_meta": {"soduwork": {"outputLimit": True}}}
+
+                control = Mock(side_effect=lambda _path, msg: {"continue": allowed}
+                               if msg["stage"] == "answer-continuation" else {"requested": False})
+                acp.access.channel = {"token": "fixture"}
+                with patch.object(acp, "start"), patch.object(acp, "request", side_effect=request), \
+                        patch.object(acp.access, "apply"), patch.object(acp.access, "call", control), \
+                        patch.object(bridge.opencode_model_selection, "apply_model"), \
+                        patch.object(bridge.qwen_runtime, "apply_model"), patch.object(bridge, "_emit") as emit:
+                    self.assertEqual(acp.run("Make a floor plan with the chosen defaults."), code)
+                self.assertEqual(len(prompts), calls)
+                if second == "end_turn" and not emits_answer and calls == 2:
+                    self.assertIn({"type": "step_finish", "part": {"reason": "reasoning_only"}},
+                                  [c.args[0] for c in emit.call_args_list])
+                if calls == 2:
+                    self.assertEqual(prompts[1], bridge._ANSWER_CONTINUATION)
+                    self.assertNotIn(prompts[0], prompts[1])
+                thoughts = [call.args[0]["part"] for call in emit.call_args_list
+                            if call.args[0].get("type") == "reasoning"]
+                self.assertEqual(len({p["streamId"] for p in thoughts[:3]}), 1)
+
+    def test_only_a_confirmed_kimi_answer_can_start_a_fresh_reasoning_step(self):
+        for choice, more_tool, expected in [("default", False, 2), (None, False, 1), ("default", True, 1)]:
+            with self.subTest(choice=choice, more_tool=more_tool), TemporaryDirectory() as folder:
+                acp = bridge.AcpBridge([], folder, "kimi", "readonly")
+                prompts = []
+                def request(method, params):
+                    if method == "initialize":
+                        return {"protocolVersion": 1}
+                    if method == "session/new":
+                        return {"sessionId": "native"}
+                    prompts.append(params["prompt"][0]["text"])
+                    if len(prompts) == 2:
+                        acp._update({"sessionUpdate": "agent_message_chunk", "content": "A draft."})
+                        return {"stopReason": "end_turn"}
+                    acp._update({"sessionUpdate": "tool_call", "toolCallId": "q",
+                                 "title": "AskUserQuestion", "status": "in_progress"})
+                    acp._incoming({"id": 7, "method": "session/request_permission", "params": {
+                        "toolCall": {"title": "AskUserQuestion", "toolCallId": "q"},
+                        "options": [{"optionId": "default", "kind": "allow_once", "name": "Choose for me"}]}})
+                    acp._update({"sessionUpdate": "tool_call_update", "toolCallId": "q", "status": "completed"})
+                    if more_tool:
+                        acp._update({"sessionUpdate": "tool_call", "toolCallId": "other",
+                                     "title": "Write", "status": "completed"})
+                    acp._update({"sessionUpdate": "agent_thought_chunk", "content": "Planning."})
+                    return {"stopReason": "max_tokens"}
+
+                def control(path, msg):
+                    if path == "/request":
+                        return {"decision": "answer" if choice else "deny", "optionId": choice}
+                    return {"continue": True} if msg["stage"] == "answer-continuation" else {}
+                acp.access.channel = {"token": "fixture"}
+                with patch.object(acp, "start"), patch.object(acp, "request", side_effect=request), \
+                        patch.object(acp, "send"), patch.object(acp.access, "apply"), \
+                        patch.object(acp.access, "call", side_effect=control), patch.object(bridge, "_emit"):
+                    self.assertEqual(acp.run("Make a plan"), 0 if expected == 2 else 2)
+                self.assertEqual(len(prompts), expected)
+
+    def test_answer_continuation_budget_follows_the_live_round_and_owner(self):
+        from app.services import access_transition
+        policy = {"policyHash": "original"}
+        run = {"conversationMode": "adaptive", "state": "running", "round": 2,
+               "cliSid": "native", "accessPolicy": policy}
+        ask = {"stage": "answer-continuation", "sessionId": "native"}
+        with patch.dict(access_transition._RUNS, {"fixture": run}), \
+                patch.object(access_transition, "_save_meta") as save:
+            for key, value in [("queue", ["Another request"]), ("stopping", True),
+                               ("permissionDenied", True), ("pendingPermissions", ["a"]),
+                               ("cliSid", "replaced"), ("state", "done"),
+                               ("_accessTransition", {"phase": "waiting"}), ("accessPolicy", {"policyHash": "new"})]:
+                with self.subTest(key=key), patch.dict(run, {key: value}):
+                    self.assertFalse(access_transition.control("fixture", policy, ask)["continue"])
+            self.assertTrue(access_transition.control("fixture", policy, ask)["continue"])
+            self.assertFalse(access_transition.control("fixture", policy, ask)["continue"])
+            save.assert_called_once_with("fixture")
+            run["round"] = 3
+            self.assertTrue(access_transition.control("fixture", policy, ask)["continue"])
 
     def test_dsh_output_recovery_is_bounded_and_keeps_the_original_session(self):
         compacted = 'Compacted 4 history items (~32000 tokens).'
@@ -425,6 +595,120 @@ class AcpErrorMessagesTests(unittest.TestCase):
                     self.assertEqual(acp.transition.failed_after_cancel, {'late-tool'} if started else set())
                     self.assertEqual(acp.transition.complete({'stopReason': 'cancelled'}), not started)
                 self.assertEqual(control.call_args.args[1]['stage'], 'failed' if started else 'ready')
+
+    def test_dsh_native_failure_discards_only_unadmitted_pending_previews(self):
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('Node is unavailable')
+        loader = Path(__file__).parent / 'app/services/dsh_acp_settlement.mjs'
+        script = r'''
+import assert from 'node:assert/strict';
+const {discardedPreviewUpdates, transformBridgeSource} = await import(process.argv[1]);
+const projection = {toolCalls: new Map([
+  ['preview', {callId:'preview', status:'pending'}],
+  ['running', {callId:'running', status:'in_progress'}],
+  ['later-delta', {callId:'later-delta', status:'pending'}],
+  ['done', {callId:'done', status:'completed'}],
+  ['failed', {callId:'failed', status:'failed'}],
+]), soduworkStartedTools: new Set(['running','later-delta'])};
+for (const [kind, reason] of [['error','model-error'],['max-tokens','output-limit']]) {
+  const updates = discardedPreviewUpdates(projection, {kind,error:{message:'Original model failure'}});
+  assert.deepEqual(updates, [{sessionUpdate:'tool_call_update',toolCallId:'preview',status:'failed',
+    _meta:{soduwork:{toolOutcome:'not-executed',reason}}}]);
+  assert.equal(projection.toolCalls.get('later-delta').status,'pending');
+  assert.ok(projection.soduworkStartedTools.has('later-delta'));
+}
+for (const kind of ['completed','cancelled','interrupted',undefined]) {
+  assert.deepEqual(discardedPreviewUpdates(projection,{kind}),[]);
+}
+for (const version of ['0.4.40','0.4.41','unreviewed']) {
+  assert.throws(()=>transformBridgeSource('unreviewed upstream source',version),/unsupported/);
+}
+'''
+        result = subprocess.run([node, '--input-type=module', '-e', script, loader.resolve().as_uri()],
+                                capture_output=True, text=True, timeout=15, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_dsh_model_error_marker_preserves_the_original_failure_without_a_new_prompt(self):
+        with TemporaryDirectory() as folder:
+            acp = bridge.AcpBridge([], folder, 'dsh', 'workspace')
+            prompts = []
+
+            def request(method, params):
+                if method == 'initialize':
+                    return {'protocolVersion': 1}
+                if method == 'session/new':
+                    return {'sessionId': 'failed-preview-session'}
+                self.assertEqual(method, 'session/prompt')
+                prompts.append(params['prompt'])
+                acp._update({'sessionUpdate': 'tool_call', 'toolCallId': 'preview',
+                             'title': 'Write file', 'status': 'pending'})
+                acp._update({'sessionUpdate': 'tool_call_update', 'toolCallId': 'preview',
+                             'status': 'failed', '_meta': {'soduwork': {
+                                 'toolOutcome': 'not-executed', 'reason': 'model-error'}}})
+                raise bridge.BridgeError('Original synthetic model stream failure')
+
+            with patch.object(acp, 'start'), patch.object(acp, 'request', side_effect=request), \
+                    patch.object(acp.access, 'apply'), patch.object(bridge, '_emit') as emit:
+                with self.assertRaisesRegex(bridge.BridgeError, '^Original synthetic model stream failure$'):
+                    acp.run('Synthetic task')
+            self.assertEqual(len(prompts), 1)
+            endings = [call.args[0] for call in emit.call_args_list
+                       if call.args[0].get('type') == 'tool_execution_end']
+            self.assertEqual(len(endings), 1)
+            self.assertEqual(endings[0]['state'], 'cancelled')
+            self.assertEqual(endings[0]['cancelReason'], 'model-error')
+            self.assertIs(endings[0]['isError'], False)
+            self.assertFalse(acp.transition.busy())
+
+    def test_model_error_marker_never_settles_started_or_untrusted_tools(self):
+        marker = {'soduwork': {'toolOutcome': 'not-executed', 'reason': 'model-error'}}
+        for statuses in (('in_progress',), ('pending', 'in_progress'), ('in_progress', 'pending'),
+                         ('completed',), ()):
+            with self.subTest(statuses=statuses), TemporaryDirectory() as folder:
+                acp = bridge.AcpBridge([], folder, 'dsh', 'workspace')
+                with patch.object(bridge, '_emit') as emit:
+                    for index, status in enumerate(statuses):
+                        acp._update({'sessionUpdate': 'tool_call' if index == 0 else 'tool_call_update',
+                                     'toolCallId': 'admitted', 'status': status})
+                    acp._update({'sessionUpdate': 'tool_call_update', 'toolCallId': 'admitted',
+                                 'status': 'failed', '_meta': marker})
+                endings = [call.args[0] for call in emit.call_args_list
+                           if call.args[0].get('type') == 'tool_execution_end']
+                self.assertEqual(endings, [])
+                self.assertEqual(acp.transition.tools.get('admitted'), statuses[-1] if statuses else None)
+                if 'in_progress' in statuses:
+                    self.assertTrue(acp.transition.busy())
+        for agent in ('qwen', 'kimi', 'codex-harness', 'opencode'):
+            with self.subTest(agent=agent), TemporaryDirectory() as folder:
+                acp = bridge.AcpBridge([], folder, agent, 'workspace')
+                with patch.object(bridge, '_emit') as emit:
+                    acp._update({'sessionUpdate': 'tool_call', 'toolCallId': 'foreign', 'status': 'pending'})
+                    acp._update({'sessionUpdate': 'tool_call_update', 'toolCallId': 'foreign',
+                                 'status': 'failed', '_meta': marker})
+                ending = next(call.args[0] for call in emit.call_args_list
+                              if call.args[0].get('type') == 'tool_execution_end')
+                self.assertIs(ending['isError'], True)
+                self.assertNotIn('cancelReason', ending)
+
+    def test_dsh_model_error_discard_cannot_hide_a_later_real_tool_failure(self):
+        for starts_late in (False, True):
+            with self.subTest(starts_late=starts_late), TemporaryDirectory() as folder:
+                acp = bridge.AcpBridge([], folder, 'dsh', 'workspace')
+                with patch.object(bridge, '_emit') as emit:
+                    acp._update({'sessionUpdate': 'tool_call', 'toolCallId': 'late', 'status': 'pending'})
+                    acp._update({'sessionUpdate': 'tool_call_update', 'toolCallId': 'late', 'status': 'failed',
+                                 '_meta': {'soduwork': {'toolOutcome': 'not-executed', 'reason': 'model-error'}}})
+                    if starts_late:
+                        acp._update({'sessionUpdate': 'tool_call_update', 'toolCallId': 'late', 'status': 'in_progress'})
+                    acp._update({'sessionUpdate': 'tool_call_update', 'toolCallId': 'late', 'status': 'failed'})
+                endings = [call.args[0] for call in emit.call_args_list
+                           if call.args[0].get('type') == 'tool_execution_end']
+                self.assertEqual(len(endings), 2)
+                self.assertEqual(endings[0]['cancelReason'], 'model-error')
+                self.assertIs(endings[1]['isError'], True)
+                self.assertNotIn('cancelReason', endings[1])
+                self.assertNotIn('late', acp.transition.discarded_tools)
 
     def test_real_bridge_entry_emits_failure_and_always_closes(self):
         args = SimpleNamespace(agent=["fixture"], cwd="fixture", agent_name="dsh",

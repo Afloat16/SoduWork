@@ -248,16 +248,27 @@
           ['intake', 'clarifying'].includes(R.stage(task))) {
         void save({triageStage: 'ready'}); return;
       }
+      if (event.target.closest('[data-rq-submission-receipt]') && task && !busy) {
+        busy = true;
+        const request = seq;
+        global.SoduWorkAPI.checkPendingTaskReview(task.id, task.requirementVersion).then(receipt => {
+          if (request !== seq) return;
+          if (receipt.found) render();
+          feedback(receipt.found ? '已确认上次提交回执。' : '尚未查到上次提交回执。');
+        }).catch(error => { if (request === seq) feedback(errorText(error)); })
+          .finally(() => { if (request === seq) busy = false; });
+        return;
+      }
       const submitReview = event.target.closest('[data-rq-submit-review]');
       if (submitReview && task && !busy && R.canSubmitReview(task) && global.SoduWorkAPI?.submitTaskReview) {
         if (task.reviewSubmission?.ok === false) return;
         busy = true; submitReview.disabled = true; feedback('');
         const request = seq, id = task.id;
         Promise.resolve().then(() => {
-          if (request === seq) return global.SoduWorkAPI.submitTaskReview(id, '');
+          if (request === seq) return global.SoduWorkAPI.submitTaskReview(id, '', task.requirementVersion, () => request === seq);
         })
           .then(async result => {
-            if (request !== seq) return;
+            if (request !== seq || result?.cancelled) return;
             if (result?.ok !== true) throw new Error(result?.reason || result?.error || result?.message || '操作没有完成，请重试');
             // The accepted receipt completes this drawer. List refreshes must
             // not reopen it or leave its submit action available for retries.
@@ -344,7 +355,8 @@
     }, true);
     node.addEventListener('change', event => {
       if (event.target.id !== 'rqFileInput' || !task || !R.canManageMaterials(task)) return;
-      pendingUploads.push(...event.target.files); event.target.value = ''; void uploadPending();
+      for (const file of event.target.files) pendingUploads.push({ file, uploadId: crypto.randomUUID() });
+      event.target.value = ''; void uploadPending();
     });
     node.addEventListener('submit', event => {
       event.preventDefault(); if (!task) return;
@@ -662,12 +674,18 @@
       (item.acceptanceCriteria || []).map(text => '<li>' + esc(text) + '</li>').join('') + '</ul></details>').join('');
     const canArrange = global.RequirementAssignment?.eligible(task);
     const reworkPending = task.workRouting && task.workRouting.reworkPending || null;
+    const delivery = R.deliveryProgress(task, ctx);
+    const chatAction = R.canOpenConversation(task, global.SoduWorkAPI?.clientId) && !reworkPending
+      ? '<button type="button" data-rq-chat>打开执行会话（仅本机）</button>' : '';
+    const recoveryAction = delivery?.interrupted && task.canContinueExecution === true ? chatAction : '';
     const archive = R.maintenance(task, phase === 'closed' ? 'restore' : 'archive'), removal = R.maintenance(task, 'delete');
     const locked = permission => permission.disabled ? ' disabled data-rq-locked aria-disabled="true" title="' + esc(permission.reason) + '"' : '';
     const maintenanceReason = [archive, removal].find(item => item.visible && item.disabled)?.reason;
     const more =
       (task.canViewExecution !== false ? '<button type="button" data-rq-comments-open aria-haspopup="dialog">活动记录</button>' +
         '<button type="button" data-rq-extensions-open aria-haspopup="dialog">插件扩展</button>' : '') +
+      (global.SoduWorkAPI?.hasPendingTaskReview?.(task.id, task.requirementVersion) ?
+        '<button type="button" data-rq-submission-receipt>核对上次提交回执</button>' : '') +
       (R.canSubmitReview(task) ? '<button type="button" data-rq-submit-review' +
         (task.reviewSubmission?.ok === false ? ' disabled data-rq-locked aria-describedby="rqReviewRecipient"' : '') + '>提交验收</button>' : '') +
       (R.canManageAutomation(task) ? '<button type="button" data-rq-automation>' + (task.automationScheduleId ? '查看自动化' :
@@ -683,14 +701,14 @@
       '<button type="button" data-rq-edit-cancel>取消</button></div>' : '<div class="rq-detail-actions rq-detail-toolbar">' +
       (R.canTriage(task) && ['intake', 'clarifying'].includes(phase) ? '<button type="button" class="rq-primary" data-rq-ready>移至待开始</button>' : '') +
       (canArrange ? '<button type="button" class="rq-primary" data-rq-assign>安排执行</button>' : '') +
-      (R.canOpenConversation(task, global.SoduWorkAPI?.clientId) && !reworkPending ? '<button type="button" data-rq-chat>打开执行会话（仅本机）</button>' : '') +
+      (recoveryAction ? '' : chatAction) +
       (canEdit ? '<button type="button" data-rq-edit>编辑</button>' : '') +
       (more ? '<details class="rq-detail-more"><summary>更多</summary><div class="rq-detail-more-menu">' + more + '</div></details>' : '') + '</div>';
     root.querySelector('.rq-detail-content').innerHTML = '<div class="rq-detail-title-sr">' + heading + '</div>' +
       (!editing && !['closed', 'delivered'].includes(phase) ? '<p class="rq-detail-next"><b>下一步</b><span>' + esc(step.text) + '</span></p>' : '') +
       '<p class="rq-detail-error" data-rq-error role="alert" hidden></p>' +
       (!editing ? reviewRecipientHtml(task.reviewSubmission) : '') + form +
-      (editing ? '' : executionHtml(ctx) +
+      (editing ? '' : executionHtml(ctx, delivery, recoveryAction) +
       (migrated ? '<section class="rq-sources"><h4>原需求记录</h4>' + migrated + '</section>' : '') +
       (reviewOnly() ? '' : '<section class="rq-detail-materials"><div class="rq-material-head"><h4>' + sectionIcon('materials') + '相关材料</h4>' +
       (R.canManageMaterials(task) ? '<button type="button" data-rq-add-files>添加材料</button><input type="file" id="rqFileInput" multiple hidden>' : '') +
@@ -768,7 +786,7 @@
     return item?.status === 'done' && !item?.reviewedAt &&
       item?.createdBy === global.__teamCap?.meId;
   }
-  function executionHtml(ctx) {
+  function executionHtml(ctx, delivery, recoveryAction) {
     if (reviewOnly()) {
       const item = R.approval(task, ctx);
       if (item?.action !== 'review' || item.myDecision || !global.TaskTraceApproval) return '';
@@ -791,7 +809,6 @@
     const hasExecution = task.maintenanceBlocked === true || ['running', 'dispatching', 'done'].includes(task.ai?.state) ||
       ['queued', 'starting', 'running', 'waiting'].includes(routing.conversationTurn?.state);
     const preparing = ['intake', 'clarifying', 'ready'].includes(phase) && !hasExecution && task.ai?.state !== 'failed';
-    const delivery = R.deliveryProgress(task, ctx);
     const awaitingReview = phase === 'reviewing' || R.approval(task, ctx)?.action === 'review' || R.waitingOn(task, ctx).length > 0;
     const deliveryState = reviewed ? (closedDone ? '已验收'
         : hasEngineering ? '已验收 · 待合并' : '已验收 · 办结受阻')
@@ -853,7 +870,7 @@
       (delivery?.guidance ? '<p class="rq-acceptance-waiting" role="status">' + esc(delivery.guidance) + '</p>' : '') +
       (delivery?.reason ? '<p class="rq-acceptance-waiting" data-user-content>' + esc(delivery.reason) + '</p>' : '') + reworkCard +
       (approvalCard ? '<div data-rq-approval-card>' + approvalCard + '</div>' : waitingOthers) +
-      '<div class="rq-delivery-actions">' +
+      '<div class="rq-delivery-actions">' + recoveryAction +
       (artifact ? '<button type="button" data-rq-artifact>查看交付链接 <span aria-hidden="true">↗</span></button>' : '') +
       '<button type="button" data-rq-export-summary' + (summaryExport?.request === seq ? ' disabled aria-busy="true"' : '') + '>导出验收摘要</button>' +
       '<span data-rq-export-status role="status" aria-live="polite">' + (summaryExport?.request === seq ? '正在导出验收摘要…' : '') + '</span></div>' +
@@ -879,17 +896,24 @@
       const parsed = typeof raw === 'number' ? raw : Date.parse(String(raw));
       return Number.isFinite(parsed) ? parsed : index;
     };
+    const categoryOf = file => String(file.category || file.evidenceMeta?.category || '');
+    const isEvidence = file => ['evidence', 'verification', 'process'].includes(String(file.role || '')) ||
+      [file.category, file.evidenceMeta?.category, file.evidenceMeta?.kind, file.evidenceMeta?.type].some(value =>
+        ['evidence', 'internal', 'screenshot', 'deploy_screenshot', 'screen_shot', 'screen_capture', 'preview', 'verification', 'test_evidence']
+          .includes(String(value || '').toLowerCase().replace(/[\s-]+/g, '_')));
+    // A preview may arrive after delivery. Only delivered outputs select the current batch and round.
+    const delivered = deliveryFiles.filter(file => file.role === 'output' && !isEvidence(file));
     const batchRows = new Map();
-    deliveryFiles.filter(file => String(file.role || '') === 'output').forEach((file, index) => {
+    delivered.forEach((file, index) => {
       const key = batchOf(file), old = batchRows.get(key) || {stamp: -1, index: -1};
       old.stamp = Math.max(old.stamp, stampOf(file, index)); old.index = Math.max(old.index, index); batchRows.set(key, old);
     });
     const latestBatch = [...batchRows.entries()].sort((a, b) => a[1].stamp - b[1].stamp || a[1].index - b[1].index).at(-1)?.[0] || 'legacy';
-    const latestRound = deliveryFiles.filter(file => batchOf(file) === latestBatch).reduce((max, file) => Math.max(max, roundOf(file)), 0);
+    const latestRound = delivered.filter(file => batchOf(file) === latestBatch).reduce((max, file) => Math.max(max, roundOf(file)), 0);
     const hasVersionedBatch = deliveryFiles.some(file => roundOf(file) > 0 || batchOf(file) !== 'legacy');
     const isCurrent = file => batchOf(file) === latestBatch && roundOf(file) === latestRound &&
       String(file.role || '') !== 'input';
-    const current = deliveryFiles.filter(file => ['input', 'evidence', 'verification', 'process'].includes(String(file.role || '')) || !hasVersionedBatch || isCurrent(file) ||
+    const current = deliveryFiles.filter(file => file.role === 'input' || isEvidence(file) || !hasVersionedBatch || isCurrent(file) ||
       (roundOf(file) === 0 && String(file.role || '') !== 'output'));
     const archived = deliveryFiles.filter(file => !current.includes(file));
     const isBundle = file => {
@@ -932,9 +956,6 @@
       ? '<details class="rq-material-group ' + className + '" data-rq-material-group="' + esc(key) + '"><summary>' + esc(title) + ' · ' + count + ' 份<small>' + esc(hint) + '</small></summary>' + items.map(materialRow).join('') + '</details>'
       : '';
     const input = current.filter(file => String(file.role || '') === 'input');
-    const categoryOf = file => String(file.category || file.evidenceMeta?.category || '');
-    const isEvidence = file => ['evidence', 'verification', 'process'].includes(String(file.role || '')) ||
-      ['evidence', 'internal'].includes(categoryOf(file));
     const evidence = current.filter(file => String(file.role || '') !== 'input' && isEvidence(file));
     const outputs = current.filter(file => String(file.role || '') === 'output' && !isEvidence(file));
     const other = current.filter(file => !['input', 'evidence', 'verification', 'process', 'output'].includes(String(file.role || '')) && !isEvidence(file));
@@ -1125,12 +1146,13 @@
     root.querySelectorAll('button,input,textarea,select').forEach(node => { node.disabled = true; });
     try {
       let finished = 0;
-      for (const file of batch) {
+      for (const entry of batch) {
+        const { file, uploadId } = entry;
         status.textContent = '正在上传 ' + (++finished) + ' / ' + batch.length + '：' + file.name;
         try {
-          const result = await global.SoduWorkAPI.uploadAttachment(id, file, { purpose: 'requirement_input' });
+          const result = await global.SoduWorkAPI.uploadAttachment(id, file, { purpose: 'requirement_input', uploadId });
           if (!result || result.ok === false) throw new Error('上传未成功');
-          pendingUploads = pendingUploads.filter(item => item !== file);
+          pendingUploads = pendingUploads.filter(item => item !== entry);
         } catch (error) { feedback(errorText(error)); }
         if (request !== seq || !root) return;
       }

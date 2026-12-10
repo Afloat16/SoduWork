@@ -36,8 +36,8 @@ class ManualReviewSource(unittest.IsolatedAsyncioTestCase):
         session.add_all([
             models.User(id="worker", username="worker", display_name="执行人"),
             models.User(id="reviewer", username="reviewer", display_name="提出人"),
-            models.Client(id="worker-device", name="执行机", user_ref="worker"),
-            models.Client(id="review-device", name="验收机", user_ref="reviewer"),
+            models.Client(id="worker-device", name="执行机", user_ref="worker", auth_state="active"),
+            models.Client(id="review-device", name="验收机", user_ref="reviewer", auth_state="active"),
         ])
         task = models.Task(id="manual-task", title="整理报告", status="doing",
                            triage_stage="ready", owner_client_id="worker-device",
@@ -130,6 +130,116 @@ class ManualReviewSource(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(approval_summaries.for_artifact(task, version), "Pass the VAT audit")
         version.kind, version.manifest = "text", {"text": "Result: " + "x" * 500}
         self.assertEqual(len(approval_summaries.for_artifact(task, version)), 240)
+
+    async def test_review_receipt_survives_rejection_and_stays_bound_to_account(self):
+        from app.api import approvals, tasks
+        from app.realtime import hub
+        async with self.sessions() as session:
+            task = await self.fixture(session)
+            worker = await session.get(models.Client, "worker-device")
+            reviewer = await session.get(models.Client, "review-device")
+            body = {"submissionId": "reliable-retry-42", "requirementVersion": task.requirement_version}
+            with patch.object(hub, "publish", new=AsyncMock()):
+                posted = await tasks.submit_task_for_review(task.id, body, worker, session)
+                second_id = {**body, "submissionId": "already-pending-43"}
+                pending = await tasks.submit_task_for_review(task.id, second_id, worker, session)
+                self.assertEqual(pending["request"]["id"], posted["request"]["id"])
+                await approvals.decide(posted["request"]["id"], {"decision": "reject", "note": "修订"},
+                                       reviewer, session)
+                replay = await tasks.submit_task_for_review(task.id, body, worker, session)
+                duplicate = await tasks.submit_task_for_review(task.id, second_id, worker, session)
+                self.assertEqual(duplicate["request"]["id"], posted["request"]["id"])
+            recovered = await tasks.get_review_submission(task.id, body["submissionId"], worker, session)
+            self.assertTrue(recovered["found"])
+            self.assertEqual(recovered["request"]["id"], posted["request"]["id"])
+            self.assertEqual(replay["request"], recovered["request"])
+            with self.assertRaises(HTTPException) as denied:
+                await tasks.get_review_submission(task.id, body["submissionId"], reviewer, session)
+            self.assertEqual(denied.exception.status_code, 403)
+            with self.assertRaises(HTTPException) as conflict:
+                await tasks.submit_task_for_review(task.id, {**body, "note": "different"}, worker, session)
+            self.assertEqual(conflict.exception.status_code, 409)
+
+    async def test_confirmed_subset_and_receipt_bind_account_files_url_and_version(self):
+        from app.api import tasks
+        from sqlalchemy import update
+        async with self.sessions() as session:
+            task = await self.fixture(session)
+            worker = await session.get(models.Client, "worker-device")
+            reviewer = await session.get(models.Client, "review-device")
+            task.artifact_url = "https://example.test/old"
+            session.add(models.TaskEvent(task_id=task.id, kind="ai.artifacts",
+                detail={"ref": "conversation:original", "artifactUrl": "https://example.test/new"}))
+            for aid, role, ref in (("optional", "output", "original"), ("input", "input", "original"),
+                                    ("elsewhere", "output", "other")):
+                session.add(models.Attachment(id=aid, task_id=task.id, filename=aid + ".md",
+                    content_type="text/markdown", size=9, storage_key=aid, backend="local", role=role,
+                    source_ref="conversation:" + ref, uploaded_by="agent:conversation",
+                    evidence_meta={"sha256": "e"*64, "round": 1, "category": "primary",
+                                   "verification": {"state": "passed"}}))
+            await session.commit()
+            with self.assertRaises(HTTPException) as forbidden:
+                await tasks.preview_review_delivery(task.id, reviewer, session)
+            self.assertEqual(forbidden.exception.status_code, 403)
+            preview = await tasks.preview_review_delivery(task.id, worker, session)
+            self.assertEqual({item["id"] for item in preview["items"]}, {"optional", "output-1"})
+            self.assertEqual(preview["url"], "https://example.test/new")
+            selection = {"digest": preview["digest"], "ids": ["output-1"], "includeUrl": False}
+            body = {"requirementVersion": preview["requirementVersion"], "submissionId": "subset-result",
+                    "deliverySelection": selection}
+            with self.assertRaises(HTTPException) as forged:
+                await tasks.submit_task_for_review(task.id, {**body, "deliverySelection": {**selection, "ids": ["input"]}}, worker, session)
+            self.assertEqual(forged.exception.status_code, 409)
+            await session.execute(update(models.Task).where(models.Task.id == task.id).values(assignee_user_id=reviewer.user_ref))
+            await session.commit()
+            with self.assertRaises(HTTPException) as changed_actor:
+                await tasks.submit_task_for_review(task.id, body, reviewer, session)
+            self.assertEqual(changed_actor.exception.status_code, 409)
+            await session.execute(update(models.Task).where(models.Task.id == task.id).values(assignee_user_id=worker.user_ref))
+            await session.commit()
+            posted = await tasks.submit_task_for_review(task.id, body, worker, session)
+            artifact = await session.scalar(select(am.ArtifactVersion))
+            self.assertEqual({item["id"] for item in artifact.manifest["files"]}, {"output-1"})
+            self.assertEqual(artifact.manifest["url"], "")
+            self.assertEqual(artifact.url, "")
+            receipt = await tasks.get_review_submission(task.id, body["submissionId"], worker, session)
+            self.assertEqual(receipt["deliverySelection"], selection)
+            replay = await tasks.submit_task_for_review(task.id, body, worker, session)
+            self.assertEqual(replay["request"]["id"], posted["request"]["id"])
+            for change in ({"deliverySelection": {**selection, "includeUrl": True}}, {"submissionId": "different-intent"}):
+                with self.assertRaises(HTTPException) as conflict:
+                    await tasks.submit_task_for_review(task.id, {**body, **change}, worker, session)
+                self.assertEqual(conflict.exception.status_code, 409)
+
+    async def test_changed_candidate_bytes_require_new_confirmation_before_artifact_creation(self):
+        from app.api import tasks
+        async with self.sessions() as session:
+            task = await self.fixture(session)
+            worker = await session.get(models.Client, "worker-device")
+            initial = await tasks.preview_review_delivery(task.id, worker, session)
+            row = await session.get(models.Attachment, "output-1")
+            row.evidence_meta = {**row.evidence_meta, "sha256": "b"*64}
+            await session.commit()
+            selection = {"digest": initial["digest"], "ids": ["output-1"], "includeUrl": False}
+            with self.assertRaises(HTTPException) as conflict:
+                await tasks.submit_task_for_review(task.id, {"requirementVersion": initial["requirementVersion"],
+                    "submissionId": "changed-file", "deliverySelection": selection}, worker, session)
+            self.assertEqual(conflict.exception.status_code, 409)
+            self.assertIsNone(await session.scalar(select(am.ArtifactVersion)))
+            self.assertFalse((await tasks.get_review_submission(task.id, "changed-file", worker, session))["found"])
+
+    async def test_stale_or_invalid_submission_version_writes_no_artifact(self):
+        from app.api import tasks
+        async with self.sessions() as session:
+            task = await self.fixture(session)
+            worker = await session.get(models.Client, "worker-device")
+            for version, status in [(task.requirement_version + 1, 409), (True, 422)]:
+                with self.assertRaises(HTTPException) as refused:
+                    await tasks.submit_task_for_review(task.id, {"requirementVersion": version}, worker, session)
+                self.assertEqual(refused.exception.status_code, status)
+            self.assertIsNone(await session.scalar(select(am.ArtifactVersion)))
+            submitted = await tasks.submit_task_for_review(task.id, {"requirementVersion": task.requirement_version}, worker, session)
+            self.assertTrue(submitted["ok"])
 
     async def test_empty_delivery_can_be_explicitly_submitted_but_not_automatically(self):
         from app.api import approvals, tasks

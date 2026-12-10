@@ -58,12 +58,13 @@ test('account and controlled admission remains strict even with a queued persona
 });
 
 test('personal admission fails closed on old, mismatched or malformed funding grants', async () => {
-  const owner = identity(), selection = { model: 'personal-model', agent: 'pi' };
+  const owner = identity(), selection = { model: 'personal-model', agent: 'pi', providerId: 'personal-provider' };
   const bad = [
     { ...admitted(), quotaVersion: undefined },
     { ...admitted(), personalQuotaSupported: false },
     { ...admitted(), resolvedModel: 'other-model' },
     { ...admitted(), providerId: '' },
+    { ...admitted(), providerId: 'other-provider' },
     { ...admitted(), quotaScope: 'renderer-exempt' },
     { ...admitted(), quota: { enabled: true } },
   ];
@@ -76,7 +77,8 @@ test('personal admission fails closed on old, mismatched or malformed funding gr
   await assert.rejects(personal(owner), 'a no-model native call cannot inherit a personal grant');
   const strict = create({ identityOf: async () => owner,
     fetchImpl: async () => new Response(JSON.stringify({ ok: true, quota: { enabled: true, exceeded: false } })) });
-  await strict(owner, undefined, selection); // Old servers can still admit under their strict account policy.
+  await strict(owner, undefined, { model: selection.model, agent: selection.agent });
+  await assert.rejects(strict(owner, undefined, selection), 'a pinned route requires an account match');
   const exhausted = create({ identityOf: async () => owner, fetchImpl: async () => new Response(JSON.stringify({
     detail: { code: 'TOKEN_QUOTA_EXCEEDED', message: 'strict old server', quota: budget() },
   }), { status: 403 }) });

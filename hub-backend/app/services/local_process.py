@@ -17,6 +17,7 @@ from collections.abc import Callable
 from . import local_spool
 from .local_base import (
     _HARD_LIMIT_S,
+    _HISTORY_FAILURE,
     _IDLE_LIMIT_S,
     _LAUNCH_TREE_UNCONFIRMED,
     _LAUNCH_TREE_UNCONFIRMED_ERROR,
@@ -24,6 +25,7 @@ from .local_base import (
     _RUNS,
     _THREADS,
     _WIN,
+    HistoryWriteError,
     _append_raw,
     _command_argv,
     _env_for,
@@ -192,6 +194,34 @@ def _durable_drain_state(
     return previous or current, started, now - started > _DURABLE_DRAIN_GRACE_S
 
 
+def _stop_after_history_failure(ref, spool, kill_tree, *, pid, proc=None):
+    """Retain unread output and stop only the host that produced it."""
+    with _LOCK:
+        run = _RUNS.get(ref)
+        if (not run or run.get("failureKind") != _HISTORY_FAILURE
+                or (run.get("stream") or {}).get("id") != spool.get("id")
+                or run.get("pid") != pid):
+            return False
+    # A sibling callback or watchdog can observe the fence before this reader.
+    # Checking the stream, PID and handle keeps a newer launch out of scope.
+    if proc is not None:
+        settled = proc.poll() is not None
+    else:
+        settled = not _pid_alive(pid)
+    if not settled:
+        settled = kill_tree(ref, expected_pid=pid, expected_proc=proc)
+    with _LOCK:
+        if _RUNS.get(ref) is run and (run.get("stream") or {}).get("id") == spool.get("id"):
+            if settled:
+                run.update(proc=None, pid=None, detached=False)
+            else:
+                run["error"] += " 执行进程退出尚未确认。"
+            from .local_stream import _scrub_runtime_config
+            _scrub_runtime_config(ref)
+            _save_meta(ref)
+    return True
+
+
 def _consume_stream(
     ref: str,
     spool: dict,
@@ -205,24 +235,34 @@ def _consume_stream(
         current = _RUNS.get(ref)
         if not current or str((current.get('stream') or {}).get('id') or '') != spool['id']:
             return
-    before = dict(term)
-    on_line(ref, line, term, stream=stream, stream_end=end)
-    save_due = before != term
-    with _LOCK:
-        current = _RUNS.get(ref)
-        if not current or str((current.get('stream') or {}).get('id') or '') != spool['id']:
-            return
-        active = dict(current.get('stream') or {})
-        offsets = dict(active.get('offsets') or {})
-        offsets[stream] = max(int(offsets.get(stream) or 0), int(end or 0))
-        active['offsets'] = offsets
-        current['stream'] = active
-        current['terminal'] = dict(term)
-        if time.time() - float(current.get('streamMetaAt') or 0) > 1:
-            current['streamMetaAt'] = time.time()
-            save_due = True
-    if save_due:
-        _save_meta(ref)
+        if '_streamConsumer' not in current:
+            current['_streamConsumer'] = threading.Lock()
+        consumer = current['_streamConsumer']
+    # Live and recovery callbacks for this run share one commit boundary.
+    # A cursor is acknowledged only after all events for its native line are durable.
+    with consumer:
+        with _LOCK:
+            active = (_RUNS.get(ref) or {}).get('stream') or {}
+            if active.get('id') != spool['id'] or end <= int((active.get('offsets') or {}).get(stream) or 0):
+                return
+        before = dict(term)
+        on_line(ref, line, term, stream=stream, stream_end=end)
+        save_due = before != term
+        with _LOCK:
+            current = _RUNS.get(ref)
+            if not current or str((current.get('stream') or {}).get('id') or '') != spool['id']:
+                return
+            active = dict(current.get('stream') or {})
+            offsets = dict(active.get('offsets') or {})
+            offsets[stream] = max(int(offsets.get(stream) or 0), int(end or 0))
+            active['offsets'] = offsets
+            current['stream'] = active
+            current['terminal'] = dict(term)
+            if time.time() - float(current.get('streamMetaAt') or 0) > 1:
+                current['streamMetaAt'] = time.time()
+                save_due = True
+        if save_due:
+            _save_meta(ref)
 
 
 def spawn(
@@ -241,7 +281,6 @@ def spawn(
 ) -> None:
     '''Start one turn through the durable output sidecar.'''
     owner = object()
-    original_finish = finish
     with _LOCK:
         from . import local_task_goal
         current = _RUNS.get(ref) or {}
@@ -260,11 +299,11 @@ def spawn(
             local_task_goal.begin_turn(_RUNS[ref])
             _RUNS[ref]['admissionKey'] = str((cfg or {}).get('_admissionKey') or '')
 
-    def finish(ref, code, term, hard_error):
+    def finish_owned(ref, code, term, hard_error):
         with _LOCK:
             if (_RUNS.get(ref) or {}).get('_workerIdentity') is not owner:
                 return
-        original_finish(ref, code, term, hard_error)
+        finish(ref, code, term, hard_error)
 
     def launch_cancelled(current) -> bool:
         return bool(current.get('_workerIdentity') is not owner
@@ -380,7 +419,7 @@ def spawn(
         gate_error = gate_check(prof or {}, cfg or {})
         if gate_error:
             _append_raw(ref, '\n[预检] ' + gate_error + '\n')
-            finish(ref, 1, {}, gate_error)
+            finish_owned(ref, 1, {}, gate_error)
             return
         try:
             env = _env_for(prof or {}, cfg or {}, runtime_ref=ref)
@@ -390,7 +429,7 @@ def spawn(
                 from .opencode_session_migration import migrate_session
                 migrate_session(env, execution['cliSid'], ws, exe)
             if preparation_cancelled():
-                finish(ref, 0, {}, '')
+                finish_owned(ref, 0, {}, '')
                 return
             # The task controller owns one durable output-recovery budget.
             # Never inherit this host-only switch from a shell or model config.
@@ -415,16 +454,41 @@ def spawn(
             # Recheck after command preparation without holding the run lock
             # across the broker's own condition locks and server lifecycle.
             if preparation_cancelled():
-                finish(ref, 0, {}, '')
+                finish_owned(ref, 0, {}, '')
                 return
+            from . import runner_skill_catalog
+            execution.pop("_skillCatalogScope", None)
+            archive = _store_dir(ref)
+            guide, index_scope = runner_skill_catalog.for_launch(execution, archive)
+            with _LOCK:
+                current = _RUNS.get(ref) or {}
+                if not current or current.get('_workerIdentity') is not owner:
+                    return
+                current['_skillCatalogScope'] = index_scope
+            from . import acp_agents, skill_read_scope
+            if (argv[:1] == [sys.executable] and len(argv) > 1
+                    and argv[1] in ("--acp-bridge", acp_agents._bridge_path())):
+                from . import dialogue_delivery
+                delivery_kind = dialogue_delivery.requested(execution)
+                if delivery_kind:
+                    argv[2:2] = ["--expected-chat-file", delivery_kind]
+                    if execution.get("cli") == "opencode" and cfg and cfg.get("local_workspace_root"):
+                        from .local_base import managed_temp_directory
+                        # _env_for allocated this private directory for this Runner ref.
+                        argv[2:2] = ["--opencode-scratch", str(managed_temp_directory(ref) / "opencode")]
+                if execution.get("desktopDeliveryKey") and (delivery_kind or execution.get("cli") in ("codex", "codex-harness")):
+                    argv[2:2] = ["--delivery-workspace-key", execution["desktopDeliveryKey"]]
+                scope = skill_read_scope.channel_scope(execution).combine(index_scope)
+                if scope.payload():
+                    env['SODUWORK_SKILL_READ_SCOPE'] = runner_skill_catalog.scope_file(archive, scope)
             access_broker.attach(ref, cfg or {}, env)
         except Exception as exc:  # noqa: BLE001
             if preparation_cancelled():
-                finish(ref, 0, {}, '')
+                finish_owned(ref, 0, {}, '')
                 return
             reason = str(exc).strip() or type(exc).__name__
             _append_raw(ref, '\n[preflight] ' + reason + '\n')
-            finish(ref, 1, {}, reason)
+            finish_owned(ref, 1, {}, reason)
             return
 
         spool: dict = {}
@@ -440,7 +504,7 @@ def spawn(
             if cancelled:
                 close_broker()
                 local_spool.cleanup(_store_dir(ref), spool)
-                finish(ref, 0, {}, '')
+                finish_owned(ref, 0, {}, '')
                 return
             _save_meta(ref)
             # A durable sidecar outlives this Runner. Give a frozen child its
@@ -485,13 +549,13 @@ def spawn(
                         return
                     close_broker()
                     local_spool.cleanup(_store_dir(ref), spool)
-                    finish(ref, 0, {}, '')
+                    finish_owned(ref, 0, {}, '')
                     complete_launch(launch_state, stopped=True)
                     return
             if proc is None:
                 close_broker()
                 local_spool.cleanup(_store_dir(ref), spool)
-                finish(ref, 0, {}, '')
+                finish_owned(ref, 0, {}, '')
                 return
         except Exception as exc:  # noqa: BLE001
             close_broker()
@@ -499,7 +563,7 @@ def spawn(
                 local_spool.cleanup(_store_dir(ref), spool)
             with _LOCK:
                 cancelled = launch_cancelled(_RUNS.get(ref) or {})
-            finish(ref, 0 if cancelled else 1, {}, '' if cancelled else '跑不起来（%s）' % type(exc).__name__)
+            finish_owned(ref, 0 if cancelled else 1, {}, '' if cancelled else '跑不起来（%s）' % type(exc).__name__)
             if launch_state is not None:
                 complete_launch(launch_state, stopped=cancelled)
             return
@@ -521,7 +585,7 @@ def spawn(
 
         def feed() -> None:
             try:
-                proc.stdin.write(prompt.encode('utf-8'))
+                proc.stdin.write((guide + prompt).encode('utf-8'))
                 proc.stdin.close()
             except Exception:  # noqa: BLE001
                 pass
@@ -532,18 +596,24 @@ def spawn(
         def consume(stream: str, line: str, end: int) -> None:
             _consume_stream(ref, spool, term, stream, line, end, on_line)
 
-        _watchdog(ref, proc, finish=finish, kill_tree=kill_tree)
-        code, outcome = local_spool.follow(
-            _store_dir(ref),
-            spool,
-            consume,
-            proc=proc,
-            should_continue=lambda: ((_RUNS.get(ref) or {}).get('state') == 'running'),
-            on_tick=lambda: _capture_started(ref, spool, owner),
-        )
+        _watchdog(ref, proc, finish=finish_owned, kill_tree=kill_tree)
+        try:
+            code, outcome = local_spool.follow(
+                _store_dir(ref),
+                spool,
+                consume,
+                proc=proc,
+                should_continue=lambda: ((_RUNS.get(ref) or {}).get('state') == 'running'),
+                on_tick=lambda: _capture_started(ref, spool, owner),
+            )
+        except HistoryWriteError:
+            close_broker()
+            _stop_after_history_failure(ref, spool, kill_tree, pid=proc.pid, proc=proc)
+            return
         _capture_started(ref, spool, owner)
         if outcome == 'cancelled':
             close_broker()
+            _stop_after_history_failure(ref, spool, kill_tree, pid=proc.pid, proc=proc)
             return
         close_broker()
         hard_error = '' if code is not None else '执行进程退出了，但没有写回可靠的退出状态'
@@ -557,9 +627,15 @@ def spawn(
             hard_error = join_error or hard_error
 
         try:
-            finish(ref, int(code if code is not None else 1), term, hard_error)
+            finish_owned(ref, int(code if code is not None else 1), term, hard_error)
+        except HistoryWriteError:
+            # A failed terminal marker retains the same evidence as a failed output event.
+            return
         finally:
-            local_spool.cleanup(_store_dir(ref), spool)
+            with _LOCK:
+                failed = (_RUNS.get(ref) or {}).get("failureKind") == _HISTORY_FAILURE
+            if not failed:
+                local_spool.cleanup(_store_dir(ref), spool)
 
     thread = threading.Thread(target=worker, name='ai_local:' + ref[:8], daemon=True)
     _THREADS.add(thread)
@@ -657,6 +733,7 @@ def recover(
                 on_tick=tick,
             )
             if outcome == 'cancelled':
+                _stop_after_history_failure(ref, spool, kill_tree, pid=pid)
                 return
             _capture_started(ref, spool)
             _save_meta(ref)
@@ -675,6 +752,9 @@ def recover(
                 outcome = 'cancelled'
                 return
             finish(ref, int(code if code is not None else 1), term, hard_error)
+        except HistoryWriteError:
+            outcome = 'cancelled'
+            _stop_after_history_failure(ref, spool, kill_tree, pid=pid)
         except Exception as exc:  # noqa: BLE001
             with _LOCK:
                 protected = bool((_RUNS.get(ref) or {}).get('accessPolicy'))

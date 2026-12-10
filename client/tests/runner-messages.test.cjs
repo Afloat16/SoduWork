@@ -1,6 +1,6 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert/strict');
-const os = require('node:os');
+const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const messages = require('../main/agent-runtime/runner-messages');
 const catalog = require('../main/agent-runtime/runtime-catalog');
 const { createRunnerRuntimeAdapter, getRunnerSessionDetails } = require('../main/agent-runtime/runner-adapter');
@@ -256,6 +256,8 @@ for (const adapterId of ['opencode', 'codex-harness', 'qwen']) test(adapterId + 
 });
 
 test('restored timing uses the last user turn, freezes on stop and resets before continuation emits', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-runner-resume-clock-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const started = Date.now() - 7000;
   let status = 'running', followup = false, calls = 0;
   const adapter = createRunnerRuntimeAdapter({
@@ -270,7 +272,7 @@ test('restored timing uses the last user turn, freezes on stop and resets before
       return { ok: true, data: {} };
     } }
   });
-  const session = await adapter.resumeSession({ native: { runner: { openOptions: { cwd: os.tmpdir(), resumePath: 'timing-fixture' } } } });
+  const session = await adapter.resumeSession({ native: { runner: { openOptions: { cwd: root, resumePath: 'timing-fixture' } } } });
   t.after(() => session.dispose());
   const handle = getRunnerSessionDetails(session).handle;
   await until(() => handle.snapshot().messages.length === 2);
@@ -353,4 +355,37 @@ test('paginated restoration never publishes an earlier turn timer before the fin
   assert.equal(visible[0].snapshot.execution.elapsedMs, 7000);
   assert.equal(visible[0].event.kind, 'settled');
   assert.deepEqual(cursors, [0, 2]);
+});
+
+test('a locally bound Runner requirement publishes the complete tool list while running and after settling', async t => {
+  const fs = require('node:fs'), path = require('node:path');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-live-requirement-tools-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const events = [{ seq: 1, kind: 'user', text: 'Build the page' }];
+  for (let i = 0; i < 400; i++) {
+    events.push({ seq: events.length + 1, kind: 'do', tool: 'Write', callId: 'write-' + i,
+      toolKind: 'edit', arguments: { path: 'file-' + i } });
+    events.push({ seq: events.length + 1, kind: 'out', callId: 'write-' + i, text: i === 0 ? 'result'.repeat(2000) : 'ok' });
+  }
+  let terminal = false;
+  const adapter = createRunnerRuntimeAdapter({ app: { getPath: () => directory }, runtimeSpec: catalog.runtime('qwen'),
+    modelConfig: { fetchModel: async () => ({ ok: true, model: { id: 'fixture', key: 'fixture' } }) },
+    runnerRuntime: { async rpc(op, request) {
+      if (op !== 'job.session') return { ok: true, data: {} };
+      return { ok: true, data: { ref: request.ref, status: terminal ? 'done' : 'running', seq: events.length,
+        items: events.slice(request.since || 0, (request.since || 0) + request.limit) } };
+    } } });
+  const session = await adapter.resumeSession({ native: { runner: { openOptions: {
+    cwd: directory, resumePath: 'bound-requirement', taskRef: 'task', taskTitle: 'Build',
+  } } } });
+  t.after(() => session.dispose());
+  const { handle } = getRunnerSessionDetails(session);
+  await until(() => handle.uiSnapshot().tools.length === 400);
+  const live = handle.uiSnapshot();
+  assert.equal(live.status, 'streaming');
+  assert.equal(live.tools[0].detailsDeferred, true);
+  assert.equal(handle.toolDetail(live.tools[0].id).result.length, 12000);
+  terminal = true;
+  await until(() => handle.uiSnapshot().status === 'idle');
+  assert.deepEqual(handle.uiSnapshot().tools.map(tool => tool.id), live.tools.map(tool => tool.id));
 });

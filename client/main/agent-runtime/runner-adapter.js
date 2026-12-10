@@ -28,13 +28,16 @@ const TURN_SKILLS = Symbol('trusted-turn-skills');
 const taskOutputJournal = require('../conversation/task-output-journal');
 const conversationInputPreparation = require('../conversation/conversation-input-preparation.cjs');
 const fileChangeJournal = require('../conversation/file-change-journal');
+const deliveryWorkspaces = require('../conversation/delivery-workspace.cjs');
 const messageTime = require('../conversation/message-time');
 const agentSource = require('../conversation/agent-source.cjs');
-const _runnerConfig = require('./runner-config.cjs').create;
-const executionModelId = model => String(model?.localOnly ? model.wireModelId || '' : model?.id || '');
+const _runnerConfig = require('./runner-config.cjs').createForConversation;
+const executionModelId = model => String(model?.localOnly ? model.wireModelId || '' : model?.selectionName || model?.id || '');
+const executionProviderId = model => model?.localOnly ? '' : model?.quotaProvider || '';
 const ADAPTER_ID = 'codex-harness';
 const EXECUTION_NAMESPACE = '9af442c8-cd1d-4b91-a668-22da2b2635bf';
 const POLL_MS = 420;
+const TOOL_CLEANUP_STOPPED = '后台工具收尾超过时限，本轮已停止；工具回执已保存，可以继续对话。';
 const RECONNECT_GRACE_MS = 2 * 60 * 1000;
 const RECONNECT_MAX_DELAY_MS = 5000;
 const RECOVERY_POLL_MS = 10000;
@@ -80,6 +83,8 @@ function _uuidV5(namespace, name) {
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16),
     hex.slice(16, 20), hex.slice(20)].join('-');
 }
+
+const runnerRefForDispatch = dispatchId => _uuidV5(EXECUTION_NAMESPACE, dispatchId);
 
 function _legacyOptions(request) {
   const native = request && request.native || {};
@@ -133,6 +138,17 @@ function _fatalHarnessText(value) {
     return '当前模型网关不支持 Codex Harness 所需的 Responses 接口，请更换支持 Responses 的模型，或改用 OpenCode、Pi 等底座。';
   return /^(?:unexpected status\s+[45]\d\d\b|request timed out\b|error sending request\b)/i.test(clean)
     ? clean : '';
+}
+
+const ACCOUNT_MODEL_UNAVAILABLE = '当前 Codex 账号无法使用所选模型。请在此会话中选择其他可用模型，再发送消息。';
+
+function rejectedAccountModel(adapterId, data) {
+  if (adapterId !== 'codex' || data?.status !== 'failed') return null;
+  if (data.failureKind === 'native_model_unavailable') return data.activeExecutionSelection?.modelName || '';
+  // Older Runners retained the provider's model name inside the ACP failure.
+  const error = typeof data.error === 'string' ? data.error : '';
+  const match = /The '([A-Za-z0-9][A-Za-z0-9._-]{0,159})' model is not supported when using Codex with a ChatGPT account/i.exec(error);
+  return match && /model_not_found/.test(error) ? match[1] : null;
 }
 
 function _resumeCredentialError(value) {
@@ -199,15 +215,15 @@ function _localFiles(items) {
  * must do the same or a non-Pi turn loses the file when its optimistic bubble
  * is replaced by the runtime snapshot.
  */
-async function _prepareRunnerAttachments(items, root) {
+async function _prepareRunnerAttachments(items, cwd, app, ref) {
   const source = Array.isArray(items) ? items : [];
   const pending = source.map((item, index) => ({ item, index }))
     .filter(({ item }) => item && item.data != null &&
       !path.isAbsolute(String(item.path || item.stagedPath || '')));
   if (!pending.length) return source;
-  const staged = await attachmentStaging.stage(path.resolve(String(root || '')), pending.map(({ item }) => item), {
-    stagingDir: path.join(path.resolve(String(root || '')), '.soduwork-inputs'),
-  });
+  const { createConfiguration } = require('../pi-session/environment-ipc');
+  const stagingDir = app ? path.join(createConfiguration(() => app).workDir(app), 'temp', ref, '.soduwork-inputs') : '';
+  const staged = await attachmentStaging.stage(cwd, pending.map(({ item }) => item), { stagingDir });
   if (!staged?.files || staged.files.length !== pending.length) {
     throw Error('有附件无法复制到当前会话，请重新选择后发送');
   }
@@ -216,29 +232,17 @@ async function _prepareRunnerAttachments(items, root) {
   return next;
 }
 
-function _skillRows(skillDirs) {
+function _skillRows(skillDirs, includeExplicitOnly = false, readScope) {
   return (Array.isArray(skillDirs) ? skillDirs : []).map((source) => {
     const skillPath = String(source || '');
     if (!skillPath) return null;
     const file = path.join(skillPath, 'SKILL.md');
-    let content = '';
-    try { content = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''); }
-    catch (error) { return null; }
-    const match = content.match(/^\s*---\s*\r?\n([\s\S]*?)\r?\n---(?:\s*\r?\n|\s*$)/);
-    if (!match) return null;
-    const fields = {};
-    match[1].split(/\r?\n/).forEach((line) => {
-      if (!line || /^\s|^#/.test(line) || !line.includes(':')) return;
-      const at = line.indexOf(':');
-      const key = line.slice(0, at).trim();
-      let value = line.slice(at + 1).trim();
-      if ((value.startsWith('"') && value.endsWith('"')) ||
-          (value.startsWith("'") && value.endsWith("'"))) value = value.slice(1, -1);
-      fields[key] = value;
-    });
-    const name = _text(fields.name || path.basename(skillPath), 64);
-    const description = _text(fields.description, 1024);
-    return name && description ? { name, description, path: skillPath } : null;
+    try {
+      if (readScope && !readScope.allows(file, fs.realpathSync.native(file))) return null;
+      const fields = require('../conversation/skill-frontmatter').parse(fs.readFileSync(file), undefined, undefined, { fallbackName: path.basename(skillPath) });
+      if (!includeExplicitOnly && fields['disable-model-invocation'] === true) return null;
+      return { name: fields.name, description: fields.description, path: skillPath };
+    } catch { return null; }
   }).filter(Boolean);
 }
 
@@ -264,7 +268,7 @@ function _goalBrief(options) {
   return rows.join('\n\n');
 }
 
-function _conversationPrompt(text, options) {
+function _conversationPrompt(text, options, messages, end) {
   const value = String(text ?? '');
   if (String(options && options.intent || '') === 'goal') return value;
   const readOnly = options?.accessPolicy ? options.accessPolicy.mode === 'readonly' : options?.readOnly;
@@ -272,7 +276,7 @@ function _conversationPrompt(text, options) {
     '【SoduWork 普通对话规则】',
     // Plugin and recovery context is appended later; keep the shared language
     // rule at the end of the complete dispatch/comment, exactly once.
-    ...agentContract.prompts({ readOnly }).slice(0, -1),
+    ...agentContract.prompts({ readOnly }, readOnly ? [] : [agentContract.floorPlanGuide(value, messages, end)]).slice(0, -1),
     '【用户原话】\n' + value,
   ].join('\n\n');
 }
@@ -289,7 +293,11 @@ function _nativeExecution(adapterId, options) {
   };
 }
 
-function _snapshot(state) {
+function _snapshot(state, forWindow = false) {
+  const nativeReceipts = state.usageReceipts || (state.usage ? [{ usage: { ...state.usage },
+    at: state.updatedAt || 0, model: state.model?.id || '', agent: state.adapterId, cumulative: true,
+    ...(state.model?.localOnly || state.localUsageObserved ? { reportable: false } : {}) }] : null);
+  const usageReceipts = state.imageUsage ? [...(nativeReceipts || []), ...state.imageUsage] : nativeReceipts;
   const turn = state.turnQueue?.active();
   const controlled = turn?.options.controlled && !turn.options.pluginDebug &&
     state.taskExecutions?.find(row => row.taskId === turn.options.taskId);
@@ -297,17 +305,24 @@ function _snapshot(state) {
   const validating = Boolean((state.pluginGenerationActive || state.pluginGenerationPreparing) &&
     !state.goalPaused && !state.cancelRequested && (state.status === 'idle' ||
       state.pluginGenerationPreparing && state.status === 'aborted'));
-  const waitingForStart = (state.status === 'streaming' || state.status === 'queued') &&
+  // A host-side quota, model or plugin check can outlive the view that sent
+  // this turn. Its queue item owns the wait even before the first native RPC.
+  const preparingTurn = turn && !turn.options.controlled && !turn.nativeSubmissionStarted &&
+    !turn.stopRequested && !state.cancelRequested && !state.goalPaused;
+  const waitingForStart = Boolean(preparingTurn) || (state.status === 'streaming' || state.status === 'queued') &&
     (state.status === 'queued' || state.executionStartedAt === 0);
-  const executing = state.status === 'streaming' && !waitingForStart || validating;
+  const executing = !waitingForStart && (state.status === 'streaming' || validating);
   const running = executing || Boolean(state.pendingPermissions?.length);
   const occupied = running || waitingForStart;
+  const stoppingNative = state.manualStopRequested && (state.turnSubmissionPending || state.stopPending || state.stopAwaitingTerminal);
+  const statusText = stoppingNative && state.statusText === '已停止' ? '正在停止…' : state.statusText;
   const now = Date.now();
-  const executionStart = state.executionStartedAt;
+  const executionStart = preparingTurn ? 0 : state.executionStartedAt;
+  const submittedAt = preparingTurn ? turn.at : state.submittedAt;
   const elapsedStart = executionStart === null ? state.startedAt : executionStart;
   const elapsed = elapsedStart ? Math.max(0, (state.turnEndedAt || now) - elapsedStart) : 0;
-  const queueWaitMs = state.submittedAt && executionStart !== null
-    ? Math.max(0, (executionStart || state.turnEndedAt || now) - state.submittedAt) : null;
+  const queueEnd = preparingTurn ? now : executionStart || state.turnEndedAt || now;
+  const queueWaitMs = submittedAt && executionStart !== null ? Math.max(0, queueEnd - submittedAt) : null;
   const active = state.tools.find((tool) => tool.state === 'running') || null;
   const latestProgressAt = Math.max(
     Number(state.lastActivityAt || elapsedStart || now),
@@ -328,22 +343,18 @@ function _snapshot(state) {
     ...(state.thinking ? { thinking: { ...state.thinking, levels: state.thinking.levels.slice() } } : {}),
     ...(state.modelSelection ? { modelSelection: state.modelSelection.view() } : {}),
     ...(state.taskBindings ? state.taskBindings.view() : {}),
-    statusText: controlledView?.statusText ?? (validating ? '\u6b63\u5728\u6574\u7406\u672c\u8f6e\u6210\u679c\u2026' : state.statusText),
+    statusText: controlledView?.statusText ?? (validating ? '\u6b63\u5728\u6574\u7406\u672c\u8f6e\u6210\u679c\u2026' : statusText),
     messages: state.messages.map((row) => ({ ...row,
       attachments: attachmentContract.publicFiles(row.attachments),
       blocks: Array.isArray(row.blocks) ? row.blocks.map((block) => ({ ...block })) : row.blocks })),
     turnMetrics: metrics.finish(),
-    tools: state.tools.map((row) => ({ ...row })),
+    tools: forWindow ? state.tools : state.tools.map((row) => ({ ...row })),
     toolPreparations: require('../pi-session/tool-preparation').list(state),
     // `usage` is cumulative consumption, while `contextUsage`/`tokens` is
     // the current context watermark returned by the runner. Keep both so the
     // context meter never has to guess from cumulative billing data.
     usage: state.usage ? { ...state.usage } : null,
-    // The Runner's cumulative receipt includes tool-only/hidden work and cost.
-    // Display fragments intentionally contain only per-message token details.
-    ...(state.usageReceipts ? { usageReceipts: state.usageReceipts } : state.usage ? { usageReceipts: [{ usage: { ...state.usage },
-      at: state.updatedAt || 0, model: state.model?.id || '', agent: state.adapterId,
-      ...(state.model?.localOnly || state.localUsageObserved ? { localOnly: true, reportable: false } : {}) }] } : {}),
+    ...(usageReceipts ? { usageReceipts } : {}),
     contextUsage: state.contextUsage ? { ...state.contextUsage } : null,
     tokens: state.contextUsage ? { ...state.contextUsage } : null,
     contextWindow: Number(state.contextWindow || 0) || 0,
@@ -357,7 +368,8 @@ function _snapshot(state) {
     adapterId: state.adapterId, displayName: state.displayName,
     appliedAccessPolicy: state.appliedAccessPolicy || null,
     pendingPermissions: state.pendingPermissions || [],
-    fileChanges: state.fileChanges || null,
+    fileChanges: (state.deliveryWorkspace ? state.deliveryFileChanges : state.fileChanges) || null,
+    ...(state.artifactCaptureWarning ? { artifactCaptureWarning: state.artifactCaptureWarning } : {}),
     pendingUi: state.pendingPermissions?.length ? { ...state.pendingPermissions[0], method: 'permission' } : null,
     completion: state.completion ? { ...state.completion } : null,
     ...(state.taskGoal ? { taskGoal: { ...state.taskGoal, objective: state.goal, acceptance: state.acceptance } } : {}),
@@ -369,16 +381,17 @@ function _snapshot(state) {
       visible: state.goalVisible,
       active: occupied,
       stopped: state.status === 'aborted' && !state.goalPaused,
+      manualStopPending: state.manualStopRequested,
       running,
       step: state.taskGoal?.steps ?? state.step,
       maxSteps: state.taskGoal?.maxSteps ?? Number(state.maxSteps || 0),
       elapsedMs: state.taskGoal?.elapsedMs ?? elapsed,
       ...(state.taskGoal ? { elapsedObservedAt: state.taskGoalElapsedAt || null } : {}),
       executionStartedAt: executionStart,
-      submittedAt: state.submittedAt || null,
+      submittedAt: submittedAt || null,
       waitingForStart,
       queueWaitMs,
-      startupWaitSince: state.startupWaitSince || null,
+      startupWaitSince: (preparingTurn ? turn.at : state.startupWaitSince) || null,
       budgetMs: state.taskGoal?.budgetMs ?? Math.max(0, Number(state.budgetMinutes || 0) * 60000),
       paused: state.goalPaused,
       limitRequest: state.goalLimit ? { ...state.goalLimit,
@@ -389,7 +402,7 @@ function _snapshot(state) {
         phase: goalPhase === 'working' ? 'implementing' : goalPhase,
         reason: state.taskGoal.reason,
       } } : {}),
-      reason: state.statusText,
+      reason: statusText,
       queuePosition: Number(state.queuePosition || 0),
       queueClass: String(state.queueClass || ''),
       longRunning: Boolean(executing && active &&
@@ -413,6 +426,10 @@ function _snapshot(state) {
       contextWindowSource: String(state.contextWindowSource || ''),
       turnQueue: state.turnQueue ? state.turnQueue.state() : {},
       recoveryRequired: Boolean(state.recoveryRequired),
+      // Admission and transient status reads fence resubmission while the local process is observed.
+      // A manual verification is actionable only after automatic observation has failed.
+      observingLocally: Boolean(state.recoveryRequired && state.status !== 'unreachable' &&
+        !state.stopAwaitingTerminal && (state.turnSubmissionPending || state.reconnectSince)),
       terminalConfirmed: Boolean(state.terminalConfirmed),
       queueImmediate: state.queueImmediate?.view(),
       taskExecutions: state.taskExecutions || [],
@@ -463,6 +480,11 @@ async function probeRuntime(runtime, adapterId) {
   }
   return reply;
 }
+function detectAccessControl(runtime, adapterId, waitForDiscovery) {
+  return require('./runner-dispatch-absence.cjs').readQuery(runtime, 'runtime.detect',
+    { key: adapterId, accessControlOnly: true }, 15000,
+    reply => new RuntimeContractError(reply.code, reply.error || '执行底座检测没有成功'), waitForDiscovery);
+}
 
 async function createRunnerHandle(request, defaults, initialSession) {
   const opts = _legacyOptions(request);
@@ -481,7 +503,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
   const identity = opts.identity || request.identity;
   const alias = String(opts.ref || 'chat-' + Date.now().toString(36));
   const dispatchId = String(opts.nativeDispatchId || 'chat:' + alias + ':' + adapterId);
-  const predictedRef = _uuidV5(EXECUTION_NAMESPACE, dispatchId);
+  const predictedRef = runnerRefForDispatch(dispatchId);
   const resumedRef = String(opts.resumePath || '');
   const runnerRef = resumedRef || predictedRef;
   const resumeNative = Boolean(resumedRef && opts.nativeSessionStarted !== false);
@@ -497,50 +519,117 @@ async function createRunnerHandle(request, defaults, initialSession) {
   const modelPreference = selectionModule.preference(app, runnerRef);
   const savedSelection = modelPreference.readSelection();
   const explicitModel = typeof opts.modelName === 'string';
-  let modelName = explicitModel ? opts.modelName : modelPreference.read() || '';
+  let modelName = explicitModel ? opts.modelName : savedSelection.name || '';
+  if (resumeNative && !explicitModel && !modelName && (adapterId !== 'codex' || savedSelection.name === undefined)) {
+    // Older chats may only name their model in the Runner journal. When its first
+    // page is still polling, the same Runner exposes that metadata in its inventory.
+    const history = initialSession?.data;
+    const row = history?.ref === resumedRef ? history : (await _runnerInventory(runtime).catch(() => []))
+      .find(item => item.ref === resumedRef && item.cli === adapterId);
+    if (row?._modelMetadataPrivate === false) {
+      const choice = row.activeExecutionSelection;
+      modelName = (choice?.agentId === adapterId ? choice.modelName : row.model) || '';
+    }
+  }
+  // The queued name alone cannot pick a catalog row: two rows can share a name
+  // while pointing at different provider credentials. Carry the explicit turn's
+  // provider id, or the saved picker choice, into the Hub resolution.
+  const selectionProviderId = explicitModel ? String(opts.modelProviderId || '').trim()
+    : String(savedSelection.providerId || '').trim();
   if (accountModel && (String(modelName).startsWith('local:') ||
       require('../../core/model-choice').imageChoice(modelName)?.name.startsWith('local:'))) {
     throw new RuntimeContractError('RUNNER_MODEL_UNAVAILABLE', '账号型底座不能使用本地模型，请选择账号模型');
   }
-  const initialThinking = adapterId === 'codex' ? require('./codex-thinking').profile(modelName,
-    resumedRef && typeof savedSelection.reasoningEffort === 'string' ? savedSelection.reasoningEffort
-      : opts.reasoningEffort || savedSelection.reasoningEffort || '') : null;
+  let nativeModels = [], nativeDefaultAvailable = false, catalogRequest;
+  const rejectedModels = new Set();
+  async function accountCatalog(ensureCompatible = false) {
+    if (catalogRequest) {
+      if (!ensureCompatible || catalogRequest.ensureCompatible) return catalogRequest.result;
+      await catalogRequest.result;
+      return accountCatalog(true);
+    }
+    const result = require('./native-model-catalog').list(adapterId, runtime, runnerRef, ensureCompatible);
+    const read = Promise.resolve(result).then(catalog => {
+      nativeDefaultAvailable = !rejectedModels.size && catalog.ok === true && catalog.catalogAvailable === false &&
+        catalog.nativeDefaultAvailable === true && !catalog.upgradeState && !catalog.models?.length;
+      if (!Array.isArray(catalog.models) || catalog.ok === false) return { ...catalog, nativeDefaultAvailable: false };
+      nativeModels = catalog.models.filter(row => !rejectedModels.has(row.id));
+      return { ...catalog, models: nativeModels, nativeDefaultAvailable };
+    }).finally(() => { catalogRequest = undefined; });
+    catalogRequest = { result: read, ensureCompatible };
+    return read;
+  }
+  const previousRejection = initialSession?.ok && initialSession.data?.ok !== false && rejectedAccountModel(adapterId, initialSession.data);
+  if (typeof previousRejection === 'string') rejectedModels.add(previousRejection);
+  const initialCatalog = adapterId === 'codex' ? await accountCatalog(true) : null;
+  if (!modelName && nativeModels.length) modelName = nativeModels[0].id;
+  const absentAccountModel = modelName && (rejectedModels.has(modelName) || initialCatalog?.catalogAvailable === true && !nativeModels.some(row => row.id === modelName));
+  const accountThinking = (name, effort) => require('./codex-thinking').profile(name, effort, nativeModels);
   if (opts.taskRef) {
     const bound = taskBindings.bind(opts.taskRef, opts.taskTitle);
     if (!bound.ok) throw new Error(bound.reason);
   }
   const cwd = path.resolve(String(opts.cwd || process.cwd()));
+  const grantStore = require('../access-control/conversation-grants.cjs').create(app, identity,
+    opts.accessConversationId || opts.runtimeConversationId || runnerRef, cwd, adapterId);
+  const grantView = require('../access-control/grant-view.cjs');
+  const savedGrants = new Map(), grantOperations = new Set(), revoking = new Set();
+  try { for (const row of grantStore?.list() || []) savedGrants.set(row.key, row); } catch { /* Request explicit approval if unavailable. */ }
+  function permissionRpc(args) {
+    const pending = runtime.rpc('job.permission', args, 15000);
+    grantOperations.add(pending);
+    return Promise.resolve(pending).finally(() => grantOperations.delete(pending));
+  }
+  function grantKey(row) {
+    // Only the authenticated Runner approval channel computes this digest. Native questions and
+    // mandatory one-shot operations cannot be answered from a saved user choice.
+    return row?.ref === runnerRef && row.agent === adapterId && row.allowSession === true &&
+      row.action !== 'native.question' && /^[a-f0-9]{64}$/.test(row.grantDigest || '') &&
+      row.policyRevision === state.accessPolicy?.revision && row.expiresAt > Date.now() / 1000
+      ? row.grantDigest : '';
+  }
+  const deliveryWorkspace = opts.deliveryWorkspace || null;
+  const journalOptions = { scratchWorkRoot: opts.scratchWorkRoot, workspaceBinding: opts.workspaceBinding };
+  const outputRoot = () => deliveryWorkspaces.root(cwd, deliveryWorkspace);
+  const outputChanges = () => (deliveryWorkspace ? state.deliveryFileChanges : state.fileChanges) || null;
   let accessControl = { schema: 'soduwork.access-policy/v1', supported: false, modes: [], canChangeDuringSession: false };
   if (opts.accessPolicy) {
-    const probe = await probeRuntime(runtime, adapterId);
-    if (!probe?.ok) {
-      throw new RuntimeContractError('RUNNER_PROBE_FAILED', '执行机探测失败，请检查执行机状态后重试');
-    }
+    const probe = await detectAccessControl(runtime, adapterId, defaults.waitForDiscovery);
+    if (!probe?.ok)
+      throw new RuntimeContractError(probe?.code || 'RUNNER_PROBE_FAILED', (probe?.code ? '' : '执行机探测失败：') + String(probe?.error || probe?.reason || '请检查执行机状态后重试'));
     const capability = probe?.data?.accessControl;
-    if (!capability?.supported || capability.schema !== 'soduwork.access-policy/v1' || !capability.modes?.includes(opts.accessPolicy.mode)) {
+    if (capability?.supported !== true || capability.schema !== 'soduwork.access-policy/v1' ||
+        !Array.isArray(capability.modes) || !capability.modes.includes(opts.accessPolicy.mode)) {
       throw new RuntimeContractError('ACCESS_POLICY_UNSUPPORTED', '执行机尚未支持此权限模式，请更新执行机或选择兼容底座');
     }
     accessControl = capability;
   }
+  const allowHistoricalModel = !opts.startDeviceSegment && Boolean(resumedRef || opts.resumedConversation);
   let prepared = accountModel
-    ? { ok: true, model: { id: modelName, name: modelName || displayName, baseUrl: '', key: '' } }
+    ? { ok: !absentAccountModel, model: { id: modelName, name: modelName || displayName, baseUrl: '', key: '' },
+      ...(absentAccountModel ? { reason: '当前 Codex 账号目录中没有所选模型，请选择其他可用模型' } : {}) }
     : await models.fetchModel(identity, modelName, undefined, undefined, false, adapterId,
-      { app, allowLocal: true, allowHistorical: Boolean(resumedRef || opts.resumedConversation) });
+      { app, allowLocal: true, allowHistorical: allowHistoricalModel,
+        providerId: selectionProviderId });
   // A Runner archive can outlive the model catalog just like a native Pi archive.
   // Historical model names are hints, not a reason to make the whole conversation
   // unreadable. Retry only resumed conversations with the current default; new
   // chats keep an explicit model failure visible so a typo is not silently changed.
-  const canRecoverStaleModel = Boolean(resumedRef || opts.resumedConversation) && !modelName.startsWith('local:') &&
-    !prepared?.providerPinned && prepared?.code !== 'LOCAL_AGENT_DEFAULT_UNAVAILABLE';
-  const returnedModel = String(prepared?.model?.id || '').trim();
+  const canRecoverStaleModel = allowHistoricalModel && !modelName.startsWith('local:') &&
+    !selectionProviderId && !prepared?.providerPinned && prepared?.code !== 'LOCAL_AGENT_DEFAULT_UNAVAILABLE';
+  const returnedModel = String(prepared?.model?.selectionName || prepared?.model?.id || '').trim();
   const returnedDifferentModel = Boolean(prepared?.ok && modelName && returnedModel && returnedModel !== modelName);
+  if (opts.startDeviceSegment && returnedDifferentModel && !prepared.model.localOnly &&
+      !require('../../core/model-choice').imageChoice(modelName)) {
+    throw new RuntimeContractError('RUNNER_MODEL_UNAVAILABLE', '当前账号无法使用所选模型，请重新选择模型后发送');
+  }
   let resetSavedModel = false;
   if (canRecoverStaleModel && (!prepared?.ok || returnedDifferentModel)) {
     const fallback = accountModel
-      ? { ok: true, model: { id: '', name: displayName, baseUrl: '', key: '' } }
+      ? { ok: true, model: { id: nativeModels[0]?.id || '', name: nativeModels[0]?.label || displayName, baseUrl: '', key: '' } }
       : await models.fetchModel(identity, '', undefined, undefined, false, adapterId,
         { app, allowLocal: true, ignoreAgentPreference: true,
-          allowHistorical: Boolean(resumedRef || opts.resumedConversation) });
+          allowHistorical: allowHistoricalModel });
     if (fallback?.ok && fallback.model) {
       modelName = '';
       prepared = fallback;
@@ -551,11 +640,16 @@ async function createRunnerHandle(request, defaults, initialSession) {
     throw new RuntimeContractError('RUNNER_MODEL_UNAVAILABLE',
       String(prepared && prepared.reason || displayName + ' 没有可用模型'));
   }
-  // Capture a device default as the conversation's actual immutable choice.
-  // A later default edit must not retarget an archive that originally passed an empty name.
+  // A default is resolved once for this conversation. Future chats still use their own default.
   if (prepared.model.localOnly) modelName = require('../pi-session/local-model-runtime-privacy.cjs').reference(prepared.model);
-  if (explicitModel || resetSavedModel || prepared.model.localOnly) {
-    try { modelPreference.write(modelName, initialThinking?.level); }
+  else if (!modelName) modelName = prepared.model.id;
+  const initialThinking = adapterId === 'codex' ? accountThinking(modelName,
+    resumedRef && typeof savedSelection.reasoningEffort === 'string' ? savedSelection.reasoningEffort
+      : opts.reasoningEffort || savedSelection.reasoningEffort || '') : null;
+  if (explicitModel || resetSavedModel || modelName && savedSelection.name !== modelName) {
+    const keepSavedEffort = modelName && savedSelection.name === modelName &&
+      (initialCatalog?.ok === false || initialCatalog?.catalogAvailable === false);
+    try { modelPreference.write(modelName, keepSavedEffort ? savedSelection.reasoningEffort : initialThinking?.level, selectionProviderId); }
     catch (error) {
       // Clearing a retired historical choice is a best-effort repair. A
       // filesystem/AV lock must not turn a recoverable conversation into an
@@ -573,14 +667,17 @@ async function createRunnerHandle(request, defaults, initialSession) {
   const preparedContext = contextWindow.resolveContextWindow(prepared.model);
   const taskGoalSupported = runtimeSpec.goalMode === 'native' && taskGoal.supported(adapterId);
   const initialTaskGoal = taskGoalSupported ? taskGoal.fromOptions(opts) : null;
+  let skillReadScope = require('../access-control/resource-read-scope').create(opts.skillDirs);
+  const selectedSkillRows = dirs => _skillRows(dirs, false, skillReadScope);
   const state = {
-    alias, runnerRef, dispatchId, cwd, adapterId, displayName, taskBindings,
+    alias, runnerRef, dispatchId, cwd, deliveryWorkspace, adapterId, displayName, taskBindings,
     accessPolicy: require('../access-control/policy').normalize(opts.accessPolicy, cwd),
     accessControl,
     pendingPermissions: [],
     accessRestorePending: Boolean(resumeNative && !opts.accessPolicy),
     nextAccessPolicy: null,
     model: prepared.model, lastExecutionModelId: executionModelId(prepared.model),
+    lastExecutionProviderId: executionProviderId(prepared.model),
     localUsageObserved: prepared.model.localOnly === true,
     agentExecution: _nativeExecution(adapterId, { ...opts, modelName,
       ...(initialThinking ? { reasoningEffort: initialThinking.level } : {}) }),
@@ -613,26 +710,30 @@ async function createRunnerHandle(request, defaults, initialSession) {
     recoveryRequired: false, terminalConfirmed: false, recoveryAttempts: 0,
     initialSession: initialSession || null,
   };
+  const transferCloseToken = {};
+  let transferClosePending = false;
 
   state.modelSelection = selectionModule.create({
-    name: modelName, model: prepared.model,
+    name: modelName, model: prepared.model, providerId: selectionProviderId,
     generation: accountModel ? undefined : models.generation,
-    async resolve(name) {
+    async resolve(name, providerId) {
       if (!accountModel) return models.fetchModel(identity, name, undefined, undefined, false, adapterId,
-        { app, allowLocal: true });
+        { app, allowLocal: true, providerId });
       if (adapterId !== 'codex') return { ok: false };
-      const catalog = await require('./native-model-catalog').list(adapterId);
-      const row = (catalog.models || []).find(model => model.id === name);
-      return row || !name ? { ok: true, model: { id: name, label: row && row.label || '默认模型' } } : { ok: false };
+      const catalog = await accountCatalog(true);
+      const row = name ? catalog.models?.find(model => model.id === name) : catalog.models?.[0];
+      if (row) return { ok: true, model: { id: row.id, label: row.label || row.id } };
+      if (!name && catalog.nativeDefaultAvailable) return { ok: true, model: { id: '', label: 'Codex 默认' } };
+      return { ok: false };
     },
-    persist: name => {
+    persist: (name, providerId) => {
       if (state.disposed) throw Error('会话已关闭');
-      const next = adapterId === 'codex' ? require('./codex-thinking').profile(name, state.thinking?.level) : null;
-      modelPreference.write(name, next?.level);
+      const next = adapterId === 'codex' ? accountThinking(name, state.thinking?.level) : null;
+      modelPreference.write(name, next?.level, providerId);
     },
     changed: () => {
       if (adapterId === 'codex' && state.modelChoicePending)
-        state.thinking = require('./codex-thinking').profile(state.modelSelection.capture(), state.thinking?.level);
+        state.thinking = accountThinking(state.modelSelection.capture(), state.thinking?.level);
       emit('model-selection');
     },
     apply(next, name) {
@@ -655,12 +756,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     await taskJournal.restore(through, row => {
       if (row.kind === 'plugin-selection') state.activePluginIds = _pluginIds(row.pluginIds);
       else if (row.kind === 'tool') chatEvents.apply(state, row.event);
-      else if (row.kind === 'message') state.messages.push(row.role === 'user'
-        ? { role: 'user', text: row.text, attachments: row.files || [], taskId: row.taskId,
-          taskOutputKey: row.taskOutputKey, sentAt: messageTime.epoch(row.sentAt), plugins: publicPluginBadges(row.plugins) }
-        : { role: 'assistant', taskId: row.taskId, taskOutputKey: row.taskOutputKey,
-          ...agentSource.fields(row.sourceAgent),
-          completedAt: messageTime.epoch(row.completedAt), blocks: [{ kind: row.blockKind === 'thinking' ? 'thinking' : 'text', text: row.text }], done: true });
+      else if (row.kind === 'message') state.messages.push(taskOutputJournal.message(row));
     });
   }
   await restoreTaskOutput(0);
@@ -677,18 +773,28 @@ async function createRunnerHandle(request, defaults, initialSession) {
     });
   }
 
-  let activeFileJournal = null;
+  let activeFileJournal = null, completedOutputJournal = null;
+  function scanJournal() {
+    return completedOutputJournal && completedOutputJournal.startedAt === state.startedAt && completedOutputJournal.changes === outputChanges()
+      ? completedOutputJournal.changes : null;
+  }
   async function beginFileJournal(turnId) {
+    completedOutputJournal = null;
     const journal = { turnId: String(turnId || ''), before: null };
     activeFileJournal = journal;
-    try { journal.before = await fileChangeJournal.snapshot(cwd); } catch (_) { journal.before = null; }
+    state.artifactCaptureWarning = '';
+    if (deliveryWorkspace) state.deliveryFileChanges = null;
+    [journal.before, journal.draftBefore] = await Promise.all([
+      fileChangeJournal.snapshot(cwd, journalOptions).catch(() => null),
+      deliveryWorkspaces.deliverySnapshot(cwd, deliveryWorkspace, fileChangeJournal.snapshot),
+    ]);
   }
   async function finishFileJournal() {
     const journal = activeFileJournal;
     if (!journal) return;
     if (!generationGateActive) activeFileJournal = null;
     try {
-      const after = await fileChangeJournal.snapshot(cwd);
+      const after = await fileChangeJournal.snapshot(cwd, journalOptions);
       state.fileChanges = journal.before
         ? fileChangeJournal.compare(journal.before, after, { turnId: journal.turnId })
         : { schemaVersion: fileChangeJournal.SCHEMA_VERSION, turnId: journal.turnId,
@@ -699,6 +805,10 @@ async function createRunnerHandle(request, defaults, initialSession) {
         capturedAt: Date.now(), truncated: true, files: [],
         stats: { created: 0, modified: 0, deleted: 0, renamed: 0, total: 0 } };
     }
+    if (deliveryWorkspace) {
+      const after = await deliveryWorkspaces.deliverySnapshot(cwd, deliveryWorkspace, fileChangeJournal.snapshot);
+      state.deliveryFileChanges = deliveryWorkspaces.changes(journal.draftBefore, after, journal.turnId);
+    }
   }
 
   function settle(result) {
@@ -707,7 +817,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     if (state.status === 'idle' && turnQueue.size()) queueMicrotask(drainTurns);
   }
 
-  function fail(reason, preserveQueue = false, retrySafe = false) {
+  function fail(reason, preserveQueue = false, outcome = {}) {
     messageStream.finish();
     state.turnEndedAt = Date.now();
     state.status = 'unreachable';
@@ -718,26 +828,31 @@ async function createRunnerHandle(request, defaults, initialSession) {
       turnQueue.pause(RECOVERY_PAUSE_REASON);
     }
     emit('failed', { reason: state.statusText });
-    const result = { ok: false, reason: state.statusText, ...(retrySafe ? { retrySafe: true } : {}) };
+    const result = { ok: false, reason: state.statusText, ...outcome };
     void finishFileJournal();
     settle(result);
     if (!preserveQueue && !state.queueImmediate?.blocked()) turnQueue.clear(result);
   }
 
-  function reconnect(reason) {
+  function reconnect(error) {
     const now = Date.now();
     state.recoveryRequired = true;
     state.terminalConfirmed = false;
     state.reconnectSince = state.reconnectSince || now;
     state.reconnectAttempts += 1;
-    if (submissionFailed || now - state.reconnectSince >= RECONNECT_GRACE_MS) {
-      if (state.status !== 'unreachable') fail(_text(reason, 1000) || displayName + ' 执行机长时间无法连接', true);
+    const processStopped = error?.code === 'RUNNER_NOT_RUNNING' || error?.code === 'RUNNER_PROCESS_EXITED';
+    if (processStopped || submissionFailed || now - state.reconnectSince >= RECONNECT_GRACE_MS) {
+      if (state.status !== 'unreachable') {
+        const reason = processStopped ? '本机执行进程已停止，请核实本轮状态'
+          : '暂时无法确认本机执行状态。' + _text(error?.message || error, 900);
+        fail(reason, true);
+      }
       scheduleRecovery();
       return;
     }
-    state.status = 'streaming';
-    state.statusText = '与执行机的连接暂时中断，正在自动接回…';
-    emit('changed', { reconnecting: true, attempt: state.reconnectAttempts });
+    // job.session reads the desktop child over stdio. A delayed observation says
+    // nothing about network connectivity or the state of the running command.
+    if (state.reconnectAttempts === 1) emit('changed');
     const delay = Math.min(RECONNECT_MAX_DELAY_MS,
       250 * Math.pow(2, Math.min(5, state.reconnectAttempts - 1)));
     if (state.timer) clearTimeout(state.timer);
@@ -871,17 +986,18 @@ async function createRunnerHandle(request, defaults, initialSession) {
       // The first ACP notification can end a tool before its result arrives.
       // Associate later receipts with the original call, even across polls.
       const current = call ? toolsByCall.get(call) : state.tools.findLast(tool => tool.state === 'running');
-      const cancelled = item.state === 'cancelled' && ['access-change', 'output-limit'].includes(item.cancelReason) && item.isError === false;
+      const cancelled = item.state === 'cancelled' && ['access-change', 'output-limit', 'model-error'].includes(item.cancelReason) && item.isError === false;
       const isError = !cancelled && (typeof item.isError === 'boolean' ? item.isError
         : /error|stderr|\u9519\u8bef/i.test(String(item.tool || '')));
       const resultState = cancelled ? 'cancelled' : isError ? 'error' : 'done';
       const result = isError ? require('../access-control/errors').message(text) : text;
       if (current) {
-        if (current.state === 'cancelled' && !cancelled) return;
+        if (current.state === 'cancelled' && !cancelled && current.cancelReason !== 'model-error') return;
         if (result || !current.result) current.result = result;
         current.isError = isError;
         current.state = resultState;
         if (cancelled) current.cancelReason = item.cancelReason;
+        else delete current.cancelReason;
         current.lastProgressAt = eventAt;
         current.endedAt = eventAt;
       } else if (text) {
@@ -929,7 +1045,11 @@ async function createRunnerHandle(request, defaults, initialSession) {
       state.terminalConfirmed = false;
       if (!state.stopPending) state.stopSent = false;
     }
-    if (state.pluginGenerationPreparing || state.preparingPlugins || !state.started || !state.dispatchReady || state.stopSent || state.stopPending) return false;
+    // A follow-up shares the previous turn's ref. Stopping by ref before its
+    // admission is confirmed can stop the old turn and leave the new one running.
+    if (state.turnSubmissionPending || state.stopAwaitingTerminal && state.unconfirmedAdmissionKey ||
+        state.pluginGenerationPreparing || state.preparingPlugins || !state.started ||
+        !state.dispatchReady || state.stopSent || state.stopPending) return false;
     state.stopSent = true;
     state.stopPending = true;
     if (state.stopAwaitingTerminal) state.recoveryRequired = true;
@@ -1007,6 +1127,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
   // UI's monotonic turn clock to an earlier user turn before replay catches up.
   let historyItems = [], historySince = null, submissionGeneration = 0, submissionFailed = false;
   let observationCancellation = 0, recoveryCheck = null, pollFinished = null, stopRequest = null;
+  let sameDispatchConnection = null;
   let skillSelectionFailure = null;
   function invalidateObservation() {
     submissionGeneration++;
@@ -1015,6 +1136,11 @@ async function createRunnerHandle(request, defaults, initialSession) {
     return submissionGeneration;
   }
   function beginSubmission() {
+    const turn = turnQueue.active();
+    if (turn) {
+      turn.nativeSubmissionStarted = true;
+      if (turn.runnerUserMessage) delete turn.runnerUserMessage.runnerPreparing;
+    }
     // A stopped snapshot belongs to the old native turn until this admission
     // is acknowledged. Invalidate both its refresh timer and in-flight reads.
     submissionFailed = false;
@@ -1063,14 +1189,33 @@ async function createRunnerHandle(request, defaults, initialSession) {
     try {
       const firstResume = state.initialSession;
       state.initialSession = null;
+      const verifyAbsent = stopOnly && state.manualStopRequested && !state.dispatchReady &&
+        !state.stopPending && !state.pendingTaskGoalControl && sameDispatchConnection?.();
       const reply = firstResume || await runtime.rpc('job.session', {
         ref: state.runnerRef, since: historySince ?? state.seq, limit: 500,
+        ...(verifyAbsent ? { historyRead: true } : {}),
       }, 15000);
       if (unavailable() || stalePoll()) return;
       const data = reply && reply.data || {};
       if (typeof data.activeExecutionSelection?.modelName === 'string') state.lastExecutionModelId = data.activeExecutionSelection.modelName;
+      if (typeof data.activeExecutionSelection?.providerId === 'string') state.lastExecutionProviderId = data.activeExecutionSelection.providerId;
       if (typeof data.activeExecutionSelection?.reasoningEffort === 'string') state.lastExecutionReasoningEffort = data.activeExecutionSelection.reasoningEffort;
       if (!reply || reply.ok === false || data.ok === false) {
+        if (verifyAbsent) {
+          const admission = require('./runner-dispatch-absence.cjs');
+          if (admission.missingArchive(reply, state.runnerRef) &&
+              await admission.confirmedAbsent(runtime, state.runnerRef, sameDispatchConnection)) {
+            if (unavailable() || stalePoll() || !sameDispatchConnection?.()) return;
+            state.started = false;
+            state.recoveryRequired = false;
+            state.terminalConfirmed = true;
+            state.unconfirmedAdmissionKey = '';
+            submissionFailed = false;
+            sameDispatchConnection = null;
+            releaseManualStop();
+            return;
+          }
+        }
         throw new Error(String(reply && reply.error || data.error || '读不到 ' + displayName + ' 会话'));
       }
       if (state.recoveryRequired && !recoveryReceipt(data) || data.ref && String(data.ref) !== state.runnerRef)
@@ -1099,14 +1244,20 @@ async function createRunnerHandle(request, defaults, initialSession) {
         return;
       }
       if (data.admissionKey) lastConfirmedAdmissionKey = data.admissionKey;
-      const recovered = state.recoveryRequired;
-      state.reconnectSince = 0;
-      state.reconnectAttempts = 0;
+      const previousFailure = state.recoveryRequired && state.status === 'unreachable' ? state.statusText : '';
       // A running admission can still be preparing the native process. Only
       // the executor's timestamp starts model execution and its visible clock.
       state.executionStartedAt = _executionTime(data.executionStartedAt) ?? (data.status === 'queued' ? 0 : null);
+      const acceptedAt = _executionTime(data.queueAcceptedAt);
+      if (acceptedAt) state.submittedAt = acceptedAt;
       if (data.status === 'queued') state.startupWaitSince = 0;
-      else if (state.executionStartedAt === 0) state.startupWaitSince ||= Date.now();
+      else if (state.executionStartedAt === 0 && data.status === 'running') {
+        // Admission timestamps belong to the current operation. Old Runner
+        // histories may also carry a firstStarted from a previous round.
+        state.startupWaitSince = _executionTime(data.startupWaitSince) ||
+          _executionTime(data.started) || state.startupWaitSince ||
+          (state.status === 'queued' ? Date.now() : 0);
+      }
       if (state.executionStartedAt > 0) void turnQueue.markStarted();
       if (data.authorizationRequired && !readOnly) {
         const authorization = await runtime.rpc('job.authorize', {
@@ -1215,7 +1366,19 @@ async function createRunnerHandle(request, defaults, initialSession) {
       state.accessRestorePending = false;
       state.appliedAccessPolicy = data.appliedAccessPolicy || state.appliedAccessPolicy;
       state.pendingPermissions = Array.isArray(data.pendingPermissions) ? data.pendingPermissions : [];
-      state.status = state.pendingPermissions.length ? 'waiting-user' : _status(data.status);
+      if (!readOnly && !state.accessChangePending && !state.nextAccessPolicy && savedGrants.size) {
+        // A restarted Runner has lost its in-memory set. Restore an exact pending operation once
+        // through its normal decision boundary, which checks the current policy and request again.
+        for (const row of state.pendingPermissions.slice()) {
+          if (unavailable() || stalePoll() || !savedGrants.has(grantKey(row)) || revoking.has(grantKey(row)) || !grantStore?.current()) continue;
+          const restored = await permissionRpc({ ref: runnerRef, requestId: row.requestId,
+            policyRevision: row.policyRevision, decision: 'session' });
+          if (unavailable() || stalePoll()) return;
+          if (restored?.ok && restored.data?.ok)
+            state.pendingPermissions = state.pendingPermissions.filter(item => item.requestId !== row.requestId);
+        }
+      }
+      state.status = state.pendingPermissions.length ? 'waiting-user' : data.status === 'waiting-permission' ? 'streaming' : _status(data.status);
       const observedGoal = taskGoalSupported
         ? taskGoal.observe(state, data.taskGoal, TERMINAL_STATES.has(data.status)) : null;
       state.queuePosition = Math.max(0, Number(data.queuePosition || 0));
@@ -1223,21 +1386,34 @@ async function createRunnerHandle(request, defaults, initialSession) {
       // local_stream persists the human stop reason in `error` even after a
       // successful job.stop. Its stopped terminal is cancellation, not a
       // model failure; execution-policy violations remain explicitly failed.
-      const stopped = state.status === 'aborted' && !data.failureKind;
+      const toolCleanupStopped = adapterId === 'kimi' && data.status === 'stopped' &&
+        data.failureKind === 'tool_cleanup_deadline' && data.error === TOOL_CLEANUP_STOPPED;
+      const stopped = state.status === 'aborted' && (!data.failureKind || toolCleanupStopped);
       const goalPaused = state.goalPaused && observedGoal && (!data.error || data.failureKind === 'task_goal');
       if (goalPaused) {
         state.status = 'idle';
         state.runtimeError = '';
         state.statusText = state.goalLimit.reason;
       } else if (data.error && !stopped) {
-        state.runtimeError = _text(redact(require('../access-control/errors').message(data.error)), 1000);
+        const rejected = rejectedAccountModel(adapterId, data);
+        if (rejected !== null) {
+          rejectedModels.add(rejected);
+          nativeDefaultAvailable = false;
+          state.runtimeError = ACCOUNT_MODEL_UNAVAILABLE;
+        } else state.runtimeError = _text(redact(require('../access-control/errors').message(data.error)), 1000);
         state.status = 'unreachable';
         state.statusText = state.runtimeError;
+        state.completion = { reason: 'error', error: state.statusText,
+          ...(data.failureKind === 'execution_incomplete' && data.status === 'failed' ? { incompleteReason: 'execution_incomplete' } : {}) };
       } else if (state.protocolIssue) {
         state.status = state.goalPaused ? 'idle' : 'unreachable';
         state.statusText = protocolGuard.reason();
       } else if (stopped) {
-        state.statusText = '已停止';
+        if (toolCleanupStopped) {
+          state.runtimeError = '';
+          state.completion = { reason: 'cancelled' };
+        }
+        state.statusText = toolCleanupStopped ? TOOL_CLEANUP_STOPPED : '已停止';
       } else if (state.pendingPermissions.length) {
         state.statusText = '等待权限确认';
       } else if (state.status === 'queued') {
@@ -1253,6 +1429,10 @@ async function createRunnerHandle(request, defaults, initialSession) {
       if (state.accessChangePending && waiters.size && state.status === 'idle') state.status = 'streaming';
       const active = state.accessChangePending || state.status === 'streaming' || state.status === 'queued' || Boolean(state.pendingPermissions.length);
       // Keep admission fenced until every history page and its native status have been applied.
+      if (previousFailure && state.statusText === previousFailure && ['streaming', 'idle'].includes(state.status))
+        state.statusText = '';
+      state.reconnectSince = 0;
+      state.reconnectAttempts = 0;
       state.recoveryRequired = false;
       state.recoveryAttempts = 0;
       state.dispatchReady = true;
@@ -1266,11 +1446,10 @@ async function createRunnerHandle(request, defaults, initialSession) {
         scheduleRecovery();
         return;
       }
-      if (recovered && active && !state.pendingPermissions.length && state.status !== 'queued')
-        state.statusText = '已接回执行机，正在继续观察本轮工作…';
       if (!active) {
         await finishFileJournal();
         if (state.disposed || state.cancelRequested || stalePoll()) return;
+        if (activeFileJournal) activeFileJournal.nativeFailed = data.status === 'failed';
         messageStream.finish(messageTime.epoch(Number(data.ended || 0) * 1000));
         state.turnEndedAt = state.turnEndedAt || Math.round(Number(data.ended || 0) * 1000) || Date.now();
         // Observers receive cloned tools. Close native activity before the
@@ -1295,7 +1474,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     } catch (error) {
       if (!unavailable() && !stalePoll()) {
         if (stopOnly) scheduleRecovery();
-        else reconnect(error && error.message || error);
+        else reconnect(error);
       }
     } finally {
       state.polling = false;
@@ -1327,7 +1506,12 @@ async function createRunnerHandle(request, defaults, initialSession) {
     return { ok: false, recovering: true, reason: '原会话执行状态尚未确认，正在核实执行状态…', snapshot: _snapshot(state) };
   }
 
-  function appendUser(text, attachments, plugins, sentAt, submissionId) {
+  function discardPreparingUser(row) {
+    if (!row?.runnerPreparing) return;
+    const index = state.messages.indexOf(row);
+    if (index >= 0) state.messages.splice(index, 1);
+  }
+  function appendUser(text, attachments, plugins, sentAt, submissionId, preparing = true) {
     const badges = publicPluginBadges(plugins);
     if (badges.length) state.activePluginIds = _pluginIds(badges);
     const active = turnQueue.active();
@@ -1341,15 +1525,24 @@ async function createRunnerHandle(request, defaults, initialSession) {
     const row = { role: 'user', text: redact(text), sentAt: messageTime.epoch(sentAt) || Date.now(),
       ...(id ? { submissionId: id } : {}),
       attachments: Array.isArray(attachments) ? attachments : [], plugins: badges,
-      runnerPersisted: false };
+      ...(preparing ? { runnerPreparing: true } : {}), runnerPersisted: false };
     state.messages.push(row);
     if (active) active.runnerUserMessage = row;
   }
 
+  function turnSkills(next) {
+    const skills = next[TURN_SKILLS] || selectedSkillRows(state.selectedSkills);
+    const automaticSkills = !(next.skills?.length || next.plugins?.length || next.controlled || next.recordUser === false);
+    return { skills, automaticSkills };
+  }
+
   function dispatch(text, attachments, turnOptions) {
-    const generation = beginSubmission();
+    sameDispatchConnection = null;
     const turnPolicy = state.nextAccessPolicy || state.accessPolicy;
     const next = turnOptions || {};
+    const toolsRequired = Boolean(next.skills?.length || next.plugins?.length || state.intent === 'goal');
+    const runnerConfig = _runnerConfig(state.model, adapterId, state.capabilityIds, toolsRequired);
+    const generation = beginSubmission();
     // Only a goal explicitly configured through session options may create a
     // persistent Runner loop. Ordinary task wording must remain ordinary chat.
     const dispatchedGoal = taskGoalSupported && !next.controlled && state.taskGoalContract;
@@ -1379,17 +1572,20 @@ async function createRunnerHandle(request, defaults, initialSession) {
     state.completion = null;
     state.title = state.title || _title(text || state.goal, displayName + ' 工作会话');
     emit('started');
+    const { skills, automaticSkills } = turnSkills(next);
     const taskContext = taskJournal.context();
-    const note = [next.promptText || _conversationPrompt(text, { ...opts, intent: state.intent, accessPolicy: turnPolicy }),
-      next.materialUnderstandingPrompt,
+    const note = [next.promptText || _conversationPrompt(text, { ...opts, intent: state.intent, accessPolicy: turnPolicy }, state.messages, state.messages.length - 1),
+      next.materialUnderstandingPrompt, agentContract.originalRequest(text, next.inputPreparation),
       ...(opts.contextPrompts || []), taskContext, _goalBrief(state), _languageContract()].filter(Boolean).join('\n\n');
     const completion = waitForTurn();
     const dispatchedModelId = executionModelId(state.model);
+    const dispatchedProviderId = executionProviderId(state.model);
     const dispatchedEffort = state.agentExecution?.reasoningEffort || '';
     runtime.rpc('job.dispatch', {
+      ...(deliveryWorkspace ? { deliveryWorkspaceKey: deliveryWorkspace.key } : {}),
       cli: adapterId,
       dispatchId: state.dispatchId,
-      cfg: { ..._runnerConfig(state.model, adapterId, state.capabilityIds), pluginResourceBundles: next[pluginTurn.RESOURCE_BUNDLES] || [],
+      cfg: { ...runnerConfig, pluginResourceBundles: next[pluginTurn.RESOURCE_BUNDLES] || [],
         ...(adapterId === 'codex' ? { codex_reasoning_effort: dispatchedEffort } : {}),
         ...(turnPolicy ? { accessPolicy: turnPolicy } : {}) },
       task: { id: state.alias, title: state.title, note, status: 'doing',
@@ -1403,9 +1599,10 @@ async function createRunnerHandle(request, defaults, initialSession) {
         deliveryMode: 'files',
         conversationMode: state.intent === 'goal' ? 'goal' : 'adaptive',
         ...(dispatchedGoal ? { taskGoal: dispatchedGoal } : {}),
-        skills: next[TURN_SKILLS] || _skillRows(state.selectedSkills),
-        requiredAgentCapabilities: state.capabilityIds,
+        skills, automaticSkills,
+        requiredAgentCapabilities: runnerConfig.requiredCapabilities || [],
         conversationUserText: text, conversationSentAt: messageTime.epoch(next.sentAt),
+        ...(next.submissionId ? { conversationSubmissionId: next.submissionId } : {}),
         conversationPlugins: publicPluginBadges(next.plugins),
         agentExecution: state.agentExecution,
       },
@@ -1415,15 +1612,17 @@ async function createRunnerHandle(request, defaults, initialSession) {
       state.turnSubmissionPending = false;
       const data = reply && reply.data || {};
       if (!reply || reply.ok === false || !data.ref) {
+        const error = new Error(String(reply && reply.error || displayName + ' 没有成功启动'));
         // An explicit refusal before admission has no native session to resume.
         // A timeout or an uncertain/ref-bearing receipt must remain unresolved.
         if (reply?.ok === false && !reply.uncertain && !data.uncertain && !data.ref) {
+          error.notSent = true;
           state.started = false;
           state.recoveryRequired = false;
           state.terminalConfirmed = true;
           state.unconfirmedAdmissionKey = '';
         }
-        throw new Error(String(reply && reply.error || displayName + ' 没有成功启动'));
+        throw error;
       }
       if (String(data.ref) !== state.runnerRef) {
         throw new Error(displayName + ' 返回了不一致的会话标识');
@@ -1432,6 +1631,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
       state.recoveryRequired = false;
       state.unconfirmedAdmissionKey = '';
       state.lastExecutionModelId = dispatchedModelId;
+      state.lastExecutionProviderId = dispatchedProviderId;
       state.lastExecutionReasoningEffort = dispatchedEffort;
       if (turnPolicy) state.accessPolicy = turnPolicy;
       if (state.nextAccessPolicy === turnPolicy) state.nextAccessPolicy = null;
@@ -1455,6 +1655,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
       submissionFailed = true;
       // This local error is returned before a request is written to Runner.
       const notWritten = error?.code === 'RUNNER_NOT_RUNNING';
+      sameDispatchConnection = error?.sameDispatchConnection || null;
       if (notWritten) {
         state.started = false;
         state.recoveryRequired = false;
@@ -1465,17 +1666,21 @@ async function createRunnerHandle(request, defaults, initialSession) {
         if (state.recoveryRequired) state.stopAwaitingTerminal = true;
         else releaseManualStop();
       }
-      else if (!state.cancelRequested && !state.disposed)
-        fail(error && error.message || error, !notWritten || turnQueue.size() > 0, notWritten);
+      else if (!state.cancelRequested && !state.disposed) {
+        const outcome = notWritten ? { notSent: true, retrySafe: true } : { notSent: error?.notSent === true };
+        fail(error && error.message || error, !notWritten || turnQueue.size() > 0, outcome);
+      }
       if (state.recoveryRequired) scheduleRecovery();
     });
     return completion;
   }
 
   function continueTurn(text, attachments, turnOptions, repairing = false) {
-    const generation = beginSubmission();
     const turnPolicy = state.nextAccessPolicy || state.accessPolicy;
     const next = turnOptions || {};
+    const toolsRequired = Boolean(next.skills?.length || next.plugins?.length || state.intent === 'goal');
+    const runnerConfig = _runnerConfig(state.model, adapterId, state.capabilityIds, toolsRequired);
+    const generation = beginSubmission();
     state.status = 'streaming';
     state.cancelRequested = false;
     state.manualStopRequested = false;
@@ -1505,19 +1710,27 @@ async function createRunnerHandle(request, defaults, initialSession) {
     const turnId = 'turn:' + state.alias + ':' + state.turnSerial + ':' + Date.now().toString(36);
     state.unconfirmedAdmissionKey = 'comment:' + turnId;
     bindUserEcho(state.unconfirmedAdmissionKey, next);
+    const { skills, automaticSkills } = turnSkills(next);
     const taskContext = taskJournal.context();
     const dispatchedEffort = state.agentExecution?.reasoningEffort || '';
+    const dispatchedModelId = executionModelId(state.model);
+    const dispatchedProviderId = executionProviderId(state.model);
     runtime.rpc('job.comment', {
+      ...(deliveryWorkspace ? { deliveryWorkspaceKey: deliveryWorkspace.key } : {}),
       ref: state.runnerRef, text, turnId,
+      ...(next.recordUser !== false && next.submissionId ? { conversationSubmissionId: next.submissionId } : {}),
       ...(taskGoalSupported && !repairing && next.taskGoalControl ? { taskGoalControl: next.taskGoalControl } : {}),
-      ...(executionModelId(state.model) !== state.lastExecutionModelId || adapterId === 'codex' && dispatchedEffort !== state.lastExecutionReasoningEffort
-        ? { executionSelection: { agentId: adapterId, modelName: executionModelId(state.model), reasoningEffort: dispatchedEffort } } : {}),
+      ...(dispatchedModelId !== state.lastExecutionModelId || dispatchedProviderId !== state.lastExecutionProviderId ||
+        adapterId === 'codex' && dispatchedEffort !== state.lastExecutionReasoningEffort
+        ? { executionSelection: { agentId: adapterId, modelName: dispatchedModelId,
+          ...(dispatchedProviderId ? { providerId: dispatchedProviderId } : {}), reasoningEffort: dispatchedEffort } } : {}),
       sentAt: messageTime.epoch(next.sentAt),
       plugins: publicPluginBadges(next.plugins),
-      promptText: [next.promptText || _conversationPrompt(text, { ...opts, intent: state.intent, accessPolicy: turnPolicy }),
-        next.materialUnderstandingPrompt,
-        ...(opts.contextPrompts || []), taskContext, _languageContract()].filter(Boolean).join('\n\n'),
-      cfg: { ..._runnerConfig(state.model, adapterId, state.capabilityIds), skillSelection: next[TURN_SKILLS] || _skillRows(state.selectedSkills),
+      promptText: [next.promptText || _conversationPrompt(text, { ...opts, intent: state.intent, accessPolicy: turnPolicy }, state.messages, state.messages.length - 1),
+        next.materialUnderstandingPrompt, agentContract.originalRequest(text, next.inputPreparation),
+        ...(opts.contextPrompts || []),
+        taskContext, _languageContract()].filter(Boolean).join('\n\n'),
+      cfg: { ...runnerConfig, skillSelection: skills, automaticSkills,
         ...(adapterId === 'codex' ? { codex_reasoning_effort: state.agentExecution?.reasoningEffort || '' } : {}),
         pluginResourceBundles: next[pluginTurn.RESOURCE_BUNDLES] || [],
         ...(turnPolicy ? { accessPolicy: turnPolicy } : {}) },
@@ -1526,7 +1739,6 @@ async function createRunnerHandle(request, defaults, initialSession) {
       .then((reply) => {
         if (generation !== submissionGeneration) return;
         state.turnSubmissionPending = false;
-        if (state.cancelRequested || state.disposed) return;
         const data = reply && reply.data || {};
         if (!reply || reply.ok === false || data.ok === false) {
           if (reply?.ok === false && !reply.uncertain && !data.uncertain) {
@@ -1539,11 +1751,16 @@ async function createRunnerHandle(request, defaults, initialSession) {
         state.recoveryRequired = false;
         state.unconfirmedAdmissionKey = '';
         if (typeof data.acceptedSelection?.modelName === 'string') state.lastExecutionModelId = data.acceptedSelection.modelName;
+        if (data.acceptedSelection) state.lastExecutionProviderId = data.acceptedSelection.providerId || '';
         if (adapterId === 'codex') state.lastExecutionReasoningEffort = typeof data.acceptedSelection?.reasoningEffort === 'string'
           ? data.acceptedSelection.reasoningEffort : dispatchedEffort;
         if (turnPolicy && !data.queued) {
           state.accessPolicy = turnPolicy;
           if (state.nextAccessPolicy === turnPolicy) state.nextAccessPolicy = null;
+        }
+        if (state.cancelRequested || state.disposed) {
+          requestStop();
+          return;
         }
         if (taskContext) taskJournal.append(state.seq, { kind: 'context-sent' });
         state.status = _status(data.state || (data.queued ? 'queued' : 'running'));
@@ -1566,24 +1783,38 @@ async function createRunnerHandle(request, defaults, initialSession) {
           state.terminalConfirmed = true;
           state.unconfirmedAdmissionKey = '';
         }
-        if (!state.cancelRequested && !state.disposed)
-          fail(error && error.message || error, !notWritten || turnQueue.size() > 0, notWritten);
+        if (state.disposed) {
+          // Closing relinquishes observation on this existing native session.
+          // Deliver its requested stop even when the comment receipt was lost.
+          requestStop();
+        } else if (state.pendingTaskGoalControl && !state.recoveryRequired) {
+          // A rejected follow-up leaves the existing native goal to be stopped.
+          requestStop();
+        } else if (state.manualStopRequested) {
+          if (state.recoveryRequired) state.stopAwaitingTerminal = true;
+          else releaseManualStop();
+        } else if (!state.cancelRequested)
+          fail(error && error.message || error, !notWritten || turnQueue.size() > 0,
+            notWritten ? { notSent: true, retrySafe: true } : {});
         if (state.recoveryRequired) scheduleRecovery();
       });
     return completion;
   }
   async function sendWithGenerationGate(send, text, attachments, options, stopRequested = () => false) {
+    completedOutputJournal = null;
+    const turn = turnQueue.active();
     const revision = (state.nextAccessPolicy || state.accessPolicy)?.revision;
     const cancellation = observationCancellation;
     const owner = handle.deliveryOwner;
     const account = require('../device-auth-request').accountScopeKey(identity);
     const stopped = () => Boolean(state.disposed || state.cancelRequested || state.goalPaused || stopRequested() || cancellation !== observationCancellation);
-    const cancelled = () => stopped() || (state.nextAccessPolicy || state.accessPolicy)?.revision !== revision;
+    const samePolicy = () => (state.nextAccessPolicy || state.accessPolicy)?.revision === revision;
+    const repairAllowed = () => samePolicy() && !state.accessChangePending;
     const checkFailure = (error, beforeAdmission = false) => {
       // A late worker rejection belongs to its original turn, never a newer
       // stop, access revision or account/owner. Preserve their control state.
       const sameOwner = handle.deliveryOwner === owner && require('../device-auth-request').accountScopeKey(identity) === account;
-      if (cancelled() || !sameOwner) {
+      if (stopped() || !samePolicy() || !sameOwner) {
         // A confirmed permission change cancels this check after native work
         // has ended. Retire its synthetic activity without awaiting a later
         // status poll, while leaving newer owner/stop/pause controls untouched.
@@ -1609,24 +1840,27 @@ async function createRunnerHandle(request, defaults, initialSession) {
     invalidateObservation();
     let gate, preparationError;
     try {
-      gate = await pluginGeneration.begin({ handle, app, identity, cancelled,
+      // A live change may release a pending tool in this very turn. Keep
+      // the native result, but never start an implicit repair under a new policy.
+      gate = await pluginGeneration.begin({ handle, app, identity, cancelled: stopped, repairAllowed,
         selectedPluginIds: pluginTurn.requestedIds(options),
         // The gate compares content revisions against its pre-dispatch baseline.
         // Filesystem clocks can lag the conversation clock, so time filtering
         // here could let a newly generated invalid draft bypass validation.
         // Public output snapshots retain their conversation ownership boundary.
-        outputSnapshot: () => outputs.scanAsync(cwd, 0, state.startedAt),
+        outputSnapshot: () => outputs.scanAsync(outputRoot(), 0, state.startedAt),
         repair: prompt => continueTurn(prompt, [], { ...options, promptText: prompt, recordUser: false }, true),
         changed() {
           const phase = pluginGeneration.records(handle).find(row => ['checking', 'repairing'].includes(row.state))?.state;
-          if (phase && !cancelled()) {
+          if (phase && !stopped() && samePolicy()) {
             state.status = 'streaming';
             state.statusText = phase === 'repairing' ? '\u6b63\u5728\u4fee\u590d\u63d2\u4ef6\u8349\u7a3f\u2026' : '\u6b63\u5728\u68c0\u67e5\u63d2\u4ef6\u8349\u7a3f\u2026';
           }
           emit('changed');
         },
       });
-      if (gate.canStart()) await beginFileJournal('turn:' + state.alias + ':' + (state.turnSerial + 1) + ':' + Date.now().toString(36));
+      if (gate.canStart() && samePolicy()) await beginFileJournal(turn?.runnerUserMessage?.submissionId ||
+        'turn:' + state.alias + ':' + (state.turnSerial + 1) + ':' + Date.now().toString(36));
     } catch (error) {
       preparationError = error;
     } finally {
@@ -1638,19 +1872,19 @@ async function createRunnerHandle(request, defaults, initialSession) {
       activeFileJournal = null;
       const result = checkFailure(preparationError, true);
       if (!result.ok) {
+        discardPreparingUser(turn?.runnerUserMessage);
         emit('failed', { reason: result.reason });
         return { ...result, snapshot: _snapshot(state) };
       }
     }
-    if (!gate?.canStart()) {
+    if (!gate?.canStart() || !samePolicy()) {
       gate?.dispose();
       activeFileJournal = null;
       const result = state.goalPaused ? { ok: true, paused: true } : { ok: true, cancelled: true, manualStop: true };
-      if (state.goalPaused && turnQueue.active()) {
-        const active = turnQueue.active();
-        pausedPreparation = { text: active.text, attachments: active.attachments, options: active.options,
-          user: state.messages.findLast(row => row.role === 'user'), owner, account };
-      }
+      if (state.goalPaused && turn && turnQueue.active() === turn) {
+        pausedPreparation = { text: turn.text, attachments: turn.attachments, options: turn.options,
+          user: turn.runnerUserMessage, owner, account };
+      } else discardPreparingUser(turn?.runnerUserMessage);
       if (state.manualStopRequested) releaseManualStop();
       return { ...result, snapshot: _snapshot(state) };
     }
@@ -1663,7 +1897,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
       // their existing admission/recovery and queue semantics.
       try { result = await gate.finish(result); }
       catch (error) { return checkFailure(error); }
-      if (result?.failureKind === 'plugin-validation') {
+      if (['plugin-validation', 'plugin-repair'].includes(result?.failureKind)) {
         state.status = 'unreachable'; state.statusText = result.reason;
         state.completion = { reason: 'error', error: result.reason };
       } else if (result?.cancelled) {
@@ -1671,8 +1905,21 @@ async function createRunnerHandle(request, defaults, initialSession) {
           state.status = 'aborted'; state.statusText = '\u5df2\u505c\u6b62';
           state.completion = { reason: 'cancelled' };
         }
-      } else if (result?.ok && !result.paused && !result.recovering && !cancelled()) {
-        state.status = 'idle'; state.statusText = '';
+      } else if (result && (result.ok || activeFileJournal?.nativeFailed) && !result.paused && !result.recovering && !stopped()) {
+        // The validation gate may have run a repair in the same user turn.
+        // A confirmed native failure can also leave finished files. Preserve
+        // their receipts before releasing the queue, keeping the turn failed.
+        const changes = outputChanges();
+        // A fast write can have an mtime before session creation. Only the
+        // settled journal for this turn and delivery root can prove that write.
+        if (changes && !changes.truncated && fileChangeJournal.matchesRoot(outputRoot(), changes.cwd))
+          completedOutputJournal = { startedAt: state.startedAt, changes };
+        await deliveryWorkspaces.freezeTurn(handle, changes, state.messages,
+          reason => {
+            state.artifactCaptureWarning = reason;
+            emit('artifact-capture-error', { reason });
+          });
+        if (result.ok) { state.status = 'idle'; state.statusText = ''; }
       }
       return result;
     }).finally(() => {
@@ -1729,17 +1976,19 @@ async function createRunnerHandle(request, defaults, initialSession) {
               reason: '插件没能在发送前完成授权：' + String(error?.message || error) };
           }
         }
+        if (rejectedModels.has(next.options.modelName)) throw Error(ACCOUNT_MODEL_UNAVAILABLE);
         if (state.model.historicalLocal) throw Error('原本地模型已删除或不可用，请先选择一个当前可用模型后再发送');
         const byteAttachments = (Array.isArray(next.attachments) ? next.attachments : []).some(item =>
           item && item.data != null && !path.isAbsolute(String(item.path || item.stagedPath || '')));
         if (byteAttachments) {
-          return _prepareRunnerAttachments(next.attachments, cwd).then(staged => {
+          const inputRef = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,159}$/.test(alias) ? alias : predictedRef;
+          return _prepareRunnerAttachments(next.attachments, cwd, app, inputRef).then(staged => {
             next.attachments = staged;
             return send();
           });
         }
         if (adapterId === 'codex') state.agentExecution = _nativeExecution(adapterId, {
-          modelName: state.model.id, reasoningEffort: require('./codex-thinking').profile(
+          modelName: state.model.id, reasoningEffort: accountThinking(
             next.options.modelName, next.options.reasoningEffort).level,
         });
         skillSelectionFailure = null;
@@ -1752,27 +2001,66 @@ async function createRunnerHandle(request, defaults, initialSession) {
         const preparedOptions = materialUnderstanding.eligible && materialUnderstanding.prompt
           ? { ...next.options, materialUnderstandingPrompt: materialUnderstanding.prompt }
           : next.options;
+        const selectedImage = require('./image-generation-grant.cjs').selected(state, opts, next);
         // Preserve the synchronous start/cancel contract of ordinary turns.
-        if (!pluginTurn.requestedIds(preparedOptions).length && !preparedOptions.skills?.length && typeof opts.resolveConnectors !== 'function') {
+        if (!selectedImage && !pluginTurn.requestedIds(preparedOptions).length && !preparedOptions.skills?.length && typeof opts.resolveConnectors !== 'function') {
           appendUser(next.text, next.attachments, [], preparedOptions.sentAt, preparedOptions.submissionId);
           emit('turn-dequeued', { queueId: next.id, taskId: next.options.taskId || '' });
           return sendWithGenerationGate(state.started ? continueTurn : dispatch,
             next.text, next.attachments, preparedOptions, () => next.stopRequested);
         }
-        return sendWithPlugins();
+        return sendWithPlugins(selectedImage);
       };
-      const sendWithPlugins = () => require('./prepared-turn.cjs').send({
+      const sendWithPlugins = selectedImage => require('./prepared-turn.cjs').send({
+        selectedImage, app, handle, identity,
         state, opts, next, skillTurn, pluginTurn, emit, invalidateObservation, redactors,
         appendUser,
         dispatch: (text, files, options) => sendWithGenerationGate(dispatch, text, files, options, () => next.stopRequested),
         continueTurn: (text, files, options) => sendWithGenerationGate(continueTurn, text, files, options, () => next.stopRequested),
-        conversationPrompt: _conversationPrompt, skillRows: _skillRows, TURN_SKILLS,
+        conversationPrompt: _conversationPrompt, skillRows: selectedSkillRows, TURN_SKILLS,
         onSkillFailure: value => { skillSelectionFailure = value; },
       });
-      if (state.modelSelection.needsApply(next.options.modelName))
-        return state.modelSelection.applyForTurn(next.options.modelName).then(send);
-      return send();
+      const applyAndSend = () => state.modelSelection.needsApply(next.options.modelName, next.options.modelProviderId)
+        ? state.modelSelection.applyForTurn(next.options.modelName, next.options.modelProviderId).then(send) : send();
+      const prepareAccountModel = () => {
+        if (adapterId !== 'codex' || next.options.modelName) return applyAndSend();
+        // Recheck the bound Runner before consuming a queued native-default turn.
+        return accountCatalog().then(async catalog => {
+          const first = catalog.ok && catalog.catalogAvailable === true && catalog.models[0];
+          if (first) {
+            next.options.modelName = first.id;
+            if (!state.modelSelection.capture() && !state.modelChoicePending) {
+              const selected = await handle.selectModel(first.id);
+              if (!selected.ok) throw Error(selected.reason);
+            }
+          } else if (!catalog.nativeDefaultAvailable) {
+            throw Error(catalog.reason || '请选择可用的 Codex 模型后再发送。');
+          }
+          return applyAndSend();
+        });
+      };
+      if (!opts.resolveEnabledSkills) return prepareAccountModel();
+      return opts.resolveEnabledSkills().then(catalog => {
+        if (next.stopRequested || state.disposed || state.cancelRequested) return { ok: true, cancelled: true };
+        if (catalog.skillDirs.length !== state.selectedSkills.length ||
+            catalog.skillDirs.some((dir, index) => dir !== state.selectedSkills[index])) {
+          state.selectedSkills = catalog.skillDirs;
+          skillReadScope = require('../access-control/resource-read-scope').create(catalog.skillDirs, skillReadScope);
+        }
+        state.capabilityIds = catalog.capabilityIds;
+        return prepareAccountModel();
+      }, error => {
+        if (next.stopRequested || state.disposed || state.cancelRequested) return { ok: true, cancelled: true };
+        skillSelectionFailure = skillTurn.failure(error);
+        state.status = 'unreachable'; state.statusText = skillSelectionFailure.reason;
+        emit('changed');
+        return skillSelectionFailure;
+      });
     });
+    // beforeTurn and model selection can wait without producing a native
+    // event. Publish the cancellable preparation to the original sender too.
+    if (turnQueue.active() === next && !next.options.controlled && !next.nativeSubmissionStarted)
+      emit('queue-changed');
     Promise.resolve(completion).then(
       (result) => turnQueue.complete(next, result),
       (error) => turnQueue.complete(next, {
@@ -1788,7 +2076,8 @@ async function createRunnerHandle(request, defaults, initialSession) {
           !state.cancelRequested && !['streaming', 'queued'].includes(state.status)) {
         taskGoal.observe(state, state.taskGoal, true);
       }
-      if (state.manualStopRequested && !state.started && !state.preparingPlugins) releaseManualStop();
+      // A cancelled preparation has no native stop receipt to release it.
+      if (state.manualStopRequested && next.stopRequested && !next.nativeSubmissionStarted) releaseManualStop();
       emit('queue-changed');
       if (state.status !== 'streaming' && state.status !== 'queued') queueMicrotask(drainTurns);
     });
@@ -1808,8 +2097,10 @@ async function createRunnerHandle(request, defaults, initialSession) {
       pausedPreparation = null;
       if (!pending) return sendWithGenerationGate(state.started ? continueTurn : dispatch, text, files, options);
       if (pending.owner !== handle.deliveryOwner ||
-          pending.account !== require('../device-auth-request').accountScopeKey(identity))
+          pending.account !== require('../device-auth-request').accountScopeKey(identity)) {
+        discardPreparingUser(pending.user);
         return Promise.resolve({ ok: true, cancelled: true, manualStop: true });
+      }
       // Baseline preparation paused before admission. Re-enter the queue with
       // the original inputs so runtime selection and grants are resolved afresh.
       return handle.submit(pending.text, pending.attachments, {
@@ -1836,6 +2127,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     ref: alias,
     adapterId, displayName,
     sessionId: runnerRef,
+    ...(adapterId === 'codex' ? { accountCatalog } : {}),
     get desktopControlScope() { return 'runner:' + runnerRef + ':' + state.round; },
     ownsDesktopControlScope(scope) {
       const prefix = 'runner:' + runnerRef + ':';
@@ -1846,7 +2138,9 @@ async function createRunnerHandle(request, defaults, initialSession) {
       // The child can start before the next poll publishes its incremented round.
       return round === state.round || round === state.round + 1;
     },
-    cwd,
+    cwd, deliveryWorkspace,
+    get fileChanges() { return state.fileChanges || null; },
+    get deliveryFileChanges() { return state.deliveryFileChanges || null; },
     model: prepared.model.id,
     get intent() { return state.intent; },
     get goal() { return state.goal; },
@@ -1857,7 +2151,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     on(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     snapshot() { return _snapshot(state); },
     toolDetail(id) { return require('../pi-session/tool-detail').find(state.tools, id); },
-    uiSnapshot(options) { return require('../pi-session/snapshot-window').limitSnapshot(_snapshot(state), options); },
+    uiSnapshot(options) { return require('../pi-session/snapshot-window').limitSnapshot(_snapshot(state, true), options); },
     async setAccessPolicy(value, expectedRevision) {
       const rules = require('../access-control/policy');
       if (state.disposed || state.accessRestorePending || !state.accessControl?.supported || !state.accessControl?.canChangeDuringSession) return { ok: false, reason: '执行机尚未支持会话权限切换，请更新执行机' };
@@ -1907,7 +2201,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
       taskJournal.append(state.seq, { kind: 'message', role, text, files, taskId, taskOutputKey, ...timing, ...source,
         ...(role === 'user' ? { plugins: badges } : {}) });
       if (role === 'user') {
-        appendUser(text, files, [], timing.sentAt, turnQueue.active()?.options?.submissionId);
+        appendUser(text, files, [], timing.sentAt, turnQueue.active()?.options?.submissionId, false);
         Object.assign(state.messages[state.messages.length - 1], { plugins: badges, taskOutputKey });
         if (taskId) state.messages[state.messages.length - 1].taskId = String(taskId);
       }
@@ -2000,11 +2294,11 @@ async function createRunnerHandle(request, defaults, initialSession) {
         acceptance: state.acceptance, maxSteps: state.maxSteps,
         budgetMinutes: state.budgetMinutes, paused: state.goalPaused };
     },
-    async selectModel(name) {
+    async selectModel(name, providerId) {
       if (state.disposed || state.modelChoicePending) return { ok: false, reason: '会话已关闭或正在切换模型，请稍候' };
       state.modelChoicePending = true;
       try {
-        const result = await state.modelSelection.select(name);
+        const result = await state.modelSelection.select(name, providerId);
         return state.thinking && result.ok ? { ...result, thinking: { ...state.thinking, levels: state.thinking.levels.slice() } } : result;
       } finally { state.modelChoicePending = false; }
     },
@@ -2012,7 +2306,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
       if (adapterId !== 'codex') return { ok: false, reason: '当前 Agent 不支持此思考强度设置' };
       if (state.disposed || state.modelChoicePending) return { ok: false, reason: '会话已关闭或正在切换模型，请稍候' };
       if (typeof level !== 'string' || /[\r\n\0]/.test(level)) return { ok: false, reason: '思考强度无效' };
-      const name = state.modelSelection.capture(), next = require('./codex-thinking').profile(name, level);
+      const name = state.modelSelection.capture(), next = accountThinking(name, level);
       if (!next.supported || level && !next.levels.includes(level)) return { ok: false, reason: '当前模型不支持此思考强度，请刷新模型后重试' };
       try { modelPreference.write(name, next.level); }
       catch (_) { return { ok: false, reason: '思考强度未能保存，请重试；原设置已保留' }; }
@@ -2047,7 +2341,10 @@ async function createRunnerHandle(request, defaults, initialSession) {
       {
         const taskModelOverride = options?.taskId && !options.controlled && typeof options.modelName === 'string';
         const modelName = taskModelOverride ? options.modelName : state.modelSelection.capture();
-        const item = turnQueue.add({ text: value, attachments, options: { ...options, modelName,
+        if (adapterId === 'codex' && !modelName && !nativeDefaultAvailable && !options?.controlled) return { accepted: false, result: { ok: false,
+          reason: initialCatalog?.reason || '请选择可用的 Codex 模型后再发送。' } };
+        if (rejectedModels.has(modelName)) return { accepted: false, result: { ok: false, reason: ACCOUNT_MODEL_UNAVAILABLE } };
+        const item = turnQueue.add({ text: value, attachments, options: { ...options, ...state.modelSelection.captureTurn(options), modelName,
           ...(adapterId === 'codex' ? { reasoningEffort: taskModelOverride && typeof options.reasoningEffort === 'string'
             ? options.reasoningEffort : state.thinking?.level || '' } : {}),
           sentAt: messageTime.epoch(options?.sentAt) || Date.now() } });
@@ -2064,6 +2361,31 @@ async function createRunnerHandle(request, defaults, initialSession) {
       }
     },
     send(text, attachments, options) { return handle.submit(text, attachments, options).completion; },
+    async manageGrants(revision, key) {
+      const valid = () => !state.disposed && !state.accessChangePending && !state.nextAccessPolicy &&
+        state.accessPolicy?.revision === revision && (!grantStore || grantStore.current());
+      if (!valid() || key !== undefined && !grantView.valid(key)) throw Error('授权范围已变化');
+      if (key !== undefined) revoking.add(key);
+      try {
+        if (key !== undefined) {
+          await Promise.allSettled([...grantOperations]);
+          if (!valid()) throw Error('授权范围已变化');
+          grantStore?.remove(key);
+          savedGrants.delete(key);
+        }
+        let keys = [];
+        if (state.started || resumedRef) {
+          const reply = await runtime.rpc('job.grants', { ref: runnerRef, policyRevision: revision, key }, 5000);
+          if (!reply?.ok || !reply?.data?.ok || !valid()) throw Error('执行机未确认授权状态，请重试');
+          keys = reply.data.keys;
+        }
+        const result = new Map([...savedGrants].filter(([, row]) => !row.revision || row.revision === revision));
+        for (const nativeKey of keys || []) if (grantView.valid(nativeKey) && !result.has(nativeKey))
+          result.set(nativeKey, grantView.descriptor(nativeKey, { revision }));
+        if (key !== undefined) emit('permission');
+        return { ok: true, grants: [...result.values()] };
+      } finally { if (key !== undefined) revoking.delete(key); }
+    },
     async answerUi(value = {}) {
       const request = state.pendingPermissions.find(row => row.requestId === value.requestId);
       const question = request?.action === 'native.question';
@@ -2073,17 +2395,28 @@ async function createRunnerHandle(request, defaults, initialSession) {
       if (state.disposed || state.cancelRequested || state.stopSent || !request || request.policyRevision !== value.policyRevision || !validDecision) {
         return { ok: false, reason: '这条权限请求已失效，请使用当前请求' };
       }
-      const reply = await runtime.rpc('job.permission', { ref: state.runnerRef,
+      const key = value.decision === 'session' && grantKey(request);
+      if (key && revoking.has(key)) return { ok: false, reason: '授权正在撤销，请重新确认' };
+      const reply = await permissionRpc({ ref: state.runnerRef,
         requestId: value.requestId, policyRevision: value.policyRevision, decision: value.decision,
-        ...(question && value.decision === 'answer' ? { optionId: value.optionId } : {}) }, 15000);
+        ...(question && value.decision === 'answer' ? { optionId: value.optionId } : {}) });
       const result = reply?.data || reply;
       if (reply?.ok === false || result?.ok === false) return { ok: false, reason: result?.error || reply?.error || '权限确认失败，请重试' };
+      let savedLocally = false;
+      if (key && result?.ok === true && !revoking.has(key)) {
+        // The Runner already accepted this choice. An unavailable local index leaves the
+        // grant valid in that process and requires a fresh prompt after a restart.
+        const detail = grantView.describe(key, request, request.policyRevision);
+        savedGrants.set(key, detail);
+        try { if (grantStore) { grantStore.remember(key, detail); savedLocally = true; } } catch { /* The live channel already admitted this request. */ }
+      }
       state.pendingPermissions = state.pendingPermissions.filter(row => row.requestId !== value.requestId);
       emit('permission-answered');
-      return { ok: true };
+      return { ok: true, ...(key && !savedLocally ? {warning: '已在当前执行段允许。授权未写入本机，重新打开后会再次询问。'} : {}) };
     },
 
     cancel() {
+      discardPreparingUser(pausedPreparation?.user);
       pausedPreparation = null;
       observationCancellation++;
       state.queueImmediate.cancel();
@@ -2112,7 +2445,8 @@ async function createRunnerHandle(request, defaults, initialSession) {
       turnQueue.clear({ ok: true, cancelled: true, queued: true, manualStop: true });
       if (state.timer) clearTimeout(state.timer);
       state.timer = null;
-      requestStop();
+      if (!active || active.nativeSubmissionStarted) requestStop();
+      else discardPreparingUser(active.runnerUserMessage);
       messageStream.finish();
       state.turnEndedAt = Date.now();
       state.status = 'aborted';
@@ -2121,7 +2455,9 @@ async function createRunnerHandle(request, defaults, initialSession) {
       emit('cancelled');
       settle({ ok: true, cancelled: true, manualStop: true, snapshot: _snapshot(state) });
       if (state.stopAwaitingTerminal) scheduleRecovery();
-      return { ok: true };
+      return active && !active.nativeSubmissionStarted
+        ? { ok: true, stopped: true, cancelledBeforeDispatch: active.options.submissionId || '' }
+        : { ok: true };
     },
     cancelQueued(id) {
       if (state.queueImmediate.locked(id)) return { ok: false, reason: '这条消息正在引导，请稍候' };
@@ -2148,20 +2484,61 @@ async function createRunnerHandle(request, defaults, initialSession) {
     },
     ...goalControls,
     ...(goalControls.disableGoal ? { disableGoal() {
+      discardPreparingUser(pausedPreparation?.user);
       pausedPreparation = null;
       if (state.goalVisible) observationCancellation++;
       return goalControls.disableGoal();
     } } : {}),
-    outputs() { return outputs.list(cwd, outputSince); },
-    outputSnapshot() { return { ...outputs.scan(cwd, outputSince, state.startedAt), fileChanges: state.fileChanges || null, pluginValidation: pluginGeneration.records(handle) }; },
+    outputs() { return outputs.list(outputRoot(), outputSince); },
+    outputSnapshot() {
+      const journal = scanJournal();
+      const scanned = outputs.scan(outputRoot(), outputSince, state.startedAt, journal);
+      return { ...scanned, fileChanges: outputChanges(), pluginValidation: pluginGeneration.records(handle) };
+    },
     async outputSnapshotAsync() {
-      const since = outputSince, turnSince = state.startedAt, fileChanges = state.fileChanges || null;
-      const scanned = await outputs.scanAsync(cwd, since, turnSince);
-      if (outputSince !== since || state.startedAt !== turnSince || (state.fileChanges || null) !== fileChanges)
+      const since = outputSince, turnSince = state.startedAt, fileChanges = outputChanges();
+      const journal = scanJournal();
+      const scanned = await outputs.scanAsync(outputRoot(), since, turnSince, journal);
+      if (outputSince !== since || state.startedAt !== turnSince || outputChanges() !== fileChanges || scanJournal() !== journal)
         throw Error('当前轮次的成果已变化，请刷新后重试');
       return { ...scanned, fileChanges, pluginValidation: pluginGeneration.records(handle) };
     },
-    close() {
+    async closeForDeviceTransfer() {
+      const refusal = () => Object.assign(Error('原执行尚未确认结束，迁移保持冻结；请核对本机执行状态后重试'),
+        { code: 'DEVICE_TRANSFER_EXECUTION_UNCONFIRMED' });
+      const idle = () => !state.disposed && !handle.inFlight() && !state.preparingPlugins &&
+        !state.pluginGenerationActive && !state.pluginGenerationPreparing && !state.turnSubmissionPending &&
+        !state.accessChangePending && !state.accessRestorePending && !state.modelChoicePending &&
+        !state.pendingTaskGoalControl && !state.stopAwaitingTerminal && !state.goalStopAwaitingTerminal &&
+        !state.goalPaused && !state.queueImmediate.blocked() && !pausedPreparation &&
+        (!state.taskGoal || ['completed','disabled'].includes(state.taskGoal.status)) &&
+        !(state.taskExecutions || []).some(row => !TERMINAL_STATES.has(row.status) || row.running || row.active) &&
+        !state.tools.some(tool => !['done','completed','failed','error','cancelled','canceled'].includes(tool.state));
+      if (transferClosePending || !idle()) throw refusal();
+      transferClosePending = true;
+      const serial = state.turnSerial, generation = submissionGeneration;
+      const external = JSON.stringify(state.taskExecutions || []);
+      try {
+        // A never-dispatched segment has no native job. Every existing segment
+        // needs fresh local Runner proof; a cached UI terminal cannot authorize handoff.
+        if (state.started || resumedRef || taskJournal.nativeHistoryObserved) {
+          const reply = await runtime.rpc('job.session',{ref:state.runnerRef,since:state.seq,limit:1},15000);
+          const data = reply?.data;
+          if (reply?.ok !== true || data?.ok !== true || data.ref !== state.runnerRef ||
+              !TERMINAL_STATES.has(data.status) || data.deviceTransfer?.schemaVersion !== 1 ||
+              data.deviceTransfer.quiescent !== true || data.pendingPermissions?.length || data.stopPending ||
+              data.detached || data.canStop || data.taskGoal && !['completed','disabled'].includes(data.taskGoal.status)) throw refusal();
+        }
+        if (!idle() || state.turnSerial !== serial || submissionGeneration !== generation ||
+            JSON.stringify(state.taskExecutions || []) !== external) throw refusal();
+        // No await separates this final check and passive disposal. Ordinary
+        // close retains its stop behavior; migration must never stop active work.
+        handle.close(transferCloseToken);
+        return true;
+      } catch (_) { throw refusal(); }
+      finally { transferClosePending = false; }
+    },
+    close(transferProof) {
       pausedPreparation = null;
       if (state.disposed) return;
       state.disposed = true;
@@ -2178,7 +2555,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
       state.cancelRequested = true;
       state.timer = null;
       turnQueue.clear({ ok: false, reason: '会话已关闭' });
-      requestStop();
+      if (transferProof !== transferCloseToken) requestStop();
       listeners.clear();
       redactors.clear();
       settle({ ok: false, reason: '会话已关闭' });
@@ -2192,7 +2569,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
   }
   // Old sessions remain usable while capability discovery runs. An old Runner
   // never gets a versioned change unless it explicitly advertises this protocol.
-  if (!opts.accessPolicy) Promise.resolve().then(() => runtime.rpc('runtime.detect', { key: adapterId }, 15000))
+  if (!opts.accessPolicy) Promise.resolve().then(() => detectAccessControl(runtime, adapterId, defaults.waitForDiscovery))
     .then(reply => { if (!state.disposed && reply?.ok && reply.data?.accessControl?.schema === 'soduwork.access-policy/v1') {
       state.accessControl = reply.data.accessControl; emit('access-capability');
     } }).catch(() => {});
@@ -2295,7 +2672,25 @@ function createRunnerRuntimeAdapter(options) {
   }
   const adapterId = String(runtimeSpec.id);
   const displayName = String(runtimeSpec.displayName);
-  const defaults = { ...opts, runtimeSpec };
+  let discovery;
+  const defaults = { ...opts, runtimeSpec, waitForDiscovery: () => discovery?.catch(() => {}) };
+  function detectRuntime() {
+    // Older Runners share a query slot between installation discovery and access checks.
+    // Share only discovery work. Each admission must still read a fresh permission contract.
+    if (!discovery) discovery = readRuntime().finally(() => { discovery = null; });
+    return discovery;
+  }
+  async function readRuntime() {
+    const reply = await probeRuntime(runtime, adapterId);
+    if (reply?.ok === false) throw new RuntimeContractError(reply.code || 'RUNNER_PROBE_FAILED', reply.error || reply.reason || '执行底座检测没有成功');
+    if (adapterId === 'codex' && (!reply?.data || reply.ok === false)) {
+      throw Error(reply?.reason || '执行底座检测没有成功');
+    }
+    if (adapterId === 'codex' && (reply.data.authStatus === 'unknown' || reply.data.setupState === 'unknown')) {
+      throw Error(reply.data.why || '执行底座检测没有成功');
+    }
+    return reply?.data || {};
+  }
   const isChat = row => row.cli === adapterId && /^chat-/.test(String(row.taskId || ''));
   async function historyRow(row, metadataOnly = false) {
     return {
@@ -2315,12 +2710,14 @@ function createRunnerRuntimeAdapter(options) {
     capabilities: runnerCapabilities(runtimeSpec),
     async detect() {
       try {
-        const reply = await probeRuntime(runtime, adapterId);
-        if (reply?.ok === false) {
-          return { ok: false, state: 'error', reason: reply.code === 'RUNNER_RPC_BUSY'
-            ? '执行机正在处理其他探测，请稍后重试' : '执行机探测失败，请检查执行机状态后重试' };
+        const item = await detectRuntime().catch(async error => {
+          if (adapterId !== 'codex' || error.code) throw error;
+          await new Promise(resolve => setTimeout(resolve, 500));
+          return detectRuntime();
+        });
+        if (adapterId === 'codex' && item.setupState === 'bad' && item.probe?.historical === false && item.probe.ok === false) {
+          return { ok: false, state: 'probeFailed', reason: item.why || item.probe.detail };
         }
-        const item = reply && reply.data || {};
         return item.installed && !['unauthed', 'nollm', 'missing'].includes(item.state)
           ? { ok: true, version: item.version || '', path: item.bin || '', state: item.state || 'ready',
             ...(item.accessControl ? { accessControl: item.accessControl } : {}) }
@@ -2328,7 +2725,7 @@ function createRunnerRuntimeAdapter(options) {
             state: item.state || 'missing',
             ...(item.accessControl ? { accessControl: item.accessControl } : {}) };
       } catch (error) {
-        return { ok: false, reason: String(error && error.message || error) };
+        return { ok: false, state: 'error', reason: String(error && error.message || error) };
       }
     },
     async createSession(request) {
@@ -2344,18 +2741,14 @@ function createRunnerRuntimeAdapter(options) {
         // dispatched. Verify both the archive and durable admission journal;
         // a timeout, an old Runner or an active admission must remain fenced.
         let probe;
-        try { probe = await runtime.rpc('job.session', { ref: resumePath, since: 0, limit: 1 }, 5000); }
+        try { probe = await runtime.rpc('job.session', { ref: resumePath, since: 0, limit: 1, historyRead: true }, 5000); }
         catch (error) { if (_resumeCredentialError(error)) throw error; }
         const failure = probe?.error || probe?.data?.error;
-        if (_resumeCredentialError(failure)) throw Error(String(failure));
-        if (probe?.ok === true && probe.data?.ok === false && !probe.data?.items?.length) {
-          let proof;
-          try { proof = await runtime.rpc('job.has', { ref: resumePath }, 5000); }
-          catch (_) { /* Missing proof never authorizes a new dispatch. */ }
-          const absent = proof?.ok === true && proof.data?.has === false &&
-            proof.data.inflight === false && proof.data.persisted === false &&
-            proof.data.admissionDurable === true && Boolean(proof.data.bootId);
-          if (absent) {
+        if (_resumeCredentialError(failure) && !(probe?.ok && !probe.error && probe.data?.ok !== false &&
+            rejectedAccountModel(adapterId, probe.data) !== null)) throw Error(String(failure));
+        const admission = require('./runner-dispatch-absence.cjs');
+        if (admission.missingArchive(probe, resumePath)) {
+          if (await admission.confirmedAbsent(runtime, resumePath)) {
             const dormantOptions = { ...options, nativeSessionStarted: false };
             const dormantRequest = { ...request, native: { ...request.native,
               runner: { ...request.native?.runner, openOptions: dormantOptions } } };
@@ -2397,7 +2790,8 @@ function createRunnerRuntimeAdapter(options) {
           if (result.value?.ok && Array.isArray(result.value?.data?.items)) initialSession = result.value;
           const failure = result.error || result.value?.error || result.value?.data?.error ||
             (!result.value?.ok ? result.value : null);
-          if (_resumeCredentialError(failure)) {
+          if (_resumeCredentialError(failure) && !(result.value?.ok && !result.value.error && result.value.data?.ok !== false &&
+              rejectedAccountModel(adapterId, result.value.data) !== null)) {
             throw new Error(typeof failure === 'string' ? failure : JSON.stringify(failure));
           }
         }
@@ -2405,10 +2799,10 @@ function createRunnerRuntimeAdapter(options) {
       const handle = await createRunnerHandle(request, defaults, initialSession);
       return wrapRunnerSession(handle, request, { ok: true, resumed: true }, runtimeSpec);
     },
-    async historyEntry(id, { strict = false } = {}) {
+    async historyEntry(id, { strict = false, metadataOnly = false } = {}) {
       try {
         const row = (await _runnerInventory(runtime, { force: strict })).find(row => row.ref === id && isChat(row));
-        return { ok: true, chats: row ? [await historyRow(row)] : [] };
+        return { ok: true, chats: row ? [await historyRow(row, metadataOnly)] : [] };
       } catch (error) {
         return { ok: false, reason: String(error && error.message || error), chats: [] };
       }
@@ -2456,5 +2850,6 @@ module.exports = {
   getRunnerSessionDetails,
   _runnerInventory, _dropRunnerInventory,
   _uuidV5,
+  runnerRefForDispatch,
   _skillRows,
 };

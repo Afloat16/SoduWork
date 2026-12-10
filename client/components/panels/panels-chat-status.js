@@ -14,7 +14,7 @@
 
   function modelDiagnostic(value) {
     const source = String(value || '');
-    const http = source.match(/^(.*)（HTTP ([45]\d{2})）$/);
+    const http = source.match(/^(.*)（HTTP ([45]\d{2})）( \[soduwork-trace:[a-f0-9]{32}\])?$/);
     const detail = http ? http[1] : source;
     // Only our finite, sanitized model diagnostics have this catalog prefix.
     // Unknown provider text must not be translated as an ordinary UI label.
@@ -22,7 +22,7 @@
     const translated = global.SoduWorkI18n?.t?.(key, '');
     if (!translated || translated === key) return source;
     return http ? tx('{reason}（HTTP {status}）').replace('{reason}', () => translated)
-      .replace('{status}', () => http[2]) : translated;
+      .replace('{status}', () => http[2]) + (http[3] || '') : translated;
   }
 
   function notice(value) {
@@ -486,6 +486,21 @@
     }
     function statusHtml(busy) {
       const current = state();
+      const notices = [];
+      const reasonCode = current.snap?.historyRecovery?.reasonCode;
+      const newChatLabel = current.snap?.localReplica && (reasonCode === 'HISTORY_TOO_LARGE' ? '新建对话' :
+        ['NATIVE_SEGMENT_UNAVAILABLE', 'HISTORY_UNRESOLVED_TOOLS'].includes(reasonCode) ? '在新对话中继续' : '');
+      if (current.snap?.historyRecovery?.bodyMissing || current.snap?.historyRecovery?.incomplete ||
+          reasonCode === 'HISTORY_RETIRED_TOOL_RECEIPT' ||
+          current.snap?.localReplica && !current.snap.execution?.canContinueOnDevice)
+        notices.push(current.snap.historyRecovery?.reason || '这条历史当前仅可查看');
+      if (!busy && (current.snap?.artifactCaptureWarning || current.snap?.artifactBackupIncomplete))
+        notices.push(current.snap.artifactCaptureWarning || '部分成果尚未保存到会话档案，请保留原工作目录');
+      if (notices.length)
+        return '<div data-chat-node="runtime-status" class="nstatus show"><span class="nstatus-copy' +
+          (newChatLabel || reasonCode === 'HISTORY_UNCONFIRMED_USER_TAIL' ? ' nstatus-history-reason' : '') + '">' +
+          notices.map(note => escape(tx(note))).join('<br>') + '</span>' +
+          (newChatLabel ? '<button type="button" data-new-chat-from-history>' + escape(tx(newChatLabel)) + '</button>' : '') + '</div>';
       if (!current.pending && waiting(current.snap)) return '<div data-chat-node="runtime-status" class="nstatus show">' +
         '<span class="nstatus-copy">' + escape(work(current.snap, '', current.ref)) + '</span></div>';
       return '<div data-chat-node="runtime-status" class="nstatus' + (busy ? ' show' : '') + '">' +

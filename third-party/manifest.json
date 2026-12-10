@@ -5,9 +5,9 @@
     {
       "id": "pi",
       "name": "@earendil-works/pi-*",
-      "version": "1.4.0",
+      "version": "1.7.0",
       "license": "MIT",
-      "source": "https://raw.githubusercontent.com/earendil-works/pi/4a080252f06caf63a525d7873c5d94d3c23887e0/LICENSE",
+      "source": "https://raw.githubusercontent.com/earendil-works/pi/fb0fe823539f6d04850f6e34748c01f01f212e1f/LICENSE",
       "path": "third-party/licenses/pi-LICENSE.txt",
       "sha256": "4780a6e9d4b2213784027092b8f305d49059728495fab1ddb93f3c6fb8b283c7"
     },
@@ -25,7 +25,7 @@
       "name": "@aws-sdk/*",
       "version": "3.x",
       "license": "Apache-2.0",
-      "source": "https://raw.githubusercontent.com/aws/aws-sdk-js-v3/v3.997.0/LICENSE",
+      "source": "https://raw.githubusercontent.com/aws/aws-sdk-js-v3/f7aa731022bb14845455077992d1ce9c3a7d5422/LICENSE",
       "path": "third-party/licenses/aws-sdk-LICENSE.txt",
       "sha256": "edea91454b811f127fbdea3d86f378f6719bd372ed440abf82b232f6fca06c3d"
     },
@@ -97,9 +97,9 @@
     {
       "id": "standardwebhooks",
       "name": "standardwebhooks",
-      "version": "1.1.1",
+      "version": "1.3.0",
       "license": "MIT",
-      "source": "https://raw.githubusercontent.com/standard-webhooks/standard-webhooks/b4d2c14fc5b4ccff3ff271e3b087dff812254c59/libraries/LICENSE",
+      "source": "https://raw.githubusercontent.com/standard-webhooks/standard-webhooks/daee8284cfe9d4e435ec16e3e68a8f30084d6aaf/libraries/LICENSE",
       "path": "third-party/licenses/standardwebhooks-LICENSE.txt",
       "sha256": "5ec8c7b26b64d881a6706617bed25c049f97f2f35de034c756de8546fd6dbe27"
     },
@@ -679,14 +679,14 @@
       "version": "b36e0829c6d0140e93cfef2ca599b1b07d4a7797",
       "source": "https://github.com/obra/superpowers/tree/b36e0829c6d0140e93cfef2ca599b1b07d4a7797",
       "path": "skills/brainstorming/SKILL.md",
-      "sha256": "d445ee40a62a970b831c47e2298a5cbf30b19735f461b285e7ddd0783c123118"
+      "sha256": "034928fa5149e897ecc1ade06ae3e4fad1dc49f9fb3299dd1ba8b04c1de89fed"
     },
     {
       "name": "Superpowers development skill: brainstorming",
       "version": "b36e0829c6d0140e93cfef2ca599b1b07d4a7797",
       "source": "https://github.com/obra/superpowers/tree/b36e0829c6d0140e93cfef2ca599b1b07d4a7797",
       "path": "skills/brainstorming/SODUWORK.md",
-      "sha256": "2405d711439d42b67d4ea0a41877c5df4578747f002b35f8755a24385b60ee6a"
+      "sha256": "4d8556e3cd0e4bfb1157c0061892eb699c32e093d51da8954cdb335183cac72e"
     },
     {
       "name": "Superpowers development skill: brainstorming",
@@ -1141,14 +1141,14 @@
       "version": "b36e0829c6d0140e93cfef2ca599b1b07d4a7797",
       "source": "https://github.com/obra/superpowers/tree/b36e0829c6d0140e93cfef2ca599b1b07d4a7797",
       "path": "skills/using-superpowers/SKILL.md",
-      "sha256": "2225c3ad17064f422107d6d5769902c922a1b523cc2f160c437a58bd372ea08e"
+      "sha256": "78bdfcca2ab11ab7216f25f89d3d3e4dad673ca5203b7efa52f309bb077a4df5"
     },
     {
       "name": "Superpowers development skill: using-superpowers",
       "version": "b36e0829c6d0140e93cfef2ca599b1b07d4a7797",
       "source": "https://github.com/obra/superpowers/tree/b36e0829c6d0140e93cfef2ca599b1b07d4a7797",
       "path": "skills/using-superpowers/SODUWORK.md",
-      "sha256": "0e7b4927f044baa1a08ae6dbf31816f0f1d91a998403637456023b7026b2102e"
+      "sha256": "4d30a35e228ff507944c95b7cbdfed0ae182abd622f3688a913fabfb3eda8be2"
     },
     {
       "name": "Superpowers development skill: using-superpowers",
@@ -1423,7 +1423,7 @@
   "runtimeNoticeOverrides": [
     {
       "name": "@earendil-works/pi-*",
-      "version": "1.4.0",
+      "version": "1.7.0",
       "notice": "pi"
     },
     {
@@ -1438,22 +1438,22 @@
     },
     {
       "name": "@aws-sdk/credential-provider-http",
-      "version": "3.972.78",
+      "version": "3.972.89",
       "notice": "aws-sdk"
     },
     {
       "name": "@aws-sdk/credential-provider-login",
-      "version": "3.972.83",
+      "version": "3.972.94",
       "notice": "aws-sdk"
     },
     {
       "name": "@aws-sdk/nested-clients",
-      "version": "3.997.50",
+      "version": "3.998.5",
       "notice": "aws-sdk"
     },
     {
       "name": "standardwebhooks",
-      "version": "1.1.1",
+      "version": "1.3.0",
       "notice": "standardwebhooks"
     },
     {
@@ -1595,6 +1595,282 @@
           "license": "Zlib",
           "path": "third-party/licenses/pako-1.0.11-Zlib-NOTICE.txt",
           "sha256": "170d7d544d380b38d5f76ab5eda29475b44ef537f4564163d6d9bece85c51c13"
+        }
+      ]
+    },
+    {
+      "lock": "hub-frontend/package-lock.json",
+      "package": "node_modules/lightningcss",
+      "version": "1.33.0",
+      "declaredLicense": "MPL-2.0",
+      "resolved": "https://registry.npmjs.org/lightningcss/-/lightningcss-1.33.0.tgz",
+      "integrity": "sha512-WkUDrojuJs0xkgGf2udWxa3yGBRxPtxUkB79i6aCZLRgc7PM8fZe9TosfPDcvEpQZbuFASnHYmRLBLUbmLOIIA==",
+      "licenses": [
+        "MPL-2.0"
+      ],
+      "reviewBasis": "The locked npm archive declares MPL-2.0 and contains the retained upstream LICENSE. Build-stage use and redistribution obligations are documented in third-party/README.md.",
+      "metadata": {
+        "path": "third-party/licenses/lightningcss-1.33.0-package.json",
+        "sha256": "b26fa1b188f90ec672206326e9a1de793f0403a263be9c3797c2e2d56aa48b3c"
+      },
+      "notices": [
+        {
+          "license": "MPL-2.0",
+          "path": "third-party/licenses/lightningcss-1.33.0-LICENSE.txt",
+          "sha256": "5eba353fe5076ac3432177f8ab1cf75e3afcd0584251e37c3bfead5f447d040e"
+        }
+      ]
+    },
+    {
+      "lock": "hub-frontend/package-lock.json",
+      "package": "node_modules/lightningcss-android-arm64",
+      "version": "1.33.0",
+      "declaredLicense": "MPL-2.0",
+      "resolved": "https://registry.npmjs.org/lightningcss-android-arm64/-/lightningcss-android-arm64-1.33.0.tgz",
+      "integrity": "sha512-gEpRTalKdosp4Bb8qWtc2iOgE5SeIHlpS1up9bFq2wAyYhl1UdTObYiHe98zEM9SQvSoqQZ1IQD0JNpg3Ml5pg==",
+      "licenses": [
+        "MPL-2.0"
+      ],
+      "reviewBasis": "The locked npm archive declares MPL-2.0 and contains the retained upstream LICENSE. Build-stage use and redistribution obligations are documented in third-party/README.md.",
+      "metadata": {
+        "path": "third-party/licenses/lightningcss-android-arm64-1.33.0-package.json",
+        "sha256": "3a45f484abb1f56be80a12d2ea7c180df5a2b9ea98fc5407a98350d348bf6806"
+      },
+      "notices": [
+        {
+          "license": "MPL-2.0",
+          "path": "third-party/licenses/lightningcss-1.33.0-LICENSE.txt",
+          "sha256": "5eba353fe5076ac3432177f8ab1cf75e3afcd0584251e37c3bfead5f447d040e"
+        }
+      ]
+    },
+    {
+      "lock": "hub-frontend/package-lock.json",
+      "package": "node_modules/lightningcss-darwin-arm64",
+      "version": "1.33.0",
+      "declaredLicense": "MPL-2.0",
+      "resolved": "https://registry.npmjs.org/lightningcss-darwin-arm64/-/lightningcss-darwin-arm64-1.33.0.tgz",
+      "integrity": "sha512-Sciaz8eenNTKn9b3t7+xr0ipTp9YxKQY4npwQ3mrRuL0BAVHBLyZxofhaKBAVtzmtRZ/zTyo0/to4B1uWG/Djg==",
+      "licenses": [
+        "MPL-2.0"
+      ],
+      "reviewBasis": "The locked npm archive declares MPL-2.0 and contains the retained upstream LICENSE. Build-stage use and redistribution obligations are documented in third-party/README.md.",
+      "metadata": {
+        "path": "third-party/licenses/lightningcss-darwin-arm64-1.33.0-package.json",
+        "sha256": "1f50679ba283d8cc6c883b516a6b4689bb017d67a4dc35bf64af2f31ea6bbb7d"
+      },
+      "notices": [
+        {
+          "license": "MPL-2.0",
+          "path": "third-party/licenses/lightningcss-1.33.0-LICENSE.txt",
+          "sha256": "5eba353fe5076ac3432177f8ab1cf75e3afcd0584251e37c3bfead5f447d040e"
+        }
+      ]
+    },
+    {
+      "lock": "hub-frontend/package-lock.json",
+      "package": "node_modules/lightningcss-darwin-x64",
+      "version": "1.33.0",
+      "declaredLicense": "MPL-2.0",
+      "resolved": "https://registry.npmjs.org/lightningcss-darwin-x64/-/lightningcss-darwin-x64-1.33.0.tgz",
+      "integrity": "sha512-Z5UPAxzrjlWNNyGy6i65cJzzvgJ5D3T6wMvs+gWpY9d7qRhANrxqAp6LhxIgZhWEw18RfJTGcRxjuLIBr+m8XQ==",
+      "licenses": [
+        "MPL-2.0"
+      ],
+      "reviewBasis": "The locked npm archive declares MPL-2.0 and contains the retained upstream LICENSE. Build-stage use and redistribution obligations are documented in third-party/README.md.",
+      "metadata": {
+        "path": "third-party/licenses/lightningcss-darwin-x64-1.33.0-package.json",
+        "sha256": "4d09df551754494eb38c4363593e8897e6c8e2298d4f0ea3649b4ddf09cf816b"
+      },
+      "notices": [
+        {
+          "license": "MPL-2.0",
+          "path": "third-party/licenses/lightningcss-1.33.0-LICENSE.txt",
+          "sha256": "5eba353fe5076ac3432177f8ab1cf75e3afcd0584251e37c3bfead5f447d040e"
+        }
+      ]
+    },
+    {
+      "lock": "hub-frontend/package-lock.json",
+      "package": "node_modules/lightningcss-freebsd-x64",
+      "version": "1.33.0",
+      "declaredLicense": "MPL-2.0",
+      "resolved": "https://registry.npmjs.org/lightningcss-freebsd-x64/-/lightningcss-freebsd-x64-1.33.0.tgz",
+      "integrity": "sha512-QQM/Ti/hQajJwCY+RiWuCZ9sdtI/XQk7nDK5vC8kkdwixezOlDgvDx7+RT+QjK6FcFT4MpsuoBnHIo/O3StRRg==",
+      "licenses": [
+        "MPL-2.0"
+      ],
+      "reviewBasis": "The locked npm archive declares MPL-2.0 and contains the retained upstream LICENSE. Build-stage use and redistribution obligations are documented in third-party/README.md.",
+      "metadata": {
+        "path": "third-party/licenses/lightningcss-freebsd-x64-1.33.0-package.json",
+        "sha256": "da6e39e808798636b781aa2a179104c50a5d79f54ece8b47af4a156cca5b2dec"
+      },
+      "notices": [
+        {
+          "license": "MPL-2.0",
+          "path": "third-party/licenses/lightningcss-1.33.0-LICENSE.txt",
+          "sha256": "5eba353fe5076ac3432177f8ab1cf75e3afcd0584251e37c3bfead5f447d040e"
+        }
+      ]
+    },
+    {
+      "lock": "hub-frontend/package-lock.json",
+      "package": "node_modules/lightningcss-linux-arm-gnueabihf",
+      "version": "1.33.0",
+      "declaredLicense": "MPL-2.0",
+      "resolved": "https://registry.npmjs.org/lightningcss-linux-arm-gnueabihf/-/lightningcss-linux-arm-gnueabihf-1.33.0.tgz",
+      "integrity": "sha512-N7FVBe6iS24MlM6R/4RBTxGhQheZGs7tiQ9U32UtF75NzP5Q7xWPRqLBCKxlRQRk3rY1jCIPLzx7WzOhuUIRLQ==",
+      "licenses": [
+        "MPL-2.0"
+      ],
+      "reviewBasis": "The locked npm archive declares MPL-2.0 and contains the retained upstream LICENSE. Build-stage use and redistribution obligations are documented in third-party/README.md.",
+      "metadata": {
+        "path": "third-party/licenses/lightningcss-linux-arm-gnueabihf-1.33.0-package.json",
+        "sha256": "23aeb78a482372a433be4b676a9f9f757045c2dbbbdf505b6dbf0f7972404527"
+      },
+      "notices": [
+        {
+          "license": "MPL-2.0",
+          "path": "third-party/licenses/lightningcss-1.33.0-LICENSE.txt",
+          "sha256": "5eba353fe5076ac3432177f8ab1cf75e3afcd0584251e37c3bfead5f447d040e"
+        }
+      ]
+    },
+    {
+      "lock": "hub-frontend/package-lock.json",
+      "package": "node_modules/lightningcss-linux-arm64-gnu",
+      "version": "1.33.0",
+      "declaredLicense": "MPL-2.0",
+      "resolved": "https://registry.npmjs.org/lightningcss-linux-arm64-gnu/-/lightningcss-linux-arm64-gnu-1.33.0.tgz",
+      "integrity": "sha512-j2v/itmy4HlNxlc6voKXYgBqNi0Ng2LShg4z7GufpEgs05P+2suBVyi9I6YHq5uoVFx9ETin3eCEhLVyXGQnKg==",
+      "licenses": [
+        "MPL-2.0"
+      ],
+      "reviewBasis": "The locked npm archive declares MPL-2.0 and contains the retained upstream LICENSE. Build-stage use and redistribution obligations are documented in third-party/README.md.",
+      "metadata": {
+        "path": "third-party/licenses/lightningcss-linux-arm64-gnu-1.33.0-package.json",
+        "sha256": "b1d0e85aeed20593a71feee73a4833af9366c975f502acbde3523f0381a4a227"
+      },
+      "notices": [
+        {
+          "license": "MPL-2.0",
+          "path": "third-party/licenses/lightningcss-1.33.0-LICENSE.txt",
+          "sha256": "5eba353fe5076ac3432177f8ab1cf75e3afcd0584251e37c3bfead5f447d040e"
+        }
+      ]
+    },
+    {
+      "lock": "hub-frontend/package-lock.json",
+      "package": "node_modules/lightningcss-linux-arm64-musl",
+      "version": "1.33.0",
+      "declaredLicense": "MPL-2.0",
+      "resolved": "https://registry.npmjs.org/lightningcss-linux-arm64-musl/-/lightningcss-linux-arm64-musl-1.33.0.tgz",
+      "integrity": "sha512-yiO5ROMuYQgXbC60yjZU5CYSFZGKXL0HFATXt9mHJn1+zW55oCtMI9NfcVhYLMFDL7gV7oBPon/EmMMGg2OvtQ==",
+      "licenses": [
+        "MPL-2.0"
+      ],
+      "reviewBasis": "The locked npm archive declares MPL-2.0 and contains the retained upstream LICENSE. Build-stage use and redistribution obligations are documented in third-party/README.md.",
+      "metadata": {
+        "path": "third-party/licenses/lightningcss-linux-arm64-musl-1.33.0-package.json",
+        "sha256": "4663dfa9fc9f33c34770e723d57d8c1d219b833862ab194ef672fd046c67f140"
+      },
+      "notices": [
+        {
+          "license": "MPL-2.0",
+          "path": "third-party/licenses/lightningcss-1.33.0-LICENSE.txt",
+          "sha256": "5eba353fe5076ac3432177f8ab1cf75e3afcd0584251e37c3bfead5f447d040e"
+        }
+      ]
+    },
+    {
+      "lock": "hub-frontend/package-lock.json",
+      "package": "node_modules/lightningcss-linux-x64-gnu",
+      "version": "1.33.0",
+      "declaredLicense": "MPL-2.0",
+      "resolved": "https://registry.npmjs.org/lightningcss-linux-x64-gnu/-/lightningcss-linux-x64-gnu-1.33.0.tgz",
+      "integrity": "sha512-ar+Ju7LmcN0Jo4FpL4hpFybwNG9/3A/Br5KW2n2jyODg3MEZXaDYADdemoNS+BDNfMgKvylJLj4S5tyRActuAg==",
+      "licenses": [
+        "MPL-2.0"
+      ],
+      "reviewBasis": "The locked npm archive declares MPL-2.0 and contains the retained upstream LICENSE. Build-stage use and redistribution obligations are documented in third-party/README.md.",
+      "metadata": {
+        "path": "third-party/licenses/lightningcss-linux-x64-gnu-1.33.0-package.json",
+        "sha256": "ffa202abaa05da41d1fa809dbc3eda56f76953c8cf0e954c96b4b73de08fb915"
+      },
+      "notices": [
+        {
+          "license": "MPL-2.0",
+          "path": "third-party/licenses/lightningcss-1.33.0-LICENSE.txt",
+          "sha256": "5eba353fe5076ac3432177f8ab1cf75e3afcd0584251e37c3bfead5f447d040e"
+        }
+      ]
+    },
+    {
+      "lock": "hub-frontend/package-lock.json",
+      "package": "node_modules/lightningcss-linux-x64-musl",
+      "version": "1.33.0",
+      "declaredLicense": "MPL-2.0",
+      "resolved": "https://registry.npmjs.org/lightningcss-linux-x64-musl/-/lightningcss-linux-x64-musl-1.33.0.tgz",
+      "integrity": "sha512-RYiYbkokw0trfKqqzfF55lginwEPrD3OJDfTuJzFs1MK6iFnDenaz1fqLLtX4ITG3OktJQXOeTaw1awrBAlZPw==",
+      "licenses": [
+        "MPL-2.0"
+      ],
+      "reviewBasis": "The locked npm archive declares MPL-2.0 and contains the retained upstream LICENSE. Build-stage use and redistribution obligations are documented in third-party/README.md.",
+      "metadata": {
+        "path": "third-party/licenses/lightningcss-linux-x64-musl-1.33.0-package.json",
+        "sha256": "e37324a042d39eba6b152457dfbb4c7398286463767930309afe8734a1e54e7c"
+      },
+      "notices": [
+        {
+          "license": "MPL-2.0",
+          "path": "third-party/licenses/lightningcss-1.33.0-LICENSE.txt",
+          "sha256": "5eba353fe5076ac3432177f8ab1cf75e3afcd0584251e37c3bfead5f447d040e"
+        }
+      ]
+    },
+    {
+      "lock": "hub-frontend/package-lock.json",
+      "package": "node_modules/lightningcss-win32-arm64-msvc",
+      "version": "1.33.0",
+      "declaredLicense": "MPL-2.0",
+      "resolved": "https://registry.npmjs.org/lightningcss-win32-arm64-msvc/-/lightningcss-win32-arm64-msvc-1.33.0.tgz",
+      "integrity": "sha512-1K+MPfLSFVpphzpdbfkhlWk6wBrTObBzS2T6db10PNOZgR9GoVsAWzwNyuhUYYbTp23j+4RrncfujZ4uAzXvwA==",
+      "licenses": [
+        "MPL-2.0"
+      ],
+      "reviewBasis": "The locked npm archive declares MPL-2.0 and contains the retained upstream LICENSE. Build-stage use and redistribution obligations are documented in third-party/README.md.",
+      "metadata": {
+        "path": "third-party/licenses/lightningcss-win32-arm64-msvc-1.33.0-package.json",
+        "sha256": "23fdfbb51d6db8ae7058961ced61acc1fc1ffe856fa22f8a1b55c87ce87ad9ba"
+      },
+      "notices": [
+        {
+          "license": "MPL-2.0",
+          "path": "third-party/licenses/lightningcss-1.33.0-LICENSE.txt",
+          "sha256": "5eba353fe5076ac3432177f8ab1cf75e3afcd0584251e37c3bfead5f447d040e"
+        }
+      ]
+    },
+    {
+      "lock": "hub-frontend/package-lock.json",
+      "package": "node_modules/lightningcss-win32-x64-msvc",
+      "version": "1.33.0",
+      "declaredLicense": "MPL-2.0",
+      "resolved": "https://registry.npmjs.org/lightningcss-win32-x64-msvc/-/lightningcss-win32-x64-msvc-1.33.0.tgz",
+      "integrity": "sha512-OlEICDx/Xl0FqSp4bry8zFnCvGpig3Gl4gCquvYwHuqJKEC1+n9NgDniFvqHGmMv1ZkqDJrDqKKSykTDX+ehuA==",
+      "licenses": [
+        "MPL-2.0"
+      ],
+      "reviewBasis": "The locked npm archive declares MPL-2.0 and contains the retained upstream LICENSE. Build-stage use and redistribution obligations are documented in third-party/README.md.",
+      "metadata": {
+        "path": "third-party/licenses/lightningcss-win32-x64-msvc-1.33.0-package.json",
+        "sha256": "b5ebddf44be90f0f82899482f512de5c2937fee0892dd001041cd17b35bc7699"
+      },
+      "notices": [
+        {
+          "license": "MPL-2.0",
+          "path": "third-party/licenses/lightningcss-1.33.0-LICENSE.txt",
+          "sha256": "5eba353fe5076ac3432177f8ab1cf75e3afcd0584251e37c3bfead5f447d040e"
         }
       ]
     }

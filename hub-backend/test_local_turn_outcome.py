@@ -50,6 +50,274 @@ class TurnOutcomeTests(unittest.TestCase):
             local_stream._finish(self.ref, 0, terminal, "")
         return resume
 
+    def test_kimi_deadline_stop_preserves_real_tool_error_and_queued_input_without_recovery(self):
+        from app.services import local_task_goal
+        self.run.update(cli='kimi', round=3, admissionKey='comment:deadline-fixture', queue=['Keep queued input'])
+        local_task_goal.initialize(self.run, {'schemaVersion': 1, 'objective': 'Synthetic goal'})
+        terminal = {}
+        local_stream._on_line(self.ref, json.dumps({'type': 'tool_execution_end', 'toolCallId': 'bash-1',
+            'toolName': 'Bash', 'isError': True, 'result': 'Stopped at cleanup deadline'}), terminal)
+        prior_successes = self.run['goalState']['successes']
+        local_stream._on_line(self.ref, json.dumps(local_turn_outcome._DEADLINE_STOP_EVENT), terminal)
+        self.assertEqual(self.run['lines'][-1]['kind'], 'sys')
+        self.assertFalse(self.run['lines'][-1].get('callId'))
+        self.assertEqual(self.run['goalState']['successes'], prior_successes)
+        with patch.object(local_stream, '_resume') as resume, \
+                patch.object(local_stream, '_finish_task_goal') as goal_finish, \
+                patch('app.services.local_ctx._recover_overflow') as recover:
+            local_stream._finish(self.ref, 2, terminal, '')
+        resume.assert_not_called()
+        goal_finish.assert_not_called()
+        recover.assert_not_called()
+        self.assertEqual(self.run['state'], 'stopped')
+        self.assertEqual(self.run['failureKind'], local_turn_outcome.TOOL_CLEANUP_DEADLINE)
+        self.assertEqual(self.run['error'], local_turn_outcome.TOOL_CLEANUP_DEADLINE_MESSAGE)
+        self.assertEqual(self.run['goalState']['status'], 'paused')
+        self.assertEqual(self.run['queue'], ['Keep queued input'])
+        tool = next(row for row in self.run['lines'] if row.get('callId') == 'bash-1')
+        self.assertIs(tool['isError'], True)
+        page = ai_local.session_sync({}, self.ref)
+        self.assertEqual(page['status'], 'stopped')
+        self.assertEqual(page['failureKind'], local_turn_outcome.TOOL_CLEANUP_DEADLINE)
+
+    def test_kimi_deadline_marker_cannot_override_real_failures_or_other_runtimes(self):
+        error = {'error': {'name': 'AcpBridgeError', 'message': 'PRIVATE_REAL_MODEL_FAILURE'}}
+        marker = local_turn_outcome._DEADLINE_STOP_EVENT
+        for events, code, hard_error in [([marker, error], 2, ''), ([error, marker], 2, ''),
+                                         ([marker], 9, ''), ([marker], 2, 'Actual host cleanup failure')]:
+            with self.subTest(events=events, code=code, hard_error=hard_error):
+                self.run.update(state='running', cli='kimi', error='', failureKind='', terminal={})
+                terminal = {}
+                for event in events:
+                    local_stream._on_line(self.ref, json.dumps(event), terminal)
+                with patch.object(local_stream, '_resume') as resume:
+                    local_stream._finish(self.ref, code, terminal, hard_error)
+                resume.assert_not_called()
+                self.assertEqual(self.run['state'], 'failed')
+                self.assertNotEqual(self.run.get('failureKind'), local_turn_outcome.TOOL_CLEANUP_DEADLINE)
+        for cli in ('pi', 'dsh', 'qwen', 'opencode'):
+            with self.subTest(cli=cli):
+                self.run.update(cli=cli, state='running', error='', failureKind='')
+                terminal = {}
+                local_stream._on_line(self.ref, json.dumps(marker), terminal)
+                self.assertFalse(local_turn_outcome.current_deadline_stop(self.run, terminal))
+
+    def test_kimi_deadline_stop_keeps_explicit_user_stop_and_new_round_errors_distinct(self):
+        self.run.update(cli='kimi', round=1, admissionKey='comment:first')
+        terminal = {}
+        local_stream._on_line(self.ref, json.dumps(local_turn_outcome._DEADLINE_STOP_EVENT), terminal)
+        self.run['stopping'] = True
+        local_stream._finish(self.ref, 2, terminal, '')
+        self.assertEqual(self.run['state'], 'stopped')
+        self.assertNotEqual(self.run.get('failureKind'), local_turn_outcome.TOOL_CLEANUP_DEADLINE)
+        self.assertIn('叫停', self.run['error'])
+        self.run.update(state='running', stopping=False, round=2, admissionKey='comment:second',
+                        failureKind=local_turn_outcome.TOOL_CLEANUP_DEADLINE, proc='new-round-process')
+        with patch.object(local_stream, '_resume') as resume:
+            local_stream._finish(self.ref, 2, terminal, '')
+        resume.assert_not_called()
+        self.assertEqual(self.run['state'], 'running', 'A stale finish cannot settle the new round')
+        self.assertEqual(self.run['proc'], 'new-round-process')
+        self.run.update(state='running', failureKind=local_turn_outcome.TOOL_CLEANUP_DEADLINE)
+        local_stream._on_line(self.ref, json.dumps({'error': {'name': 'AcpBridgeError',
+            'message': 'Actual failure in a new round'}}), {})
+        self.assertNotIn('failureKind', self.run)
+
+    def test_kimi_deadline_stop_checks_and_commits_before_another_control_can_acquire_the_lock(self):
+        self.run.update(cli='kimi')
+        terminal = {}
+        local_stream._on_line(self.ref, json.dumps(local_turn_outcome._DEADLINE_STOP_EVENT), terminal)
+        original = local_turn_outcome.current_deadline_stop
+        requested, acquired = threading.Event(), threading.Event()
+        observations, classification, workers = [], [], []
+
+        def user_stop():
+            requested.set()
+            with local_stream._LOCK:
+                observations.append(self.run['state'])
+                if self.run['state'] == 'running':
+                    self.run.update(stopping=True, error='Explicit concurrent user stop')
+                acquired.set()
+
+        def check_current(run, term):
+            if not workers:
+                worker = threading.Thread(target=user_stop)
+                workers.append(worker)
+                worker.start()
+                self.assertTrue(requested.wait(1))
+                classification.append(acquired.wait(0.05))
+            return original(run, term)
+
+        with patch.object(local_turn_outcome, 'current_deadline_stop', side_effect=check_current):
+            local_stream._finish(self.ref, 2, terminal, '')
+        for worker in workers:
+            worker.join(timeout=1)
+            self.assertFalse(worker.is_alive())
+        self.assertEqual(classification, [False], 'Control must not run between classification and commit')
+        self.assertEqual(observations, ['stopped'])
+        self.assertEqual(self.run['failureKind'], local_turn_outcome.TOOL_CLEANUP_DEADLINE)
+
+    def test_kimi_deadline_finish_preserves_controls_new_round_replacement_and_existing_terminal(self):
+        from app.services import access_transition
+        self.run.update(cli='kimi', round=1, admissionKey='comment:original')
+        terminal = {}
+        local_stream._on_line(self.ref, json.dumps(local_turn_outcome._DEADLINE_STOP_EVENT), terminal)
+        baseline = dict(self.run)
+        for change in ('user-stop', 'policy', 'new-round', 'replacement', 'already-terminal'):
+            with self.subTest(change=change):
+                self.run.clear()
+                self.run.update(baseline)
+                _RUNS[self.ref] = self.run
+                replacement = {**self.run, 'proc': 'replacement-process', 'cfg': {'token': 'synthetic-next-config'}}
+
+                def concurrent_control(*_):
+                    with local_stream._LOCK:
+                        if change == 'user-stop':
+                            self.run.update(stopping=True, error='Explicit user stop')
+                        elif change == 'policy':
+                            self.run['executionPolicyViolation'] = {'reason': 'Actual policy failure'}
+                        elif change == 'new-round':
+                            self.run.update(round=2, admissionKey='comment:next', proc='new-process',
+                                            cfg={'token': 'synthetic-next-config'})
+                        elif change == 'replacement':
+                            _RUNS[self.ref] = replacement
+                        else:
+                            self.run.update(state='failed', error='Actual earlier terminal failure')
+                    return False
+
+                with patch.object(access_transition, 'finish', side_effect=concurrent_control), \
+                        patch.object(local_stream, '_resume') as resume:
+                    local_stream._finish(self.ref, 2, dict(terminal), '')
+                resume.assert_not_called()
+                current = _RUNS[self.ref]
+                if change == 'user-stop':
+                    self.assertEqual(current['state'], 'stopped')
+                    self.assertNotEqual(current.get('failureKind'), local_turn_outcome.TOOL_CLEANUP_DEADLINE)
+                    self.assertIn('叫停', current['error'])
+                elif change == 'policy':
+                    self.assertEqual(current['state'], 'failed')
+                    self.assertNotEqual(current.get('failureKind'), local_turn_outcome.TOOL_CLEANUP_DEADLINE)
+                elif change in ('new-round', 'replacement'):
+                    self.assertEqual(current['state'], 'running')
+                    self.assertEqual(current['cfg'], {'token': 'synthetic-next-config'})
+                    self.assertIn(current['proc'], ('new-process', 'replacement-process'))
+                else:
+                    self.assertEqual(current['state'], 'failed')
+                    self.assertEqual(current['error'], 'Actual earlier terminal failure')
+        _RUNS[self.ref] = self.run
+
+    def test_kimi_deadline_scrubs_only_its_own_config_before_the_next_turn_can_start(self):
+        self.run.update(cli='kimi', cfg={'token': 'synthetic-old-config'})
+        terminal = {}
+        local_stream._on_line(self.ref, json.dumps(local_turn_outcome._DEADLINE_STOP_EVENT), terminal)
+        requested, authorized = threading.Event(), threading.Event()
+        workers, early = [], []
+        original = local_stream._scrub_runtime_config
+
+        def next_turn():
+            requested.set()
+            with local_stream._LOCK:
+                self.run.update(state='running', round=2, cfg={'token': 'synthetic-new-config'})
+                authorized.set()
+
+        def scrub(ref):
+            worker = threading.Thread(target=next_turn)
+            workers.append(worker)
+            worker.start()
+            self.assertTrue(requested.wait(1))
+            early.append(authorized.wait(0.05))
+            original(ref)
+
+        with patch.object(local_stream, '_scrub_runtime_config', side_effect=scrub):
+            local_stream._finish(self.ref, 2, terminal, '')
+        for worker in workers:
+            worker.join(timeout=1)
+            self.assertFalse(worker.is_alive())
+        self.assertEqual(early, [False])
+        self.assertEqual(self.run['cfg'], {'token': 'synthetic-new-config'})
+
+    def test_kimi_deadline_scope_guard_and_access_finish_cannot_modify_a_new_permission_transition(self):
+        from app.services import access_transition
+        self.run.update(cli='kimi', round=1, admissionKey='comment:old-worker')
+        terminal = {}
+        local_stream._on_line(self.ref, json.dumps(local_turn_outcome._DEADLINE_STOP_EVENT), terminal)
+        next_run = {**self.run, 'round': 2, 'admissionKey': 'comment:new-worker',
+                    'state': 'running', 'proc': 'new-process', 'cfg': {'token': 'synthetic-new-config'},
+                    '_accessTransition': {'id': 'new-change', 'phase': 'waiting'}}
+        requested, replaced = threading.Event(), threading.Event()
+        workers, early = [], []
+        original = access_transition.finish
+
+        def next_turn():
+            requested.set()
+            with local_stream._LOCK:
+                _RUNS[self.ref] = next_run
+                replaced.set()
+
+        def finish_access(*args):
+            worker = threading.Thread(target=next_turn)
+            workers.append(worker)
+            worker.start()
+            self.assertTrue(requested.wait(1))
+            early.append(replaced.wait(0.05))
+            return original(*args)
+
+        with patch.object(access_transition, 'finish', side_effect=finish_access), \
+                patch.object(local_stream, '_resume') as resume:
+            local_stream._finish(self.ref, 2, terminal, '')
+        for worker in workers:
+            worker.join(timeout=1)
+            self.assertFalse(worker.is_alive())
+        resume.assert_not_called()
+        self.assertEqual(early, [False])
+        self.assertIs(_RUNS[self.ref], next_run)
+        self.assertEqual(next_run['_accessTransition'], {'id': 'new-change', 'phase': 'waiting'})
+        self.assertEqual(next_run['state'], 'running')
+        self.assertEqual(next_run['proc'], 'new-process')
+        self.assertEqual(next_run['cfg'], {'token': 'synthetic-new-config'})
+
+    def test_kimi_deadline_stop_distinguishes_a_concurrent_goal_pause_from_an_old_disabled_goal(self):
+        from app.services import local_task_goal
+        self.run.update(cli='kimi')
+        local_task_goal.initialize(self.run, {'schemaVersion': 1, 'objective': 'Synthetic goal'})
+        for action, owned in [('pause', True), ('disable', False)]:
+            with self.subTest(action=action, owned=owned):
+                self.run.update(state='running', stopping=False, goalTurnOwned=owned)
+                local_task_goal.control(self.run, action)
+                expected = self.run['goalState']['reason']
+                terminal = {}
+                local_stream._on_line(self.ref, json.dumps(local_turn_outcome._DEADLINE_STOP_EVENT), terminal)
+                local_stream._finish(self.ref, 2, terminal, '')
+                self.assertEqual(self.run['state'], 'stopped')
+                if owned:
+                    self.assertNotEqual(self.run.get('failureKind'), local_turn_outcome.TOOL_CLEANUP_DEADLINE)
+                    self.assertEqual(self.run['error'], expected)
+                else:
+                    self.assertEqual(self.run['failureKind'], local_turn_outcome.TOOL_CLEANUP_DEADLINE)
+                    self.assertEqual(self.run['goalState']['status'], 'disabled')
+
+    def test_codex_account_model_rejection_requires_a_new_selection_and_never_replays(self):
+        from app.services import codex_acp_outcome
+        self.run.update(cli="codex", cliSid="retained-session", timedOut="late watchdog")
+        terminal = {"overflow": True, "outputTruncated": True}
+        error = {"type": "invalid_request_error", "code": "model_not_found",
+                 "message": "The 'desktop-model' model is not supported when using Codex with a ChatGPT account."}
+        event = {"error": {"name": "AcpBridgeError", "message": "400 " + json.dumps({"error": error})}}
+        local_stream._on_line(self.ref, json.dumps(event), terminal)
+        with patch("app.services.local_ctx._recover_overflow") as recover, patch.object(local_stream, "_resume") as resume:
+            local_stream._finish(self.ref, 2, terminal, "")
+        recover.assert_not_called()
+        resume.assert_not_called()
+        self.assertEqual(self.run["state"], "failed")
+        self.assertEqual(self.run["failureKind"], "native_model_unavailable")
+        self.assertEqual(self.run["error"], codex_acp_outcome.ACCOUNT_MODEL_UNAVAILABLE)
+        self.assertEqual(self.run["cliSid"], "retained-session")
+        self.assertFalse(codex_acp_outcome.account_model_rejected("codex-harness", event))
+        self.assertFalse(codex_acp_outcome.account_model_rejected("codex", {"type": "error", "message": error["message"]}))
+        self.assertFalse(codex_acp_outcome.account_model_rejected("codex", {"error": {"name": "AcpBridgeError",
+                         "message": "authentication required"}}))
+        self.assertTrue(codex_acp_outcome.account_model_rejected("codex", {"type": "turn.failed", "error": error}))
+
     def test_zero_exit_truncation_resumes_same_node_without_false_done(self):
         terminal = self.event("length")
         self.assertTrue(terminal["outputTruncated"])
@@ -95,6 +363,97 @@ class TurnOutcomeTests(unittest.TestCase):
         self.assertEqual(page["status"], "failed")
         self.assertIn("HTTP 404", page["error"])
         self.assertIn("切换可用模型", page["error"])
+
+    def test_device_transfer_receipt_requires_a_settled_terminal_run(self):
+        self.run["eventDestination"] = "local"
+        for state in ("done", "failed", "stopped", "interrupted"):
+            with self.subTest(state=state):
+                self.run.update(state=state, proc=None, stopping=False)
+                self.assertEqual(ai_local.session_sync({}, self.ref)["deviceTransfer"],
+                                 {"schemaVersion": 1, "quiescent": True})
+        for state in ("running", "queued", "dispatching", "recovering", "unknown", None):
+            with self.subTest(state=state):
+                self.run["state"] = state
+                self.assertFalse(ai_local.session_sync({}, self.ref)["deviceTransfer"]["quiescent"])
+
+    def test_device_transfer_stopped_does_not_bypass_cleanup_queue_or_approval(self):
+        self.run.update(state="stopped", eventDestination="local")
+        for field, value in (("stopping", True), ("detached", True), ("proc", object()),
+                             ("_launchPending", {"cancelled": True}), ("_hostCleanup", object()),
+                             ("queue", ["retained follow-up"]), ("goalUserPending", "retained goal input"),
+                             ("contextCompacting", True), ("_accessTransition", {"phase": "preparing"}),
+                             ("pendingPermissions", [{"id": "approval"}]), ("permissionWaiting", True)):
+            with self.subTest(field=field):
+                self.run[field] = value
+                receipt = ai_local.session_sync({}, self.ref)["deviceTransfer"]
+                self.assertEqual(receipt, {"schemaVersion": 1, "quiescent": False})
+                self.run.pop(field)
+                self.assertTrue(ai_local.session_sync({}, self.ref)["deviceTransfer"]["quiescent"])
+
+    def test_device_transfer_goal_must_be_complete_without_unsettled_tools(self):
+        self.run.update(state="done", eventDestination="local", goalContract={"objective": "Retain this goal"})
+        for state in (None, "active", "reviewing", "paused", "blocked", "failed", "unknown"):
+            with self.subTest(state=state):
+                self.run["goalState"] = {"status": state}
+                self.assertFalse(ai_local.session_sync({}, self.ref)["deviceTransfer"]["quiescent"])
+        for state in ("completed", "disabled"):
+            with self.subTest(state=state):
+                self.run["goalState"] = {"status": state, "pending": {}}
+                self.assertTrue(ai_local.session_sync({}, self.ref)["deviceTransfer"]["quiescent"])
+                self.run["goalState"]["pending"] = {"tool-call": {"tool": "write"}}
+                self.assertFalse(ai_local.session_sync({}, self.ref)["deviceTransfer"]["quiescent"])
+        self.run.pop("goalState")
+        self.assertFalse(ai_local.session_sync({}, self.ref)["deviceTransfer"]["quiescent"])
+
+    def test_device_transfer_archive_only_or_missing_run_never_claims_quiescence(self):
+        _RUNS.pop(self.ref)
+        os.makedirs(os.path.join(ai_local._STORE, self.ref), exist_ok=True)
+        with patch.object(ai_local, "_read_events", return_value=[{"seq": 1, "text": "retained"}]):
+            receipt = ai_local.session_sync({}, self.ref)
+            self.assertEqual(receipt["status"], "unknown")
+            self.assertEqual(receipt["deviceTransfer"], {"schemaVersion": 1, "quiescent": False})
+        with patch.object(ai_local, "_read_events", return_value=[]):
+            receipt = ai_local.session_sync({}, self.ref)
+            self.assertFalse(receipt["ok"])
+            self.assertFalse(receipt["deviceTransfer"]["quiescent"])
+
+    def test_strict_history_distinguishes_absent_archive_from_unreadable_partial_and_empty(self):
+        _RUNS.pop(self.ref)
+        cfg = {"historyRead": True}
+        folder = os.path.join(ai_local._STORE, self.ref)
+        os.makedirs(ai_local._STORE, exist_ok=True)
+        missing = ai_local.session_sync(cfg, self.ref)
+        self.assertEqual((missing.get("code"), missing.get("ref")), ("NATIVE_HISTORY_MISSING", self.ref))
+        self.assertFalse(os.path.exists(folder))
+        self.assertNotEqual(ai_local.session_sync(cfg, self.ref, since=1).get("code"), "NATIVE_HISTORY_MISSING")
+        os.mkdir(folder)
+        journal = os.path.join(folder, "events.jsonl")
+        for contents in ["", "invalid JSON\n", '{"seq":1,"kind":"user","text":"keep"}\ninvalid\n']:
+            with self.subTest(contents=contents):
+                with open(journal, "w", encoding="utf-8") as out:
+                    out.write(contents)
+                self.assertEqual(ai_local.session_sync(cfg, self.ref).get("code"), "NATIVE_HISTORY_UNAVAILABLE")
+        with patch.object(ai_local, "_read_events", side_effect=PermissionError):
+            self.assertEqual(ai_local.session_sync(cfg, self.ref).get("code"), "NATIVE_HISTORY_UNAVAILABLE")
+
+    def test_device_transfer_requires_trusted_local_or_proven_legacy_event_ownership(self):
+        from app.services.dispatch_identity import execution_ref
+        self.run.update(state="done", eventDestination="local")
+        self.assertTrue(ai_local.session_sync({}, self.ref)["deviceTransfer"]["quiescent"])
+        for destination in ("hub", "unknown", "", None, False):
+            with self.subTest(destination=destination):
+                self.run["eventDestination"] = destination
+                self.assertFalse(ai_local.session_sync({}, self.ref)["deviceTransfer"]["quiescent"])
+        self.run.pop("eventDestination")
+        self.assertFalse(ai_local.session_sync({}, self.ref)["deviceTransfer"]["quiescent"])
+        self.run["taskId"] = "chat-transfer-legacy"
+        legacy_ref = execution_ref("chat:" + self.run["taskId"] + ":" + self.run["cli"])
+        _RUNS[legacy_ref] = self.run
+        self.addCleanup(lambda: _RUNS.pop(legacy_ref, None))
+        self.assertTrue(ai_local.session_sync({}, legacy_ref)["deviceTransfer"]["quiescent"])
+        self.assertFalse(ai_local.session_sync({}, self.ref)["deviceTransfer"]["quiescent"])
+        self.run["eventDestination"] = "hub"
+        self.assertFalse(ai_local.session_sync({}, legacy_ref)["deviceTransfer"]["quiescent"])
 
     def test_model_diagnostics_classify_without_publishing_provider_body(self):
         for value, expected in (

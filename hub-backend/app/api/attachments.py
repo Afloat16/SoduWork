@@ -4,6 +4,7 @@ or local storage.
 import asyncio
 import logging
 import os
+from typing import Annotated
 
 from fastapi import (
     APIRouter,
@@ -63,10 +64,11 @@ def _upload_size(file: UploadFile) -> int:
 
 async def _save_attachment(session: AsyncSession, client: Client, target_id: str,
                            file: UploadFile, *, source_ref: str = "",
-                           evidence_meta: dict | None = None) -> Attachment:
+                           evidence_meta: dict | None = None, upload_id: str | None = None) -> Attachment:
     return await task_attachment_uploads.save(
         session, target_id, file, settings=get_settings(), account_id=str(client.user_ref or ""),
-        uploader=client.id, metadata=attachment_ownership.metadata(client, evidence_meta), source_ref=source_ref)
+        uploader=client.id, metadata=attachment_ownership.metadata(client, evidence_meta), source_ref=source_ref,
+        upload_id=upload_id)
 
 
 @router.get("/tasks/{tid}/attachments")
@@ -75,7 +77,7 @@ async def list_attachments(
 ):
     task = await task_requirements.get(session, client, tid)
     res = await session.execute(
-        select(Attachment).where(Attachment.task_id == tid).order_by(Attachment.created_at)
+        select(Attachment).where(Attachment.task_id == tid).order_by(*Attachment.chronological_order())
     )
     rows = res.scalars().all()
     # Execution-view access grants visibility to all attachments; evaluate it once per request.
@@ -97,6 +99,8 @@ async def upload_attachment(
     field: str = Form(default="description"),
     sequence: int = Form(default=0),
     criterion_text: str = Form(default="", alias="criterionText"),
+    upload_id: Annotated[str | None, Form(alias="uploadId", min_length=1, max_length=80,
+                                          pattern=r"^[A-Za-z0-9_-]+$")] = None,
 ):
     task = await task_requirements.get(session, client, tid)
     if not await task_requirements.can_manage(session, client, task):
@@ -107,12 +111,15 @@ async def upload_attachment(
     criterion_text = criterion_text if isinstance(criterion_text, str) else ""
     if purpose not in {"", "requirement_input"} or field not in {"description", "acceptance"}:
         raise HTTPException(400, "附件归属字段不正确")
+    from ..services.conversation_content import is_cloud_task
+    if is_cloud_task(task):
+        raise HTTPException(409, "请在云端会话的消息中附加文件；需求材料请上传到对应需求")
     if purpose != "requirement_input" and not await task_access.can_view(session, client, task):
         raise HTTPException(403, "只能上传需求输入材料")
     evidence = ({"kind": "requirement_input", "field": field,
                  "sequence": max(0, min(sequence, 999)), "criterionText": criterion_text[:1000]}
                 if purpose == "requirement_input" else {})
-    saved = await _save_attachment(session, client, tid, file, evidence_meta=evidence)
+    saved = await _save_attachment(session, client, tid, file, evidence_meta=evidence, upload_id=upload_id)
     return _task_attachment_api(saved, task, client)
 
 
@@ -133,9 +140,13 @@ async def download_attachment(
     if a is None:
         raise HTTPException(status_code=404, detail="附件不存在")
     evidence = a.evidence_meta or {}
-    if a.role == "handoff" and evidence.get("contentRef"):
+    from ..services import cloud_output_content
+    if cloud_output_content.stored(a) or (a.role == "handoff" and evidence.get("contentRef")):
         from ..services import conversation_content
-        content = conversation_content.stream(evidence["contentRef"], evidence["contentOwner"], evidence["contentRecord"])
+        if cloud_output_content.stored(a):
+            content = cloud_output_content.stream(a, session)
+        else:
+            content = conversation_content.stream(evidence["contentRef"], evidence["contentOwner"], evidence["contentRecord"])
         # Validate endpoint availability before sending successful response headers.
         first = await anext(content)
         async def endpoint_stream():
@@ -227,7 +238,7 @@ async def list_conversation_media(
             Attachment.source_ref.in_(["conversation-video:" + ref, "conversation-image:" + ref]),
             attachment_ownership.owner_clause(client),
             Attachment.role == "output",
-        ).order_by(Attachment.created_at.desc()).limit(50)
+        ).order_by(*Attachment.chronological_order(newest_first=True)).limit(50)
     )).scalars().all()
     items = []
     for row in rows:
@@ -274,7 +285,8 @@ async def delete_attachment(
 async def remove_unreferenced_object(session: AsyncSession, aid: str, storage_key: str, backend: str) -> None:
     """Clean up the object after the caller commits the metadata deletion."""
     try:
-        await storage.delete_unreferenced(session, storage_key, backend)
+        if storage_key:
+            await storage.delete_unreferenced(session, storage_key, backend)
     except Exception as exc:  # noqa: BLE001  Storage cleanup failure does not undo the committed deletion.
         log.warning("attachment object cleanup failed (%s): %s",
                     aid, type(exc).__name__)

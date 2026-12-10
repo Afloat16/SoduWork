@@ -31,6 +31,16 @@ class ConversationPluginBadgeTests(unittest.TestCase):
         self.assertEqual(item["attachments"][0]["name"], "a.txt")
 
 
+    def test_runner_turn_keeps_public_artwork_and_staged_attachment_metadata(self):
+        png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jxqkAAAAASUVORK5CYII="
+        files = [{"name": "diagram", "path": "/run/inputs/diagram", "contentType": "image/png",
+                  "size": 64, "data": b"private"}]
+        with patch.object(local_stream, "_record_event", lambda ref, item: item):
+            item = local_stream.record_user_sync("run", "draw", files, [{"pluginId": "p", "icon": png}])["item"]
+        self.assertEqual(item["attachments"], [{"name": "diagram", "path": "/run/inputs/diagram", "type": "image/png", "size": 64}])
+        self.assertEqual(item["plugins"][0]["icon"], png)
+        self.assertNotIn("icon", conversation_plugins.badges([{"pluginId": "p", "icon": "file:///icon.png"}])[0])
+
     def test_old_followup_contract_remains_valid(self):
         with patch.object(local_stream, "_record_event", lambda ref, item: item):
             self.assertEqual(local_stream.record_user_sync("run", "ordinary")["item"]["plugins"], [])

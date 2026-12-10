@@ -61,6 +61,38 @@ test('task receipt forwards outcome to completion observers',()=>{
   window.ComposeDraftSubmit.done({box,id:'t',title:'T',gone:true,esc:String,onCreated:(id,title,value)=>outcome=value});
   assert.equal(outcome?.handedOff,true);
 });
+test('Agent chooser preserves option values and labels as DOM data', () => {
+  const options = [], classes = [];
+  const select = {append: option => options.push(option)};
+  const document = {
+    getElementById: id => id === 'nchatTaskSuggest' ? box : null,
+    createElement: tag => ({tag}),
+  };
+  const box = {
+    ownerDocument: document,
+    innerHTML: '',
+    querySelector: selector => selector === '#nchatTaskAgent' ? select : null,
+    classList: {add: value => classes.push(value)},
+  };
+  const window = {document}; window.window = window;
+  vm.createContext(window);
+  vm.runInContext(read('chat-task-start'), window);
+  const ctx = {_sessionOptions: {}, _taskStartPrompt: {kind: 'dispatch', agents: [
+    {id: 'runner:device:pi', name: 'Pi'},
+    {id: 'runner:Work computer:custom-review', label: 'Review & QA <East>'},
+    {id: 'local:codex'},
+  ]}};
+  window.ChatTaskStart.create(ctx, {})._renderTaskStartPrompt();
+  assert.match(box.innerHTML, /<select id=nchatTaskAgent class=nts-agent-select><\/select>/);
+  assert.match(box.innerHTML, /data-task-start-dispatch/);
+  assert.doesNotMatch(box.innerHTML, /Work computer|Review & QA/);
+  assert.deepEqual(options, [
+    {tag: 'option', value: 'runner:device:pi', textContent: 'Pi'},
+    {tag: 'option', value: 'runner:Work computer:custom-review', textContent: 'Review & QA <East>'},
+    {tag: 'option', value: 'local:codex', textContent: 'local:codex'},
+  ]);
+  assert.deepEqual(classes, ['show']);
+});
 test('read-only participant tasks cannot be added or started in the local queue',async()=>{
   const {window}=harness();
   window.SoduWorkAPI={};window.petSay=()=>{};

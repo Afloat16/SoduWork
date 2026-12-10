@@ -75,7 +75,7 @@ function resolver(options) {
       ticket ? [{ value: ticket, replacement: '[hidden]' }] : []);
     const empty = guide => wrap({ guide, servers: [], cleanup() {}, redact: value => String(value || '') });
     // Read-only sessions have no terminal; connectors must not bypass SessionSpec permissions.
-    if (!options.allowed || turn.readOnly) return empty('本轮额外会话连接器未启用：会话技能或只读权限不允许。正常处理普通请求；不要复用历史连接配置。显式插件仍使用其独立授权。');
+    if (turn.readOnly || !(typeof options.allowed === 'function' ? options.allowed() : options.allowed)) return empty('本轮额外会话连接器未启用：会话技能或只读权限不允许。正常处理普通请求；不要复用历史连接配置。显式插件仍使用其独立授权。');
     if (await turn.cancelled?.()) return empty('');
     const timeoutMs = options.timeoutMs || 3000, ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), timeoutMs);

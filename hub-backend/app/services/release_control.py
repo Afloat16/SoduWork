@@ -295,8 +295,9 @@ async def ensure_code_candidate(session: AsyncSession, task: models.Task, state:
 
 async def ensure_output_candidate(session: AsyncSession, task: models.Task, manifest: dict,
                                   source_ref: str = "", who: str = "SoduWork",
-                                  automatic_round: int | None = None) -> tuple[am.ArtifactVersion, bool]:
-    url = (task.artifact_url or "").strip()
+                                  automatic_round: int | None = None, selected_url: str | None = None
+                                  ) -> tuple[am.ArtifactVersion, bool]:
+    url = (task.artifact_url or "").strip() if selected_url is None else selected_url
     text = str((manifest or {}).get("text") or "").strip()[:20000]
     kind = ("manual" if (manifest or {}).get("manual") else
             "files" if (manifest or {}).get("files") else
@@ -342,7 +343,7 @@ async def output_manifest(session: AsyncSession, task: models.Task, *,
     elif refs:
         query = query.where(models.Attachment.source_ref.in_(refs))
     rows = list((await session.execute(
-        query.order_by(models.Attachment.created_at, models.Attachment.id)
+        query.order_by(*models.Attachment.chronological_order())
     )).scalars().all())
     if workflow_run_id and not rows:
         fallback = select(models.Attachment).where(
@@ -361,7 +362,7 @@ async def output_manifest(session: AsyncSession, task: models.Task, *,
                     models.Attachment.source_ref.is_(None)),
             )
         rows = list((await session.execute(
-            fallback.order_by(models.Attachment.created_at, models.Attachment.id)
+            fallback.order_by(*models.Attachment.chronological_order())
         )).scalars().all())
     url = (task.artifact_url or "").strip()
     event_refs = set(refs)
@@ -388,13 +389,17 @@ async def ensure_current_output(session: AsyncSession, task: models.Task, *, sou
                                 workflow_run_id: str = "",
                                 source_refs: list[str] | None = None,
                                 text: str = "", who: str = "SoduWork", allow_empty: bool = False,
-                                automatic_round: int | None = None
+                                automatic_round: int | None = None, delivery_selection: dict | None = None,
+                                selecting_account: str = ""
                                 ) -> tuple[am.ArtifactVersion, bool]:
     from . import delivery_validation
     await delivery_validation.recheck_components(session, task.id, source_ref=source_ref)
     manifest = await output_manifest(
         session, task, source_ref=source_ref,
         workflow_run_id=workflow_run_id, source_refs=source_refs)
+    if delivery_selection is not None:
+        from . import review_delivery
+        manifest = review_delivery.apply(task, manifest, delivery_selection, selecting_account)
     text = str(text or "").strip()[:20000]
     if text:
         # A concise assistant answer is a first-class office deliverable.  It is
@@ -419,15 +424,18 @@ async def ensure_current_output(session: AsyncSession, task: models.Task, *, sou
             submission_mode = "auto" if has_declared_output else "manual"
         if (allow_empty or (submission_mode == "manual" and not has_declared_output)) and not manifest.get("problems"):
             from . import delivery_manifest
-            manifest = {
-                "schemaVersion": delivery_manifest.SCHEMA_VERSION,
-                "complete": True,
-                "manual": True,
-                "summary": "本轮没有文件或链接交付物，由负责人按实际结果确认",
-                "files": [], "primary": [], "supporting": [],
-                "evidence": [], "internal": [], "problems": [],
-                "counts": {"primary": 0, "supporting": 0, "evidence": 0, "internal": 0},
-            }
+            if delivery_selection and (manifest["supporting"] or manifest["evidence"]):
+                manifest = {**manifest, "complete": True, "manual": True}
+            else:
+                manifest = {
+                    "schemaVersion": delivery_manifest.SCHEMA_VERSION,
+                    "complete": True,
+                    "manual": True,
+                    "summary": "本轮没有文件或链接交付物，由负责人按实际结果确认",
+                    "files": [], "primary": [], "supporting": [],
+                    "evidence": [], "internal": [], "problems": [],
+                    "counts": {"primary": 0, "supporting": 0, "evidence": 0, "internal": 0},
+                }
         else:
             raise ValueError("这条需求还没有可审阅的产出")
     if not manifest.get("complete"):
@@ -440,6 +448,7 @@ async def ensure_current_output(session: AsyncSession, task: models.Task, *, sou
     # Mixed or unverified provenance remains unscoped; never select the latest dispatch.
     producer = source_ref or delivery_manifest.unique_output_source(manifest)
     return await ensure_output_candidate(session, task, manifest, source_ref=producer, who=who,
+                                         selected_url=manifest.get("url", "") if delivery_selection else None,
                                          automatic_round=automatic_round)
 
 

@@ -138,7 +138,7 @@ if (typeof electron === 'string') {
       assert.equal((await js(owner, 'soduWorkAPI.accessPreferences.set("standard",2)')).ok, true);
       assert.equal((await runAutomation()).accessPolicy.mode, 'standard'); fixture.handle.close();
       report.cases.push('Manual readonly has no SDK write/edit tools; standard compiles the corresponding real policy');
-      fs.writeFileSync(path.join(app.getPath('userData'), 'access-preferences.json'), JSON.stringify({ schema: 1, mode: 'full', revision: 4, fullConsentVersion: 1 }));
+      fs.writeFileSync(path.join(app.getPath('userData'), 'access-preferences.json'), JSON.stringify({ schema: 2, mode: 'full', revision: 4, fullConsentVersion: 1 }));
       assert.equal((await runAutomation('timer')).accessPolicy == null, true);
       report.cases.push('Timer retains its original compatibility policy despite a confirmed full default');
     }

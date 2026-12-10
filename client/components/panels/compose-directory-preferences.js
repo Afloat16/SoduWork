@@ -21,7 +21,11 @@
   function pair(value) {
     if (!value || typeof value !== 'object' || !/^[a-z][a-z0-9._-]{0,47}$/.test(value.adapterId || '')) return null;
     if (typeof value.modelName !== 'string' || value.modelName.length > 2048) return null;
+    // The provider identity is part of the pair: identical model names across
+    // providers are distinct rows, so the saved selection must keep it.
     return { adapterId: value.adapterId, modelName: value.modelName,
+      providerId: String(value.providerId || '').slice(0, 128),
+      providerName: String(value.providerName || '').slice(0, 128),
       reasoningEffort: String(value.reasoningEffort || '').slice(0, 24), thinkingLevel: String(value.thinkingLevel || '').slice(0, 24) };
   }
   function read(storageKey) {
@@ -81,7 +85,12 @@
     if (blocked) announce();
     return active && !blocked;
   }
-  function selectionStarted() { explicitRevision++; if (active) { if (pending) blocked = true; generation++; pending = null; } }
+  function selectionStarted() {
+    explicitRevision++;
+    if (active) { if (pending) blocked = true; generation++; pending = null; }
+    const ticket = generation, revision = explicitRevision;
+    return () => ticket === generation && revision === explicitRevision;
+  }
   function selectionCommitted() {
     selectionStarted();
     if (!active) return;
@@ -90,7 +99,8 @@
   }
   function matchesExpected() {
     return !expected || (global.ComposeRuntime?.value?.() === expected.adapterId &&
-      global.ComposeModelPicker?.value?.().modelName === expected.modelName);
+      global.ComposeModelPicker?.value?.().modelName === expected.modelName &&
+      (!expected.providerId || global.ComposeModelPicker?.value?.().providerId === expected.providerId));
   }
   function capture() {
     if (!active || pending || blocked || !matchesExpected()) return null;

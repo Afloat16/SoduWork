@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
+const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const fsp = fs.promises;
 const os = require('node:os');
@@ -31,7 +32,9 @@ async function fixture(deferredTarget = '1.2.13', options = {}) {
   if (options.distribution) packageInfo.soduworkDistribution =
     require('../main/distribution.cjs').getProfile(options.distribution);
   const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'soduwork-updater-state-'));
-  const appPath = path.join(root, 'app');
+  let appPath = options.platform === 'darwin'
+    ? path.join(root, options.appBundleName || 'SoduWork.app', 'Contents', 'Resources', 'app.asar')
+    : path.join(root, 'app');
   const updateRoot = path.join(root, 'client-updates');
   await fsp.mkdir(appPath, { recursive: true });
   await fsp.mkdir(updateRoot, { recursive: true });
@@ -83,7 +86,7 @@ async function fixture(deferredTarget = '1.2.13', options = {}) {
   const prepareBodies = [], artifactRequests = [], checkRequests = [];
   let prompts = 0;
   const dialogs = [];
-  const drains = [];
+  const drains = [], updateQuits = [];
   let currentVersion = options.currentVersion || '1.2.12';
   const originalFetch = global.fetch;
   global.fetch = async (url, requestOptions = {}) => {
@@ -128,7 +131,7 @@ async function fixture(deferredTarget = '1.2.13', options = {}) {
     throw new Error(`unexpected request: ${target}`);
   };
 
-  const app = {
+  const app = Object.assign(new EventEmitter(), {
     isPackaged: true,
     getVersion: () => currentVersion,
     getPath: (name) => {
@@ -137,9 +140,9 @@ async function fixture(deferredTarget = '1.2.13', options = {}) {
     },
     getAppPath: () => appPath,
     whenReady: () => Promise.resolve(),
-    quit: () => assert.fail('defer path must not quit the app'),
+    quit: options.quit || (() => assert.fail('defer path must not quit the app')),
     relaunch: options => relaunches.push(options),
-  };
+  });
   updater.install({
     app,
     ipcMain: { handle: () => {} },
@@ -161,6 +164,8 @@ async function fixture(deferredTarget = '1.2.13', options = {}) {
     stopLocalWorkload: options.stopLocalWorkload,
     wait: options.wait || ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
     launchHelper: options.launchHelper || (async () => assert.fail('fixture must never start a real installer')),
+    prepareMacHandoff: options.prepareMacHandoff || (async () => assert.fail('fixture must never open a real DMG')),
+    setUpdateQuit: (value) => updateQuits.push(value),
     shell: options.shell || null,
     schedule: (fn, ms) => scheduled.push({ fn, ms }),
     drainTimeoutMs: Number(options.drainTimeoutMs || 20),
@@ -179,10 +184,12 @@ async function fixture(deferredTarget = '1.2.13', options = {}) {
     prompts: () => prompts,
     dialogs,
     drains,
+    updateQuits,
     prepareBodies,
     artifactRequests,
     checkRequests,
     setCurrentVersion: (value) => { currentVersion = value; },
+    setAppPath: (value) => { appPath = value; },
     restore: async () => {
       global.fetch = originalFetch;
       if (priorChannel === undefined) delete packageInfo.soduworkUpdateChannel;
@@ -491,6 +498,34 @@ test('an artifact server ignoring Range restarts once from zero and still verifi
   } finally { await ctx.restore(); }
 });
 
+for (const rejectFull of [false, true]) {
+  test('a 416 on a resumed signed artifact retries from zero once (full request fails: ' + rejectFull + ')', async () => {
+    const ctx = await fixture('1.2.12', { download: true,
+      artifactResponse: (_options, attempt) => attempt === 1 || rejectFull
+        ? new Response('Range Not Satisfiable', { status: 416 }) : null });
+    const target = path.join(ctx.updateRoot, ctx.manifest.artifact.name);
+    const partial = target + '.part';
+    await fsp.writeFile(partial, Buffer.alloc(65536, 0x22));
+    try {
+      const state = await withPlatform('win32', () => updater.check({ testMode: true }));
+      assert.equal(ctx.artifactRequests.length, 2);
+      assert.equal(ctx.artifactRequests[0].headers.Range, 'bytes=65536-');
+      assert.equal(ctx.artifactRequests[1].headers.Range, undefined);
+      await assert.rejects(fsp.stat(partial), { code: 'ENOENT' });
+      if (rejectFull) {
+        assert.equal(state.state, 'failed');
+        assert.match(state.rawError, /HTTP 416/);
+        await assert.rejects(fsp.stat(target), { code: 'ENOENT' });
+      } else {
+        assert.equal(state.state, 'downloaded');
+        const bytes = await fsp.readFile(target);
+        assert.equal(bytes.length, ctx.manifest.artifact.size);
+        assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'), ctx.manifest.artifact.sha256);
+      }
+    } finally { await ctx.restore(); }
+  });
+}
+
 test('artifact authorization failures are immediate, preserve diagnostics and never launch installation', async () => {
   const waits = [];
   const ctx = await fixture('1.2.12', { download: true, wait: async ms => waits.push(ms),
@@ -783,10 +818,194 @@ test('a fresh successful check clears failed phase and byte counters from the pr
 });
 
 
-test('mac/linux updates open the installer manually and report deferred', { timeout: 12000 }, async () => {
+test('macOS DMG updates wait for helper readiness and only authorize Finder during final quit', async () => {
+  let ready, preparing, quits = 0, authorizations = 0;
+  const started = new Promise(resolve => { preparing = resolve; });
+  const ctx = await fixture('1.2.12', {
+    platform: 'darwin', arch: 'arm64',
+    appBundleName: 'SoduWork Test Copy.app',
+    quit: () => { quits++; },
+    shell: { openPath: async () => assert.fail('Finder must open from the detached helper') },
+    prepareMacHandoff: async ({ installer, bundlePath, targetBundlePath, root }) => {
+      assert.equal(installer, path.join(ctx.updateRoot, ctx.manifest.artifact.name));
+      assert.equal(bundlePath, path.join(ctx.root, 'SoduWork Test Copy.app'));
+      assert.equal(targetBundlePath, path.resolve('/Applications/SoduWork.app'));
+      assert.equal(root, ctx.updateRoot);
+      preparing();
+      await new Promise(resolve => { ready = resolve; });
+      return {
+        commit: () => { authorizations++; },
+        cancel: () => assert.fail('successful quit must not cancel'),
+        resultPath: path.join(root, 'macos-handoff-ABC123', 'result.json'),
+      };
+    },
+  });
+  try {
+    await withPlatform('darwin', async () => {
+      const checked = await updater.check({ testMode: true, interactive: true });
+      assert.equal(checked.macDmg, true);
+      assert.equal(checked.state, 'deferred');
+      assert.deepEqual(ctx.dialogs.at(-1).buttons, ['退出并打开安装包', '稍后提醒']);
+      assert.match(ctx.dialogs.at(-1).detail, /Finder.*选择“替换”/);
+      assert.deepEqual(ctx.scheduled, []);
+      const installation = updater.installDownloaded();
+      await started;
+      const duplicate = updater.installDownloaded();
+      assert.deepEqual(ctx.scheduled, []);
+      ready();
+      const state = await installation;
+      assert.equal((await duplicate).state, 'installing');
+      assert.equal(state.phase, 'restarting');
+      assert.equal(ctx.events.at(-1).state, 'installing');
+      assert.equal(authorizations, 0);
+      const pending = JSON.parse(await fsp.readFile(path.join(ctx.updateRoot, 'pending.json'), 'utf8'));
+      assert.equal(pending.macDmg.handoffId, 'macos-handoff-ABC123');
+      assert.equal(pending.targetVersion, '1.2.13');
+      ctx.scheduled.find(timer => timer.ms === 100).fn();
+      assert.equal(quits, 1);
+      assert.equal(authorizations, 0);
+      assert.deepEqual(ctx.updateQuits, [true]);
+      ctx.app.emit('quit');
+      ctx.app.emit('quit');
+      assert.equal(authorizations, 1);
+      assert.equal(ctx.events.some(event => event.state === 'installed'), false);
+
+      ctx.setCurrentVersion('1.2.13');
+      ctx.setAppPath(path.resolve('/Volumes/SoduWork/SoduWork.app/Contents/Resources/app.asar'));
+      await updater.confirmPending();
+      assert.equal(ctx.events.at(-1).state, 'failed');
+      assert.ok(fs.existsSync(path.join(ctx.updateRoot, 'pending.json')));
+      ctx.setAppPath(path.resolve('/Applications/SoduWork.app/Contents/Resources/app.asar'));
+      await updater.confirmPending();
+      assert.equal(ctx.events.at(-1).state, 'installed');
+      assert.equal(fs.existsSync(path.join(ctx.updateRoot, 'pending.json')), false);
+    });
+  } finally { ready?.(); await ctx.restore(); }
+});
+
+test('a stalled macOS quit cancels the handoff and lets the cached DMG be retried', async () => {
+  let cancels = 0;
+  const ctx = await fixture('1.2.12', {
+    platform: 'darwin', arch: 'arm64', quit() {},
+    prepareMacHandoff: async ({ root }) => ({
+      cancel: () => { cancels++; },
+      commit: () => assert.fail('an expired update cannot open Finder'),
+      resultPath: path.join(root, 'macos-handoff-ABC123', 'result.json'),
+    }),
+  });
+  try {
+    await withPlatform('darwin', async () => {
+      await updater.check({ testMode: true });
+      await updater.installDownloaded();
+      ctx.scheduled.find(timer => timer.ms === 100).fn();
+      const state = await ctx.scheduled.find(timer => timer.ms > 100).fn();
+      ctx.app.emit('quit');
+      assert.equal(state.state, 'deferred');
+      assert.equal(state.macDmg, true);
+      assert.equal(cancels, 1);
+      assert.equal(ctx.drains.at(-1), false);
+      assert.deepEqual(ctx.updateQuits, [true, false]);
+      assert.equal(ctx.events.at(-1).state, 'failed');
+      assert.ok(fs.existsSync(path.join(ctx.updateRoot, ctx.manifest.artifact.name)));
+    });
+  } finally { await ctx.restore(); }
+});
+
+test('a macOS handoff failure keeps SoduWork open and reuses the cache; Finder failure survives restart', async () => {
+  let prepares = 0;
+  const options = {
+    platform: 'darwin', arch: 'arm64',
+    prepareMacHandoff: async ({ root }) => {
+      if (!prepares++) throw Error('fixture not ready');
+      const directory = path.join(root, 'macos-handoff-ABC123');
+      await fsp.mkdir(directory);
+      return { cancel() {}, commit() {}, resultPath: path.join(directory, 'result.json') };
+    },
+  };
+  const ctx = await fixture('1.2.12', options);
+  try {
+    await withPlatform('darwin', async () => {
+      await updater.check({ testMode: true });
+      const failed = await updater.installDownloaded();
+      assert.equal(failed.state, 'deferred');
+      assert.deepEqual(ctx.scheduled, []);
+      assert.equal(ctx.drains.at(-1), false);
+      assert.equal(ctx.events.at(-1).state, 'failed');
+      await updater.installDownloaded();
+      const dir = path.join(ctx.updateRoot, 'macos-handoff-ABC123');
+      await fsp.writeFile(path.join(dir, 'result.json'), JSON.stringify({ status: 'open-failed', revealed: true }));
+      await updater.confirmPending();
+      assert.equal(ctx.states.at(-1).state, 'deferred');
+      assert.equal(ctx.states.at(-1).error, '无法打开安装包，可重新尝试。');
+      options.checkResponse = () => { throw Error('fetch failed'); };
+      const afterCheck = await updater.check({ testMode: true });
+      assert.equal(afterCheck.state, 'deferred');
+      assert.equal(afterCheck.macDmg, true);
+      assert.deepEqual(ctx.artifactRequests, []);
+    });
+  } finally { await ctx.restore(); }
+});
+
+test('legacy macOS DMG receipts require the target version to launch from Applications', async () => {
+  const ctx = await fixture('1.2.12', { platform: 'darwin', arch: 'arm64' });
+  const pendingPath = path.join(ctx.updateRoot, 'pending.json');
+  const installedApp = path.resolve('/Applications/SoduWork.app/Contents/Resources/app.asar');
+  const pending = {
+    schema: 1,
+    attemptId: '22345678-1234-4234-8234-123456789abc',
+    targetVersion: '1.2.13',
+    createdAt: new Date().toISOString(),
+    installer: ctx.manifest.artifact.name,
+  };
+  try {
+    await fsp.writeFile(pendingPath, JSON.stringify(pending), 'utf8');
+    await withPlatform('darwin', async () => {
+      ctx.setAppPath(installedApp);
+      await updater.confirmPending();
+      assert.equal(ctx.events.at(-1).state, 'failed', 'the old installed binary is still running');
+      assert.equal(ctx.states.at(-1).state, 'failed', 'legacy receipt has no trusted manifest to resume');
+      assert.deepEqual(JSON.parse(await fsp.readFile(pendingPath, 'utf8')), pending);
+
+      ctx.setCurrentVersion(pending.targetVersion);
+      ctx.setAppPath(path.resolve('/Volumes/SoduWork/SoduWork.app/Contents/Resources/app.asar'));
+      await updater.confirmPending();
+      assert.equal(ctx.events.at(-1).state, 'failed', 'launching the target from the DMG leaves replacement incomplete');
+      assert.equal(ctx.states.at(-1).macDmg, true);
+      assert.deepEqual(JSON.parse(await fsp.readFile(pendingPath, 'utf8')), pending);
+
+      ctx.setAppPath(installedApp);
+      await updater.confirmPending();
+      assert.deepEqual(ctx.events.map(event => event.state), ['failed', 'failed', 'installed']);
+      await assert.rejects(fsp.stat(pendingPath), { code: 'ENOENT' });
+    });
+  } finally { await ctx.restore(); }
+});
+
+test('legacy macOS ZIP receipts retain version-based confirmation', async () => {
+  const ctx = await fixture('1.2.12', { platform: 'darwin', arch: 'arm64',
+    artifactName: 'SoduWork-1.2.13-mac-arm64.zip' });
+  const pendingPath = path.join(ctx.updateRoot, 'pending.json');
+  try {
+    await fsp.writeFile(pendingPath, JSON.stringify({
+      schema: 1,
+      attemptId: '22345678-1234-4234-8234-123456789abc',
+      targetVersion: '1.2.13',
+      createdAt: new Date().toISOString(),
+      installer: ctx.manifest.artifact.name,
+    }), 'utf8');
+    ctx.setCurrentVersion('1.2.13');
+    ctx.setAppPath(path.join(ctx.root, 'SoduWork.app', 'Contents', 'Resources', 'app.asar'));
+    await withPlatform('darwin', () => updater.confirmPending());
+    assert.equal(ctx.events.at(-1).state, 'installed');
+    await assert.rejects(fsp.stat(pendingPath), { code: 'ENOENT' });
+  } finally { await ctx.restore(); }
+});
+
+test('macOS ZIP updates continue to open manually and report deferred', { timeout: 12000 }, async () => {
   const opens = [];
   const ctx = await fixture('1.2.12', {
     platform: 'darwin', arch: 'arm64',
+    artifactName: 'SoduWork-1.2.13-mac-arm64.zip',
     shell: { openPath: async (target) => { opens.push(target); return ''; } },
   });
   try {
@@ -796,7 +1015,7 @@ test('mac/linux updates open the installer manually and report deferred', { time
       assert.equal(result.state, 'deferred');
     });
     assert.equal(opens.length, 1);
-    assert.ok(opens[0].endsWith('SoduWork-1.2.13-mac-arm64.dmg'));
+    assert.ok(opens[0].endsWith('SoduWork-1.2.13-mac-arm64.zip'));
     assert.equal(ctx.events.at(-1).state, 'deferred');
     assert.equal(ctx.events.at(-1).detail.manualInstall, true);
     assert.ok(!ctx.events.some((event) => event.state === 'installing'));
@@ -813,7 +1032,7 @@ test('a failed manual installer launch reports failure and drops the pending mar
     platform: 'linux', arch: 'x64',
     linuxExec: async (file, args) => {
       packageProbes.push({ file, args });
-      return { error: new Error('fixture executable is not package-managed'), stdout: '' };
+      return { error: { code: 'ENOENT' } };
     },
     shell: { openPath: async () => 'boom' },
   });
@@ -822,10 +1041,10 @@ test('a failed manual installer launch reports failure and drops the pending mar
       await updater.check({ testMode: true });
       await assert.rejects(updater.installDownloaded(), /无法打开安装包/);
     });
-    const packageName = require('../main/distribution.cjs').current().linuxPackageName;
+    const binary = await fsp.realpath(process.execPath);
     assert.deepEqual(packageProbes, [
-      { file: 'dpkg-query', args: ['-L', packageName] },
-      { file: 'rpm', args: ['-ql', packageName] },
+      { file: 'dpkg-query', args: ['-S', '--', binary.replace(/[\\*?[]/g, '\\$&')] },
+      { file: 'rpm', args: ['-qf', '--qf', '%{NAME}\\n', '--', binary] },
     ], 'package ownership queries must use the isolated executor');
     assert.equal(ctx.events.at(-1).state, 'failed');
     assert.ok(!ctx.events.some((event) => event.state === 'deferred'));
@@ -869,7 +1088,8 @@ function fakeLinuxExec(over = {}) {
     calls.push({ file, args, options });
     if (file === 'dpkg-query') return { error: null,
       // Match the updater's native async realpath, including Windows temp casing.
-      stdout: args[0] === '-L' ? await fsp.realpath(process.execPath) + '\n' : 'install ok installed', stderr: '' };
+      stdout: args[0] === '-S' ? 'soduwork:amd64: ' + await fsp.realpath(process.execPath) : 'install ok installed', stderr: '' };
+    if (file === 'rpm') return { error: { code: 'ENOENT' } };
     if (file === 'which') return { error: null, stdout: '/usr/bin/' + args[0] + '\n', stderr: '' };
     if (file === '/usr/bin/pkexec') {
       if (over.pkexec) return over.pkexec(args);
@@ -894,6 +1114,7 @@ test('linux deb 更新走与 Windows 相同的静默升级链路（pkexec+apt-ge
       const result = await updater.installDownloaded();
       assert.equal(result.state, 'installing');
       assert.equal(result.phase, 'restarting');
+      assert.equal(ctx.drains.at(-1), true, 'managed installation holds the gate through restart');
     });
     assert.deepEqual(ctx.scheduled.map(s => s.ms), [100, 5000]);
     assert.deepEqual(ctx.relaunches, [{ execPath: process.execPath, args: [] }]);
@@ -954,11 +1175,14 @@ test('linux 无 pkexec 或包管理器未登记时回落人工安装链路', { t
       assert.equal(opens.length, 1);
       assert.ok(opens[0].endsWith('SoduWork-1.2.13-linux-x64.deb'));
       assert.equal(ctx.events.at(-1).detail.manualInstall, true);
+      assert.deepEqual(ctx.drains, [true, false], 'manual handoff releases the local work gate');
+      assert.equal(ctx.prompts(), 0, 'Linux handoff leaves the parent window interactive');
     } finally { await ctx.restore(); }
   }
-  /* Unregistered tarball installations select manual handling without probing managed installation. */
+  /* A portable installation can run on a system without either package manager. */
   const quietExec = async (file) => {
-    throw new Error('probe must not run for tar.gz: ' + file);
+    assert.ok(['rpm', 'dpkg-query'].includes(file));
+    return { error: { code: 'ENOENT' } };
   };
   const ctx = await fixture('1.2.12', {
     platform: 'linux', arch: 'x64',
@@ -973,5 +1197,13 @@ test('linux 无 pkexec 或包管理器未登记时回落人工安装链路', { t
       assert.equal(result.state, 'deferred');
     });
     assert.equal(opens.length, 2);
+    assert.deepEqual(ctx.drains, [true, false]);
+    await fsp.unlink(path.join(ctx.updateRoot, ctx.manifest.artifact.name));
+    const start = ctx.states.length;
+    await withPlatform('linux', () => updater.check({ testMode: true }));
+    const download = ctx.states.slice(start).filter(s => s.state === 'downloading');
+    assert.ok(download.length > 0);
+    assert.ok(download.every(s => !s.actionMessage), 'a fresh download must not claim the previous installer is open');
+    assert.equal(ctx.drains.at(-1), false);
   } finally { await ctx.restore(); }
 });

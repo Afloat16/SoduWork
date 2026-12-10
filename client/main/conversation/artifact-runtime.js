@@ -11,10 +11,21 @@ const outputs = require('../pi-session/outputs');
 const deliveryContract = require('./delivery-contract');
 const shareArchive = require('./zip-archive');
 const pluginDrafts = require('../pi-session/plugin-draft-candidates');
+const draftPages = require('./draft-page-preview.cjs');
+const versions = require('./runtime-artifacts.cjs');
 const screenshotEvidence = require('./screenshot-evidence');
 const artifactTitle = require('./artifact-title');
 const selection = require('./delivery-selection');
+const publicRoles = new Set(['primary', 'output', 'supporting', ...selection.processRoles]);
 
+const { root: deliveryRoot } = require('./delivery-workspace.cjs');
+// The bridge registers only its actual facade. Cloud/projected objects may
+// inherit native properties but never inherit this desktop file authority.
+const facadeSources = new WeakMap();
+const archiveSource = handle => facadeSources.get(handle) || handle;
+const turnArchives = new WeakMap();
+const continuationArchives = new WeakMap();
+const archiveReaders = new WeakMap();
 const RECORDS = new Map();
 const PENDING = new Map();
 const IDLE_MS = 20 * 60 * 1000;
@@ -29,6 +40,8 @@ const MIME = Object.freeze({
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
+  '.bmp': 'image/bmp',
+  '.avif': 'image/avif',
   '.jpeg': 'image/jpeg',
   '.gif': 'image/gif',
   '.webp': 'image/webp',
@@ -44,6 +57,8 @@ const MIME = Object.freeze({
   '.wasm': 'application/wasm',
   '.pdf': 'application/pdf',
   '.txt': 'text/plain; charset=utf-8',
+  '.md': 'text/plain; charset=utf-8',
+  '.markdown': 'text/plain; charset=utf-8',
   '.xml': 'application/xml; charset=utf-8',
 });
 
@@ -61,21 +76,26 @@ function within(root, target, allowRoot) {
 }
 
 function recoveredFiles(session) {
-  return require('./saved-report-artifacts').recover(session.cwd,
+  return require('./saved-report-artifacts').recover(deliveryRoot(session.cwd, session.deliveryWorkspace),
     typeof session.snapshot === 'function' ? session.snapshot()?.tools : []);
 }
 
-async function snapshotAsync(session) {
+async function snapshotAsync(session, verified) {
   if (!session) return null;
-  const cwd = session.cwd, sessionId = session.sessionId, owner = session.deliveryOwner, history = session.artifactHistory;
+  if (session.historyArtifacts) return session.historyArtifacts.snapshotAsync(verified);
+  const cwd = deliveryRoot(session.cwd, session.deliveryWorkspace), sessionId = session.sessionId, owner = session.deliveryOwner, history = session.artifactHistory;
   const asynchronous = session.outputSnapshotAsync, synchronous = session.outputSnapshot, list = session.outputs;
   const recovered = recoveredFiles(session);
   let scanned = typeof asynchronous === 'function'
     ? await asynchronous.call(session)
     : typeof synchronous === 'function' ? await synchronous.call(session)
       : { files: typeof list === 'function' ? await list.call(session) : [] };
-  const candidates = cwd ? await pluginDrafts.collectAsync(cwd, scanned || {}) : [];
-  const retained = require('./runtime-artifacts.cjs').restore(cwd, history).filter(file => file.pluginDraft);
+  const continued = versions.continuedPlugins(session);
+  if (continued) await continued.refresh(scanned?.fileChanges);
+  const discovery = continued ? { ...scanned, excludedDrafts: continued.paths } : scanned || {};
+  const candidates = cwd ? await pluginDrafts.collectAsync(cwd, discovery) : [];
+  const retained = versions.restore(cwd, history).filter(file =>
+    !continued?.paths.includes(file.path) && (file.pluginDraft || pluginDrafts.SKILL_ARCHIVE.test(file.relative)));
   if (retained.length) {
     // Recheck only exact retained package paths, including their current
     // resource revisions. A saved validation receipt is never authority.
@@ -90,10 +110,12 @@ async function snapshotAsync(session) {
   }
   // A retained draft and a new segment's revision share one identity. Merge
   // their full candidate set before validation and stale-card resolution.
-  const merged = pluginDrafts.mergePluginCandidates(candidates.map(file => ({ ...file, pluginSuperseded: false })));
-  const validation = await require('../pi-session/plugin-generation-gate.cjs').inspect({ handle: session, snapshot: scanned, files: merged });
+  const recorded = continued ? (await continued.view.snapshotAsync()).items.filter(file => file.pluginDraft) : [];
+  const merged = pluginDrafts.mergePluginCandidates([...candidates, ...recorded].map(file => ({ ...file, pluginSuperseded: false })));
+  const validation = await require('../pi-session/plugin-generation-gate.cjs').inspect({ handle: session, snapshot: scanned,
+    files: merged.filter(file => !continued?.paths.includes(file.path)) });
   scanned = { ...scanned, pluginValidation: validation };
-  if (session.cwd !== cwd || session.sessionId !== sessionId || session.deliveryOwner !== owner || session.artifactHistory !== history ||
+  if (deliveryRoot(session.cwd, session.deliveryWorkspace) !== cwd || session.sessionId !== sessionId || session.deliveryOwner !== owner || session.artifactHistory !== history ||
       session.outputSnapshotAsync !== asynchronous || session.outputSnapshot !== synchronous || session.outputs !== list)
     throw Object.assign(Error('会话成果来源已变化，请刷新后重试'), { code: 'ARTIFACT_SOURCE_CHANGED' });
   return sessionSnapshot(session, scanned, recovered, merged);
@@ -126,13 +148,96 @@ function verifiedImages(scanned, receipt, evidence) {
   }
   return verified;
 }
+// Only the interactive output index and its read actions consult archived bytes.
+async function viewSnapshotAsync(session) {
+  // The current and per-turn inventories may describe the same archived
+  // files. A fresh list shares their checks only until its own reply.
+  const verified = session?.historyArtifacts ? new Map() : undefined;
+  const current = await appendArchivedItems(session, await snapshotAsync(session, verified));
+  if (!turnArchives.has(archiveSource(session)) || !current) return current;
+  const archived = await turnArtifacts(session, { purpose: 'list', verified });
+  const provisional = file => /^(?:legacy|pi)-archive:/.test(file.turnId);
+  const revision = file => JSON.stringify([file.relative, file.at, file.versionHash]);
+  // A later native replay can identify the turn that produced a previously
+  // unassigned backup. Keep issued IDs readable, but show that revision once.
+  const located = new Set(archived.filter(file => !provisional(file)).map(revision));
+  // Old Pi archives may contain both a submission and its native replay.
+  // Coalesce verified receipts only for display so issued version IDs still open.
+  const piRevision = file => JSON.stringify([file.piTurnReceipt.sessionId, file.piTurnReceipt.index,
+    file.relative, file.at, file.versionHash]);
+  const submissions = new Set(archived.filter(file => file.piTurnReceipt && !file.piTurnReceipt.replay).map(piRevision));
+  const visible = archived.filter(file => !(provisional(file) && located.has(revision(file))) &&
+    !(file.piTurnReceipt?.replay && submissions.has(piRevision(file))));
+  return { ...current, items: [...current.items, ...visible] };
+}
+
+async function turnArtifacts(session, { ids, purpose, verified }) {
+  const getTurns = turnArchives.get(archiveSource(session));
+  if (!getTurns) return [];
+  const requested = ids && new Set(ids.map(id => id.slice('version:'.length)));
+  const versions = [], checked = new Set();
+  // Inline images need only their own bytes. Websites and export groups also
+  // need the turn's dependency receipts when opening the selected version.
+  const turns = await getTurns(purpose === 'image' ? requested : purpose, verified);
+  for (const { reader, turnId, userMessageIndex } of turns) {
+    if (!checked.has(reader.authorize)) { await reader.authorize(); checked.add(reader.authorize); }
+    // Targeted readers include this turn's manifests so loose app pages retain
+    // their resource scope. Older readers expose only the complete snapshot.
+    const items = requested && reader.findVersions ? reader.findVersions(requested) : reader.snapshot(verified).items;
+    await draftPages.annotateFrozen(items, reader);
+    for (const file of items) {
+      // An obsolete direct link stays readable. A list or multi-file package
+      // only contains the effective revisions, as when enumerating the turn.
+      if (file.supersededBy && requested?.size !== 1 || !/^[a-f0-9]{64}$/.test(file.versionId) ||
+          !turnId || requested && !requested.has(file.versionId)) continue;
+      const item = { ...file, artifactId: 'version:' + file.versionId, originalArtifactId: file.artifactId,
+        turnId, userMessageIndex, changedInTurn: false, pluginDraft: false, actions: ['open'] };
+      archiveReaders.set(item, reader);
+      versions.push(item);
+    }
+  }
+  return versions;
+}
+// A historical package must be backed by one turn's verified file set.
+async function resolveVersionGroup(session, ids) {
+  if (!Array.isArray(ids) || !ids.length || ids.length > 500 || new Set(ids).size !== ids.length ||
+      !ids.every(id => typeof id === 'string' && /^version:[a-f0-9]{64}$/.test(id))) throw Error('请选择同一轮的成果版本');
+  const indexed = new Map((await turnArtifacts(session, { ids }))
+    .map(item => [item.artifactId, item]));
+  const items = ids.map(id => indexed.get(id));
+  const reader = archiveReaders.get(items[0]);
+  if (!reader || !items.every(item => archiveReaders.get(item) === reader && reader.verify(item.path)))
+    throw Error('该轮成果原件不可用');
+  return { items, reader, root: reader.rootFor?.(items[0]) || reader.root };
+}
+async function appendArchivedItems(session, current) {
+  const getArchive = continuationArchives.get(archiveSource(session));
+  if (!current || !getArchive) return current;
+  const reader = await getArchive();
+  if (!reader) return current;
+  await reader.authorize();
+  const ids = new Set(current.items.map(item => item.artifactId));
+  const relative = new Set(current.items.map(item => item.relative));
+  for (const item of reader.snapshot().items) {
+    if (ids.has(item.artifactId) || relative.has(item.relative)) continue;
+    const historical = { ...item, primary: false, changedInTurn: false, pluginDraft: false, actions: ['open'] };
+    archiveReaders.set(historical, reader);
+    current.items.push(historical);
+  }
+  return current;
+}
 
 function sessionSnapshot(session, scanned, recovered, candidates) {
   if (!session) return null;
-  const historical = require('./runtime-artifacts.cjs').restore(session.cwd, session.artifactHistory);
+  if (session.historyArtifacts) return session.historyArtifacts.snapshot();
+  const cwd = deliveryRoot(session.cwd, session.deliveryWorkspace);
+  const continued = versions.continuedPlugins(session);
+  const recorded = new Map((continued?.view.snapshot().items || [])
+    .filter(file => file.pluginDraft).map(file => [file.path, file]));
+  const historical = versions.restore(cwd, session.artifactHistory);
   const historicalPaths = new Set(historical.map(file => path.resolve(file.path)));
   const currentAnswer = selection.turn(session.artifactState || {}).answer;
-  const mentioned = selection.linkMatcher(currentAnswer, session.cwd);
+  const mentioned = selection.linkMatcher(currentAnswer, cwd);
   const reused = historical.filter(file => file.historicalPrimary && !file.processEvidence &&
     currentAnswer && mentioned(file)).map(file => ({ ...file, primary: true }));
   const currentFile = file => !file.path || !historicalPaths.has(path.resolve(file.path)) ||
@@ -142,59 +247,96 @@ function sessionSnapshot(session, scanned, recovered, candidates) {
   if (!scanned) scanned = typeof session.outputSnapshot === 'function'
     ? session.outputSnapshot() : { files: typeof session.outputs === 'function' ? session.outputs() : [] };
   const state = session.snapshot?.() || {};
-  const captures = screenshotEvidence.toolPaths(session.cwd, state.tools || []);
-  const revision = scanned?.turnManifestRevision;
+  const { request, answer } = selection.turn(state);
+  const referenceFiles = deliveryContract.replyFiles(cwd, state, scanned);
+  const references = deliveryContract.replyReferences(cwd, answer, referenceFiles);
+  // Tool paths are relative to the execution workspace. A conversation's
+  // private delivery folder can be nested under that workspace.
+  const requirement = Boolean(session.taskId || session.taskIds?.length || state.taskId || state.taskIds?.length);
+  const shotSources = requirement ? new Map() : undefined;
+  const captures = screenshotEvidence.capturePaths(session.deliveryWorkspace?.projectRoot || session.cwd, state, references.previews, shotSources);
+  const revision = scanned.turnManifestRevision;
   const receipt = revision && scanned.delivery?.source === 'manifest'
-    ? deliveryContract.readTurnManifest(session.cwd, scanned.turnSince, scanned.fileChanges) : null;
+    ? deliveryContract.readTurnManifest(cwd, scanned.turnSince, scanned.fileChanges) : null;
   const verifiedManifest = receipt?.revision === revision ? receipt : null;
-  const declared = verifiedManifest?.manifest || deliveryContract.readManifest(session.cwd);
-  const pathKey = value => {
-    const target = path.resolve(session.cwd, value || '');
-    return process.platform === 'win32' ? target.toLowerCase() : target;
-  };
-  const processFiles = new Set([
-    ...(Array.isArray(declared?.processFiles) ? declared.processFiles : []),
-    ...(declared?.deliverables || []).filter(spec => selection.processRoles.has(spec?.role)).map(spec => spec.path || spec.entry),
-  ].filter(value => typeof value === 'string').map(pathKey));
-  const establishedEvidence = file => file.processEvidence || captures.has(pathKey(file.path)) ||
-    processFiles.has(pathKey(file.path)) || selection.processRoles.has(file.role);
+  const declared = verifiedManifest?.manifest || deliveryContract.readManifest(cwd);
+  const pathKey = filename => process.platform === 'win32' ? path.resolve(filename).toLowerCase() : path.resolve(filename);
+  const processFiles = new Set((Array.isArray(declared?.processFiles) ? declared.processFiles : [])
+    .filter(value => typeof value === 'string').map(value => pathKey(path.resolve(cwd, value))));
+  for (const spec of declared?.deliverables || []) {
+    const name = spec?.path || spec?.entry;
+    if (typeof name === 'string' && selection.processRoles.has(spec.role))
+      processFiles.add(pathKey(path.resolve(cwd, name)));
+  }
+  // Older image-only manifests may be available before the user text is hydrated.
+  const legacyImageDelivery = !request && scanned.delivery?.source === 'manifest' &&
+    scanned.delivery.items?.every(file => deliveryContract._kindOf(file.path) === 'image');
+  const allowCaptures = selection.requestsCaptures(request) || legacyImageDelivery;
   const historicalEvidence = new Set(historical.filter(file => file.processEvidence).map(file => pathKey(file.path)));
-  const { request, answer } = selection.turn(state), requestedCaptures = selection.requestsCaptures(request);
-  const previews = verifiedManifest && !requestedCaptures ? screenshotEvidence.replyPreviewPaths(session.cwd, answer) : null;
   const verified = verifiedImages(scanned, verifiedManifest, file => {
     const key = pathKey(file.path);
-    return establishedEvidence(file) || historicalEvidence.has(key) || previews?.has(key) || !currentFile(file);
+    return file.processEvidence || processFiles.has(key) || captures.has(key) || historicalEvidence.has(key) ||
+      screenshotEvidence.isReserved(file.relative) || !currentFile(file);
   });
-  const metadata = file => artifactTitle.decorate(session.cwd, establishedEvidence(file) ||
-    deliveryContract._kindOf(file.path) === 'image' && deliveryContract._isProcess(file) && !verified.has(file.relative)
-    ? { ...file, processEvidence: true, evidenceSource: captures.has(pathKey(file.path)) ? 'capture' : file.evidenceSource || 'manifest', primary: false } : file);
+  function evidenceSource(file, allowCapture) {
+    if (file.processEvidence || selection.processRoles.has(file.role) ||
+        screenshotEvidence.isReserved(file.relative) || file.path && processFiles.has(pathKey(file.path)))
+      return file.evidenceSource || 'manifest';
+    if (file.path && !allowCapture) {
+      if (captures.has(pathKey(file.path))) return 'capture';
+      if (deliveryContract._kindOf(file.path) === 'image' && deliveryContract._isProcess(file) && !verified.has(file.relative)) return 'manifest';
+    }
+    return '';
+  }
+  function metadata(file, allowCapture = false) {
+    const source = evidenceSource(file, allowCapture);
+    return artifactTitle.decorate(cwd, source ? { ...file, processEvidence: true, evidenceSource: source, primary: false } : file);
+  }
+  // Preview-only links cannot replace a valid inferred delivery, even if the
+  // assistant linked only the screenshot and left the website itself unlinked.
+  for (const file of referenceFiles) {
+    if (file.path && evidenceSource(file, allowCaptures)) {
+      (references.excluded ||= new Set()).add(path.resolve(file.path));
+      references.linked.delete(path.resolve(file.path));
+      references.named.delete(path.resolve(file.path));
+    }
+  }
+  scanned = deliveryContract.fromReply(cwd, state, scanned, references, referenceFiles);
   const got = { ...scanned, ...(verified.size ? { verifiedManifestRevision: revision, verifiedManifestFiles: [...verified] } : {}),
-    files: savedReports.currentFiles(session.cwd, scanned?.files, recovered).filter(currentFile).map(metadata) };
+    files: savedReports.currentFiles(cwd, scanned?.files, recovered).filter(currentFile).map(file => metadata(file)) };
   for (const file of reused) if (!got.files.some(item => item.path === file.path)) got.files.push(file);
   const scannedDelivery = got.delivery || { source: 'legacy', items: got.files };
   const originalDelivery = { ...scannedDelivery, items: [...(scannedDelivery.items || []),
     ...reused.filter(file => !(scannedDelivery.items || []).some(item => item.path === file.path))] };
-  const allowCaptures = requestedCaptures || !request && originalDelivery.source === 'manifest';
-  const delivery = selection.select(session.cwd, { ...originalDelivery,
-    items: originalDelivery.presentation === 'summary' ? [] : savedReports.currentFiles(session.cwd, originalDelivery.items, recovered)
-      .map(file => allowCaptures && !processFiles.has(pathKey(file.path)) && !selection.processRoles.has(file.role)
-        ? artifactTitle.decorate(session.cwd, file) : metadata(file))
+  const delivery = selection.select(cwd, { ...originalDelivery,
+    items: originalDelivery.presentation === 'summary' ? [] : savedReports.currentFiles(cwd, originalDelivery.items, recovered)
+      .map(file => metadata(file, allowCaptures))
       .filter(file => !file.processEvidence && currentFile(file)) }, state);
   if (got.delivery) got.delivery = delivery;
   // A primary delivery list is a shortlist, not the set of files a user may
   // revisit. Keep scanned documents/websites/media addressable across turns,
   // without promoting supporting files or changing delivery acceptance.
   const items = [...(delivery.items || [])].filter(file =>
-    pluginDrafts.withinSnapshot(file, got) || !pluginDrafts.describe(session.cwd, file));
+    continued?.paths.includes(file.path) || pluginDrafts.withinSnapshot(file, got) || !pluginDrafts.describe(cwd, file));
   const indexed = new Set(items.filter(item => item.path && item.artifactId).map(item => path.resolve(item.path)));
-  const screenshots = screenshotEvidence.collect(session.cwd, {
+  const screenshots = screenshotEvidence.collect(cwd, {
     since: got.since ?? session.outputSince ?? session.startedAt, turnSince: got.turnSince,
   });
-  for (const file of [...(got && got.files || []), ...recovered, ...screenshots]) {
+  const drafts = candidates || (continued ? pluginDrafts.mergePluginCandidates([
+    ...pluginDrafts.collect(cwd, { ...got, excludedDrafts: continued.paths }), ...recorded.values()])
+    : pluginDrafts.collect(cwd, got));
+  // The bounded workspace scan can fill before reaching an app's pages and
+  // documents. Discovery has already verified the loose manifest members.
+  const members = drafts.filter(draft => !draft.pluginSuperseded && !draft.historical).flatMap(draft =>
+    (draft.looseResources || []).filter(member => Number.isFinite(member.at)).map(member => ({
+      path: path.join(path.dirname(draft.path), member.name), name: path.posix.basename(member.name),
+      size: member.size, at: member.at, changedInTurn: Boolean(got.turnSince && member.at >= got.turnSince),
+    })));
+  for (const file of [...(got && got.files || []), ...recovered, ...screenshots, ...members]) {
     if (!currentFile(file)) continue;
     const kind = deliveryContract._kindOf(file.path);
     if (!file.path || !kind || indexed.has(path.resolve(file.path))) continue;
-    const relative = path.relative(session.cwd, file.path).split(path.sep).join('/');
+    const relative = path.relative(cwd, file.path).split(path.sep).join('/');
     const item = { ...file, relative, artifactId: deliveryContract._artifactId(kind, relative),
       kind, primary: false, processEvidence: file.processEvidence === true || deliveryContract._isProcess(file),
       preview: ['website', 'video', 'image', 'pdf'].includes(kind),
@@ -203,21 +345,25 @@ function sessionSnapshot(session, scanned, recovered, candidates) {
     if (legacy >= 0) items[legacy] = item; else items.push(item);
     indexed.add(path.resolve(file.path));
   }
-  for (const file of candidates || pluginDrafts.collect(session.cwd, got)) {
+  for (const file of drafts) {
+    const checked = recorded.get(file.path);
+    if (continued?.paths.includes(file.path) ? !checked || checked.pluginRevision !== file.pluginRevision
+      : file.historical && !historicalPaths.has(path.resolve(file.path))) continue;
     const existing = items.findIndex(row => row.path && path.resolve(row.path) === file.path);
     const previous = existing >= 0 ? items[existing] : null;
     const item = { ...file, ...previous, pluginDraft: true, pluginPackage: file.pluginPackage, skillPackage: file.skillPackage === true,
-      pluginName: file.pluginName, pluginVersion: file.pluginVersion,
+      pluginName: file.pluginName, pluginVersion: file.pluginVersion, pluginDeliveryPaths: file.pluginDeliveryPaths, looseResources: file.looseResources,
       // Identity/superseded come from this scan's merge, never from the row the
       // earlier snapshot cached here — a rename must move the identity forward.
       pluginIdentity: file.pluginIdentity || '', pluginSuperseded: file.pluginSuperseded === true,
       pluginRevision: file.pluginRevision, pluginRevisionAt: file.pluginRevisionAt,
-      pluginValidation: (got.pluginValidation || []).find(row => row.relative === file.relative && row.revision === file.pluginRevision) || { state: 'pending' },
-      artifactId: previous && previous.artifactId || deliveryContract._artifactId('file', file.relative),
+      pluginValidation: checked?.pluginValidation || (got.pluginValidation || []).find(row => row.relative === file.relative && row.revision === file.pluginRevision) || { state: 'pending' },
+      artifactId: checked?.artifactId || previous?.artifactId || (file.historical && file.artifactId) || deliveryContract._artifactId('file', file.relative),
       kind: 'file', primary: previous ? previous.primary !== false : false,
       preview: false, actions: ['open', 'reveal'] };
     if (existing >= 0) items[existing] = item; else items.push(item);
   }
+  draftPages.annotate(items, drafts);
   // Delivery consumers need the same installation metadata as the artifact index.
   const indexedByPath = new Map(items.filter(item => item.path).map(item => [path.resolve(item.path), item]));
   delivery.items = (delivery.items || []).map(item => item.path && indexedByPath.get(path.resolve(item.path)) || item);
@@ -227,7 +373,28 @@ function sessionSnapshot(session, scanned, recovered, candidates) {
   // An archive folded into its manifest stays readable, but restoring its old
   // metadata must not resurrect a second install candidate.
   items.push(...historical.filter(file => !currentIds.has(file.artifactId))
-    .map(file => candidates && file.pluginDraft ? { ...file, pluginDraft: false } : file));
+    .map(file => (candidates || continued?.paths.includes(file.path)) && file.pluginDraft ? { ...file, pluginDraft: false } : file));
+  const journal = got?.fileChanges || state.fileChanges;
+  if (requirement && journal?.turnId && !journal.truncated && Array.isArray(journal.files) &&
+      (journal.cwd === cwd || require('./device-history-artifacts.cjs').matchesJournalRoot(journal.cwd, cwd))) {
+    const index = state.messages?.findLastIndex(message => message.role === 'user') ?? -1;
+    const user = state.messages?.[index];
+    if (index >= 0 && (!user.submissionId || user.submissionId === journal.turnId ||
+        require('./message-time').epoch(user.sentAt) && journal.capturedAt >= require('./message-time').epoch(user.sentAt))) {
+      const changes = new Map(journal.files.filter(file => ['created', 'modified', 'renamed'].includes(file.action) &&
+        file.after?.exists && file.after.path === file.path && /^[a-f0-9]{64}$/.test(file.after.hash)).map(file => [file.path, file.after]));
+      for (const item of items) {
+        const after = changes.get(item.relative);
+        if (item.kind !== 'image' || !item.processEvidence || !after || after.size !== item.size ||
+            Math.round(after.mtimeMs) !== Math.round(item.at) || !item.path ||
+            !(captures.has(pathKey(item.path)) || screenshotEvidence.isReserved(item.relative))) continue;
+        item.requirementScreenshot = true;
+        item.turnId = user.submissionId || journal.turnId;
+        item.userMessageIndex = state.history?.messageIndices?.[index] ?? (state.history?.messageStart || 0) + index;
+        item.evidenceToolId = shotSources.get(pathKey(item.path));
+      }
+    }
+  }
   return { got: got || {}, delivery, items };
 }
 
@@ -239,13 +406,58 @@ async function resolveAsync(session, artifactId) {
   return resolveSnapshot(session, artifactId, await snapshotAsync(session));
 }
 
+async function resolveView(session, artifactId, actionName) {
+  if (typeof artifactId === 'string' && artifactId.startsWith('version:')) {
+    const purpose = actionName === 'image' || actionName === 'image-full' ? 'image' : undefined;
+    const [item] = /^version:[a-f0-9]{64}$/.test(artifactId)
+      ? await turnArtifacts(session, { ids: [artifactId], purpose }) : [];
+    const reader = archiveReaders.get(item);
+    if (!reader || !reader.verify(item.path)) return { ok: false, reason: '成果文件已改变或无法读取' };
+    let snapshot;
+    return { ok: true, item, path: item.path, stat: fs.statSync(item.path),
+      get snapshot() { return snapshot ||= reader.snapshot(); },
+      previewRoot: reader.rootFor?.(item) || reader.root, historyArtifacts: reader };
+  }
+  // Older saved links use the ordinary artifact ID. Resolve just that receipt
+  // even when the list has never been opened, and verify its bytes as usual.
+  const history = session?.historyArtifacts;
+  if (history?.findImage && (actionName === 'image' || actionName === 'image-full')) {
+    const item = await history.findImage(artifactId);
+    if (item) {
+      if (history.prepare && !await history.prepare(item.path))
+        return { ok: false, reason: '成果文件已改变或无法读取' };
+      return resolveSnapshot(session, artifactId, { items: [item] });
+    }
+    if (!continuationArchives.has(archiveSource(session)))
+      return { ok: false, reason: '这份成果已经更新，请刷新后重试' };
+  }
+  const current = await snapshotAsync(session);
+  const selected = current?.items.find(row => row.artifactId === artifactId);
+  if (selected) {
+    if (session.historyArtifacts?.prepare && !await session.historyArtifacts.prepare(selected.path))
+      return { ok: false, reason: '成果文件已改变或无法读取' };
+    return resolveSnapshot(session, artifactId, current);
+  }
+  const snapshot = await appendArchivedItems(session, current);
+  const item = snapshot?.items.find(row => row.artifactId === artifactId);
+  const reader = archiveReaders.get(item);
+  if (!reader) return resolveSnapshot(session, artifactId, snapshot);
+  if (!reader.verify(item.path)) return { ok: false, reason: '成果文件已改变或无法读取' };
+  return { ok: true, item, path: item.path, stat: fs.statSync(item.path), snapshot, historyArtifacts: reader };
+}
+
 function resolveSnapshot(session, artifactId, snapshot) {
   if (!snapshot) return { ok: false, reason: '这条会话已经结束' };
   const item = snapshot.items.find((row) =>
     String(row && row.artifactId || '') === String(artifactId || ''));
   if (!item) return { ok: false, reason: '这份成果已经更新，请刷新后重试' };
   const candidatePath = path.resolve(String(item.path || ''));
-  if (!outputs.inside(session.cwd, candidatePath)) {
+  if (session.historyArtifacts) {
+    if (!session.historyArtifacts.verify(candidatePath)) return { ok: false, reason: '成果文件已改变或无法读取' };
+    return { ok: true, item, path: candidatePath, stat: fs.statSync(candidatePath), snapshot, historyArtifacts: session.historyArtifacts };
+  }
+  const cwd = deliveryRoot(session.cwd, session.deliveryWorkspace);
+  if (!outputs.inside(cwd, candidatePath)) {
     return { ok: false, reason: '这份成果不在当前会话工作区内' };
   }
   let target;
@@ -254,7 +466,7 @@ function resolveSnapshot(session, artifactId, snapshot) {
     // Match the native canonical paths used by outputs.inside and asynchronous
     // packaging; the JS realpath implementation can retain Windows 8.3 aliases.
     const realpath = fs.realpathSync.native || fs.realpathSync;
-    const root = realpath(String(session.cwd || ''));
+    const root = realpath(String(cwd || ''));
     target = realpath(candidatePath);
     if (!within(root, target, false)) {
       return { ok: false, reason: '这份成果的真实路径超出了当前会话工作区' };
@@ -267,10 +479,13 @@ function resolveSnapshot(session, artifactId, snapshot) {
   return { ok: true, item, path: target, stat, snapshot };
 }
 
-function publicArtifact(ref, item) {
+function publicArtifact(ref, item, link) {
   const id = String(item && item.artifactId || '');
   const record = RECORDS.get(keyOf(ref, id));
   const sameVersion = Boolean(record && Number(record.itemAt) === Number(item && item.at || 0));
+  // Preserve a declared secondary role on the wire without publishing free-form
+  // manifest metadata. Older archives may contain a custom non-output role.
+  const role = publicRoles.has(item?.role) ? item.role : item?.role && item.primary === false ? 'supporting' : '';
   return {
     artifactId: id,
     kind: safeText(item && item.kind || 'file', 32),
@@ -278,14 +493,23 @@ function publicArtifact(ref, item) {
     title: safeText(item && item.title || item && item.name, 240),
     summary: safeText(item && item.summary, 500),
     relative: safeText(item && item.relative, 600),
+    ...(link ? { deliveryRelativePath: link } : {}),
+    ...(item.pluginRelativePath ? { pluginRelativePath: item.pluginRelativePath, pluginPageEntry: item.pluginPageEntry === true } : {}),
     size: Number(item && item.size || 0),
     at: Number(item && item.at || 0),
     preview: Boolean(item && item.preview),
     primary: item ? item.primary !== false : true,
+    ...(role ? { role } : {}),
+    ...(archiveReaders.has(item) ? { archivedReadOnly: true } : {}),
+    ...(archiveReaders.has(item) && item.versionId && item.previewOf ? { previewOf: item.previewOf } : {}),
+    ...(item?.versionId && item.turnId && archiveReaders.has(item) ?
+      { versionId: item.versionId, turnId: item.turnId, userMessageIndex: item.userMessageIndex, originalArtifactId: item.originalArtifactId,
+        ...(/^(?:legacy|pi)-archive:/.test(item.turnId) ? { versionHash: item.versionHash } : {}) } : {}),
     processEvidence: Boolean(item && item.processEvidence),
     changedInTurn: Boolean(item && item.changedInTurn),
     ...(item && item.pluginDraft ? { pluginDraft: true, pluginPackage: Boolean(item.pluginPackage), skillPackage: Boolean(item.skillPackage),
       pluginName: safeText(item.pluginName, 120), pluginVersion: safeText(item.pluginVersion, 40),
+      pluginDeliveryPaths: item.pluginDeliveryPaths,
       pluginIdentity: safeText(item.pluginIdentity, 160), pluginSuperseded: item.pluginSuperseded === true,
       pluginValidation: item.pluginValidation || { state: 'pending' },
       pluginInstallable: item.pluginValidation?.state === 'ready',
@@ -299,18 +523,38 @@ function publicArtifact(ref, item) {
   };
 }
 
-function decorate(ref, delivery) {
+function decorate(ref, delivery, session) {
   return (delivery && Array.isArray(delivery.items) ? delivery.items : [])
-    .map((item) => publicArtifact(ref, item));
+    .map(item => {
+      const reader = archiveReaders.get(item) || session?.historyArtifacts;
+      const artifact = publicArtifact(ref, item, reader?.deliveryLink?.(item));
+      const source = item.historicalSource;
+      const anchor = item.requirementScreenshot ? item : source;
+      if ((item.requirementScreenshot || session?.requirementPreview || session?.taskId || session?.taskIds?.length) &&
+          item.kind === 'image' && item.processEvidence && (item.requirementScreenshot || item.evidenceSource === 'capture' ||
+            item.evidenceSource === 'requirement-browser-capture' || screenshotEvidence.isReserved(item.relative)) && anchor?.turnId &&
+          Number.isSafeInteger(anchor.userMessageIndex) && anchor.userMessageIndex >= 0) {
+        artifact.requirementScreenshot = true;
+        artifact.turnId = anchor.turnId;
+        artifact.userMessageIndex = anchor.userMessageIndex;
+        if (anchor.evidenceToolId || item.evidenceToolId) artifact.evidenceToolId = anchor.evidenceToolId || item.evidenceToolId;
+      }
+      return artifact;
+    });
 }
 
-async function decorateForSharing(ref, delivery) {
-  const artifacts = decorate(ref, delivery);
+async function decorateForSharing(ref, delivery, session) {
+  const artifacts = decorate(ref, delivery, session);
+  const liveLink = session?.deliveryWorkspace && !session.historyArtifacts
+    ? require('./delivery-workspace.cjs').liveLinks(session.cwd, session.deliveryWorkspace) : undefined;
   await Promise.all(artifacts.map(async (artifact, index) => {
-    if (artifact.kind !== 'website') return;
+    const item = delivery.items[index];
+    if ((!liveLink && artifact.kind !== 'website') || archiveReaders.has(item)) return;
     // share-related archives the resolved entry's parent. Display paths may be aliases or truncated.
-    const entry = await fs.promises.realpath(delivery.items[index].path).catch(() => null);
-    artifact.websiteDirectoryId = entry
+    const entry = await outputs.fileIO(() => fs.promises.realpath(item.path)).catch(() => null);
+    const link = liveLink?.(item, entry);
+    if (link) artifact.deliveryRelativePath = link;
+    if (artifact.kind === 'website') artifact.websiteDirectoryId = entry
       ? crypto.createHash('sha256').update(path.dirname(entry)).digest('hex') : artifact.artifactId;
   }));
   return artifacts;
@@ -329,10 +573,32 @@ function candidate(record, rawPath) {
   let decoded = '';
   try { decoded = decodeURIComponent(String(rawPath || '/')); } catch (_) { return null; }
   if (decoded.includes('\0')) return null;
-  const clean = decoded.replace(/\\/g, '/').replace(/^\/+/, '');
+  let clean = decoded.replace(/\\/g, '/').replace(/^\/+/, '');
+  if (record.mount && clean) {
+    if (clean.split('/').includes('..')) return null;
+    // Relative links retain the entry's full archive hierarchy. URLs starting
+    // at the site's origin use its entry directory, as in the download bundle.
+    clean = clean.startsWith(record.mount) ? clean.slice(record.mount.length) : path.posix.join(record.siteRoot, clean);
+  }
   let target = clean ? path.resolve(record.root, clean) : record.entry;
+  if (record.download && target !== record.entry) return null;
   if (!within(record.root, target, true)) return null;
+  let root = record.root;
   try {
+    const source = record.packagePage?.sources.get(target);
+    if (source) {
+      root = source.root;
+      target = source.file;
+    }
+    if (record.versionFiles) {
+      const relative = path.relative(root, target).split(path.sep).join('/');
+      const receipt = record.versionFiles.get(relative) || record.versionFiles.get(path.posix.join(relative, 'index.html'));
+      if (!receipt) throw Error('Missing archived asset');
+      if (record.frozenAppFiles && (!record.frozenAppFiles.has(receipt.relative) ||
+          record.frozenAppFiles.get(receipt.relative) && record.frozenAppFiles.get(receipt.relative) !== receipt.sha256)) return null;
+      root = receipt.root; target = path.resolve(root, receipt.relative);
+      if (!within(root, target, false)) return null;
+    }
     let stat = fs.statSync(target);
     if (stat.isDirectory()) {
       target = path.join(target, 'index.html');
@@ -340,21 +606,33 @@ function candidate(record, rawPath) {
     }
     if (!stat.isFile()) throw new Error('not a file');
     const real = fs.realpathSync(target);
-    if (!within(record.root, real, false)) return null;
+    if (!within(root, real, false) || record.packagePage && !record.packagePage.verify(real) || record.historyArtifacts &&
+        (real !== target || !(record.historyArtifacts.contains || record.historyArtifacts.verify)(target))) return null;
     return { path: real, stat };
   } catch (_) {
     /* Extensionless routes are application routes, not missing assets. */
     if (!path.posix.extname(clean)) {
       try {
         const real = fs.realpathSync(record.entry), stat = fs.statSync(real);
-        if (stat.isFile() && within(record.root, real, false)) return { path: real, stat, applicationRoute: true };
+        if (stat.isFile() && within(record.root, real, false) && (!record.packagePage || record.packagePage.verify(real)) && (!record.historyArtifacts || (record.historyArtifacts.contains || record.historyArtifacts.verify)(real))) return { path: real, stat, applicationRoute: true };
       } catch (_) { /* Entry was removed or replaced while previewing. */ }
     }
     return null;
   }
 }
 
-function serve(record, request, response) {
+function openVerified(found) {
+  const fd = fs.openSync(found.path, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+  try {
+    if (!found.historyArtifacts.verify(found.path, fs.fstatSync(fd, { bigint: true }))) throw Error('成果文件已改变或无法读取');
+    return fd;
+  } catch (error) { fs.closeSync(fd); throw error; }
+}
+
+async function serve(record, request, response) {
+  if (record.historyArtifacts) {
+    try { await record.historyArtifacts.authorize(); } catch (_) { sendError(response, 404, 'Not found'); return; }
+  }
   record.lastUsed = Date.now();
   const method = String(request.method || 'GET').toUpperCase();
   if (!['GET', 'HEAD'].includes(method)) {
@@ -367,6 +645,10 @@ function serve(record, request, response) {
   catch (_) { sendError(response, 400, 'Bad request'); return; }
   const found = candidate(record, url.pathname);
   if (!found) { sendError(response, 404, 'Not found'); return; }
+  if (record.historyArtifacts?.prepare) {
+    try { if (!await record.historyArtifacts.prepare(found.path)) throw Error(); }
+    catch { sendError(response, 404, 'Not found'); return; }
+  }
   let start = 0, end = Math.max(0, found.stat.size - 1), status = 200;
   const range = String(request.headers.range || '');
   // Range applies to GET only; empty representations use a complete response.
@@ -386,15 +668,28 @@ function serve(record, request, response) {
     status = 206;
   }
   const headers = {
-    'Content-Type': MIME[path.extname(found.path).toLowerCase()] || 'application/octet-stream',
+    'Content-Type': MIME[path.extname(found.path).toLowerCase()] || require('../../core/plugin-shared-media.cjs').contentType(found.path) || 'application/octet-stream',
     'Content-Length': String(found.stat.size ? end - start + 1 : 0), 'Accept-Ranges': 'bytes',
     'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer', 'Cross-Origin-Opener-Policy': 'same-origin',
   };
+  if (record.download) headers['Content-Disposition'] = 'attachment';
   if (status === 206) headers['Content-Range'] = 'bytes ' + start + '-' + end + '/' + found.stat.size;
+  let fd;
+  const reader = record.historyArtifacts || record.packagePage;
+  if (reader && (method === 'GET' || record.packagePage)) {
+    try {
+      fd = openVerified({ ...found, historyArtifacts: reader });
+      if (record.packagePage && (!record.packagePage.verify(found.path, fs.fstatSync(fd, { bigint: true })) ||
+          !await record.packagePage.verifyContent(found.path, fd))) throw Error('Package media changed');
+    } catch (_) {
+      if (fd !== undefined) fs.closeSync(fd);
+      sendError(response, 404, 'Not found'); return;
+    }
+  }
   response.writeHead(status, headers);
-  if (method === 'HEAD') { response.end(); return; }
-  const stream = fs.createReadStream(found.path, found.stat.size ? { start, end } : undefined);
+  if (method === 'HEAD') { if (fd !== undefined) fs.closeSync(fd); response.end(); return; }
+  const stream = fs.createReadStream(found.path, { ...(found.stat.size ? { start, end } : {}), ...(fd === undefined ? {} : { fd }) });
   response.once('close', () => stream.destroy());
   stream.on('error', () => { if (!response.headersSent) sendError(response, 500, 'Read failed'); else response.destroy(); });
   stream.pipe(response);
@@ -420,28 +715,43 @@ function probe(url) {
   });
 }
 
+function needsArchiveDownload(found) {
+  if (!found.historyArtifacts || MIME[path.extname(found.path).toLowerCase()]) return false;
+  const name = path.basename(found.path);
+  return !require('../attachment-files').canOpenWithSystem(name) && require('../../core/named-deliverables').kindOf(name) !== 'audio';
+}
+
 async function startPreview(session, ref, artifactId, current) {
-  const found = await resolveAsync(session, artifactId);
+  const found = await resolveView(session, artifactId);
   if (!current()) return { ok: false, reason: '这条会话的预览已经关闭' };
   if (!found.ok) return found;
-  if (!['website', 'video'].includes(found.item.kind)) return { ok: false, reason: '这份成果不支持流式预览' };
+  if (!['website', 'video'].includes(found.item.kind) && !(found.historyArtifacts && found.item.kind === 'pdf')
+    && !archiveReaders.has(found.item) && !needsArchiveDownload(found)) return { ok: false, reason: '这份成果不支持流式预览' };
   return startResolvedPreview(found, ref, artifactId);
 }
 
 async function startResolvedPreview(found, ref, artifactId) {
   const key = keyOf(ref, artifactId);
-  const version = found.path + ':' + found.stat.mtimeMs + ':' + found.stat.size;
+  const packagePage = draftPages.mount(found);
+  const version = [found.path, found.stat.mtimeMs, found.stat.size, packagePage?.revision].join(':');
   const current = RECORDS.get(key);
-  if (current && current.version === version && current.server.listening) {
+  if (current && current.version === version && current.sourceReader === found.historyArtifacts && current.server.listening) {
     current.lastUsed = Date.now();
     return { ok: true, artifactId, status: 'running', url: current.url };
   }
   if (current) stopRecord(current);
-  const root = fs.realpathSync(path.dirname(found.path));
+  const root = packagePage?.root || found.previewRoot || fs.realpathSync(path.dirname(found.path));
   const entry = fs.realpathSync(found.path);
+  const historyArtifacts = found.item.frozenAppFiles && found.historyArtifacts?.appPreview
+    ? found.historyArtifacts.appPreview(found.item.frozenAppFiles) : found.historyArtifacts;
+  const entries = found.item.versionId && historyArtifacts?.packageFiles?.(found.item);
+  const versionFiles = entries && require('./frozen-file-index.cjs').index(entries);
+  const mount = versionFiles && found.item.kind === 'website' ? '.soduwork-preview-' + crypto.randomBytes(12).toString('hex') + '/' : '';
   const record = {
-    key, ref: String(ref || ''), artifactId: String(artifactId || ''),
-    itemAt: Number(found.item.at || 0), version, root, entry,
+    download: needsArchiveDownload(found),
+    packagePage, frozenAppFiles: found.item.frozenAppFiles, versionFiles, mount, siteRoot: mount && (found.item.pluginPageEntry
+      ? found.item.relative.slice(0, -found.item.pluginRelativePath.length) : path.posix.dirname(found.item.relative)), key, ref: String(ref || ''), artifactId: String(artifactId || ''),
+    itemAt: Number(found.item.at || 0), version, root, entry, sourceReader: found.historyArtifacts, historyArtifacts,
     server: null, sockets: new Set(), url: '', lastUsed: Date.now(),
   };
   record.server = http.createServer((request, response) => serve(record, request, response));
@@ -463,8 +773,8 @@ async function startResolvedPreview(found, ref, artifactId) {
   } catch (error) { stopRecord(record); throw error; }
   if (record.closed) { stopRecord(record); return { ok: false, reason: '这条会话的预览已经关闭' }; }
   const address = record.server.address();
-  const name = encodeURIComponent(path.basename(entry));
-  record.url = 'http://127.0.0.1:' + Number(address && address.port || 0) + '/' + name;
+  const name = path.relative(root, entry).split(path.sep).map(encodeURIComponent).join('/');
+  record.url = 'http://127.0.0.1:' + Number(address && address.port || 0) + '/' + mount + name;
   if (!await probe(record.url) || record.closed) {
     stopRecord(record);
     return { ok: false, reason: found.item.kind === 'video' ? '视频已经生成，但播放器暂时无法读取' : '网页成果已经生成，但启动后的健康检查没有通过' };
@@ -481,25 +791,27 @@ async function preview(session, ref, artifactId) {
   return promise;
 }
 
-async function previewInput(session, ref, rawTarget) {
-  if (!session?.cwd) return { ok: false, reason: '这条会话已经结束' };
+async function previewInput(session, ref, rawTarget, cacheAccess) {
+  if (!session || (!session.cwd && !cacheAccess)) return { ok: false, reason: '这条会话已经结束' };
   const target = path.resolve(String(rawTarget || ''));
-  if (!outputs.inside(session.cwd, target)) return { ok: false, reason: '只能预览当前会话工作区里的文件' };
+  if (!cacheAccess && !outputs.inside(session.cwd, target)) return { ok: false, reason: '只能预览当前会话工作区里的文件' };
   let entry, stat;
   try {
-    const root = fs.realpathSync(session.cwd);
+    if (cacheAccess) { await cacheAccess.authorize(); if (!cacheAccess.verify(target)) throw Error('成果未核验'); }
+    const root = cacheAccess?.root || fs.realpathSync(session.cwd);
     entry = fs.realpathSync(target); stat = fs.statSync(entry);
     if (!within(root, entry, false) || !stat.isFile()) return { ok: false, reason: '文件的真实路径超出了当前会话工作区' };
   } catch (_) { return { ok: false, reason: '预览文件已经不存在' }; }
   const extension = path.extname(entry).toLowerCase();
-  const kind = ['.html', '.htm'].includes(extension) ? 'website' : /^video\//.test(MIME[extension] || '') ? 'video' : '';
+  const kind = ['.html', '.htm'].includes(extension) ? 'website' : /^video\//.test(MIME[extension] || '') ? 'video' : cacheAccess && MIME[extension] ? 'file' : '';
   if (!kind) return { ok: false, reason: '这个文件不支持网页流式预览' };
   // An input can be served without scanning the folder or declaring a result.
   // This private runtime key never enters the conversation's artifact index.
   const id = 'input_' + crypto.createHash('sha256').update(entry).digest('hex');
   const key = keyOf(ref, id);
   if (PENDING.has(key)) return PENDING.get(key);
-  const promise = startResolvedPreview({ path: entry, stat, item: { kind, at: stat.mtimeMs } }, ref, id)
+  const promise = startResolvedPreview({ path: entry, stat, item: { kind, at: stat.mtimeMs },
+    historyArtifacts: cacheAccess, previewRoot: cacheAccess?.root }, ref, id)
     .finally(() => { if (PENDING.get(key) === promise) PENDING.delete(key); });
   PENDING.set(key, promise);
   return promise;
@@ -507,10 +819,16 @@ async function previewInput(session, ref, rawTarget) {
 
 async function action(session, ref, artifactId, rawAction, deps) {
   const actionName = String(rawAction || '');
+  if (session?.historyArtifacts) {
+    await session.historyArtifacts.authorize();
+    if (!['preview', 'status', 'stop', 'read', 'image', 'image-full', 'open', 'location'].includes(actionName))
+      return { ok: false, reason: '历史成果仅支持查看已核验的文件' };
+  }
   if (actionName === 'preview') return preview(session, ref, artifactId);
   const key = keyOf(ref, artifactId);
   if (actionName === 'status') {
     const record = RECORDS.get(key);
+    if (record?.historyArtifacts) await record.historyArtifacts.authorize();
     return { ok: true, artifactId, status: record && record.server.listening ? 'running' : 'stopped',
       url: record && record.server.listening ? record.url : '' };
   }
@@ -519,10 +837,36 @@ async function action(session, ref, artifactId, rawAction, deps) {
     stopRecord(RECORDS.get(key));
     return { ok: true, artifactId, status: 'stopped' };
   }
-  const found = await resolveAsync(session, artifactId);
+  const found = await resolveView(session, artifactId, actionName);
   if (!found.ok) return found;
+  if (actionName === 'open' && found.historyArtifacts && !MIME[path.extname(found.path).toLowerCase()]) {
+    if (needsArchiveDownload(found)) {
+      const opened = await preview(session, ref, artifactId);
+      if (opened.ok) {
+        await found.historyArtifacts.authorize();
+        await deps.shell.openExternal(opened.url);
+      }
+      return opened;
+    }
+    const fd = openVerified(found);
+    try {
+      // Native viewers can edit files. Hand off only a copy of the selected revision.
+      return await require('../attachment-files').openDocumentCopy(path.basename(found.path), found.stat.size,
+        () => fs.createReadStream(found.path, { fd, autoClose: false, start: 0, end: found.stat.size }),
+        async () => {
+          await found.historyArtifacts.authorize();
+          if (!found.historyArtifacts.verify(found.path, fs.fstatSync(fd, { bigint: true })))
+            throw Error('成果文件已改变或无法读取');
+        });
+    } finally { fs.closeSync(fd); }
+  }
+  if (archiveReaders.has(found.item)) {
+    if (actionName === 'open') return preview(session, ref, artifactId);
+    if (!['read', 'image', 'image-full'].includes(actionName))
+      return { ok: false, reason: '历史成果仅支持查看已核验的文件' };
+  }
   if (actionName === 'location') return { ok: true, path: found.path };
-  if (actionName === 'open' && found.item.kind === 'website') {
+  if (actionName === 'open' && (found.item.kind === 'website' || found.historyArtifacts && ['pdf', 'video'].includes(found.item.kind))) {
     return preview(session, ref, artifactId);
   }
   if (actionName === 'open') {
@@ -553,11 +897,13 @@ async function action(session, ref, artifactId, rawAction, deps) {
     return { ok: true, name: path.basename(found.path), size: data.length, at: Number(found.item.at || 0), data: data.toString('base64') };
   }
   if (actionName === 'read') {
-    const fd = fs.openSync(found.path, 'r');
+    const fd = found.historyArtifacts ? openVerified(found) : fs.openSync(found.path, 'r');
     let text;
     try {
       const buffer = Buffer.alloc(Math.min(found.stat.size, READ_CAP));
       text = buffer.subarray(0, fs.readSync(fd, buffer, 0, buffer.length, 0)).toString('utf8');
+      if (found.historyArtifacts && !found.historyArtifacts.verify(found.path, fs.fstatSync(fd, { bigint: true })))
+        throw Error('成果文件已改变或无法读取');
     } finally { fs.closeSync(fd); }
     return { ok: true, path: found.path, size: found.stat.size, tooBig: found.stat.size > READ_CAP,
       text };
@@ -567,7 +913,21 @@ async function action(session, ref, artifactId, rawAction, deps) {
     if (!/^image\/(?:png|jpeg|gif|webp|x-icon)$/.test(mimeType || ''))
       return { ok: false, reason: '这份成果不是支持内嵌预览的图片' };
     if (found.stat.size > 20 * 1024 * 1024) return { ok: false, reason: '图片超过 20 MB，请在原生应用中打开' };
-    const data = fs.readFileSync(found.path);
+    let data;
+    if (found.historyArtifacts) {
+      const fd = openVerified(found);
+      try {
+        data = Buffer.alloc(found.stat.size);
+        let size = 0;
+        while (size < data.length) {
+          const read = fs.readSync(fd, data, size, data.length - size, size);
+          if (!read) break;
+          size += read;
+        }
+        if (size !== data.length || !found.historyArtifacts.verify(found.path, fs.fstatSync(fd, { bigint: true })))
+          throw Error('成果文件已改变或无法读取');
+      } finally { fs.closeSync(fd); }
+    } else data = fs.readFileSync(found.path);
     if (data.length > 20 * 1024 * 1024) return { ok: false, reason: '图片超过 20 MB' };
     if (actionName === 'image' && deps.nativeImage) {
       const image = deps.nativeImage.createFromBuffer(data);
@@ -615,12 +975,24 @@ if (typeof sweep.unref === 'function') sweep.unref();
 
 module.exports = {
   snapshot: sessionSnapshot,
+  viewSnapshotAsync,
+  bindSessionFacade(facade, source) { facadeSources.set(facade, source); },
+  releaseSessionFacade(facade) {
+    const source = facadeSources.get(facade);
+    facadeSources.delete(facade);
+    turnArchives.delete(source);
+    continuationArchives.delete(source);
+  },
+  bindTurnArchives(handle, readers) { turnArchives.set(archiveSource(handle), readers); },
+  bindContinuationArchive(handle, reader) { continuationArchives.set(archiveSource(handle), reader); },
   snapshotAsync,
   decorate,
   decorateForSharing,
   resolve,
   resolveSnapshot,
   resolveAsync,
+  resolveView,
+  resolveVersionGroup,
   preview,
   previewInput,
   previewLocation,

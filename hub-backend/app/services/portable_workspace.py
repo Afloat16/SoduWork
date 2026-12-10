@@ -6,25 +6,27 @@ directory and then uses the normal execution lifecycle.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
 import hashlib
 import io
 import json
 import math
 import os
-from pathlib import Path
 import re
+import shutil
 import stat
 import tempfile
 import time
 import unicodedata
 import zipfile
+from contextlib import contextmanager
+from pathlib import Path
 
 SCHEMA = "soduwork.workspace-handoff/v1"
 MAX_FILES = 4000
 MAX_BYTES = 96 * 1024 * 1024
 MAX_TRANSCRIPT = 2 * 1024 * 1024
 MAX_ARCHIVE = MAX_BYTES + MAX_TRANSCRIPT + 1024 * 1024
+_CHUNK_BYTES = 1024 * 1024
 _DIGEST = re.compile(r"[a-f0-9]{64}")
 _PRIVATE = {".git", ".svn", ".hg", "node_modules", ".venv", "venv", "__pycache__",
             ".ssh", ".aws", ".azure", ".config", ".soduwork", ".pi", ".codex", ".claude", ".opencode"}
@@ -129,7 +131,11 @@ def validate(data: bytes, expected_sha256: str) -> dict:
                 total += info.file_size
                 if info.file_size != row["size"] or total > MAX_BYTES:
                     raise ValueError("交接文件大小不符")
-                if hashlib.sha256(archive.read(info)).hexdigest() != row["sha256"]:
+                hasher = hashlib.sha256()
+                with archive.open(info) as source:
+                    while chunk := source.read(_CHUNK_BYTES):
+                        hasher.update(chunk)
+                if hasher.hexdigest() != row["sha256"]:
                     raise ValueError("交接文件校验失败")
             if {x.filename for x in infos} != expected_names:
                 raise ValueError("交接包存在遗漏或未声明文件")
@@ -218,7 +224,8 @@ def restore(data: bytes, expected_sha256: str, parent: Path, transfer_id: str) -
                 for row in manifest["files"]:
                     destination = staged.joinpath(*row["path"].split("/"))
                     destination.parent.mkdir(parents=True, exist_ok=True)
-                    destination.write_bytes(archive.read("workspace/" + row["path"]))
+                    with archive.open("workspace/" + row["path"]) as source, destination.open("wb") as output:
+                        shutil.copyfileobj(source, output, _CHUNK_BYTES)
             control = staged / ".soduwork"
             control.mkdir()
             (control / "handoff.json").write_text(json.dumps({"transferId": transfer_id,

@@ -57,8 +57,9 @@ test('交付验收明确选择手动或自动，自动验收交给独立会话�
   assert.match(html, /data-tfd-acceptance-mode/);
   assert.match(html, /手动验收/);
   assert.match(html, /自动验收/);
-  assert.match(html, /开始自动验收/);
-  assert.match(html, /本次固定版本/);
+  assert.match(html, /data-tfd-acceptance-session="auto">打开自动验收草稿<\/button>/);
+  assert.match(html, /核对验收要求后，点击「发送」开始验收/);
+  assert.match(html, /固定版本/);
   assert.match(html, /原交付物不重新执行或修改/);
   assert.doesNotMatch(html, /批准后继续下一步，退回则暂停并修改/);
   assert.doesNotMatch(html, /选择插件或直接使用 Agent/);

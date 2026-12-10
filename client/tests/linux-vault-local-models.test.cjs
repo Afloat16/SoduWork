@@ -658,16 +658,16 @@ test('models panel preserves concrete storage errors on initial load failure and
   evaluate('_mdTouchProvider("device:local", { name: "Edited while keyring down" })');
   await evaluate('_mdDoTest({ getAttribute: () => "device:local" })');
   assert.equal(fs.readFileSync(modelFile(dir)).equals(nativeBytes), true);
-  assert.equal(notices.at(-1), '本地模型配置无法读取');
+  assert.equal(notices.at(-1), '本地模型配置无法读取，请检查系统安全存储后重试');
   assert.equal(notices.at(-1).includes('Error invoking remote method'), false);
-  assert.equal(evaluate('_mdTest["device:local"].detail'), '本地模型配置无法读取');
-  assert.match(body.innerHTML, /class="md-test-r is-bad">本地模型配置无法读取</);
+  assert.equal(evaluate('_mdTest["device:local"].detail'), '本地模型配置无法读取，请检查系统安全存储后重试');
+  assert.match(body.innerHTML, /class="md-test-r is-bad">本地模型配置无法读取，请检查系统安全存储后重试</);
   assert.doesNotMatch(body.innerHTML, /class="md-test-r is-bad">没测成</);
 
   evaluate('closeModelsPanel()');
   assert.equal(await evaluate('_mdLoad()'), false);
   assert.match(body.innerHTML, /data-md-load-error/);
-  assert.match(body.innerHTML, /<span>本地模型配置无法读取<\/span>/);
+  assert.match(body.innerHTML, /<span>本地模型配置无法读取，请检查系统安全存储后重试<\/span>/);
   assert.doesNotMatch(body.innerHTML, /Error invoking remote method/);
   assert.doesNotMatch(body.innerHTML, /请检查服务连接后重试/);
 

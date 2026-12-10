@@ -176,8 +176,8 @@ class ScheduleRouterDomainTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_personal_router_order_aliases_and_auth(self):
         names = list(route_names(tasks.router.routes))
-        expected = ["my_schedules", "my_schedule_templates", "automation_conversation_inbox",
-                    "claim_automation_conversation", "acknowledge_automation_conversation",
+        expected = ["my_schedules", "schedule_desktop_targets", "my_schedule_templates", "automation_conversation_inbox",
+                    "automation_installation_clock", "reset_automation_installation", "claim_automation_conversation", "acknowledge_automation_conversation",
                     "preflight_my_schedule", "create_my_schedule", "update_my_schedule",
                     "delete_my_schedule", "my_schedule_runs", "run_my_schedule"]
         start = names.index(expected[0])
@@ -191,8 +191,9 @@ class ScheduleRouterDomainTests(unittest.IsolatedAsyncioTestCase):
                          ["list_ai_agents", "my_models", "put_my_models", "test_my_model", "ai_dispatch_preview"])
         for name in ("my_models", "put_my_models", "test_my_model"):
             self.assertIs(getattr(tasks, name), getattr(personal_models, name))
-        paths = [("GET", "/schedules"), ("GET", "/schedules/templates"),
+        paths = [("GET", "/schedules"), ("GET", "/schedules/desktop-targets"), ("GET", "/schedules/templates"),
                  ("POST", "/automation-conversations/inbox"),
+                 ("POST", "/automation-conversations/reset-installation"),
                  ("POST", "/automation-conversations/run/claim"),
                  ("POST", "/automation-conversations/run/state"),
                  ("POST", "/schedules/preflight"), ("POST", "/schedules"),

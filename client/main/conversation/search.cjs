@@ -9,7 +9,7 @@ function excerpt(text, words) {
 
 // Reuse the actor-bound archive reader. Search never receives a renderer path,
 // queries cloud message services, or writes an additional conversation store.
-function create({ app, session, access = accessDefault, read, maxSessions = 500, maxPages = 8, budgetMs = 15000, cacheTtl = 5000, maxCacheBytes = 8 * 1024 * 1024 }) {
+function create({ app, session, access = accessDefault, read, readIndexed, maxSessions = 500, maxPages = 8, budgetMs = 15000, cacheTtl = 5000, maxCacheBytes = 8 * 1024 * 1024 }) {
   let epoch = 0, cacheOwner = '', cacheBytes = 0;
   const pages = new Map(), readable = access.assertReadable || access.assertOwner;
   function clear() { pages.clear(); cacheBytes = 0; }
@@ -17,7 +17,7 @@ function create({ app, session, access = accessDefault, read, maxSessions = 500,
     const query = typeof rawQuery === 'string' ? rawQuery.trim().slice(0, 200) : '';
     const words = query.toLocaleLowerCase().split(/\s+/u).filter(Boolean).slice(0, 12);
     const ticket = ++epoch, captured = access.actor(app), deadline = Date.now() + budgetMs;
-    const owner = JSON.stringify([captured.owner, captured.identity?.hub || '', captured.identity?.clientId || '']);
+    const owner = JSON.stringify([captured.owner, captured.identity?.hub || '', captured.identity?.clientId || '', captured.epoch]);
     if (owner !== cacheOwner) { clear(); cacheOwner = owner; }
     for (const [key, entry] of pages) if (entry.expires <= Date.now()) { pages.delete(key); cacheBytes -= entry.bytes; }
     const guard = () => {
@@ -30,8 +30,12 @@ function create({ app, session, access = accessDefault, read, maxSessions = 500,
     if (result?.ok === false) throw Error(result.reason || 'SEARCH_HISTORY_UNAVAILABLE');
     const titles = require('./titles');
     const visible = access.visible ? access.visible(app, result.chats || [], captured.identity) : result.chats || [];
+    const sharedIds = new Set();
     const rows = visible.filter(row => {
-      try { readable(app, row.id, captured, row); return true; } catch (_) { return false; }
+      try {
+        if (readable(app, row.id, captured, row)?.sharedOnDevice) sharedIds.add(row.id);
+        return true;
+      } catch (_) { return false; }
     }).map(row => titles.decorate(app, row));
     const hits = [], matches = value => words.every(word => value.toLocaleLowerCase().includes(word));
     let partial = rows.length > maxSessions, cursor = 0;
@@ -41,18 +45,27 @@ function create({ app, session, access = accessDefault, read, maxSessions = 500,
         const title = String(row.title || row.name || '');
         const hit = { id: row.id, title, at: row.at || row.updatedAt || 0, text: String(row.summary || '').slice(0, 360) };
         if (!query || matches(title + ' ' + hit.text)) { hits.push(hit); continue; }
-        if (row.cloud || (row.adapterId && row.adapterId !== 'pi')) { partial = true; continue; }
+        const indexed = readIndexed && (row.deviceHistory || row.cached);
+        if (row.cloud || (row.adapterId && row.adapterId !== 'pi' && !indexed)) { partial = true; continue; }
         if (index >= maxSessions) continue;
         try {
           let offset = 0, found = false;
           for (let page = 0; page < maxPages; page++) {
-            const cacheable = typeof row.path === 'string' && require('node:path').isAbsolute(row.path) && Number(row.at) > 0 && Number.isSafeInteger(row.count);
+            // A native task or memory binding can change without a new message.
+            // Cross-account searches must recheck the archive before showing an excerpt.
+            const cacheable = !sharedIds.has(row.id) && typeof row.path === 'string' &&
+              require('node:path').isAbsolute(row.path) && Number(row.at) > 0 && Number.isSafeInteger(row.count);
             const key = JSON.stringify([row.id, row.path || '', row.at || 0, row.count || 0, offset]);
             const cached = pages.get(key);
             let data = cacheable && cached?.expires > Date.now() ? cached.data : null;
             if (!data) {
               if (cached) { pages.delete(key); cacheBytes -= cached.bytes; }
-              data = await read('conversations.messages', { id: row.id, offset, limit: 400 }, guard); guard();
+              if (indexed) {
+                const result = await readIndexed(row.id, { after: offset, limit: 200 });
+                if (result) data = { ...result, nextOffset: result.nextCursor };
+              }
+              if (!data) data = await read('conversations.messages', { id: row.id, offset, limit: 400 }, guard);
+              guard();
               const bytes = Buffer.byteLength(JSON.stringify(data));
               if (cacheable && bytes <= maxCacheBytes) {
                 while (pages.size && cacheBytes + bytes > maxCacheBytes) {
@@ -110,24 +123,33 @@ function install({ app, ipcMain, BrowserWindow, getRendererRoot }) {
     archivedConversation: (_app, id) => session.indexedHistoryRow(id),
     historyEntry: (...args) => require('../pi-session/session').historyEntry(...args),
   };
-  const metadata = require('../app-readonly-history.cjs').create({ app, session });
+  const access = { ...accessDefault, assertReadable: accessDefault.assertDeviceReadable, visible: accessDefault.visibleOnDevice,
+    assertCurrent: (profile, captured) => accessDefault.assertLocalCurrent(profile, captured) };
+  const metadata = require('../app-readonly-history.cjs').create({ app, session, access });
   const searches = new Map();
   ipcMain.handle('conversation-search', async (event, query) => {
     if (!trusted(event)) throw Error('Search requires a trusted application window');
     let service = searches.get(event.sender.id);
     if (!service) {
-      service = create({ app, session: local, read: require('../app-readonly-history.cjs').create({ app, session: local,
+      service = create({ app, session: local, access, readIndexed: session.readIndexedHistory, read: require('../app-readonly-history.cjs').create({ app, session: local, access,
         readCloud: async () => { throw Error('SEARCH_CLOUD_BODY_UNAVAILABLE'); } }) });
       searches.set(event.sender.id, service);
       event.sender.once('destroyed', () => { service.dispose(); searches.delete(event.sender.id); });
     }
-    return service.search(query);
+    const actor = access.actor(app), result = await service.search(query);
+    access.assertCurrent(app, actor);
+    if (!trusted(event)) throw Error('SEARCH_CANCELLED');
+    return { ...result, chats: require('./requirement-partitions.cjs').visibleRows(app, result.chats, actor) };
   });
   ipcMain.handle('conversation-search-history', async event => {
     if (!trusted(event)) throw Error('Search requires a trusted application window');
-    return metadata('conversations.list', { limit: 5000 }, () => {
-      if (event.sender.isDestroyed()) throw Error('SEARCH_CANCELLED');
+    const actor = access.actor(app);
+    const reader = actor.readScope ? metadata : require('../app-readonly-history.cjs').create({ app, session: local, access, localOnly: true });
+    const result = await reader('conversations.list', { limit: 5000 }, () => {
+      if (!trusted(event)) throw Error('SEARCH_CANCELLED');
     });
+    access.assertCurrent(app, actor);
+    return { ...result, items: require('./requirement-partitions.cjs').visibleRows(app, result.items, actor) };
   });
   ipcMain.on('conversation-search-cancel', (event, clearCache) => {
     if (!trusted(event)) return;

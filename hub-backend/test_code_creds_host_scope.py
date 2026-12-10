@@ -45,7 +45,7 @@ class CredentialHelperHostScopeTests(unittest.TestCase):
     def test_registered_probe_without_token_explains_what_to_configure(self):
         url = "https://git.example.test/team/repo.git"
         git = code_creds.for_repo(SimpleNamespace(git_creds={"name": "Fixture"}), url)
-        with patch.object(subprocess, "run") as run:
+        with patch.object(code_creds, "_run_probe_git") as run:
             result = code_creds.probe_sync(git, url)
         self.assertFalse(result["ok"])
         self.assertIn("还没配 token", result["detail"])
@@ -56,7 +56,7 @@ class CredentialHelperHostScopeTests(unittest.TestCase):
         with patch.dict(os.environ, SODUWORK_GIT_TOKEN="inherited-fixture"), \
                 patch.object(code_creds, "_write_key", return_value="fixture.key") as write_key, \
                 patch.object(code_creds, "forget_key") as cleanup, \
-                patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")) as run:
+                patch.object(code_creds, "_run_probe_git", return_value=subprocess.CompletedProcess([], 0, "", "")) as run:
             result = code_creds.probe_sync(git, "git@example.test:team/repo.git")
         self.assertTrue(result["ok"])
         env = run.call_args.kwargs["env"]

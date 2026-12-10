@@ -32,6 +32,10 @@ class BridgeAccess:
         self.policy = dict((self.channel or {}).get("policy") or {})
         self.mode = str(self.policy.get("mode") or "")
         self.read_scope = ReadScope((self.channel or {}).get("readScope") or ())
+        snapshot = os.environ.pop("SODUWORK_SKILL_READ_SCOPE", "")
+        if snapshot:
+            with open(snapshot, encoding="utf8") as file:
+                self.read_scope = ReadScope(json.load(file))
         self.opencode_guard = None
         if self.channel:
             url = urlsplit(str(self.channel.get("url") or ""))

@@ -60,6 +60,14 @@ Installers stay on the ephemeral runner while binary distribution review remains
 pending. This workflow neither creates a Release nor supplies
 upgrade-acceptance receipts to `Draft release`.
 
+For Windows, configure the repository Actions secrets `SSLTRUS_ACCESS_KEY`,
+`SSLTRUS_ACCESS_SECRET` and `SSLTRUS_CERT_CODE` for the signing subscription.
+Select `signed_windows` in **Native package validation** to build the Windows
+x64 installer, verify timestamped Authenticode signatures and run native
+installation acceptance. Download the installer and its validation receipt
+from the `signed-windows-validation` artifact. The Windows jobs in **Draft
+release** and **On-demand client packages** use the same signing path.
+
 To exercise Linux signing with repository secrets before a Release, enable
 `signed_linux` in **Native package validation**. This runs only the Linux build,
 signs the actual installers, verifies the committed upgrade baselines and runs
@@ -74,16 +82,23 @@ digests. Publication still requires the independent protected Release workflow.
 1. Set the repository variable `PUBLIC_RELEASE_REPOSITORY` to the final public repository's `owner/name`. The workflow must exist on the default branch before its manual entry appears in Actions.
 2. Protect every maintained `release/X.Y.x` branch, prohibit force pushes and restrict updates to maintainers. Protect `v*`; prohibit moving or deleting published tags. A new maintenance branch must be protected before its first release workflow run.
 3. Create the `public-release` Environment in advance, configure **Required reviewers**, restrict deployment to protected release branches and disable administrator bypass. Configure self-review according to team responsibilities. Preflight checks the actual reviewer gate through the GitHub API and fails if it is missing; it does not rely on YAML to create the environment automatically.
-4. Keep `GITHUB_TOKEN` read-only by default. Only the draft upload job receives `contents: write` and `actions: read`. Do not configure company credentials, cluster addresses, private registries, upload tokens or SSH keys. PR jobs receive no release credentials; these workflows do not use `pull_request_target` or self-hosted runners.
+4. Keep `GITHUB_TOKEN` read-only by default. Draft upload, rolling draft reconciliation and scheduled draft discovery receive `contents: write`. GitHub requires push access to list drafts. Only the scheduler's dispatch job receives `actions: write`. Do not configure company credentials, cluster addresses, private registries, upload tokens or SSH keys. PR jobs receive no release credentials; these workflows do not use `pull_request_target` or self-hosted runners.
 5. Allow the official checkout/setup/artifact actions pinned to commit SHAs. Artifacts are downloaded from the current run; final publication uses the candidate's immutable artifact ID. Candidates are retained for 30 days and must be approved before expiry. Expired or missing artifacts require a new candidate, not receipts borrowed from another run.
 
+## Rolling drafts for internal testing
+
+To stop automatic drafts for individual maintenance branches, set the repository Actions variable `ROLLING_DRAFT_EXCLUDED_BRANCHES` to their exact names, separated by whitespace. For example, `release/1.13.x` excludes that series from scheduled dispatch. Manual builds remain available.
+
+At minute 17 of every even UTC hour, the scheduler reads `client/version.json` at each protected maintenance branch head and dispatches the combined build with that version. Manual and scheduled combined builds share one draft with pending tag `vX.Y.Z`. A published version is skipped. A draft whose complete accepted manifest matches the version and commit is reused. The scheduler also skips a commit with an active build. The branch workflow repeats the draft check before packaging.
+
+For a newer commit the worker builds and accepts the packages first. It uploads changed files under temporary asset names on the existing draft, verifies their bytes, installs their final names and updates the release manifest last. Wait for the draft job to succeed before clicking **Publish release**. The draft then targets the accepted commit with the intended version tag. Retries can finish an interrupted asset update or restore the draft metadata from a complete manifest. A previous rolling build baked a different tag into its Hub image. The first versioned candidate replaces that legacy draft after verification.
 ## Release procedure
 
 1. Create one long-lived `release/X.Y.x` maintenance branch for each supported minor series from reviewed public source. Reuse it for all patch releases in that series: `release/1.13.x` produces `v1.13.17`, `v1.13.18`, and later 1.13 tags. Client and Hub use the same full X.Y.Z version; the version is recorded in receipts and written to Hub OCI labels.
 2. Manually run **Draft release** on that branch with the matching component and full version. The version's major and minor numbers must match the branch; version-specific branches and tag refs are rejected. Runs are serialized per maintenance branch. Keep the branch at the candidate SHA until draft upload finishes. Build and accept each candidate once; a source fix creates a new SHA and requires a new candidate.
 3. The final job creates a **Draft Release only**, targeting the accepted SHA. It downloads every uploaded asset with authentication and verifies its digest. It never publishes the draft and does not require creating a formal tag first. An existing tag must point to the accepted SHA.
 4. Maintainers with access to draft releases download and test the candidate internally. Draft assets are not anonymous public downloads. The workflow contains no public-publish command; publishing later requires an explicit, separate maintainer action after internal testing.
-5. Keep the current version number until its Release is public. Source fixes or new mainline changes require a new candidate SHA and build for that same version; they do not advance the patch number. Never overwrite accepted assets. Retry the draft job after a network failure: a draft from the same run can resume, while another candidate or an already public Release is rejected. To replace an unpublished candidate, explicitly review and remove its obsolete draft before creating the replacement, and preserve the old candidate's recovery records and artifacts.
+5. Keep the current version number until its Release is public. Source fixes or new mainline changes require a new candidate SHA and build for that same version; they do not advance the patch number. Combined builds refresh the version draft after acceptance. Diagnostic component drafts retain their original same-run retry rules.
 6. Use `component: all` to build Client and Hub together with one shared quality/security gate and one manifest. Individual components are diagnostic subsets and cannot be merged into another run's draft. Preserve the accepted SHA for the eventual `vX.Y.Z` tag.
 7. Keep using the same maintenance branch after publication. Develop new features on `main`, fix bugs there first where applicable, and backport selected fixes into the supported maintenance branches. Forward-port any release-only fixes to `main`; once the branches diverge, do not merge unrelated mainline features or older release version files wholesale between them. Only after the current Release is public, bump the Client package, lockfile and renderer versions together for the next patch release. Pin the six desktop upgrade baselines to the previous public release's original asset URLs, sizes and SHA-256 digests; the baseline version must be strictly older than the new candidate.
 
@@ -142,6 +157,19 @@ do not trigger an automatic upgrade. Old separate CN/Global installation identit
 still require the previously documented manual migration.
 
 ## User-facing release notes
+
+For the first release that includes the macOS upgrade handoff fix, include this
+instruction in the release notes for users upgrading from an earlier client.
+
+**English**
+
+> If SoduWork is running, switch to it and press ⌘Q to quit. Drag the new
+> SoduWork.app into Applications and choose Replace when Finder prompts you.
+> Once the copy finishes, open SoduWork from Applications.
+
+**简体中文**
+
+> 如果 SoduWork 正在运行，请切回 SoduWork 并按 ⌘Q 退出。将新版 SoduWork.app 拖入「应用程序」，在访达提示时选择「替换」。复制完成后，从「应用程序」打开 SoduWork。
 
 For `client` and `all`, the `release-notes` job runs after preflight and before
 native builds. It compares the last published desktop ancestor release with the
@@ -269,3 +297,34 @@ Application source changes still require full regression checks for affected mod
 Release procedures, workflow documentation and contribution templates are maintained in English.
 
 References: [GitLab migration](https://docs.github.com/en/actions/tutorials/migrate-to-github-actions/manual-migrations/migrate-from-gitlab-cicd), [deployment environments](https://docs.github.com/en/actions/concepts/workflows-and-actions/deployment-environments), [Actions limits](https://docs.github.com/en/actions/reference/limits).
+
+## One dispatch for three desktop environments
+
+Run **On-demand client packages** on the protected maintenance branch whose series matches the client version (for example, `release1.14.x`). Select `artifact_label=all` and leave the custom URL and legacy patch SHA empty. Source checks, security and release notes run once. Four native builds per environment start from the dispatch commit. Each receipt binds the output bytes to that environment's default Hub. Single-target builds keep their existing input and artifact contracts.
+
+For an already published stable version, leave `notes_baseline` empty. To build a new untagged version, enter the latest applicable **published stable tag's version**. Preflight uses reviewed notes if present, otherwise it generates and validates the four translations once using the Draft release provider configuration. All targets share this record. An unavailable provider or invalid evidence stops the build before signing. The notes baseline may differ from the version installed on users' devices. Update version files and native acceptance baselines first. The formal Draft release workflow also accepts the matching protected slashless maintenance branch.
+
+Building alone is the default. To promote, set `publish=true` and `upgrade_from` to the installed stable version. Stage uploads all six accepted files, enables them, checks public downloads and signed device updates, and installs both live arm64 DMGs on macOS with one test profile. Stage can start as soon as its four native builds finish. After stage acceptance, dispatch **On-demand client packages** again on the same protected branch and commit. Set `promote_run_id` to the original Actions run ID (the numeric ID in its URL), and `artifact_label` to `aws`, `intranet` or `all`. The second dispatch checks the stage upgrade and selected target jobs and reads the original signed installers. Keep the maintenance branch at the accepted commit through promotion. Source checks can reuse a successful full push run at that exact protected commit. When the matching push checks are already running, the build waits up to 30 minutes for their result. Missing or unsuccessful evidence triggers full source checks. Previous installers download alongside the native build and must pass the pinned digest checks before upgrade acceptance. The release security scan runs every time packages are built. A failed activation can leave some files enabled; retry the failed jobs against the same accepted run. Existing rows must match immutable file metadata. Inspect each environment's publication artifact and activation status before declaring the rollout complete.
+
+Configure the following once before the first promotion:
+
+- Set distinct repository variables `SODUWORK_STAGE_HUB_URL`, `SODUWORK_AWS_HUB_URL` and `SODUWORK_INTRANET_HUB_URL`. Configure the three deployment environments `client-release-stage`, `client-release-aws` and `client-release-intranet` with deployment branch restrictions. Keep the existing `public-release` reviewer and signing configuration.
+- For a Hub with online signing, set the environment secret `CLIENT_RELEASE_UPLOAD_TOKEN` to a release publisher credential, or configure a scoped service account in `CLIENT_RELEASE_USER` and `CLIENT_RELEASE_PASSWORD` for login at deployment time. Stage also needs read access to its enabled previous arm64 installer. Keep previous releases available through verification. Hosted macOS runners must be able to access the stage download API.
+- For a private network, set the repository variable `CLIENT_INTRANET_PROMOTION_RUNNER` to a release runner label with network access (equivalent variables exist for stage and AWS). Restrict private runner access to the trusted promotion workflow. For a site using an approved offline signer/activation procedure, configure environment variable `CLIENT_SITE_PUBLISHER` in GitHub deployment environment variables with the absolute path of that installed executable. It receives one JSON file with target, origin, source SHA, version, previous version, run ID and six verified local files with their digests. It must stage the complete signed inventory, reject conflicts, enable it idempotently and emit JSON with `ok: true`. On stage it must also return `baseline` with the previous enabled arm64 DMG's release ID (`id`), version, size and SHA-256. Site credentials and signer material stay on the trusted operator. The workflow still verifies public downloads and signed OTA responses independently.
+- Set each environment's `CLIENT_UPDATE_PROBES` secret to JSON mapping `win32-x64-exe`, `darwin-arm64-dmg`, `darwin-x64-dmg`, `linux-x64-deb`, `linux-x64-rpm` and `linux-x64-tar.gz` to objects containing `old` and `current` credentials. Each credential can be an object with the activated device ID in `device` and its enrollment key in `key`; the job renews a short-lived session through the normal Hub API. A current device token is also accepted. Use separate authorized test devices so pending update attempts cannot affect another format or the same-version check.
+
+For an existing successful Draft release, select `artifact_label=all` and enter the successful Draft release workflow run ID in `draft_run_id`. Leave `notes_baseline` empty. The package workflow checks the manifest, its originating run and its source commit on the selected maintenance branch. It uses the draft’s release notes, including its explicit unavailable status. An environment whose default Hub matches the original installation receipts reuses the signed installer bytes. Other environments build and test installers at the draft’s exact commit. Stage rollout and production promotion use the environment package run ID.
+
+## Desktop release handoff for a new Codex session
+
+Use the operator's own GitHub login with repository write access and permission to dispatch Actions workflows. Signing and promotion use the repository's existing GitHub environments. Their designated reviewers approve protected jobs when GitHub asks. Keep credentials in the configured secret stores.
+
+1. Fetch the protected maintenance branch and record its SHA. Check that the desktop package, lockfile and version file agree on the intended version. For an update use a version higher than the installed release. Include version changes in the last development PR if convenient.
+2. Open **Actions → On-demand client packages → Run workflow**, choose the protected branch and enter `artifact_label=all`. Leave the custom Hub URL and patch SHA empty. For an untagged version supply the published ancestor as `notes_baseline`, without the leading v. Check existing runs for the same SHA before dispatch.
+3. For installers only, leave `publish=false`. For a rollout with stage acceptance, set `publish=true` and set `upgrade_from` to the currently installed stage version at build dispatch. This produces the stage publication and upgrade evidence required for later promotion. A build-only run cannot subsequently supply that evidence.
+4. Record the Actions run ID and commit. Check all four native jobs per requested target and the six installers per environment. For stage publication also check the stage receipt and live upgrade result. Report failures by job and step. Rerun only failed jobs when appropriate.
+5. Wait for the release owner's stage sign-off. On the same protected branch and commit, dispatch the same workflow with `promote_run_id` set to the original stage-verified run ID and `artifact_label` set to the approved production targets. Confirm the download page and signed update checks for each target before reporting publication.
+
+**Copy into Codex**
+
+> Use my GitHub login and the desktop release handoff in .github/RELEASE.md. Package version [version] from [protected branch] for stage, AWS and intranet using their configured Hub addresses. My requested scope is [build only / build and publish stage]. Determine the published notes baseline and verify the installed stage version before any rollout. Check for a matching existing run, monitor through completion and report its URL, commit, installers and verification results. Wait for my explicit approval before promoting production.

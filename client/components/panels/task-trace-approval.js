@@ -327,7 +327,7 @@
         ['manual', 'auto'].map(value => '<label><input type="radio" name="tfd-acceptance-' + esc(requestId(item)) + '" data-tfd-acceptance-mode value="' + value + '"' +
           (mode === value ? ' checked' : '') + (manualOnly && value === 'auto' ? ' disabled' : '') + '><span>' + (value === 'manual' ? '手动验收' : '自动验收') + '</span></label>').join('') +
         '</div><p data-tfd-mode-manual>在新会话中核对本次固定版本与证据，不重新执行原需求；分析完成后回到此卡提交确认或退回。</p>' +
-        '<p data-tfd-mode-auto>打开独立验收会话，由 SoduWork 核对本次固定版本。只有完整报告且每项标准可证实才会自动提交；失败或未通过保留待验收并附逐项证据。原交付物不重新执行或修改，启动失败可重试。</p></fieldset>' : '') +
+        '<p data-tfd-mode-auto>打开验收会话并填入草稿。核对验收要求后，点击「发送」开始验收。固定版本的每项标准均可证实且报告完整时才会自动提交。失败或未通过时保留待验收状态与逐项证据。原交付物不重新执行或修改。</p></fieldset>' : '') +
       (verify ? '<label class="tfd-inline-verify"' + (review && taskId ? ' data-tfd-mode-manual' : '') + '><input type="checkbox" data-tfd-approval-verify><span>我已核对本次版本、证据与环境范围</span></label>' : '') +
       (review ? noteField : '') +
       '<details class="tfd-inline-approval-form"' + (review && taskId ? ' data-tfd-mode-manual' : '') + (review && taskId && mode === 'manual' ? ' open' : '') + ' data-tfd-open="inline-approval-form"><summary>说明与审批依据<svg viewBox="0 0 24 24"><path d="m8 10 4 4 4-4"/></svg></summary>' +
@@ -340,7 +340,7 @@
       '<p class="tfd-inline-error" data-tfd-approval-error role="alert" hidden></p>' +
       '<div class="tfd-inline-actions"><small class="tfd-inline-hint">' + (direct ? '由需求创建人确认' : '仅指定审批人可处理') + '</small>' +
       (review && taskId ? '<button type="button" class="tfd-inline-secondary" data-tfd-mode-manual data-tfd-acceptance-session="1">在会话中分析</button>' +
-        '<button type="button" class="primary" data-tfd-mode-auto data-tfd-acceptance-session="auto">开始自动验收</button>' : '') +
+        '<button type="button" class="primary" data-tfd-mode-auto data-tfd-acceptance-session="auto">打开自动验收草稿</button>' : '') +
       '<button type="button" class="danger"' + (review && taskId ? ' data-tfd-mode-manual' : '') + ' data-tfd-approval-action="reject">退回修改</button>' +
       '<button type="button" class="primary"' + (review && taskId ? ' data-tfd-mode-manual' : '') + ' data-tfd-approval-action="approve"' + ((verify || notice) ? ' disabled' : '') + '>' +
       (blocking ? '批准' + (required > 1 ? '（我的意见）' : '并继续') : '确认验收') + '</button></div></div></section>';
@@ -534,7 +534,8 @@
         : await global.SoduWorkAPI.decideApproval(id, decision, text, undefined, reworkAttachmentIds);
       if (!result || result.ok === false) throw new Error('审批未被接受');
       block.dataset.approvalSubmitted = 'true';
-      dismissAcceptanceCard(block, state, { decision, note: text, status: result.request?.status || '' });
+      dismissAcceptanceCard(block, state, { decision, note: text, status: result.request?.status || '',
+        ...(direct && decision === 'reject' ? { reworkRequestId: result.task?.workRouting?.reworkPending?.requestId } : {}) });
       const request = result.request || {};
       const blocking = block.getAttribute('data-tfd-blocking') !== 'false';
       const rework = (result || {}).rework || {};

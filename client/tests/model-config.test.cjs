@@ -19,6 +19,23 @@ async function fetchDeclaredModel(metadata) {
     false, 'kimi');
 }
 
+test('a pinned catalog row needs confirmation from the Hub before Pi can run it', async () => {
+  const { fetchModel } = require('../main/pi-session/model-config');
+  const owner = { hub: 'https://hub.example.test', clientId: 'device-pinned', session: 'device-session' };
+  const selection = 'personal-row:second';
+  async function resolve(selectionName, metadata) {
+    return fetchModel(owner, selectionName, 1000,
+      async () => Response.json({ ok: true, key: 'fixture', model: 'shared-model', ...metadata }),
+      true, 'pi', { providerId: 'service-b' });
+  }
+  assert.equal((await resolve('shared-model', { providerKey: 'service-a' })).ok, false);
+  assert.equal((await resolve(selection, { providerKey: 'service-b' })).ok, false);
+  const confirmed = await resolve(selection, { providerKey: 'service-b', selectionName: selection });
+  assert.equal(confirmed.ok, true, confirmed.reason);
+  assert.equal(confirmed.model.id, 'shared-model');
+  assert.equal(confirmed.model.selectionName, selection);
+});
+
 test('unsupported streaming keeps Hub archives readable while rejecting a new Pi turn', async t => {
   const modelConfig = require('../main/pi-session/model-config');
   const rootDir = fsNode.mkdtempSync(path.join(os.tmpdir(), 'soduwork-history-capability-'));

@@ -4,6 +4,7 @@
 <link rel="stylesheet" href="../../theme/variables.css">
 <link rel="stylesheet" href="../../components/panels/panels-chat.css">
 <link rel="stylesheet" href="../../components/panels/chat-deliveries.css">
+<link rel="stylesheet" href="../../components/panels/chat-media.css">
 <link rel="stylesheet" href="../../components/panels/code-workbench.css">
 <link rel="stylesheet" href="../../vendor/codemirror/codemirror.css">
 <link rel="stylesheet" href="../../components/panels/conversation-attachments.css">
@@ -26,6 +27,7 @@ body>header span{font-size:12px;color:var(--ink-3)}
 <header><b>SoduWork</b><span>对话成果预览 · 隔离测试</span></header>
 <main class="nchat" id="chat"><div class="nchat-stage"><section class="nchat-main"><div id="list"></div><textarea id="nchatInput" aria-label="继续对话">保留待发送草稿</textarea></section></div></main>
 <script src="../../vendor/markdown/marked.umd.js"></script>
+<script src="../../core/markdown.js"></script>
 <script src="../../vendor/markdown/purify.min.js"></script>
 <script src="../../vendor/codemirror/codemirror.js"></script>
 <script src="../../vendor/markdown/diff.min.js"></script>
@@ -35,9 +37,12 @@ body>header span{font-size:12px;color:var(--ink-3)}
 <script src="../../vendor/codemirror/mode/css/css.js"></script>
 <script src="../../vendor/codemirror/mode/markdown/markdown.js"></script>
 <script src="../../vendor/codemirror/mode/yaml/yaml.js"></script>
+<script src="../../core/media-declaration.js"></script>
+<script src="../../components/panels/chat-media.js"></script>
 <script src="../../components/panels/chat-output-links.js"></script>
 <script src="../../components/panels/library-file-icons.js"></script>
 <script src="../../components/panels/chat-deliveries.js"></script>
+<script src="../../components/panels/chat-composer-bindings.js"></script>
 <script src="../../components/panels/chat-dom-patch.js"></script>
 <script src="../../components/panels/panels-chat-tools.js"></script>
 <script src="../../components/panels/chat-workspace-info.js"></script>
@@ -48,7 +53,7 @@ body>header span{font-size:12px;color:var(--ink-3)}
 <script>
 window.errors=[];addEventListener('error',e=>errors.push(e.message));
 window.SoduWorkAPI={taskStorageKey:()=> 'isolated-website-delivery'};
-window.NativeChat={sessionInfo:()=>({ref:'preview-fixture'})};
+window.NativeChat={sessionInfo:()=>({ref:window.ref})};
 window.clipboardWrites=[];Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>clipboardWrites.push(text)}});
 window.configure=files=>{
   window.files=files;window.ref='preview-fixture';
@@ -67,10 +72,48 @@ window.configure=files=>{
   };
   repaint();
 };
+window.configureTurns=async ref=>{
+  ChatWorkbench.reset();
+  window.ref=ref;
+  const list=document.querySelector('#list'),chat=document.querySelector('#chat'),api=soduWorkAPI.conversationSession;
+  const snapshot={status:'idle',messages:['first','second'].flatMap(submissionId=>[
+    {role:'user',submissionId},{role:'assistant',blocks:[{kind:'text',text:'[index.html](index.html)'}]}])};
+  ChatWorkbench.bind(chat,()=>({ref}));
+  window.refreshTurnIndex=async()=>{
+    window.files=await ChatOutputLinks.load(api,ref,[],[],null);
+    ChatWorkbench.render(chat,snapshot,files);
+  };
+  await refreshTurnIndex();
+  const replies=[1,3].map(index=>'<article class="nmsg ai" data-chat-node="message:'+index+'" data-output-task="" data-delivery-final="true" data-delivery-current="'+(index===3)+'"><div class="ntext"><code>index.html</code></div></article>').join('');
+  list.innerHTML=ChatOutputLinks.decorate(replies,files,ref,snapshot);
+  ChatDeliveries.hydrate(list,{api,ref,snapshot});
+  SoduWorkAPI.saveLibraryDelivery=async payload=>{
+    window.savedPayload=payload;
+    return {ok:true,delivery:{id:'fixture-library-item',filename:payload.filename,files:payload.manifest.files}};
+  };
+};
+window.configureSegmented=async(ref,markdown,request,localReplica)=>{
+  ChatWorkbench.reset();window.ref=ref;
+  const list=document.querySelector('#list'),chat=document.querySelector('#chat'),api=soduWorkAPI.conversationSession;
+  const snapshot={status:'idle',localReplica,messages:[
+    {role:'user',submissionId:'segmented-turn',blocks:[{kind:'text',text:request}]},
+    {role:'assistant',blocks:[{kind:'text',text:markdown}]}
+  ]};
+  window.files=await ChatOutputLinks.load(api,ref,[],[],null);
+  ChatWorkbench.bind(chat,()=>({ref}));ChatWorkbench.render(chat,snapshot,files);
+  const prose=ChatMedia.prepare(ChatOutputLinks.sanitize(marked.parse(markdown),DOMPurify),ref);
+  const user=document.createElement('article'),bubble=document.createElement('div');
+  user.className='nmsg user';user.dataset.chatNode='message:0';bubble.className='nbubble';bubble.textContent=request;user.append(bubble);
+  const html=user.outerHTML+
+    '<article class="nmsg ai" data-chat-node="message:1" data-delivery-final="true" data-delivery-current="true"><div class="ntext nmd">'+prose+'</div></article>';
+  list.innerHTML=ChatOutputLinks.decorate(html,files,ref,snapshot);
+  ChatOutputLinks.hydrateImages(list,files,{api,ref});ChatMedia.hydrate(list);
+  ChatDeliveries.hydrate(list,{api,ref,snapshot});
+};
 document.querySelector('#list').addEventListener('click',e=>{
-  const action=e.target.closest('[data-delivery-continue]');
-  if(action){void ChatDeliveries.handle(action,soduWorkAPI.conversationSession);return;}
-  const link=e.target.closest('[data-open-app]');
-  if(link)ChatWorkbench.openOutput(link.dataset.openApp);
+  const action=e.target.closest('[data-delivery-continue],[data-delivery-retry]');
+  if(action){void ChatDeliveries.handle(action,soduWorkAPI.conversationSession,window.ref);return;}
+  const link=ChatComposerBindings.outputPreviewButton(e.target);
+  if(link)ChatWorkbench.openOutput(link.dataset.openApp,{source:link});
 });
 </script>

@@ -14,7 +14,7 @@ function reference(model) {
 // Preserve only classifications consumed by retry and context recovery. Provider
 // error bodies can echo credentials, private addresses and arbitrary model names.
 function safeError(value) {
-  const info = require('./model-errors').describe(value);
+  const info = require('./model-errors').describe(value, false, true);
   const recovery = require('./context-recovery');
   const prefix = info.status ? 'HTTP ' + info.status + ': ' : '';
   if (info.code === 'output_token_limit_exceeded') return prefix + info.code;

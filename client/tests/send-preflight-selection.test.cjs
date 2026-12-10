@@ -90,7 +90,7 @@ test('an ordinary Pi message after a settled preflight failure can send without 
     taskBinding: { taskIds: [], taskBindings: [] }, goal: {}, prep: { model: {} },
     shared: { stream, messageTime: require('../main/conversation/message-time'),
       skillTurn: { resumeRetry: () => false } }, turnQueue: queue,
-    run: {}, modelRecovery: { view: () => null }, modelSelection: { capture: () => 'model' },
+    run: {}, modelRecovery: { view: () => null }, modelSelection: { captureTurn: () => ({ modelName: 'model', modelProviderId: '' }) },
     piSession: { sessionManager: { getSessionId: () => 'ordinary-recovery' } }, handle: {}, _emit() {},
     _enqueueTurn: (text, attachments, options) => queue.add({ text, attachments, options }),
     _drainTurns() {

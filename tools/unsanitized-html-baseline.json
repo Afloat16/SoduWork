@@ -48,7 +48,7 @@
   "client/components/panels/panels-capability-editors.js": 5,
   "client/components/panels/panels-capability-mcp.js": 4,
   "client/components/panels/panels-capability-plugins.js": 4,
-  "client/components/panels/panels-chat-chrome.js": 2,
+  "client/components/panels/panels-chat-chrome.js": 3,
   "client/components/panels/panels-chat-tools.js": 1,
   "client/components/panels/panels-chat-workspace.js": 4,
   "client/components/panels/panels-chat.js": 1,

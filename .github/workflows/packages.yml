@@ -3,6 +3,10 @@ name: Native package validation
 on:
   workflow_dispatch:
     inputs:
+      signed_windows:
+        description: Build and verify the signed Windows installer and run native installation acceptance
+        type: boolean
+        default: false
       signed_linux:
         description: Build signed Linux packages and run native installation acceptance only
         type: boolean
@@ -17,7 +21,7 @@ concurrency:
 
 jobs:
   packages:
-    if: ${{ !inputs.signed_linux }}
+    if: ${{ !inputs.signed_linux && !inputs.signed_windows }}
     name: Package ${{ matrix.shard }}
     strategy:
       fail-fast: false
@@ -100,7 +104,7 @@ jobs:
           node tools/check-third-party.cjs
           python tools/security/scan_secrets.py --download
       - name: Build, sign and accept the exact Linux packages
-        run: python tools/github/validate_signed_linux.py --output release-evidence/signed-linux
+        run: python tools/github/validate_signed_packages.py --output release-evidence/signed-linux
         env:
           SODUWORK_LINUX_SIGNING_KEY_B64: ${{ secrets.SODUWORK_LINUX_SIGNING_KEY_B64 }}
           SODUWORK_LINUX_SIGNING_PASSPHRASE: ${{ secrets.SODUWORK_LINUX_SIGNING_PASSPHRASE }}
@@ -121,3 +125,38 @@ jobs:
           path: release-evidence/linux/
           if-no-files-found: ignore
           retention-days: 7
+
+  signed-windows:
+    if: inputs.signed_windows
+    name: Signed Windows package and installation acceptance
+    runs-on: windows-2022
+    timeout-minutes: 180
+    env:
+      PACKAGE_VALIDATION_REPOSITORY: ${{ vars.PACKAGE_VALIDATION_REPOSITORY }}
+      PYTHONUTF8: '1'
+      NPM_CONFIG_REGISTRY: https://registry.npmjs.org
+      PIP_INDEX_URL: https://pypi.org/simple
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Build, sign and accept the Windows installer
+        run: python tools/github/validate_signed_packages.py --shard windows --output release-evidence/signed-windows
+        env:
+          SSLTRUS_ACCESS_KEY: ${{ secrets.SSLTRUS_ACCESS_KEY }}
+          SSLTRUS_ACCESS_SECRET: ${{ secrets.SSLTRUS_ACCESS_SECRET }}
+          SSLTRUS_CERT_CODE: ${{ secrets.SSLTRUS_CERT_CODE }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-windows-validation
+          path: release-evidence/signed-windows/*
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0

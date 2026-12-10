@@ -52,6 +52,35 @@ function fixture(t, { seed = true } = {}) {
 const json = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 const rows = file => fs.readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line));
 
+test('history labels read a legacy vault without migrating it and respect local model identities', t => {
+  const f = fixture(t), file = path.join(f.root, 'local-models.secure.json');
+  const original = fs.readFileSync(file);
+  assert.deepEqual(store.historyModel(legacy), { label: model.label });
+  assert.deepEqual(fs.readFileSync(file), original);
+  const firstCatalog = store.get(legacy), opaque = firstCatalog.usable[0].name;
+  assert.match(opaque, OPAQUE);
+  assert.equal(firstCatalog.historyChoiceName, opaque, 'The first catalog read can migrate and resolve the same alias');
+  assert.equal(store.get().historyChoiceName, undefined);
+  assert.equal(firstCatalog.aliases, undefined);
+  const image = { providerId: provider.id, name: 'fixture-image', label: 'Canvas', modality: 'image' };
+  const ref = store.save({ models: [model, image] }).mediaUsable.image[0].name;
+  const oldImage = 'image::private::' + store.ref(provider.id, image.name);
+  assert.equal(store.get(oldImage).historyChoiceName, 'image::device:private::' + ref);
+  assert.equal(store.get('image::other::' + ref).historyChoiceName, '');
+  assert.deepEqual(store.historyModel('image::device:private::' + ref), { label: '生成图片 · Canvas' });
+  const missingImage = { label: '原本地图片模型已删除或不可用', unavailable: true };
+  assert.deepEqual(store.historyModel('image::other::' + ref), missingImage);
+  store.save({ models: [] });
+  store.save({ models: [model, image] });
+  assert.equal(store.get(legacy).historyChoiceName, '');
+  assert.equal(store.get(oldImage).historyChoiceName, '');
+  assert.deepEqual(store.historyModel(legacy), { label: '原本地模型已删除或不可用', unavailable: true });
+  assert.deepEqual(store.historyModel('image::device:private::' + ref), missingImage);
+  f.safeStorage.decryptString = () => { throw Error('locked'); };
+  assert.deepEqual(store.historyModel(legacy), { label: '本地模型配置无法读取' });
+  assert.equal(store.historyModel(model.name), null);
+});
+
 test('legacy catalogs and owned metadata migrate to one opaque identity without rewriting user content or usage', t => {
   const f = fixture(t), managedProvider = { baseUrl: 'https://managed.invalid/v1', models: [{ id: model.name }] };
   const runtime = f.write('pi-agent/models.json', { providers: {
@@ -194,6 +223,34 @@ test('malformed local session tails cannot publish a partial migration', t => {
   const before = fs.readFileSync(file);
   assert.throws(() => privacy.ensure(f.app), /迁移未完成/);
   assert.deepEqual(fs.readFileSync(file), before);
+});
+
+test('a damaged local archive only blocks resuming that archive during session preparation', async t => {
+  const f = fixture(t), damaged = f.archive([selection(legacy), assistant()]);
+  fs.appendFileSync(damaged, '{"type":"message",');
+  const original = fs.readFileSync(damaged);
+  const healthy = f.archive([selection(legacy), assistant()], 'pi-agent/sessions/work/healthy.jsonl');
+
+  const readFileSync = fs.readFileSync;
+  const reads = t.mock.method(fs, 'readFileSync', (...args) => readFileSync(...args));
+  const damagedReads = () => reads.mock.calls.filter(call => call.arguments[0] === damaged).length;
+
+  await privacy.prepare(f.app);
+  await privacy.prepare(f.app, healthy);
+  assert.match(rows(healthy)[0].data.name, OPAQUE);
+  await assert.rejects(privacy.prepare(f.app, damaged), { code: 'LOCAL_MODEL_ARCHIVE_DAMAGED' });
+  assert.throws(() => privacy.ensure(f.app), /本地模型记录迁移未完成/);
+  assert.equal(damagedReads(), 1, 'the same damaged archive must not be reread for each launch');
+  assert.deepEqual(readFileSync(damaged), original);
+
+  fs.appendFileSync(damaged, '"changed":');
+  await privacy.prepare(f.app);
+  await assert.rejects(privacy.prepare(f.app, damaged), { code: 'LOCAL_MODEL_ARCHIVE_DAMAGED' });
+  assert.equal(damagedReads(), 2, 'changed files must be inspected again');
+
+  f.archive([selection(legacy), assistant()]);
+  await privacy.prepare(f.app, damaged);
+  assert.match(rows(damaged)[0].data.name, OPAQUE);
 });
 
 test('linked metadata directories and files never access or rewrite external targets', t => {

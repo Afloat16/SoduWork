@@ -1,0 +1,272 @@
+/* Lightweight in-conversation requirement form backed by the existing task workflow. */
+.wes-layer{
+  position:relative;min-width:0;display:block;color:var(--ink);font-family:var(--font-ui,inherit)
+}
+.wes-sheet{
+  min-width:0;display:flex;flex-direction:column;background:var(--bg-0);opacity:0;
+  transform:translateY(3px);transition:transform .14s ease,opacity .14s ease
+}
+.wes-layer.entered .wes-sheet{transform:none;opacity:1}
+.wes-layer.is-inline .wes-sheet,.wes-layer.is-dialog .wes-sheet{max-height:none}
+/* Right-aligned, full-height drawer with rounded left corners and a slide-in transition. */
+.pui-layer.wes-plugin-surface{
+  --wes-titlebar:max(var(--window-menu-height,0px),env(titlebar-area-height,0px));
+  inset:var(--wes-titlebar) 0 0;place-items:stretch end;padding:0;overflow:hidden
+}
+.pui-layer.wes-plugin-surface .pui-dialog{
+  width:min(680px,100vw);height:100%;margin:0;border-width:0 0 0 1px;border-radius:18px 0 0 18px;
+  overflow:hidden;transform:translateX(18px)
+}
+.pui-layer.wes-plugin-surface.is-visible .pui-dialog{transform:none}
+/* Body-mounted material previews must appear above the requirement drawer. */
+.pui-layer.wes-plugin-surface~.catt-preview{z-index:2410}
+.pui-layer.wes-plugin-surface .pui-dialog-content,.wes-layer.is-dialog,.wes-layer.is-dialog .wes-sheet{height:100%;min-height:0}
+/*
+ * Keep the backdrop below the shared titlebar, with an extra gap for the drawer
+ * in overlay-titlebar windows. Without a shared titlebar the drawer uses the full height.
+ */
+html[data-window-titlebar="overlay"] .pui-layer.wes-plugin-surface{
+  padding-top:10px
+}
+.wes-head{
+  display:grid;grid-template-columns:38px minmax(0,1fr) 34px;align-items:start;gap:11px;
+  min-height:74px;padding:14px 16px 12px;border-bottom:1px solid var(--line-2);background:var(--bg-0)
+}
+
+
+
+.wes-head{
+  display:grid;grid-template-columns:38px minmax(0,1fr) 34px;align-items:start;gap:11px;
+  min-height:74px;padding:14px 16px 12px;border-bottom:1px solid var(--line-2);background:var(--bg-0)
+}
+.wes-head-icon{
+  width:38px;height:38px;display:grid;place-items:center;border-radius:11px;
+  color:var(--accent);background:var(--accent-soft)
+}
+.wes-head-icon svg,.wes-close svg{
+  width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.65;
+  stroke-linecap:round;stroke-linejoin:round
+}
+.wes-head>div:nth-child(2){min-width:0}
+.wes-head h2{margin:0;color:var(--ink);font-size:var(--ui-font-17, 17px);font-weight:610;line-height:1.25}
+.wes-head p{margin:3px 0 0;color:var(--ink-4);font-size:max(var(--font-min-readable, 14.5px), 11.5px);line-height:1.45}
+
+.wes-close{
+  width:32px;height:32px;display:grid;place-items:center;padding:0;border-radius:9px;
+  border:1px solid var(--line-2);background:var(--bg-0);color:var(--ink-2);cursor:pointer
+}
+.wes-close:hover{background:var(--bg-2);color:var(--ink);border-color:var(--line)}
+.wes-close:focus-visible,.wes-attach-head button:focus-visible{
+  outline:2px solid color-mix(in srgb,var(--accent) 32%,transparent);outline-offset:2px
+}
+.wes-body{flex:none;min-height:0;padding:12px 16px 16px;overflow:visible;background:var(--bg-0)}
+
+.wes-attach-zone{
+  margin:-5px 0 12px;padding:8px 9px;border:1px dashed color-mix(in srgb,var(--line) 88%,transparent);
+  border-radius:10px;background:color-mix(in srgb,var(--bg-1) 68%,var(--bg-0));
+  transition:border-color .14s,background .14s
+}
+.wes-attach-zone.drag{
+  border-color:color-mix(in srgb,var(--accent) 55%,var(--line));
+  background:color-mix(in srgb,var(--accent-soft) 48%,var(--bg-0))
+}
+.wes-attach-zone[hidden]{display:none}
+.wes-attach-zone.is-saved{margin-top:10px;border-style:solid;padding:10px 12px}
+.wes-attach-zone.is-saved>strong{font-size:var(--font-min-readable,14.5px);font-weight:560;color:var(--ink-3)}
+.wes-material-row{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--line-2)}
+.wes-material-row:last-of-type{border-bottom:0}
+.wes-material-copy{flex:1;min-width:0;display:grid;gap:3px}
+.wes-material-copy b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;color:var(--ink)}
+.wes-material-copy small,.wes-material-status{color:var(--ink-4);font-size:var(--font-min-readable,14.5px)}
+.wes-material-row button{flex:none;border:1px solid var(--line-2);border-radius:7px;padding:5px 9px;background:var(--bg-0);color:var(--ink-2);font:inherit;cursor:pointer}
+.wes-material-row button:hover{border-color:var(--accent);color:var(--accent)}
+.wes-material-row button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.wes-material-row button:disabled{opacity:.5;cursor:default}
+.wes-material-status:empty{display:none}
+.wes-attach-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.wes-attach-head>div{min-width:0;display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 7px}
+.wes-attach-head strong{flex:none;color:var(--ink-3);font-size:max(var(--font-min-readable, 14.5px), 10.5px);font-weight:560}
+.wes-attach-head small{min-width:0;overflow:hidden;color:var(--ink-5);font-size:max(var(--font-min-readable, 14.5px), 9.5px);text-overflow:ellipsis;white-space:nowrap}
+.wes-attach-head button{
+  flex:none;display:inline-flex;align-items:center;gap:5px;min-height:26px;padding:4px 7px;
+  border:0;border-radius:7px;background:transparent;color:var(--ink-4);
+  font:500 var(--ui-font-14-5, 14.5px)/1 var(--font-ui,inherit);cursor:pointer
+}
+.wes-attach-head button:hover{background:var(--bg-2);color:var(--accent)}
+.wes-attach-tray.catt-tray{gap:6px;padding:7px 0 0}
+.wes-attach-tray.catt-tray.show{display:grid;grid-template-columns:minmax(0,1fr)}
+/* Give filenames a full row; upload state must not resize the card or displace file types. */
+.wes-attach-tray.catt-tray .catt-item:not(.catt-image){
+  width:100%;grid-template-columns:56px minmax(0,1fr) 24px;gap:9px;padding:7px;
+  border-radius:9px;box-shadow:none
+}
+.wes-attach-tray .catt-item:not(.catt-image) img,.wes-attach-tray .catt-dir{
+  width:36px;height:36px;justify-self:center;border-radius:7px
+}
+.wes-attach-tray .catt-file{
+  width:56px;height:36px;border-radius:7px;padding:0 5px;
+  font-family:var(--font-mono,monospace);font-size:max(var(--font-min-readable,14.5px),var(--ui-font-14-5, 14.5px));letter-spacing:0
+}
+.wes-attach-tray .catt-copy{display:grid;grid-template-columns:max-content minmax(0,1fr);align-items:start;gap:3px 9px}
+.wes-attach-tray .catt-copy b{grid-column:1 / -1}
+.wes-attach-tray .catt-copy>small:not(.catt-library-state){white-space:nowrap;color:var(--ink-4)}
+.wes-attach-tray .catt-library-state{min-width:0}
+.wes-attach-tray .catt-library-state>span{min-width:0;overflow-wrap:anywhere}
+.wes-attach-tray .catt-library-retry{flex:none}
+.wes-attach-tray .catt-copy b{font-size:max(var(--font-min-readable, 14.5px), 10.5px)}.wes-attach-tray .catt-copy small{font-size:max(var(--font-min-readable, 14.5px), 9px)}
+.wes-task-host{display:block}
+.wes-task-host .cp-loading{
+  min-height:180px;display:grid;place-items:center;border:1px solid var(--line);
+  border-radius:13px;background:var(--bg-0);color:var(--ink-4);font-size:max(var(--font-min-readable, 14.5px), 11.5px)}
+.wes-task-host .cp-loading-thinking{
+  min-height:64px;display:flex;justify-content:flex-start;gap:10px;padding:14px 16px;box-sizing:border-box;
+  text-align:left;line-height:1.4}
+.wes-task-host .cp-loading-thinking>i{
+  width:16px;height:16px;flex:none;margin-top:2px;border:2px solid color-mix(in srgb,var(--accent) 22%,transparent);
+  border-top-color:var(--accent);border-radius:50%;animation:wes-thinking-spin .8s linear infinite}
+.wes-task-host .cp-loading-thinking>span{display:flex;min-width:0;flex-direction:column;gap:2px}
+.wes-task-host .cp-loading-thinking b{font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px));font-weight:600;color:var(--ink-2)}
+.wes-task-host .cp-loading-thinking small{font-size:max(var(--font-min-readable, 14.5px), 11.5px);color:var(--ink-4)}
+@keyframes wes-thinking-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.wes-task-host .cp-loading-thinking>i{animation:none}}
+.wes-task-host .cp-card{
+  max-width:none;margin:0;padding:13px;border-color:var(--line-2);background:var(--bg-0);box-shadow:none
+}
+.wes-task-host .cp-card-head{font-size:max(var(--font-min-readable, 14.5px), 12px)}
+.wes-task-host .cp-title{height:42px;font-size:var(--ui-font-14-5, 14.5px)}
+.wes-task-host .cp-note{min-height:94px}
+.wes-task-host .cp-sec{border-color:var(--line-2)}
+.wes-task-host .cp-acts{position:static;padding:13px 0 1px;background:var(--bg-0)}
+.wes-task-host .cp-ok{display:flex;flex-direction:column}
+.wes-layer.is-complete .wes-head p{display:none}
+.wes-layer.is-complete.is-inline .wes-head{display:none}
+.wes-layer.is-complete.is-inline .wes-body{padding:14px 16px}
+.wes-layer.is-complete.is-inline .cp-ok{padding:0;border:0;background:transparent}
+.wes-layer.is-complete .cp-done-title{overflow-wrap:anywhere}
+.wes-layer.is-complete.is-inline .cp-ok{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:14px 20px}
+.wes-layer.is-complete.is-inline .wes-task-host{width:100%;max-width:none}
+.wes-layer.is-complete.is-inline .cp-okh{grid-column:2;grid-row:1;align-self:start;margin:0;font-size:var(--ui-font-13, 13px)}
+.wes-layer.is-complete.is-inline .cp-done-title{grid-column:1;grid-row:1;font-size:var(--ui-font-17, 17px);font-weight:600;line-height:1.5}
+.wes-layer.is-complete.is-inline .cp-receipt-meta{grid-column:1 / -1;margin:0;gap:8px 24px}
+.wes-layer.is-complete.is-inline .cp-ok .cp-acts{grid-column:1 / -1;justify-content:flex-end;margin:0;padding:12px 0 0;border-top:1px solid var(--line);background:transparent}
+.wes-layer.is-complete.is-inline .cp-ok #cpOpen{padding:7px 14px;border-radius:8px;font-size:var(--ui-font-13, 13px);white-space:nowrap;background:var(--bg-0);color:var(--ink-2);border:1px solid var(--line);box-shadow:none}
+.wes-layer.is-complete.is-inline .cp-ok #cpOpen:hover{background:var(--bg-2);border-color:var(--ink-4)}
+.wes-layer.is-complete.is-inline .cp-ok .cp-warn{grid-column:1 / -1;margin:0}
+/* Show creation results at the native top level above drawers and previews. */
+.wes-result-dialog{
+  box-sizing:border-box;width:min(440px,calc(100vw - 32px));max-height:calc(100dvh - 40px);
+  margin:auto;padding:24px;border:1px solid var(--line);border-radius:var(--r-xl,18px);
+  background:var(--bg-0);color:var(--ink);box-shadow:var(--shadow-xl);
+  font:var(--ui-font-14-5, 14.5px)/1.6 var(--font-ui,inherit);overflow:auto;-webkit-app-region:no-drag
+}
+.wes-result-dialog::backdrop{background:rgba(0,0,0,.24)}
+.wes-result-head{display:grid;grid-template-columns:36px minmax(0,1fr) 28px;align-items:center;gap:12px}
+.wes-result-head h2{margin:0;font-size:var(--ui-font-18, 18px);font-weight:600;line-height:1.4;overflow-wrap:anywhere}
+.wes-result-mark{display:grid;place-items:center;width:36px;height:36px;border-radius:50%;font-size:var(--ui-font-21, 21px);font-weight:600;color:var(--s-done);background:var(--liq-done)}
+.wes-result-dialog.is-error .wes-result-mark{color:var(--s-doing);background:var(--liq-doing)}
+.wes-result-dialog button{font:inherit;cursor:pointer;transition:background .14s,border-color .14s}
+.wes-result-close{display:grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:var(--r-sm,6px);color:var(--ink-3);background:transparent;font-size:var(--ui-font-23, 23px)!important;line-height:1}
+.wes-result-close:hover{color:var(--ink);background:var(--bg-2)}
+.wes-result-body{margin:18px 0 22px}
+.wes-result-message{margin:0;max-height:35dvh;overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap;color:var(--ink-2);user-select:text}
+.wes-result-hint{margin:10px 0 0;color:var(--ink-3);overflow-wrap:anywhere}
+.wes-result-actions{display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap}
+.wes-result-actions button{min-height:38px;padding:7px 16px;border:1px solid var(--line);border-radius:var(--r-md,10px)}
+.wes-result-secondary{background:var(--bg-0);color:var(--ink-2)}
+.wes-result-secondary:hover{background:var(--bg-2);border-color:var(--line-3)}
+.wes-result-actions .wes-result-primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.wes-result-primary:hover{background:var(--accent-hover);border-color:var(--accent-hover)}
+.wes-result-dialog button:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+@media(max-width:420px){.wes-result-dialog{padding:20px}.wes-result-head{gap:10px}.wes-result-actions button{flex:1}}
+@media(prefers-reduced-motion:reduce){.wes-result-dialog button{transition:none}}
+
+@media(max-width:680px){
+  .pui-layer.wes-plugin-surface .pui-dialog{width:100vw;border-left:0;border-radius:0}
+  .wes-sheet{width:100%}.wes-body{padding:12px}
+}
+@media(prefers-reduced-motion:reduce){
+  .wes-sheet{transition:none}
+}
+
+/* Match the requirement detail reading scale without changing conversation cards. */
+.wes-layer{font-size:var(--rq-text,15px);line-height:1.6}
+.wes-layer .wes-head{padding:20px 24px;gap:12px;align-items:center}
+.wes-layer .wes-head h2{font-size:var(--ui-font-22, 22px);line-height:1.4;font-weight:650}
+.wes-layer .wes-head p{font-size:var(--ui-font-13, 13px);color:var(--ink-3);line-height:1.55;margin-top:4px}
+.wes-layer .wes-body{padding:24px}
+.wes-layer .wes-task-host .cp-card{border:0;border-radius:0;padding:0;background:transparent}
+.wes-layer .cp-field-label{display:block;margin:12px 0 7px;font-size:var(--ui-font-13, 13px);font-weight:500;color:var(--ink-3)}
+html .wes-layer #wesTaskDraft :is(input,textarea,select){font-family:var(--font-ui);font-size:var(--ui-font-15, 15px);line-height:1.65}
+html .wes-layer #wesTaskDraft .cp-title{height:46px;font-size:var(--ui-font-18, 18px);font-weight:600;margin:0;padding:9px 12px}
+html .wes-layer #wesTaskDraft .cp-note{min-height:110px;padding:10px 12px}
+.wes-layer #wesTaskDraft :is(.cp-title,.cp-note)::placeholder{color:var(--ink-3);font-weight:400}
+.wes-layer .cp-sec{margin-top:24px;padding-top:20px;border-color:var(--line)}
+.wes-layer .cp-sec-h{align-items:center;flex-wrap:wrap;gap:4px 0;font-size:var(--ui-font-16, 16px);font-weight:650;line-height:1.5;color:var(--ink);margin-bottom:12px}
+.wes-layer .cp-sec-h i{margin-left:10px;font-size:var(--ui-font-13, 13px);font-weight:400;color:var(--ink-3)}
+.wes-layer .cp-content-heading{margin-bottom:6px}
+.wes-layer .cp-sec-empty{font-size:var(--ui-font-13, 13px);line-height:1.65;color:var(--ink-3);padding:2px 0 8px}
+.wes-layer .cp-add{font-size:var(--ui-font-14, 14px);color:var(--accent);min-height:34px}
+.wes-layer .cp-row{font-size:var(--ui-font-15, 15px);padding:6px 0;gap:10px}
+.wes-layer .cp-row>.cp-k{font-size:var(--ui-font-13, 13px);color:var(--ink-3);text-align:left;min-width:68px}
+.wes-layer .cp-selbtn b{font-size:var(--ui-font-15, 15px);color:var(--ink)}
+.wes-layer .cp-selbtn i{font-size:var(--ui-font-13, 13px);color:var(--ink-3);white-space:normal}
+.wes-layer .cp-selbtn{min-height:40px}
+.wes-layer .cp-requirement-fields select{max-width:none;min-height:40px}
+.wes-layer .cp-acts{padding:24px 0 0;gap:10px}
+.wes-layer .cp-acts button{font-size:var(--ui-font-14, 14px);min-height:40px;padding:9px 16px}
+.wes-layer .wes-attach-zone{margin:24px 0 0;padding:16px 0;border:0;border-top:1px solid var(--line);border-radius:0;background:transparent}
+.wes-layer .wes-attach-head strong{font-size:var(--ui-font-16, 16px);font-weight:650;color:var(--ink)}
+.wes-layer .wes-attach-head small{font-size:var(--ui-font-13, 13px);color:var(--ink-3);white-space:normal;line-height:1.5}
+.wes-layer .wes-attach-head button{font-size:var(--ui-font-14, 14px);color:var(--accent);min-height:36px;white-space:nowrap}
+/* Inline requirement cards use a denser rhythm without changing their content. */
+.wes-layer.is-inline .wes-head{padding:14px 16px 12px;gap:10px}
+.wes-layer.is-inline .wes-head h2{font-size:var(--ui-font-18, 18px);line-height:1.3}
+.wes-layer.is-inline .wes-head p{line-height:1.4;margin-top:2px}
+.wes-layer.is-inline .wes-body{padding:12px 16px}
+.wes-layer.is-inline .cp-sec{margin-top:16px;padding-top:12px}
+.wes-layer.is-inline .cp-sec-h{font-size:var(--ui-font-14-5, 14.5px);line-height:1.35;margin-bottom:8px}
+.wes-layer.is-inline .cp-row{font-size:var(--ui-font-14, 14px);padding:4px 0}
+.wes-layer.is-inline .cp-selbtn{min-height:36px}
+.wes-layer.is-inline .cp-acts{padding:14px 0 0}
+.wes-layer.is-inline .wes-attach-zone{margin:14px 0 0;padding:10px 0}
+.wes-layer.is-inline .wes-attach-head strong{font-size:var(--ui-font-14-5, 14.5px)}
+.wes-layer.is-inline .wes-attach-head small{line-height:1.4}
+
+@media(max-width:680px){.wes-layer .wes-head h2{font-size:var(--ui-font-20, 20px)}}
+@media(max-width:520px){
+  .wes-layer .wes-head{padding:16px;grid-template-columns:34px minmax(0,1fr) 32px;gap:10px}
+  .wes-layer .wes-body{padding:18px 16px}
+  .wes-layer .cp-sec-h i{flex-basis:100%;margin:4px 0 0 26px}
+  .wes-layer .cp-row{flex-wrap:wrap}
+  .wes-layer .cp-row>.cp-k{width:68px}
+  .wes-layer .cp-row>.cp-k2{margin-left:0}
+  .wes-layer .cp-row:has(#cpDue){display:grid;grid-template-columns:68px minmax(0,1fr)}
+  .wes-layer .cp-row:has(#cpDue)>.cp-k2{grid-column:1}
+  .wes-layer .cp-requirement-fields{display:grid;grid-template-columns:68px minmax(0,1fr)}
+  .wes-layer .cp-row #cpDue{width:100%;min-width:0}
+  .wes-layer .wes-attach-head{align-items:flex-start}
+  .wes-layer .wes-attach-head>div{display:grid;gap:5px}
+}
+
+/* Standalone drawers scroll only the form and materials, keeping actions in normal flex layout. */
+.wes-layer.is-dialog .wes-head{flex:none}
+.wes-layer.is-dialog .wes-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
+.wes-layer.is-dialog .wes-body:has(.cp-form-scroll){display:flex;flex-direction:column;padding:0;overflow:hidden}
+.wes-layer.is-dialog .wes-task-host:has(.cp-form-scroll){flex:1;min-height:0;display:flex;flex-direction:column}
+.wes-layer.is-dialog .cp-card:has(.cp-form-scroll){flex:1;min-height:0;display:flex;flex-direction:column}
+.wes-layer.is-dialog .cp-form-scroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:24px}
+.wes-layer.is-dialog .cp-form-scroll+.cp-acts{
+  flex:none;flex-wrap:wrap;margin:0;padding:16px 24px;border-top:1px solid var(--line);background:var(--bg-0)
+}
+/* Keep standalone creation consistent with the requirement editor's type scale. */
+.wes-layer.is-dialog .wes-head h2{font-size:var(--ui-font-20, 20px)}
+html .wes-layer.is-dialog #wesTaskDraft .cp-title{font-size:var(--ui-font-17, 17px)}
+.wes-layer.is-dialog :is(.cp-sec-h,.wes-attach-head strong){font-size:var(--ui-font-15, 15px)}
+@media(max-width:520px){
+  .wes-layer.is-dialog .cp-form-scroll{padding:18px 16px}
+  .wes-layer.is-dialog .cp-form-scroll+.cp-acts{padding:12px 16px}
+}
+
+/* Show the persistence limit without discarding oversized drafts. */
+.cp-title-limit{display:block;color:var(--ink-2);font-size:max(var(--font-min-readable,14.5px),12px);line-height:1.5;margin:4px 0 12px}
+.cp-title[aria-invalid="true"]{border-color:var(--danger,#b42318)}

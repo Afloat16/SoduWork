@@ -211,21 +211,28 @@ function create({ pluginWorkflow, pluginResources, pluginPlatforms }) {
     });
   }
 
-  function normalizeUi(value) {
+  function normalizeUi(value, template, name) {
     if (value == null || (typeof value === 'object' && !Array.isArray(value) && !Object.keys(value).length)) {
       return { contributions: [] };
     }
-    const rows = value && Array.isArray(value.contributions) ? value.contributions : null;
-    if (!rows || rows.length > 12) throw new Error('员工界面必须是至多 12 项的数组');
+    // Some app drafts declare their single packaged page as a path. Run the
+    // resulting entry through the same slot, path and resource checks below.
+    if (template === 'app' && Array.isArray(value) && value.length === 1 && typeof value[0] === 'string') {
+      value = { contributions: [{ title: name, slot: 'workspace.navigation', source: { type: 'package', entry: value[0] } }] };
+    }
+    const rows = value.contributions;
+    if (!Array.isArray(rows)) throw new Error('员工界面 ui 必须是对象，ui.contributions 必须是界面入口数组');
+    if (rows.length > 12) throw new Error('员工界面 ui.contributions 最多允许 12 个入口，当前有 ' + rows.length + ' 个');
     const seen = new Set();
     return { contributions: rows.map((raw, index) => {
       const item = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
       const id = text(item.id || 'view-' + (index + 1), 64);
-      const title = text(item.title, 80);
-      const slot = text(item.slot, 40);
-      if (!INPUT_KEY.test(id) || seen.has(id) || !title || !UI_SLOTS.has(slot)) {
-        throw new Error('员工界面的标识、名称或展示位置不合法');
-      }
+      const title = text(template === 'app' && item.title === undefined && typeof item.label === 'string' ? item.label : item.title, 80);
+      const slot = text(template === 'app' && item.slot === undefined ? item.target : item.slot, 40);
+      const field = 'ui.contributions[' + index + ']';
+      if (!INPUT_KEY.test(id) || seen.has(id)) throw new Error(field + '.id 不合法或重复');
+      if (!title) throw new Error(field + '.title 缺少界面名称');
+      if (!UI_SLOTS.has(slot)) throw new Error(field + '.slot 需要有效的展示位置');
       const source = item.source && typeof item.source === 'object' ? item.source : {};
       const type = text(source.type || source.kind, 20);
       let safeSource;
@@ -254,7 +261,8 @@ function create({ pluginWorkflow, pluginResources, pluginPlatforms }) {
             requested.some((item) => !UI_BRIDGE_CAPABILITIES.has(item)) || requested.length > UI_BRIDGE_CAPABILITIES.size)) {
           throw new Error('鍛樺伐鐣岄潰鐨勮兘鍔涚敵璇蜂笉鍚堟硶');
         }
-        safeSource = { ...(type === 'package' ? { type, entry: require('../core/plugin-package-page.cjs').entry(source.entry) } : { type, url }),
+        safeSource = { ...(type === 'package' ? { type, entry: require('../core/plugin-package-page.cjs').entry(source.entry),
+          ...require('../core/plugin-package-page.cjs').mediaUrls(source.mediaUrls) } : { type, url }),
           openMode: source.openMode === 'external' ? 'external' : 'workspace',
           ...(bridge ? { bridge: { version: 1, capabilities: [...new Set(requested)] } } : {}) };
       } else throw new Error('员工界面只支持外部系统页面、包内页面或 SoduWork 原生页面');
@@ -303,7 +311,7 @@ function create({ pluginWorkflow, pluginResources, pluginPlatforms }) {
     const author = text(body.author, 120);
     const icon = require('../core/plugin-icon').normalize(body.icon);
     const setup = normalizeInstallSetup(body.setup);
-    const ui = normalizeUi(body.ui);
+    const ui = normalizeUi(body.ui, template, name);
     if (jiyong?.mcp && !mcpServers.includes(jiyong.mcp.server)) throw Error('即用 MCP 必须同时声明在 mcpServers 中');
     if (jiyong?.mcp?.server === 'soduwork-jiyong') {
       const pages = ui.contributions.filter(r => r.slot === 'workspace.navigation' && r.source.type === 'package' && r.source.bridge?.capabilities?.includes('mcp.connect'));
@@ -311,6 +319,8 @@ function create({ pluginWorkflow, pluginResources, pluginPlatforms }) {
     }
     require('../core/plugin-app-contract.cjs').validate(template, ui);
     const resources = pluginResources.normalize(body.resources);
+    const sharedMedia = body.sharedMedia && require('../core/plugin-shared-media.cjs').normalize(body.sharedMedia);
+    if (sharedMedia && template !== 'app') throw Error('只有即用应用可以声明共享媒体');
     if(jiyong?.initialization)require('../core/jiyong-initialization.cjs').parse(jiyong,resources);
     require('../core/plugin-package-page.cjs').validate(ui, resources);
     const entrypoints = body.entrypoints == null ? null : body.entrypoints;
@@ -357,6 +367,7 @@ function create({ pluginWorkflow, pluginResources, pluginPlatforms }) {
       ...(body.appWindow != null ? { appWindow: require('../core/app-window-sizing').normalize(body.appWindow) } : {}),
       importWarnings, unsupportedComponents, inputs, setup, workflow, ui,
       ...(icon ? { icon } : {}), ...(author ? { author } : {}),
+      ...(sharedMedia && Object.keys(sharedMedia).length ? { sharedMedia } : {}),
       ...(resources.length ? { resources } : {}), ...(entrypoints ? { entrypoints: { ...entrypoints } } : {}),
     };
   }

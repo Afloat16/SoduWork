@@ -158,6 +158,69 @@ for (const readFirst of [true, false]) test('a late config read keeps the acknow
   await f.api.syncConfig({theme: 'blue'});
   assert.deepEqual(writes[1], {theme: 'blue', _configRevision: 'two'});
 });
+test('a history preview can verify a Hub choice even when the shared snapshot still lists it', async () => {
+  const f = await fixture({clientDomainRead: async () => ({ok: true, value: {
+    providers: [], usable: [{name: 'previous-model', label: 'Old label'}],
+  }})});
+  assert.equal((await f.api.myModels()).usable[0].name, 'previous-model');
+  const current = await f.api.myModels({refreshManaged: true});
+  assert.deepEqual(Array.from(current.usable), []);
+  assert.equal(current.managedCatalogUnavailable, false);
+  assert.equal(f.requests.length, 1);
+  assert.ok(f.requests[0].url.endsWith('/my-models'));
+  assert.equal(f.requests[0].options.cache, 'no-store');
+});
+test('a successful manual model retry clears native backoff for the next ordinary read', async t => {
+  const { create } = require('../main/client-domain-cache.cjs');
+  const identity = { hub: '', clientId: 'desktop',
+    session: Buffer.from(JSON.stringify({ typ: 'device', uid: 'alice', cid: 'desktop', ver: 1 })).toString('base64url') + '.fixture' };
+  const catalog = { providers: [], usable: [{ name: 'company-model' }], myModels: [] };
+  let available = false, nativeReads = 0, recoveries = 0, scheduled = 0;
+  const cache = create({ identityOf: async () => identity,
+    discovery: { register: () => () => {}, confirmed: () => false },
+    now: () => 1000, setTimeout: () => { scheduled++; return {}; }, clearTimeout() {},
+    fetch: async () => {
+      nativeReads++;
+      return available ? Response.json(catalog) : Response.json({}, { status: 503 });
+    } });
+  t.after(() => cache.close());
+  const f = await fixture({
+    clientDomainRead: async (domain, scope) => {
+      try { return { ok: true, value: await cache.read(domain, scope) }; }
+      catch (error) { return { ok: false, status: error.status, code: error.code }; }
+    },
+    clientDomainRecoverModels: async scope => { recoveries++; await cache.recoverModelFailure(scope); },
+  });
+  identity.hub = f.api.hubBase();
+  await assert.rejects(f.api.myModels(), { status: 503 });
+  available = true;
+  f.context.fetch = async () => ({ ok: true, status: 200, text: async () => '{}' });
+  await assert.rejects(f.api.myModels({ refreshManaged: true, recoverManagedFailure: true }),
+    { code: 'MODEL_CATALOG_INVALID' });
+  f.context.fetch = async () => ({ ok: true, status: 200, text: async () => JSON.stringify(catalog) });
+  assert.equal((await f.api.myModels({ refreshManaged: true })).usable[0].name, 'company-model');
+  await assert.rejects(f.api.myModels(), { status: 503 });
+  assert.equal(recoveries, 0);
+  assert.equal(nativeReads, 1);
+
+  assert.equal((await f.api.myModels({ refreshManaged: true, recoverManagedFailure: true })).usable[0].name, 'company-model');
+  assert.equal(recoveries, 1);
+  assert.equal(nativeReads, 1);
+  assert.equal(scheduled, 1, 'manual recovery neither refreshes the cache nor schedules a change event');
+  assert.equal((await f.api.myModels()).usable[0].name, 'company-model');
+  assert.equal(nativeReads, 2);
+});
+test('a saved local alias is resolved by the desktop catalog and stays off Hub requests', async () => {
+  const legacy = 'local:private:sample', current = 'local:model-' + 'a'.repeat(32), lookups = [];
+  const f = await fixture({ localModels: { get: async reference => {
+    lookups.push(reference);
+    return { providers: [], usable: [{ name: current }], historyChoiceName: current };
+  } } });
+  const result = await f.api.myModels({ historyChoice: legacy, localDefaults: false });
+  assert.equal(result.historyChoiceName, current);
+  assert.deepEqual(lookups, [legacy]);
+  assert.ok(f.requests.every(request => !JSON.stringify(request).includes(legacy)));
+});
 
 test('offline local catalogs disclose unreadable Hub models without inventing their deletion', async () => {
   const localName = 'local:model-' + 'a'.repeat(32);
@@ -179,6 +242,111 @@ test('offline local catalogs disclose unreadable Hub models without inventing th
     value: { providers: [], usable: [], myModels: [] } }) });
   assert.equal((await f.api.myModels()).managedCatalogUnavailable, false);
 });
+
+test('model selection can use an independently verified Hub catalog when local models cannot be read', async () => {
+  const bridgeError = Error('private local store detail');
+  for (const [get, cause] of [
+    [async () => { throw bridgeError; }, bridgeError],
+    [async () => ({ ok: false })],
+    [async () => ({ providers: [{ id: 'unverified' }], usable: {} })],
+  ]) {
+    let hubReads = 0;
+    const f = await fixture({ localModels: { get },
+      clientDomainRead: async () => {
+        hubReads++;
+        return { ok: true, value: { providers: [{ id: 'hub' }], usable: [{ name: 'company-model' }], myModels: [] } };
+      } });
+    await assert.rejects(f.api.myModels(), error => {
+      assert.equal(error.code, 'LOCAL_MODEL_CATALOG_UNAVAILABLE');
+      assert.equal(error.message, '本地模型配置无法读取，请检查系统安全存储后重试');
+      assert.equal(error.cause, cause);
+      assert.equal(Object.prototype.propertyIsEnumerable.call(error, 'cause'), false);
+      assert.equal(JSON.stringify(error).includes(bridgeError.message), false);
+      return true;
+    });
+    await assert.rejects(f.api.saveMyModels({ keys: {} }), { code: 'LOCAL_MODEL_CATALOG_UNAVAILABLE' });
+    assert.equal(hubReads, 0);
+    assert.equal(f.requests.length, 0);
+
+    const result = await f.api.myModels({ forSelection: true });
+    assert.equal(result.localCatalogUnavailable, true);
+    assert.equal(result.managedCatalogUnavailable, false);
+    assert.deepEqual(Array.from(result.providers, row => row.id), ['hub']);
+    assert.deepEqual(Array.from(result.usable, row => row.name), ['company-model']);
+    assert.equal(hubReads, 1);
+  }
+});
+
+test('model selection keeps usable local and Hub choices when only local Agent defaults fail', async () => {
+  const localName = 'local:model-' + 'a'.repeat(32);
+  let defaults = { ok: false };
+  const f = await fixture({
+    localModels: { get: async () => ({ providers: [{ id: 'device-only' }],
+      usable: [{ name: localName, providerId: 'device-only' }] }) },
+    localAgentModels: { get: async () => defaults },
+    clientDomainRead: async () => ({ ok: true, value: { providers: [],
+      usable: [{ name: 'company-model' }], defaultModels: { pi: 'company-model' } } }),
+  });
+  await assert.rejects(f.api.myModels(), { code: 'LOCAL_AGENT_DEFAULTS_UNAVAILABLE' });
+  const result = await f.api.myModels({ forSelection: true });
+  assert.equal(result.localCatalogUnavailable, false);
+  assert.equal(result.localDefaultsUnavailable, true);
+  assert.deepEqual(Array.from(result.usable, row => row.name), [localName, 'company-model']);
+  assert.equal(result.defaultModels.pi, 'company-model');
+
+  defaults = { ok: true, scopeKey: 'fixture-scope', selections: { pi: null } };
+  assert.equal((await f.api.myModels({ forSelection: true })).localDefaultsUnavailable, true);
+
+  const bridgeError = Error('private Agent defaults detail');
+  f.context.soduWorkAPI.localAgentModels.get = async () => { throw bridgeError; };
+  await assert.rejects(f.api.myModels(), error => {
+    assert.equal(error.code, 'LOCAL_AGENT_DEFAULTS_UNAVAILABLE');
+    assert.equal(error.cause, bridgeError);
+    assert.equal(Object.prototype.propertyIsEnumerable.call(error, 'cause'), false);
+    return true;
+  });
+});
+
+test('model selection surfaces the Hub error when both sources are unavailable', async () => {
+  const f = await fixture({ localModels: { get: async () => { throw Error('device vault locked'); } },
+    clientDomainRead: async () => ({ ok: false, status: 503, body: { detail: 'Service unavailable' } }) });
+  await assert.rejects(f.api.myModels({ forSelection: true }), { status: 503 });
+});
+
+test('an invalid Hub model catalog is distinguishable from a successful empty catalog', async () => {
+  for (const value of [null, {}, { providers: [] }, { usable: [] },
+    { providers: [], usable: [], myModels: {} }]) {
+    const f = await fixture({ clientDomainRead: async () => ({ ok: true, value }) });
+    await assert.rejects(f.api.myModels(), { code: 'MODEL_CATALOG_INVALID' });
+    await assert.rejects(f.api.myModels({ forSelection: true }), { code: 'MODEL_CATALOG_INVALID' });
+  }
+  const f = await fixture();
+  f.context.fetch = async () => ({ ok: true, status: 200, text: async () => '<html>proxy login</html>' });
+  await assert.rejects(f.api.myModels({ refreshManaged: true }), { code: 'MODEL_CATALOG_INVALID' });
+});
+
+test('model selection does not bypass local identity errors or reuse pending results after another login', async () => {
+  const f = await fixture({
+    localModels: { get: async () => { throw Object.assign(Error('stale'), { code: 'STALE_TASK_SCOPE' }); } },
+    deviceAuthLogin: async () => ({ ok: true, stored: true, authState: 'active', user: { id: 'bob' },
+      clientId: 'desktop', session: 'fixture-bob', expiresIn: 1800 }),
+  });
+  await assert.rejects(f.api.myModels({ forSelection: true }), { code: 'STALE_TASK_SCOPE' });
+  f.context.soduWorkAPI.localModels.get = async () => ({ providers: [] });
+  f.context.soduWorkAPI.localAgentModels = { get: async () => ({ ok: false, code: 'CLIENT_AUTH_REQUIRED' }) };
+  await assert.rejects(f.api.myModels({ forSelection: true }), { code: 'CLIENT_AUTH_REQUIRED' });
+  assert.equal(f.requests.length, 0);
+
+  let rejectCatalog;
+  f.context.soduWorkAPI.localModels.get = () => new Promise((_resolve, reject) => { rejectCatalog = reject; });
+  const read = f.api.myModels({ forSelection: true });
+  const stale = assert.rejects(read, { code: 'STALE_TASK_SCOPE' });
+  await f.api.clientLogin({ account: 'bob', password: 'fixture-only' });
+  rejectCatalog(Error('old local read failed'));
+  await stale;
+  assert.equal(f.requests.length, 0);
+});
+
 test('message cache preserves conditional response shape and leaves pagination requests unchanged', async () => {
   const f = await fixture({clientDomainRead: async domain => {
     assert.equal(domain, 'team-messages-received');

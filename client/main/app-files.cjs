@@ -139,6 +139,12 @@ async function response(app,binding,request,assertCurrent=()=>{}) {
   const match=/^\/_app-files\/(p_[a-f0-9]{64})\/(file_[a-f0-9]{32})\/[^/]+$/.exec(target.pathname);
   if(!match || target.origin!==binding.origin || !['GET','HEAD'].includes(request.method))return new Response('',{status:404});
   const {file,binary}=await metadata(app,scope,match[1],match[2]);assertCurrent();if(settings.scope(binding)!==scope)throw Error('文件账号已变化');
+  return diskResponse(file, binary, request, () => {
+    assertCurrent();
+    if (settings.scope(binding) !== scope) throw Error('文件账号已变化');
+  });
+}
+function diskResponse(file, binary, request, assertCurrent) {
   const headers=new Headers({'Content-Type':/^(image|audio|video)\//.test(file.type)?file.type:'application/octet-stream','Content-Length':String(file.size),'Accept-Ranges':'bytes','ETag':'"'+file.sha256+'"','Cache-Control':'private, no-cache','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; sandbox",'Content-Disposition':(/^(image|audio|video)\//.test(file.type)?'inline':'attachment')+"; filename*=UTF-8''"+encodeURIComponent(file.name)});
   const incoming=new Headers(request.headers||{}),range=incoming.get('range');
   if(!range && incoming.get('if-none-match')===headers.get('ETag')){headers.delete('Content-Length');return new Response(null,{status:304,headers});}
@@ -152,8 +158,8 @@ async function response(app,binding,request,assertCurrent=()=>{}) {
   }
   if(request.method==='HEAD' || !file.size)return new Response(null,{status,headers});
   const stream=fs.createReadStream(binary,{start,end,highWaterMark:64*1024});
-  const guarded=Readable.from((async function*(){for await(const chunk of stream){assertCurrent();if(settings.scope(binding)!==scope)throw Error('文件账号已变化');yield chunk;}})());
+  const guarded=Readable.from((async function*(){for await(const chunk of stream){assertCurrent();yield chunk;}})());
   if(request.signal){const stop=()=>guarded.destroy(Error('文件读取已取消'));request.signal.addEventListener('abort',stop,{once:true});guarded.once('close',()=>request.signal.removeEventListener('abort',stop));}
   return new Response(Readable.toWeb(guarded),{status,headers});
 }
-module.exports={execute,handle,response};
+module.exports={execute,handle,response,diskResponse};

@@ -59,9 +59,10 @@ async function run() {
   await until('!!document.querySelector(".md-model-row")');
   report.cases.push('render exception becomes a recoverable error; real pointer click retries successfully');
 
-  for (const [status, text] of [[401, '登录状态'], [403, '账号权限'], [503, '服务连接']]) {
+  for (const [status, text] of [[401, '登录状态'], [403, '账号权限'], [503, 'Hub 服务暂时不可用']]) {
     await js(`SoduWorkAPI.myModels=async()=>{throw Object.assign(Error('request failed'),{status:${status}})};await _mdLoad()`);
     assert.ok((await js('document.querySelector("#mdBody").textContent')).includes(text));
+    assert.equal(await js('document.querySelector("[data-md-load-error] small").textContent'), 'HTTP ' + status);
     assert.equal(await js('document.querySelector("#mdBody").hasAttribute("aria-busy")'), false);
   }
   for (const bad of [null, { providers: {}, usable: [], myModels: [] }, { providers: [null], usable: [], myModels: [] }]) {
@@ -81,13 +82,15 @@ async function run() {
   assert.equal(await js('document.querySelectorAll(".md-nav-item").length'), 1);
   report.cases.push('permanently pending catalog times out; successful retry is not overwritten by a late response');
 
-  await js(`SoduWorkAPI.myModels=()=>new Promise(resolve=>window.finishOlder=resolve);window.olderLoad=_mdLoad();await Promise.resolve();
-    SoduWorkAPI.myModels=goodModels;await _mdLoad();finishOlder({providers:[],usable:[],myModels:[]});await olderLoad`);
+  await js('SoduWorkAPI.myModels=()=>new Promise(resolve=>window.finishOlder=resolve);window.olderLoad=_mdLoad();void 0');
+  await until('typeof window.finishOlder === "function"');
+  await js('SoduWorkAPI.myModels=goodModels;await _mdLoad();finishOlder({providers:[],usable:[],myModels:[]});await olderLoad');
   assert.equal(await js('document.querySelectorAll(".md-nav-item").length'), 1);
   report.cases.push('overlapping loads keep only the newest successful catalog');
 
-  await js(`SoduWorkAPI.myModels=()=>new Promise(resolve=>window.finishClosed=resolve);window.closedLoad=_mdLoad();await Promise.resolve();
-    closeModelsPanel();finishClosed({providers:[],usable:[],myModels:[]});await closedLoad;SoduWorkAPI.myModels=goodModels;openModelsPanel()`);
+  await js('SoduWorkAPI.myModels=()=>new Promise(resolve=>window.finishClosed=resolve);window.closedLoad=_mdLoad();void 0');
+  await until('typeof window.finishClosed === "function"');
+  await js('closeModelsPanel();finishClosed({providers:[],usable:[],myModels:[]});await closedLoad;SoduWorkAPI.myModels=goodModels;openModelsPanel()');
   await until('!!document.querySelector(".md-model-row") && !document.querySelector("#mdBody").hasAttribute("aria-busy")');
   assert.deepEqual(await js('loadErrors'), []);
   report.cases.push('closing/reopening cancels obsolete UI writes; no unhandled promise rejection');

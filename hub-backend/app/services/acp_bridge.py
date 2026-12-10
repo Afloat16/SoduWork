@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib
 import json
 import math
 import os
@@ -18,37 +19,57 @@ import subprocess
 import sys
 import threading
 import uuid
-from typing import Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
-try:
-    from .acp_access import BridgeAccess, AccessError
+if TYPE_CHECKING or __package__:
+    from . import (
+        codex_acp_outcome,
+        codex_generated_image,
+        opencode_model_selection,
+        opencode_runtime_config,
+        opencode_session_migration,
+        opencode_turn_outcome,
+        qwen_runtime,
+        runtime_images,
+    )
+    from .acp_access import AccessError, BridgeAccess
+    from .acp_process import OwnedProcessGroup, ProcessCleanupError, close_process
     from .acp_transition import Transition
-    from .acp_process import close_process, ProcessCleanupError, OwnedProcessGroup
-    from . import runtime_images
-    from . import opencode_runtime_config
-    from . import opencode_session_migration
-    from . import opencode_turn_outcome
-    from . import qwen_runtime
-    from . import opencode_model_selection
-    from . import codex_acp_outcome
-except ImportError:  # direct script entry used by source Runner
-    from acp_access import BridgeAccess, AccessError
-    from acp_transition import Transition
-    from acp_process import close_process, ProcessCleanupError, OwnedProcessGroup
-    import runtime_images
+else:  # direct script entry used by source Runner
+    import codex_acp_outcome
+    import codex_generated_image
+    import opencode_model_selection
     import opencode_runtime_config
     import opencode_session_migration
     import opencode_turn_outcome
     import qwen_runtime
-    import opencode_model_selection
-    import codex_acp_outcome
+    import runtime_images
+    from acp_access import AccessError, BridgeAccess
+    from acp_process import OwnedProcessGroup, ProcessCleanupError, close_process
+    from acp_transition import Transition
+
+if __package__:
+    from . import dialogue_delivery
+else:
+    dialogue_delivery = importlib.import_module("dialogue_delivery")
 
 _PROTOCOL = 1
+_CODEX_AGENTS = {"codex", "codex-harness"}
 _MAX_FILE_BYTES = 4 * 1024 * 1024
 _MAX_TERMINALS = 8
+_OUTPUT_LOCK = threading.Lock()
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _SECRET_MARKERS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL")
 _TASK_OUTPUT_RECOVERY_ENV = "SODUWORK_TASK_OUTPUT_RECOVERY_OWNED"
+_KIMI_DEADLINE_STOP = {"type": "execution_outcome", "source": "kimi-tool-settlement",
+                       "version": 1, "outcome": "deadline-stopped"}
+_ANSWER_CONTINUATION = (
+    "上一步只有思考，还没有交付结果。沿用当前会话中用户给出的条件和已经确认的选择。"
+    "若用户已把偏好交给你，采用合理默认值。现在直接给一个精简可用的初稿，"
+    "需要文件时先完成一个最小可用版本。简要注明假设；只声明实际完成的内容。"
+    "保留已有工具结果，已完成的操作不要重复。"
+)
 _DSH_OUTPUT_CONTINUATION = (
     "上一段模型输出达到单次上限。请沿用当前会话，从最后一个已确认的工具结果继续完成原请求。"
     "已经完成的写入、命令、发送或其他操作不要重复。结果不确定时先只读核对。"
@@ -66,7 +87,33 @@ def _utf8_stdio() -> None:
 
 
 def _emit(value: dict) -> None:
-    print(json.dumps(value, ensure_ascii=False, separators=(",", ":")), flush=True)
+    with _OUTPUT_LOCK:
+        print(json.dumps(value, ensure_ascii=False, separators=(",", ":")), flush=True)
+
+
+def _emit_usage(usage) -> bool:
+    """Accept a settled receipt only when its token categories reconcile to its total."""
+    if not isinstance(usage, dict):
+        return False
+    inp, out, total = (usage.get(key) for key in ("inputTokens", "outputTokens", "totalTokens"))
+    read, write, thought = (usage.get(key, 0) for key in ("cachedReadTokens", "cachedWriteTokens", "thoughtTokens"))
+    if any(type(n) is not int or not 0 <= n < 2**53 for n in (inp, out, total, read, write, thought)):
+        return False
+    # ACP adapters differ on whether cache and reasoning are subsets. Require
+    # one unambiguous split and preserve the provider's total exactly.
+    inputs = {inp + read + write}
+    if inp >= read + write:
+        inputs.add(inp)
+    outputs = {out + thought}
+    if out >= thought:
+        outputs.add(out)
+    matches = [(i, o) for i in inputs for o in outputs if i + o == total]
+    if total and len(matches) == 1:
+        inp, out = matches[0]
+        _emit({"type": "provider_usage", "usage": {"input": inp, "output": out, "total": total,
+               "cacheRead": read, "cacheWrite": write, "reasoning_tokens": thought, "inputIncludesCache": True}})
+        return True
+    return False
 
 
 def _text(value: Any) -> str:
@@ -100,6 +147,10 @@ def _stderr_detail(head: list[str], tail: list[str]) -> str:
 
 
 class BridgeError(RuntimeError):
+    pass
+
+
+class DeliveryError(BridgeError):
     pass
 
 
@@ -214,18 +265,32 @@ class AcpBridge:
         self.next_id = 0
         self.pending: dict[Any, dict] = {}
         self.loading = False
+        self.prompt_active = False
+        self.prompt_thought = False
+        self.prompt_activity = False
+        self.answered_question = ""
         self.message_id = ""
         self.message_has_native_id = False
         self.message_parts: list[str] = []
         self.message_stream_emitted = False
         self.message_count = 0
         self.tools: dict[str, str] = {}
+        self.initial_tool_receipts: dict[str, bytes] = {}
         self.codex_tool_output = codex_acp_outcome.ToolOutput(agent_name)
+        self.native_image_calls: set[str] = set()
+        self.native_images: dict[str, tuple[Path, bytes]] = {}
+        self.delivery_workspace_key = ""
+        self.expected_chat_file = ""
+        self.opencode_scratch = ""
+        self.scratch_images: dialogue_delivery.OpenCodeScratchImages | None = None
+        self.delivery_answer_parts: list[str] = []
+        self.chat_file_writes: set[Path] = set()
+        self.chat_image_digests: dict[Path, bytes] = {}
         self.terminals: dict[str, _Terminal] = {}
         self.stderr_head: list[str] = []
         self.stderr_tail: list[str] = []
         self.transition = Transition(self)
-        self.outcome = None
+        self.outcome: opencode_turn_outcome.Observer | None = None
         self.dsh_can_compact = False
         self.dsh_compact_reply: list[str] | None = None
         # The Runner owns this flag. A managed task must not receive a fresh
@@ -253,6 +318,7 @@ class AcpBridge:
             except OSError as exc:
                 raise BridgeError("OpenCode 受管数据目录无法创建，请检查 Runner 数据目录权限。") from exc
             self.outcome = opencode_turn_outcome.Observer()
+            self.outcome.on_usage = _emit_usage
             agent_env = self.outcome.environment(agent_env)
         try:
             self.proc = subprocess.Popen(
@@ -355,8 +421,13 @@ class AcpBridge:
         return result if isinstance(result, dict) else {}
 
     def _read_text_file(self, params: dict) -> dict:
-        path = (self.access.path(self.cwd, str(params.get("path") or ""))
-                if self.access.enabled else _safe_path(self.cwd, str(params.get("path") or "")))
+        value = str(params.get("path") or "")
+        if self.access.enabled:
+            path = self.access.path(self.cwd, value)
+        elif os.path.isabs(value) and self.access.read_scope.allows(self.cwd, value):
+            path = os.path.realpath(value)
+        else:
+            path = _safe_path(self.cwd, value)
         if not os.path.isfile(path):
             raise BridgeError("Requested file does not exist")
         if os.path.getsize(path) > _MAX_FILE_BYTES:
@@ -400,6 +471,9 @@ class AcpBridge:
                 handle.write(content)
         except OSError as exc:
             raise BridgeError("File write failed: %s" % type(exc).__name__) from exc
+        if (self.expected_chat_file and self.prompt_active and params.get("sessionId") == self.session_id
+                and len(self.chat_file_writes) < 256):
+            self.chat_file_writes.add(Path(path))
         return {}
 
     def _terminal_create(self, params: dict) -> dict:
@@ -474,10 +548,27 @@ class AcpBridge:
     def _incoming(self, message: dict) -> None:
         method = str(message.get("method") or "")
         if method == "session/update":
-            self._update((message.get("params") or {}).get("update") or {})
+            params = message.get("params") or {}
+            owner = params.get("sessionId")
+            if self.agent_name in _CODEX_AGENTS and self.session_id and owner and owner != self.session_id:
+                return
+            update = params.get("update") or {}
+            if (self.prompt_active and params.get("sessionId") == self.session_id
+                    and update.get("sessionUpdate") == "agent_message_chunk"):
+                meta = update.get("_meta")
+                if isinstance(meta, dict):
+                    if self.agent_name == "qwen" and "durationMs" in meta:
+                        _emit_usage(meta.get("usage"))
+                    elif self.agent_name in {"kimi", "dsh"} and "soduworkUsage" in meta:
+                        if _emit_usage(meta["soduworkUsage"]) and meta.get("soduworkRootUsage") is True:
+                            self.dsh_root_usage_seen = True
+                        return  # This accounting-only notification has no transcript content.
+            self._update(update, same_session=bool(self.session_id and params.get("sessionId") == self.session_id))
             return
         if "id" not in message:
             return
+        if self.prompt_active:
+            self.prompt_activity = True
         if method == "session/request_permission":
             try:
                 result = self._permission_result(message.get("params") or {})
@@ -522,6 +613,12 @@ class AcpBridge:
                 self.transition.tick("permission")
                 self.transition.permission_blocked(params)
                 return {"outcome": {"outcome": "cancelled"}}
+            # The human answer is a fresh input in this native prompt. Only
+            # its own terminal acknowledgement may follow without counting
+            # as a new action. A cancelled question never resets evidence.
+            if self.prompt_active and call.get("toolCallId"):
+                self.answered_question = str(call["toolCallId"])
+                self.prompt_thought = self.prompt_activity = False
             return {"outcome": {"outcome": "selected", "optionId": choice}}
         options = [item for item in (params.get("options") or [])
                    if isinstance(item, dict) and item.get("optionId")]
@@ -546,13 +643,18 @@ class AcpBridge:
         return {"outcome": {"outcome": "selected",
                             "optionId": selected["optionId"]}}
 
-    def _flush_message(self) -> None:
+    def _flush_message(self, extra: str = "") -> None:
         text = "".join(self.message_parts).strip()
+        suffix = ("\n\n" if text and extra else "") + extra
         # ACP agents stream `agent_message_chunk` events.  Those chunks are
         # emitted as they arrive below; only emit the accumulated snapshot
         # here for agents that supplied no streamable chunks (legacy ACP
         # implementations and replayed complete messages).
         if not self.loading and self.message_stream_emitted:
+            if suffix:
+                _emit({"type": "text", "part": {
+                    "streamId": self.message_id, "text": suffix, "delta": suffix, "done": False,
+                }})
             # Close the same stream without replaying its accumulated text.
             # The desktop uses this marker to flip the assistant block to a
             # settled state before the next thought/tool segment arrives.
@@ -560,8 +662,8 @@ class AcpBridge:
                 "streamId": self.message_id,
                 "text": "", "delta": "", "done": True,
             }})
-        elif text and not self.loading:
-            _emit({"type": "text", "part": {"text": text}})
+        elif (text or suffix) and not self.loading:
+            _emit({"type": "text", "part": {"text": text + suffix}})
         self.message_id = ""
         self.message_has_native_id = False
         self.message_parts = []
@@ -574,7 +676,46 @@ class AcpBridge:
             _emit({"type": "reasoning", "part": {"streamId": stream, "delta": "", "done": True}})
         self.thought_stream = ""
 
-    def _update(self, update: dict) -> None:
+    def _report_tool_result(self, update: dict, *, same_session: bool) -> None:
+        tool_id = str(update.get("toolCallId") or "")
+        text = self.codex_tool_output.finish(update, _text(update.get("content")))
+        receipt = {"type": "tool_execution_end", "toolName": self.tools.get(tool_id, "Tool"),
+                   "toolCallId": tool_id, **self.transition.result_fields(update), "result": text[:2000]}
+        native_call = same_session and self.prompt_active and tool_id in self.native_image_calls
+        if native_call and update.get("status") == "failed":
+            self.native_images.pop(tool_id, None)
+            self.native_image_calls.discard(tool_id)
+        elif native_call and self.permission == "workspace" and self.access.mode != "readonly":
+            try:
+                if tool_id not in self.native_images and len(self.native_images) >= codex_generated_image.MAX_PENDING_IMAGES:
+                    raise ValueError("Too many images for one turn")
+                image, digest = codex_generated_image.collect_with_digest(
+                    update, self.cwd, os.environ.get("CODEX_HOME"), self.session_id, tool_id, self.delivery_workspace_key)
+                self.native_images[tool_id] = (image, digest)
+                if self.expected_chat_file:
+                    self.chat_file_writes.add(image)
+                    self.chat_image_digests[image] = digest
+                receipt["result"] = "Generated image: " + str(image.relative_to(self.cwd))
+            except (OSError, ValueError) as exc:
+                detail = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+                receipt.update(isError=True, result="Generated image could not be delivered: " + detail)
+        if update.get("sessionUpdate") == "tool_call" or tool_id in self.initial_tool_receipts:
+            digest = hashlib.sha256(json.dumps(receipt).encode()).digest()
+            if self.initial_tool_receipts.get(tool_id) == digest:
+                return
+            self.initial_tool_receipts[tool_id] = digest
+        _emit(receipt)
+
+    def _native_image_links(self) -> str:
+        if (not self.native_images or self.permission != "workspace" or self.access.mode == "readonly"
+                or self.transition.requested or self.transition.cancel_sent or self.transition.busy()):
+            return ""
+        links = [f"[{image.name}](./{image.relative_to(self.cwd).as_posix()})"
+                 for image, digest in self.native_images.values() if codex_generated_image.still_matches(image, digest)]
+        self.native_images.clear()
+        return "\n".join(links)
+
+    def _update(self, update: dict, *, same_session: bool = False) -> None:
         kind = str(update.get("sessionUpdate") or "")
         if self.agent_name == "dsh" and kind == "available_commands_update":
             self.dsh_can_compact = any(
@@ -587,14 +728,22 @@ class AcpBridge:
             return
         if self.transition.update(update) is False:
             return
+        if self.scratch_images and self.prompt_active and same_session:
+            self.scratch_images.observe(update)
         self.codex_tool_output.consume(update)
         self.access.observe_tool(update)
+        if kind in {"tool_call", "tool_call_update", "plan"}:
+            answered = (self.answered_question and kind == "tool_call_update"
+                        and self.answered_question == update.get("toolCallId") and update.get("status") == "completed")
+            if not answered:
+                self.prompt_activity = True
         if kind == "agent_thought_chunk":
             text = _text(update.get("content"))
             # Some adapters forward empty reasoning deltas alongside text.
             # They carry no content and must not end the active message.
             if not text:
                 return
+            self.prompt_thought |= bool(text.strip())
             # Late reasoning may interleave with one explicitly identified
             # message (DSH); only a tool, new message or turn ends that stream.
             if self.message_parts and not self.message_has_native_id:
@@ -606,46 +755,56 @@ class AcpBridge:
                    "delta": text, "done": False}})
             return
         if kind == "agent_message_chunk":
-            self._flush_thought()
+            content = _text(update.get("content"))
             message_id = str(update.get("messageId") or "")
-            if self.message_id and message_id and message_id != self.message_id:
+            if self.message_parts and message_id and message_id != self.message_id:
                 self._flush_message()
+            # Some adapters announce the next message ID before its text.
+            # Keep the ID without splitting one thought across empty chunks.
+            if not content:
+                if message_id:
+                    self.message_id = message_id
+                    self.message_has_native_id = True
+                return
+            self.prompt_activity |= bool(content.strip())
+            self._flush_thought()
             if message_id:
                 self.message_id = message_id
                 self.message_has_native_id = True
             elif not self.message_id:
                 self.message_count += 1
                 self.message_id = "acp:message:%s" % self.message_count
-            content = _text(update.get("content"))
-            if content:
-                self.message_parts.append(content)
-                if not self.loading:
-                    self.message_stream_emitted = True
-                    _emit({"type": "text", "part": {
-                        "streamId": self.message_id,
-                        "text": content,
-                        "delta": content,
-                        "done": False,
-                    }})
+            self.message_parts.append(content)
+            if self.expected_chat_file and self.prompt_active and same_session:
+                # The last root message can be flushed by a trailing plan or usage update.
+                self.delivery_answer_parts = self.message_parts
+            self.message_stream_emitted = True
+            _emit({"type": "text", "part": {
+                "streamId": self.message_id, "text": content, "delta": content, "done": False,
+            }})
             return
         if kind == "plan":
             self._flush_message()
-            for entry in update.get("entries") or []:
-                if not isinstance(entry, dict):
-                    continue
-                title = str(entry.get("content") or "").strip()
-                if title:
-                    _emit({"type": "tool_use", "part": {
-                        "tool": "Plan", "state": {
-                            "input": {"command": title[:300]}}}})
+            entries = [str(entry.get("content") or "").strip()[:300] for entry in update.get("entries") or []
+                       if isinstance(entry, dict)]
+            text = "\n".join(filter(None, entries))
+            if text:
+                _emit({"type": "plan", "part": {"text": text}})
             return
         if kind == "tool_call":
             self._flush_message()
             tool_id = str(update.get("toolCallId") or "")
+            self.initial_tool_receipts.pop(tool_id, None)
             title = str(update.get("title") or update.get("kind") or "Tool")
             self.tools[tool_id] = title
             raw = update.get("rawInput")
             raw_input = raw if isinstance(raw, dict) else {}
+            if same_session and self.prompt_active and tool_id:
+                if (self.agent_name in _CODEX_AGENTS and title == "Image generation"
+                        and update.get("kind") == "other" and raw_input.get("id", tool_id) == tool_id):
+                    self.native_image_calls.add(tool_id)
+                else:
+                    self.native_image_calls.discard(tool_id)
             locations = update.get("locations") or []
             path = ""
             if locations and isinstance(locations[0], dict):
@@ -658,16 +817,16 @@ class AcpBridge:
             _emit({"type": "tool_use", "part": {"tool": title, "callId": tool_id,
                    "toolKind": str(update.get("kind") or "")[:40],
                    "state": {"input": args}}})
-            return
-        if kind == "tool_call_update":
-            text = _text(update.get("content"))
-            if update.get("status") in ("completed", "failed"):
-                text = self.codex_tool_output.finish(update, text)
-                _emit({"type": "tool_execution_end",
-                       "toolName": self.tools.get(
-                           str(update.get("toolCallId") or ""), "Tool"),
-                       "toolCallId": str(update.get("toolCallId") or ""),
-                       **self.transition.result_fields(update), "result": text[:2000]})
+            # A v1 declaration requires a title. Keep the established Codex
+            # image reporter compatibility for older single-event notices.
+            if self.agent_name not in ("codex", "codex-harness") and not (
+                    isinstance(update.get("title"), str) and update["title"].strip()):
+                return
+        if kind in ("tool_call", "tool_call_update"):
+            completed_id = update.get("toolCallId")
+            if not isinstance(completed_id, str) or not completed_id or update.get("status") not in ("completed", "failed"):
+                return
+            self._report_tool_result(update, same_session=same_session)
             return
         if kind == "usage_update":
             used = update.get("used")
@@ -694,6 +853,23 @@ class AcpBridge:
         return (self.agent_name == "qwen" and isinstance(owned, dict)
                 and owned.get("outputLimit") is True)
 
+    def _kimi_deadline_stopped(self, result: dict) -> bool:
+        if self.agent_name != "kimi":
+            return False
+        metadata = result.get("_meta")
+        if not isinstance(metadata, dict) or "soduworkToolSettlement" not in metadata:
+            return False
+        marker = metadata["soduworkToolSettlement"]
+        if (not isinstance(marker, dict) or set(marker) != {"version", "outcome"}
+                or type(marker.get("version")) is not int or marker["version"] != 1
+                or marker.get("outcome") != "deadline-stopped" or result.get("stopReason") != "cancelled"
+                or result.get("error")):
+            raise BridgeError("Kimi returned an invalid tool-settlement outcome; update the adapter.")
+        if self.transition.busy():
+            raise BridgeError("Kimi tool cleanup could not be verified; inspect the existing tool results before continuing.")
+        # A concurrent explicit stop/access transition keeps its own outcome.
+        return not (self.transition.cancel_sent or self.transition.requested)
+
     def _client_capabilities(self) -> dict:
         return {
             **codex_acp_outcome.capabilities(self.agent_name),
@@ -707,15 +883,30 @@ class AcpBridge:
             "terminal": self.allow_terminal,
         }
 
+    def _prompt(self, content) -> dict:
+        self.prompt_active = True
+        self.delivery_answer_parts = []
+        self.prompt_thought = self.prompt_activity = False
+        self.answered_question = ""
+        self.initial_tool_receipts.clear()
+        self.native_image_calls.clear()
+        self.dsh_root_usage_seen = False
+        try:
+            result = self.request("session/prompt", {"sessionId": self.session_id, "prompt": content})
+        finally:
+            self.prompt_active = False
+        # OpenCode returns only the last model message. It, Kimi and Qwen
+        # already emit per-step receipts. Codex account mode uses its own model.
+        if self.agent_name not in {"opencode", "kimi", "qwen", "codex"} and not self.dsh_root_usage_seen:
+            _emit_usage(result.get("usage"))
+        return result
+
     def _compact_dsh_history(self) -> bool:
         # The native command creates a durable checkpoint in this same session.
         # DSH reports command failures as message chunks with an end_turn result.
         self.dsh_compact_reply = []
         try:
-            result = self.request("session/prompt", {
-                "sessionId": self.session_id,
-                "prompt": [{"type": "text", "text": "/compact"}],
-            })
+            result = self._prompt([{"type": "text", "text": "/compact"}])
             return (result.get("stopReason") == "end_turn"
                     and "".join(self.dsh_compact_reply).startswith("Compacted "))
         finally:
@@ -776,16 +967,33 @@ class AcpBridge:
         _emit({"type": "step_start"})
         continued_output = False
         compacted_output = False
+        self.native_images.clear()
+        requested_answer = False
+        correcting_delivery = False
+        delivery_before = (dialogue_delivery.inventory(self.cwd, self.delivery_workspace_key, self.expected_chat_file)
+                           if self.expected_chat_file else None)
+        destination = []
+        if self.expected_chat_file and self.permission == "workspace" and self.access.mode != "readonly":
+            try:
+                destination = [dialogue_delivery.location(self.cwd, self.delivery_workspace_key)]
+            except ValueError as exc:
+                raise BridgeError(str(exc)) from exc
+            content = [*content, *destination]
+            if (self.agent_name == "opencode" and self.opencode_scratch and
+                    dialogue_delivery.FORMATS[self.expected_chat_file] & {".png", ".gif"}):
+                self.scratch_images = dialogue_delivery.OpenCodeScratchImages(self.opencode_scratch, self.expected_chat_file)
         while True:
             if self.outcome:
                 self.outcome.begin(self.session_id)
-            result = self.request("session/prompt", {
-                "sessionId": self.session_id,
-                "prompt": content,
-            })
-            self._flush_message()
+            result = self._prompt(content)
+            if not self.native_images or self.expected_chat_file:
+                self._flush_message()
+            if self._kimi_deadline_stopped(result):
+                _emit(dict(_KIMI_DEADLINE_STOP))
+                return 2
             failure = codex_acp_outcome.failure(self.agent_name, result)
             if failure:
+                self._flush_message()
                 raise BridgeError(failure)
             if self.agent_name in {"dsh", "kimi", "qwen"} or self._output_limited(result):
                 reason = str(result.get("stopReason") or "")
@@ -793,13 +1001,65 @@ class AcpBridge:
                     _emit({"type": "step_finish", "part": {
                         "reason": "max_tokens" if reason == "max_tokens" else "stop"}})
             if self.outcome and result.get("stopReason") in (None, "", "end_turn"):
-                native_reason = self.outcome.finish()
-                _emit({"type": "step_finish", "part": {"reason": native_reason}})
-                if native_reason in {"length", "max_tokens"}:
-                    result = {**result, "stopReason": "max_tokens"}
+                interrupted = bool(self.transition.blocked or self.transition.cancel_sent)
+                native_reason = self.outcome.finish(interrupted=interrupted)
+                if native_reason == "cancelled":
+                    # OpenCode can return end_turn after a withdrawn approval. The
+                    # transition still has to confirm that all other tools settled.
+                    result = {**result, "stopReason": "cancelled"}
+                else:
+                    _emit({"type": "step_finish", "part": {"reason": native_reason}})
+                    if native_reason in {"length", "max_tokens"}:
+                        result = {**result, "stopReason": "max_tokens"}
             if not self.transition.complete(result):
+                # One continuation in the live session. A managed goal, an
+                # access transition or a native exhausted recovery owns its own budget.
+                reason = str(result.get("stopReason") or "")
+                answer_stop = reason == "end_turn" or (
+                    (self.agent_name in {"dsh", "opencode"} or self.agent_name == "kimi" and self.answered_question)
+                    and self._output_limited(result))
+                if (self.access.enabled and self.prompt_thought and not self.prompt_activity
+                        and answer_stop and not requested_answer and not continued_output
+                        and not self.task_output_recovery_owned and not self.transition.requested
+                        and not self.transition.cancel_sent and not self.transition.busy()):
+                    decision = self.access.call("/control", {
+                        "stage": "answer-continuation", "sessionId": self.session_id})
+                    if decision.get("continue") is False:
+                        break
+                    if decision.get("continue") is True:
+                        requested_answer = True
+                        content = [{"type": "text", "text": _ANSWER_CONTINUATION}]
+                        _emit({"type": "step_start"})
+                        continue
+                if (reason == "end_turn" and self.expected_chat_file
+                        and not self.transition.requested and not self.transition.cancel_sent and not self.transition.busy()):
+                    self.native_images.clear()  # Delivery assessment verifies the recorded path and digest.
+                    answer = "".join(self.delivery_answer_parts)
+                    scratch_links, published = (self.scratch_images.publish(self.cwd, self.delivery_workspace_key, answer)
+                                                if self.scratch_images and self.access.mode != "readonly" else ([], False))
+                    links, issue = dialogue_delivery.assess(
+                        self.cwd, self.delivery_workspace_key, self.expected_chat_file, delivery_before,
+                        answer, self.chat_file_writes, correcting_delivery, image_digests=self.chat_image_digests)
+                    if published:
+                        links, issue = list(dict.fromkeys([*links, *scratch_links])), ""
+                    if links:
+                        _emit({"type": "text", "part": {"text": "\n".join(links)}})
+                    if issue:
+                        # Share the existing durable, policy-fenced recovery budget.
+                        if (self.access.enabled and self.permission != "readonly"
+                                and not requested_answer and not continued_output and not self.task_output_recovery_owned
+                                and self.access.call("/control", {"stage": "answer-continuation",
+                                                     "sessionId": self.session_id}).get("continue") is True):
+                            requested_answer = True
+                            correcting_delivery = True
+                            # If a native tool already ran, request verification only.
+                            prompt = dialogue_delivery.LINK_REQUEST if self.tools else issue
+                            content = [{"type": "text", "text": prompt}, *destination]
+                            _emit({"type": "step_start"})
+                            continue
+                        raise DeliveryError(dialogue_delivery.MISSING)
                 if (self.agent_name == "dsh" and result.get("stopReason") == "max_tokens"
-                        and not self.task_output_recovery_owned
+                        and not requested_answer and not self.task_output_recovery_owned
                         and not self.transition.requested
                         and not self.transition.cancel_sent and not self.transition.busy()):
                     if continued_output:
@@ -817,16 +1077,23 @@ class AcpBridge:
                 break
             continuation = self.transition.reconfigure(session_config)
             if continuation is None:
+                self._flush_message()
                 return 73
             if not continuation:
+                self._flush_message(self._native_image_links())
                 return 0
             # The native mode applies to the next native turn (Codex snapshots
             # its policy at turn/start). Keep the process, session and completed
             # tools; resume with the trusted continuation, never the user input.
+            self._flush_message()
             content = [{"type": "text", "text": continuation}]
         reason = str(result.get("stopReason") or "")
         if reason in ("", "end_turn"):
+            self._flush_message(self._native_image_links())
+            if requested_answer and self.prompt_thought and not self.prompt_activity:
+                _emit({"type": "step_finish", "part": {"reason": "reasoning_only"}})
             return 0
+        self._flush_message()
         if self._output_limited(result):
             return 2
         raise BridgeError("Agent stopped this turn: " + reason)
@@ -861,6 +1128,9 @@ def _parse() -> argparse.Namespace:
         "--permission", choices=("workspace", "readonly"), default="workspace")
     parser.add_argument("--session", default="")
     parser.add_argument("--terminal", action="store_true")
+    parser.add_argument("--delivery-workspace-key", default="")
+    parser.add_argument("--expected-chat-file", choices=tuple(dialogue_delivery.FORMATS), default="")
+    parser.add_argument("--opencode-scratch", default="")
     parser.add_argument("agent", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.agent and args.agent[0] == "--":
@@ -882,6 +1152,9 @@ def _friendly_bridge_error(agent_name: str, message: str) -> str:
                 "可先使用其他已验证可用的底座。原始信息：" + message)
     # Keep the existing authentication guidance separate from storage failures.
     if "authentication required" in message.lower():
+        if agent_name == "codex":
+            return ("Codex 个人账号需要重新连接。请在 Agent 管理中打开「连接 Codex」，"
+                    "选择复用本机登录或完成独立授权，再测试连接。")
         return ("%s 缺少可用的模型凭据：通常是这台设备没有被授权模型"
                 "（请在管理端「模型服务」配置或授权后重试），或在执行机上"
                 "登录该 Agent 的个人账号。原始信息：%s"
@@ -896,14 +1169,26 @@ def main() -> int:
     bridge = AcpBridge(
         args.agent, args.cwd, args.agent_name, args.permission,
         args.session, allow_terminal=args.terminal)
+    bridge.delivery_workspace_key = getattr(args, "delivery_workspace_key", "")
+    bridge.expected_chat_file = getattr(args, "expected_chat_file", "")
+    bridge.opencode_scratch = getattr(args, "opencode_scratch", "")
     try:
-        return bridge.run(prompt)
+        code = bridge.run(prompt)
+    except DeliveryError:
+        _emit({"error": {"name": "AcpDeliveryMissing", "message": dialogue_delivery.MISSING}})
+        code = 2
     except (BridgeError, AccessError, opencode_turn_outcome.OutcomeError) as exc:
         message = _friendly_bridge_error(bridge.agent_name, str(exc))
         _emit({"error": {"name": "AcpBridgeError", "message": message}})
-        return 2
+        code = 2
     finally:
-        bridge.close()
+        try:
+            bridge.close()
+        except (BridgeError, OSError) as exc:
+            # Keep the original turn outcome and report failed cleanup once.
+            _emit({"error": {"name": "AcpCleanupError", "message": str(exc)}})
+            code = 2
+    return code
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const attachments = require('../main/pi-session/attachments');
 
-test('conversation attachments are staged inside the real session workspace', async () => {
+test('conversation attachments are copied to the configured session input directory', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-attachments-'));
   const sourceDir = path.join(root, 'source');
   const cwd = path.join(root, 'work');
@@ -14,12 +14,13 @@ test('conversation attachments are staged inside the real session workspace', as
   const source = path.join(sourceDir, '需求原稿.md');
   fs.writeFileSync(source, '# 真实需求', 'utf8');
   try {
-    const result = await attachments.stage(cwd, [{ name: '需求?.md', path: source }]);
+    const managed = path.join(root, 'managed');
+    const result = await attachments.stage(cwd, [{ name: '需求?.md', path: source }], { stagingDir: managed });
     assert.equal(result.files.length, 1);
     assert.equal(result.warnings.length, 0);
-    assert.equal(attachments.inside(cwd, result.files[0].path), true);
+    assert.equal(attachments.inside(cwd, result.files[0].path), false);
     assert.equal(fs.readFileSync(result.files[0].path, 'utf8'), '# 真实需求');
-    assert.match(result.files[0].relative, /^\.soduwork-inputs\//);
+    assert.ok(attachments.inside(managed, result.files[0].path));
     assert.match(attachments.prompt(result.files), /用户在开始本次会话时提供/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
@@ -53,15 +54,18 @@ test('folders are accepted by reference instead of being rejected', async () => 
   }
 });
 
-test('files already inside the chosen workspace are copied before model access', async () => {
+test('files already inside the chosen workspace are copied before model access', async t => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-workspace-'));
   const source = path.join(cwd, '现有资料.txt');
   fs.writeFileSync(source, 'source', 'utf8');
   try {
     const result = await attachments.stage(cwd, [{ name: '现有资料.txt', path: source }]);
     assert.notEqual(result.files[0].path, source);
-    assert.equal(attachments.inside(cwd, result.files[0].path), true);
-    assert.match(result.files[0].relative, /^\.soduwork-inputs\//);
+    assert.equal(attachments.inside(cwd, result.files[0].path), false);
+    const temporary = path.dirname(result.files[0].path);
+    assert.match(path.basename(temporary), /^soduwork-inputs-/);
+    t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
+    assert.deepEqual(fs.readdirSync(cwd), ['现有资料.txt']);
     assert.equal(fs.readFileSync(result.files[0].path, 'utf8'), 'source');
     fs.writeFileSync(result.files[0].path, 'model changed', 'utf8');
     assert.equal(fs.readFileSync(source, 'utf8'), 'source');
@@ -96,10 +100,11 @@ test('pasted binary images are staged and forwarded to the model without exposin
   try {
     const result = await attachments.stage(cwd, [{
       name: '粘贴图片.png', type: 'image/png', data: new Uint8Array(bytes),
-    }]);
+    }], { stagingDir: path.join(root, 'managed') });
     assert.equal(result.files.length, 1);
     assert.equal(result.files[0].mimeType, 'image/png');
-    assert.equal(result.files[0].relative.startsWith('.soduwork-inputs/'), true);
+    assert.equal(attachments.inside(path.join(root, 'managed'), result.files[0].path), true);
+    assert.deepEqual(fs.readdirSync(cwd), []);
     assert.deepEqual(fs.readFileSync(result.files[0].path), bytes);
     const images = await attachments.images(result.files);
     assert.equal(images.length, 1);
@@ -122,7 +127,7 @@ test('arbitrary image MIME types reach visual analysis while previews stay safe'
   try {
     const result = await attachments.stage(cwd, [{
       name: 'diagram.svg', type: 'image/svg+xml', data: new Uint8Array(bytes),
-    }]);
+    }], { stagingDir: path.join(root, 'managed') });
     const images = await attachments.images(result.files);
     assert.equal(images.length, 1);
     assert.equal(images[0].mimeType, 'image/svg+xml');
@@ -146,6 +151,105 @@ test('sent image attachments render as clickable previews even when clipboard MI
   assert.match(html, /nuser-att-image/);
   assert.match(html, /点击查看大图/);
   assert.match(html, /2\.0 KB/);
+});
+
+test('sent files expose the action for their type and send only the active handle and recorded reference', async () => {
+  const context = { window: {} };
+  for (const source of ['core/input-attachment-types.js', 'components/panels/conversation-attachments.js']) {
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', source), 'utf8'), context);
+  }
+  const attachments = context.window.ConversationAttachments;
+  const file = { name: 'annual report.PDF', previewRef: 'att1.fixture' };
+  for (const name of ['Memo.docx', 'old.doc', 'My File.xlsx', 'slides.ppt', 'input.txt', file.name]) {
+    const html = attachments.messageHtml([{ ...file, name }]);
+    assert.match(html, /<button[^>]+data-catt-message-file='att1\.fixture'/);
+    assert.match(html, /title='打开附件'/);
+  }
+  for (const name of ['archive.zip', 'script.exe', 'disguised.PDF.cmd', 'active.html', 'macro.docm', 'README']) {
+    const html = attachments.messageHtml([{ ...file, name }]);
+    assert.match(html, /<button[^>]+data-catt-message-file='att1\.fixture'/);
+    assert.match(html, /title='打开文件位置'/);
+  }
+  assert.doesNotMatch(attachments.messageHtml([{ name: file.name }]), /<button/);
+  assert.doesNotMatch(attachments.messageHtml([{ ...file, kind: 'dir' }]), /<button/);
+  assert.doesNotMatch(attachments.messageHtml([{ name: 'secret.pdf', path: '/private/input.pdf' }]), /<button|\/private/);
+  const calls = [], notices = [];
+  const node = { getAttribute: key => key === 'data-catt-message-file' ? file.previewRef : '' };
+  let active = true, gate;
+  const options = { ref: 'history-handle', say: text => notices.push(text), isCurrent: () => active,
+    api: { openInputAttachment(ref, token) { calls.push([ref, token]); return gate || { ok: false, reason: 'Moved' }; } } };
+  await attachments.openMessageFile(node, options);
+  assert.deepEqual(calls, [['history-handle', file.previewRef]]);
+  assert.deepEqual(notices, ['Moved']);
+  const delayed = Promise.withResolvers();
+  gate = delayed.promise;
+  const pending = attachments.openMessageFile(node, options);
+  active = false;
+  delayed.resolve({ ok: false, reason: 'Late' });
+  await pending;
+  await attachments.openMessageFile(node, options);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(notices, ['Moved']);
+});
+
+test('sent image reads and clipboard actions stay on the originating chat during a delayed view change', async () => {
+  const overlays = [], windowEvents = new Map();
+  const document = {
+    createElement() {
+      return { body: { innerHTML: '' }, isConnected: false,
+        addEventListener(name, callback) { this[name] = callback; },
+        querySelector(selector) { return selector === '.catt-preview-body' ? this.body : { focus() {} }; },
+        remove() { this.isConnected = false; },
+      };
+    },
+    addEventListener() {}, removeEventListener() {},
+    body: { appendChild(node) { node.isConnected = true; overlays.push(node); } },
+  };
+  const context = { window: { addEventListener: (name, callback) => windowEvents.set(name, callback) }, document, setTimeout() {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/conversation-attachments.js'), 'utf8'), context);
+  const token = 'att1.image';
+  const image = { getAttribute: key => key === 'data-catt-message-image' ? token : '' };
+  const calls = [], reply = { ok: true, data: 'aW1hZ2U=', mimeType: 'image/png' };
+  let gate, current = true;
+  const api = {
+    attachmentImage(...args) { calls.push(args); return gate || reply; },
+    copyAttachmentImage(...args) { calls.push(args); return { ok: true }; },
+  };
+  const attachments = context.window.ConversationAttachments;
+  const open = (ref = 'reopened') => attachments.openMessageImage(image, {
+    ref, api, isCurrent: () => current,
+  });
+  await open();
+  const [overlay] = overlays;
+  assert.match(overlay.body.innerHTML, /data:image\/png;base64,aW1hZ2U=/);
+  const copy = { classList: { add() {} }, querySelector() { return {}; } };
+  const click = () => overlay.click({ target: { closest: selector => selector === '[data-catt-preview-copy]' ? copy : null } });
+  await click();
+  assert.deepEqual(calls, [['reopened', token, 'full'], ['reopened', token]]);
+  current = false;
+  copy.disabled = false;
+  await click();
+  assert.equal(overlay.isConnected, false);
+  assert.equal(calls.length, 2);
+
+  const delayed = Promise.withResolvers();
+  gate = delayed.promise;
+  current = true;
+  const pending = open();
+  const fromA = overlays.at(-1);
+  attachments.closeMessagePreview();
+  assert.equal(fromA.isConnected, false);
+  gate = null;
+  await open('new-chat');
+  const fromB = overlays.at(-1);
+  current = false;
+  delayed.resolve(reply);
+  assert.equal(await pending, false);
+  assert.equal(fromA.body.innerHTML, '');
+  assert.equal(fromB.isConnected, true);
+  assert.match(fromB.body.innerHTML, /data:image\/png;base64,aW1hZ2U=/);
+  windowEvents.get('soduwork-data-scope-changed')();
+  assert.equal(fromB.isConnected, false);
 });
 
 test('attachment tray does not add instructional copy below the file chips', () => {
@@ -219,8 +323,22 @@ test('initial and follow-up composers accept clipboard files and forward attachm
   assert.match(chat, /const submissionRef = retainedRef \|\| (?:ctx\.)?_ref/);
   assert.match(chat, /ConversationAttachments\.openMessageImage/);
   assert.match(chat, /ConversationAttachments\.hydrateMessageImages/);
-  assert.match(chat, /api\.send\(submissionRef, text, attachmentRefs, \{\s*plugins: resolvedPlugins,\s*sentAt,\s*projectId:/);
+  assert.match(chat, /const turnOptions = \{\s*plugins: resolvedPlugins,\s*sentAt,\s*projectId:/);
+  assert.match(chat, /api\.send\(submissionRef, text, attachmentRefs, turnOptions\)/);
   assert.match(preload, /pi-session-send', ref, text, attachments/);
   assert.match(preload, /pi-session-attachment-image/);
   assert.match(preload, /pi-session-copy-attachment-image/);
+});
+
+test('concurrent attachments with identical names retain both payloads outside the project', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-parallel-inputs-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const cwd = path.join(root, 'project'), stagingDir = path.join(root, 'managed');
+  fs.mkdirSync(cwd);
+  const stage = data => attachments.stage(cwd, [{ name: 'same.txt', data: Buffer.from(data) }], { stagingDir });
+  const [a, b] = await Promise.all([stage('first'), stage('second')]);
+  assert.notEqual(a.files[0].path, b.files[0].path);
+  assert.equal(fs.readFileSync(a.files[0].path, 'utf8'), 'first');
+  assert.equal(fs.readFileSync(b.files[0].path, 'utf8'), 'second');
+  assert.deepEqual(fs.readdirSync(cwd), []);
 });

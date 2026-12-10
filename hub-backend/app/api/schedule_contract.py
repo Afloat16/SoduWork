@@ -56,6 +56,7 @@ def schedule_payload(s, *, timestamp, administrative=False) -> dict:
             "endDate": str(getattr(s, "end_date", None) or ""),
             "timeZone": sch.clean_time_zone(s.time_zone),
             "assigneeId": s.assignee_id, "assigneeType": s.assignee_type,
+            "targetDesktopId": str(getattr(s, "target_desktop_id", "") or ""),
             # A device-owned model name never crosses the Hub boundary. The
             # source marker is enough for clients to enforce fail-closed use.
             "modelName": model_name,
@@ -131,6 +132,13 @@ def apply_schedule_update(s, body: dict) -> None:
         s.weekday = max(1, min(7, numbers["weekday"]))
     if "timeZone" in body:
         s.time_zone = body["timeZone"]
+    if "targetDesktopId" in body:
+        target = body["targetDesktopId"]
+        if not isinstance(target, str) or len(target) > 64:
+            raise HTTPException(400, "目标电脑标识无效")
+        s.target_desktop_id = target.strip()
+    elif "assigneeId" in body and body["assigneeId"] != s.assignee_id:
+        s.target_desktop_id = ""
     for k, f in (("assigneeId", "assignee_id"), ("assigneeType", "assignee_type"),
                  ("repoId", "repo_id"), ("ownerClientId", "owner_client_id")):
         if k in body:

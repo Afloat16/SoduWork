@@ -1,0 +1,115 @@
+/* Live reasoning stays visible in a bounded reading area, then folds when complete. */
+.nthink{border:0;padding:0;min-width:0}
+.nthink-head{appearance:none;border:0;background:transparent;font:400 var(--ui-font-14, 14px)/1.6 var(--font-ui);
+  color:var(--ink-3);display:inline-flex;align-items:center;gap:8px;padding:2px 0;cursor:pointer}
+.nthink-head:hover{color:var(--ink-2)}
+.nthink-head:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:3px}
+.nthink-head svg{flex:none;fill:none;stroke:currentColor;stroke-width:1.55;stroke-linecap:round;stroke-linejoin:round}
+.nthink-icon{width:18px;height:18px}
+.nthink-caret{width:13px;height:13px;margin-left:1px;opacity:0;transition:opacity .14s ease,transform .14s ease}
+.nthink-head:hover .nthink-caret,.nthink-head:focus-visible .nthink-caret{opacity:1}
+.nthink.open .nthink-caret{transform:rotate(90deg)}
+.nthink-body{display:none;box-sizing:border-box;font:400 var(--ui-font-14, 14px)/1.8 var(--font-ui);color:var(--ink-3);
+  white-space:pre-wrap;overflow-wrap:anywhere;padding:8px 10px 4px 0;max-height:144px;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
+.nthink.open .nthink-body{display:block}
+.ntool-head>.ntool-icon,.ntool-batch-head>.ntool-icon{width:18px;height:18px;flex:none;fill:none;stroke:var(--ink-3);stroke-width:1.55;stroke-linecap:round;stroke-linejoin:round}
+@media(prefers-reduced-motion:reduce){.nthink-caret,.nmessage-footer{transition:none}}
+
+/* Consecutive tool calls become one execution rail; details stay available on demand. */
+.nchat-inner>.nmsg.ai[data-chat-node^="tools:"]{margin-block:-2px}
+.ntool-batch{width:fit-content;max-width:min(620px,100%);box-sizing:border-box;
+  border:0;border-radius:9px;
+  background:transparent;overflow:hidden}
+.ntool-batch.open{width:min(680px,100%)}
+.ntool-batch-head{appearance:none;border:0;background:transparent;font:inherit;width:auto;max-width:100%;
+  min-height:28px;padding:1px 9px 1px 0;display:flex;align-items:center;gap:8px;text-align:left;cursor:pointer;
+  color:color-mix(in srgb,var(--ink-2) 60%,var(--ink-3))}
+.ntool-batch-head>.ntool-icon{stroke:currentColor}
+.ntool-batch-head:focus-visible{outline:2px solid color-mix(in srgb,var(--accent) 50%,transparent);outline-offset:-2px}
+.ntool-batch-copy{display:flex;align-items:baseline;gap:8px;min-width:0;flex:1 1 auto}
+.ntool-batch-title{font-size:inherit;font-weight:400;color:inherit;white-space:nowrap}
+.ntool-batch-detail{min-width:0;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-size:inherit;color:inherit;font-family:var(--mono,ui-monospace,Consolas,monospace)}
+.ntool-batch-count{font-size:inherit;line-height:20px;color:inherit;font-variant-numeric:tabular-nums;white-space:nowrap}
+.ntool-batch-caret{width:12px;height:12px;flex:none;margin-left:auto;fill:none;stroke:var(--ink-5);stroke-width:2;
+  stroke-linecap:round;stroke-linejoin:round;transition:transform .16s ease}
+.ntool-batch.open .ntool-batch-caret{transform:rotate(90deg)}
+.ntool-batch-body{display:none;flex-direction:column;gap:2px;padding:2px 7px 3px 0}
+.ntool-batch.open>.ntool-batch-body{display:flex}
+.ntool-batch-body>.ntool{border-radius:7px}
+/* Expanded commands use conversation typography and wrapping; do not duplicate the payload in hover content. */
+.ntool-cmd-line{font-family:var(--mono,ui-monospace,Consolas,monospace);
+  font-size:max(var(--font-min-readable,14.5px),12px);line-height:1.6;color:var(--ink-3);
+  white-space:pre-wrap;word-break:break-all}
+.ntool-batch-body>.ntool .ntool-head{min-height:28px;padding:1px 7px 1px 0}
+@media(max-width:620px){.ntool-batch-detail{display:none}}
+@media(prefers-reduced-motion:reduce){
+  .ntool-batch-caret{transition:none}
+}
+
+/* Compact tool cards show name and argument summary; expand results from the header. */
+.ntool{width:fit-content;max-width:min(620px,100%);box-sizing:border-box;
+  border:0;border-radius:9px;background:transparent;overflow:hidden}
+.ntool.open{width:min(680px,100%)}
+.ntool-head{appearance:none;border:0;background:transparent;font:inherit;width:100%;min-height:28px;text-align:left;
+  display:flex;align-items:center;gap:8px;padding:1px 8px 1px 0;cursor:pointer;
+  transition:background-color .14s ease}
+.ntool-head:hover{background:color-mix(in srgb,var(--bg-3) 55%,transparent)}
+.ntool-head:focus-visible{outline:2px solid color-mix(in srgb,var(--accent) 50%,transparent);outline-offset:-2px}
+.ntool-name{font-size:inherit;font-weight:400;color:var(--ink-3);flex:none}
+.ntool-args{font-size:inherit;color:var(--ink-3);overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap;min-width:0;max-width:320px;flex:1 1 auto;font-family:var(--mono,ui-monospace,Consolas,monospace)}
+.ntool-file{font-family:var(--font-ui);font-size:inherit;line-height:1.68;align-self:center;
+  color:color-mix(in srgb,var(--ink-3) 78%,var(--ink-4));
+  text-decoration:underline dotted;text-underline-offset:3px;text-decoration-thickness:1px;
+  text-decoration-color:color-mix(in srgb,currentColor 65%,transparent)}
+.ntool-name+.ntool-file{margin-inline-start:-6px}
+.ntool-file:hover,.ntool-head:focus-visible .ntool-file{color:var(--accent);text-decoration-color:currentColor}
+.ntool-head.ntool-summary,.ntool-batch-head.ntool-summary{cursor:default!important;background:transparent}
+.ntool-record-link{appearance:none;border:0;background:transparent;padding:2px 4px;
+  color:var(--accent);font:inherit;white-space:nowrap;cursor:pointer}
+.ntool-record-link:hover,.ntool-record-link:focus-visible{text-decoration:underline}
+.ntool-caret{width:12px;height:12px;flex:none;margin-left:auto;fill:none;stroke:var(--ink-5);stroke-width:2;
+  stroke-linecap:round;stroke-linejoin:round;transition:transform .16s ease}
+.ntool.open .ntool-caret{transform:rotate(90deg)}
+.ntool-body{display:none;
+  padding:9px 11px;font-family:ui-monospace,Consolas,monospace;font-size:max(var(--font-min-readable, 14.5px), 12px);line-height:1.65;
+  color:var(--ink-3);white-space:pre-wrap;word-break:break-all;max-height:260px;overflow-y:auto}
+.ntool.open .ntool-body{display:block}
+
+/* Borderless execution rows match the transcript; hover never changes geometry. */
+.ntool,.ntool-batch{font:400 var(--ui-font-14, 14px)/1.6 var(--font-ui);align-self:flex-start}
+.ntool-batch.open,.ntool.open{align-self:stretch}
+
+/* Keep write/edit cards collapsed in the conversation and display code changes in the side pane. */
+.ntool-drawer-mask{position:fixed;inset:0;z-index:86;background:color-mix(in srgb,var(--ink) 18%,transparent);
+  opacity:0;transition:opacity .18s ease}
+.ntool-drawer-mask.show{opacity:1}
+.ntool-drawer{position:fixed;top:0;right:0;bottom:0;z-index:87;width:min(680px,92vw);box-sizing:border-box;
+  display:flex;flex-direction:column;background:var(--bg-0);border-left:1px solid color-mix(in srgb,var(--line) 80%,transparent);
+  box-shadow:-18px 0 48px -28px rgba(15,23,42,.4);transform:translateX(24px);opacity:0;
+  transition:transform .18s ease,opacity .18s ease}
+.ntool-drawer.show{transform:translateX(0);opacity:1}
+.ntool-drawer-head{flex:none;height:50px;box-sizing:border-box;display:flex;align-items:center;gap:10px;
+  padding:0 10px 0 16px;border-bottom:1px solid color-mix(in srgb,var(--line) 66%,transparent)}
+.ntool-drawer-head>svg{width:16px;height:16px;flex:none;fill:none;stroke:var(--ink-4);stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.ntool-drawer-title{min-width:0;flex:1 1 auto;display:flex;align-items:baseline;gap:8px}
+.ntool-drawer-title b{font-size:max(var(--font-min-readable, 12px), var(--ui-font-12-5, 12.5px));font-weight:560;color:var(--ink-2);white-space:nowrap}
+.ntool-drawer-title small{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-size:max(var(--font-min-readable, 12px), 11px);color:var(--ink-5);font-family:var(--mono,ui-monospace,Consolas,monospace)}
+.ntool-drawer-close{appearance:none;border:0;background:transparent;width:30px;height:30px;flex:none;border-radius:8px;
+  display:grid;place-items:center;color:var(--ink-4);cursor:pointer}
+.ntool-drawer-close:hover{background:var(--bg-2);color:var(--ink-2)}
+.ntool-drawer-close:focus-visible{outline:2px solid color-mix(in srgb,var(--accent) 50%,transparent);outline-offset:-2px}
+.ntool-drawer-close svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round}
+.ntool-drawer-body{flex:1 1 auto;min-height:0;overflow:auto;padding:12px 14px;overscroll-behavior:contain}
+/* The drawer owns scrolling; its code/diff content is not limited to the inline card's 260 px height. */
+.ntool-drawer-body .ntool-pre{max-height:none;margin:0 0 10px;border-radius:8px}
+.ntool-drawer-body .d2h-wrapper,.ntool-drawer-body .d2h-file-wrapper{margin:0 0 10px;max-height:none}
+.ntool-drawer-body .nd-hunk{margin:2px 0 6px}
+.ntool-drawer-body .nd-skip{margin:0 0 10px}
+
+.nchat-runtime-pop .nchat-runtime-name { display: inline-flex; align-items: center; gap: 8px; font-size: var(--ui-font-13, 13px); }
+.nchat-runtime-pop [role="status"] { padding: 8px 12px; font-size: var(--ui-font-12, 12px); color: var(--text-secondary); }
+button.wc-agent-badge { border: 0; background: transparent; font: inherit; cursor: pointer; }
+button.wc-agent-badge:disabled { opacity: .5; cursor: default; }

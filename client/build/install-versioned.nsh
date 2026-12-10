@@ -2,6 +2,7 @@
 ; Payloads are immutable. Launcher and shortcut targets never disappear.
 ; installer.nsh is already loaded by the standard install section.
 InitPluginsDir
+Var /GLOBAL soduworkInstallOrigin
 Var /GLOBAL soduworkStageName
 Var /GLOBAL soduworkLock
 Var /GLOBAL soduworkOldPointer
@@ -45,6 +46,25 @@ ${If} $0 == -1
 ${EndIf}
 StrCpy $soduworkLock $0
 !insertmacro soduworkDetectPreviousInstall
+; Record legacy continuity before touching the launcher or the uninstaller.
+; A retained user profile alone cannot establish ownership of the old install.
+StrCpy $soduworkInstallOrigin "fresh"
+${If} ${FileExists} "$appExe"
+${AndIf} ${FileExists} "$soduWorkRoot\${UNINSTALL_FILENAME}"
+  ReadRegStr $0 SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation
+  ${If} $0 != ""
+    GetFullPathName $0 "$0"
+    GetFullPathName $1 "$soduWorkRoot"
+    ${If} $0 == $1
+      StrCpy $soduworkInstallOrigin "inherited"
+    ${EndIf}
+  ${EndIf}
+  !ifdef SODUWORK_PREVIOUS_INSTALL_GUID
+    ${If} $soduworkPreviousInstallMatched == 1
+      StrCpy $soduworkInstallOrigin "inherited"
+    ${EndIf}
+  !endif
+${EndIf}
 StrCpy $installContextRoot "$soduWorkRoot"
 Call WriteInstallContext
 ${If} ${FileExists} "$appExe"
@@ -208,6 +228,30 @@ ${If} $soduworkFreshEntry == 1
   ${EndIf}
   StrCpy $soduworkFreshEntry 2
   !insertmacro soduworkMarkLauncher
+${EndIf}
+; A version switch keeps the local scheduler's installation identity. A new
+; installation receives a new identity even if the user kept their profile.
+${IfNot} ${FileExists} "$soduWorkRoot\.soduwork-install-id"
+  System::Call 'ole32::CoCreateGuid(g .r1) i .r2'
+  ${If} $2 != 0
+    !insertmacro soduworkLog "install-id-create-failed"
+    SetErrorLevel 2
+    Quit
+  ${EndIf}
+  ClearErrors
+  FileOpen $0 "$soduWorkRoot\.soduwork-install-id.next" w
+  FileWrite $0 "$1$\n$soduworkInstallOrigin"
+  FileClose $0
+  ${IfNot} ${Errors}
+    System::Call 'kernel32::MoveFileExW(w "$soduWorkRoot\.soduwork-install-id.next", w "$soduWorkRoot\.soduwork-install-id", i 8) i .r2'
+  ${Else}
+    StrCpy $2 0
+  ${EndIf}
+  ${If} $2 == 0
+    !insertmacro soduworkLog "install-id-write-failed"
+    SetErrorLevel 2
+    Quit
+  ${EndIf}
 ${EndIf}
 ; Never delete the active pointer before the atomic switch.
 StrCpy $soduworkOldPointer ""

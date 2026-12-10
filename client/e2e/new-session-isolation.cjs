@@ -132,6 +132,47 @@ app.whenReady().then(async () => {
   assert.deepEqual(admission.sent, [{ref:admission.first,text:'page first'},{ref:admission.second,text:'page second'}]);
   assert.ok(admission.receipts.length === 2 && admission.receipts.every(row => row.ok));
   report.cases.push('Page sends reuse idle topics and create a separate topic for a busy run; view release preserves the old draft and never closes execution.');
+  // The catch-up snapshot may be the first completion this window sees.
+  const outputCwd = path.join(root, 'instrument');
+  fs.mkdirSync(outputCwd);
+  const outputRef = 'fixture-instrument';
+  const outputs = require('../main/pi-session/outputs');
+  const handle = { cwd: outputCwd, sessionId: outputRef, outputSnapshotAsync: () => outputs.scanAsync(outputCwd, 0, 1) };
+  require('../main/pi-session/artifact-ipc').install({ app, ipcMain, BrowserWindow,
+    session: { get: ref => ref === outputRef ? handle : null }, workDir: () => root });
+  for (const name of ['panels-chat-status', 'chat-plugin-draft-placement', 'chat-output-links', 'chat-deliveries']) {
+    await win.webContents.executeJavaScript(fs.readFileSync(path.join(client, 'components/panels', name + '.js'), 'utf8'));
+  }
+  const js = code => win.webContents.executeJavaScript(code);
+  await js(`(async () => {
+    NativeChat.reset();
+    const api = soduWorkAPI.conversationSession;
+    window.harpUser = { role:'user', text:'Create a playable harp', submissionId:'harp-turn' };
+    api.open = async () => ({ ok:true, ref:'fixture-instrument', sessionId:'instrument', model:{},
+      snapshot:{ status:'streaming', messages:[harpUser], tools:[], execution:{running:true} } });
+    api.snapshot = () => new Promise(resolve => { window.finishHarp = resolve; });
+    const firstRead = new Promise(resolve => {
+      api.outputs = async ref => {
+        const result = await require('electron').ipcRenderer.invoke('pi-session-outputs', ref);
+        resolve(result);
+        return result;
+      };
+    });
+    await NativeChat.enter('', 'instrument');
+    const initial = await firstRead;
+    if (!initial.ok || initial.artifacts.length) throw Error('Expected an empty initial workspace');
+  })()`);
+  fs.writeFileSync(path.join(outputCwd, 'harp.html'), '<title>Playable harp</title><button>Play</button>');
+  await js(`finishHarp({ ok:true, snapshot:{status:'idle', execution:{running:false}, tools:[],
+    messages:[harpUser,{role:'assistant', done:true, blocks:[{kind:'text',text:'The harp is ready in harp.html',done:true}]}]} })`);
+  const card = await js(`(async () => {
+    for (let i=0; i<100 && !document.querySelector('#nchatList .ndelivery'); i++) await new Promise(r=>setTimeout(r,20));
+    return { cards:document.querySelectorAll('#nchatList .ndelivery').length,
+      file:document.querySelector('#nchatList .ndelivery [data-delivery-format]')?.textContent,
+      link:document.querySelector('#nchatList .nmsg.ai .noutput-inline')?.textContent };
+  })()`);
+  assert.deepEqual(card, { cards: 1, file: 'harp.html', link: 'harp.html' });
+  report.cases.push('A catch-up snapshot that completes the first turn refreshes its empty file index and displays one clickable HTML delivery.');
   report.ok = true;
 }).catch(error => { report.error = String(error.stack || error); process.exitCode = 1; }).finally(() => {
   const output = path.join(client, '..', 'outputs', 'session-isolation-20261020');

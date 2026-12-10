@@ -1,20 +1,25 @@
 """Public module behavior and service contracts."""
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import ntpath
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
 from collections import deque
+from pathlib import Path, PureWindowsPath
 
 from . import codex_runtime_home as _codex_runtime_home
-from . import opencode_model_selection
+from . import local_history_tail, opencode_model_selection
 from .runtime_defaults import DEFAULT_OUTPUT
 
 log = logging.getLogger("uvicorn.error")
@@ -69,8 +74,8 @@ _WIN = os.name == "nt"
 
 def _npm_roots() -> list[str]:
     """Enumerate package trees; an unrelated first tree cannot hide an Agent."""
-    from .agent_npm_runtime import configured_global_root
     from .agent_installation import known_bin_dirs
+    from .agent_npm_runtime import configured_global_root
     candidates = []
     for name in ("npm_config_prefix", "NPM_CONFIG_PREFIX"):
         prefix = str(os.environ.get(name) or "").strip()
@@ -232,6 +237,11 @@ def _codex_bin() -> str | None:
     exe = "codex.exe" if _WIN else "codex"
     cands: list[str] = []
     system, arch = runtime_target()
+    if system == "darwin" and not _WIN:
+        from .agent_installation import macos_codex_cli
+        desktop = macos_codex_cli()
+        if desktop:
+            return desktop
     suffix = {"win32": "-pc-windows-msvc", "linux": "-unknown-linux-musl", "darwin": "-apple-darwin"}.get(system)
     if arch and suffix:
         triple = ("x86_64" if arch == "x64" else "aarch64") + suffix
@@ -247,8 +257,9 @@ def _codex_bin() -> str | None:
             if not isinstance(manifest, dict) or manifest.get("name") != "@openai/codex":
                 continue
             native = os.path.join("@openai", f"codex-{system}-{arch}")
-            cands.extend(os.path.join(base, "vendor", triple, "bin", exe) for base in (
-                os.path.join(package, "node_modules", native), os.path.join(root, native), package))
+            for base in (os.path.join(package, "node_modules", native), os.path.join(root, native), package):
+                # Older official npm packages put the executable in codex/ instead of bin/.
+                cands.extend(os.path.join(base, "vendor", triple, directory, exe) for directory in ("bin", "codex"))
     selected = _real_bin(cands, [exe, "codex"], exclude=lambda path:
                      _WIN and "\\windowsapps\\openai.codex_" in os.path.normpath(path).replace("/", "\\").lower())
     if selected or system != "darwin":
@@ -358,6 +369,8 @@ def _pi_args(sid: str, mode: str, cfg: dict | None, *, resume: bool = False) -> 
     # Pi supports repeatable --skill arguments for Agent Skills.
     # The orchestration layer resolves paths; the adapter only builds the command line.
     # The runtime loads matching skill instructions during execution.
+    if "skillPaths" in (cfg or {}):
+        args.append("--no-skills")
     for p in ((cfg or {}).get("skillPaths") or []):
         args += ["--skill", str(p)]
     if mode == "plan":
@@ -500,7 +513,7 @@ def _store_dir(ref: str) -> str:
     return d
 
 
-_PERSIST_KEYS = ("cli", "ws", "taskId", "state", "started", "ended", "exit", "error",
+_PERSIST_KEYS: tuple[str, ...] = ("cli", "ws", "taskId", "state", "started", "ended", "exit", "error",
                  "failureKind", "failurePath", "cliSid", "model", "pid", "seq", "segment", "round",
                  "tokens", "ctxWindow", "ctxWindowKnown", "usage", "firstStarted",
                  "detached", "mode", "title", "gitDelivery", "codeTask", "artifactMode",
@@ -510,31 +523,49 @@ _PERSIST_KEYS = ("cli", "ws", "taskId", "state", "started", "ended", "exit", "er
 
 _PERSIST_KEYS += ("stream", "terminal", "contextSegments", "compacted", "contextRequest", "overflowTried")
 _PERSIST_KEYS += ("executionStartedAt",)
-_PERSIST_KEYS += ("accessPolicy", "nextAccessPolicy", "appliedAccessPolicy", "skillSelection")
+_PERSIST_KEYS += ("accessPolicy", "nextAccessPolicy", "appliedAccessPolicy", "skillSelection", "terminalCapability")
 _PERSIST_KEYS += ("conversationMode", "turnStartSeq", "admissionKey", "reasoningEffort", "codexTransport")
 _PERSIST_KEYS += ("goalContract", "goalState", "goalUserPending", "goalTurnOwned")
-_PERSIST_KEYS += ("turnEndIdentity", "admissionStartSeq")
-_PERSIST_KEYS += ("usageReceipts", "modelLocalOnly", "activeUsageOwner")
-_PERSIST_KEYS += ("eventDestination",)
+_PERSIST_KEYS += ("turnEndIdentity", "admissionStartSeq", "answerContinuationRound")
+_PERSIST_KEYS += ("usageReceipts", "modelLocalOnly", "activeUsageOwner", "modelSelectionName", "providerId")
+_PERSIST_KEYS += ("eventDestination", "desktopDeliveryKey")
 
 
-def _save_meta(ref: str) -> None:
+def _save_meta(ref: str, *, settled_pid: int | None = None) -> None:
     """Persist runtime metadata with atomic replacement to avoid partial JSON after a crash."""
     with _LOCK:
         run = _RUNS.get(ref)
         if not run:
             return
-        from . import runner_usage_receipts
-        if run.get("error"):
-            run["error"] = runner_usage_receipts.redact_metadata(run, run["error"], diagnostic=True)
-        _record_terminal(ref, run)
-        if run.get("cli") == "codex":
-            run["codexTransport"] = (run.get("cfg") or {}).get(_account_acp.TRANSPORT_KEY, run.get("codexTransport") or "")
-        data = {k: run.get(k) for k in _PERSIST_KEYS}
-        if "eventDestination" not in run:
-            data.pop("eventDestination", None)
-        # Keep snapshot and replacement in one ordered critical section.
-        data["ref"] = ref
+        if run.get("_historyReclaimBlocked"):
+            if not settled_pid or run.get("pid") != settled_pid or run.get("state") == "running":
+                return
+            # A confirmed host exit survives a second restart. Leave the original
+            # cursor, checkpoints and every other field untouched until repaired.
+            try:
+                with open(os.path.join(_STORE, ref, "meta.json"), encoding="utf-8") as source:
+                    data = json.load(source)
+            except (OSError, ValueError):
+                return
+            if not isinstance(data, dict) or data.get("state") != "running" or data.get("pid") != settled_pid:
+                return
+            data.update(state=run["state"], ended=run["ended"], detached=False, pid=0)
+            run.update(detached=False, pid=0)
+        else:
+            from . import runner_usage_receipts
+            if run.get("error"):
+                run["error"] = runner_usage_receipts.redact_metadata(run, run["error"], diagnostic=True)
+            try:
+                _record_terminal(ref, run)
+            except HistoryWriteError:
+                # Persist the storage failure instead of publishing a successful boundary.
+                pass
+            if run.get("cli") == "codex":
+                run["codexTransport"] = (run.get("cfg") or {}).get(_account_acp.TRANSPORT_KEY, run.get("codexTransport") or "")
+            data = {k: run.get(k) for k in _PERSIST_KEYS}
+            if "eventDestination" not in run:
+                data.pop("eventDestination", None)
+            data["ref"] = ref
         try:
             d = _store_dir(ref)
             blob = json.dumps(data, ensure_ascii=False)
@@ -573,15 +604,62 @@ def _load_baseline(ref: str) -> set:
         return set()
 
 
+_HISTORY_FAILURE = "history_storage"
+_HISTORY_ERROR = "无法保存本地会话记录，请检查磁盘空间和目录写入权限。"
+_RECLAIM_ERROR = "无法核验本地会话记录的末尾，请保留原档并检查历史记录。"
+
+
+def history_write_error(run):
+    if run and run.get("_historyReclaimBlocked"):
+        return _RECLAIM_ERROR
+    if run and run.get("failureKind") == _HISTORY_FAILURE:
+        return run.get("error") or _HISTORY_ERROR
+    return None
+
+
+class HistoryWriteError(OSError):
+    """A conversation event did not reach its durable commit point."""
+
+
+def _write_event_batch(ref: str, items: list[dict]) -> None:
+    payload = "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in items).encode("utf-8")
+    path = os.path.join(_store_dir(ref), "events.jsonl")
+    with open(path, "a+b", buffering=0) as archive:
+        start = archive.tell()
+        if start:
+            archive.seek(-1, os.SEEK_END)
+            if archive.read(1) != b"\n":
+                raise OSError("Incomplete event journal tail")
+        try:
+            if archive.write(payload) != len(payload):
+                raise OSError("Incomplete event journal write")
+            os.fsync(archive.fileno())
+        except OSError:
+            archive.truncate(start)
+            os.fsync(archive.fileno())
+            raise
+
+
 def _append_events(ref: str, items: list[dict]) -> None:
-    if not items:
-        return
+    """Commit under the caller's sequence lock before publishing or acknowledging."""
+    run = _RUNS[ref]
+    if error := history_write_error(run):
+        raise HistoryWriteError(error)
     try:
-        with open(os.path.join(_store_dir(ref), "events.jsonl"), "a", encoding="utf-8") as f:
-            for it in items:
-                f.write(json.dumps(it, ensure_ascii=False) + "\n")
-    except Exception:  # noqa: BLE001
-        pass
+        _write_event_batch(ref, items)
+    except (OSError, ValueError, TypeError) as exc:
+        log.warning("Local event journal write failed for %s: %s", ref[:8], type(exc).__name__)
+        if any(item.get("kind") != "user" for item in items):
+            # Work may already have side effects. Fence native resumption and
+            # keep the original spool/cursor for inspection and repair.
+            run.update(state="failed", failureKind=_HISTORY_FAILURE, stopping=True,
+                       error=_HISTORY_ERROR + "本轮已中断，请核对未确认的工具结果。", ended=time.time())
+            _save_meta(ref)
+        raise HistoryWriteError(_HISTORY_ERROR) from exc
+    run["seq"] = items[-1]["seq"]
+    run.setdefault("lines", []).extend(items)
+    del run["lines"][:-_MEM_LINES]
+
 
 def _record_event(ref: str, item: dict) -> dict | None:
     """Append one product-level event with the run's authoritative sequence."""
@@ -597,50 +675,124 @@ def _record_event(ref: str, item: dict) -> dict | None:
         stamped["seg"] = int(run.get("segment") or 1)
         from . import turn_correlation
         turn_correlation.stamp(run, stamped)
-        run["seq"] = stamped["seq"]
-        run["lines"] = (run.get("lines") or []) + [stamped]
-        del run["lines"][:-_MEM_LINES]
-    _append_events(ref, [stamped])
+        _append_events(ref, [stamped])
     _save_meta(ref)
     return stamped
 
 
 def _record_terminal(ref: str, run: dict) -> None:
     """Caller holds the run lock; commit the boundary before another turn can start."""
+    if history_write_error(run):
+        return
     from . import turn_correlation
     event = turn_correlation.terminal(run)
     if event is None:
         return
     event.update(seq=int(run.get("seq") or 0) + 1, seg=int(run.get("segment") or 1),
                  at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
-    run["seq"] = event["seq"]
-    run["lines"] = (run.get("lines") or []) + [event]
-    del run["lines"][:-_MEM_LINES]
     _append_events(ref, [event])
+    run["turnEndIdentity"] = [event["admissionKey"], event["round"], event["turnState"]]
 
 
 
-def _read_events(ref: str, since: int = 0, limit: int = 400, *, tail: bool = False) -> list[dict]:
-    """Read one history page, or retain a bounded tail while scanning for restart recovery."""
+def _events_after(stream, since: int, *, strict=False):
+    # readline keeps text seek cookies available, including for CRLF and multibyte UTF-8.
+    for line in iter(stream.readline, ""):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            item = json.loads(line)
+        except (ValueError, RecursionError):
+            if strict:
+                raise
+            continue
+        if strict and (not isinstance(item, dict) or type(item.get("seq")) is not int or item["seq"] < 1):
+            raise ValueError("Invalid native history cursor")
+        if int(item.get("seq") or 0) > since:
+            yield item
+
+
+def _tail_signature(stream, since: int, limit: int) -> list[int]:
+    stat = os.fstat(stream.fileno())
+    return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, since, limit]
+
+
+def _at_event_line_start(stream, offset: int) -> bool:
+    # A damaged line may end with valid JSON. Only seek past a whole LF, CRLF
+    # or legacy CR line ending so its suffix can never become a separate event.
+    stream.buffer.seek(offset - 1)
+    pair = stream.buffer.read(2)
+    return len(pair) == 2 and (pair.startswith(b"\n") or (pair.startswith(b"\r") and pair != b"\r\n"))
+
+
+def _read_event_tail(stream, directory: str, since: int, out: deque[dict]) -> None:
+    # A malformed event can end the valid prefix anywhere in a legacy archive.
+    # Only skip a prefix that a previous full scan validated for this exact file.
+    limit = out.maxlen
+    if not limit:
+        return
+    signature = _tail_signature(stream, since, limit)
+    cache_path = os.path.join(directory, "events.tail.json")
+    try:
+        with open(cache_path, encoding="utf-8") as cache:
+            cached_signature, offset = json.loads(cache.read(1024))
+        if (cached_signature == signature and type(offset) is int and 0 < offset < signature[2]
+                and _at_event_line_start(stream, offset)):
+            stream.seek(offset)
+            out.extend(_events_after(stream, since))
+            if len(out) == limit and _tail_signature(stream, since, limit) == signature:
+                return
+    except (OSError, ValueError, OverflowError, TypeError, AttributeError, RecursionError):
+        pass
+
+    stream.seek(0)
+    out.clear()
+    offsets: deque[int] = deque(maxlen=limit)
+    offset = 0
+    for count, item in enumerate(_events_after(stream, since), start=1):
+        out.append(item)
+        offsets.append(offset)
+        # Capture one cookie per block; the next restart decodes at most 127 extra events.
+        if count % 128 == 0:
+            offset = stream.tell()
+    if not offsets or not 0 < offsets[0] < signature[2] or _tail_signature(stream, since, limit) != signature:
+        return
+    # Replacing a new sibling also avoids truncating an existing link target.
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory,
+                                         prefix=".events.tail-", suffix=".tmp", delete=False) as cache:
+            temporary = cache.name
+            json.dump([signature, offsets[0]], cache)
+        os.replace(temporary, cache_path)
+        temporary = None
+    except OSError:
+        pass
+    finally:
+        if temporary:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+
+
+def _read_events(ref: str, since: int = 0, limit: int = 400, *, tail: bool = False, strict: bool = False) -> list[dict]:
+    """Read a history page or recover a validated archive tail in file order."""
     out: list[dict] | deque[dict] = deque(maxlen=limit) if tail else []
     try:
-        with open(os.path.join(_store_dir(ref), "events.jsonl"), encoding="utf-8") as f:
-            for ln in f:
-                ln = ln.strip()
-                if not ln:
-                    continue
-                try:
-                    it = json.loads(ln)
-                except Exception:  # noqa: BLE001
-                    continue
-                if int(it.get("seq") or 0) > since:
-                    out.append(it)
+        directory = _store_dir(ref)
+        with open(os.path.join(directory, "events.jsonl"), encoding="utf-8") as stream:
+            if isinstance(out, deque) and not strict:
+                _read_event_tail(stream, directory, since, out)
+            else:
+                for item in _events_after(stream, since, strict=strict):
+                    out.append(item)
                     if not tail and limit > 0 and len(out) >= limit:
                         break
-    except FileNotFoundError:
-        return []
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception:  # noqa: BLE001 - Preserve the readable prefix of a missing or damaged archive.
+        if strict:
+            raise
     return list(out)[:limit]
 
 
@@ -717,12 +869,21 @@ def _pid_alive(pid: int | None) -> bool:
         return False
 
 
-def _restore_stream_checkpoint(run: dict) -> None:
+def _restore_stream_checkpoint(run: dict, events=None) -> None:
     """Merge durable event checkpoints into the possibly stale meta cursor."""
     stream = dict(run.get("stream") or {})
     offsets = dict(stream.get("offsets") or {})
     terminal = dict(run.get("terminal") or {})
-    for item in run.get("lines") or []:
+    for item in (run.get("lines") or []) if events is None else events:
+        if (item.get("kind") == "turn-end" and item.get("turnState") and item.get("admissionKey")
+                and item.get("admissionKey") == run.get("admissionKey")
+                and item.get("round") == run.get("round")):
+            run["turnEndIdentity"] = [item["admissionKey"], item["round"], item["turnState"]]
+        # Older archives may have no stream ID but still retain a launch boundary.
+        if (item.get("_streamId") and item["_streamId"] != stream.get("id")
+                or int(item.get("seq") or 0) <= int(run.get("turnStartSeq") or 0)
+                and item.get("seq") is not None):
+            continue
         source = str(item.get("_stream") or "")
         if source in ("out", "err"):
             try:
@@ -743,24 +904,20 @@ def reclaim() -> dict:
     and recover the exit code; monitor live legacy processes without spools as detached. Mark
     missing processes interrupted rather than silently losing them.
     """
-    # `job.has` also uses this function to recover one historical ref after a Hub
-    # restart.  It may therefore run while this Runner is actively executing other
-    # refs.  Never replace an in-memory run with its throttled disk snapshot: doing
-    # so detaches the original process watcher and incorrectly turns an ordinary
-    # live run into a restart-recovery run whose exit code can no longer be polled.
-    # Serialising scans also prevents two simultaneous `job.has` calls from attaching
-    # duplicate recovery readers to the same spool.
     with _RECLAIM_LOCK:
         return _reclaim_missing()
 
 
-def _reclaim_missing() -> dict:
+def _reclaim_missing(only_ref: str | None = None) -> dict:
     n_live = n_dead = 0
-    try:
-        refs = [d for d in os.listdir(_STORE)
-                if os.path.isfile(os.path.join(_STORE, d, "meta.json"))]
-    except FileNotFoundError:
-        return {"live": 0, "ended": 0}
+    if only_ref is None:
+        try:
+            refs = [d for d in os.listdir(_STORE)
+                    if os.path.isfile(os.path.join(_STORE, d, "meta.json"))]
+        except FileNotFoundError:
+            return {"live": 0, "ended": 0}
+    else:
+        refs = [only_ref]
     for ref in refs:
         with _LOCK:
             if ref in _RUNS:
@@ -768,9 +925,14 @@ def _reclaim_missing() -> dict:
         try:
             with open(os.path.join(_STORE, ref, "meta.json"), encoding="utf-8") as f:
                 meta = json.load(f)
+            if not isinstance(meta, dict):
+                continue
+            for key in ("seq", "segment", "round", "turnStartSeq", "pid"):
+                if meta.get(key) is not None and (type(meta[key]) is not int or meta[key] < 0):
+                    raise ValueError("Invalid native metadata counter")
         except Exception:  # noqa: BLE001
             continue
-        run = {k: meta.get(k) for k in _PERSIST_KEYS}
+        run: dict = {k: meta.get(k) for k in _PERSIST_KEYS}
         if "eventDestination" not in meta:
             run.pop("eventDestination", None)
         from .runner_event_scope import restore_destination
@@ -794,12 +956,23 @@ def _reclaim_missing() -> dict:
             run["accessReauthorizationRequired"] = True
             run["appliedAccessPolicy"] = {}
         run["seen"] = _load_baseline(ref)
-        run["lines"] = _read_events(ref, 0, _MEM_LINES, tail=True)
-        _restore_stream_checkpoint(run)
-        # Resume sequence numbering from the maximum archived event, not throttled metadata.
-        # Reusing an old sequence number would hide events from incremental clients.
-        run["seq"] = max(int(run.get("seq") or 0),
-                         max((int(x.get("seq") or 0) for x in run["lines"]), default=0))
+        try:
+            if meta.get("eventDestination") == "hub" and run.get("state") in {"done", "failed", "stopped"}:
+                run["lines"] = _read_events(ref, 0, _MEM_LINES, tail=True)
+                _restore_stream_checkpoint(run)
+                run["seq"] = max(int(run.get("seq") or 0),
+                                 max((row["seq"] for row in run["lines"]), default=0))
+            else:
+                run["lines"], run["seq"] = local_history_tail.restore(
+                    os.path.join(_STORE, ref, "events.jsonl"), run, _MEM_LINES, _restore_stream_checkpoint)
+        except (OSError, ValueError, TypeError, RecursionError):
+            # Neither a stale metadata cursor nor a truncated JSONL record
+            # authorizes appending to this ref or replaying its native spool.
+            run["lines"] = []
+            run["_historyReclaimBlocked"] = True
+            run["stopping"] = True
+            if run.get("failureKind") != _LAUNCH_TREE_UNCONFIRMED:
+                run.update(failureKind=_HISTORY_FAILURE, error=_RECLAIM_ERROR)
         run["segment"] = int(run.get("segment") or 1)
         run["round"] = int(run.get("round") or 1)
         with _LOCK:
@@ -816,6 +989,23 @@ def _reclaim_missing() -> dict:
             run.update(detached=True, stopping=True, error=_LAUNCH_TREE_UNCONFIRMED_ERROR)
             n_live += 1
             _save_meta(ref)
+            continue
+        if run.get("_historyReclaimBlocked"):
+            if run.get("state") == "running":
+                # Revoked permission channels must still be closed. Retain an
+                # unconfirmed host as running; never attach a replay reader.
+                from .local_stream import _kill_pid_tree
+                pid = int(run.get("pid") or 0)
+                exit_unconfirmed = not _kill_pid_tree(pid) if run.get("accessPolicy") else _pid_alive(pid)
+                if exit_unconfirmed:
+                    run["detached"] = True
+                    n_live += 1
+                    if pid:
+                        _watch_detached(ref)
+                else:
+                    run.update(state="interrupted", ended=time.time())
+                    _save_meta(ref, settled_pid=pid)
+                    n_dead += 1
             continue
         if run.get("state") == "running" and run.get("accessPolicy"):
             # The approval token and session grants deliberately die with the
@@ -862,15 +1052,80 @@ def _reclaim_missing() -> dict:
     return {"live": n_live, "ended": n_dead}
 
 
-def rehydrate(ref: str):
-    """On a memory miss, reclaim an existing archive before resuming or delivering feedback. Return
-    None when absent; _RECLAIM_LOCK serializes concurrent recovery.
-    """
-    if not os.path.isfile(os.path.join(_STORE, ref, "meta.json")):
+def _archive_link(info) -> bool:
+    # Python 3.11 also exposes Windows junctions through the lstat reparse tag.
+    return stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) == getattr(
+        stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+
+
+_windows_reserved_name = getattr(ntpath, "isreserved", lambda name: PureWindowsPath(name).is_reserved())
+
+
+def archive_directory(ref: str) -> str | None:
+    """Locate an existing local execution directory without creating it."""
+    if not isinstance(ref, str) or ref in ("", ".", "..") or "/" in ref or "\x00" in ref:
         return None
-    reclaim()
+    win32_alias = False
+    if _WIN:
+        if re.search(r'[<>:"\\|?*\x00-\x1f]', ref):
+            return None
+        win32_alias = ref.endswith((" ", ".")) or _windows_reserved_name(ref)
+        if win32_alias and not os.fspath(_STORE).startswith("\\\\?\\"):
+            return None
+    try:
+        # A verbatim root can contain literal names which Win32 normally aliases.
+        # Resolve those only from directory entries, even for an existence check.
+        if not win32_alias and not os.path.isdir(os.path.join(_STORE, ref)):
+            return None
+        # On a case-insensitive volume the probe can match another spelling.
+        # Only the exact directory entry identifies the same ref as startup.
+        with os.scandir(_STORE) as entries:
+            for entry in entries:
+                if entry.name == ref and entry.is_dir():
+                    return entry.path
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def rehydrate(ref: str):
+    """Return the current execution, reclaiming only its archive on a memory miss."""
+    with _LOCK:
+        if ref in _RUNS:
+            return _RUNS[ref]
+    directory = archive_directory(ref)
+    if directory is None or not os.path.isfile(os.path.join(directory, "meta.json")):
+        return None
+    with _RECLAIM_LOCK:
+        _reclaim_missing(ref)
     with _LOCK:
         return _RUNS.get(ref)
+
+
+def dispatch_archive_is_fresh(ref: str) -> bool:
+    """Check a stable dispatch UUID whose archive could not supply an existing receipt."""
+    try:
+        if _archive_link(os.lstat(os.path.join(_STORE, ref))):
+            return False
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    directory = archive_directory(ref)
+    if directory is None:
+        return False
+    # Preflight can already have staged files before creating a run. An existing
+    # snapshot or event history belongs to a prior execution even if unreadable.
+    try:
+        for name in ("meta.json", "events.jsonl"):
+            try:
+                os.lstat(os.path.join(directory, name))
+            except FileNotFoundError:
+                continue
+            return False
+    except OSError:
+        return False
+    return True
 
 
 def _watch_detached(ref: str) -> None:
@@ -887,7 +1142,7 @@ def _watch_detached(ref: str) -> None:
                     return
                 observed = run
                 reclaim_cleanup = bool(run.get("accessReauthorizationRequired") and
-                    run.get("failureKind") == "access_reauthorization_cleanup")
+                    (run.get("failureKind") == "access_reauthorization_cleanup" or run.get("_historyReclaimBlocked")))
             if reclaim_cleanup:
                 # Unknown process identity or an inconclusive probe cannot authorize resume.
                 if not pid:
@@ -912,11 +1167,14 @@ def _watch_detached(ref: str) -> None:
                                         if reclaim_cleanup else "你把它叫停了" if run.get("stopping") else
                                         "这一轮的实时输出没接回来（执行机中途断过或被重启）；"
                                         "产出以工作目录为准")
-                        if reclaim_cleanup:
+                        if reclaim_cleanup and not run.get("_historyReclaimBlocked"):
                             run["failureKind"] = "access_reauthorization"
                             run["detached"] = False
                         run["stopping"] = False
-                _save_meta(ref)
+                if observed.get("_historyReclaimBlocked"):
+                    _save_meta(ref, settled_pid=pid)
+                else:
+                    _save_meta(ref)
                 return
     th = threading.Thread(target=_w, name="ai_local:watch:" + ref[:8], daemon=True)
     _THREADS.add(th)
@@ -943,6 +1201,11 @@ def bind_command_environment(env: dict, argv: list[str]) -> dict:
     return env
 
 
+def managed_temp_directory(scope: str, runtime_root: str | None = None) -> Path:
+    root = Path(runtime_root or _data_root()).resolve()
+    return root / "agent-runtimes" / "temp" / hashlib.sha256(scope.encode()).hexdigest()[:32]
+
+
 def _env_for(prof: dict, cfg: dict, runtime_ref: str = "", *, require_model: bool = True,
              runtime_root: str | None = None) -> dict:
     """Build the child environment; native recovery terminals may omit model admission.
@@ -967,27 +1230,16 @@ def _env_for(prof: dict, cfg: dict, runtime_ref: str = "", *, require_model: boo
     if prof is _PROFILES.get("pi") and _bundled_pi_node():
         env["ELECTRON_RUN_AS_NODE"] = "1"
     work_root = str((cfg or {}).get("local_workspace_root") or "").strip()
-    if work_root and prof.get("acp_key") != "dsh":
-        absolute = os.path.abspath(os.path.expanduser(work_root)).rstrip("\\/")
-        task_temp = os.path.join(absolute, "temp")
-        try:
-            os.makedirs(task_temp, exist_ok=True)
-        except OSError as exc:
-            raise RuntimeError(
-                "任务临时目录无法创建：" + task_temp) from exc
-        # Keep CLI temporary files inside the user-authorized Runner work root.
-        # Using a system temporary directory could exceed that workspace boundary.
-        env["TEMP"] = env["TMP"] = env["TMPDIR"] = task_temp
     if prof.get("acp_key") == "dsh":
         # DSH's restricted-token sandbox requires a separate runtime temp root.
         # Keep its existing sandbox/approval policy; isolate only host internals.
-        from .dsh_runtime import prepare_temp, apply_access_env
+        from .dsh_runtime import apply_access_env, prepare_temp
         prepare_temp(env, runtime_root or _data_root(), runtime_ref, work_root)
         apply_access_env(env, cfg.get("accessPolicy"))
     if prof is _PROFILES.get("codex"):
-        # Give each session an independent CODEX_HOME to avoid desktop and concurrent-task cache conflicts.
-        # Copy authentication state only, excluding personal hooks, MCP configuration, caches, and history.
+        # Preserve native journal bindings while keeping all CLI writes under Runner control.
         codex_home = _codex_runtime_home.prepare(env, runtime_root or _data_root(), runtime_ref)
+        codex_temp = env["TMPDIR"]
     # Pass the out-of-repository MCP configuration path to the bridge.
     if (cfg or {}).get("mcpServers"):
         env["SODUWORK_MCP_SERVERS"] = str(cfg["mcpServers"])
@@ -1000,6 +1252,21 @@ def _env_for(prof: dict, cfg: dict, runtime_ref: str = "", *, require_model: boo
             env[str(target)] = os.environ[str(source)]
     if (cfg.get("llm") or {}).get("localOnly") is True:
         env.pop("SODUWORK_HUB_ORIGIN", None)
+    # Only the finalized host launch can provide permission and read-scope channels.
+    for target in list(env):
+        if target.upper() in {"SODUWORK_APPROVAL_CHANNEL", "SODUWORK_SKILL_READ_SCOPE"}:
+            del env[target]
+    if work_root and prof is not _PROFILES.get("codex") and prof.get("acp_key") != "dsh":
+        # Scratch files are internal to a Runner execution, including during a
+        # recovered terminal or probe. The project may be a user's Git checkout.
+        temporary = managed_temp_directory(str(runtime_ref or work_root or "shared"), runtime_root)
+        try:
+            if not temporary.resolve().is_relative_to(temporary.parent):
+                raise OSError("Runtime temp directory leaves the managed root")
+            temporary.mkdir(mode=0o700, parents=True, exist_ok=True)
+        except (OSError, RuntimeError) as exc:
+            raise RuntimeError("执行组件的临时目录无法创建，请检查 Runner 数据目录") from exc
+        env["TEMP"] = env["TMP"] = env["TMPDIR"] = str(temporary)
     if prof is _PROFILES.get("opencode"):
         from .opencode_runtime_config import prepare_environment
         prepare_environment(env, runtime_root or _data_root())
@@ -1018,7 +1285,8 @@ def _env_for(prof: dict, cfg: dict, runtime_ref: str = "", *, require_model: boo
             _acp_agents.home_env(prof["acp_key"], env, runtime_root or _data_root())
         if prof is _PROFILES.get("codex"):
             env["CODEX_HOME"] = codex_home
-            _account_acp.prepare_env(env, cfg, _codex_bin() or "")
+            env["TEMP"] = env["TMP"] = env["TMPDIR"] = codex_temp
+            _account_acp.prepare_env(env, cfg, _codex_bin() or "", runtime_root=runtime_root or _data_root())
         return env
     llm = (cfg or {}).get("llm") or {}
     base, key, model = llm.get("base", ""), llm.get("key", ""), llm.get("model", "")
@@ -1080,6 +1348,7 @@ def _env_for(prof: dict, cfg: dict, runtime_ref: str = "", *, require_model: boo
     # Deny the catch-all first, then allow the exact root because later matching rules take precedence.
     external = {"*": "deny"}
     if work_root:
+        absolute = os.path.abspath(os.path.expanduser(work_root)).rstrip("\\/")
         external[absolute + (r"\**" if os.name == "nt" else "/**")] = "allow"
         # Cover both native and forward-slash forms of the same Windows root.
         external[absolute.replace("\\", "/") + "/**"] = "allow"

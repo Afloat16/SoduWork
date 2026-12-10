@@ -18,11 +18,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.services import access_broker, access_policy, local_base
 from app.services.acp_access import BridgeAccess
-from app.services.acp_bridge import AcpBridge
+from app.services.acp_bridge import AcpBridge, _emit
 from app.services.skill_read_scope import ReadScope, TrustedSkill
 
 LOCK = threading.RLock()
-OUTPUT_LOCK = threading.Lock()
 WORK = ROOT / "workspace"
 WORK.mkdir(exist_ok=True)
 BROWSER_SKILL = Path(__file__).resolve().parents[2] / "skills" / "browser-use"
@@ -43,8 +42,8 @@ PRIVATE_CHANNEL = ""
 
 
 def emit(value):
-    with OUTPUT_LOCK:
-        print(json.dumps(value, ensure_ascii=False), flush=True)
+    # Bridge events and fixture replies share one NDJSON stream.
+    _emit(value)
 
 
 def attach():

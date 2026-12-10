@@ -44,6 +44,8 @@ function create({ ownerOf = () => '' } = {}) {
     if (chatId && (!owner || !/^[A-Za-z0-9._:-]{1,200}$/.test(chatId))) return false;
     const reading = row.reading;
     last = { view, ...(chatId ? { chatId } : {}) };
+    if (chatId && typeof row.restoreRef === 'string' && /^[A-Za-z0-9._:-]{1,200}$/.test(row.restoreRef))
+      last.restoreRef = row.restoreRef;
     if (chatId && reading && Number.isFinite(reading.top) && reading.top >= 0 && typeof reading.follow === 'boolean') {
       last.reading = { top: Math.min(reading.top, 20_000_000), follow: reading.follow };
       if (Number.isSafeInteger(reading.messageLimit) && reading.messageLimit >= 80) {

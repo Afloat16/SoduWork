@@ -19,12 +19,21 @@ from sqlalchemy.exc import IntegrityError
 from ..agent_catalog import AGENTS
 from ..automation_models import RunnerNode
 from ..conversation_handoff_models import ConversationHandoff as Handoff
-from ..models import Attachment, Client, OrgUnit, Task, User
-from . import ai_exec, ai_remote, dispatch_identity, portable_workspace, rbac, runner_hub, storage
+from ..models import Client, OrgUnit, Task, User
+from ..timestamps import iso_utc
+from . import (
+    ai_exec,
+    ai_remote,
+    conversation_content,
+    dispatch_identity,
+    handoff_agent_policy,
+    portable_workspace,
+    rbac,
+    runner_hub,
+    storage,
+)
 from .execution_host_policy import cloud_runner_allowed
 from .schedule_run_contracts import is_local_model_reference
-from . import handoff_agent_policy
-from ..timestamps import iso_utc
 
 CAPABILITY = "handoff1"
 ARCHIVE_NAME = "soduwork-workspace-handoff.zip"
@@ -72,15 +81,15 @@ async def scope(session, client):
     return clients, orgs
 
 
-async def targets(session, client):
-    clients, orgs = await scope(session, client)
-    # Client cloud sessions may use only the current user's explicitly owned
-    # independent environment.  In particular, never fall back to a legacy
-    # NULL-owner/shared runner or a colleague's node.
-    allowed = await personal_runner_ids(session, client)
-    personal_clients = set((await session.scalars(select(Client.id).where(
-        Client.user_ref == client.user_ref, Client.auth_state == "active"))).all())
-    result = await _targets(client, clients, orgs, allowed, personal_clients)
+async def targets(session, client, *, device_bound=False, require_content=True):
+    if device_bound:
+        clients, orgs, personal_clients = {client.id}, set(), {client.id}
+        allowed = await device_execution_runner_ids(session, client)
+    else:
+        clients, orgs = await scope(session, client)
+        allowed = await personal_runner_ids(session, client)
+        personal_clients = {*clients, client.id}
+    result = await _targets(client, clients, orgs, allowed, personal_clients, require_content=require_content)
     names = dict((await session.execute(select(RunnerNode.id, RunnerNode.enroll_name).where(
         RunnerNode.id.in_({target["runnerId"] for target in result})
     ))).all()) if result else {}
@@ -106,6 +115,24 @@ async def personal_runner_ids(session, client):
     return set(result.all())
 
 
+def _device_runner_scope(client, user):
+    # A desktop Runner belongs to its authenticated client instance. An
+    # independently enrolled personal cloud environment has no desktop client.
+    return or_(
+        (RunnerNode.client_id != "") & (RunnerNode.client_id == client.id) &
+        or_(RunnerNode.owner_user_id.is_(None), RunnerNode.owner_user_id == user.id),
+        ((RunnerNode.client_id == "") | RunnerNode.client_id.is_(None)) &
+        (RunnerNode.owner_user_id == user.id),
+    )
+
+
+async def device_execution_runner_ids(session, client):
+    """Durable destinations a device can select, including an offline local Runner."""
+    user = await owner(session, client)
+    rows = await session.scalars(select(RunnerNode.id).where(_device_runner_scope(client, user)))
+    return set(rows)
+
+
 def _automatic_targets(result, agent_id="", source=None, required_skills=()):
     """Use existing Runner capacity; selection is pinned when prepare commits."""
     eligible = []
@@ -128,7 +155,7 @@ def _automatic_targets(result, agent_id="", source=None, required_skills=()):
     return [item[-1] for item in sorted(eligible, key=lambda item: item[:3])]
 
 
-async def _targets(client, clients, orgs, allowed_runners=None, personal_clients=None):
+async def _targets(client, clients, orgs, allowed_runners=None, personal_clients=None, *, require_content=True):
     allowed_runners = None if allowed_runners is None else set(allowed_runners)
     personal_client_ids = set(personal_clients or [])
     roster = await asyncio.to_thread(ai_remote.list_assignees_sync, {
@@ -151,6 +178,7 @@ async def _targets(client, clients, orgs, allowed_runners=None, personal_clients
                     runner.client_id != client.id and runner.client_id not in personal_client_ids)
                 or not cloud_runner_allowed(runner.id, runner.client_id)
                 or not agent or CAPABILITY not in getattr(runner, "caps", [])
+                or (require_content and not conversation_content.accepts_cloud_turns(runner))
                 or not runner.work_root or runner.client_id == client.id
                 or (allowed_runners is None and not runner_hub.in_scope(runner, set(clients), orgs))):
             continue
@@ -168,6 +196,7 @@ _TARGET_REASONS = {
     "current_device": ("这是当前电脑，不能作为本次交接的云端执行机", "open_setup"),
     "offline": ("执行机未连接；请检查它到当前 SoduWork 服务的网络和连接地址", "check_connection"),
     "update_required": ("执行机版本尚不支持会话交接，请更新 Runner", "update_runner"),
+    "admission_unavailable": ("执行机的接单日志未就绪，请更新 Runner 并检查数据目录和剩余磁盘空间", "check_service"),
     "starting": ("执行机正在建立连接或探测可用 Agent，请稍后刷新", "wait"),
     "paused": ("执行机已暂停接单，请管理员恢复接单", "resume_dispatch"),
     "missing_workspace": ("执行机尚未配置工作目录", "configure_workspace"),
@@ -190,8 +219,10 @@ def _target_reason(runner, *, current_device, ready, agent_id=""):
         return "offline"
     if ready:
         return "ready"
-    if CAPABILITY not in getattr(runner, "caps", []):
+    if CAPABILITY not in getattr(runner, "caps", []) or "conversationContent1" not in getattr(runner, "caps", []):
         return "update_required"
+    if not conversation_content.accepts_cloud_turns(runner):
+        return "admission_unavailable"
     if not runner.ready or not runner.inventory_ready:
         return "starting"
     if runner.dispatch_mode != "accepting":
@@ -286,11 +317,28 @@ async def target_catalog(session, client, agent_id=""):
     }}
 
 
-async def destination(session, client, options, source=None):
-    roster = await targets(session, client)
+async def _verify_scheduled_desktop(session, client, runner_id, source):
+    pinned = (source or {}).get("targetDesktopId")
+    if pinned:
+        from .schedule_execution import validate_desktop_binding
+        try:
+            await validate_desktop_binding(session, client, pinned, runner_id)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+
+async def destination(session, client, options, source=None, *, credential_client=None, device_bound=False, require_content=True):
+    # Scheduled cloud runs retain their origin's restriction through the
+    # prepare/commit handoff, including a retry after the initial selection.
+    device_bound = device_bound or (source or {}).get("deviceBoundRunner") is True
+    roster = await targets(session, client, device_bound=device_bound, require_content=require_content)
     picked = next((x for x in roster if x["id"] == options["assigneeId"]), None)
     if not picked:
-        raise HTTPException(409, "目标必须是有权使用、支持会话交接的另一台在线执行机，请刷新列表")
+        if device_bound:
+            raise HTTPException(409, "所选执行机不在当前设备的可用列表中，请刷新后重新选择")
+        raise HTTPException(409, "请选择有权使用的在线执行机。如已接入，请更新 Runner 并检查会话存储和接单日志后刷新")
+    if require_content:
+        conversation_content.require_cloud_execution(picked["runnerId"])
     requested_runner_kind = str(options.get("targetRunnerKind") or "").strip()
     if requested_runner_kind and picked.get("runnerKind") != requested_runner_kind:
         raise HTTPException(409, "目标执行机类型已变化，请刷新工作电脑列表后重试")
@@ -300,20 +348,24 @@ async def destination(session, client, options, source=None):
     if fallback and not options.get("targetSnapshot") and _automatic_targets(
             roster, source["adapterId"], source, options.get("requiredSkills", [])):
         raise HTTPException(409, "已有与当前会话相同 Agent 的可用云端环境，请刷新后继续")
-    if source and source.get("goal") and AGENTS[picked["agentId"]]["goalMode"] != "native":
+    if source and (source.get("goal") or source.get("hasGoal")) and AGENTS[picked["agentId"]]["goalMode"] != "native":
         raise HTTPException(409, "所选底座不支持此会话的目标模式")
     runner = runner_hub.get(picked["runnerId"])
     if not runner or not cloud_runner_allowed(runner.id, runner.client_id):
         raise HTTPException(409, "目标执行机未获准承载云端会话，请刷新列表")
+    await _verify_scheduled_desktop(session, client, runner.id, source)
     # Re-check durable ownership at the final dispatch boundary.  This closes
     # the race where a node is deleted/reassigned after target discovery.
     user = await owner(session, client)
-    own_clients = select(Client.id).where(
-        Client.user_ref == user.id, Client.auth_state == "active")
-    owned = await session.scalar(select(RunnerNode.id).where(
-        RunnerNode.id == runner.id,
-        or_(RunnerNode.owner_user_id == user.id,
-            RunnerNode.client_id.in_(own_clients))))
+    if device_bound:
+        if runner.client_id and runner.client_id != client.id:
+            raise HTTPException(409, "所选执行机已变更归属，请刷新后重新选择")
+        scope_filter = _device_runner_scope(client, user)
+    else:
+        own_clients = select(Client.id).where(
+            Client.user_ref == user.id, Client.auth_state == "active")
+        scope_filter = or_(RunnerNode.owner_user_id == user.id, RunnerNode.client_id.in_(own_clients))
+    owned = await session.scalar(select(RunnerNode.id).where(RunnerNode.id == runner.id, scope_filter))
     if owned is None:
         raise HTTPException(409, "目标执行机不再属于当前账号，请刷新列表")
     needed = options.get("requiredSkills", [])
@@ -323,7 +375,9 @@ async def destination(session, client, options, source=None):
     from . import task_execution_model
     ctx = await ai_exec.load(session, force=True)
     try:
-        ctx, _ = await task_execution_model.prepare(session, client, ctx, picked, options["model"])
+        ctx, _ = await task_execution_model.prepare(session, client, ctx, picked, options["model"],
+            **({"credential_client": credential_client} if credential_client is not None else {}),
+            **({"provider_id": options["providerId"]} if options.get("providerId") else {}))
     except ValueError as exc:
         if isinstance(exc, task_execution_model.ManagedModelUnavailable) and options.get("managedModelSelection"):
             raise ModelConfirmationRequired(options["managedModelSelection"], unavailable=True) from exc
@@ -356,6 +410,8 @@ async def committed_destination(session, client, options, source=None):
     runner_id = str(snapshot.get("runnerId") or (parts[1] if len(parts) == 3 else "")).strip()
     if not runner_id or agent_id not in AGENTS:
         raise HTTPException(409, "云端会话的原执行目标不完整，请重新选择执行机")
+    await _verify_scheduled_desktop(session, client, runner_id, source)
+    conversation_content.require_cloud_execution(runner_id)
     runner = runner_hub.get(runner_id)
     if (not runner or not cloud_runner_allowed(runner.id, runner.client_id)
             or not runner.ready or getattr(runner, "dispatch_mode", "") != "accepting"
@@ -392,10 +448,14 @@ async def committed_destination(session, client, options, source=None):
 
 def clean_options(raw):
     if not isinstance(raw, dict) or set(raw) - {
-        "sha256", "assigneeId", "agentId", "model", "instruction", "requiredSkills", "personalPlugins", "agentFallback", "targetRunnerId", "targetRunnerKind"
+        "sha256", "assigneeId", "agentId", "model", "providerId", "instruction", "requiredSkills", "personalPlugins", "agentFallback", "targetRunnerId", "targetRunnerKind"
     }:
         raise HTTPException(400, "交接选项不正确；不能指定执行机上的目录或额外执行配置")
-    out = {}
+    from . import execution_selection
+    try:
+        out = execution_selection.provider_choice(raw)
+    except execution_selection.SelectionError as exc:
+        raise HTTPException(400, str(exc)) from exc
     for key, limit in (("sha256", 64), ("assigneeId", 180), ("model", 200), ("instruction", 200000)):
         value = raw.get(key, "")
         if not isinstance(value, str) or len(value) > limit or "\0" in value:
@@ -448,25 +508,33 @@ async def get(session, client, transfer_id):
     return row
 
 
-def public(row):
-    receipt = row.receipt or {}
+def public_target(row):
     snapshot = (row.options or {}).get("targetSnapshot") or {}
-    confirmation = ((row.options or {}).get(_MODEL_CONFIRMATION)
-                    if row.phase == "prepared" and row.submitted_at is None
-                    and (row.source or {}).get("entryKind") == "cloud" else None)
     target = {key: str(snapshot.get(key) or "") for key in
               ("name", "runnerName", "agentId", "modelMode", "runnerId", "host", "runnerKind")}
-    target.update(id=(row.options or {}).get("assigneeId", ""),
-                  model=(row.options or {}).get("model", ""))
-    active = receipt.get("activeExecutionSelection") or {}
+    options = row.options or {}
+    prepared = options.get("managedModelSelection") or {}
+    target.update(id=options.get("assigneeId", ""), model=options.get("model") or prepared.get("model", ""))
+    initial_provider = options.get("providerId") or prepared.get("provider")
+    if initial_provider:
+        target["providerId"] = initial_provider
+    active = (row.receipt or {}).get("activeExecutionSelection") or {}
     if active:
         agent = AGENTS.get(active["agentId"], {})
-        target.update(agentId=active["agentId"], model=active["modelName"],
+        target.update(agentId=active["agentId"], model=active["modelName"], providerId=active.get("providerId", ""),
                       id="runner:" + target["runnerId"] + ":" + active["agentId"],
                       modelMode=agent.get("modelMode", target["modelMode"]),
                       name=(target["runnerName"] or target["host"] or target["runnerId"]) +
                       " · " + agent.get("displayName", active["agentId"]))
 
+    return target
+
+
+def public(row):
+    receipt = row.receipt or {}
+    confirmation = ((row.options or {}).get(_MODEL_CONFIRMATION)
+                    if row.phase == "prepared" and row.submitted_at is None
+                    and (row.source or {}).get("entryKind") == "cloud" else None)
     task_id = "" if row.phase == "aborted" and row.task_id == row.id else row.task_id
     return {"ok": True, "transferId": row.transfer_id, "taskId": task_id,
             **({"confirmationGeneration": confirmation} if confirmation else {}),
@@ -474,10 +542,11 @@ def public(row):
             "acceptedAt": iso_utc(row.submitted_at) if row.submitted_at else "",
             "phase": row.phase, "status": receipt.get("state") or row.phase,
             "sha256": row.sha256, "ref": receipt.get("ref") or receipt.get("issueId") or "",
-            "target": target,
+            "target": public_target(row),
             "deliveryMode": (row.source or {}).get("deliveryMode", ""),
             "codeDelivery": (row.source or {}).get("codeDelivery"),
-            "source": {k: (row.source or {}).get(k, "") for k in ("sessionId", "adapterId", "title", "entryKind")},
+            "source": {**{k: (row.source or {}).get(k, "") for k in ("sessionId", "adapterId", "entryKind")},
+                       "title": conversation_content.CLOUD_TITLE},
             **({"agentFallback": row.options["agentFallback"]} if (row.options or {}).get("agentFallback") else {}),
             "error": row.error or "", "canAbort": row.phase == "prepared" and not row.submitted_at}
 
@@ -520,7 +589,7 @@ async def refresh(session, row):
                 await session.execute(update(Handoff).where(
                     Handoff.id == row.id, Handoff.phase == "committing",
                     Handoff.commit_started_at == row.commit_started_at,
-                ).values(phase="prepared", error=str(detail.get("error") or "交接未启动"), receipt={}))
+                ).values(phase="prepared", error="云端交接未启动，请检查原执行机", receipt={}))
                 await session.commit()
                 return await session.get(Handoff, row.id, populate_existing=True)
             if latest.kind in {ai_exec.EV_DISPATCH_UNCERTAIN, ai_exec.EV_DISPATCH_STARTED}:
@@ -568,10 +637,12 @@ async def prepare(session, client, transfer_id, data, raw_options):
     options = clean_options(raw_options)
     digest = hashlib.sha256(json.dumps(options, sort_keys=True, ensure_ascii=False,
                                      separators=(",", ":")).encode()).hexdigest()
+    from .cloud_input_upload import Upload
     old = await session.get(Handoff, row_id)
     if old:
         if old.owner_user_id != user.id:
             raise HTTPException(403, "设备归属已变更")
+        await Upload(session, "", user.id, row_id).recover(session)
         if old.phase == "aborted":
             return public(old)
         if old.request_hash != digest:
@@ -598,48 +669,44 @@ async def prepare(session, client, transfer_id, data, raw_options):
     options["targetSnapshot"] = {key: str(picked.get(key) or "") for key in
                                  ("name", "runnerName", "agentId", "modelMode", "runnerId", "host")}
     tid = str(uuid.uuid5(_NS, row_id + ":task"))
-    key = "handoffs/" + row_id + "/" + uuid.uuid4().hex + ".zip"
+    upload = Upload(session, picked["runnerId"], user.id, row_id)
     from . import conversation_content
-    if conversation_content.supported(picked["runnerId"]):
-        options["sourceGoal"] = source["goal"]
+    options.update(sourceGoal=source["goal"], sourceTitle=source["title"])
     options = await conversation_content.save_options(picked["runnerId"], user.id, "handoff:" + row_id, options, session=session)
-    if conversation_content.supported(picked["runnerId"]):
-        options["archiveRef"] = await conversation_content.put(picked["runnerId"], user.id, "archive:" + row_id, data, session=session)
-        key, backend = "", ""
-    else:
-        backend = await asyncio.to_thread(storage.put, key, data, "application/zip")
-    source_summary = {k: source[k] for k in ("sessionId", "adapterId", "modelName", "title", "goal")}
-    if options.get("contentRef"):
-        source_summary["goal"] = ""
+    source_summary = {k: source[k] for k in ("sessionId", "adapterId", "modelName")}
+    source_summary.update(title=conversation_content.CLOUD_TITLE, goal="", hasGoal=bool(source["goal"]))
     row = Handoff(id=row_id, owner_client_id=client.id, owner_user_id=user.id,
         transfer_id=transfer_id, task_id=tid, sha256=options["sha256"], request_hash=digest,
-        storage_key=key, backend=backend, options=options, source=source_summary)
+        storage_key="", backend="", options=options, source=source_summary)
     task = Task(id=tid, owner_client_id=client.id, owner_user_id=user.id,
-        title=(source["title"] or "云端继续会话")[:200],
-        note=options.get("instruction", ""), kind="task", status="todo", origin="conversation-handoff",
+        title=conversation_content.CLOUD_TITLE,
+        note="", kind="task", status="todo", origin="conversation-handoff",
         created_by=user.id, created_by_name=user.display_name or user.username,
         work_routing={"selectedStrategy": "direct", "requiredSkills": options["requiredSkills"],
                       "conversationHandoff": {
             "transferId": transfer_id, "sourceSessionId": source["sessionId"],
             "sha256": options["sha256"], "attachmentName": ARCHIVE_NAME}})
-    attachment = Attachment(id=str(uuid.uuid4()), task_id=tid, filename=ARCHIVE_NAME,
-        content_type="application/zip", size=len(data), storage_key=key, backend=backend,
-        uploaded_by=client.id, role="handoff", evidence_meta={"transferId": transfer_id,
-            **({"contentRef": options["archiveRef"], "contentRecord": "archive:" + row_id,
-                "contentOwner": user.id} if options.get("archiveRef") else {})})
-    session.add_all([row, task, attachment])
     try:
+        await upload.begin(session, [("archive", options["sha256"])])
+        archive_ref = await upload.put(session, "archive", data)
+        row.options = {**options, "inputBatch": upload.batch, "archiveRef": archive_ref}
+        session.add_all([row, task])
+        await upload.before_insert(session)
         await session.commit()
     except IntegrityError:
         await session.rollback()
+        await upload.finish(session)
         await session.refresh(client)
-        if key:
-            await asyncio.to_thread(storage.delete, key, backend)
         # Concurrent abort/prepare wins permanently; never overwrite its fence.
         old = await get(session, client, transfer_id)
         if old.phase != "aborted" and old.request_hash != digest:
             raise HTTPException(409, "交接编号已绑定另一份请求")
         return public(old)
+    except BaseException:
+        await session.rollback()
+        await upload.finish(session)
+        raise
+    upload.confirmed()
     return public(row)
 
 
@@ -664,15 +731,26 @@ async def abort(session, client, transfer_id):
             row = await get(session, client, transfer_id)
     if row.owner_user_id != client.user_ref:
         raise HTTPException(403, "设备归属已变更")
+    from .cloud_input_upload import Upload
     if row.phase == "aborted":
+        await Upload(session, "", row.owner_user_id, row.id).recover(session)
         return public(row)
     changed = await session.execute(update(Handoff).where(
         Handoff.id == row.id, Handoff.phase == "prepared",
         Handoff.submitted_at.is_(None)).values(phase="aborted"))
-    if changed.rowcount:
-        from .cloud_sync_notifications import mark
-        mark(session, row.task_id, owner=row.owner_user_id)
-    await session.commit()
+    upload = None
+    try:
+        if changed.rowcount:
+            from .cloud_sync_notifications import mark
+            mark(session, row.task_id, owner=row.owner_user_id)
+            upload = await Upload.cancelling(session, row)
+        await session.commit()
+    except BaseException:
+        await session.rollback()
+        raise
+    finally:
+        if upload:
+            await upload.finish(session)
     current = await get(session, client, transfer_id)
     if not changed.rowcount and current.phase != "aborted":
         raise HTTPException(409, "云端已开始接管或尚在核对回执，不能恢复本地执行")
@@ -698,10 +776,10 @@ async def dispatch_body(session, client, task, body, *, handoff_claim=None):
     if (row.owner_client_id != client.id or row.owner_user_id != client.user_ref or row.phase != "committing"
             or not handoff_claim or (row.receipt or {}).get(_CLAIM_ID) != handoff_claim):
         raise HTTPException(409, "请通过会话交接确认开始，不能从任务页重新派发此会话")
-    from . import conversation_content
-    options = await conversation_content.load_options(row.owner_user_id, "handoff:" + row.id, row.options, session=session)
-    return row, {"assigneeId": options["assigneeId"], "assigneeType": "agent",
-                 "model": options["model"], "brief": options["instruction"],
+    # The execution path loads the private brief once in dispatch_inputs,
+    # after the durable admission and model-selection fences.
+    return row, {"assigneeId": row.options["assigneeId"], "assigneeType": "agent",
+                 "model": row.options["model"],
                  "executionContext": {"strategy": "direct"}}
 
 
@@ -719,8 +797,10 @@ def scope_for_destination(ctx, client, picked):
         if isinstance(out.get(key), dict):
             out[key] = dict(out[key])
             out[key].pop("git", None)
+    # A personal destination has either an exact device or an enrolled owner.
+    # Moving the same Runner ID into a shared organization cannot retain this grant.
     out.update(_runnerAllowedClients=[picked["clientId"]] if picked["clientId"] else [],
-               _runnerAllowedOrgs=[picked["orgId"]] if picked["orgId"] else [],
+               _runnerAllowedOrgs=[],
                _runnerAllowedRunners=[picked["runnerId"]], _cloudExecution=True,
                _personalRunnerOwner=client.user_ref,
                _personalRunnerIds=[picked["runnerId"]])
@@ -733,7 +813,9 @@ async def dispatch_inputs(session, row, extra):
         return await cloud_conversations.dispatch_inputs(session, row, extra)
     from . import conversation_content
     options = await conversation_content.load_options(row.owner_user_id, "handoff:" + row.id, row.options, session=session)
-    data = (await conversation_content.get(options["archiveRef"], row.owner_user_id, "archive:" + row.id, session=session)
+    from .cloud_input_upload import input_record
+    record = input_record(row.id, options["inputBatch"], "archive") if options.get("inputBatch") else "archive:" + row.id
+    data = (await conversation_content.get(options["archiveRef"], row.owner_user_id, record, session=session)
         if options.get("archiveRef") else await asyncio.to_thread(storage.get, row.storage_key, row.backend))
     await asyncio.to_thread(portable_workspace.validate, data, row.sha256)
     # Do not inherit incidental client-selected desktop skills, local MCP files,
@@ -800,6 +882,8 @@ async def commit(session, client, transfer_id, sha256, *, accepted_only=False, c
         # Recovery may release this fence only after an exact admission probe.
         if latest and latest.kind in {ai_exec.EV_DISPATCH_STARTED, ai_exec.EV_DISPATCH_UNCERTAIN}:
             return public(row)
+    if accepted_only and not row.submitted_at:
+        return public(row)
     # Configuration/readiness failure is unambiguously before any dispatch.
     # Compare the same confirmation generation even if a concurrent request
     # replaces the snapshot without changing its phase or submission timestamp.
@@ -813,6 +897,29 @@ async def commit(session, client, transfer_id, sha256, *, accepted_only=False, c
             if not await _await_model_confirmation(session, row, (*guard, Handoff.phase == "prepared"), error):
                 return public(await get(session, client, transfer_id))
         raise
+    submitted = row.submitted_at
+    resolved = picked.get("managedModelSelection")
+    try:
+        check_prepared_model(row.options, resolved)
+    except ValueError as exc:
+        if row.phase == "prepared" and (row.source or {}).get("entryKind") == "cloud":
+            # Nothing has claimed the dispatch. Pin the new selection for the
+            # next explicit confirmation and remove this request from recovery.
+            options = dict(row.options)
+            if resolved is None:
+                options.pop("managedModelSelection", None)
+            else:
+                options["managedModelSelection"] = resolved
+            message = "执行模型配置版本已变化，本次未启动。请确认后重试，或撤销请求。"
+            changed = await session.execute(update(Handoff).where(
+                Handoff.id == row.id, Handoff.phase == "prepared", Handoff.submitted_at == submitted,
+            ).values(options=options, submitted_at=None, error=message, retry_after=None, recovery_attempts=0))
+            if changed.rowcount:
+                from .cloud_sync_notifications import mark
+                mark(session, row.task_id, owner=row.owner_user_id)
+            await session.commit()
+            raise HTTPException(409, message) from exc
+        raise HTTPException(409, str(exc)) from exc
     now = datetime.now(timezone.utc)
     conditions = [Handoff.phase == "prepared"]
     if row.phase == "committing":
@@ -827,7 +934,7 @@ async def commit(session, client, transfer_id, sha256, *, accepted_only=False, c
     # SQLite reloads timestamps without tzinfo; evaluate the retry fence in SQL,
     # then synchronize affected rows without a mixed Python datetime comparison.
     changed = await session.execute(update(Handoff).where(
-        *guard, or_(*conditions)).execution_options(synchronize_session="fetch").values(
+        *guard, Handoff.submitted_at == submitted, or_(*conditions)).execution_options(synchronize_session="fetch").values(
         phase="committing", commit_started_at=now, error="",
         submitted_at=row.submitted_at or now,
         receipt={_CLAIM_ID: claim_id, "runnerBootId": picked.get("runnerBootId", ""), "runnerId": picked["runnerId"],

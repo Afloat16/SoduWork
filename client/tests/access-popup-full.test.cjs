@@ -11,54 +11,34 @@ function fixture(decision = 'full') {
     disabled: false, closest: () => card, getBoundingClientRect: () => ({ left: 5, top: 8, width: 60, height: 30 }) };
   return { window, controls: window.AccessControls, button, card, error };
 }
-test('legacy requests without a scoped option keep their original decisions', () => {
-  const f = fixture(); const request = { requestId: 'command-a', policyRevision: 2,
+test('tool approval offers only scopes supported by the pending request', () => {
+  const f = fixture(), request = { requestId: 'command-a', policyRevision: 2,
     action: 'command.execute', tool: 'bash', arguments: { command: 'echo sample' } };
-  const html = f.controls.render(request, value => String(value ?? ''), { ref: 'chat-a', fullRevision: 3 });
-  assert.match(html, /允许运行命令？/); assert.match(html, /echo sample/);
-  assert.match(html, /data-ui-value="full"[^>]*data-access-revision="3"[^>]*>始终允许/);
-  assert.deepEqual([...html.matchAll(/data-ui-value="([^"]+)"/g)].map(row => row[1]), ['deny', 'once', 'full']);
-  assert.match(html, /role="group"/);
-  assert.doesNotMatch(html, /data-ui-value="session"|记住这条命令|记住同一目标/);
-  assert.doesNotMatch(f.controls.render(request, String), /data-ui-value="full"/);
+  const choices = extra => [...f.controls.render({ ...request, ...extra }, String, { ref: 'chat-a', fullRevision: 3 })
+    .matchAll(/data-ui-value="([^"]+)"/g)].map(row => row[1]);
+  assert.deepEqual(choices({ allowSession: true }), ['deny', 'once', 'session']);
+  const pi = { ...request, agent: 'pi', allowSession: true };
+  assert.match(f.controls.render(pi, String), /完整命令/);
+  assert.doesNotMatch(f.controls.render({ ...pi, allowSession: false }, String), /完整命令/);
+  for (const detail of [{}, { allowSession: false }, { allowSession: true, sessionScope: { kind: 'unknown' } },
+    { allowSession: true, arguments: { inputIncomplete: true } }]) assert.deepEqual(choices(detail), ['deny', 'once']);
 });
-test('only explicitly supported and complete requests offer a matching-operation grant', async () => {
-  const f = fixture('session');
-  const request = { requestId: 'request-a', policyRevision: 2, action: 'command.execute',
-    allowSession: true, choices: ['deny', 'session', 'once'], arguments: { command: 'echo sample' } };
-  assert.match(f.controls.render(request, String), /data-ui-value="session"/);
-  for (const override of [{ allowSession: false }, { choices: ['once', 'deny'] },
-    { arguments: { inputIncomplete: true } }, { arguments: { input: null } }]) {
-    assert.doesNotMatch(f.controls.render({ ...request, ...override }, String), /data-ui-value="session"/);
-  }
-  let reply;
-  await f.controls.answer(f.button, { answerUi: async (ref, value) => { reply = value; return { ok: true }; } }, 'chat-a');
-  assert.deepEqual({ ...reply }, { requestId: 'request-a', policyRevision: 2, decision: 'session' });
-});
-test('full access uses the versioned session change API rather than granting a tool reply', async () => {
-  const f = fixture(); let calls = 0;
-  const api = { answerUi() { assert.fail('full is not a tool approval decision'); },
-    async setAccessMode(ref, mode, revision, options) {
-      calls++; assert.equal(ref, 'chat-a'); assert.equal(mode, 'full'); assert.equal(revision, 3);
-      assert.equal(options.anchor.screenX, 15); assert.equal(options.anchor.screenY, 28);
-      assert.equal(f.button.disabled, true); return { ok: true, effective: 'current-turn' };
-    } };
+test('session approval answers the pending request without changing session mode', async () => {
+  const f = fixture('session'), replies = [];
+  const api = { answerUi: async (ref, reply) => { replies.push({ ref, ...reply }); return { ok: true }; } };
+  assert.equal((await f.controls.answer(f.button, api, 'chat-b')).ok, false);
   assert.equal((await f.controls.answer(f.button, api, 'chat-a')).ok, true);
-  assert.equal(calls, 1); assert.equal(f.card.hidden, true);
+  assert.deepEqual(replies, [{ ref: 'chat-a', requestId: 'request-a', policyRevision: 2, decision: 'session' }]);
+  assert.equal(f.card.hidden, true);
 });
-test('cancelled or failed full access preserves the pending tool and re-enables all choices', async () => {
-  for (const response of [{ ok: false, cancelled: true }, { ok: false, reason: 'stale revision' }]) {
-    const f = fixture(); const api = { setAccessMode: async () => response };
-    await f.controls.answer(f.button, api, 'chat-a');
-    assert.equal(f.card.hidden, false); assert.equal(f.button.disabled, false);
-    assert.equal(f.card.dataset.answerPending, 'false'); assert.equal(f.error.hidden, !!response.cancelled);
-  }
-  const f = fixture(); await f.controls.answer(f.button, { setAccessMode: async () => { throw Error('offline'); } }, 'chat-a');
-  assert.equal(f.card.hidden, false); assert.equal(f.button.disabled, false); assert.equal(f.error.hidden, false);
+test('obsolete full-mode action cannot escalate or settle a pending request', async () => {
+  const f = fixture('full');
+  assert.equal((await f.controls.answer(f.button, {}, 'chat-a')).ok, false);
+  assert.equal(f.card.hidden, false); assert.equal(f.button.disabled, false);
 });
 test('approval calls that never settle time out and restore all choices', async () => {
-  for (const [decision, api] of [['full', { setAccessMode: () => new Promise(() => {}) }],
-    ['once', { answerUi: () => new Promise(() => {}) }]]) {
+  for (const decision of ['deny', 'once', 'session']) {
+    const api = { answerUi: () => new Promise(() => {}) };
     const f = fixture(decision);
     const result = await f.controls.answer(f.button, api, 'chat-a', { timeoutMs: 10 });
     assert.equal(result.ok, false);
@@ -68,16 +48,6 @@ test('approval calls that never settle time out and restore all choices', async 
     assert.equal(f.error.hidden, false);
     assert.equal(f.error.textContent, '权限确认超时，请重试');
   }
-});
-test('next-turn changes retain current approval, while stale chats and duplicate clicks cannot submit', async () => {
-  const f = fixture(); let resolve, calls = 0;
-  const api = { setAccessMode: () => { calls++; return new Promise(r => { resolve = r; }); } };
-  assert.equal((await f.controls.answer(f.button, api, 'chat-b')).ok, false); assert.equal(calls, 0);
-  const pending = f.controls.answer(f.button, api, 'chat-a');
-  assert.equal((await f.controls.answer(f.button, api, 'chat-a')).ok, false); assert.equal(calls, 1);
-  resolve({ ok: true, effective: 'next-turn' }); await pending;
-  assert.equal(f.card.hidden, false); assert.equal(f.button.disabled, false);
-  assert.equal(f.error.textContent, '新权限将在下一轮生效。');
 });
 test('allow once still sends the exact pending request and does not change session permissions', async () => {
   const f = fixture('once'); let received;

@@ -18,7 +18,7 @@ test('maintenance permits authenticated reattachment but blocks new and archived
   const context = vm.createContext({ app: { getPath: () => emptyStorage }, identityOf: async () => identity, sendIdentityOf: undefined,
     _cloudHandoff: { observe() {} }, _sharedHistory: null, _sessionOwners: null, _discardRenderer() {},
     require: name => {
-      if (['../work-preview', '../conversation/app-surfaces.cjs', './app-mcp-grant.cjs'].includes(name)) {
+      if (['../work-preview', '../conversation/app-surfaces.cjs', '../conversation/requirement-partitions.cjs', './app-mcp-grant.cjs'].includes(name)) {
         return require(path.join(__dirname, '../main/pi-session', name));
       }
       if (name === '../conversation/history-access') {
@@ -26,7 +26,7 @@ test('maintenance permits authenticated reattachment but blocks new and archived
         return { ...actual,
           actor(app, value) { return actual.actor(app, value === undefined ? identity : value); } };
       }
-      assert.ok(['./task-access', '../access-control/preferences', '../access-control/automation-access', '../conversation/history-access', '../conversation/requirement-context', '../conversation/acceptance-session'].includes(name));
+      assert.ok(['./task-access', '../access-control/preferences', '../access-control/automation-access', '../conversation/history-access', '../conversation/requirement-context', '../conversation/acceptance-session'].includes(name), name);
       return require(path.join(__dirname, '../main/pi-session', name));
     },
     updateWorkloads: { guard: () => ({ ok: false, maintenance: true }) },
@@ -36,7 +36,8 @@ test('maintenance permits authenticated reattachment but blocks new and archived
     BrowserWindow: { fromWebContents: () => ({}) }, _openReply: handle => ({ ok: true, ref: handle.ref }),
   });
   vm.runInContext(handler, context);
-  assert.equal((await context.openConversation(event, {chatId:'existing'})).ok, true);
+  const opened = await context.openConversation(event, {chatId:'existing'});
+  assert.equal(opened.ok, true, opened.reason);
   assert.equal(attached, 1);
   assert.equal((await context.openConversation(event, {})).maintenance, true);
   assert.equal((await context.openConversation(event, {chatId:'archive'})).maintenance, true);

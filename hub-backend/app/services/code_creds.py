@@ -5,7 +5,9 @@ import hashlib
 import logging
 import os
 import re
+import signal
 import subprocess
+import tempfile
 import uuid
 from urllib.parse import urlsplit
 
@@ -15,6 +17,14 @@ log = logging.getLogger("uvicorn.error")
 
 _WIN = os.name == "nt"
 _TIMEOUT = 40
+_ACL_TIMEOUT = 10
+
+
+class KeyFileError(RuntimeError):
+    """The requested SSH identity could not be prepared safely."""
+
+
+_KEY_FILE_ERROR = "无法安全准备 SSH 私钥文件，请检查当前系统账号的文件权限后重试。"
 
 # Secret fields must never be returned in plaintext.
 SECRETS = ("token", "key", "gerrit_token")
@@ -198,6 +208,18 @@ def https_host(url: str) -> str:
         return ""
 
 
+def _https_operation(git: dict, url: str = "") -> bool:
+    """An explicit URL takes precedence over the Hub's no-URL origin binding."""
+    bound_host = str(git.get("httpsHost") or "")
+    return bool(https_host(url)) if url else bool(
+        bound_host and https_host("https://" + bound_host) == bound_host)
+
+
+def uses_ssh_key(git: dict, *, url: str = "") -> bool:
+    """Whether env_for prepares the supplied SSH identity for this operation."""
+    return bool(git.get("key")) and not _https_operation(git, url)
+
+
 def env_for(env: dict, git: dict, *, ref: str = "", url: str = "") -> dict:
     """Inject resolved Git identity and credentials into env in place. Empty credentials preserve
     executor defaults.
@@ -230,17 +252,32 @@ def env_for(env: dict, git: dict, *, ref: str = "", url: str = "") -> dict:
         # It clears inherited helpers such as Git Credential Manager.
         # Otherwise interactive credential handling can stall an unattended command.
         pairs += [("credential.helper", ""), ("credential.helper", _helper_script())]
-    if key:
+    # An HTTPS operation never consumes the SSH identity. Some execution paths
+    # pass only the Hub's origin binding, so honor that when no URL is supplied.
+    # A supplied SSH/unknown URL takes precedence; a token alone proves nothing.
+    if _https_operation(git, url):
+        # An old remote or insteadOf rule must not switch this execution to a
+        # default SSH identity. Append to Git's higher-priority parameters while
+        # preserving existing restrictions and the credential config below.
+        inherited = str(env.get("GIT_CONFIG_PARAMETERS") or "")
+        env["GIT_CONFIG_PARAMETERS"] = (inherited + " 'protocol.ssh.allow=never'").strip()
+        if "GIT_ALLOW_PROTOCOL" in env:
+            # This whitelist overrides config. Only narrow it; an empty list
+            # must remain empty rather than restoring Git's default protocols.
+            env["GIT_ALLOW_PROTOCOL"] = ":".join(
+                value for value in env["GIT_ALLOW_PROTOCOL"].split(":") if value != "ssh")
+    if uses_ssh_key(git, url=url):
         # Name private-key files by a short content digest so identical keys share a stored file.
         # This avoids rewriting keys for every dispatch.
         path = _write_key(key, ref or _key_fp(key))
-        if path:
-            ssh = _ssh_bin()
-            # IdentitiesOnly restricts SSH to this key instead of trying unrelated agent keys.
-            # accept-new accepts first-seen host keys but rejects changed keys.
-            env["GIT_SSH_COMMAND"] = (
-                f'"{ssh}" -i "{path}" -o IdentitiesOnly=yes '
-                f'-o StrictHostKeyChecking=accept-new -o BatchMode=yes')
+        if not path:
+            raise KeyFileError(_KEY_FILE_ERROR)
+        ssh = _ssh_bin()
+        # IdentitiesOnly restricts SSH to this key instead of trying unrelated agent keys.
+        # accept-new accepts first-seen host keys but rejects changed keys.
+        env["GIT_SSH_COMMAND"] = (
+            f'"{ssh}" -i "{path}" -o IdentitiesOnly=yes '
+            f'-o StrictHostKeyChecking=accept-new -o BatchMode=yes')
     if pairs:
         # Build the execution's GIT_CONFIG_* entries from index zero.
         env["GIT_CONFIG_COUNT"] = str(len(pairs))
@@ -259,42 +296,137 @@ def _write_key(key: str, ref: str) -> str:
     """Write an SSH key file with access restricted to the current user. OpenSSH rejects overly
     permissive private-key files.
     """
+    path = ""
+    created = writing = False
     try:
         safe = re.sub(r"[^A-Za-z0-9_.-]", "_", str(ref or "default"))[:60]
         path = os.path.join(_store_dir(), safe + ".key")
-        with open(path, "w", encoding="utf-8", newline="\n") as f:
-            f.write(_normalize_key(key))
+        # Set permissions before writing any secret. Existing files may have an
+        # empty DACL or a read-only grant left by an older Windows installation.
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except (FileExistsError, PermissionError):
+            pass
+        else:
+            created = True
+            os.close(fd)
         _lock_down(path)
+        if _WIN:
+            os.chmod(path, 0o600)  # Clear a legacy DOS read-only attribute after restoring access.
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            writing = True
+            f.write(_normalize_key(key))
         return path
     except Exception as e:  # noqa: BLE001
         log.warning("私钥落盘失败: %s", type(e).__name__)
-        return ""
+        # Another execution can still depend on an existing digest-named key.
+        # A permission/preparation failure must not delete its untouched file.
+        if path and (created or writing):
+            try:
+                _remove_key_file(path)
+            except Exception as cleanup_error:  # noqa: BLE001
+                log.warning("私钥清理失败: %s", type(cleanup_error).__name__)
+        # Do not fall back to an inherited SSH command, agent, or default key.
+        raise KeyFileError(_KEY_FILE_ERROR) from None
+
+
+def _windows_user_sid() -> str:
+    result = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"],
+                            capture_output=True, check=True, timeout=_ACL_TIMEOUT,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    # Parse only the ASCII SID; account names use the Windows system code page.
+    match = re.search(rb'"(S-\d+(?:-\d+)+)"\s*$', result.stdout.strip())
+    if not match:
+        raise KeyFileError(_KEY_FILE_ERROR)
+    return match.group(1).decode("ascii")
 
 
 def _lock_down(path: str) -> None:
     if _WIN:
-        user = os.environ.get("USERNAME") or ""
-        # Remove inherited ACL entries before granting access to the current user.
-        subprocess.run(["icacls", path, "/inheritance:r"], capture_output=True, timeout=20)
-        if user:
-            subprocess.run(["icacls", path, "/grant:r", f"{user}:R"],
-                           capture_output=True, timeout=20)
+        sid = _windows_user_sid()
+        # Apply both changes in one checked call: never remove inheritance
+        # without granting the actual process user access. F permits retries
+        # and deletion; read-only grants left key files unusable on the next run.
+        subprocess.run(["icacls", path, "/inheritance:r", "/grant:r", f"*{sid}:F"],
+                       capture_output=True, check=True, timeout=_ACL_TIMEOUT,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     else:
         os.chmod(path, 0o600)
 
 
-def forget_key(ref: str) -> None:
+def _remove_key_file(path: str) -> None:
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        return
+    except PermissionError:
+        # Repair only this managed key, including older empty/read-only ACLs.
+        _lock_down(path)
+        os.chmod(path, 0o600)
+        os.remove(path)
+
+
+def forget_key(ref: str) -> bool:
     """Remove an execution's private-key file during cleanup."""
     try:
         safe = re.sub(r"[^A-Za-z0-9_.-]", "_", str(ref or "default"))[:60]
         p = os.path.join(_store_dir(), safe + ".key")
-        if os.path.isfile(p):
-            os.remove(p)
+        _remove_key_file(p)
+        return True
+    except Exception as error:  # noqa: BLE001
+        log.warning("私钥清理失败: %s", type(error).__name__)
+        return False
+
+
+# Credential verification.
+def _kill_probe_tree(proc: subprocess.Popen) -> None:
+    """Stop this probe's descendants before its launcher, with bounded cleanup."""
+    try:
+        if _WIN:
+            subprocess.run(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=5, check=False,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except Exception:  # noqa: BLE001 - cleanup must not mask the original probe failure
+        pass
+    try:
+        if proc.poll() is None:
+            proc.kill()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        proc.wait(timeout=2)
     except Exception:  # noqa: BLE001
         pass
 
 
-# Credential verification.
+def _run_probe_git(command: list[str], *, env: dict, timeout: float = _TIMEOUT) -> subprocess.CompletedProcess[str]:
+    """Run a read-only probe without inherited output pipes defeating its deadline."""
+    options = {"creationflags": (getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                                 | getattr(subprocess, "CREATE_NO_WINDOW", 0))} if _WIN else {"start_new_session": True}
+    # A Git launcher can leave descendants holding stdout/stderr. Regular files
+    # have no reader threads or pipe EOF to wait for after the deadline expires.
+    with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+        proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=output,
+                                stderr=errors, env=env, **options)
+        try:
+            returncode = proc.wait(timeout=timeout)
+        except BaseException:
+            # Kill the tree before the launcher disappears. Do not use Popen's
+            # context manager or communicate(), either of which can wait again.
+            _kill_probe_tree(proc)
+            raise
+        output.seek(0)
+        errors.seek(0)
+        return subprocess.CompletedProcess(command, returncode,
+                                           output.read().decode("utf-8", errors="replace"),
+                                           errors.read().decode("utf-8", errors="replace"))
+
+
 def probe_sync(git: dict, url: str) -> dict:
     """Verify credentials with a real, read-only git ls-remote request, exercising authentication
     without modifying the remote repository.
@@ -331,29 +463,34 @@ def probe_sync(git: dict, url: str) -> dict:
     probe_ref = "probe-" + uuid.uuid4().hex
     credentials = dict(git)
     credentials.pop("key" if kind == "https" else "token", None)
-    env = env_for(env, credentials, ref=probe_ref, url=url)
-    env["GIT_ALLOW_PROTOCOL"] = kind
+    cleaned = True
     try:
-        p = subprocess.run(["git", "-c", "http.proxy=", "-c", "https.proxy=", "-c", "http.followRedirects=false",
-                            "ls-remote", "--heads", "--", url],
-                           capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=_TIMEOUT, env=env)
+        env = env_for(env, credentials, ref=probe_ref, url=url)
+        env["GIT_ALLOW_PROTOCOL"] = kind
+        p = _run_probe_git(["git", "-c", "http.proxy=", "-c", "https.proxy=", "-c", "http.followRedirects=false",
+                            "ls-remote", "--heads", "--", url], env=env, timeout=_TIMEOUT)
         out = ((p.stdout or "") + (p.stderr or "")).strip()
         if p.returncode == 0:
             n = len([ln for ln in (p.stdout or "").splitlines() if ln.strip()])
             who = str(git.get("name") or "") + " <" + str(git.get("email") or "") + ">"
-            return {"ok": True, "kind": kind,
+            result = {"ok": True, "kind": kind,
                     "detail": f"通了 —— 读到 {n} 个分支。提交时会署名 {who}"
                               if str(git.get("name") or "") else f"通了 —— 读到 {n} 个分支"}
-        return {"ok": False, "kind": kind, "detail": _why_failed(out, kind)}
+        else:
+            result = {"ok": False, "kind": kind, "detail": _why_failed(out, kind)}
+    except KeyFileError:
+        result = {"ok": False, "kind": kind, "detail": _KEY_FILE_ERROR}
     except subprocess.TimeoutExpired:
-        return {"ok": False, "kind": kind,
+        result = {"ok": False, "kind": kind,
                 "detail": f"超过 {_TIMEOUT} 秒没反应——多半是连不上那台服务器（内网地址？要不要挂代理？）"}
     except FileNotFoundError:
-        return {"ok": False, "kind": kind, "detail": "这台执行机上没有 git"}
+        result = {"ok": False, "kind": kind, "detail": "这台执行机上没有 git"}
     finally:
         if kind == "ssh":
-            forget_key(probe_ref)
+            cleaned = forget_key(probe_ref)
+    if cleaned is False:
+        return {"ok": False, "kind": kind, "detail": "SSH 私钥临时文件清理失败，请检查当前系统账号的文件权限后重试。"}
+    return result
 
 
 # Translate recognized failures into actionable messages rather than returning only an exit code.

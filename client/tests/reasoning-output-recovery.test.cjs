@@ -15,7 +15,8 @@ function fixture(replies) {
       const reply = replies[Math.min(calls.length - 1, replies.length - 1)];
       if (reply.tool) {
         acc.push({ type: 'tool_execution_start', toolCallId: 'completed-tool', toolName: 'write', args: { path: 'result.txt' } });
-        acc.push({ type: 'tool_execution_end', toolCallId: 'completed-tool', toolName: 'write', result: { content: [{ type: 'text', text: 'saved' }] } });
+        acc.push({ type: 'tool_execution_end', toolCallId: 'completed-tool', toolName: 'write',
+          isError: Boolean(reply.error), result: { content: [{ type: 'text', text: reply.error || 'saved' }] } });
       }
       acc.push({ type: 'message_start', message: { role: 'assistant' } });
       acc.push({ type: 'message_end', message: { role: 'assistant', stopReason: reply.stop || 'length',
@@ -38,7 +39,7 @@ test('one reasoning-only length stop gets a bounded same-session continuation', 
   assert.equal(f.acc.snapshot().messages.filter(row => row.role === 'user').length, 1);
 });
 
-test('reasoning recovery remains single-use after tools and later text truncation', async () => {
+test('thinking without new tool progress cannot earn another reasoning recovery', async () => {
   for (const replies of [
     [{ tool: true }, { text: 'Partial answer' }, {}],
     [{ text: 'Partial answer' }, {}, {}],
@@ -56,6 +57,17 @@ test('reasoning recovery remains single-use after tools and later text truncatio
   assert.equal(repeated.calls.length, 2);
 });
 
+test('failed or denied tools cannot admit a further reasoning recovery', async () => {
+  for (const error of ['Write failed.', 'Access denied by user or policy.']) {
+    const f = fixture([{}, { tool: true, error }, { text: 'Should not run', stop: 'stop' }]);
+    const result = await continuation.complete(f.session, f.acc, 'Write a report', {});
+    assert.deepEqual(result, { continuations: 1, incomplete: true, incompleteReason: 'reasoning-limit' });
+    assert.equal(f.calls.length, 2);
+  }
+  const f = fixture([{ tool: true, error: 'Access denied by user or policy.' }]);
+  assert.equal((await continuation.complete(f.session, f.acc, 'Write a report', {})).continuations, 0);
+});
+
 test('reasoning recovery respects the total continuation cap and unsettled controls', async () => {
   for (const blocked of ['cap', 'cancel', 'permissions', 'tool']) {
     const f = fixture([{ pendingUi: blocked === 'permissions', pendingTool: blocked === 'tool' }]);
@@ -71,12 +83,12 @@ test('reasoning recovery respects the total continuation cap and unsettled contr
 
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const { resultState } = require('../main/pi-session/task-turn');
-async function nativeFixture(t) {
+async function nativeFixture(t, opts = {}, thinkingLevel = 'medium') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-reasoning-recovery-'));
   const f = await require('../e2e/fixtures/resumed-pi.cjs').create(root, { signal: t.signal,
-    modelOptions: { maxOutputTokens: 4096, reasoning: true, thinkingFormat: 'openai', supportsReasoningEffort: true } });
+    modelOptions: { maxOutputTokens: 4096, reasoning: true, thinkingFormat: 'openai', supportsReasoningEffort: true, ...opts } });
   t.after(async () => { await f.close(); fs.rmSync(root, { recursive: true, force: true }); });
-  await f.open({ thinkingLevel: 'medium' });
+  await f.open({ thinkingLevel });
   return f;
 }
 function reasoningLength(response) {
@@ -89,7 +101,7 @@ function reasoningLength(response) {
 }
 
 for (const withTool of [false, true]) {
-  test('native Pi resumes reasoning truncation with unchanged budget and retained history' + (withTool ? ' after a tool' : ''), { timeout: 30000 }, async t => {
+  test('native Pi resumes reasoning truncation with lower effort and retained history' + (withTool ? ' after a tool' : ''), { timeout: 30000 }, async t => {
     const f = await nativeFixture(t);
     const id = f.handle.sessionId, thinking = f.handle.snapshot().thinking;
     f.reply((body, count) => {
@@ -104,8 +116,11 @@ for (const withTool of [false, true]) {
     const result = await f.handle.submit('Complete the isolated request.').completion;
     assert.equal(resultState(result), 'completed', JSON.stringify({ failure: result.failureKind, status: f.handle.snapshot().statusText }));
     assert.equal(f.requests.length, withTool ? 3 : 2);
-    assert.ok(f.requests.every(row => (row.max_tokens ?? row.max_completion_tokens) === 4096));
-    assert.ok(f.requests.every(row => row.reasoning_effort === 'medium'));
+    const recovery = f.requests.at(-1);
+    assert.equal(recovery.max_tokens ?? recovery.max_completion_tokens, 4096);
+    assert.equal(recovery.reasoning_effort, 'low');
+    assert.doesNotMatch(JSON.stringify(recovery.messages), /Preserved reasoning checkpoint/);
+    assert.ok(f.requests.slice(0, -1).every(row => (row.max_tokens ?? row.max_completion_tokens) === 4096 && row.reasoning_effort === 'medium'));
     assert.equal(f.handle.sessionId, id);
     assert.match(JSON.stringify(f.handle.snapshot().messages), /Preserved reasoning checkpoint/);
     assert.deepEqual(f.handle.snapshot().thinking, thinking);
@@ -113,7 +128,47 @@ for (const withTool of [false, true]) {
     if (withTool) assert.equal(fs.readFileSync(f.executed, 'utf8'), 'once-before-reasoning-limit\n');
     f.handle.close(); await f.open();
     assert.match(JSON.stringify(f.handle.snapshot().messages), /Completed using the retained results/);
+    assert.ok(f.handle.snapshot().messages.some(row => row.blocks?.some(block =>
+      block.text === 'Preserved reasoning checkpoint.' && block.reasoningPhase === 'limit')));
     assert.equal(f.handle.snapshot().messages.filter(row => row.role === 'user').length, 2);
+  });
+}
+
+for (const [scenario, initial, thinkingLevelMap, expected] of [
+  ['off has no wire value', 'off', undefined, 'low'],
+  ['minimal maps to high', 'off', { minimal: 'high', low: 'low' }, 'low'],
+  ['minimal is explicitly supported', 'high', { off: null, minimal: 'minimal', low: null }, 'minimal'],
+  ['medium is the lowest supported effort', 'high', { off: null, minimal: null, low: null }, 'medium'],
+]) {
+  test(`native Pi lowers recovery effort when ${scenario}`, { timeout: 30000 }, async t => {
+    const f = await nativeFixture(t, { thinkingLevelMap }, initial);
+    f.reply(body => body.reasoning_effort === expected ? { text: 'A concise answer.' } : { respond: reasoningLength });
+    const result = await f.handle.submit('Answer briefly.').completion;
+    assert.equal(resultState(result), 'completed', f.handle.snapshot().statusText);
+    assert.deepEqual(f.requests.map(body => body.reasoning_effort), [initial === 'off' ? undefined : initial, expected]);
+    assert.ok(f.requests.every(body => (body.max_tokens ?? body.max_completion_tokens) === 4096));
+    assert.equal(f.handle.snapshot().thinking.level, initial);
+    f.reply(() => ({ text: 'Next answer.' }));
+    assert.equal(resultState(await f.handle.submit('Another question.').completion), 'completed');
+    assert.equal(f.requests.at(-1).reasoning_effort, f.requests[0].reasoning_effort);
+  });
+}
+
+test('reasoning recovery preserves an explicit provider off value', { timeout: 30000 }, async t => {
+  const f = await nativeFixture(t, { thinkingLevelMap: { off: 'none' } }, 'off');
+  f.reply((_body, count) => count === 1 ? { respond: reasoningLength } : { text: 'A concise answer.' });
+  assert.equal(resultState(await f.handle.submit('Answer briefly.').completion), 'completed');
+  assert.deepEqual(f.requests.map(body => body.reasoning_effort), ['none', 'none']);
+});
+
+for (const wire of ['low', 'none']) {
+  test(`reasoning recovery never raises a mapped ${wire} effort`, { timeout: 30000 }, async t => {
+    const f = await nativeFixture(t, { thinkingLevelMap: { off: null, minimal: null, low: null,
+      medium: 'high', high: wire } }, 'high');
+    f.reply(() => ({ respond: reasoningLength }));
+    const result = await f.handle.submit('Answer briefly.').completion;
+    assert.equal(result.failureKind, 'output-incomplete');
+    assert.deepEqual(f.requests.map(body => body.reasoning_effort), [wire, wire]);
   });
 }
 
@@ -128,7 +183,39 @@ test('repeated native reasoning truncation pauses queued work after one recovery
   assert.equal(f.handle.snapshot().execution.turnQueue.paused, true);
   assert.equal(f.handle.snapshot().execution.queue.length, 1);
   assert.equal(f.handle.snapshot().completion.incompleteReason, 'reasoning-limit');
-  f.handle.cancel(); assert.equal((await queued.completion).cancelled, true);
+  const phases = f.handle.snapshot().messages.flatMap(row => (row.blocks || [])
+    .filter(block => block.text === 'Preserved reasoning checkpoint.').map(block => block.reasoningPhase));
+  assert.deepEqual(phases, ['limit', 'recovery']);
+  await new Promise(resolve => setImmediate(resolve));
+  const retry = f.handle.snapshot().execution.modelRecovery;
+  assert.equal(retry.id, first.queueId);
+  f.reply(() => ({ text: 'Finished after explicit recovery.' }));
+  assert.equal(f.handle.updateQueue(retry.id, 'retry-model').ok, true);
+  assert.equal(f.handle.updateQueue(retry.id, 'retry-model').ok, false);
+  assert.equal(resultState(await queued.completion), 'completed');
+  assert.equal(f.requests.length, 4);
+  assert.equal(f.requests[2].messages.filter(row => row.role === 'user' &&
+    JSON.stringify(row.content).includes('Complete the first request.')).length, 1);
+  assert.doesNotMatch(JSON.stringify(f.requests[2].messages), /Wait for the first request/);
+  assert.match(JSON.stringify(f.requests[3].messages.at(-1)), /Wait for the first request/);
+});
+
+test('a new ordinary message can follow a reasoning limit without replaying the failed request', { timeout: 30000 }, async t => {
+  const f = await nativeFixture(t);
+  f.reply(() => ({ respond: reasoningLength }));
+  const first = f.handle.submit('Finish the first task.', [], { submissionId: 'first' });
+  assert.equal((await first.completion).failureKind, 'output-incomplete');
+  await new Promise(resolve => setImmediate(resolve));
+  const retry = f.handle.snapshot().execution.modelRecovery;
+  assert.equal(f.handle.submit('Finish the first task.', [], { submissionId: 'first' }).queueId, first.queueId);
+  assert.deepEqual(f.handle.snapshot().execution.modelRecovery, retry);
+  f.reply(() => ({ text: 'Finished from the previous request.' }));
+  const next = f.handle.submit('Continue with a shorter answer.', [], { submissionId: 'next' });
+  assert.equal(next.queued, false);
+  assert.equal(resultState(await next.completion), 'completed');
+  assert.equal(f.requests.length, 3);
+  assert.match(JSON.stringify(f.requests[2].messages.at(-1)), /Continue with a shorter answer/);
+  assert.equal(f.handle.updateQueue(retry.id, 'retry-model').ok, false);
 });
 
 test('native reasoning recovery never executes a length-truncated tool call', { timeout: 30000 }, async t => {
@@ -172,4 +259,155 @@ test('cancelling native reasoning recovery prevents another request', { timeout:
   assert.equal(f.requests.length, 2);
   assert.equal(f.handle.snapshot().execution.running, false);
   assert.equal(fs.existsSync(f.executed), false);
+});
+
+test('an off model that still reasons retains its budget for the recovery and its tool results', {timeout: 30000}, async t => {
+  const f = await nativeFixture(t, { reasoning: false, thinkingMode: 'none', thinkingFormat: '', supportsReasoningEffort: false, maxOutputTokens: 16384 });
+  f.reply((body, count) => {
+    assert.equal(body.reasoning_effort, undefined);
+    assert.equal(body.enable_thinking, undefined);
+    assert.equal(body.thinking, undefined);
+    if (count === 1) return { respond: reasoningLength };
+    if (count === 2) {
+      assert.match(JSON.stringify(body.messages.filter(row => row.role === 'system')), /<style>main\{display:grid/);
+      assert.equal(body.max_tokens ?? body.max_completion_tokens, 16384);
+      assert.doesNotMatch(JSON.stringify(body.messages), /Preserved reasoning checkpoint/);
+      assert.match(JSON.stringify(body.messages), /随便/);
+      return {tool: 'web_search', args: {query: 'do-one-step'}};
+    }
+    assert.equal(body.max_tokens ?? body.max_completion_tokens, 16384);
+    assert.doesNotMatch(JSON.stringify(body.messages), /Preserved reasoning checkpoint/);
+    assert.equal(body.messages.at(-1).role, 'tool');
+    return {text: 'Completed with the saved choices.'};
+  });
+  const result = await f.handle.submit('做一个室内设计的平面图，户型和风格都随便。').completion;
+  assert.equal(resultState(result), 'completed');
+  assert.equal(f.requests.length, 3);
+  assert.equal(fs.readFileSync(f.executed, 'utf8'), 'do-one-step\n');
+});
+
+test('an auto-detected gateway alias can finish after a thinking-only length stop', { timeout: 30000 }, async t => {
+  const f = await nativeFixture(t, { id: 'gateway-chat-large', label: 'GLM 5.3 Flash',
+    thinkingMode: 'auto', reasoning: undefined, thinkingFormat: undefined,
+    supportsReasoningEffort: undefined, maxOutputTokens: 16384 });
+  f.reply((body, count) => {
+    const limit = body.max_tokens ?? body.max_completion_tokens;
+    if (count === 1 || limit < 4096) return { respond: reasoningLength };
+    return { text: 'Finished within the configured output limit.' };
+  });
+  const result = await f.handle.submit('Give a concise answer.').completion;
+  assert.equal(resultState(result), 'completed', result.reason);
+  assert.deepEqual(f.requests.map(body => body.max_tokens ?? body.max_completion_tokens), [16384, 16384]);
+  assert.ok(f.requests.every(body => body.reasoning_effort === undefined && body.thinking === undefined));
+});
+
+test('switching stop reasons cannot start a second reasoning-only recovery', async () => {
+  for (const [first, second] of [['length', 'stop'], ['stop', 'length']]) {
+    const f = fixture([{stop:first}, {stop:second}]);
+    const result = await continuation.complete(f.session, f.acc, 'Complete the request', {});
+    assert.equal(result.continuations, 1);
+    assert.equal(result.incomplete, true);
+    assert.equal(f.calls.length, 2);
+  }
+});
+
+test('a mandatory thinking model keeps its valid low level and a smaller configured ceiling', { timeout: 30000 }, async t => {
+  const f = await nativeFixture(t, { maxOutputTokens: 1024, thinkingFormat: 'zai',
+    thinkingLevelMap: { off: null, minimal: null, low: 'low' } });
+  f.reply((_body, count) => count === 1 ? { respond: reasoningLength } : { text: 'A concise answer.' });
+  assert.equal(resultState(await f.handle.submit('Answer in a sentence.').completion), 'completed');
+  assert.equal(f.requests.length, 2);
+  for (const row of f.requests) {
+    assert.equal(row.thinking.type, 'enabled');
+    assert.equal(row.max_tokens ?? row.max_completion_tokens, 1024);
+  }
+  assert.equal(f.requests[1].reasoning_effort, 'low');
+  assert.equal(f.handle.snapshot().thinking.level, 'medium');
+});
+
+test('a GLM drawing follow-up retains the configured budget when it must keep thinking', { timeout: 30000 }, async t => {
+  const f = await nativeFixture(t, { id: 'glm-5.3', thinkingFormat: 'zai', maxOutputTokens: 8192 });
+  const drawing = name => ({ tool: 'write', args: { path: name,
+    content: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/></svg>' } });
+  f.reply((_body, count) => count === 1 ? drawing('小猫.svg') : { text: '[小猫.svg](小猫.svg)' });
+  assert.equal(resultState(await f.handle.submit('画一只小猫').completion), 'completed');
+  const prior = fs.readFileSync(path.join(f.cwd, '小猫.svg'));
+  f.reply((body, count) => {
+    if (count === 3 || (body.max_tokens ?? body.max_completion_tokens) < 4096) return { respond: reasoningLength };
+    return count === 4 ? drawing('小狗.svg') : { text: '[小狗.svg](小狗.svg)' };
+  });
+  const next = await f.handle.submit('画一只小狗').completion;
+  assert.equal(resultState(next), 'completed', next.reason);
+  assert.equal(f.requests.length, 5);
+  const recovery = f.requests[3];
+  assert.equal(recovery.max_tokens ?? recovery.max_completion_tokens, 8192);
+  assert.equal(recovery.thinking.type, 'enabled');
+  assert.equal(recovery.reasoning_effort, 'low');
+  assert.deepEqual(fs.readFileSync(path.join(f.cwd, '小猫.svg')), prior);
+  assert.ok(fs.existsSync(path.join(f.cwd, '小狗.svg')));
+});
+
+test('a GLM follow-up continues after a new tool result without repeating the tool or increasing its budget', { timeout: 30000 }, async t => {
+  const f = await nativeFixture(t, { id: 'glm-5.3', thinkingFormat: 'zai', maxOutputTokens: 8192 });
+  f.reply((body, count) => {
+    if (count === 1 || count === 3) return { respond: reasoningLength };
+    if (count === 2) return { tool: 'web_search', args: { query: 'use this result once' } };
+    return { text: 'The requested summary is complete.' };
+  });
+  const result = await f.handle.submit('Research the example and summarize the result.').completion;
+  assert.equal(resultState(result), 'completed', result.reason);
+  assert.equal(f.requests.length, 4);
+  assert.deepEqual(f.requests.slice(1).map(body => [body.reasoning_effort, body.max_tokens ?? body.max_completion_tokens]),
+    [['low', 8192], ['low', 8192], ['low', 8192]]);
+  const final = f.requests.at(-1).messages;
+  assert.equal(final.filter(message => message.role === 'tool').length, 1);
+  assert.doesNotMatch(JSON.stringify(final), /Preserved reasoning checkpoint/);
+  assert.equal(fs.readFileSync(f.executed, 'utf8'), 'use this result once\n');
+  assert.equal(resultState(await f.handle.submit('Next ordinary turn.').completion), 'completed');
+  assert.equal(f.requests.at(-1).reasoning_effort, f.requests[0].reasoning_effort);
+});
+
+for (const changed of [false, true]) {
+  test('GLM recovery after rereading the same file requires a changed result: ' + changed, { timeout: 30000 }, async t => {
+    const f = await nativeFixture(t, { id: 'glm-5.3', thinkingFormat: 'zai', maxOutputTokens: 8192 });
+    const filename = path.join(f.cwd, 'source.md');
+    fs.writeFileSync(filename, 'First verified source.');
+    f.reply((_body, count) => {
+      if (count === 1 || count === 3) {
+        if (changed && count === 3) fs.writeFileSync(filename, 'Updated verified source.');
+        return { tool: 'read', args: { path: 'source.md' } };
+      }
+      if (count === 2 || count === 4) return { respond: reasoningLength };
+      return { text: 'Finished using the updated source.' };
+    });
+    const result = await f.handle.submit('Read source.md and summarize it.').completion;
+    assert.equal(f.requests.length, changed ? 5 : 4);
+    const reads = f.handle.snapshot().tools.filter(tool => tool.name === 'read');
+    assert.equal(reads.length, 2);
+    assert.notEqual(reads[0].id, reads[1].id);
+    if (changed) assert.equal(resultState(result), 'completed');
+    else {
+      assert.equal(result.failureKind, 'output-incomplete');
+      assert.equal(f.handle.snapshot().completion.incompleteReason, 'reasoning-limit');
+    }
+  });
+}
+
+test('Pi scopes the literal starter to the plan and restores its clarification chain across reopen', { timeout: 30000 }, async t => {
+  const f = await nativeFixture(t);
+  const sample = '<style>main{display:grid;';
+  for (const [text, reply, expected] of [
+    ['你好', '你好！', false],
+    ['做一个室内设计的平面图', '你希望哪种户型？\nA. 两室\nB. 三室', true],
+    ['A', '请选择装修风格。\nA. 简约\nB. 复古', true],
+    ['随便吧', '好的。', true],
+    ['解释一下什么是网格', '网格可以用于布局。', false],
+  ]) {
+    if (text === '随便吧') { f.handle.close(); await f.open(); }
+    f.reply(() => ({ text: reply }));
+    assert.equal(resultState(await f.handle.submit(text).completion), 'completed');
+    const wire = f.requests.at(-1).messages;
+    assert.equal(wire.filter(m => m.role === 'system').some(m => JSON.stringify(m.content).includes(sample)), expected, text);
+    assert.doesNotMatch(JSON.stringify(wire.at(-1).content), /grid-template-columns/);
+  }
 });

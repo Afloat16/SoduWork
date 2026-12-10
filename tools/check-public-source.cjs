@@ -26,6 +26,9 @@ function check(root = ROOT) {
     if (profile.excludedPrefixes.some(prefix => name.startsWith(prefix)) || profile.excludedFiles.includes(name)) {
       errors.push('Excluded first-release material: ' + name);
     }
+    if (name.startsWith('mobile/') && /(?:^|\/)(?:xcuserdata\/|(?:key|local)\.properties$)|\.(?:jks|keystore|p8|p12|pfx|mobileprovision|provisionprofile|pem|cer)$/i.test(name)) {
+      errors.push('Mobile signing or local configuration: ' + name);
+    }
     if (name.startsWith('skills/') && name.split('/').length > 2 && !profile.skills.includes(name.split('/')[1])) {
       errors.push('Unreviewed bundled Skill: ' + name);
     }

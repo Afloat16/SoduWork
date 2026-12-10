@@ -2,8 +2,9 @@
 
 const JOURNAL_SNAPSHOT_TIMEOUT_MS = 10 * 1000;
 const toolProgress = require('./tool-progress');
+const deliveryWorkspaces = require('../conversation/delivery-workspace.cjs');
 
-function snapshotWithTimeout(fileChangeJournal, cwd, timeoutMs) {
+function snapshotWithTimeout(fileChangeJournal, cwd, timeoutMs, options) {
   const configured = Number(timeoutMs);
   const limit = Number.isFinite(configured) && configured > 0
     ? configured : JOURNAL_SNAPSHOT_TIMEOUT_MS;
@@ -18,7 +19,7 @@ function snapshotWithTimeout(fileChangeJournal, cwd, timeoutMs) {
     }, limit);
   });
   const snapshot = Promise.resolve().then(() =>
-    fileChangeJournal.snapshot(cwd, { signal: controller.signal }));
+    fileChangeJournal.snapshot(cwd, { ...options, signal: controller.signal }));
   return Promise.race([snapshot, timeout]).finally(() => {
     if (timer) clearTimeout(timer);
   });
@@ -26,6 +27,8 @@ function snapshotWithTimeout(fileChangeJournal, cwd, timeoutMs) {
 
 // State remains owned by the session; accessors keep async transitions live.
 function create(ctx) {
+  const pendingMedia = new Set();
+  const journalOptions = { scratchWorkRoot: ctx.opts?.scratchWorkRoot, workspaceBinding: ctx.opts?.workspaceBinding };
   const stampUsage = require('./usage-attribution').create(() => ctx.prep);
   const {
     SCOPE_ENTRY_TYPE, fileChangeJournal, goalLoop, goalQuality, goalToolStages,
@@ -137,7 +140,7 @@ function _execution() {
 
 function _thinkingView() { return thinkingCapabilities.view(ctx.piSession); }
 
-function _snapshot(options) {
+function _snapshot(options, archiveSnapshot) {
     // taskBinding is updated whenever a binding is appended. Re-scanning the
     // complete JSONL entry list for every streamed token made long sessions
     // increasingly expensive and could block the Electron main process.
@@ -146,8 +149,8 @@ function _snapshot(options) {
     const controlled = active && active.options.controlled && (active.options.pluginDebug ? ctx.handle.pluginDebug : ctx.taskExecutions.get(active.options.taskId));
     const controlledView = !active?.options.pluginDebug &&
       require('./controlled-execution-snapshot.cjs').project(controlled, active?.id);
-    const transcript = ctx.liveAccess.view(options && typeof ctx.acc.uiSnapshot === 'function'
-      ? ctx.acc.uiSnapshot(options) : ctx.acc.snapshot());
+    const transcript = ctx.liveAccess.view(archiveSnapshot || (options && typeof ctx.acc.uiSnapshot === 'function'
+      ? ctx.acc.uiSnapshot({ ...options, requirementTools: require('./requirement-tool-page.cjs').bound(binding) }) : ctx.acc.snapshot()));
     const queue = ctx.turnQueue.state();
     // A failed preflight has no SDK message to update the transcript status.
     // Project its queue receipt on every snapshot, including refresh/reopen,
@@ -162,6 +165,7 @@ function _snapshot(options) {
       modelSelection: ctx.modelSelection.view(),
       thinking: _thinkingView(),
       execution: { ..._execution(), ...(failedBeforeOutput ? { running: false } : {}),
+        ...(active?.preparingAt && !active.stopRequested ? { waitingForStart: true, startupWaitSince: active.preparingAt } : {}),
         ...controlledView?.execution,
         turnQueue: queue, taskExecutions: Array.from(ctx.taskExecutions.values()),
         queueImmediate: ctx.immediate.view(),
@@ -170,7 +174,8 @@ function _snapshot(options) {
       taskBindings: binding.taskBindings, activeTaskId: binding.activeTaskId,
       activePlugins: ctx.activePluginIds.slice(),
       collaboration: Boolean(binding.taskIds.length), ...(ctx.access ? ctx.access.snapshot() : {}),
-      fileChanges: ctx.handle.fileChanges || null,
+      fileChanges: (ctx.opts?.deliveryWorkspace ? ctx.handle.deliveryFileChanges : ctx.handle.fileChanges) || null,
+      ...(ctx.handle.artifactCaptureWarning ? { artifactCaptureWarning: ctx.handle.artifactCaptureWarning } : {}),
       adapterId: 'pi', displayName: 'Pi', nextAccessPolicy: ctx.accessChanges.pending(),
       accessControl: { ...require('../agent-runtime/runtime-catalog').runtime('pi').accessControl,
         supported: typeof ctx.piSession.agent?.beforeToolCall === 'function',
@@ -189,6 +194,12 @@ const onPiEvent = (ev) => {
     // Stamp the SDK-owned message before provenance projection creates a copy.
     // The SDK persists the original object after notifying its subscribers.
     stampUsage(ev);
+    const message = ev?.message;
+    if (ev?.type === 'message_end' && message?.role === 'assistant' && message.stopReason === 'error' &&
+        !ctx.prep.model.localOnly && message.model === ctx.prep.model.id && message.provider === ctx.prep.provider &&
+        require('./model-errors').describe(message.errorMessage, false, message.usageLocalOnly).code === 'hub_proxy_ticket_invalid') {
+      require('./model-config').rejectTicket(ctx.identity, ctx.prep.model);
+    }
     const activeTurn = ctx.turnQueue.active();
     if (activeTurn && (ev.type === 'agent_start' || ev.type === 'message_end')) {
       const refusal = ev.afterToolResultId && require('./model-errors').describe(ev.message.errorMessage);
@@ -215,10 +226,11 @@ const onPiEvent = (ev) => {
         ' 次失败、返回空结果或重复相同操作与结果。已停止本轮以避免无效循环，已有进度和文件都已保留。');
       return;
     }
-    runControl.observeEvent(ctx.run, ev, toolGuard.executionPolicy);
+    const receipt = runControl.observeEvent(ctx.run, ev, toolGuard.executionPolicy);
     let touched;
     try {
       touched = ctx.acc.push(ev);
+      if (receipt && touched?.tool) toolProgress.receipts.set(touched.tool, receipt);
     } catch (e) { return; }
     if (touched && touched.kind === 'protocol-leak') {
       _stopProtocolIssue(touched.issue);
@@ -236,7 +248,10 @@ const onPiEvent = (ev) => {
       const mediaKey = String(artifact.attachmentId || artifact.url || '');
       if (mediaKey && !ctx.materializedMedia.has(mediaKey)) {
         ctx.materializedMedia.add(mediaKey);
-        mediaArtifacts.materialize(artifact, ctx.identity, ctx.effectiveCwd)
+        const workspace = ctx.opts?.deliveryWorkspace;
+        const pending = Promise.resolve().then(() => mediaArtifacts.materialize(artifact, ctx.identity,
+          deliveryWorkspaces.root(ctx.effectiveCwd, workspace), undefined, undefined,
+          deliveryWorkspaces.fileGuard(ctx.effectiveCwd, workspace)))
           .then((file) => {
             if (!ctx.closed) ctx._emit({ kind: 'settled', mediaArtifact: file });
           })
@@ -246,7 +261,8 @@ const onPiEvent = (ev) => {
               kind: 'media-artifact-error',
               reason: String((error && error.message) || error).slice(0, 300),
             });
-          });
+          }).finally(() => pendingMedia.delete(pending));
+        pendingMedia.add(pending);
       }
     }
     // The SDK emits start before invoking the tool. Admission above permits
@@ -255,27 +271,30 @@ const onPiEvent = (ev) => {
 
 async function beginTurnJournal(turn) {
     ctx.completedOutputJournal = null;
+    ctx.handle.artifactCaptureWarning = '';
     const turnId = String(turn?.submissionId || '') ||
       `${ctx.ref}:${++ctx.turnJournalSeq}:${Date.now()}`;
     const startedAt = ctx.run.startedAt;
     const cwd = ctx.effectiveCwd;
-    try {
-      ctx.activeTurnJournal = {
-        turnId, startedAt, cwd,
-        before: await snapshotWithTimeout(fileChangeJournal, cwd, ctx.journalSnapshotTimeoutMs),
-      };
-    } catch (_) {
-      // Capture is supplementary; never block a model turn on a file scan.
-      ctx.activeTurnJournal = { turnId, startedAt, cwd, before: null };
-    }
+    const workspace = ctx.opts?.deliveryWorkspace;
+    if (workspace) ctx.handle.deliveryFileChanges = null;
+    const snapshot = (dir, options) => snapshotWithTimeout(fileChangeJournal, dir, ctx.journalSnapshotTimeoutMs, options);
+    const [before, draftBefore] = await Promise.all([
+      snapshot(cwd, journalOptions).catch(() => null),
+      deliveryWorkspaces.deliverySnapshot(cwd, workspace, snapshot),
+    ]);
+    ctx.activeTurnJournal = { turnId, startedAt, cwd, before, draftBefore };
   }
 
-async function finishTurnJournal(result) {
+async function finishTurnJournal(result, verifyDelivery) {
     const journal = ctx.activeTurnJournal;
     ctx.activeTurnJournal = null;
     if (!journal) return;
+    if (pendingMedia.size && require('./task-turn').resultState(result) === 'completed') {
+      await Promise.allSettled([...pendingMedia]);
+    }
     try {
-      const after = await snapshotWithTimeout(fileChangeJournal, journal.cwd, ctx.journalSnapshotTimeoutMs);
+      const after = await snapshotWithTimeout(fileChangeJournal, journal.cwd, ctx.journalSnapshotTimeoutMs, journalOptions);
       ctx.handle.fileChanges = journal.before
         ? fileChangeJournal.compare(journal.before, after, { turnId: journal.turnId })
         : {
@@ -296,12 +315,32 @@ async function finishTurnJournal(result) {
         stats: { created: 0, modified: 0, deleted: 0, total: 0 },
       };
     }
-    const changes = ctx.handle.fileChanges;
+    let changes = ctx.handle.fileChanges;
+    if (ctx.opts?.deliveryWorkspace) {
+      const after = await deliveryWorkspaces.deliverySnapshot(journal.cwd, ctx.opts.deliveryWorkspace,
+        (dir, options) => snapshotWithTimeout(fileChangeJournal, dir, ctx.journalSnapshotTimeoutMs, options));
+      changes = deliveryWorkspaces.changes(journal.draftBefore, after, journal.turnId);
+      ctx.handle.deliveryFileChanges = changes;
+    }
+    ctx.completedOutputJournal = { startedAt: journal.startedAt, changes };
+    const completed = require('./task-turn').resultState(result) === 'completed' &&
+      (!verifyDelivery || await verifyDelivery());
+    if (completed) {
+      // Carry the Pi run boundary with the journal sent to the history writer.
+      // The renderer snapshot describes the session, not this completed turn.
+      const captureJournal = changes && { ...changes, startedAt: journal.startedAt };
+      await deliveryWorkspaces.freezeTurn(ctx.handle, captureJournal, ctx.acc.state.messages,
+        reason => {
+          ctx.handle.artifactCaptureWarning = reason;
+          ctx._emit({ kind: 'artifact-capture-error', reason });
+        });
+    }
     const manifestRevision = require('./task-turn').resultState(result) === 'completed'
       ? require('../conversation/delivery-contract').readTurnManifest(journal.cwd, journal.startedAt, changes)?.revision
       : undefined;
     ctx.completedOutputJournal = { startedAt: journal.startedAt, changes, manifestRevision };
     ctx._emit({ kind: 'file-changes', turnId: journal.turnId });
+    return completed;
   }
   return { _persistScope, _beginGoalTurn, _beginAudit, _beginFinalAnswer, _endGoalTurn, _checkpoint, _setHarness, _captureDirectDelivery, _runContext, _execution, _thinkingView, _snapshot, _stopForLimit, _stopProtocolIssue, beginTurnJournal, finishTurnJournal, onPiEvent };
 }

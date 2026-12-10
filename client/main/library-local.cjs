@@ -19,9 +19,10 @@ function install(deps) {
     trusted(event); const owner = ownerOf();
     return { owner: storage.OWNER.test(owner) ? owner : '', workRoot: workRootOf(payload) };
   });
-  deps.ipcMain.handle('library-local-call', async (event, action, payload = {}) => {
+  async function call(event, action, payload, checkTracking, reportSaving) {
     const owner = String(payload.owner || '');
     const guard = () => {
+      checkTracking?.();
       trusted(event);
       if (!storage.OWNER.test(owner) || ownerOf() !== owner) throw storage.error('STALE_TASK_SCOPE', '当前账号已变化或尚未登录，请重新打开资料库');
     };
@@ -41,6 +42,7 @@ function install(deps) {
       }
       const selected = await deps.dialog.showSaveDialog(win, { title: '导出本机资料', defaultPath: path.join(deps.app.getPath('downloads'), row.filename), properties: ['showOverwriteConfirmation'] });
       guard(); if (selected.canceled || !selected.filePath) return { ok: false, cancelled: true };
+      reportSaving?.();
       const destination = path.resolve(selected.filePath);
       if (destination === target) return { ok: true, path: target };
       // Only a native dialog can choose an export path. The renderer cannot
@@ -57,6 +59,7 @@ function install(deps) {
         }
         try { const stat = await fs.lstat(destination); guard(); if (stat.isSymbolicLink() || !stat.isFile()) throw storage.error('LOCAL_LIBRARY_UNSAFE_PATH', '导出目标不是普通文件'); }
         catch (e) { if (e.code !== 'ENOENT') throw e; }
+        guard();
       };
       await checkDestination(); await store.checkedFile(target); guard();
       const temporary = destination + '.' + crypto.randomUUID() + '.tmp';
@@ -72,9 +75,15 @@ function install(deps) {
       guard();
       // Electron drops custom Error properties on rejected IPC calls. Preserve
       // this expected failure as structured data, without exposing a disk path.
-      if (failure.code === 'LOCAL_LIBRARY_FILE_MISSING') return { ok: false, code: failure.code, message: failure.message };
+      if (!checkTracking && failure.code === 'LOCAL_LIBRARY_FILE_MISSING') return { ok: false, code: failure.code, message: failure.message };
       throw failure;
     });
+  }
+  deps.ipcMain.handle('library-local-call', (event, action, payload = {}) => {
+    if (action === 'exportFile' && payload?.requestId !== undefined && deps.trackDownload) {
+      return deps.trackDownload(event, payload, (guard, progress) => call(event, action, payload, guard, progress));
+    }
+    return call(event, action, payload);
   });
 }
 module.exports = { install };

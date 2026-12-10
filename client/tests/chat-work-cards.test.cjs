@@ -6,7 +6,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { File } = require('node:buffer');
 
-function boot(shared = new Map()) {
+function boot(shared = new Map(), schedule = setTimeout) {
   let account = 'alice', serial = 0, captured = null;
   const calls = { reserve: 0, opened: [], saved: [], errors: [], selections: [] };
   const selectionKey = id => account + id + ':selection';
@@ -37,7 +37,7 @@ function boot(shared = new Map()) {
   const ctx = {_sessionId: '', _ref: '', _draftKey: 'new', _sessionOptions: {}, _viewEpoch: 0, _snap: null,
     _api: () => api, _mount: () => null, refreshHistory() {}, _render() {},
     async _openWorkAction(command, options) { calls.opened.push({command, options}); return true; }};
-  const g = {console, setTimeout, clearTimeout, File, Uint8Array, crypto: require('node:crypto').webcrypto,
+  const g = {console, setTimeout: schedule, clearTimeout, File, Uint8Array, crypto: require('node:crypto').webcrypto,
     btoa: value => Buffer.from(value, 'binary').toString('base64'), atob: value => Buffer.from(value, 'base64').toString('binary'),
     SoduWorkAPI: {taskStorageKey: () => account,
       getTask: async id => ({id, title:'已保存需求', status:'todo', triageStage:'ready'})}, petSay: value => calls.errors.push(value),
@@ -71,7 +71,10 @@ test('conversation automation stays in the transcript after closing and restorin
 });
 
 test('stalled card recovery terminates and late replies cannot replace a newer conversation', async () => {
-  const h = boot(); h.ctx.OPEN_TIMEOUT_MS = 20;
+  const h = boot(new Map(), (callback, ms) => {
+    assert.equal(ms, 30000);
+    return setTimeout(callback, 5);
+  });
   let release;
   const read = h.api.workCards;
   h.api.workCards = id => id === 'stalled' ? new Promise(resolve => { release = resolve; }) : read(id);
@@ -87,7 +90,10 @@ test('stalled card recovery terminates and late replies cannot replace a newer c
 });
 
 test('switching away from pending recovery stays independent of the earlier request', async () => {
-  const h = boot(); h.ctx.OPEN_TIMEOUT_MS = 20;
+  const h = boot(new Map(), (callback, ms) => {
+    assert.equal(ms, 30000);
+    return setTimeout(callback, 5);
+  });
   const read = h.api.workCards;
   h.api.workCards = id => id === 'stalled' ? new Promise(() => {}) : read(id);
   const pending = h.cards.restore('stalled');
@@ -187,6 +193,51 @@ test('多张需求卡使用原生消息索引，历史分页加载后回到各�
   h.ctx._snap={messages:[...messages,{role:'assistant'}],history:{messageIndices:[100,103,110,111]}};
   assert.deepEqual(JSON.parse(JSON.stringify(h.cards.timeline(h.ctx._snap.messages))),
     [{id:first.cardId,index:2},{id:second.cardId,index:3},{id:third.cardId,index:3}]);
+});
+
+test('mounted earlier pages use their own absolute indices and retain interactive creation receipts', async () => {
+  const h = boot();
+  h.ctx._sessionId = 'paged'; h.ctx._ref = 'native-ref';
+  const page = {messages:[{role:'user'},{role:'assistant'}], history:{messageIndices:[12,13]}};
+  h.ctx._snap = {messages:page.messages.slice(0,1), history:{messageIndices:[12]}};
+  const requirement = await h.cards.prepare(command);
+  requirement.onCardState({phase:'succeeded',receipt:{id:'created',title:'已创建的需求'}});
+  requirement.onCardClose();
+  const automation = await h.cards.prepare({id:'work.automation.create',text:'每天提醒'});
+  automation.onCardState({phase:'succeeded',receipt:{id:'scheduled',title:'已设置的提醒'}});
+  automation.onCardClose();
+  await h.cards.flush();
+  const reopened = boot(h.shared);
+  reopened.ctx._ref = 'native-ref'; reopened.ctx._snap = {messages:[{role:'user'}],history:{messageIndices:[240]}};
+  reopened.ctx._mount = () => ({querySelector:selector => selector === '#nchatList' ? {children:[]} : null});
+  await reopened.cards.restore('paged');
+  const ids = [requirement.cardId, automation.cardId];
+  assert.deepEqual([...reopened.cards.timeline(reopened.ctx._snap.messages)], []);
+  assert.deepEqual(JSON.parse(JSON.stringify(reopened.cards.timeline(page.messages, 0, page))),
+    ids.map(id => ({id,index:1})));
+
+  const element = () => ({
+    isConnected:true, dataset:{}, children:[],
+    append(...nodes) { this.children.push(...nodes); },
+    appendChild(node) { this.append(node); },
+    replaceChildren() { this.children.length = 0; },
+    querySelector(selector) { return this.children.find(node => selector === '.nchat-work-record' && node.className.includes('nchat-work-record')); },
+  });
+  reopened.g.document.createElement = element;
+  const slots = ids.map(id => { const node = element(); node.dataset.workCardSlot = id; return node; });
+  const container = {querySelectorAll:() => slots};
+  reopened.cards.paintPage(container);
+  const firstPaint = slots.map(slot => slot.children[0]);
+  reopened.cards.paintPage(container);
+  for (const [index, slot] of slots.entries()) {
+    assert.equal(slot.children.length, 1);
+    assert.equal(slot.children[0], firstPaint[index], 'the original DOM node is retained');
+    slot.children[0].children.at(-1).onclick();
+  }
+  assert.deepEqual(reopened.calls.opened.map(call => call.command.id), ['work.requirement.create','work.automation.create']);
+  slots[1].isConnected = false;
+  firstPaint[1].children.at(-1).onclick();
+  assert.equal(reopened.calls.opened.length, 2, 'an evicted page can no longer activate a card');
 });
 
 test('已启动会话先恢复消息再激活卡片，读取卡片不会提前重建表单', async () => {

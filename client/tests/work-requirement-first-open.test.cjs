@@ -73,11 +73,16 @@ test('real Pi first requirement opens the same work archive, persists its bindin
     let raw = ''; req.on('data', bytes => { raw += bytes; });
     req.on('end', () => {
       const body = JSON.parse(raw); requests.push(body);
+      const last = body.messages.at(-1);
+      const readRound = last.role === 'user' && JSON.stringify(last.content).match(/read permission fixture round (\d+)/);
+      const delta = readRound ? { role: 'assistant', tool_calls: [{ index: 0, id: 'read_' + readRound[1],
+        type: 'function', function: { name: 'read', arguments: JSON.stringify({path: 'permission-snapshot.txt'}) } }] }
+        : { role: 'assistant', content: 'Fixture requirement complete.' };
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       res.write('data: ' + JSON.stringify({ id: 'isolated-model', object: 'chat.completion.chunk', model: body.model,
-        choices: [{ index: 0, delta: { role: 'assistant', content: 'Fixture requirement complete.' }, finish_reason: null }] }) + '\n\n');
+        choices: [{ index: 0, delta, finish_reason: null }] }) + '\n\n');
       res.end('data: ' + JSON.stringify({ id: 'isolated-model', object: 'chat.completion.chunk',
-        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+        choices: [{ index: 0, delta: {}, finish_reason: readRound ? 'tool_calls' : 'stop' }],
         usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 } }) + '\n\ndata: [DONE]\n\n');
     });
   });
@@ -168,9 +173,14 @@ test('real Pi first requirement opens the same work archive, persists its bindin
     'Fixture requirement complete.');
   await handle.close();
   const { modelName: _selection, ...resumeOptions } = options;
+  const renamed = path.join(root, 'renamed-workspace');
+  fs.renameSync(cwd, renamed);
+  fs.mkdirSync(cwd); // A different directory took the old project's name.
   const resumed = await current.open(resumeOptions);
   assert.equal(resumed.ok, true, resumed.reason);
   assert.equal(resumed.sessionId, created.sessionId);
+  assert.equal(current.calls.at(-1).cwd, fs.realpathSync.native(renamed));
+  assert.equal(bridge.get(resumed.ref).snapshot().accessPolicy.workspaceRoot, fs.realpathSync.native(renamed));
   assert.deepEqual(resumed.taskIds, ['first-requirement']);
   assert.equal(resumed.snapshot.modelSelection.name, 'selected-model');
   assert.equal(current.calls.at(-1).requireTaskBinding, true, 'initialized archives retain the binding guard');
@@ -193,7 +203,7 @@ test('real Pi first requirement opens the same work archive, persists its bindin
   assert.equal(prepareOptions.at(-1).options.ignoreAgentPreference, true,
     'historical fallback bypasses only the stale Agent preference');
   assert.equal(sdk.SessionManager.open(stale.getSessionFile()).getEntries().findLast(row =>
-    row.customType === 'soduwork.model.selection').data.name, '');
+    row.customType === 'soduwork.model.selection').data.name, 'fixture-default');
   await recovered.session.close();
 
   // Older archives may have no model-selection entry at all. The Hub can still
@@ -213,6 +223,13 @@ test('real Pi first requirement opens the same work archive, persists its bindin
   assert.equal(prepareOptions.at(-1).options.ignoreAgentPreference, true,
     'the empty historical fallback must bypass the stale Agent preference');
   await noSelectionOpened.session.close();
+
+  const legacy = sdk.SessionManager.create(cwd, path.join(agentDir, 'sessions', 'legacy-model'));
+  legacy.appendMessage(noSelection.getEntries().find(row => row.type === 'message').message);
+  const fromTranscript = await bridge.open({ app, identity: owner, cwd, resumePath: legacy.getSessionFile() });
+  assert.equal(fromTranscript.ok, true, fromTranscript.reason);
+  assert.equal(fromTranscript.session.snapshot().modelSelection.name, 'legacy-model');
+  await fromTranscript.session.close();
 
   const rejectedModel = await bridge.open({ app, identity: owner, cwd, modelName: 'stale-model' });
   assert.equal(rejectedModel.ok, false);
@@ -263,4 +280,41 @@ test('real Pi first requirement opens the same work archive, persists its bindin
   assert.match(incompatible.reason, /这条会话不是该需求的协作会话/);
   assert.deepEqual(fs.readFileSync(ordinary.getSessionFile()), ordinaryBefore);
   assert.equal(requests.length, 1, 'rejected unrelated history must never call the model');
+  await t.test('device defaults are read once, ten actual Pi tool turns and reopening keep the original policy', async sub => {
+    const pref = path.join(root, 'access-preferences.json');
+    fs.writeFileSync(pref, JSON.stringify({schema: 2, mode: 'standard', revision: 1}));
+    fs.writeFileSync(path.join(cwd, 'permission-snapshot.txt'), 'Original permission read verified.');
+    let reads = 0;
+    const readFile = fs.readFileSync;
+    sub.mock.method(fs, 'readFileSync', function(file, ...args) {
+      if (file === pref) reads++;
+      return readFile.call(this, file, ...args);
+    });
+    const create = () => current.open({cwd, sessionTitle:'Permission snapshot', modelName:'selected-model'});
+    const a = await create();
+    assert.equal(a.ok, true, a.reason); assert.equal(reads, 1);
+    const active = bridge.get(a.ref);
+    const original = active.snapshot().accessPolicy;
+    assert.equal(original.mode, 'standard');
+    fs.writeFileSync(pref, JSON.stringify({schema: 2, mode:'readonly', revision: 2}));
+    const before = requests.length;
+    for (let i = 0; i < 10; i++) {
+      const turn = active.submit('read permission fixture round ' + i, [], {});
+      assert.equal((await turn.completion).ok, true);
+      assert.equal(active.snapshot().pendingPermissions.length, 0);
+    }
+    const toolResponses = requests.slice(before).filter(body => body.messages.at(-1)?.role === 'tool' &&
+      JSON.stringify(body.messages.at(-1)).includes('Original permission read verified.'));
+    assert.equal(toolResponses.length, 10);
+    assert.equal(reads, 1, 'ordinary tool turns never re-read device preferences');
+    const archive = active.resumeLocation(); await active.close();
+    const reopened = await bridge.open({app, identity: owner, cwd, resumePath:archive});
+    assert.equal(reopened.ok, true, reopened.reason); assert.equal(reopened.session.sessionId, a.sessionId);
+    assert.deepEqual(reopened.session.snapshot().accessPolicy, original);
+    assert.equal(reads, 1); await reopened.session.close();
+    const b = await create();
+    assert.equal(b.ok, true, b.reason); assert.equal(bridge.get(b.ref).snapshot().accessPolicy.mode, 'readonly');
+    assert.equal(reads, 2); await bridge.get(b.ref).close();
+  });
+
 });

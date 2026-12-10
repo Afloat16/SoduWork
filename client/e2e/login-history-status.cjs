@@ -13,6 +13,7 @@ if (typeof electron === 'string') {
 } else {
   const { app, BrowserWindow, ipcMain, protocol, net } = electron;
   const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
+  const { createHash } = require('node:crypto');
   const http = require('node:http'), assert = require('node:assert/strict');
   const { pathToFileURL } = require('node:url');
   const profile = require('./lib/isolated-profile.cjs').isolateProfile(app, 'login-history-status');
@@ -57,7 +58,8 @@ if (typeof electron === 'string') {
   }
   async function run() {
     await app.whenReady();
-    let signedIn = '', device = '', inferenceRequests = 0;
+    let signedIn = '', device = '';
+    const inferenceRequests = [];
     server = http.createServer((request, response) => {
       let raw = '';
       response.setHeader('Access-Control-Allow-Origin', '*');
@@ -76,7 +78,11 @@ if (typeof electron === 'string') {
         else if (route === '/api/v1/client-auth/logout') { signedIn = ''; response.end('{"ok":true,"activationRequired":true}'); }
         else if (route === '/api/v1/client-auth/me') response.end(JSON.stringify({ user: user() }));
         else if (route === '/api/v1/client-auth/policy') response.end('{"mailReady":false,"allowSelfRegistration":false}');
-        else { inferenceRequests++; response.writeHead(404); response.end('{"detail":"Unexpected synthetic Hub route"}'); }
+        else {
+          if (route === '/model' || route.startsWith('/model/')) inferenceRequests.push([request.method, route]);
+          response.writeHead(404);
+          response.end('{"detail":"Unexpected synthetic Hub route"}');
+        }
       });
     });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -126,10 +132,16 @@ if (typeof electron === 'string') {
     shared = require('../main/conversation/shared-history.cjs').create({ app, session: bridge, store, identityOf: identity });
     bridge.setReplicaHistory(shared);
     const archive = await engine.history(app, 50);
+    const bindings = path.join(profile.userData, 'session-memory-bindings');
+    fs.mkdirSync(bindings, { recursive: true });
     await shared.register(archive.chats.map(row => {
       const [, owner, failed] = definitions.find(([id]) => id === row.id);
+      const workOwner = createHash('sha256').update('soduwork-account\0' + owner).digest('hex').slice(0, 32);
+      const filename = createHash('sha256').update(row.id).digest('hex') + '.json';
+      fs.writeFileSync(path.join(bindings, filename), JSON.stringify({ owner: workOwner, hub, ids: [] }));
       return { ...row, adapterId: 'pi', state: failed || row.id === 'preflight-failure' ? 'failed' : 'completed',
-        status: failed || row.id === 'preflight-failure' ? 'unreachable' : 'idle', creator: { account: owner, hub } };
+        status: failed || row.id === 'preflight-failure' ? 'failed' : 'idle',
+        historyProtection: 'account', workOwner, creator: { account: owner, hub } };
     }));
     require('../main/pi-session/environment-ipc').install({ app, ipcMain, session: bridge,
       identityOf: async () => identity(), workDir: () => profile.root, _skillDirs: () => [], _conf: () => ({}) });
@@ -165,7 +177,7 @@ if (typeof electron === 'string') {
       '</head><body><button data-logout onclick="ClientAuth.logout()">Sign out</button><article id="openedConversation"></article>' +
       '<script>window.fixtureErrors=[];addEventListener("error",e=>fixtureErrors.push(e.error?.stack||e.message));addEventListener("unhandledrejection",e=>fixtureErrors.push(String(e.reason)));</script>' +
       scripts.map(file => '<script src="' + file + '"></script>').join('') +
-      '<script>WorkspaceHost={async open(view,payload){const reply=await soduWorkAPI.conversationSession.open({chatId:payload.chatId});window.openedReply=reply;' +
+      '<script>WorkspaceHost={async open(view,payload){const reply=await soduWorkAPI.conversationSession.open({chatId:payload.chatId,historyIntent:"view"});window.openedReply=reply;' +
       'if(reply.ok){openedConversation.textContent=reply.snapshot.messages.map(m=>m.text||"").join("\\n");WorkspaceShell.setActive("create");WorkspaceShell.setActiveChat(reply.sessionId);await WorkspaceShell.refreshConversationHistory();}return reply.ok;}};WorkspaceShell.mount();</script></body></html>');
     win = new BrowserWindow({ show: false, width: 1280, height: 900,
       webPreferences: { preload: path.join(client, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false } });
@@ -199,14 +211,23 @@ if (typeof electron === 'string') {
     report.checks.push('Clicking opens the original archives without clearing the genuine failed state');
     await logout(); await login('beta'); await until('WorkspaceShell.searchChats().length===1', 'beta history');
     assert.deepEqual(await rows(), [['other-account', 'completed']]);
-    const denied = await win.webContents.executeJavaScript('soduWorkAPI.conversationSession.open({chatId:"complete-one"})');
+    const denied = await win.webContents.executeJavaScript('soduWorkAPI.conversationSession.open({chatId:"complete-one",historyIntent:"view"})');
     assert.equal(denied.ok, false);
     report.checks.push('A different account cannot list or open alpha history');
     await logout(); await login('alpha'); await until('WorkspaceShell.searchChats().length===4', 'return alpha');
     assert.deepEqual(await rows(), expected);
-    assert.deepEqual(definitions.map(([id]) => fs.readFileSync(path.join(folder, id + '.jsonl'), 'utf8')),
-      archiveBytes, 'viewing history must not append or execute a model turn');
-    assert.equal(inferenceRequests, 0); assert.deepEqual(await win.webContents.executeJavaScript('fixtureErrors'), []);
+    for (const [index, [id]] of definitions.entries()) {
+      const saved = archiveBytes[index];
+      const current = fs.readFileSync(path.join(folder, id + '.jsonl'), 'utf8');
+      assert.ok(current.startsWith(saved), 'Reopening must preserve the original archive records');
+      const appended = current.slice(saved.length).trim();
+      for (const line of appended ? appended.split('\n') : []) {
+        const entry = JSON.parse(line);
+        assert.ok(entry.type === 'thinking_level_change' ||
+          entry.type === 'custom' && entry.customType === 'soduwork.model.selection', 'Only Pi settings metadata may be appended');
+      }
+    }
+    assert.deepEqual(inferenceRequests, []); assert.deepEqual(await win.webContents.executeJavaScript('fixtureErrors'), []);
     report.checks.push('A/B/A retains original records without inference or transcript changes');
     report.ok = true;
   }

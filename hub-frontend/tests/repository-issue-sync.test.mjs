@@ -221,7 +221,7 @@ async function catalogHost(t, manage, methods, navTo = () => {}) {
   return page
 }
 
-test('catalog setup only counts enabled code sources and links back when none are available', async (t) => {
+test('catalog setup guides administrators from enabling a source through its first sync', async (t) => {
   setLocale('zh-CN')
   const destinations = []
   const sources = [{ id: 'off', type: 'gitlab', enabled: false }, { id: 'ticket', type: 'ticket' }]
@@ -230,10 +230,21 @@ test('catalog setup only counts enabled code sources and links back when none ar
   const back = empty.nodes(node => node.props.title === '没有已启用的代码源')[0].props.text
   back.props.onClick()
   assert.deepEqual(destinations, ['integrations'])
-  sources.push({ id: 'new', type: 'github' }, { id: 'ready', type: 'gitlab', pullAccountSet: true })
+  sources.push({ id: 'new', type: 'github' })
   const setup = await catalogHost(t, true, methods)
-  assert.ok(setup.nodes(node => node.props.children === '1 个代码源尚未配置固定拉取账号。').length)
   assert.equal(setup.nodes(node => node.props.title === '没有已启用的代码源').length, 0)
+  const emptyHint = page => page.nodes(node => node.props.title === '目录里还没有仓库')[0].props.text
+  assert.equal(emptyHint(setup), '请先在上方代码源卡片保存拉取账号。')
+
+  sources.push({ id: 'ready', type: 'gitlab', pullAccountSet: true })
+  const ready = await catalogHost(t, true, methods)
+  assert.equal(emptyHint(ready), '点击已配置代码源上的「立即同步」。')
+
+  Object.assign(sources.at(-1), { repositorySyncAt: 1700000000000, repositorySyncOk: false })
+  assert.equal(emptyHint(await catalogHost(t, true, methods)), '请查看失败原因，处理后重试同步。')
+
+  sources.at(-1).repositorySyncOk = true
+  assert.equal(emptyHint(await catalogHost(t, true, methods)), '请确认拉取账号有权访问要同步的仓库。')
 })
 
 test('manual catalog sync prevents repeat submissions, refreshes failed health and supports retry', async (t) => {

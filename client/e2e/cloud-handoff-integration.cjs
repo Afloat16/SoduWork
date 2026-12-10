@@ -80,7 +80,8 @@ app.whenReady().then(async () => {
       files = await request('/tasks/' + taskId + '/attachments');
       return files.some(row => row.role === 'output' && row.filename === 'delivery.md');
     }, agent.id + ': Runner output automatically collected');
-    assert.equal(files.filter(row => row.role === 'handoff').length, 1);
+    assert.equal(files.filter(row => row.role === 'handoff').length, 0,
+      'The execution endpoint owns the handoff archive; it must not appear as a Hub task attachment');
     assert.ok(current.snapshot().messages.some(row => row.text === 'Keep the report title unchanged.'));
     const thought = 'Inspect restored workspace before delivering.';
     await until(() => current.snapshot().messages.some(row => row.blocks?.some(block =>

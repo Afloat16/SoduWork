@@ -10,7 +10,7 @@ on:
         default: all
         required: true
       version:
-        description: Unified version X.Y.Z from the protected release/X.Y.x maintenance branch
+        description: Release version X.Y.Z from the maintenance branch
         type: string
         required: true
 
@@ -29,7 +29,28 @@ env:
   PYTHONUTF8: '1'
 
 jobs:
+  version-check:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    outputs:
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: inputs.component == 'all'
+        with:
+          persist-credentials: false
+      - id: check
+        if: inputs.component == 'all'
+        run: python3 tools/github/release.py version-check
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   preflight:
+    needs: version-check
+    if: inputs.component != 'all' || needs.version-check.outputs.build == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     permissions:
@@ -87,7 +108,13 @@ jobs:
 
   quality:
     needs: preflight
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
     uses: ./.github/workflows/ci.yml
+    with:
+      reuse_source: true
 
   security:
     needs: preflight
@@ -179,6 +206,9 @@ jobs:
       - name: Build once and run native installation acceptance
         run: python tools/github/build.py ${{ matrix.shard }} --output release-out/${{ matrix.shard }}
         env:
+          SSLTRUS_ACCESS_KEY: ${{ matrix.shard == 'windows' && secrets.SSLTRUS_ACCESS_KEY || '' }}
+          SSLTRUS_ACCESS_SECRET: ${{ matrix.shard == 'windows' && secrets.SSLTRUS_ACCESS_SECRET || '' }}
+          SSLTRUS_CERT_CODE: ${{ matrix.shard == 'windows' && secrets.SSLTRUS_CERT_CODE || '' }}
           SODUWORK_MAC_SIGN_IDENTITY: ${{ startsWith(matrix.shard, 'macos-') && secrets.SODUWORK_MAC_SIGN_IDENTITY || '' }}
           SODUWORK_LINUX_SIGNING_KEY_B64: ${{ matrix.shard == 'linux' && secrets.SODUWORK_LINUX_SIGNING_KEY_B64 || '' }}
           SODUWORK_LINUX_SIGNING_PASSPHRASE: ${{ matrix.shard == 'linux' && secrets.SODUWORK_LINUX_SIGNING_PASSPHRASE || '' }}

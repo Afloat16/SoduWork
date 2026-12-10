@@ -59,3 +59,18 @@ test('Windows npm survives electron-builder root node_modules filtering', async 
   await copyFiles([new FileMatcher(path.join(temp, mapping.from), output, value => value, mapping.filter)]);
   assert.equal(fs.readFileSync(path.join(output, 'npm/bin/npm-cli.js'), 'utf8'), 'npm entry');
 });
+
+test('Node resource packaging excludes the build-only runtime stamp', async t => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-node-stamp-'));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const mapping = require('../package.json').build.extraResources.find(item => item.to === 'node');
+  const source = path.join(temp, mapping.from);
+  const output = path.join(temp, 'resources', mapping.to);
+  fs.mkdirSync(source, { recursive: true });
+  fs.writeFileSync(path.join(source, '.soduwork-node-runtime.json'), 'build provenance');
+  fs.writeFileSync(path.join(source, 'node.exe'), 'runtime fixture');
+  const { FileMatcher, copyFiles } = require('app-builder-lib/out/fileMatcher');
+  await copyFiles([new FileMatcher(source, output, value => value, mapping.filter)]);
+  assert.equal(fs.existsSync(path.join(output, '.soduwork-node-runtime.json')), false);
+  assert.equal(fs.readFileSync(path.join(output, 'node.exe'), 'utf8'), 'runtime fixture');
+});

@@ -138,7 +138,7 @@ async function fixture(t, status = 'idle') {
 test('control: completed native history survives signout and same-account cold reload without process loss', async t => {
   const f = await fixture(t); await f.capture();
   assert.deepEqual(await f.states(), [['first', 'completed'], ['second', 'completed']]);
-  f.signOut(); assert.deepEqual(await f.states(), []);
+  f.signOut(); assert.deepEqual(await f.states(), [['first', 'completed'], ['second', 'completed']]);
   f.signIn(); await f.reload();
   assert.deepEqual(await f.states(), [['first', 'completed'], ['second', 'completed']]);
 });
@@ -270,7 +270,7 @@ test('an observed replay cannot turn a retained genuine failure into a recoverab
   assert.equal(f.store.get(row.id).status, 'unreachable');
 });
 
-test('terminal outcome recovery requires the current readable account and matching provenance', async t => {
+test('terminal outcome recovery requires the owning account even when another account can read the ordinary chat', async t => {
   const f = await fixture(t), row = f.rows[0];
   await f.history.register([{ ...row, state: 'failed', status: 'failed',
     creator: { account: 'one', hub: f.actor.hub }, runtimeUnavailable: true,
@@ -279,7 +279,7 @@ test('terminal outcome recovery requires the current readable account and matchi
       state: 'completed', status: 'idle' } }]);
   f.setIdentity(tokens.identity('two'));
   await f.history.projectRows(f.rows);
-  assert.deepEqual(await f.states(), []);
+  assert.ok((await f.states()).some(([id,state])=>id===row.id&&state==='failed'));
   assert.equal(f.store.get(row.id).state, 'failed');
   f.setIdentity(f.actor);
   await f.history.projectRows(f.rows);
@@ -370,4 +370,20 @@ test('a confirmed canonical alias retains presence newer than the local history 
   await loading;
   assert.equal(ctx.chatItems[0].id, 'parent');
   assert.equal(chatState(ctx.chatItems[0]), 'completed');
+});
+
+test('a local index read started after completion cannot restore a stale spinner', async () => {
+  const { ctx, api, finish } = sidebarFixture(true);
+  const running = { id:'chat', ref:'native', title:'Conversation', state:'running', status:'streaming', at:100, localReplica:true };
+  api.setChats([running]);
+  api.updateChatState({ sessionId:'chat', presence:{ ...running, state:'completed', status:'idle', live:true, at:110 } });
+  const read = async row => {
+    const loading = api.refreshLocalHistory();
+    await Promise.resolve();
+    finish({ ok:true, chats:[row], localCatalog:{ workspace:'fixture:one', revision:1, items:[{id:'chat'}] } });
+    await loading;
+    return chatState(ctx.chatItems[0]);
+  };
+  assert.equal(await read(running), 'completed');
+  assert.equal(await read({ ...running, at:120 }), 'running');
 });

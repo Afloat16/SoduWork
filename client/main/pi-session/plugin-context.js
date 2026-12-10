@@ -1,6 +1,7 @@
 /* Per-turn enterprise plugin context: visible badges, hidden bounded instructions. */
 'use strict';
 
+const connectorContext = require('./connector-context.cjs');
 const START = '<soduwork-conversation-plugins>';
 const END = '</soduwork-conversation-plugins>';
 const MAX_PLUGINS = 3;
@@ -153,7 +154,7 @@ function augment(text, input, runtimeGuide, selections) {
 }
 
 function parse(value) {
-  const source = require('./connector-context.cjs').strip(value);
+  const source = connectorContext.strip(value);
   const at = source.lastIndexOf(START);
   const end = source.lastIndexOf(END);
   if (at < 0 || end < at) return { text: source, plugins: [] };

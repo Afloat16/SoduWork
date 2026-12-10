@@ -196,6 +196,9 @@ async def _snapshot(session: AsyncSession, report: dict):
 async def record_dispatch(session: AsyncSession, task: models.Task,
                           dispatch: dict, execution_ref: str = "") -> None:
     """Persist the exact context observed by the execution machine."""
+    from .conversation_content import is_cloud_task
+    if is_cloud_task(task):
+        return
     report = dict(dispatch.get("contextReport") or {})
     if not report:
         return
@@ -234,6 +237,10 @@ def _guard_check(label: str, value) -> str:
 async def record_completion(session: AsyncSession, task: models.Task, execution,
                             status: dict, receipt: dict | None = None) -> None:
     """Store one compact candidate memory; acceptance remains a task decision."""
+    from .conversation_content import is_cloud_task
+    from .dispatch_instructions import desktop_execution
+    if is_cloud_task(task) or desktop_execution(task, execution):
+        return
     ref = str(getattr(execution, "ref", "") or "")[:180]
     report = dict(status.get("contextReport") or {})
     if report:

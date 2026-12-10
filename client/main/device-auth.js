@@ -18,6 +18,12 @@ const _logouts = new Set();
 const _anonymous = new Map();
 const _requestLifetimes = new Map();
 let _onAuthUnavailable = () => {};
+function lifetimeSignal(id) {
+  if (!id?.hub || !id.clientId) return null;
+  const slot = _sessionSlot(id.hub, id.clientId);
+  if (!_requestLifetimes.has(slot)) _requestLifetimes.set(slot, new AbortController());
+  return _requestLifetimes.get(slot).signal;
+}
 function _cancelRequests(slot) {
   _requestLifetimes.get(slot)?.abort(new Error(TEXT.changed));
   _requestLifetimes.delete(slot);
@@ -53,6 +59,11 @@ function _needsLogin(row) {
   // Cached sessions exist only in this process. An expired token can still be
   // renewed here; after a restart, a manual-only profile needs a fresh login.
   return row.signedOut || (row.autoLoginAccountId === '' && !_sessions.has(_sessionSlot(row.hub, row.clientId)));
+}
+const _sessionIssued = new Set();
+function _notifySessionIssued(id) {
+  // Peer certificate issuance is optional and must not delay ordinary sign-in.
+  void Promise.allSettled([..._sessionIssued].map(listener => Promise.resolve().then(() => listener({ ...id }))));
 }
 const DEVICE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{2,63}$/;
 const TEXT = {
@@ -492,7 +503,7 @@ function libraryWorkRoot(app) {
   if (!id || !localOwner(app)) throw new Error('请先登录这台电脑');
   const profile = _readDoc(app).profiles[_slot(id.hub)];
   return String(profile?.workRoot || '').trim() || require('node:path').join(
-    require('node:os').homedir(), require('./distribution.cjs').current().workspaceName);
+    require('./source-windows-profile.cjs').home(app), require('./distribution.cjs').current().workspaceName);
 }
 
 function _sessionResult(id, row) {
@@ -589,6 +600,7 @@ async function _requestEnrollment(id, raw, app, generation = _generation(id), { 
         workRoot,
         user: safe.user, quota: safe.quota,
       });
+      if (cache) _notifySessionIssued({ ...id, session: safe.session });
     } else if (cache) {
       _sessions.delete(_sessionSlot(id.hub, id.clientId));
       if (safe.activationRequired) _block(id);
@@ -696,6 +708,7 @@ async function login(app, raw = {}, action = 'legacy') {
       workRoot: _workRoot(raw), user: safe.user, quota: safe.quota,
     });
     _anonymous.delete(generation.slot);
+    _notifySessionIssued({ ...id, session: safe.session });
     return safe;
   } catch (error) {
     if (!_current(generation)) return _changed(id);
@@ -882,8 +895,7 @@ function requestAdmission(app, previous) {
   const accountId = require('./device-auth-request').accountId;
   if (previous.session && previous.session !== row.token &&
       (!accountId(previous) || accountId(previous) !== accountId({ ...id, session: row.token }))) throw new Error(TEXT.changed);
-  if (!_requestLifetimes.has(slot)) _requestLifetimes.set(slot, new AbortController());
-  return { identity: { ...id, session: row.token }, signal: _requestLifetimes.get(slot).signal };
+  return { identity: { ...id, session: row.token }, signal: lifetimeSignal(id) };
 }
 
 function install({ app, ipcMain, safeStorage, credentials, onAuthUnavailable, copyText = value => require('electron').clipboard.writeText(value) }) {
@@ -940,6 +952,7 @@ function install({ app, ipcMain, safeStorage, credentials, onAuthUnavailable, co
   });
 }
 
-module.exports = { install, identity, session, localOwner, libraryWorkRoot, profiles, enroll, login, logout, clearSession, canConnect, requestAdmission,
+module.exports = { install, identity, lifetimeSignal, session, localOwner, libraryWorkRoot, profiles, enroll, login, logout, clearSession, canConnect, requestAdmission,
+  onSessionIssued(listener) { _sessionIssued.add(listener); return () => _sessionIssued.delete(listener); },
   historyEpoch: id => JSON.stringify(id?.hub && id?.clientId ? _generation(id) : { selection: _selectionVersion }),
   ensureSession, authenticatedIdentity, selectHub, accountAction, refreshProfile };

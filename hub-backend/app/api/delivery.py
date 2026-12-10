@@ -85,7 +85,7 @@ async def artifacts_zip(
         session, client, tid, str(artifact_version_id or ""))
     rows = (await session.execute(
         _sel(Attachment).where(Attachment.task_id == tid)
-        .order_by(Attachment.created_at, Attachment.id))).scalars().all()
+        .order_by(*Attachment.chronological_order()))).scalars().all()
     if artifact is not None and artifact.kind == "code":
         raise HTTPException(status_code=400, detail="代码成果以仓库提交为准，不提供附件压缩包")
     selected = []
@@ -110,7 +110,7 @@ async def artifacts_zip(
 
     # Merge complete archives and all selected independent outputs together.
     try:
-        payload = await delivery_bundle.collect(selected, force_bundle=True,
+        payload = await delivery_bundle.collect(selected, session=session, force_bundle=True,
             validate_standalone=True, limits=delivery_bundle.task_download_limits())
     except FileNotFoundError as exc:
         raise HTTPException(status_code=502,

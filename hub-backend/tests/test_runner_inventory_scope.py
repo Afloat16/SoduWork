@@ -43,6 +43,49 @@ class RunnerInventoryScopeTests(unittest.TestCase):
         self.assertEqual(scope_for(self.client, {**foreign, "clientId": self.client.id,
                                                "ownerUserId": "another-owner"}), "")
 
+    def test_inventory_keeps_portable_namespaces_and_legacy_ids(self):
+        from app.services.runner_hub import clean_agent_inventory
+
+        allowed = [
+            {"key": "pi", "name": "Pi"},
+            {"key": "local:codex", "name": "Codex"},
+            {"key": "custom-review", "name": "Review"},
+            {"id": "legacy.desktop:custom-review_v1", "name": "Legacy review"},
+        ]
+        rejected = [
+            {"key": "custom-two words"},
+            {"key": "custom-review\n"},
+            {"key": "legacy/desktop:custom-review"},
+            {"key": "legacy:desktop:custom-review"},
+            {"key": "claude"},
+            {"id": 17},
+        ]
+        self.assertEqual(clean_agent_inventory(allowed + rejected), allowed)
+
+    def test_assignee_roster_rechecks_existing_inventory_without_expanding_scope(self):
+        from app.services import ai_remote, runner_hub
+
+        allowed = SimpleNamespace(
+            id="current-runner", host="example-desktop", client_id=self.client.id,
+            owner_user_id="", org_id="", version="", capabilities={},
+            tags=[runner_hub.CLIENT_TAG],
+            agents=[
+                {"key": "pi", "name": "Pi"},
+                {"key": "local:custom-review_v1", "name": "Review"},
+                {"key": "custom-two words", "name": "Outdated key"},
+            ],
+        )
+        foreign = SimpleNamespace(**{
+            **vars(allowed), "id": "other-runner", "host": "another-desktop",
+            "client_id": "other-client", "agents": [{"key": "codex", "name": "Codex"}],
+        })
+        with patch.object(runner_hub, "dispatchable", return_value=[allowed, foreign]):
+            roster = ai_remote.list_assignees_sync({"allowedClients": [self.client.id]})
+        self.assertEqual(
+            [row["id"] for row in roster["agents"]],
+            ["runner:current-runner:pi", "runner:current-runner:local:custom-review_v1"],
+        )
+
 
 class InventoryRouteTests(unittest.IsolatedAsyncioTestCase):
     def runner(self, *, client_id="source", owner_user_id="owner", embedded=True):

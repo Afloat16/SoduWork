@@ -225,11 +225,11 @@ async function _schLoadExecutionAgents(context) {
   const loading = (async () => {
     if (SoduWorkAPI.taskExecutionOptions) {
       try {
-        const result = await SoduWorkAPI.taskExecutionOptions({
+        const [result, desktops] = await Promise.all([SoduWorkAPI.taskExecutionOptions({
           title: String((context || {}).title || ''),
           note: String((context || {}).note || ''),
           tags: [], repoId: String((context || {}).repoId || ''),
-        });
+        }), SoduWorkAPI.listScheduleDesktops?.().catch(() => []) || []]);
         if (scope === _schScope) {
           _schModelOptions = _schNormalizeModelOptions(result);
           _schLocalModelOptions = [];
@@ -253,6 +253,11 @@ async function _schLoadExecutionAgents(context) {
           }
         }
         const agents = _schNormalizeExecutionAgents(result);
+        for (const desktop of desktops) {
+          const existing = agents.find(item => item.id === desktop.id);
+          if (existing) Object.assign(existing, desktop);
+          else agents.push(desktop);
+        }
         if (scope !== _schScope) return [];
         _schAgentReason = String((((result || {}).availability || {}).agentReason) ||
           (!agents.length ? '当前设备还没有在线执行底座，请打开 Agent 管理确认 Runner 已启动' : ''));
@@ -302,7 +307,7 @@ function _schAgentOptionsHtml(current) {
   if (selected && !rows.some(item => String(item.id) === selected)) {
     const saved = (window.SoduWorkI18n && window.SoduWorkI18n.translateText)
       ? window.SoduWorkI18n.translateText('已保存的执行底座') : '已保存的执行底座';
-    rows.unshift({ id: selected, name: saved, available: false });
+    rows.unshift({ id: selected, name: saved, available: false, disabled: true });
   }
   if (!rows.length) {
     const empty = (window.SoduWorkI18n && window.SoduWorkI18n.translateText)
@@ -369,7 +374,7 @@ function _schResolveModelFor(agentId, current) {
   const agent = _schAgents.find(item => String(item.id) === String(agentId || ''));
   const options = _schModelOptionsFor(agentId);
   if (selected === 'local:unavailable') return selected;
-  if (agent?.nativeModelPick) return selected || (options.length === 1 ? options[0].name : '');
+  if (agent?.nativeModelPick) return selected;
   if (!_schAgentAllowsModel(agentId, selected)) return '';
   if (_schModelCatalogError && _schLocalModelAgent(agent)) return selected;
   return options.some(item => item.name === selected) ? selected : String(options[0]?.name || selected);

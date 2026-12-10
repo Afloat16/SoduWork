@@ -19,7 +19,7 @@ async function fixture(overrides = {}) {
       saveAccountLegal: async body => { calls.push(['legal', body]); return body },
       ...overrides,
     } },
-    '../ui.jsx': { Icon: 'Icon', SelectMenu: 'SelectMenu', toast: message => notices.push(message) },
+    '../ui.jsx': { Icon: 'Icon', Modal: 'Modal', SelectMenu: 'SelectMenu', toast: message => notices.push(message) },
     './mail-settings.css': {},
   } })
   page.render(); await page.flush()
@@ -35,6 +35,69 @@ test('saved authorization stays write-only and blank preserves it on save', asyn
   assert.equal(page.calls[0][1].password, '')
   assert.equal('passwordConfigured' in page.calls[0][1], false)
   assert.equal('ready' in page.calls[0][1], false)
+  assert.equal('currentPassword' in page.calls[0][1], false)
+  page.unmount()
+})
+
+test('administrator confirmation can be cancelled and retried without losing the SMTP draft', async () => {
+  const attempts = []
+  const page = await fixture({ saveMailSettings: async body => {
+    attempts.push(body)
+    if (!body.currentPassword) throw Object.assign(Error('required'), { status: 403, code: 'MAIL_REAUTH_REQUIRED' })
+    if (body.currentPassword === 'incorrect fixture') throw Object.assign(Error('failed'), { status: 403, code: 'MAIL_REAUTH_FAILED' })
+    if (attempts.length === 4) throw Error('Temporary save error')
+    return { host: body.host, ready: true, securityAlert: { status: 'sent' } }
+  } })
+  const prompt = () => page.nodes(node => node.type === 'Modal')[0]
+  const proof = async value => {
+    const input = { value, focus() {} }
+    page.act(() => page.nodes(node => node.props.id === 'mail-reauth')[0].props.onSubmit({
+      preventDefault() {}, currentTarget: { elements: { currentPassword: input } },
+    }))
+    assert.equal(input.value, '')
+    await page.flush()
+  }
+  page.act(() => page.button('填入阿里邮箱配置').props.onClick())
+  const smtp = page.nodes(node => node.props.autoComplete === 'new-password')[0]
+  page.act(() => smtp.props.onChange({ target: { value: 'smtp fixture' } }))
+  page.submit('mail-transport'); await page.flush()
+  assert.ok(prompt())
+  assert.equal(attempts[0].currentPassword, undefined)
+  page.act(() => prompt().props.onClose())
+  assert.equal(prompt(), undefined)
+  assert.equal(attempts.length, 1)
+  page.submit('mail-transport'); await page.flush()
+  await proof('incorrect fixture')
+  assert.equal(page.nodes(node => node.props.id === 'mail-reauth-error')[0].props.children, '管理员登录密码有误，请重新输入。')
+  await proof('administrator fixture')
+  assert.equal(page.nodes(node => node.props.id === 'mail-reauth-error')[0].props.children, 'Temporary save error')
+  assert.deepEqual(page.notices, [])
+  await proof('administrator fixture')
+  assert.equal(prompt(), undefined)
+  assert.equal(attempts.at(-1).host, 'smtp.qiye.aliyun.com')
+  assert.equal(attempts.at(-1).password, 'smtp fixture')
+  assert.equal(attempts.at(-1).currentPassword, 'administrator fixture')
+  assert.deepEqual(page.notices, ['邮件配置已保存'])
+  assert.equal(page.nodes(node => node.props.role === 'alert').length, 0)
+  page.unmount()
+})
+
+for (const status of ['unconfigured', 'failed']) test('saved mail settings explain security alert status ' + status, async () => {
+  const page = await fixture({ saveMailSettings: async body => ({ ...body, securityAlert: { status } }) })
+  page.submit('mail-transport'); await page.flush()
+  const alert = page.nodes(node => node.props.role === 'alert')[0].props.children
+  assert.match(alert, /邮件配置已保存/)
+  assert.match(alert, /系统集成 → 告警通道/)
+  assert.equal(page.notices.length, 1)
+  page.unmount()
+})
+
+test('a permission denial does not prompt for an administrator password', async () => {
+  const page = await fixture({ saveMailSettings: async () => { throw Object.assign(Error('Forbidden'), { status: 403 }) } })
+  page.submit('mail-transport'); await page.flush()
+  assert.equal(page.nodes(node => node.type === 'Modal').length, 0)
+  assert.equal(page.nodes(node => node.props.role === 'alert')[0].props.children, 'Forbidden')
+  assert.deepEqual(page.notices, [])
   page.unmount()
 })
 

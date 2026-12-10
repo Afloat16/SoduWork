@@ -54,6 +54,22 @@ class LocalArtifactContractTests(unittest.TestCase):
         full.write_bytes(body)
         os.utime(full, (1700000000 + timestamp, 1700000000 + timestamp))
 
+    def test_verification_exports_do_not_create_a_requirement_bundle(self):
+        self.write("Plan.md", b"# Test plan", 1)
+        self.write(".soduwork/tmp/Plan.docx", b"working copy", 2)
+        self.write(".soduwork/tmp/preview/Plan.pdf", b"rendered preview", 3)
+        self.write(".soduwork/tmp/check.txt", b"verified", 4)
+        entries = ai_local._fresh_entries(self.run)
+        self.assertEqual([name for name, _ in entries], ["Plan.md"])
+        with patch.object(ai_local, "_store_dir") as store:
+            self.assertIsNone(ai_local._bundle_artifact(self.run, entries))
+            store.assert_not_called()
+
+        from app.services import agent_runner
+        with patch.object(agent_runner.storage, "put", return_value="fixture"):
+            files = agent_runner._collect_files_sync(str(self.workspace), "task")
+        self.assertEqual([file["filename"] for file in files], ["Plan.md"])
+
     def test_archive_preserves_directories_exact_bytes_and_live_store_override(self):
         expected = {"index.html": b'<link href="css/site.css">',
                     "css/site.css": b"body { color: blue }", "assets/data.bin": b"\x00\xff",
@@ -164,6 +180,24 @@ class LocalArtifactContractTests(unittest.TestCase):
             bundle = ai_local._bundle_artifact(self.run, ai_local._fresh_entries(self.run))
         with zipfile.ZipFile(self.root / 'archive' / 'bundles' / bundle['filename']) as archive:
             self.assertEqual(set(archive.namelist()), {'result.md', 'appendix.md', 'summary.txt'})
+
+    def test_declared_image_delivers_while_reserved_capture_stays_loose_for_preview(self):
+        requested = 'design-screenshot.png'
+        capture = '.soduwork/evidence/home.png'
+        self.run.update(expectedOutputPaths=[requested, capture], state="done",
+                        artifactMode="files", cli="pi", lines=[])
+        for filename in [requested, capture, '界面效果截图.png', 'index.html', 'notes.md']:
+            self.write(filename, b'result', 1000)
+        with patch.dict(ai_local._RUNS, {self.run['ref']: self.run}), patch.object(
+                ai_local, '_store_dir', return_value=str(self.root / 'archive')):
+            status = ai_local.status_sync({}, self.run['ref'])
+        entries = {row['filename']: row for row in status['attachments']}
+        self.assertTrue(entries[requested]['declaredOutput'])
+        self.assertIn(capture, entries)
+        self.assertIn('界面效果截图.png', entries)
+        [bundle] = [row for row in entries.values() if row['id'].startswith('@bundle/')]
+        with zipfile.ZipFile(self.root / 'archive' / 'bundles' / bundle['filename']) as archive:
+            self.assertEqual(set(archive.namelist()), {requested, 'index.html', 'notes.md'})
 
     def test_support_files_do_not_trigger_auto_archive_but_overflow_remains_complete(self):
         self.write('index.html', b'<link href="site.css">', 1000)

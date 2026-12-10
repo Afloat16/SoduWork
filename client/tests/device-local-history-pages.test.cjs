@@ -11,12 +11,18 @@ const { create } = require('../main/conversation/shared-history.cjs');
 const { createPiSessionBridge } = require('../main/agent-runtime/pi-session-bridge');
 const { identity } = require('./helpers/platform-session-fixture.cjs');
 
+function desktopEvent() {
+  const sender = { mainFrame: {}, isDestroyed: () => false,
+    getURL: () => require('node:url').pathToFileURL(path.resolve(__dirname, '../desk.html')).href };
+  return { sender, senderFrame: sender.mainFrame };
+}
+
 async function fixture(t, count = 123) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-local-pages-'));
   const app = { getPath: () => root };
   const counters = { native: 0, external: 0 };
   let account = 'a', workspace;
-  const actor = () => account === 'a' ? identity() : identity('two');
+  const actor = () => account && identity(account === 'a' ? 'one' : 'two');
   let discover = async () => ({ ok: true, chats: [] }), discoverArchived = discover;
   const bridge = createPiSessionBridge({ app, runnerAdapters: [], sessionModule: {
     open: async () => assert.fail('Listing local history cannot start a runtime'),
@@ -52,7 +58,194 @@ async function fixture(t, count = 123) {
     } };
 }
 
-test('local metadata pages restore only their account across A to B to A and cold store reopen', async t => {
+test('one unreadable binding only excludes its conversation until the binding recovers', async t => {
+  const f = await fixture(t, 12);
+  const alias = 'native-0', hidden = 'local-00000';
+  const digest = require('node:crypto').createHash('sha256').update(alias).digest('hex');
+  const file = path.join(f.app.getPath('userData'), 'session-memory-bindings', digest + '.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const first = await f.read();
+  assert.equal(first.chats.length, 12);
+  // Simulate a damaged sidecar at an existing native alias, including on Windows.
+  fs.mkdirSync(file);
+  const damaged = await f.read({ catalogRevision: first.localCatalog.revision });
+  assert.equal(damaged.ok, true, damaged.reason);
+  assert.equal(damaged.chats.length, 11);
+  assert.ok(damaged.chats.every(row => row.id !== hidden));
+  assert.equal(damaged.localCatalog.items.length, 11);
+  assert.ok(damaged.localCatalog.items.every(row => row.id !== hidden && !row.historyAliasIds.includes(alias)));
+  fs.rmdirSync(file);
+  fs.writeFileSync(file, JSON.stringify({ ids: [], owner: require('../main/platform-connections/runtime.cjs').scope(identity()),
+    hub: identity().hub }));
+  const recovered = await f.read({ catalogRevision: damaged.localCatalog.revision });
+  assert.equal(recovered.chats.length, 12);
+  assert.equal(recovered.localCatalog.items.length, 12);
+});
+
+test('managed ownership files remain readable only to their account after refresh and restart', async t => {
+  const f = await fixture(t, 3), privateId = 'local-00000', cardId = 'local-00001', ordinaryId = 'local-00002';
+  const { scope } = require('../main/platform-connections/runtime.cjs');
+  const access = require('../main/conversation/history-access');
+  const row = await f.store.get(privateId);
+  const name = require('node:crypto').createHash('sha256').update(privateId).digest('hex') + '.json';
+  const file = path.join(f.app.getPath('userData'), 'session-memory-bindings', name);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const binding = JSON.stringify({ historyProtection: 'account', ids: [], owner: scope(identity()), hub: identity().hub });
+  // The logical JSON fits the existing limit; the managed filesystem adds an envelope to path stats.
+  fs.writeFileSync(file, binding.padEnd(2 * 1024 * 1024));
+  const cards = require('../main/conversation/work-conversation-cards'), cardFile = cards.location(f.app, cardId);
+  fs.mkdirSync(path.dirname(cardFile), { recursive: true });
+  const card = { version: 1, owner: scope(identity()), sessionId: cardId, cards: [{ actionId: 'work.requirement.create' }] };
+  fs.writeFileSync(cardFile, JSON.stringify(card).padEnd(2 * 1024 * 1024));
+  const lstat = fs.lstatSync;
+  t.mock.method(fs, 'lstatSync', (target, options) => {
+    const stat = lstat(target, options);
+    if (target === file || target === cardFile) stat.size += options?.bigint ? 4096n : 4096;
+    return stat;
+  });
+  async function check(account, refresh) {
+    f.switch(account);
+    const viewer = identity(account === 'a' ? 'one' : 'two');
+    const expected = account === 'a' ? [privateId, cardId, ordinaryId] : [ordinaryId];
+    const reply = await f.read({ refresh });
+    assert.equal(reply.ok, true, reply.reason);
+    assert.deepEqual(reply.chats.map(chat => chat.id).sort(), expected);
+    assert.deepEqual(reply.localCatalog.items.map(item => item.id).sort(), expected);
+    const direct = () => access.assertDeviceReadable(f.app, privateId, access.actor(f.app, viewer), row);
+    if (account === 'a') assert.doesNotThrow(direct);
+    else assert.throws(direct);
+  }
+  await check('a', false);
+  assert.equal(cards.protection(f.app, cardId).hasRequirement, true);
+  await check('a', true);
+  await f.restart();
+  await check('b', false);
+  await check('a', false);
+});
+
+test('history pages and direct reads retain the Hub from the native segment manifest', async t => {
+  const f = await fixture(t, 0), segments = require('../main/conversation/runtime-segments');
+  const actor = identity(), owner = segments.scope(actor);
+  const id = 'native-manifest', alias = 'native-child';
+  await f.store.register([{ id, historyAliasIds: [alias], adapterId: 'pi' }]);
+  const manifest = { version: 1, id, owner, hub: actor.hub, segments: [], active: { adapterId: 'pi', sessionId: alias } };
+  await segments.save(f.app, manifest);
+  const row = await f.store.get(id);
+  const access = require('../main/conversation/history-access');
+  const authorized = () => access.assertDeviceReadable(f.app, id, access.actor(f.app, actor), row);
+  assert.doesNotThrow(authorized);
+  const other = access.actor(f.app, identity('two'));
+  assert.equal(access.assertDeviceReadable(f.app, id, other, row)?.sharedOnDevice, true);
+  assert.throws(() => access.assertReadable(f.app, id, other, row));
+  assert.throws(() => access.assertOwner(f.app, id, other, row));
+  assert.throws(() => access.assertDeviceReadable(f.app, id, access.actor(f.app, null), row));
+  const page = await f.read();
+  assert.deepEqual(page.localCatalog.items.map(item => item.id), [id]);
+  assert.deepEqual(page.chats.map(chat => chat.id), [id]);
+  await segments.save(f.app, { ...manifest, hub: 'https://another.invalid' });
+  assert.throws(authorized);
+  const changed = await f.read({ catalogRevision: page.localCatalog.revision });
+  assert.deepEqual(changed.localCatalog.items, []);
+  assert.deepEqual(changed.chats, []);
+});
+
+test('managed requirement partitions enforce their logical byte limit in the catalog and on direct reads', async t => {
+  const f = await fixture(t, 1), partitions = require('../main/conversation/requirement-partitions.cjs');
+  const id = 'local-00000', key = require('node:crypto').createHash('sha256').update(id).digest('hex');
+  const root = f.app.getPath('userData'), file = path.join(root, 'requirement-chat-partitions', key + '.json');
+  const actor = identity(), owner = require('../main/platform-connections/runtime.cjs').scope(actor);
+  const part = { version: 1, logicalId: id, ordinaryId: 'rq-ordinary-' + key, owner, hub: actor.hub };
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(part).padEnd(4096));
+  for (const method of ['statSync', 'lstatSync']) {
+    const stat = fs[method];
+    t.mock.method(fs, method, (target, options) => {
+      const result = stat(target, options);
+      if (target === file) result.size += options?.bigint ? 4096n : 4096;
+      return result;
+    });
+  }
+  async function page(expected) {
+    const reply = await f.read({ refresh: true });
+    assert.equal(reply.ok, true, reply.reason);
+    assert.deepEqual(reply.chats.map(row => row.id), expected);
+    assert.deepEqual(reply.localCatalog.items.map(row => row.id), expected);
+  }
+  assert.deepEqual(partitions.read(f.app, id), part);
+  await page([id]);
+  f.switch('b');
+  await page([]);
+  f.switch('a');
+  fs.appendFileSync(file, ' ');
+  assert.throws(() => partitions.read(f.app, id));
+  await page([]);
+});
+
+test('unreadable metadata directories and unknown native segment relationships fail the page closed', async t => {
+  const f = await fixture(t, 2);
+  const root = f.app.getPath('userData');
+  const folder = path.join(root, 'session-memory-bindings');
+  fs.writeFileSync(folder, '');
+  await assert.rejects(f.read(), { code: 'ENOTDIR' });
+  fs.unlinkSync(folder);
+  const manifests = path.join(root, 'conversation-runtime-segments');
+  fs.mkdirSync(manifests);
+  fs.writeFileSync(path.join(manifests, 'a'.repeat(64) + '.json'), '{');
+  await assert.rejects(f.read(), /Agent/);
+});
+
+test('a revoked in-flight page cannot roll back the published catalog revision', async t => {
+  const f = await fixture(t, 0), account = identity(), runtime = require('../main/platform-connections/runtime.cjs');
+  const hash = value => require('node:crypto').createHash('sha256').update(value).digest('hex');
+  const root = f.app.getPath('userData'), dir = path.join(root, 'session-memory-bindings');
+  const backup = path.join(root, 'device-auth.json.bak');
+  const profile = { hub: account.hub, clientId: 'retired' };
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, hash('old') + '.json'),
+    JSON.stringify({ owner: runtime.legacyScope(profile.hub, profile.clientId, account), ids: [] }));
+  fs.writeFileSync(backup, JSON.stringify({ v: 1, profiles: { [hash(account.hub).slice(0, 24)]: profile } }));
+  t.mock.method(require('../main/device-auth'), 'profiles', () => []);
+  await f.store.register([{ id: 'old', creator: { account: 'one', hub: account.hub } }]);
+  const scope = require('../main/conversation/history-scope.cjs').create({ app: f.app, store: f.store, identityOf: () => account });
+  const first = await scope.page();
+  assert.equal(first.chats.length, 1);
+  const entered = Promise.withResolvers(), release = Promise.withResolvers(), list = f.store.list;
+  t.mock.method(f.store, 'list', async (...args) => {
+    entered.resolve(); await release.promise; return list(...args);
+  }, { times: 1 });
+  const pending = scope.page();
+  await entered.promise;
+  fs.unlinkSync(backup);
+  let revoked;
+  try { revoked = await scope.page({ refresh: true }); } finally { release.resolve(); }
+  assert.deepEqual(revoked.chats, []);
+  assert.ok(revoked.localCatalog.revision > first.localCatalog.revision);
+  await assert.rejects(pending, /会话归属/);
+  const next = await scope.page();
+  assert.deepEqual(next.chats, []);
+  assert.equal(next.localCatalog.revision, revoked.localCatalog.revision);
+});
+
+test('concurrent catalog refreshes cannot publish older membership after a newer SQLite revision', async t => {
+  const f = await fixture(t, 1);
+  const scope = require('../main/conversation/history-scope.cjs').create({ app: f.app, store: f.store, identityOf: () => identity() });
+  const entered = Promise.withResolvers(), release = Promise.withResolvers(), catalog = f.store.catalog;
+  t.mock.method(f.store, 'catalog', async (...args) => {
+    const snapshot = await catalog(...args);
+    entered.resolve(); await release.promise; return snapshot;
+  }, { times: 1 });
+  const pending = scope.page({ refresh: true });
+  await entered.promise;
+  await f.store.register([{ id: 'new', creator: { account: 'one', hub: identity().hub } }]);
+  let fresh;
+  try { fresh = await scope.page({ refresh: true }); } finally { release.resolve(); }
+  assert.equal(fresh.chats.length, 2);
+  const older = await pending;
+  assert.equal(older.chats.length, 2);
+  assert.ok(older.localCatalog.revision >= fresh.localCatalog.revision);
+});
+
+test('ordinary device metadata pages survive A to B to A and cold store reopen without account discovery', async t => {
   const f = await fixture(t);
   let workspace;
   for (const account of ['a', 'b', 'a']) {
@@ -62,14 +255,14 @@ test('local metadata pages restore only their account across A to B to A and col
       const reply = await f.read({ limit: 17, after, catalogRevision: catalog?.revision });
       assert.equal(reply.ok, true);
       assert.ok(reply.chats.length <= 17);
-      if (!after) { catalog = reply.localCatalog; assert.equal(catalog.items.length, account === 'a' ? 123 : 0); }
+      if (!after) { catalog = reply.localCatalog; assert.equal(catalog.items.length, 123); }
       else assert.equal(Object.hasOwn(reply.localCatalog, 'items'), false);
       workspace ||= reply.localCatalog.workspace;
       if (account === 'a') assert.equal(reply.localCatalog.workspace, workspace);
       else assert.notEqual(reply.localCatalog.workspace, workspace);
       rows.push(...reply.chats); after = reply.next;
     } while (after);
-    assert.equal(rows.length, account === 'a' ? 123 : 0);
+    assert.equal(rows.length, 123);
     assert.equal(new Set(rows.map(row => row.id)).size, rows.length);
     assert.ok(rows.every(row => row.localReplica === true && row.id.startsWith('local-')));
     assert.ok(catalog.items.every(row => !Object.hasOwn(row, 'title') && !Object.hasOwn(row, 'creator')));
@@ -125,7 +318,52 @@ test('native refresh discovers more than fifty real Pi archives and retains the 
   assert.match(retained.refreshError, /Native engine unavailable/);
 });
 
-test('main local history rejects anonymous reads and an account change during discovery', async t => {
+test('desktop history IPC includes ordinary chats across accounts in local, merged and archived views', async t => {
+  const f = await fixture(t, 2), handlers = new Map(), event = desktopEvent();
+  const auth = require('../main/device-auth'), { scope } = require('../main/platform-connections/runtime.cjs');
+  let current = identity();
+  t.mock.method(auth, 'identity', () => current);
+  t.mock.method(auth, 'session', () => current.session);
+  t.mock.method(auth, 'profiles', () => []);
+  t.mock.method(auth, 'localOwner', () => scope(current));
+  const ipcMain = { handle: (name, fn) => handlers.set(name, fn) };
+  require('../main/pi-session/environment-ipc').install({ app: f.app, session: f.bridge, ipcMain });
+  require('../main/pi-session/history-ipc').install({ app: f.app, session: f.bridge, ipcMain, BrowserWindow: {} });
+  f.bridge.setExternalHistory({ history: async () => ({ ok: true, chats: [] }) });
+  await f.store.register([{ id: 'private-task', creator: { account: 'one', hub: current.hub },
+    historyProtection: 'account', workOwner: scope(current), adapterId: 'pi', at: 8, count: 1 }]);
+  await f.store.lifecycle('local-00001', 'archive');
+  const read = (opts, caller = event) => handlers.get('pi-session-history')(caller, opts);
+  const archived = (caller = event) => handlers.get('pi-session-history-archived')(caller);
+  const ids = result => { assert.equal(result.ok, true, result.reason); return result.chats.map(row => row.id).sort(); };
+  for (const account of ['b', 'a']) {
+    f.switch(account);
+    current = account === 'a' ? identity() : identity('two');
+    const active = account === 'a' ? ['local-00000', 'private-task'] : ['local-00000'];
+    const local = await read({ source: 'local' });
+    assert.ok(local.localCatalog.items.some(row => row.id === 'local-00000'));
+    assert.deepEqual(ids(local), active);
+    const merged = await read();
+    assert.deepEqual(ids(merged), active);
+    assert.ok(merged.chats.every(row => !Object.hasOwn(row, 'workOwner')));
+    assert.ok(merged.lifecycle.some(row => row.id === 'local-00001'));
+    assert.deepEqual(ids(await read({ source: 'account' })), []);
+    assert.deepEqual(ids(await read({ source: 'local', archived: true })), ['local-00001']);
+    assert.deepEqual(ids(await archived()), ['local-00001']);
+    if (account === 'b') {
+      const childFrame = { ...event, senderFrame: {} };
+      const child = await read({ source: 'local' }, childFrame);
+      assert.equal(child.ok, false);
+      assert.equal(child.localCatalog, undefined);
+      const childMerged = await read(undefined, childFrame);
+      assert.deepEqual(ids(childMerged), []);
+      assert.ok(childMerged.lifecycle.every(row => !row.localReplica));
+      assert.deepEqual(ids(await archived(childFrame)), []);
+    }
+  }
+});
+
+test('trusted signed-out desktop can browse native rows and stale discovery cannot repaint another account', async t => {
   const f = await fixture(t, 42), handlers = new Map();
   const auth = require('../main/device-auth');
   const previous = Object.fromEntries(['identity', 'session', 'profiles', 'localOwner'].map(key => [key, auth[key]]));
@@ -133,15 +371,56 @@ test('main local history rejects anonymous reads and an account change during di
   t.after(() => Object.assign(auth, previous));
   require('../main/pi-session/environment-ipc').install({ app: f.app, session: f.bridge,
     ipcMain: { handle: (name, fn) => handlers.set(name, fn) } });
-  const read = options => handlers.get('pi-session-history')(null, options);
+  const read = options => handlers.get('pi-session-history')(desktopEvent(), options);
+  f.switch(null);
   const anonymous = await read({ source: 'local' });
-  assert.equal(anonymous.ok, false);
-  assert.equal(anonymous.chats.length, 0);
+  assert.equal(anonymous.ok, true);
+  assert.equal(anonymous.chats.length, 42);
   assert.equal((await read()).ok, false, 'remote/default requests still require an authenticated actor');
   let release;
   const initial = identity();
   auth.identity = () => initial; auth.session = () => initial.session;
   auth.localOwner = () => require('../main/platform-connections/runtime.cjs').scope(initial);
+  f.switch('a');
+  const viewer = { hub: initial.hub, user: 'one' };
+  const expired = await read({ source: 'local', viewer, workspace: anonymous.localCatalog.workspace,
+    catalogRevision: anonymous.localCatalog.revision, refresh: true });
+  assert.equal(expired.ok, false); assert.equal(expired.code, 'LOCAL_HISTORY_WORKSPACE_CHANGED');
+  assert.deepEqual(expired.chats, []); assert.equal(expired.localCatalog, undefined);
+  const restored = await read({ source: 'local', viewer });
+  assert.equal(restored.ok, true, restored.reason);
+  assert.notEqual(restored.localCatalog.workspace, anonymous.localCatalog.workspace);
+  assert.equal(restored.chats.length, 42);
+  for (const mismatch of [{ ...viewer, user: 'two' }, { ...viewer, hub: 'https://other.invalid' }]) {
+    for (const source of ['local', 'account']) {
+      const denied = await read({ source, viewer: mismatch });
+      assert.equal(denied.ok, false); assert.equal(denied.code, undefined);
+      assert.deepEqual(denied.chats, []); assert.equal(denied.localCatalog, undefined);
+    }
+  }
+  await f.store.register([{ id: 'account-private', historyAliasIds: ['private-alias'], historyProtection: 'account',
+    workOwner: auth.localOwner(), adapterId: 'pi', creator: { hub: viewer.hub, account: viewer.user }, at: 100 }]);
+  assert.ok((await read({ source: 'local', viewer })).localCatalog.items.some(item => item.id === 'account-private'));
+  for (const retainedOffline of [false, true]) {
+    if (retainedOffline) {
+      auth.identity = () => ({ hub: initial.hub, clientId: initial.clientId }); auth.session = () => ''; f.switch(null);
+      assert.equal(require('../main/conversation/history-access').actor(f.app).authenticated, false);
+      assert.ok(require('../main/conversation/history-access').actor(f.app).readScope);
+    }
+    const guest = { hub: viewer.hub, user: '' };
+    const page = await read({ source: 'local', viewer: guest, limit: 2 });
+    assert.equal(page.ok, true, page.reason);
+    assert.equal(page.localCatalog.workspace, anonymous.localCatalog.workspace);
+    assert.equal(page.localCatalog.items.length, 42);
+    assert.ok(page.localCatalog.items.every(item => item.id.startsWith('local-') && !item.historyAliasIds.includes('private-alias')));
+    assert.equal(page.chats.length, 2); assert.ok(page.chats.every(item => item.id.startsWith('local-')));
+    const more = await read({ source: 'local', viewer: guest, after: page.next, limit: 2,
+      workspace: page.localCatalog.workspace, catalogRevision: page.localCatalog.revision });
+    assert.ok(more.ok && more.chats.every(item => item.id.startsWith('local-')));
+    assert.equal(more.localCatalog.items, undefined);
+    assert.equal((await read({ source: 'account', viewer: guest })).ok, false);
+  }
+  auth.identity = () => initial; auth.session = () => initial.session; f.switch('a');
   f.discover(() => new Promise(resolve => { release = resolve; }));
   const pending = read({ source: 'local', refresh: true });
   while (!release) await new Promise(resolve => setImmediate(resolve));
@@ -222,14 +501,14 @@ test('local catalog retains aliases and lifecycle tombstones and advances for al
   assert.deepEqual((await f.read()).localCatalog, next.localCatalog);
 });
 
-test('downloaded source locators retain resolver precedence without becoming native lifecycle aliases', async t => {
+test('downloaded cloud source locators retain resolver precedence without becoming native lifecycle aliases', async t => {
   const f = await fixture(t, 0);
   const { identity } = require('./helpers/platform-session-fixture.cjs');
   await f.store.register([{ id: 'native-direct', at: 1, historyAliasIds: ['explicit-source'], creator: { account: 'one', hub: identity().hub } }]);
   const capture = (actor, at, sourceSessionId) => f.capture({
     snapshot: () => ({ messages: [{ role: 'user', text: 'Synthetic downloaded history' }] }),
     historyRow: () => ({ id: 'account-original', title: 'Same title is not an alias', at,
-      adapterId: 'account-sync', accountProjection: true, sourceSessionId }),
+      adapterId: 'pi', cloud: true, locationMode: 'remote', sourceSessionId }),
   }, actor);
   await capture(identity(), 10, 'explicit-source');
   await capture(identity('two'), 20, 'source-native');
@@ -256,7 +535,7 @@ test('downloaded source locators retain resolver precedence without becoming nat
   assert.equal(JSON.stringify(deleted.localCatalog).includes('Same title'), false);
 });
 
-test('real account directory and local replica remain separate through bridge, IPC, paging and local deletion', async t => {
+test('legacy account directory and explicitly imported replica remain separate through bridge, IPC and local deletion', async t => {
   const f = await fixture(t, 0), handlers = new Map();
   const actor = require('./helpers/platform-session-fixture.cjs').identity();
   const auth = require('../main/device-auth');
@@ -287,8 +566,10 @@ test('real account directory and local replica remain separate through bridge, I
   const original = first.chats.find(row => row.id === 'acct-original');
   assert.ok(original?.accountProjection);
   assert.equal(original.accountCanSend, true);
-  await f.capture({ historyRow: () => original,
-    snapshot: () => ({ messages: [{ role: 'user', text: 'Downloaded synthetic transcript' }] }) }, actor);
+  await f.store.register([{ id: 'explicitly-imported-copy', cached: true, importedHistory: true,
+    source: { id: original.id, hub: actor.hub, account: 'one' }, title: original.title }]);
+  await f.store.cache('explicitly-imported-copy', [{ role: 'user', text: 'Downloaded synthetic transcript' }],
+    { expectedRevision: 0, complete: true });
   const copy = (await f.read()).chats[0];
   assert.ok(copy.cached && copy.id !== original.id);
   const all = [...first.chats]; let after = first.next;
@@ -338,4 +619,199 @@ test('ten thousand local rows support bounded pages and concurrent metadata read
   assert.deepEqual(f.counters, { native: 0, external: 0 });
   t.diagnostic(JSON.stringify({ catalogRows: 10020, concurrentPages: 64, pageSize: 50,
     elapsedMs: Math.round(performance.now() - start), heartbeat }));
+});
+
+test('desktop history IPC recognizes only verifiable retired registrations for ordinary local chats', async t => {
+  const f = await fixture(t, 0), root = f.app.getPath('userData'), handlers = new Map();
+  const auth = require('../main/device-auth'), runtime = require('../main/platform-connections/runtime.cjs');
+  const crypto = require('node:crypto'), account = identity(), otherHub = 'https://other.invalid';
+  let current = account;
+  t.mock.method(auth, 'identity', () => current);
+  t.mock.method(auth, 'session', () => current.session);
+  t.mock.method(auth, 'profiles', () => [{ hub: account.hub, clientId: 'still-enrolled' }]);
+  const hub = account.hub, backup = 'backup-client', origin = 'source-client', viewer = 'viewer-client';
+  const scope = (hub, uid, clientId) => JSON.stringify([hub, 'account:' + uid, clientId]);
+  const outbox = require('../main/conversation/account-sync-store').create(path.join(root, 'account-conversations-sync', 'outbox.json'));
+  outbox.saveDirectory(scope(hub, 'one', viewer), [{ id: 'account-row', sourceClientId: origin }], 1);
+  outbox.setSession(JSON.stringify([hub, 'account:one', 'checkpoint-client', 'old-chat']), {});
+  outbox.saveDirectory(scope(otherHub, 'one', 'other-hub-client'), [{ id: 'other-hub' }], 1);
+  outbox.saveDirectory(scope(hub, 'two', 'other-account-client'), [{ id: 'other-account' }], 1);
+  outbox.close();
+  fs.writeFileSync(path.join(root, 'device-auth.json.bak'), JSON.stringify({ v: 1, profiles: {
+    [crypto.createHash('sha256').update(hub).digest('hex').slice(0, 24)]: { hub, clientId: backup } } }));
+  const dir = path.join(root, 'session-memory-bindings');
+  fs.mkdirSync(dir);
+  const values = [
+    ['backup', backup], ['viewer', viewer], ['source', origin], ['checkpoint', 'checkpoint-client'],
+    ['mixed', origin, { workOwner: runtime.legacyScope(hub, 'still-enrolled', account) }],
+    ['unknown', 'unknown-device'], ['wrong-route-hub', 'other-hub-client'], ['wrong-route-account', 'other-account-client'],
+    ['private-memory', origin, {}, ['private']], ['restricted', origin, { historyProtection: 'account' }],
+    ['imported', origin, { importedHistory: true }], ['draft', origin, { workOnly: true }],
+    ['wrong-creator', origin, { creator: { account: 'two', hub } }],
+  ];
+  for (const [id, client, extra, ids = []] of values) {
+    const hash = crypto.createHash('sha256').update(id).digest('hex');
+    fs.writeFileSync(path.join(dir, hash + '.json'), JSON.stringify({ owner: runtime.legacyScope(hub, client, account), ids }));
+    await f.store.register([{ id, at: 100, creator: { account: 'one', hub }, adapterId: 'pi', ...extra }]);
+  }
+  require('../main/pi-session/environment-ipc').install({ app: f.app, session: f.bridge,
+    ipcMain: { handle: (name, fn) => handlers.set(name, fn) } });
+  const read = options => handlers.get('pi-session-history')(desktopEvent(), { source: 'local', ...options });
+  const own = await read(), expected = ['backup', 'checkpoint', 'mixed', 'source', 'viewer'];
+  assert.equal(own.ok, true, own.reason);
+  assert.deepEqual(own.localCatalog.items.map(row => row.id).sort(), expected);
+  assert.deepEqual(own.chats.map(row => row.id).sort(), expected);
+  const access = require('../main/conversation/history-access');
+  const row = await f.store.get('source'), actor = access.actor(f.app, account);
+  assert.equal(access.assertDeviceReadable(f.app, row.id, actor, row).sharedOnDevice, true);
+  const forged = await read({ viewer: { hub, user: 'two' } });
+  assert.equal(forged.ok, false);
+  assert.deepEqual(forged.chats, []);
+  const stale = await read({ workspace: 'stale-signed-in-workspace' });
+  assert.equal(stale.code, 'LOCAL_HISTORY_WORKSPACE_CHANGED');
+  assert.throws(() => access.assertReadable(f.app, row.id, actor, row));
+  assert.throws(() => access.assertOwner(f.app, row.id, actor, row));
+  f.switch('b'); current = identity('two');
+  assert.deepEqual((await read()).chats, []);
+  f.switch('a'); current = account;
+  assert.deepEqual((await read()).chats.map(row => row.id).sort(), expected);
+
+  const file = path.join(root, 'device-auth.json.bak'), bytes = fs.readFileSync(file);
+  fs.unlinkSync(file);
+  const afterRemoval = await read({ refresh: true, catalogRevision: own.localCatalog.revision });
+  assert.ok(afterRemoval.chats.every(row => row.id !== 'backup'));
+  assert.ok(afterRemoval.localCatalog.items.every(row => row.id !== 'backup'));
+  fs.writeFileSync(file, bytes);
+  const restored = await read({ refresh: true, catalogRevision: afterRemoval.localCatalog.revision });
+  assert.deepEqual(restored.chats.map(row => row.id).sort(), expected);
+  assert.deepEqual(restored.localCatalog.items.map(row => row.id).sort(), expected);
+});
+
+test('retired history registration lookup observes committed WAL changes across the full account directory', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-history-routes-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const hub = identity().hub, account = 'account:one', dir = path.join(root, 'account-conversations-sync');
+  fs.mkdirSync(dir);
+  const file = path.join(dir, 'outbox.json.sqlite');
+  const db = new (require('node:sqlite').DatabaseSync)(file);
+  const read = () => require('../main/conversation/legacy-history-devices.cjs').readDevices(root, hub, account);
+  try {
+    db.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE directory(scope TEXT,id TEXT,value TEXT,PRIMARY KEY(scope,id));' +
+      'CREATE TABLE checkpoints(key TEXT PRIMARY KEY,value TEXT); BEGIN');
+    const source = db.prepare('INSERT INTO directory VALUES(?,?,?)');
+    const scope = JSON.stringify([hub, account, 'current']);
+    for (let i = 0; i < 4200; i++) source.run(scope, String(i).padStart(5, '0'), '{"sourceClientId":"common-source"}');
+    source.run(scope, 'last-row', '{"sourceClientId":"retired-source"}');
+    const checkpoint = db.prepare('INSERT INTO checkpoints VALUES(?,?)');
+    for (let i = 0; i < 76; i++) checkpoint.run(JSON.stringify([hub, account, 'device-' + i, 'source']), '{}');
+    db.exec('COMMIT');
+    const results = read();
+    assert.ok(results.includes('retired-source'));
+    assert.equal(results.filter(id => id.startsWith('device-')).length, 76);
+    db.exec("DELETE FROM directory WHERE id='last-row'");
+    assert.ok(!read().includes('retired-source'));
+    source.run(scope, 'last-row', '{"sourceClientId":"another-source"}');
+    assert.ok(read().includes('another-source'));
+  } finally { db.close(); }
+});
+
+function batchListReplies(t, store, count) {
+  const list = store.list;
+  let replies = 0, release;
+  const together = new Promise(resolve => { release = resolve; });
+  t.mock.method(store, 'list', async (...args) => {
+    const result = await list(...args);
+    if (++replies === count) release();
+    await together;
+    return result;
+  });
+}
+
+test('simultaneous small pages yield while checking current ownership of their rows', async t => {
+  const count = 24, f = await fixture(t, count + 10), first = await f.read({ limit: count });
+  batchListReplies(t, f.store, count);
+  const access = require('../main/conversation/history-access'), authorize = access.assertDeviceReadable;
+  let checked = 0, beforeNextTurn;
+  t.mock.method(access, 'assertDeviceReadable', (...args) => {
+    if (++checked === 1) setImmediate(() => { beforeNextTurn = checked; });
+    return authorize(...args);
+  });
+  const pages = await Promise.all(first.chats.map(row => f.read({
+    limit: 5, after: { at: row.replicaUpdatedAt, id: row.id }, catalogRevision: first.localCatalog.revision,
+  })));
+  assert.ok(pages.every(page => page.chats.length === 5));
+  assert.equal(checked, count * 6, 'Every returned row, including the lookahead, receives a live check');
+  assert.ok(beforeNextTurn > 0 && beforeNextTurn < checked, 'Concurrent replies must leave room for another event-loop turn');
+});
+
+test('anonymous and authenticated windows share one per-turn budget for live history checks', async t => {
+  const f = await fixture(t, 50), guest = { user: '' };
+  // Keep the time limit from masking a second window's independent row allowance.
+  t.mock.method(performance, 'now', () => 100);
+  const accountPage = await f.read({ limit: 1 }), guestPage = await f.read({ viewer: guest, limit: 1 });
+  assert.notEqual(accountPage.localCatalog.workspace, guestPage.localCatalog.workspace);
+  batchListReplies(t, f.store, 2);
+  const access = require('../main/conversation/history-access'), authorize = access.assertDeviceReadable;
+  let checked = 0, beforeNextTurn;
+  t.mock.method(access, 'assertDeviceReadable', (...args) => {
+    if (++checked === 1) setImmediate(() => { beforeNextTurn = checked; });
+    return authorize(...args);
+  });
+  const more = (page, viewer) => f.read({ viewer, limit: 40, after: page.next,
+    workspace: page.localCatalog.workspace, catalogRevision: page.localCatalog.revision });
+  const [accountRows, guestRows] = await Promise.all([more(accountPage), more(guestPage, guest)]);
+  assert.equal(accountRows.localCatalog.workspace, accountPage.localCatalog.workspace);
+  assert.equal(guestRows.localCatalog.workspace, guestPage.localCatalog.workspace);
+  assert.equal(accountRows.chats.length, 40);
+  assert.equal(guestRows.chats.length, 40);
+  assert.equal(checked, 82);
+  assert.ok(beforeNextTurn > 0 && beforeNextTurn <= 32, 'Both windows together can check at most 32 rows per turn');
+});
+
+test('concurrent catalog refreshes cannot publish older membership after a newer SQLite revision', async t => {
+  const f = await fixture(t, 1);
+  const scope = require('../main/conversation/history-scope.cjs').create({ app: f.app, store: f.store, identityOf: () => identity() });
+  const entered = Promise.withResolvers(), release = Promise.withResolvers(), catalog = f.store.catalog;
+  t.mock.method(f.store, 'catalog', async (...args) => {
+    const snapshot = await catalog(...args);
+    entered.resolve(); await release.promise; return snapshot;
+  }, { times: 1 });
+  const pending = scope.page({ refresh: true });
+  await entered.promise;
+  await f.store.register([{ id: 'new', creator: { account: 'one', hub: identity().hub } }]);
+  let fresh;
+  try { fresh = await scope.page({ refresh: true }); } finally { release.resolve(); }
+  assert.equal(fresh.chats.length, 2);
+  const older = await pending;
+  assert.equal(older.chats.length, 2);
+  assert.ok(older.localCatalog.revision >= fresh.localCatalog.revision);
+});
+
+
+test('retired history registration lookup observes committed WAL changes across the full account directory', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-history-routes-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const hub = identity().hub, account = 'account:one', dir = path.join(root, 'account-conversations-sync');
+  fs.mkdirSync(dir);
+  const file = path.join(dir, 'outbox.json.sqlite');
+  const db = new (require('node:sqlite').DatabaseSync)(file);
+  const read = () => require('../main/conversation/legacy-history-devices.cjs').readDevices(root, hub, account);
+  try {
+    db.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE directory(scope TEXT,id TEXT,value TEXT,PRIMARY KEY(scope,id));' +
+      'CREATE TABLE checkpoints(key TEXT PRIMARY KEY,value TEXT); BEGIN');
+    const source = db.prepare('INSERT INTO directory VALUES(?,?,?)');
+    const scope = JSON.stringify([hub, account, 'current']);
+    for (let i = 0; i < 4200; i++) source.run(scope, String(i).padStart(5, '0'), '{"sourceClientId":"common-source"}');
+    source.run(scope, 'last-row', '{"sourceClientId":"retired-source"}');
+    const checkpoint = db.prepare('INSERT INTO checkpoints VALUES(?,?)');
+    for (let i = 0; i < 76; i++) checkpoint.run(JSON.stringify([hub, account, 'device-' + i, 'source']), '{}');
+    db.exec('COMMIT');
+    const results = read();
+    assert.ok(results.includes('retired-source'));
+    assert.equal(results.filter(id => id.startsWith('device-')).length, 76);
+    db.exec("DELETE FROM directory WHERE id='last-row'");
+    assert.ok(!read().includes('retired-source'));
+    source.run(scope, 'last-row', '{"sourceClientId":"another-source"}');
+    assert.ok(read().includes('another-source'));
+  } finally { db.close(); }
 });

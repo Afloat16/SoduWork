@@ -1,0 +1,12 @@
+/* Only the mobile host opts in. Desktop originals remain byte-identical.
+   Keep the existing controller's element bindings; Flutter renders this region.
+   Queue, task forms, read-only notices and message content stay in the web view. */
+html[data-native-composer=true] .nbox.work-composer,
+html[data-native-composer=true] .mobile-library-button,
+html[data-native-composer=true] .ai-disclaimer {
+  position:fixed!important;left:-10000px!important;top:0!important;
+  width:380px!important;opacity:0!important;pointer-events:none!important;
+}
+html[data-native-composer=true] :is(.nmodel-pop,.nchat-runtime-pop,.nchat-access-pop,.mobile-execution-menu,.nplugin-menu,.cp-skill-menu,.nmate-card) {
+  opacity:0!important;pointer-events:none!important;
+}

@@ -1,21 +1,49 @@
 """Employee plugin catalog, conversation grants and personal publication APIs."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Body, Depends, File, HTTPException, UploadFile, Request, Response
-from starlette.concurrency import run_in_threadpool
+import json
+
+from fastapi import (
+    APIRouter,
+    Body,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Request,
+    Response,
+    UploadFile,
+)
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from .. import automation_models as am
 from ..auth import verify_claims
 from ..db import get_session
 from ..deps import current_client
 from ..models import Client, OrgUnit, User
-from ..services import (audit, device_auth, mcp_servers, plugin_audience,
-                        plugin_access, plugin_conversation, plugin_drafts, plugin_installations,
-                        plugin_marketplace, plugin_mcp_gateway, plugin_mcp_limits, plugin_packages,
-                        plugin_service, plugin_setup_contracts, plugin_builtin,
-                        plugin_signatures, rbac, plugin_application_mcp)
+from ..services import (
+    audit,
+    device_auth,
+    file_io,
+    mcp_servers,
+    plugin_access,
+    plugin_application_mcp,
+    plugin_audience,
+    plugin_builtin,
+    plugin_conversation,
+    plugin_drafts,
+    plugin_installations,
+    plugin_marketplace,
+    plugin_mcp_gateway,
+    plugin_mcp_limits,
+    plugin_packages,
+    plugin_service,
+    plugin_setup_contracts,
+    plugin_signatures,
+    rbac,
+)
 
 router = APIRouter(prefix="/api/v1", tags=["plugins"])
 
@@ -59,13 +87,6 @@ async def _cloud_data_ready(item):
         await jiyong_cloud_database.check()
     except jiyong_cloud_database.CloudError as exc:
         raise HTTPException(exc.status, {'code': exc.code, 'message': str(exc)}) from exc
-
-
-async def _client_plugin_bytes(file: UploadFile) -> bytes:
-    data = await file.read(10 * 1024 * 1024 + 1)
-    if len(data) > 10 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="插件包不能超过 10MB")
-    return data
 
 
 async def _catalog_item(session: AsyncSession, actor, plugin_id: str) -> dict:
@@ -283,6 +304,21 @@ async def client_plugin_ui_package(plugin_id: str, request: Request, response: R
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+@router.api_route("/plugins/{plugin_id}/versions/{version_id}/shared-media/{name:path}", methods=["GET", "HEAD"])
+async def installed_shared_media(plugin_id: str, version_id: str, name: str,
+    client: Client = Depends(current_client), session: AsyncSession = Depends(get_session)):
+    from ..services import plugin_installed
+    from .plugin_media import version_file
+    actor = await _client_actor(session, client)
+    try:
+        selected = await plugin_installed.resolve(session, actor.org_id, actor.user_id,
+                                                  [plugin_id], provision_defaults=False)
+        version = selected[0][1]
+    except (ValueError, IndexError) as exc:
+        raise HTTPException(403, '未获得该即用的使用授权') from exc
+    return await version_file(version, version_id, name)
+
+
 @router.post("/plugins/conversation-context")
 async def client_plugin_conversation_context(
     body: dict = Body(default_factory=dict),
@@ -428,7 +464,7 @@ async def client_preflight_plugin(
     """Identify Codex, Claude Code, or SoduWork packages without storing or executing them."""
     actor = await _client_actor(session, client)
     try:
-        parsed = plugin_packages.parse(await _client_plugin_bytes(file))
+        parsed = await file_io.run(plugin_packages.parse, file.file)
         proof = await plugin_signatures.inspect(session, parsed, actor.org_id)
         plugin_signatures.assert_importable(proof)
         return plugin_packages.public_summary(parsed, proof)
@@ -448,7 +484,7 @@ async def client_submit_plugin(
     actor = await _client_actor(session, client)
     try:
         out = await plugin_service.install(
-            session, await _client_plugin_bytes(file), actor, actor.org_id,
+            session, file.file, actor, actor.org_id,
             source_channel="client-package", source_name=file.filename or "")
     except PermissionError as exc:
         raise HTTPException(403, str(exc)) from exc
@@ -511,17 +547,45 @@ async def client_publish_personal_plugin(
 ):
     """Upload an explicit personal snapshot into enterprise quarantine with a planned audience."""
     actor = await _client_actor(session, client)
-    draft = body.get("draft") if isinstance(body.get("draft"), dict) else {}
+    draft = body.get("draft")
+    if not isinstance(draft, dict):
+        draft = {}
+    if draft.get("sharedMedia"):
+        raise HTTPException(400, "共享媒体应用需要连同签名的媒体归档提交")
+    return await _publish_snapshot(session, actor, body, draft)
+
+
+@router.post("/plugins/personal-publish/archive")
+async def publish_personal_archive(file: UploadFile = File(...), metadata: str = Form(...),
+                                   client: Client = Depends(current_client),
+                                   session: AsyncSession = Depends(get_session)):
+    actor = await _client_actor(session, client)
+    try:
+        if len(metadata) > 65536:
+            raise ValueError("发布信息过大")
+        body = json.loads(metadata)
+        if not isinstance(body, dict) or not isinstance(body.get("publisher"), dict) or not body["publisher"]:
+            raise ValueError("缺少发布者身份")
+        parsed = await file_io.run(plugin_packages.parse, file.file)
+        if not parsed["manifest"].get("sharedMedia") or not parsed.get("signature"):
+            raise ValueError("共享媒体应用需要完整的签名归档")
+        draft = {**parsed["manifest"], "sourcePluginId": body.get("sourcePluginId")}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return await _publish_snapshot(session, actor, body, draft, file.file, parsed)
+
+
+async def _publish_snapshot(session, actor, body, draft, package=None, parsed=None):
     try:
         await plugin_access.assert_draft_edit(session, actor.user_id, actor.org_id, draft)
         visibility = plugin_audience.normalize(body.get("visibility"))
-        signature = body.get("signature") if isinstance(body.get("signature"), dict) else None
-        publisher = (body.get("publisher")
-                     if isinstance(body.get("publisher"), dict) else None)
-        package = plugin_drafts.build(draft, signature)
-        parsed = plugin_packages.parse(package)
+        publisher = body.get("publisher") if isinstance(body.get("publisher"), dict) else None
+        if parsed is None:
+            signature = body.get("signature") if isinstance(body.get("signature"), dict) else None
+            package = plugin_drafts.build(draft, signature)
+            parsed = plugin_packages.parse(package)
         out = await plugin_service.install(
-            session, package, actor, actor.org_id, visibility=visibility,
+            session, package, actor, actor.org_id, visibility=visibility, parsed_package=parsed,
             audience_user_ids=body.get("userIds") or [],
             audience_org_unit_ids=body.get("orgUnitIds") or [],
             source_channel="personal-publish",

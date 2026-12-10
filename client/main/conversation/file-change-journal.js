@@ -10,8 +10,10 @@
  * it is not used to decide whether a turn succeeded.
  */
 const crypto = require('node:crypto');
+const { mtimeMs } = require('../file-stat-time.cjs');
 const fs = require('node:fs');
 const fsp = fs.promises;
+const { publishedDirectory } = require('./delivery-workspace.cjs');
 const path = require('node:path');
 
 const SCHEMA_VERSION = 1;
@@ -56,6 +58,23 @@ function isBinary(buffer) {
 
 function hash(buffer) { return crypto.createHash('sha256').update(buffer).digest('hex'); }
 
+const mediaDigests = new Map();
+async function mediaDigest(root, file, relative, size, guard) {
+  require('../plugin-resources').assertNoLinks(root, file);
+  const current = await fsp.lstat(file, {bigint:true});
+  if (!current.isFile() || current.nlink !== 1n || current.size !== BigInt(size)) return null;
+  const expected = require('./runtime-artifacts.cjs').stamp(current), key = expected.join(':');
+  // Windows can report identical timestamps for consecutive same-sized writes.
+  const cacheable = current.ino !== 0n && process.platform !== 'win32';
+  if (cacheable && mediaDigests.get(file)?.key === key) return mediaDigests.get(file).sha;
+  const sha = await require('./archive-shared-media.cjs').streamDigest(root, relative, expected, null, guard);
+  if (sha && cacheable) {
+    if (mediaDigests.size >= 128) mediaDigests.delete(mediaDigests.keys().next().value);
+    mediaDigests.set(file, { key, sha });
+  }
+  return sha;
+}
+
 async function readFileRecord(root, full, relative, stat, opts, budget) {
   throwIfAborted(opts.signal);
   const base = {
@@ -67,10 +86,19 @@ async function readFileRecord(root, full, relative, stat, opts, budget) {
     text: null,
     textTruncated: false,
   };
-  // Large binaries are represented by metadata only.  This keeps a turn
-  // snapshot from blocking the Electron main process or crossing IPC limits.
+  // Large files keep metadata-only receipts unless an app can reference them.
   if (base.size > opts.maxHashBytes) {
     base.hash = `meta:${base.size}:${base.mtimeMs}`;
+    const media = require('./archive-shared-media.cjs');
+    if (media.possible(relative) && budget.media + base.size <= require('../../core/plugin-shared-media.cjs').MAX_BYTES) {
+      budget.media += base.size;
+      // App archives and their passive media can have strong journal receipts
+      // without retaining hundreds of MiB in either memory or the journal.
+      try {
+        const digest = await mediaDigest(root, full, relative, base.size, () => throwIfAborted(opts.signal));
+        if (digest) base.hash = digest;
+      } catch { throwIfAborted(opts.signal); }
+    }
     base.textTruncated = true;
     return base;
   }
@@ -90,7 +118,7 @@ async function readFileRecord(root, full, relative, stat, opts, budget) {
 
 async function walk(root, opts) {
   const files = new Map();
-  const budget = { used: 0 };
+  const budget = { used: 0, media: 0 };
   let truncated = false;
   async function visit(dir, depth) {
     throwIfAborted(opts.signal);
@@ -119,7 +147,7 @@ async function walk(root, opts) {
     if (files.size >= opts.maxFiles) { truncated = true; return; }
     for (const ent of entries) {
       throwIfAborted(opts.signal);
-      if (!ent.isDirectory() || ignored(ent.name)) continue;
+      if (!ent.isDirectory() || ignored(ent.name) || publishedDirectory(root, dir, ent.name)) continue;
       // Symlinks are not Dirent directories, so they cannot escape cwd.
       await visit(path.join(dir, ent.name), depth + 1);
       if (files.size >= opts.maxFiles) { truncated = true; break; }
@@ -148,6 +176,24 @@ async function snapshot(cwd, rawOptions) {
   }
   if (!stat.isDirectory()) return { schemaVersion: SCHEMA_VERSION, cwd: root, files: {}, truncated: false, capturedAt: Date.now() };
   const walked = await walk(root, opts);
+  if (opts.includeEvidence || opts.scratchWorkRoot &&
+      require('./workspace-binding.cjs').ownsScratch(opts.workspaceBinding, opts.scratchWorkRoot, cwd, root)) {
+    const { stamp } = require('./runtime-artifacts.cjs');
+    const { readVersion } = require('./device-artifact-archive.cjs');
+    // Only the reserved raster evidence directory can add hidden files to a
+    // private turn receipt. Apply the ordinary file cap and cancellation.
+    for (const image of require('./screenshot-evidence').collect(root)) {
+      throwIfAborted(opts.signal);
+      if (walked.files.size >= opts.maxFiles) { walked.truncated = true; break; }
+      try {
+        const stat = await fsp.lstat(image.path, { bigint: true });
+        const bytes = await readVersion(root, image.relative, stamp(stat));
+        if (!bytes) { walked.truncated = true; break; }
+        walked.files.set(image.relative, { path: image.relative, exists: true, size: bytes.length,
+          mtimeMs: mtimeMs(stat), hash: hash(bytes), isBinary: true, text: null, textTruncated: false });
+      } catch (_) { walked.truncated = true; break; }
+    }
+  }
   throwIfAborted(opts.signal);
   const files = {};
   for (const [relative, record] of walked.files) files[relative] = record;
@@ -225,7 +271,26 @@ async function capture(cwd, turnId, fn, rawOptions) {
   return { value, changes };
 }
 
+function matchesRoot(root, cwd) {
+  const absolute = value => typeof value === 'string' && path.isAbsolute(value) && !value.split(/[\\/]/).includes('..');
+  if (!absolute(root) || !absolute(cwd)) return false;
+  if (cwd === root) return true;
+  try {
+    // A Windows workspace and its journal can use different 8.3 spellings
+    // in either order. Reject junctions before comparing native identities.
+    const { assertNoLinks } = require('../plugin-resources');
+    const realpath = fs.realpathSync.native || fs.realpathSync;
+    const canonical = value => {
+      const supplied = path.resolve(value), volume = path.parse(supplied).root;
+      if (supplied !== volume) assertNoLinks(volume, supplied);
+      return realpath(supplied);
+    };
+    return canonical(root) === canonical(cwd);
+  } catch (_) { return false; }
+}
+
 module.exports = {
+  matchesRoot,
   SCHEMA_VERSION,
   DEFAULTS,
   snapshot,

@@ -144,11 +144,16 @@ def transactional_audit(source: str) -> bool:
         if not isinstance(endpoint, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         for write, commit in zip(endpoint.body, endpoint.body[1:]):
-            if not (isinstance(write, ast.Expr) and isinstance(write.value, ast.Call)
+            if not (isinstance(write, (ast.Expr, ast.Assign)) and isinstance(write.value, ast.Call)
                     and isinstance(commit, ast.Expr) and isinstance(commit.value, ast.Await)
                     and isinstance(commit.value.value, ast.Call)):
                 continue
             call, flush = write.value, commit.value.value
+            if isinstance(write, ast.Assign):
+                if len(write.targets) != 1 or not isinstance(write.targets[0], ast.Name):
+                    continue
+                if call.args and isinstance(call.args[0], ast.Name) and write.targets[0].id == call.args[0].id:
+                    continue
             if (isinstance(call.func, ast.Attribute)
                     and isinstance(call.func.value, ast.Name)
                     and call.func.value.id == "audit" and call.func.attr == "add"
@@ -163,6 +168,12 @@ def transactional_audit(source: str) -> bool:
 
 def transactional_audit_contract() -> None:
     cases = [
+        ("accepts keeping the staged audit record for its delivery receipt",
+         'record = audit.add(session, user, "change")\nawait session.commit()', True),
+        ("rejects keeping an audit record without committing",
+         'record = audit.add(session, user, "change")', False),
+        ("rejects assigning over the session before committing",
+         'session = audit.add(session, user, "change")\nawait session.commit()', False),
         ("accepts a staged audit followed by its commit",
          'audit.add(\n    session, user, "change", "plugin", "id")\nawait session.commit()', True),
         ("rejects a missing audit write", "await session.commit()", False),

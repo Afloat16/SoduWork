@@ -1,6 +1,21 @@
 """Normalize only explicitly exposed native thought/text and settled token data."""
 from __future__ import annotations
+
+import json
 import math
+
+
+def user_event_text(text):
+    """Keep the composer's spelling within the existing journal field limits."""
+    return {"text": text[:20000], "full": text[:50000], "userTextUntrimmed": True}
+
+
+def input_attachments(staged):
+    """Keep local archive references and display metadata, never transport bytes."""
+    return [{"name": str(item.get("name") or ""), "path": str(item.get("path") or ""),
+             **({"type": item["contentType"]} if item.get("contentType") else {}),
+             **({"size": item["size"]} if isinstance(item.get("size"), int) else {})}
+            for item in (staged or []) if isinstance(item, dict)]
 
 
 def short_arguments(value):
@@ -65,6 +80,8 @@ def usage(value):
 def billed_event(m):
     """Never treat a context watermark or a replayed partial as consumption."""
     kind = m.get("type")
+    if kind == "provider_usage":
+        return m.get("usage"), "provider"
     if kind == "step_finish" and not m.get("contextOnly"):
         part = m.get("part") or {}
         tokens = part.get("tokens")
@@ -181,11 +198,57 @@ def augment(m, run, rows):
     return result
 
 
+def native_tool_results(run: dict, event: object) -> list[dict]:
+    """Project identifiable native terminal tool results into public Runner history."""
+    if not isinstance(event, dict):
+        return []
+    cli, result = run.get("cli"), []
+    if cli == "codex" and event.get("type") == "item.completed":
+        item = event.get("item")
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]:
+            return []
+        kind, status = item.get("type"), item.get("status")
+        if kind != "web_search" and status not in {"completed", "failed"}:
+            return []
+        if kind == "command_execution":
+            if status == "completed" and type(item.get("exit_code")) is not int:
+                return []
+            success = status == "completed" and item.get("exit_code") == 0
+            result.append({"kind": "out", "tool": kind, "callId": item["id"],
+                           "isError": not success, "full": str(item.get("aggregated_output") or "")[:20000]})
+        elif kind == "file_change":
+            changes = [{key: entry[key] for key in ("path", "kind") if isinstance(entry.get(key), str)}
+                       for entry in item.get("changes") or [] if isinstance(entry, dict)]
+            result.append({"kind": "out", "tool": kind, "callId": item["id"],
+                           "isError": status != "completed", "full": json.dumps(changes, ensure_ascii=False)[:20000]})
+        elif kind == "mcp_tool_call":
+            value = item.get("result")
+            text = _exposed(value.get("content")) if isinstance(value, dict) else ""
+            result.append({"kind": "out", "tool": kind, "callId": item["id"],
+                           "isError": status != "completed" or bool(item.get("error")),
+                           "full": text[:20000]})
+        elif kind == "web_search":
+            # Completion closes this native tool, but no result receipt is exposed.
+            result.append({"kind": "out", "tool": kind, "callId": item["id"]})
+    elif cli == "opencode" and event.get("type") == "tool_use":
+        part = event.get("part")
+        state = part.get("state") if isinstance(part, dict) else None
+        identity = (part.get("callID") or part.get("callId") or part.get("id")) if isinstance(part, dict) else None
+        if isinstance(part, dict) and isinstance(identity, str) and identity and isinstance(state, dict) and state.get("status") in {"completed", "error"}:
+            result.append({"kind": "out", "tool": part.get("tool"),
+                           "callId": identity,
+                           "isError": state["status"] != "completed" or bool(state.get("error")),
+                           "full": str(state.get("output") or "")[:20000]})
+    for row in result:
+        row["text"] = row.get("full", "")[:300]
+    return result
+
+
 def cancel_fields(item):
-    # The trusted host identifies an unexecuted approval or truncated preview.
+    # The trusted host identifies an unexecuted approval or model preview.
     # Never neutralize a true failure with contradictory metadata.
     reason = item.get("cancelReason")
-    if (item.get("state") == "cancelled" and reason in ("access-change", "output-limit")
+    if (item.get("state") == "cancelled" and reason in ("access-change", "output-limit", "model-error")
             and item.get("isError") is False):
         return {"state": "cancelled", "cancelReason": reason}
     return {}

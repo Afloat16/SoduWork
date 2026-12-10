@@ -1223,7 +1223,7 @@ async def task_attachments(
     if vis is not None and t.owner_client_id not in vis:
         raise HTTPException(status_code=403, detail="超出作用域")
     res = await session.execute(
-        select(Attachment).where(Attachment.task_id == tid).order_by(Attachment.created_at)
+        select(Attachment).where(Attachment.task_id == tid).order_by(*Attachment.chronological_order())
     )
     return [attachment_to_api(a) for a in res.scalars().all()]
 

@@ -335,7 +335,8 @@ function _agPresentation(a, ak) {
   const superseded = job?.recordSignature ? signature !== job.recordSignature
     : recordAt > finishedAt + tolerance;
   const currentJob = canProbe && job?.action === 'probe' && job.state === 'done'
-    && job.context === _agProbeContext(a) && typeof job.ok === 'boolean' && !superseded;
+    && job.context === _agProbeContext(a) && typeof job.ok === 'boolean' && !superseded
+    && !(probe.runtimeRevision && probe.historical === true && signature === job.recordSignature);
   // Legacy Runners do not bind saved probes to configuration. Once this panel
   // has observed one, retain its original context across model/version changes.
   if (probe.at && probe.historical !== true) {
@@ -659,8 +660,10 @@ function _agBodyHtml(a, s, ak) {
             (status.installed ? '重装 / 升到最新' : status.primaryLabel) + '</button>' +
           (_agCanUninstall(a) ? '<span class="ag-spacer"></span>' +
           '<button class="btn-mini danger" data-aunin="' + esc(ak) + '"' + dis + '>卸载</button>' : '')
-        : '<button class="btn-mini primary" data-ainstall="' + esc(ak) + '"' + dis + '>' + status.primaryLabel + '</button>' +
-          '<button class="btn-mini" data-acheck="' + esc(ak) + '"' + dis + '>看看是哪一版</button>') +
+        : a.key === 'codex' && status.primaryAction === 'refresh'
+          ? '<button class="btn-mini primary" data-arefresh' + dis + '>' + status.primaryLabel + '</button>'
+          : '<button class="btn-mini primary" data-ainstall="' + esc(ak) + '"' + dis + '>' + status.primaryLabel + '</button>' +
+            '<button class="btn-mini" data-acheck="' + esc(ak) + '"' + dis + '>看看是哪一版</button>') +
       '</div>') +
     /*
      * Confirm uninstallation inline with its consequences rather than window.confirm.
@@ -692,7 +695,7 @@ function _agBodyHtml(a, s, ak) {
 }
 
 function _agJobHtml(job) {
-  if (job.action === 'login' || job.action === 'login-isolated') return '<div class="ag-cfg"><b>Codex 账号</b><span>请在授权窗口中查看登录进度。</span></div>';
+  if (['login', 'login-reuse', 'login-isolated'].includes(job.action)) return '<div class="ag-cfg"><b>Codex 账号</b><span>请在授权窗口中查看登录进度。</span></div>';
   const running = job.state === 'running';
   const title = { install: '正在安装', repair: '正在修复安装', update: '正在安装', uninstall: '正在卸载',
                   check: '正在查版本', probe: '正在测', login: '等待官方登录授权' }[job.action] || '正在跑';

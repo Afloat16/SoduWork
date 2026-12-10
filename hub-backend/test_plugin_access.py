@@ -29,8 +29,9 @@ from app.db import Base, get_session
 from app.deps import current_client, current_user
 from app.api import plugin_client_catalog, plugin_client_runs, plugin_permissions, plugins
 from app.services import (plugin_access, plugin_audience, plugin_catalog,
-                          plugin_drafts, plugin_installed, plugin_mcp_gateway,
+                          plugin_drafts, plugin_installed, plugin_mcp_gateway, plugin_package_resources,
                           plugin_packages, plugin_service, rbac)
+from pack_plugin import pack_app_draft
 from tests.sqlite_schema import create_fresh_sqlite_schema
 
 
@@ -429,6 +430,89 @@ class PluginAccessTests(unittest.IsolatedAsyncioTestCase):
         await self.save(use={"mode": "none"})
         with self.assertRaises(ValueError):
             await plugin_service.resolve_binding(self.session, task, binding_id="permission-binding")
+
+    def prepare_media_version(self, version):
+        root = Path(self.temporary.name) / version.id
+        media = root / 'shared-media'
+        media.mkdir(parents=True)
+        (media / 'demo.mp4').write_bytes(b'immutable original')
+        ui = {'contributions': [{'id': 'main', 'title': 'Video', 'slot': 'workspace.navigation',
+              'source': {'type': 'package', 'entry': 'ui/index.html'}}]}
+        source = root / 'draft.json'
+        source.write_text(json.dumps(draft(template='app', ui=ui, version=version.version, resources=[
+            {'path': 'ui/index.html', 'kind': 'ui', 'encoding': 'utf8', 'content': '<video/>'}])), encoding='utf8')
+        package = pack_app_draft(source, root / 'app.zip')
+        parsed = plugin_packages.parse_file(package)
+        version.package_path = str(package)
+        version.checksum = parsed['checksum']
+        version.manifest = parsed['manifest']
+        version.capability_report = parsed['capabilities']
+        version.workflow = parsed['workflow']
+
+    async def test_media_grants_reuse_only_current_verified_package_resources(self):
+        self.prepare_media_version(self.version)
+        upgraded = am.PluginVersion(id='permission-v2', plugin_id=self.plugin.id, version='2.0.0',
+                                    enabled=True, trust_state='approved', created_by='author')
+        self.prepare_media_version(upgraded)
+        self.session.add(upgraded)
+        await self.session.commit()
+        path = '/api/v1/plugins/conversation-grant'
+        body = {'pluginIds': [self.plugin.id], 'resourceProtocol': 1}
+        with patch.object(plugin_packages, 'parse_file', wraps=plugin_packages.parse_file) as parse:
+            first = await self.http.post(path, json=body)
+            self.assertEqual(first.status_code, 200, first.text)
+            untouched = first.json()['items'][0]['resourceBundle']
+            mutable = plugin_package_resources.for_version(self.version)
+            mutable['resources'][0]['content'] = 'modified'
+            mutable['skills'].clear()
+            second = await self.http.post(path, json=body)
+            self.assertEqual(second.json()['items'][0]['resourceBundle'], untouched)
+            self.assertEqual(parse.call_count, 1)
+            await self.save(use={'mode': 'none'})
+            denied = await self.http.post(path, json=body)
+            self.assertEqual(denied.status_code, 409)
+            self.assertEqual(parse.call_count, 1)
+            await self.save(use={'mode': 'organization'})
+            installation = await self.session.scalar(select(am.PluginInstallation).where(
+                am.PluginInstallation.user_id == 'employee', am.PluginInstallation.plugin_id == self.plugin.id))
+            installation.version_id = upgraded.id
+            await self.session.commit()
+            selected = await self.http.post(path, json=body)
+            self.assertEqual(selected.status_code, 200, selected.text)
+            self.assertEqual(selected.json()['items'][0]['versionId'], upgraded.id)
+            self.assertEqual(parse.call_count, 2)
+            Path(upgraded.package_path).write_bytes(Path(self.version.package_path).read_bytes())
+            changed = await self.http.post(path, json=body)
+            self.assertEqual(changed.status_code, 409)
+            self.assertIn('校验失败', changed.json()['detail'])
+            self.assertEqual(parse.call_count, 3)
+
+    async def test_edit_media_uses_current_edit_version_and_grant_without_installation(self):
+        self.prepare_media_version(self.version)
+        await self.session.commit()
+        base = '/api/v1/plugins/permission-plugin'
+        media = base + '/versions/permission-v1/edit-media/demo.mp4'
+        self.assertEqual((await self.http.get(media)).status_code, 403)
+        await self.save(use={'mode': 'none'}, edit={'mode': 'users', 'userIds': ['employee', 'author']})
+        metadata = (await self.http.get(base + '/draft')).json()
+        self.assertEqual(metadata['draft']['sharedMedia'], self.version.manifest['sharedMedia'])
+        self.assertEqual(metadata['versionId'], self.version.id)
+        response = await self.http.get(media, headers={'Range': 'bytes=-8'})
+        self.assertEqual((response.status_code, response.content), (206, b'original'))
+        self.assertEqual((await self.http.get(media, headers={'x-test-user': 'outside'})).status_code, 404)
+        self.assertEqual((await self.http.get(media.replace('permission-v1', 'older-version'))).status_code, 404)
+        self.assertEqual((await self.http.get(media.replace('/edit-media/', '/shared-media/'))).status_code, 403)
+        self.version.enabled = False
+        self.version.trust_state = 'quarantined'
+        await self.session.commit()
+        self.assertEqual((await self.http.get(media)).status_code, 409)
+        author = await self.http.get(media, headers={'x-test-user': 'author'})
+        self.assertEqual((author.status_code, author.content), (200, b'immutable original'))
+        self.version.enabled = True
+        self.version.trust_state = 'approved'
+        await self.session.commit()
+        await self.save(edit={'mode': 'none'})
+        self.assertEqual((await self.http.head(media)).status_code, 403)
 
     async def test_permission_api_and_draft_are_immediate_without_relogin(self):
         path = "/api/v1/plugins/permission-plugin"

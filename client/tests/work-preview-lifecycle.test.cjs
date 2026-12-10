@@ -54,7 +54,7 @@ function fixture({ artifact, input, cleanup, location, app } = {}) {
   const requireModule = require('node:module').createRequire(path.join(__dirname, '../main/work-preview.js'));
   vm.runInNewContext(source, { module, exports: module.exports, URL, setTimeout, clearTimeout, setImmediate: fn => immediates.push(fn),
     require: name => name === './agent-runtime/pi-session-bridge' ? { get: () => session }
-      : name === './conversation/artifact-runtime' ? { preview: () => artifact.promise, previewInput: () => input.promise, previewLocation: (ref, url) => location?.(ref, url) || '' }
+      : name === './conversation/artifact-runtime' ? { preview: (...args) => typeof artifact === 'function' ? artifact(...args) : artifact.promise, previewInput: () => input.promise, previewLocation: (ref, url) => location?.(ref, url) || '' }
       : requireModule(name) });
   module.exports.install({ app, ipcMain: { handle: (name, fn) => { handlers[name] = fn; },
     on: (name, fn) => { handlers[name] = (event, payload) => { fn(event, payload); return event.returnValue; }; } }, WebContentsView: View,
@@ -236,6 +236,28 @@ test('a closed item cannot publish state into a replacement with the same tab id
   await flush(); assert.equal(f.states.length, 0);
   f.views[1].originalContents.emit('page-title-updated'); assert.equal(f.states.length, 1);
 });
+test('a changing artifact source retries one read in the original session while its tab is still selected', async () => {
+  const changed = () => Object.assign(Error('Source changed'), { code: 'ARTIFACT_SOURCE_CHANGED' });
+  for (const interrupt of ['none', 'hide', 'replace', 'replace-before-success', 'denied']) {
+    const first = deferred(), calls = [];
+    const f = fixture({ artifact: (source, ref, id) => {
+      calls.push([source, ref, id]);
+      return calls.length === 1 ? first.promise : { ok: true, url: 'https://fixture.test/restored' };
+    } });
+    const opening = f.show({ kind: 'artifact', artifactId: 'page', url: undefined });
+    await flush();
+    if (interrupt === 'hide') f.call('hide');
+    if (interrupt.startsWith('replace')) f.replaceSession({ cwd: 'another' });
+    if (interrupt === 'replace-before-success') first.resolve({ ok: true, url: 'https://fixture.test/retired' });
+    else first.reject(interrupt === 'denied' ? Error('Access denied') : changed());
+    const result = await opening;
+    assert.equal(result.ok, interrupt === 'none', interrupt);
+    assert.equal(calls.length, interrupt === 'none' ? 2 : 1, interrupt);
+    if (calls.length === 2) assert.deepEqual(calls[0], calls[1]);
+    f.call('destroy', '');
+  }
+});
+
 test('artifact preparation completed after closing cannot revive or touch the old view', async () => {
   const artifact = deferred(), f = fixture({ artifact }); const opened = f.show({ kind: 'artifact', artifactId: 'a' });
   f.call('destroy', 'tab'); artifact.resolve({ ok: true, url: 'http://127.0.0.1:9999/artifact' });

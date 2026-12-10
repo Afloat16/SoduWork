@@ -148,24 +148,113 @@ test('pi-session IPC forwards only bounded plugin authorization metadata', () =>
   assert.deepEqual(sent.pluginAuthorization, { missing: ['browser'] });
 });
 
-test('pi-session IPC forwards null presence when handle.historyRow returns null', () => {
+test('pi-session IPC keeps empty history out of presence while publishing a saved draft title', () => {
   const fs = require('node:fs');
   const source = fs.readFileSync(require.resolve('../main/pi-session/ipc'), 'utf8');
   const decoratedInputs = [];
+  const title = '2026-12-03 22:19｜First message';
   const context = {
     require: () => require('../core/token-quota'),
     eventPublication: { fields, pluginAuthorization },
-    conversationTitles: { decorate: (_app, row) => { decoratedInputs.push(row); return row; } },
+    conversationTitles: { decorate: (_app, row) => {
+      decoratedInputs.push(row);
+      return row && { ...row, title, customTitle: title, titleUpdatedAt: 123 };
+    } },
     _contextSnapshot: (_handle, snapshot) => snapshot,
     _app: {},
   };
   vm.runInNewContext(source.slice(source.indexOf('function _send('), source.indexOf('function _publish(')), context);
   let sent;
-  context._send(
-    { isDestroyed: () => false, webContents: { send: (_channel, value) => { sent = value; } } },
-    { ref: 'chat-empty', sessionId: 'sess-empty', requirementContext: { projectId: 'p1' }, historyRow: () => null },
-    { kind: 'thinking-level' }, {}, true,
-  );
+  const window = { isDestroyed: () => false, webContents: { send: (_channel, value) => { sent = value; } } };
+  const handle = { ref: 'chat-empty', sessionId: 'sess-empty', historyRow: () => null };
+  context._send(window, handle, { kind: 'thinking-level', batch: {} }, {}, true);
   assert.equal(decoratedInputs.at(-1), null);
   assert.equal(sent.presence, null);
+  assert.equal(sent.draftTitle, undefined);
+
+  context._send(window, handle, { kind: 'settled', batch: [{ kind: 'renamed' }, { kind: 'settled' }] }, {}, false);
+  assert.equal(sent.presence, null);
+  assert.equal(sent.draftTitle.id, handle.sessionId);
+  assert.equal(sent.draftTitle.title, title);
+  assert.equal(sent.events[0].kind, 'renamed');
+});
+function passiveHistoryTransport() {
+  const fs = require('node:fs');
+  const source = fs.readFileSync(require.resolve('../main/pi-session/ipc'), 'utf8');
+  const received = [];
+  const window = () => {
+    const win = { destroyed: false, isDestroyed() { return this.destroyed; },
+      webContents: { send(channel, payload) { received.push({ win, channel, payload }); } } };
+    return win;
+  };
+  const attached = window(), other = window();
+  let authorized = true;
+  const context = {
+    require(name) {
+      if (name === './skill-failure-context.cjs') return require('../main/pi-session/skill-failure-context.cjs');
+      if (name === '../../core/token-quota') return require('../core/token-quota');
+      if (name === '../conversation/app-surfaces.cjs') return { all: windows => windows };
+      throw Error('Unexpected IPC dependency: ' + name);
+    },
+    eventPublication: { fields, pluginAuthorization },
+    conversationTitles: { decorate: () => null }, _app: {}, _cloudHandoff: null,
+    _sessionOwners: { canAccess: () => authorized }, _discardRenderer() {},
+  };
+  vm.runInNewContext(source.slice(source.indexOf('function _contextSnapshot('), source.indexOf('function _publish(')), context);
+  vm.runInNewContext(source.slice(source.indexOf('function _publishNow('), source.indexOf('function _isActive(')), context);
+  const handle = { ref: 'history-preview', sessionId: 'logical-chat', historyPreview: true,
+    attachedWindow: attached, detached: false,
+    snapshot() { throw Error('Transport must not re-expand history'); } };
+  const raw = { messages: [{ role: 'assistant', text: 'private-unbounded-history' }], status: 'idle' };
+  const bounded = { messages: [{ role: 'assistant', text: 'Visible history page' }], tools: [], status: 'idle',
+    history: { totalMessages: 1000, messageStart: 999, messageEnd: 1000, truncated: true },
+    usageReceipts: [{ token: 'private-receipt' }] };
+  const BrowserWindow = { getAllWindows: () => [attached, other] };
+  return { context, handle, attached, other, bounded, received,
+    authorize: value => { authorized = value; },
+    publish: touched => context._publishNow(BrowserWindow, handle, touched, raw, bounded) };
+}
+
+test('passive-history artifact refresh reaches its attached window with only the bounded history page', () => {
+  const f = passiveHistoryTransport();
+  f.publish({ kind: 'delivery-sync' });
+  assert.equal(f.received.length, 1);
+  const { win, channel, payload } = f.received[0];
+  assert.equal(win, f.attached);
+  assert.equal(channel, 'pi-session-event');
+  assert.equal(payload.ref, f.handle.ref);
+  assert.equal(payload.kind, 'delivery-sync');
+  assert.equal(payload.snapshot.messages, f.bounded.messages);
+  assert.equal(payload.snapshot.history, f.bounded.history);
+  assert.equal(payload.snapshot.usageReceipts, undefined);
+  assert.doesNotMatch(JSON.stringify(payload), /private-unbounded-history|private-receipt/);
+});
+
+test('passive-history IPC rejects other events, windows and stale ownership', () => {
+  const f = passiveHistoryTransport(), delivery = { kind: 'delivery-sync' };
+  for (const kind of ['block', 'tool', 'settled', 'error', 'snapshot', 'changed']) f.publish({ kind });
+  f.context._send(f.other, f.handle, delivery, f.bounded, true);
+  f.context._send(f.attached, f.handle, delivery, f.bounded, false);
+  assert.deepEqual(f.received, []);
+
+  f.handle.detached = true;
+  f.publish(delivery);
+  f.context._send(f.attached, f.handle, delivery, f.bounded, true);
+  assert.deepEqual(f.received, []);
+
+  f.handle.detached = false;
+  f.handle.attachedWindow = null;
+  f.publish(delivery);
+  assert.deepEqual(f.received, []);
+
+  f.handle.attachedWindow = f.attached;
+  f.authorize(false);
+  f.publish(delivery);
+  f.context._send(f.attached, f.handle, delivery, f.bounded, true);
+  assert.deepEqual(f.received, []);
+
+  f.authorize(true);
+  f.attached.destroyed = true;
+  f.publish(delivery);
+  assert.deepEqual(f.received, []);
 });

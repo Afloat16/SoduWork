@@ -54,4 +54,20 @@ function changeHandler({ session, BrowserWindow, confirmFullAccess = require('./
     finally { changing.delete(ref); }
   };
 }
-module.exports = { answerHandler, changeHandler };
+function grantsHandler(session) {
+  return async (event, ref, adapterId, revision, key) => {
+    try {
+      const handle = session.get(ref);
+      const current = () => require('./preferences').isTrusted(event) && session.get(ref) === handle &&
+        handle?.attachedWindow?.webContents === event.sender && handle.adapterId === adapterId &&
+        !handle.snapshot().runtimeSwitching && !handle.snapshot().nextAccessPolicy &&
+        handle.snapshot().accessPolicy?.revision === revision;
+      if (!current() || typeof handle.manageGrants !== 'function') throw Error('请在当前会话窗口管理授权');
+      if (key !== undefined && !require('./grant-view.cjs').valid(key)) throw Error('授权标识无效');
+      const result = await handle.manageGrants(revision, key);
+      if (!current()) throw Error('授权范围已变化');
+      return result;
+    } catch (error) { return { ok: false, reason: error.message }; }
+  };
+}
+module.exports = { answerHandler, changeHandler, grantsHandler };

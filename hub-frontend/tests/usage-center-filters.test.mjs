@@ -31,9 +31,9 @@ async function mountUsage() {
       control.props.onChange({ target: { value } })
       render()
     },
-    selectLedger(name, value) {
+    selectLedger(name, value, handler = 'onSelect') {
       const ledger = nodes((node) => node.type === name || node.type?.name === name)[0]
-      ledger.props.onSelect(value)
+      ledger.props[handler](value)
       render()
     },
   }
@@ -89,8 +89,8 @@ test('historical runtime ledgers keep filters and requests cannot update after u
   page.nodes(() => false)
   page.calls[0].resolve(result(10)); await page.flush()
   page.change('统计周期', '90')
-  page.selectLedger('MemberLedger', 'member-2')
-  page.selectLedger('AgentLedger', 'claude-code')
+  page.selectLedger('UsageDetails', 'member-2', 'onMember')
+  page.selectLedger('UsageDetails', 'claude-code', 'onAgent')
   page.selectLedger('SceneLedger', 'automation')
   assert.deepEqual(page.calls.at(-1).filters, { days: 90, userId: 'member-2', source: 'automation', agent: 'claude-code' })
   assert.equal(shownTokens(page), 10, 'the previous report stays available during loading')
@@ -99,10 +99,35 @@ test('historical runtime ledgers keep filters and requests cannot update after u
   await new Promise((resolve) => setImmediate(resolve))
 })
 
+test('a failed refresh can retry the current usage filters while retaining the previous report', async t => {
+  const page = await mountUsage()
+  t.after(() => page.unmount())
+  page.render()
+  page.calls[0].resolve(result(30))
+  await page.flush()
+  page.change('统计周期', '7')
+  page.calls[1].reject(new Error('Temporary read failure'))
+  await page.flush()
+  assert.equal(shownTokens(page), 30)
+  assert.equal(page.nodes(node => node.props.role === 'alert').length, 1)
+
+  const retry = page.nodes(node => node.type === 'button' && node.props.children === '重新加载')[0]
+  assert.ok(retry)
+  page.act(retry.props.onClick)
+  assert.deepEqual(page.calls[2].filters, page.calls[1].filters)
+  assert.equal(shownTokens(page), 30)
+  page.calls[2].resolve(result(7))
+  await page.flush()
+  assert.equal(shownTokens(page), 7)
+  assert.equal(page.nodes(node => node.props.role === 'alert').length, 0)
+})
+
 // Retired execution runtimes remain readable in historical usage records.
 test('usage labels preserve retired runtime history without renaming its identifiers', () => {
   assert.equal(format.agentName('claude'), 'Claude Code')
   assert.equal(format.agentName('claude-code'), 'Claude Code')
   assert.equal(format.agentName('harness2'), 'Google Harness²')
   assert.equal(format.agentName('codex'), 'Codex')
+  assert.equal(format.agentName('dsh', { dsh: 'DeepSeek Harness' }), 'DeepSeek Harness')
+  assert.equal(format.agentName('new-agent', { 'new-agent': 'New Agent' }), 'New Agent')
 })

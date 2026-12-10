@@ -49,4 +49,4 @@ function installMode(executable = process.execPath, read = fs.readFileSync) {
   } catch (_) { return ''; } // legacy installers: upstream registry detection remains authoritative
 }
 
-module.exports = { installRoot, launchPath, installMode };
+module.exports = { installRoot, launchPath, installMode, rootLauncher };

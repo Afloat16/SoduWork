@@ -23,6 +23,99 @@ function fixture() {
   for(const name of ['compose-surface','chat-composer-bindings']) vm.runInContext(fs.readFileSync(path.join(__dirname,'../components/panels/'+name+'.js'),'utf8'),g);
   return {ctx,api,calls,g,support,change:value=>changed(value),controls:g.ChatComposerBindings.createDraftControls(ctx)};
 }
+test('a passive ordinary chat chooses available local execution options without saving private work defaults', async () => {
+  const f = fixture();
+  await f.controls.runtimes();
+  f.ctx._ref = 'preview-ref';
+  f.ctx._sessionOptions = { adapterId: 'removed-runner' };
+  f.ctx._snap = { messages: [{ role: 'assistant', text: 'Saved reply' }], localReplica: true,
+    modelSelection: {}, execution: { readOnly: true, canContinueOnDevice: true } };
+  f.ctx._workCards = { ensureDraftSelectionSaved() { throw Error('No write access to another account’s work draft'); } };
+  assert.equal(f.controls.state().adapterId, 'pi');
+  assert.equal(f.controls.state().devicePreview, true);
+  assert.equal(f.controls.state().accessControl.modes.includes('full'), false);
+  assert.equal(await f.controls.chooseAccess('full', 'pi', {}), false);
+  assert.equal(f.controls.selectRuntime('pi').snapshot.messages[0].text, 'Saved reply');
+  const next = f.controls.selectModel('local:replacement', 'Replacement');
+  f.ctx._sessionOptions.modelName = next.selection.name;
+  assert.equal(f.controls.state().selection.name, 'local:replacement', 'Passive snapshots have no runtime model selection');
+  assert.equal(await f.controls.ready(), true);
+  assert.equal(f.ctx._sessionOptions.accessMode, 'readonly', 'A restrictive current-account default must be retained');
+  f.ctx._snap.execution.canContinueOnDevice = false;
+  assert.equal(f.controls.active(), false);
+  assert.equal(f.controls.selectModel('local:replacement').ok, false);
+});
+test('an owner preview shows the saved permission and changes it through the authorized session', async () => {
+  const f = fixture();
+  await f.controls.runtimes();
+  f.ctx._ref = 'preview';
+  const access = { adapterId: 'pi', mode: 'full' };
+  f.ctx._snap = { adapterId: 'pi', localReplica: true, execution: { canContinueOnDevice: true, continuationAccess: access } };
+  assert.equal(f.controls.state().accessPolicy.mode, 'full');
+  assert.ok(f.controls.state().accessControl.modes.includes('full'));
+  assert.equal(await f.controls.ready(), true);
+  assert.equal(f.ctx._sessionOptions.accessMode, 'full');
+  access.mode = 'standard'; f.ctx._sessionOptions = {};
+  f.ctx._ensure = async (id, ref) => {
+    assert.equal(id, 'work-a'); assert.equal(ref, 'preview');
+    assert.equal(f.ctx._sessionOptions.accessMode, 'standard');
+    f.ctx._ref = 'native'; f.ctx._snap = { accessPolicy: { mode: 'standard', revision: 7 } };
+    return true;
+  };
+  const anchor = { left: 20 };
+  f.api.setAccessMode = async (ref, mode, revision, options) => {
+    assert.equal(ref, 'native'); assert.equal(mode, 'full'); assert.equal(revision, 7); assert.equal(options.anchor, anchor);
+    return { ok: true, snapshot: { accessPolicy: { mode: 'full', revision: 8 } } };
+  };
+  assert.ok(await f.controls.chooseAccess('full', 'pi', anchor));
+  assert.equal(f.ctx._snap.accessPolicy.revision, 8);
+  assert.equal(f.calls.length, 0, 'Existing sessions use session-bound consent');
+});
+test('a Pi history continuation respects the current permission while unrelated Runner discovery is pending', async () => {
+  const f = fixture();
+  f.ctx._ref = 'preview';
+  f.ctx._snap = { adapterId: 'pi', execution: { canContinueOnDevice: true } };
+  let finishDiscovery, finishPreference, preferenceReads = 0;
+  f.api.runtimes = () => new Promise(resolve => { finishDiscovery = resolve; });
+  f.g.soduWorkAPI.accessPreferences.get = () => {
+    preferenceReads++;
+    return new Promise(resolve => { finishPreference = resolve; });
+  };
+  f.controls.state();
+  const ready = f.controls.ready();
+  await tick();
+  void f.controls.runtimes(true);
+  assert.equal(await Promise.race([ready, tick().then(() => 'waiting')]), 'waiting');
+  finishPreference({ ok: true, mode: 'readonly' });
+  assert.equal(await Promise.race([ready, tick().then(() => 'waiting')]), true);
+  assert.equal(preferenceReads, 1);
+  assert.equal(f.ctx._sessionOptions.accessMode, 'readonly');
+  finishDiscovery({ ok: true, runtimes: [{ id: 'pi' }] });
+  await tick();
+  f.controls.destroy();
+});
+test('switching away from Pi during its permission read preserves the newly selected runtime', async () => {
+  const f = fixture();
+  f.ctx._ref = 'preview';
+  f.ctx._snap = { adapterId: 'pi', execution: { canContinueOnDevice: true } };
+  let releasePreference, releaseDiscovery;
+  f.g.soduWorkAPI.accessPreferences.get = () => new Promise(resolve => { releasePreference = resolve; });
+  f.api.runtimes = () => new Promise(resolve => { releaseDiscovery = resolve; });
+  const ready = f.controls.ready();
+  await tick();
+  f.ctx._snap.adapterId = 'qwen';
+  f.change({ mode: 'readonly' });
+  releasePreference({ ok: true, mode: 'standard' });
+  assert.equal(await ready, false);
+  assert.equal(f.ctx._sessionOptions.accessMode, undefined);
+  const runnerReady = f.controls.ready();
+  await tick();
+  assert.equal(await Promise.race([runnerReady, tick().then(() => 'waiting')]), 'waiting');
+  releaseDiscovery({ ok: true, runtimes: [{ id: 'qwen' }], availableRuntimes: [{ id: 'qwen' }] });
+  assert.equal(await runnerReady, true);
+  assert.equal(f.ctx._sessionOptions.accessMode, 'readonly');
+  f.controls.destroy();
+});
 test('仅表单会话的控件继承系统权限，无需打开执行底座', async()=>{
   const f=fixture();assert.equal(f.controls.state().draftOnly,true);await tick();
   assert.equal(f.controls.state().accessPolicy.mode,'readonly');
@@ -34,7 +127,8 @@ test('草稿 Agent/模型选择只返回同一会话的选项，完全访问沿�
   const f=fixture();await f.controls.runtimes();f.controls.state();await tick();
   const agent=f.controls.selectRuntime('pi');assert.equal(agent.ok,true);assert.equal(agent.snapshot.workOnly,true);
   assert.equal(agent.adapterId,'pi');assert.equal(f.ctx._sessionId,'work-a');
-  const model=f.controls.selectModel('chosen','所选模型');assert.equal(model.selection.name,'chosen');
+  const model=f.controls.selectModel('chosen','所选模型','provider-b');assert.equal(model.selection.name,'chosen');
+  assert.equal(model.selection.providerId,'provider-b');
   assert.equal(await f.controls.chooseAccess('full','pi',{}),true);
   assert.equal(f.ctx._sessionOptions.accessMode,'full');assert.equal(f.ctx._sessionOptions.accessConsentId,'confirmed');
   assert.equal(f.calls.filter(x=>x[0]==='consent').length,1);

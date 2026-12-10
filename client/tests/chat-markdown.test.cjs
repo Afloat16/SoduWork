@@ -54,6 +54,89 @@ test('closing a renderer cancels pending flush work', () => {
   assert.equal(view.parseCount,1);
 });
 
+test('an unfenced Pi image declaration keeps JSON delimiters out of its clickable URL', () => {
+  const view = setup();
+  const url = 'https://images.unsplash.com/photo-1514888286974-6c03e2f1c64a?w=800&h=600&fit=crop';
+  const payload = JSON.stringify({ type: 'image', items: [{ url }] });
+  const source = '现在让我为你创作一幅专业品质的小猫插画：\n\n' + payload;
+  for (const html of [view.render(source), view.markdown.rich(source)]) {
+    assert.match(html, /data-media-candidate="reference"/);
+    assert.ok(html.includes(url.replaceAll('&', '&amp;')), html);
+    assert.doesNotMatch(html, /<img\b|class="nmedia-/);
+  }
+});
+
+test('a multiline Pi media declaration is resolved as one object between paragraphs', () => {
+  const marked = require('../core/markdown.js');
+  const image = { type: 'image', items: [{ url: 'https://example.test/photo?fit=crop&v=2', title: 'Curly { braces } and "quotes"' }] };
+  const payload = JSON.stringify(image, null, 2);
+  const tokens = marked.lexer('Artwork:\n' + payload + '\n[Details](guide.md)');
+  assert.deepEqual(tokens.map(token => token.type), ['paragraph', 'compatibleMediaLine', 'paragraph']);
+  assert.equal(tokens[1].text, payload);
+  assert.equal(tokens[1].presentation, 'reference');
+  assert.match(marked.parser(tokens), /<p data-media-candidate="reference">/);
+
+  const example = '```json\n' + payload + '\n```';
+  assert.doesNotMatch(marked.parse(example), /data-media-candidate/);
+  assert.doesNotMatch(marked.parse(payload + ' trailing prose'), /data-media-candidate/);
+  assert.doesNotMatch(marked.parse(payload.replace('"type"', '"other"')), /data-media-candidate/);
+});
+
+test('local media lines keep path punctuation literal between rich Markdown paragraphs', () => {
+  const marked = require('../core/markdown.js');
+  const payload = JSON.stringify({ type: 'gallery', items: [
+    { url: './图库/黑_白 **猫**.WEBP', title: '<b>Album</b>' }, { url: 'pages/猫.gif' },
+  ] });
+  for (const line of [payload, '{soduwork-media} ' + payload + ' {/soduwork-media}',
+    ['{soduwork-media}', JSON.stringify(JSON.parse(payload), null, 2), '{/soduwork-media}'].join('\n')]) {
+    const tokens = marked.lexer('[before](guide.md)\n' + line + '\n[after](done.pdf)');
+    assert.deepEqual(tokens.map(token => token.type), ['paragraph', 'compatibleMediaLine', 'paragraph']);
+    assert.equal(tokens[1].text, line);
+    const html = marked.parser(tokens);
+    assert.ok(html.includes('&lt;b&gt;Album&lt;/b&gt;'));
+    assert.ok(!html.includes('<strong>'));
+    assert.match(html, /href="guide.md"/);
+    assert.match(html, /href="done.pdf"/);
+  }
+});
+
+test('examples, malformed wrappers and unsafe paths stay ordinary Markdown', () => {
+  const marked = require('../core/markdown.js');
+  const line = url => JSON.stringify({ type: 'image', items: [{ url }] });
+  for (const example of ['[x](' + line('x.png') + ')', '\x60' + line('x.png') + '\x60',
+    '    ' + line('x.png'), '\x60\x60\x60json\n' + line('x.png') + '\n\x60\x60\x60', 'before ' + line('x.png'),
+    '{soduwork-media} ' + line('x.png') + ' {/media}', line('x.png') + ' trailing text',
+    line('../x.png'), line('file:///x.png'), line('/x.png'),
+    line('x.png?x=1'), '{"type":"image","items":[{"url":"x.png","extra":true}]}']) {
+    assert.ok(!marked.parse(example).includes('data-media-candidate'), example);
+  }
+});
+
+test('multi-image declarations keep their explicit, local and reference-only presentations', () => {
+  const marked = require('../core/markdown.js');
+  for (const remote of [true, false]) {
+    const items = Array.from({ length: 4 }, (_, i) => ({ url: (remote ? 'https://media.test/' : '图库/') + i + '.jpg' }));
+    const payload = JSON.stringify({ type: 'image', items });
+    assert.equal(marked.lexer(payload)[0].presentation, remote ? 'reference' : 'local');
+    assert.equal(marked.lexer('{soduwork-media} ' + payload + ' {/soduwork-media}')[0].presentation, remote ? 'remote' : 'local');
+    const split = marked.lexer(['soduwork-media', '```json', payload, '```'].join('\n'))[0];
+    assert.equal(split.lang, 'soduwork-media');
+    assert.equal(split.text, payload);
+  }
+});
+
+test('quoted HTTP autolinks preserve encoded delimiters, signed punctuation and adjacent JSON fields', () => {
+  const marked = require('../core/markdown.js');
+  const urls = ['https://example.test/image?sig=%22%7D%5D%7D+a%2Fb!', 'http://example.test/(album)/photo'];
+  const source = JSON.stringify({ links: urls });
+  const tokens = marked.lexer(source)[0].tokens;
+  assert.deepEqual(tokens.filter(token => token.type === 'link').map(token => token.href), urls);
+  assert.equal(tokens.map(token => token.raw).join(''), source);
+  const encoded = 'https://example.test/?q=%22%7D%5D%7D';
+  assert.equal(marked.lexer('[original](' + encoded + ')')[0].tokens[0].href, encoded);
+  assert.equal(marked.lexer('Visit ' + urls[1] + '.')[0].tokens[1].href, urls[1]);
+});
+
 test('numeric ranges retain literal tildes in completed, cached and streaming replies', () => {
   const view = setup();
   const source = '找 3~5 个用户，运行 7~14 天。';
@@ -190,4 +273,25 @@ test('Chinese bold support preserves native code, escapes, links and emphasis pa
   for (const source of sources) {
     assert.equal(markdown.rich(source), '<div class="nmd">' + baseline.marked.parse(source, { gfm: true, breaks: false }) + '</div>', source);
   }
+});
+
+test('standalone media JSON parses across lines and preserves quoted braces and signed URLs', () => {
+  const { markdown } = setup();
+  const url = 'https://images.example.test/cat?w=800&sig=a%22%7D';
+  const source = JSON.stringify({ items: [{ url, title: 'A } and a " quote' }], type: 'image' }, null, 2);
+  const html = markdown.rich('Here is the image:\n' + source + '\nNext paragraph.');
+  assert.match(html, /<p>Here is the image:<\/p>/);
+  assert.match(html, /<p data-media-candidate="reference">\{/);
+  assert.ok(html.includes(url.replace('&', '&amp;')));
+  assert.match(html, /<p>Next paragraph\.<\/p>/);
+  assert.doesNotMatch(html, /<a\b|<img\b/);
+});
+
+test('fenced examples and unsupported JSON retain Markdown without extending quoted URLs', () => {
+  const { markdown } = setup();
+  const example = '{"type":"image","items":[{"url":"https://images.example.test/cat?fit=crop"}]}';
+  assert.doesNotMatch(markdown.rich('```json\n' + example + '\n```'), /data-media-candidate/);
+  assert.doesNotMatch(markdown.rich(example + ' suffix'), /data-media-candidate/);
+  assert.match(markdown.rich(example + ' suffix'), /href="https:\/\/images\.example\.test\/cat\?fit=crop"/);
+  assert.doesNotMatch(markdown.rich(example.replace('https://images.example.test/cat?fit=crop', '../cat.png')), /data-media-candidate/);
 });

@@ -18,7 +18,7 @@ from alembic import command
 from alembic.operations import Operations
 from alembic.runtime.migration import MigrationContext, MigrationStep
 from alembic.script import ScriptDirectory
-from sqlalchemy import MetaData, Table, create_engine, text
+from sqlalchemy import MetaData, Table, create_engine, inspect, text
 
 from app.config import get_settings
 from app.models import Client, Task
@@ -29,10 +29,91 @@ from app.schema_migrations import (
 
 OLD_MERGE = "0067_merge_release_account_ownership"
 CANONICAL_MERGE = "0067_merge_account_ownership"
-CURRENT_HEAD = "0097_model_advertised_window"
+CURRENT_HEAD = "0102_merge_main_release_114"
 
 
 class IntegratedMigrationHistoryTests(unittest.TestCase):
+    def test_main_mcp_receipt_upgrade_downgrade_preserves_existing_workflow(self):
+        with tempfile.TemporaryDirectory(prefix="soduwork-mcp-schema-") as temporary:
+            database = Path(temporary) / "test.db"
+            with closing(sqlite3.connect(database)) as connection:
+                connection.executescript("""
+                    CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY);
+                    INSERT INTO alembic_version VALUES ('0097_model_advertised_window');
+                    CREATE TABLE library_item (id VARCHAR(36) PRIMARY KEY);
+                    CREATE TABLE automation_workflow_run (id VARCHAR(36) PRIMARY KEY, state TEXT);
+                    INSERT INTO automation_workflow_run VALUES ('existing', 'running');
+                    CREATE TABLE attachment (id VARCHAR(36) PRIMARY KEY);
+                """)
+            environment = {"DATABASE_URL": "sqlite+aiosqlite:///" + database.as_posix(),
+                           "SODUWORK_DATA_ROOT": str(Path(temporary) / "data")}
+            with patch.dict(os.environ, environment):
+                get_settings.cache_clear()
+                try:
+                    config = _config()
+                    command.upgrade(config, '0101_attachment_write_order')
+                    with closing(sqlite3.connect(database)) as connection:
+                        self.assertEqual(connection.execute(
+                            "SELECT * FROM automation_workflow_run").fetchone(), ("existing", "running", None))
+                        columns = connection.execute("PRAGMA table_info(mcp_task_create_receipt)").fetchall()
+                        self.assertEqual([column[1] for column in columns],
+                                         ["id", "request_digest", "task_id", "direct_started",
+                                          "result", "legacy_until"])
+                        self.assertEqual([column[1] for column in columns if column[5]], ["id"])
+                        insert = "INSERT INTO mcp_task_create_receipt (id,request_digest,task_id) VALUES (?,?,?)"
+                        connection.execute(insert, ("fixture-key", "digest", "task"))
+                        self.assertEqual(connection.execute(
+                            "SELECT direct_started, result, legacy_until FROM mcp_task_create_receipt"
+                        ).fetchone(), (0, None, None))
+                        with self.assertRaises(sqlite3.IntegrityError):
+                            connection.execute(insert, ("fixture-key", "other-digest", "task2"))
+                        connection.rollback()
+                    command.downgrade(config, "0098_main_workflow_poll_fairness")
+                    with closing(sqlite3.connect(database)) as connection:
+                        self.assertEqual(connection.execute(
+                            "SELECT * FROM automation_workflow_run").fetchone(), ("existing", "running", None))
+                        self.assertFalse(connection.execute(
+                            "PRAGMA table_info(mcp_task_create_receipt)").fetchall())
+                    command.downgrade(config, "0097_model_advertised_window")
+                    with closing(sqlite3.connect(database)) as connection:
+                        self.assertEqual(connection.execute(
+                            "SELECT * FROM automation_workflow_run").fetchone(), ("existing", "running"))
+                    command.upgrade(config, '0101_attachment_write_order')
+                    with closing(sqlite3.connect(database)) as connection:
+                        self.assertEqual(connection.execute("SELECT version_num FROM alembic_version").fetchone(),
+                                         ('0101_attachment_write_order',))
+                        self.assertEqual(connection.execute(
+                            "SELECT COUNT(*) FROM mcp_task_create_receipt").fetchone(), (0,))
+                finally:
+                    get_settings.cache_clear()
+
+
+    def test_attachment_order_upgrade_and_downgrade_preserve_rows_and_timestamps(self):
+        from importlib import import_module
+        migration = import_module("migrations.versions.0101_attachment_write_order")
+        engine = create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
+        with engine.begin() as conn, Operations.context(MigrationContext.configure(conn)):
+            conn.exec_driver_sql("CREATE TABLE attachment (id TEXT PRIMARY KEY, created_at TIMESTAMP)")
+            timestamp = "2026-01-01 12:34:56.123456"
+            insert = "INSERT INTO attachment (id, created_at) VALUES (?, ?)"
+            conn.exec_driver_sql(insert, ("legacy", timestamp))
+            migration.upgrade()
+            migration.migrate_schema(conn)  # An existing metadata table can also enter legacy adoption.
+            conn.exec_driver_sql(insert, [("z-first", timestamp), ("a-second", timestamp)])
+            self.assertEqual(conn.exec_driver_sql(
+                "SELECT id, created_at, write_order FROM attachment ORDER BY write_order").all(),
+                [("legacy", timestamp, None), ("z-first", timestamp, 1), ("a-second", timestamp, 2)])
+            self.assertIn("ix_attachment_write_order",
+                          [row[1] for row in conn.exec_driver_sql("PRAGMA index_list(attachment)")])
+            migration.downgrade()
+            self.assertEqual([row[1] for row in conn.exec_driver_sql("PRAGMA table_info(attachment)")],
+                             ["id", "created_at"])
+            conn.exec_driver_sql(insert, ("after-downgrade", timestamp))
+            self.assertEqual(conn.exec_driver_sql("SELECT id, created_at FROM attachment ORDER BY id").all(),
+                             [(name, timestamp) for name in ("a-second", "after-downgrade", "legacy", "z-first")])
+
+
     def test_chat_source_migration_preserves_original_receipts_and_counters(self):
         from importlib import import_module
         migration = import_module("migrations.versions.0096_usage_chat_source")
@@ -54,6 +135,153 @@ class IntegratedMigrationHistoryTests(unittest.TestCase):
                                           "client-account:key": "", "execution:run": None})
                 migration.downgrade()
             self.assertEqual(conn.execute(text("SELECT * FROM ai_usage_event ORDER BY idempotency_key")).all(), original)
+
+
+    def test_upgrade_branch_runner_queue_survives_release_desktop_migration(self):
+        with tempfile.TemporaryDirectory(prefix="smoke-runner-queue-merge-") as temporary:
+            database = Path(temporary) / "test.db"
+            with closing(sqlite3.connect(database)) as connection:
+                connection.executescript("""
+                    CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY);
+                    INSERT INTO alembic_version VALUES ('0095_schedule_device_scope');
+                    CREATE TABLE ai_schedule (id VARCHAR(36) PRIMARY KEY);
+                    INSERT INTO ai_schedule VALUES ('fixture-schedule');
+                    CREATE TABLE ai_schedule_run (id VARCHAR(36) PRIMARY KEY);
+                    INSERT INTO ai_schedule_run VALUES ('fixture-run');
+                    CREATE TABLE automation_workflow_run (id VARCHAR(36) PRIMARY KEY);
+                    INSERT INTO automation_workflow_run VALUES ('fixture-workflow');
+                """)
+            with patch.dict(os.environ, {"DATABASE_URL": "sqlite+aiosqlite:///" + database.as_posix()}):
+                get_settings.cache_clear()
+                try:
+                    command.upgrade(_config(), "0097_runner_notifications")
+                    with closing(sqlite3.connect(database)) as connection:
+                        connection.execute("""
+                            INSERT INTO runner_notification_outbox
+                                (id, task_id, event_type, execution_id, sequence, attempts, available_at, created_at)
+                            VALUES ('pending', 'task', 'execution.updated', 'execution', 7, 2,
+                                    CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                        """)
+                        connection.commit()
+                    command.upgrade(_config(), '0101_mcp_task_create_receipts')
+                    command.upgrade(_config(), '0101_mcp_task_create_receipts')
+                    with closing(sqlite3.connect(database)) as connection:
+                        self.assertEqual(connection.execute("SELECT version_num FROM alembic_version").fetchall(),
+                                         [('0101_mcp_task_create_receipts',)])
+                        self.assertEqual(connection.execute("SELECT id, target_desktop_id FROM ai_schedule").fetchall(),
+                                         [("fixture-schedule", "")])
+                        self.assertEqual(connection.execute("SELECT id, plan_activation_at FROM ai_schedule_run").fetchall(),
+                                         [("fixture-run", None)])
+                        self.assertEqual(connection.execute("SELECT COUNT(*) FROM ai_schedule_plan_version").fetchone(),
+                                         (0,))
+                        self.assertEqual(connection.execute(
+                            "SELECT id, sequence, attempts FROM runner_notification_outbox").fetchall(),
+                            [("pending", 7, 2)])
+                        self.assertEqual(connection.execute(
+                            "SELECT id, last_polled_at FROM automation_workflow_run").fetchall(),
+                            [("fixture-workflow", None)])
+                        self.assertEqual(connection.execute(
+                            "SELECT COUNT(*) FROM mcp_task_create_receipt").fetchone(), (0,))
+                finally:
+                    get_settings.cache_clear()
+
+    def test_mcp_receipt_upgrade_downgrade_preserves_existing_workflow(self):
+        with tempfile.TemporaryDirectory(prefix="soduwork-mcp-schema-") as temporary:
+            database = Path(temporary) / "test.db"
+            with closing(sqlite3.connect(database)) as connection:
+                connection.executescript("""
+                    CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY);
+                    INSERT INTO alembic_version VALUES ('0099_schedule_installation_reset');
+                    CREATE TABLE automation_workflow_run (id VARCHAR(36) PRIMARY KEY, state TEXT);
+                    INSERT INTO automation_workflow_run VALUES ('existing', 'running');
+                """)
+            environment = {"DATABASE_URL": "sqlite+aiosqlite:///" + database.as_posix(),
+                           "SODUWORK_DATA_ROOT": str(Path(temporary) / "data")}
+            with patch.dict(os.environ, environment):
+                get_settings.cache_clear()
+                try:
+                    config = _config()
+                    command.upgrade(config, '0101_mcp_task_create_receipts')
+                    with closing(sqlite3.connect(database)) as connection:
+                        self.assertEqual(connection.execute(
+                            "SELECT * FROM automation_workflow_run").fetchone(), ("existing", "running", None))
+                        columns = connection.execute("PRAGMA table_info(mcp_task_create_receipt)").fetchall()
+                        self.assertEqual([column[1] for column in columns],
+                                         ["id", "request_digest", "task_id", "direct_started",
+                                          "result", "legacy_until"])
+                        self.assertEqual([column[1] for column in columns if column[5]], ["id"])
+                        insert = "INSERT INTO mcp_task_create_receipt (id,request_digest,task_id) VALUES (?,?,?)"
+                        connection.execute(insert, ("fixture-key", "digest", "task"))
+                        self.assertEqual(connection.execute(
+                            "SELECT direct_started, result, legacy_until FROM mcp_task_create_receipt"
+                        ).fetchone(), (0, None, None))
+                        with self.assertRaises(sqlite3.IntegrityError):
+                            connection.execute(insert, ("fixture-key", "other-digest", "task2"))
+                        connection.rollback()
+                    command.downgrade(config, "0100_workflow_poll_fairness")
+                    with closing(sqlite3.connect(database)) as connection:
+                        self.assertEqual(connection.execute(
+                            "SELECT * FROM automation_workflow_run").fetchone(), ("existing", "running", None))
+                        self.assertFalse(connection.execute(
+                            "PRAGMA table_info(mcp_task_create_receipt)").fetchall())
+                    command.downgrade(config, "0099_schedule_installation_reset")
+                    with closing(sqlite3.connect(database)) as connection:
+                        self.assertEqual(connection.execute(
+                            "SELECT * FROM automation_workflow_run").fetchone(), ("existing", "running"))
+                    command.upgrade(config, '0101_mcp_task_create_receipts')
+                    with closing(sqlite3.connect(database)) as connection:
+                        self.assertEqual(connection.execute("SELECT version_num FROM alembic_version").fetchone(),
+                                         ('0101_mcp_task_create_receipts',))
+                        self.assertEqual(connection.execute(
+                            "SELECT COUNT(*) FROM mcp_task_create_receipt").fetchone(), (0,))
+                finally:
+                    get_settings.cache_clear()
+
+    def test_installation_tracking_preserves_existing_plans_and_receipts_on_upgrade_and_downgrade(self):
+        import importlib
+        migration = importlib.import_module("migrations.versions.0099_schedule_installation_reset")
+        engine = create_engine("sqlite://")
+        try:
+            with engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
+                connection.execute(text("CREATE TABLE ai_schedule (id TEXT PRIMARY KEY, enabled BOOLEAN)"))
+                connection.execute(text("CREATE TABLE ai_schedule_run (id TEXT PRIMARY KEY, state TEXT)"))
+                connection.execute(text("INSERT INTO ai_schedule VALUES ('plan', 1)"))
+                connection.execute(text("INSERT INTO ai_schedule_run VALUES ('run', 'running')"))
+                migration.upgrade()
+                self.assertEqual(connection.execute(text("SELECT enabled, activation_at FROM ai_schedule")).one(),
+                                 (1, None))
+                self.assertEqual(connection.execute(text("SELECT state, plan_activation_at FROM ai_schedule_run")).one(),
+                                 ("running", None))
+                self.assertTrue(inspect(connection).has_table("schedule_installation_reset"))
+                migration.downgrade()
+                self.assertFalse(inspect(connection).has_table("schedule_installation_reset"))
+                self.assertEqual(connection.execute(text("SELECT * FROM ai_schedule")).one(), ("plan", 1))
+                self.assertEqual(connection.execute(text("SELECT * FROM ai_schedule_run")).one(), ("run", "running"))
+        finally:
+            engine.dispose()
+
+    def test_runner_notifications_migration_preserves_unpublished_jobs_on_downgrade(self):
+        import importlib
+
+        migration = importlib.import_module("migrations.versions.0097_runner_notifications")
+        engine = create_engine("sqlite://")
+        try:
+            with engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
+                migration.upgrade()
+                connection.execute(text("""
+                    INSERT INTO runner_notification_outbox
+                        (id, task_id, event_type, execution_id, sequence, attempts, available_at, created_at)
+                    VALUES ('job', 'task', 'execution.updated', 'execution', 5, 0,
+                            CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                """))
+                with self.assertRaisesRegex(RuntimeError, "Drain pending Runner notifications"):
+                    migration.downgrade()
+                self.assertEqual(connection.scalar(text("SELECT sequence FROM runner_notification_outbox")), 5)
+                connection.execute(text("DELETE FROM runner_notification_outbox"))
+                migration.downgrade()
+                self.assertFalse(inspect(connection).has_table("runner_notification_outbox"))
+        finally:
+            engine.dispose()
 
     def test_downgrade_cannot_orphan_an_endpoint_only_schedule_input(self):
         import importlib
@@ -89,6 +317,29 @@ class IntegratedMigrationHistoryTests(unittest.TestCase):
         with Operations.context(context), context.begin_transaction():
             context.run_migrations()
         return output.getvalue()
+
+    def test_device_scope_upgrade_keeps_legacy_targets_and_supports_safe_downgrade(self):
+        import importlib
+        migration = importlib.import_module("migrations.versions.0095_schedule_device_scope")
+        engine = create_engine("sqlite://")
+        try:
+            with engine.begin() as conn:
+                conn.execute(text("CREATE TABLE ai_schedule (id TEXT PRIMARY KEY, assignee_id TEXT)"))
+                conn.execute(text("INSERT INTO ai_schedule VALUES ('legacy', 'runner:pinned:codex')"))
+                with Operations.context(MigrationContext.configure(conn)):
+                    migration.upgrade()
+                    self.assertEqual(conn.execute(text("SELECT * FROM ai_schedule")).one(),
+                                     ("legacy", "runner:pinned:codex", 0))
+                    migration.downgrade()
+                    self.assertEqual(conn.execute(text("SELECT * FROM ai_schedule")).one(),
+                                     ("legacy", "runner:pinned:codex"))
+                    migration.upgrade()
+                    conn.execute(text("UPDATE ai_schedule SET device_bound_runner = TRUE"))
+                    with self.assertRaisesRegex(RuntimeError, "device scope"):
+                        migration.downgrade()
+                    self.assertEqual(conn.scalar(text("SELECT device_bound_runner FROM ai_schedule")), 1)
+        finally:
+            engine.dispose()
 
     def test_postgres_expands_version_column_before_writing_permanent_merge_id(self):
         sql = self.merge_context("postgresql")
@@ -130,11 +381,26 @@ class IntegratedMigrationHistoryTests(unittest.TestCase):
         script = ScriptDirectory.from_config(_config())
         self.assertEqual(script.get_heads(), [CURRENT_HEAD])
         expected = {
+            CURRENT_HEAD: ("0101_attachment_write_order", "0101_mcp_task_create_receipts"),
+            '0101_attachment_write_order': "0100_library_purge_attempts",
+            "0100_library_purge_attempts": "0099_main_mcp_task_receipts",
+            "0099_main_mcp_task_receipts": "0098_main_workflow_poll_fairness",
+            "0098_main_workflow_poll_fairness": "0097_model_advertised_window",
             "0095_business_record_source": "0094_review_recipient",
             "0097_model_advertised_window": "0096_usage_chat_source",
             "0096_usage_chat_source": "0095_business_record_source",
             "0094_review_recipient": "0093_user_test_account",
             "0093_user_test_account": "0092_task_text_storage",
+            "0101_mcp_task_create_receipts": "0100_workflow_poll_fairness",
+            "0100_workflow_poll_fairness": "0099_schedule_installation_reset",
+            "0099_schedule_installation_reset": "0098_merge_runner_notifications",
+            "0098_merge_runner_notifications": ("0096_schedule_target_desktop", "0097_runner_notifications"),
+            "0097_runner_notifications": "0095_schedule_device_scope",
+            "0096_schedule_target_desktop": "0095_schedule_device_scope",
+            "0095_schedule_device_scope": "0094_merge_proxy_peer_identity",
+            "0094_merge_proxy_peer_identity": ("0093_proxy_usage_shadow", "0093_device_peer_identity"),
+            "0093_device_peer_identity": "0092_task_text_storage",
+            "0093_proxy_usage_shadow": "0092_task_text_storage",
             "0092_task_text_storage": "0091_domain_sort_validation",
             "0091_domain_sort_validation": "0090_requirement_creator",
             "0090_requirement_creator": "0089_schedule_model_source",
@@ -344,7 +610,10 @@ class IntegratedMigrationHistoryTests(unittest.TestCase):
                             self.assertEqual(model_source["dflt_value"], "'managed'")
                             actual = [dict(row) for row in connection.execute("SELECT * FROM ai_schedule ORDER BY id")]
                             for row in actual:
+                                self.assertIsNone(row.pop("activation_at"))
                                 self.assertEqual(row.pop("model_source"), "managed")
+                                self.assertEqual(row.pop("device_bound_runner"), 0)
+                                self.assertEqual(row.pop("target_desktop_id"), "")
                                 self.assertEqual(json.loads(row.pop("source_requirement")),
                                                  expected_source if row["id"] == "schedule-enabled" else {})
                             self.assertEqual(actual, old_schedules)
@@ -365,6 +634,105 @@ class IntegratedMigrationHistoryTests(unittest.TestCase):
 
 
 class SQLiteMergeCompatibilityTests(unittest.TestCase):
+    def _historical_snapshot(self, revision):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="soduwork-migration-base-")))
+        database = directory / "base.db"
+        environment = {
+            "DATABASE_URL": "sqlite+aiosqlite:///" + database.as_posix(),
+            "SODUWORK_DATA_ROOT": str(directory / "data"),
+            "SODUWORK_ENV": "development",
+            "CLUSTER_REDIS_URL": "",
+        }
+        with patch.dict(os.environ, environment):
+            get_settings.cache_clear()
+            try:
+                command.upgrade(_config(), revision)
+            finally:
+                get_settings.cache_clear()
+        return database
+
+    @staticmethod
+    def _copy_snapshot(source, target):
+        # Each branch still migrates its own database from the actual common parent.
+        with closing(sqlite3.connect(source)) as base, closing(sqlite3.connect(target)) as copy:
+            base.backup(copy)
+
+    def test_both_published_heads_preserve_workflow_polls_and_mcp_receipts(self):
+        for parent in ("0101_attachment_write_order", "0101_mcp_task_create_receipts"):
+            with self.subTest(parent=parent):
+                database = self._historical_snapshot(parent)
+                with closing(sqlite3.connect(database)) as conn:
+                    conn.execute("INSERT INTO mcp_task_create_receipt (id,request_digest,task_id) VALUES ('prior','digest','task')")
+                    conn.commit()
+                with patch.dict(os.environ, {"DATABASE_URL": "sqlite+aiosqlite:///" + database.as_posix()}):
+                    get_settings.cache_clear()
+                    try:
+                        command.upgrade(_config(), "head")
+                        command.upgrade(_config(), "head")
+                    finally:
+                        get_settings.cache_clear()
+                with closing(sqlite3.connect(database)) as conn:
+                    self.assertEqual(conn.execute("SELECT version_num FROM alembic_version").fetchall(), [(CURRENT_HEAD,)])
+                    self.assertEqual(conn.execute("SELECT id FROM mcp_task_create_receipt").fetchall(), [("prior",)])
+                    self.assertIn("last_polled_at", {row[1] for row in conn.execute("PRAGMA table_info(automation_workflow_run)")})
+
+    def test_proxy_and_peer_merge_preserves_data_from_either_installed_branch(self):
+        proxy = "0093_proxy_usage_shadow"
+        peer = "0093_device_peer_identity"
+        snapshot = self._historical_snapshot("0092_task_text_storage")
+        for installed in ((proxy,), (peer,), (proxy, peer)):
+            with self.subTest(installed=installed), tempfile.TemporaryDirectory(prefix="soduwork-peer-merge-") as folder:
+                filename = Path(folder) / "test.db"
+                self._copy_snapshot(snapshot, filename)
+                environment = {
+                    "DATABASE_URL": "sqlite+aiosqlite:///" + filename.as_posix(),
+                    "SODUWORK_DATA_ROOT": str(Path(folder) / "data"),
+                    "SODUWORK_ENV": "development",
+                    "CLUSTER_REDIS_URL": "",
+                }
+                with patch.dict(os.environ, environment):
+                    get_settings.cache_clear()
+                    try:
+                        config = _config()
+                        for parent in installed:
+                            command.upgrade(config, parent)
+
+                        old_peers, old_usage = [], []
+                        with closing(sqlite3.connect(filename)) as database, database:
+                            self.assertEqual({row[0] for row in database.execute(
+                                "SELECT version_num FROM alembic_version")}, set(installed))
+                            if peer in installed:
+                                database.execute("INSERT INTO client_peer_identity (client_id,role,public_key) "
+                                                 "VALUES ('fixture-device','desktop','fixture-public-key')")
+                                old_peers = database.execute("SELECT * FROM client_peer_identity").fetchall()
+                            if proxy in installed:
+                                database.execute(
+                                    "INSERT INTO proxy_usage_observation (id,client_id,user_id,agent,provider,model,"
+                                    "funding,protocol,outcome,evidence,provider_response_hash,counts) "
+                                    "VALUES ('fixture-usage','fixture-device','fixture-user','runner','provider','model',"
+                                    "'managed','http','success','reported','fixture-digest',?)",
+                                    (json.dumps({"input": 17}),))
+                                old_usage = database.execute("SELECT * FROM proxy_usage_observation").fetchall()
+
+                        for _ in range(2):
+                            command.upgrade(config, "head")
+                            with closing(sqlite3.connect(filename)) as database:
+                                self.assertEqual(database.execute(
+                                    "SELECT version_num FROM alembic_version").fetchall(), [(CURRENT_HEAD,)])
+                                self.assertEqual(database.execute(
+                                    "SELECT * FROM client_peer_identity").fetchall(), old_peers)
+                                self.assertEqual(database.execute(
+                                    "SELECT * FROM proxy_usage_observation").fetchall(), old_usage)
+                                self.assertEqual([row[1] for row in database.execute(
+                                    "PRAGMA table_info(client_peer_identity)") if row[5]], ["client_id"])
+                                index_name = "ix_proxy_usage_observation_recorded_at"
+                                self.assertIn(index_name, [row[1] for row in database.execute(
+                                    "PRAGMA index_list(proxy_usage_observation)")])
+                                self.assertEqual([row[2] for row in database.execute(
+                                    f"PRAGMA index_info({index_name})")], ["recorded_at"])
+                    finally:
+                        get_settings.cache_clear()
+
     def test_only_the_known_noop_marker_is_normalized(self):
         cases = (
             (["0066_schedule_account_ownership"], False,
@@ -446,9 +814,11 @@ class SQLiteMergeCompatibilityTests(unittest.TestCase):
                     get_settings.cache_clear()
 
     def test_legal_account_merge_preserves_data_from_either_installed_branch(self):
+        snapshot = self._historical_snapshot("0079_native_discovery")
         for installed in ("0080_legal_publications", "0080_account_lifecycle", "both"):
             with self.subTest(installed=installed), tempfile.TemporaryDirectory(prefix="soduwork-legal-merge-") as folder:
                 filename = Path(folder) / ".smoke-merge.db"
+                self._copy_snapshot(snapshot, filename)
                 environment = {"DATABASE_URL": "sqlite+aiosqlite:///" + filename.as_posix(),
                     "AUTH_SECRET": "isolated-legal-merge-secret", "ADMIN_PASS": "isolated-legal-merge-password",
                     "SODUWORK_ENV": "development", "CLUSTER_REDIS_URL": "", "SODUWORK_DATA_ROOT": str(Path(folder) / "data")}

@@ -65,6 +65,100 @@ function fixture(first, options = {}) {
     expire: () => { for (const fn of [...timers.values()]) fn(); } };
 }
 
+function directoryPicker(f, saved, modelReady = async () => true) {
+  f.context.ComposeModelPicker = { resetNewDraft() {}, ready: modelReady,
+    restoreSelection: async () => true, value: () => ({ modelName: 'fixture-model' }) };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/compose-directory-preferences.js'), 'utf8'), f.context);
+  const picker = f.context.ComposeDirectoryPreferences;
+  picker.bind({ workspace: () => ({ direct: Boolean(saved), dir: '/project' }) });
+  if (saved) picker.remember({ scope: { owner: 'hub-a/device/user-a', dir: '/project', location: 'local' },
+    pair: { adapterId: saved, modelName: 'fixture-model' } });
+  return picker;
+}
+
+for (const saved of [null, 'pi', 'qwen']) {
+  test(`new chat with ${saved || 'no'} directory preference waits for its own runtime and model`, async () => {
+    const inventory = deferred(), pi = deferred(), model = deferred(), qwen = deferred(), probes = [];
+    const f = fixture(() => inventory.promise);
+    f.api.probe = async id => { probes.push(id); return id === 'pi' ? pi.promise : qwen.promise; };
+    const prefs = directoryPicker(f, saved, () => model.promise);
+    let admitted = null;
+    prefs.begin({ newSession: true });
+    const send = (async () => { admitted = await prefs.ready() && await f.runtime.ready(); })();
+    await flush();
+    assert.deepEqual(probes, ['pi'], 'resident Pi health starts while other adapters are being discovered');
+    assert.equal(admitted, null);
+    assert.equal(f.runtime.accessState(), 'checking');
+    pi.resolve({ ok: true, accessControl: { supported: true, schema: 'soduwork.access-policy/v1' } });
+    await flush();
+    assert.equal(admitted, null, 'a verified local runtime cannot skip model readiness');
+    model.resolve(true); await flush();
+    if (saved === 'qwen') {
+      assert.equal(admitted, null, 'a saved external adapter still requires the health-checked inventory');
+      inventory.resolve({ ok: true, runtimes: fullCatalog }); await flush();
+      assert.equal(probes.at(-1), 'qwen'); assert.equal(admitted, null);
+      qwen.resolve({ ok: false, reason: 'No local Qwen installation' });
+      await send; assert.equal(admitted, false, 'never replace a saved unavailable selection with Pi');
+    } else {
+      assert.equal(admitted, true, 'unrelated adapter inventory must not delay the selected local Pi');
+      assert.equal(f.runtime.accessSupported(), true);
+      inventory.resolve({ ok: true, runtimes: fullCatalog }); await send;
+    }
+    await flush(); assert.ok(f.runtime.catalog().some(row => row.id === 'opencode'));
+  });
+}
+
+test('a resident Pi probe failure blocks admission while the inventory is still pending', async () => {
+  const inventory = deferred(), pi = deferred(), f = fixture(() => inventory.promise);
+  f.api.probe = () => pi.promise;
+  let admitted = null;
+  const send = f.runtime.ready().then(value => { admitted = value; });
+  await flush(); assert.equal(admitted, null);
+  pi.resolve({ ok: false, reason: 'Pi install is unavailable' }); await flush();
+  assert.equal(admitted, false);
+  assert.equal(f.runtime.availability().reason, 'Pi install is unavailable');
+  inventory.resolve({ ok: true, runtimes: fullCatalog }); await send;
+});
+
+test('switching account during resident Pi startup still requires the new account probe', async () => {
+  const oldInventory = deferred(), nextInventory = deferred(), old = deferred(), next = deferred();
+  const f = fixture(() => oldInventory.promise);
+  f.api.probe = () => old.promise;
+  await flush();
+  let first = null, second = null;
+  const previousReady = f.runtime.ready().then(value => { first = value; });
+  f.api.runtimes = () => nextInventory.promise;
+  f.api.probe = () => next.promise;
+  f.owner('hub-b/device/user-b');
+  const currentReady = f.runtime.ready().then(value => { second = value; });
+  old.resolve({ ok: true, accessControl: { supported: true, schema: 'soduwork.access-policy/v1' } });
+  oldInventory.resolve({ ok: true, runtimes: fullCatalog }); await flush();
+  assert.equal(first, null); assert.equal(second, null); assert.equal(f.runtime.accessSupported(), false);
+  next.resolve({ ok: false, reason: 'Pi unavailable on this device' });
+  await Promise.all([previousReady, currentReady]);
+  assert.equal(first, false); assert.equal(second, false);
+  assert.equal(f.runtime.availability().reason, 'Pi unavailable on this device');
+  nextInventory.resolve({ ok: true, runtimes: fullCatalog }); await flush();
+});
+
+test('a pending manual switch fences submissions and a superseded selection cannot commit a prepared model', async () => {
+  const f = fixture(() => ({ ok: true, runtimes: fullCatalog }));
+  await f.runtime.ready();
+  const first = deferred(), commits = [];
+  f.context.ComposeModelPicker = { prepareRuntimeSwitch: async row => {
+    if (row.id === 'qwen') await first.promise;
+    return { preservesModel: true, apply: () => commits.push(row.id) };
+  } };
+  const qwen = f.select('qwen'); await flush();
+  const waiting = f.runtime.pendingSelection();
+  assert.ok(waiting);
+  await f.select('opencode'); first.resolve(); await qwen;
+  assert.equal(await waiting, false);
+  assert.deepEqual(commits, ['opencode']);
+  assert.equal(f.runtime.value(), 'opencode');
+  assert.equal(f.runtime.pendingSelection(), null);
+});
+
 test('runtime maintenance follows the selected location and never falls back from cloud to local', () => {
   const f = fixture(() => ({ok:true,runtimes:fullCatalog})), calls = [];
   f.context.openAgentsEntry = () => calls.push('agents');
@@ -223,11 +317,38 @@ test('cloud selection exposes the actual paused/offline diagnosis and an absent 
   assert.doesNotMatch(f.runtime.availability().reason, /Error invoking|No handler/);
 });
 test('a timed-out catalog releases its pending slot and a late result cannot replace the recovered catalog', async () => {
-  const old = deferred(), f = fixture(() => old.promise); await flush(); f.expire(); await f.runtime.ready();
+  const old = deferred(), f = fixture(() => old.promise); await flush(); f.expire(); await flush();
   assert.equal(f.runtime.catalog().length, 1); f.click(); await flush();
   assert.equal(f.calls(), 2); assert.equal(f.runtime.catalog().length, 6);
   old.resolve({ ok: true, runtimes: [{ id: 'obsolete' }] }); await flush();
   assert.equal(f.runtime.catalog().length, 6); assert.ok(!f.runtime.catalog().some(row => row.id === 'obsolete'));
+});
+
+for (const failure of ['disconnect', 'unknown-auth']) test('Codex retries ' + failure + ' but accepts a definitive missing result', async () => {
+  const { createRunnerRuntimeAdapter } = require('../main/agent-runtime/runner-adapter');
+  const runtimeSpec = require('../main/agent-runtime/runtime-catalog').runtime('codex');
+  let calls = 0;
+  const adapter = createRunnerRuntimeAdapter({ runtimeSpec, runnerRuntime: { async rpc() {
+    if (++calls === 1) {
+      if (failure === 'disconnect') throw Error('Runner is not running');
+      return { ok: true, data: { installed: true, state: 'unauthed', authStatus: 'unknown' } };
+    }
+    return { ok: true, data: { installed: calls === 2, state: calls === 2 ? 'ready' : 'missing' } };
+  } } });
+  assert.equal((await adapter.detect()).ok, true);
+  assert.equal((await adapter.detect()).state, 'missing');
+  assert.equal(calls, 3);
+});
+
+test('Codex availability uses the failed execution of the current profile and permits a recovered profile', async () => {
+  const { createRunnerRuntimeAdapter } = require('../main/agent-runtime/runner-adapter');
+  const runtimeSpec = require('../main/agent-runtime/runtime-catalog').runtime('codex');
+  const data = { installed: true, state: 'ready', setupState: 'bad', probe: { ok: false, historical: false, detail: 'Authentication required' } };
+  const adapter = createRunnerRuntimeAdapter({ runtimeSpec, runnerRuntime: { rpc: async () => ({ ok: true, data }) } });
+  assert.deepEqual(await adapter.detect(), { ok: false, state: 'probeFailed', reason: 'Authentication required' });
+  data.setupState = 'ready';
+  data.probe.historical = true;
+  assert.equal((await adapter.detect()).ok, true);
 });
 
 test('a slow last ACP runtime cannot discard the ready OpenCode projection after the composer deadline', async () => {
@@ -261,9 +382,13 @@ test('a slow last ACP runtime cannot discard the ready OpenCode projection after
       projection = await bridge.availableRuntimes(null, { force: true });
       return projection;
     }, { clock: time });
+    f.api.probe = id => bridge.probe(null, id);
     await flush(); await time.advance(1);
     assert.equal(calls.at(-1), 'atelier');
     assert.ok(calls.indexOf('opencode') < calls.indexOf('atelier'));
+    let ready;
+    f.runtime.ready().then(value => { ready = value; }); await flush();
+    assert.equal(ready, true, 'Pi can send before the unrelated Runner probe reaches its timeout');
     await time.advance(14999);
     assert.equal(projection, undefined);
     assert.equal(await f.runtime.ready(), true, 'Pi remains usable while the inventory is late');
@@ -280,20 +405,20 @@ test('a slow last ACP runtime cannot discard the ready OpenCode projection after
 
 test('a timed-out inventory cannot fill a newer pending retry with its stale success', async () => {
   const old = deferred(), fresh = deferred(), f = fixture(() => old.promise);
-  await flush(); f.expire(); await f.runtime.ready();
+  await flush(); f.expire(); await flush();
   f.api.runtimes = () => fresh.promise;
   f.bind(); await flush();
   old.resolve({ ok: true, runtimes: [{ id: 'obsolete' }] }); await flush();
   assert.deepEqual(Array.from(f.runtime.catalog(), row => row.id), ['pi']);
   fresh.resolve({ ok: true, runtimes: fullCatalog, availableRuntimes: fullCatalog, missing: [] });
-  await f.runtime.ready();
+  await flush();
   assert.equal(f.runtime.catalog().length, fullCatalog.length);
 });
 
 for (const failure of ['unavailable', 'rejection']) {
   test(`a timed-out catalog ${failure} cannot demote a successful retry`, async () => {
     const old = deferred(), f = fixture(() => old.promise);
-    await flush(); f.expire(); await f.runtime.ready();
+    await flush(); f.expire(); await flush();
     f.click(); await f.runtime.ready(); await flush();
     assert.equal(f.runtime.catalog().length, fullCatalog.length);
     if (failure === 'rejection') old.reject(Error('The old inventory failed'));
@@ -306,7 +431,7 @@ for (const failure of ['unavailable', 'rejection']) {
 
 test('a late inventory from the previous account cannot replace the current account catalog', async () => {
   const old = deferred(), f = fixture(() => old.promise);
-  await flush(); f.expire(); await f.runtime.ready();
+  await flush(); f.expire(); await flush();
   f.owner('hub-b/device/user-b'); await f.runtime.ready(); await flush();
   assert.equal(f.runtime.catalog().length, fullCatalog.length);
   old.resolve({ ok: true, runtimes: [{ id: 'previous-account' }] }); await flush();

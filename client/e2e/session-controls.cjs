@@ -28,14 +28,39 @@ if (typeof electron === 'string') {
     await win.loadFile(fixture);
     for (const f of JSON.parse(read('core/locales/manifest.json'))) await js(read('core/locales/' + f));
     for (const f of ['core/i18n-dom.js', 'core/i18n.js', 'components/panels/agent-brand.js', 'components/panels/work-composer.js', 'components/panels/chat-session-controls.js', 'components/panels/chat-composer-controls.js']) await js(read(f) + '\nvoid 0;');
+    await js('SoduWorkI18n.setLocale("zh-CN");');
     await js(`window.support={supported:true,canChangeDuringSession:true,schema:'soduwork.access-policy/v1',modes:['standard','full','readonly']};
       window.state={ref:'chat-a',adapterId:'codex-harness',displayName:'Codex Harness',accessControl:support,accessPolicy:{mode:'readonly',revision:1},model:{label:'dev-coding-large-agent'},selection:{name:''}};
       window.calls=[];window.waiters=[];window.changes=[];window.notices=[];
-      window.soduWorkAPI={conversationSession:{setAccessMode:(ref,mode,revision)=>new Promise(resolve=>{calls.push({ref,mode,revision});waiters.push(resolve);})}};
+      window.soduWorkAPI={conversationSession:{runtimes:async()=>({ok:true,runtimes:[{id:state.adapterId,modelMode:'account'}]}),
+        runtimeModels:async()=>({ok:true,models:[{id:'fixture-model'}]}),setAccessMode:(ref,mode,revision)=>new Promise(resolve=>{calls.push({ref,mode,revision});waiters.push(resolve);})}};
       WorkComposer.upgradeChat(document.querySelector('#old'));document.querySelector('#nchatWdName').textContent='chat-test-workspace';
       window.controls=ChatComposerControls.create(document.querySelector('main'),{state:()=>state,say:s=>notices.push(s),accessChanged:r=>{const s=r.snapshot||r;state={...state,accessPolicy:s.accessPolicy,nextAccessPolicy:s.nextAccessPolicy};changes.push(r);},renderQueue(){},updateQueue(){}});controls.render();void 0;`);
     assert.equal(await js('document.querySelector("#nchatRuntimeName").textContent'), 'Codex Harness');
     assert.equal(await js('document.querySelector("#nchatMode").disabled'), false);
+    await js(`state.accessPolicy={mode:'standard',revision:2};controls.render();
+      window.grantRows=['a','b'].map(v=>({key:v.repeat(64),action:'file.read',label:'docs/'+v+'.md'}));
+      window.grantCalls=[];soduWorkAPI.conversationSession.manageGrants=async (ref,adapter,rev,key)=>{
+        grantCalls.push({ref,adapter,rev,key});if(key)grantRows=grantRows.filter(g=>g.key!==key);
+        return {ok:true,grants:grantRows};};controls.render();void 0;`);
+    await click('#nchatMode');
+    assert.deepEqual(await js("Array.from(document.querySelectorAll('#nchatAccessPop button'), b => b.dataset.accessMode)"), ['standard','full','readonly']);
+    assert.equal(await js('grantCalls.length'), 0);
+    await shot('original-permission-picker');
+    await click('#nchatMode'); await click('#nchatMore'); await click('[data-list-grants]');
+    assert.equal(await js('document.querySelector("#nchatMorePop").hidden'), true);
+    assert.equal(await js('document.querySelector(".nchat-grants-dialog").matches(":modal")'), true);
+    await until("document.querySelectorAll('[data-revoke-grant]').length===2");
+    assert.match(await js("document.querySelector('[data-grant-list]').textContent"), /docs\/b\.md/);
+    await click('[data-revoke-grant]'); await until("document.querySelectorAll('[data-revoke-grant]').length===1");
+    assert.deepEqual(await js('grantCalls[1]'), {ref:'chat-a',adapter:'codex-harness',rev:2,key:'a'.repeat(64)});
+    await click('[data-close-grants]');
+    assert.equal(await js('document.activeElement.id'), 'nchatMore');
+    await click('#nchatMore'); await click('[data-list-grants]');
+    await js("state.accessPolicy={mode:'readonly',revision:1};controls.render();void 0;");
+    assert.equal(await js('document.querySelector(".nchat-grants-dialog")'), null);
+    assert.equal(await js('document.querySelector("[data-list-grants]").hidden'), true);
+    report.cases.push('The release permission picker keeps its three actions; Add and settings opens a separate grant manager that revokes only the selected target');
     await click('#nchatMode'); await click('[data-access-mode=standard]');
     assert.deepEqual(await js('calls[0]'), { ref: 'chat-a', mode: 'standard', revision: 1 });
     assert.equal(await js('state.accessPolicy.mode'), 'readonly');
@@ -44,17 +69,19 @@ if (typeof electron === 'string') {
     assert.equal(await js('gateResult'), null);
     await js('waiters.shift()({ok:true,accessPolicy:state.accessPolicy,nextAccessPolicy:{mode:"standard",revision:2}});void 0;');
     await until('gateResult===true');
-    assert.equal(await js('document.querySelector("#nchatModeName").textContent'), '默认权限');
+    assert.equal(await js('document.querySelector("#nchatModeName").textContent'), '只读');
     assert.equal(await js('document.querySelector(".nchat-access-pending").hidden'), false);
     report.cases.push('Live permission selection uses policy revision, waits for backend acknowledgement and labels the next-turn policy');
     await click('#nchatMode'); await click('[data-access-mode=full]');
     await js('waiters.shift()({ok:false,cancelled:true});void 0;'); await until('document.querySelector("#nchatMode").getAttribute("aria-busy")==="false"');
     assert.equal(await js('state.nextAccessPolicy.mode'), 'standard');
     assert.ok(await js('document.querySelector(".nchat-access-status").textContent.includes("已取消")'));
+    if (await js('document.querySelector("#nchatAccessPop").hidden')) await click('#nchatMode');
     await click('[data-access-mode=readonly]');
     await js('waiters.shift()({ok:false,reason:"权限更新失败，当前设置未改变"});void 0;'); await delay(80);
     assert.equal(await js('state.nextAccessPolicy.mode'), 'standard');
     report.cases.push('Full-access cancellation and backend failure retain the previously acknowledged permissions');
+    if (await js('document.querySelector("#nchatAccessPop").hidden')) await click('#nchatMode');
     await click('[data-access-mode=readonly]');
     await js('state={...state,ref:"chat-b",adapterId:"qwen",displayName:"Qwen Code",accessPolicy:{mode:"standard",revision:7},nextAccessPolicy:null};controls.render();waiters.shift()({ok:true,accessPolicy:{mode:"readonly",revision:3}});void 0;'); await delay(80);
     assert.equal(await js('state.accessPolicy.revision'), 7);
@@ -98,6 +125,7 @@ if (typeof electron === 'string') {
     await js(`window.support={supported:true,canChangeDuringSession:true,schema:'soduwork.access-policy/v1',modes:['standard','full','readonly']};
       window.saved={status:'idle',messages:[{role:'assistant',blocks:[{kind:'text',text:'Original history'}]}],tools:[],usage:null,adapterId:'opencode',displayName:'OpenCode',accessControl:support,accessPolicy:{mode:'readonly',revision:1}};
       window.submits=[];window.permissionReply=null;window.soduWorkAPI={conversationSession:{
+        runtimes:async()=>({ok:true,runtimes:[{id:'opencode',modelMode:'account'}]}),runtimeModels:async()=>({ok:true,models:[{id:'fixture-model'}]}),
         open:async()=>({ok:true,ref:'native-ref',sessionId:'native-chat',adapterId:'opencode',displayName:'OpenCode',accessControl:support,cwd:'C:/fixture',model:{label:'Fixture model'},snapshot:structuredClone(saved)}),
         history:async()=>({ok:true,chats:[]}),outputs:async()=>({ok:true,items:[]}),snapshot:async()=>({ok:true,snapshot:structuredClone(saved)}),release:async()=>({ok:true}),
         onEvent:callback=>{window.publish=callback;return()=>{};},

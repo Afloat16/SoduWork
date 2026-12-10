@@ -17,6 +17,7 @@ from ..schemas import attachment_to_api
 from . import task_execution_contract
 
 SCHEMA_VERSION = "soduwork.gate/1.1"
+EVIDENCE_KINDS = frozenset({"file", "url", "commit", "text", "check", "image"})
 
 _TITLES = {
     "baseline": "确认需求基线",
@@ -258,7 +259,7 @@ async def packet(session: AsyncSession, task: models.Task,
     rows = attachment_rows if attachment_rows is not None else \
         list((await session.execute(select(models.Attachment).where(
             models.Attachment.task_id == task.id
-        ).order_by(models.Attachment.created_at))).scalars().all())
+        ).order_by(*models.Attachment.chronological_order()))).scalars().all())
     evidence = _artifact_evidence(artifact)
     for row in rows:
         meta = dict(getattr(row, "evidence_meta", None) or {})

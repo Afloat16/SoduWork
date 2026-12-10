@@ -1,0 +1,446 @@
+{
+  "version": "1.14.1",
+  "previousTag": "v1.13.22",
+  "previousCommit": "7f0ea757f9e946985a6f4c8ac35447c1fa8e8cdf",
+  "locales": {
+    "zh-CN": {
+      "summary": "修复恢复会话后交付文件缺失或重复的问题。",
+      "sections": [
+        {
+          "id": "fixes",
+          "title": "改进与修复",
+          "items": [
+            {
+              "id": "reopened-deliveries",
+              "text": "修复恢复会话后交付文件缺失或重复的问题。"
+            },
+            {
+              "id": "pi-history",
+              "text": "打开 Pi 历史会话和发送桌面聊天消息更快。"
+            },
+            {
+              "id": "cloud-stream",
+              "text": "修复云端会话中分段返回的回答文字可能丢失的问题。"
+            },
+            {
+              "id": "pi-reasoning",
+              "text": "修复部分模型网关持续返回推理内容时 Pi 无法恢复回答的问题。"
+            },
+            {
+              "id": "windows-startup",
+              "text": "修复 Windows 桌面运行时因进程查询不可用而无法启动的问题。"
+            },
+            {
+              "id": "project-moves",
+              "text": "将会话移动到其他项目时，现在会一次性保存归属变更。"
+            }
+          ]
+        }
+      ]
+    },
+    "en-US": {
+      "summary": "Fix missing or duplicate delivered files in reopened conversations.",
+      "sections": [
+        {
+          "id": "fixes",
+          "title": "Improvements and fixes",
+          "items": [
+            {
+              "id": "reopened-deliveries",
+              "text": "Fix missing or duplicate delivered files in reopened conversations."
+            },
+            {
+              "id": "pi-history",
+              "text": "Pi conversation history opens faster, and sending messages from the desktop takes less time."
+            },
+            {
+              "id": "cloud-stream",
+              "text": "Fixed missing text in replies streamed to cloud conversations."
+            },
+            {
+              "id": "pi-reasoning",
+              "text": "Fixed Pi reply recovery when a model gateway keeps returning reasoning alone."
+            },
+            {
+              "id": "windows-startup",
+              "text": "The Windows desktop runtime can now start when the CIM process query is unavailable."
+            },
+            {
+              "id": "project-moves",
+              "text": "Moving a conversation between projects now saves the change in one operation."
+            }
+          ]
+        }
+      ]
+    },
+    "ja-JP": {
+      "summary": "再開した会話で成果物が消えたり重複したりする問題を修正しました。",
+      "sections": [
+        {
+          "id": "fixes",
+          "title": "改善と修正",
+          "items": [
+            {
+              "id": "reopened-deliveries",
+              "text": "再開した会話で成果物が消えたり重複したりする問題を修正しました。"
+            },
+            {
+              "id": "pi-history",
+              "text": "Pi の会話履歴の表示とデスクトップからのメッセージ送信が速くなりました。"
+            },
+            {
+              "id": "cloud-stream",
+              "text": "クラウド会話でストリーミング中の回答の一部が欠ける問題を修正しました。"
+            },
+            {
+              "id": "pi-reasoning",
+              "text": "モデルゲートウェイが推論のみを返し続けた際に、Pi が回答を復旧できない問題を修正しました。"
+            },
+            {
+              "id": "windows-startup",
+              "text": "Windows で CIM によるプロセス照会が利用できない場合も、デスクトップの実行環境を起動できます。"
+            },
+            {
+              "id": "project-moves",
+              "text": "会話を別のプロジェクトに移動すると、所属先の変更が一度の操作で保存されます。"
+            }
+          ]
+        }
+      ]
+    },
+    "ko-KR": {
+      "summary": "다시 연 대화에서 결과 파일이 누락되거나 중복되는 문제를 수정했습니다.",
+      "sections": [
+        {
+          "id": "fixes",
+          "title": "개선 및 수정",
+          "items": [
+            {
+              "id": "reopened-deliveries",
+              "text": "다시 연 대화에서 결과 파일이 누락되거나 중복되는 문제를 수정했습니다."
+            },
+            {
+              "id": "pi-history",
+              "text": "Pi 대화 기록을 열거나 데스크톱에서 메시지를 보내는 시간이 줄었습니다."
+            },
+            {
+              "id": "cloud-stream",
+              "text": "클라우드 대화에서 스트리밍된 답변의 일부가 누락되는 문제를 수정했습니다."
+            },
+            {
+              "id": "pi-reasoning",
+              "text": "모델 게이트웨이가 추론만 계속 반환할 때 Pi가 답변을 복구하지 못하는 문제를 수정했습니다."
+            },
+            {
+              "id": "windows-startup",
+              "text": "Windows에서 CIM 프로세스 조회를 사용할 수 없어도 데스크톱 런타임을 시작할 수 있습니다."
+            },
+            {
+              "id": "project-moves",
+              "text": "대화를 다른 프로젝트로 이동할 때 소속 변경 사항을 한 번에 저장합니다."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "sources": [
+    {
+      "sectionId": "fixes",
+      "itemId": "pi-history",
+      "commits": [
+        "fc6befca48ccd40a982b56d908260bf51327da55"
+      ]
+    },
+    {
+      "sectionId": "fixes",
+      "itemId": "cloud-stream",
+      "commits": [
+        "46b162fc2b0ba4b65b1f5e194c6fdc370438c8f2"
+      ]
+    },
+    {
+      "sectionId": "fixes",
+      "itemId": "pi-reasoning",
+      "commits": [
+        "a0d2338fee524b112a929831c5038af9fcefd5d8"
+      ]
+    },
+    {
+      "sectionId": "fixes",
+      "itemId": "windows-startup",
+      "commits": [
+        "6379b0579b186df0c5394e10dedea75cb4282cbb"
+      ]
+    },
+    {
+      "sectionId": "fixes",
+      "itemId": "project-moves",
+      "commits": [
+        "600fd767ebee6524be59dde326e8d1297226a85c"
+      ]
+    },
+    {
+      "sectionId": "fixes",
+      "itemId": "reopened-deliveries",
+      "commits": [
+        "e910e0d5107d7a3468b9133ebc2d3d107aee0ba3",
+        "4a82fe265172ae3ffd1779a5e7796d48999ecbab"
+      ]
+    }
+  ],
+  "omitted": [
+    {
+      "commit": "10fdab11ae9995eb2f3ad7d52e19b829f39c0221",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "8f6a411bfa138e28a38825e727d86cdcc272282d",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "123010d79fc4d33b2ecbdf5aea7142271cf86369",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "89cce4a557c9ade0a2d9004a76cfef98aaae5a37",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "cc52217013d135c1ec70cefb6274efb1e854b030",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "9ad2e5436989fd3756d983550168b330e78d21c6",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "03bb83cbe6f9d142d669f9f0f4096f01eb4f67a2",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "0142981aa454c7aefd9d400bac256b0857823ca5",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "23b36ba329bb18f92cc9e93cac2e98395dc5ef14",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "c7c82860247270ba254e0b94ce51f66e827ecc0e",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "04768f59dfcd5ed03558afdebf833e3da0f5276b",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "a97ee64c03221fbdfbff8877ad72497149484ea8",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "0b0115b3e6560c8119687ae278907a078ea959cd",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "e23de6be74119d4675d565e4e491540a94942c19",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "2ec216b4c93039f1d6e1a8ef5ba3535b417d7cda",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "4699db085f664130fbefc2c5ae18d1a262aa0408",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "350b39e6124e0ab25de5b816bfceb6553d200437",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "2ae6f85313d409b6c1b54765415e57de47ee355f",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "f9bfb7a20cc9ddb7e93564c1c11324b805fd5bec",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "80be50c7faa01d5eb9e5aa11c399f63f4c70c9c6",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "ce19758912932e4326342481fdff72db98ebc1d7",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "1304cdcff3a8659525434a72b258ad2217150c4f",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "f1e6c0239125a7d60051a87c6a26dc898066b3ff",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "ddaefbec5ca23635b491f480ffbf78d77ddce847",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "41c99cf51ae754c74b17646a96befe2c26da6176",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "a7e2d0a9d0b2cb7a530f535a6e23e443765a6955",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "9ab6d5ea2edc4a25d7c78d046f472554d8831c2e",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "5e86cd2e43762d8faa423c89018a04c2edc97a0d",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "6c3e7e86ae353923092642ff44b5d764f4d8731f",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "64a26a4dcd9ce1f94605a83f050bb79e14b7ed75",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "83f328133c5faaaeb873206e81dd1863f3bf6011",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "ec26fe0ef91810dcd33519efd31b0e1f4eaf736d",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "0efe059c312cd2c5e9b3045678d1040e96bfdcf7",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "c9ef6ce7fb2a2a02ba366049f963252e163bdc30",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "079651df862c9cab9fbab963fb9eac08be81f8f8",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "2a10d345010e0d5e0f60e59dd5682875a8fe083e",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "42ffbe4532cfe305d27c0e5618f9bc0c8daa9005",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "99f1c37ad2bd32e18752d02f1ad24da804582588",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "6295c34aa5e4505a7823fb1dcc987602aa0d6bb3",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "35e4db86f87cca12222aa47452b1696d72f212dc",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "4968e9af513e6bf565ac9f5cc91b1aa51eeaf3ac",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "49f3a35d9ccb11934dfeef7d3f91d6ffc1e6ec9e",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "66bfee692b0d328bcdcf863e9d3f7a0dafd45cfa",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "1799e0719e7e2b469232cecae7853182a0b54553",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "e7df3c6e348f5480480a912e582af2b9374fae8b",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "d743ec3b3dd03c8ef9237542f19146cff36a01fb",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "ec36b8ffcf9dd5b32d8de39f179d89452c0a8e5e",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "82675dbf0404588078ff592c57e86f9cd60a79cc",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "ba7e3081dc42da634f71e6f61ddc4503ee66fb63",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "2e37c2acdc3e2e2c4d28ae2d2512ec575c16f7ae",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "d6f43e3c36d87b85369182b6df29c793c1d7e9ee",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "dea36b0ab36cc817be1c0bd793d9e9d4666bf56b",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "437bb3362ff60c99457d8cb62bd08ff4cdf4aae9",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "377ac3807f8675c244cf0d66f2646f1c5abcef79",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "6d7c51bffcbe0bb7d5fbbe59b9026ef9ed52d36c",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "ee5ab4a853cf9d0d13ecef2a5c7cfd4c5206c2dd",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "e55da851f55e6618f2178842ef6f384cc18c9bea",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "783b167d9653d31bacdcdb72b66cec964a0d3b85",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "86bcc36df7c42d0a90f5c5810f67892b16f3e261",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "39803d53f03cced415d883bc1a75b24baa0d5582",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "10f6050361c0b40ccab833f9ee5095d8b6cfa2c1",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "00bcf8a8643b4a95d66912c03c64fae96218a0f0",
+      "reason": "maintenance"
+    },
+    {
+      "commit": "72d8f31be82cf1a9fbb96100426e1e985973c2fb",
+      "reason": "maintenance"
+    }
+  ]
+}

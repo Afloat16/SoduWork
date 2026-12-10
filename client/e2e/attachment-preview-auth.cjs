@@ -30,7 +30,7 @@ if (typeof electron === 'string') {
     role: id === 'page' ? 'output' : 'supporting', size: Buffer.byteLength(text),
     sha256: crypto.createHash('sha256').update(text).digest('hex'),
     url: '/attachments/' + id + '?ticket=private-fixture-ticket',
-    evidenceMeta: { identifier: 'turn-1', category: id === 'page' ? 'primary' : 'supporting' } }));
+    evidenceMeta: { conversationId: 'original', identifier: 'turn-1', category: id === 'page' ? 'primary' : 'supporting' } }));
   const handle = { cwd, sessionId: 'fixture', deliveryOwner: 'fixture-owner', snapshot: () => ({ status: 'idle' }) };
   const views = [], requests = [], report = { ok: false, isolated: true, cases: [], errors: [] };
   let win, server, identity, listStatus = 200;
@@ -53,7 +53,9 @@ if (typeof electron === 'string') {
     });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     identity = { hub: 'http://127.0.0.1:' + server.address().port, clientId: 'device', session: 'fixture-session' };
-    const get = ref => ref === 'fixture' ? handle : null;
+    const history = { sessionId: 'original', localReplica: true, readOnly: true,
+      snapshot: () => ({ historyOutputTaskIds: ['task'] }) };
+    const get = ref => ref === 'fixture' ? handle : ref === 'history' ? history : null;
     require('../main/agent-runtime/pi-session-bridge').get = get;
     require('../main/pi-session/attachment-materialize').install({ app, ipcMain,
       identityOf: async () => identity, ownerOf: () => 'fixture-owner', sessionOf: get });
@@ -109,6 +111,16 @@ if (typeof electron === 'string') {
     assert.ok(await js('parseFloat(getComputedStyle(document.activeElement).outlineWidth)>=2'), 'theme zoom preserves a visible focus ring');
     assert.equal(await js('document.activeElement.matches(":focus-visible")'), true);
     report.cases.push('Keyboard navigation retains the visible themed focus ring');
+    const passive = await js(`(async () => {
+      const saved = await soduWorkAPI.attachmentMaterialize({ ref: 'history', taskId: 'task', attachmentId: 'page' });
+      if (!saved.ok) return saved;
+      return soduWorkAPI.workPreview.show({ ref: 'history', tabId: 'historical', kind: 'file',
+        target: saved.artifacts.find(row => row.attachmentId === 'page').path, label: 'Historical website' });
+    })()`);
+    assert.equal(passive.ok, true, passive.reason);
+    await until(() => views.some(view => view.webContents !== page && !view.webContents.isDestroyed() &&
+      view.webContents.getTitle() === 'Authenticated delivery'), 'passive historical website');
+    report.cases.push('A read-only local history opens its authorized website in the native view without a workspace');
     listStatus = 401;
     const denied = await js('soduWorkAPI.attachmentMaterialize({ref:"fixture",taskId:"task",attachmentId:"page"})');
     assert.equal(denied.ok, false); assert.match(denied.reason, /HTTP 401/);

@@ -7,6 +7,7 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 function fixture() {
   let owner = 'hub-a/device/user-a', agent = 'pi', location = 'local';
   const requests = [], listeners = new Map(), notices = [];
+  const timeouts = new Set();
   const element = () => ({ style: {}, dataset: {}, innerHTML: '', textContent: '',
     classList: { add() {}, remove() {}, contains: () => false },
     setAttribute() {}, addEventListener(name, listener) { this[name] = listener; } });
@@ -35,12 +36,24 @@ function fixture() {
       },
       translateNode() {},
     },
+    setTimeout: callback => { timeouts.add(callback); return callback; },
+    clearTimeout: callback => timeouts.delete(callback),
+    setInterval: callback => listeners.set('interval', callback),
     addEventListener: (name, listener) => listeners.set(name, listener),
   });
   context.window = context;
   vm.runInContext(source, context);
   const picker = context.ComposeModelPicker;
   return { picker, requests, nodes, notices, changed: () => listeners.get('models-changed')?.(),
+    expireReads() { for (const callback of [...timeouts]) if (timeouts.delete(callback)) callback(); },
+    refreshVisible(event) {
+      nodes.cpModelBtn.isConnected = true;
+      nodes.cpModelBtn.getClientRects = () => nodes.wrap.style.display === 'none' ? [] : [{}];
+      listeners.get(event)?.();
+    },
+    retry() { return nodes.cpModelPop.click({ stopPropagation() {}, target: {
+      closest: selector => selector === '[data-model-retry]',
+    } }); },
     runtimeReset(handler) { context.ComposeRuntime.resetNewDraft = handler; },
     directoryPreferences(workspace = { direct: true, dir: '/isolated-project' }) {
       vm.runInContext(fs.readFileSync(path.join(__dirname, '../components/panels/compose-directory-preferences.js'), 'utf8'), context);
@@ -56,10 +69,10 @@ function fixture() {
       row.resolve(row.kind === 'native' ? { ok: true, models: [{ id: name, label: name }] }
         : { usable: [{ name, label: name }], defaultModels: { [row.agent]: name } });
     },
-    choose(name, native = false) {
+    choose(name, native = false, provider = '') {
       const selector = native ? '[data-native-model]' : '[data-model]';
       nodes.cpModelPop.click({ stopPropagation() {}, target: {
-        closest: value => value === selector ? { getAttribute: () => name } : null,
+        closest: value => value === selector ? { getAttribute: attr => attr === 'data-model-provider' ? provider : name } : null,
       } });
     },
     effort(index) {
@@ -68,6 +81,24 @@ function fixture() {
   };
 }
 
+test('same-named provider rows with identical provider labels select and restore the exact account', async () => {
+  const f = fixture();
+  f.start();
+  f.requests[0].resolve({ usable: ['a', 'b'].map(providerId => ({ name: 'shared',
+    providerId, providerName: 'Gateway', label: 'Account ' + providerId })) });
+  assert.equal(await f.picker.ready(), true);
+  f.choose('shared', false, 'b');
+  assert.equal(f.picker.value().providerId, 'b');
+  assert.equal(f.picker.label(), 'Account b');
+  assert.equal((f.nodes.cpModelPop.innerHTML.match(/aria-pressed="true" data-model="shared"/g) || []).length, 1);
+  const restored = f.picker.restoreSelection({adapterId: 'pi', modelName: 'shared', providerId: 'a'});
+  await tick(); f.requests.at(-1).resolve({usable: ['a', 'b'].map(providerId => ({name: 'shared', providerId,
+    providerName: 'Renamed Gateway', label: 'Account ' + providerId}))});
+  assert.equal(await restored, true);
+  assert.equal(f.picker.value().providerId, 'a');
+  assert.equal(f.picker.label(), 'Account a');
+});
+
 test('first chat distinguishes an empty catalog, unknown Hub state and a working local or native choice', async () => {
   const f = fixture();
   f.start();
@@ -75,7 +106,7 @@ test('first chat distinguishes an empty catalog, unknown Hub state and a working
   f.requests[0].resolve({ usable: [] });
   await f.picker.ready();
   assert.equal(f.picker.modelReadiness(), 'empty');
-  assert.equal(f.picker.label(), '选择模型');
+  assert.equal(f.picker.label(), '暂无可用模型');
   const offline = f.picker.refresh(true);
   f.requests[1].resolve({ usable: [], managedCatalogUnavailable: true });
   await offline;
@@ -89,6 +120,119 @@ test('first chat distinguishes an empty catalog, unknown Hub state and a working
   f.requests[3].resolve({ ok: true, models: [] });
   await native;
   assert.equal(f.picker.modelReadiness(), 'native');
+});
+test('manual runtime switches carry the exact chosen model across managed Agents and revalidate its provider', async () => {
+  const f = fixture(), catalog = { usable: [
+    { name: 'local:mine', label: 'test', localOnly: true },
+    { name: 'org-model', label: 'test', providerId: 'org' },
+  ] };
+  f.start(); f.requests[0].resolve(catalog); await f.picker.ready();
+  f.choose('org-model');
+  for (const id of ['dsh', 'kimi', 'opencode', 'qwen', 'codex-harness', 'pi']) {
+    const pending = f.picker.prepareRuntimeSwitch({ id, modelMode: 'managed' }, () => true);
+    f.requests.at(-1).resolve(catalog);
+    const model = await pending; assert.equal(model.preservesModel, true);
+    model.apply(); f.agent(id); await f.picker.refresh();
+    assert.equal(await f.picker.ready(), true);
+    assert.equal(f.picker.value().modelName, 'org-model', id);
+  }
+  const changed = f.picker.refresh(true);
+  f.requests.at(-1).resolve({ usable: [{ name: 'org-model', providerId: 'another-org' }] });
+  await changed;
+  assert.equal(await f.picker.ready(), false, 'a name-only route must not use a different provider');
+});
+
+test('switching to local Codex uses the account default for an incompatible model', async () => {
+  const f = fixture();
+  f.start(); f.reply(0, 'model'); await f.picker.ready(); f.choose('model');
+  const pending = f.picker.prepareRuntimeSwitch({ id: 'codex', modelMode: 'account' }, () => true);
+  f.requests.at(-1).resolve({ ok: true, models: [{ id: 'model' }] });
+  const model = await pending;
+  assert.equal(model.preservesModel, false);
+  f.agent('codex'); model.apply(); await f.picker.refresh();
+  assert.equal(await f.picker.ready(), true);
+  assert.equal(f.picker.value().modelName, '');
+  assert.equal(f.picker.label(), 'Codex 默认');
+});
+
+for (const [label, usable, expected] of [
+  ['uses a compatible local default', [{ name: 'hub' }, { name: 'local:mine', localOnly: true }], 'local:mine'],
+  ['leaves an empty catalog unusable', [], ''],
+  ['leaves incompatible and ambiguous models unselected', [
+    { name: 'unsupported', providerKind: 'anthropic' }, { name: 'duplicate' }, { name: 'duplicate' },
+  ], ''],
+]) test('leaving a manually selected Codex model ' + label, async () => {
+  const f = fixture();
+  f.agent('codex'); f.start(); f.reply(0, 'native'); await f.picker.ready(); f.choose('native', true);
+  const pending = f.picker.prepareRuntimeSwitch({ id: 'qwen', modelMode: 'managed' }, () => true);
+  f.requests.at(-1).resolve({ usable });
+  const model = await pending;
+  assert.equal(model.preservesModel, false);
+  f.agent('qwen'); model.apply(); await f.picker.refresh();
+  assert.equal(f.picker.value().modelName, expected);
+  assert.equal(await f.picker.ready(), Boolean(expected));
+  assert.equal(f.picker.hasManualChoice(), false);
+  const refreshed = f.picker.refresh(true);
+  f.requests.at(-1).resolve({ usable: [{ name: 'new' }] }); await refreshed;
+  assert.equal(f.picker.value().modelName, 'new');
+  assert.equal(await f.picker.ready(), true);
+});
+
+test('a failed catalog lookup, ambiguous provider, and stale switch preserve the original pair', async () => {
+  const f = fixture(), row = { name: 'model', providerId: 'org' };
+  f.start(); f.requests[0].resolve({ usable: [row] }); await f.picker.ready(); f.choose('model');
+  for (const [target, reply, valid] of [
+    [{ id: 'codex', modelMode: 'account' }, { ok: false }, true],
+    [{ id: 'qwen', modelMode: 'managed' }, { usable: [row, { ...row, providerId: 'other' }] }, true],
+    [{ id: 'qwen', modelMode: 'managed' }, { usable: [row] }, false],
+  ]) {
+    const pending = f.picker.prepareRuntimeSwitch(target, () => valid);
+    f.requests.at(-1).resolve(reply);
+    assert.equal(await pending, false);
+    assert.equal(f.picker.value().modelName, 'model');
+  }
+});
+
+test('only explicit model choices transfer, with local and image references fenced by location and target mode', async () => {
+  const f = fixture(), local = { name: 'local:mine', label: 'alias', localOnly: true };
+  const catalog = { usable: [local, { name: 'hub', label: 'alias' }],
+    mediaUsable: { image: [{ providerId: 'image', name: 'model' }] } };
+  f.start(); f.requests[0].resolve(catalog); await f.picker.ready();
+  const target = { id: 'new-agent', modelMode: 'managed' };
+  assert.equal(await f.picker.prepareRuntimeSwitch(target, () => true), undefined);
+  assert.equal(f.requests.length, 1, 'automatic defaults do not request a switch catalog');
+  f.choose('image::image::model');
+  let pending = f.picker.prepareRuntimeSwitch(target, () => true); f.requests.at(-1).resolve(catalog);
+  assert.equal(await pending, false);
+  f.choose(local.name);
+  pending = f.picker.prepareRuntimeSwitch(target, () => true); f.requests.at(-1).resolve(catalog);
+  (await pending).apply(); f.agent(target.id); await f.picker.refresh();
+  assert.equal(f.picker.value().modelName, local.name);
+  f.choose('hub');
+  pending = f.picker.prepareRuntimeSwitch({ id: 'pi', modelMode: 'managed' }, () => true);
+  f.requests.at(-1).resolve({ usable: [local], managedCatalogUnavailable: true });
+  assert.equal(await pending, false);
+  assert.equal(f.picker.value().modelName, 'hub');
+  pending = f.picker.prepareRuntimeSwitch({ id: 'pi', modelMode: 'managed' }, () => true);
+  f.location('cloud'); f.requests.at(-1).resolve(catalog);
+  assert.equal(await pending, false);
+});
+
+test('compatibility follows the actual model route and only rejects known incompatible capabilities', async () => {
+  for (const [location, target, detail, expected] of [
+    ['local', 'kimi', { providerKind: 'anthropic' }, false],
+    ['cloud', 'kimi', { providerKind: 'anthropic' }, true],
+    ['cloud', 'codex-harness', { providerKind: 'anthropic' }, false],
+    ['local', 'pi', { capabilityProfile: { streaming: { state: 'unsupported' } } }, false],
+    ['local', 'pi', { capabilityProfile: { streaming: { state: 'unknown' } } }, true],
+  ]) {
+    const f = fixture(), catalog = { usable: [{ name: 'org-model', ...detail }] };
+    f.agent('opencode'); f.location(location); f.start(); f.requests[0].resolve(catalog);
+    await f.picker.ready(); f.choose('org-model');
+    const pending = f.picker.prepareRuntimeSwitch({ id: target, modelMode: 'managed' }, () => true);
+    f.requests.at(-1).resolve(catalog);
+    assert.equal((await pending)?.preservesModel === true, expected, location + '/' + target);
+  }
 });
 
 test('cold composer redraws share the first delayed request and ready waits for that response', async () => {
@@ -246,6 +390,7 @@ test('a partial or rejected directory cannot replace a selected Hub model but pe
   assert.equal(f.nodes.cpModelName.textContent, 'hub-selected');
   refresh = f.picker.refresh(true); f.requests[2].resolve({ ok: false, usable: partial.usable }); await refresh;
   assert.equal(f.picker.value().modelName, 'hub-selected');
+  assert.equal(await f.picker.ready(), false);
   f.choose('local:first'); assert.equal(await f.picker.ready(), true);
   refresh = f.picker.resetNewDraft(); f.requests[3].resolve(partial); await refresh;
   assert.equal(f.picker.value().modelName, 'local:first'); assert.equal(await f.picker.ready(), true);
@@ -258,6 +403,126 @@ test('a first managed directory failure cannot release Send with an empty implic
     else f.requests[0].reject(Error('Secure storage unavailable'));
     assert.equal(await ready, false);
     assert.equal(f.picker.value().modelName, '');
+  }
+});
+
+test('the managed model control stays visible during loading, failure and a direct retry', async () => {
+  const f = fixture(); f.start();
+  assert.equal(f.nodes.wrap.style.display, '');
+  assert.equal(f.nodes.cpModelName.textContent, '正在加载模型…');
+  assert.doesNotMatch(f.nodes.cpModelPop.innerHTML, /data-model-retry/);
+  assert.equal(f.requests[0].options.forSelection, true);
+  assert.equal(f.requests[0].options.refreshManaged, undefined);
+  f.expireReads();
+  assert.equal(await f.picker.ready(), false);
+  assert.equal(f.nodes.wrap.style.display, '');
+  assert.match(f.nodes.cpModelPop.innerHTML, /模型目录暂时不可用/);
+  assert.match(f.nodes.cpModelPop.innerHTML, /data-model-retry/);
+  const retry = f.retry();
+  assert.equal(f.requests[1].options.refreshManaged, true);
+  assert.equal(f.requests[1].options.recoverManagedFailure, true);
+  assert.match(f.nodes.cpModelPop.innerHTML, /正在加载模型/);
+  f.reply(1, 'working'); await retry;
+  assert.equal(await f.picker.ready(), true);
+  assert.equal(f.nodes.cpModelName.textContent, 'working');
+  assert.doesNotMatch(f.nodes.cpModelPop.innerHTML, /data-model-retry/);
+  f.reply(0, 'late'); await tick();
+  assert.equal(f.picker.value().modelName, 'working');
+});
+
+test('an empty confirmed directory describes the lack of models and offers a reload', async () => {
+  const f = fixture(); f.start();
+  f.requests[0].resolve({ usable: [] });
+  assert.equal(await f.picker.ready(), false);
+  assert.equal(f.nodes.wrap.style.display, '');
+  assert.equal(f.nodes.cpModelName.textContent, '暂无可用模型');
+  assert.match(f.nodes.cpModelPop.innerHTML, /暂无可用模型.*data-model-retry/);
+  assert.doesNotMatch(f.nodes.cpModelPop.innerHTML, /模型目录暂时不可用|没有匹配的可用模型/);
+});
+
+test('a visible failed directory remains eligible for focus and periodic refresh', async () => {
+  const f = fixture(); f.start();
+  f.requests[0].reject(Error('temporary catalog error'));
+  assert.equal(await f.picker.ready(), false);
+  for (const event of ['focus', 'interval']) {
+    f.refreshVisible(event);
+    const request = f.requests.at(-1);
+    assert.equal(request.options.forSelection, true);
+    assert.equal(request.options.refreshManaged, undefined);
+    request.reject(Error('temporary catalog error'));
+    assert.equal(await f.picker.ready(), false);
+  }
+  assert.equal(f.requests.length, 3);
+});
+
+test('a transient refresh failure retains a confirmed choice and reports that it could not refresh', async () => {
+  const f = fixture(); f.start(); f.reply(0, 'chosen');
+  assert.equal(await f.picker.ready(), true);
+  f.choose('chosen');
+  const refresh = f.picker.refresh(true);
+  f.requests[1].reject(Error('temporary catalog error')); await refresh;
+  assert.equal(await f.picker.ready(), true);
+  assert.equal(f.picker.value().modelName, 'chosen');
+  assert.equal(f.nodes.cpModelName.textContent, 'chosen');
+  assert.match(f.nodes.cpModelPop.innerHTML, /模型目录暂时不可用.*data-model-retry/);
+  const retry = f.retry(); f.reply(2, 'chosen'); await retry;
+  assert.equal(await f.picker.ready(), true);
+  assert.equal(f.picker.value().modelName, 'chosen');
+});
+
+test('a transient refresh failure does not admit a missing saved model', async () => {
+  const f = fixture(); f.start(); f.reply(0, 'available');
+  assert.equal(await f.picker.ready(), true);
+  assert.equal(await f.picker.restoreSelection({ adapterId: 'pi', modelName: 'saved-but-missing' }), false);
+  const refresh = f.picker.refresh(true);
+  f.requests[1].reject(Error('temporary catalog error')); await refresh;
+  assert.equal(f.picker.value().modelName, 'saved-but-missing');
+  assert.equal(await f.picker.ready(), false);
+});
+
+for (const status of [401, 403]) test('an HTTP ' + status + ' refresh blocks the cached choice until Hub confirmation', async () => {
+  const f = fixture(); f.start(); f.reply(0, 'chosen');
+  assert.equal(await f.picker.ready(), true);
+  let refresh = f.picker.refresh(true);
+  f.requests[1].reject(Object.assign(Error('permission boundary'), { status })); await refresh;
+  assert.equal(await f.picker.ready(), false);
+  assert.equal(f.picker.value().modelName, 'chosen');
+  assert.match(f.nodes.cpModelPop.innerHTML, new RegExp('HTTP ' + status));
+
+  refresh = f.picker.refresh(true);
+  assert.equal(f.requests[2].options.refreshManaged, true);
+  assert.equal(f.requests[2].options.recoverManagedFailure, undefined);
+  f.requests[2].resolve({ usable: [{ name: 'local:first', localOnly: true }], managedCatalogUnavailable: true }); await refresh;
+  f.choose('local:first');
+  assert.equal(await f.picker.ready(), false);
+
+  const retry = f.retry(); f.reply(3, 'chosen'); await retry;
+  assert.equal(await f.picker.ready(), true);
+  assert.equal(f.picker.value().modelName, 'chosen');
+});
+
+test('an unreadable local catalog preserves explicit and saved local choices while Hub models stay selectable', async () => {
+  const partial = { usable: [{ name: 'hub' }], localCatalogUnavailable: true };
+  for (const saved of [false, true]) {
+    const f = fixture(); f.start();
+    f.requests[0].resolve(saved ? partial : { usable: [{ name: 'local:mine', localOnly: true }, { name: 'hub' }] });
+    assert.equal(await f.picker.ready(), true);
+    if (saved) {
+      assert.equal(await f.picker.restoreSelection({ adapterId: 'pi', modelName: 'local:mine' }), false);
+    } else {
+      f.choose('local:mine');
+      const refresh = f.picker.refresh(true);
+      f.requests[1].resolve(partial); await refresh;
+    }
+    assert.equal(f.picker.value().modelName, 'local:mine');
+    assert.equal(await f.picker.ready(), false);
+    assert.equal(f.nodes.wrap.style.display, '');
+    assert.match(f.nodes.cpModelPop.innerHTML, /本地模型目录暂时不可用/);
+    assert.match(f.nodes.cpModelPop.innerHTML, /data-model="hub"/);
+    f.choose('hub');
+    assert.equal(await f.picker.ready(), true);
+    assert.equal(f.picker.value().modelName, 'hub');
+    assert.doesNotMatch(f.nodes.cpModelPop.innerHTML, /本地模型目录暂时不可用/);
   }
 });
 
@@ -412,6 +677,16 @@ test('failed or malformed managed lookups can retry and a failed refresh preserv
   assert.equal(f.picker.value().modelName, 'retained-model');
 });
 
+test('a pending Codex directory has a loading label until an authoritative empty directory blocks Send', async () => {
+  const f = fixture(); f.agent('codex'); f.start();
+  assert.equal(f.nodes.cpModelName.textContent, '正在加载模型…');
+  assert.match(f.nodes.cpModelPop.innerHTML, /正在加载模型…/);
+  f.requests[0].resolve({ ok: true, catalogAvailable: true, models: [] });
+  assert.equal(await f.picker.ready(), false);
+  assert.equal(f.nodes.cpModelName.textContent, '暂无可用模型');
+  assert.doesNotMatch(f.nodes.cpModelPop.innerHTML, /正在加载模型/);
+});
+
 test('native Codex discovery also coalesces, retries failures and keeps native selection', async () => {
   const f = fixture(); f.agent('codex'); f.start();
   const original = f.picker.refresh();
@@ -434,8 +709,8 @@ test('Codex slider defaults to medium, preserves supported choices and never bor
     { id: 'empty', label: 'Empty', reasoningLevels: [], defaultReasoning: 'high' },
   ];
   f.requests[0].resolve({ ok: true, models }); await f.picker.ready();
-  assert.equal(f.picker.value().modelName, 'full', 'first available model is selected automatically');
-  assert.equal(f.picker.value().reasoningEffort, 'medium', 'automatic selection is also a real medium effort');
+  assert.equal(f.picker.value().modelName, 'full', 'new drafts use the first visible account model');
+  assert.equal(f.picker.value().reasoningEffort, 'medium', 'the initial effort belongs to the selected model');
   f.choose('full', true);
   assert.equal(f.picker.value().reasoningEffort, 'medium', 'explicit medium overrides model low default');
   f.effort(2); assert.equal(f.picker.value().reasoningEffort, 'high');
@@ -464,14 +739,14 @@ test('Codex refresh reconciles changed capabilities but a failed refresh preserv
   assert.equal(f.picker.value().reasoningEffort, '', 'account changes discard previous effort');
 });
 
-test('Codex honors an available catalog default and retains a valid manual selection on refresh', async () => {
+test('Codex selects the first account model and requires an explicit replacement for a missing choice', async () => {
   const f = fixture(); f.agent('codex'); f.start();
   const models = [
     {id:'first',label:'First',reasoningLevels:['medium','high']},
     {id:'preferred',label:'Preferred',reasoningLevels:['medium','high']},
   ];
   f.requests[0].resolve({ok:true,models,defaultModel:'preferred'}); await f.picker.ready();
-  assert.equal(f.picker.value().modelName,'preferred');
+  assert.equal(f.picker.value().modelName,'first');
   assert.equal(f.picker.value().reasoningEffort,'medium');
   f.choose('first',true); f.effort(1);
   const refreshed=f.picker.refresh(true);
@@ -480,7 +755,12 @@ test('Codex honors an available catalog default and retains a valid manual selec
   assert.equal(f.picker.value().reasoningEffort,'high');
   const removed=f.picker.refresh(true);
   f.requests[2].resolve({ok:true,models:[models[1]],defaultModel:'missing'}); await removed;
-  assert.equal(f.picker.value().modelName,'preferred','removed selections fall back to an actual available model');
+  assert.equal(f.picker.value().modelName,'first');
+  assert.equal(await f.picker.ready(),false, 'a missing manual choice cannot silently use another model');
+  f.choose('preferred',true);
+  assert.equal(await f.picker.ready(),true);
+  assert.equal(f.picker.value().modelName,'preferred');
+  assert.equal(f.picker.value().reasoningEffort,'medium');
 });
 
 test('managed model picker translates built-in provider and quota labels', async () => {
@@ -538,6 +818,17 @@ test('a stale directory model restore cannot overwrite a new account or explicit
   assert.equal(f.picker.value().modelName, 'new-account');
 });
 
+test('a legacy empty Codex preference resolves when its first account model becomes available', async () => {
+  const f = fixture(); f.agent('codex'); f.start();
+  f.requests[0].resolve({ ok: true, models: [] });
+  assert.equal(await f.picker.ready(), false);
+  assert.equal(await f.picker.restoreSelection({ adapterId: 'codex', modelName: '' }), true);
+  const refresh = f.picker.refresh(true); f.reply(1, 'native-model'); await refresh;
+  assert.equal(await f.picker.ready(), true);
+  assert.equal(f.picker.value().modelName, 'native-model');
+  assert.ok(f.requests.every(row => row.kind === 'native'));
+});
+
 test('Codex directory preferences restore model effort and retain a missing model through refresh', async () => {
   const f = fixture(); f.agent('codex'); f.start();
   f.requests[0].resolve({ ok: true, models: [{ id: 'first', label: 'First', reasoningLevels: ['medium', 'high'] },
@@ -592,4 +883,97 @@ test('a new conversation clears the old cloud model before a delayed local Agent
   assert.equal(f.picker.value().modelName, 'default', 'the new conversation cannot inherit an old cloud selection while local probing waits');
   release(true); await opening;
   assert.equal(f.picker.value().modelName, 'default', 'the cancelled probe cannot restore the previous selection later');
+});
+
+test('a missing native catalog preserves an explicit directory preference and its label', async () => {
+  const f = fixture(); f.agent('codex'); f.start();
+  f.requests[0].resolve({ ok: true, catalogAvailable: false, models: [] });
+  await f.picker.ready();
+  assert.equal(await f.picker.restoreSelection({ adapterId: 'codex', modelName: 'saved', reasoningEffort: 'high' }), true);
+  assert.equal(f.picker.value().modelName, 'saved');
+  assert.equal(f.picker.value().reasoningEffort, 'high');
+  assert.match(f.nodes.cpModelName.textContent, /saved/);
+  f.choose('', true);
+  assert.equal(f.picker.value().modelName, '');
+  assert.equal(f.picker.value().reasoningEffort, '');
+});
+
+test('a cold Codex picker retries on entering the model list and selects the first discovered model', async () => {
+  const f = fixture(); f.agent('codex'); f.start();
+  f.requests[0].resolve({ ok: true, catalogAvailable: false, retryable: true, models: [] });
+  await f.picker.ready();
+  assert.match(f.nodes.cpModelPop.innerHTML, /cp-native-note is-warning/);
+  assert.doesNotMatch(f.nodes.cpModelPop.innerHTML, /data-native-refresh/);
+  f.nodes.cpModelPop.click({ stopPropagation() {}, target: { closest: selector => selector === '[data-native-list]' } });
+  assert.equal(f.requests.length, 2);
+  f.requests[1].resolve({ ok: false, models: [] }); await f.picker.ready();
+  assert.doesNotMatch(f.nodes.cpModelPop.innerHTML, /data-native-model=/);
+  f.changed();
+  f.reply(2, 'discovered-model'); await f.picker.ready();
+  assert.match(f.nodes.cpModelPop.innerHTML, /data-native-model="discovered-model"/);
+  assert.doesNotMatch(f.nodes.cpModelPop.innerHTML, /data-native-refresh/);
+  assert.equal(f.picker.value().modelName, 'discovered-model');
+});
+
+test('a submitted local Codex draft rechecks only an unresolved transient catalog and shares the lookup', async () => {
+  const f = fixture(); f.agent('codex'); f.start();
+  const missing = { ok: true, catalogAvailable: false, retryable: true, models: [] };
+  f.picker.retryUnavailableNativeCatalog();
+  assert.equal(f.requests.length, 1, 'a cold lookup is already running');
+  f.requests[0].resolve(missing);
+  assert.equal(await f.picker.ready(), false);
+  assert.equal(f.requests.length, 1, 'a passive readiness check keeps the settled result');
+  f.picker.retryUnavailableNativeCatalog();
+  f.picker.retryUnavailableNativeCatalog();
+  assert.equal(f.requests.length, 2);
+  f.reply(1, 'restored');
+  assert.equal(await f.picker.ready(), true);
+  assert.equal(f.picker.value().modelName, 'restored');
+  f.picker.retryUnavailableNativeCatalog();
+  assert.equal(f.requests.length, 2, 'a usable model needs no submission-time lookup');
+
+  const empty = fixture(); empty.agent('codex'); empty.start();
+  empty.requests[0].resolve({ ok: true, catalogAvailable: true, retryable: true, models: [] });
+  assert.equal(await empty.picker.ready(), false);
+  empty.picker.retryUnavailableNativeCatalog();
+  assert.equal(empty.requests.length, 1, 'an authoritative empty account catalog still blocks Send');
+
+  const pinned = fixture(); pinned.agent('codex'); pinned.start();
+  pinned.reply(0, 'original-model'); await pinned.picker.ready(); pinned.choose('original-model', true);
+  const changed = pinned.picker.refresh(true); pinned.reply(1, 'other-model'); await changed;
+  assert.equal(await pinned.picker.ready(), false);
+  pinned.picker.retryUnavailableNativeCatalog();
+  assert.equal(pinned.requests.length, 2, 'a completed directory rejection requires another model choice');
+  assert.equal(pinned.picker.value().modelName, 'original-model');
+});
+
+test('a switched Codex draft rechecks its account default and a reopened directory resolves the saved selection', async () => {
+  const f = fixture();
+  f.start(); f.reply(0, 'hub-model'); await f.picker.ready(); f.choose('hub-model');
+  const switched = f.picker.prepareRuntimeSwitch({ id: 'codex', modelMode: 'account' }, () => true);
+  const verified = { ok: true, catalogAvailable: false, models: [], nativeDefaultAvailable: true };
+  f.requests.at(-1).resolve(verified);
+  const selection = await switched;
+  assert.equal(selection.preservesModel, false);
+  f.agent('codex'); selection.apply(); await f.picker.refresh();
+  assert.equal(await f.picker.ready(), true);
+  assert.equal(f.picker.label(), 'Codex 默认');
+
+  for (const status of [{ catalogAvailable: true }, { upgradeState: 'updating' }, { nativeDefaultAvailable: false }]) {
+    const refresh = f.picker.refresh(true);
+    f.requests.at(-1).resolve({ ...verified, ...status }); await refresh;
+    assert.equal(await f.picker.ready(), false);
+    assert.equal(f.picker.value().modelName, '');
+  }
+
+  const reopened = fixture();
+  reopened.agent('codex'); reopened.start(); reopened.reply(0, 'first');
+  await reopened.picker.restoreSelection({ adapterId: 'codex', ...f.picker.value() });
+  assert.equal(reopened.picker.value().modelName, 'first');
+  reopened.choose('first', true);
+  const removed = reopened.picker.refresh(true); reopened.reply(1, 'other'); await removed;
+  const retry = reopened.picker.refresh(true);
+  reopened.requests.at(-1).resolve(verified); await retry;
+  assert.equal(reopened.picker.value().modelName, 'first');
+  assert.equal(await reopened.picker.ready(), false, 'a missing explicit selection cannot turn into a native default');
 });

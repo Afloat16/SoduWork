@@ -15,6 +15,7 @@ function create(handle, taskId, options = {}) {
   let answers = 0;
   const streams = new Map(), lastTexts = new Map(), transcripts = new Map();
   const liveStreams = options.coalesceText && handle.taskMessageStreaming === true;
+  const textDeltas = liveStreams && typeof handle.hasPendingTaskText === 'function';
   function remember(ref, key, text = '') {
     if (!transcripts.has(ref)) transcripts.set(ref, new Map());
     const rows = transcripts.get(ref);
@@ -38,7 +39,13 @@ function create(handle, taskId, options = {}) {
     };
     try {
     if (liveStreams) {
-      call('appendTaskRuntimeEvent', { kind: 'task-stream-end', streamPrefix: ref }, taskId);
+      const marker = { kind: 'task-stream-end', streamPrefix: ref };
+      if (textDeltas) {
+        const through = cursors.get(ref) || 0;
+        if (handle.hasPendingTaskText(ref, through)) {
+          call('appendTaskRuntimeEvent', { ...marker, through, at: Date.now() }, taskId, `task:${taskId}:${ref}:end:${through}`);
+        }
+      } else call('appendTaskRuntimeEvent', marker, taskId);
       for (const [key, row] of streams) {
         if (row.ref !== ref) continue;
         const text = protocolGuard.inspect(visibleText(row.text), { final: true }).text;
@@ -124,7 +131,7 @@ function create(handle, taskId, options = {}) {
           // These are typed native events, never tool calls or plain replies.
           // A passive cloud view owns their replay alongside normal messages.
           call('appendTaskRuntimeEvent', { ...item, ...source,
-            streamId: item.streamId ? (liveStreams
+            streamId: item.streamId ? (liveStreams && !textDeltas
               ? [ref, item.round || item._round || 1, item.seg || 1, item.streamId].join(':')
               : ref + ':' + item.streamId) : undefined }, taskId, key);
         } else if (item.kind === 'user' && options.includeUser) {
@@ -139,6 +146,12 @@ function create(handle, taskId, options = {}) {
           let content = raw, transcriptKey = key;
           if (streaming) {
             const streamKey = [ref, item.round || item._round || 1, item.seg || 1, item.streamId || 'message'].join(':');
+            if (textDeltas) {
+              // Persist the source event, not a growing copy of the paragraph on each update.
+              call('appendTaskRuntimeEvent', { ...item, ...source, kind: 'cloud-text-delta', streamId: streamKey,
+                streamPrefix: ref }, taskId, key);
+              cursors.set(ref, seq); continue;
+            }
             transcriptKey = streamKey;
             remember(ref, streamKey); // Reserve the original paragraph order before completion.
             const row = streams.get(streamKey) || { ref, text: '', outputKey: key };
@@ -181,9 +194,13 @@ function create(handle, taskId, options = {}) {
             // never finish a different explicitly identified concurrent tool.
             if (index < 0 && explicit) index = active.findIndex(x => !x.explicit && (!item.tool || x.name === item.tool));
             const id = index < 0 ? explicit || key : active[index].id;
+            const cancelled = item.state === 'cancelled' && item.isError === false &&
+              ['access-change', 'output-limit', 'model-error'].includes(item.cancelReason);
             call('appendTaskTool', { type: 'tool_execution_end', toolCallId: id,
               toolName: item.tool || 'tool', result: { content: [{ type: 'text', text: raw }] },
-              isError: item.isError === true, ...serviceFields(item), ...source }, taskId);
+              isError: item.isError === true,
+              ...(cancelled ? { state: 'cancelled', cancelReason: item.cancelReason } : {}),
+              ...serviceFields(item), ...source }, taskId);
             if (index >= 0) active.splice(index, 1);
           }
           pending.set(ref, active);

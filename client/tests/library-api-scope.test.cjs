@@ -55,6 +55,54 @@ test('desktop ZIP downloads use the native attachment path and preserve cancella
   await assert.rejects(h.api.downloadArtifactsZip('task','Website','v2'),/disk full/);
 });
 
+test('only tracked desktop library downloads use native saving and retain the selected member', async () => {
+  const h = harness(); await h.signIn('alice');
+  const requestId = '0889ea4b-bd67-477b-a76b-45a57b3fa364';
+  const member = { path: 'docs/说明.pdf', archive: true };
+  const receipt = { ok: true, receipt: 'saved', filename: '说明.pdf' };
+  let received;
+  h.bridge.downloadLibraryRemote = async payload => { received = payload; return receipt; };
+  assert.equal(await h.api.downloadLibraryItem('remote-one', 'bundle.zip', member, { requestId }), receipt);
+  assert.deepEqual(JSON.parse(JSON.stringify(received)), {
+    hub: 'http://hub-a:8989', clientId: 'device-1', userId: 'alice',
+    id: 'remote-one', filename: 'bundle.zip', member, requestId
+  });
+  assert.equal(h.calls.length, 0);
+  assert.equal(h.objectUrls.length, 0);
+
+  h.fetch = async () => new Response(bytes);
+  assert.equal((await h.api.downloadLibraryItem('remote-one', 'bundle.zip')).ok, true);
+  assert.deepEqual(h.downloads, ['bundle.zip']);
+
+  const pending = deferred();
+  h.bridge.downloadLibraryRemote = () => pending.promise;
+  const download = h.api.downloadLibraryItem('remote-one', 'bundle.zip', undefined, { requestId });
+  await tick();
+  await h.signIn('bob');
+  pending.resolve(receipt);
+  await assert.rejects(download, stale);
+});
+
+test('tracked local exports preserve native cancellation, structured failure and receipt', async () => {
+  const h = harness(); await h.signIn('alice');
+  const requestId = '0889ea4b-bd67-477b-a76b-45a57b3fa364';
+  for (const reply of [
+    { ok: false, cancelled: true },
+    { ok: false, code: 'LIBRARY_DOWNLOAD_DISK_FULL', message: '保存空间不足', retryable: true },
+    { ok: true, receipt: 'saved', filename: 'private.bin' }
+  ]) {
+    h.bridge.localLibrary.call = async (action, payload) => {
+      assert.equal(action, 'exportFile');
+      assert.equal(payload.requestId, requestId);
+      assert.equal(payload.owner, 'owner-alice');
+      return reply;
+    };
+    assert.equal(await h.api.downloadLibraryItem('local-one', 'private.bin', undefined, { requestId }), reply);
+  }
+  assert.equal(h.calls.length, 0);
+  assert.equal(h.objectUrls.length, 0);
+});
+
 test('bundle filenames preserve work titles and remain valid on Windows', () => {
   const {api} = harness();
   for (const [title, expected] of [

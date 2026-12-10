@@ -166,10 +166,13 @@ const _ordinaryConversations = _piSessionIpc.install({ app, ipcMain, BrowserWind
   sendIdentityOf: _deviceAuth.authenticatedIdentity,
   capabilityGrantsOf: _runnerRuntime.capabilityGrants,
   authorizeAI: _authorizeAI, onQuotaExceeded: _onQuotaExceeded });
+require('./main/device-direct-install.cjs').install({ app, ipcMain, BrowserWindow, dialog, safeStorage,
+  deviceAuth: _deviceAuth, getRendererRoot: rendererRoot, conversation: _ordinaryConversations, session: _piSessions });
 _clientUpdater.install({ app, ipcMain, dialog: require('electron').dialog, BrowserWindow,
   shell: require('electron').shell,
   identityOf: _sessionIdentity, getWindow: () => _desktopOverlay.window,
   beforeExit: (reason) => _lifecycleDiagnostics.setExitReason(reason),
+  setUpdateQuit: (value) => _quitRelaunch.setUpdateQuit(value),
   localWorkloads: () => _updateWorkloads.snapshot(_piSessions),
   stopLocalWorkload: (ref) => _updateWorkloads.stop(_piSessions, ref),
   setLocalDrain: (value) => _updateWorkloads.setDraining(value) });
@@ -195,7 +198,8 @@ _attachmentFiles.install({ app, ipcMain, BrowserWindow, dialog, net, shell, iden
 require('./main/acceptance-summary-export.cjs').install({ app, ipcMain, BrowserWindow, dialog,
   identityOf: _deviceAuth.identity, authenticatedIdentityOf: _deviceAuth.authenticatedIdentity });
 _libraryExternal.install({ app, ipcMain, BrowserWindow, shell });
-require('./main/library-local.cjs').install({ app, ipcMain, BrowserWindow, shell, dialog, nativeImage });
+const _libraryDownload = require('./main/library-download.cjs').install({ app, ipcMain, BrowserWindow, shell, deviceAuth: _deviceAuth });
+require('./main/library-local.cjs').install({ app, ipcMain, BrowserWindow, shell, dialog, nativeImage, trackDownload: _libraryDownload.trackLocal });
 require('./main/pi-session/attachment-materialize').install({ app, ipcMain,
   identityOf: _deviceAuth.authenticatedIdentity, sessionOf: ref => _piSessions.get(String(ref || '')) });
 require('./main/file-type-icons.cjs').install({ app, ipcMain });
@@ -501,25 +505,7 @@ function applyDeskFlags(pushToRenderer) {
  */
 function revealSoduWorkSuite() {
   if (!_desktopOverlay.window || _desktopOverlay.window.isDestroyed()) _desktopOverlay.createWindow();
-
-  const pushFlags = () => {
-    if (!_desktopOverlay.window || _desktopOverlay.window.isDestroyed()) return;
-    if (!_desktopOverlay.window.isVisible()) {
-      if (typeof _desktopOverlay.window.showInactive === 'function') _desktopOverlay.window.showInactive();
-      else _desktopOverlay.window.show();
-    }
-    /* Restore only the main workspace; preserve pet and dock visibility. */
-  };
-
-  if (_desktopOverlay.emergency) {
-    /* Emergency recovery reloads the page, so synchronize flags only after the replacement renderer is ready. */
-    _desktopOverlay.window.webContents.once('did-finish-load', pushFlags);
-    _desktopOverlay.recoverFromEmergency();
-  } else if (_desktopOverlay.window.webContents.isLoading()) {
-    _desktopOverlay.window.webContents.once('did-finish-load', pushFlags);
-  } else {
-    pushFlags();
-  }
+  _desktopOverlay.show();
   openDeskWindow({ panel: 'workspace' }, null);
 }
 
@@ -550,21 +536,12 @@ function _trayMenu() {
     { type: 'separator' },
     {
       label: _nativeText('显示 SoduWork'),
-      click: () => {
-        if (_desktopOverlay.window) {
-          if (_desktopOverlay.emergency) {
-            _desktopOverlay.recoverFromEmergency();
-          } else {
-            _desktopOverlay.window.show();
-            _desktopOverlay.window.focus();
-          }
-        }
-      }
+      click: () => revealSoduWorkSuite()
     },
     {
       label: _nativeText('隐藏 SoduWork'),
       click: () => {
-        if (_desktopOverlay.window) _desktopOverlay.window.hide();
+        _desktopOverlay.hide();
       }
     },
     { type: 'separator' },
@@ -638,7 +615,7 @@ function createTray() {
    * Tray left-click opens the workspace without toggling desktop visibility.
    */
   tray.on('click', () => {
-    if (_desktopOverlay.emergency) { _desktopOverlay.recoverFromEmergency(); return; }
+    if (_desktopOverlay.emergency) _desktopOverlay.recoverFromEmergency();
     try { openDeskWindow({ panel: 'workspace' }, null); }
     catch (e) { console.error('[tray] 打开主窗口失败', e); }
   });
@@ -706,7 +683,7 @@ if (!gotTheLock) {
     if (_linuxModelStorage) _linuxModelStorage.bindVault(credentials);
     _deviceAuth.install({ app, ipcMain, safeStorage, credentials, onAuthUnavailable: _runnerRuntime.pauseForHubChange });
     _runnerRuntime.install({ app, ipcMain, identityOf: _deviceAuth.identity, sessionOf: _deviceAuth.session,
-      canConnect: _deviceAuth.canConnect });
+      canConnect: _deviceAuth.canConnect, localOwnerOf: _deviceAuth.localOwner, onSessionIssued: _deviceAuth.onSessionIssued });
     /*
      * Adopt the Runner-managed office engine so client probes and child processes use the same
      * installation. Missing engines must not block startup.

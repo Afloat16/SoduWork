@@ -149,6 +149,26 @@
     if (restoreFocus) root?.querySelector('[data-chat-summary]')?.focus({ preventScroll: true });
   }
 
+  async function openLocation() {
+    const panel = root;
+    const { ref, sessionId: targetId, viewEpoch } = getContext?.() || {};
+    const api = global.soduWorkAPI?.conversationSession || global.soduWorkAPI?.piSession;
+    let reason = targetId && !ref ? '会话工作目录尚未就绪，请稍后重试' : '打开文件位置失败';
+    try {
+      let result;
+      if (ref) result = await api?.openSessionWorkdir?.(ref);
+      else if (!targetId) result = await api?.openWorkdir?.();
+      if (result?.ok) return;
+      if (result?.reason) reason = result.reason;
+    } catch {
+      // A disconnected bridge cannot provide a user-facing reason.
+    }
+    const current = getContext?.() || {};
+    if (root === panel && current.ref === ref && current.sessionId === targetId && current.viewEpoch === viewEpoch) {
+      global.petSay?.(global.SoduWorkI18n?.translateText?.(reason) || reason);
+    }
+  }
+
   function paint() {
     if (!root) return;
     root.classList.toggle('nchat-summary-open', summaryOpen);
@@ -256,10 +276,7 @@
         closeTitleMenu(); global.ChatCloudHandoff?.open(getContext?.()?.ref); return;
       }
       if (hit.hasAttribute('data-chat-open-location')) {
-        const api = global.soduWorkAPI && (global.soduWorkAPI.conversationSession || global.soduWorkAPI.piSession);
-        const ctx = typeof getContext === 'function' ? (getContext() || {}) : {};
-        if (api && ctx.ref && typeof api.openSessionWorkdir === 'function') api.openSessionWorkdir(ctx.ref);
-        else if (api && typeof api.openWorkdir === 'function') api.openWorkdir();
+        if (nextRoot === root) void openLocation();
         return;
       }
       if (hit.hasAttribute('data-chat-summary')) {

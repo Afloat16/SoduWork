@@ -14,6 +14,7 @@
       taskId,
       title: clean(source.title || source.taskTitle, 200),
       status: clean(source.status, 40),
+      ...(typeof source.pendingSend === 'boolean' ? {pendingSend:source.pendingSend} : {}),
       adapterId: clean(source.adapterId, 40),
       model: clean(source.model, 120),
       locationMode: clean(source.locationMode, 20),

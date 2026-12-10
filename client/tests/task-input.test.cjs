@@ -3,6 +3,37 @@ const assert = require('node:assert/strict');
 const {createHash} = require('node:crypto');
 const { attachmentUrl, latestDeliveryAttachments, prepare, request } = require('../main/pi-session/task-input');
 
+test('desktop task preparation reads only the previewed files and verifies the downloaded bytes', async t => {
+  const identity = {hub: 'http://fixture'};
+  const sha256 = require('node:crypto').createHash('sha256').update('good').digest('hex');
+  const manifest = [{id: 'original', name: 'brief.txt', size: 4, sha256}];
+  let bytes = 'good', receipts = 0, previews = 0;
+  const downloads = [];
+  t.mock.method(global, 'fetch', async (url, options) => {
+    if (url.endsWith('/tasks/t')) return Response.json({id: 't'});
+    if (url.endsWith('/ai-preview')) {
+      previews++;
+      assert.deepEqual(JSON.parse(options.body).inputManifest, manifest);
+      return Response.json({carried: {confirmedDispatch:true, inputManifest: manifest}});
+    }
+    if (url.endsWith('/attachments')) return Response.json(['excluded', 'original'].map(id => ({
+      id, filename: 'brief.txt', url: '/api/v1/attachments/' + id + '?ticket=fixture',
+    })));
+    if (url.includes('?ticket=')) { downloads.push(url); return new Response(bytes); }
+    receipts++;
+    return Response.json({turn: {state: 'queued'}, task: {id: 't'}});
+  });
+  const start = () => prepare(identity, 't', 'chat', 'turn', '', {inputManifest: manifest});
+  const result = await start();
+  assert.deepEqual(result.attachments.map(file => file.attachmentId), ['original']);
+  assert.equal(result.attachments[0].data.toString(), 'good');
+  bytes = 'edit';
+  await assert.rejects(start(), /brief\.txt.*重新预览/);
+  assert.equal(previews, 2);
+  assert.equal(receipts, 1);
+  assert.ok(downloads.every(url => url.includes('/original?')));
+});
+
 test('native prepare distinguishes inferred defaults from legacy manual policy and terminal receipts', async t => {
  const cases = [
   [{}, {}, 'infer'],
@@ -201,10 +232,16 @@ test('native receipts distinguish queue admission, actual start and a fresh retr
  const now = Math.floor(Date.now() / 1000);
  const identity = {hub:'http://fixture',clientId:'device',session:Buffer.from(JSON.stringify(
   {typ:'device',uid:'owner',cid:'device',iat:now,exp:now+3600})).toString('base64url')+'.'+'a'.repeat(64)};
- const calls = [];
+ const calls = [], uploads = [];
+ t.mock.method(require('../main/pi-session/task-delivery.cjs'), 'capture', async (_handle, outcome) =>
+  outcome === 'completed' ? {files:[{name:'index.html',data:'YQ=='}],outcome} : null);
  t.mock.method(global,'fetch',async (url,options) => {
   if (url.endsWith('/tasks/t')) return Response.json({id:'t',title:'Task'});
   if (url.endsWith('/attachments')) return Response.json([]);
+  if (url.endsWith('/conversation-delivery')) {
+   uploads.push([options.body.get('conversationId'), options.body.get('turnId'), options.body.get('submissionId')]);
+   return Response.json({ok:true});
+  }
   const body=JSON.parse(options.body); calls.push(body);
   return Response.json({turn:{state:'queued'},task:{id:'t'}});
  });
@@ -219,6 +256,7 @@ test('native receipts distinguish queue admission, actual start and a fresh retr
  const retry=calls.at(-1).turnId;
  assert.notEqual(retry,'first'); assert.match(retry,/^recovery-/);
  await input.beforeTurn(); await input.onStarted(); await input.afterTurn('completed');
+ assert.deepEqual(uploads, [['chat', retry, 'first']]);
  const retryCalls=calls.filter(row=>row.turnId===retry);
  assert.deepEqual(retryCalls.map(row=>row.action),['prepare','start','started','wait','complete']);
  assert.ok(retryCalls.every(row=>row.conversationId==='chat'&&row.executor==='native'));
@@ -415,6 +453,34 @@ test('request exposes structured authentication failures without retrying foreve
  } finally { global.fetch = oldFetch; }
 });
 
+test('request preserves a structured validation message and code without treating it as a retryable outage', async () => {
+ const previous = global.fetch;
+ const detail = {error_code:'invalid_acceptance_evidence_ref',message:'验收报告检查项格式不正确',
+  parameters:{path:['report','checks',0,'evidenceRefs',0],reason:'unbound_or_changed'}};
+ let calls=0;
+ global.fetch=async()=>{calls++;return Response.json({detail},{status:422});};
+ try {
+  await assert.rejects(request({hub:'http://127.0.0.1:9080'},'/tasks/t/auto-review',{report:{}}),error=>{
+   assert.equal(error.message,detail.message);
+   assert.equal(error.code,detail.error_code);
+   assert.equal(error.status,422);
+   assert.equal(error.retryable,false);
+   assert.equal(error.authRequired,false);
+   assert.equal(error.permissionRequired,false);
+   return true;
+  });
+  assert.equal(calls,1);
+ } finally {global.fetch=previous;}
+});
+
+test('request preserves a structured conflict message while keeping the general request code', async t => {
+ const detail = {message:'需求附件已变更，请重新预览',error_code:'unbound_or_changed'};
+ t.mock.method(global,'fetch',async()=>Response.json({detail},{status:409}));
+ await assert.rejects(request({hub:'http://fixture'},'/tasks/t/ai-preview',{inputManifest:[]}), {
+  message:detail.message, code:'REQUEST_FAILED', status:409, retryable:false,
+ });
+});
+
 test('model recovery refreshes only the receipt attempt, retaining original task text and attachments', async t => {
  const calls=[];
  t.mock.method(global,'fetch',async(url,options)=>{
@@ -528,10 +594,11 @@ test('unversioned rework attachments retain legacy inputs and outputs', () => {
 });
 
 test('new rework session loads the latest delivery and later requirement uploads', async t => {
- const taskRow = {id:'t', title:'T', note:'原需求', ownerClientId:'d', workRouting:{reworkPending:{feedback:'只修正文，不要从头重做。',actor:'验收人'}}};
- const calls=[];
+ const taskRow = {id:'t', title:'T', note:'原需求', ownerClientId:'d', workRouting:{reworkPending:{requestId:'rejected-review',feedback:'只修正文，不要从头重做。',actor:'验收人'}}};
+ const calls=[], transitions=[];
  t.mock.method(global,'fetch',async(url,options)=>{
   const value=String(url); calls.push(value);
+  if(value.includes('/conversation-turn')) transitions.push(JSON.parse(options.body));
   if(value.endsWith('/tasks/t')) return Response.json(taskRow);
   if(value.endsWith('/attachments')) return Response.json([
     {id:'brief',filename:'需求素材.md',size:3,url:'/api/v1/attachments/brief?ticket=brief',role:'input',createdAt:50},
@@ -555,8 +622,13 @@ test('new rework session loads the latest delivery and later requirement uploads
  const identity={hub:'http://fixture',clientId:'d',session:
    Buffer.from(JSON.stringify({typ:'device',uid:'u',cid:'d',iat:1,exp:9e9})).toString('base64url')+'.'+'0'.repeat(64)};
  const input=await prepare(identity,'t','new-chat','rework-new','请继续修复',
-   {followUp:false, reworkSession:true},
+   {followUp:false, reworkSession:true, expectedReworkRequestId:'rejected-review', retryOfTurnId:'cancelled-rework'},
    {handle:{sessionId:'new-chat'},app:{getPath:()=>require('node:os').tmpdir()}});
+ assert.equal(transitions[0].expectedReworkRequestId,'rejected-review');
+ assert.equal(transitions[0].retryOfTurnId,'cancelled-rework');
+ await input.beforeRetry();
+ assert.equal(transitions[1].expectedReworkRequestId,'rejected-review');
+ assert.equal(transitions[1].retryOfTurnId,'rework-new');
  assert.match(input.text,/只修正文，不要从头重做。/);
  assert.deepEqual(input.attachments.map(file=>file.attachmentId),['brief','new-v2','new-proof','added-brief']);
  assert.deepEqual(input.attachments.map(file=>file.data.toString()),['brief','new-v2','new-proof','added-brief']);
@@ -576,6 +648,40 @@ test('new rework session loads the latest delivery and later requirement uploads
  assert.doesNotMatch(prompt,/old-rework/);
 });
 
+test('a retry keeps the rejected review instructions and required HTML after the pending marker is consumed', async t => {
+ const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+ const root = fs.mkdtempSync(path.join(os.tmpdir(),'soduwork-rework-format-retry-'));
+ t.after(() => fs.rmSync(root,{recursive:true,force:true}));
+ const prior = {state:'failed', executor:'native', conversationId:'chat', turnId:'first-rework',
+   reworkRequestId:'review-a', reworkContext:{feedback:'改为 HTML 格式', actor:'Reviewer'}};
+ let task = {id:'t', status:'doing', ownerClientId:'d', workRouting:{conversationTurn:prior}};
+ const calls = [], captures = [];
+ t.mock.method(require('../main/pi-session/task-delivery.cjs'),'capture',async (_handle,_outcome,_scope,options) => {
+   captures.push(options); return null;
+ });
+ t.mock.method(global,'fetch',async (url,options) => {
+   if(url.endsWith('/tasks/t')) return Response.json(task);
+   if(url.endsWith('/attachments')) return Response.json([]);
+   const body = JSON.parse(options.body);
+   calls.push(body);
+   const turn = {...prior, turnId:body.turnId, state:body.action==='prepare' ? 'queued' : 'running'};
+   if(body.action==='prepare') task = {...task, workRouting:{conversationTurn:turn}};
+   return Response.json({turn,task});
+ });
+ const identity = {hub:'http://fixture',clientId:'d',session:
+   Buffer.from(JSON.stringify({typ:'device',uid:'u',cid:'d',iat:1,exp:9e9})).toString('base64url')+'.'+'0'.repeat(64)};
+ const runtime = {handle:{sessionId:'chat',cwd:root,adapterId:'pi',taskIds:['t']},app:{getPath:()=>root}};
+ const prepared = await prepare(identity,'t','chat','second-rework','Please continue',
+   {reuseConversation:true,reworkSession:true,expectedReworkRequestId:'review-a',retryOfTurnId:'first-rework'},runtime);
+ assert.match(prepared.text,/Reviewer/);
+ assert.match(prepared.text,/改为 HTML 格式/);
+ assert.equal(calls[0].expectedReworkRequestId,'review-a');
+ assert.equal(calls[0].retryOfTurnId,'first-rework');
+ await prepared.beforeTurn();
+ await prepared.afterTurn('completed');
+ assert.equal(captures[0].requestedFormat,'.html');
+});
+
 test('reopened native task continues the original running receipt without preparing a duplicate', async t => {
  const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'soduwork-original-recovery-'));
@@ -588,12 +694,16 @@ test('reopened native task continues the original running receipt without prepar
  });
  const identity={hub:'http://fixture',clientId:'d',session:
    Buffer.from(JSON.stringify({typ:'device',uid:'u',cid:'d',iat:1,exp:9e9})).toString('base64url')+'.'+'0'.repeat(64)};
+ const delivery = require('../main/pi-session/task-delivery.cjs'), uploads = [];
+ t.mock.method(delivery, 'capture', async () => ({files:[{name:'index.html'}]}));
+ t.mock.method(delivery, 'send', async (_who, _route, scope, payload) => uploads.push([scope.turnId,payload.submissionId]));
  let claimed=0,released=0;
  const runtime={handle:{sessionId:'chat',cwd:root,adapterId:'pi',taskIds:['t'],claimInterruptedTask:async id=>{assert.equal(id,'t');claimed++;return 'claim-token';},releaseInterruptedTask:async(id,token)=>{assert.equal(id,'t');assert.equal(token,'claim-token');released++;}},app:{getPath:()=>root}};
  const input=await prepare(identity,'t','chat','new-send','继续',{reuseConversation:true,followUp:true},runtime);
  assert.equal(claimed,1);assert.equal(input.text,'继续');assert.equal(calls.filter(c=>c.body).length,0);
  await input.beforeTurn();await input.afterTurn('completed');
  assert.deepEqual(calls.filter(c=>c.body).map(c=>[c.body.action,c.body.turnId]),[['complete','interrupted']]);
+ assert.deepEqual(uploads,[['interrupted','new-send']]);
  task={...task,workRouting:{conversationTurn:{...turn,turnId:'someone-else'}}};
  await assert.rejects(input.beforeTurn(),/状态已变化/);assert.equal(released,1);
 });

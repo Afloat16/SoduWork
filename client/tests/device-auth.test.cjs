@@ -239,6 +239,30 @@ test('a preference write failure after Hub login cannot enable automatic sign-in
   assert.equal((await f.invoke('bootstrap', { recheckAuth: true })).activationRequired, true);
 });
 
+test('a Windows source device with no saved library root retains its isolated home', { skip: process.platform !== 'win32' }, async t => {
+  const f = accountTransitionFixture(t);
+  const home = path.join(f.root, 'home'), profile = path.join(f.root, 'desktop-profile');
+  fs.mkdirSync(profile);
+  Object.assign(f.app, { isPackaged: false, getPath: () => profile,
+    getAppPath: () => path.join(f.root, 'application/client') });
+  const before = process.env;
+  t.after(() => { process.env = before; });
+  process.env = { ...before, HOME: home, SODUWORK_SOURCE_SESSION: '1', SODUWORK_USER_DATA: profile,
+    SODUWORK_SOURCE_WINDOWS_PATHS: '{}',
+    SODUWORK_SOURCE_RUNNER_PYTHON: path.join(f.root, 'venv/Scripts/python.exe') };
+  t.mock.method(global, 'fetch', async (url, options) => {
+    if (url.endsWith('/clients/enroll')) return f.enrolled();
+    assert.ok(url.endsWith('/client-auth/login'));
+    const now = Math.floor(Date.now() / 1000);
+    const token = Buffer.from(JSON.stringify({ typ: 'device', cid: JSON.parse(options.body).device,
+      uid: 'fixture-owner', iat: now, exp: now + 300 })).toString('base64url') + '.' + 'a'.repeat(64);
+    return f.session(token);
+  });
+  assert.ok((await f.login()).ok);
+  assert.equal(f.deviceAuth.libraryWorkRoot(f.app),
+    path.join(home, require('../main/distribution.cjs').current().workspaceName));
+});
+
 test('late session clears cannot cancel a newer login or remove its token', async t => {
   const f = accountTransitionFixture(t);
   let finishLogin, beginLogin;
@@ -273,6 +297,29 @@ test('late session clears cannot cancel a newer login or remove its token', asyn
   assert.equal(f.deviceAuth.session(f.app), 'new-session');
   assert.equal((await f.invoke('clear-session', { clientId, expectedSession: signedIn.session })).cleared, true);
   assert.equal(f.deviceAuth.session(f.app), '');
+});
+
+test('signing back into the same account cannot revive its previous local artifact writer', async t => {
+  const f = accountTransitionFixture(t);
+  t.mock.method(global, 'fetch', async (url, options) => {
+    if (url.endsWith('/clients/enroll')) return f.enrolled();
+    if (url.endsWith('/client-auth/logout')) return f.response({ ok: true });
+    assert.ok(url.endsWith('/client-auth/login'));
+    const { device: clientId } = JSON.parse(options.body), now = Math.floor(Date.now() / 1000);
+    const token = Buffer.from(JSON.stringify({ typ: 'device', cid: clientId, uid: 'fixture-owner', iat: now, exp: now + 300 }))
+      .toString('base64url') + '.' + 'a'.repeat(64);
+    return f.session(token);
+  });
+  const first = await f.login();
+  assert.ok(first.ok);
+  const scope = require('../main/conversation/history-scope.cjs').create({ app: f.app,
+    identityOf: () => require('../main/conversation/requirement-context').cachedIdentity(f.app) });
+  const opening = scope.actor();
+  assert.ok(opening.readScope);
+  await f.invoke('logout', { clientId: first.clientId });
+  assert.ok((await f.login()).ok);
+  assert.equal(scope.actor().readScope, opening.readScope);
+  assert.throws(() => scope.captureActor(opening, () => true), /切换/);
 });
 
 test('same-device bootstrap and login can retry after logout, including a Hub round trip', async t => {
@@ -430,7 +477,9 @@ test('trusted local ownership survives token expiry without network and clears o
   assert.equal(requests, firstCount, 'local owner must never renew API authentication');
   let finishLogout;
   global.fetch = () => new Promise(resolve => { finishLogout = resolve; });
+  const previewLifetime = localAuth.lifetimeSignal(enrolled);
   const loggingOut = localAuth.logout(f.app);
+  assert.equal(previewLifetime.aborted, true, 'An offline native document closes as soon as sign-out starts');
   assert.equal(localAuth.localOwner(f.app), '', 'logout invalidates before network acknowledgement');
   finishLogout({ ok: true, text: async () => '{}' }); await loggingOut;
   assert.equal(localAuth.localOwner(f.app), '');

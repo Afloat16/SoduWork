@@ -68,6 +68,55 @@ function tracked(root, reader = readSummary) {
   return { index, reads: () => reads };
 }
 
+test('Pi archive parsing checks current access and final native bindings across yield points', async t => {
+  const f = await fixture(t), id = 'guarded-replay';
+  const file = await f.write(id, [header(id), ...Array(2000).fill(message('Retained')), binding('task', 'Private')]);
+  const session = { historyEntry: async () => ({ ok: true, entry: { id, path: file } }) };
+  const { readPiArchive } = require('../main/conversation/device-history-native.cjs');
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const checked = [];
+  const body = await readPiArchive(f.app, session, id, evidence => checked.push(evidence));
+  assert.equal(body.entries.length, 2002);
+  assert.deepEqual(checked.map(evidence => evidence?.taskId), [undefined, undefined, 'task']);
+
+  for (const elapsed of [0, 300]) {
+    let changed = false, rejectedWith;
+    await assert.rejects(readPiArchive(f.app, session, id, evidence => {
+      if (changed) { rejectedWith = evidence; throw Error('Account switched'); }
+      if (!evidence) setImmediate(() => { changed = true; now += elapsed; });
+    }), /Account switched/);
+    // A slow parse stops at the next yield. Even a fast parse must reject at
+    // the final ownership check before exposing a single entry.
+    assert.equal(rejectedWith?.taskId, elapsed ? undefined : 'task');
+  }
+});
+
+test('oversized history restores the parent model and permission choices when a displaced Pi branch is selected', async t => {
+  const f = await fixture(t);
+  const custom = (id, parentId, customType, data) => ({ id, parentId, type: 'custom', customType, data });
+  const file = await f.write('branch-choices', [
+    header('branch-choices'),
+    custom('original-model', null, 'soduwork.model.selection', { name: 'original' }),
+    custom('original-policy', 'original-model', 'soduwork.access.policy', { mode: 'readonly' }),
+    custom('original-tip', 'original-policy', 'soduwork.access.pending', { mode: 'standard' }),
+    custom('later-model', 'original-tip', 'soduwork.model.selection', { name: 'later' }),
+    custom('later-policy', 'later-model', 'soduwork.access.policy', { mode: 'full' }),
+    custom('later-tip', 'later-policy', 'soduwork.access.pending', { mode: 'readonly' }),
+    { ...message('Back on the original branch'), id: 'reopened', parentId: 'original-tip' },
+  ]);
+  const stat = await fs.stat(file);
+  const project = row => ({
+    model: row.modelName, mode: row.accessPolicy.mode, pending: row.pendingAccessPolicy.mode,
+    latestMode: row.lastAccessPolicy.mode, latestPending: row.lastPendingAccessPolicy.mode,
+  });
+  const expected = { model: 'original', mode: 'readonly', pending: 'standard', latestMode: 'full', latestPending: 'readonly' };
+  assert.deepEqual(await readSummary(file, stat, project), expected);
+  // Select the on-disk parent index using the same entries as the in-memory control.
+  const oversized = { ...stat, size: require('../main/conversation/device-history-native.cjs').MAX_BYTES + 1 };
+  assert.deepEqual(await readSummary(file, oversized, project), expected);
+});
+
 test('more than 500 archives remain cached; an identity lookup reads no other transcript', async t => {
   const f = await fixture(t);
   await Promise.all(Array.from({ length: 512 }, (_, n) => f.write('chat-' + n)));
@@ -90,6 +139,23 @@ test('cold identity lookup reads only the requested archive before the sidebar i
   const { index, reads } = tracked(f.root);
   assert.equal((await index.find('chat-127')).id, 'chat-127');
   assert.equal(reads(), 1);
+});
+
+test('cold absence and legacy filename lookups skip unrelated transcript bodies without losing list entries', async t => {
+  const f = await fixture(t);
+  await Promise.all(Array.from({ length: 24 }, (_, i) => f.write('unrelated-' + i)));
+  await f.write('old-filename', [header('legacy-id'), message('Original question'), message('Follow-up')]);
+  const projected = [];
+  const index = createArchiveHistory({ root: f.root, project: summary => {
+    projected.push(summary.id);
+    return { id: summary.id, at: summary.modified, count: summary.messageCount };
+  } });
+  assert.equal(await index.find('missing', { strict: true }), null);
+  assert.deepEqual(projected, []);
+  assert.equal((await index.find('legacy-id', { strict: true })).count, 2);
+  assert.deepEqual(projected, ['legacy-id']);
+  assert.equal((await index.list()).length, 25);
+  assert.equal(projected.length, 25);
 });
 
 test('internal context never enters cold, cached, direct or archived conversation titles', async t => {

@@ -2,37 +2,94 @@
 
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
 const access = require('./history-access');
 const { accountId } = require('../device-auth-request');
+const { conversationTranscriptEntries } = require('./conversation-transcript.cjs');
 const executionOutcome = require('./execution-outcome.cjs');
-
-const capturedCopyId = (hub, account, id) => 'copy-' + crypto.createHash('sha256')
-  .update(JSON.stringify([hub, account, id])).digest('hex');
-function cloudCacheSourceId(row, identity) {
-  const source = row.source;
-  if (!row.cached || row.importDigest || row.importedHistory || !source?.id ||
-      (row.locationMode !== 'remote' && row.location !== 'cloud') ||
-      !source.account || source.account !== accountId(identity)) return '';
-  try { if (new URL(source.hub).origin !== new URL(identity.hub).origin) return ''; }
-  catch (_) { return ''; }
-  // Capture has always used this exact key. Recognize existing automatic caches
-  // without migrating data or treating independent imports as identity aliases.
-  return row.id === capturedCopyId(source.hub, source.account, source.id) ? source.id : '';
+const { mergeNativeEvidence } = require('./history-evidence.cjs');
+const { capturedCopyId, automaticAccountCache, automaticCloudCache } = require('./history-cache-policy.cjs');
+const messageDigests = new WeakMap();
+function messageDigest(messages) {
+  if (!Array.isArray(messages)) return '';
+  if (!messageDigests.has(messages))
+    messageDigests.set(messages, crypto.createHash('sha256').update(JSON.stringify(messages)).digest('hex'));
+  return messageDigests.get(messages);
 }
 
-function create({ app, session, identityOf = () => require('./requirement-context').cachedIdentity(app), store = require('./replica-store.cjs').createWorker(
+function cloudCacheSourceId(row, identity) {
+  const source = row.source;
+  if (!automaticCloudCache(row) || source.account !== accountId(identity)) return '';
+  try { if (new URL(source.hub).origin !== new URL(identity.hub).origin) return ''; }
+  catch (_) { return ''; }
+  return source.id;
+}
+
+function toolsForWindow(tools, start, end) {
+  const groups = new Map();
+  for (const tool of tools) {
+    const position = Number(tool.after || 0);
+    if (position < start || position >= end) continue;
+    if (!groups.has(position)) groups.set(position, []);
+    groups.get(position).push(tool);
+  }
+  return groups;
+}
+
+function create({ app, session, workRoot, identityOf = () => require('./requirement-context').cachedIdentity(app), store = require('./replica-store.cjs').createWorker(
   path.join(app.getPath('userData'), 'conversation-replicas', 'history.sqlite')) }) {
+  const useTailIndex = process.env.SODUWORK_DISABLE_HISTORY_TAIL_INDEX !== '1';
   const observed = new Map();
+  const previewCache = require('./history-preview-cache.cjs').create();
+  const receipts = new (require('node:events').EventEmitter)();
+  receipts.setMaxListeners(0);
+  const artifactUpdates = new (require('node:events').EventEmitter)();
+  artifactUpdates.setMaxListeners(0);
+  const artifactArchive = require('./device-artifact-archive.cjs');
+  void artifactArchive.reclaim(app.getPath('userData')).catch(() => {});
   let closed = false, closing;
-  const scoped = require('./history-scope.cjs').create({ app, store, identityOf });
+  const historyScope = require('./history-scope.cjs');
+  const pageBudget = historyScope.createPageBudget();
+  const scoped = historyScope.create({ app, store, identityOf, pageBudget });
+  // Anonymous windows have a separate catalog and in-flight pages, even when
+  // another window has already restored its authenticated or offline owner.
+  const signedOut = historyScope.create({ app, store, actorOf: () => access.signedOutActor, pageBudget });
+  const ordinaryDeviceChat = row => !row.cached && !row.historyProtection && access.usesDeviceChatContext(app, { chatId: row.id }, row);
+  const deviceHistory = require('./device-history.cjs').create({ app, session, store, resolve, identityOf, register, workRoot,
+    onToolsSettled: id => receipts.emit(id),
+    onArtifactsChanged: id => artifactUpdates.emit(id),
+    allowsArtifacts: ordinaryDeviceChat, usesDeviceDialogue: ordinaryDeviceChat,
+    authorize: row => access.assertOwner(app, row.id, scoped.actor(), row),
+    authorizeContinuation: row => {
+      const captured = scoped.actor();
+      if (access.classifyLocal(app, row.id, row).kind === 'ordinary')
+        access.assertDeviceReadable(app, row.id, captured, row);
+      else access.assertOwner(app, row.id, captured, row);
+    },
+    requiresNativeEvidence: row => access.assertDeviceReadable(app, row.id, scoped.actor(), row)?.sharedOnDevice === true,
+    guard(row, capturingTurn) {
+      const captured = scoped.actor();
+      let evidence = row;
+      return nativeRow => {
+        try {
+          evidence = mergeNativeEvidence(evidence, nativeRow);
+          const current = capturingTurn ? scoped.captureActor(captured, () => ordinaryDeviceChat(evidence)) : currentActor(captured);
+          if (!capturingTurn) access.assertLocalCurrent(app, captured, row, identityOf());
+          access.assertDeviceReadable(app, row.id, current, evidence);
+        } catch (error) { error.historyAccessFailure = true; throw error; }
+      };
+    } });
   const localReader = require('../app-readonly-history.cjs').create({ app,
+    session: new Proxy(session, { get: (target, key) => key === 'archivedConversation'
+      ? (_app, id) => store.get(id) : target[key] }), localOnly: true,
+    access: { actor: () => scoped.actor(), assertCurrent: (_app, actor) => scoped.guard(actor), assertOwner: access.assertDeviceReadable } });
+  const accountReader = require('../app-readonly-history.cjs').create({ app,
     session: new Proxy(session, { get: (target, key) => key === 'archivedConversation'
       ? (_app, id) => store.get(id) : target[key] }), localOnly: true,
     access: { actor: () => scoped.actor(), assertCurrent: (_app, actor) => scoped.guard(actor), assertOwner: access.assertReadable } });
   function currentActor(captured) {
-    scoped.guard(captured);
-    const current = scoped.actor();
-    if (captured.readScope) access.assertCurrent(app, captured, current.identity);
+    const current = scoped.guard(captured);
+    if (captured.readScope) access.assertSameActor(captured, current);
     return current;
   }
   const isNative = row => row && !row.accountProjection && !row.remoteProjection && !row.cloud;
@@ -41,35 +98,84 @@ function create({ app, session, identityOf = () => require('./requirement-contex
     for (let i = 0; i < rows.length; i += 200) result.push(...await store.register(rows.slice(i, i + 200), options));
     return result;
   }
+  let upgradeEpoch, upgradeWork;
+  function upgradeStoredReceipts(actor) {
+    if (!actor.readScope || !store.archiveUpgradePage || upgradeEpoch === actor.historyEpoch || closed) return;
+    upgradeEpoch = actor.historyEpoch;
+    const previous = upgradeWork;
+    upgradeWork = (async () => {
+      await previous;
+      let after = '';
+      while (!closed && upgradeEpoch === actor.historyEpoch) {
+        await new Promise(resolve => setImmediate(resolve));
+        scoped.guard(actor);
+        const rows = await store.archiveUpgradePage(after);
+        if (!rows.length) break;
+        for (const row of rows) {
+          if (closed) return;
+          scoped.guard(actor);
+          after = row.id;
+          if (!scoped.readable(row, actor) || !ordinaryDeviceChat(row)) continue;
+          try { await deviceHistory.saved(row.id, { onlyUpgrade: true, verify: () => scoped.guard(actor) }); }
+          catch (_) { /* The next launch or an explicit read retries while source files remain. */ }
+        }
+      }
+    })().catch(() => { if (upgradeEpoch === actor.historyEpoch) upgradeEpoch = undefined; });
+  }
   async function projectRows(rows, archived = false, records) {
-    const native = rows.filter(isNative).map(row => {
-      const record = records ? records.get(row.id) : require('./runtime-segments').read(app, row.id);
-      return { ...require('./acceptance-session').projectHistory(app, row),
-        accountConversation: false, accountProjection: false,
-        archived: row.archived === true || session.isArchived?.(app, row.id) === true ||
-        (archived && (!row.adapterId || row.adapterId === 'pi')), historyAliasIds: [...new Set([
-        ...(row.historyAliasIds || []), ...[...(record?.segments || []), record?.active].filter(Boolean).map(part => part.sessionId),
-      ])].filter(id => id !== row.id) };
-    });
+    const native = [], discovered = rows.filter(isNative);
+    for (let offset = 0; offset < discovered.length; offset += 200) {
+      const batch = discovered.slice(offset, offset + 200);
+      // Discovery must not fill the worker's entire request queue before a
+      // foreground delete can be admitted. Transfer predecessors are native
+      // identities, so this indexed lookup never follows remote origin aliases.
+      const existing = await store.nativeRows(batch.map(row => row.id), { includeDeleted: true });
+      const previousRows = new Map();
+      for (const row of existing) for (const id of [row.id, ...row.historyAliasIds]) previousRows.set(id,row);
+      for (const row of batch) {
+        const previous = previousRows.get(row.id);
+        if (previous?.deviceTransferId &&
+            require('./runtime-segments').read(app, previous.id)?.deviceTransferId !== previous.deviceTransferId) {
+          native.push(previous); continue;
+        }
+        const record = records ? records.get(row.id) : require('./runtime-segments').read(app, row.id);
+        native.push({ ...require('./acceptance-session').projectHistory(app, row),
+          accountConversation: false, accountProjection: false,
+          archived: row.archived === true || session.isArchived?.(app, row.id) === true ||
+          (archived && (!row.adapterId || row.adapterId === 'pi')), historyAliasIds: [...new Set([
+          ...(row.historyAliasIds || []), ...[...(record?.segments || []), record?.active].filter(Boolean).map(part => part.sessionId),
+        ])].filter(id => id !== row.id) });
+      }
+      if (offset + batch.length < discovered.length) await new Promise(resolve => setImmediate(resolve));
+    }
     for (const row of native) if (row.historyAliasIds.length) await store.join(row.id, row.historyAliasIds);
     let registered = await register(native);
     const actor = scoped.actor();
-    registered = await Promise.all(registered.map(async row => {
-      const recovered = executionOutcome.recover(row);
-      if (!recovered || row.state === recovered.state && row.status === recovered.status && row.live === false ||
-          !scoped.readable(row, actor)) return row;
-      scoped.guard(actor);
-      const [saved] = await register([recovered], { expectedRevision: row.revision });
-      scoped.guard(actor); return saved;
-    }));
+    const repaired = [];
+    for (let offset = 0; offset < registered.length; offset += 32) {
+      repaired.push(...await Promise.all(registered.slice(offset,offset + 32).map(async row => {
+        const recovered = executionOutcome.recover(row);
+        if (!recovered || row.state === recovered.state && row.status === recovered.status && row.live === false) return row;
+        try { access.assertLocalMutation(app, row.id, actor, row); } catch (_) { return row; }
+        scoped.guard(actor);
+        const [saved] = await register([recovered], { expectedRevision: row.revision });
+        scoped.guard(actor); return saved;
+      })));
+    }
+    registered = repaired;
     registered = registered.filter(Boolean);
+    upgradeStoredReceipts(actor);
+    deviceHistory.schedule(registered.filter(row => scoped.readable(row, actor)));
     const byId = new Map();
     for (const row of registered) for (const id of [row.id, ...row.historyAliasIds]) byId.set(id, row);
     return rows.map(row => byId.get(row.id) || row).filter(row => !row.deleted && (row.archived === true) === archived && scoped.readable(row, actor));
   }
   async function resolveRaw(id) {
     let row = await store.get(id);
-    if (row) return row;
+    if (row && !automaticAccountCache(row)) return row;
+    if (row && isLocalIdentity(row, id)) return null;
+    // Retired remote locators cannot shadow an actual native archive while
+    // its local index is still being rebuilt after a restart.
     if (/^(?:acct-|cloud-execution:|task-execution:)/.test(id)) return null;
     const pi = await session.historyEntry?.(app, id, { strict: true });
     if (pi?.ok && pi.entry?.path) {
@@ -81,6 +187,7 @@ function create({ app, session, identityOf = () => require('./requirement-contex
     return (await register([native]))[0];
   }
   async function resolve(id, captured = scoped.actor()) {
+    await require('./legacy-history-devices.cjs').prepare(app, captured, store);
     const row = await resolveRaw(id);
     const current = currentActor(captured);
     return row && scoped.readable(row, current) ? row : null;
@@ -99,6 +206,9 @@ function create({ app, session, identityOf = () => require('./requirement-contex
     scoped.guard(captured);
     const result = await store.lifecycle(row.id, action, { account: accountId(captured.identity),
       hub: captured.identity?.hub, device: captured.identity?.clientId }, options);
+    if (result?.ok && action === 'delete' && !row.cached) {
+      await artifactArchive.detach(app.getPath('userData'), row.id);
+    }
     scoped.guard(captured); return result;
   }
   async function deleteCloudCaches(sourceIds) {
@@ -195,18 +305,48 @@ function create({ app, session, identityOf = () => require('./requirement-contex
     }
     return [...states.values()];
   }
-  async function read(id, options = {}, captured = scoped.actor()) {
+  async function read(id, options = {}, captured = scoped.actor(), openingBody, desktopPreview = false) {
     const row = await resolve(id, captured);
     if (!row || row.deleted) throw Error('这条会话已经不存在了');
     access.assertLocalCurrent(app, captured, row, identityOf());
-    access.assertReadable(app, row.id, currentActor(captured), row);
+    access.assertDeviceReadable(app, row.id, currentActor(captured), row);
+    let accountEvidence = row;
+    const verify = options.accountOnly === true ? nativeRow => {
+      accountEvidence = mergeNativeEvidence(accountEvidence, nativeRow);
+      access.assertReadable(app, row.id, currentActor(captured), accountEvidence);
+    } : undefined;
+    verify?.();
+    async function verifyCurrent() {
+      if (!verify) return;
+      const latest = await resolve(row.id, captured);
+      if (!latest) throw Error('会话归属已变化，请重新打开');
+      access.assertReadable(app, latest.id, currentActor(captured), latest);
+    }
     const after = Number(options.after || 0);
     if (!Number.isSafeInteger(after) || after < 0) throw Error('Invalid local history cursor');
     if (row.cached) {
       const page = await store.messages(row.id, { after: after - 1, limit: options.limit || 100 });
       if (!await resolve(row.id, captured)) throw Error('会话归属已变化，请重新打开');
       access.assertLocalCurrent(app, captured, row, identityOf());
+      await verifyCurrent();
       return { ...page, nextCursor: page.next == null ? null : page.next + 1, cursor: page.items.at(-1)?.position + 1 || after };
+    }
+    const saved = openingBody || await deviceHistory.saved(row.id, { refresh: after === 0, verify,
+      allowOversizedPrefix: desktopPreview && !verify });
+    scoped.guard(captured);
+    verify?.();
+    if (saved) {
+      const limit = Math.min(200, Math.max(1, options.limit || 100));
+      const messages = saved.snapshot.messages, end = Math.min(messages.length, after + limit);
+      const groups = toolsForWindow(saved.snapshot.tools, after, end);
+      const items = await Promise.all(messages.slice(after, end).map(async (message, index) => ({ ...message,
+        position: after + index, id: message.id || row.id + ':' + (after + index),
+        ...(message.attachments?.length ? { attachments: await deviceHistory.attachments(message) } : {}),
+        historyTools: groups.get(after + index) || [] })));
+      scoped.guard(captured);
+      await verifyCurrent();
+      return { items, format: 'messages', cursor: end, nextCursor: end < messages.length ? end : null,
+        coverage: saved.coverage, nativeReadError: saved.nativeReadError };
     }
     // Encode the segment in the cursor so phones and passive desktop views
     // traverse runtime switches without mixing sequence namespaces.
@@ -215,10 +355,11 @@ function create({ app, session, identityOf = () => require('./requirement-contex
     const parts = record ? [...new Set([...record.segments, record.active].filter(Boolean).map(part => part.sessionId))] : [row.id];
     const segment = Math.floor(after / span), offset = after % span;
     if (segment >= parts.length) throw Error('Invalid local history segment');
-    const page = await localReader('conversations.read', { id: row.id, offset, after: offset,
+    const page = await (options.accountOnly === true ? accountReader : localReader)('conversations.read', { id: row.id, offset, after: offset,
       limit: options.limit || 100, segmentId: parts[segment] });
     if (!await resolve(row.id, captured)) throw Error('会话归属已变化，请重新打开');
     access.assertLocalCurrent(app, captured, row, identityOf());
+    await verifyCurrent();
     const next = page.nextOffset ?? page.nextAfter;
     const cursor = segment * span + (page.cursor ?? offset + (page.items || []).length);
     return { ...page, cursor,
@@ -226,19 +367,661 @@ function create({ app, session, identityOf = () => require('./requirement-contex
         ...(page.format === 'events' ? { streamId: parts[segment] + ':' + item.streamId, revision: segment * span + Number(item.id) } : {}) })),
       nextCursor: next != null ? segment * span + next : segment + 1 < parts.length ? (segment + 1) * span : null };
   }
-  async function open(id) {
+  async function previewChoice(row, actor, shared) {
+    const record = require('./runtime-segments').read(app, row.id);
+    if (record?.deviceShared ? record.executionOwner !== actor.owner : shared) return null;
+    const { historyModel } = require('../local-model-store.cjs');
+    const live = session.findBySessionId?.(row.id);
+    if (live && !live.localReplica && live.usageIdentity?.accountScope === actor.owner) {
+      const selection = live.snapshot().modelSelection;
+      if (selection?.name) {
+        return { adapterId: live.adapterId, name: selection.name, label: selection.model?.label || selection.name,
+          ...(selection.model?.unavailable ? { unavailable: true } : historyModel(selection.name)) };
+      }
+    }
+    const active = record?.active;
+    const adapterId = active?.adapterId || row.adapterId || 'pi';
+    const nativeId = active?.sessionId || row.id;
+    const name = active?.modelName || (adapterId === 'pi'
+      ? await require('../pi-session/session').archivedModelName(app, nativeId)
+      : require('./model-selection').preference(app, nativeId).read());
+    return { adapterId, name, label: name, ...historyModel(name) };
+  }
+  function artifactGuards(row, content, captured, current) {
+    if (!row || row.deleted || row.cached || !content?.localArtifactHistory || content.historyProtection) return null;
+    const received = require('./device-history.cjs').locallyReceivedArtifacts(row, content);
+    const { imported } = content;
+    let verified = { digest: content.digest, localArtifactHistory: content.localArtifactHistory };
+    const sameReceipts = (previous = [], latest = [], name, allowPromotion = false) => {
+      const byName = new Map(latest.map(item => [name(item), item]));
+      const { isDeepStrictEqual } = require('node:util');
+      return previous.every(item => {
+        const next = byName.get(name(item));
+        // Background Pi replay can promote a secondary file to a card while
+        // this view is open. The original view retains its narrower metadata.
+        if (allowPromotion && item.metadata?.primary === false && next?.metadata?.primary === true)
+          return isDeepStrictEqual({ ...item, metadata: { ...item.metadata, primary: true } }, next);
+        return isDeepStrictEqual(item, next);
+      });
+    };
+    const retainsArtifacts = latest => {
+      const old = content.localArtifactHistory, next = latest?.localArtifactHistory;
+      return next && !latest.historyProtection && latest.imported?.transferId === imported?.transferId &&
+        old.root === next.root && old.archive?.generation === next.archive?.generation &&
+        sameReceipts(old.items, next.items, item => item.metadata.relative, true) &&
+        sameReceipts(old.resources, next.resources, item => item.metadata.relative) &&
+        sameReceipts(old.archive?.files, next.archive?.files, item => item.relative);
+    };
+    function readable(candidate) {
+      if (!received) return !imported && ordinaryDeviceChat(candidate);
+      if (candidate.deviceTransferId !== imported.transferId) return false;
+      access.assertOwner(app, candidate.id, currentActor(captured), candidate);
+      return true;
+    }
+    if (!readable(row)) return null;
+    const checkAccess = candidate => {
+      current();
+      access.assertDeviceReadable(app, row.id, currentActor(captured), candidate);
+      if (!readable(candidate)) throw Error('会话归属已变化，请重新打开成果');
+    };
+    const guard = () => checkAccess(row);
+    const currentArtifacts = async () => {
+      const latest = await resolve(row.id, captured);
+      if (!latest || latest.deleted || latest.cwd !== row.cwd || !readable(latest))
+        throw Error('会话归属已变化，请重新打开成果');
+      let evidence = latest;
+      if (!received && row.adapterId === 'pi') {
+        await require('./device-history-native.cjs').probe({ app, session, row: latest, guard: native => {
+          current(); currentActor(captured);
+          if (native?.workOnly) throw Error('会话归属已变化，请重新打开成果');
+          if (native) evidence = mergeNativeEvidence(evidence, native);
+        } });
+      }
+      const version = await store.deviceHistoryVersion(row.id);
+      if (!version || version !== verified.digest) {
+        const saved = await store.deviceHistory(row.id);
+        if (!saved?.digest || saved.digest !== version || saved.historyProtection || !saved.localArtifactHistory ||
+            saved.imported?.transferId !== imported?.transferId ||
+            saved.localArtifactHistory.root !== content.localArtifactHistory.root)
+          throw Error('会话归属或成果版本已变化，请重新打开成果');
+        verified = { digest: version, localArtifactHistory: saved.localArtifactHistory, imported: saved.imported };
+      }
+      if (!received && row.adapterId === 'pi') {
+        const fresh = await resolve(row.id, captured);
+        if (!fresh || fresh.deleted || fresh.workOnly || fresh.cwd !== row.cwd) throw Error('会话归属已变化，请重新打开成果');
+        // Each segment can add restrictions. Check them together against current ownership.
+        evidence = mergeNativeEvidence(fresh, evidence);
+      }
+      checkAccess(evidence);
+      return verified;
+    };
+    const authorize = async () => {
+      const latest = await currentArtifacts();
+      if (latest.digest !== content.digest && !retainsArtifacts(latest))
+        throw Error('成果版本已变化，请重新打开成果');
+    };
+    return { guard, authorize, currentArtifacts, deliveryLink: require('./delivery-workspace.cjs').historyLinks(row, content.localArtifactHistory) };
+  }
+  function bindTurnArtifacts(handle, getId, captured, current) {
+    const runtime = require('./artifact-runtime');
+    let generation;
+    async function load(id, version) {
+      const row = await resolve(id, captured), content = await store.deviceHistory(id);
+      if (content?.digest !== version || !row) return null;
+      let guards = artifactGuards(row, content, captured, current);
+      if (!guards && content.historyProtection && !content.imported && content.localArtifactHistory &&
+          require('./requirement-history-preview.cjs').eligible(row)) {
+        const guard = () => { current(); currentActor(captured); };
+        const authorize = async () => {
+          guard();
+          const latest = await resolve(id, captured);
+          if (!require('./requirement-history-preview.cjs').eligible(latest) || latest.cwd !== row.cwd ||
+              await store.deviceHistoryVersion(id) !== version) throw Error('成果版本已变化，请重新打开会话');
+          access.assertReadable(app, id, currentActor(captured), latest);
+        };
+        await authorize();
+        guards = { guard, authorize, deliveryLink: require('./delivery-workspace.cjs').historyLinks(row, content.localArtifactHistory) };
+      }
+      if (!guards) return null;
+      return require('./artifact-versions.cjs').createReaderProvider(app.getPath('userData'), row.id,
+        content.localArtifactHistory.archive, guards.guard, guards.authorize, guards.deliveryLink);
+    }
+    runtime.bindTurnArchives(handle, async (scope, verified) => {
+      current();
+      scoped.guard(captured);
+      const id = getId();
+      if (!id) return [];
+      const version = await store.deviceHistoryVersion(id);
+      if (!version) return [];
+      if (generation?.id !== id || generation.version !== version)
+        generation = { id, version, loading: load(id, version) };
+      const selected = generation;
+      let provider;
+      try { provider = await selected.loading; }
+      finally { if (!provider && generation === selected) generation = null; }
+      const result = provider ? await provider(scope, verified) : [];
+      current();
+      scoped.guard(captured);
+      if (id !== getId() || provider && generation !== selected) throw Error('成果版本已变化，请重新打开会话');
+      return result;
+    });
+  }
+  function bindContinuationArtifacts(handle, recovery, current) {
+    if (!recovery?.artifactHistory?.archive?.files?.length) return;
+    const { id, deviceTransferId } = recovery.row, captured = scoped.actor();
+    const receipts = new Map(recovery.artifactHistory.archive.files.map(file => [file.relative, file.sourceStamp]));
+    const same = require('./runtime-artifacts.cjs').same;
+    let digest, reader;
+    require('./artifact-runtime').bindContinuationArchive(handle, async () => {
+      current();
+      scoped.guard(captured);
+      const version = await store.deviceHistoryVersion(id);
+      if (!version) return null;
+      if (digest === version) return reader;
+      const row = await resolve(id, captured), content = await store.deviceHistory(id);
+      if (!row || row.deviceTransferId !== deviceTransferId || content?.digest !== version) return null;
+      const guards = artifactGuards(row, content, captured, current);
+      if (!guards) return null;
+      const records = content.localArtifactHistory;
+      const accepted = rows => (rows || []).filter(row => same(row.stamp, receipts.get(row.metadata.relative)));
+      // Bind only receipts carried across this continuation. A later generation may
+      // move their bytes, but it cannot grant this handle access to additional files.
+      const saved = require('./device-artifact-archive.cjs').projection(app.getPath('userData'), id,
+        { ...records, items: accepted(records.items), resources: accepted(records.resources) });
+      reader = saved?.items.length ? require('./device-history-artifacts.cjs').view(
+        saved.root, saved, guards.guard, guards.authorize) : null;
+      if (reader) reader.deliveryLink = guards.deliveryLink;
+      digest = version;
+      return reader;
+    });
+  }
+  async function previewBody(row, captured, historyPreview, allowContinuation) {
+    let stored;
+    const normal = async () => {
+      let body = await deviceHistory.saved(row.id, { refresh: true, preferRecorded: true,
+        continuationPreview: historyPreview && allowContinuation, allowOversizedPrefix: historyPreview,
+        onStoredBody: body => { stored = body; } });
+      if (historyPreview && allowContinuation && stored && row.adapterId === 'pi' &&
+          await require('./oversized-pi-preview.cjs').outgrewReplica(app, row, body))
+        return { ...body, nativeReadError: { code: 'HISTORY_TOO_LARGE',
+          reason: '历史超过本机完整保存上限，原档案保持不变' } };
+      if (historyPreview && allowContinuation && stored && row.adapterId !== 'pi' && body?.coverage?.complete &&
+          !body.nativeReadError && !body.historyProtection && !body.imported && body.coverage.sources?.length === 1 &&
+          body.coverage.sources[0].adapterId === row.adapterId && body.coverage.sources[0].id === row.id) {
+        try { await require('./oversized-runner-history.cjs').assertFits(app, row.id, row.adapterId, () => currentActor(captured)); }
+        catch (error) {
+          if (error.historyAccessFailure) throw error;
+          body = { ...body, nativeReadError: { code: error.code, reason: error.message } };
+        }
+      }
+      if (historyPreview && row.adapterId && row.adapterId !== 'pi' && stored &&
+          body?.nativeReadError?.code === 'HISTORY_TOO_LARGE' && body.coverage?.sources?.length === 1 &&
+          body.coverage.sources[0].id === row.id && body.coverage.sources[0].adapterId === row.adapterId &&
+          !await require('./oversized-runner-history.cjs').settled(row.id, () => currentActor(captured)))
+        return { ...body, nativeReadError: { code: 'RUNNER_HISTORY_BUSY', reason: '执行队列状态尚未确认，当前仅供查看。' } };
+      return body;
+    };
+    previewCache.select(captured.historyEpoch);
+    if (!historyPreview || !useTailIndex || !store.previewGeneration || row.adapterId !== 'pi' ||
+        row.deviceTransferId || !captured.readScope || !ordinaryDeviceChat(row) ||
+        access.assertDeviceReadable(app, row.id, currentActor(captured), row)?.sharedOnDevice) return normal();
+    const version = await store.previewGeneration(row.id);
+    const scope = captured.historyEpoch, key = JSON.stringify([row.id, allowContinuation]);
+    currentActor(captured);
+    const cached = previewCache.get(key, scope, JSON.stringify(version));
+    const native = require('./device-history-native.cjs');
+    const currentStamp = cached && await native.currentPreviewSource(app, row, cached.body.coverage.sources[0], cached.sourceStamp);
+    if (currentStamp) {
+      const latest = await resolve(row.id, captured);
+      if (latest && !latest.deleted && ordinaryDeviceChat(latest) &&
+          !access.assertDeviceReadable(app, row.id, currentActor(captured), latest)?.sharedOnDevice &&
+          JSON.stringify(await store.previewGeneration(row.id)) === JSON.stringify(version)) {
+        currentActor(captured);
+        cached.sourceStamp = currentStamp;
+        return cached.body;
+      }
+    }
+    if (cached) previewCache.discard(key, cached);
+    const body = await normal();
+    const source = body?.coverage?.sources?.[0], artifacts = body?.localArtifactHistory;
+    // Preserve the normal upgrade/recovery flows, including filesystem-backed
+    // artifact availability and archives whose native source is unavailable.
+    if (version && previewCache.accepts(version.bytes * 3) && stored?.digest === version.digest && version.digest === body?.digest && body.coverage?.complete &&
+        !body.historyProtection && !body.nativeConflict && !body.nativeReadError && !body.imported &&
+        !body.pendingUserTail && !body.unconfirmedUserTail && !body.requirementOrdinarySeed &&
+        !artifacts?.archive && !artifacts?.archivePending && !artifacts?.items?.length && !artifacts?.resources?.length &&
+        !require('./tool-terminal-receipts.cjs').hasUnresolvedTools(body) &&
+        source?.id === row.id && source.adapterId === 'pi' && body.coverage.sources.length === 1 &&
+        deviceHistory.indexVersion(body.snapshot?.messages) === body.digest) {
+      // A journal replay already has a verified physical stamp. A body read
+      // solely from SQLite stays a candidate until its first actual reuse.
+      const sourceStamp = native.verifiedPreviewStamp(source);
+      const after = await store.previewGeneration(row.id);
+      // Native replay may refresh the catalog row without changing its text.
+      // The next open still verifies its current owner and canonical source.
+      if (after && after.digest === version.digest && after.dialogue === version.dialogue &&
+          after.external === version.external && after.lifecycle === version.lifecycle) {
+        currentActor(captured);
+        // Charge for parsed objects as well as string data. No full-body
+        // serialization or clone is needed on subsequent visits.
+        previewCache.set(key, scope, JSON.stringify(after), after.bytes * 3, sourceStamp, stored);
+      }
+    }
+    return body;
+  }
+  function bindInputDirectory(view, row, captured) {
+    if (!view) return view;
+    const workspaces = require('./workspace-binding.cjs');
+    const { localRow } = require('./requirement-history-preview.cjs');
+    const unavailable = () => Error('无法确认这条会话在本机的工作目录');
+    let disposed = false;
+    function authorize(candidate) {
+      const actor = currentActor(captured);
+      if (closed || disposed || !localRow(candidate) || candidate.id !== row.id) throw unavailable();
+      // Device-wide transcript visibility does not grant access to the original owner's workspace.
+      access.assertReadable(app, row.id, actor, candidate);
+    }
+    const close = view.close;
+    view.close = async () => { disposed = true; return close(); };
+    async function currentInputOwner() {
+      authorize(row);
+      const latest = await store.get(row.id);
+      authorize(latest);
+      return latest;
+    }
+    view.ownsRunnerInputs = async run => require('./presented-input-attachments.cjs')
+      .ownsRunnerInputs(app, await currentInputOwner(), run);
+    view.resolveInputDirectory = async (stagingRef, filename) => {
+      const latest = await currentInputOwner();
+      if (stagingRef) {
+        const owners = require('../pi-session/paired-history-inputs.cjs');
+        if (!owners.ownsStagingRef({ app, row: latest, ref: stagingRef, filename }))
+          throw Error('无法确认此附件目录属于这条会话');
+        return '';
+      }
+      const binding = workspaces.read(app, row.id);
+      if (binding) {
+        workspaces.check(binding);
+        return binding.cwd;
+      }
+      // Legacy sessions have no identity binding. Require the local native archive
+      // to independently corroborate the path before revealing an existing directory.
+      const native = await session.archivedConversation(app, row.id, { nativeOnly: true, strict: true, metadataOnly: true });
+      const current = await store.get(row.id);
+      authorize(current);
+      if (!localRow(native) || native.id !== row.id || latest.cwd !== current.cwd) throw unavailable();
+      const evidence = mergeNativeEvidence(current, native);
+      authorize(native.creator ? { ...evidence, creator: native.creator } : evidence);
+      if (workspaces.read(app, row.id)) throw Error('工作目录已变化，请重新打开会话');
+      if (native.cwd && (!path.isAbsolute(native.cwd) || current.cwd && !workspaces.samePath(current.cwd, native.cwd)))
+        throw unavailable();
+      const actual = workspaces.capture(native.cwd);
+      if (workspaces.samePath(actual.cwd, native.cwd)) return actual.cwd;
+      throw unavailable();
+    };
+    return view;
+  }
+  async function openRequirementPreview(row) {
+    const captured = scoped.actor();
+    const open = async row => {
+      const view = await require('./requirement-history-preview.cjs').create({ app, row, captured,
+        currentActor, store, workRoot, cache: previewCache, attachments: deviceHistory.attachments, materialize: deviceHistory.refresh });
+      return bindInputDirectory(view, row, captured);
+    };
+    try { return await open(row); }
+    catch (error) {
+      if (error.code !== 'REQUIREMENT_PREVIEW_CHANGED') throw error;
+      return open(await resolve(row.id, captured));
+    }
+  }
+  async function open(id, { historyPreview = false, allowContinuation = false, previewReason = '' } = {}, followReceipts = true) {
     const captured = scoped.actor(), row = await resolve(id, captured);
     if (!row || row.deleted) return null;
-    const view = await require('./local-history-view.cjs').create({ row,
-      read: (id, options) => read(id, options, captured) });
+    let content = null, bodyMissing = false;
+    if (!row.cached) {
+      try { content = await previewBody(row, captured, historyPreview, allowContinuation); }
+      catch (error) {
+        if (historyPreview && !error.historyAccessFailure && error.code === 'HISTORY_TOO_LARGE' && row.adapterId && row.adapterId !== 'pi')
+          return require('./oversized-runner-history.cjs').open({ app, row, cause: error, actor: () => currentActor(captured),
+            resolve: () => resolve(row.id, captured) });
+        if (historyPreview && !error.historyAccessFailure && (error.code === 'HISTORY_TOO_LARGE' ||
+            error.code === 'NATIVE_HISTORY_UNAVAILABLE' && error.oversizedCandidate))
+          return require('./oversized-pi-preview.cjs').open({ app, session, row, cause: error,
+            resolve: () => resolve(row.id, captured), actor: () => currentActor(captured),
+            cache: useTailIndex ? previewCache : undefined });
+        if (error.code !== 'NATIVE_HISTORY_MISSING') throw error;
+        bodyMissing = true;
+      }
+    }
+    const nativeUnavailable = content?.nativeReadError && content.nativeReadError.code !== 'NATIVE_HISTORY_MISSING';
+    const actor = currentActor(captured);
+    const shared = access.assertDeviceReadable(app, row.id, actor, row)?.sharedOnDevice;
+    let openingBody = content && !row.cached && !content.historyProtection && !shared ? content : null;
+    const localArtifacts = content?.localArtifactHistory;
+    let retired, busyReason;
+    if (historyPreview && allowContinuation && !shared) {
+      try { retired = await deviceHistory.retiredToolSources(row, content); }
+      catch (error) {
+        if (error.code !== 'RUNNER_HISTORY_BUSY') throw error;
+        busyReason = error.message;
+      }
+    }
+    const previewRow = { ...row,
+      hasArchivedOutputs: !shared && !content?.historyProtection && Boolean(localArtifacts?.items?.length || localArtifacts?.archive?.versions?.length),
+      ...(localArtifacts && !content.historyProtection &&
+        (localArtifacts.archivePending || localArtifacts.archive?.omitted > 0) ? { artifactBackupIncomplete: true } : {}),
+      ...(content ? { deviceHistory: true, historyContentState: !content.coverage?.complete && !content.pendingUserTail ? 'partial' :
+        require('./tool-terminal-receipts.cjs').hasUnresolvedTools(content)
+          ? (retired ? 'available' : 'unresolved-tools') : 'available' } : {}),
+      ...(bodyMissing ? { historyContentState: 'missing' } : {}) };
+    const canContinue = allowContinuation && Boolean(actor.readScope) && previewRow.historyContentState === 'available' &&
+      !row.cached && !content?.historyProtection && !nativeUnavailable &&
+      access.usesDeviceChatContext(app, { chatId: row.id }, row);
+    const choice = historyPreview && canContinue ? await previewChoice(row, actor, shared) : null;
+    if (choice && !shared) {
+      // Failure to validate native permission metadata must not prevent browsing.
+      const policy = await require('./device-local-continuation.cjs')
+        .nativeAccessPolicy(app, row, actor, session, choice.adapterId, row.cwd).catch(() => null);
+      if (policy) choice.accessMode = policy.mode;
+    }
+    // A materialized native snapshot already has final stream positions. Read a single
+    // window from it. Unmaterialized event logs still use the delta-aware replay reader.
+    const native = require('./device-history-native.cjs');
+    const reusable = body => store.deviceHistoryVersion && body?.digest && !body.historyProtection && !body.imported && !body.nativeReadError &&
+      body.coverage?.complete && body.coverage.sources?.length && body.coverage.sources.every(source => source.adapterId === 'pi' && /^[a-f0-9]{64}$/.test(source.revision)) &&
+      deviceHistory.indexVersion(body.snapshot?.messages) === body.digest;
+    let lastVerified = useTailIndex && reusable(content) && native.matchesPiWindow(app, row, content.coverage.sources) ? new WeakRef(content) : null;
+    let firstWindow = true;
+    const readWindow = useTailIndex && content?.snapshot && !content.historyProtection && !row.cached ? async function loadWindow(limit, before, retried = false) {
+      let body = openingBody || (firstWindow || Number.isSafeInteger(before) ? lastVerified?.deref() : null);
+      firstWindow = false;
+      if (body && body !== openingBody && await store.deviceHistoryVersion(row.id) !== body.digest)
+        body = null;
+      const borrowed = body && body !== openingBody;
+      if (!body) body = await deviceHistory.saved(row.id, { preferRecorded: !shared, refresh: !!shared,
+        allowOversizedPrefix: historyPreview });
+      if (!body?.snapshot || body.historyProtection) throw Error('会话归属已变化，请重新打开历史');
+      const { messages, tools } = body.snapshot;
+      const end = Math.min(before ?? messages.length, messages.length), start = Math.max(0, end - limit);
+      const indexed = deviceHistory.indexVersion(messages);
+      const anchor = start && indexed && store.deviceHistoryAnchor
+        ? await store.deviceHistoryAnchor(row.id, indexed, start - 1) : null;
+      let userIndex;
+      if (Number.isSafeInteger(anchor) && messages[anchor]?.role === 'user') userIndex = anchor;
+      else for (let i = start - 1; i >= 0; i--) {
+        if (messages[i].role === 'user') { userIndex = i; break; }
+      }
+      const groups = toolsForWindow(tools, start, end);
+      const items = await Promise.all(messages.slice(start, end).map(async (message, i) => ({ ...message,
+        position: start + i, id: message.id || row.id + ':' + (start + i), historyTools: groups.get(start + i) || [],
+        ...(message.attachments?.length ? { attachments: await deviceHistory.attachments(message) } : {}) })));
+      const latest = await resolve(row.id, captured);
+      if (!latest || latest.deleted) throw Error('会话归属已变化，请重新打开历史');
+      const checkedPi = reusable(body);
+      if (checkedPi) {
+        // An earlier page describes the already-open snapshot. Recheck its
+        // generation and fresh native ownership after all attachment I/O.
+        // Runner journals have no equivalent lightweight ownership probe.
+        let evidence = latest;
+        const mustVerifyNative = access.assertDeviceReadable(app, row.id, currentActor(captured), latest)?.sharedOnDevice;
+        let confirmed;
+        if (Boolean(mustVerifyNative) !== Boolean(shared)) throw Error('会话归属已变化，请重新打开历史');
+        if (shared) {
+          try {
+            confirmed = await native.probe({ app, session, row: latest, expectedPiSources: body.coverage.sources,
+              guard: source => {
+                evidence = mergeNativeEvidence(evidence, source);
+                access.assertDeviceReadable(app, row.id, currentActor(captured), evidence);
+              } });
+          } catch (error) {
+            if (!borrowed || retried || error.code !== 'NATIVE_HISTORY_CHANGED') throw error;
+            // An otherwise ordinary chat may have gained new turns. Let the
+            // native reader classify its actual bytes once before retrying.
+            lastVerified = null;
+            return loadWindow(limit, before, true);
+          }
+        } else confirmed = native.matchesPiWindow(app, latest, body.coverage.sources);
+        if (!confirmed && borrowed) throw Error('会话底座已变化，请重新打开历史');
+        if (await store.deviceHistoryVersion(row.id) !== body.digest) throw Error('会话正文已变化，请重新打开历史');
+        if (borrowed && !native.matchesPiWindow(app, latest, body.coverage.sources)) throw Error('会话底座已变化，请重新打开历史');
+        access.assertLocalCurrent(app, captured, latest, identityOf());
+        access.assertDeviceReadable(app, row.id, currentActor(captured), evidence);
+        lastVerified = confirmed ? new WeakRef(body) : null;
+      }
+      // Only immutable SQLite-indexed projections share renderer pages across
+      // opens. Attachment availability is obtained from the filesystem per read.
+      const stablePage = historyPreview && !shared && !latest.deviceTransferId && !body.imported && !body.nativeReadError &&
+        body.coverage?.complete && indexed && indexed === body.digest && ordinaryDeviceChat(latest) &&
+        !items.some(item => item.attachments?.some(file => file.path));
+      const pageRevision = stablePage && (checkedPi || await store.deviceHistoryVersion?.(row.id) === indexed) &&
+        !access.assertDeviceReadable(app, row.id, currentActor(captured), latest)?.sharedOnDevice ? indexed : undefined;
+      return { items: previewCache.owns(messages) ? structuredClone(items) : items, pageRevision, start, end, total: messages.length, userIndex, userSubmissionId: messages[userIndex]?.submissionId,
+        userInstallOnly: require('../../core/named-deliverables').packageAuthoring(messages[userIndex]?.plugins), turnStartedAt: require('./message-time').epoch(messages[userIndex]?.sentAt),
+        nextIsUser: messages[end]?.role === 'user' };
+    } : undefined;
+    // Only an authorized native original can advertise business attachments. A
+    // downloaded copy or another account's ordinary branch is a local archive.
+    const historyOutputTaskIds = !shared && actor.readScope && isNative(row) && !row.accountConversation && !row.source && !row.cached &&
+      !row.importedHistory && !row.deviceTransferId ? [...new Set([
+        row.taskId, row.activeTaskId, ...(row.taskIds || []), ...(row.taskBindings || []).map(binding => binding?.taskId),
+      ].filter(id => typeof id === 'string' && id))] : [];
+    const mayStartDraft = historyPreview && !content?.unconfirmedUserTail && !content?.pendingUserTail;
+    const oversizedReplica = mayStartDraft && content?.nativeReadError?.code === 'HISTORY_TOO_LARGE' &&
+      !shared && !content.historyProtection && ordinaryDeviceChat(row);
+    const unavailableSegment = mayStartDraft && allowContinuation && actor.readScope && !shared &&
+      content?.nativeReadError?.code === 'NATIVE_SEGMENT_UNAVAILABLE' &&
+      !content.historyProtection && !content.imported && require('./requirement-history-preview.cjs').localRow(row) && ordinaryDeviceChat(row);
+    const requirements = require('./requirement-history-preview.cjs');
+    const unresolvedPiDraft = mayStartDraft && allowContinuation && actor.readScope && !shared && !busyReason &&
+      previewRow.historyContentState === 'unresolved-tools' && eligiblePiDraft(row, content);
+    function ordinaryPi(source) {
+      return source?.adapterId === 'pi' && requirements.localRow(source) && ordinaryDeviceChat(source) && !requirements.eligible(source);
+    }
+    function eligiblePiDraft(source, body) {
+      if (!ordinaryPi(source) || !body?.coverage?.unresolvedTools?.length || body.imported || body.nativeConflict ||
+          body.historyProtection || body.nativeReadError) return false;
+      // A chat that started in Pi may now contain unresolved calls from a Runner.
+      const record = require('./runtime-segments').read(app, source.id, true);
+      return Boolean(require('./retired-pi-continuation.cjs').sourcesFor(record, body, source));
+    }
+    const view = await require('./local-history-view.cjs').create({ historyPreview, allowContinuation: canContinue, choice,
+      deriveInputRefs: historyPreview && !shared && !content?.historyProtection && require('./requirement-history-preview.cjs').localRow(row),
+      historyOutputTaskIds,
+      pendingUserTail: canContinue && !shared ? content?.pendingUserTail : null, retiredTools: Boolean(retired),
+      unconfirmedUserTail: content?.unconfirmedUserTail === true,
+      previewReasonCode: unresolvedPiDraft ? 'HISTORY_UNRESOLVED_TOOLS' : oversizedReplica || unavailableSegment ? content.nativeReadError.code : undefined,
+      previewReason: oversizedReplica ? '这条会话的历史超过完整保存上限，当前显示已核验的记录。请新建会话继续工作。' :
+        unresolvedPiDraft ? '部分工具的结果未确认。可以在新对话中编辑草稿，原记录保留在这里。' :
+        busyReason || (['TRANSCRIPT_CHECKSUM_MISMATCH', 'NATIVE_SEGMENT_UNAVAILABLE', 'RUNNER_HISTORY_BUSY'].includes(content?.nativeReadError?.code)
+        ? content.nativeReadError.reason : nativeUnavailable ? '可查看已有本机记录。原始档案暂时无法核验，请恢复后再继续' : previewReason),
+      row: previewRow, readWindow,
+      read: bodyMissing ? async () => ({ items: [], nextCursor: null }) :
+        (id, options) => read(id, options, captured, openingBody, historyPreview) });
+    if (oversizedReplica || unavailableSegment) require('./oversized-runner-history.cjs').bindDraft(view, app, row);
+    if (unresolvedPiDraft) {
+      const verifySegments = require('./oversized-runner-history.cjs').bindDraft(view, app, row).verifyHistoryDraft;
+      view.verifyHistoryDraft = async assertActive => {
+        if (verifySegments) await verifySegments(assertActive);
+        const latest = await resolve(row.id, captured);
+        const body = await deviceHistory.saved(row.id, { refresh: true, freshNativeRead: true, verify(source) {
+          assertActive();
+          if (!ordinaryPi(source)) throw Error('会话已变化，请重新打开');
+          access.assertOwner(app, row.id, currentActor(captured), source);
+        } });
+        assertActive();
+        if (!eligiblePiDraft(latest, body)) throw Error('会话已变化，请重新打开');
+        access.assertOwner(app, row.id, currentActor(captured), latest);
+        return { messageCount: body.snapshot.messages.length, unknownTools: body.coverage.unresolvedTools.length };
+      };
+    }
+    openingBody = null;
     scoped.guard(captured);
-    for (const name of ['snapshot', 'uiSnapshot', 'historyRow']) {
+    for (const name of ['snapshot', 'uiSnapshot', 'historyRow', 'hasPresentedInputAttachment']) {
       const original = view[name];
-      view[name] = (...args) => { access.assertReadable(app, row.id, currentActor(captured), row); return original(...args); };
+      view[name] = (...args) => { access.assertDeviceReadable(app, row.id, currentActor(captured), row); return original(...args); };
+    }
+    if (historyPreview) {
+      let disposed = false;
+      let artifactBackupIncomplete = Boolean(previewRow.artifactBackupIncomplete);
+      const publications = new Map();
+      const current = () => {
+        if (disposed || closed) throw Error('会话已关闭，请重新打开成果');
+        currentActor(captured);
+      };
+      for (const name of ['snapshot', 'uiSnapshot']) {
+        const snapshot = view[name];
+        view[name] = (...args) => {
+          const value = snapshot(...args);
+          return Boolean(value.artifactBackupIncomplete) === artifactBackupIncomplete ? value : { ...value, artifactBackupIncomplete };
+        };
+      }
+      function bindArtifacts(nextRow, nextContent) {
+        const guards = artifactGuards(nextRow, nextContent, captured, current);
+        if (!guards) return false;
+        bindTurnArtifacts(view, () => row.id, captured, guards.guard);
+        view.historyArtifacts = require('./device-history-artifacts.cjs').archivedView(
+          app.getPath('userData'), row.id, nextRow.cwd, nextContent.localArtifactHistory, guards.guard, guards.authorize);
+        const history = view.historyArtifacts;
+        const list = history.snapshotAsync;
+        history.snapshotAsync = async verified => {
+          const result = await list(verified);
+          for (const item of result.items) {
+            const revision = item.pluginRevision || item.pluginManifestDigest;
+            if (item.pluginDraft && revision) publications.set(item.artifactId, { revision, relative: item.relative });
+          }
+          return result;
+        };
+        history.forInstallation = async target => {
+          const seen = publications.get(target);
+          if (!seen) return { reader: history };
+          const latest = await guards.currentArtifacts();
+          // Resolve an old card against the current archive. A new generation may
+          // contain other outputs; the caller can read only the selected revision.
+          const authorize = async () => {
+            const now = await guards.currentArtifacts();
+            if (now.localArtifactHistory !== latest.localArtifactHistory && !require('node:util').isDeepStrictEqual(
+              now.localArtifactHistory, latest.localArtifactHistory)) throw Error('成果版本已变化，请重新选择成果');
+          };
+          return { reader: require('./device-history-artifacts.cjs').archivedView(
+            app.getPath('userData'), row.id, row.cwd, latest.localArtifactHistory, guards.guard, authorize), seen };
+        };
+        view.historyArtifacts.deliveryLink = guards.deliveryLink;
+        artifactBackupIncomplete = Boolean(nextContent.localArtifactHistory.archivePending || nextContent.localArtifactHistory.archive?.omitted > 0);
+        return true;
+      }
+      bindArtifacts(row, content);
+      const close = view.close;
+      let stop = () => {};
+      view.close = async () => { disposed = true; stop(); return close(); };
+      if (followReceipts && previewRow.historyContentState === 'available' && !shared && actor.readScope &&
+          ordinaryDeviceChat(row) && !row.deviceTransferId && !content?.imported && !content?.historyProtection) {
+        const listeners = new Set();
+        const messageRevision = messageDigest(content?.snapshot?.messages);
+        let boundHistory = content?.localArtifactHistory, version = content?.digest, pending, dirty = false;
+        async function reconcile() {
+          do {
+            dirty = false;
+            current();
+            const digest = await store.deviceHistoryVersion(row.id);
+            current();
+            if (!digest || digest === version) continue;
+            const latest = await resolve(row.id, captured);
+            current();
+            if (!latest || latest.deleted || latest.cwd !== row.cwd || latest.deviceTransferId || !ordinaryDeviceChat(latest)) return;
+            access.assertDeviceReadable(app, row.id, currentActor(captured), latest);
+            const body = await store.deviceHistory(row.id);
+            current();
+            if (!body || body.digest === version) continue;
+            // An artifact-only refresh must retain the message positions that
+            // authorize each turn. A changed transcript still requires reopening.
+            if (body.historyProtection || body.imported || messageDigest(body.snapshot?.messages) !== messageRevision) return;
+            if (await store.deviceHistoryVersion(row.id) !== body.digest) { dirty = true; continue; }
+            current();
+            if (isDeepStrictEqual(boundHistory, body.localArtifactHistory)) { version = body.digest; continue; }
+            if (!bindArtifacts(latest, body)) return;
+            boundHistory = body.localArtifactHistory;
+            version = body.digest;
+            for (const notify of listeners) {
+              current();
+              notify({ kind: 'delivery-sync' }, view.snapshot());
+            }
+          } while (dirty);
+        }
+        function changed() {
+          if (disposed || closed) return;
+          dirty = true;
+          if (pending) return;
+          pending = reconcile().catch(() => {
+            // A stale account or unavailable archive cannot publish new access.
+          }).finally(() => { pending = null; if (dirty) changed(); });
+        }
+        stop = () => { artifactUpdates.off(row.id, changed); listeners.clear(); };
+        artifactUpdates.on(row.id, changed);
+        view.on = notify => {
+          if (disposed || closed) return () => {};
+          listeners.add(notify);
+          changed(); // The IPC listener may attach after the background commit.
+          return () => listeners.delete(notify);
+        };
+        changed(); // Reconcile commits between reading content and subscribing.
+      }
     }
     const load = view.loadHistory;
-    view.loadHistory = async (...args) => { scoped.guard(captured); await load(...args); scoped.guard(captured); };
-    return view;
+    view.loadHistory = async (...args) => {
+      scoped.guard(captured);
+      const page = await load(...args);
+      scoped.guard(captured);
+      return page;
+    };
+    if (followReceipts && historyPreview && allowContinuation && !shared &&
+        previewRow.historyContentState === 'unresolved-tools') {
+      const close = view.close, listeners = new Set();
+      let disposed = false, replacement, timer, watcher, refreshing = false, dirty = false;
+      const stop = () => {
+        receipts.off(row.id, changed); watcher?.close(); clearTimeout(timer);
+      };
+      const refresh = async () => {
+        if (disposed || replacement || refreshing) return;
+        refreshing = true;
+        try {
+          do {
+            dirty = false;
+            scoped.guard(captured);
+            const fresh = await open(row.id, { historyPreview, allowContinuation, previewReason }, false);
+            if (!fresh) return;
+            if (disposed || !fresh.snapshot().execution.canContinueOnDevice) { await fresh.close(); continue; }
+            scoped.guard(captured);
+            replacement = fresh;
+            for (const name of ['snapshot', 'uiSnapshot', 'historyRow', 'loadHistory', 'hasPresentedInputAttachment']) view[name] = fresh[name];
+            view.historyArtifacts = fresh.historyArtifacts;
+            stop();
+            for (const notify of listeners) notify({ kind: 'history' }, fresh.snapshot());
+          } while (dirty && !disposed && !replacement);
+        } catch (_) { /* The authoritative receipt or the original owner must be available. */ }
+        finally { refreshing = false; }
+      };
+      function changed() {
+        dirty = true;
+        if (disposed || refreshing || replacement) return;
+        clearTimeout(timer); timer = setTimeout(refresh, 50); timer.unref?.();
+      }
+      view.on = fn => { listeners.add(fn); return () => listeners.delete(fn); };
+      view.close = async () => {
+        disposed = true; stop(); listeners.clear(); await replacement?.close(); return close();
+      };
+      receipts.on(row.id, changed);
+      if (row.adapterId === 'pi' && row.path) {
+        try {
+          require('../plugin-resources').assertNoLinks(app.getPath('userData'), row.path);
+          watcher = require('node:fs').watch(row.path, { persistent: false }, changed);
+          watcher.on('error', () => watcher.close());
+        } catch (_) { /* The native journal is optional for a stored history. */ }
+      }
+      // Native notifications can race installation of the watch. Reconcile once
+      // after subscribing so an already-written terminal receipt is visible.
+      changed();
+    }
+    return bindInputDirectory(view, row, captured);
   }
   async function preserveLegacyOutbox(job, identity) {
     const id = 'recovered-' + require('node:crypto').createHash('sha256').update(
@@ -264,24 +1047,60 @@ function create({ app, session, identityOf = () => require('./requirement-contex
     await save();
     if (job.body.deleted) await store.lifecycle(id, 'delete', { account: accountId(identity), hub: job.hub });
   }
-  async function capture(handle, identity, { initialReplay = false } = {}) {
+  async function recordDialogue(row, snapshot, original, actor, retry = true) {
+    if (row?.id !== original.id || row.deleted || row.cached || row.deviceTransferId) return;
+    const evidence = mergeNativeEvidence(row, original.taskProjectionId ? { ...original, taskId: original.taskProjectionId } : original);
+    // The registry may still deliver a closing handle after a profile switch.
+    let current;
+    try { current = scoped.captureActor(actor, () => ordinaryDeviceChat(evidence)); }
+    catch (_) { return; }
+    if (evidence.historyProtection) {
+      if (!row.historyProtection) await register([{ ...row, historyProtection: evidence.historyProtection }],
+        { expectedRevision: row.revision });
+      return;
+    }
+    if (!ordinaryDeviceChat(evidence) || snapshot.history?.truncated || Number(snapshot.history?.messageStart || 0) !== 0) return;
+    try { access.assertDeviceReadable(app, row.id, current, evidence); } catch (_) { return; }
+    // Only verified display ranges from a restored prefix use Pi's live text
+    // projection. Preserve the native messages for archive and tool checks.
+    const recovery = snapshot.historyRecovery;
+    const messages = conversationTranscriptEntries(snapshot.messages, {
+      piDisplayRanges: recovery?.piDisplayRanges, prefixLength: recovery?.prefixMessageCount || 0,
+    });
+    if (!messages.length) return;
+    const result = await store.saveConversationTranscript(row.id, messages, {
+      expectedRevision: row.replicaRevision, expectedCatalogRevision: row.revision, expectedTransferId: '',
+      ...(snapshot.historyRecovery?.transcriptTail ? { pendingTailDigest: snapshot.historyRecovery.transcriptTail.digest } : {}),
+    });
+    // Native capture can advance the catalog while the worker is saving text.
+    // Reauthorize the new row before retrying the same append once.
+    if (result?.stale && retry)
+      await recordDialogue(await store.get(row.id), snapshot, original, actor, false);
+  }
+  async function capture(handle, identity, { initialReplay = false, onRegistered, completedJournal,
+    openingActor = { ...scoped.actor(), ...access.actor(app, identity) } } = {}) {
     if (closed || handle.localReplica || typeof handle.snapshot !== 'function') return;
     const snapshot = handle.snapshot(), original = handle.historyRow?.(snapshot);
     if (!original?.id) return;
+    const previousImport = await store.get(original.id);
+    if (previousImport?.deviceTransferId &&
+        require('./runtime-segments').read(app, previousImport.id)?.deviceTransferId !== previousImport.deviceTransferId) return;
+    if (original.accountProjection && !original.cloud) return;
+    if (completedJournal) scoped.captureActor(openingActor, () => ordinaryDeviceChat(mergeNativeEvidence(previousImport || original, original)));
     // A cache has its own identity so deleting it cannot delete or hide the
     // account-authorized cloud original in the cloud directory.
     const remote = original.cloud || original.accountProjection;
-    if (!remote && original.nativeSessionStarted === false && !String(original.title || '').trim() &&
+    if (!remote && !handle.deliveryWorkspace && original.nativeSessionStarted === false && !String(original.title || '').trim() &&
         !(Number(original.count) > 0) && !(snapshot?.messages || []).length &&
         (!handle.inFlight?.() || (snapshot.runtimeSwitching && original.state === 'idle')) &&
         !original.workOnly && !original.taskId && !(original.taskIds || []).length &&
         !original.runtimeUnavailable) return;
     const id = remote ? capturedCopyId(identity?.hub, accountId(identity), original.id) : original.id;
-    let displayed = remote ? original : require('./acceptance-session').projectHistory(app, original);
+    let displayed = remote ? { ...original } : require('./acceptance-session').projectHistory(app, original);
     if (!remote) {
       let retainedFailure = false;
       if (initialReplay) {
-        const previous = await store.get(id);
+        const previous = previousImport;
         // An older successful answer cannot disprove a later preflight failure.
         if (previous?.state === 'failed' && executionOutcome.recover(previous)?.state !== 'completed' && displayed.state === 'completed') {
           displayed = { ...displayed, state: previous.state, status: previous.status };
@@ -295,13 +1114,58 @@ function create({ app, session, identityOf = () => require('./requirement-contex
         runtimeFailure: original.runtimeUnavailable ? original.runtimeFailure : null,
         executionOutcome: outcome ? { ...outcome, owner: accountId(identity), hub: identity?.hub } : null };
     }
+    // Some runtime rows omit task fields once the binding is no longer active.
+    // A later snapshot cannot downgrade an already protected conversation.
+    const protection = remote ? 'account' : mergeNativeEvidence(previousImport?.id === id ? previousImport : { id }, displayed).historyProtection;
+    const localRequirement = !remote && require('./requirement-history-preview.cjs').eligible(displayed);
+    const workspace = !remote && (!protection || localRequirement) && handle.deliveryWorkspace;
+    // The runtime assigns the namespace. Native imports and remote rows cannot
+    // choose a sibling's directory or replace an existing local allocation.
+    delete displayed.deliveryWorkspaceKey;
+    if (workspace) {
+      require('./delivery-workspace.cjs').root(handle.cwd, workspace);
+      if (previousImport?.deliveryWorkspaceKey && previousImport.deliveryWorkspaceKey !== workspace.key)
+        throw Error('已记录的会话成果目录与当前运行不一致');
+    }
     const [row] = await register([{ ...displayed, id, cloud: false, accountProjection: false,
+      ...(workspace ? { deliveryWorkspaceKey: workspace.key } : {}),
       accountConversation: false,
-      ...(remote ? { historyProtection: 'account' } : {}),
+      ...(protection ? { historyProtection: protection } : {}),
       ...(original.taskProjectionId && !original.taskId ? { taskId: original.taskProjectionId } : {}),
       remoteProjection: false, cached: !!remote, source: remote ? { hub: identity?.hub, id: original.id, account: accountId(identity) } : null,
       creator: { account: accountId(identity), hub: identity?.hub }, historyAliasIds: remote ? [] : original.historyAliasIds || [] }]);
-    if (row.deleted || !remote) return;
+    onRegistered?.(row);
+    if (row.deleted) return;
+    if (!remote) {
+      // Commit user-visible dialogue before any potentially slow native replay.
+      if (!initialReplay && !onRegistered) {
+        try { await recordDialogue(row, snapshot, displayed, openingActor); }
+        catch (failure) { handle.localHistoryError = failure.message; }
+      }
+      if (completedJournal) {
+        const userIndex = (snapshot.messages || []).findLastIndex(message => message.role === 'user');
+        const userMessageIndex = userIndex >= 0 ? snapshot.history?.messageIndices?.[userIndex] ??
+          (snapshot.history?.messageStart || 0) + userIndex : completedJournal.userMessageIndex;
+        await deviceHistory.captureTurn(row.id, { workspace, ref: handle.ref,
+          journal: { ...completedJournal, userMessageIndex }, snapshot,
+          assertCurrent: evidence => scoped.captureActor(openingActor, () => ordinaryDeviceChat(evidence)) });
+        return;
+      }
+      try { await deviceHistory.refresh(row.id, { journal: workspace ? undefined : handle.fileChanges || snapshot.fileChanges }); }
+      catch (error) {
+        // A failed native read keeps the previous complete copy. The runtime
+        // snapshot is still useful as explicitly partial crash-recovery data.
+        if (error.historyAccessFailure || error.code === 'HISTORY_CONCURRENT_UPDATE') {
+          handle.localHistoryError = error.message; return;
+        }
+        if (!await store.deviceHistory(row.id)) await store.saveDeviceHistory(row.id, {
+          snapshot: require('./device-history-native.cjs').publicSnapshot(snapshot),
+          coverage: { complete: false }, nativeReadError: { code: error.code || 'NATIVE_HISTORY_UNAVAILABLE', reason: error.message },
+        }, { expectedRevision: row.replicaRevision, expectedTransferId: row.deviceTransferId || '', expectedHistoryDigest: null });
+        handle.localHistoryError = String(error.message || error);
+      }
+      return;
+    }
     const messages = (snapshot.messages || []).filter(message => ['user', 'assistant'].includes(message.role));
     const offset = Number(snapshot.history?.messageStart || 0);
     const complete = !snapshot.history?.truncated && offset === 0;
@@ -322,6 +1186,52 @@ function create({ app, session, identityOf = () => require('./requirement-contex
   function observe(handle, identity) {
     if (!handle || observed.has(handle) || handle.localReplica) return;
     let pending, timer, disposed = false, error = '', dirty = false, executionObserved = false;
+    let dialogueId, writing, dialogueDirty = false;
+    let confirmWorkspace, failWorkspace;
+    const workspaceReady = handle.deliveryWorkspace && new Promise((resolve, reject) => {
+      confirmWorkspace = resolve;
+      failWorkspace = reject;
+    });
+    workspaceReady?.catch(() => {});
+    // Capture the actor while the opening credential is current. A renewed
+    // credential must not invalidate a running turn from the same account.
+    const captured = scoped.actor();
+    const openingActor = { ...captured, ...access.actor(app, identity) };
+    const current = () => {
+      if (disposed || closed) throw Error('会话已关闭，请重新打开成果');
+      scoped.guard(captured);
+    };
+    bindTurnArtifacts(handle, () => dialogueId || handle.sessionId, captured, current);
+    handle.captureArtifactTurn = async journal => {
+      if (disposed || closed) throw Error('会话已关闭，请重新打开成果');
+      await capture(handle, identity, { completedJournal: journal, openingActor });
+    };
+    const checkpoint = () => {
+      if (!dialogueId || !executionObserved) return;
+      dialogueDirty = true;
+      if (writing) return;
+      writing = (async () => {
+        while (dialogueDirty) {
+          dialogueDirty = false;
+          const snapshot = handle.snapshot(), original = handle.historyRow?.(snapshot);
+          if (original?.id !== dialogueId || original.cloud || original.accountProjection || original.remoteProjection) continue;
+          const row = await store.get(original.id);
+          if (row) await recordDialogue(row, snapshot, original, openingActor);
+        }
+      })().catch(failure => { handle.localHistoryError = failure.message; }).finally(() => { writing = null; });
+    };
+    const onRegistered = row => {
+      if (confirmWorkspace) {
+        if (row.deleted || row.deliveryWorkspaceKey !== handle.deliveryWorkspace.key) {
+          failWorkspace(Error('无法保存本机会话成果目录'));
+        } else confirmWorkspace();
+        confirmWorkspace = null;
+      }
+      dialogueId = !row.deleted && !row.cached && !row.historyProtection && !row.deviceTransferId ? row.id : null;
+      // An accepted turn may arrive before the first index commit or while
+      // native replay is waiting. Persist the latest display independently.
+      checkpoint();
+    };
     const flush = () => {
       if (timer) clearTimeout(timer); timer = null;
       dirty = true;
@@ -329,18 +1239,33 @@ function create({ app, session, identityOf = () => require('./requirement-contex
       pending = (async () => {
         while (dirty) {
           dirty = false;
-          try { await capture(handle, identity, { initialReplay: !executionObserved }); error = ''; }
-          catch (failure) { error = failure.message; handle.localHistoryError = error; }
+          try {
+            await capture(handle, identity, { initialReplay: !executionObserved, onRegistered, openingActor });
+            if (confirmWorkspace) failWorkspace(Error('无法确认本机会话标识'));
+            error = '';
+          } catch (failure) {
+            failWorkspace?.(failure);
+            error = failure.message;
+            handle.localHistoryError = error;
+          }
         }
       })().finally(() => { pending = null; });
       return pending;
     };
     const dispose = handle.on?.(event => {
-      if (['run', 'turn-queued', 'turn-dequeued', 'turn-finished'].includes(event?.kind)) executionObserved = true;
-      if (disposed || timer) return;
-      timer = setTimeout(() => { timer = null; void flush(); }, 1000); timer.unref?.();
+      if (disposed) return;
+      if (['user', 'message', 'run', 'started', 'settled', 'turn-queued', 'turn-dequeued', 'turn-finished'].includes(event?.kind)) {
+        executionObserved = true;
+        checkpoint();
+      }
+      if (timer) return;
+      timer = setTimeout(() => {
+        timer = null;
+        if (pending) checkpoint();
+        void flush();
+      }, 1000); timer.unref?.();
     });
-    const entry = { flush, error: () => error, dispose: () => { disposed = true; clearTimeout(timer); dispose?.(); } };
+    const entry = { workspaceReady, flush: async () => { await flush(); await writing; }, error: () => error, dispose: () => { disposed = true; clearTimeout(timer); dispose?.(); } };
     observed.set(handle, entry);
     // Registry facades intercept close; decorating that facade would make the
     // native close await its own registry disposal and deadlock shutdown.
@@ -348,7 +1273,7 @@ function create({ app, session, identityOf = () => require('./requirement-contex
     const originalClose = native.close;
     if (typeof originalClose === 'function') native.close = async function (...args) {
       const result = await originalClose.apply(this, args);
-      if (result !== false) { entry.dispose(); await flush(); observed.delete(handle); }
+      if (result !== false) { entry.dispose(); await entry.flush(); observed.delete(handle); }
       return result;
     };
     void flush();
@@ -367,16 +1292,30 @@ function create({ app, session, identityOf = () => require('./requirement-contex
     scoped.guard(captured);
     return scoped.directory(after, limit, captured);
   }
-  return { resolve, read, open, register, projectRows, lifecycle, deleteCloudCaches, remoteLifecycle, accountDisplayLinks, capture, observe, store, directory, preserveLegacyOutbox,
+  return { resolve, read, open, openRequirementPreview, register, projectRows, lifecycle, deleteCloudCaches, remoteLifecycle, accountDisplayLinks, capture, observe, store, directory, preserveLegacyOutbox,
+    transferSources: deviceHistory.transferSources, exportPortable: deviceHistory.exportPortable, importPortable: deviceHistory.importPortable,
+    deliveryWorkspaceReady(handle) {
+      if (!observed.has(handle)) throw Error('本机会话尚未登记');
+      return observed.get(handle).workspaceReady;
+    },
+    bindContinuationArtifacts, prepareContinuation: deviceHistory.prepareContinuation, verifyRecoverySend: deviceHistory.verifyRecoverySend,
+    verifyRetiredToolSend: deviceHistory.verifyRetiredToolSend, checkpointRetiringRunner: deviceHistory.checkpointRetiringRunner,
+    backfill: deviceHistory.refresh,
     captureScope: () => scoped.actor(), guardScope: captured => scoped.guard(captured),
     async indexedRow(id) {
-      const captured = scoped.actor(), row = await store.get(id);
+      const captured = scoped.actor();
+      await require('./legacy-history-devices.cjs').prepare(app, captured, store);
+      const row = await store.get(id);
       scoped.guard(captured); return row && scoped.readable(row, captured) ? row : null;
     },
     list: options => scoped.list(options),
     async page(options) {
-      const captured = scoped.actor(), result = await scoped.page(options, captured);
-      scoped.guard(captured);
+      const current = scoped.actor();
+      const view = !current.readScope || options?.viewer?.user === '' ? signedOut : scoped;
+      const captured = view === signedOut ? signedOut.actor() : current;
+      const result = await view.page(options, captured);
+      scoped.guard(current);
+      upgradeStoredReceipts(captured);
       return { ...result, chats: result.chats.map(row => {
         const { displayCloudSourceId: ignored, ...entry } = row;
         const source = cloudCacheSourceId(row, captured.identity);
@@ -391,12 +1330,14 @@ function create({ app, session, identityOf = () => require('./requirement-contex
         const page = await scoped.list({ archived, after, limit: Math.min(200, Math.max(1, limit - items.length)) }, captured);
         items.push(...page.items); after = page.next;
       } while (after && items.length < limit);
-      return access.visible(app, items, identityOf());
+      // The desktop IPC rechecks merged rows. Keep native owner evidence
+      // inside the main process until that last check projects the public row.
+      return access.authorizedRows(app, items, identityOf(), true);
     },
     close() { return closing ||= (async () => {
       for (const entry of observed.values()) entry.dispose();
       await Promise.all([...observed.values()].map(entry => entry.flush()));
-      closed = true; observed.clear(); await store.close();
+      closed = true; artifactUpdates.removeAllListeners(); previewCache.clear(); observed.clear(); await upgradeWork; await deviceHistory.close(); await store.close();
     })(); } };
 }
 // Source locators permit passive transcript recovery, not lifecycle ownership

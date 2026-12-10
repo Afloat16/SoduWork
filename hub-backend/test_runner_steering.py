@@ -1,19 +1,69 @@
 """Actual Runner and native child-process lifecycle, with no business/model IO."""
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
+from contextlib import contextmanager
+from pathlib import Path
 from unittest.mock import patch
 
 from tests import steering_readiness
 
 
+@contextmanager
+def named_linux_process(name):
+    import select
+    code = ("import ctypes,time; libc=ctypes.CDLL(None,use_errno=True); "
+            f"assert libc.prctl(15,ctypes.c_char_p({name!r}),0,0,0)==0; "
+            "print('ready',flush=True); time.sleep(60)")
+    process = subprocess.Popen([sys.executable, '-c', code], start_new_session=True,
+                               stdout=subprocess.PIPE)
+    try:
+        if not select.select([process.stdout], [], [], 5)[0] or process.stdout.readline() != b'ready\n':
+            raise RuntimeError('Named process did not become ready')
+        yield process
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.wait(timeout=5)
+        process.stdout.close()
+
+
 class RunnerSteeringTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux process stat format')
+    def test_linux_process_identity_accepts_raw_command_name_bytes(self):
+        from app.services import linux_process_tree as tree
+        for name in (b'control )\n (', b'legacy-\xff) \xfe'):
+            with self.subTest(name=name), named_linux_process(name) as process:
+                self.assertEqual((Path('/proc') / str(process.pid) / 'comm').read_bytes(), name + b'\n')
+                identity = tree.read_process(process.pid)
+                self.assertEqual(identity.pid, process.pid)
+                self.assertEqual(identity.parent, os.getpid())
+                self.assertEqual(identity.group, os.getpgid(process.pid))
+                self.assertEqual(identity.session, os.getsid(process.pid))
+                self.assertGreater(identity.started, 0)
+                self.assertIsInstance(identity.state, str)
+                self.assertTrue(tree.alive(identity))
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux owned-tree cancellation')
+    def test_linux_cancel_accepts_raw_names_in_owned_and_unrelated_processes(self):
+        import signal
+
+        from app.services import linux_process_tree as tree
+        for own_name, unrelated_name in ((b'owned-\xff)\n', b'unrelated'),
+                                         (b'owned', b'unrelated-\xff')):
+            with self.subTest(owned=own_name, unrelated=unrelated_name):
+                with named_linux_process(own_name) as owned, named_linux_process(unrelated_name) as unrelated:
+                    tree.kill_owned_tree(owned.pid, owned)
+                    self.assertEqual(owned.returncode, -signal.SIGKILL)
+                    self.assertIsNone(unrelated.poll(), 'another task must remain running')
+                    tree.kill_owned_tree(owned.pid, owned)
+                    self.assertIsNone(unrelated.poll())
+
     @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux owned-tree cancellation')
     def test_cancel_stops_nested_sessions_without_touching_unrelated_process(self):
         import ctypes

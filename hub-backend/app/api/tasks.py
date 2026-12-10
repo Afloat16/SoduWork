@@ -1,8 +1,10 @@
 """Client task API contract; X-Soduwork-Device identifies the device and supports initial registration.
 
 """
+import json
 import logging
 import re
+import uuid
 from types import SimpleNamespace
 from typing import Annotated
 
@@ -29,7 +31,7 @@ from ..deps import (
     enforce_client_access,
     enforce_client_quota,
 )
-from ..models import Client, Task, User
+from ..models import Client, Task, TaskEvent, User
 from ..pagination import PageQuery
 from ..realtime import hub
 from ..schemas import (
@@ -65,6 +67,57 @@ from ..services.task_dispatch_context import (
 from ..timestamps import iso_utc
 from . import conversation_upload
 from .attachments import _upload_size
+from .personal_schedules import (
+    _my_sch as _my_sch,
+)
+from .personal_schedules import (
+    _my_sch_api as _my_sch_api,
+)
+from .personal_schedules import (
+    acknowledge_automation_conversation as acknowledge_automation_conversation,
+)
+from .personal_schedules import (
+    automation_conversation_inbox as automation_conversation_inbox,
+)
+from .personal_schedules import (
+    automation_installation_clock as automation_installation_clock,
+)
+from .personal_schedules import (
+    claim_automation_conversation as claim_automation_conversation,
+)
+from .personal_schedules import (
+    create_my_schedule as create_my_schedule,
+)
+from .personal_schedules import (
+    delete_my_schedule as delete_my_schedule,
+)
+from .personal_schedules import (
+    my_schedule_runs as my_schedule_runs,
+)
+from .personal_schedules import (
+    my_schedule_templates as my_schedule_templates,
+)
+from .personal_schedules import (
+    my_schedules as my_schedules,
+)
+from .personal_schedules import (
+    preflight_my_schedule as preflight_my_schedule,
+)
+from .personal_schedules import (
+    reset_automation_installation as reset_automation_installation,
+)
+from .personal_schedules import (
+    router as personal_schedule_router,
+)
+from .personal_schedules import (
+    run_my_schedule as run_my_schedule,
+)
+from .personal_schedules import (
+    schedule_desktop_targets as schedule_desktop_targets,
+)
+from .personal_schedules import (
+    update_my_schedule as update_my_schedule,
+)
 
 router = APIRouter(prefix="/api/v1", tags=["tasks"])
 log = logging.getLogger("uvicorn.error")
@@ -133,14 +186,7 @@ async def set_my_skills(body: dict = Body(default_factory=dict),
 
 
 # Personal schedules.
-from .personal_schedules import (
-    _my_sch, _my_sch_api,
-    acknowledge_automation_conversation, automation_conversation_inbox,
-    claim_automation_conversation, create_my_schedule, delete_my_schedule,
-    my_schedule_runs, my_schedule_templates, my_schedules,
-    preflight_my_schedule, run_my_schedule, update_my_schedule,
-    router as personal_schedule_router,
-)
+
 
 router.include_router(personal_schedule_router)
 
@@ -607,6 +653,8 @@ async def ai_dispatch_preview(
     await _attach_skills(session, extra, extra["repo"], client)   # Include selected skills in the preview as they appear in execution.
     extra["extProjectId"] = await _ext_project_id(session, t)
     p = ai_exec.preview(t, ctx, extra)
+    if omitted:
+        p["description"] += "\n\n以下附件超过派发大小或数量限制，本次不发送：" + "、".join(omitted)
     prog = [x for x in (getattr(t, "progress", None) or [])
             if isinstance(x, dict) and (x.get("text") or "").strip()]
     return {"title": p["title"], "description": p["description"],
@@ -666,6 +714,8 @@ async def conversation_task_delivery(
     session: AsyncSession = Depends(get_session),
     declared_paths: Annotated[list[str] | None, Form(alias="declaredPaths")] = None,
     replacements: Annotated[Json[dict[str, list[str]]] | None, Form()] = None,
+    submission_id: Annotated[str, Form(alias="submissionId")] = "",
+    include_output_index: Annotated[bool, Form(alias="includeOutputIndex")] = False,
 ):
     """Import completed conversation-turn artifacts under the delivery contract, record
     ai.artifacts evidence, freeze candidate versions, and notify the creator for review.
@@ -719,15 +769,19 @@ async def conversation_task_delivery(
         # Legacy desktops may include a device-only reference on delivery receipts.
         # Keep the deliverable while excluding that reference from Hub persistence.
         provider = "" if is_local_model_reference(model) else model[:80]
+        output_index: list | None = [] if include_output_index else None
         result = await conversation_turns.deliver_artifacts(
             session, task, conversation_id=conversation_id[:180],
-            turn_id=turn_id[:120], provider=provider, files=prepared,
-            categories=prepared_categories, declared_paths=declared, replacements=replaced,
+            turn_id=turn_id[:120], submission_id=submission_id, provider=provider, files=prepared,
+            categories=prepared_categories, declared_paths=declared, replacements=replaced, output_index=output_index,
             outcome=normalized_outcome)
     except HTTPException:
         raise
     except ValueError as error:
         raise HTTPException(409, str(error)) from error
+    if output_index is not None:
+        from ..schemas import conversation_output_receipt
+        result["outputIndex"] = [conversation_output_receipt(attachment) for attachment in output_index]
     return result
 
 
@@ -824,19 +878,21 @@ async def ai_plan_task(
     # #698: 已取消任务不可重新规划
     if t.status in ("done", "cancel"):
         raise HTTPException(status_code=400, detail="需求已关闭，不能再出计划")
-    ctx = await ai_exec.load(session, force=True)
+    ctx = ai_exec.with_client_runner_scope(await ai_exec.load(session, force=True), client.id)
     aid = str(body.get("assigneeId") or "").strip()
     atype = str(body.get("assigneeType") or "").strip().lower()
     if atype not in ("agent", "squad"):
         atype = ""
-    if not aid and not ai_exec.enabled(ctx):
-        raise HTTPException(status_code=409, detail="AI 执行还没配好，请让管理员在后台配置")
-    picked = None
     if aid:
         picked = await _aio.to_thread(
             ai_exec.resolve_requested_sync, ctx, aid, atype, client.id)
         if picked is None:
             raise HTTPException(status_code=400, detail="选中的 AI 已经不在了，请重新选一个")
+    else:
+        picked = await _aio.to_thread(ai_exec.resolve_default_sync, ctx, client.id,
+                                      required_capabilities=ai_exec.required_capabilities(t))
+        if picked is None:
+            raise HTTPException(status_code=409, detail="当前设备没有可用于规划的在线 Agent")
     extra = await ai_exec.collect_task_context(session, tid)
     extra["brief"] = str(body.get("brief") or "")[:2000]
     extra["repo"] = _repo_ctx(body)
@@ -1745,6 +1801,9 @@ async def ai_say_task(
             ctx = await task_continuation.prepare(session, t, ctx, ref)
         except task_continuation.ContinuationError as exc:
             raise HTTPException(409, str(exc)) from exc
+        saved_turn = (t.work_routing or {}).get("conversationTurn") or {}
+        if controlled_turn or d.get("conversationTurn") or (saved_turn.get("continuationRef") == ref and ref):
+            ctx = {**ctx, "_desktopConversation": True}
     from ..services import conversation_turn_files
     turn_files, file_manifest = conversation_turn_files.decode(body.get("files", []))
     from ..services import conversation_turn_plugins
@@ -2157,6 +2216,60 @@ async def set_review_recipient(
     return preview
 
 
+def _review_receipt_id(client: Client, tid: str, submission_id: str) -> str:
+    if not isinstance(submission_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,100}", submission_id):
+        raise HTTPException(status_code=422, detail="提交编号无效")
+    identity = ("user:" + client.user_ref) if client.user_ref else ("device:" + client.id)
+    key = json.dumps([identity, tid, submission_id], ensure_ascii=True, separators=(",", ":"))
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, "soduwork:review:" + key))
+
+
+@router.get("/tasks/{tid}/review-delivery")
+async def preview_review_delivery(
+    tid: str, client: Client = Depends(current_client), session: AsyncSession = Depends(get_session),
+):
+    from ..services import (
+        delivery_validation,
+        release_control,
+        review_delivery,
+        task_requirements,
+    )
+    task = await _view_task(session, client, tid)
+    if not task_requirements.is_review_submitter(task, client):
+        raise HTTPException(status_code=403, detail="只有执行者可以选择交付成果")
+    api = await svc.task_to_api_live(session, task)
+    if task.status != "doing" or api.get("requirementStage") != "delivering":
+        raise HTTPException(status_code=409, detail="只有进行中的需求可以选择交付成果")
+    source_ref = review_delivery.source_ref(task)
+    await delivery_validation.recheck_components(session, tid, source_ref=source_ref)
+    manifest = await release_control.output_manifest(session, task, source_ref=source_ref)
+    return review_delivery.preview(task, manifest, client.user_ref)
+
+
+def _review_receipt(event: TaskEvent) -> dict:
+    return {"ok": True, "already": True, "submissionId": event.detail["submissionId"],
+            "note": event.detail["note"], "deliverySelection": event.detail.get("deliverySelection"),
+            "requirementVersion": event.detail.get("requirementVersion"),
+            "request": {"id": event.detail["requestId"], "artifactVersionId": event.detail["versionId"]}}
+
+
+@router.get("/tasks/{tid}/review-submissions/{submission_id}")
+async def get_review_submission(
+    tid: str, submission_id: str, client: Client = Depends(current_client),
+    session: AsyncSession = Depends(get_session),
+):
+    from ..services import task_requirements
+    task = await _view_task(session, client, tid)
+    if not task_requirements.is_review_submitter(task, client):
+        raise HTTPException(status_code=403, detail="只有执行者可以查询提交回执")
+    event = await session.get(TaskEvent, _review_receipt_id(client, tid, submission_id))
+    if not event:
+        return {"found": False}
+    from ..automation_models import ApprovalRequest
+    approval = await session.get(ApprovalRequest, event.detail["requestId"])
+    return {"found": True, "reviewStatus": approval.status if approval else "unavailable", **_review_receipt(event)}
+
+
 @router.post("/tasks/{tid}/submit-review")
 async def submit_task_for_review(
     tid: str,
@@ -2172,25 +2285,74 @@ async def submit_task_for_review(
     review request.  Completion remains a separate decision through
     ``/review`` or the approval inbox.
     """
-    from ..services import release_control
-    from ..services import task_requirements
-    from ..services import task_notifications
+    # Keep a concurrent device login, task edit, or approval from changing the actor or target.
+    from ..services import (
+        artifact_version_guard,
+        release_control,
+        review_delivery,
+        task_notifications,
+        task_requirements,
+    )
     from ..services import task_events as ev
-
-    # Share the task write lock with designation and decisions, including on SQLite.
-    from ..services import artifact_version_guard
+    account, auth_version = client.user_ref, client.auth_version
+    if not account:
+        raise HTTPException(status_code=403, detail="请登录执行者账号后提交验收")
+    sqlite = session.bind.dialect.name == "sqlite"
     try:
-        await artifact_version_guard.lock_task(session, tid)
-    except ValueError as exc:
-        raise HTTPException(404, "需求不存在") from exc
+        # SQLite serializes writers at the task lock. PostgreSQL respects login's user/device lock order.
+        if sqlite:
+            await artifact_version_guard.lock_task(session, tid)
+        user = await session.get(User, account, with_for_update=True, populate_existing=True)
+        device = await session.get(Client, client.id, with_for_update=True, populate_existing=True)
+        if not sqlite:
+            await artifact_version_guard.lock_task(session, tid)
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail="需求不存在") from error
+    if (not user or not user.is_active or user.account_deleted_at or not device or device.user_ref != account
+            or device.auth_version != auth_version or device.auth_state != "active" or device.revoked_at):
+        raise HTTPException(status_code=403, detail="账号授权已变化，请重新登录后提交验收")
+    await session.get(Task, tid, populate_existing=True)
     task = await _view_task(session, client, tid)
     if not task_requirements.is_review_submitter(task, client):
         raise HTTPException(status_code=403, detail="只有执行者可以提交验收")
+    expected = body.get("requirementVersion")
+    if "requirementVersion" in body and (type(expected) is not int or expected < 1):
+        raise HTTPException(status_code=422, detail="提交的需求版本无效")
+    note = str(body.get("note") or "").strip()[:1000]
+    receipt_id = _review_receipt_id(client, tid, body["submissionId"]) if "submissionId" in body else None
+    selection = review_delivery.normalize(body["deliverySelection"]) if "deliverySelection" in body else None
+    if selection and (not receipt_id or expected is None):
+        raise HTTPException(status_code=422, detail="选择交付物需要提交编号和需求版本")
+    if receipt_id:
+        previous = await session.get(TaskEvent, receipt_id)
+        if previous:
+            if (previous.detail.get("requirementVersion") != body.get("requirementVersion")
+                    or previous.detail["note"] != note or previous.detail.get("deliverySelection") != selection):
+                raise HTTPException(status_code=409, detail="此提交编号已用于其他内容")
+            return {**_review_receipt(previous), "task": await svc.task_to_api_live(session, task)}
     api = await svc.task_to_api_live(session, task)
+    if expected is not None and expected != (task.requirement_version or 1):
+        raise HTTPException(status_code=409, detail="需求已更新，请重新核对后提交验收")
     current = api.get("requirementStage")
     if current == "reviewing":
-        # Idempotent retry: a delayed response must not manufacture another
-        # artifact or review ticket for the same board drop.
+        if selection:
+            raise HTTPException(status_code=409, detail="这条需求已有待验收的交付，请查看验收单")
+        if receipt_id:
+            from sqlalchemy import select
+
+            from ..automation_models import ApprovalRequest
+            request = await session.scalar(select(ApprovalRequest).where(
+                ApprovalRequest.task_id == tid, ApprovalRequest.action == "review", ApprovalRequest.status == "pending"
+            ).order_by(ApprovalRequest.created_at.desc(), ApprovalRequest.id.desc()).limit(1))
+            if not request:
+                raise HTTPException(status_code=409, detail="验收单状态已变化，请刷新后再试")
+            event = TaskEvent(id=receipt_id, task_id=tid, kind="artifact.review_already_pending",
+                              detail={"requestId": request.id, "versionId": request.artifact_version_id,
+                                      "submissionId": body["submissionId"], "requirementVersion": body.get("requirementVersion"),
+                                      "note": note}, actor=client.id)
+            session.add(event)
+            await session.commit()
+            return {**_review_receipt(event), "task": api}
         return {"ok": True, "already": True, "task": api}
     if current != "delivering" or task.status != "doing":
         raise HTTPException(status_code=409, detail="只有进行中的需求可以提交验证")
@@ -2200,13 +2362,11 @@ async def submit_task_for_review(
 
     actor = await _actor_user(session, client)
     who = _actor_label(actor, client)
-    note = str(body.get("note") or "").strip()[:1000]
     try:
-        turn = dict((task.work_routing or {}).get("conversationTurn") or {})
         artifact, _ = await release_control.ensure_current_output(
             session, task, who=who,
-            source_ref=("conversation:" + str(turn["conversationId"])) if turn.get("conversationId") else "",
-            allow_empty=True)
+            source_ref=review_delivery.source_ref(task), allow_empty=True,
+            delivery_selection=selection, selecting_account=client.user_ref or "")
         request = await release_control.ensure_request(session, task, artifact, "review", submission_note=note)
         if request.status != "pending":
             raise ValueError("本轮交付已验收或退回，请修改交付内容后重新提交")
@@ -2221,8 +2381,12 @@ async def submit_task_for_review(
         ev.record(session, tid, "ai.rework_taken", {
             "requestId": rework.get("requestId"), "by": "manual_submission",
         }, actor=who)
-    ev.record(session, tid, "artifact.submitted_for_review",
-              {"requestId": request.id, "versionId": artifact.id, "note": note}, actor=who)
+    detail: dict = {"requestId": request.id, "versionId": artifact.id, "note": note}
+    if receipt_id:
+        detail.update(submissionId=body["submissionId"], requirementVersion=body.get("requirementVersion"))
+    if selection:
+        detail["deliverySelection"] = selection
+    session.add(TaskEvent(id=receipt_id, task_id=tid, kind="artifact.submitted_for_review", detail=detail, actor=who))
     # Commit the notification with the review, but deliver it outside this HTTP
     # request. Slow devices must not turn an accepted submission into a timeout.
     task_notifications.enqueue(session, task, "task.updated", review_request_id=request.id)

@@ -189,17 +189,41 @@ test('authentication keeps a shared link across password login and expiration', 
   const { page, history, screen, events, values } = await mount(t, { token: '', hash: '#/identity' })
   const login = () => page.nodes(node => node.type === 'Login')[0]
   assert.ok(login())
+  assert.equal(login().props.initialError, '')
   assert.equal(document.title, '登录 SoduWork 管理端')
   assert.equal(values.get('soduwork-hub-screen'), 'identity', 'remember the target before an IdP redirect')
   page.act(() => login().props.onLogin())
   await page.flush()
   assert.equal(screen(), 'identity')
   page.act(() => events.dispatchEvent(new Event('soduwork-hub-unauth')))
-  assert.ok(login())
+  assert.equal(login().props.initialError, '登录已失效，请重新登录')
   assert.equal(history.location.hash, '#/identity')
+  page.act(() => login().props.onLogin())
+  await page.flush()
+  assert.equal(screen(), 'identity')
+  page.act(() => events.dispatchEvent(new Event('soduwork-hub-unauth')))
   page.act(() => login().props.onBack())
   assert.ok(page.nodes(node => node.type === 'Landing').length)
   assert.equal(history.location.hash, '')
+  page.act(() => page.nodes(node => node.type === 'Landing')[0].props.onLogin())
+  assert.equal(login().props.initialError, '')
+})
+
+test('an expired stored session opens sign-in with a localized notice on reload', async t => {
+  const { page, history } = await mount(t, { hash: '#/identity', loadUser: async () => {
+    window.dispatchEvent(new Event('soduwork-hub-unauth'))
+    throw Error('Session expired')
+  } })
+  for (const [locale, notice] of [
+    ['en-US', 'Session expired, please sign in again'],
+    ['ja-JP', 'セッションの有効期限が切れました。もう一度ログインしてください。'],
+    ['ko-KR', '세션이 만료되었습니다. 다시 로그인해 주세요.'],
+  ]) {
+    setLocale(locale)
+    page.render({})
+    assert.equal(page.nodes(node => node.type === 'Login')[0].props.initialError, notice)
+  }
+  assert.equal(history.location.hash, '#/identity')
 })
 
 test('public download anchors still open the landing page', async t => {

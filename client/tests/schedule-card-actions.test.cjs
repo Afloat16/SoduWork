@@ -182,6 +182,18 @@ test('run entries open the ordinary automation conversation without task binding
   assert.equal(JSON.stringify(c.opened[1]),JSON.stringify({tab:'chat',chatId:'chat-1',chatTitle:'自动化 · Work · 2026-10-26 10:20',source:'schedule-run',sessionTitle:'自动化 · Work · 2026-10-26 10:20'}));
 });
 
+test('a cross-desktop receipt opens only the paired machine history, never a local execution', async () => {
+  const direct = [], c = { WorkspaceHost: { open() { throw Error('unexpected local session'); } } };
+  vm.createContext(c); vm.runInContext(runs, c);
+  const receipt = { state: 'succeeded', onOtherDesktop: true, conversationId: 'chat-on-b',
+    receipt: { targetClientId: 'device-b' } };
+  assert.equal(await c._schOpenRunEntryConversation(receipt), false);
+  c.DeviceDirect = { open: options => direct.push(JSON.parse(JSON.stringify(options))) };
+  assert.equal(await c._schOpenRunEntryConversation(receipt), true);
+  assert.deepEqual(direct, [{ history: { deviceId: 'device-b', sessionId: 'chat-on-b' } }]);
+  assert.equal(await c._schOpenRunEntryConversation({ ...receipt, receipt: {} }), false);
+});
+
 test('failed, cancelled and uncreated conversations cannot navigate even with stale ids', async () => {
   let opened = 0;
   const c = { WorkspaceHost: { open: () => { opened++; return true; } } };
@@ -525,4 +537,28 @@ test('app-created cards show the app icon, name and optional character without s
  const noCharacter=c._schAppIdentity({sourceApp:{name:'自定义即用'}});assert.match(noCharacter,/自定义即用/);assert.doesNotMatch(noCharacter,/undefined|未知|作者/);
  const historic=c._schAppIdentity({note:'任务\n\n即用任务上下文（数据）：\n'+JSON.stringify({appName:'旧即用'})+'\n\n执行说明'});assert.match(historic,/旧即用/);
  assert.doesNotMatch(c._schAppIdentity({sourceApp:{name:'<img onerror=evil>',icon:'javascript:evil'}}),/src="javascript|<img onerror/);
+});
+
+test('another installation on the same account may view, pause and delete a device-owned schedule', async () => {
+  const c = context();
+  c._schFindPlugin = c._schmFind = () => null;
+  vm.runInContext(cards,c);
+  const schedule = {id:'plan',title:'Report',every:'daily',atHour:9,atMinute:0,
+    enabled:true,assigneeId:'local:pi',isOriginDevice:false};
+  const fromOtherDevice = c._schCardHtml(schedule);
+  assert.match(fromOtherDevice,/在其他设备执行/);
+  for (const action of ['runs','toggle','del']) assert.ok(fromOtherDevice.includes('data-act="'+action+'"'));
+  for (const action of ['edit','run']) assert.ok(!fromOtherDevice.includes('data-act="'+action+'"'));
+  schedule.enabled=false;
+  assert.doesNotMatch(c._schCardHtml(schedule), /data-act="toggle"/);
+  c.schedule=schedule;
+  vm.runInContext('_schRows=[schedule]',c);
+  const calls=[];
+  c._schPrepareEditor=()=>calls.push('edit');
+  c.SoduWorkAPI={runSchedule:()=>calls.push('run'),updateSchedule:()=>calls.push('toggle')};
+  for (const action of ['run','edit','toggle']) await c._schAct(action,'plan',{});
+  assert.deepEqual(calls,[]);
+  schedule.isOriginDevice = true;
+  const onOwnerDevice = c._schCardHtml(schedule);
+  for (const action of ['edit','run','toggle']) assert.ok(onOwnerDevice.includes('data-act="'+action+'"'));
 });

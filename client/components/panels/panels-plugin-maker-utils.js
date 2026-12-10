@@ -96,7 +96,7 @@
       const file = input.files && input.files[0];
       if (!file) { callbacks.cancel?.(); return; }
       try {
-        if (file.size > MAX_PACKAGE_BYTES) throw new Error('插件文件超过10MB，请精简资源后重试');
+        if (file.size > MAX_PACKAGE_BYTES) throw new Error('浏览器本地导入上限为 10 MiB。含大媒体的插件包请用最新版桌面客户端选择文件，或在 Hub 管理端导入');
         if (/\.json$/i.test(file.name || '')) {
           const body = JSON.parse(await file.text());
           await callbacks.local(body, await api.preflightPluginDraft(body));
@@ -148,7 +148,8 @@
     try {
       const api = global.soduWorkAPI && (global.soduWorkAPI.conversationSession || global.soduWorkAPI.piSession);
       if (!api || typeof api.pluginDraft !== 'function') throw Error('请更新并重启 SoduWork 后安装会话插件');
-      const result = await api.pluginDraft(ref, target);
+      const revision = card?.dataset?.pluginDraftRevision;
+      const result = revision ? await api.pluginDraft(ref, target, revision) : await api.pluginDraft(ref, target);
       if (!isCurrent()) return;
       if (!result || !result.ok) throw Error(result && result.reason || '草稿读取失败');
       if (result.kind === 'skill') {

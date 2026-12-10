@@ -1,0 +1,133 @@
+/* Both packaged automation surfaces load this palette. Chat requirement cards
+   and plugin receipts share the same scoped form colors. */
+:root {
+  --form-canvas:var(--bg-0,#f5f7fb);--form-card:var(--bg-1,#fff);--form-line:var(--line,#dce2ec);--form-ink:var(--ink,#202738);
+  --form-muted:var(--ink-3,#586578);--form-neutral:var(--bg-2,#e9edf4);--form-accent:var(--accent,#315fd1);
+  --form-on-accent:var(--on-accent,#fff);
+  --form-separator:var(--form-line);
+  --form-success-ink:#08785e;--form-success-mark:#8be2c6;--form-success-check:#134f40;
+  --form-calendar-icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='5' width='18' height='16' rx='3'/%3E%3Cpath d='M7 3v4m10-4v4M3 10h18'/%3E%3C/svg%3E");
+  --form-refresh-icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 9a8 8 0 1 0 .4 5M20 4v5h-5'/%3E%3C/svg%3E");
+  --form-automation-icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linejoin='round'%3E%3Cpath d='M13 2.5 4.5 13h6L10 21.5 20 10h-7.5z'/%3E%3C/svg%3E");
+  --form-tint:var(--form-card);
+}
+html[data-theme=dark] {
+  --form-success-ink:#88e1c7;--form-success-mark:#63c9aa;--form-success-check:#103b32;
+}
+@supports (color:color-mix(in srgb, black, white)) {
+  :root {--form-separator:color-mix(in srgb,var(--form-line) 68%,var(--form-card));--form-tint:color-mix(in srgb,var(--form-accent) 6%,var(--form-card));}
+  html[data-theme=dark] {--form-tint:color-mix(in srgb,var(--form-accent) 10%,var(--form-card));}
+}
+html[data-accent=blue] {
+  --form-canvas:#f5f7fb;--form-card:#fff;--form-line:#dce2ec;
+  --form-ink:#202738;--form-muted:#586578;--form-neutral:#e9edf4;
+}
+html[data-theme=dark][data-accent=blue] {
+  --form-canvas:var(--bg-0);--form-card:var(--bg-2);--form-line:var(--line-1);
+  --form-ink:var(--ink);--form-muted:var(--ink-3);--form-neutral:var(--bg-3);
+}
+:is(#mobileWorkCards,#conversation) .waz-mobile-sheet {background:var(--form-canvas);color:var(--form-ink);}
+:is(#mobileWorkCards,#conversation) .waz-mobile-sheet .waz-head {
+  display:grid;grid-template-columns:32px minmax(0,1fr) 44px;min-height:52px;align-items:center;
+  padding:4px 8px 4px 14px;gap:9px;border:0;background:transparent;
+}
+:is(#mobileWorkCards,#conversation) .waz-mobile-sheet .waz-head>div:nth-child(2) {grid-column:2;grid-row:1;text-align:start;min-width:0;}
+:is(#mobileWorkCards,#conversation) .waz-mobile-sheet .waz-head h2 {margin:0;font-size:19px;line-height:1.4;font-weight:600;color:var(--form-ink);}
+:is(#mobileWorkCards,#conversation) .waz-mobile-sheet .waz-head :is(p,[data-i18n="eyebrow.automation"]) {display:none;}
+:is(#mobileWorkCards,#conversation) .waz-mobile-sheet .waz-head-icon {display:grid;place-items:center;width:31px;height:31px;border:0;border-radius:9px;background:var(--form-tint);color:var(--form-accent);}
+:is(#mobileWorkCards,#conversation) .waz-mobile-sheet .waz-head-icon svg {display:none;}
+:is(#mobileWorkCards,#conversation) .waz-mobile-sheet .waz-head-icon::before {content:"";display:block;width:18px;height:18px;background:currentColor;-webkit-mask:var(--form-automation-icon) center/contain no-repeat;mask:var(--form-automation-icon) center/contain no-repeat;}
+:is(#mobileWorkCards,#conversation) .waz-mobile-sheet .waz-close {grid-column:3;grid-row:1;background:transparent;border:0;width:44px;height:44px;}
+#conversation .waz-mobile-sheet .waz-close {display:none;}
+:is(#mobileWorkCards,#conversation) .waz-mobile-sheet .waz-body {padding:0 clamp(10px,3.8vw,16px) 12px;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-fields {display:grid;grid-template-columns:minmax(0,1fr);gap:14px;}
+:is(#mobileWorkCards,#conversation) .waz-mobile :is(.waz-section,.waz-mobile-advanced) {
+  box-sizing:border-box;min-width:0;padding:9px 13px;margin:0;border:1px solid var(--form-separator);
+  border-radius:14px;background:var(--form-card);
+}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-section-title {display:none;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-mobile-timing {background:var(--form-tint);}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-field {min-width:0;gap:3px;margin:0 0 5px;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-field :is(input:not([type=checkbox]),textarea,select) {
+  max-width:100%;margin:0;padding:4px 0;min-height:44px;border:0;border-radius:0;
+  background:transparent;color:var(--form-ink);font:inherit;font-size:15px;box-shadow:none;
+}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-field select {padding-inline-end:18px;text-overflow:ellipsis;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-field textarea {display:block;resize:none;field-sizing:content;min-height:54px;max-height:180px;line-height:1.55;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-field textarea[name=note] {box-sizing:border-box;height:auto;min-height:56px;max-height:180px;overflow-y:auto;font-size:16px;line-height:1.5;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-field>span {font:550 12px/1.5 var(--font-ui);color:var(--form-muted);}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-mobile-job .waz-title input {font-size:19px;font-weight:600;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-mobile-job .waz-title {border-bottom:1px solid var(--form-separator);padding-bottom:3px;margin-bottom:9px;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-mobile-execution [data-waz-reload-agents] {justify-self:start;align-self:start;min-height:44px;width:auto;border:0;background:transparent;color:var(--form-accent);padding:4px 0;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-mobile-when {display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--form-muted);font-size:13px;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-mobile-when .waz-field {margin:0;max-width:65%;position:relative;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-mobile-when .waz-field>span,
+:is(#mobileWorkCards,#conversation) .waz-mobile [data-waz-clock]>small {display:none;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-mobile-when .waz-field select {
+  appearance:none;field-sizing:content;width:auto;padding:0 23px 0 8px;font-size:17px;font-weight:600;
+}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-mobile-when label::after {
+  content:"";position:absolute;right:7px;top:calc(50% - 5px);width:6px;height:6px;
+  border-right:1.4px solid var(--form-muted);border-bottom:1.4px solid var(--form-muted);transform:rotate(45deg);pointer-events:none;
+}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-rhythm {display:block;}
+:is(#mobileWorkCards,#conversation) .waz-mobile-timing:has([data-waz-clock]:not([hidden])) {
+  display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:4px 10px;
+}
+:is(#mobileWorkCards,#conversation) .waz-mobile-timing:has([data-waz-clock]:not([hidden]))>.waz-mobile-when {
+  display:grid;align-content:start;justify-content:start;gap:3px;grid-area:1/1;
+}
+:is(#mobileWorkCards,#conversation) .waz-mobile-timing:has([data-waz-clock]:not([hidden])) .waz-mobile-when .waz-field {max-width:100%;}
+:is(#mobileWorkCards,#conversation) .waz-mobile-timing:has([data-waz-clock]:not([hidden]))>.waz-rhythm {
+  grid-area:1/2;border-inline-start:1px solid var(--form-separator);padding-inline-start:10px;
+}
+:is(#mobileWorkCards,#conversation) .waz-mobile-timing>:not(.waz-mobile-when,.waz-rhythm) {grid-column:1/-1;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-clock-selects {width:max-content;max-width:100%;gap:1px;font-size:22px;line-height:1.3;font-weight:600;color:var(--form-ink);font-variant-numeric:tabular-nums;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-field[data-waz-clock] .waz-clock-selects select {appearance:none;flex:none;width:2.07ch;box-sizing:content-box;height:1.25em;min-height:44px;padding:1px 0;font:inherit;letter-spacing:inherit;background:transparent;text-align:center;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-clock-selects>span {font:inherit;color:inherit;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-field[data-waz-minute] select {font-size:20px;font-weight:600;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-timezone {margin:4px 0;background:transparent;border:0;padding:0;color:var(--form-muted);font-size:12px;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-timezone>i {display:none;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-enable {width:100%;display:flex;align-items:center;gap:10px;min-height:46px;border:0;padding:3px 0;background:transparent;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-enable input {width:18px;height:18px;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-mobile-advanced {padding-block:0;color:var(--form-ink);}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-mobile-advanced summary {display:flex;align-items:center;justify-content:space-between;min-height:47px;list-style:none;font-size:15px;font-weight:550;cursor:pointer;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-mobile-advanced summary::-webkit-details-marker {display:none;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-mobile-advanced summary::after {content:"";width:7px;height:7px;margin-right:3px;border-right:1.5px solid var(--form-muted);border-bottom:1.5px solid var(--form-muted);transform:rotate(45deg);}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-mobile-advanced[open] summary::after {transform:rotate(225deg);}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-foot {display:grid;grid-template-columns:minmax(0,1fr);align-items:stretch;gap:8px;margin-top:14px;padding:10px 0 6px;border:0;border-top:1px solid var(--form-separator);}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-foot .waz-button.primary {border:0;border-radius:10px;min-height:46px;background:var(--form-accent);color:var(--form-on-accent);}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-probe {padding:8px 0;border:0;box-shadow:none;background:transparent;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-feedback {border:0;background:transparent;}
+:is(#mobileWorkCards,#conversation) .waz-mobile :is(.waz-field:has(select[name=assigneeId])>small,#wazProbe small) {white-space:pre-line;overflow-wrap:anywhere;min-width:0;}
+:is(#mobileWorkCards,#conversation) .waz-mobile :is(select,input,textarea,summary):focus-visible {outline:2px solid var(--form-accent);outline-offset:1px;}
+
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-mobile-execution [data-waz-reload-agents] {display:inline-flex;align-items:center;justify-content:start;gap:6px;font-size:13px;}
+:is(#mobileWorkCards,#conversation) .waz-mobile [data-waz-reload-agents]::before {content:'';width:18px;height:18px;flex:none;background:currentColor;-webkit-mask:var(--form-refresh-icon) center/contain no-repeat;mask:var(--form-refresh-icon) center/contain no-repeat;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-timezone {display:grid;grid-template-columns:18px minmax(0,1fr);align-items:start;gap:2px 6px;line-height:1.55;text-align:start;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-timezone::before {content:'';width:18px;height:18px;grid-area:1/1;margin-top:2px;background:currentColor;-webkit-mask:var(--form-calendar-icon) center/contain no-repeat;mask:var(--form-calendar-icon) center/contain no-repeat;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-timezone :is([data-waz-zone],#wazNextRun) {grid-column:2;min-width:0;margin:0;white-space:normal;overflow-wrap:anywhere;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-foot:has(.waz-mobile-cancel) {grid-template-columns:minmax(0,1fr) auto;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-foot .waz-button {width:auto;min-height:46px;border-radius:10px;margin:0;line-height:1.4;white-space:normal;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-foot .waz-mobile-cancel {padding-inline:16px;background:var(--form-neutral);color:var(--form-muted);border:0;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-foot .primary:disabled {opacity:.55;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-device-value {min-height:44px;display:grid;grid-template-columns:minmax(0,1fr) 16px;align-items:center;gap:6px;min-width:0;position:relative;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-device-value span {padding:8px 0;color:var(--form-ink);font:400 15px/1.5 var(--font-ui);overflow-wrap:anywhere;pointer-events:none;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-device-value::after {content:'';width:6px;height:6px;justify-self:center;border:solid var(--form-muted);border-width:0 1.5px 1.5px 0;transform:rotate(45deg);pointer-events:none;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-device-value select {position:absolute;inset:0;box-sizing:border-box;width:100%;height:100%;opacity:0;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-device-value:focus-within {outline:2px solid var(--form-accent);outline-offset:2px;border-radius:5px;}
+:is(#mobileWorkCards,#conversation) .waz-mobile .waz-device-value:has(select:disabled) {opacity:.65;}
+:is(#mobileWorkCards,#conversation) .waz-saved {box-sizing:border-box;min-height:0;padding:14px;display:grid;grid-template-columns:minmax(0,1fr);align-items:center;text-align:start;gap:8px;}
+:is(#mobileWorkCards,#conversation) .waz-saved-mark {justify-self:center;width:28px;height:28px;border-radius:50%;background:var(--form-success-mark);color:var(--form-success-check);font:600 15px/1 var(--font-ui);}
+:is(#mobileWorkCards,#conversation) .waz-saved>p {margin:0;text-align:center;color:var(--form-success-ink);font-size:13px;line-height:1.5;font-weight:600;letter-spacing:normal;}
+:is(#mobileWorkCards,#conversation) .waz-saved>:is(h3,div,small,button) {grid-column:1/-1;min-width:0;max-width:none;}
+:is(#mobileWorkCards,#conversation) .waz-saved h3 {width:100%;margin:0;text-align:center;font-size:17px;overflow-wrap:anywhere;}
+:is(#mobileWorkCards,#conversation) .waz-saved>div {text-align:start;display:grid;grid-template-columns:minmax(0,1fr);gap:4px;margin:0;}
+:is(#mobileWorkCards,#conversation) .waz-saved>div>span {box-sizing:border-box;display:grid;grid-template-columns:5.5em minmax(0,1fr);align-items:baseline;gap:8px;width:100%;min-width:0;padding:2px 0;border:0;background:transparent;color:var(--form-ink);font-size:13px;line-height:1.5;overflow-wrap:anywhere;}
+:is(#mobileWorkCards,#conversation) .waz-saved>div>span small {font:inherit;color:var(--form-muted);}
+:is(#mobileWorkCards,#conversation) .waz-saved>div>span b {min-width:0;font-weight:500;white-space:normal;}
+:is(#mobileWorkCards,#conversation) .waz-saved>small {margin:0;color:var(--form-muted);font-size:12px;line-height:1.55;}
+:is(#mobileWorkCards,#conversation) .waz-saved>button.primary {margin-top:3px;min-height:46px;border:0;border-radius:10px;background:var(--form-accent);color:var(--form-on-accent);}
+@media(forced-colors:active) {
+  :is(#mobileWorkCards,#conversation) .waz-mobile .waz-device-value:focus-within {outline-color:Highlight;}
+}

@@ -1,0 +1,100 @@
+/* Controlled UI surfaces for slash actions and future UI-enabled plugins. */
+.pui-surface{position:relative;min-width:0;color:var(--ink);font-family:var(--font-ui,inherit)}
+.pui-surface-inline{
+  margin:10px 12px 2px;border:1px solid color-mix(in srgb,var(--line) 90%,transparent);
+  border-radius:14px;background:color-mix(in srgb,var(--bg-0) 98%,var(--bg-1));
+  box-shadow:0 10px 28px -28px rgba(21,30,45,.48);overflow:hidden
+}
+.compose-panel[data-stage='compose'] .cp-mid>.pui-surface-inline{
+  width:min(920px,100%);box-sizing:border-box;margin:0
+}
+.nchat-draft>.pui-surface-inline{width:min(920px,100%);box-sizing:border-box;margin:0 auto 12px}
+.detail-progress-body>.pui-surface-inline{
+  width:100%;box-sizing:border-box;margin:0 0 12px;
+  border-color:color-mix(in srgb,var(--accent) 16%,var(--line-2))
+}
+.pui-turn-prompt{
+  width:min(920px,100%);box-sizing:border-box;display:flex;justify-content:flex-end;margin:14px auto 9px
+}
+.pui-turn-prompt-bubble{
+  width:fit-content;max-width:76%;box-sizing:border-box;padding:10px 14px;
+  border-radius:15px 15px 5px 15px;background:var(--bg-2);color:var(--ink-1);font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13-5, 13.5px));
+  font-weight:400;line-height:1.62;letter-spacing:.005em;white-space:pre-wrap;overflow-wrap:anywhere
+}
+.pui-surface-inline.is-archived{
+  border-color:var(--line-2);background:var(--bg-1);box-shadow:none
+}
+.pui-prompt-long summary{display:flex;align-items:flex-start;gap:12px;list-style:none;cursor:pointer;white-space:normal}
+.pui-prompt-long summary::-webkit-details-marker{display:none}
+.pui-prompt-long summary:focus-visible{outline:2px solid var(--accent);outline-offset:4px;border-radius:4px}
+.pui-prompt-preview{min-width:0;flex:1}
+.pui-prompt-more,.pui-prompt-less{flex:none;color:var(--ink-4);font-size:var(--font-min-readable,14.5px)}
+.pui-prompt-heading,.pui-prompt-less{display:none}
+.pui-prompt-long[open] .pui-prompt-preview,.pui-prompt-long[open] .pui-prompt-more{display:none}
+.pui-prompt-long[open] .pui-prompt-heading{display:block;flex:1;color:var(--ink-4)}
+.pui-prompt-long[open] .pui-prompt-less{display:block}
+.pui-prompt-full{margin-top:9px;padding-top:9px;border-top:1px solid var(--line-2);
+  white-space:pre-wrap;user-select:text;max-height:min(420px,55vh);overflow:auto;overscroll-behavior:contain}
+.pui-revision-bar{
+  width:100%;min-height:52px;display:flex;align-items:center;justify-content:space-between;gap:18px;
+  padding:9px 13px;border:0;background:transparent;color:var(--ink-2);text-align:left;cursor:pointer
+}
+.pui-revision-bar:hover{background:color-mix(in srgb,var(--bg-2) 72%,transparent)}
+.pui-revision-bar:focus-visible{outline:2px solid color-mix(in srgb,var(--accent) 30%,transparent);outline-offset:-2px}
+.pui-revision-bar span{min-width:0;display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:10px}
+.pui-revision-bar b{font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-12-5, 12.5px));font-weight:570;color:var(--ink-2);white-space:nowrap}
+.pui-revision-bar i{min-width:0;overflow:hidden;color:var(--ink-4);font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-12-5, 12.5px));font-style:normal;font-weight:400;text-overflow:ellipsis;white-space:nowrap}
+.pui-revision-bar em{flex:0 0 auto;color:var(--ink-4);font-size:max(var(--font-min-readable, 14.5px), 12px);font-style:normal;font-weight:400}
+.pui-revision-body[hidden]{display:none!important}
+.pui-surface-inline.is-archived.is-expanded{background:var(--bg-0)}
+.pui-surface-inline.is-archived.is-expanded .pui-revision-bar{border-bottom:1px solid var(--line-2)}
+.pui-revision-body{min-width:0}
+.pui-layer{position:fixed;z-index:2400;inset:0;display:grid;place-items:center;padding:24px;
+  overflow:auto;opacity:0;transition:opacity .14s ease;pointer-events:none;
+  color:var(--ink);font-family:var(--font-ui,inherit)}
+.pui-layer.is-visible{opacity:1;pointer-events:auto}
+.pui-backdrop{position:absolute;inset:0;background:rgba(24,31,43,.11);backdrop-filter:blur(2px)}
+.pui-dialog{position:relative;width:min(920px,calc(100vw - 48px));margin:auto;
+  border:1px solid color-mix(in srgb,var(--line) 88%,transparent);border-radius:16px;background:var(--bg-0);
+  box-shadow:0 28px 80px -32px rgba(21,30,45,.45);
+  transform:translateY(6px);transition:transform .14s ease}
+.pui-layer.is-visible .pui-dialog{transform:none}
+.pui-dialog-content{min-width:0}
+.pui-layer-external .pui-dialog{width:min(1180px,calc(100vw - 48px));height:min(820px,calc(100vh - 48px));overflow:hidden}
+.pui-layer-external .pui-dialog-content{height:100%;display:grid;grid-template-rows:58px minmax(0,1fr)}
+.pui-dialog-head{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:0 18px;
+  border-bottom:1px solid var(--line-2);background:var(--bg-0)}
+.pui-dialog-head>div{min-width:0;display:flex;align-items:baseline;gap:10px}
+.pui-dialog-head b{overflow:hidden;color:var(--ink-1);font-size:var(--ui-font-15, 15px);font-weight:600;text-overflow:ellipsis;white-space:nowrap}
+.pui-dialog-head small{overflow:hidden;color:var(--ink-4);font-size:max(var(--font-min-readable, 14.5px), 12px);text-overflow:ellipsis;white-space:nowrap}
+.pui-dialog-head button,.pui-external-actions button{min-height:32px;padding:0 11px;border:1px solid var(--line-2);
+  border-radius:9px;background:var(--bg-0);color:var(--ink-2);font:500 var(--ui-font-14-5, 14.5px)/1 var(--font-ui,inherit);cursor:pointer}
+.pui-dialog-head button:hover,.pui-external-actions button:hover{border-color:var(--line);background:var(--bg-1);color:var(--ink)}
+.pui-dialog-web,.detail-plugin-surfaces{min-width:0;min-height:0}
+.pui-external{position:relative;height:100%;min-height:420px;display:grid;grid-template-rows:48px minmax(0,1fr);
+  overflow:hidden;background:#fff}
+.pui-external-toolbar{z-index:2;display:flex;align-items:center;justify-content:space-between;gap:14px;padding:0 14px;
+  border-bottom:1px solid var(--line-2);background:color-mix(in srgb,var(--bg-0) 96%,transparent)}
+.pui-external-copy{min-width:0;display:flex;align-items:baseline;gap:9px}
+.pui-external-copy b{overflow:hidden;color:var(--ink-1);font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px));font-weight:590;text-overflow:ellipsis;white-space:nowrap}
+.pui-external-copy small{overflow:hidden;color:var(--ink-4);font-size:max(var(--font-min-readable, 14.5px), 11.5px);text-overflow:ellipsis;white-space:nowrap}
+.pui-external-actions{flex:0 0 auto;display:flex;align-items:center;gap:7px}
+.pui-external-canvas{min-width:0;min-height:0;background:#fff}
+.pui-external-status{position:absolute;z-index:3;left:50%;top:62px;max-width:min(520px,80%);transform:translateX(-50%);
+  padding:8px 12px;border:1px solid var(--line-2);border-radius:10px;background:var(--bg-0);box-shadow:0 10px 30px -18px rgba(21,30,45,.4);
+  color:var(--ink-3);font-size:max(var(--font-min-readable, 14.5px), 12px);line-height:1.45}
+.pui-external-status.has-error{border-color:color-mix(in srgb,#d84b58 35%,var(--line));color:#b53240}
+.detail-plugin-surfaces{height:clamp(540px,calc(100vh - 330px),820px);border:1px solid var(--line-2);border-radius:14px;overflow:hidden;background:#fff}
+.detail-plugin-surfaces[hidden]{display:none!important}
+.detail-plugin-surfaces .pui-external{min-height:100%}
+.pui-external-empty{height:100%;display:grid;place-items:center;padding:32px;color:var(--ink-4);font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px));text-align:center}
+@media(max-width:700px){
+  .pui-surface-inline{margin:8px 8px 2px;border-radius:12px}
+  .pui-turn-prompt-bubble{max-width:84%;font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px))}
+  .pui-revision-bar i{display:none}
+  .pui-layer{padding:10px}.pui-dialog{width:calc(100vw - 20px);border-radius:14px}
+  .pui-layer-external .pui-dialog{width:calc(100vw - 20px);height:calc(100vh - 20px)}
+  .pui-external-copy small{display:none}.pui-external-actions button:first-child{display:none}
+  .detail-plugin-surfaces{height:calc(100vh - 240px);border-radius:12px}
+}
+@media(prefers-reduced-motion:reduce){.pui-layer,.pui-dialog{transition:none}}

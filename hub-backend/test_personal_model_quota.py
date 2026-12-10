@@ -20,6 +20,43 @@ from app.services.model_errors import UpstreamError
 
 
 class PersonalModelQuotaTests(unittest.IsolatedAsyncioTestCase):
+    async def test_same_provider_alias_survives_a_reorder_and_fails_closed_after_removal(self):
+        async def save(rows):
+            catalog = (await self.http.get("/api/v1/my-models", headers=self.headers)).json()
+            result = await self.http.put("/api/v1/my-models", headers=self.headers,
+                json={"expectedRevision": catalog["revision"], "models": rows})
+            self.assertEqual(result.status_code, 200, result.text)
+            return (await self.http.get("/api/v1/my-models", headers=self.headers)).json()
+
+        shared = {"providerId": "custom-local", "name": "local-model"}
+        catalog = await save([{**shared, "label": "First", "ctxWindow": 32768},
+                              {**shared, "label": "Second", "ctxWindow": 65536}])
+        first, second = [row for row in catalog["usable"] if row["providerId"] == "custom-local"]
+        self.assertNotEqual(first["selectionName"], second["selectionName"])
+        choice = second["selectionName"]
+        params = {"agent": "custom-acp", "model": choice, "provider": "custom-local"}
+        config = (await self.http.get("/api/v1/ai-proxy/config", headers=self.headers, params=params)).json()
+        self.assertEqual((config["model"], config["label"], config["selectionName"]),
+                         ("local-model", "Second", choice))
+        ticket = {"Authorization": "Bearer " + config["key"]}
+        body = {"model": "local-model", "messages": [{"role": "user", "content": "hello"}]}
+        from app.services import multimodal_proxy
+        response = SimpleNamespace(read=AsyncMock(return_value=b'{"choices":[]}'))
+        with patch.object(multimodal_proxy, "open_request", new=AsyncMock(return_value=response)) as send:
+            result = await self.http.post("/api/v1/ai-proxy/v1/chat/completions", headers=ticket, json=body)
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(send.await_args.args[0]["contextWindow"], 65536)
+            self.assertEqual(send.await_args.args[0]["model"], "local-model")
+        rows = catalog["myModels"]
+        reordered = await save([dict(rows[1], label="Renamed"), rows[0]])
+        self.assertEqual(next(row["selectionName"] for row in reordered["usable"]
+                              if row["label"] == "Renamed"), choice)
+        await save([rows[0]])
+        self.assertFalse((await self.http.get("/api/v1/ai-proxy/config",
+                              headers=self.headers, params=params)).json()["ok"])
+        blocked = await self.http.post("/api/v1/ai-proxy/v1/chat/completions", headers=ticket, json=body)
+        self.assertEqual(blocked.status_code, 409, blocked.text)
+
     asyncTearDown = quota_fixture.TokenQuotaTests.asyncTearDown
     policy = quota_fixture.TokenQuotaTests.policy
     override = quota_fixture.TokenQuotaTests.override
@@ -66,6 +103,14 @@ class PersonalModelQuotaTests(unittest.IsolatedAsyncioTestCase):
                          {"shared", "second"})
         config = (await self.config("")).json()
         self.assertEqual(config["providerKey"], "second")
+        for provider in ("shared", "second", "removed"):
+            admitted = await self.http.get("/api/v1/client-auth/authorize-ai", headers=self.headers,
+                params={"agent": "pi", "model": "shared-model", "provider": provider})
+            if provider == "removed":
+                self.assertEqual(admitted.status_code, 400)
+            else:
+                self.assertEqual(admitted.status_code, 200, admitted.text)
+                self.assertEqual(admitted.json()["providerId"], provider)
         response = SimpleNamespace(read=AsyncMock(return_value=b'{"choices":[]}'))
         with patch.object(multimodal_proxy, "open_request", new=AsyncMock(return_value=response)) as forward:
             sent = await self.http.post("/api/v1/ai-proxy/v1/chat/completions",

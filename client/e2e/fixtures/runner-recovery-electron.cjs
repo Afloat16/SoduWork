@@ -17,6 +17,7 @@ app.setPath('userData', profile);
 app.setPath('sessionData', path.join(profile, 'session'));
 app.setPath('logs', path.join(profile, 'logs'));
 app.disableHardwareAcceleration();
+app.setAppPath(path.resolve(__dirname, '../..'));
 
 const runtime = require('../../main/runner-runtime');
 runtime.install({ app, ipcMain, identityOf: () => ({

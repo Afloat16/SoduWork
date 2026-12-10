@@ -111,7 +111,9 @@ def parse(text: str | bytes, fallback_name: str = "", *, source: str = "SKILL.md
             text = text.decode("utf-8")
         if not isinstance(text, str):
             raise ValueError("必须是 UTF-8 文本")
-        text = text.removeprefix("\ufeff")
+        # A bounded header, both CRLF delimiters and a BOM fit in this prefix.
+        # One extra character prevents truncation from creating a closing marker.
+        text = text[:MAX_HEADER_BYTES + 12].removeprefix("\ufeff")
         lines = text.splitlines(keepends=True)
         if not lines or lines[0].rstrip("\r\n") != "---":
             raise ValueError("顶部必须有 YAML frontmatter")

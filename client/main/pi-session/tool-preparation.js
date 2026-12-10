@@ -14,9 +14,12 @@ function shortCall(call) {
   if (!id || !operations.test(name)) return null;
   return { id, name, arguments: path ? { path: path.slice(0, 1500) } : {} };
 }
-function put(state, call, sourceAgent) {
+function put(state, call, sourceAgent, toolsById) {
   const brief = shortCall(call);
-  if (!brief || (state.tools || []).some(tool => tool.id === brief.id || tool.callId === brief.id)) return null;
+  if (!brief) return null;
+  const started = toolsById ? toolsById.has(brief.id)
+    : (state.tools || []).some(tool => tool.id === brief.id || tool.callId === brief.id);
+  if (started) return null;
   let rows = pending.get(state);
   if (!rows) { rows = new Map(); pending.set(state, rows); }
   const previous = rows.get(brief.id);

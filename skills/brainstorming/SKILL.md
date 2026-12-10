@@ -1,10 +1,11 @@
 ---
 name: brainstorming
-description: "You MUST use this before any creative work - creating features, building components, adding functionality, or modifying behavior. Explores user intent, requirements and design before implementation."
+description: "Explore design options with the user before implementation when they request collaborative ideation, want to approve a design first, or an architectural decision requires their input. For a directly requested visual draft with delegated preferences, deliver the draft."
 ---
 
 Before following the upstream workflow in SoduWork, read [SoduWork runtime adaptation](SODUWORK.md).
 
+If the requested deliverable is itself a reversible design for review (for example, a concept floor plan, mockup, or sample), produce that design now using the available drawing or file tools. Preserve explicit choices. Answers such as “随便吧”, “都行”, or “you decide” delegate the corresponding preferences. Label assumed dimensions and other illustrative details. The interview and implementation approval gate below apply when moving from a design to implementation, or when the user explicitly requests a design review first. A conceptual drawing does not approve construction, publication, or any further action.
 
 # Brainstorming Ideas Into Designs
 
@@ -15,11 +16,10 @@ through your path: understand the context, refine the idea, present a
 design, and get your human partner's approval.
 
 <HARD-GATE>
-Do NOT invoke any implementation skill, write any code, scaffold any
-project, or take any implementation action until you have told your
-human partner what you intend and they have approved it. This applies
-to EVERY task on EVERY path below — the ceremony scales with the task;
-the approval gate never does.
+For work that requires a separate design decision before implementation,
+present the design and get approval before implementing or scaffolding it.
+When the requested output is the design itself, draw it for review and
+finish there. Honor an explicit request to ask before drawing.
 </HARD-GATE>
 
 ## Three Paths

@@ -144,7 +144,7 @@ class OnceLedgerTests(unittest.IsolatedAsyncioTestCase):
         self.engine = create_async_engine("sqlite+aiosqlite:///" + filename)
         self.addAsyncCleanup(self.engine.dispose)
         async with self.engine.begin() as conn:
-            for table in [models.Client.__table__, models.AiSchedule.__table__, models.AiScheduleRun.__table__,
+            for table in [models.Client.__table__, models.AiSchedule.__table__, models.AiSchedulePlanVersion.__table__, models.AiScheduleRun.__table__,
                           automation_models.ResourceLease.__table__]:
                 await conn.run_sync(table.create)
         self.factory = async_sessionmaker(self.engine, expire_on_commit=False)
@@ -482,10 +482,13 @@ class OnceLedgerTests(unittest.IsolatedAsyncioTestCase):
         await chats.claim(self.session, self.client, run.id, "worker")
         admin._sch_apply(self.plan, {"runAt": (datetime.now(UTC)+timedelta(days=3)).isoformat(), "enabled": True})
         await self.session.commit()
+        # The worker can report this public error without exposing conversation content.
+        failure = "TOKEN_QUOTA_EXCEEDED"
         await chats.acknowledge(self.session, self.client, run.id, {"instanceId": "worker", "conversationId": "old-chat",
-                                                                "state": "failed", "error": "OLD_OCCURRENCE_FAILED"})
+                                                                "state": "failed", "error": failure})
         self.assertEqual(run.state, "failed")
-        self.assertEqual(run.error, "OLD_OCCURRENCE_FAILED")
+        self.assertEqual(run.error, failure)
+        self.assertEqual(run.receipt["conversationId"], "old-chat")
         self.assertEqual(self.plan.last_error, "")
 
     async def test_same_account_peer_cannot_claim_local_conversation_pinned_to_desktop(self):
