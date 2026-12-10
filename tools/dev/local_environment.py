@@ -24,6 +24,7 @@ from .local_path_check import check_windows_source_paths
 
 
 ROOT = Path(__file__).resolve().parents[2]
+SOURCE_READ_BYTES = 128 * 1024
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "outputs", "work"}
 SKIP_SUFFIXES = {".pyc", ".pyo", ".log", ".db", ".db-shm", ".db-wal"}
 BACKEND_FILES = (
@@ -336,6 +337,17 @@ def source_copy_targets():
         yield Path("application/LICENSE")
 
 
+def _same_contents(source: Path, target: Path) -> bool:
+    """Compare generated files without retaining two complete assets in memory."""
+    with source.open("rb") as original, target.open("rb") as current:
+        while True:
+            block = original.read(SOURCE_READ_BYTES)
+            if block != current.read(SOURCE_READ_BYTES):
+                return False
+            if not block:
+                return True
+
+
 def sync_source(source: Path, target: Path, *, preserve: frozenset[str] = frozenset()) -> None:
     """Target is a dedicated generated-code directory, never a runtime root."""
     target.mkdir(parents=True, exist_ok=True)
@@ -351,7 +363,7 @@ def sync_source(source: Path, target: Path, *, preserve: frozenset[str] = frozen
             directory.mkdir(exist_ok=True)
         if dest.is_dir():
             shutil.rmtree(dest)
-        if not dest.exists() or path.read_bytes() != dest.read_bytes():
+        if not dest.exists() or not _same_contents(path, dest):
             shutil.copyfile(path, dest)
     for directory, dirs, files in os.walk(target, followlinks=False):
         if Path(directory) == target:
@@ -368,7 +380,9 @@ def digest_files(files, root: Path) -> str:
     result = hashlib.sha256()
     for file in sorted(files):
         result.update(file.relative_to(root).as_posix().encode("utf-8") + b"\0")
-        result.update(file.read_bytes())
+        with file.open("rb") as stream:
+            while block := stream.read(SOURCE_READ_BYTES):
+                result.update(block)
     return result.hexdigest()
 
 

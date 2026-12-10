@@ -5,6 +5,7 @@ from argparse import Namespace
 from concurrent.futures import ThreadPoolExecutor
 import ast
 import errno
+import hashlib
 import io
 import json
 from contextlib import closing, contextmanager, nullcontext, redirect_stderr, redirect_stdout
@@ -917,6 +918,38 @@ class LocalStartupTests(unittest.TestCase):
         build.sync_source(source, app)
         self.assertEqual([p.name for p in app.iterdir()], ["api.py"])
         self.assertEqual((uploads / "user-document.txt").read_text(), "retained")
+
+    def test_source_sync_compares_full_contents_without_rewriting_unchanged_assets(self):
+        source = Path(self.temp.name) / "source"
+        source.mkdir()
+        target = self.state / "application/client"
+        original = source / "asset.bin"
+        copied = target / original.name
+        content = bytes(range(256)) * 2048
+        original.write_bytes(content)
+        build.sync_source(source, target)
+        with patch.object(build.shutil, "copyfile", wraps=build.shutil.copyfile) as copy:
+            build.sync_source(source, target)
+            copy.assert_not_called()
+
+        for stale in (content[:-1] + b"!", content[:-1], content + b"extra", b""):
+            with self.subTest(stale_size=len(stale)):
+                copied.write_bytes(stale)
+                os.utime(copied, ns=(original.stat().st_atime_ns, original.stat().st_mtime_ns))
+                build.sync_source(source, target)
+                self.assertEqual(copied.read_bytes(), content)
+
+    def test_source_digest_preserves_existing_build_stamps(self):
+        source = Path(self.temp.name) / "source"
+        source.mkdir()
+        empty = source / "a.txt"
+        empty.write_bytes(b"")
+        asset = source / "目录" / "asset.bin"
+        asset.parent.mkdir()
+        content = bytes(range(256)) * 2048 + b"tail"
+        asset.write_bytes(content)
+        expected = hashlib.sha256("a.txt\0目录/asset.bin\0".encode("utf-8") + content).hexdigest()
+        self.assertEqual(build.digest_files([asset, empty], source), expected)
 
     def test_checkout_ignored_files_are_not_copied(self):
         source = Path(self.temp.name) / "checkout"
