@@ -5,8 +5,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-function harness(enter) {
-  const calls = { opened: [], toasts: [] };
+function harness(enter, draftText) {
+  const calls = { opened: [], toasts: [], drafts: [] };
   const panel = { classList: { add() {} }, dataset: {}, querySelector: () => null };
   const context = { window: null, document: { getElementById: () => null }, setTimeout: fn => fn(),
     ComposeSurface: { create: () => ({ _panel: () => panel, _rememberComposeDraft() {} }) },
@@ -17,6 +17,14 @@ function harness(enter) {
   };
   context.window = context;
   vm.createContext(context);
+  if (draftText !== undefined) {
+    const input = { value: draftText };
+    context.document.getElementById = id => id === 'cpInput' ? input : id === 'composePanel' ? panel : null;
+    context.NativeChat.rememberComposerDraft = (key, controls) => calls.drafts.push({ key, text: controls.input.value });
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../components/panels/compose-surface.js'), 'utf8'), context);
+    const surface = context.ComposeSurface.create;
+    context.ComposeSurface.create = ctx => ({ ...surface(ctx), _panel: () => panel });
+  }
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../components/panels/panels-compose.js'), 'utf8'), context);
   return { context, calls };
 }
@@ -30,6 +38,23 @@ test('history resumes without the unsent composer model, Skills, attachments or 
   for (const key of ['modelName', 'skills', 'capabilities', 'attachments', 'cwd', 'contextPrompts']) {
     assert.equal(key in calls.opened[0][2], false, key + ' must not leak across conversations');
   }
+});
+
+for (const review of [false, true]) test(`opening existing ${review ? 'acceptance' : 'history'} saves the real starter draft before navigation`, async () => {
+  const text = 'Unsent starter draft with its original contents';
+  const f = harness(async () => {
+    assert.deepEqual(f.calls.drafts, [{key:'new',text}]);
+    return true;
+  }, text);
+  f.context.NativeChat.openTask = async () => {
+    assert.deepEqual(f.calls.drafts, [{key:'new',text}]);
+    return true;
+  };
+  assert.equal(await f.context.openComposePanel({chatId:'saved-chat', ...(review ? {
+    taskId:'requirement', taskSession:true, acceptanceExecutionSession:true, acceptanceMode:'auto',
+  } : {})}), true);
+  assert.deepEqual(f.calls.drafts, [{key:'new',text}], 'the draft is saved once before the surface becomes a chat');
+  assert.equal(f.calls.opened.length, review ? 0 : 1);
 });
 
 test('file opens respect device readonly before preferences arrive and keep their standard ceiling', async t => {

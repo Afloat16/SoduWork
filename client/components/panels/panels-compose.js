@@ -995,8 +995,10 @@
       });
     }
     const reviewEntry = q.taskId && taskSession && (q.acceptanceSession || q.acceptanceExecutionSession);
-    if (q.chatId && !reviewEntry) {
+    if (q.chatId) {
       _rememberComposeDraft();
+    }
+    if (q.chatId && !reviewEntry) {
       p.dataset.stage = 'chat';
       setTab();
       return Promise.resolve(_enterChat('', String(q.chatId), {
