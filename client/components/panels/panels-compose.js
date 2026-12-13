@@ -994,7 +994,8 @@
         inputTitle: q.fileOpen.title,
       });
     }
-    if (q.chatId) {
+    const reviewEntry = q.taskId && taskSession && (q.acceptanceSession || q.acceptanceExecutionSession);
+    if (q.chatId && !reviewEntry) {
       _rememberComposeDraft();
       p.dataset.stage = 'chat';
       setTab();
@@ -1021,6 +1022,7 @@
           acceptanceExecutionSession: q.acceptanceExecutionSession === true,
           acceptanceAttachmentIds: Array.isArray(q.acceptanceAttachmentIds) ? q.acceptanceAttachmentIds.slice() : [],
           acceptanceMode: q.acceptanceMode, approvalId: q.approvalId || '', reworkSession: q.reworkSession === true,
+          acceptanceInstruction: typeof q.acceptanceInstruction === 'string' ? q.acceptanceInstruction : '',
             projectId: q.projectId || '', repoId: q.repoId || '',
             queueMode: q.queueMode || '', task: q.task || null },
           ));
@@ -1060,6 +1062,7 @@
           acceptanceExecutionSession: q.acceptanceExecutionSession === true,
           acceptanceAttachmentIds: Array.isArray(q.acceptanceAttachmentIds) ? q.acceptanceAttachmentIds.slice() : [],
           acceptanceMode: q.acceptanceMode, approvalId: q.approvalId || '', reworkSession: q.reworkSession === true,
+          acceptanceInstruction: typeof q.acceptanceInstruction === 'string' ? q.acceptanceInstruction : '',
             projectId: q.projectId || '', repoId: q.repoId || '',
             queueMode: q.queueMode || '', task: q.task || null },
       )).then(async (ok) => {

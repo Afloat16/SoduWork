@@ -92,6 +92,26 @@ test('explicit task navigation retains task-specific failure handling', async ()
   assert.match(calls.toasts[0], /协作会话暂时不可用/);
 });
 
+for (const mode of ['manual', 'auto']) {
+  for (const existing of [true, false]) test(`${mode} acceptance reaches its controller before ordinary history (${existing})`, async () => {
+    const { context, calls } = harness(async () => false);
+    const reviews = [];
+    context.NativeChat.openTask = async (...args) => { reviews.push(args); return true; };
+    const payload = { taskId: 'requirement', taskSession: true, taskTitle: 'Delivery', source: 'acceptance',
+      acceptanceSession: !existing, acceptanceExecutionSession: existing, reuseExecutionSession: existing,
+      acceptanceMode: mode, approvalId: 'review', acceptanceInstruction: 'Check the attached revised totals.',
+      acceptanceAttachmentIds: ['reference'], ...(existing ? { chatId: 'execution' } : {}) };
+    assert.equal(await context.openComposePanel(payload), true);
+    assert.equal(calls.opened.length, 0, 'the task controller owns archive recovery and review preparation');
+    assert.equal(reviews.length, 1);
+    assert.equal(reviews[0][2].chatId, existing ? 'execution' : '');
+    assert.equal(reviews[0][2].approvalId, 'review');
+    assert.equal(reviews[0][2].acceptanceMode, mode);
+    assert.equal(reviews[0][2].acceptanceInstruction, payload.acceptanceInstruction);
+    assert.deepEqual(Array.from(reviews[0][2].acceptanceAttachmentIds), ['reference']);
+  });
+}
+
 test('failed history can be retried with one navigation call', async () => {
   let attempts = 0;
   const { context, calls } = harness(async () => ++attempts > 1);

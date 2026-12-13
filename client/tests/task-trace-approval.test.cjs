@@ -138,6 +138,41 @@ test('automatic review checks frozen criteria and version before opening or dism
   }
 });
 
+test('successful acceptance navigation reports the exact draft choices to its source receipt', async () => {
+  const f = fixture({action: 'review'}), opened = [];
+  f.window.openTaskConversation = async () => true;
+  await f.api.openAcceptance({id:'task-1'}, { approvalId:'gate-1', acceptanceMode:'auto',
+    acceptanceInstruction:'  Check totals  ', acceptanceAttachmentIds:['a','a','b'],
+    onOpened: (...args) => opened.push(args) });
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0][0], 'gate-1');
+  assert.equal(opened[0][1], 'auto');
+  assert.equal(opened[0][2].acceptanceInstruction, 'Check totals');
+  assert.deepEqual(Array.from(opened[0][2].acceptanceAttachmentIds), ['a','b']);
+});
+
+test('handoff retry cannot reuse old choices for a different or unavailable Hub artifact version', async () => {
+  for (const mode of ['manual', 'auto']) for (const artifactVersionId of ['replacement', undefined]) {
+    const f = fixture({action:'review'});
+    let opens = 0;
+    f.window.SoduWorkAPI.getAcceptanceContext = async () => ({ artifactVersionId, criteria:[{id:'c1'}] });
+    f.window.openTaskConversation = async () => { opens++; return true; };
+    await assert.rejects(f.api.openAcceptance({id:'task-1'}, { approvalId:'direct:task-1', acceptanceMode:mode,
+      expectedArtifactVersionId:'original', acceptanceInstruction:'Old review choices' }), /交付版本已变化/);
+    assert.equal(opens, 0);
+  }
+});
+
+test('a different expected artifact cannot reuse a recent acceptance-open promise', async () => {
+  const f = fixture({action:'review'});
+  let opens = 0;
+  f.window.openTaskConversation = async () => { opens++; return true; };
+  const opts = { approvalId:'gate-1', acceptanceMode:'auto', expectedArtifactVersionId:'fixed-v1' };
+  assert.equal(await f.api.openAcceptance({id:'task-1'}, opts), true);
+  await assert.rejects(f.api.openAcceptance({id:'task-1'}, { ...opts, expectedArtifactVersionId:'fixed-v2' }), /交付版本已变化/);
+  assert.equal(opens, 1);
+});
+
 test('automatic preflight uses frozen approval criteria and allows retry after criteria are supplied', async () => {
   const f = fixture({action:'review'}), calls = [];
   let context = {artifactVersionId:'fixed-v1', criteria:[]};
