@@ -257,7 +257,7 @@ test('navigation failure keeps the saved receipt and does not upload another cop
  assert.match(h.messages.at(-1),/可能已移动或删除/);
 });
 
-test('same-name published requirement versions stay on their own replies after refresh or authorization changes', () => {
+test('same-name published requirement versions stay on their own replies after refresh or authorization changes', async () => {
   const h = harness();
   const node = (className, dataset = {}) => ({
     className, dataset, children: [], classList: { contains: value => className.split(' ').includes(value) },
@@ -290,15 +290,22 @@ test('same-name published requirement versions stay on their own replies after r
   }
   h.api.decorateOutputs(root, [], 'ref', snapshot);
   assert.ok(nodes.every(item => !item.children.length), 'removing an authorized index removes carried cards');
-  const local = { artifactId: 'local-old', relative: 'index.html', versionId: 'frozen', versionHash: 'verified-bytes' };
+  const runtime = require('../main/conversation/artifact-runtime');
+  const frozen = { artifactId: 'local-old', relative: 'index.html', versionId: 'a'.repeat(64), versionHash: 'b'.repeat(64) };
+  const handle = { historyArtifacts: { snapshotAsync: async () => ({ items: [] }) } };
+  runtime.bindTurnArchives(handle, async () => [{ turnId: 'ui-first', userMessageIndex: 0,
+    reader: { authorize: async () => {}, snapshot: () => ({ items: [frozen] }) } }]);
+  const [local] = runtime.decorate('ref', await runtime.viewSnapshotAsync(handle));
   const card = node('ndelivery');
   card.querySelectorAll = () => [{ dataset: { openApp: local.artifactId } }];
   nodes[2].appendChild(card);
   nodes[2].querySelectorAll = selector => selector === '.ndelivery' ? nodes[2].children.filter(child => child === card) : [];
   nodes[2].querySelector = selector => nodes[2].querySelectorAll(selector)[0];
-  const original = { ...files[0], sha256: local.versionHash };
+  const original = { ...files[0], sha256: frozen.versionHash };
   h.api.decorateOutputs(root, [original], 'ref', snapshot, [local, original]);
   assert.deepEqual(nodes[2].children, [card], 'a matching frozen copy already serves the original receipt');
+  h.api.decorateOutputs(root, [{ ...original, sha256: 'c'.repeat(64) }], 'ref', snapshot, [local, original]);
+  assert.equal(nodes[2].children.length, 2, 'a same-name published revision with different bytes stays visible');
   local.relative = 'independent.md';
   h.api.decorateOutputs(root, [original], 'ref', snapshot, [local, original]);
   assert.equal(nodes[2].children.length, 2, 'a different local output does not shadow the task receipt');

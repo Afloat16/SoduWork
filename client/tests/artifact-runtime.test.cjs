@@ -512,6 +512,10 @@ test('two chats in one project open their own turn revisions after the working c
   assert.deepEqual(first.map(file => file.relative), ['report.md']);
   assert.deepEqual(next.map(file => file.relative), ['report.md']);
   assert.deepEqual(sibling.map(file => file.relative), ['report.md']);
+  const fingerprint = text => require('node:crypto').createHash('sha256').update(text).digest('hex');
+  assert.equal(first[0].versionHash, fingerprint('A / first'));
+  assert.equal(next[0].versionHash, fingerprint('A / next revision'));
+  assert.equal(sibling[0].versionHash, fingerprint('B / separate conversation'));
   const ids = [first[0], next[0], sibling[0]].map(file => file.artifactId);
   assert.equal(new Set(ids).size, 3);
   const initialSnapshots = [a.snapshotCount(), b.snapshotCount()];
