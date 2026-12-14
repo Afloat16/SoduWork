@@ -62,7 +62,7 @@
     panel.className = 'sch-panel cmem-panel';
     panel.innerHTML = '<header class="sch-head cmem-head ws-page-head"><div class="sch-h-txt">' +
       '<span class="cmem-kicker" data-i18n="eyebrow.personal_memory">PERSONAL MEMORY</span><b class="sch-h-title">我的记忆</b>' +
-      '<span class="cmem-muted">从已完成的日常对话自动积累，后续工作会自动参考；仅保存在当前账号的本机</span></div>' +
+      '<span class="cmem-muted">从已启用记忆的工作会话积累摘要；普通新对话不会自动积累。可编辑或导入记忆，仅保存在当前账号的本机</span></div>' +
       '<div class="cmem-head-actions"><span class="cmem-singleton">\u4e00\u4e2a\u8d26\u53f7\u4ec5\u4fdd\u7559\u4e00\u4efd</span>' +
       '<button type="button" data-import class="cmem-secondary">\u5bfc\u5165 Codex \u4f1a\u8bdd</button></div></header>' +
       '<div data-message class="cmem-message" role="status" aria-live="polite"></div>' +

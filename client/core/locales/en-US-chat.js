@@ -24,7 +24,7 @@
     "收起过程": "Hide process",
     "本轮没有可显示的过程记录。": "No process details are available for this turn.",
     "包含深度思考与回复；历史用时按消息记录计算，缺失用量显示为 —。": "Includes reasoning and reply. Historical time uses message timestamps; missing usage is shown as —.",
-    "从已完成的日常对话自动积累，后续工作会自动参考；仅保存在当前账号的本机": "Automatically accumulated from completed conversations and used in later work. Stored locally for this account.",
+    "从已启用记忆的工作会话积累摘要；普通新对话不会自动积累。可编辑或导入记忆，仅保存在当前账号的本机": "Summaries accumulate from work conversations with memory enabled; ordinary new chats do not add memories automatically. You can edit or import memory. Stored locally for this account.",
     "自动保留近期工作摘要，也可以补充或修正内容": "Recent work summaries are saved automatically. You can add notes or correct them.",
     "完成对话后，工作摘要会自动出现在这里。也可以补充希望 SoduWork 记住的事情…": "Completed conversations appear here automatically. You can also add things you want SoduWork to remember…",
     "个人记忆已自动更新，草稿已保留，请核对现有内容后再保存。": "Personal memory updated automatically. Your draft is preserved; review the current content before saving.",
