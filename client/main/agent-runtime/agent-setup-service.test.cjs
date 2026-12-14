@@ -327,6 +327,23 @@ test('a changed local model definition invalidates an in-flight test even when i
   assert.equal((await f.run('status')).state, 'stale');
 });
 
+for (const [name, change] of [
+  ['Agent version', agent => { agent.version = '1.0.1'; }],
+  ['installation removed', agent => { agent.installed = false; }],
+  ['interpreter replaced in place', agent => { agent.dependencyEnvironment.installedVersion = '22.23.3'; }],
+]) test('a private probe rechecks ' + name + ' before returning success', async () => {
+  const f = fixture({ agent: { installed: true, modelPick: true, setupState: 'ready',
+    version: '1.0.0', bin: '/fixture/copilot',
+    dependencyEnvironment: { scope: 'agent', runtime: 'node', installedVersion: '22.23.2' } },
+    privateSelection: () => ({ revision: 1, model: { modelRef: 'unchanged-private-model' } }),
+    privateProbe: async () => { change(f.agent); return { ok: true }; } });
+  const result = await f.run('probe');
+  assert.equal(result.state, 'stale');
+  assert.equal(result.ok, undefined);
+  assert.equal((await f.run('status')).state, 'stale');
+  assert.equal(f.submitted, 0);
+});
+
 test('a duplicate SDK probe after completion reuses this user turn receipt; the next user turn can test again', async () => {
   const f = fixture({ agent: { installed: true, setupState: 'ready' }, job: { action: 'probe', state: 'done', ok: true } });
   const probe = id => f.service.run({ ...target, action: 'probe' }, undefined, undefined, id);

@@ -238,8 +238,10 @@ function create({ identity, current, request = deviceAuth.fetchWithDeviceAuthRet
         try {
           const result = await privateProbe({ runner: require('../runner-runtime'), agentId: agentKey, model: local.model, assertCurrent });
           assertCurrent();
-          return record.result = { state: 'done', ok: result.ok === true, operation: 'probe', probeKind: 'agent-execution',
+          record.result = { state: 'done', ok: result.ok === true, operation: 'probe', probeKind: 'agent-execution',
             message: result.ok === true ? '本机私有模型与底座实测通过。' : '本机私有模型与底座实测失败。' };
+          // Reuse the terminal-status inventory check before exposing this receipt.
+          return await run({ action: 'status', runnerId, agentKey }, signal, checkSession, turnId);
         } catch (error) {
           if (record.stale) return record.result = staleProbe();
           record.result = problem('interrupted', '本地测试已中断，请重新检查。');

@@ -265,11 +265,12 @@ async function _agLoad(force, target) {
       target.mode === 'account' ? '[data-alogin], [data-account-setup]' : '[data-cli-config]';
     (drawer?.querySelector(selector) || drawer?.querySelector('[data-cli-config]') || drawer?.querySelector('.ag-drawer-x'))?.focus();
   }
+  return Boolean(r);
 }
 
 function _agProbeContext(a) {
   return JSON.stringify([a.key, a.version || '', a.bin || '', a.model || '', a.modelProviderId || '', a.modelEffective || '',
-    a.modelGone === true, a.configRevision || '', a.runtimeRevision || '']);
+    a.modelGone === true, a.configRevision || '', a.runtimeRevision || '', a.dependencyEnvironment?.installedVersion || '']);
 }
 
 /* Resolve server-provided localized descriptors while preserving diagnostic params.
@@ -1040,9 +1041,10 @@ async function _agRun(ak, action) {
       const context = _agProbeContext(r.probeAgent);
       const changed = context !== job.context;
       job.context = context;
-      if (changed) {
-        await _agLoad(true);
+      if (changed || r.localOnly && r.probeKind === 'agent-execution') {
+        const refreshed = await _agLoad(true);
         if (scope !== _agScopeEpoch || ownerScope !== _agOwnerScope() || _agJobs[ak] !== job) return;
+        if (!refreshed) job.context = '';
       }
     } else if (action === 'probe' && (r?.localOnly || r?.fellBackFrom)) {
       // Do not attribute a changed or unverified selection to the displayed model.
