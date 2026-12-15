@@ -14,3 +14,9 @@ test('skip body normalization for recent items', () => {
   const body = { toString() { throw Error('body read'); } };
   assert.equal(core.rank([{ title: 'A', text: body }], ' ')[0].score, 0);
 });
+
+test('defer body matching until a title misses a term', () => {
+  const text = { toString() { throw Error('body read'); } };
+  assert.equal(core.match({ title: 'Alpha Beta', text }, 'beta alpha'), 60);
+  assert.equal(core.match({ title: 'Alpha', source: 'Beta' }, 'alpha beta'), 81);
+});

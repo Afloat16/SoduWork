@@ -12,8 +12,12 @@
   function score(row, words) {
     if (!words.length) return 0;
     const title = String(row.title || '').toLocaleLowerCase();
-    const haystack = [row.title, row.text, row.source].join(' ').toLocaleLowerCase();
-    if (!words.every(word => haystack.includes(word))) return row.serverMatched ? 1 : -1;
+    let body;
+    for (const word of words) {
+      if (title.includes(word)) continue;
+      body ??= [row.text, row.source].join(' ').toLocaleLowerCase();
+      if (!body.includes(word)) return row.serverMatched ? 1 : -1;
+    }
     return words.reduce((n, word) => n + (title === word ? 80 : title.startsWith(word) ? 40 : title.includes(word) ? 20 : 1), 0);
   }
   function snippet(text, query, limit = 150) {
