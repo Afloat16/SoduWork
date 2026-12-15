@@ -2,17 +2,18 @@
 from __future__ import annotations
 
 import asyncio
-from concurrent.futures import Future, ThreadPoolExecutor
-from copy import deepcopy
 import json
 import logging
 import os
 import sys
 import threading
 import time
+from collections.abc import Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
+from copy import deepcopy
 
-from .local_base import _data_root
 from . import skill_policy
+from .local_base import _data_root
 
 log = logging.getLogger("uvicorn.error")
 
@@ -104,10 +105,9 @@ def _parse_front(path: str, fallback_name: str = "") -> dict | None:
     return meta
 
 
-def _walk(root: str) -> list[dict]:
-    found: list[dict] = []
+def _walk(root: str) -> Iterator[dict]:
     if not os.path.isdir(root):
-        return found
+        return
     base_depth = root.rstrip("\\/").count(os.sep)
     for cur, dirs, files in os.walk(root):
         if cur.count(os.sep) - base_depth >= _MAX_SCAN_DEPTH:
@@ -117,10 +117,8 @@ def _walk(root: str) -> list[dict]:
         if "SKILL.md" in files:
             meta = _parse_front(os.path.join(cur, "SKILL.md"), os.path.basename(cur))
             if meta:
-                found.append({**meta, "path": cur, "root": root,
-                              "dir": os.path.basename(cur)})
+                yield {**meta, "path": cur, "root": root, "dir": os.path.basename(cur)}
             dirs[:] = []                   # Stop descending once a skill directory is found.
-    return found
 
 
 def scan_root(root: str) -> list[dict]:
@@ -142,12 +140,27 @@ def scan(extra_roots: list[str] | None = None, owner_client_id: str = "") -> lis
             seen[item["name"]] = item
     except Exception as exc:  # noqa: BLE001 - one bad index must not break built-ins
         log.warning("导入技能索引读取失败：%s", type(exc).__name__)
-    for root in (default_roots() + list(extra_roots or [])):
-        for s in _walk(root):
-            if s["name"] not in seen:
-                seen[s["name"]] = s
-            if len(seen) >= _MAX_SKILLS:
+    # Only bundled baseline skills may exceed the ordinary discovery budget.
+    # Keep imported rows authoritative, including their scope and owner.
+    bundled = bundled_root()
+    ordinary: dict[str, dict] = {}
+    for root in default_roots() + list(extra_roots or []):
+        is_bundle = root == bundled
+        if len(seen) + len(ordinary) >= _MAX_SKILLS and not is_bundle:
+            break
+        for row in _walk(root):
+            name = row["name"]
+            if is_bundle and name in BASELINE_SKILLS:
+                seen.setdefault(name, row)
+            elif name not in seen and len(seen) + len(ordinary) < _MAX_SKILLS:
+                ordinary.setdefault(name, row)
+            if len(seen) + len(ordinary) >= _MAX_SKILLS and (
+                    not is_bundle or BASELINE_SKILLS.issubset(seen)):
                 break
+    for name, row in ordinary.items():
+        if len(seen) >= _MAX_SKILLS:
+            break
+        seen.setdefault(name, row)
     return sorted(seen.values(), key=lambda x: x["name"])
 
 
