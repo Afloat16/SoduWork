@@ -41,3 +41,12 @@ test('retain partial status when a cached truncated preview matches', async () =
   assert.equal((await local.load('hit')).partial, true);
   assert.equal((await local.load('hit')).partial, true);
 });
+
+test('apply the same preview window to cold and cached matches', async () => {
+  const local = source([note], async () => ({ content: 'a'.repeat(512 * 1024) + 'target' }));
+  for (let i = 0; i < 2; i++) {
+    const result = await local.load('target');
+    assert.equal(result.partial, true);
+    assert.equal(core.rank(result.rows, 'target').length, 0);
+  }
+});
