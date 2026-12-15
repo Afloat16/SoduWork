@@ -35,3 +35,9 @@ test('count eligible text previews against the library read budget', async () =>
   assert.equal(core.rank(result.rows, 'target')[0].id, 'n');
   assert.equal(result.partial, false);
 });
+
+test('retain partial status when a cached truncated preview matches', async () => {
+  const local = source([note], async () => ({ content: 'hit', preview: { truncated: true } }));
+  assert.equal((await local.load('hit')).partial, true);
+  assert.equal((await local.load('hit')).partial, true);
+});

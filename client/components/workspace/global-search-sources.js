@@ -41,8 +41,9 @@
     if (!current()) return { rows: [] };
     const items = [...new Map([...initial, ...matched].filter(item => !item.isDeleted && !item.deletedAt).map(item => [item.id, item])).values()];
     const rows = libraryRows(cache, storage, query, items);
+    const truncated = query && items.some(item => cache.peek(contentKey(storage, item))?.preview?.truncated);
     progress({ rows });
-    let partial = storage !== 'local' && (initial.length >= 500 || matched.length >= 500), cursor = 0;
+    let partial = !!truncated || (storage !== 'local' && (initial.length >= 500 || matched.length >= 500)), cursor = 0;
     let reads = 0;
     if (query) await Promise.all([0, 1, 2].map(async () => {
       while (cursor < items.length) {
