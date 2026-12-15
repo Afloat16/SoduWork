@@ -9,6 +9,7 @@ function create() {
   const files = new Map();
   return async function page(file, options, guard = () => {}) {
     const stat = await fs.promises.stat(file);
+    guard();
     const version = [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':');
     let cached = files.get(file);
     if (!cached || cached.version !== version) {
@@ -94,6 +95,7 @@ function create() {
     if ([current.dev, current.ino, current.size, current.mtimeMs, current.ctimeMs].join(':') !== version) {
       files.delete(file); throw Error('会话正在更新，请稍后重新读取');
     }
+    guard();
     return { items, nextOffset: more ? offset + items.length : null };
   };
 }

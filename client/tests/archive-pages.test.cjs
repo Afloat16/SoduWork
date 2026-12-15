@@ -44,3 +44,14 @@ test('checkpoint skipped messages during direct page jumps', async t => {
   assert.equal((await read({ offset: 260, limit: 1 })).items[0].text, '260');
   assert.ok(starts[0] > 0);
 });
+
+test('check cancellation across archive metadata reads', async t => {
+  const read = fixture(t, [row('text')]);
+  let calls = 0;
+  const stat = fs.promises.stat;
+  t.mock.method(fs.promises, 'stat', async file => { calls++; return stat(file); });
+  await assert.rejects(read({}, () => { if (calls === 2) throw Error('cancelled'); }), /cancelled/);
+  calls = 0;
+  await assert.rejects(read({}, () => { throw Error('stopped'); }), /stopped/);
+  assert.equal(calls, 1);
+});
