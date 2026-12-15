@@ -83,6 +83,12 @@ class Column:
             raise InputError(f"{self.name} 必须是有效的 YYYY-MM-DD 日期")
         if self.kind == "boolean" and type(value) is bool:
             return value
+        if self.kind in {"float", "double"}:
+            limit = 3.4028234663852886e38 if self.kind == "float" else 1.7976931348623157e308
+            lower = 0 if self.unsigned else -limit
+            if type(value) in (int, float) and lower <= value <= limit:
+                return value
+            raise InputError(f"{self.name} 必须是 {lower} 到 {limit} 之间的数字")
         if self.kind == "real" and type(value) in (int, float) and abs(value) <= 1.7976931348623157e308 and math.isfinite(value):
             return value
         raise InputError(f"{self.name} 的值或字段类型 {self.kind} 不支持新增")

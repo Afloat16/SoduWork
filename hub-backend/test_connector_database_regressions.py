@@ -173,6 +173,42 @@ class DatabaseRegressions(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "精度"):
             insert_parameters(whole, {"value": "1234.0001"})
 
+    def test_mysql_floating_columns_enforce_range_and_rollback(self):
+        for kind, limit, overflow in (("float", 3.4028234663852886e38, 1e100),
+                                      ("double", 1.7976931348623157e308, 10 ** 309)):
+            for suffix in ("", " unsigned"):
+                cases = [(0, True), (1.25, True), (limit, True), (-limit, not suffix),
+                         (-1.5, not suffix), (overflow, False), (-overflow, False),
+                         (True, False), ("1.25", False), (float("nan"), False),
+                         (float("inf"), False), (float("-inf"), False)]
+                for value, valid in cases:
+                    with self.subTest(column=kind + suffix, value=value):
+                        self._check_mysql_float_insert(kind, suffix, value, valid, 0)
+                self._check_mysql_float_insert(kind, suffix, 1.25, True, 1)
+
+    def _check_mysql_float_insert(self, kind, suffix, value, valid, warnings):
+        from app.services.connector_mysql_insert import insert_row
+
+        connection = MagicMock()
+        cursor = connection.cursor.return_value.__enter__.return_value
+        cursor.fetchall.return_value = [("reading", kind, "NO", kind + suffix, None, 12, None, None, "")]
+        cursor.fetchone.side_effect = [("InnoDB",), (warnings,)]
+        cursor.rowcount, cursor.lastrowid = 1, 0
+        args = {"table": "measurements", "values": {"reading": value}}
+        with patch.object(db, "connect", return_value=connection):
+            if valid and not warnings:
+                insert_row({}, args, 3)
+                connection.commit.assert_called_once()
+            else:
+                with self.assertRaises(extra.InputError):
+                    insert_row({}, args, 3)
+                connection.commit.assert_not_called()
+                connection.rollback.assert_called_once()
+        inserts = [call.args for call in cursor.execute.call_args_list if call.args[0].startswith("INSERT")]
+        expected = [("INSERT INTO `measurements` (`reading`) VALUES (%s)", (value,))] if valid else []
+        self.assertEqual(inserts, expected)
+        connection.close.assert_called_once()
+
     def test_insert_shape_follows_metadata_and_preserves_server_defaults(self):
         from app.services.connector_mysql_insert import insert_parameters
         columns = [
