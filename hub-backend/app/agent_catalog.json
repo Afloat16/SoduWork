@@ -967,7 +967,7 @@
         "config_how": "在执行机上运行 openclaw onboard，配置模型以及 Gateway 的连接和认证，启动 Gateway 后再测试。",
         "config_path": "",
         "probe": "acp",
-        "nodeVersion": "24.18.0"
+        "nodeVersion": "24.24.0"
       },
       "cliModelConfig": true
     },

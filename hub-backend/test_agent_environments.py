@@ -67,6 +67,43 @@ class AgentEnvironmentTests(unittest.TestCase):
         self.assertFalse(Path(first).exists())
         self.assertEqual(Path(second).read_text(), "copilot")
 
+    def test_openclaw_upgrade_reports_the_active_node_even_when_cli_versions_match(self):
+        key = "openclaw"
+        spec = AGENTS[key]["install"]
+        with patch.dict(spec, nodeVersion="24.18.0"), environments.staging_npm(key) as publish:
+            original = environments.prefix(key) / "openclaw"
+            original.touch()
+            publish()
+
+        def inspect(command):
+            with (patch.object(agent_setup, "_bin_of", return_value=str(command)),
+                  patch.object(agent_setup, "_pkg_version", return_value=spec["version"])):
+                return agent_setup.detect(key, probes={})
+
+        row = inspect(original)
+        self.assertEqual(row["version"], row["catalogVersion"])
+        self.assertTrue(row["canUpdate"])
+        target = row["dependencyEnvironment"]["version"]
+        self.assertEqual(row["dependencyEnvironment"]["installedVersion"], "24.18.0")
+        self.assertGreaterEqual(agent_npm_runtime.version_tuple(target), (24, 22, 1))
+        self.assertEqual(environments.version_for(key, installed=True), "24.18.0")
+        self.assertNotIn("installedVersion", inspect(self.root / "external")["dependencyEnvironment"])
+
+        with environments.staging_npm(key) as publish:
+            replacement = environments.prefix(key) / "openclaw"
+            replacement.touch()
+            publish()
+        self.assertEqual(inspect(replacement)["dependencyEnvironment"]["installedVersion"], target)
+        self.assertEqual(environments.version_for(key, installed=True), target)
+
+    def test_unreadable_install_paths_do_not_interrupt_interpreter_discovery(self):
+        command = self.root / ("env-" + "a" * 32) / "bin" / "tool"
+        for key in ("hermes", "openclaw"):
+            with self.subTest(key=key), patch.object(environments, "agent_root", side_effect=RuntimeError("loop")):
+                info = environments.description(key, executable=str(command))
+                self.assertNotIn("installedVersion", info)
+                self.assertEqual(info["version"], environments.recipe(key)[1])
+
     def test_failed_update_leaves_the_original_generation_selected(self):
         key = "codebuddy"
         with environments.staging_npm(key) as publish:

@@ -169,6 +169,11 @@ if (typeof electron === 'string') {
         BrowserWindow: FixtureWindow, _appIcon: () => undefined, __dirname: client, path,
         attachWorkWindowRecovery() {}, revealWorkWindow() {}, setTimeout, clearTimeout };
       vm.runInNewContext(main.slice(start, end), route);
+      // Existing windows queue navigation until the renderer reports readiness.
+      // Load the production listener with the real BrowserWindow.fromWebContents.
+      const readyListener = main.match(/^ipcMain\.on\('desk-content-ready',[\s\S]*?^\}\);/m);
+      if (!readyListener) throw Error('Missing desk-content-ready listener in main.js');
+      vm.runInNewContext(readyListener[0], { ipcMain, BrowserWindow });
       ipcMain.on('open-desk-window', (event, payload) => route.openDeskWindow(payload, BrowserWindow.fromWebContents(event.sender)));
       ipcMain.on('close-desk-window', event => BrowserWindow.fromWebContents(event.sender)?.close());
       session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] }, (_request, reply) => reply({ cancel: true }));

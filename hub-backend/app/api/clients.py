@@ -68,6 +68,8 @@ async def enroll(
         c.platform = body.platform
     if body.version is not None:
         c.app_version = body.version
+    if body.inventoryKey:
+        c.inventory_key = body.inventoryKey
     if body.workRoot:
         c.work_root = str(body.workRoot).strip()[:400]
     c.last_seen_at = datetime.now(timezone.utc)
@@ -140,6 +142,8 @@ async def register(
         c.platform = body.platform
     if body.version is not None:
         c.app_version = body.version
+    if body.inventoryKey:
+        c.inventory_key = body.inventoryKey
     # Update the workspace only when the client supplies a nonempty value.
     # Partial registration requests must not erase a directory needed for automatic dispatch.
     if body.workRoot:

@@ -3,11 +3,35 @@ import json
 import unittest
 
 from starlette.responses import JSONResponse
-from app.services.usage_values import normalize_usage
+from app.services.usage_values import MAX_REPORTED_COUNTER, normalize_usage, validate_reported_usage
 from app.services.runner_event_outbox import snapshot_bytes
 
 
 class UsageFiniteDiagnosticsTests(unittest.TestCase):
+    def test_detail_counters_respect_flat_zero_and_explicit_cache_mode(self):
+        details = {"input_tokens_details": {"cached_tokens": 4}, "output_tokens_details": {"reasoning_tokens": 3}}
+        flat = normalize_usage({**details, "input": 12, "output": 5, "cacheRead": 0, "reasoning": 0})
+        self.assertEqual((flat["cache_read_tokens"], flat["reasoning_tokens"], flat["total_tokens"]), (0, 0, 17))
+        separate = normalize_usage({**details, "input": 8, "output": 5, "inputIncludesCache": False})
+        self.assertEqual((separate["cache_read_tokens"], separate["reasoning_tokens"], separate["total_tokens"]),
+                         (4, 3, 17))
+
+    def test_invalid_nested_metrics_do_not_replace_valid_token_counts(self):
+        for invalid in (True, -1, float("inf"), "bad"):
+            with self.subTest(invalid=invalid):
+                usage = normalize_usage({"input_tokens": 10, "output_tokens": 2,
+                                         "input_tokens_details": {"cached_tokens": invalid},
+                                         "output_tokens_details": {"reasoning_tokens": invalid}})
+                self.assertEqual((usage["cache_read_tokens"], usage["reasoning_tokens"], usage["total_tokens"]),
+                                 (0, 0, 12))
+
+    def test_reported_limits_cover_nested_usage_and_explicit_total(self):
+        excess = MAX_REPORTED_COUNTER + 1
+        for raw in ({"totalTokens": excess}, {"prompt_tokens_details": {"cached_tokens": excess}},
+                    {"completion_tokens_details": {"reasoning_tokens": excess}}):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                validate_reported_usage(raw)
+
     def test_invalid_diagnostics_cannot_break_api_or_durable_event_json(self):
         for invalid in (float('nan'), float('inf'), float('-inf')):
             with self.subTest(invalid=repr(invalid)):

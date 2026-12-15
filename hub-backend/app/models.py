@@ -92,6 +92,8 @@ class Client(Base):
     user_ref: Mapped[str | None] = mapped_column(String(64), default=None)
     platform: Mapped[str | None] = mapped_column(String(32), default=None)
     app_version: Mapped[str | None] = mapped_column(String(32), default=None)
+    # Optional desktop inventory label, independent of authorization and task ownership.
+    inventory_key: Mapped[str | None] = mapped_column(String(64), default=None)
     # Persisted x64/arm64 device architecture used to select compatible releases.
     arch: Mapped[str | None] = mapped_column(String(16), default=None, index=True)
     config: Mapped[dict] = mapped_column(JSON, default=dict)  # Per-device configuration such as mode, theme, and character.

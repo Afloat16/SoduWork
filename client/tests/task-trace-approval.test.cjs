@@ -138,41 +138,6 @@ test('automatic review checks frozen criteria and version before opening or dism
   }
 });
 
-test('successful acceptance navigation reports the exact draft choices to its source receipt', async () => {
-  const f = fixture({action: 'review'}), opened = [];
-  f.window.openTaskConversation = async () => true;
-  await f.api.openAcceptance({id:'task-1'}, { approvalId:'gate-1', acceptanceMode:'auto',
-    acceptanceInstruction:'  Check totals  ', acceptanceAttachmentIds:['a','a','b'],
-    onOpened: (...args) => opened.push(args) });
-  assert.equal(opened.length, 1);
-  assert.equal(opened[0][0], 'gate-1');
-  assert.equal(opened[0][1], 'auto');
-  assert.equal(opened[0][2].acceptanceInstruction, 'Check totals');
-  assert.deepEqual(Array.from(opened[0][2].acceptanceAttachmentIds), ['a','b']);
-});
-
-test('handoff retry cannot reuse old choices for a different or unavailable Hub artifact version', async () => {
-  for (const mode of ['manual', 'auto']) for (const artifactVersionId of ['replacement', undefined]) {
-    const f = fixture({action:'review'});
-    let opens = 0;
-    f.window.SoduWorkAPI.getAcceptanceContext = async () => ({ artifactVersionId, criteria:[{id:'c1'}] });
-    f.window.openTaskConversation = async () => { opens++; return true; };
-    await assert.rejects(f.api.openAcceptance({id:'task-1'}, { approvalId:'direct:task-1', acceptanceMode:mode,
-      expectedArtifactVersionId:'original', acceptanceInstruction:'Old review choices' }), /交付版本已变化/);
-    assert.equal(opens, 0);
-  }
-});
-
-test('a different expected artifact cannot reuse a recent acceptance-open promise', async () => {
-  const f = fixture({action:'review'});
-  let opens = 0;
-  f.window.openTaskConversation = async () => { opens++; return true; };
-  const opts = { approvalId:'gate-1', acceptanceMode:'auto', expectedArtifactVersionId:'fixed-v1' };
-  assert.equal(await f.api.openAcceptance({id:'task-1'}, opts), true);
-  await assert.rejects(f.api.openAcceptance({id:'task-1'}, { ...opts, expectedArtifactVersionId:'fixed-v2' }), /交付版本已变化/);
-  assert.equal(opens, 1);
-});
-
 test('automatic preflight uses frozen approval criteria and allows retry after criteria are supplied', async () => {
   const f = fixture({action:'review'}), calls = [];
   let context = {artifactVersionId:'fixed-v1', criteria:[]};
@@ -185,6 +150,32 @@ test('automatic preflight uses frozen approval criteria and allows retry after c
   assert.equal(await f.api.openAcceptance({id:'task-1'}, {acceptanceMode:'auto'}), true);
   assert.equal(calls.length, 1);
   assert.equal(calls[0][2].acceptanceMode, 'auto');
+});
+
+test('automatic-review handoffs use the confirmed target and canonical direct approval identity after navigation resets the source', async () => {
+  for (const approvalId of ['gate-1', 'direct:task-1', '']) {
+    const f = fixture({action:'review'}), recorded = [];
+    f.window.ChatAcceptanceResults = {rememberHandoff:receipt=>recorded.push(receipt)};
+    f.window.NativeChat = {sessionInfo:()=>({sessionId:'original',acceptanceSession:true,
+      acceptanceTaskId:'task-1',acceptanceApprovalId:approvalId.startsWith('direct:') ? '' : approvalId})};
+    f.window.openTaskConversation = async () => true;
+    assert.equal(await f.api.openAcceptance({id:'task-1'}, {acceptanceMode:'auto',approvalId}), true);
+    assert.equal(recorded.length,1);
+    assert.equal(recorded[0].sessionId,'original');
+    assert.equal(recorded[0].approvalId,approvalId || 'direct:task-1');
+    assert.equal(recorded[0].artifactVersionId,'fixed-v1');
+  }
+  for (const session of [
+    {sessionId:'other',acceptanceTaskId:'different-task',acceptanceApprovalId:'gate-1'},
+    {sessionId:'other',acceptanceTaskId:'task-1',acceptanceApprovalId:'different-review'},
+    {sessionId:'original',acceptanceTaskId:'task-1',acceptanceApprovalId:'gate-1',acceptanceSession:false},
+  ]) {
+    const f = fixture({action:'review'});
+    f.window.NativeChat = {sessionInfo:()=>({acceptanceSession:true,...session})};
+    f.window.ChatAcceptanceResults = {rememberHandoff:()=>assert.fail('unconfirmed target must not retire an entry')};
+    f.window.openTaskConversation = async () => true;
+    assert.equal(await f.api.openAcceptance({id:'task-1'}, {acceptanceMode:'auto',approvalId:'gate-1'}), true);
+  }
 });
 
 function acceptanceCardFixture() {
@@ -914,4 +905,25 @@ test('a satisfied gate in authoritative detail removes the stale blocked notice'
   f.api.bind(f.root, f.state); await settle();
   assert.equal(removed, true);
   assert.equal(f.approve.disabled, false);
+});
+
+test('retry rechecks the frozen version and records choices on the confirmed target after navigation', async () => {
+  const f = fixture({action: 'review'}), recorded = [];
+  let navigations = 0;
+  f.window.ChatAcceptanceResults = {rememberHandoff: receipt => recorded.push(receipt)};
+  f.window.openTaskConversation = async () => {
+    navigations++;
+    f.window.NativeChat = {sessionInfo: () => ({sessionId: 'target', acceptanceSession: true,
+      acceptanceTaskId: 'task-1', acceptanceApprovalId: 'gate-1'})};
+    return true;
+  };
+  const opts = {approvalId: 'gate-1', acceptanceMode: 'auto', acceptanceInstruction: 'Check totals',
+    acceptanceAttachmentIds: ['file'], expectedArtifactVersionId: 'fixed-v1'};
+  await f.api.openAcceptance({id: 'task-1'}, opts);
+  assert.equal(recorded[0].sessionId, 'target');
+  assert.equal(recorded[0].acceptanceInstruction, 'Check totals');
+  assert.deepEqual(Array.from(recorded[0].acceptanceAttachmentIds), ['file']);
+  await assert.rejects(f.api.openAcceptance({id: 'task-1'},
+    {...opts, expectedArtifactVersionId: 'older'}), /交付版本已变化/);
+  assert.equal(navigations, 1);
 });

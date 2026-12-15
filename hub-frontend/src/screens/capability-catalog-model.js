@@ -1,9 +1,12 @@
-import '../../../client/core/locales/builtin-skills.js'
+import * as builtinSkills from '../../../client/core/locales/builtin-skills.js'
+
+// Use the bundled export when present and the script registry during development.
+const skillMessages = builtinSkills.default ?? globalThis.SoduWorkLocaleMessages
 
 export function localizedSkillDescription(item, locale) {
   const builtin = item.sourceKey ? item.sourceKey === 'builtin' : item.builtIn === true
   if (!builtin || item.scope === 'personal') return ''
-  return globalThis.SoduWorkLocaleMessages?.[locale]?.['builtin.skill.' + item.name + '.description'] || ''
+  return skillMessages?.[locale]?.['builtin.skill.' + item.name + '.description'] || ''
 }
 
 // Derive presentation state from the catalog without changing the saved policy.

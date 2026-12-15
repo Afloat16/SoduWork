@@ -31,6 +31,20 @@ def fixture_entry():
 
 
 class CatalogTest(unittest.TestCase):
+    def test_native_release_paths_reject_reserved_windows_components_on_every_host(self):
+        from app import agent_catalog
+
+        row = fixture_entry()
+        asset = {'format': 'zip', 'entry': 'bin/console.exe',
+                 'url': 'https://example.test/agent.zip', 'sha256': 'a' * 64}
+        row['install']['nativeRelease'] = {'version': '1.0', 'platforms': {'windows-x64': asset}}
+        data = {'schemaVersion': 1, 'agents': [row]}
+        self.assertIn(row['id'], agent_catalog.validate_catalog(data))
+        for entry in ('bin/con.exe', 'AUX/agent', 'bin/Lpt1.txt', 'bin/../agent', 'bin/agent.'):
+            with self.subTest(entry=entry), self.assertRaisesRegex(ValueError, 'Invalid ACP package component'):
+                asset['entry'] = entry
+                agent_catalog.validate_catalog(data)
+
     def test_qoder_editions_expose_their_account_scoped_byok_wizard(self):
         from app import agent_catalog
 

@@ -656,7 +656,11 @@ async function show(event, raw) {
     let started;
     try { started = await prepare(); }
     catch (error) {
-      if (error?.code !== 'ARTIFACT_SOURCE_CHANGED') throw error;
+      // Turn finalization can replace the archive while a live preview opens.
+      // Only retry a pinned version, never resolve a mutable path or a past view.
+      const archiveChanged = error?.code === 'ARTIFACT_VERSION_CHANGED' &&
+        source && !source.historyPreview && !source.localReplica && /^version:[a-f0-9]{64}$/.test(artifactId);
+      if (!archiveChanged && error?.code !== 'ARTIFACT_SOURCE_CHANGED') throw error;
       if (!liveContents(owner, item) || owner.pendingShows.get(id) !== opening ||
           order !== owner.showOrder || sessions.get(ref) !== source) return closedResult();
       // The output index can be replaced while a reopened artifact is loading.

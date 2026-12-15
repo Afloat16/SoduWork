@@ -27,6 +27,7 @@
   background:color-mix(in srgb,var(--surface-2) 40%,var(--surface))}
 .en-filters .searchbox{width:min(340px,40vw);height:34px;background:var(--surface)}
 .en-filters .searchbox .clr{border:0;background:none;color:var(--ink-4);cursor:pointer}
+.en-history-note{margin:0;padding:10px 16px;color:var(--ink-3);border-bottom:1px solid var(--line)}
 .en-filter-tabs{display:flex;align-items:center;gap:4px;min-width:0;overflow-x:auto}
 .en-filter-tabs button{display:inline-flex;align-items:center;gap:6px;height:31px;padding:0 10px;border:1px solid transparent;
   border-radius:8px;background:transparent;color:var(--ink-3);font:inherit;font-size:max(var(--font-min-readable, 14.5px), 12px);white-space:nowrap;cursor:pointer}

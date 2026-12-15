@@ -216,6 +216,62 @@ if (typeof electron === 'string') {
       assert.equal(await js('nchatList.querySelectorAll("[data-install-plugin-draft]").length'), 1);
     }
     report.cases.push('Plugin, skill and quick-app authoring retain one install card and usable reply links live and on history reload');
+    await js(`renderer.reset();nchatList.innerHTML='';ctx._ref='nested-app';
+      ctx._snap={status:'idle',execution:{},tools:[],messages:[{...user('Build calendar'),sentAt:100},
+        {...answer('Calendar generated'),completedAt:200}]};
+      const members=['index.html','app.js','app.css','data/schedule.js','icon.svg','theme.css','utils.js','model.js']
+        .map(name=>'calendar/ui/'+name);
+      const manifest={...file('draft','calendar/soduwork-plugin-draft.json',90),kind:'file',primary:false,
+        pluginDraft:true,pluginIdentity:'key:calendar',pluginName:'Calendar',pluginRevision:'checked',
+        pluginDeliveryPaths:members,pluginValidation:{state:'ready'}};
+      const page={...file('page',members[0],95),pluginRelativePath:'ui/index.html',changedInTurn:false};
+      ctx._outs=[];render();
+      window.packageCounts=()=>[nchatList.querySelectorAll('.nplugin-draft').length,
+        nchatList.querySelectorAll('[data-install-plugin-draft="draft"]').length,count()];void 0;`);
+    await js(`(async()=>{
+      const event={kind:'plugin-validation',snapshot:ctx._snap};
+      if (ChatOutputLinks.shouldRefresh(event,ctx._snap)) {
+        ctx._outs=await ChatOutputLinks.load({outputs:async()=>({ok:true,artifacts:[manifest,page]})},ctx._ref,[],ctx._outs);
+        render();
+      }
+    })()`);
+    assert.deepEqual(await js('packageCounts()'), [1, 1, 0]);
+    for (const start of [300, 500]) {
+      await js(`ctx._snap.messages.push({...user('Check again'),sentAt:${start}},
+        {...answer('Use calendar/soduwork-plugin-draft.json'),completedAt:${start + 100}});render();`);
+      assert.deepEqual(await js('packageCounts()'), [1, 1, 0]);
+    }
+    await js(`window.savedCalendar=ctx._snap;ctx._ref='other';ctx._outs=[];
+      ctx._snap={status:'idle',messages:[user('Other'),answer('Other reply')]};renderer.reset();render();`);
+    assert.deepEqual(await js('packageCounts()'), [0, 0, 0]);
+    await js(`renderer.reset();ctx._ref='calendar-history';ctx._snap={...savedCalendar,localReplica:true};
+      const backup=file=>({...file,versionId:file.artifactId,originalArtifactId:file.artifactId,artifactId:'version:'+file.artifactId,
+        turnId:'pi-archive:'+file.artifactId,pluginDraft:false,pluginIdentity:undefined,matePlugin:file.pluginDraft});
+      const savedApi=ctx._api;
+      ctx._api=()=>({inspectDelivery:async()=>({ok:true,manifest:{title:'Calendar',
+        files:members.map(relative=>({relative,name:relative.split('/').pop(),size:100}))}})});
+      ctx._outs=[page,backup(page)];render();`);
+    await js('new Promise(resolve=>setTimeout(resolve,0))');
+    assert.equal(await js('nchatList.querySelector("[data-delivery-title]")?.textContent'), 'Calendar.zip');
+    assert.match(await js('nchatList.querySelector("[data-delivery-files-count]")?.textContent'), /^8\s/);
+    await js(`ctx._outs=[manifest,page,backup(page),backup(manifest)];render();ctx._api=savedApi;void 0;`);
+    assert.deepEqual(await js('packageCounts()'), [1, 1, 0]);
+    assert.deepEqual(await js('render();packageCounts()'), [1, 1, 0]);
+    report.cases.push('A nested app keeps one install action through two checks and a history switch without a duplicate package');
+    await js(`renderer.reset();nchatList.innerHTML='';ctx._ref='delayed-calendar';
+      ctx._snap={...savedCalendar,messages:savedCalendar.messages.slice(0,2)};
+      ctx._outs=[{...page,changedInTurn:true,pluginRelativePath:undefined}];render();`);
+    assert.deepEqual(await js('packageCounts()'), [0, 0, 1]);
+    await js(`ctx._snap=savedCalendar;ctx._outs=[manifest,page];render();`);
+    assert.deepEqual(await js('packageCounts()'), [1, 1, 0]);
+    report.cases.push('A delayed install card replaces the same page carried from the generation turn');
+    await js(`renderer.reset();nchatList.innerHTML='';ctx._ref='previous-calendar';
+      ctx._snap={...savedCalendar,messages:savedCalendar.messages.slice(0,2)};
+      ctx._outs=[{...page,at:80,changedInTurn:true,pluginRelativePath:undefined}];render();`);
+    assert.deepEqual(await js('packageCounts()'), [0, 0, 1]);
+    await js(`ctx._snap=savedCalendar;ctx._outs=[manifest,page];render();`);
+    assert.deepEqual(await js('packageCounts()'), [1, 1, 1]);
+    report.cases.push('A delayed install card retains an earlier independent page revision');
     await js(`renderer.reset();nchatList.innerHTML='';ctx._ref='clipped-authoring';
       ctx._snap={status:'idle',localReplica:true,execution:{},tools:[],history:{truncated:true,messageStart:80,
         messageEnd:81,totalMessages:81,messageIndices:[80],leadingUserSentAt:100,leadingUserSubmissionId:'create'},

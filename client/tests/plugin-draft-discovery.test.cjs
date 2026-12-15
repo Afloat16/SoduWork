@@ -54,6 +54,83 @@ test('draft candidates preserve the output inventory millisecond boundary', asyn
   }
 });
 
+test('a validated nested app survives a slow filesystem clock and two read-only follow-ups in its own session', async t => {
+  const { cwd, app } = fixture(t), since = Date.now() - 3000;
+  const journal = require('../main/conversation/file-change-journal');
+  const history = require('../main/conversation/device-history-artifacts.cjs');
+  const session = handle(cwd, since);
+  session.snapshot = () => ({ status: 'idle', messages: [
+    { role: 'user', text: 'Create an app', submissionId: 'create', sentAt: since },
+    { role: 'assistant', text: 'Done', done: true, completedAt: since + 2000 },
+  ] });
+  const before = await journal.snapshot(cwd);
+  // Runner validates changes against the pre-dispatch inventory, independent of file times.
+  const generation = await gate.begin({ handle: session, app, outputSnapshot: () => outputs.scanAsync(cwd, 0, since) });
+  const folder = path.join(cwd, 'calendar'), oldTime = new Date(since - 1000);
+  fs.mkdirSync(path.join(folder, 'ui'), { recursive: true });
+  const draft = { ...body, template: 'app', ...JSON.parse(require('../main/plugin-builder-plugin.cjs').packagedUiExample),
+    resources: ['ui/app.js', 'ui/index.html'].map(path => ({ path, kind: 'ui' })) };
+  for (const [relative, content] of [[drafts.DRAFT_NAME, JSON.stringify(draft)],
+    ['ui/app.js', '// first'], ['ui/index.html', '<p>Calendar</p>']]) {
+    const file = path.join(folder, relative);
+    fs.writeFileSync(file, content);
+    fs.utimesSync(file, oldTime, oldTime);
+  }
+  const result = await generation.finish({ ok: true });
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(gate.records(session)[0]?.state, 'ready');
+  let changes = journal.compare(before, await journal.snapshot(cwd), { turnId: 'create' });
+  session.outputSnapshotAsync = async () => ({ ...await outputs.scanAsync(cwd, since, since, changes),
+    pluginValidation: gate.records(session), fileChanges: changes });
+  const cards = async view => runtime.decorate('check', await runtime.snapshotAsync(view))
+    .filter(file => file.pluginDraft && file.pluginInstallable);
+  const saved = await history.capture({ row: { cwd, id: session.sessionId, adapterId: 'pi' },
+    journal: changes, verifiedTurn: true, snapshot: session.snapshot() });
+  const counts = [(await cards(session)).length];
+  for (const turnId of ['check-1', 'check-2']) {
+    changes = { ...changes, turnId, files: [] };
+    counts.push((await cards(session)).length);
+  }
+  counts.push((await cards({ cwd, historyArtifacts: history.view(cwd, saved, () => {}) })).length);
+  assert.deepEqual(counts, [1, 1, 1, 1], 'creation, two self-checks and history must all offer installation');
+  const [card] = await cards(session);
+  assert.equal((await drafts.readSessionAsync(session, card.artifactId, app, undefined, card.pluginRevision)).ok, true);
+  assert.equal(publicDraft(session)?.artifactId, card.artifactId);
+  assert.deepEqual(await cards({ ...session }), [], 'a second handle cannot borrow the first session receipt');
+  const member = path.join(folder, 'ui/app.js');
+  fs.writeFileSync(member, '// other');
+  fs.utimesSync(member, oldTime, oldTime);
+  assert.deepEqual(await cards(session), [], 'a same-size resource replacement invalidates the checked revision');
+  fs.writeFileSync(member, '// first');
+  fs.utimesSync(member, oldTime, oldTime);
+  assert.equal((await cards(session)).length, 1, 'restoring the checked bytes recovers the original revision');
+  session.deliveryOwner = 'another-account';
+  assert.deepEqual(await cards(session), [], 'changing the owner invalidates the session receipt');
+});
+
+test('a verified turn journal can surface a backdated draft for its first static check', async t => {
+  const { cwd } = fixture(t), since = Date.now(), file = path.join(cwd, drafts.DRAFT_NAME);
+  const journal = require('../main/conversation/file-change-journal');
+  const before = await journal.snapshot(cwd), session = handle(cwd, since);
+  fs.writeFileSync(file, JSON.stringify(body));
+  const timestamp = new Date(since - 5000);
+  fs.utimesSync(file, timestamp, timestamp);
+  const changes = journal.compare(before, await journal.snapshot(cwd), { turnId: 'initial' });
+  const scan = await outputs.scanAsync(cwd, since, since, changes);
+  const resumed = { ...await outputs.scanAsync(cwd, 0, since, changes), pluginSince: since };
+  assert.equal((await candidates.collectAsync(cwd, resumed)).length, 1,
+    'a resumed Pi conversation keeps the verified write even when its general inventory has no time limit');
+  session.outputSnapshotAsync = async () => scan;
+  assert.equal(gate.records(session).length, 0);
+  const [card] = (await runtime.snapshotAsync(session)).items.filter(file => file.pluginDraft);
+  assert.equal(card?.pluginValidation.state, 'ready');
+  assert.equal(publicDraft(session)?.artifactId, card.artifactId, 'the verified package remains visible after the journal rotates');
+  fs.writeFileSync(file, JSON.stringify({ ...body, version: '2.0.0' }));
+  fs.utimesSync(file, timestamp, timestamp);
+  assert.equal((await runtime.snapshotAsync(session)).items.some(file => file.pluginDraft), false,
+    'stale proof cannot claim a different manifest with identical size and timestamp');
+});
+
 test('resource repairs refresh the public revision without changing draft identity or bypassing checksums', t => {
   const { cwd } = fixture(t), file = path.join(cwd, drafts.DRAFT_NAME);
   const expected = require('node:crypto').createHash('sha256').update('corrected resource').digest('hex');

@@ -185,7 +185,7 @@ def _sqlite(values, name, args, timeout):
         offset = args.get("offset", 0)
         if name == "list_tables":
             cursor = conn.execute("SELECT name FROM sqlite_schema WHERE type='table' "
-                "AND name NOT LIKE 'sqlite_%' AND upper(sql) NOT LIKE 'CREATE VIRTUAL%' ORDER BY name LIMIT ? OFFSET ?", (limit, offset))
+                "AND name NOT GLOB 'sqlite_*' AND upper(sql) NOT LIKE 'CREATE VIRTUAL%' ORDER BY name LIMIT ? OFFSET ?", (limit, offset))
         else:
             table = _identifier(args.get("table"))
             row = conn.execute("SELECT sql FROM sqlite_schema WHERE type='table' AND name=?", (table,)).fetchone()

@@ -79,9 +79,11 @@ app.whenReady().then(async () => {
     const repair = create();
     ChatOutputLinks.pluginDrafts(repair, [{ ...files[0], pluginRevision: 'original', pluginRevisionAt: 130 }], 'repair', snapshot);
     const failed = repair.querySelector('.nplugin-draft');
+    check(!failed.querySelector('[data-install-plugin-draft]'), 'an unchecked revision cannot be installed');
     failed.querySelector('.nplugin-draft-error').hidden = false;
     failed.querySelector('.nplugin-draft-error').textContent = 'Resource checksum mismatch';
-    const repairedFiles = [{ ...files[0], pluginRevision: 'resource-repaired', pluginRevisionAt: 230 }];
+    const repairedFiles = [{ ...files[0], pluginRevision: 'resource-repaired', pluginRevisionAt: 230,
+      pluginValidation: { state: 'ready' } }];
     ChatOutputLinks.pluginDrafts(repair, repairedFiles, 'repair', snapshot);
     const renewed = repair.querySelector('.nplugin-draft');
     check(renewed !== failed && renewed.dataset.pluginDraftOwner === '4', 'resource-only repair renews the card in its own turn');

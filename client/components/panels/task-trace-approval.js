@@ -92,14 +92,13 @@
     const id = String(task?.id || '');
     const mode = opts.acceptanceMode === 'auto' ? 'auto' : 'manual';
     const acceptanceInstruction = String(opts.acceptanceInstruction || '').trim();
-    const expectedArtifactVersionId = String(opts.expectedArtifactVersionId || '');
     const acceptanceAttachmentIds = Array.isArray(opts.acceptanceAttachmentIds)
       ? [...new Set(opts.acceptanceAttachmentIds.map(String))].slice(0, 60) : [];
     const approvalId = String(opts.approvalId || '').startsWith('direct:') ? '' : String(opts.approvalId || '');
     // Serialize changed choices for an approval without opening conversations concurrently.
     // Only identical mode, note and file choices share a completed or pending request.
     const epoch = acceptanceEpoch, key = [id, approvalId, epoch].join(':');
-    const signature = JSON.stringify([mode, acceptanceInstruction, [...acceptanceAttachmentIds].sort(), expectedArtifactVersionId]);
+    const signature = JSON.stringify([mode, opts.expectedArtifactVersionId, acceptanceInstruction, [...acceptanceAttachmentIds].sort()]);
     const inFlight = acceptanceOpens.get(key);
     if (inFlight?.signature === signature) return inFlight.promise;
     const recent = recentAcceptanceOpens.get(key);
@@ -119,8 +118,8 @@
         context = await global.SoduWorkAPI.getAcceptanceContext(id);
         assertCurrent();
       }
-      if (expectedArtifactVersionId && context?.artifactVersionId !== expectedArtifactVersionId)
-        throw new Error('交付版本已变化，请刷新需求后重新验收');
+      if (opts.expectedArtifactVersionId && context?.artifactVersionId !== opts.expectedArtifactVersionId)
+        throw new Error('交付版本已变化，请刷新后重试');
       if (mode === 'auto') {
         const translated = message => global.SoduWorkI18n?.translateText?.(message) || message;
         if (typeof global.SoduWorkAPI?.getAcceptanceContext !== 'function')
@@ -175,7 +174,17 @@
       });
       if (!opened) throw new Error('验收会话未能打开，需求仍保留在待验收，可重试');
       assertCurrent();
-      await opts.onOpened?.(opts.approvalId || '', mode, { acceptanceInstruction, acceptanceAttachmentIds });
+      const session = global.NativeChat?.sessionInfo?.();
+      const reviewId = String(opts.approvalId || '') || 'direct:' + id;
+      if (mode === 'auto' && session?.acceptanceSession === true && String(session.acceptanceTaskId || '') === id &&
+          (String(session.acceptanceApprovalId || '') || 'direct:' + id) === reviewId) {
+        // Navigation can reset the source renderer. Persist the opened-review receipt
+        // against the confirmed target and frozen version before calling its old UI.
+        global.ChatAcceptanceResults?.rememberHandoff?.({ sessionId: session.sessionId, taskId: id,
+          approvalId: reviewId,
+          artifactVersionId: context?.artifactVersionId, mode, acceptanceInstruction, acceptanceAttachmentIds });
+      }
+      await opts.onOpened?.(opts.approvalId || '', mode);
       assertCurrent();
       return true;
     };

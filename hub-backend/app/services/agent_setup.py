@@ -486,7 +486,7 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
     if runtime_issue:
         warn_now = runtime_issue
     install_issue = _install_platform_issue(spec)
-    dependency = {"scope": "bundled"} if bundled else agent_environments.description(key)
+    dependency = {"scope": "bundled"} if bundled else agent_environments.description(key, executable=binp)
     if dependency.get("supported") is False and not install_issue:
         install_issue = "此执行机没有匹配的独立运行时发行包。"
     # Installation alone does not imply readiness; preserve the four distinct states.

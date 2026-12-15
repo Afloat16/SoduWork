@@ -212,6 +212,8 @@ function scanned(cwd, since, turnSince, out, journal, changes) {
   const files = out.slice(0, MAX_FILES).sort((a, b) => b.at - a.at).map(({ recorded, ...item }) => ({
     ...item,
     ...(recorded === false && { unverifiedTurnReceipt: true }),
+    // Preserve the content proof for a backdated write through draft discovery.
+    ...(recorded && { verifiedTurnHash: changes.get(item.path).hash }),
     relative: path.relative(cwd, item.path).split(path.sep).join('/'),
     changedInTurn: Boolean(Number(turnSince) && (Number(item.at) >= Number(turnSince) || recorded)),
   }));

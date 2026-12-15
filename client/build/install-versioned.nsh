@@ -3,6 +3,7 @@
 ; installer.nsh is already loaded by the standard install section.
 InitPluginsDir
 Var /GLOBAL soduworkInstallOrigin
+Var /GLOBAL soduworkInstallId
 Var /GLOBAL soduworkStageName
 Var /GLOBAL soduworkLock
 Var /GLOBAL soduworkOldPointer
@@ -103,9 +104,14 @@ File /oname=soduwork-launcher.exe "${PROJECT_DIR}\.runtime\installer\SoduWorkLau
   ${EndIf}
 !macroend
 !macro soduworkMarkLauncher
+  ClearErrors
   FileOpen $0 "$soduWorkRoot\.soduwork-launcher" w
   FileWrite $0 "1"
   FileClose $0
+  ${If} ${Errors}
+    !insertmacro soduworkLog "launcher-marker-write-failed"
+    Goto installFailed
+  ${EndIf}
 !macroend
 StrCpy $soduworkFreshEntry 1
 ${If} ${FileExists} "$appExe"
@@ -114,6 +120,8 @@ ${If} ${FileExists} "$appExe"
   ; Preserve the original pre-versioned application across launcher refreshes.
   StrCpy $soduworkLauncherBackup "$soduWorkRoot\SoduWork.previous.exe"
   ${If} ${FileExists} "$soduWorkRoot\.soduwork-launcher"
+  ${OrIf} ${FileExists} "$soduWorkRoot\.soduwork-active"
+  ${OrIf} ${FileExists} "$soduWorkRoot\.soduwork-previous"
     StrCpy $soduworkLauncherBackup "$soduWorkRoot\.soduwork-launcher.previous.exe"
   ${EndIf}
   !insertmacro soduworkReplaceLauncher "$appExe" "$soduWorkRoot\.soduwork-launcher.next" "$soduworkLauncherBackup"
@@ -203,9 +211,14 @@ ${If} $0 != 0
   Goto installFailed
 ${EndIf}
 !insertmacro soduworkLog "payload-verification-passed details=.soduwork-update-details.json"
+ClearErrors
 FileOpen $0 "$soduworkStage\.soduwork-release" w
 FileWrite $0 "${VERSION}"
 FileClose $0
+${If} ${Errors}
+  !insertmacro soduworkLog "release-marker-write-failed"
+  Goto installFailed
+${EndIf}
 !insertmacro soduworkLog "prepared"
 !insertmacro soduworkPhase "activating"
 !insertmacro soduWorkProgress 99 0 0
@@ -213,11 +226,6 @@ SetOutPath "$soduWorkRoot"
 !ifdef UNINSTALLER_ICON
   File /oname=uninstallerIcon.ico "${UNINSTALLER_ICON}"
 !endif
-CopyFiles /SILENT "$soduworkStage\${UNINSTALL_FILENAME}" "$soduWorkRoot\${UNINSTALL_FILENAME}"
-${If} ${Errors}
-  !insertmacro soduworkLog "uninstaller-copy-failed"
-  Goto installFailed
-${EndIf}
 ; A first install has no live shortcuts. Publish its entry after verification.
 ${If} $soduworkFreshEntry == 1
   !insertmacro soduworkPrepareLauncher
@@ -231,27 +239,115 @@ ${If} $soduworkFreshEntry == 1
 ${EndIf}
 ; A version switch keeps the local scheduler's installation identity. A new
 ; installation receives a new identity even if the user kept their profile.
+!include "TextFunc.nsh"
+StrCpy $6 0
 ${IfNot} ${FileExists} "$soduWorkRoot\.soduwork-install-id"
   System::Call 'ole32::CoCreateGuid(g .r1) i .r2'
   ${If} $2 != 0
     !insertmacro soduworkLog "install-id-create-failed"
-    SetErrorLevel 2
-    Quit
+    Goto installFailed
+  ${EndIf}
+  StrCpy $6 8 ; MOVEFILE_WRITE_THROUGH, never replace an unexpected file
+${Else}
+  ; Validate both lines before binding the on-disk ID to this registry hive.
+  ; Only trim damaged trailing bytes if the existing registration agrees.
+  System::Call 'kernel32::GetFileAttributesW(w "$soduWorkRoot\.soduwork-install-id") i .r0'
+  IntOp $0 $0 & 0x410 ; directory or reparse point
+  ${If} $0 != 0
+    Goto invalidIdentity
   ${EndIf}
   ClearErrors
-  FileOpen $0 "$soduWorkRoot\.soduwork-install-id.next" w
+  FileOpen $0 "$soduWorkRoot\.soduwork-install-id" r
+  FileRead $0 $1 64
+  FileRead $0 $2 32
+  FileSeek $0 0 END $5
+  FileClose $0
+  ${If} ${Errors}
+    Goto invalidIdentity
+  ${EndIf}
+  ${TrimNewLines} "$1" $1
+  ${TrimNewLines} "$2" $2
+  ${If} $2 S!= "fresh"
+  ${AndIf} $2 S!= "inherited"
+    Goto invalidIdentity
+  ${EndIf}
+  StrCpy $soduworkInstallOrigin $2
+  StrLen $3 $1
+  ${If} $3 == 36
+    StrCpy $3 "{$1}"
+  ${ElseIf} $3 == 38
+    StrCpy $3 $1 1
+    ${If} $3 != "{"
+      Goto invalidIdentity
+    ${EndIf}
+    StrCpy $3 $1
+  ${Else}
+    Goto invalidIdentity
+  ${EndIf}
+  System::Call 'ole32::CLSIDFromString(w r3, g .r4) i .r0'
+  ${If} $0 != 0
+    Goto invalidIdentity
+  ${EndIf}
+  ReadRegStr $0 SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation
+  ReadRegStr $3 SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" SoduWorkInstallId
+  ${If} $0 == "$soduWorkRoot"
+  ${AndIf} $3 != ""
+  ${AndIf} $3 S!= $1
+    Goto invalidIdentity
+  ${EndIf}
+  ${If} $5 > 128
+    ReadRegStr $4 SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" UninstallString
+    StrCpy $2 "/currentuser"
+    ${If} $installMode == "all"
+      StrCpy $2 "/allusers"
+    ${EndIf}
+    ${If} $0 != "$soduWorkRoot"
+    ${OrIf} $3 S!= $1
+    ${OrIf} $4 != '"$soduWorkRoot\${UNINSTALL_FILENAME}" $2'
+      Goto invalidIdentity
+    ${EndIf}
+    StrCpy $6 9 ; atomic replacement of the verified damaged marker only
+  ${EndIf}
+${EndIf}
+StrCpy $soduworkInstallId $1
+${If} $6 != 0
+  ClearErrors
+  FileOpen $0 "$soduworkStage\.soduwork-install-id.next" w
   FileWrite $0 "$1$\n$soduworkInstallOrigin"
   FileClose $0
   ${IfNot} ${Errors}
-    System::Call 'kernel32::MoveFileExW(w "$soduWorkRoot\.soduwork-install-id.next", w "$soduWorkRoot\.soduwork-install-id", i 8) i .r2'
+    System::Call 'kernel32::MoveFileExW(w "$soduworkStage\.soduwork-install-id.next", w "$soduWorkRoot\.soduwork-install-id", i r6) i .r2'
   ${Else}
     StrCpy $2 0
   ${EndIf}
   ${If} $2 == 0
     !insertmacro soduworkLog "install-id-write-failed"
-    SetErrorLevel 2
-    Quit
+    Goto installFailed
   ${EndIf}
+  ${If} $6 == 8
+    StrCpy $soduworkCreatedIdentity 1
+  ${Else}
+    !insertmacro soduworkLog "install-id-repaired"
+  ${EndIf}
+${EndIf}
+; Move the embedded runtime just once, instead of retaining a second copy in
+; every payload. Keep the previous uninstaller intact until the atomic rename.
+${If} ${FileExists} "$soduWorkRoot\${UNINSTALL_FILENAME}"
+  !insertmacro soduworkCopyLauncherDacl "$soduWorkRoot\${UNINSTALL_FILENAME}" "$soduworkStage\${UNINSTALL_FILENAME}"
+  ${If} $0 == 0
+    !insertmacro soduworkLog "uninstaller-permissions-failed win32=$1"
+    Goto installFailed
+  ${EndIf}
+  !insertmacro soduworkMoveLauncher "$soduworkStage\${UNINSTALL_FILENAME}" "$soduWorkRoot\${UNINSTALL_FILENAME}"
+${Else}
+  ; A fresh install may roll back only a file that this transaction created.
+  System::Call 'kernel32::MoveFileExW(w "$soduworkStage\${UNINSTALL_FILENAME}", w "$soduWorkRoot\${UNINSTALL_FILENAME}", i 8) i .r0 ?e'
+  Pop $1
+  StrCpy $soduworkCreatedUninstaller $0
+${EndIf}
+${If} $0 == 0
+  !insertmacro soduworkLog "uninstaller-switch-failed win32=$1"
+  Goto installFailed
 ${EndIf}
 ; Never delete the active pointer before the atomic switch.
 StrCpy $soduworkOldPointer ""
@@ -280,6 +376,12 @@ FileOpen $0 "$soduWorkRoot\.soduwork-install-mode" w
 FileWrite $0 "$installMode"
 FileClose $0
 !insertmacro registryAddInstallInfo
+; Register only the identity validated before activation.
+ClearErrors
+WriteRegStr SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" SoduWorkInstallId "$soduworkInstallId"
+${If} ${Errors}
+  !insertmacro soduworkLog "uninstall-recovery-id-unavailable"
+${EndIf}
 !insertmacro addStartMenuLink $keepShortcuts
 !insertmacro addDesktopLink $keepShortcuts
 !insertmacro soduworkCommitPreviousInstall
@@ -307,6 +409,9 @@ System::Call 'kernel32::SetEnvironmentVariableW(w "ELECTRON_RUN_AS_NODE", p 0)'
 SetErrorLevel 0
 ; Helper owns silent relaunch; manual setup retains the standard finish page.
 Goto installFinished
+invalidIdentity:
+  !insertmacro soduworkLog "install-id-invalid"
+  MessageBox MB_OK|MB_ICONEXCLAMATION "$(soduworkIdentityInvalid)" /SD IDOK
 installFailed:
   Call soduworkRollbackStage
   SetErrorLevel 2

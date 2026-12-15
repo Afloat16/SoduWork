@@ -4,6 +4,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import ntpath
 import platform
 import re
 import shutil
@@ -26,6 +27,8 @@ _DOWNLOAD_LIMIT = 512 * 1024 * 1024
 _EXTRACT_LIMIT = 1024 * 1024 * 1024
 _SYSTEMS = {"win32": "windows", "linux": "linux", "darwin": "macos"}
 _ARCHES = {"amd64": "x64", "x86_64": "x64", "aarch64": "arm64", "arm64": "arm64"}
+# The catalog includes Windows assets even on POSIX. ntpath.isreserved was added in Python 3.13.
+_windows_reserved_name = getattr(ntpath, "isreserved", lambda name: PureWindowsPath(name).is_reserved())
 
 
 def platform_key():
@@ -36,7 +39,7 @@ def _entry(value):
     if not isinstance(value, str) or not value or "\\" in value or re.search(r'[<>:"|?*\x00-\x1f]', value):
         raise ValueError("Invalid ACP package path")
     for part in value.split("/"):
-        if not part or part in {".", ".."} or part.endswith((" ", ".")) or PureWindowsPath(part).is_reserved():
+        if not part or part in {".", ".."} or part.endswith((" ", ".")) or _windows_reserved_name(part):
             raise ValueError("Invalid ACP package component")
     return value
 

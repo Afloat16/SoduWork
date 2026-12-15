@@ -75,17 +75,25 @@ def _flow(clauses, flows):
     references = []
     cleared = False
     clear_names = []
+    alias_patterns = {}
     for clause in clauses:
         if re.search(r"(?:不(?:要|用|使用|走|需要)|无需|取消|清空|移除)\s*(?:使用|走)?\s*(?:任何|所有)?" + _FLOW_WORD + r"\s*(?:了)?$", clause):
             cleared = True
+            continue
+        if not re.search(_USE, clause, re.I):
             continue
         known, recognized = [], False
         for index, row in enumerate(flows):
             for alias in dict.fromkeys(str(row.get(field) or "") for field in ("displayName", "name", "key")):
                 if not alias:
                     continue
-                name_pattern = r"\s*".join(re.escape(part) for part in re.split(r"\s+", alias))
-                for match in re.finditer(name_pattern, clause, re.I):
+                # A complete catalog can exceed re's shared cache. Keep each
+                # literal matcher once for this request, across all clauses.
+                pattern = alias_patterns.get(alias)
+                if pattern is None:
+                    name_pattern = r"\s*".join(re.escape(part) for part in re.split(r"\s+", alias))
+                    pattern = alias_patterns[alias] = re.compile(name_pattern, re.I)
+                for match in pattern.finditer(clause):
                     prefix = clause[:match.start()]
                     action = re.search(_USE + r"\s*(?:名为\s*)?(?:" + _FLOW_WORD + r"\s*[:：]?\s*)?" + _OPEN + r"\s*$", prefix, re.I)
                     suffix = clause[match.end():]

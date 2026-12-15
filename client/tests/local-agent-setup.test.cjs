@@ -152,6 +152,7 @@ test('the sole local model becomes an effective managed Agent default without pe
 
 test('an empty current Runner probe uses its sole local model privately without writing defaults', async () => {
   const h = await automaticModelFixture();
+  h.data.machines[0].agents[0].dependencyEnvironment = { installedVersion: '22.23.2', extra: 'unrelated' };
   const result = await h.api.agentProbe('dsh', '', localRunner.runnerId);
   assert.equal(result.ok, true);
   assert.equal(result.probeKind, 'agent-execution');
@@ -161,6 +162,7 @@ test('an empty current Runner probe uses its sole local model privately without 
   assert.equal(h.privateProbes[0].scopeKey, 'scope-a');
   assert.equal(result.probeAgent.modelEffective, automaticLocalModel);
   assert.equal(result.probeAgent.configRevision, 'local:4');
+  assert.deepEqual(plain(result.probeAgent.dependencyEnvironment), { installedVersion: '22.23.2' });
   assert.equal(Object.hasOwn(result.probeAgent, 'baseUrl'), false);
   assert.equal(h.defaultWrites.length, 0);
   assert.equal(h.calls.some(row => row.url.includes('/agent-setup/probe')), false);

@@ -72,7 +72,8 @@ export default function Overview({ me }) {
     )
   }
 
-  const cl = clients.data || [], it = ints.data || [], ua = unassigned.data || []
+  const registrations = clients.data || []
+  const cl = registrations.filter((c) => !c.inventoryHistory), it = ints.data || [], ua = unassigned.data || []
   const now = Date.now()
   const summary = requirementSummary(tasks.data || [], now)
   const tk = summary.active
@@ -85,7 +86,7 @@ export default function Overview({ me }) {
   // Aggregate members by their direct department.
   const orgName = new Map(ol.map((o) => [o.id, o.name]))
   const userOrg = {}; ul.forEach((u) => { userOrg[u.id] = u.orgId })
-  const clientUser = {}; cl.forEach((c) => { clientUser[c.id] = c.ownerUserId })
+  const clientUser = {}; registrations.forEach((c) => { clientUser[c.id] = c.ownerUserId })
   const dept = {}
   const ensure = (oid) => {
     if (!dept[oid]) dept[oid] = { oid, name: oid === '__none__' ? tx("未归属 SoduWork") : (orgName.get(oid) || tx("未命名部门")), members: new Set(), boxes: 0, online: 0, tasks: [] }

@@ -86,6 +86,21 @@ def current(key, spec):
     return None
 
 
+def interpreter_version(key, executable):
+    """Only the selected environment's own receipt identifies its Python version."""
+    try:
+        venv = Path(executable).absolute().parent.parent
+        if not _ENV_NAME.fullmatch(venv.name) or venv.parent != _root(key):
+            return ""
+        record = _receipt(venv.parent)
+        version = record.get("pythonVersion")
+        if record.get("env") == venv.name and re.fullmatch(r"3\.\d+\.\d+", str(version)):
+            return version
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return ""
+
+
 def owns_install(key):
     try:
         root = _root(key)

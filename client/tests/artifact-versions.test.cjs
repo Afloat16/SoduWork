@@ -21,7 +21,7 @@ function fixture(t) {
   const cwd = require('../main/conversation/delivery-workspace.cjs').ensure(workspace, draft);
   const guard = () => {};
   let saved;
-  async function deliver(turnId, files) {
+  async function deliver(turnId, files, snapshot, adapterId = 'pi') {
     const before = await journal.snapshot(cwd);
     for (const [relative, text] of Object.entries(files)) {
       const target = path.join(cwd, relative);
@@ -29,13 +29,117 @@ function fixture(t) {
       fs.writeFileSync(target, text);
     }
     const change = journal.compare(before, await journal.snapshot(cwd), { turnId });
-    const next = await history.capture({ row: { id, cwd, adapterId: 'pi' }, previous: saved, journal: change, verifiedTurn: true });
+    const next = await history.capture({ row: { id, cwd, adapterId }, previous: saved, journal: change, verifiedTurn: true, snapshot });
     const captured = await storage.preserve(profile, id, next, saved, guard);
     await storage.retire(profile, id, saved?.archive, captured.archive, true);
     saved = captured;
     return captured.archive;
   }
   return { root, profile, id, workspace, workspaceKey, guard, cwd, deliver, get saved() { return saved; } };
+}
+
+test('ordinary website exports retain pages reached through dynamic navigation', async t => {
+  const f = fixture(t);
+  const archive = await f.deliver('website', {
+    'index.html': '<script>function go(page) { location.href = page + ".html"; }</script><button onclick="go(1)">Next</button>',
+    '1.html': '<h1>Page one</h1>',
+  }, { messages: [
+    { role: 'user', submissionId: 'website', text: 'Build a multi-page website.' },
+    { role: 'assistant', text: '[Open site](index.html)' },
+  ] });
+  const copies = await versions.exportTurn({ ...f, archive, turnId: 'website' });
+  assert.deepEqual(copies.map(copy => path.basename(copy.path)).sort(), ['1.html', 'index.html']);
+});
+
+test('automatic report copies keep dependencies and leave research materials in the archive', async t => {
+  const f = fixture(t);
+  const snapshot = { messages: [
+    { role: 'user', submissionId: 'report', text: 'Create an HTML report.' },
+    { role: 'assistant', text: 'Ready: [report](report.html)' },
+  ] };
+  const archive = await f.deliver('report', {
+    'report.html': '<link rel="stylesheet" href="style.css"><a href="UPSTREAM.md">Reference</a>',
+    'style.css': 'h1{color:blue}', 'SKILL.md': '# Method', 'UPSTREAM.md': '# Source', 'notes.md': '# Notes',
+  }, snapshot);
+  assert.equal(archive.versions.length, 5);
+  const copies = await versions.exportTurn({ ...f, archive, turnId: 'report' });
+  assert.deepEqual(copies.map(copy => path.basename(copy.path)).sort(), ['UPSTREAM.md', 'report.html', 'style.css']);
+});
+
+test('runner reports outrank research examples, while a named example stays deliverable', async t => {
+  const f = fixture(t);
+  const files = { 'report.html': 'Analysis', 'examples/index.html': 'Demo', 'SKILL.md': '# Skill', 'UPSTREAM.md': '# Source' };
+  const archive = await f.deliver('research', files, { messages: [
+    { role: 'user', submissionId: 'research', text: 'Write an HTML analysis report' },
+    { role: 'assistant', text: 'Done.' },
+  ] }, 'codex');
+  assert.deepEqual(archive.versions.filter(row => row.metadata.primary).map(row => row.relative), ['report.html']);
+  const copies = await versions.exportTurn({ ...f, archive, turnId: 'research' });
+  assert.deepEqual(copies.map(copy => path.basename(copy.path)), ['report.html']);
+  const next = await f.deliver('demo', { 'report.html': 'Update', 'examples/index.html': 'Example' }, { messages: [
+    { role: 'user', submissionId: 'demo', text: 'Show both the example and the report.' },
+    { role: 'assistant', text: '[Example](examples/index.html) [Report](report.html)' },
+  ] }, 'claude');
+  const primary = next.versions.filter(row => row.turnId === 'demo' && row.metadata.primary);
+  assert.deepEqual(primary.map(row => row.relative).sort(), ['examples/index.html', 'report.html']);
+});
+
+test('explicitly requested and linked Markdown remains independently deliverable beside a report', async t => {
+  const f = fixture(t);
+  const archive = await f.deliver('both', { 'report.html': '<h1>Report</h1>', 'SKILL.md': '# Method' }, {
+    messages: [{ role: 'user', submissionId: 'both', text: 'Create report.html and SKILL.md' },
+      { role: 'assistant', text: '[Report](report.html) [Method](SKILL.md)' }],
+  });
+  assert.deepEqual(archive.versions.filter(row => row.metadata.primary).map(row => row.relative).sort(), ['SKILL.md', 'report.html']);
+});
+
+for (const phase of ['probe', 'page', 'denied', 'changed files', 'history', 'replica', 'closed']) {
+  test('live archived website authorization during HTTP delivery: ' + phase, async t => {
+    const runtime = require('../main/conversation/artifact-runtime');
+    const f = fixture(t), ref = 'preview-' + phase;
+    const html = '<link rel="stylesheet" href="style.css"><h1>Original</h1>';
+    const archive = await f.deliver('one', { 'index.html': html, 'style.css': 'body{color:red}' });
+    const page = archive.versions.find(file => file.relative === 'index.html');
+    const handle = { cwd: f.cwd, historyPreview: phase === 'history', localReplica: phase === 'replica' };
+    let reads = 0, finalized = false, revoked = false;
+    runtime.bindTurnArchives(handle, () => {
+      const attempt = ++reads;
+      if (attempt === 2 && phase === 'closed') runtime.closeRef(ref);
+      const rows = attempt === 2 && phase === 'changed files' ? [page] : archive.versions;
+      return versions.readers(f.profile, f.id, { versions: rows }, f.guard, async () => {
+        if (revoked || finalized && phase === 'denied') throw Error('Access denied');
+        if (finalized && attempt === 1) throw Object.assign(Error('Archive changed'), { code: 'ARTIFACT_VERSION_CHANGED' });
+      });
+    });
+    t.after(() => runtime.closeRef(ref));
+    if (phase === 'probe') {
+      const http = require('node:http'), get = http.get;
+      t.mock.method(http, 'get', (...args) => {
+        finalized = true;
+        return get(...args);
+      }, { times: 1 });
+    }
+    const result = await runtime.preview(handle, ref, 'version:' + page.versionId);
+    assert.ok(result.ok, result.reason);
+    finalized = true;
+    if (phase === 'closed') {
+      await assert.rejects(fetch(result.url));
+      assert.equal(reads, 2);
+      return;
+    }
+    if (phase !== 'probe' && phase !== 'page') {
+      assert.equal((await fetch(result.url)).status, 404);
+      assert.equal(reads, phase === 'changed files' ? 2 : 1);
+      return;
+    }
+    const responses = await Promise.all([fetch(result.url), fetch(new URL('style.css', result.url))]);
+    assert.equal(await responses[0].text(), html);
+    assert.equal(await responses[1].text(), 'body{color:red}');
+    assert.equal(reads, 2);
+    revoked = true;
+    assert.equal((await fetch(result.url)).status, 404);
+    assert.equal(reads, 2);
+  });
 }
 
 test('explicit dependency rows cannot publish a pending resource under a completed page owner', async t => {
@@ -799,6 +903,21 @@ test('output IPC preserves manifest exclusions on live versions and after reopen
   assert.deepEqual(reopened, live);
 });
 
+function handoffContext(f, session) {
+  const handlers = new Map();
+  const frame = {}, sender = { mainFrame: frame, isDestroyed: () => false,
+    getURL: () => require('node:url').pathToFileURL(require.resolve('../desk.html')).href };
+  const event = { sender, senderFrame: frame };
+  session.attachedWindow = { webContents: sender }; session.usageIdentity = {};
+  require('../main/pi-session/artifact-ipc').install({ app: { getPath: () => f.profile },
+    ipcMain: { handle: (name, handler) => handlers.set(name, handler) }, BrowserWindow: {},
+    session: new Map([[f.id, session]]), workDir: () => f.root });
+  const api = { outputs: (ref, options) => handlers.get('pi-session-outputs')(event, ref, options),
+    checkMateOutput: (ref, id, expected) => handlers.get('mate-message-prepare-output')(event, ref, id, { ...expected, checkOnly: true }),
+    prepareMateOutput: (...args) => handlers.get('mate-message-prepare-output')(event, ...args) };
+  return { ref: f.id, api };
+}
+
 test('teammate handoff sends the chosen frozen plugin and its independent image after the workspace is gone', async t => {
   const f = fixture(t);
   const runtime = require('../main/conversation/artifact-runtime');
@@ -820,19 +939,9 @@ test('teammate handoff sends the chosen frozen plugin and its independent image 
   fs.rmSync(f.cwd, { recursive: true });
   const session = { sessionId: f.id, cwd: f.workspace };
   runtime.bindTurnArchives(session, () => versions.readers(f.profile, f.id, archive, f.guard));
-  const handlers = new Map();
-  const frame = {}, sender = { mainFrame: frame, isDestroyed: () => false,
-    getURL: () => require('node:url').pathToFileURL(require.resolve('../desk.html')).href };
-  const event = { sender, senderFrame: frame };
-  session.attachedWindow = { webContents: sender }; session.usageIdentity = {};
-  require('../main/pi-session/artifact-ipc').install({ app: { getPath: () => f.profile },
-    ipcMain: { handle: (name, handler) => handlers.set(name, handler) }, BrowserWindow: {},
-    session: new Map([[f.id, session]]), workDir: () => f.root });
-  const api = { outputs: (ref, options) => handlers.get('pi-session-outputs')(event, ref, options),
-    checkMateOutput: (ref, id, expected) => handlers.get('mate-message-prepare-output')(event, ref, id, { ...expected, checkOnly: true }),
-    prepareMateOutput: (...args) => handlers.get('mate-message-prepare-output')(event, ...args) };
+  const context = handoffContext(f, session);
+  const { api } = context;
   const { artifacts } = await api.outputs(f.id);
-  const context = { ref: f.id, api };
   const rows = await mate.conversationOutputs(context);
   const incompleteDraft = artifacts.find(item => item.turnId === 'incomplete' && item.relative === 'soduwork-plugin-draft.json');
   assert.match(rows.find(row => row.artifactId === incompleteDraft.artifactId).shareError, /assets\/icon\.svg/);
@@ -867,15 +976,72 @@ test('live teammate handoff packages the selected website and detects edits to a
   fs.writeFileSync(path.join(f.cwd, 'site/unrelated.txt'), 'another deliverable');
   const session = { sessionId: f.id, cwd: f.cwd, outputSnapshot: () => outputs.scan(f.cwd, 0, 0) };
   const web = (await runtime.snapshotAsync(session)).items.find(file => file.kind === 'website');
-  const expected = { listedAt: Date.now(), at: web.at };
+  // Use the original file timestamps for callers without a preflight revision.
+  const fileTimes = ['site/index.html', 'site/game.css'].map(name => fs.statSync(path.join(f.cwd, name)).ctimeMs);
+  const listedAt = Math.ceil(Math.max(...fileTimes));
+  const legacy = await exporter.prepare(session, web.artifactId, { listedAt, at: web.at });
+  assert.equal(legacy.preview.entry, 'site/index.html');
+
+  // Model a renderer clock behind the filesystem on Windows.
+  const expected = { listedAt: listedAt - 60_000, at: web.at };
+  await assert.rejects(exporter.prepare(session, web.artifactId, expected), /成果已更新/);
+  const check = await exporter.prepare(session, web.artifactId, { ...expected, checkOnly: true });
+  assert.match(check.packageRevision, /^[a-f0-9]{64}$/);
+  expected.packageRevision = check.packageRevision;
   const shared = await exporter.prepare(session, web.artifactId, expected);
   const bundle = _readEntries(Buffer.from(shared.data, 'base64'));
   assert.deepEqual([...bundle.keys()].sort(), ['site/game.css', 'site/index.html']);
   assert.equal(shared.preview.entry, 'site/index.html');
-  fs.writeFileSync(path.join(f.cwd, 'site/game.css'), 'body{color:blue}');
+  await assert.rejects(exporter.prepare(session, web.artifactId, { ...expected, packageRevision: 'invalid' }), /成果已更新/);
+  const css = path.join(f.cwd, 'site/game.css'), original = fs.statSync(css);
+  fs.writeFileSync(css, 'body{color:tan}');
+  fs.utimesSync(css, original.atime, original.mtime);
   await assert.rejects(exporter.prepare(session, web.artifactId, expected), /成果已更新/);
   fs.unlinkSync(path.join(f.cwd, 'site/game.css'));
   await assert.rejects(exporter.prepare(session, web.artifactId, expected), /game\.css/);
+});
+
+test('a handoff cannot absorb a separately listed file between enumeration and preflight', async t => {
+  const f = fixture(t), outputs = require('../main/pi-session/outputs');
+  const mate = require('../components/panels/chat-mate-mention');
+  const context = handoffContext(f, { sessionId: f.id, cwd: f.cwd, outputSnapshot: () => outputs.scan(f.cwd, 0, 0) });
+  const manifest = { schemaVersion: 1, deliverables: [
+    { path: 'report.csv', files: ['legend.txt'] }, { path: 'extra.txt' },
+  ] };
+  const save = () => fs.writeFileSync(path.join(f.cwd, '.soduwork/delivery.json'), JSON.stringify(manifest));
+  fs.mkdirSync(path.join(f.cwd, '.soduwork'), { recursive: true });
+  for (const name of ['report.csv', 'legend.txt', 'extra.txt']) fs.writeFileSync(path.join(f.cwd, name), name);
+  save();
+  const check = context.api.checkMateOutput;
+  context.api.checkMateOutput = (...args) => {
+    manifest.deliverables[0].files.push('extra.txt');
+    save();
+    return check(...args);
+  };
+  const rows = await mate.conversationOutputs(context);
+  assert.ok(rows.some(row => row.name === 'extra.txt' && !row.shareError));
+  const report = rows.find(row => row.name === 'report.csv');
+  assert.match(report.shareError, /成果清单已更新/);
+  assert.equal((await mate.outputPayload(context, [report], 'report-only')).files.length, 0);
+
+  context.api.checkMateOutput = check;
+  const refreshed = await mate.conversationOutputs(context);
+  assert.deepEqual(refreshed.map(row => row.name), ['report.csv']);
+  const payload = await mate.outputPayload(context, refreshed, 'confirmed');
+  const entries = require('../main/plugin-package-reader.cjs')._readEntries(Buffer.from(payload.files[0].data, 'base64'));
+  assert.deepEqual([...entries.keys()].sort(), ['extra.txt', 'legend.txt', 'report.csv']);
+
+  // The entry's own list can stay unchanged while a nested group adds a file.
+  manifest.deliverables[0].files = ['legend.txt'];
+  manifest.deliverables.push({ path: 'legend.txt', files: [] });
+  save();
+  context.api.checkMateOutput = (...args) => {
+    manifest.deliverables[2].files = ['extra.txt'];
+    save();
+    return check(...args);
+  };
+  const nested = await mate.conversationOutputs(context);
+  assert.match(nested.find(row => row.name === 'report.csv').shareError, /成果清单已更新/);
 });
 
 test('a declared multi-file handoff preserves a supporting file and identifies a missing member', async t => {
@@ -893,10 +1059,24 @@ test('a declared multi-file handoff preserves a supporting file and identifies a
   // Windows file timestamps can be ahead of Date.now() just after the fixture writes.
   const fileTimes = ['.soduwork/delivery.json', report.name, ...report.handoffFiles]
     .map(relative => fs.statSync(path.join(f.cwd, relative)).ctimeMs);
-  const expected = { at: report.at, listedAt: Math.ceil(Math.max(...fileTimes)) };
+  // Keep the renderer clock behind every member to exercise content-based validation.
+  const expected = { at: report.at, listedAt: Math.floor(Math.min(...fileTimes)) - 60_000 };
+  const check = await prepare(session, report.artifactId, { ...expected, checkOnly: true });
+  assert.match(check.packageRevision, /^[a-f0-9]{64}$/);
+  expected.packageRevision = check.packageRevision;
   const result = await prepare(session, report.artifactId, expected);
   const entries = require('../main/plugin-package-reader.cjs')._readEntries(Buffer.from(result.data, 'base64'));
   assert.equal(entries.get('legend.txt').toString(), 'color legend');
+  fs.writeFileSync(path.join(f.cwd, 'extra.txt'), 'another supporting file');
+  manifest.deliverables[0].files.push('extra.txt');
+  fs.writeFileSync(path.join(f.cwd, '.soduwork/delivery.json'), JSON.stringify(manifest));
+  await assert.rejects(prepare(session, report.artifactId, expected), /成果已更新/);
+  manifest.deliverables[0].files = [];
+  fs.writeFileSync(path.join(f.cwd, '.soduwork/delivery.json'), JSON.stringify(manifest));
+  // A normal renderer clock must not let the single-file path bypass the checked package.
+  await assert.rejects(prepare(session, report.artifactId, { ...expected, listedAt: Math.ceil(Math.max(...fileTimes)) }), /成果已更新/);
+  manifest.deliverables[0].files = ['legend.txt'];
+  fs.writeFileSync(path.join(f.cwd, '.soduwork/delivery.json'), JSON.stringify(manifest));
   fs.unlinkSync(path.join(f.cwd, 'legend.txt'));
   await assert.rejects(prepare(session, report.artifactId, expected), /成果依赖缺失：legend\.txt/);
 });

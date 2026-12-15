@@ -153,6 +153,16 @@ jobs:
           }
           New-Item -ItemType Directory -Path $fixtureRoot -Force | Out-Null
           python tools/dev/verify_local_start.py --desktop --temp-root $fixtureRoot
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: runner.os == 'Linux'
+        with:
+          python-version: '3.15'
+      - name: Check Python 3.15 launcher, Runner discovery and Agent catalog
+        if: runner.os == 'Linux'
+        run: |
+          python -m unittest tools.dev.test_start_local.LocalStartupTests.test_shell_launcher_uses_python_315_as_a_fallback
+          cd hub-backend
+          python -m unittest test_runner_linux_install test_agent_catalog.CatalogTest.test_native_release_paths_reject_reserved_windows_components_on_every_host
       - name: Show isolated launcher logs when startup verification fails
         if: failure()
         shell: bash
@@ -284,6 +294,11 @@ jobs:
         working-directory: hub-backend
       - run: npm ci
         working-directory: client
+      - name: Verify Windows install, update and uninstall recovery
+        if: runner.os == 'Windows' && matrix.suite == 'e2e'
+        working-directory: client
+        timeout-minutes: 20
+        run: node e2e/installer-uninstall.cjs --standalone
       - name: Verify conversation switching, active-turn steering and delivery previews
         if: matrix.suite == 'e2e'
         shell: bash

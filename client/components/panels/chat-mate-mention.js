@@ -64,7 +64,7 @@
 
   // Identify members within the same turn. A later plugin must never absorb a
   // screenshot or an identically named entry from an older revision.
-  function handoffRows(artifacts, listedAt) {
+  function handoffRows(artifacts, listedAt, listedManifestRevision) {
     const scope = file => file.turnId || (file.archivedReadOnly ? 'archive' : 'current');
     const scoped = (file, name) => JSON.stringify([scope(file), name]);
     const members = new Set();
@@ -90,6 +90,7 @@
       newest.add(key);
       rows.push({ key: 'local:' + file.artifactId, artifactId: file.artifactId, name, kind: file.kind,
         relative: file.relative, at: file.at, listedAt, size: unpacked ? undefined : file.size,
+        listedManifestRevision, handoffFiles: file.handoffFiles || [],
         checkDependencies: Boolean(unpacked || /\.(?:md|markdown)$/i.test(file.relative)),
         pluginRevision: file.pluginRevision, previous, versionId: file.versionId,
         revisionLabel: file.versionId ? (Number.isInteger(file.userMessageIndex) && file.userMessageIndex >= 0
@@ -98,19 +99,24 @@
     return rows;
   }
 
+  function handoffExpectation(file) {
+    return { at: Number(file.at || 0), listedAt: file.listedAt, pluginRevision: file.pluginRevision,
+      listedManifestRevision: file.listedManifestRevision, handoffFiles: file.handoffFiles,
+      packageRevision: file.packageRevision };
+  }
+
   async function conversationOutputs(context, active = () => true, retryFiles = new Set()) {
     if (!context || !context.ref) return [];
     const listedAt = Date.now();
     const result = await context.api.outputs(context.ref, { handoff: true });
     if (!result || result.ok === false) throw Error('\u65e0\u6cd5\u8bfb\u53d6\u5f53\u524d\u4f1a\u8bdd\u6210\u679c\uff0c\u8bf7\u91cd\u8bd5');
-    let files = typeof context.api.prepareMateOutput === 'function' ? handoffRows(result.artifacts || [], listedAt)
+    let files = typeof context.api.prepareMateOutput === 'function' ? handoffRows(result.artifacts || [], listedAt, result.listedManifestRevision)
       : await legacyOutputs(context, result.artifacts || []);
     if (typeof context.api.checkMateOutput === 'function') {
       for (const file of files) {
         if (!active()) return [];
         if (file.shareError || !file.checkDependencies && !retryFiles.has(file.key)) continue;
-        const check = await context.api.checkMateOutput(context.ref, file.artifactId, {
-          at: Number(file.at || 0), pluginRevision: file.pluginRevision, listedAt });
+        const check = await context.api.checkMateOutput(context.ref, file.artifactId, handoffExpectation(file));
         if (!check?.ok) file.shareError = check?.reason || '无法读取成果';
         else {
           file.packageRevision = check.packageRevision;
@@ -190,8 +196,7 @@
       let result;
       try {
         result = file.listedAt !== undefined
-          ? await context.api.prepareMateOutput(context.ref, file.artifactId, {
-            at: Number(file.at || 0), pluginRevision: file.pluginRevision, packageRevision: file.packageRevision, listedAt: file.listedAt })
+          ? await context.api.prepareMateOutput(context.ref, file.artifactId, handoffExpectation(file))
           : await context.api.artifactAction(context.ref, file.artifactId, action);
         if (!result?.ok || typeof result.data !== 'string') throw Error(result?.reason || '无法读取成果');
         if (result.size > 20 * 1024 * 1024) throw Error('单份成果不能超过 20 MB');

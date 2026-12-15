@@ -70,10 +70,10 @@ function classify(root, files, window, snapshot, executionCwd, turnWindow, journ
   let primary, manifestPrimary, manifestRoles;
   const processFiles = new Set(), shotSources = new Map(), captured = new Set();
   const inferredEvidence = new Set();
+  const selection = require('./delivery-selection');
+  const { request, answer } = snapshot ? selection.turn(snapshot) : {};
   let wantsCaptures;
   if (snapshot) {
-    const selection = require('./delivery-selection');
-    const { request, answer } = selection.turn(snapshot);
     references ||= contract.replyReferences(root, answer, files);
     wantsCaptures = selection.requestsCaptures(request);
     if (!wantsCaptures) {
@@ -151,7 +151,11 @@ function classify(root, files, window, snapshot, executionCwd, turnWindow, journ
         evidenceToolId: shotSources.get(process.platform === 'win32' ? file.path.toLowerCase() : file.path) } : {}),
       processEvidence: evidence };
   });
-  return { items, inferredEvidence, manifestPrimary };
+  // A website may navigate to other pages through computed URLs. Only
+  // narrow the archive export when the entry is a report.
+  const sites = items.filter(item => item.primary && item.kind === 'website');
+  const report = sites.length === 1 && contract.isReportSite(sites[0], request);
+  return { items, inferredEvidence, manifestPrimary, report };
 }
 
 async function journalFiles(root, journal, maxFileBytes, named, allowMedia) {
@@ -279,7 +283,8 @@ async function capture({ row, workRoot, workspace, previous, retained, journal, 
   files.push(...changes);
   if (files.length) {
     const expected = new Map(files.map(file => [file.relative, file.verifiedStamp]));
-    const { items, inferredEvidence, manifestPrimary } = classify(root, files, window, verifiedTurn && snapshot, executionCwd, turnWindow, pending, references);
+    const { items, inferredEvidence, manifestPrimary, report } = classify(root, files, window, verifiedTurn && snapshot, executionCwd, turnWindow, pending, references);
+    const requirement = require('./requirement-history-preview.cjs').eligible(row);
     const indexed = versions.capture(root, { items }, { sessionId: row.id, adapterId: row.adapterId });
     for (const entry of indexed.items) {
       const relative = entry.metadata.relative;
@@ -292,6 +297,11 @@ async function capture({ row, workRoot, workspace, previous, retained, journal, 
       if (matchesTurn && pendingPi.has(relative)) entry.source = { ...entry.source, pendingTurn: true };
       if (owner?.turnId && matchesTurn) {
         entry.source = { ...entry.source, turnId: owner.turnId };
+        if (requirement) entry.source.requirementTurn = true;
+        if (verifiedTurn && journal.failedTurn) entry.source.failedTurn = true;
+        if (verifiedTurn && !requirement && report && !entry.metadata.primary && !entry.metadata.role &&
+            /\.(?:md|markdown|html?)$/i.test(relative))
+          entry.source.workingNote = true;
         if (verifiedTurn) entry.source.completedTurn = true;
         if (verifiedTurn && row.deliveryWorkspaceKey && path.basename(root) === row.deliveryWorkspaceKey &&
             path.basename(path.dirname(root)) === '.soduwork-drafts')

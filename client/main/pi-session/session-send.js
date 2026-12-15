@@ -217,9 +217,14 @@ async send(text, turnAttachments, sendOptions) {
           ? goalToolStages.evidenceStart(ctx.harness, ctx.acc.state.tools, ctx.acc.state.tools.length)
           : ctx.acc.state.tools.length;
         const profile = goalQuality.deliveryProfile(ctx.goal);
+        const goalDeliveryStart = ctx.acc.state.messages.length;
+        let goalDeliveryFrom = goalDeliveryStart;
         const evidenceNow = async () => {
           const scanned = await require('./outputs').scanAsync(ctx.outputRoot, ctx.run.startedAt, ctx.run.startedAt);
-          const outputSnapshot = require('../conversation/delivery-contract').fromReply(ctx.outputRoot, ctx.acc.state, scanned);
+          const outputSnapshot = require('./goal-delivery').fromReply(ctx.outputRoot, ctx.acc.state, scanned, {
+            enabled: runAsGoal && !continuing && ctx.harness?.workKinds?.includes('document'),
+            goal: ctx.goal, requestFrom: goalDeliveryStart, fromMessage: goalDeliveryFrom,
+          });
           // Scanning yields to stop/pause and goal-disable actions. Let the
           // existing catch path preserve their receipts before changing audit state.
           if (interrupted() || ctx.closed || ctx.goalCancelled || ctx.run.stopReason || ctx.acc.status() !== 'idle')
@@ -491,6 +496,7 @@ async send(text, turnAttachments, sendOptions) {
               });
               ctx._emit({ kind: replan ? 'quality-replanning' : 'quality-repairing',
                 cycle: cycleCount });
+              goalDeliveryFrom = ctx.acc.state.messages.length;
               await ctx._promptComplete(goalLoop.cyclePrompt(
                 ctx.harness, reviewed, { replan }));
               ctx.acc.rejectAudit();

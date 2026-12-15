@@ -87,7 +87,7 @@ async function checkGovernanceOverview({ win, js, waitFor, sleep, screenshot, ch
         await js('document.documentElement.lang === ' + JSON.stringify(locale) + ' && document.querySelector(".page-title h1").textContent === ' + JSON.stringify(expected.title) +
           ' && document.querySelector(".gov-page").innerText === ' + JSON.stringify(beforeReload)))
 
-      for (const width of [1280, 1920, 390]) {
+      for (const width of [1280, 1920, 390, 360]) {
         win.setSize(width, 1000)
         await sleep(180)
         const geometry = await js('(' + function (sourceName) {

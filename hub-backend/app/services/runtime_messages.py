@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import math
 
+from .usage_values import with_token_details
+
 
 def user_event_text(text):
     """Keep the composer's spelling within the existing journal field limits."""
@@ -57,6 +59,7 @@ def input_usage(value):
 def usage(value):
     if not isinstance(value, dict):
         return None
+    value = with_token_details(value)
     def pick(*names):
         for name in names:
             n = value.get(name)
@@ -70,11 +73,12 @@ def usage(value):
     # A native zero text output with explicit reasoning is still consumption.
     # Otherwise providers normally already include reasoning in output tokens.
     out = max(out, reasoning)
-    if not inp and not out:
+    total = max(inp + out, pick("total_tokens", "totalTokens", "total"))
+    if not total:
         return None
     return {"input": inp, "output": out, "cacheRead": read, "cacheWrite": write,
             "reasoning": reasoning,
-            "inputIncludesCache": True, "totalTokens": inp + out, "total": inp + out}
+            "inputIncludesCache": True, "totalTokens": total, "total": total}
 
 
 def billed_event(m):

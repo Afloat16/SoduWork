@@ -113,6 +113,24 @@ test('similar executable names do not receive managed gateway credentials', () =
     [command, ['/isolated/codex.js', 'app-server'], {env:{keep:'unrelated'}}]));
 });
 
+test('only an explicitly anonymous local gateway omits the Authorization header', () => {
+  const baseUrl = 'http://127.0.0.1:19777/v1';
+  const config = (anonymous, headers) => ({ DEFAULT_AUTH_REQUEST: JSON.stringify({
+    methodId: 'gateway', _meta: { soduworkAnonymousLocal: anonymous, gateway: { baseUrl, headers } },
+  }) });
+  const result = probe(config(true, {}), `
+    childProcess.spawn('codex', ['app-server'], {env:{SODUWORK_CODEX_GATEWAY_AUTH:'Bearer stale'}});
+  `);
+  assert.equal(result.status, 0, result.stderr);
+  const [[, args, options]] = JSON.parse(result.stdout);
+  assert.ok(args.at(-1).includes(baseUrl));
+  assert.doesNotMatch(args.at(-1), /env_http_headers|Authorization/);
+  assert.equal(options.env.SODUWORK_CODEX_GATEWAY_AUTH, undefined);
+  for (const invalid of [config(undefined, {}), config('true', {}), config(true, { Authorization: 'Bearer stale' })]) {
+    assert.notEqual(probe(invalid).status, 0);
+  }
+});
+
 test('malformed managed gateway configuration fails before spawning and never prints its secret', () => {
   for (const overrides of [
     { MODEL_PROVIDER: 'openai' },

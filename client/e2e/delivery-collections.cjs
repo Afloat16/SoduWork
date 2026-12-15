@@ -12,7 +12,7 @@ if (typeof electron === 'string') {
   const fs = require('node:fs'), path = require('node:path'), os = require('node:os'), assert = require('node:assert/strict');
   const { spawn } = require('node:child_process');
   const client = path.resolve(__dirname, '..'), backend = path.resolve(client, '../hub-backend');
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-library-e2e-'));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-library-e2e-')));
   const out = path.resolve(client, '../outputs/delivery-actions-20261014'); fs.mkdirSync(out, { recursive: true });
   app.setPath('userData', path.join(root, 'profile'));
   const packages = require('../main/conversation/delivery-package'), runtime = require('../main/conversation/artifact-runtime'), outputs = require('../main/pi-session/outputs');

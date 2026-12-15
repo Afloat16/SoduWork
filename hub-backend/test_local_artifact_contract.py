@@ -199,6 +199,36 @@ class LocalArtifactContractTests(unittest.TestCase):
         with zipfile.ZipFile(self.root / 'archive' / 'bundles' / bundle['filename']) as archive:
             self.assertEqual(set(archive.namelist()), {requested, 'index.html', 'notes.md'})
 
+    def test_declared_report_scopes_loose_files_and_zip_without_losing_requested_notes(self):
+        self.run.update(expectedOutputPaths=['report.html'], state='done', artifactMode='files', cli='pi', lines=[])
+        notes = ['SKILL.md', 'UPSTREAM.md', '评测总览.md', '对比报告-A.md', '对比报告-B.md']
+        for name in ['report.html', *notes]:
+            self.write(name, b'result', 1000)
+        self.write('examples/demo.html', b'<p>Example</p>', 1000)
+        with patch.dict(ai_local._RUNS, {self.run['ref']: self.run}), patch.object(
+                ai_local, '_store_dir', return_value=str(self.root / 'archive')):
+            def outputs():
+                return ai_local.status_sync({}, self.run['ref'])['attachments']
+            self.assertEqual([row['filename'] for row in outputs()], ['report.html'])
+            self.run['expectedOutputPaths'].append('SKILL.md')
+            self.write('summary.txt', b'also deliver', 1001)
+            self.write('styles.css', b'body {}', 1001)
+            bundle, *files = outputs()
+            expected = {'report.html', 'SKILL.md', 'summary.txt', 'styles.css'}
+            self.assertEqual({row['filename'] for row in files}, expected)
+            with zipfile.ZipFile(self.root / 'archive' / 'bundles' / bundle['filename']) as archive:
+                self.assertEqual(set(archive.namelist()), expected)
+            self.write('report.html', b'<a href="UPSTREAM%2emd">source</a>', 1002)
+            self.write('UPSTREAM.md', '[Index](评测总览.md)'.encode(), 1002)
+            self.write('评测总览.md', b'[Source](UPSTREAM.md) [Demo](examples/demo.html)', 1002)
+            bundle, *files = outputs()
+            expected.update({'UPSTREAM.md', '评测总览.md', 'examples/demo.html'})
+            self.assertEqual({row['filename'] for row in files}, expected)
+            with zipfile.ZipFile(self.root / 'archive' / 'bundles' / bundle['filename']) as archive:
+                self.assertEqual(set(archive.namelist()), expected)
+            self.write('report.html', b'\xff' * 100, 1003)
+            self.assertTrue(set(notes) <= {row['filename'] for row in outputs()})
+
     def test_support_files_do_not_trigger_auto_archive_but_overflow_remains_complete(self):
         self.write('index.html', b'<link href="site.css">', 1000)
         self.write('site.css', b'body{}', 1001)

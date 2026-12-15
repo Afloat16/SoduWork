@@ -1,5 +1,4 @@
 'use strict';
-process.noAsar = true;
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const assert = require('node:assert/strict');
@@ -45,7 +44,64 @@ async function cleanUserData(appData, productName) {
   await fs.rm(target, { recursive: true, force: true, maxRetries: 2, retryDelay: 100 });
   return { target, removed: true };
 }
-async function cleanResources(requestedRoot, executable = process.execPath, ioRoot = requestedRoot, userData) {
+async function optionalFile(file) {
+  try { await regularFile(file); return true; }
+  catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+}
+async function marker(root, name) {
+  const file = path.join(root, name);
+  if (!await optionalFile(file)) return null;
+  assert.ok((await fs.stat(file)).size <= 128, 'Oversized installation marker: ' + name);
+  return fs.readFile(file, 'utf8');
+}
+async function committedPayload(root, pointer, executableName) {
+  const token = await marker(root, pointer);
+  if (!token) return false;
+  assert.match(token, VERSION, 'Invalid installed version pointer: ' + pointer);
+  const versions = path.join(root, '.soduwork-versions');
+  const payload = path.join(versions, token);
+  try {
+    await realDirectory(versions);
+    await realDirectory(payload);
+  } catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+  if (!await optionalFile(path.join(payload, '.soduwork-release'))) return false;
+  return await optionalFile(path.join(payload, executableName)) ||
+    (executableName !== 'SoduWork.exe' && await optionalFile(path.join(payload, 'SoduWork.exe')));
+}
+
+// NSIS has checked the registered path, uninstall command and account scope.
+// Never execute anything discovered here, even in a previously committed version.
+async function verifyInstallation(root, { executableName, uninstallerName, mode, registeredId }) {
+  for (const name of [executableName, uninstallerName]) {
+    assert.match(name, /^[^\\/:*?"<>|\x00-\x1f]+\.exe$/i, 'Invalid installation filename');
+  }
+  assert.ok(mode === 'CurrentUser' || mode === 'all', 'Invalid installation scope');
+  await regularFile(path.join(root, uninstallerName));
+  const launcher = await marker(root, '.soduwork-launcher');
+  const scope = await marker(root, '.soduwork-install-mode');
+  assert.ok(scope === null || scope === mode, 'Installation scope mismatch');
+  const identity = await marker(root, '.soduwork-install-id');
+  const [id, origin] = identity?.split(/\r?\n/) || [];
+  if (registeredId && identity !== null) assert.equal(id, registeredId, 'Installation identity mismatch');
+  const bound = !!registeredId && id === registeredId && scope === mode &&
+    /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id.replace(/^\{(.+)\}$/, '$1')) &&
+    ['fresh', 'inherited'].includes(origin);
+  const payload = await committedPayload(root, '.soduwork-active', executableName) ||
+    await committedPayload(root, '.soduwork-previous', executableName);
+  if (launcher === '1') {
+    if (payload) return;
+    // An interrupted migration can predate both the ID binding and the pointer.
+    if (await optionalFile(path.join(root, 'SoduWork.previous.exe'))) return;
+  }
+  // Recover one missing piece of evidence only when the installer recorded the
+  // same ID in this registry hive and on disk. Never guess from directory names.
+  assert.ok(bound, 'Missing installation evidence or recovery identity');
+  await regularFile(path.join(root, executableName));
+  await realDirectory(path.join(root, '.soduwork-versions'));
+  assert.ok(launcher === '1' || (!launcher && payload), 'Missing launcher and committed payload');
+}
+
+async function cleanResources(requestedRoot, installation, ioRoot = requestedRoot, userData) {
   assert.ok(path.isAbsolute(requestedRoot), 'Uninstall root must be absolute');
   const requested = path.resolve(requestedRoot);
   assert.notEqual(path.dirname(requested), requested, 'Cannot uninstall a filesystem root');
@@ -64,29 +120,12 @@ async function cleanResources(requestedRoot, executable = process.execPath, ioRo
   }
   assert.equal((await fs.realpath(root)).toLowerCase(), canonicalRoot.toLowerCase(),
     'Uninstall I/O alias must identify the same installation');
-  await regularFile(path.join(root, '.soduwork-launcher'));
-  const pointer = path.join(root, '.soduwork-active');
-  const pointerExists = await fs.lstat(pointer).then(() => true, error => { if (error.code === 'ENOENT') return false; throw error; });
-  let active = null;
-  if (pointerExists) {
-    await regularFile(pointer);
-    active = await fs.readFile(pointer, 'utf8');
-    assert.match(active, VERSION, 'Invalid installed version pointer');
-  }
+  await verifyInstallation(root, installation).catch(error => {
+    error.exitCode = 3;
+    throw error;
+  });
+  await inspectTree(root);
   const versions = path.join(root, '.soduwork-versions');
-  const actualExecutable = await fs.realpath(executable);
-  await regularFile(actualExecutable);
-  const flatRecovery = path.join(canonicalRoot, 'SoduWork.previous.exe');
-  if (actualExecutable.toLowerCase() !== flatRecovery.toLowerCase()) {
-    assert.ok(active, 'Cleanup requires an active version or the original recovery executable');
-    await realDirectory(versions);
-    const activeRoot = path.join(versions, active);
-    await realDirectory(activeRoot);
-    await regularFile(path.join(activeRoot, '.soduwork-release'));
-    assert.equal(path.dirname(actualExecutable).toLowerCase(), (await fs.realpath(activeRoot)).toLowerCase(),
-      'Cleanup must run with this installation\'s active Electron executable');
-  }
-
   const targets = [];
   async function addResources(payload) {
     const resources = path.join(payload, 'resources');
@@ -105,7 +144,6 @@ async function cleanResources(requestedRoot, executable = process.execPath, ioRo
       await addResources(path.join(folder, entry.name));
     }
   }
-  await inspectTree(root);
   // The optional target comes only from the confirmed native wizard. The
   // current-account check never follows a custom SODUWORK_USER_DATA location.
   const removedUserData = userData ? await cleanUserData(userData.appData, userData.productName).catch(error => {
@@ -126,6 +164,12 @@ async function cleanResources(requestedRoot, executable = process.execPath, ioRo
   return { root: canonicalRoot, ioRoot: root, removedResources: targets, removedUserData };
 }
 module.exports = { cleanResources, cleanUserData };
-if (require.main === module) cleanResources(process.argv[2], process.execPath, process.argv[3] || process.argv[2],
-  process.argv[4] ? { appData: process.argv[4], productName: process.argv[5] } : undefined).then(result => console.log(JSON.stringify(result)))
-  .catch(error => { console.error(error.message); process.exitCode = error.exitCode || 2; });
+if (require.main === module) {
+  const [, , root, ioRoot, appData, productName, executableName, uninstallerName, mode] = process.argv;
+  const installation = { executableName, uninstallerName, mode, registeredId: process.env.SODUWORK_UNINSTALL_ID };
+  cleanResources(root, installation, ioRoot || root, appData ? { appData, productName } : undefined)
+    // A dedicated exit code confirms completion even when silent NSIS loses
+    // stdout. A process that just exits normally must not authorize removal.
+    .then(() => { process.exitCode = 73; })
+    .catch(error => { console.error(error.message); process.exitCode = error.exitCode || 2; });
+}

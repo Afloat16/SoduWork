@@ -325,21 +325,22 @@ def inject_llm_env(key: str, env: dict, llm: dict, *, mode: str = "work") -> Non
         # The managed adapter resolves its own compatible native dependency.
         # Host overrides and debug logging must not route it to a personal CLI
         # or persist the per-turn enterprise gateway credential.
-        env.pop("CODEX_PATH", None)
+        for name in ("CODEX_PATH", "CODEX_API_KEY", "OPENAI_API_KEY", "SODUWORK_CODEX_GATEWAY_AUTH"):
+            env.pop(name, None)
         env.pop("APP_SERVER_LOGS", None)
         startup = Path(__file__).with_name("codex_gateway_startup.mjs")
         if not startup.is_file():
             raise RuntimeError("Codex Harness gateway startup component is missing")
         # codex-acp gateway auth keeps credentials out of argv/config files.
         # The adapter maps this gateway to Codex's Responses wire protocol.
-        gateway = {
-            "methodId": "gateway",
-            "_meta": {"gateway": {
-                "baseUrl": base.rstrip("/"),
-                "headers": {"Authorization": "Bearer " + secret} if secret else {},
-                "providerName": "SoduWork 模型服务",
-            }},
-        }
+        gateway_meta: dict[str, object] = {"gateway": {
+            "baseUrl": base.rstrip("/"),
+            "headers": {"Authorization": "Bearer " + secret} if secret else {},
+            "providerName": "SoduWork 模型服务",
+        }}
+        if local_only and not secret:
+            gateway_meta["soduworkAnonymousLocal"] = True
+        gateway = {"methodId": "gateway", "_meta": gateway_meta}
         env.update(
             NODE_OPTIONS="--import=" + startup.resolve().as_uri(),
             NO_BROWSER="1",

@@ -253,7 +253,7 @@ test('switching conversations preserves each unsent composer draft by conversati
   assert.match(chat, /input\.addEventListener\('input', \(\) => \{\s*(?:ctx\.)?_rememberConversationDraft\(\);/);
   assert.match(compose, /input\.addEventListener\('input', (?:ctx\.)?_rememberComposeDraft\)/);
   assert.match(compose, /(?:ctx\.)?_rememberComposeDraft\(\);[\s\S]*NativeChat\.reset\(\)/);
-  assert.match(compose, /if \(q\.chatId\) \{[\s\S]*(?:ctx\.)?_rememberComposeDraft\(\);/);
+  assert.match(compose, /if \(q\.chatId && !acceptanceTask\) \{[\s\S]*(?:ctx\.)?_rememberComposeDraft\(\);/);
   assert.match(compose, /function closeComposePanel\(\) \{[\s\S]*(?:ctx\.)?_rememberComposeDraft\(\);/);
   assert.match(compose, /else (?:ctx\.)?_restoreComposeDraft\(\);/);
 });

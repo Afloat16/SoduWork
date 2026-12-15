@@ -70,6 +70,22 @@ class FrozenCaptureProjectionTests(unittest.TestCase):
 
         self.assertEqual(attachment_to_api(attachment)["category"], "evidence")
 
+    def test_attachment_category_matches_manifest_without_rewriting_legacy_metadata(self):
+        for name, role, extra, expected in (
+            ("poster.png", "verification", {}, "evidence"),
+            ("poster.png", "output", {"kind": "deploy_screenshot"}, "evidence"),
+            ("poster.png", "output", {}, "primary"),
+            ("requested-screenshot.png", "output", {}, "primary"),
+        ):
+            with self.subTest(name=name, role=role, extra=extra):
+                attachment = models.Attachment(
+                    id="image", task_id="task", filename=name, content_type="image/png", size=1,
+                    role=role, evidence_meta={"category": "primary", **extra},
+                )
+                self.assertEqual(attachment_to_api(attachment)["category"], expected)
+                self.assertEqual(delivery_manifest.item_from_attachment(attachment)["category"], expected)
+                self.assertEqual(attachment.evidence_meta, {"category": "primary", **extra})
+
     def test_frozen_text_remains_complete_when_a_legacy_capture_moves_to_evidence(self):
         from app.services import acceptance_summary, delivery_truth
         capture = {"id": "capture", "name": ".soduwork/evidence/preview.png", "category": "primary"}

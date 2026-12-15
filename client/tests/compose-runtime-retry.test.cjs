@@ -65,6 +65,36 @@ function fixture(first, options = {}) {
     expire: () => { for (const fn of [...timers.values()]) fn(); } };
 }
 
+test('the health-checked catalog keeps provider restrictions through the new-chat model picker', async () => {
+  const catalog = require('../main/agent-runtime/runtime-catalog');
+  const runtimes = catalog.runtimes().map(row => catalog.publicRuntime(row));
+  const f = fixture(() => ({ ok: true, runtimes,
+    availableRuntimes: runtimes.map(row => ({ ...row, availability: { ok: true } })) }));
+  const ctx = f.context;
+  ctx.document.getElementById = id => ctx.document.querySelector('#' + id);
+  ctx.document.querySelector('.cp-modelwrap').style = {};
+  ctx.SoduWorkModelChoice = require('../core/model-choice');
+  ctx.SoduWorkAPI.myModels = async () => ({ usable: [
+    { name: 'local:anthropic', providerId: 'device:first', providerKind: 'anthropic', localOnly: true },
+    { name: 'gpt-5.4', providerId: 'org', providerKind: 'openai-compat', reasoning: true, thinkingMode: 'controllable' },
+  ] });
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/panels-compose-model-picker.js'), 'utf8'), ctx);
+  const picker = ctx.ComposeModelPicker;
+  for (const id of ['hermes', 'zeroclaw', 'omp', 'codebuddy', 'copilot', 'mcode']) {
+    assert.equal(await f.runtime.restoreSelection(id), true, id);
+    assert.equal(await picker.ready(), true, id);
+    const choice = picker.value(), spec = catalog.runtime(id);
+    assert.equal(choice.modelName, 'gpt-5.4', id + ' must skip the incompatible local provider');
+    assert.equal(choice.providerId, 'org', id);
+    assert.equal(f.runtime.catalog().find(row => row.id === id).managedProvider, spec.managedProvider, id);
+    assert.equal(choice.thinkingLevel, spec.managedReasoning ? 'medium' : '', id);
+    if (!spec.managedReasoning) assert.doesNotMatch(ctx.document.getElementById('cpModelPop').innerHTML, /data-thinking-toggle/, id);
+  }
+  ctx.SoduWorkAPI.myModels = async () => ({ usable: [{ name: 'only', providerKind: 'anthropic' }] });
+  assert.equal(await f.runtime.restoreSelection('hermes'), true);
+  assert.equal(await picker.ready(), false, 'an incompatible-only catalog cannot admit a first send');
+});
+
 function directoryPicker(f, saved, modelReady = async () => true) {
   f.context.ComposeModelPicker = { resetNewDraft() {}, ready: modelReady,
     restoreSelection: async () => true, value: () => ({ modelName: 'fixture-model' }) };

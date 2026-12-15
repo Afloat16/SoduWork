@@ -13,7 +13,7 @@ if (typeof electron === 'string') {
   const { values, positionals } = require('node:util').parseArgs({
     options: { scenario: { type: 'string' } }, allowPositionals: true,
   });
-  const scenarios = ['image', 'documents', 'website-replay', 'media-declarations'];
+  const scenarios = ['image', 'documents', 'website-replay', 'media-declarations', 'report-revisions'];
   if (values.scenario !== undefined) assert.ok(scenarios.includes(values.scenario), 'Unknown scenario: ' + values.scenario);
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-chat-delivery-')));
   const evidence = positionals[0] && path.resolve(positionals[0]);
@@ -157,6 +157,39 @@ if (typeof electron === 'string') {
     for (const name of names) assert.deepEqual(files.get(name), fs.readFileSync(path.join(root, 'expected', name)));
     console.log(scenario, label, JSON.stringify({ ...receipt, cardTitle: (await visibleState()).cards[0][0] }));
   }
+  async function verifyReport(label) {
+    await until(async () => (await visibleState()).cards.length > 0, label + ' report');
+    const state = await visibleState();
+    assert.equal(state.cards.length, 1, JSON.stringify(state));
+    await until(() => js('document.querySelector(".ndelivery [data-delivery-retry]")?.disabled===false'), 'report action');
+    await js('document.querySelector(".ndelivery [data-delivery-retry]").click()');
+    await until(() => js('librarySaves.length===1'), label + ' save');
+    const saved = await js('librarySaves.shift()');
+    assert.deepEqual(saved.manifest.files.map(file => file.path), ['report.html']);
+    assert.equal(Buffer.from(saved.data, 'base64').toString(), '<title>Assessment report</title><p>3</p>');
+    await js('document.querySelector("[data-wb-files]")?.click()');
+    await until(() => js('document.querySelectorAll(".ncw-file-group [data-wb-export]").length === 2'), label + ' version history');
+    const counts = await js('Array.from(document.querySelectorAll(".ncw-file-group"), group => group.querySelectorAll(".ncw-file-row").length)');
+    assert.deepEqual(counts, [1, 2, 6], 'one current report, two older revisions and six research files');
+    const oldIds = await js('Array.from(document.querySelectorAll("[data-wb-export]"), node => node.dataset.deliveryExportVersion)');
+    assert.equal(new Set(oldIds).size, 2);
+    assert.ok(oldIds.every(id => id.startsWith('version:')));
+    await js('document.querySelector("[data-wb-export]").closest("details").open=true');
+    const exported = [];
+    for (const [index, id] of oldIds.entries()) {
+      const destination = path.join(root, label + '-' + index + '.html');
+      electron.dialog.showSaveDialog = async () => ({ canceled: false, filePath: destination });
+      const selector = 'document.querySelectorAll("[data-wb-export]")[' + index + ']';
+      await js(selector + '.click()');
+      await until(() => fs.existsSync(destination) && js(selector + '.disabled===false'), 'export ' + id);
+      exported.push(fs.readFileSync(destination, 'utf8'));
+    }
+    assert.deepEqual(exported.sort(), [1, 2].map(n => '<title>Assessment report</title><p>' + n + '</p>'));
+    await js('document.querySelector(".ndelivery").scrollIntoView({block:"center",behavior:"instant"})');
+    await js('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+    await screenshot(label);
+    console.log(scenario, label, 'one card, latest report bytes only');
+  }
   async function syntheticImage() {
     const data = await js(`(()=>{const c=document.createElement('canvas');c.width=${width};c.height=${height};
       const g=c.getContext('2d');g.fillStyle='#cde9f3';g.fillRect(0,0,c.width,c.height);
@@ -199,6 +232,11 @@ if (typeof electron === 'string') {
         localReplica: Boolean(handle.localReplica), snapshot: handle.snapshot() };
     });
     await startPage();
+    if (scenario === 'report-revisions' && phase === 'restart') {
+      await enter(id);
+      await verifyReport('restarted');
+      return;
+    }
     if (phase === 'restart') {
       // Older releases could archive verified deliverables as ordinary workspace files.
       const saved = await store.deviceHistory(id), index = await store.get(id);
@@ -234,7 +272,11 @@ if (typeof electron === 'string') {
     writeArchive();
     snapshot = snapshotFor(false, '正在生成文件。');
     // The terminal receipt can arrive before the output scanner publishes the new file.
-    const scan = () => require('../main/pi-session/outputs').scan(cwd, 0, started);
+    const scan = () => {
+      const journal = scenario === 'report-revisions' && snapshot.fileChanges;
+      const result = require('../main/pi-session/outputs').scan(cwd, 0, started, journal || undefined);
+      return journal ? { ...result, fileChanges: journal } : result;
+    };
     const previousIndex = scan();
     let published = false, settledScans = 0;
     live = { ref: scratch, cwd, sessionId: id, adapterId: 'pi', snapshot: () => snapshot,
@@ -243,6 +285,46 @@ if (typeof electron === 'string') {
         return published ? scan() : previousIndex;
       } };
     history.observe(live, identity);
+    if (scenario === 'report-revisions') {
+      messages.length = 0;
+      snapshot = { ...empty, messages: [] };
+      for (let n = 1; n <= 3; n++) {
+        const prior = await fileChanges.snapshot(cwd);
+        const submissionId = 'report-' + n, request = n === 1 ? 'Generate an HTML assessment report' : 'Revise the conclusion';
+        const answer = n === 1 ? 'Assessment complete.' : 'Updated [report](report.html).';
+        if (n === 1) {
+          for (const name of ['SKILL.md', 'UPSTREAM.md', '评测总览.md', '对比报告-A.md', '对比报告-B.md'])
+            fs.writeFileSync(path.join(cwd, name), '# Research');
+          fs.mkdirSync(path.join(cwd, 'examples'));
+          fs.writeFileSync(path.join(cwd, 'examples', 'relaydesk.html'), '<title>RelayDesk</title>');
+        }
+        fs.writeFileSync(path.join(cwd, 'report.html'), '<title>Assessment report</title><p>' + n + '</p>');
+        const journal = fileChanges.compare(prior, await fileChanges.snapshot(cwd), { turnId: submissionId });
+        journal.userMessageIndex = messages.length;
+        messages.push({ role: 'user', submissionId, content: request, timestamp: started + n * 10 },
+          { role: 'assistant', stopReason: 'stop', timestamp: started + n * 10 + 1, content: [{ type: 'text', text: answer }] });
+        writeArchive();
+        snapshot = { ...empty, messages: [...snapshot.messages, { role: 'user', text: request, submissionId },
+          { role: 'assistant', done: true, blocks: [{ kind: 'text', text: answer, done: true }] }], fileChanges: journal };
+        published = true;
+        await live.captureArtifactTurn(journal);
+        if (n === 1) await enter(id);
+        else win.webContents.send('pi-session-event', { ref: live.ref, kind: 'turn-finished', snapshot });
+        await until(() => js('document.querySelectorAll("#nchatList .nmsg.ai").length===' + n +
+          ' && Boolean(Array.from(document.querySelectorAll("#nchatList .nmsg.ai")).at(-1)?.querySelector(".ndelivery"))'), 'turn ' + n);
+        const state = await visibleState();
+        assert.equal(state.cards.length, 1, JSON.stringify(state));
+        assert.match(state.cards[0][0], /report/i);
+      }
+      const versions = (await store.deviceHistory(id)).localArtifactHistory.archive.versions;
+      assert.equal(versions.length, 9);
+      assert.deepEqual(versions.filter(v => v.metadata.primary).map(v => v.relative), Array(3).fill('report.html'));
+      await verifyReport('settled');
+      await enter('another-chat');
+      await enter(id);
+      await verifyReport('reopened');
+      return;
+    }
     const before = await fileChanges.snapshot(cwd);
     await enter(id);
     await until(() => js('document.querySelector("#nchatList")?.innerText.includes("正在生成文件")'), 'initial live text');

@@ -11,7 +11,7 @@
 
 如果账号引导显示终端命令，请在所选执行机上复制运行整条命令。它会用该 Runner 的配置目录启动已安装的 CLI，授权完成后返回管理页重新探测。OpenClaw 使用同一目录中的 Gateway 配置。
 
-要升级 SoduWork 管理的底座，在详情页点击升级并发送预填的对话。Pi 会核对安装归属和目录版本，在所选执行机上完成更新。内置 Pi 随 SoduWork 更新，外部安装的 CLI 使用原安装渠道升级。
+在底座详情中点击升级并发送预填的对话。Pi 会核对安装归属、底座版本和独立运行时版本。即使 CLI 版本相同，也可以单独升级该底座所用的 Node.js 或 Python。Runner 验证新副本后才会切换，升级失败时仍使用原副本。内置 Pi 随 SoduWork 更新，外部安装的 CLI 使用原安装渠道升级。
 
 在本机对话中，打开输入框旁的模型选择器。CodeBuddy Code、GitHub Copilot CLI 和 MiniMax Code 可以分别使用厂商账号或 SoduWork 企业模型。先在执行机登录厂商 CLI，即可读取该账号提供的模型。选择企业模型时，使用当前 SoduWork 账号已获授权的服务。同名模型按来源分开显示。选择支持思考强度的模型后，可在同一菜单选择档位。可选档位取决于当前模型和底座。
 
@@ -48,7 +48,7 @@
 
 Qoder 国际版和中国版均需登录。支持自带密钥的个人套餐可在 `/model` 的 **Custom** 页选择该账号开放的供应商和型号。MiniMax Code 安装完整的 `@minimax-ai/code`。已有旧启动器的执行机可在管理页重新安装。在 Windows 上，Runner 会为 MiniMax 的数据库备份预留路径长度，优先使用自己的数据目录。自定义根路径过长时，会在当前用户的 `LocalAppData/SoduWork/mcode` 下为该执行机和模型配置单独建目录。如果两处都太长，请缩短 Runner 数据目录。所在文件系统需要支持硬链接。[Qoder CLI 模型配置](https://docs.qoder.com/cli/custom-models) · [Qoder CLI CN 模型配置](https://docs.qoder.cn/cli/custom-models)
 
-OpenClaw 安装后请运行 `openclaw onboard` 配置 Gateway 和模型。启动该 Gateway，再点击 **测一下** 验证 ACP 会话和模型回包。[OpenClaw ACP 桥接](https://docs.openclaw.ai/cli/acp)
+OpenClaw 的受管副本使用 [Node.js 24.24.0](https://nodejs.org/en/blog/release/v24.24.0)。如果详情中仍显示 Node.js 24.18.0，请升级该底座。运行详情中的完整 `openclaw onboard` 命令来配置 Gateway 和模型。启动该 Gateway，再点击 **测一下** 验证 ACP 会话和模型回包。[OpenClaw ACP 桥接](https://docs.openclaw.ai/cli/acp)
 
 安装工具按目录准备所需 Node.js 或 Python 版本，各底座使用独立包目录或虚拟环境。原生安装包校验对应平台的文件摘要。Oh My Pi 的原生程序内置 Bun。Cursor 在声明 ACP 登录方法时可以复用执行机上已有的 Cursor 登录。[ACP 认证](https://agentclientprotocol.com/protocol/v1/authentication)
 

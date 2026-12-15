@@ -95,7 +95,7 @@ async function commit(app, supplied) {
     const owned = readOwned(row);
     if (!owned.bytes.equals(row.headerBytes)) throw denied();
     row.fileIdentity = { dev: owned.stat.dev, ino: owned.stat.ino };
-    const manager = sdk.SessionManager.open(row.file);
+    const manager = require('../pi-session/session-helpers').openArchive(sdk, row.file);
     if (manager.getSessionId() !== row.id || JSON.stringify(manager.getHeader()) !== JSON.stringify(row.header)) throw denied();
     manager.appendSessionInfo(row.title);
     manager.appendCustomEntry(ENTRY_TYPE, { version: 1, owner: row.owner });

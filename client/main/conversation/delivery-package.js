@@ -169,12 +169,20 @@ async function prepare(session, ids, options = {}) {
   const manifestRevision = indexed?.got?.verifiedManifestRevision;
   const verifiedFiles = new Set(indexed?.got?.verifiedManifestFiles || []);
   const turnManifest = () => contract.readTurnManifest(root, indexed.got.turnSince, indexed.got.fileChanges);
-  if (options.listedAt !== undefined && manifestBefore && Math.floor(manifestBefore.ctimeMs) > options.listedAt)
+  if (options.expectedRevision !== undefined && !/^[a-f0-9]{64}$/.test(options.expectedRevision))
+    throw Error('成果已更新，请重新打开发送卡');
+  // Preflight establishes a content revision; sending revalidates that revision.
+  // Filesystem timestamps and the renderer clock need not agree on Windows.
+  const checkListedAt = options.listedAt !== undefined && options.metadataOnly !== true && !options.expectedRevision;
+  if (checkListedAt && manifestBefore && Math.floor(manifestBefore.ctimeMs) > options.listedAt)
     throw Error('成果清单已更新，请重新打开发送卡');
   const verified = manifestRevision ? turnManifest() : null;
   if (manifestRevision && verified?.revision !== manifestRevision) throw Error('本轮交付清单已经变化，请刷新后重新交付');
   const declared = verified?.manifest || (frozenFiles ? null : contract.readManifest(root));
   if (declared?.invalid) throw Error(declared.reason);
+  if (!frozenFiles && options.listedManifestRevision !== undefined &&
+      options.listedManifestRevision !== contract.handoffManifestRevision(declared))
+    throw Error('成果清单已更新，请重新打开发送卡');
   // Evidence can live in a reserved directory. Index its identity without
   // applying the stricter export-path policy to files that will not be exported.
   const evidencePath = value => String(value || '').replace(/\\/g, '/').normalize('NFC');
@@ -225,7 +233,7 @@ async function prepare(session, ids, options = {}) {
           (!receipt.sha256 || file.revision === receipt.sha256) : file.revision === receipt.sha256;
         if (!matches) throw Error('该轮成果原件已变化：' + name);
       }
-      if (!receipt && Number(file.stat.ctimeNs / 1000000n) > options.listedAt) throw Error('成果已更新，请重新打开发送卡：' + name);
+      if (checkListedAt && !receipt && Number(file.stat.ctimeNs / 1000000n) > options.listedAt) throw Error('成果已更新，请重新打开发送卡：' + name);
       before = { ino: Number(file.stat.ino), size: file.byteLength, mtimeMs: require('../file-stat-time.cjs').mtimeMs(file.stat) };
       bytes = file.bytes; digest = file.revision;
     } else {
@@ -312,6 +320,8 @@ async function prepare(session, ids, options = {}) {
   const entryPath = path.relative(root, selected[0].path).split(path.sep).join('/');
   const externalDependencies = [...dependencies].sort();
   const revision = hash(JSON.stringify({ entryPath, files, externalDependencies }));
+  if (options.expectedRevision !== undefined && options.expectedRevision !== revision)
+    throw Error('成果已更新，请重新打开发送卡');
   const title = rows.length === 1 ? selected[0].item.title || path.basename(entryPath)
     : deliveryTitle(session, entryPath);
   const manifest = { schemaVersion: 1, source: 'local', sessionId: session.sessionId, revision, title, entryPath,

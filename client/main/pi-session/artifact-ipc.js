@@ -8,6 +8,7 @@ const attachmentContract = require('./attachment-contract');
 const inputAttachments = require('../conversation/presented-input-attachments.cjs');
 const { expandMacSystemAlias } = require('../conversation/directory-identity.cjs');
 const artifactRuntime = require('../conversation/artifact-runtime');
+const deliveryContract = require('../conversation/delivery-contract');
 const { root: deliveryRoot } = require('../conversation/delivery-workspace.cjs');
 const shareArchive = require('../conversation/zip-archive');
 const mateMessageIpc = require('./mate-message-ipc');
@@ -179,6 +180,9 @@ function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession
     if (!original) return { ok: false, reason: '会话不在了' };
     try {
       const handle = await resolveSession(original);
+      const listedManifestRevision = options?.handoff === true && !handle.historyArtifacts && handle.cwd
+        ? deliveryContract.handoffManifestRevision(deliveryContract.readManifest(deliveryRoot(handle.cwd, handle.deliveryWorkspace)))
+        : undefined;
       const { got, delivery, items } = await artifactRuntime.viewSnapshotAsync(handle);
       if (handle.historyArtifacts) {
         const artifacts = artifactRuntime.decorate(ref, { items }, handle);
@@ -190,6 +194,7 @@ function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession
       }
       const artifacts = await artifactRuntime.decorateForSharing(ref, { items }, handle);
       return { ok: true, files: got.files || [], deliverables: delivery.items || [], artifacts, delivery,
+        ...(listedManifestRevision && { listedManifestRevision }),
         cloudOutputs: got.cloudOutputs, truncated: Boolean(got.truncated) };
     } catch (error) { return { ok: false, reason: String(error.message || error) }; }
   });

@@ -61,6 +61,7 @@ async function capture(session, ids, options = {}) {
       taskTitle: String(session.taskTitle || ''),
       sessionTitle: String(session.historyRow?.()?.title || ''),
       options: { snapshot: indexed, frozen: frozenSource, mateWebsite: options.mateWebsite, listedAt: options.listedAt,
+        listedManifestRevision: options.listedManifestRevision, expectedRevision: options.expectedRevision,
         metadataOnly: options.metadataOnly, maxOutputBytes: options.maxOutputBytes,
         completedTurn: Boolean(options.completedTurn), turnSince: options.turnSince || 0 } } });
     active.add(worker);

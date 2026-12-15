@@ -43,7 +43,9 @@ async def socket(ws: WebSocket, device: str):
     if device not in devices:
         await ws.close(code=4401)
         return
-    if not await hub.connect(device, ws):
+    async with sessions() as session:
+        client = await session.get(models.Client, device)
+    if client is None or not await hub.connect(device, ws, user_id=client.user_ref):
         await ws.close(code=4403)
         return
     try:

@@ -635,7 +635,7 @@ test('only a newly allocated desktop scratch directory keeps its capture authori
   assert.equal(collision.calls.length, 0);
 });
 
-test('ordinary desktop chat skips automatic private memory on creation and reopen while explicit private chats retain it', async t => {
+test('ordinary desktop chat saves a new session summary without reading private memory or backfilling shared history', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-desktop-private-context-'));
   const a = automationIdentity(), b = automationIdentity('second'), app = { getPath: () => root };
   const memory = require('../main/conversation/session-memory');
@@ -655,19 +655,31 @@ test('ordinary desktop chat skips automatic private memory on creation and reope
   });
   t.after(async () => { await history.close(); fs.rmSync(root, { recursive: true, force: true }); });
   const row = { id: 'ordinary', adapterId: 'pi', localReplica: true, count: 2, creator: { account: 'owner', hub: a.hub } };
-  const handle = { sessionId: row.id, close: async () => true };
+  const messages = [];
+  let receive;
+  const handle = { sessionId: row.id, close: async () => true,
+    subscribe(fn) { receive = fn; }, snapshot: () => ({ status: 'idle', messages }) };
   const opens = fixture({ app, memories, identity: a, archive: row, openResult: { ok: true, session: handle },
     sharedHistory: { resolve: async () => row } });
   for (const options of [{ sidebarProjectId: 'local-folder' }, { chatId: row.id }]) {
     const opened = await opens.open(options);
     assert.equal(opened.ok, true, opened.reason);
     assert.equal(organizationReads, 0);
-    assert.equal(handle.ui.memoryScopes.length, 0, 'No account memory learning is registered for a device chat');
+    assert.deepEqual(handle.ui.memoryScopes.map(item => item.scope), options.chatId ? [] : ['session']);
+    if (!options.chatId) {
+      messages.push({ role: 'user', content: 'Check the report' }, { role: 'assistant', content: 'Report verified' });
+      receive({ type: 'turn.completed' });
+      await handle.ui.memorySubscription();
+      const saved = local.get({ app, owner: scope(a), id: document.item.id }).item.content;
+      assert.match(saved, /Report verified/);
+      assert.match(saved, /synthetic private memory/);
+      assert.equal(local.list({ app, owner: scope(b), scope: 'personal' }).items.length, 0);
+    }
     assert.deepEqual(access.assertDeviceReadable(app, row.id, access.actor(app, b), row),
       { sharedOnDevice: true, originalOwner: scope(a) });
     assert.ok(!opens.calls.at(-1).contextPrompts.some(value => /synthetic/.test(value)));
   }
-  const privateRow = { ...row, cwd: root, id: 'private' }, privateHandle = { ...handle, sessionId: privateRow.id };
+  const privateRow = { ...row, cwd: root, id: 'private' }, privateHandle = { sessionId: privateRow.id, close: handle.close };
   const privateOpens = fixture({ app, memories, identity: a, archive: privateRow, openResult: { ok: true, session: privateHandle },
     sharedHistory: { resolve: async () => privateRow } });
   for (const options of [{ memoryIds: [document.item.id] }, { chatId: privateRow.id }]) {

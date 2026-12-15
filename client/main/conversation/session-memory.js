@@ -305,8 +305,13 @@ function install({ app, ipcMain, dialog, BrowserWindow, identityOf, requestFn = 
   wrap('preview', async event => {
     sweep();
     const owner = scope(await identity());
+    const codexHome = path.resolve(process.env.CODEX_HOME || path.join(require('../source-windows-profile.cjs').home(app), '.codex'));
+    const sessions = path.join(codexHome, 'sessions');
+    let defaultPath;
+    try { if ((await fs.promises.stat(sessions)).isDirectory()) defaultPath = sessions; }
+    catch (_) { /* Exported conversations can still be selected when native sessions are unavailable. */ }
     const chosen = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender), require("../native-locale.cjs").dialogOptions({
-      title: '导入 Codex 会话', properties: ['openFile'],
+      title: '导入 Codex 会话', defaultPath, properties: ['openFile'],
       filters: [{ name: 'Codex 会话', extensions: ['jsonl', 'json', 'md', 'markdown'] }],
     }));
     if (chosen.canceled || !chosen.filePaths.length) return { ok: false, canceled: true };
@@ -477,7 +482,12 @@ function install({ app, ipcMain, dialog, BrowserWindow, identityOf, requestFn = 
     session.ui = session.ui || {};
     session.ui.memories = memoryContext.items;
     clearMemorySubscription(session);
-    const autoScopes = owner && !options.deviceChatContext ? dimensionSpecs(options, session.sessionId) : [];
+    let autoScopes = [];
+    if (owner) {
+      if (!options.deviceChatContext) autoScopes = dimensionSpecs(options, session.sessionId);
+      // New device chats contribute only a session summary. Never backfill shared history.
+      else if (!options.resumed) autoScopes = dimensionSpecs({}, session.sessionId);
+    }
     const scopes = [...(memoryContext.scopes || []), ...autoScopes].filter((item, index, all) => all.findIndex(other => other.scope === item.scope && other.key === item.key) === index);
     session.ui.memoryScopes = scopes;
     session.ui.capabilityWarnings = [...warnings, ...(memoryContext.warning ? [memoryContext.warning] : []), ...(bindingWarning ? [bindingWarning] : [])];

@@ -72,12 +72,19 @@ async function prepare(session, id, expected, app) {
     throw Error('成果已更新，请重新打开发送卡');
   if (item.handoffIssue) throw Error(item.handoffIssue);
   const checkOnly = expected.checkOnly === true;
+  const isPlugin = (item.pluginDraft || item.matePlugin || item.name === drafts.DRAFT_NAME || drafts.ARCHIVE.test(item.relative)) && !drafts.SKILL_ARCHIVE.test(item.relative);
+  const isPackage = !isPlugin && (item.kind === 'website' || item.handoffFiles?.length || /\.(?:md|markdown)$/i.test(item.relative));
+  if (expected.packageRevision !== undefined && !isPackage) throw Error('成果已更新，请重新打开发送卡');
+  // Check the displayed group even when the new selection resolves to a plain file.
+  if (expected.handoffFiles !== undefined && JSON.stringify(expected.handoffFiles) !== JSON.stringify(item.handoffFiles || []))
+    throw Error('成果清单已更新，请重新打开发送卡');
   let result;
-  if ((item.pluginDraft || item.matePlugin || item.name === drafts.DRAFT_NAME || drafts.ARCHIVE.test(item.relative)) && !drafts.SKILL_ARCHIVE.test(item.relative)) {
+  if (isPlugin) {
     result = await plugin(session, found, app, expected.listedAt, checkOnly);
-  } else if (item.kind === 'website' || item.handoffFiles?.length || /\.(?:md|markdown)$/i.test(item.relative)) {
+  } else if (isPackage) {
     const website = item.kind === 'website';
     const options = { mateWebsite: website, listedAt: expected.listedAt, metadataOnly: checkOnly,
+      listedManifestRevision: expected.listedManifestRevision, expectedRevision: expected.packageRevision,
       maxOutputBytes: limit };
     if (reader && !item.versionId) {
       const files = reader.packageFiles?.(item) || [];

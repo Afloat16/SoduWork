@@ -312,8 +312,8 @@ html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{d
 .ws-profile[data-connection="connecting"] .ws-avatar::after{background:var(--s-doing)}
 [data-skin="flat"] .ws-avatar{background:color-mix(in srgb,var(--accent) 12%,var(--bg-0));box-shadow:none}
 [data-skin="flat"] .ws-avatar::before{display:none}
-:is([data-skin="box"],[data-skin="ruby-box"]) .ws-avatar{border-radius:11px}
-:is([data-skin="box"],[data-skin="ruby-box"]) .ws-avatar::before{border-radius:7px}
+:is([data-skin="box"],[data-skin="ruby-box"],[data-skin="diamond"]) .ws-avatar{border-radius:11px}
+:is([data-skin="box"],[data-skin="ruby-box"],[data-skin="diamond"]) .ws-avatar::before{border-radius:7px}
 @media(prefers-reduced-motion:reduce){.ws-profile,.ws-profile-go{transition:none}}
 .ws-stage{position:relative;min-width:0;background:var(--ws-side);overflow:hidden}
 /* The sidebar divider supports horizontal resizing. */

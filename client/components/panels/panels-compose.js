@@ -994,11 +994,13 @@
         inputTitle: q.fileOpen.title,
       });
     }
-    const reviewEntry = q.taskId && taskSession && (q.acceptanceSession || q.acceptanceExecutionSession);
-    if (q.chatId) {
+    // Review activation owns the original archive and its temporary review context.
+    // Opening it as ordinary history first can discard that context or stop the
+    // controller's verified missing-archive recovery before it gets to run.
+    const acceptanceTask = q.taskId && taskSession &&
+      (q.source === 'acceptance' || q.acceptanceSession || q.acceptanceExecutionSession);
+    if (q.chatId && !acceptanceTask) {
       _rememberComposeDraft();
-    }
-    if (q.chatId && !reviewEntry) {
       p.dataset.stage = 'chat';
       setTab();
       return Promise.resolve(_enterChat('', String(q.chatId), {
@@ -1023,8 +1025,8 @@
           acceptanceSession: q.acceptanceSession === true,
           acceptanceExecutionSession: q.acceptanceExecutionSession === true,
           acceptanceAttachmentIds: Array.isArray(q.acceptanceAttachmentIds) ? q.acceptanceAttachmentIds.slice() : [],
+          acceptanceInstruction: q.acceptanceInstruction || '', requirementTimeline: q.requirementTimeline,
           acceptanceMode: q.acceptanceMode, approvalId: q.approvalId || '', reworkSession: q.reworkSession === true,
-          acceptanceInstruction: typeof q.acceptanceInstruction === 'string' ? q.acceptanceInstruction : '',
             projectId: q.projectId || '', repoId: q.repoId || '',
             queueMode: q.queueMode || '', task: q.task || null },
           ));
@@ -1063,8 +1065,8 @@
           acceptanceSession: q.acceptanceSession === true,
           acceptanceExecutionSession: q.acceptanceExecutionSession === true,
           acceptanceAttachmentIds: Array.isArray(q.acceptanceAttachmentIds) ? q.acceptanceAttachmentIds.slice() : [],
+          acceptanceInstruction: q.acceptanceInstruction || '', requirementTimeline: q.requirementTimeline,
           acceptanceMode: q.acceptanceMode, approvalId: q.approvalId || '', reworkSession: q.reworkSession === true,
-          acceptanceInstruction: typeof q.acceptanceInstruction === 'string' ? q.acceptanceInstruction : '',
             projectId: q.projectId || '', repoId: q.repoId || '',
             queueMode: q.queueMode || '', task: q.task || null },
       )).then(async (ok) => {

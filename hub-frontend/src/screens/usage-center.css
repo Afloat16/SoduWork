@@ -178,7 +178,8 @@
 .ugc-error > div { display: flex; flex-direction: column; gap: 6px; }
 .ugc-error b { font-size: max(var(--font-min-readable, 14.5px), 13px); }
 .ugc-error span { color: var(--ink-3); font-size: max(var(--font-min-readable, 14.5px), 12px); overflow-wrap: anywhere; }
-.ugc-error button { padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--accent-2); font: 14.5px var(--sans); cursor: pointer; }
+.ugc-inline-error button { margin-inline-start: auto; flex-shrink: 0; }
+.ugc-error button, .ugc-inline-error button { padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--accent-2); font: 14.5px var(--sans); cursor: pointer; }
 .usage-governance :is(button, select, [tabindex]):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; box-shadow: none; }
 .ugc-skeleton { display: flex; flex-direction: column; gap: 20px; }
 .ugc-sk-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; }

@@ -42,6 +42,11 @@ if (typeof electron === 'string') {
       markMateMessageRead:async id=>({ok:true,status:'read',readAt:300})};
     var fixtureEvent=(id,text='original private message')=>({type:'notice',serverMessageId:id,messageId:id,
       senderId:'fixture-b',recipientId:owner,text,createdAt:Date.now(),status:'accepted',kind:'mate_message'});
+    var legacySent=id=>({id:'mate_sent_'+id,serverMessageId:id,messageId:id,folder:'sent',kind:'mate_message',
+      senderId:owner,recipientId:'fixture-b',recipientName:'Fixture recipient',text:'cached original',bodyText:'cached original',
+      at:100,status:'accepted',sentStatus:'accepted',read:true});
+    var legacyReadReceipt=(id,at)=>({id:'mate_receipt_'+id+'_read',serverMessageId:id,messageId:id,folder:'received',
+      kind:'mate_receipt',ownerId:owner,receiptStatus:'read',at,text:'cached read receipt',read:false});
   `;
   async function windowFor(file = 'fixture.html') {
     const win = new BrowserWindow({ show: false, width: 1100, height: 800,
@@ -77,6 +82,22 @@ if (typeof electron === 'string') {
         assert.equal(await js('MateNoticeSync.rows("received").some(r=>r.serverMessageId==="cleared")'), false);
         assert.equal(await js('MateNoticeSync.rows("received").find(r=>r.serverMessageId==="restart-record").bodyText'), 'saved after retry');
         return await js('({maxStartupLag:Math.max(0,...startupLags),samples:startupLags.length})');
+      });
+      await check('fresh-process-offline-cleared-receipt-keeps-original-read-time', async () => {
+        const result = await js(`(async()=>{owner='legacy-clear-owner';blocked=true;await MateNoticeSync.restore();
+          let offline=false;try{await MateNoticeSync.refresh('sent')}catch(e){offline=/fixture offline/.test(e.message)}
+          const row=MateNoticeSync.rows('sent').find(r=>r.serverMessageId==='legacy-clear');
+          return {offline,status:row.status,sentStatus:row.sentStatus,readAt:row.readAt,unread:noticeUnread(),received:MateNoticeSync.rows('received').length};})()`);
+        assert.deepEqual(result, { offline: true, status: 'read', sentStatus: 'read', readAt: 7331, unread: 0, received: 0 });
+      });
+      await check('fresh-process-cleared-orphan-receipt-promotes-later-original', async () => {
+        const result = await js(`(async()=>{owner='orphan-clear-owner';await MateNoticeSync.restore();
+          const before={sent:MateNoticeSync.rows('sent').length,received:MateNoticeSync.rows('received').length,unread:noticeUnread()};
+          blocked=false;await MateNoticeSync.handle({...legacySent('orphan-clear'),id:undefined,type:'mate_message_accepted',
+            serverMessageId:'orphan-clear',messageId:'orphan-clear',clientMessageId:'orphan-clear',createdAt:100});
+          const row=MateNoticeSync.rows('sent').find(r=>r.serverMessageId==='orphan-clear');
+          return {before,status:row.status,sentStatus:row.sentStatus,readAt:row.readAt,unread:noticeUnread()};})()`);
+        assert.deepEqual(result, { before: { sent: 0, received: 0, unread: 0 }, status: 'read', sentStatus: 'read', readAt: 8442, unread: 0 });
       });
     } else {
       await check('storage-open-and-read-abort-can-retry-without-unhandled-rejections', async () => {
@@ -154,8 +175,45 @@ if (typeof electron === 'string') {
           const hold=navigator.locks.request('soduwork-notices:'+SoduWorkAPI.taskStorageKey('notices'),()=>{entered();return new Promise(r=>unlock=r)});await started;
           const later=MateNoticeSync.handle({...event,type:'mate_message_delivered',status:'delivered',deliveredAt:500});
           const read=MateNoticeSync.markLocalRead('mate_receipt_phase-receipt');unlock();await Promise.all([hold,later,read]);
-          const row=MateNoticeSync.rows('received').find(r=>r.id==='mate_receipt_phase-receipt');return {status:row.receiptStatus,read:row.read};})()`);
+          const row=MateNoticeSync.rows('received',true).find(r=>r.id==='mate_receipt_phase-receipt');return {status:row.receiptStatus,read:row.read};})()`);
         assert.deepEqual(result, { status: 'delivered', read: false });
+      });
+      await check('clear-before-sent-sync-keeps-legacy-read-through-write-failure-and-empty-response', async () => {
+        const result = await js(`(async()=>{owner='legacy-clear-owner';
+          localStorage.setItem(owner+':notices',JSON.stringify([legacySent('legacy-clear'),legacyReadReceipt('legacy-clear',7331),
+            {id:'local-before-clear',text:'ordinary local notice',kind:'notice',at:150,read:false}]));
+          const beforeLists=lists;await MateNoticeSync.restore();
+          const transaction=IDBDatabase.prototype.transaction;let rejected=false;
+          IDBDatabase.prototype.transaction=function(stores,mode,...rest){if(mode==='readwrite')throw Error('fixture clear write failure');return transaction.call(this,stores,mode,...rest)};
+          try{await MateNoticeSync.clear()}catch(e){rejected=/无法保存到本机/.test(e.message)}finally{IDBDatabase.prototype.transaction=transaction}
+          const preserved=noticeUnread()===1&&MateNoticeSync.rows('sent')[0].status==='read';
+          await MateNoticeSync.clear();const noSync=lists===beforeLists;await MateNoticeSync.refresh('sent');
+          const row=MateNoticeSync.rows('sent').find(r=>r.serverMessageId==='legacy-clear');
+          const state={rejected,preserved,noSync,status:row.status,sentStatus:row.sentStatus,readAt:row.readAt,unread:noticeUnread(),received:MateNoticeSync.rows('received').length};
+          owner='fixture-a';dispatchEvent(new Event('soduwork-data-scope-changed'));await MateNoticeSync.restore();return state;})()`);
+        assert.deepEqual(result, { rejected: true, preserved: true, noSync: true, status: 'read', sentStatus: 'read', readAt: 7331, unread: 0, received: 0 });
+      });
+      await check('clear-retains-orphan-read-evidence-until-original-message-arrives', async () => {
+        const result = await js(`(async()=>{owner='orphan-clear-owner';
+          localStorage.setItem(owner+':notices',JSON.stringify([legacyReadReceipt('orphan-clear',8442)]));
+          const beforeLists=lists;await MateNoticeSync.restore();await MateNoticeSync.clear();
+          const state={noSync:lists===beforeLists,sent:MateNoticeSync.rows('sent').length,received:MateNoticeSync.rows('received').length,unread:noticeUnread()};
+          owner='fixture-a';dispatchEvent(new Event('soduwork-data-scope-changed'));await MateNoticeSync.restore();return state;})()`);
+        assert.deepEqual(result, { noSync: true, sent: 0, received: 0, unread: 0 });
+      });
+      await check('queued-clear-reconciles-latest-receipt-from-another-window', async () => {
+        await js(`owner='queued-clear-owner';localStorage.setItem(owner+':notices',JSON.stringify([legacySent('queued-clear')]));await MateNoticeSync.restore();
+          window.receiptHoldStarted=new Promise(r=>window.receiptHoldEntered=r);
+          window.receiptHold=navigator.locks.request('soduwork-notices:'+SoduWorkAPI.taskStorageKey('notices'),()=>{receiptHoldEntered();return new Promise(r=>window.releaseReceiptHold=r)});
+          await receiptHoldStarted;`);
+        await other(`owner='queued-clear-owner';window.receiptWrite=SoduWorkNoticePersistence.create().update(owner+':notices',()=>({rows:[],meta:{},retire(){}}),
+          state=>{state.rows.push(legacyReadReceipt('queued-clear',9553));return true});void 0;`);
+        await js('window.queuedReceiptClear=MateNoticeSync.clear();releaseReceiptHold();void 0;');
+        await other('await receiptWrite'); await js('await queuedReceiptClear;await MateNoticeSync.restore()');
+        const result = await js(`(()=>{const row=MateNoticeSync.rows('sent').find(r=>r.serverMessageId==='queued-clear');
+          return {status:row.status,sentStatus:row.sentStatus,readAt:row.readAt,unread:noticeUnread()}})()`);
+        assert.deepEqual(result, { status: 'read', sentStatus: 'read', readAt: 9553, unread: 0 });
+        for (const run of [js, other]) await run("owner='fixture-a';dispatchEvent(new Event('soduwork-data-scope-changed'));await MateNoticeSync.restore();");
       });
       await check('large-history-exceeds-localStorage-with-responsive-incremental-writes', async () => {
         const result = await js(`(async()=>{revisionTag='bulk';items=Array.from({length:5000},(_,i)=>({id:'bulk-'+i,messageId:'bulk-'+i,senderId:'fixture-b',recipientId:owner,

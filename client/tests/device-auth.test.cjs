@@ -79,6 +79,33 @@ function accountTransitionFixture(t, options = {}) {
     session: token => response({ session: token, expiresIn: 300, user: { id: 'fixture-owner' } }) };
 }
 
+test('inventory labels span accounts and profiles only within one OS user and Hub', async t => {
+  const first = accountTransitionFixture(t);
+  const second = accountTransitionFixture(t);
+  const other = accountTransitionFixture(t);
+  second.app.getPath = name => name === 'appData' ? first.root : second.root;
+  const labels = [];
+  t.mock.method(global, 'fetch', async (url, options) => {
+    const body = JSON.parse(options.body);
+    labels.push(body.inventoryKey);
+    return url.endsWith('/clients/enroll') ? first.enrolled() : first.session('fixture-session');
+  });
+  const a = await first.login({ inventoryKey: 'fake' });
+  const b = await second.login({ account: 'second' });
+  assert.ok(a.ok && b.ok);
+  assert.notEqual(a.clientId, b.clientId);
+  assert.match(labels[0], /^[0-9a-f]{64}$/);
+  assert.deepEqual(labels, Array(4).fill(labels[0]));
+  assert.equal(JSON.stringify(a).includes(labels[0]), false);
+  assert.ok((await other.login()).ok);
+  assert.notEqual(labels.at(-1), labels[0]);
+  assert.ok((await second.login({ hub: 'https://other.fixture.invalid' })).ok);
+  assert.notEqual(labels.at(-1), labels[0]);
+  first.app.getPath = name => name === 'appData' ? '' : first.root;
+  assert.ok((await first.login()).ok);
+  assert.equal(labels.at(-1), undefined);
+});
+
 test('explicit device pairing copies only to the clipboard for the current desktop identity', async t => {
   const copied = [];
   const f = accountTransitionFixture(t, { copyText: value => copied.push(value) });

@@ -11,6 +11,7 @@ from contextlib import closing, contextmanager, nullcontext, redirect_stderr, re
 import os
 from pathlib import Path
 import secrets
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -45,6 +46,42 @@ class DesktopClock:
 
 
 class LocalStartupTests(unittest.TestCase):
+    def test_source_runner_checks_the_exact_direct_or_framework_launcher(self):
+        from tools.dev.verify_source_runner import process_evidence
+
+        python = Path('/tmp/source session/venv/bin/python')
+        framework = '/Library/Frameworks/Python.framework/Versions/3.15/Resources/Python.app/Contents/MacOS/Python'
+        command = f'{framework} runner_main.py --config-stdin'
+        with patch.object(subprocess, 'check_output', side_effect=['python', f'{python} runner_main.py']):
+            self.assertEqual(process_evidence(42, expected_python=python)['interpreterSource'], 'command')
+        marker = f'__PYVENV_LAUNCHER__={python}'
+        with patch.object(subprocess, 'check_output', side_effect=[framework, command, f'{command} {marker} OTHER=private']):
+            evidence = process_evidence(42, expected_python=python)
+            self.assertEqual(evidence['interpreterSource'], 'framework-launcher')
+            self.assertNotIn('private', str(evidence))
+        for env in (f'{marker}-other', f'SODUWORK_SOURCE_RUNNER_PYTHON={python}'):
+            with self.subTest(env=env), patch.object(subprocess, 'check_output', side_effect=[framework, command, env]):
+                with self.assertRaisesRegex(AssertionError, 'prepared source venv'):
+                    process_evidence(42, expected_python=python)
+
+    @unittest.skipUnless(os.name == 'posix', 'The shell launcher runs on POSIX')
+    def test_shell_launcher_uses_python_315_as_a_fallback(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            shutil.copyfile(Path(__file__).resolve().parents[2] / 'start.sh', root / 'start.sh')
+            (root / 'dirname').symlink_to(shutil.which('dirname'))
+            (root / 'start.py').write_text(
+                'import os, sys; print(os.path.basename(sys.executable), sys.argv[1])\n', encoding='utf-8')
+            # Add a previously supported command after testing the versioned-only installation.
+            for alias in ('python3.15', 'python3.12'):
+                (root / alias).symlink_to(sys.executable)
+                with self.subTest(expected=alias):
+                    result = subprocess.run(['/bin/sh', str(root / 'start.sh'), '--check'],
+                                            env={**os.environ, 'PATH': str(root)}, capture_output=True,
+                                            text=True, timeout=10)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), f'{alias} --check')
+
     def test_windows_hub_accept_survives_a_disconnected_peer(self):
         import asyncio
         from unittest.mock import AsyncMock

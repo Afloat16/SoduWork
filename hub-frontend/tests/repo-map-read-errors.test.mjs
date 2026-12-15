@@ -1,6 +1,7 @@
 import './helpers/chinese-locale.mjs'
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { getLocale, setLocale } from '../src/i18n.js'
 import { createComponentHarness } from './helpers/react-harness.mjs'
 
 async function mount(t, pending, bindings) {
@@ -58,4 +59,23 @@ test('search misses stay distinct from an empty mapping or pending list', async 
   bindings.data = { items: [] }
   page.render({})
   assert.match(empty()[0], /^还没有映射/)
+})
+
+test('both mapping lists render the search miss in the selected language', async t => {
+  const original = getLocale()
+  t.after(() => setLocale(original))
+  const pending = { data: { items: [{ integrationId: 'source', externalRepo: 'org/pending' }], repos: [], total: 1 } }
+  const bindings = { data: { items: [{ id: 'bound', integrationId: 'source', externalRepo: 'org/configured' }] } }
+  const page = await mount(t, pending, bindings)
+  page.act(() => page.nodes(node => node.type === 'input')[0].props.onChange({ target: { value: 'missing' } }))
+  for (const [locale, text] of [
+    ['en-US', 'No records match the current filters.'],
+    ['ja-JP', '現在の絞り込み条件に一致するレコードはありません。'],
+    ['ko-KR', '현재 필터와 일치하는 항목이 없습니다.'],
+  ]) {
+    setLocale(locale)
+    page.render({})
+    const messages = page.nodes(node => node.props.className === 'empty').map(node => node.props.children)
+    assert.deepEqual(messages, [text, text], locale)
+  }
 })

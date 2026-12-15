@@ -188,8 +188,8 @@ function DeviceFleet() {
     }
   }
   const counts = (data && data.counts) || { all: 0, online: 0, offline: 0, pending: 0, mobile: 0 }
-  const stateOptions = [['all', tx("全部终端")], ['online', tx("在线")],
-    ['offline', tx("离线")], ['pending', tx("待激活")]]
+  const stateOptions = [['all', tx("当前终端")], ['online', tx("在线")],
+    ['offline', tx("离线")], ['pending', tx("待激活")], ['history', tx("历史及其他登记")]]
   /* Manage desktop and mobile clients through the shared device identity list. */
   const isMobile = (p) => /^(android|ios|harmony)|^mobile$/i.test(String(p || ''))
   const platformLabel = (p) => {
@@ -224,11 +224,12 @@ function DeviceFleet() {
       {can('client.assign') && <button type="button" className="btn btn-primary xs" onClick={() => setPairing(true)}>{tx("配对设备")}</button>}
       </div>
     </div>
+    {state === 'history' && <p className="en-history-note">{tx("这里保留已退出或被替换的离线登记，以及同一终端的其他账号登记。它们不计入当前终端。")}</p>}
     {error && <div className="en-state bad" role="alert"><Icon name="alert" /><div><b>{tx("终端数据没有加载出来")}</b><span>{error}</span></div>
       <button className="btn btn-ghost xs" onClick={() => load(false)}>{tx("重试")}</button></div>}
     {loading && !data && <div className="en-state"><span className="en-spinner" /><div><b>{tx("正在读取终端")}</b><span>{tx("只加载当前筛选和当前页")}</span></div></div>}
     {data && !items.length && <div className="en-empty"><Icon name="monitor" /><b>{tx("没有符合条件的终端")}</b>
-      <span>{counts.all ? tx("换一个筛选条件或清空搜索词。") : tx("员工在桌面端成功登录或管理员完成配对后，设备会显示在这里。")}</span></div>}
+      <span>{counts.all || counts.history ? tx("换一个筛选条件或清空搜索词。") : tx("员工在桌面端成功登录或管理员完成配对后，设备会显示在这里。")}</span></div>}
     {!!items.length && <div ref={listRef} className="en-table-wrap admin-viewport-list" tabIndex={0} role="region" aria-label={tx("员工终端")}><table className="en-table" aria-busy={loading}>
       <thead><tr>
         {[['name', tx("终端")], ['owner', tx("归属成员")], ['online', tx("连接状态")], ['auth', tx("设备身份")], ['platform', tx("系统 / 版本")], ['lastSeen', tx("最后心跳")]].map(([key, label]) => {
@@ -248,7 +249,9 @@ function DeviceFleet() {
         return <tr key={c.id} className={c.online ? 'is-online' : ''} onDoubleClick={() => setDetail(c)}>
           <td><div className="en-device"><i /><span className="en-avatar" style={{ background: avaColor(name) }}>{name.slice(0, 1)}</span>
             <span><b title={c.name || tx("未命名终端")}>{c.name || tx("未命名终端")}</b><small className="mono" title={c.id}>{c.id}</small></span></div></td>
-          <td><b className={c.ownerName ? '' : 'muted'}>{name}</b></td>
+          <td><span className="en-stack"><b className={c.ownerName ? '' : 'muted'}>{name}</b>
+            {state !== 'history' && c.otherRegistrations > 0 && <small title={tx("历史及其他登记")}>{tx("另有 {0} 条登记", [c.otherRegistrations])}</small>}
+          </span></td>
           <td><span className={'status-dot ' + (c.online ? 'on' : 'off')}><i />{c.online ? tx("在线") : tx("离线")}</span></td>
           <td><span className={'device-auth-badge ' + auth.key}>{auth.label}</span></td>
           <td><span className="en-stack"><b title={platformLabel(c.platform)}>{platformLabel(c.platform)}{isMobile(c.platform) && <em className="en-form-badge">{tx("移动端")}</em>}</b><small title={c.version ? `v${c.version}` : '—'}>v{c.version || '—'}</small></span></td>

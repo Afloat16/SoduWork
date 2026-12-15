@@ -4,6 +4,7 @@ const fs = require('node:fs/promises');
 const { createReadStream } = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { decodePrefix, truncateText } = require('./material-text.cjs');
 
 const MAX_TOTAL_TEXT = 240000;
 const MAX_FILE_BYTES = 12 * 1024 * 1024;
@@ -104,13 +105,13 @@ async function readMaterials(snapshot, options = {}) {
       try {
         if (TEXT_EXTENSIONS.has(ext)) {
           const available = Math.max(0, totalLimit - totalText);
-          // Keep enough UTF-8 bytes for the character budget and an optional BOM;
+          // Keep enough Unicode bytes for the character budget and an optional BOM;
           // hashing still covers the complete source, without retaining it.
           const { prefix, bytes, hash } = await readText(file,
             Math.floor(Math.min(fileLimit, available * 4 + 3)), controller.signal);
-          let text = prefix.toString('utf8').replace(/^\uFEFF/, '');
+          let text = decodePrefix(prefix, bytes > prefix.length);
           const partial = text.length > available || bytes > prefix.length;
-          if (text.length > available) text = text.slice(0, available);
+          if (text.length > available) text = truncateText(text, available);
           totalText += text.length;
           materials.push({ ...base, status: partial ? 'partial' : 'read', kind: 'text', hash, text, bytes, sourceRanges: sourceRanges(text) });
         } else if (IMAGE_EXTENSIONS.has(ext)) {
@@ -130,7 +131,7 @@ async function readMaterials(snapshot, options = {}) {
           const result = await withAbort(Promise.resolve(reader({ ...entry, path: file, name }, { signal: controller.signal, maxBytes: fileLimit })), controller.signal);
           const text = typeof result === 'string' ? result : String(result?.text || '');
           const available = Math.max(0, totalLimit - totalText);
-          const clipped = text.slice(0, available); totalText += clipped.length;
+          const clipped = truncateText(text, available); totalText += clipped.length;
           const bytes = await fs.readFile(file);
           const hash = crypto.createHash('sha256').update(bytes).digest('hex');
           materials.push({ ...base, status: clipped.length < text.length ? 'partial' : 'read', kind: ext === '.pdf' ? 'pdf' : 'office', text: clipped, bytes: stat.size, hash, sourceRanges: sourceRanges(clipped), metadata: result?.metadata });

@@ -1964,7 +1964,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
         // settled journal for this turn and delivery root can prove that write.
         if (changes && !changes.truncated && fileChangeJournal.matchesRoot(outputRoot(), changes.cwd))
           completedOutputJournal = { startedAt: state.startedAt, changes };
-        await deliveryWorkspaces.freezeTurn(handle, changes, state.messages,
+        await deliveryWorkspaces.freezeTurn(handle, !result.ok && changes ? { ...changes, failedTurn: true } : changes, state.messages,
           reason => {
             state.artifactCaptureWarning = reason;
             emit('artifact-capture-error', { reason });

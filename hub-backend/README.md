@@ -624,6 +624,10 @@ For a recoverable manual run, generate a new `submissionId` for each deliberate 
 
 Use `GET /api/v1/admin/client-inventory` for an object containing `items`, `total`, `counts`, `page`, `pageSize` and `offset` on every call. Choose `page` and `pageSize` (1–100, default 25), or `offset` and `limit`. Existing callers of `admin/clients` can still request the legacy array or use `paged=1` for an object.
 
+The default inventory, counts, overview and CSV count one desktop per Hub and OS user when the desktop reports a shared random label. Within the viewer's scope, the list favors active registrations and shows how many others exist. Connected accounts are ordered by latest activation to avoid switching owners on each heartbeat. Offline accounts are ordered by last heartbeat. Search and paging apply afterwards. The label has no role in sign-in, assignment, or task history. Different OS users or missing labels can result in separate entries. Matching names and versions alone never join machines.
+
+Use `state=history` on the inventory or CSV endpoint to find the other registrations, including offline pending desktops that previously reported a heartbeat and were unassigned or replaced. These registrations remain available by ID in the legacy array with `inventoryHistory=true`. The Hub does not rewrite old IDs, owners, or tasks. Older active registrations remain separate until they report a common label.
+
 The library uses the same optional limit and offset across folders first, then files. Its existing `folders` and `items` arrays remain separate, and the paginated response includes their combined `total`. Approvals and deliveries accept a positive limit and a zero-based offset.
 
 ## Requirement migration and access

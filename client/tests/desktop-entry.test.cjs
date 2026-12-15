@@ -44,6 +44,53 @@ test('tray double click: settings take effect permanently, no transient reveal',
     '双击仍要能找回主窗口');
 });
 
+function autostartFixture(isPackaged) {
+  const source = read('main.js');
+  const start = source.indexOf('const AUTOSTART_ARGS');
+  const end = source.indexOf('function rendererRoot(', start);
+  assert.ok(start >= 0 && end > start);
+  const calls = [], files = new Map();
+  const context = {
+    __dirname: path.resolve(__dirname, '..'), path,
+    _installLayout: { launchPath: () => 'launcher' },
+    app: {
+      isPackaged, getPath: () => 'profile',
+      setLoginItemSettings(options) { calls.push({ ...options, args: [...options.args] }); },
+      getLoginItemSettings: () => calls.at(-1) || {},
+    },
+    fs: { existsSync: name => files.has(name), writeFileSync: (name, value) => files.set(name, value) },
+    console: { error: (...args) => assert.fail(args.join(' ')) },
+  };
+  vm.runInNewContext(source.slice(start, end), context);
+  return { ...context, calls, files };
+}
+
+test('source profiles never register login startup by default but can opt in and out', () => {
+  const dev = autostartFixture(false);
+  dev.ensureAutostartDefault();
+  assert.deepEqual(dev.calls, []);
+  assert.equal(dev.files.size, 0);
+  dev.setAutostart(true);
+  dev.ensureAutostartDefault();
+  assert.equal(dev.isAutostartOn(), true);
+  dev.setAutostart(false);
+  assert.equal(dev.isAutostartOn(), false);
+  assert.deepEqual(dev.calls, [true, false].map(openAtLogin => ({
+    openAtLogin, path: 'launcher', args: [dev.__dirname],
+  })));
+});
+
+test('packaged startup registers once and respects a later opt-out', () => {
+  const installed = autostartFixture(true);
+  installed.ensureAutostartDefault();
+  assert.deepEqual(installed.calls, [{ openAtLogin: true, path: 'launcher', args: [] }]);
+  assert.equal(installed.files.get(path.join('profile', 'autostart-initialized')), '1');
+  installed.setAutostart(false);
+  installed.ensureAutostartDefault();
+  assert.equal(installed.isAutostartOn(), false);
+  assert.equal(installed.calls.length, 2);
+});
+
 function trayRecoveryFixture(overlayState) {
   const source = read('main.js'), calls = [], errors = [], targets = [];
   const preferences = { dock: false, pet: false, tray: true };

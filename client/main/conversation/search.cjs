@@ -37,7 +37,10 @@ function create({ app, session, access = accessDefault, read, readIndexed, maxSe
         return true;
       } catch (_) { return false; }
     }).map(row => titles.decorate(app, row));
-    const hits = [], matches = value => words.every(word => value.toLocaleLowerCase().includes(word));
+    const hits = [], matches = value => {
+      const lower = value.toLocaleLowerCase();
+      return words.every(word => lower.includes(word));
+    };
     let partial = rows.length > maxSessions, cursor = 0;
     const work = async () => {
       while (cursor < rows.length) {

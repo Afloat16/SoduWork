@@ -76,7 +76,10 @@ export default function UsageCenter() {
       <button type="button" onClick={() => setReload((value) => value + 1)}>{tx("重新加载")}</button></section>}
     {data && <>
       {loading && <div className="ugc-updating" role="status">{tx("正在更新筛选结果，当前仍显示上一次数据。")}</div>}
-      {error && <div className="ugc-inline-error" role="alert"><Icon name="alert" />{tx("刷新失败，正在保留上一次数据：")}{error}</div>}
+      {error && <div className="ugc-inline-error" role="alert">
+        <Icon name="alert" /><span>{tx("刷新失败，正在保留上一次数据：")}{error}</span>
+        <button type="button" onClick={() => setReload((value) => value + 1)}>{tx("重新加载")}</button>
+      </div>}
       <Pulse data={data} />
       <div className="ugc-overview">
         <TrendPanel points={data.trend || []} days={data.days || 30} />

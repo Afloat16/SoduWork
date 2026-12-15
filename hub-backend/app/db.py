@@ -240,6 +240,7 @@ _WANT_COLUMNS = {
         ("model", "VARCHAR(120) DEFAULT ''"),
     ],
     "client": [
+        ("inventory_key", "VARCHAR(64)"),
         ("secret", "VARCHAR(64)"),
         ("secret_hash", "VARCHAR(64) DEFAULT ''"),
         ("auth_state", "VARCHAR(16) DEFAULT 'pending'"),

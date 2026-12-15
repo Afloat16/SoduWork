@@ -15,7 +15,6 @@ export default {
   "员工个人 Skill": "Employee personal Skills",
   "仅本人可用；管理员可据此发现值得沉淀的工作方法": "Available only to the owner; administrators can identify methods worth sharing",
   "个 Skill 可以进入公司能力库": "Skills can enter the company library",
-  "已完成包结构、SKILL.md 和路径安全检查。导入后仍保持未开放，由管理员统一发布。": "Package structure, SKILL.md and path safety checks passed. Imported items remain closed until administrators publish them.",
   "未命名包": "Untitled package",
   "内容与当前版本一致": "Content matches the current version",
   "个文件 ·": "files ·",

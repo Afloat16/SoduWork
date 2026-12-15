@@ -6,6 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
+const { isDeepStrictEqual } = require('node:util');
 const crypto = require('crypto');
 const outputs = require('../pi-session/outputs');
 const deliveryContract = require('./delivery-contract');
@@ -26,6 +27,7 @@ const archiveSource = handle => facadeSources.get(handle) || handle;
 const turnArchives = new WeakMap();
 const continuationArchives = new WeakMap();
 const archiveReaders = new WeakMap();
+const duplicateVersions = new WeakMap();
 const RECORDS = new Map();
 const PENDING = new Map();
 const IDLE_MS = 20 * 60 * 1000;
@@ -80,6 +82,14 @@ function recoveredFiles(session) {
     typeof session.snapshot === 'function' ? session.snapshot()?.tools : []);
 }
 
+function draftDiscovery(session, scanned, continued) {
+  // A later self-check can have an empty journal. Only this handle's own
+  // completed checks can recover a draft outside the normal time window.
+  const checkedRevisions = new Map(require('../pi-session/plugin-generation-gate.cjs').records(session)
+    .filter(row => row.state === 'ready').map(row => [row.relative, row.revision]));
+  return { ...scanned, checkedRevisions, ...(continued && { excludedDrafts: continued.paths }) };
+}
+
 async function snapshotAsync(session, verified) {
   if (!session) return null;
   if (session.historyArtifacts) return session.historyArtifacts.snapshotAsync(verified);
@@ -92,7 +102,7 @@ async function snapshotAsync(session, verified) {
       : { files: typeof list === 'function' ? await list.call(session) : [] };
   const continued = versions.continuedPlugins(session);
   if (continued) await continued.refresh(scanned?.fileChanges);
-  const discovery = continued ? { ...scanned, excludedDrafts: continued.paths } : scanned || {};
+  const discovery = draftDiscovery(session, scanned, continued);
   const candidates = cwd ? await pluginDrafts.collectAsync(cwd, discovery) : [];
   const retained = versions.restore(cwd, history).filter(file =>
     !continued?.paths.includes(file.path) && (file.pluginDraft || pluginDrafts.SKILL_ARCHIVE.test(file.relative)));
@@ -168,6 +178,17 @@ async function viewSnapshotAsync(session) {
   const submissions = new Set(archived.filter(file => file.piTurnReceipt && !file.piTurnReceipt.replay).map(piRevision));
   const visible = archived.filter(file => !(provisional(file) && located.has(revision(file))) &&
     !(file.piTurnReceipt?.replay && submissions.has(piRevision(file))));
+  // Live and replica indexes may point at the same verified version. Keep
+  // both IDs usable, exposing only the matching version ID for display.
+  const copies = new Map(visible.filter(file => file.currentStamps && !file.matePlugin)
+    .map(file => [file.originalArtifactId, file]));
+  await Promise.all(current.items.map(async item => {
+    duplicateVersions.delete(item);
+    const copy = copies.get(item.artifactId);
+    if (!copy || copy.relative !== item.relative || item.pluginDraft || !item.path) return;
+    const stamp = item.historicalVersion || await fs.promises.lstat(item.path, { bigint: true }).then(versions.stamp, () => null);
+    if (copy.currentStamps.some(record => versions.same(record, stamp))) duplicateVersions.set(item, copy.versionId);
+  }));
   return { ...current, items: [...current.items, ...visible] };
 }
 
@@ -322,9 +343,9 @@ function sessionSnapshot(session, scanned, recovered, candidates) {
   const screenshots = screenshotEvidence.collect(cwd, {
     since: got.since ?? session.outputSince ?? session.startedAt, turnSince: got.turnSince,
   });
-  const drafts = candidates || (continued ? pluginDrafts.mergePluginCandidates([
-    ...pluginDrafts.collect(cwd, { ...got, excludedDrafts: continued.paths }), ...recorded.values()])
-    : pluginDrafts.collect(cwd, got));
+  const discovered = candidates || pluginDrafts.collect(cwd, draftDiscovery(session, got, continued));
+  const drafts = !candidates && continued
+    ? pluginDrafts.mergePluginCandidates([...discovered, ...recorded.values()]) : discovered;
   // The bounded workspace scan can fill before reaching an app's pages and
   // documents. Discovery has already verified the loose manifest members.
   const members = drafts.filter(draft => !draft.pluginSuperseded && !draft.historical).flatMap(draft =>
@@ -504,9 +525,11 @@ function publicArtifact(ref, item, link) {
     ...(item.handoffIssue ? { handoffIssue: item.handoffIssue } : {}),
     ...(archiveReaders.has(item) ? { archivedReadOnly: true } : {}),
     ...(archiveReaders.has(item) && item.versionId && item.previewOf ? { previewOf: item.previewOf } : {}),
+    // All verified frozen versions need their fingerprint to coalesce local and published delivery cards.
     ...(item?.versionId && item.turnId && archiveReaders.has(item) ?
       { versionId: item.versionId, turnId: item.turnId, userMessageIndex: item.userMessageIndex, originalArtifactId: item.originalArtifactId,
-        ...(/^(?:legacy|pi)-archive:/.test(item.turnId) ? { versionHash: item.versionHash } : {}) } : {}),
+        ...(typeof item.versionHash === 'string' && item.versionHash.length === 64 && /^[a-f0-9]{64}$/.test(item.versionHash)
+          ? { versionHash: item.versionHash } : {}) } : {}),
     processEvidence: Boolean(item && item.processEvidence),
     changedInTurn: Boolean(item && item.changedInTurn),
     ...(item.matePlugin ? { matePlugin: true, pluginName: item.pluginName, pluginRevision: item.pluginRevision,
@@ -532,7 +555,12 @@ function decorate(ref, delivery, session) {
     .map(item => {
       const reader = archiveReaders.get(item) || session?.historyArtifacts;
       const artifact = publicArtifact(ref, item, reader?.deliveryLink?.(item));
+      if (duplicateVersions.has(item)) artifact.duplicateOfVersion = duplicateVersions.get(item);
       const source = item.historicalSource;
+      if (source?.requirementTurn || session?.requirementPreview || session?.taskId || session?.taskIds?.length)
+        artifact.requirementTurn = true;
+      if (source?.failedTurn) artifact.failedTurn = true;
+      if (source?.workingNote) artifact.workingNote = true;
       const anchor = item.requirementScreenshot ? item : source;
       if ((item.requirementScreenshot || session?.requirementPreview || session?.taskId || session?.taskIds?.length) &&
           item.kind === 'image' && item.processEvidence && (item.requirementScreenshot || item.evidenceSource === 'capture' ||
@@ -633,9 +661,25 @@ function openVerified(found) {
   } catch (error) { fs.closeSync(fd); throw error; }
 }
 
+async function authorizeRequest(record) {
+  const { historyArtifacts, refreshReader } = record;
+  try { await historyArtifacts.authorize(); }
+  catch (error) {
+    if (error?.code !== 'ARTIFACT_VERSION_CHANGED' || record.closed || !refreshReader) throw error;
+    // Concurrent requests for the page and its assets share one revalidation.
+    record.refreshing ||= refreshReader();
+    const next = await record.refreshing;
+    if (record.closed || !next) throw error;
+    await next.authorize();
+    if (record.closed) throw error;
+    record.historyArtifacts = next;
+    record.refreshReader = null;
+  }
+}
+
 async function serve(record, request, response) {
   if (record.historyArtifacts) {
-    try { await record.historyArtifacts.authorize(); } catch (_) { sendError(response, 404, 'Not found'); return; }
+    try { await authorizeRequest(record); } catch (_) { sendError(response, 404, 'Not found'); return; }
   }
   record.lastUsed = Date.now();
   const method = String(request.method || 'GET').toUpperCase();
@@ -731,10 +775,15 @@ async function startPreview(session, ref, artifactId, current) {
   if (!found.ok) return found;
   if (!['website', 'video'].includes(found.item.kind) && !(found.historyArtifacts && found.item.kind === 'pdf')
     && !archiveReaders.has(found.item) && !needsArchiveDownload(found)) return { ok: false, reason: '这份成果不支持流式预览' };
-  return startResolvedPreview(found, ref, artifactId);
+  return startResolvedPreview(found, ref, artifactId, session);
 }
 
-async function startResolvedPreview(found, ref, artifactId) {
+function previewReader(found) {
+  return found.item.frozenAppFiles && found.historyArtifacts?.appPreview
+    ? found.historyArtifacts.appPreview(found.item.frozenAppFiles) : found.historyArtifacts;
+}
+
+async function startResolvedPreview(found, ref, artifactId, session) {
   const key = keyOf(ref, artifactId);
   const packagePage = draftPages.mount(found);
   const version = [found.path, found.stat.mtimeMs, found.stat.size, packagePage?.revision].join(':');
@@ -746,8 +795,7 @@ async function startResolvedPreview(found, ref, artifactId) {
   if (current) stopRecord(current);
   const root = packagePage?.root || found.previewRoot || fs.realpathSync(path.dirname(found.path));
   const entry = fs.realpathSync(found.path);
-  const historyArtifacts = found.item.frozenAppFiles && found.historyArtifacts?.appPreview
-    ? found.historyArtifacts.appPreview(found.item.frozenAppFiles) : found.historyArtifacts;
+  const historyArtifacts = previewReader(found);
   const entries = found.item.versionId && historyArtifacts?.packageFiles?.(found.item);
   const versionFiles = entries && require('./frozen-file-index.cjs').index(entries);
   const mount = versionFiles && found.item.kind === 'website' ? '.soduwork-preview-' + crypto.randomBytes(12).toString('hex') + '/' : '';
@@ -758,6 +806,16 @@ async function startResolvedPreview(found, ref, artifactId) {
     itemAt: Number(found.item.at || 0), version, root, entry, sourceReader: found.historyArtifacts, historyArtifacts,
     server: null, sockets: new Set(), url: '', lastUsed: Date.now(),
   };
+  if (mount && session && !session.historyPreview && !session.localReplica && /^version:[a-f0-9]{64}$/.test(artifactId)) {
+    record.refreshReader = async () => {
+      // Keep the existing URL and file index only for the exact frozen site.
+      const fresh = await resolveView(session, artifactId);
+      if (!fresh.ok || fresh.path !== found.path || fresh.item.turnId !== found.item.turnId ||
+          fresh.item.kind !== 'website' || !isDeepStrictEqual(fresh.item.frozenAppFiles, found.item.frozenAppFiles)) return null;
+      const reader = previewReader(fresh);
+      return isDeepStrictEqual(entries, reader.packageFiles(fresh.item)) ? reader : null;
+    };
+  }
   record.server = http.createServer((request, response) => serve(record, request, response));
   record.server.on('connection', socket => {
     record.sockets.add(socket);

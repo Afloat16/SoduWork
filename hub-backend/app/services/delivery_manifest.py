@@ -66,7 +66,7 @@ def classify_name(name: object, *, role: str = "output", meta: dict | None = Non
     role = str(role or "").lower()
     meta = dict(meta or {})
     kind = str(meta.get("kind") or meta.get("type") or "").lower()
-    if is_capture_path(path) or is_capture_path(path) or role in {"verification", "evidence"} or kind in {
+    if is_capture_path(path) or role in {"verification", "evidence"} or kind in {
             "screenshot", "deploy_screenshot", "screen_shot", "screen_capture", "preview",
             "proof", "evidence", "test", "qa", "code_review"}:
         return "evidence"

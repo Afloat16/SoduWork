@@ -19,7 +19,8 @@ function fixture(options = {}) {
   let owner = identity, submitted = 0;
   const calls = [];
   const service = create({ identity, current: () => owner, pollWindowMs: 0,
-    privateSelection: options.privateSelection || (() => null), privateProbe: options.privateProbe,
+    privateSelection: options.useLocalStore ? undefined : options.privateSelection || (() => null),
+    privateProbe: options.privateProbe,
     async request(user, url, init) {
       assert.equal(user, identity);
       assert.equal(init.redirect, 'error');
@@ -100,6 +101,21 @@ test('update targets the owned installation and is idempotent for an ordinary tu
   f.agent.version = '1.0.1';
   assert.equal((await f.run('update')).version, '1.0.1');
   assert.equal(f.submitted, 1);
+});
+
+test('a current CLI still updates its pinned interpreter independently', async () => {
+  for (const runtime of ['node', 'python']) {
+    const dependency = { scope: 'agent', runtime, installedVersion: '4.1.0', version: '4.1.1' };
+    const agent = { installed: true, setupState: 'ready', canUpdate: true, version: '1.0.1',
+      catalogVersion: '1.0.1', dependencyEnvironment: dependency };
+    const f = fixture({ agent });
+    assert.equal((await f.run('update')).state, 'running');
+    assert.equal(f.calls.find(call => call.body)?.body.action, 'update');
+    assert.deepEqual((await f.run('inspect')).dependencyEnvironment, dependency);
+    const current = fixture({ agent: { ...agent, dependencyEnvironment: { ...dependency, installedVersion: '4.1.1' } } });
+    assert.equal((await current.run('update')).state, 'done');
+    assert.equal(current.submitted, 0);
+  }
 });
 
 test('update repairs a damaged managed copy even when its version matches the catalog', async () => {
@@ -232,6 +248,102 @@ test('lost, unrelated and expired jobs have distinct terminal states', async () 
   offline = false;
   assert.equal((await h.run('status')).state, 'running');
   assert.equal(h.submitted, 1);
+});
+
+test('a successful probe does not carry over to a different same-name provider in the same turn', async () => {
+  const f = fixture({ agent: { installed: true, modelPick: true, setupState: 'ready', model: 'same', modelProviderId: 'a' },
+    job: { action: 'probe', state: 'done', ok: true } });
+  const probe = () => f.service.run({ ...target, action: 'probe' }, undefined, undefined, 'turn');
+  await probe();
+  assert.equal((await f.run('status')).ok, true);
+  f.agent.modelProviderId = 'b';
+  f.job.ok = false;
+  assert.equal((await probe()).state, 'running');
+  assert.equal((await f.run('status')).ok, false);
+  assert.equal(f.submitted, 2);
+});
+
+test('a completed probe rechecks the provider on direct status requests, without repeated detection while polling', async () => {
+  const f = fixture({ agent: { installed: true, modelPick: true, setupState: 'ready', model: 'same', modelProviderId: 'a' },
+    job: { action: 'probe', state: 'running' } });
+  await f.run('probe');
+  assert.equal((await f.run('status')).state, 'running');
+  assert.equal(f.calls.filter(c => c.path === 'agent-setup').length, 1);
+  f.agent.modelProviderId = 'b';
+  Object.assign(f.job, { state: 'done', ok: true });
+  assert.equal((await f.run('status')).state, 'stale');
+  assert.equal((await f.run('status')).state, 'stale');
+  assert.equal(f.submitted, 1);
+});
+
+test('an in-flight probe cannot be reported as the current selection after a fresh inspection', async () => {
+  const f = fixture({ agent: { installed: true, modelPick: true, setupState: 'ready', model: 'same', modelProviderId: 'a' },
+    job: { action: 'probe', state: 'running' } });
+  await f.run('probe');
+  f.agent.modelProviderId = 'b';
+  await f.run('inspect');
+  assert.equal((await f.run('status')).state, 'running');
+  Object.assign(f.job, { state: 'done', ok: true });
+  assert.equal((await f.run('status')).state, 'stale');
+  assert.equal(f.submitted, 1);
+});
+
+test('a removed selection on a provider-specific runtime must not silently probe the first local model', async t => {
+  const saved = require('../local-agent-model-store.cjs');
+  const catalog = require('../local-model-store.cjs');
+  t.mock.method(saved, 'configured', () => true);
+  t.mock.method(saved, 'fromIdentity', () => ({ configured: false, revision: 1 }));
+  t.mock.method(catalog, 'get', () => ({ usable: [{ name: 'private-first' }] }));
+  t.mock.method(catalog, 'resolve', () => ({ modelRef: 'private-first', localOnly: true, modality: 'chat' }));
+  const f = fixture({ agent: { installed: true, modelPick: true, managedProvider: 'copilot-openai-completions',
+    setupState: 'nollm', model: 'missing', modelGone: true }, useLocalStore: true,
+    privateProbe: async () => assert.fail('unexpected private probe') });
+  assert.equal((await f.run('inspect')).next, 'none');
+  assert.equal((await f.run('probe')).state, 'guidance');
+});
+
+test('a guided model change retires the previous probe receipt even in one turn', async t => {
+  let selected = 'first';
+  const f = fixture({ agent: { installed: true, modelPick: true, setupState: 'ready' },
+    privateSelection: () => ({ revision: 1, model: { modelRef: selected } }),
+    privateProbe: async ({ model }) => ({ ok: model.modelRef === 'first' }) });
+  t.mock.method(require('./agent-setup-configuration.cjs'), 'run', async () => {
+    selected = 'second';
+    return { state: 'configured' };
+  });
+  const run = input => f.service.run({ ...target, ...input }, undefined, undefined, 'turn');
+  assert.equal((await run({ action: 'probe' })).ok, true);
+  assert.equal((await run({ action: 'configure', modelSource: 'local', modelName: 'second' })).state, 'configured');
+  assert.equal((await run({ action: 'status' })).state, 'no-job');
+  assert.equal((await run({ action: 'probe' })).ok, false);
+});
+
+test('a changed local model definition invalidates an in-flight test even when its reference is stable', async () => {
+  let revision = 4;
+  const f = fixture({ agent: { installed: true, modelPick: true, setupState: 'ready' },
+    privateSelection: () => ({ revision: 1, model: { modelRef: 'same', catalogRevision: revision } }),
+    privateProbe: async () => { revision++; return { ok: true }; } });
+  assert.equal((await f.run('probe')).state, 'stale');
+  assert.equal((await f.run('status')).state, 'stale');
+});
+
+test('the first private probe receipt checks the current installation even without an intervening inspect', async () => {
+  for (const change of [
+    f => { f.agent.version = '2.0.0'; },
+    f => { f.agent.dependencyEnvironment.installedVersion = '22.23.3'; },
+    f => { f.agent.installed = false; },
+    f => { f.machine.agents = []; },
+    f => { f.machine.scope = 'bound-runner'; },
+  ]) {
+    const f = fixture({ agent: { installed: true, modelPick: true, setupState: 'ready', version: '1.0.0' },
+      privateSelection: () => ({ revision: 1, model: { modelRef: 'same' } }),
+      privateProbe: async () => { change(f); return { ok: true }; } });
+    f.agent.dependencyEnvironment.installedVersion = '22.23.2';
+    const receipt = await f.run('probe');
+    assert.equal(receipt.state, 'stale');
+    assert.deepEqual(await f.run('status'), receipt);
+    assert.equal(f.submitted, 0);
+  }
 });
 
 test('a duplicate SDK probe after completion reuses this user turn receipt; the next user turn can test again', async () => {

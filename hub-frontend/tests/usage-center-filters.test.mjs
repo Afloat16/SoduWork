@@ -99,6 +99,29 @@ test('historical runtime ledgers keep filters and requests cannot update after u
   await new Promise((resolve) => setImmediate(resolve))
 })
 
+test('a failed refresh can retry the current usage filters while retaining the previous report', async t => {
+  const page = await mountUsage()
+  t.after(() => page.unmount())
+  page.render()
+  page.calls[0].resolve(result(30))
+  await page.flush()
+  page.change('统计周期', '7')
+  page.calls[1].reject(new Error('Temporary read failure'))
+  await page.flush()
+  assert.equal(shownTokens(page), 30)
+  assert.equal(page.nodes(node => node.props.role === 'alert').length, 1)
+
+  const retry = page.nodes(node => node.type === 'button' && node.props.children === '重新加载')[0]
+  assert.ok(retry)
+  page.act(retry.props.onClick)
+  assert.deepEqual(page.calls[2].filters, page.calls[1].filters)
+  assert.equal(shownTokens(page), 30)
+  page.calls[2].resolve(result(7))
+  await page.flush()
+  assert.equal(shownTokens(page), 7)
+  assert.equal(page.nodes(node => node.props.role === 'alert').length, 0)
+})
+
 // Retired execution runtimes remain readable in historical usage records.
 test('usage labels preserve retired runtime history without renaming its identifiers', () => {
   assert.equal(format.agentName('claude'), 'Claude Code')

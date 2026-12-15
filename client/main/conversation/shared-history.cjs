@@ -538,7 +538,7 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
     const authorize = async () => {
       const latest = await currentArtifacts();
       if (latest.digest !== content.digest && !retainsArtifacts(latest))
-        throw Error('成果版本已变化，请重新打开成果');
+        throw Object.assign(Error('成果版本已变化，请重新打开成果'), { code: 'ARTIFACT_VERSION_CHANGED' });
     };
     return { guard, authorize, currentArtifacts, deliveryLink: require('./delivery-workspace.cjs').historyLinks(row, content.localArtifactHistory) };
   }

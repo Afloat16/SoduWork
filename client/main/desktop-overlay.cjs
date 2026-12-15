@@ -215,11 +215,11 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       /*
        * The desktop overlay is a full-screen transparent window. If a normal SoduWork
        * window is under the cursor outside a captured gesture, its controls win
-       * except at exact pet/ring targets. Drawing padding, gaps and passive bubbles
+       * except at exact pet/ring and rail-control targets. Drawing padding, gaps and passive bubbles
        * never gain that exception, including before native focus events arrive.
        */
-      const onPet = _overlayShape.containsPoint(_overlayPetPriorityRects, local.x, local.y);
-      if (_isPointOverWorkWindow(point) && !onPet) {
+      const onTarget = _overlayShape.containsPoint(_overlayPetPriorityRects, local.x, local.y);
+      if (_isPointOverWorkWindow(point) && !onTarget) {
         _setOverlayInputIgnored(true);
         return;
       }
@@ -910,7 +910,7 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
     if (_overlayDragging === next) return;
     _overlayDragging = next;
     if (next) {
-      /* The renderer entered drag mode. Keep input and stacking stable while the pet is
+      /* The renderer entered drag mode. Keep input and stacking stable while the pet or rail is
          dragged so work-window or display boundaries cannot cut the drag short. */
       _setOverlayInputIgnored(false);
       _setOverlayTopmost(true);

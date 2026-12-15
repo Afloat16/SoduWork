@@ -144,16 +144,99 @@ test('a changed probe selection refreshes the catalog and never certifies anothe
     f.context.SoduWorkAPI.agentProbe = async () => ({ ok: true, localOnly: true,
       probeKind: 'agent-execution', probeAgent: tested, modelName: 'tested-model' });
     let refreshes = 0;
-    f.context._agLoad = async () => {
+    f.context.SoduWorkAPI.localAgentSetup = async () => {
       refreshes++;
       f.context.current = { ...tested, modelEffective: next };
-      f.run('_agData={machines:[{...local,agents:[current]}]}');
+      return { machines: [machine([f.context.current])] };
     };
     await f.context._agRun('computer~opencode', 'probe');
     assert.equal(refreshes, 1);
     assert.equal(f.context._agState(f.context.current, 'computer~opencode'), next === 'tested-model' ? 'ok' : 'ready');
     assert.equal(f.context._agState(before, 'computer~opencode'), 'ready');
   }
+});
+
+test('private execution rechecks the installation before display and binds the result to the interpreter', async () => {
+  for (const change of ['none', 'interpreter', 'path', 'offline', 'removed', 'disabled', 'absent']) {
+    const f = fixture(), ak = 'computer~opencode';
+    const agent = { ...base, dependencyEnvironment: { runtime: 'node', installedVersion: '22.23.2' } };
+    f.context._agRender = () => {};
+    let reads = 0;
+    f.context.SoduWorkAPI.localAgentSetup = async () => {
+      if (++reads > 1 && change === 'offline') throw Error('offline');
+      if (reads > 1 && change === 'absent') return { machines: [] };
+      return { machines: [machine([structuredClone(agent)])] };
+    };
+    await f.context._agLoad(true);
+    f.context.SoduWorkAPI.agentProbe = async () => {
+      const probeAgent = structuredClone(agent);
+      if (change === 'interpreter') agent.dependencyEnvironment.installedVersion = '22.23.3';
+      if (change === 'path') agent.bin = 'new/opencode.exe';
+      if (change === 'removed') agent.installed = false;
+      if (change === 'disabled') agent.modelPick = false;
+      return { localOnly: true, probeKind: 'agent-execution', ok: true, probeAgent };
+    };
+    await f.context._agRun(ak, 'probe');
+    assert.equal(reads, 2);
+    const current = () => f.run('_agData.machines[0].agents[0]');
+    if (change !== 'none') {
+      assert.equal(f.run('_agJobs["computer~opencode"].state'), 'lost');
+      assert.equal(f.run('_agProbeResults.size'), 0);
+      assert.equal(f.context._agState({ ...base, dependencyEnvironment: { installedVersion: '22.23.2' } }, ak), 'ready');
+    }
+    if (change === 'none') {
+      assert.equal(f.context._agState(current(), ak), 'ok');
+      agent.dependencyEnvironment.installedVersion = '22.23.3';
+      await f.context._agLoad(true);
+      assert.equal(f.context._agState(current(), ak), 'ready');
+      agent.dependencyEnvironment.installedVersion = '22.23.2';
+      await f.context._agLoad(true);
+      assert.equal(f.context._agState(current(), ak), 'ready');
+    }
+  }
+});
+
+async function privateProbes() {
+  const f = fixture(), c = f.context;
+  const agents = [{ ...base }, { ...base, key: 'another' }];
+  c._agRender = () => {};
+  c.SoduWorkAPI.localAgentSetup = async () => ({ machines: [machine(structuredClone(agents))] });
+  c.SoduWorkAPI.runners = async () => ({ runners: [] });
+  c.SoduWorkAPI.agentProbe = async key => ({ localOnly: true, probeKind: 'agent-execution', ok: true,
+    probeAgent: structuredClone(agents.find(a => a.key === key)) });
+  await c._agLoad(true);
+  return { ...f, agents };
+}
+
+test('simultaneous private probes validate both receipts independently', async () => {
+  const { context, agents } = await privateProbes();
+  await Promise.all(agents.map(a => context._agRun('computer~' + a.key, 'probe')));
+  for (const agent of agents) assert.equal(context._agState(agent, 'computer~' + agent.key), 'ok');
+});
+
+test('switching to Runner nodes does not invalidate a private receipt or replace its inventory check', async () => {
+  const { context, run } = await privateProbes();
+  const pending = context._agRun('computer~opencode', 'probe');
+  run("_agView='runners'");
+  await pending;
+  assert.equal(context._agState(base, 'computer~opencode'), 'ok');
+  assert.equal(run('_agView'), 'runners');
+});
+
+test('a delayed older inventory cannot undo a newer refresh and revive a stale success', async () => {
+  const { context, run, agents } = await privateProbes();
+  let release;
+  context.SoduWorkAPI.localAgentSetup = () => new Promise(resolve => { release = resolve; });
+  const pending = context._agRun('computer~opencode', 'probe');
+  await new Promise(resolve => setImmediate(resolve));
+  const updated = { ...base, bin: 'updated/opencode.exe' };
+  context.SoduWorkAPI.localAgentSetup = async () => ({ machines: [machine([updated])] });
+  await context._agLoad(true);
+  release({ machines: [machine(agents)] });
+  await pending;
+  assert.equal(run('_agData.machines[0].agents[0].bin'), updated.bin);
+  assert.equal(run('_agJobs["computer~opencode"].state'), 'lost');
+  assert.equal(run('_agProbeResults.size'), 0);
 });
 
 test('Pi cannot be uninstalled when old runners omit bundled metadata or its payload is broken', async () => {

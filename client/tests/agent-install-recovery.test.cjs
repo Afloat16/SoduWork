@@ -33,6 +33,17 @@ test('account runtimes expose installation and a separate execution test once de
   }
 });
 
+test('managed runtime details show the installed and target versions of the isolated interpreter', () => {
+  const f = fixture();
+  const agent = { key: 'openclaw', installed: true, state: 'ready', canUpdate: true, installer: 'npm' };
+  const dependency = { scope: 'agent', runtime: 'node', installedVersion: '24.18.0', version: '24.24.0' };
+  const render = fields => f._agBodyHtml({ ...agent, dependencyEnvironment: { ...dependency, ...fields } });
+  assert.match(render({}), /Node\.js 24\.18\.0 → 24\.24\.0/);
+  assert.match(render({ runtime: 'python', installedVersion: '3.12.15', version: '3.12.15' }), /Python 3\.12\.15</);
+  assert.doesNotMatch(render({ scope: 'system' }), /24\.18\.0/);
+  assert.doesNotMatch(render({ installedVersion: '' }), /24\.24\.0/);
+});
+
 test('a dual-source runtime without an enterprise model explains the local vendor account route', () => {
   const f = fixture();
   const agent = { key: 'mcode', name: 'MiniMax Code', vendorModels: true, modelMode: 'managed',

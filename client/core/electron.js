@@ -148,7 +148,7 @@ const _markDirty=()=>{
   _topSyncTimer=setTimeout(()=>{_topSyncTimer=null;_syncTopmost();},60);
 };
 /*
- * Observe direct body child changes and class/style changes on interactive containers
+ * Observe direct body child changes and visibility changes on interactive containers
  * only. Coalesce callbacks through animation frames; style observation tracks dragging
  * without observing the entire subtree.
  */
@@ -161,7 +161,8 @@ var _observedInteractive=new Set();
 function _observeInteractive(){
   var next=new Set();
   var sels=['#pet','.img-viewer','.ring-btn','.panel',
-            '.dock-more','.edge-dock','.ctx-menu','.pet-bubble','.desk-toast'];
+            '.dock-more','.edge-dock','.edge-dock .ed-grip','.edge-dock .ed-view',
+            '.ctx-menu','.pet-bubble','.desk-toast'];
   for(var i=0;i<sels.length;i++){
     var els=document.querySelectorAll(sels[i]);
     for(var j=0;j<els.length;j++){
@@ -175,7 +176,7 @@ function _observeInteractive(){
   _mo.observe(document.body,{childList:true});
   _observedInteractive.forEach(el=>{if(!next.has(el)&&_shapeRO)_shapeRO.unobserve(el)});
   next.forEach(el=>{
-    _mo.observe(el,{attributes:true,attributeFilter:['class','style']});
+    _mo.observe(el,{attributes:true,childList:el.id==='edgeDock',attributeFilter:['class','style','hidden']});
     if(_shapeRO&&!_observedInteractive.has(el))_shapeRO.observe(el);
   });
   _observedInteractive=next;
@@ -301,11 +302,10 @@ function _shapeEnvelope(el,r,settled){
   _shapeEnvelopes.set(el,next);
   return next;
 }
-/* Only the visible pet and its actual buttons may win over a work window.
-   Painting envelopes, hover bridges, dock regions and feedback are not targets. */
+/* Exact visible pet and rail controls may win over a work window. Keep the
+   legacy helper/IPC name; painting envelopes, rail gaps and feedback are not targets. */
 function _petPriorityRects(){
   const pet=document.getElementById('pet');
-  if(!pet)return [];
   const exact=el=>{
     if(typeof getComputedStyle==='function'){
       for(let node=el;node;node=node.parentElement){
@@ -318,9 +318,10 @@ function _petPriorityRects(){
     if(![r.left,r.top,r.width,r.height].every(Number.isFinite)||r.width<=0||r.height<=0)return null;
     return {x:r.left,y:r.top,width:r.width,height:r.height};
   };
-  const body=exact(pet);
-  if(!body)return [];
-  return [body,...Array.from(document.querySelectorAll('#pet.ring-open .ring-btn'),exact).filter(Boolean)];
+  const body=pet&&exact(pet);
+  const targets=body?[body,...Array.from(document.querySelectorAll('#pet.ring-open .ring-btn'),exact).filter(Boolean)]:[];
+  targets.push(...Array.from(document.querySelectorAll('.edge-dock.show .ed-grip,.edge-dock.show .ed-view'),exact).filter(Boolean));
+  return targets;
 }
 function _syncOverlayShape(settled){
   if(!IS_ELECTRON||!window.soduWorkAPI||!soduWorkAPI.setOverlayShape)return;

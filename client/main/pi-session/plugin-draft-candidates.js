@@ -213,7 +213,18 @@ function collect(cwd, snapshot) {
     const key = file && file.path ? path.resolve(file.path) : '';
     if (!key || excluded.has(key) || found.has(key)) continue;
     const item = describe(cwd, file);
-    if (item && withinSnapshot(item, got)) found.set(key, item);
+    // Filesystem clocks can lag the conversation. Recheck the bytes against
+    // the verified journal entry before admitting a backdated manifest.
+    if (item && (withinSnapshot(item, got) ||
+        file.verifiedTurnHash && file.verifiedTurnHash === item.pluginManifestDigest)) found.set(key, item);
+  }
+  // After a read-only turn, recover only the exact package (including its
+  // loose resources) that passed validation in this session.
+  if (cwd && got.checkedRevisions) for (const [relative, revision] of got.checkedRevisions) {
+    const key = path.resolve(cwd, relative);
+    if (excluded.has(key) || found.has(key)) continue;
+    const item = describe(cwd, { path: key });
+    if (item?.pluginRevision && item.pluginRevision === revision) found.set(key, item);
   }
   return mergePluginCandidates([...found.values()]);
 }
@@ -221,14 +232,15 @@ function collect(cwd, snapshot) {
 async function collectAsync(cwd, snapshot = {}) {
   const indexed = new Map();
   for (const file of [...(snapshot.delivery?.items || []), ...(snapshot.files || [])]) {
-    if (file?.path && packageName(path.basename(file.path)) && !indexed.has(path.resolve(file.path)))
+    if (file?.path && packageName(path.basename(file.path)) && (!indexed.has(path.resolve(file.path)) || file.verifiedTurnHash))
       indexed.set(path.resolve(file.path), file);
   }
-  const files = [...indexed.values()].map(({ path, at }) => ({ path, at }));
-  if (!files.length && !snapshot.truncated && snapshot.pluginSince === undefined &&
+  const files = [...indexed.values()].map(({ path, at, verifiedTurnHash }) => ({ path, at, verifiedTurnHash }));
+  if (!files.length && !snapshot.checkedRevisions?.size && !snapshot.truncated && snapshot.pluginSince === undefined &&
       Array.isArray(snapshot.files) && Number.isFinite(snapshot.since)) return [];
   const candidates = await require('../app-resource-cache.cjs').request({ action: 'draft-candidates', cwd,
-    snapshot: { files, since: snapshot.since, pluginSince: snapshot.pluginSince, truncated: snapshot.truncated, excludedDrafts: snapshot.excludedDrafts } })
+    snapshot: { files, since: snapshot.since, pluginSince: snapshot.pluginSince, truncated: snapshot.truncated,
+      excludedDrafts: snapshot.excludedDrafts, checkedRevisions: snapshot.checkedRevisions } })
     .catch(error => { throw Object.assign(error, { retryable: true }); });
   return candidates.map(file => ({ ...indexed.get(file.path), ...file }));
 }

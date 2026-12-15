@@ -135,19 +135,15 @@ function _appendTaskBinding(manager,taskId,taskTitle) {
 async function loadSdk(app) {
   require('../windows-fs-watch-guard.cjs').install();
   if (_sdk) return _sdk;
-  // The Pi SDK invalidates its extension factory cache for every cwd. SoduWork
-  // creates a private scratch cwd per chat, so apply the small compatibility
-  // patch before the first ESM import; otherwise the first message after every
-  // restart pays the full third-party extension startup cost.
-  try { require('../../scripts/patch-pi-extension-cache.cjs').patchPiExtensionCache(); } catch (_) {}
-  // The bundled Pi runtime uses exponential backoff by default. Apply the
-  // companion schedule patch before its first import so session settings can
-  // express SoduWork's bounded 5/15/30/60/120/240 second retry policy.
-  try { require('../../scripts/patch-pi-retry-schedule.cjs').patchPiRetrySchedule(); } catch (_) {}
   const tried = [];
   for (const entry of sessionHelpers.entryCandidates(app)) {
     if (!fs.existsSync(entry)) { tried.push(entry + '（不存在）'); continue; }
     try {
+      // Source installs skip npm hooks. Packaged resources are patched before
+      // signing, and the user's global Pi installation is never modified.
+      if (!app?.isPackaged && entry === sessionHelpers.localEntry) {
+        require('../../scripts/prepare-pi-runtime.cjs').patchPiRuntime(sessionHelpers.clientRoot);
+      }
       const mod = await require('./sdk-loader').load(entry);
       if (typeof mod.createAgentSession !== 'function') {
         tried.push(entry + '（缺 createAgentSession）');

@@ -539,11 +539,35 @@ function _failure(data, status) {
   };
 }
 
+// Share a random inventory label across desktop profiles for this OS user and Hub.
+// It is never a credential or a substitute for the per-profile device ID.
+function inventoryKey(app, hub) {
+  try {
+    const root = app.getPath('appData');
+    if (!root || !path.isAbsolute(root)) return undefined;
+    const directory = path.join(root, 'SoduWork Inventory');
+    const file = path.join(directory, crypto.createHash('sha256').update(hub).digest('hex'));
+    if (!fs.existsSync(file)) {
+      fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+      try {
+        fs.writeFileSync(file, crypto.randomBytes(32).toString('hex'), { flag: 'wx', mode: 0o600 });
+      } catch (error) {
+        if (error.code !== 'EEXIST') return undefined;
+      }
+    }
+    const key = fs.readFileSync(file, 'utf8');
+    if (/^[0-9a-f]{64}$/.test(key)) return key;
+  } catch {
+    // An unavailable or read-only app data directory must not prevent sign-in.
+  }
+  return undefined;
+}
+
 async function _requestEnrollment(id, raw, app, generation = _generation(id), { cache = true, restoreAccount, copyPairingToken } = {}) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 8000);
   try {
-    const body = { device: id.clientId };
+    const body = { device: id.clientId, inventoryKey: inventoryKey(app, id.hub) };
     for (const field of ['name', 'platform', 'version', 'workRoot']) {
       const value = String(raw && raw[field] || '').trim();
       if (value) body[field] = value.slice(0, field === 'workRoot' ? 400 : 64);
@@ -691,6 +715,7 @@ async function login(app, raw = {}, action = 'legacy') {
     }
     const request = action === 'legacy' ? { path: '/api/v1/client-auth/login', body }
       : require('./account-auth-contract.cjs').request(action, raw, id.clientId);
+    if (action === 'legacy' || request.session) request.body.inventoryKey = inventoryKey(app, id.hub);
     const res = await fetchHubAuth(id.hub + request.path, {
       method: 'POST', signal: ctl.signal,
       headers: { 'Content-Type': 'application/json', 'X-Device-Key': id.secret },

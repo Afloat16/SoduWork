@@ -798,13 +798,29 @@
   }
   function filesHtml() {
     const rows = WB.files.slice().sort((left, right) => Number(right.at || 0) - Number(left.at || 0));
-    return '<section class="ncw-files" aria-label="会话文件"><header><div><b>工作区文件</b><span>点击打开，或直接引用到对话</span></div><button type="button" data-wb-new title="新建浏览页签">＋ 浏览</button></header>' +
-      (rows.length ? '<div class="ncw-file-list">' + rows.map((file) => {
+    const sections = global.ChatDeliveries?.fileSections?.(rows);
+    function list(files, historical = false) {
+      return '<div class="ncw-file-list">' + files.map((file) => {
         const id = fileKey(file), name = file.name || baseName(file.path || file.relative) || '文件';
-        return '<article class="ncw-file-row"><button type="button" data-wb-file="' + esc(id || file.path) + '" title="打开 ' + esc(name) + '">' + ICONS.file + '<span><b data-user-content>' + esc(name) + '</b><small>' + esc(size(file.size)) + '</small></span></button>' + libraryUploadButton(file) +
+        const stamp = file.versionId && file.at ? new Date(file.at).toLocaleString() : '';
+        const detail = [size(file.size), stamp, file.relative !== name && file.relative].filter(Boolean).join(' · ');
+        return '<article class="ncw-file-row"><button type="button" data-wb-file="' + esc(id || file.path) + '" title="打开 ' + esc(name) + '">' + ICONS.file + '<span><b data-user-content>' + esc(name) + '</b><small>' + esc(detail) + '</small></span></button>' + libraryUploadButton(file) +
+          (historical ? '<button type="button" data-wb-export data-delivery-export-version="' + esc(file.artifactId) + '" title="' + esc(tr('导出')) + '">' + esc(tr('导出')) + '</button>' : '') +
           '<button type="button" data-wb-reference-file="' + esc(id || file.path) + '" title="引用到对话">' + ICONS.quote + '</button>' +
           '<button type="button" data-wb-copy-file="' + esc(id || file.path) + '" title="复制文件位置">' + ICONS.copy + '</button></article>';
-      }).join('') + '</div>' : '<div class="ncw-files-empty">本次对话还没有可查看的文件。</div>') + '</section>';
+      }).join('') + '</div>';
+    }
+    function group(label, files, open) {
+      if (!files.length) return '';
+      return '<details class="ncw-file-group"' + (open ? ' open' : '') + '><summary>' +
+        esc(tr(label)) + ' (' + files.length + ')</summary>' + list(files, files === sections.previous) + '</details>';
+    }
+    const contents = sections && (sections.previous.length || sections.other.length)
+      ? group('当前成果', sections.current, true) + group('历史版本', sections.previous, false) +
+        group('其他文件', sections.other, !sections.current.length)
+      : list(sections?.current || rows);
+    return '<section class="ncw-files" aria-label="会话文件"><header><div><b>工作区文件</b><span>点击打开，或直接引用到对话</span></div><button type="button" data-wb-new title="新建浏览页签">＋ 浏览</button></header>' +
+      (rows.length ? contents : '<div class="ncw-files-empty">本次对话还没有可查看的文件。</div>') + '</section>';
   }
   function libraryUploadButton(file) {
     if (WB.historyPreview || file?.archivedReadOnly) return '';

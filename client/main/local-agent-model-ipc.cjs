@@ -54,11 +54,13 @@ function install({ app, ipcMain, safeStorage, scopeOf, changed = () => {}, fetch
     catch (_) { tested = { ok: false }; }
     // Provider traffic may outlive navigation, account changes, or a default edit.
     scope({ scopeKey: saved.scopeKey }, true);
-    if (!input.modelName && store.get({ ...owned, agentId: id }).revision !== saved.revision) {
+    if ((!input.modelName || input.expectedRevision != null) &&
+        store.get({ ...owned, agentId: id }).revision !== saved.revision) {
       throw Object.assign(Error('Agent 默认模型已变化，请重新测试'), { code: 'LOCAL_AGENT_MODEL_CONFLICT' });
     }
     const current = modelStore.resolve(modelName);
-    if (!current || current.baseUrl !== model.baseUrl || current.key !== model.key || current.name !== model.name) {
+    if (!current || current.catalogRevision !== model.catalogRevision ||
+        current.baseUrl !== model.baseUrl || current.key !== model.key || current.name !== model.name) {
       return { ok: false, probeKind, localOnly: true, modelName,
         unavailable: !current, detail: '本地模型连接配置已变化，请重新测试' };
     }

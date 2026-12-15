@@ -935,15 +935,18 @@
     if (!LEGACY) decorateMemo = { ref: String(ref || ''), html, filesSig, stateSig, carrySig, decorated };
     return decorated;
   }
-  const isPluginDraft = file => !file?.taskId && (file?.pluginDraft === true ||
-    ['soduwork-plugin-draft.json', 'soduwork-plugin-draft.json'].includes(basename(file?.relative || file?.name || file?.path).toLowerCase()));
+  // A frozen manifest is an exportable copy, not a second installation target.
+  const isPluginDraft = file => !file?.taskId && !file?.versionId && (file?.pluginDraft === true ||
+    !file?.matePlugin && basename(file?.relative || file?.name || file?.path).toLowerCase() === 'soduwork-plugin-draft.json');
   // One install entry per plugin; revisions belong to their own turn's final reply.
   const pluginIdentityOf = file => String(file && file.pluginIdentity || '') || key(file);
   function supersededDraftCard(node, files) {
     if (!node.classList || !node.classList.contains('nplugin-draft')) return false;
     const identity = node.getAttribute('data-plugin-draft-identity') || '';
     if (!identity) return false;
-    const cardKey = node.getAttribute('data-install-plugin-draft') || node.querySelector('[data-install-plugin-draft]')?.dataset.installPluginDraft || '';
+    // A pending or rejected card has no install button, but still has its file key.
+    const cardKey = node.getAttribute('data-install-plugin-draft') || node.querySelector('[data-install-plugin-draft]')?.dataset.installPluginDraft ||
+      node.dataset?.chatNode?.slice('plugin-draft:'.length) || '';
     const candidates = asFiles(files).filter(file => isPluginDraft(file) && !file.pluginSuperseded && pluginIdentityOf(file) === identity);
     return candidates.length > 0 && !candidates.some(file => key(file) === cardKey);
   }
@@ -1843,6 +1846,9 @@
     // receipt as a first-class refresh signal so cards and automatic preview
     // see the final materialized files without relying on a later snapshot.
     if(['settled','task-message','plugin-debug','delivery-sync'].includes(event.kind)) return true;
+    // The first idle scan can precede the final package check. Refresh the
+    // trusted index even if the reply and conversation status did not change.
+    if (event.kind === 'plugin-validation' && after.status === 'idle' && !execution.running && !after.localReplica) return true;
     // Pi publishes its completed filesystem journal after freezing this turn's files.
     // A previous idle snapshot may have indexed the workspace before that publication.
     if (event.kind === 'file-changes' || event.kind === 'turn-finished' || event.kind === 'snapshot') {

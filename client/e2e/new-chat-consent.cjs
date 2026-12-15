@@ -51,6 +51,21 @@ async function dialog() {
   assert.equal(child.isModal(), true); assert.equal(child.isVisible(), false); return child;
 }
 async function confirmDialog(child) {
+  // Allow the native resize and checkbox geometry to settle before mouse input
+  // in hidden offscreen windows, including fractional display scales.
+  await child.webContents.executeJavaScript('document.fonts.ready.then(() => null)');
+  let previous;
+  await until(async () => {
+    const size = child.getContentSize();
+    const layout = await child.webContents.executeJavaScript(`(() => {
+      const rect = document.querySelector('#consentAcknowledged').getBoundingClientRect();
+      return { width: innerWidth, height: innerHeight, x: rect.x, y: rect.y };
+    })()`);
+    const current = JSON.stringify([size, layout]);
+    const settled = Math.abs(layout.width - size[0]) <= 1 && Math.abs(layout.height - size[1]) <= 1 && current === previous;
+    previous = current;
+    return settled;
+  }, 'native confirmation layout settled');
   await click('#consentAcknowledged', child);
   await until(() => child.webContents.executeJavaScript(
     "document.querySelector('#consentAcknowledged').checked && !document.querySelector('#consentAllow').disabled"

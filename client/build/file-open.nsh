@@ -12,6 +12,9 @@
 !ifndef SODUWORK_OPEN_APP
   !define SODUWORK_OPEN_APP "Software\Classes\Applications\${APP_EXECUTABLE_FILENAME}"
 !endif
+!ifndef SODUWORK_PROTOCOL_KEY
+  !define SODUWORK_PROTOCOL_KEY "Software\Classes\soduwork"
+!endif
 !macro soduworkRegisterFileOpen
   ; Retire only this installation's legacy SoduWork context-menu entry; preserve other brands and directories.
   !if "${SODUWORK_FILE_VERB}" == "Software\Classes\*\shell\SoduWork.Open"
@@ -26,9 +29,9 @@
   WriteRegStr SHELL_CONTEXT "${SODUWORK_FILE_VERB}\command" "" '"$appExe" --soduwork-open-file "%1"'
   WriteRegStr SHELL_CONTEXT "${SODUWORK_OPEN_APP}" "FriendlyAppName" "${PRODUCT_NAME}"
   WriteRegStr SHELL_CONTEXT "${SODUWORK_OPEN_APP}\shell\open\command" "" '"$appExe" --soduwork-open-file "%1"'
-  WriteRegStr SHELL_CONTEXT "Software\Classes\soduwork" "" "URL:SoduWork"
-  WriteRegStr SHELL_CONTEXT "Software\Classes\soduwork" "URL Protocol" ""
-  WriteRegStr SHELL_CONTEXT "Software\Classes\soduwork\shell\open\command" "" '"$appExe" -- "%1"'
+  WriteRegStr SHELL_CONTEXT "${SODUWORK_PROTOCOL_KEY}" "" "URL:SoduWork"
+  WriteRegStr SHELL_CONTEXT "${SODUWORK_PROTOCOL_KEY}" "URL Protocol" ""
+  WriteRegStr SHELL_CONTEXT "${SODUWORK_PROTOCOL_KEY}\shell\open\command" "" '"$appExe" -- "%1"'
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 !macroend
 
@@ -48,9 +51,9 @@
   ${If} $0 == '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --soduwork-open-file "%1"'
     DeleteRegKey SHELL_CONTEXT "${SODUWORK_OPEN_APP}"
   ${EndIf}
-  ReadRegStr $0 SHELL_CONTEXT "Software\Classes\soduwork\shell\open\command" ""
+  ReadRegStr $0 SHELL_CONTEXT "${SODUWORK_PROTOCOL_KEY}\shell\open\command" ""
   ${If} $0 == '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" -- "%1"'
-    DeleteRegKey SHELL_CONTEXT "Software\Classes\soduwork"
+    DeleteRegKey SHELL_CONTEXT "${SODUWORK_PROTOCOL_KEY}"
   ${EndIf}
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 !macroend

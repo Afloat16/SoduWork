@@ -380,7 +380,7 @@ class RequirementMaintenanceTests(unittest.IsolatedAsyncioTestCase):
     async def test_evidence_restart_reports_concurrent_deletion_without_server_error(self):
         await self._evidence_restart_after_deletion(configured=True)
 
-    async def test_evidence_restart_reports_deletion_while_saving_default_submission_mode(self):
+    async def test_evidence_restart_reports_deletion_after_saving_default_submission_mode(self):
         await self._evidence_restart_after_deletion(configured=False)
 
     async def _evidence_restart_after_deletion(self, *, configured):
@@ -403,10 +403,23 @@ class RequirementMaintenanceTests(unittest.IsolatedAsyncioTestCase):
             await session.commit()
         acquire = resource_leases.acquire
 
-        async def delete_then_acquire(*args, **kwargs):
-            deleted = await self.call("DELETE", "tasks/shared")
-            self.assertEqual(deleted.status_code, 200, deleted.text)
-            return await acquire(*args, **kwargs)
+        async def delete_then_acquire(session, *args, **kwargs):
+            commit = session.commit
+            deleted = False
+
+            async def commit_then_delete():
+                nonlocal deleted
+                await commit()
+                if not deleted:
+                    deleted = True
+                    # The first acquire commit releases the task write lock but
+                    # has not claimed the lease. A separate request can delete
+                    # here; before that commit it would wait for the writer.
+                    response = await self.call("DELETE", "tasks/shared")
+                    self.assertEqual(response.status_code, 200, response.text)
+
+            with patch.object(session, "commit", commit_then_delete):
+                return await acquire(session, *args, **kwargs)
 
         async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=self.app, raise_app_exceptions=False),

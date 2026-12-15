@@ -13,7 +13,7 @@ if (typeof electron === 'string') {
   const client = path.resolve(__dirname, '..'), backend = path.resolve(client, '../hub-backend');
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-collab-e2e-'));
   const artifactDirectory = process.argv[3] ? path.resolve(process.argv[3]) : '';
-  const out = path.resolve(client, '../outputs/' + (artifactDirectory ? 'collaboration-notices-live-artifacts' : 'collaboration-notices'));
+  const out = path.resolve(process.env.SODUWORK_COLLAB_E2E_OUTPUT || path.join(client, '../outputs/' + (artifactDirectory ? 'collaboration-notices-live-artifacts' : 'collaboration-notices')));
   fs.mkdirSync(out, { recursive: true }); app.setPath('userData', path.join(temporary, 'profile'));
   const read = name => fs.readFileSync(path.join(client, name), 'utf8');
   const tick = (ms = 100) => new Promise(resolve => setTimeout(resolve, ms));
@@ -44,8 +44,11 @@ if (typeof electron === 'string') {
   }
   async function type(win, selector, value) {
     await click(win, selector);
+    assert.equal(await js(win, `document.activeElement===document.querySelector(${JSON.stringify(selector)})`), true);
+    // Native editing commands also select reliably in hidden macOS fixtures.
     win.webContents.selectAll();
     await win.webContents.insertText(value); await tick();
+    assert.equal(await js(win, `document.querySelector(${JSON.stringify(selector)}).value`), value);
   }
   async function shot(win, name) {
     await js(win, 'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))'); await tick(130);
@@ -194,10 +197,16 @@ if (typeof electron === 'string') {
     await until(recipient, `document.querySelectorAll('.np-row.unread').length===0`);
     const readReceipt = await js(sender, `SoduWorkAPI.mateMessages('sent').then(r=>r.items[0])`);
     assert.equal(readReceipt.status, 'read'); assert(readReceipt.readAt);
-    sender.setContentSize(1280, 850); await click(sender, '#notices'); await click(sender, '[data-notice-folder="sent"]');
-    await until(sender, `document.querySelector('.np-delivery.np-read')?.textContent==='已读'`);
+    sender.setContentSize(1280, 850); await click(sender, '#notices');
+    assert.equal(await js(sender, `MateNoticeSync.rows('received').length`), 0);
+    assert.equal(await js(sender, `noticeUnread()`), 0);
+    await click(sender, '[data-notice-folder="sent"]');
+    await until(sender, `document.querySelector('.np-subject')?.textContent==='已读 · 接收验收'`);
+    assert.equal(await js(sender, `document.querySelectorAll('.np-row').length`), 1);
+    assert.equal(await js(sender, `document.querySelectorAll('.np-delivery,.nk-mate_receipt').length`), 0);
+    assert((await js(sender, `document.querySelector('.np-txt').textContent`)).includes(message));
     await shot(sender, 'sender-read-receipt');
-    report.cases.push('Clicking the received notification persists a real read receipt, and the sender Sent notifications folder displays it');
+    report.cases.push('Clicking the received notification persists a real read receipt in one full sent card, without a sender inbox receipt or unread badge');
     // Genuine client transport outage: preserve prior rows, expose Retry, recover.
     blocked.add('recipient'); await click(recipient, '[data-notice-folder="received"]');
     await until(recipient, `!!document.querySelector('[data-notice-retry]')`);

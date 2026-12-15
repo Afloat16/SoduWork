@@ -189,6 +189,12 @@ select.f-in,select.f-sel{appearance:none;padding-right:36px;background-color:var
   .topbar{top:68px}.content{padding-inline:24px}.topbar-inner{padding-inline:24px}
   .login-shell{grid-template-columns:1fr 430px}.login-story{padding-inline:40px}
 }
+@media(max-width:480px){
+  /* Localized titles can shift the summary away from the edge. Anchor to the full bar. */
+  .topbar-inner{position:relative}
+  .topbar-inner details.env{position:static}
+  .env .env-details{inset-inline-end:12px;width:min(360px,calc(100% - 24px))}
+}
 @media(max-width:760px){
   .sidebar{height:112px;grid-template-columns:1fr;grid-template-rows:58px 54px}.brand{min-height:58px;padding:11px 14px}.brand .logo-box{width:31px;height:31px}.nav{padding:7px 10px}.nav-item{min-height:36px}
   .topbar{top:112px;min-height:76px}.topbar-inner{min-height:76px;padding:10px 16px}.page-mark{width:34px;height:34px}.page-title h1{font-size:18px}.page-title p,.page-route,.env{display:none}.content{padding:18px 16px 36px}

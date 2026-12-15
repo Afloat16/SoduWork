@@ -88,7 +88,7 @@ module.exports = async function verifyRuntimeMatrix({ js, click, until }) {
           await click('[data-effort-slider]', .99);
           assert.equal((await value()).thinkingLevel, 'high');
           assert.equal((await value()).reasoningEffort, '');
-        } else if (runtime.managedProvider) {
+        } else {
           assert.equal(await present('[data-effort-slider]:enabled, [data-thinking-toggle]:enabled'), false);
           assert.equal((await value()).thinkingLevel, '');
         }
@@ -144,6 +144,28 @@ module.exports = async function verifyRuntimeMatrix({ js, click, until }) {
       throw Error(id + ': ' + cause.stack, { cause });
     }
   }
+  // Return to Pi after changing providers on another runtime with the same wire model.
+  const switchTo = async id => {
+    assert.ok(await js(`(async()=>{
+      const dest=matrixRows.find(row=>row.id===${JSON.stringify(id)});
+      const change=await ComposeModelPicker.prepareRuntimeSwitch(dest,()=>true);
+      if(!change?.preservesModel)return false;
+      change.apply();matrixRuntime=dest.id;
+      await ComposeModelPicker.refresh();return ComposeModelPicker.ready();
+    })()`), 'compatible switch to ' + id);
+  };
+  await js("matrixRuntime='pi';matrixFailed='';ComposeModelPicker.resetNewDraft()");
+  await list();
+  await click('[data-model="gpt-5.4"][data-model-provider="team-a"]');
+  await click('[data-effort-slider]', .99);
+  assert.equal((await value()).thinkingLevel, 'high');
+  await switchTo('qwen');
+  await list();
+  await click('[data-model="gpt-5.4"][data-model-provider="team-b"]');
+  await switchTo('pi');
+  assert.equal((await value()).providerId, 'team-b');
+  assert.equal((await value()).thinkingLevel, 'off', 'another account must not inherit the previous effort');
+
   // A replacement's display name can acquire multiple providers while its
   // confirmation dialog is open. Revalidate it before changing the Agent.
   const source = catalog.find(row => row.modelMode === 'managed').id;
@@ -151,6 +173,18 @@ module.exports = async function verifyRuntimeMatrix({ js, click, until }) {
   await js(`matrixRuntime=${JSON.stringify(source)};matrixFailed='';ComposeModelPicker.resetNewDraft()`);
   await list();
   await click('[data-model="plain-' + source + '"]');
+  await js(`window.matrixDirectory=SoduWorkAPI.myModels;
+    SoduWorkAPI.myModels=async()=>({usable:(await matrixDirectory()).usable.filter(row=>row.label==='Shared model')});
+    window.matrixSwitch=ComposeModelPicker.prepareRuntimeSwitch(matrixRows.find(row=>row.id==='copilot'),()=>true);
+    void 0`);
+  await until('document.querySelector(".cp-switch-model[open]")');
+  const choices = await js("[...document.querySelectorAll('.cp-switch-model option')].map(option=>option.textContent)");
+  assert.ok(choices.some(text => text.includes('账号添加的模型') && text.includes('My account')));
+  assert.ok(choices.some(text => text.includes('本机添加的模型') && text.includes('My endpoint')));
+  assert.ok(choices.some(text => text.includes('个人账号') && text.includes('GitHub Copilot CLI')));
+  assert.doesNotMatch(choices.join(' '), /local:model-|vendor::|device:mine|personal-alias/);
+  await click('.cp-switch-model .app-confirm-cancel');
+  assert.equal(await js('matrixSwitch'), false);
   await js(`SoduWorkAPI.myModels=async()=>({usable:[{name:'replacement'}]});
     window.matrixSwitch=ComposeModelPicker.prepareRuntimeSwitch(${JSON.stringify(target)},()=>true);
     void 0`);

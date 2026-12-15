@@ -205,6 +205,13 @@ function ownsScratch(binding, workRoot, cwd, root = binding?.cwd) {
     return require('./device-history-artifacts.cjs').isScratchDirectory(workRoot, cwd, binding.cwd, binding.scratchRef);
   } catch { return false; }
 }
+// Prebuilt work forms used UUID allocations before a runtime ref existed.
+// This verifies their original directory for capture only; it grants no policy.
+function ownsBoundScratch(binding, workRoot, cwd, root) {
+  if (!binding || binding.scratchRef || binding.deliveryWorkspaceKey || binding.replaced || binding.unverifiedAliases.length ||
+      !/^chat-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(path.basename(binding.cwd))) return false;
+  return ownsScratch({ ...binding, scratchRef: path.basename(binding.cwd) }, workRoot, cwd, root);
+}
 function recoverScratch(app, row, workRoot, receipt, originAdapter) {
   if (!workRoot || !receipt?.firstTurnAt || !originAdapter) return;
   let recorded;
@@ -258,4 +265,4 @@ async function confirmReplacement(window, old, selected) {
   return answer.response === 1;
 }
 module.exports = { forget, capture, check, write, read, bindDelivery, resolve, matches, rebasePolicy, pick, confirmReplacement,
-  samePath, at, ownsScratch, recoverScratch, runnerPolicy };
+  samePath, at, ownsScratch, ownsBoundScratch, recoverScratch, runnerPolicy };

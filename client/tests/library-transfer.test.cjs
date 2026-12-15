@@ -321,3 +321,41 @@ test('same-name published requirement versions stay on their own replies after r
   assert.equal(nodes[2].children.length, 1, 'a host-confirmed terminal fragment already owns its original published result');
   assert.match(nodes[2].children[0].innerHTML, /data-output-attachment-id="original"/);
 });
+
+test('real archived output projections coalesce matching published bytes without hiding other versions or paths', async () => {
+  const runtime = require('../main/conversation/artifact-runtime');
+  const digest = 'b'.repeat(64);
+  const node = (className, dataset = {}) => ({
+    className, dataset, children: [], classList: {contains:value=>className.split(' ').includes(value)},
+    matches(selector) {return selector === '.' + this.className;}, closest() {return null;},
+    querySelector() {return null;}, querySelectorAll() {return [];},
+    appendChild(child) {child.remove();this.children.push(child);child.parentElement=this;},
+    remove() {if(this.parentElement)this.parentElement.children=this.parentElement.children.filter(child=>child!==this);this.parentElement=null;},
+  });
+  for (const turnId of ['ui-synthetic-7', 'legacy-archive:synthetic', 'pi-archive:synthetic']) {
+    const handle = {historyArtifacts:{snapshotAsync:async()=>({items:[]})}};
+    const internal = {artifactId:'workspace-file',relative:'冬天范文.md',name:'冬天范文.md',kind:'document',path:'synthetic.md',
+      primary:true,size:357,at:10,versionId:'a'.repeat(64),versionHash:digest};
+    runtime.bindTurnArchives(handle,()=>[{turnId,userMessageIndex:0,
+      reader:{authorize(){},verify:()=>true,snapshot:()=>({items:[internal]})}}]);
+    const local = runtime.decorate('synthetic-ref',await runtime.viewSnapshotAsync(handle))[0];
+    const remote = {artifactId:'task-output:receipt',taskId:'task',attachmentId:'receipt',relative:'冬天范文.md',name:'冬天范文.md',
+      primary:true,size:357,publishedTurnId:turnId,sha256:digest};
+    for (const [label, receipt, expected] of [
+      ['identical frozen bytes', remote, 1],
+      ['different bytes', {...remote,sha256:'c'.repeat(64)}, 2],
+      ['different path', {...remote,relative:'other/冬天范文.md'}, 2],
+    ]) {
+      const h = harness(), user = node('nmsg user'), reply = node('nmsg ai',{
+        chatNode:'message:1',deliveryFinal:'true',deliveryCurrent:'false'}), card = node('ndelivery');
+      card.querySelectorAll = () => [{dataset:{openApp:local.artifactId}}]; reply.appendChild(card);
+      reply.querySelectorAll = selector => selector === '.ndelivery' ? reply.children.filter(child=>child===card) : [];
+      reply.querySelector = selector => reply.querySelectorAll(selector)[0];
+      const root = {querySelectorAll:()=>[user,reply],ownerDocument:{createElement:()=>node('')}};
+      h.api.decorateOutputs(root,[receipt],'synthetic-ref',{
+        messages:[{role:'user',submissionId:turnId},{role:'assistant'}]},[local,receipt]);
+      assert.equal(reply.children.length,expected,turnId + ': ' + label);
+      assert.equal(reply.children[0],card,'the verified local card retains its open-location and library controls');
+    }
+  }
+});

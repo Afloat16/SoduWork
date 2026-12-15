@@ -129,6 +129,32 @@ test('legacy duplicate filenames keep independent bytes and can be repaired one 
   }
 });
 
+test('cached filename diagnostics refresh after a repair and external index replacement', async t => {
+  const f = fixture(t);
+  const first = await legacyItem(f, 'same.txt', 'first bytes', { favorite: true });
+  const second = await legacyItem(f, 'same.txt', 'second bytes');
+  assert.ok((await f.call('list', { scope: 'all' })).items.every(row => row.filenameIssue === 'duplicate'));
+  const favorites = await f.call('list', { scope: 'favorites' });
+  assert.equal(favorites.items.length, 1);
+  assert.equal(favorites.items[0].filenameIssue, 'duplicate', 'a filtered-out item still occupies its filename');
+
+  await f.call('repairFilename', { id: first.id, filename: 'unique.txt' });
+  assert.ok((await f.call('list', { scope: 'all' })).items.every(row => !row.filenameIssue));
+  const indexPath = path.join(f.account(), 'index.json');
+  const index = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
+  const row = index.items.find(item => item.id === second.id);
+  row.title = row.filename = 'unique.txt';
+  const replacement = JSON.stringify(index);
+  fs.writeFileSync(indexPath + '.replacement', replacement);
+  fs.renameSync(indexPath + '.replacement', indexPath);
+  const listed = await f.call('list', { scope: 'all' });
+  assert.equal(listed.items.length, 2);
+  assert.ok(listed.items.every(item => item.filenameIssue === 'duplicate'));
+  assert.equal(fs.readFileSync(indexPath, 'utf8'), replacement, 'diagnostics remain read-only');
+  assert.equal((await f.call('readContent', { id: first.id })).content, 'first bytes');
+  assert.equal((await f.call('readContent', { id: second.id })).content, 'second bytes');
+});
+
 test('filename diagnostics preserve normal extensionless files and intentional conversation revisions', async t => {
   const f = fixture(t);
   for (const filename of ['README', '.gitignore', 'unknown.foo', 'a'.repeat(156) + '.txt', '报'.repeat(58) + 'ab.txt']) {
@@ -248,6 +274,23 @@ test('output receipts survive restart, deduplicate legacy bytes and respect dele
   assert.equal((await f.call('outputStatus', { outputKey })).item, null);
   const replacement = await f.call('upload', { ...upload, source: { outputKey } });
   assert.notEqual(replacement.item.id, legacy.id);
+});
+
+test('legacy output receipts preserve empty and large binary files after a hash mismatch', async t => {
+  const f = fixture(t), crypto = require('node:crypto');
+  for (const size of [0, 127, 2 * 1024 * 1024 + 17]) {
+    const bytes = Buffer.alloc(size);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 31 + 7) % 256;
+    const name = 'legacy-' + size + '.bin';
+    const original = (await f.call('upload', { name, dataBase64: data(bytes) })).item;
+    const metadata = { outputKey: 'legacy-binary-' + size, name, size,
+      sha256: crypto.createHash('sha256').update(bytes).digest('hex') };
+    assert.equal((await f.call('outputStatus', { ...metadata, sha256: '0'.repeat(64) })).item, null);
+    assert.equal((await f.call('outputStatus', metadata)).item.id, original.id);
+    f.install();
+    assert.equal((await f.call('outputStatus', { outputKey: metadata.outputKey })).item.id, original.id);
+    assert.deepEqual(Buffer.from((await f.call('readBinary', { id: original.id })).data, 'base64'), bytes);
+  }
 });
 
 test('library search matches canonically equivalent file and folder names without changing their spelling', async t => {

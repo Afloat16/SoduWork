@@ -10,6 +10,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const materialReader = require('./material-reader.cjs');
+const { decodePrefix, truncateText } = require('./material-text.cjs');
 
 const MAX_SNIPPET = 12000;
 const MAX_TOTAL_SNIPPET = 36000;
@@ -19,7 +20,7 @@ const TEMPLATE_RE = /(模板|template|样例|示例|example|sample)/i;
 const REFERENCE_RE = /(参考|背景|资料|reference|background|readme|说明)/i;
 
 function text(value, max = MAX_SNIPPET) {
-  return String(value == null ? '' : value).replace(/\u0000/g, '').trim().slice(0, max);
+  return truncateText(String(value == null ? '' : value).replace(/\u0000/g, '').trim(), max);
 }
 function roleHints(item, content) {
   const hay = `${item.name || ''}\n${content || ''}`;
@@ -86,7 +87,7 @@ function promptContext({ text: userText = '', files = [], materials = [], plugin
   if (!rows.length) return { eligible: false, status: 'bypass', rows: [], prompt: '' };
   let budget = MAX_TOTAL_SNIPPET;
   const safeRows = rows.map((row) => {
-    const excerpt = row.excerpt.slice(0, Math.max(0, budget));
+    const excerpt = truncateText(row.excerpt, budget);
     budget -= excerpt.length;
     return { ...row, excerpt };
   });
@@ -125,7 +126,7 @@ function readSnippet(source) {
       if (!count) break;
       length += count;
     }
-    return buffer.toString('utf8', 0, length).slice(0, MAX_SNIPPET);
+    return truncateText(decodePrefix(buffer.subarray(0, length), length === buffer.length), MAX_SNIPPET);
   } finally { fs.closeSync(fd); }
 }
 function readSimpleMaterials(files) {
@@ -137,7 +138,7 @@ function readSimpleMaterials(files) {
     if (source && ['.txt', '.md', '.markdown', '.csv', '.json', '.log'].includes(ext)) {
       try {
         const value = readSnippet(source);
-        row = { ...row, status: 'read', text: value.slice(0, MAX_SNIPPET), coverage: `前 ${Math.min(value.length, MAX_SNIPPET)} 个字符` };
+        row = { ...row, status: 'read', text: value, coverage: `前 ${value.length} 个字符` };
       } catch (_) { row = { ...row, status: 'unreadable' }; }
     } else if (source && !fs.existsSync(source)) row = { ...row, status: 'unreadable' };
     materials.push(row);

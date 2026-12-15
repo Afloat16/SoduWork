@@ -170,7 +170,8 @@ async function verifyFile(root, file) {
   let stat;
   try { stat = await fs.lstat(target); }
   catch (error) { if (error.code === 'ENOENT') return false; throw error; }
-  if (!stat.isFile() || stat.size !== file.size || hash(await fs.readFile(target)) !== file.sha256)
+  if (!stat.isFile() || stat.size !== file.size ||
+      (await require('./metadata-snapshot.cjs').digestAsync(root, target, file.size)).revision !== file.sha256)
     throw Error('目标工作文件已变化，无法确认迁移内容');
   return true;
 }

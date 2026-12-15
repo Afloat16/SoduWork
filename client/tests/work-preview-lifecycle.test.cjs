@@ -258,6 +258,115 @@ test('a changing artifact source retries one read in the original session while 
   }
 });
 
+test('archive changes retry only a live versioned preview, once and with the same identity', async () => {
+  const version = 'version:' + 'a'.repeat(64);
+  const changed = () => Object.assign(Error('Archive changed'), { code: 'ARTIFACT_VERSION_CHANGED' });
+  for (const scenario of ['success', 'twice', 'unversioned', 'history', 'replica', 'hide', 'replace', 'switch']) {
+    const first = deferred(), calls = [];
+    const f = fixture({ artifact: async (...args) => {
+      calls.push(args);
+      if (calls.length === 1) return first.promise;
+      if (scenario === 'twice') throw changed();
+      return { ok: true, url: 'https://fixture.test/restored' };
+    } });
+    if (scenario === 'history') f.replaceSession({ historyPreview: true });
+    if (scenario === 'replica') f.replaceSession({ localReplica: true });
+    const opening = f.show({ kind: 'artifact', artifactId: scenario === 'unversioned' ? 'page' : version, url: undefined });
+    await flush();
+    if (scenario === 'hide') f.call('hide');
+    if (scenario === 'replace') f.replaceSession({ cwd: 'another' });
+    if (scenario === 'switch') await f.show({ tabId: 'other' });
+    first.reject(changed());
+    const result = await opening;
+    assert.equal(result.ok, scenario === 'success', scenario);
+    assert.equal(calls.length, ['success', 'twice'].includes(scenario) ? 2 : 1, scenario);
+    if (calls.length === 2) assert.deepEqual(calls[1], calls[0]);
+    if (scenario === 'twice') assert.equal(result.reason, 'Archive changed');
+    f.call('destroy', '');
+  }
+});
+
+test('a Pi webpage finalized during preview reauthorizes the same archived version and loads once', async t => {
+  const journal = require('../main/conversation/file-change-journal');
+  const runtime = require('../main/conversation/artifact-runtime');
+  const identity = require('./helpers/platform-session-fixture.cjs').identity();
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'preview-turn-')));
+  const ref = 'chat-abcdef-1234', id = 'pi-preview-test', cwd = path.join(root, 'temp', ref);
+  const file = path.join(root, 'pi-agent/sessions', id + '.jsonl');
+  const html = '<title>Test</title><h1>Preview OK</h1>', turnId = 'first';
+  let history;
+  t.after(async () => {
+    runtime.closeRef(ref);
+    await history?.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  fs.mkdirSync(cwd, { recursive: true });
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const before = await journal.snapshot(cwd);
+  fs.writeFileSync(path.join(cwd, 'index.html'), html);
+  const changes = journal.compare(before, await journal.snapshot(cwd), { turnId });
+  const entries = [{ type: 'session', id, cwd },
+    { type: 'message', message: { role: 'user', content: 'make a webpage', submissionId: turnId } },
+    { type: 'message', message: { role: 'assistant', stopReason: 'toolUse', content: [
+      { type: 'toolCall', id: 'write', name: 'write', arguments: { path: 'index.html', content: html } }] } },
+    { type: 'message', message: { role: 'toolResult', toolCallId: 'write', toolName: 'write', isError: false, content: [] } },
+    { type: 'message', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Completed index.html' }] } }];
+  const start = Date.now() - 5000;
+  fs.writeFileSync(file, entries.map((entry, i) => JSON.stringify({
+    ...entry, timestamp: new Date(start + i * 500).toISOString(),
+  })).join('\n'));
+  const row = { id, sessionId: id, ref, cwd, adapterId: 'pi', path: file, count: entries.length - 1,
+    workOwner: require('../main/platform-connections/runtime.cjs').scope(identity), creator: { account: 'one', hub: identity.hub } };
+  const session = { historyEntry: async () => ({ ok: true, entry: row }), archivedConversation: async () => null,
+    findBySessionId: () => null };
+  const store = require('../main/conversation/replica-store.cjs').create(path.join(root, 'history.sqlite'));
+  history = require('../main/conversation/shared-history.cjs').create({ app: { getPath: () => root },
+    session, store, identityOf: () => identity, workRoot: () => root });
+  await history.register([row]);
+  await history.backfill(id);
+  const initial = await store.deviceHistory(id);
+  const version = initial.localArtifactHistory.archive.versions.find(item => item.relative === 'index.html');
+  assert.equal(version.turnId, turnId);
+  assert.equal(initial.localArtifactHistory.items[0].source.completedTurn, undefined);
+  const artifactId = 'version:' + version.versionId;
+  const handle = { sessionId: id, ref, cwd, adapterId: 'pi' };
+  history.observe(handle, identity);
+  handle.snapshot = () => initial.snapshot;
+  handle.historyRow = () => row;
+
+  // Finish the turn after the first read has selected its snapshot but before authorization.
+  const read = store.deviceHistory.bind(store);
+  t.mock.method(store, 'deviceHistory', async key => {
+    const snapshot = await read(key);
+    await handle.captureArtifactTurn(changes);
+    return snapshot;
+  }, { times: 1 });
+  let attempts = 0;
+  const errors = [];
+  const f = fixture({ artifact: async (source, owner, target) => {
+    attempts++;
+    assert.equal(source, handle);
+    assert.equal(owner, ref);
+    assert.equal(target, artifactId);
+    try { return await runtime.preview(source, owner, target); }
+    catch (error) { errors.push(error.code); throw error; }
+  } });
+  t.after(() => f.call('destroy', ''));
+  f.replaceSession(handle);
+  const result = await f.show({ ref, kind: 'artifact', artifactId, url: undefined });
+  assert.deepEqual(errors, ['ARTIFACT_VERSION_CHANGED']);
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(attempts, 2);
+  const finalized = (await store.deviceHistory(id)).localArtifactHistory;
+  assert.equal(finalized.items[0].source.completedTurn, true);
+  assert.equal(finalized.archive.generation, initial.localArtifactHistory.archive.generation);
+  assert.deepEqual(finalized.items[0].stamp, initial.localArtifactHistory.items[0].stamp);
+  assert.equal(f.views.length, 1);
+  const wc = f.views[0].originalContents;
+  assert.equal(wc.loads.length, 1);
+  assert.equal(await (await fetch(wc.url)).text(), html);
+});
+
 test('artifact preparation completed after closing cannot revive or touch the old view', async () => {
   const artifact = deferred(), f = fixture({ artifact }); const opened = f.show({ kind: 'artifact', artifactId: 'a' });
   f.call('destroy', 'tab'); artifact.resolve({ ok: true, url: 'http://127.0.0.1:9999/artifact' });

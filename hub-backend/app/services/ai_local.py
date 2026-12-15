@@ -956,6 +956,7 @@ def status_sync(cfg: dict, ref: str, *, read_only: bool = False) -> dict:
         for rel, mtime in declared:
             by_path[str(rel).replace("\\", "/")] = (rel, mtime)
         entries = sorted(by_path.values(), key=lambda item: (-(item[1] or 0), item[0]))
+        entries = local_artifacts.report_entries(run, entries, declared)
     files = [rel for rel, _m in entries]
     bundle = _bundle_artifact(run, entries) if entries and not read_only else None
     room = _ART_CAP - (1 if bundle else 0)

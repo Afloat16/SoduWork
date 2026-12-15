@@ -73,6 +73,7 @@ from ..services import environment_service as environment_service
 from ..services import inbox as inbox_svc
 from ..services import tasks as svc
 from ..services.catalog_names import DuplicateName
+from ..services.desktop_login_policy import DESKTOP_PLATFORMS
 from ..services.task_access import publish_owner
 from ..timestamps import iso_utc
 from .first_chat import REPORT_KEY
@@ -742,7 +743,7 @@ async def delete_domain(
 
 class ClientListFilters:
     def __init__(self, q: str = Query(default="", max_length=120),
-                 state: str = Query(default="all", pattern="^(all|online|offline|pending)$"),
+                 state: str = Query(default="all", pattern="^(all|online|offline|pending|history)$"),
                  form: str = Query(default="all", pattern="^(all|desktop|mobile)$"),
                  sort_by: str | None = Query(default=None, alias="sortBy",
                                              pattern="^(name|owner|online|auth|platform|lastSeen)$"),
@@ -769,29 +770,57 @@ async def list_clients(
     """Legacy unpaged clients receive an array. Use /client-inventory for a stable envelope."""
     if paged or window:
         return await paged_clients(filters, page, page_size, window, user, session)
-    vis = await _visible_client_ids(session, user)
-    query = select(Client).order_by(Client.created_at.desc(), Client.id)
-    if vis is not None:
-        query = query.where(Client.id.in_(vis))
-    return [client_to_api(c, settings.offline_after_seconds) for c in await session.scalars(query)]
+    # Preserve all IDs for task attribution and assignment in legacy consumers.
+    inventory = await _client_inventory(session, user)
+    query = (select(Client, inventory.c.history)
+             .join(inventory, inventory.c.id == Client.id)
+             .order_by(Client.created_at.desc(), Client.id))
+    return [dict(client_to_api(c, settings.offline_after_seconds), inventoryHistory=history)
+            for c, history in await session.execute(query)]
+
+
+async def _client_inventory(session, user):
+    """Rank only visible registrations, before filters, pagination and export."""
+    scope = await _client_scope(session, user)
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=settings.offline_after_seconds)
+    online = case((Client.last_seen_at >= cutoff, 1), else_=0)
+    platform = func.lower(func.trim(func.coalesce(Client.platform, "")))
+    mobile = or_(platform.like("android%"), platform.like("ios%"),
+                 platform.like("harmony%"), platform == "mobile")
+    desktop = or_(platform == "macintel", platform.in_(DESKTOP_PLATFORMS),
+                  *(platform.like(os_name + "/%") for os_name in sorted(DESKTOP_PLATFORMS)))
+    # Names, owners and versions cannot identify a machine. Keep unmarked IDs distinct.
+    group = case((desktop & Client.inventory_key.is_not(None), "desktop:" + Client.inventory_key),
+                 else_="id:" + Client.id)
+    # Concurrent profiles report alternating heartbeats. Prefer the last activation
+    # among connected accounts and the latest heartbeat when all are offline.
+    recency = case((online == 1, Client.activated_at), else_=Client.last_seen_at)
+    rank = func.row_number().over(
+        partition_by=group,
+        order_by=(case((Client.auth_state == "active", 0), (Client.auth_state == "pending", 1), else_=2),
+                  online.desc(), recency.desc().nulls_last(), Client.last_seen_at.desc().nulls_last(),
+                  Client.created_at.desc(), Client.id),
+    )
+    # Logout releases the owner. Desktop replacement retains it for historical tasks.
+    retired = (desktop & (Client.auth_state == "pending") & (online == 0) & Client.last_seen_at.is_not(None)
+               & or_(Client.user_ref.is_(None), (Client.auth_version > 1) & Client.activated_at.is_(None)))
+    return select(
+        Client.id, Client.auth_state, online.label("online"), mobile.label("mobile"),
+        (retired | (rank > 1)).label("history"),
+        func.count().over(partition_by=group).label("registrations"),
+    ).where(*scope).subquery()
 
 
 async def _client_inventory_query(session, user, filters):
     state, form, q = filters.state, filters.form, filters.q
-
-    cutoff = datetime.now(timezone.utc) - timedelta(seconds=settings.offline_after_seconds)
-    online = case((Client.last_seen_at >= cutoff, 1), else_=0)
-    scope = await _client_scope(session, user)
+    inventory = await _client_inventory(session, user)
+    online, is_mobile = inventory.c.online, inventory.c.mobile
+    platform_lc = func.lower(func.coalesce(Client.platform, ""))
     state_where = {
-        "online": [Client.last_seen_at.is_not(None), Client.last_seen_at >= cutoff],
-        "offline": [or_(Client.last_seen_at.is_(None), Client.last_seen_at < cutoff)],
+        "online": [online == 1],
+        "offline": [online == 0],
         "pending": [Client.auth_state != "active"],
     }.get(state, [])
-    # Manage mobile and desktop clients in the same device inventory.
-    # Mobile approvals, assignments, and task views reuse these device identities.
-    platform_lc = func.lower(func.coalesce(Client.platform, ""))
-    is_mobile = or_(platform_lc.like("android%"), platform_lc.like("ios%"),
-                    platform_lc.like("harmony%"), platform_lc == "mobile")
     form_where = {"mobile": [is_mobile], "desktop": [~is_mobile]}.get(form, [])
     keyword = q.strip().lower()
     search = []
@@ -804,9 +833,10 @@ async def _client_inventory_query(session, user, filters):
         )]
 
     owner = func.coalesce(func.nullif(User.display_name, ""), User.username, "")
-    query = (select(Client, owner.label("owner_name"), online.label("online"))
+    query = (select(Client, owner.label("owner_name"), online.label("online"), inventory.c.registrations)
+             .join(inventory, inventory.c.id == Client.id)
              .outerjoin(User, User.id == Client.user_ref)
-             .where(*scope, *state_where, *form_where, *search))
+             .where(inventory.c.history == (state == "history"), *state_where, *form_where, *search))
     if filters.sort_by is None:
         order = (online.desc(), Client.created_at.desc())
     else:
@@ -829,7 +859,7 @@ async def _client_inventory_query(session, user, filters):
         }[filters.sort_by]
         order = tuple((col.desc() if filters.sort_dir == "desc" else col.asc()).nulls_last()
                       for col in columns)
-    return query.order_by(*order, Client.id), scope, online, is_mobile
+    return query.order_by(*order, Client.id), inventory
 
 
 @router.get("/client-inventory")
@@ -848,15 +878,17 @@ async def paged_clients(
     else:
         page, page_size = page or 1, page_size or 25
         offset = (page - 1) * page_size
-    query, scope, online, is_mobile = await _client_inventory_query(session, user, filters)
+    query, inventory = await _client_inventory_query(session, user, filters)
     total = await session.scalar(query.order_by(None).with_only_columns(func.count()))
+    current = ~inventory.c.history
     summary = (await session.execute(
         select(
-            func.count(),
-            func.sum(online),
-            func.sum(case((Client.auth_state != "active", 1), else_=0)),
-            func.sum(case((is_mobile, 1), else_=0)),
-        ).select_from(Client).where(*scope)
+            func.count().filter(current),
+            func.count().filter(current, inventory.c.online == 1),
+            func.count().filter(current, inventory.c.auth_state != "active"),
+            func.count().filter(current, inventory.c.mobile),
+            func.count().filter(inventory.c.history),
+        ).select_from(inventory)
     )).one()
     all_count = int(summary[0] or 0)
     online_count, pending_count = int(summary[1] or 0), int(summary[2] or 0)
@@ -864,16 +896,16 @@ async def paged_clients(
 
     rows = await session.execute(query.offset(offset).limit(page_size))
     items = []
-    for client, owner, online_at_query in rows:
+    for client, owner, online_at_query, registrations in rows:
         item = client_to_api(client, settings.offline_after_seconds)
-        item.update(ownerName=owner, online=bool(online_at_query))
+        item.update(ownerName=owner, online=bool(online_at_query), otherRegistrations=registrations - 1)
         items.append(item)
     return {
         "items": items, "total": total, "page": page, "pageSize": page_size, "offset": offset,
         "counts": {
             "all": all_count, "online": online_count,
             "offline": all_count - online_count, "pending": pending_count,
-            "mobile": mobile_count,
+            "mobile": mobile_count, "history": int(summary[4]),
         },
     }
 
@@ -884,7 +916,7 @@ async def export_client_inventory(
     session: AsyncSession = Depends(get_session),
 ):
     """Export the complete filtered inventory with the same scope and ordering as the table."""
-    query, _, _, _ = await _client_inventory_query(session, user, filters)
+    query, _ = await _client_inventory_query(session, user, filters)
     query = query.with_only_columns(
         Client.id, Client.name, query.selected_columns.owner_name, query.selected_columns.online,
         Client.auth_state, Client.platform, Client.app_version, Client.last_seen_at,

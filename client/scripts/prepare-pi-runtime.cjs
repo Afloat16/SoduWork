@@ -5,6 +5,20 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
+// Target exactly one installation. The individual patchers also support discovery
+// across layouts, where a missing candidate is allowed. Here all three files matter.
+function patchPiRuntime(root) {
+  const options = { root, resourcesPath: null };
+  const cache = require('./patch-pi-extension-cache.cjs').patchPiExtensionCache(options);
+  const retry = require('./patch-pi-retry-schedule.cjs').patchPiRetrySchedule(options);
+  for (const result of [...cache.results, ...retry.results]) {
+    if (!result.ok) {
+      const file = path.relative(root, result.file);
+      throw new Error(`Pi compatibility patch failed for ${file}: ${result.reason || 'missing file'}`);
+    }
+  }
+}
+
 function preparePiRuntime(client = path.resolve(__dirname, '..')) {
   client = fs.realpathSync(client);
   const lock = JSON.parse(fs.readFileSync(path.join(client, 'package-lock.json'), 'utf8'));
@@ -40,6 +54,9 @@ function preparePiRuntime(client = path.resolve(__dirname, '..')) {
     });
     copied.push(name);
   }
+  // Direct electron-builder invocations can bypass npm's prebuild hooks.
+  // Patch the staged copy before signing, never the installed application.
+  patchPiRuntime(output);
   fs.writeFileSync(path.join(output, 'runtime-packages.json'), JSON.stringify({
     schema: 1, sdk: lock.packages['node_modules/@earendil-works/pi-coding-agent'].version,
     packages: copied,
@@ -47,5 +64,5 @@ function preparePiRuntime(client = path.resolve(__dirname, '..')) {
   return { output, packages: copied };
 }
 
-module.exports = { preparePiRuntime };
+module.exports = { patchPiRuntime, preparePiRuntime };
 if (require.main === module) console.log(JSON.stringify(preparePiRuntime()));

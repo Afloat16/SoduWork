@@ -14,9 +14,9 @@
     {
       "id": "pi",
       "name": "@earendil-works/pi-*",
-      "version": "1.7.0",
+      "version": "1.10.0",
       "license": "MIT",
-      "source": "https://raw.githubusercontent.com/earendil-works/pi/fb0fe823539f6d04850f6e34748c01f01f212e1f/LICENSE",
+      "source": "https://raw.githubusercontent.com/earendil-works/pi/23b38e60d3506a7fefc2b31db65e680f4d7a8350/LICENSE",
       "path": "third-party/licenses/pi-LICENSE.txt",
       "sha256": "4780a6e9d4b2213784027092b8f305d49059728495fab1ddb93f3c6fb8b283c7"
     },
@@ -185,7 +185,7 @@
       "sha256": "23cc68e17992e0b512ae2e80afc5787d7d8e0fbfbdb4fff54ec0245508fa400e"
     }
   ],
-  "piVersion": "1.7.0",
+  "piVersion": "1.10.0",
   "vendored": [
     {
       "name": "diff2html",
@@ -1437,7 +1437,7 @@
     },
     {
       "name": "@earendil-works/pi-*",
-      "version": "1.7.0",
+      "version": "1.10.0",
       "notice": "pi"
     },
     {

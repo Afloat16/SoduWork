@@ -466,7 +466,7 @@ test('passive overlay avoids Windows cursor forwarding and recovers entry withou
   assert.equal(win.forwardMouse, process.platform !== 'win32');
 });
 
-test('a visible work window wins hit-testing when its bounds overlap a pet or dock', (t) => {
+test('a visible work window wins over widget bounds without exact overlap targets', (t) => {
   const h = harness(t), win = h.controller.createWindow();
   h.ready(win);
   h.workWindows.push({
@@ -477,7 +477,7 @@ test('a visible work window wins hit-testing when its bounds overlap a pet or do
   });
   h.screen.cursor = { x: 110, y: 110 };
   h.timers.tick(40);
-  assert.equal(win.ignored, true, 'a composer under the pet must receive the first click');
+  assert.equal(win.ignored, true, 'a composer under an unregistered widget target must receive the first click');
   assert.equal(win.focusable, false, 'the overlay must leave the keyboard focus chain over work content');
   h.workWindows.length = 0;
   h.timers.tick(40);
@@ -543,6 +543,94 @@ test('pet capture survives moving over work controls and releases to exact hit-t
   h.send('window-set-overlay-dragging', win, false);
   assert.equal(win.ignored, true);
   assert.equal(win.focusable, false);
+});
+
+test('a rail dragged from outside a foreground workspace remains available for repeated drags above it', t => {
+  const h = harness(t), win = h.controller.createWindow();
+  h.ready(win);
+  h.workWindows.push({ isDestroyed: () => false, isVisible: () => true, isMinimized: () => false,
+    getBounds: () => ({ x: 300, y: 80, width: 640, height: 700 }) });
+  h.controller.setWorkWindowFocused(true);
+  const rail = (x, y) => ({ x, y,
+    input: [{ x: x - 6, y: y - 6, width: 48, height: 212 }],
+    targets: [{ x: x + 4, y: y + 4, width: 28, height: 12 },
+      ...Array.from({ length: 4 }, (_, index) => ({ x: x + 4, y: y + 28 + index * 40, width: 28, height: 32 }))],
+  });
+  const report = item => h.send('window-set-overlay-shape', win, item.input,
+    h.query('window-get-overlay-shape', win).revision, item.input, item.targets);
+  const hover = (x, y) => { h.screen.cursor = { x, y }; h.timers.tick(80); };
+  let current = rail(100, 100);
+  report(current); hover(current.x + 18, current.y + 10);
+  assert.equal(win.ignored, false, 'the first press can reach the rail outside the workspace');
+  for (const [x, y] of [[400, 120], [560, 220], [350, 300]]) {
+    assert.equal(win.ignored, false, 'the next press must reach the rail without hiding the workspace');
+    h.send('window-set-overlay-dragging', win, true);
+    hover(x + 18, y + 10);
+    assert.equal(win.ignored, false, 'capture protects the drag before its new geometry reaches the main process');
+    const previous = current;
+    current = rail(x, y); report(current);
+    h.send('window-set-overlay-dragging', win, false);
+    h.timers.tick(160);
+    assert.equal(win.ignored, false, 'release on the grip must preserve the next pointerdown');
+    assert.equal(win.focusable, true);
+    assert.equal(h.query('window-get-overlay-shape', win).awaitingShape, false);
+    assert.deepEqual(h.query('window-get-overlay-shape', win).petPriorityRects, current.targets);
+    const shapeCalls = win.calls.filter(call => call[0] === 'shape').length;
+    for (const point of [{ x: x - 2, y: y + 10 }, { x: x + 1, y: y + 35 },
+      { x: x + 18, y: y + 22 }, { x: previous.x + 18, y: previous.y + 10 }]) {
+      hover(point.x, point.y);
+      assert.equal(win.ignored, true, 'padding, rail gaps and its previous location stay pointer-transparent');
+      assert.equal(win.focusable, false);
+      h.send('window-set-ignore-mouse-events', win, false);
+      assert.equal(win.ignored, true, 'renderer hover requests cannot promote empty rail areas');
+    }
+    hover(x + 18, y + 35);
+    assert.equal(win.ignored, false, 'a visible rail button also remains interactive above the workspace');
+    hover(x + 18, y + 10);
+    assert.equal(win.ignored, false);
+    assert.equal(win.calls.filter(call => call[0] === 'shape').length, shapeCalls,
+      'guard polling and hover do not enlarge or repaint native regions');
+  }
+  assert.equal(win.focusCount, 0, 'restoring a hit target never activates the overlay');
+});
+
+test('rail priority clears on hiding and cannot return through stale or foreign blur acknowledgements', t => {
+  const h = harness(t), win = h.controller.createWindow();
+  h.ready(win);
+  h.workWindows.push({ isDestroyed: () => false, isVisible: () => true,
+    getBounds: () => ({ x: 0, y: 0, width: 800, height: 600 }) });
+  const input = [{ x: 394, y: 94, width: 48, height: 212 }];
+  const targets = [{ x: 404, y: 104, width: 28, height: 12 }, { x: 404, y: 128, width: 28, height: 32 }];
+  const oldRevision = h.query('window-get-overlay-shape', win).revision;
+  h.screen.cursor = { x: 418, y: 110 };
+  h.send('window-set-overlay-shape', win, input, oldRevision, input, targets);
+  assert.equal(win.ignored, false);
+  win.emit('blur');
+  const pending = h.query('window-get-overlay-shape', win);
+  assert.equal(pending.awaitingShape, true);
+  assert.equal(win.ignored, true);
+  h.send('window-set-overlay-shape', win, input, oldRevision, input, targets);
+  h.send('window-set-overlay-shape', { webContents: new EventEmitter() }, input, pending.revision, input, targets);
+  h.send('window-set-overlay-dragging', win, true);
+  h.timers.tick(80);
+  assert.equal(h.query('window-get-overlay-shape', win).awaitingShape, true);
+  assert.equal(win.ignored, true, 'old or foreign targets cannot bypass a pending blur revision');
+  h.send('window-set-overlay-shape', win, [], pending.revision, [], []);
+  assert.deepEqual(h.query('window-get-overlay-shape', win).petPriorityRects, []);
+  assert.equal(win.visible, false, 'hiding the last widget clears its native visual region');
+  h.send('window-set-overlay-shape', win, input, oldRevision, input, targets);
+  h.timers.tick(80);
+  assert.equal(win.visible, false);
+  assert.equal(win.ignored, true);
+  assert.equal(win.focusable, false);
+  assert.deepEqual(h.query('window-get-overlay-shape', win).petPriorityRects, []);
+  h.send('window-set-overlay-shape', win, input, pending.revision, input, targets);
+  h.timers.tick(80);
+  assert.equal(win.visible, true);
+  assert.equal(win.ignored, false, 'freshly showing the rail restores its exact controls');
+  h.send('window-set-overlay-shape', win, input, pending.revision, input);
+  assert.deepEqual(h.query('window-get-overlay-shape', win).petPriorityRects, []);
+  assert.equal(win.ignored, true, 'omitting exact targets cannot preserve a prior rail exception');
 });
 
 test('ordinary work-window focus keeps desktop widgets topmost while releasing input', (t) => {

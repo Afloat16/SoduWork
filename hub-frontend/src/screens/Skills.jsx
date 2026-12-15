@@ -64,15 +64,22 @@ export default function Skills() {
     setAllowed((current) => new Set([...current].filter((name) => !unmatchedNames.includes(name))))
   }
 
+  function policyEdits(proposed, replaced = new Set()) {
+    const saved = new Set(config.allowed || [])
+    return {
+      added: [...proposed].filter((name) => !saved.has(name) && !replaced.has(name)),
+      removed: [...saved].filter((name) => !proposed.has(name) && !replaced.has(name)),
+    }
+  }
+
+  async function reloadWithEdits(changes) {
+    editsToRestore.current = changes
+    if (!await data.reload()) editsToRestore.current = null
+  }
+
   async function refreshAfterConflict(error, draft, reviewedChanges) {
     if (error.status !== 409) return
-    const saved = new Set(config.allowed || [])
-    const proposed = new Set(draft.allowed)
-    editsToRestore.current = reviewedChanges || {
-      added: [...proposed].filter((name) => !saved.has(name)),
-      removed: [...saved].filter((name) => !proposed.has(name)),
-    }
-    if (!await data.reload()) editsToRestore.current = null
+    await reloadWithEdits(reviewedChanges || policyEdits(new Set(draft.allowed)))
   }
 
   async function reviewPolicy() {
@@ -134,10 +141,13 @@ export default function Skills() {
     if (!candidates.length) return
     setBusy(true)
     const failed = []
+    const replaced = new Set()
     let imported = 0
     for (const item of candidates) {
       try {
-        await api.importCapabilitySkill(item.file)
+        const result = await api.importCapabilitySkill(item.file)
+        // Only a changed package needs a fresh access decision after import.
+        if (!result.sameVersion) replaced.add(item.skill.name)
         imported += 1
       } catch (error) {
         failed.push({ ...item, importError: error.message })
@@ -146,7 +156,7 @@ export default function Skills() {
     toast(tx("已导入 ") + imported + tx(" 个 Skill") +
       (failed.length ? '，' + failed.length + tx(" 个失败") : tx("，开放后员工可用")))
     setPreview(failed.length ? { items: failed } : null)
-    data.reload()
+    await reloadWithEdits(policyEdits(allowed, replaced))
     setBusy(false)
   }
 
@@ -172,7 +182,7 @@ export default function Skills() {
             <input ref={picker} type="file" multiple accept=".zip,.skill,application/zip"
               hidden onChange={pickSkill} />
             {can('integration.manage') && (
-              <button className="btn btn-ghost btn-sm" onClick={() => picker.current?.click()}>
+              <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => picker.current?.click()}>
                 <Icon name="plus" />{tx("导入公司 Skill")}</button>
             )}
             {dirty && <><span className="cap-admin-dirty">{tx("开放策略有改动")}</span>
@@ -367,7 +377,7 @@ function ImportPreview({ value, busy, existing, onClose, onImport }) {
       <div className="cap-admin-import">
         <span className="eyebrow">{tx("预检通过")}</span>
         <h3>{ready.length}{tx(" 个 Skill 可以进入公司能力库")}</h3>
-        <p>{tx("已完成包结构、SKILL.md 和路径安全检查。导入后仍保持未开放，由管理员统一发布。")}</p>
+        <p>{tx("已完成包结构、SKILL.md 和路径安全检查。相同版本保持原开放状态，新建或更新的 Skill 需由管理员开放。")}</p>
         <div className="cap-skill-import-list">
           {items.map((item, index) => {
             const skill = item.skill || {}

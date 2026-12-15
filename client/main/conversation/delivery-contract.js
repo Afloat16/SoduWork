@@ -117,6 +117,12 @@ function readManifest(cwd) {
   }
 }
 
+// Include the absence of a manifest so that a newly declared group cannot
+// change the selection between listing and the packaging worker's first read.
+function handoffManifestRevision(manifest) {
+  return crypto.createHash('sha256').update(JSON.stringify(manifest)).digest('hex');
+}
+
 function readTurnManifest(cwd, startedAt, changes) {
   const capturedAt = changes?.capturedAt;
   if (!cwd || !changes?.cwd || !changes.turnId || changes.truncated ||
@@ -190,6 +196,9 @@ function fromManifest(cwd, files, manifest) {
 }
 
 
+const reportName = /(?:报告|评测|调研|研究|精选|report|research|assessment|analysis)/i;
+const samplePage = /(?:^|\/)(?:examples?|samples?|demos?|references|示例|样例)\//i;
+
 function websiteRank(file) {
   const rel = relative(file.relative);
   const entry = /(?:^|\/)index\.html?$/i.test(rel) ? 2 : 0;
@@ -206,13 +215,17 @@ function infer(files, cwd) {
     !['website', 'document'].includes(kindOf(file.name)) ||
     !/\.(?:html?|md|markdown|txt)$/i.test(file.name) ||
     /(?:^|\/)(?:outputs|deliverables|exports)\//i.test(relative(file.relative))));
-  const sites = rows
-    .filter((file) => kindOf(file.name) === 'website')
-    .sort((a, b) => {
-      return Number(Boolean(b.changedInTurn)) - Number(Boolean(a.changedInTurn)) ||
-        websiteRank(b) - websiteRank(a) ||
-        Number(b.at || 0) - Number(a.at || 0);
-    });
+  const sites = rows.filter(file => kindOf(file.name) === 'website');
+  // An example bundled with the research may be written after the report.
+  // Prefer the report only when it is the sole non-example page in this turn.
+  const mainPages = sites.filter(file => file.changedInTurn && !samplePage.test(file.relative));
+  const report = mainPages.length === 1 && reportName.test(mainPages[0].name) &&
+    rows.some(file => file.changedInTurn && /^(?:skill|upstream)\.md$/i.test(file.name)) && mainPages[0];
+  sites.sort((a, b) =>
+    Number(Boolean(b.changedInTurn)) - Number(Boolean(a.changedInTurn)) ||
+    Number(b === report) - Number(a === report) ||
+    websiteRank(b) - websiteRank(a) ||
+    Number(b.at || 0) - Number(a.at || 0));
   const items = [];
   if (sites[0]) {
     items.push(publicFile(sites[0], {
@@ -489,15 +502,47 @@ function selectExports(cwd, snapshot, request, items, selected, policy) {
   return remaining.filter(file => !companion(file));
 }
 
+function isReportSite(site, request = '') {
+  return site.kind === 'website' && reportName.test([site.name, site.title, request].join(' '));
+}
+
+// A single report can have a research tree beside it. Only narrow inferred
+// companions. A manifest, an explicit nomination or a request for
+// multiple formats takes precedence over the report heuristic.
+function reportCompanions(items, request, nominated, policy) {
+  if (policy.keep || policy.formats.has('md') || /(?:源文件|附录|附件|手册|说明书|文档包|多份|分别|一并|另附|alongside|appendix|separate|manual)/i.test(request))
+    return new Set();
+  const text = request.toLowerCase();
+  const sites = items.filter(file => file.kind === 'website' && file.changedInTurn);
+  if (sites.length !== 1) return new Set();
+  const site = sites[0];
+  const notes = items.filter(file => file.changedInTurn && /\.(?:md|markdown)$/i.test(file.relative) &&
+    !nominated.has(file.relative) && !(file.name && text.includes(file.name.toLowerCase())));
+  const report = isReportSite(site, request);
+  const references = notes.some(file => /^(?:skill|upstream)\.md$/i.test(file.name));
+  return new Set(notes.filter(file => {
+    if (/^(?:skill|upstream)\.md$/i.test(file.name)) return report || nominated.has(site.relative);
+    if (!report) return false;
+    return verificationCompanion(file, request) ||
+      /(?:^|\/)(?:research|notes|references|drafts|资料|笔记|草稿)\//i.test(file.relative) ||
+      /^(?:评测总览|对比报告[-_]|调研笔记|研究笔记|research[-_ ]notes|comparison[-_])/i.test(file.name) &&
+        (references || nominated.has(site.relative) || /html|网页/i.test(request));
+  }));
+}
+
 // With no named result, narrow only existing inference backed by this turn's
 // complete journal. A filename match alone must never introduce a new root.
 function inferredExports(cwd, snapshot, scanned, request, policy, excluded) {
   const delivery = scanned.delivery;
-  if (!policy.unspecified || scanned.truncated || delivery?.source !== 'inferred' ||
+  if (scanned.truncated || delivery?.source !== 'inferred' ||
       !scanned.fileChanges || delivery.warnings?.length || !delivery.items?.length) return scanned;
+  if (!policy.unspecified && !delivery.items.some(file => file.kind === 'website')) return scanned;
   const receipts = journalReceipts(cwd, snapshot, scanned, new Set(delivery.items.map(file => file.path)));
   const verified = delivery.items.filter(file => receipts.has(file.path) && !excluded?.has(file.path));
-  const chosen = selectExports(cwd, snapshot, request, verified, new Set(verified.map(file => file.relative)), policy);
+  const notes = reportCompanions(verified, request, new Set(), policy);
+  const filtered = verified.filter(file => !notes.has(file));
+  const chosen = policy.unspecified
+    ? selectExports(cwd, snapshot, request, filtered, new Set(filtered.map(file => file.relative)), policy) : filtered;
   if (chosen.length === verified.length) return scanned;
   const removed = new Set(verified.filter(file => !chosen.includes(file)));
   const items = delivery.items.filter(file => !removed.has(file));
@@ -587,7 +632,8 @@ function fromReply(cwd, snapshot, scanned, references, referenceFiles = replyFil
       items.push(file);
     }
   }
-  const deliverables = selectExports(cwd, snapshot, request, items, selected, policy);
+  const notes = acceptedName ? reportCompanions(items, request, selected, policy) : new Set();
+  const deliverables = selectExports(cwd, snapshot, request, items.filter(file => !notes.has(file)), selected, policy);
   return { ...scanned, delivery: { schemaVersion: 1, source: 'conversation', presentation: 'artifacts',
     items: deliverables, warnings: linked.size || rejectedReference ? ['部分交付链接未匹配本轮工作区文件，请核对后重新交付'] : [],
     workspaceFileCount: scanned.files.length, omittedCount: scanned.files.length - deliverables.length } };
@@ -608,7 +654,8 @@ module.exports = {
   MANIFEST_RELATIVE,
   classify,
   infer,
-  readManifest, handoffGroup,
+  isReportSite,
+  readManifest, handoffGroup, handoffManifestRevision,
   readTurnManifest,
   simpleManifest,
   instructions,

@@ -851,6 +851,9 @@
 .ncw-files>header div{min-width:0;display:flex;flex-direction:column;gap:4px}.ncw-files>header b{font-size:var(--ui-font-15, 15px);color:var(--ink)}
 .ncw-files>header span{font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-4)}.ncw-files>header button{appearance:none;border:1px solid var(--line);
   border-radius:8px;background:var(--bg-0);color:var(--ink-3);padding:6px 10px;font:inherit;font-size:max(var(--font-min-readable, 14.5px), 12px);cursor:pointer}
+.ncw-file-group>summary{cursor:pointer;padding:10px 16px;color:var(--ink-2);font-weight:550}
+.ncw-file-group .ncw-file-row>button[data-wb-export]{width:auto;padding:0 6px;white-space:nowrap}
+.ncw-file-group .ncw-file-row small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ncw-file-list{display:flex;flex-direction:column;padding:8px}.ncw-file-row{display:flex;align-items:center;gap:4px;min-height:52px;border-radius:10px}
 .ncw-file-row:hover{background:var(--bg-1)}.ncw-file-row>button:first-child{appearance:none;border:0;background:transparent;display:flex;align-items:center;gap:10px;
   flex:1;min-width:0;padding:9px 10px;text-align:left;color:var(--ink-2);font:inherit;cursor:pointer}.ncw-file-row>button:first-child svg{width:17px;height:17px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}

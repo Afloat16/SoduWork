@@ -72,6 +72,22 @@ class CodexModeCompatibilityTests(unittest.TestCase):
         self.assertNotIn("fixture-secret", env["NODE_OPTIONS"])
         self.assertNotIn("fixture-secret", env["CODEX_CONFIG"])
 
+    def test_codex_gateway_allows_anonymous_access_only_for_an_explicit_keyless_device_model(self):
+        from app.services import acp_agents
+        llm = {"base": "http://127.0.0.1:1/v1", "model": "fixture", "key": ""}
+        for local in (False, None, "true", 1):
+            env = {}
+            acp_agents.inject_llm_env("codex-harness", env, {**llm, "localOnly": local})
+            self.assertNotIn("DEFAULT_AUTH_REQUEST", env)
+        for key in ("", "device-key"):
+            env = {"OPENAI_API_KEY": "personal-key", "CODEX_API_KEY": "old-key"}
+            acp_agents.inject_llm_env("codex-harness", env, {**llm, "localOnly": True, "key": key})
+            meta = json.loads(env["DEFAULT_AUTH_REQUEST"])["_meta"]
+            self.assertEqual(meta.get("soduworkAnonymousLocal", False), not key)
+            self.assertEqual(meta["gateway"]["headers"], {"Authorization": "Bearer " + key} if key else {})
+            self.assertNotIn("personal-key", str(env))
+            self.assertNotIn("old-key", str(env))
+
     def test_managed_codex_compacts_against_the_selected_model_window(self):
         from app.services import acp_agents
         cases = (({"contextWindow": 32000}, 32000),

@@ -5,10 +5,10 @@
 function number(value) {
   return Number.isSafeInteger(value) && value >= 0 ? value : 0;
 }
-function pick(row, names) {
+function pick(row, names, fallback = 0) {
   for (const key of names) if (typeof row[key] === 'number' && Number.isFinite(row[key]) && row[key] >= 0)
     return Math.floor(row[key]);
-  return 0;
+  return fallback;
 }
 function units(value, scale = 6) {
   if (typeof value !== 'number' && typeof value !== 'string') return null;
@@ -41,10 +41,16 @@ function add(target, raw) {
   const row = raw && typeof raw === 'object' ? raw : {};
   const input = pick(row, ['input', 'input_tokens', 'prompt_tokens']);
   const output = pick(row, ['output', 'output_tokens', 'completion_tokens']);
-  const read = pick(row, ['cacheRead', 'cache_read_tokens', 'cache_read_input_tokens', 'cached_input_tokens']);
+  // Responses and Chat Completions report cached input and reasoning as subsets.
+  // Keep an explicit flat value (including zero) when both representations exist.
+  const cached = pick(row.input_tokens_details ?? {}, ['cached_tokens'], null)
+    ?? pick(row.prompt_tokens_details ?? {}, ['cached_tokens'], null);
+  const read = pick(row, ['cacheRead', 'cache_read_tokens', 'cache_read_input_tokens', 'cached_input_tokens'], cached ?? 0);
   const write = pick(row, ['cacheWrite', 'cache_write_tokens', 'cache_creation_input_tokens', 'cache_write_input_tokens']);
-  const reasoning = pick(row, ['reasoning', 'reasoningTokens', 'reasoning_tokens', 'output_reasoning_tokens']);
-  const includes = row.inputIncludesCache ?? row.input_includes_cache ?? ('cached_input_tokens' in row);
+  const reasoning = pick(row, ['reasoning', 'reasoningTokens', 'reasoning_tokens', 'output_reasoning_tokens'], null)
+    ?? pick(row.output_tokens_details ?? {}, ['reasoning_tokens'], null)
+    ?? pick(row.completion_tokens_details ?? {}, ['reasoning_tokens']);
+  const includes = row.inputIncludesCache ?? row.input_includes_cache ?? ('cached_input_tokens' in row || cached !== null);
   target.input += input + (includes ? 0 : read + write);
   target.output += Math.max(output, reasoning);
   target.cacheRead += read; target.cacheWrite += write; target.reasoning += reasoning;

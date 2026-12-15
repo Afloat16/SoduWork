@@ -145,6 +145,18 @@ test('local probes use only the selected provider and never return private endpo
   assert.equal(missing.unavailable, true); assert.equal(calls.length, 1);
 });
 
+test('a probe with a resolved model name still tracks the inherited default revision', async t => {
+  const f = fixture(t), wait = deferred();
+  const saved = store.set({ ...scope, agentId: 'qwen', modelName: model });
+  f.modelStore.test = () => wait.promise;
+  const pending = f.call('probe', { scopeKey: saved.scopeKey, agentId: 'qwen',
+    modelName: model, expectedRevision: saved.revision });
+  store.set({ ...scope, agentId: 'qwen', modelName: second });
+  wait.resolve({ ok: true });
+  await assert.rejects(pending, error => error.code === 'LOCAL_AGENT_MODEL_CONFLICT');
+  assert.equal(f.changes(), 0);
+});
+
 for (const change of ['account', 'default']) test('late local probe results cannot validate another ' + change, async t => {
   const f = fixture(t), wait = deferred(); store.set({ ...scope, agentId: 'qwen', modelName: model });
   f.modelStore.test = () => wait.promise;

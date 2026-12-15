@@ -30,7 +30,7 @@ const catalog = {
   mcpTemplates: [], summary: { skills: 2, personalSubmissions: 1 },
 }
 async function mount(t, options = {}) {
-  const { catalog: fixture = catalog, concurrentPolicy, ...harnessOptions } = options
+  const { catalog: fixture = catalog, concurrentPolicy, importedCatalog, failed, sameVersion = false, ...harnessOptions } = options
   const viewportRef = () => {}
   const saved = []
   const lifecycle = { reloads: 0 }
@@ -40,6 +40,12 @@ async function mount(t, options = {}) {
     ...harnessOptions,
     dependencies: {
       '../api.js': { api: { capabilityCatalog: () => loadedCatalog,
+        preflightCapabilitySkill: async file => ({ skill: { name: file.name } }),
+        importCapabilitySkill: async () => {
+          persistedCatalog = importedCatalog
+          if (failed) throw new Error('Import failed')
+          return { sameVersion }
+        },
         previewCapabilityPolicy: async (value) => ({
           added: value.allowed.filter((name) => !loadedCatalog.cfg.allowed.includes(name)),
           removed: loadedCatalog.cfg.allowed.filter((name) => !value.allowed.includes(name)),
@@ -118,6 +124,62 @@ test('switching capability tabs preserves an unsaved policy and saves the existi
   await page.flush()
   assert.deepEqual(saved, [{ allowed: ['company-skill', 'local-skill'], policyVersion: 7 }])
 })
+
+test('import refresh rebases unsaved toggles on the latest catalog after success or failure', async (t) => {
+  for (const failed of [false, true]) {
+    const pkg = { name: 'imported' }
+    const refreshed = {
+      ...catalog, cfg: { allowed: ['company-skill', 'other-admin'], policyVersion: 8 },
+      skills: [...catalog.skills, { name: 'other-admin' }, ...(failed ? [] : [pkg])],
+    }
+    const { page, saved } = await mount(t, { importedCatalog: refreshed, failed })
+    page.act(() => skillView(page).props.onToggle('company-skill'))
+    page.act(() => skillView(page).props.onToggle('local-skill'))
+    const preview = await pick(page, pkg.name)
+    await preview.props.onImport()
+    await page.flush()
+    const current = skillView(page).props
+    assert.deepEqual([...current.allowed].sort(), ['local-skill', 'other-admin'])
+    assert.equal(current.rows.some(row => row.name === pkg.name), !failed)
+    assert.equal(byText(page, '保存开放策略').props.disabled, false)
+    assert.equal(page.nodes(n => hasClass(n, 'cap-admin-dirty')).length, 1)
+    const retry = page.nodes(n => n.type?.name === 'ImportPreview')[0]
+    if (failed) {
+      assert.equal(retry.props.value.items[0].importError, 'Import failed')
+      page.act(retry.props.onClose)
+    } else assert.equal(retry, undefined)
+    assert.deepEqual(saved, [])
+    await byText(page, '保存开放策略').props.onClick()
+    await page.flush()
+    const review = page.nodes(n => n.type?.name === 'PolicyPreview')[0]
+    assert.deepEqual(review.props.impact.added, ['local-skill'])
+    assert.deepEqual(review.props.impact.removed, ['company-skill'])
+    await review.props.onSave()
+    assert.equal(saved[0].policyVersion, 8)
+    assert.deepEqual(saved[0].allowed.sort(), ['local-skill', 'other-admin'])
+  }
+})
+
+test('only a successful version change invalidates a pending enable for the imported Skill', async (t) => {
+  const disabled = { ...catalog, cfg: { allowed: [] } }
+  for (const options of [{ sameVersion: true }, { failed: true }, { sameVersion: false }]) {
+    const { page, saved } = await mount(t, { ...options, catalog: disabled, importedCatalog: structuredClone(disabled) })
+    page.act(() => skillView(page).props.onToggle('company-skill'))
+    const preview = await pick(page, 'company-skill')
+    await preview.props.onImport()
+    await page.flush()
+    const retained = Boolean(options.failed || options.sameVersion)
+    assert.equal(skillView(page).props.allowed.has('company-skill'), retained)
+    assert.equal(byText(page, '保存开放策略').props.disabled, !retained)
+    assert.deepEqual(saved, [])
+  }
+})
+
+async function pick(page, name) {
+  await page.nodes(n => n.props.type === 'file')[0].props.onChange({ target: { files: [{ name }] } })
+  await page.flush()
+  return page.nodes(n => n.type?.name === 'ImportPreview')[0]
+}
 
 test('a stale confirmation preserves both administrators’ independent changes for a fresh preview', async (t) => {
   const concurrentPolicy = { ...catalog.cfg, allowed: [], policyRevision: 'new-revision' }
@@ -272,8 +334,6 @@ test('discarding cleanup and switch changes restores the saved policy without wr
 
 test('catalog descriptions follow the UI locale and keep original text independent of the access switch', async (t) => {
   // The desktop locale script exposes its browser registry globally and exports the same packs in Node.
-  globalThis.SoduWorkLocaleMessages = skillMessages
-  t.after(() => { delete globalThis.SoduWorkLocaleMessages })
   const original = 'Design enterprise agent products and interactive prototypes.'
   const name = 'agent-product-design'
   const builtin = { name, builtIn: true, sourceKey: 'builtin', description: original }
@@ -304,4 +364,27 @@ test('catalog descriptions follow the UI locale and keep original text independe
     searchPage.act(() => search.props.onChange({ target: { value: query } }))
     assert.deepEqual(skillView(searchPage).props.rows.map(item => item.name), [name])
   }
+})
+
+test('a mixed import preview distinguishes same-content access from a paused update', async (t) => {
+  const { page } = await mount(t, {
+    privateExports: ['ImportPreview'], exportName: 'ImportPreview',
+    props: {
+      value: { items: [
+        { skill: { name: 'unchanged' }, sameVersion: true, willPause: false },
+        { skill: { name: 'updated' }, sameVersion: false, willPause: true },
+        { skill: { name: 'new' }, sameVersion: false, willPause: false },
+      ] },
+      existing: new Set(['unchanged', 'updated']),
+    },
+  })
+  const summary = textOf(page.nodes(node => node.type === 'p')[0])
+  assert.match(summary, /相同版本保持原开放状态/)
+  assert.match(summary, /新建或更新的 Skill 需由管理员开放/)
+  assert.doesNotMatch(summary, /仍保持未开放/)
+  const rows = page.nodes(node => hasClass(node, 'cap-skill-import-row')).map(textOf)
+  assert.match(rows[0], /内容与当前版本一致/)
+  assert.doesNotMatch(rows[0], /暂停开放/)
+  assert.match(rows[1], /更新后暂停开放/)
+  assert.doesNotMatch(rows[2], /暂停开放|内容与当前版本一致/)
 })

@@ -315,6 +315,9 @@ async def _ingest_artifacts(session, task, *, conversation_id, turn_id, provider
         # The store may write the object before reporting an I/O error.
         written.append((key, storage.backend_name()))
         backend = storage.put(key, data, ctype)
+        # Only a validated, completed primary output can replace a rejected file.
+        # The version guard still checks its digest and the original primary path.
+        replaces = (replacements or {}).get(fn) if role == "output" and category == "primary" else None
         attachment = Attachment(
             task_id=task.id, filename=fn, content_type=ctype, size=len(data),
             storage_key=key, backend=backend, uploaded_by=who,
@@ -323,7 +326,8 @@ async def _ingest_artifacts(session, task, *, conversation_id, turn_id, provider
                            "sha256": hashlib.sha256(data).hexdigest(),
                            "identifier": turn_id, "round": round_no,
                            "conversationId": conversation_id, **anchor,
-                           "category": category, "verification": verification},
+                           "category": category, "verification": verification,
+                           **({"replaces": replaces} if replaces else {})},
             created_at=datetime.now(timezone.utc))
         session.add(attachment)
         if output_index is not None and role == "output":
@@ -575,7 +579,12 @@ async def apply(session, task, body, actor=""):
                 # the requirement page while its task row is still locked.
                 from .tasks import task_to_api_live
                 projected = await task_to_api_live(session, task)
-                pending = (projected.get("workRouting") or {}).get("reworkPending") or {}
+                recovered = (projected.get("workRouting") or {}).get("reworkPending") or {}
+                if (executor == "native" and recovered.get("requestId") == expected_rework
+                        and recovered.get("ref") == "conversation:" + conversation_id):
+                    # Keep the verified marker on this local routing copy so the
+                    # normal round checks and one-time consumption still apply.
+                    pending = routing["reworkPending"] = recovered
             valid_round = same_rework if same else retry or pending.get("requestId") == expected_rework
             if not valid_round:
                 raise HTTPException(409, "返修轮次已变化，请从当前需求重新选择继续修正")

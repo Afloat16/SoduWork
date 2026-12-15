@@ -44,7 +44,7 @@
     const map = m.thinkingLevelMap || {};
     if (!Array.isArray(available) && !Object.keys(map).length && m.reasoning !== true &&
         !['always', 'controllable'].includes(m.thinkingMode)) return [];
-    const glm = /(?:^|\/)glm[-_]?5[._]3(?:[-_]?flash)?$/i.test(m.wireModelId || m.id || m.name || '');
+    const glm = /(?:^|\/)glm[-_]?5[._]3(?:[-_]?flash)?$/i.test(wireModel || '');
     return ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].filter(level =>
       adapterLevels.includes(level) && map[level] !== null && (!glm || ['low', 'high', 'max'].includes(level)) &&
       (Array.isArray(available) ? available.includes(level) :

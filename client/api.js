@@ -2285,6 +2285,9 @@
             // Bind test evidence to the freshly resolved model and runtime.
             probeAgent = Object.fromEntries(['key', 'version', 'bin', 'model', 'modelEffective', 'modelProviderId',
               'modelGone', 'configRevision', 'runtimeRevision'].map(field => [field, agent[field]]));
+            if (agent.dependencyEnvironment?.installedVersion) {
+              probeAgent.dependencyEnvironment = { installedVersion: agent.dependencyEnvironment.installedVersion };
+            }
           }
         }
         if (isCurrentRunner && isLocalModelChoice(model)) {

@@ -68,15 +68,24 @@ def recipe(key):
     return "", ""
 
 
-def description(key):
+def description(key, *, executable=""):
     from ..agent_catalog import AGENTS
     spec = (AGENTS.get(key) or {}).get("install", {})
     family, version = recipe(key)
     if family:
         host = target()
-        return {"scope": "agent", "runtime": family, "version": version,
-                "supported": host in PINNED_TOOLCHAINS.get(family, {}).get(version, {})
-                and (not spec.get("platforms") or host in spec["platforms"])}
+        result = {"scope": "agent", "runtime": family, "version": version,
+                  "supported": host in PINNED_TOOLCHAINS.get(family, {}).get(version, {})
+                  and (not spec.get("platforms") or host in spec["platforms"])}
+        # A CLI can stay at the same version across Node upgrades. An external
+        # override must not inherit the private installation's update status.
+        if family == "node" and executable and (binding := _binding(key, executable=executable)):
+            result["installedVersion"] = binding["version"]
+        elif family == "python" and executable:
+            from .agent_python_packages import interpreter_version
+            if installed := interpreter_version(key, executable):
+                result["installedVersion"] = installed
+        return result
     return {"scope": ("service" if key == "museapp" else "native" if spec.get("nativeRelease")
                       or spec.get("installer") == "managed" else "external")}
 
@@ -165,14 +174,16 @@ def ensure(key, say):
             raise
 
 
-def _binding(key):
+def _binding(key, *, executable=""):
     try:
-        record = json.loads((agent_root(key) / "npm" / "active.json").read_text(encoding="utf8"))
+        root = agent_root(key) / "npm"
+        record = json.loads((root / "active.json").read_text(encoding="utf8"))
         if (isinstance(record, dict) and isinstance(record.get("directory"), str)
                 and re.fullmatch(r"release-[a-f0-9]{32}", record["directory"])
                 and isinstance(record.get("version"), str) and re.fullmatch(r"\d+\.\d+\.\d+", record["version"])):
-            return record
-    except (OSError, ValueError):
+            if not executable or under(executable, root / record["directory"]):
+                return record
+    except (OSError, RuntimeError, ValueError):
         pass
     return None
 

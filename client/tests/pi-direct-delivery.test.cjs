@@ -133,11 +133,16 @@ for (const manifestTime of ['current', 'previous', 'future']) {
         { path: image, title: 'Original' }, { path: older }, { path: evidence },
         { path: alias(evidence), role: 'verification' }, { path: reserved }, { path: processFile }, { path: preview },
       ], processFiles: [alias(processFile)] }));
+      // The Windows filesystem clock can lead the journal's capture time.
+      // Place the current declaration inside the turn using the journal's clock.
       const start = f.handle.outputSnapshot().turnSince;
-      if (manifestTime !== 'current') {
-        const modified = new Date(manifestTime === 'previous' ? start - 2000 : Date.now() + 2000);
-        fs.utimesSync(manifestPath, modified, modified);
-      }
+      const now = Date.now();
+      const modified = new Date({
+        previous: start - 2000,
+        current: Math.floor((start + now) / 2),
+        future: now + 60_000,
+      }[manifestTime]);
+      fs.utimesSync(manifestPath, modified, modified);
       return { text: `The illustration is ready. ![Page screenshot preview](${preview})` };
     });
     let snapshot, payload, captureError;
@@ -151,6 +156,7 @@ for (const manifestTime of ['current', 'previous', 'future']) {
     assert.equal(result.ok, true);
     assert.ifError(captureError);
     const current = manifestTime === 'current';
+    assert.equal(Boolean(snapshot.got.turnManifestRevision), current, manifestTime);
     assert.deepEqual(snapshot.delivery.items.map(file => file.relative), current ? [image] : []);
     for (const name of [older, evidence, reserved, processFile, preview]) {
       assert.equal(snapshot.items.find(file => file.relative === name)?.processEvidence, true, name);

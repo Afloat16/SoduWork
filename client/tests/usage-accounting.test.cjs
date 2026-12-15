@@ -8,6 +8,14 @@ const { create } = require('../main/agent-runtime/usage-outbox');
 const { usageFromSnapshot, micro } = require('../main/agent-runtime/usage-values');
 const { createUsageReporter } = require('../main/agent-runtime/usage-reporter');
 
+test('flat usage counters and explicit cache semantics survive nested provider details', () => {
+  const details = { input_tokens_details: { cached_tokens: 4 }, output_tokens_details: { reasoning_tokens: 3 } };
+  const usage = usageFromSnapshot({ usage: { ...details, input: 12, output: 5, cacheRead: 0, reasoning: 0 } });
+  assert.deepEqual([usage.cacheRead, usage.reasoning, usage.total], [0, 0, 17]);
+  const separate = usageFromSnapshot({ usage: { ...details, input: 8, output: 5, inputIncludesCache: false } });
+  assert.deepEqual([separate.input, separate.cacheRead, separate.reasoning, separate.total], [12, 4, 3, 17]);
+});
+
 function fixture(t) {
   const base = fs.realpathSync(os.tmpdir());
   const root = fs.mkdtempSync(path.join(base, 'soduwork-accounting-'));

@@ -152,8 +152,9 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
         const base = workRoot();
         const bindings = require('./workspace-binding.cjs');
         const binding = !row.deviceTransferId && !priorBody?.imported && bindings.read(app, row.id);
-        if (binding?.scratchRef ? !bindings.ownsScratch(binding, base, row.cwd, root)
-          : !artifacts.isScratchDirectory(base, row.cwd, root, directory)) return;
+        const allocated = binding?.scratchRef ? bindings.ownsScratch(binding, base, row.cwd, root)
+          : artifacts.isScratchDirectory(base, row.cwd, root, directory);
+        if (!allocated && !(requirement && bindings.ownsBoundScratch(binding, base, row.cwd, root))) return;
       }
       if (!journal.turnId || !journal.files?.length || journal.truncated || !artifacts.matchesJournalRoot(root, journal.cwd)) return;
       const prior = !priorBody?.imported || locallyReceivedArtifacts(row, priorBody) ? priorBody?.localArtifactHistory : undefined;
@@ -177,7 +178,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       if (!saved.ok) throw Error('会话成果保存时历史已变化');
       artifactsChanged(row.id, priorBody?.localArtifactHistory, history);
       let publicationError;
-      if (workspace && history.archive) {
+      if (workspace && history.archive && !journal.failedTurn) {
         try {
           const copies = await require('./artifact-versions.cjs').exportTurn({ profile, id: row.id, archive: history.archive,
             turnId: journal.turnId, workspace: workspace.projectRoot, workspaceKey: workspace.key, guard: check });

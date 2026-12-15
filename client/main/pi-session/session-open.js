@@ -123,7 +123,7 @@ async function open(opts) {
   let storedTaskBinding = { taskId: '', taskTitle: '', tasks: [], taskIds: [], taskBindings: [], activeTaskId: '' };
   if (opts.resumePath) {
     try {
-      resumedManager = sdk.SessionManager.open(opts.resumePath);
+      resumedManager = require('./session-helpers').openArchive(sdk, opts.resumePath);
       if (goal.intent !== 'goal') goal = goalContract.fromEntries(resumedManager.getEntries());
       const entries = resumedManager.getEntries();
       storedTaskBinding = _taskBindingFromEntries(entries);

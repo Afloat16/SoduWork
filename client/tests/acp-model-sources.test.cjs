@@ -16,6 +16,19 @@ test('a managed runtime limits effort to the verified wire model and model-speci
     reasoningLevels: ['low', 'high', 'max'] }), ['low', 'high']);
 });
 
+test('device model effort choices match the Runner after resolving an opaque local reference', () => {
+  const reference = 'local:model-' + 'b'.repeat(32);
+  for (const id of ['codebuddy', 'mcode']) {
+    const spec = catalog.runtime(id);
+    const levels = row => choice.managedEfforts(row, spec.managedReasoning, spec.managedReasoningModels);
+    const config = { thinkingMode:'always', thinkingLevels:['low', 'medium', 'high', 'max'] };
+    const selected = { id:reference, name:reference, modelName:'glm-5.3', localOnly:true, config };
+    const runtime = { ...config, id:reference, wireModelId:'glm-5.3' };
+    assert.deepEqual(levels(runtime), ['low', 'high', 'max']);
+    assert.deepEqual(levels(selected), levels(runtime), id);
+  }
+});
+
 test('account discovery uses only an explicit ACP catalog and never treats a legacy empty reply as a model', async () => {
   const args = [];
   const list = data => native.list('codebuddy', { async rpc(op, params) {

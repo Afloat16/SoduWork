@@ -106,7 +106,8 @@ ensure_base_tools() {
 }
 select_python() {
   PY=""
-  for candidate in python3.14 python3.13 python3.12 python3.11 python3.10 python3; do
+  # Preserve the previous selection on hosts with multiple supported interpreters.
+  for candidate in python3.14 python3.13 python3.12 python3.11 python3.10 python3 python3.15; do
     candidate_path="$(command -v "$candidate" || true)"
     if [ -n "$candidate_path" ] && "$candidate_path" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null; then
       PY="$candidate_path"

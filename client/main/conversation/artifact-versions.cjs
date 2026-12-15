@@ -130,13 +130,15 @@ function record(archive, prior, history, dependencyRows) {
       if (!file || indices.has(key) || !same(file.sourceStamp, row.stamp)) continue;
       indices.set(key, versions.length);
       const evidence = recordedEvidence(row.metadata);
-      if (!resource && !evidence) newDeliveries.push({ relative, source, handoffFiles: row.metadata.handoffFiles });
+      if (!resource && !evidence && !source.workingNote)
+        newDeliveries.push({ relative, source, handoffFiles: row.metadata.handoffFiles });
       if (!resource && !dependencyRows && row.source?.sessionId)
         identifiedDeliveries.set(unassignedTurn(row), source);
       versions.push({ turnId, relative, versionId: versionId(turnId, relative, file.sha256),
         generation: file.generation || archive.generation, sha256: file.sha256, stamp: file.stamp,
         ...(file.sharedMedia ? { sharedMedia:true } : {}),
-        metadata: row.metadata, source, resource, aliases: [], ...(evidence ? { deliveryDependency: false } : {}) });
+        metadata: row.metadata, source, resource, aliases: [],
+        ...(evidence || source.workingNote ? { deliveryDependency: false } : {}) });
     }
   }
   add(history.items, false);
@@ -159,7 +161,7 @@ function record(archive, prior, history, dependencyRows) {
         const canonical = row.metadata.relative, turnId = source.turnId;
         // A verified document may actually embed a capture (e.g. an image in a report).
         // Include that dependency in its working copy, while retaining the image's evidence role.
-        if (recordedEvidence(row.metadata) && !screenshots.isReserved(canonical)) {
+        if ((recordedEvidence(row.metadata) || row.source.workingNote) && !screenshots.isReserved(canonical)) {
           const i = indices.get(turnPath(turnId, canonical)), version = versions[i];
           if (version && version.sha256 === committed.get(canonical)?.sha256 && !version.deliveryDependency) {
             versions[i] = { ...version, deliveryDependency: true };
@@ -444,6 +446,7 @@ async function readers(profile, id, archive, guard, authorize = guard, verifiedF
   if (!fs.lstatSync(profile).isDirectory()) throw Error('成果目录无效');
   profile = fs.realpathSync.native(profile);
   const byTurn = new Map();
+  const current = new Map((archive.files || []).map(file => [file.relative, file]));
   function add(version, checked) {
     const { root } = checked;
     const turn = byTurn.get(version.turnId) || { groups: new Map(), userMessageIndex: version.source.userMessageIndex };
@@ -454,7 +457,9 @@ async function readers(profile, id, archive, guard, authorize = guard, verifiedF
     const group = turn.groups.get(root) || { version: 1, root, items: [], resources: [], ids: new Map(), proofs: [] };
     turn.groups.set(root, group);
     group[version.resource ? 'resources' : 'items'].push({ metadata: version.metadata, source: version.source, stamp: checked.stamp });
+    const copy = current.get(version.relative);
     group.ids.set(path.resolve(root, version.relative), { versionId: version.versionId, versionHash: version.sha256,
+      ...(copy && copy.sha256 === version.sha256 ? { currentStamps: [copy.sourceStamp, copy.stamp] } : {}),
       piTurnReceipt: piTurnReceipt(version.source),
       ...(version.supersededBy ? { supersededBy: version.supersededBy } : {}) });
     if (!version.metadata.previewOf) group.proofs.push({ relative: version.relative, aliases: version.aliases,
@@ -510,13 +515,14 @@ async function existingCopies(workspace, destination, versions, guard) {
 // Old versions predate the per-file dependency flag. Recover it only from this
 // turn's frozen bytes, never from the latest generation's same-named document.
 async function workingCopyVersions(profile, id, turn, requestedVersionId, authorize) {
-  const included = new Set(turn.filter(row => row.deliveryDependency || !recordedEvidence(row.metadata) || row.versionId === requestedVersionId));
+  const included = new Set(turn.filter(row => row.deliveryDependency || row.versionId === requestedVersionId ||
+    (!recordedEvidence(row.metadata) && (!row.source?.workingNote || row.resource))));
   const unknown = new Set(turn.filter(row => !included.has(row) && row.deliveryDependency === undefined && !screenshots.isReserved(row.relative)));
   if (!unknown.size) return [...included];
   const byName = new Map(turn.map(row => [row.relative, row]));
   for (const row of turn) for (const alias of row.aliases || []) if (!byName.has(alias)) byName.set(alias, row);
   const refs = new Map();
-  for (const entry of turn.filter(row => !row.resource && !recordedEvidence(row.metadata))) {
+  for (const entry of turn.filter(row => !row.resource && included.has(row) && !recordedEvidence(row.metadata))) {
     const webRoot = path.posix.dirname(entry.relative), pending = [{ target: entry.relative, documentDir: webRoot }];
     const seen = new Set([JSON.stringify([entry.relative, webRoot])]);
     while (pending.length && unknown.size) {
@@ -693,7 +699,7 @@ function createReaderProvider(profile, id, archive, guard, authorize, deliveryLi
     return [...selected];
   }
   async function build(rows, verified) {
-    const result = await readers(profile, id, { versions: rows }, guard, authorize, verified);
+    const result = await readers(profile, id, { versions: rows, files: archive.files }, guard, authorize, verified);
     if (deliveryLink) for (const { reader } of result) reader.deliveryLink = deliveryLink;
     return result;
   }

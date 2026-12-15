@@ -220,8 +220,8 @@ if (typeof electron === 'string') {
         prior: prior.artifactId };
     })()`);
     assert.equal(mixed.installs, 1);
-    assert.deepEqual(mixed.results.sort(), [['message:1', mixed.prior]]);
-    report.cases.push('A directly authored skill keeps its installation card and the earlier ordinary turn keeps its own delivery');
+    assert.deepEqual(mixed.results.sort(), [['message:1', mixed.prior], ['message:3', 'version:independent']]);
+    report.cases.push('Skill installation keeps both the prior document and the independent report on their own turns');
     const carried = await js(`(() => {
       const draft = indexedFiles.find(file => file.skillPackage && file.pluginDraft);
       const source = { ...indexedFiles.find(file => file.relative === '${name}/SKILL.md'), primary: true, changedInTurn: true };
@@ -239,8 +239,8 @@ if (typeof electron === 'string') {
     })()`);
     assert.match(carried.before, /[.]zip$/);
     assert.equal(carried.installs, 1);
-    assert.deepEqual(carried.remaining, []);
-    report.cases.push('Late install metadata replaces the carried ZIP and report cards for the owning reply');
+    assert.deepEqual(carried.remaining, [['message:1', 'Report']]);
+    report.cases.push('Late install metadata removes only package members from the carried ZIP');
     const firstRef = current.ref;
     const firstId = await js(`document.querySelector('[data-install-plugin-draft]').dataset.installPluginDraft`);
     assert.equal(await activate(otherChat), 0, 'Switching chats must remove the former skill card');

@@ -5,9 +5,56 @@ import zlib
 
 _MAX_PIXELS = 32 * 1024 * 1024
 _MAX_RAW = 128 * 1024 * 1024
+_PNG_BLOCK = 64 * 1024
 _ADAM7 = ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4),
           (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2))
 _CHANNELS = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
+
+
+def _png_scanlines(view, spans, expected):
+    # Chunk boundaries do not align with scanlines or Adam7 passes. Inspect
+    # only each row's filter byte without retaining the expanded image.
+    inflater = zlib.decompressobj()
+    total = span_index = span_start = 0
+    stride, rows = spans[0]
+    span_end = stride * rows
+    pos = 8
+    try:
+        # The first pass has already validated every chunk boundary and CRC.
+        # Revisit its offsets instead of copying or retaining all IDAT chunks.
+        while pos + 12 <= len(view):
+            size = int.from_bytes(view[pos:pos + 4], "big")
+            end = pos + 8 + size
+            if view[pos + 4:pos + 8] == b"IDAT":
+                for start in range(pos + 8, end, _PNG_BLOCK):
+                    pending = view[start:min(start + _PNG_BLOCK, end)]
+                    while True:
+                        limit = min(_PNG_BLOCK, expected - total + 1)
+                        raw = inflater.decompress(pending, limit)
+                        next_total = total + len(raw)
+                        if inflater.unused_data or next_total > expected:
+                            return False
+                        cursor = total
+                        while cursor < next_total:
+                            stop = min(next_total, span_end)
+                            first = cursor + (span_start - cursor) % stride
+                            if first < stop and max(raw[first - total:stop - total:stride]) > 4:
+                                return False
+                            cursor = stop
+                            if cursor == span_end:
+                                span_index += 1
+                                span_start = span_end
+                                if span_index < len(spans):
+                                    stride, rows = spans[span_index]
+                                    span_end += stride * rows
+                        total = next_total
+                        pending = inflater.unconsumed_tail
+                        if not pending and len(raw) < limit:
+                            break
+            pos = end + 4
+    except zlib.error:
+        return False
+    return inflater.eof and total == expected
 
 
 def png(data):
@@ -28,7 +75,7 @@ def png(data):
     if expected > _MAX_RAW:
         return False
     view = memoryview(data)
-    compressed = bytearray()
+    has_data = False
     pos = 8
     palette = False
     while pos + 12 <= len(data):
@@ -40,7 +87,7 @@ def png(data):
         if kind == b"PLTE":
             palette = 0 < size <= 768 and size % 3 == 0
         elif kind == b"IDAT":
-            compressed.extend(view[pos + 8:end])
+            has_data = has_data or size > 0
         elif kind == b"IEND":
             if size or end + 4 != len(data):
                 return False
@@ -48,22 +95,9 @@ def png(data):
         pos = end + 4
     else:
         return False
-    if not compressed or (color == 3 and not palette):
+    if not has_data or (color == 3 and not palette):
         return False
-    inflater = zlib.decompressobj()
-    try:
-        raw = inflater.decompress(compressed, expected + 1)
-    except zlib.error:
-        return False
-    if not inflater.eof or inflater.unused_data or len(raw) != expected:
-        return False
-    pos = 0
-    for size, rows in spans:
-        end = pos + size * rows
-        if max(raw[pos:end:size]) > 4:
-            return False
-        pos = end
-    return True
+    return _png_scanlines(view, spans, expected)
 
 
 def _gif_pixels(data, minimum, expected, colors):

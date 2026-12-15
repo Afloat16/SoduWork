@@ -41,6 +41,9 @@ class QwenRuntimeTests(unittest.TestCase):
     def test_keyless_local_model_still_gets_a_private_overlay(self):
         env, config = self.configure({**self.llm, "key": "", "localOnly": True})
         self.assertNotIn("OPENAI_API_KEY", env)
+        provider = config["modelProviders"]["openai"][0]
+        self.assertEqual(env.get(provider["envKey"]), "soduwork-anonymous-local")
+        self.assertNotIn("apiKey", provider)
         self.assertEqual(config["model"]["name"], self.llm["model"])
         self.assertTrue(Path(env[qwen_runtime.SETTINGS_ENV]).is_relative_to(self.root))
 

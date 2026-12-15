@@ -598,6 +598,63 @@ test('snapshot-only readers keep previously issued single links and exclude repl
   await assert.rejects(group([ids[0], ids[1]]), /原件不可用/);
 });
 
+function frozenWireFixture(turnId, versionHash, authorize = () => {}) {
+  const item = { artifactId: 'document:winter.md', relative: 'winter.md', name: 'winter.md',
+    kind: 'document', size: 357, primary: true, versionId: 'a'.repeat(64), versionHash };
+  const handle = { adapterId: 'opencode', historyArtifacts: { snapshotAsync: async () => ({ items: [] }) } };
+  const reader = { authorize, snapshot: () => ({ items: [item] }), verify: () => true };
+  runtime.bindTurnArchives(handle, () => [{ turnId, userMessageIndex: 0, reader }]);
+  return { item, handle, async wire() {
+    return runtime.decorate('frozen-wire', await runtime.viewSnapshotAsync(handle));
+  } };
+}
+
+test('frozen artifact wire preserves verified SHA-256 for OpenCode submissions and legacy archive turns', async t => {
+  const fingerprint = require('node:crypto').createHash('sha256').update('Synthetic winter essay').digest('hex');
+  for (const turnId of ['ui-synthetic-submission', 'opencode-submission', 'legacy-archive:session', 'pi-archive:session']) {
+    await t.test(turnId, async () => {
+      let authorizations = 0;
+      const f = frozenWireFixture(turnId, fingerprint, () => { authorizations++; });
+      const [row] = await f.wire();
+      assert.ok(authorizations > 0, 'the host must authorize the frozen reader before publishing metadata');
+      assert.equal(row.artifactId, 'version:' + f.item.versionId);
+      assert.equal(row.versionId, f.item.versionId);
+      assert.equal(row.turnId, turnId);
+      assert.equal(row.versionHash, fingerprint, 'the published attachment can match the verified frozen bytes');
+      assert.equal(row.originalArtifactId, 'document:winter.md');
+      assert.equal(row.archivedReadOnly, true);
+      assert.equal(Object.hasOwn(row, 'path'), false, 'the fingerprint does not expose an archive path');
+    });
+  }
+});
+
+test('frozen artifact wire omits missing or malformed content fingerprints', async t => {
+  const fingerprints = [undefined, null, 123, {}, '', 'not-a-digest', 'g'.repeat(64),
+    'a'.repeat(63), 'a'.repeat(65), 'A'.repeat(64), 'a'.repeat(64) + '\n'];
+  for (const turnId of ['ui-synthetic-submission', 'legacy-archive:session', 'pi-archive:session']) {
+    await t.test(turnId, async () => {
+      for (const fingerprint of fingerprints) {
+        const f = frozenWireFixture(turnId, fingerprint);
+        const [row] = await f.wire();
+        assert.equal(row.versionId, f.item.versionId, 'an absent optional fingerprint does not invalidate the version');
+        assert.equal(Object.hasOwn(row, 'versionHash'), false, String(JSON.stringify(fingerprint)));
+      }
+    });
+  }
+});
+
+test('ordinary items and unauthorized archive readers cannot publish frozen version identities or hashes', async () => {
+  const f = frozenWireFixture('ui-synthetic-submission', 'a'.repeat(64), () => { throw Error('Archive access revoked'); });
+  await assert.rejects(f.wire(), /Archive access revoked/);
+  const [untrusted] = runtime.decorate('untrusted-item', { items: [f.item] });
+  for (const field of ['versionId', 'versionHash', 'turnId', 'originalArtifactId', 'archivedReadOnly'])
+    assert.equal(Object.hasOwn(untrusted, field), false, field);
+  const cloned = { ...f.item, turnId: 'legacy-archive:forged' };
+  const [ordinary] = runtime.decorate('ordinary-item', { items: [cloned] });
+  for (const field of ['versionId', 'versionHash', 'turnId', 'originalArtifactId', 'archivedReadOnly'])
+    assert.equal(Object.hasOwn(ordinary, field), false, field);
+});
+
 test('legacy frozen aliases require a matching regular file receipt on the archive volume', t => {
   const { index } = require('../main/conversation/frozen-file-index.cjs');
   const { stamp } = require('../main/conversation/runtime-artifacts.cjs');

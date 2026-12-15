@@ -7,6 +7,7 @@ const has = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
 const now = () => new Date().toISOString();
 const publicRow = row => { const result = clone(row); delete result._object; return result; };
 const outputKeys = row => Array.isArray(row.extra?.outputKeys) ? row.extra.outputKeys.filter(x => typeof x === 'string') : [];
+const filenameIssueCache = new WeakMap();
 function folder(index, id) {
   if (!id) return null;
   const row = FOLDER.test(String(id)) && index.folders.find(x => x.id === id);
@@ -79,6 +80,8 @@ function setCompleteFilename(row, filename) {
 }
 
 function filenameIssues(index) {
+  const cached = filenameIssueCache.get(index);
+  if (cached) return cached;
   // Report legacy damage without changing the index or guessing a lost extension.
   // Count destinations once, including folders, even when the list is filtered.
   const counts = new Map(), keys = new Map(), issues = new Map();
@@ -95,6 +98,9 @@ function filenameIssues(index) {
     else if (!validCompleteFilename(filename)) issues.set(row.id, 'invalid');
     else if (hasLegacySuffix(row)) issues.set(row.id, 'check');
   }
+  // Store-loaded read-only indexes are deeply frozen and replaced after writes.
+  // Mutable transaction copies must always derive diagnostics from current rows.
+  if (Object.isFrozen(index)) filenameIssueCache.set(index, issues);
   return issues;
 }
 function checkItemName(index, row) {
@@ -189,9 +195,9 @@ async function execute(store, index, action, payload) {
     }
     if (key && /^[a-f0-9]{64}$/i.test(body.sha256 || '')) {
       for (const existing of index.items.filter(x => !x.deletedAt && x.filename === body.name && x.size === body.size)) {
-        let bytes;
-        try { bytes = await store.read(existing); } catch (e) { if (e.code === 'LOCAL_LIBRARY_FILE_MISSING') continue; throw e; }
-        if (crypto.createHash('sha256').update(bytes).digest('hex') !== body.sha256.toLowerCase()) continue;
+        let digest;
+        try { digest = await store.digest(existing); } catch (e) { if (e.code === 'LOCAL_LIBRARY_FILE_MISSING') continue; throw e; }
+        if (digest !== body.sha256.toLowerCase()) continue;
         existing.extra ||= {}; existing.extra.outputKeys = [...new Set([...outputKeys(existing), key])];
         await store.save(index); return { ok: true, item: publicRow(existing) };
       }

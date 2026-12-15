@@ -255,9 +255,12 @@ class MessageTests(unittest.TestCase):
                         self.assertNotIn("cancelReason", rm.public_fields(event))
 
     def test_context_occupancy_is_never_billed_and_partial_usage_only_once(self):
+        from app.services import local_base
         ref = "native-message-fixture"
         run = {"cli": "pi", "lines": [], "segment": 1, "state": "running", "metaAt": float("inf")}
-        with patch.dict(stream._RUNS, {ref: run}), patch.object(stream, "_append_raw"), patch.object(stream, "_append_events"), patch.object(stream, "_save_meta"):
+        # Only isolate the journal write. _append_events also publishes run["lines"].
+        with patch.dict(stream._RUNS, {ref: run}), patch.object(stream, "_append_raw"), \
+                patch.object(local_base, "_write_event_batch"), patch.object(stream, "_save_meta"):
             term = {}
             stream._on_line(ref, json.dumps({"type": "step_finish", "contextOnly": True, "part": {"tokens": {"input": 4096, "output": 0}}}), term)
             self.assertNotIn("usage", run)
@@ -266,6 +269,8 @@ class MessageTests(unittest.TestCase):
                 stream._on_line(ref, json.dumps({"type": kind, "message": {"role": "assistant", "usage": {"input": 0, "output": 7}}}), term)
             self.assertEqual(run["usage"]["output"], 7)
             self.assertEqual(len([x for x in run["lines"] if x["kind"] == "usage"]), 1)
+            self.assertEqual(len(run["usageReceipts"]), 1)
+            self.assertEqual(run["usageReceipts"][0]["usage"]["total"], 7)
 
     def test_actual_acp_child_emits_live_thoughts_and_context_only(self):
         root = Path(__file__).resolve().parent.parent

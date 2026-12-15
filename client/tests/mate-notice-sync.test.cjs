@@ -87,24 +87,77 @@ test('sender receipts retain shared files across status updates and refreshes wi
   for (const status of ['accepted', 'delivered', 'read']) {
     item.status = status;
     await f.sync.refresh('sent');
-    const receipt = f.sync.rows('received').find(row => row.kind === 'mate_receipt');
+    const receipt = f.sync.rows('received', true).find(row => row.kind === 'mate_receipt');
     assert.equal(receipt.receiptStatus, status);
     assert.deepEqual(JSON.parse(JSON.stringify(receipt.attachments)), attachments);
     assert.equal(receipt.attachments[0].url, undefined, 'files use freshly authorized metadata when opened');
     assert.equal(receipt.ownerId, 'user-a');
     assert.equal(f.sync.rows('sent')[0].attachments.length, 1);
+    assert.equal(f.sync.rows('received').length, 0);
+    assert.equal(f.unread(), 0);
   }
   const reopened = fixture({ values:f.values, sent:[item] });
   await reopened.sync.refresh('sent');
-  assert.equal(reopened.sync.rows('received')[0].attachments[0].id, 'shared-file');
+  assert.equal(reopened.sync.rows('received', true)[0].attachments[0].id, 'shared-file');
   await reopened.clear();
   await reopened.sync.refresh('sent');
-  assert.equal(reopened.sync.rows('received').length, 0);
+  assert.equal(reopened.sync.rows('received', true).length, 0);
   assert.equal(reopened.sync.rows('sent')[0].attachments.length, 1);
   reopened.scope('third-user');
   await reopened.sync.refresh('sent');
-  assert.equal(reopened.sync.rows('received').length, 0);
+  assert.equal(reopened.sync.rows('received', true).length, 0);
   assert.equal(reopened.sync.rows('sent').length, 0);
+});
+
+test('旧本机回执在默认收件查询中隐藏，真实办结和本人收到的发布通知仍保留', async () => {
+  const legacy = { id: 'mate_receipt_old_delivered', serverMessageId: 'old', folder: 'received',
+    kind: 'mate_receipt', ownerId: 'user-a', receiptStatus: 'delivered', text: '旧送达回执', at: 10, read: false };
+  const completion = { id: 'completed-task', kind: 'task_receipt', recipientId: 'user-a',
+    text: '同事已完成我提出的需求', at: 20, read: false };
+  const publication = { id: 'plugin-publication', serverMessageId: 'publication', kind: 'plugin_lifecycle',
+    senderId: 'user-a', recipientId: 'user-a', text: '插件发布状态变化', at: 30, read: false };
+  const values = new Map([['user-a:notices', JSON.stringify([legacy, completion, publication])]]);
+  const f = fixture({ values });
+  assert.deepEqual(Array.from(f.sync.rows('received'), row => row.id).sort(), ['completed-task', 'plugin-publication']);
+  assert.equal(f.unread(), 2);
+  assert.equal(f.sync.rows('received', true).find(row => row.kind === 'mate_receipt').id, legacy.id);
+  await f.sync.markLocalRead(legacy.id);
+  assert.equal(f.sync.rows('received', true).find(row => row.kind === 'mate_receipt').read, true);
+  assert.equal(f.unread(), 2, 'consuming an internal receipt cannot consume genuine received messages');
+  const reopened = fixture({ values });
+  assert.equal(reopened.sync.rows('received').length, 2);
+  assert.equal(reopened.unread(), 2);
+  await reopened.clear();
+  assert.equal(reopened.sync.rows('received', true).length, 0);
+});
+
+test('普通发送消息在各回执阶段只显示一条完整原文，收件和未读不增加', async () => {
+  const text = '请验收\n' + '保留完整原文与换行。'.repeat(30) + '\n这是原文末尾';
+  const item = message({ senderId: 'user-a', recipientId: 'user-b', kind: 'mate_message', taskId: '', text });
+  const f = fixture({ sent: [item] });
+  for (const [status, at] of [['accepted', 100], ['delivered', 200], ['read', 300]]) {
+    item.status = status;
+    if (status === 'delivered') item.deliveredAt = at;
+    if (status === 'read') item.readAt = at;
+    await f.sync.refresh('sent');
+    const sent = f.sync.rows('sent');
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].text, text);
+    assert.equal(sent[0].bodyText, text);
+    assert.equal(sent[0].sentStatus, status);
+    assert.equal(sent[0].at, 100, 'delivery changes preserve the original send time');
+    assert.equal(f.sync.rows('received').length, 0);
+    assert.equal(f.unread(), 0);
+    const internal = f.sync.rows('received', true);
+    assert.equal(internal.length, 1);
+    assert.equal(internal[0].receiptStatus, status);
+  }
+  const reopened = fixture({ values: f.values, sent: [item] });
+  await reopened.sync.refresh('sent');
+  assert.equal(reopened.sync.rows('sent').length, 1);
+  assert.equal(reopened.sync.rows('sent')[0].bodyText, text);
+  assert.equal(reopened.sync.rows('received').length, 0);
+  assert.equal(reopened.unread(), 0);
 });
 
 test('both production renderers load durable notice storage before reconciliation', () => {
@@ -284,7 +337,9 @@ test('unchanged large histories do not rewrite storage, broadcast, or recreate r
   await f.sync.refresh('sent');
   assert.equal(writes, 0); assert.equal(broadcasts, 0);
   assert.equal(f.values.get('user-a:notices'), original);
-  assert.equal(f.sync.rows('received').length, 2000);
+  assert.equal(f.sync.rows('received', true).length, 2000);
+  assert.equal(f.sync.rows('received').length, 0);
+  assert.equal(f.unread(), 0);
 });
 
 test('stable revision skips all history pages and remains bound to the durable account cache', async () => {
@@ -500,36 +555,40 @@ test('received messages persist and light the badge before delivery is acknowled
   assert.equal(f.sync.rows('received')[0].status, 'delivered');
 });
 
-test('同一消息的回执在一行内推进状态，不叠加三条未读', async () => {
+test('同一消息的内部回执在一行内推进状态，不计入收件未读', async () => {
   const sent = [message({ senderId: 'user-a', recipientId: 'user-b' })], f = fixture({ sent });
   await f.sync.refresh('sent');
-  assert.equal(f.sync.rows('sent').length, 1); assert.equal(f.unread(), 1);
-  const first = f.sync.rows('received')[0];
+  assert.equal(f.sync.rows('sent').length, 1); assert.equal(f.unread(), 0);
+  const first = f.sync.rows('received', true)[0];
   assert.equal(first.receiptStatus, 'accepted'); assert.equal(first.at, 100);
   sent[0].status = 'delivered'; sent[0].deliveredAt = 200;
   await f.sync.refresh('sent');
-  assert.equal(f.unread(), 1); assert.equal(f.sync.rows('received')[0].id, first.id);
-  assert.equal(f.sync.rows('received')[0].receiptStatus, 'delivered');
-  assert.equal(f.sync.rows('received')[0].at, 200);
+  assert.equal(f.unread(), 0); assert.equal(f.sync.rows('received', true)[0].id, first.id);
+  assert.equal(f.sync.rows('received', true)[0].receiptStatus, 'delivered');
+  assert.equal(f.sync.rows('received', true)[0].at, 200);
   sent[0].status = 'read'; sent[0].readAt = 300;
   await f.sync.refresh('sent');
-  assert.equal(f.unread(), 1);
-  assert.deepEqual(Array.from(f.sync.rows('received'), row => row.receiptStatus), ['read']);
-  assert.equal(f.sync.rows('received')[0].id, first.id);
-  assert.equal(f.sync.rows('received')[0].at, 300);
-  await f.sync.refresh('sent'); assert.equal(f.unread(), 1);
+  assert.equal(f.unread(), 0);
+  assert.deepEqual(Array.from(f.sync.rows('received', true), row => row.receiptStatus), ['read']);
+  assert.equal(f.sync.rows('received', true)[0].id, first.id);
+  assert.equal(f.sync.rows('received', true)[0].at, 300);
+  await f.sync.refresh('sent'); assert.equal(f.unread(), 0);
   const reloaded = fixture({ values: f.values, sent });
-  await reloaded.sync.refresh('sent'); assert.equal(reloaded.unread(), 1);
+  await reloaded.sync.refresh('sent'); assert.equal(reloaded.unread(), 0);
 });
 
 test('清空早期回执不屏蔽后续阶段，清空终态后不再出现', async () => {
   const sent = [message({ senderId: 'user-a', recipientId: 'user-b' })], f = fixture({ sent });
   await f.sync.refresh('sent'); f.clear(); assert.equal(f.unread(), 0);
+  assert.equal(f.sync.rows('received', true).length, 0);
   sent[0].status = 'delivered'; sent[0].deliveredAt = 200;
-  await f.sync.refresh('sent'); assert.equal(f.unread(), 1);
+  await f.sync.refresh('sent'); assert.equal(f.unread(), 0);
+  assert.equal(f.sync.rows('received', true)[0].receiptStatus, 'delivered');
   f.clear(); sent[0].status = 'read'; sent[0].readAt = 300;
-  await f.sync.refresh('sent'); assert.equal(f.unread(), 1);
+  await f.sync.refresh('sent'); assert.equal(f.unread(), 0);
+  assert.equal(f.sync.rows('received', true)[0].receiptStatus, 'read');
   f.clear(); await f.sync.refresh('sent'); assert.equal(f.unread(), 0);
+  assert.equal(f.sync.rows('received', true).length, 0);
 });
 
 test('旧三阶段回执及清空、已读、提醒标记迁移到统一格式，重复同步保持幂等', async () => {
@@ -544,23 +603,25 @@ test('旧三阶段回执及清空、已读、提醒标记迁移到统一格式�
   ]);
   const sent = [message({ senderId: 'user-a', recipientId: 'user-b', status: 'read', deliveredAt: 200, readAt: 300 })];
   const f = fixture({ values, sent }); await f.sync.refresh('sent');
-  const receipts = f.sync.rows('received');
+  const receipts = f.sync.rows('received', true);
   assert.equal(receipts.length, 1); assert.equal(receipts[0].id, 'mate_receipt_server-1');
   assert.equal(receipts[0].receiptStatus, 'read'); assert.equal(receipts[0].read, true);
   const meta = JSON.parse(values.get('user-a:notices:sync'));
   assert.deepEqual(meta.readIds, ['mate_receipt_server-1@read']);
   assert.deepEqual(meta.presentedIds, ['mate_receipt_server-1@read']);
   assert.ok(meta.ids.includes('mate_receipt_server-1@accepted'));
-  await f.sync.refresh('sent'); assert.equal(f.sync.rows('received').length, 1);
+  await f.sync.refresh('sent'); assert.equal(f.sync.rows('received', true).length, 1);
 });
 
-test('已发送列表同步完成后清理没有原消息的旧孤儿回执', async () => {
+test('已发送列表暂缺原消息时保留旧孤儿回执，默认收件继续隐藏', async () => {
   const orphan = { id: 'mate_receipt_ghost_accepted', folder: 'received', kind: 'mate_receipt',
     receiptStatus: 'accepted', serverMessageId: 'ghost', messageId: 'ghost-client',
     at: 100, text: '旧回执', bodyText: '旧回执', read: false };
   const values = new Map([['user-a:notices', JSON.stringify([orphan])]]);
   const f = fixture({ values }); await f.sync.refresh('sent');
-  assert.equal(f.sync.rows('received').length, 0);
+  assert.equal(f.sync.rows('received', true).length, 1);
+  assert.equal(f.sync.rows('received', true)[0].serverMessageId, 'ghost');
+  assert.equal(f.sync.rows('received').length, 0); assert.equal(f.unread(), 0);
 });
 
 test('收件箱先到及已发送分页期间保留旧回执，原消息后到仍保留最高阶段已读状态', async () => {
@@ -572,9 +633,29 @@ test('收件箱先到及已发送分页期间保留旧回执，原消息后到�
     ? { ok: true, items: [message({ senderId: 'user-a', recipientId: 'user-b' })], nextCursor: '' }
     : { ok: true, items: [message({ id: 'newer', messageId: 'newer-client', senderId: 'user-a', recipientId: 'user-b' })], nextCursor: 'newer' };
   await f.sync.refresh('sent');
-  const receipt = f.sync.rows('received').find(row => row.serverMessageId === 'server-1');
+  const receipt = f.sync.rows('received', true).find(row => row.serverMessageId === 'server-1');
   assert.equal(receipt.id, 'mate_receipt_server-1'); assert.equal(receipt.receiptStatus, 'read');
   assert.equal(receipt.read, true); assert.equal(receipt.at, 300);
+  const sent = f.sync.rows('sent').find(row => row.serverMessageId === 'server-1');
+  assert.equal(sent.status, 'read'); assert.equal(sent.sentStatus, 'read');
+  assert.equal(sent.readAt, 300); assert.equal(sent.at, 100);
+  assert.equal(f.sync.rows('received').length, 0);
+  assert.equal(f.unread(), 0);
+});
+
+test('旧缓存送达回执提升后来同步的发件状态并保留原发送时间', async () => {
+  const legacy = { id: 'mate_receipt_server-1_delivered', kind: 'mate_receipt', receiptStatus: 'delivered',
+    serverMessageId: 'server-1', ownerId: 'user-a', at: 200, read: false, text: '旧送达回执' };
+  const values = new Map([['user-a:notices', JSON.stringify([legacy])]]);
+  const f = fixture({ values, sent: [message({ senderId: 'user-a', recipientId: 'user-b' })] });
+  await f.sync.refresh('sent');
+  const sent = f.sync.rows('sent');
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].status, 'delivered'); assert.equal(sent[0].sentStatus, 'delivered');
+  assert.equal(sent[0].deliveredAt, 200); assert.equal(sent[0].readAt, null);
+  assert.equal(sent[0].at, 100);
+  assert.equal(f.sync.rows('received').length, 0);
+  assert.equal(f.unread(), 0);
 });
 
 test('只有缓存已发送记录时也能重建合并旧回执，已完成迁移的回执不会误删', async () => {
@@ -585,10 +666,236 @@ test('只有缓存已发送记录时也能重建合并旧回执，已完成迁�
   const canonical = { ...legacy, id: 'mate_receipt_other', serverMessageId: 'other' };
   const values = new Map([['user-a:notices', JSON.stringify([sent, legacy, canonical])]]), f = fixture({ values });
   await f.sync.refresh('sent');
-  const receipts = f.sync.rows('received'); assert.equal(receipts.length, 2);
+  const receipts = f.sync.rows('received', true); assert.equal(receipts.length, 2);
   assert.equal(receipts.find(row => row.serverMessageId === 'server-1').id, 'mate_receipt_server-1');
   assert.equal(receipts.find(row => row.serverMessageId === 'server-1').read, true);
   assert.ok(receipts.some(row => row.id === 'mate_receipt_other'));
+});
+
+test('服务端未返回原消息时，纯缓存的已读回执仍提升发件状态并持久保留到重开', async () => {
+  const persistence = localRecordPersistence(), values = new Map();
+  const sent = message({ id: 'mate_sent_server-1', serverMessageId: 'server-1', senderId: 'user-a',
+    recipientId: 'user-b', folder: 'sent', sentStatus: 'accepted', at: 100, read: true });
+  const receipt = { id: 'mate_receipt_server-1_read', kind: 'mate_receipt', receiptStatus: 'read',
+    serverMessageId: 'server-1', ownerId: 'user-a', at: 300, read: true, text: '旧已读回执' };
+  await persistence.update('user-a:notices', () => ({ retire() {} }), state => {
+    state.rows = [sent, receipt];
+  });
+  const f = fixture({ persistence, values });
+  await f.sync.restore();
+  assert.equal(f.sync.rows('sent')[0].status, 'read');
+  assert.equal(f.sync.rows('sent')[0].readAt, 300);
+  await f.sync.refresh('sent');
+  const updated = f.sync.rows('sent');
+  assert.equal(updated.length, 1);
+  assert.equal(updated[0].status, 'read'); assert.equal(updated[0].sentStatus, 'read');
+  assert.equal(updated[0].readAt, 300); assert.equal(updated[0].at, 100);
+  assert.equal(f.sync.rows('received').length, 0); assert.equal(f.unread(), 0);
+  const reopened = fixture({ persistence, values });
+  await reopened.sync.restore();
+  const restored = reopened.sync.rows('sent');
+  assert.equal(restored.length, 1);
+  assert.equal(restored[0].status, 'read'); assert.equal(restored[0].sentStatus, 'read');
+  assert.equal(restored[0].readAt, 300); assert.equal(restored[0].at, 100);
+  assert.equal(reopened.sync.rows('received').length, 0); assert.equal(reopened.unread(), 0);
+  assert.equal(reopened.calls.length, 0, 'restoring the saved state does not need another server response');
+});
+
+const cachedSenderRows = () => [
+  message({ id: 'mate_sent_server-1', serverMessageId: 'server-1', senderId: 'user-a', recipientId: 'user-b',
+    folder: 'sent', sentStatus: 'accepted', at: 100, read: true }),
+  { id: 'mate_receipt_server-1_read', serverMessageId: 'server-1', ownerId: 'user-a', kind: 'mate_receipt',
+    receiptStatus: 'read', at: 300, read: false, text: '旧已读回执' },
+];
+
+async function cachedNoticeFixture(rows, durable) {
+  const values = new Map(), persistence = durable ? localRecordPersistence() : undefined;
+  if (persistence) await persistence.update('user-a:notices', () => ({ retire() {} }), state => {
+    state.rows = rows;
+  });
+  else values.set('user-a:notices', JSON.stringify(rows));
+  return { view: fixture({ persistence, values }), persistence, values };
+}
+
+test('旧回执缺失阶段时间时只恢复状态，空同步和重开都不能把发送时间当作送达或已读时间', async () => {
+  for (const [status, field] of [['read', 'readAt'], ['delivered', 'deliveredAt']]) {
+    for (const at of [undefined, null, 0]) {
+      const [sent, receipt] = cachedSenderRows();
+      receipt.receiptStatus = status;
+      if (at === undefined) delete receipt.at;
+      else receipt.at = at;
+      const { view: f, persistence, values } = await cachedNoticeFixture([sent, receipt], true);
+      await f.sync.restore();
+      assert.equal(f.sync.rows('sent')[0].status, status);
+      assert.equal(f.sync.rows('sent')[0][field], null, `${status} at=${at} remains unknown after restore`);
+      await f.sync.refresh('sent');
+      assert.equal(f.sync.rows('sent')[0][field], null, `${status} at=${at} remains unknown after an empty response`);
+      const reopened = fixture({ persistence, values });
+      await reopened.sync.restore();
+      const restored = reopened.sync.rows('sent')[0];
+      assert.equal(restored.status, status); assert.equal(restored.sentStatus, status);
+      assert.equal(restored[field], null, `${status} at=${at} remains unknown after reopening`);
+      assert.equal(restored.at, 100);
+      assert.equal(reopened.sync.rows('received').length, 0); assert.equal(reopened.unread(), 0);
+    }
+  }
+});
+
+test('legacy receipt display times do not become delivery or read timestamps on upgrade', async () => {
+  for (const [status, field] of [['delivered', 'deliveredAt'], ['read', 'readAt']]) {
+    for (const durable of [false, true]) {
+      const [sent, receipt] = cachedSenderRows();
+      sent.status = sent.sentStatus = status;
+      // Old clients displayed the send time when a phase timestamp was unknown.
+      receipt.id = 'mate_receipt_server-1';
+      receipt.receiptStatus = status;
+      receipt.at = sent.at;
+      const { view, persistence, values } = await cachedNoticeFixture([sent, receipt], durable);
+      await view.sync.restore();
+      assert.equal(view.sync.rows('sent')[0][field], null);
+      await view.sync.refresh('sent');
+      assert.equal(view.sync.rows('received', true)[0].at, null);
+      const reopened = fixture({ persistence, values });
+      await reopened.sync.restore();
+      const restored = reopened.sync.rows('sent')[0];
+      assert.equal(restored.status, status);
+      assert.equal(restored[field], null);
+      // A real server timestamp is authoritative even within the same millisecond.
+      reopened.api.mateMessages = async () => ({ ok: true, items: [
+        message({ senderId: 'user-a', recipientId: 'user-b', status, [field]: sent.at }),
+      ] });
+      await reopened.sync.refresh('sent');
+      assert.equal(reopened.sync.rows('sent')[0][field], sent.at);
+    }
+  }
+});
+
+test('启动身份未就绪时也不能将他人的已读回执重建为发送人自己的已读证明', async () => {
+  const [sent, receipt] = cachedSenderRows();
+  receipt.ownerId = 'user-c';
+  const { view: f, values } = await cachedNoticeFixture([sent, receipt], false);
+  f.api.clientAuthSnapshot = () => ({ state: 'legacy', user: null });
+  await f.sync.restore();
+  assert.equal(f.sync.rows('sent')[0].status, 'accepted');
+  assert.equal(f.sync.rows('sent')[0].readAt, null);
+  await f.sync.refresh('sent');
+  assert.equal(f.sync.rows('sent')[0].status, 'accepted');
+  assert.equal(f.sync.rows('sent')[0].sentStatus, 'accepted');
+  assert.equal(f.sync.rows('sent')[0].readAt, null);
+  const reopened = fixture({ values });
+  reopened.api.clientAuthSnapshot = () => ({ state: 'legacy', user: null });
+  await reopened.sync.restore();
+  await reopened.sync.refresh('sent');
+  assert.equal(reopened.sync.rows('sent')[0].status, 'accepted');
+  assert.equal(reopened.sync.rows('sent')[0].sentStatus, 'accepted');
+  assert.equal(reopened.sync.rows('sent')[0].readAt, null);
+  assert.equal(reopened.sync.rows('received', true).some(row => row.ownerId === 'user-a' && row.receiptStatus === 'read'), false);
+  assert.equal(reopened.sync.rows('received').length, 0); assert.equal(reopened.unread(), 0);
+});
+
+for (const durable of [true, false]) {
+  const storage = durable ? '持久事务' : 'localStorage';
+  test(`${storage}缓存先清空再同步空发件列表，已读状态和时间重开后不丢失`, async () => {
+    const { view: f, persistence, values } = await cachedNoticeFixture(cachedSenderRows(), durable);
+    await f.clear();
+    assert.equal(f.calls.length, 0, 'clear reconciles cached status before any network request');
+    assert.equal(f.sync.rows('sent')[0].status, 'read');
+    assert.equal(f.sync.rows('sent')[0].sentStatus, 'read');
+    assert.equal(f.sync.rows('sent')[0].readAt, 300); assert.equal(f.sync.rows('sent')[0].at, 100);
+    assert.equal(f.sync.rows('received').length, 0); assert.equal(f.unread(), 0);
+    await f.sync.refresh('sent');
+    const reopened = fixture({ persistence, values });
+    await reopened.sync.restore();
+    assert.equal(reopened.sync.rows('sent').length, 1);
+    assert.equal(reopened.sync.rows('sent')[0].status, 'read');
+    assert.equal(reopened.sync.rows('sent')[0].sentStatus, 'read');
+    assert.equal(reopened.sync.rows('sent')[0].readAt, 300); assert.equal(reopened.sync.rows('sent')[0].at, 100);
+    assert.equal(reopened.sync.rows('received').length, 0); assert.equal(reopened.unread(), 0);
+  });
+
+  test(`${storage}清空写入失败保留原回执，重试后已读历史完整`, async () => {
+    const original = cachedSenderRows();
+    const { view: f, persistence, values } = await cachedNoticeFixture(original, durable);
+    await f.sync.restore();
+    const update = persistence?.update;
+    // A late cached receipt can arrive after this window's startup restore.
+    // Seed the unmerged pair again to exercise clear's own transaction.
+    if (persistence) await update('user-a:notices', () => ({ retire() {} }), state => {
+      state.rows = structuredClone(original);
+    });
+    else values.set('user-a:notices', JSON.stringify(original));
+    let fail = true;
+    if (persistence) persistence.update = (scope, legacy, change) => update(scope, legacy, state => {
+      const result = change(state);
+      if (fail) throw Error('fixture transaction aborted');
+      return result;
+    });
+    else f.failStorage(true);
+    await assert.rejects(async () => f.clear(), /保存|存储|persist|disk/);
+    if (persistence) {
+      const saved = await update('user-a:notices', () => ({ retire() {} }), state => structuredClone(state.rows));
+      assert.deepEqual(saved.result, original, 'an aborted transaction retains both original records');
+    } else assert.equal(values.get('user-a:notices'), JSON.stringify(original));
+    fail = false; f.failStorage(false);
+    await f.clear();
+    const savedRows = persistence
+      ? (await update('user-a:notices', () => ({ retire() {} }), state => structuredClone(state.rows))).result
+      : JSON.parse(values.get('user-a:notices'));
+    const savedSent = savedRows.find(row => row.folder === 'sent');
+    assert.equal(savedSent.status, 'read'); assert.equal(savedSent.sentStatus, 'read');
+    assert.equal(savedSent.readAt, 300); assert.equal(savedSent.at, 100);
+    const reopened = fixture({ persistence, values });
+    await reopened.sync.restore();
+    assert.equal(reopened.sync.rows('sent')[0].status, 'read');
+    assert.equal(reopened.sync.rows('sent')[0].sentStatus, 'read');
+    assert.equal(reopened.sync.rows('sent')[0].readAt, 300); assert.equal(reopened.sync.rows('sent')[0].at, 100);
+    assert.equal(reopened.sync.rows('received').length, 0); assert.equal(reopened.unread(), 0);
+  });
+
+  test(`${storage}仅有回执时先清空，后来恢复原发件仍保留已读且不重新提醒`, async () => {
+    const { view: f, persistence, values } = await cachedNoticeFixture([cachedSenderRows()[1]], durable);
+    await f.sync.restore();
+    await f.clear();
+    await f.sync.refresh('sent');
+    assert.equal(f.sync.rows('sent').length, 0);
+    assert.equal(f.sync.rows('received', true).length, 0, 'clear dismisses the reminder while retaining its status');
+    const reopened = fixture({ persistence, values, sent: [message({ senderId: 'user-a', recipientId: 'user-b' })] });
+    await reopened.sync.restore();
+    await reopened.sync.refresh('sent');
+    assert.equal(reopened.sync.rows('sent').length, 1);
+    assert.equal(reopened.sync.rows('sent')[0].status, 'read');
+    assert.equal(reopened.sync.rows('sent')[0].sentStatus, 'read');
+    assert.equal(reopened.sync.rows('sent')[0].readAt, 300); assert.equal(reopened.sync.rows('sent')[0].at, 100);
+    reopened.event({ type: 'mate_message_read', messageId: 'server-1', senderId: 'user-a', recipientId: 'user-b', status: 'read' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(reopened.sync.rows('received').length, 0); assert.equal(reopened.unread(), 0);
+    assert.deepEqual(reopened.alerts, []); assert.deepEqual(reopened.bubbles, []);
+  });
+}
+
+test('缓存状态归并按账号及服务端消息ID隔离，共用客户端ID不串用已读回执', async () => {
+  const [sent, receipt] = cachedSenderRows();
+  const delivered = { ...receipt, id: 'mate_receipt_server-1_delivered', receiptStatus: 'delivered', at: 200 };
+  const foreign = { ...receipt, id: 'mate_receipt_foreign', ownerId: 'user-c', at: 500 };
+  const other = { ...receipt, id: 'mate_receipt_server-2_read', serverMessageId: 'server-2', messageId: 'client-1', at: 700 };
+  const { view: f } = await cachedNoticeFixture([sent, delivered, foreign, other], false);
+  await f.sync.restore();
+  await f.clear();
+  const first = f.sync.rows('sent')[0];
+  assert.equal(first.status, 'delivered'); assert.equal(first.sentStatus, 'delivered');
+  assert.equal(first.deliveredAt, 200); assert.equal(first.readAt, null); assert.equal(first.at, 100);
+  f.api.mateMessages = async () => ({ ok: true, items: [
+    message({ senderId: 'user-a', recipientId: 'user-b', deliveredAt: 50 }),
+    message({ id: 'server-2', senderId: 'user-a', recipientId: 'user-b', status: 'read', readAt: 400 }),
+  ] });
+  await f.sync.refresh('sent');
+  const rows = f.sync.rows('sent');
+  assert.equal(rows.length, 2);
+  const retained = rows.find(row => row.serverMessageId === 'server-1');
+  assert.equal(retained.status, 'delivered'); assert.equal(retained.deliveredAt, 200);
+  const second = rows.find(row => row.serverMessageId === 'server-2');
+  assert.equal(second.status, 'read'); assert.equal(second.readAt, 700);
+  assert.equal(f.sync.rows('received').length, 0); assert.equal(f.unread(), 0);
 });
 
 for (const separator of ['_', '@']) {
@@ -601,8 +908,11 @@ for (const separator of ['_', '@']) {
         recipientId: 'user-b', status: 'accepted' });
       await new Promise(resolve => setImmediate(resolve));
       assert.deepEqual(f.alerts, []); assert.deepEqual(f.bubbles, []);
-      if (field === 'ids') assert.equal(f.sync.rows('received').length, 0);
-      if (field === 'readIds') assert.equal(f.unread(), 0);
+      if (field === 'ids') assert.equal(f.sync.rows('received', true).length, 0);
+      if (field === 'readIds') {
+        assert.equal(f.sync.rows('received', true)[0].read, true);
+        assert.equal(f.unread(), 0);
+      }
     });
   }
 }
@@ -614,6 +924,7 @@ test('clearing received notices survives refresh and reload without deleting sen
   await f.sync.refresh(); assert.equal(f.unread(), 0); assert.equal(f.sync.rows('sent').length, 1);
   const reloaded = fixture({ values: f.values, received: [message()], sent });
   await reloaded.sync.refresh(); assert.equal(reloaded.sync.rows('received').length, 0);
+  assert.equal(reloaded.sync.rows('received', true).length, 0);
 });
 
 test('failed read keeps the badge, successful read updates the received row after acknowledgement', async () => {
@@ -659,22 +970,26 @@ test('delivery/read events refresh durable state instead of marking sender notic
   sent[0].status = 'read'; sent[0].deliveredAt = 200; sent[0].readAt = 300;
   await f.sync.handle({ type: 'mate_message_read', messageId: 'server-1', clientMessageId: 'client-1',
     senderId: 'user-a', recipientId: 'user-b', status: 'read', deliveredAt: 200, readAt: 300 });
-  assert.equal(f.unread(), 1); assert.equal(f.sync.rows('sent')[0].sentStatus, 'read');
+  assert.equal(f.unread(), 0); assert.equal(f.sync.rows('sent')[0].sentStatus, 'read');
 });
 
 test('读过或清空的旧阶段回执不复活，新阶段只更新原消息的一行', async () => {
   const sent = [message({ senderId: 'user-a', recipientId: 'user-b' })], f = fixture({ sent });
   await f.sync.refresh('sent');
-  const id = f.sync.rows('received')[0].id;
+  const id = f.sync.rows('received', true)[0].id;
   f.sync.markLocalRead(id); await f.sync.refresh('sent'); assert.equal(f.unread(), 0);
+  assert.equal(f.sync.rows('received', true)[0].read, true);
   sent[0].status = 'delivered'; sent[0].deliveredAt = 200;
-  await f.sync.refresh('sent'); assert.equal(f.unread(), 1);
-  assert.equal(f.sync.rows('received')[0].id, id);
+  await f.sync.refresh('sent'); assert.equal(f.unread(), 0);
+  assert.equal(f.sync.rows('received', true)[0].id, id);
+  assert.equal(f.sync.rows('received', true)[0].read, false);
   f.clear(); await f.sync.refresh('sent'); assert.equal(f.unread(), 0);
+  assert.equal(f.sync.rows('received', true).length, 0);
   sent[0].status = 'read'; sent[0].readAt = 300;
-  await f.sync.refresh('sent'); assert.equal(f.unread(), 1);
-  assert.equal(f.sync.rows('received').length, 1);
-  assert.equal(f.sync.rows('received')[0].id, id);
+  await f.sync.refresh('sent'); assert.equal(f.unread(), 0);
+  assert.equal(f.sync.rows('received', true).length, 1);
+  assert.equal(f.sync.rows('received', true)[0].id, id);
+  assert.equal(f.sync.rows('received').length, 0);
 });
 
 test('旧版三阶段回执合并为最高阶段，保留最高阶段已读标记并简化交办正文', async () => {
@@ -685,12 +1000,12 @@ test('旧版三阶段回执合并为最高阶段，保留最高阶段已读标�
     receiptStatus, at: (index + 1) * 100, read: receiptStatus === 'read', text: '旧回执' }));
   const values = new Map([['user-a:notices', JSON.stringify(legacy)]]);
   const f = fixture({ values, sent: [item] }); await f.sync.refresh('sent');
-  const receipts = f.sync.rows('received');
+  const receipts = f.sync.rows('received', true);
   assert.equal(receipts.length, 1); assert.equal(receipts[0].receiptStatus, 'read'); assert.equal(f.unread(), 0);
   assert.match(receipts[0].text, /接收人.*已读/); assert.match(receipts[0].text, /音乐网站修复/);
   assert.doesNotMatch(receipts[0].text, /武娇娇|交给你/);
   item.status = 'accepted'; item.readAt = null; item.deliveredAt = null;
-  await f.sync.refresh('sent'); assert.equal(f.sync.rows('received')[0].receiptStatus, 'read');
+  await f.sync.refresh('sent'); assert.equal(f.sync.rows('received', true)[0].receiptStatus, 'read');
 });
 
 test('清空最新回执后即使缓存被回收，迟到旧阶段也不能复活', async () => {
@@ -699,7 +1014,7 @@ test('清空最新回执后即使缓存被回收，迟到旧阶段也不能复�
   f.values.set('user-a:notices', '[]');
   sent[0].status = 'accepted'; sent[0].deliveredAt = null; sent[0].readAt = null;
   const reloaded = fixture({ values: f.values, sent }); await reloaded.sync.refresh('sent');
-  assert.equal(reloaded.sync.rows('received').length, 0);
+  assert.equal(reloaded.sync.rows('received', true).length, 0);
 });
 
 test('a receipt arriving during an older list request schedules a fresh reconciliation', async () => {
@@ -717,12 +1032,14 @@ test('a receipt arriving during an older list request schedules a fresh reconcil
 test('a consumed receipt stays read after its local history row is evicted and replayed', async () => {
   const sent = [message({ senderId: 'user-a', recipientId: 'user-b' })], f = fixture({ sent });
   await f.sync.refresh('sent');
-  f.ctx.receiptId = f.sync.rows('received')[0].id;
+  f.ctx.receiptId = f.sync.rows('received', true)[0].id;
   vm.runInContext('markNoticeRead(receiptId)', f.ctx);
   const stored = JSON.parse(f.values.get('user-a:notices')).filter(row => row.kind !== 'mate_receipt');
   f.values.set('user-a:notices', JSON.stringify(stored));
   const reloaded = fixture({ values: f.values, sent }); await reloaded.sync.refresh('sent');
-  assert.equal(reloaded.unread(), 0); assert.equal(reloaded.sync.rows('received').length, 1);
+  assert.equal(reloaded.unread(), 0); assert.equal(reloaded.sync.rows('received', true).length, 1);
+  assert.equal(reloaded.sync.rows('received', true)[0].read, true);
+  assert.equal(reloaded.sync.rows('received').length, 0);
 });
 
 test('ordinary websocket notices persist without a pet bubble being mounted', () => {
@@ -766,7 +1083,7 @@ test('legacy clear timestamps are ignored while existing dismissed and read IDs 
   await f.sync.refresh();
   assert.equal(f.unread(), 1);
   assert.equal(f.sync.rows('received').find(row => row.kind !== 'mate_receipt').serverMessageId, 'server-new');
-  assert.equal(f.sync.rows('received').find(row => row.kind === 'mate_receipt').read, true);
+  assert.equal(f.sync.rows('received', true).find(row => row.kind === 'mate_receipt').read, true);
   f.clear();
   assert.equal(Object.hasOwn(JSON.parse(values.get('user-a:notices:sync')), 'clearedAt'), false);
 });
@@ -900,11 +1217,18 @@ test('发送人的回执只在新阶段提醒一次，旧阶段和接收端同�
   const event = { type: 'mate_message_delivered', messageId: 'server-1', senderId: 'user-a', recipientId: 'user-b', status: 'delivered' };
   for (let i = 0; i < 2; i++) { f.event(event); await new Promise(resolve => setImmediate(resolve)); }
   assert.equal(f.alerts.length, 1);
-  f.sync.markLocalRead(f.sync.rows('received')[0].id);
+  assert.equal(f.bubbles.length, 0, 'sender receipts retain their existing sound-only presentation');
+  assert.equal(f.sync.rows('received').length, 0);
+  assert.equal(f.unread(), 0, 'a receipt can notify without becoming an inbox item');
+  f.sync.markLocalRead(f.sync.rows('received', true)[0].id);
   f.event(event); await new Promise(resolve => setImmediate(resolve)); assert.equal(f.alerts.length, 1);
   sent[0].status = 'read'; sent[0].readAt = 300;
   f.event({ ...event, type: 'mate_message_read', status: 'read' }); await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.alerts.length, 2);
+  assert.equal(f.bubbles.length, 0);
+  assert.equal(f.sync.rows('sent').length, 1);
+  assert.equal(f.sync.rows('sent')[0].sentStatus, 'read');
+  assert.equal(f.unread(), 0);
   f.clear(); f.event({ ...event, type: 'mate_message_read', status: 'read' }); await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.alerts.length, 2);
   f.event({ ...event, senderId: 'user-b', recipientId: 'user-a' }); await new Promise(resolve => setImmediate(resolve));

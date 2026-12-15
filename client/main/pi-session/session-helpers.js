@@ -2,6 +2,8 @@
 const path = require('path');
 const attachmentContract = require('./attachment-contract');
 const inputContext = require('./input-context.cjs');
+const clientRoot = path.dirname(path.dirname(__dirname));
+const localEntry = path.join(clientRoot, 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'index.js');
 
 function entryCandidates(app) {
   const out = [];
@@ -9,14 +11,18 @@ function entryCandidates(app) {
     out.push(path.join(require('../agent-runtime/process-context').current()?.resourcesPath || process.resourcesPath, 'pi', 'node_modules', '@earendil-works',
       'pi-coding-agent', 'dist', 'index.js'));
   }
-  const clientRoot = path.dirname(path.dirname(__dirname));
-  out.push(path.join(clientRoot, 'node_modules', '@earendil-works',
-    'pi-coding-agent', 'dist', 'index.js'));
+  out.push(localEntry);
   if (process.env.APPDATA) {
     out.push(path.join(process.env.APPDATA, 'npm', 'node_modules',
       '@earendil-works', 'pi-coding-agent', 'dist', 'index.js'));
   }
   return out;
+}
+
+function openArchive(sdk, file) {
+  // Since Pi 1.8, omitting sessionDir redirects new branches to the cwd-based
+  // default instead of keeping them alongside the account's existing archive.
+  return sdk.SessionManager.open(file, path.dirname(file));
 }
 
 function explain(error) {
@@ -147,4 +153,4 @@ function title(session) {
   return text ? text.slice(0, 40) : '\u672a\u547d\u540d\u5bf9\u8bdd';
 }
 
-module.exports = { entryCandidates, explain, lastAssistantText, title, visibleTitleText, repairPersistedTitle };
+module.exports = { clientRoot, localEntry, entryCandidates, openArchive, explain, lastAssistantText, title, visibleTitleText, repairPersistedTitle };

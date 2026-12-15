@@ -103,6 +103,15 @@ class PythonAgentPackagesTests(unittest.TestCase):
                 private = item["bin"]
                 self.assertEqual(item["version"], "1.2.3")
                 self.assertTrue(item["canUninstall"])
+                python = AGENTS["hermes"]["install"]["pythonVersion"]
+                self.assertEqual(item["dependencyEnvironment"]["installedVersion"], python)
+                with patch.dict(AGENTS["hermes"]["install"], pythonVersion="3.12.16"):
+                    upgrade = agent_setup.detect("hermes", probes={})["dependencyEnvironment"]
+                    self.assertEqual(upgrade["installedVersion"], python)
+                    self.assertEqual(upgrade["version"], "3.12.16")
+                with patch.dict(os.environ, SODUWORK_AGENT_HERMES_BIN=str(external)):
+                    selected = agent_setup.detect("hermes", probes={})
+                    self.assertNotIn("installedVersion", selected["dependencyEnvironment"])
                 method, prefix, venv, inherited_path, inherited_home = json.loads(trace.read_text().splitlines()[0])
                 self.assertEqual(method, "initialize")
                 self.assertEqual(prefix, venv)

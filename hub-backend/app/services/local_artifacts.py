@@ -7,12 +7,10 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import uuid
 import zipfile
-
-
-
-
+from urllib.parse import unquote
 
 _SKIP_DIRS = {
     ".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", "target",
@@ -105,6 +103,59 @@ def _safe_work_file(run: dict, rel: str) -> str:
     except ValueError:
         inside = False
     return path if inside and os.path.isfile(path) else ""
+
+
+def report_entries(run: dict, entries: list[tuple[str, float]],
+                   declared: list[tuple[str, float]]) -> list[tuple[str, float]]:
+    """Use the same file set for loose attachments and their transport ZIP."""
+    if not declared or not run.get("expectedOutputPaths") or run.get("artifactMode") in {"git", "mixed"}:
+        return entries
+    names = {rel.replace("\\", "/") for rel, _ in declared}
+    sites = [name for name in names if name.lower().endswith((".htm", ".html"))]
+    if len(sites) != 1:
+        return entries
+    # Workflow declarations are additive. Narrow only known research notes
+    # beside a declared report, never an unrelated document or a package.
+    if not re.search(r"report|research|assessment|analysis|报告|评测|调研|研究|精选", sites[0] + " " + str(run.get("title", "")), re.I):
+        return entries
+    note = re.compile(r"^(?:skill|upstream|评测总览|对比报告[-_].+|调研笔记|研究笔记|research[-_ ]notes|comparison[-_].+)\.(?:md|markdown)$", re.I)
+    sample = re.compile(r"(?:^|/)(?:examples?|samples?|demos?|references|示例|样例)/.*\.html?$", re.I)
+    has_references = any(os.path.basename(rel).lower() in {"skill.md", "upstream.md"} for rel, _ in entries)
+    pending = []
+    candidates: dict[str, list[str]] = {}
+    for rel, _ in entries:
+        normalized = rel.replace("\\", "/")
+        basename = normalized.rsplit("/", 1)[-1]
+        if rel.lower().endswith((".soduwork-plugin", ".skill", "soduwork-plugin-draft.json")):
+            return entries
+        if normalized not in names and (note.fullmatch(basename) or (has_references and sample.search(normalized))):
+            candidates.setdefault(basename.casefold(), []).append(rel)
+        elif rel.lower().endswith((".html", ".htm", ".js", ".mjs", ".css", ".svg", ".json", ".md", ".markdown")):
+            pending.append(rel)
+    if not candidates or len(candidates) > _ART_CAP:
+        return entries
+    # Follow references transitively. Retain ambiguous basenames and fail
+    # open if the workspace cannot be inspected within the read budget.
+    budget = 4 * 1024 * 1024
+    while pending and candidates:
+        path = _safe_work_file(run, pending.pop())
+        if not path:
+            return entries
+        try:
+            with open(path, "rb") as source:
+                data = source.read(budget + 1)
+            budget -= len(data)
+            if budget < 0 or b"\x00" in data:
+                return entries
+            text = unquote(data.decode("utf-8")).casefold()
+            if ".md" in text or ".markdown" in text or ".htm" in text:
+                for name in list(candidates):
+                    if name in text:
+                        pending.extend(candidates.pop(name))
+        except (OSError, UnicodeError):
+            return entries
+    excluded = {rel for paths in candidates.values() for rel in paths}
+    return [entry for entry in entries if entry[0] not in excluded]
 
 
 def _bundle_artifact(run: dict, entries: list[tuple[str, float]], *,

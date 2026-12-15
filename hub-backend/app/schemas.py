@@ -238,9 +238,13 @@ class BatchUpdate(BaseModel):
     patch: TaskUpdate
 
 
+InventoryKey = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+
+
 class ClientRegister(BaseModel):
     model_config = ConfigDict(extra="ignore")
     device: str
+    inventoryKey: InventoryKey | None = None
     name: Optional[str] = None
     platform: Optional[str] = None
     version: Optional[str] = None
@@ -535,13 +539,7 @@ def attachment_to_api(a) -> dict[str, Any]:
     evidence_meta = getattr(a, "evidence_meta", None) or {}
     if "outputContent" in evidence_meta:
         evidence_meta = {key: value for key, value in evidence_meta.items() if key != "outputContent"}
-    explicit_category = str(evidence_meta.get("category") or "").strip().lower()
-    if delivery_manifest.is_capture_path(a.filename):
-        category = "evidence"
-    elif explicit_category in {"primary", "supporting", "evidence", "internal"}:
-        category = explicit_category
-    else:
-        category = delivery_manifest.classify_name(a.filename, role=role, meta=evidence_meta)
+    category = delivery_manifest.classify_name(a.filename, role=role, meta=evidence_meta)
     return {
         "id": a.id,
         "taskId": a.task_id,

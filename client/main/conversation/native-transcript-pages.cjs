@@ -18,7 +18,7 @@ function create() {
     const offset = options.offset || 0, limit = options.limit || 50;
     let index = 0, start = 0;
     for (const [position, byte] of cached.points) if (position <= offset && position >= index) { index = position; start = byte; }
-    let remainder = Buffer.alloc(0), byte = start, bytes = 0, more = false;
+    let fragments = [], fragmentBytes = 0, byte = start, bytes = 0, more = false;
     const items = [], input = fs.createReadStream(file, { start, highWaterMark: 64 * 1024 });
     function line(raw, nextByte) {
       let event;
@@ -53,17 +53,29 @@ function create() {
     }
     try {
       outer: for await (const chunk of input) {
-        guard(); remainder = Buffer.concat([remainder, chunk]);
+        guard();
         let consumed = 0, end;
-        while ((end = remainder.indexOf(10, consumed)) >= 0) {
+        while ((end = chunk.indexOf(10, consumed)) >= 0) {
           const nextByte = byte + end + 1;
-          if (!line(remainder.subarray(consumed, end), nextByte)) break outer;
+          let raw = chunk.subarray(consumed, end);
+          if (fragments.length) {
+            fragments.push(raw);
+            raw = Buffer.concat(fragments, fragmentBytes + raw.length);
+            fragments = []; fragmentBytes = 0;
+          }
+          if (!line(raw, nextByte)) break outer;
           consumed = end + 1;
         }
-        byte += consumed; remainder = remainder.subarray(consumed);
-        if (remainder.length > 8 * 1024 * 1024) throw Error('会话存档单行过大，请在原执行底座查看');
+        byte += chunk.length;
+        if (consumed < chunk.length) {
+          // Image-bearing JSONL records can span many read chunks. Retain each
+          // fragment once, then join only when the complete line is available.
+          const tail = chunk.subarray(consumed);
+          fragments.push(tail); fragmentBytes += tail.length;
+        }
+        if (fragmentBytes > 8 * 1024 * 1024) throw Error('会话存档单行过大，请在原执行底座查看');
       }
-      if (!more && remainder.length) line(remainder, stat.size);
+      if (!more && fragmentBytes) line(Buffer.concat(fragments, fragmentBytes), stat.size);
     } finally { input.destroy(); }
     guard();
     const current = await fs.promises.stat(file);

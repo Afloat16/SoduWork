@@ -108,7 +108,7 @@ test('public compatibility gates have no missing relative module dependencies', 
   const pending = ['installer-runtime-resources', 'installer-all-notices', 'packaged-runner',
     'installer-candidate-payload', 'installer-update', 'installer-notice-compatibility',
     'installer-bootstrap-compatibility', 'installer-static-text-compatibility',
-    'installer-payload-rejection'].map(name => path.join(root, 'e2e', name + '.cjs'));
+    'installer-payload-rejection', 'installer-uninstall'].map(name => path.join(root, 'e2e', name + '.cjs'));
   const visited = new Set();
   while (pending.length) {
     const file = pending.pop();

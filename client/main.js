@@ -228,8 +228,8 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.commandLine.appendSwitch('disable-lcd-text');
 
 let tray = null;
-/* Current-user startup registration: enable once, then respect the tray setting.
-   Development launches need the application directory as Electron's argument. */
+/* Only packaged clients enable login startup on first launch. A manual tray
+   opt-in from source needs the application directory as Electron's argument. */
 const AUTOSTART_ARGS = app.isPackaged ? [] : [path.resolve(__dirname)];
 function isAutostartOn() {
   try { return !!app.getLoginItemSettings({ path: _installLayout.launchPath(), args: AUTOSTART_ARGS }).openAtLogin; }
@@ -240,6 +240,7 @@ function setAutostart(on) {
   catch (e) { console.error('[autostart] set failed:', e); }
 }
 function ensureAutostartDefault() {
+  if (!app.isPackaged) return;
   try {
     const marker = path.join(app.getPath('userData'), 'autostart-initialized');
     if (!fs.existsSync(marker)) { setAutostart(true); fs.writeFileSync(marker, '1'); }
@@ -731,7 +732,7 @@ if (!gotTheLock) {
     })();
     _workspaceTitlebar.installMenu();
     _desktopOverlay.start();
-    ensureAutostartDefault();   // Enable login startup by default on first launch; the tray menu can disable it.
+    ensureAutostartDefault();
     _desktopOverlay.createWindow();
     /* Open the main workspace on startup. The overlay starts separately and follows saved pet and dock preferences. */
     desktopStarted = true;

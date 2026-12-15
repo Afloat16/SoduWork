@@ -322,163 +322,67 @@ test('acceptance handoff state belongs to its renderer and resets with that conv
   assert.equal(first.pendingApprovals(entry).length, 1);
 });
 
-function durableHandoffFixture() {
-  const f = selfReviewFixture(), disk = new Map(), identity = { scope: 'owner', me: 'self' };
-  lockEssay(f.entry, f.entry.trace.approvals[0], 'v1', 'native-turn');
-  f.ctx._ref = 'conversation:native-chat';
-  f.ctx._snap = { messages: nativeTurnMessages() };
-  f.ctx._collabTasks = new Map([['task', f.entry]]);
-  f.window.localStorage = { getItem: key => disk.get(key), setItem: (key, value) => disk.set(key, value) };
-  f.window.SoduWorkAPI = { taskStorageKey: () => identity.scope,
-    clientAuthSnapshot: () => ({ user: { id: identity.me } }) };
-  let options;
-  f.window.TaskTraceApproval.bind = (_root, state) => { options = state.opts; };
+test('an opened automatic review retires only its original version across a renderer reset and keeps retry available', () => {
+  const f = fixture(), records = new Map(), listeners = new Map();
+  let callbacks;
+  let owner = 'owner-one';
+  f.window.localStorage = {getItem:key=>records.get(key), setItem:(key,value)=>records.set(key,value)};
+  f.window.SoduWorkAPI = {taskStorageKey:()=>owner};
+  f.window.CustomEvent = class {constructor(type, options) {this.type=type;this.detail=options.detail;}};
+  f.window.addEventListener = (type, listener) => listeners.set(type, listener);
+  f.window.dispatchEvent = event => listeners.get(event.type)?.(event);
+  f.window.TaskTraceApproval = {html:()=>'<section data-original-review-form></section>',bind:(_root,state)=>{callbacks=state.opts;}};
+  f.ctx._sessionId = 'original'; f.ctx._snap = {status:'idle',messages:[{role:'user',sentAt:10}]};
+  f.ctx._collabEntryStatus = () => 'completed';
+  const approval = {id:'review',action:'review',status:'pending',createdAt:20,artifactVersionId:'frozen'};
+  const task = {id:'task',title:'Review delivery',status:'done',canReview:true};
+  const entry = {taskId:task.id,task,trace:{approvals:[approval]}};
+  const helper = f.create(), html = () => helper.timeline([entry],f.ctx._snap.messages).map(row=>row.html).join('');
+  assert.match(html(),/data-original-review-form/);
+  assert.equal(f.window.ChatAcceptanceResults.rememberHandoff({sessionId:'original',taskId:'task',approvalId:'review',
+    artifactVersionId:'frozen',mode:'auto'}), true);
+  assert.equal(f.invalidations(),1);
+  assert.doesNotMatch(html(),/data-original-review-form/);
+  assert.match(html(),/data-acceptance-reopen/);
+  helper.bindApproval({},task.id,entry);
+  callbacks.onAcceptanceOpened('review','auto');
+  callbacks.onAcceptanceClosed({getAttribute:()=> 'review'},{decision:'auto'});
+  f.ctx._sessionOptions = {acceptanceExecutionSession:true,approvalId:'review'};
+  approval.artifactVersionId = 'new-version';
+  assert.match(html(),/data-original-review-form/,'an in-memory opened receipt cannot hide a later frozen version');
+  assert.doesNotMatch(html(),/data-acceptance-reopen/);
+  approval.artifactVersionId = 'frozen';
+  helper.reset(); f.ctx._sessionOptions = {}; f.ctx._snap.status = 'failed';
+  assert.doesNotMatch(html(),/data-original-review-form|已确认验收|验收通过/);
+  assert.match(html(),/本轮验收未完成/); assert.match(html(),/data-acceptance-reopen/);
+  assert.equal(task.status,'done'); assert.equal(task.reviewedAt,undefined); assert.equal(approval.status,'pending');
+  approval.artifactVersionId = 'new-version';
+  assert.match(html(),/data-original-review-form/); assert.doesNotMatch(html(),/data-acceptance-reopen/);
+  approval.artifactVersionId = 'frozen'; approval.id = 'new-review';
+  assert.match(html(),/data-original-review-form/);
+  approval.id = 'review'; owner = 'owner-two';
+  assert.match(html(),/data-original-review-form/);
+  owner = 'owner-one'; f.ctx._sessionId = 'another-chat';
+  assert.match(html(),/data-original-review-form/);
+  f.ctx._sessionId = 'original'; task.reviewedAt = 30; approval.status = 'approved';
+  assert.doesNotMatch(html(),/data-original-review-form|data-acceptance-reopen/);
+});
+
+test('a saved review handoff cannot disable the later manual-analysis decision controls', () => {
+  const f = fixture(), records = new Map();
+  f.window.localStorage = {getItem:key=>records.get(key),setItem:(key,value)=>records.set(key,value)};
+  f.window.SoduWorkAPI = {taskStorageKey:()=>'owner'}; f.ctx._sessionId = 'original';
+  f.window.ChatAcceptanceResults.rememberHandoff({sessionId:'original',taskId:'task',approvalId:'review',artifactVersionId:'v1',mode:'auto'});
+  f.ctx._sessionOptions = {taskRef:'task'};
+  f.ctx._snap = {messages:[{role:'user',sentAt:10},{role:'assistant',sentAt:30}]};
+  const entry = {taskId:'task',task:{id:'task',status:'done',canReview:true},trace:{approvals:[{
+    id:'review',action:'review',status:'pending',createdAt:20,artifactVersionId:'v1'}]}};
+  f.ctx._collabTasks = new Map([['task',entry]]);
   const helper = f.create();
-  helper.timeline([f.entry], f.ctx._snap.messages);
-  helper.bindApproval({}, 'task', f.entry);
-  return { ...f, disk, identity, helper, get options() { return options; } };
-}
-
-for (const mode of ['manual', 'auto']) for (const navigated of [false, true]) {
-  test(`${mode} handoff survives reopening the source, including navigation reset (${navigated})`, () => {
-    const f = durableHandoffFixture();
-    if (navigated) {
-      f.helper.reset();
-      f.ctx._sessionId = 'destination';
-      f.ctx._ref = 'conversation:destination';
-    }
-    f.options.onAcceptanceOpened('review', mode, { acceptanceInstruction: 'Check revised totals', acceptanceAttachmentIds: ['reference'] });
-    if (navigated) {
-      assert.equal(f.helper.pendingApprovals(f.entry).length, 1, 'a late receipt must not change the destination');
-      assert.equal(f.helper.resultsHtml(f.entry), '');
-      f.ctx._sessionId = 'native-chat';
-      f.ctx._ref = 'conversation:native-chat';
-    }
-    f.helper.reset();
-    const reopened = f.create();
-    assert.equal(reopened.pendingApprovals(f.entry).length, 0);
-    assert.match(reopened.resultsHtml(f.entry), /data-acceptance-handoff-retry="review"/);
-    assert.match(reopened.resultsHtml(f.entry), mode === 'auto' ? /已打开自动验收会话/ : /已转入会话分析/);
-    assert.doesNotMatch(reopened.resultsHtml(f.entry), /data-tfd-approval-action|<textarea/);
-    const offline = reopened.timeline([{ ...f.entry, trace: undefined }], f.ctx._snap.messages)[0];
-    assert.equal(offline.index, 2, 'the operation stays at the original delivery');
-    assert.match(offline.html, /data-acceptance-operation="review"/);
-    assert.doesNotMatch(offline.html, /<button|正在核对审批权限/);
-    assert.equal(f.entry.trace.approvals[0].status, 'pending', 'a local handoff must not claim a Hub decision');
-  });
-}
-
-test('handoff receipts do not hide a new approval or a replacement artifact', () => {
-  const f = durableHandoffFixture(), first = f.entry.trace.approvals[0];
-  f.options.onAcceptanceOpened('review', 'auto');
-  for (const reset of [false, true]) {
-    if (reset) f.helper.reset();
-    f.entry.trace.approvals = [{ ...first, id: 'next-review' }, { ...first, artifactVersionId: 'v2' }];
-    assert.deepEqual(Array.from(f.helper.pendingApprovals(f.entry), row => row.id), ['next-review', 'review']);
-    assert.equal(f.helper.resultsHtml(f.entry), '');
-  }
-  f.entry.trace.approvals = [{ ...first, status: 'approved' }];
-  assert.equal(f.helper.pendingApprovals(f.entry).length, 0);
-  assert.match(f.helper.resultsHtml(f.entry), /已确认验收/);
-  assert.doesNotMatch(f.helper.resultsHtml(f.entry), /<button|<textarea/);
-});
-
-test('handoff receipts stay within their account, service and source conversation', () => {
-  const f = durableHandoffFixture();
-  f.options.onAcceptanceOpened('review', 'manual');
-  for (const [field, value] of [['scope', 'another-service'], ['me', 'another-reviewer'], ['session', 'another-chat']]) {
-    const previous = field === 'session' ? f.ctx._sessionId : f.identity[field];
-    if (field === 'session') f.ctx._sessionId = value;
-    else f.identity[field] = value;
-    f.helper.reset();
-    assert.equal(f.helper.pendingApprovals(f.entry).length, 1, field);
-    assert.equal(f.helper.resultsHtml(f.entry), '', field);
-    if (field === 'session') f.ctx._sessionId = previous;
-    else f.identity[field] = previous;
-  }
-  f.helper.reset();
-  assert.equal(f.helper.pendingApprovals(f.entry).length, 0);
-});
-
-for (const decision of ['approve', 'reject']) test(`a persisted ${decision} receipt stays final after reopening with a stale pending trace`, () => {
-  const f = durableHandoffFixture();
-  f.options.onAcceptanceOpened('review', 'auto');
-  f.options.onAcceptanceClosed({ getAttribute: () => 'review' }, {
-    decision, status: decision === 'approve' ? 'approved' : 'rejected', note: 'Recorded by Hub',
-  });
-  f.helper.reset();
-  assert.equal(f.helper.pendingApprovals(f.entry).length, 0);
-  const html = f.helper.resultsHtml(f.entry);
-  assert.match(html, decision === 'approve' ? /已确认验收/ : /已退回修改/);
-  assert.match(html, /Recorded by Hub/);
-  assert.doesNotMatch(html, /<button|<textarea|继续验收/);
-  f.ctx._sessionOptions = { taskRef: 'task' };
-  assert.doesNotMatch(f.helper.html('【验收分析结果】\nChecked', '1:0'), /data-acceptance-result-action/);
-  assert.equal(f.entry.trace.approvals[0].status, 'pending', 'the local receipt never rewrites the delayed Hub trace');
-});
-
-test('a successful navigation reported after an account change cannot save a handoff', () => {
-  const f = durableHandoffFixture(), before = Array.from(f.disk);
-  f.identity.me = 'other';
-  f.options.onAcceptanceOpened('review', 'auto');
-  assert.deepEqual(Array.from(f.disk), before);
-  assert.equal(f.helper.pendingApprovals(f.entry).length, 1);
-  assert.equal(f.helper.resultsHtml(f.entry), '');
-});
-
-test('a failed handoff retry remains retryable and preserves the original review choices', async () => {
-  const f = durableHandoffFixture(), calls = [];
-  f.options.onAcceptanceOpened('review', 'auto', { acceptanceInstruction: 'Verify totals', acceptanceAttachmentIds: ['reference'] });
-  f.options.onAcceptanceClosed({ getAttribute: () => 'review' }, { decision: 'auto' });
-  let listener, rejectOpen, failure;
-  const card = { querySelector: selector => selector === '[data-acceptance-result-error]' ? failure : null,
-    append(node) { failure = node; } };
-  f.window.document.createElement = () => ({ dataset: {}, setAttribute() {}, remove() { failure = undefined; } });
-  const attributes = { 'data-acceptance-handoff-task': 'task', 'data-acceptance-handoff-retry': 'review' };
-  const button = { disabled: false, dataset: { acceptanceHandoffRetry: 'review' },
-    getAttribute: name => attributes[name], closest: () => card };
-  f.window.TaskTraceApproval.openAcceptance = (...args) => { calls.push(args); return new Promise((_resolve, reject) => { rejectOpen = reject; }); };
-  f.helper.bind({ dataset: {}, addEventListener: (type, fn) => { if (type === 'click') listener = fn; } });
-  const click = () => listener({ preventDefault() {}, target: {
-    closest: selector => selector === '[data-acceptance-handoff-retry]' ? button : null,
-  } });
-  click(); click();
-  assert.equal(calls.length, 1, 'only an explicit, non-overlapping retry opens the normal acceptance entry');
-  assert.equal(button.disabled, true);
-  assert.equal(calls[0][0].id, 'task');
-  assert.equal(calls[0][1].approvalId, 'review');
-  assert.equal(calls[0][1].acceptanceMode, 'auto');
-  assert.equal(calls[0][1].expectedArtifactVersionId, 'v1');
-  assert.equal(calls[0][1].acceptanceInstruction, 'Verify totals');
-  assert.deepEqual(Array.from(calls[0][1].acceptanceAttachmentIds), ['reference']);
-  rejectOpen(Error('Temporarily offline'));
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(button.disabled, false);
-  assert.equal(failure.textContent, 'Temporarily offline');
-  f.helper.reset();
-  f.window.TaskTraceApproval.openAcceptance = async (...args) => { calls.push(args); return true; };
-  click();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(calls.length, 2);
-  assert.equal(calls[1][1].acceptanceInstruction, 'Verify totals');
-  assert.deepEqual(Array.from(calls[1][1].acceptanceAttachmentIds), ['reference']);
-  assert.equal(failure, undefined);
-  f.entry.trace.approvals[0].status = 'approved';
-  click();
-  assert.equal(calls.length, 2, 'an old retry button cannot reopen an approval that has completed');
-});
-
-test('unavailable or malformed handoff storage cannot prevent ordinary pending reviews', () => {
-  const f = durableHandoffFixture();
-  for (const value of ['{"rows":[],"handoffs":{}}', '{invalid']) {
-    for (const key of f.disk.keys()) f.disk.set(key, value);
-    f.helper.reset();
-    assert.equal(f.helper.pendingApprovals(f.entry).length, 1);
-  }
-  f.window.localStorage.setItem = () => { throw Error('Storage unavailable'); };
-  f.helper.bindApproval({}, 'task', f.entry);
-  f.options.onAcceptanceOpened('review', 'auto');
-  assert.equal(f.helper.pendingApprovals(f.entry).length, 0, 'the current view still retains a successful handoff');
+  assert.equal(helper.pendingApprovals(entry).length,0);
+  const html = helper.html('【验收分析结果】\nChecked the pinned delivery.','1:0');
+  assert.match(html,/data-acceptance-result-action="approve"/);
+  assert.match(html,/data-acceptance-result-action="reject"/);
 });
 
 test('resolved and historical analysis cards stay expanded and cannot acquire a new review round', () => {
@@ -1042,6 +946,108 @@ test('an earlier rejection cannot suppress a new unanalysed review when a passiv
   assert.match(cards[1].key, /new-review/);
 });
 
+function savedAutoReview() {
+  const f = selfReviewFixture(), disk = new Map(), messages = nativeTurnMessages();
+  f.window.localStorage = { getItem: key => disk.get(key), setItem: (key, value) => disk.set(key, value) };
+  const task = { ...f.entry.task, id: 'task', canReview: true };
+  const review = { ...f.entry.trace.approvals[0], artifactVersionId: 'frozen' };
+  f.window.SoduWorkAPI = { taskStorageKey: () => 'owner', taskTrace: async () => ({ task, approvals: [review] }) };
+  f.ctx._snap = { messages, status: 'failed' };
+  f.window.ChatAcceptanceResults.rememberHandoff({ sessionId: f.ctx._sessionId, taskId: task.id,
+    approvalId: review.id, artifactVersionId: review.artifactVersionId, mode: 'auto' });
+  // A rendered handoff is stored as a result, without the old pending flag.
+  f.create().timeline([{ ...f.entry, task, trace: { approvals: [review] } }], messages);
+  const entry = { taskId: task.id, passive: true };
+  f.ctx._collabTasks = new Map([[task.id, entry]]);
+  const helper = f.create();
+  const render = () => helper.timeline([entry], messages).map(card => card.html).join('');
+  return { ...f, entry, task, review, render, helper };
+}
+
+test('history and requirement previews restore a pending auto draft only after a fresh trace', async () => {
+  for (const preview of [false, true]) {
+    const f = savedAutoReview();
+    if (preview) {
+      f.entry.passive = false;
+      f.ctx._snap.localReplica = true;
+      f.ctx._snap.execution = { requirementPreview: true };
+    }
+    assert.match(f.render(), /正在核对审批权限与证据/);
+    assert.doesNotMatch(f.render(), /data-acceptance-reopen|Pending/);
+    await new Promise(resolve => setImmediate(resolve));
+    const html = f.render();
+    assert.match(html, /data-acceptance-reopen="task"/);
+    assert.match(html, /data-acceptance-reopen-mode="auto"/);
+    assert.doesNotMatch(html, /Pending|data-acceptance-result-action/);
+  }
+});
+
+test('a personal decision replaces a saved draft and remains read-only when reopened offline', async () => {
+  const f = savedAutoReview();
+  f.review.status = 'approved';
+  f.review.myDecision = { decision: 'approve', note: 'Evidence verified' };
+  f.task.reviewedAt = 30;
+  f.render();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(f.render(), /Evidence verified/);
+  f.helper.reset();
+  f.window.SoduWorkAPI.taskTrace = async () => { throw Error('offline'); };
+  f.render();
+  await new Promise(resolve => setImmediate(resolve));
+  const html = f.render();
+  assert.match(html, /Evidence verified/);
+  assert.doesNotMatch(html, /data-acceptance-reopen|data-review-retry|Pending/);
+});
+
+test('a saved draft stays hidden on historical pages and local replicas without a requirement preview', async () => {
+  const f = savedAutoReview();
+  let reads = 0;
+  f.window.SoduWorkAPI.taskTrace = async () => { reads++; };
+  assert.equal(f.helper.timeline([f.entry], f.ctx._snap.messages, 0, f.ctx._snap, true).length, 0);
+  f.ctx._snap.localReplica = true;
+  assert.equal(f.render(), '');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 0);
+});
+
+test('completed, denied and replaced reviews cannot revive a cached draft on the next open', async () => {
+  for (const change of ['reviewedAt', 'reviewed_at', 'denied', 'forbidden', 'version', 'other-chat']) {
+    const f = savedAutoReview();
+    if (change.startsWith('reviewed')) f.task[change] = 30;
+    if (change === 'denied') f.task.canReview = false;
+    if (change === 'forbidden') f.window.SoduWorkAPI.taskTrace = async () => { throw Object.assign(Error('Denied'), { status: 403 }); };
+    if (change === 'version') f.review.artifactVersionId = 'new';
+    if (change === 'other-chat') f.review.confirmation = { lockedArtifact: { sourceRef: 'conversation:other' } };
+    f.render();
+    await new Promise(resolve => setImmediate(resolve));
+    const html = f.render();
+    assert.doesNotMatch(html, /data-acceptance-reopen|已打开自动验收会话|待验收/, change);
+    if (change === 'version') assert.match(html, /Pending/);
+    else assert.equal(html, '', change);
+    f.helper.reset();
+    delete f.entry.trace;
+    f.window.SoduWorkAPI.taskTrace = async () => { throw Error('offline'); };
+    assert.doesNotMatch(f.render(), /已打开自动验收会话/, change);
+    await new Promise(resolve => setImmediate(resolve));
+    if (change !== 'version') assert.equal(f.render(), '', change);
+  }
+});
+
+test('a saved auto draft can reload after a temporary trace error without restoring the original form', async () => {
+  const f = savedAutoReview(), events = {};
+  const load = f.window.SoduWorkAPI.taskTrace;
+  f.window.SoduWorkAPI.taskTrace = async () => { throw Error('offline'); };
+  f.render();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(f.render(), /data-review-retry="task"/);
+  f.helper.bind({ dataset: {}, addEventListener: (name, fn) => { events[name] = fn; } });
+  f.window.SoduWorkAPI.taskTrace = load;
+  events.click({ target: { closest: selector => selector === '[data-review-retry]' ? { dataset: { reviewRetry: 'task' } } : null } });
+  f.render();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(f.render(), /data-acceptance-reopen="task"/);
+});
+
 test('a cached pending position permits retry on transient failure and disappears on denied access', async () => {
   const f = selfReviewFixture(), helper = f.create(), messages = nativeTurnMessages(), disk = new Map();
   f.window.localStorage = { getItem: key => disk.get(key), setItem: (key, value) => disk.set(key, value) };
@@ -1094,4 +1100,54 @@ test('the same preview revision can acquire a new Hub review after a recorded ap
   await new Promise(resolve => setImmediate(resolve));
   assert.ok(entry.trace?.approvals.some(row => row.id === 'next-review'));
   assert.ok(helper.timeline([entry],messages).some(row => row.key.includes('next-review') && row.html.includes('Pending')));
+});
+
+test('reopen restores only the current account and frozen review from a mixed history', async () => {
+  const f = selfReviewFixture(), disk = new Map(), calls = [];
+  let owner = 'owner';
+  f.window.SoduWorkAPI = { taskStorageKey: () => owner };
+  f.window.localStorage = { getItem: key => disk.get(key), setItem: (key, value) => disk.set(key, value) };
+  f.entry.task.id = 'task';
+  f.ctx._collabTasks = new Map([['task', f.entry]]);
+  const review = f.entry.trace.approvals[0];
+  review.artifactVersionId = 'fixed';
+  const key = 'owner:review-history:native-chat';
+  disk.set(key, JSON.stringify({ handoffs: [null], rows: [null, 2, {}, { taskId: 'task', id: 'review',
+    result: { handoff: true, decision: 'auto', artifactVersionId: 'fixed', acceptanceAttachmentIds: [null] } }] }));
+  assert.equal(f.create().pendingApprovals(f.entry).length, 1);
+  assert.ok(f.window.ChatAcceptanceResults.rememberHandoff({sessionId: 'native-chat', taskId: 'task',
+    approvalId: 'review', mode: 'auto', artifactVersionId: 'fixed',
+    acceptanceInstruction: 'Check totals', acceptanceAttachmentIds: ['file']}));
+  const helper = f.create(), events = {};
+  assert.equal(helper.pendingApprovals(f.entry).length, 0);
+  f.window.TaskTraceApproval.openAcceptance = async (_, opts) => calls.push(opts);
+  helper.bind({ dataset: {}, addEventListener: (name, fn) => { events[name] = fn; } });
+  const button = { dataset: { acceptanceReopen: 'task', acceptanceReopenApproval: 'review',
+    acceptanceReopenVersion: 'fixed' }, hasAttribute: () => true, isConnected: true };
+  const click = () => events.click({ preventDefault() {}, target: { closest: () => button } });
+  click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls[0].acceptanceInstruction, 'Check totals');
+  assert.deepEqual(Array.from(calls[0].acceptanceAttachmentIds), ['file']);
+  assert.equal(calls[0].expectedArtifactVersionId, 'fixed');
+  owner = 'other';
+  click();
+  owner = 'owner';
+  review.artifactVersionId = 'replacement';
+  click();
+  review.artifactVersionId = 'fixed';
+  review.myDecision = { decision: 'approve' };
+  click();
+  assert.equal(calls.length, 1);
+});
+
+test('a delayed handoff cannot overwrite a recorded Hub decision', () => {
+  const f = selfReviewFixture();
+  const history = JSON.stringify({ rows: [{ taskId: 'task', id: 'review', result: { decision: 'approve' } }] });
+  f.window.SoduWorkAPI = { taskStorageKey: () => 'owner' };
+  let writes = 0;
+  f.window.localStorage = { getItem: () => history, setItem: () => writes++ };
+  assert.equal(f.window.ChatAcceptanceResults.rememberHandoff({ sessionId: 'native-chat',
+    taskId: 'task', approvalId: 'review', mode: 'auto', artifactVersionId: 'fixed' }), false);
+  assert.equal(writes, 0);
 });

@@ -33,6 +33,7 @@ function boot(bridge = {}) {
   const priorityCalls = [];
   let clock = 0, sequence = 0;
   const frames = new Map(), timers = new Map();
+  let observer;
   const sandbox = {
     console,
     Date: class extends Date { static now() { return clock; } }, Math, Number, Array, Set, Map, JSON, String, Object, Promise,
@@ -40,7 +41,11 @@ function boot(bridge = {}) {
     clearTimeout: id => timers.delete(id),
     requestAnimationFrame: cb => { const id = ++sequence; frames.set(id, cb); return id; },
     cancelAnimationFrame: id => frames.delete(id),
-    MutationObserver: class { observe() {} disconnect() {} },
+    MutationObserver: class {
+      constructor(callback) { this.callback = callback; this.targets = new Map(); observer = this; }
+      observe(target, options) { this.targets.set(target, options); }
+      disconnect() { this.targets.clear(); }
+    },
     CustomEvent: class {},
     getComputedStyle: el => ({ display: 'block', visibility: 'visible', opacity: '1', pointerEvents: 'auto', ...el._style }),
   };
@@ -79,7 +84,7 @@ function boot(bridge = {}) {
       if (timer.due <= clock) { timers.delete(id); timer.cb(); }
     }
   };
-  return { sandbox, shapeCalls, visualCalls, priorityCalls, frame, advance, frames, timers, dock, pet };
+  return { sandbox, shapeCalls, visualCalls, priorityCalls, frame, advance, frames, timers, dock, pet, observer };
 }
 
 const contains = (rects, el) => rects.some((r) =>
@@ -284,6 +289,35 @@ test('removed overlay panels release both mutation and resize observation target
   }
 });
 
+test('rail controls created after startup are observed and release priority on visibility changes or replacement', () => {
+  const { sandbox, observer, frame, pet, dock, priorityCalls } = boot();
+  pet._style.display = 'none';
+  let controls = [];
+  const originalAll = sandbox.document.querySelectorAll;
+  sandbox.document.querySelectorAll = selector =>
+    ['.edge-dock .ed-grip', '.edge-dock .ed-view', '.edge-dock.show .ed-grip,.edge-dock.show .ed-view'].includes(selector)
+      ? controls : originalAll(selector);
+  assert.equal(observer.targets.get(dock).childList, true, 'paintDock creates controls after the observer binds');
+  const control = makeEl('action', dock._x + 4, dock._y + 25, 28, 28);
+  control.parentElement = dock;
+  controls = [control];
+  observer.callback([{ type: 'childList', target: dock }]); frame();
+  assert.equal(priorityCalls.at(-1).length, 1);
+  const options = observer.targets.get(control);
+  assert.equal(options.attributes, true);
+  assert.ok(options.attributeFilter.includes('hidden'));
+  control._style.display = 'none';
+  observer.callback([{ type: 'attributes', target: control, attributeName: 'hidden' }]); frame();
+  assert.equal(priorityCalls.at(-1).length, 0, 'visibility changes remove an old target without a parent resize');
+  control._style.display = 'block';
+  observer.callback([{ type: 'attributes', target: control, attributeName: 'style' }]); frame();
+  assert.equal(priorityCalls.at(-1).length, 1);
+  controls = [];
+  observer.callback([{ type: 'childList', target: dock }]); frame();
+  assert.equal(observer.targets.has(control), false, 'removed controls cannot retain observation or hit priority');
+  assert.equal(priorityCalls.at(-1).length, 0);
+});
+
 test('late startup revision query resends unchanged geometry for the current navigation', async () => {
   let resolveQuery;
   const { shapeCalls, frame } = boot({ getOverlayShape: () => new Promise(resolve => { resolveQuery = resolve; }) });
@@ -317,17 +351,67 @@ test('closed pet ring cannot intercept the chat editor beneath its invisible but
   assert.equal(sandbox.isPointInteractive(615, 615), false);
 });
 
-test('pet overlap priority is the current body rectangle rather than padded ring, native envelope or dock bounds', () => {
+test('overlap priority uses exact targets rather than padded ring, native envelope or whole dock bounds', () => {
   const { sandbox, frame, pet, dock, shapeCalls, priorityCalls } = boot();
   pet.classList.contains = name => name === 'ring-open';
   frame();
   assert.deepEqual(priorityCalls.at(-1), [{ x: pet._x, y: pet._y, width: pet._w, height: pet._h }]);
   assert.ok(shapeCalls.at(-1).some(rect => rect.width > pet._w + 100), 'native painting still reserves the existing ring envelope');
-  assert.equal(contains(priorityCalls.at(-1), dock), false, 'a work-window overlap must not promote the shortcut dock');
+  assert.equal(contains(priorityCalls.at(-1), dock), false, 'the whole rail rectangle must not replace precise control targets');
   sandbox.beginOverlayDrag(); sandbox.requestOverlayShapeSync(0, true); frame();
   const tile = shapeCalls.at(-1).find(rect => contains([rect], pet));
   assert.ok(tile.width >= pet._w + 280, 'drag keeps its existing padded painting tile');
   assert.equal(priorityCalls.at(-1)[0].width, pet._w, 'drag tiles never become overlap-priority targets');
+});
+
+test('rail grip and buttons retain exact overlap priority with a hidden or absent pet', () => {
+  for (const petState of ['shown', 'hidden', 'absent']) {
+    const { sandbox, frame, pet, dock, priorityCalls, shapeCalls } = boot();
+    const grip = makeEl('grip', dock._x + 1.25, dock._y + 1.5, 33.5, 16.25);
+    const button = makeEl('action', dock._x + 4, dock._y + 25, 28, 28);
+    grip.parentElement = button.parentElement = dock;
+    const originalAll = sandbox.document.querySelectorAll;
+    sandbox.document.querySelectorAll = selector => selector === '.edge-dock.show .ed-grip,.edge-dock.show .ed-view'
+      ? [grip, button] : originalAll(selector);
+    if (petState === 'hidden') pet._style.display = 'none';
+    if (petState === 'absent') sandbox.document.getElementById = () => null;
+    frame();
+    const priority = priorityCalls.at(-1);
+    assert.ok(contains(shapeCalls.at(-1), dock), 'rail keeps its existing native input and paint region');
+    assert.deepEqual(priority.slice(petState === 'shown' ? 1 : 0), [
+      { x: grip._x, y: grip._y, width: grip._w, height: grip._h },
+      { x: button._x, y: button._y, width: button._w, height: button._h },
+    ], petState);
+    assert.equal(contains(priority, dock), false, 'rail padding and gaps never gain work-window priority');
+    button._x -= 80;
+    sandbox.requestOverlayShapeSync(0, true); frame();
+    assert.equal(priorityCalls.at(-1).at(-1).x, button._x, 'priority follows moved controls before the next press');
+  }
+});
+
+test('hidden, passive and malformed rail controls clear their previous overlap priority', () => {
+  for (const mutate of [
+    (dock, control) => { control._style.display = 'none'; },
+    (dock, control) => { control._style.visibility = 'hidden'; },
+    (dock, control) => { control._style.pointerEvents = 'none'; },
+    (dock, control) => { control._w = 0; },
+    (dock, control) => { control._x = NaN; },
+    (dock, control) => { control._h = Infinity; },
+    dock => { dock._style.display = 'none'; },
+    dock => { dock._style.opacity = '0'; },
+  ]) {
+    const { sandbox, frame, pet, dock, priorityCalls } = boot();
+    pet._style.display = 'none';
+    const control = makeEl('action', dock._x + 4, dock._y + 25, 28, 28);
+    control.parentElement = dock;
+    const originalAll = sandbox.document.querySelectorAll;
+    sandbox.document.querySelectorAll = selector => selector === '.edge-dock.show .ed-grip,.edge-dock.show .ed-view'
+      ? [control] : originalAll(selector);
+    frame();
+    assert.equal(priorityCalls.at(-1).length, 1);
+    mutate(dock, control); sandbox.requestOverlayShapeSync(0, true); frame();
+    assert.equal(priorityCalls.at(-1).length, 0, 'hidden controls must release their old hit region');
+  }
 });
 
 test('only actually visible ring buttons join the exact pet overlap targets', () => {

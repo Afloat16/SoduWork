@@ -416,7 +416,7 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, cloud
         finally { fs.closeSync(fd); }
         await guard(captured);
         if (sdk) {
-          const stored = sdk.SessionManager.open(file);
+          const stored = require('../pi-session/session-helpers').openArchive(sdk, file);
           stored.appendSessionInfo(title);
           stored.appendCustomEntry(ENTRY_TYPE, { version: 1, owner: captured.owner });
         } else await storage.commitArchive(app, planned);

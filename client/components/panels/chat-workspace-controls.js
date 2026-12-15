@@ -440,7 +440,7 @@ function bindWorkbench(root, getContext) {
         const link = event.target.closest('.ncw-markdown a');
         if (link) { event.preventDefault(); ctx.openLink(link.getAttribute('data-output-href') || link.getAttribute('href')); return; }
         const hit = event.target.closest('[data-wb-open],[data-wb-close],[data-wb-maximize],[data-wb-tab],[data-wb-tab-close],[data-wb-new],' +
-          '[data-wb-file],[data-wb-service],[data-wb-tool],[data-wb-copy],[data-wb-file-open],[data-wb-nav],' +
+          '[data-wb-file],[data-wb-export],[data-wb-service],[data-wb-tool],[data-wb-copy],[data-wb-file-open],[data-wb-nav],' +
           '[data-wb-code-view],[data-wb-code-copy],[data-wb-code-save],' +
           '[data-output-image],[data-output-video],[data-wb-image-copy],[data-wb-image-retry],[data-wb-video-retry],[data-wb-media-retry],[data-wb-read-image-retry],' +
           '[data-wb-files],[data-wb-reference],[data-wb-inspect],[data-wb-send-annotations],[data-wb-copy-location],[data-wb-reference-file],[data-wb-copy-file],[data-wb-library-upload]');
@@ -525,6 +525,11 @@ function bindWorkbench(root, getContext) {
         if (hit.hasAttribute('data-wb-tab-close')) { closeTab(hit.dataset.wbTabClose); return; }
         if (hit.hasAttribute('data-wb-tab')) { ctx.WB.active = hit.dataset.wbTab; const tab = ctx.tabById(ctx.WB.active); if (tab) tab.autoPreview = false; ctx.WB.open = true; ctx.paint(); return; }
         if (hit.hasAttribute('data-wb-new')) { ctx.newBrowser(); ctx.paint(); focusAddress(); return; }
+        if (hit.hasAttribute('data-wb-export')) {
+          const file = ctx.WB.files.find(item => item.versionId && item.artifactId === hit.dataset.deliveryExportVersion);
+          if (file) void global.ChatDeliveries.handle(hit, ctx.sessionApi(), ctx.context().ref);
+          return;
+        }
         if (hit.hasAttribute('data-wb-file')) {
           const file = ctx.WB.files.find((item) => fileKey(item) === hit.dataset.wbFile || item.path === hit.dataset.wbFile);
           if (file) { const tab = ctx.openFile(file, true); if (tab) tab.autoPreview = false; ctx.paint(); }

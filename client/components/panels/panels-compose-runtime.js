@@ -97,6 +97,7 @@
         summary: String(item.summary || '').slice(0, 120),
         availability: item.availability && typeof item.availability === 'object' ? item.availability : null,
         modelMode: item.modelMode === 'account' ? 'account' : 'managed',
+        ...(typeof item.managedProvider === 'string' && item.managedProvider ? { managedProvider: item.managedProvider } : {}),
         ...(item.vendorModels === true ? { vendorModels: true } : {}),
         ...(Array.isArray(item.managedReasoning) ? { managedReasoning: item.managedReasoning } : {}),
         ...(item.managedReasoningModels && typeof item.managedReasoningModels === 'object'

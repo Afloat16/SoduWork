@@ -20,7 +20,7 @@ from ..deps import (
     require_platform_quota_admin,
 )
 from ..models import AuditLog, Client, User
-from ..schemas import client_to_api
+from ..schemas import InventoryKey, client_to_api
 from ..services import (
     account_security,
     audit,
@@ -37,6 +37,7 @@ log = logging.getLogger(__name__)
 class ClientLogin(BaseModel):
     model_config = ConfigDict(extra="ignore")
     device: str
+    inventoryKey: InventoryKey | None = None
     account: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=128)
     displayName: str = Field(default="", max_length=64)
@@ -156,6 +157,8 @@ def _update_device(client: Client, body: ClientLogin) -> None:
         client.platform = body.platform
     if body.version:
         client.app_version = body.version
+    if body.inventoryKey:
+        client.inventory_key = body.inventoryKey
     if body.workRoot:
         client.work_root = body.workRoot.strip()[:400]
     client.last_seen_at = datetime.now(timezone.utc)

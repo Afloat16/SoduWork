@@ -16,6 +16,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request
 from sqlalchemy import create_engine, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.pool import AsyncAdaptedQueuePool
 from app import models
 from app.api import tasks, attachments, retired_endpoints
 from app.db import Base, get_session
@@ -69,7 +70,10 @@ class UnifiedRequirementTests(unittest.IsolatedAsyncioTestCase):
         with closing(sqlite3.connect(_schema_template())) as source:
             source.backup(self._schema_anchor)
         database_url = f"sqlite+aiosqlite:///file:{memory_name}?mode=memory&cache=shared&uri=true"
-        self.engine = create_async_engine(database_url)
+        # Independent HTTP and cloud-hint sessions need independent transactions.
+        # SQLite's default in-memory StaticPool shares one connection, so closing
+        # a hint reader can otherwise roll back an active request's writes.
+        self.engine = create_async_engine(database_url, poolclass=AsyncAdaptedQueuePool)
         self.addAsyncCleanup(_dispose_fixture_engine, self)
         self.sessions = async_sessionmaker(self.engine, expire_on_commit=False)
         self.clients = {}
@@ -119,6 +123,21 @@ class UnifiedRequirementTests(unittest.IsolatedAsyncioTestCase):
         if self.clients[who].user_ref:
             headers["Authorization"] = "Device " + device_auth.issue_session(self.clients[who])[0]
         return await self.http.request(method, "/api/v1/" + path, headers=headers, **kwargs)
+
+    async def test_independent_read_session_does_not_roll_back_pending_write(self):
+        async with self.sessions() as writer:
+            task = await writer.get(models.Task, "private")
+            task.note = "Committed after an independent read"
+            await writer.flush()
+            # Post-commit cloud hints read with their own session while a later
+            # HTTP request may already be writing. Closing that reader must not
+            # roll back the request's transaction.
+            async with self.sessions() as reader:
+                self.assertIsNotNone(await reader.get(models.User, "owner"))
+            await writer.commit()
+        async with self.sessions() as session:
+            task = await session.get(models.Task, "private")
+            self.assertEqual(task.note, "Committed after an independent read")
 
     async def test_shared_list_and_detail_are_safe_projections(self):
         response = await self.call("GET", "tasks", "peer")

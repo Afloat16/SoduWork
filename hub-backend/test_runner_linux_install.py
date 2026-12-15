@@ -61,7 +61,7 @@ if args[:2] == ['-m', 'venv']:
     target.mkdir(parents=True, exist_ok=True)
     py = target / 'python'
     if not py.exists():
-        shutil.copyfile(root / 'bin' / 'python3.11', py)
+        shutil.copyfile(root / 'bin' / name, py)
         py.chmod(0o755)
     sys.exit(0)
 if args[:2] == ['-m', 'pip']:
@@ -75,7 +75,8 @@ if name in ('curl', 'tar', 'gzip', 'git'):
 if args and args[0] == '-c':
     if 'version_info' in args[1]:
         # EL8 system Python remains 3.6, even after installing Python 3.11.
-        sys.exit(0 if is_venv or name == 'python3.11' and (installed or (root / 'supported').exists()) else 1)
+        supported = name in os.environ['FIXTURE_PYTHONS'].split() and (installed or (root / 'supported').exists())
+        sys.exit(0 if is_venv or supported else 1)
     if 'inspect.signature' in args[1]:
         sys.exit(0 if installed and is_venv else 1)
     if 'import websockets' in args[1]:
@@ -87,7 +88,7 @@ sys.exit(0)
 
 class LinuxInstallerTests(unittest.TestCase):
     def bootstrap(self, distro='ubuntu', version='24.04', *, installed=False,
-                  partial_venv=False, fail_pip=False, supported=True):
+                  partial_venv=False, fail_pip=False, supported=True, pythons=('python3.11',)):
         bash, cygpath = bash_tools()
         def shell_path(value):
             if cygpath:
@@ -104,7 +105,7 @@ class LinuxInstallerTests(unittest.TestCase):
             # privileges or a Windows executable path in a POSIX shebang.
             wrapper = ('#!/bin/sh\nexec ' + shlex.quote(shell_path(sys.executable)) + ' '
                        + shlex.quote(str(tool_source)) + ' "$0" "$@"\n')
-            for name in ('python3.11', 'python3', 'python3.14', 'python3.13', 'python3.12',
+            for name in ('python3.11', 'python3', 'python3.15', 'python3.14', 'python3.13', 'python3.12',
                          'python3.10', 'apt-get', 'dnf', 'yum', 'id', 'curl', 'tar', 'gzip', 'git'):
                 tool = binaries / name
                 tool.write_text(wrapper, encoding='utf-8', newline='\n')
@@ -115,7 +116,7 @@ class LinuxInstallerTests(unittest.TestCase):
                 (root / 'installed').touch()
             if partial_venv:
                 (root / 'venv' / 'bin').mkdir(parents=True)
-                shutil.copyfile(binaries / 'python3.11', root / 'venv' / 'bin' / 'python')
+                shutil.copyfile(binaries / pythons[0], root / 'venv' / 'bin' / 'python')
                 (root / 'venv' / 'bin' / 'python').chmod(0o755)
             apt = root / 'apt'
             (apt / 'sources.list.d').mkdir(parents=True)
@@ -140,19 +141,28 @@ class LinuxInstallerTests(unittest.TestCase):
 say() { echo "$*"; }
 die() { echo "$*" >&2; exit 1; }
 ''' + selection + '\nRUN_PY="$ROOT/venv/bin/python"\n' + dependencies
-            env = dict(os.environ, FIXTURE=temp, ROOT=shell_path(root),
+            env = dict(os.environ, FIXTURE=temp, FIXTURE_PYTHONS=' '.join(pythons), ROOT=shell_path(root),
                        PATH=f'{shell_path(binaries)}:/usr/bin:/bin')
             if cygpath:
                 env.update(FIXTURE_CYGPATH=cygpath, MSYS2_ARG_CONV_EXCL='*')
             if fail_pip:
                 env['FAIL_PIP'] = '1'
+            # Missing-interpreter cases start a fresh fixture process for each candidate twice.
             result = subprocess.run([bash, '-c', shell], env=env,
-                                    capture_output=True, text=True, encoding='utf-8', timeout=10)
+                                    capture_output=True, text=True, encoding='utf-8', timeout=30)
             calls = [json.loads(line) for line in (root / 'calls').read_text().splitlines()] if (root / 'calls').exists() else []
             if result.returncode == 0 and distro == 'ubuntu' and any(name == 'apt-get' for name, _ in calls):
                 self.assertIn('https://mirrors.tuna.tsinghua.edu.cn/ubuntu', (apt / 'sources.list').read_text())
                 self.assertIn('cn.archive.ubuntu.com', (apt / 'sources.list.soduwork-backup').read_text())
             return result, calls
+
+    def test_versioned_python_315_is_a_fallback_without_system_package_install(self):
+        for available in (('python3.15',), ('python3.12', 'python3.15')):
+            with self.subTest(available=available):
+                result, calls = self.bootstrap('rocky', '9.4', installed=True, pythons=available)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual([name for name, args in calls if args[:2] == ['-m', 'venv']], [available[0]])
+                self.assertFalse(any(name in ('apt-get', 'dnf', 'yum') for name, _ in calls))
 
     def test_ubuntu_without_supported_python_installs_python_pip_and_venv(self):
         result, calls = self.bootstrap(supported=False)

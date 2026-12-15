@@ -2,6 +2,8 @@
   const messages = {
     "未包含的成果": "Outputs not included",
     "重新检查": "Check again",
+    "当前成果": "Current results",
+    "其他文件": "Other files",
     "历史版本": "Previous version",
     "历史版本（{value1}）": "Previous versions ({value1})",
     "第 {value1} 轮": "Turn {value1}",

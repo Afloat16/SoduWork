@@ -41,6 +41,9 @@ function plan(agent, machine, privateModel) {
   if (dependency?.scope === 'agent' && ['node', 'python'].includes(dependency.runtime) &&
       /^\d+\.\d+\.\d+$/.test(dependency.version || '')) {
     info.dependencyEnvironment = { scope: 'agent', runtime: dependency.runtime, version: dependency.version };
+    if (/^\d+\.\d+\.\d+$/.test(dependency.installedVersion || '')) {
+      info.dependencyEnvironment.installedVersion = dependency.installedVersion;
+    }
   }
   let next = 'none', message;
   if (privateModel?.unavailable) message = '本机默认模型已不可用，请在底座管理页重新选择模型。';
@@ -59,6 +62,15 @@ function plan(agent, machine, privateModel) {
   return { ...info, next, message };
 }
 
+// A receipt can be reused only for the runtime and model that actually ran.
+// Keep this comparison local to the session. It never needs a credential or URL.
+function probeContext(agent, local) {
+  return JSON.stringify([agent.version, agent.bin, agent.runtimeRevision, agent.configRevision,
+    agent.installed, agent.dependencyEnvironment?.installedVersion, agent.authStatus, agent.model,
+    agent.modelEffective, agent.modelProviderId, agent.modelGone,
+    local?.unavailable, local?.revision, local?.model?.modelRef, local?.model?.catalogRevision]);
+}
+
 function localSelection(identity, agent) {
   if (agent.modelPick !== true) return null;
   const defaults = require('../local-agent-model-store.cjs'), models = require('../local-model-store.cjs');
@@ -66,7 +78,8 @@ function localSelection(identity, agent) {
   const saved = defaults.fromIdentity(identity, agent.key);
   if (saved.unavailable) return { unavailable: true };
   const reference = saved.configured ? saved.modelName :
-    (!agent.modelProviderId && (!agent.model || agent.modelGone) && models.get().usable?.[0]?.name);
+    (!agent.modelProviderId && (!agent.model || (agent.modelGone && !agent.managedProvider)) &&
+      models.get().usable?.[0]?.name);
   if (!reference) return null;
   const model = models.resolve(reference);
   return model?.modality === 'chat' && model.localOnly ? { model, revision: saved.revision } : { unavailable: true };
@@ -117,9 +130,10 @@ function create({ identity, current, request = deviceAuth.fetchWithDeviceAuthRet
       return selected.filter(row => scopeOf(row) !== 'personal-cloud' || permitted.has(row.runnerId));
     }
     const old = jobs.get(target);
+    const staleProbe = () => problem('stale', '测试期间模型或底座配置已变化，请重新测试当前选择。');
     async function status(job) {
       if (!job) return problem('no-job', '本会话尚未在此执行机为该底座提交作业。');
-      if (job.result) return job.result;
+      if (job.result) return job.stale ? staleProbe() : job.result;
       const raw = await json('agent-setup/job/' + encodeURIComponent(job.id));
       if (raw.key !== agentKey || raw.action !== job.action || raw.id !== job.id.split('|')[2] ||
           !['running', 'done'].includes(raw.state)) {
@@ -128,6 +142,7 @@ function create({ identity, current, request = deviceAuth.fetchWithDeviceAuthRet
       if (raw.state !== 'done') return { state: 'running', operation: job.action,
         progressLines: Array.isArray(raw.lines) ? raw.lines.length : 0,
         message: '作业正在执行，可使用 status 查询进度。' };
+      if (job.stale) return job.result = staleProbe();
       const ok = raw.ok === true;
       return job.result = { state: 'done', operation: job.action, ok,
         ...(job.action === 'probe' ? { probeKind: 'agent-execution' } : {}),
@@ -155,9 +170,12 @@ function create({ identity, current, request = deviceAuth.fetchWithDeviceAuthRet
           await require('node:timers/promises').setTimeout(Math.min(1500, until - Date.now()), undefined, { signal: abort });
           result = await status(old);
         }
-        return result;
+        // Only a terminal probe needs a fresh selection check. A user can
+        // change the default outside this conversation while the CLI runs.
+        if (!old?.context || result.state !== 'done') return result;
       }
-      const inventory = await json('agent-setup' + (runnerId ? '?runnerId=' + encodeURIComponent(runnerId) : ''));
+      const inventoryPath = 'agent-setup' + (runnerId ? '?runnerId=' + encodeURIComponent(runnerId) : '');
+      const inventory = await json(inventoryPath);
       const machines = await available(inventory.machines);
       if (action === 'list') return { state: 'inventory', machines: machines.map(row => ({
         runnerId: row.runnerId, scope: scopeOf(row),
@@ -170,13 +188,17 @@ function create({ identity, current, request = deviceAuth.fetchWithDeviceAuthRet
       if (scopeOf(machine) === 'current-instance' && agent.modelPick === true && agent.installed === true) {
         local = privateSelection(identity, agent);
       }
+      const selection = action === 'probe' || old?.context ? probeContext(agent, local) : undefined;
+      if (old?.context && old.context !== selection) old.stale = true;
+      if (action === 'status') return old.stale || jobs.get(target) !== old ? staleProbe() : old.result;
+      const context = action === 'probe' ? selection : undefined;
       const inspected = plan(agent, machine, local);
       if (action === 'inspect') return { state: 'inspected', ...inspected,
         ...require('./agent-setup-configuration.cjs').capabilities(machine, agent, local) };
       if (old && !old.result) return await status(old);
       // A model may ask twice with new SDK call IDs after seeing the successful
       // receipt. A new user turn can intentionally run the same test again.
-      if (turnId && turnId === old?.turnId && old.result && old.requested === action) return old.result;
+      if (turnId && turnId === old?.turnId && old.result && old.requested === action && !old.stale) return old.result;
       if (old?.result?.state === 'uncertain' && !(old.requested === 'install' && inspected.installed)) return old.result;
       if (action === 'configure') {
         if (!inspected.installed) return { state: 'guidance', ...inspected };
@@ -185,6 +207,7 @@ function create({ identity, current, request = deviceAuth.fetchWithDeviceAuthRet
         if (turnId && turnId === previous?.turnId && choice === previous.choice) return previous.result;
         const result = await require('./agent-setup-configuration.cjs').run({
           input, identity, machine, agent, models: inventory.models || [], check, currentIdentity, json });
+        if (old?.action === 'probe' && ['configured', 'conflict'].includes(result.state)) jobs.delete(target);
         if (result.state === 'conflict') configurations.delete(target);
         else if (turnId && ['configured', 'awaiting-user'].includes(result.state)) configurations.set(target, { turnId, choice, result });
         return result;
@@ -193,25 +216,39 @@ function create({ identity, current, request = deviceAuth.fetchWithDeviceAuthRet
         if (!inspected.canUpdate) return { ...inspected, state: 'guidance', message: agent.bundled
           ? '此底座随 SoduWork 更新，请通过客户端更新获取新版本。'
           : !inspected.installed ? inspected.message : '此底座使用外部安装或当前平台不支持升级，请通过原安装渠道更新。' };
-        if (inspected.runtimeState !== 'broken' && inspected.catalogVersion && inspected.version === inspected.catalogVersion)
+        const dependency = inspected.dependencyEnvironment;
+        const needsInterpreter = dependency?.installedVersion && dependency.installedVersion !== dependency.version;
+        if (!needsInterpreter && inspected.runtimeState !== 'broken' &&
+            inspected.catalogVersion && inspected.version === inspected.catalogVersion)
           return { state: 'done', operation: 'update', ok: true, version: inspected.version,
             message: '当前已是 SoduWork 支持的目录版本。' };
       } else if (inspected.next !== action) return { state: 'guidance', ...inspected };
       if (action === 'probe' && local?.model) {
-        const assertCurrent = () => {
+        const record = { action, requested: action, turnId, context, scope: scopeOf(machine),
+          result: problem('running', '本机正在测试此底座。') };
+        const assertCurrent = (runtime = agent) => {
           check();
-          const live = privateSelection(identity, agent);
-          if (live?.revision !== local.revision || live?.model?.modelRef !== local.model.modelRef ||
-              live?.model?.baseUrl !== local.model.baseUrl || live?.model?.key !== local.model.key) throw Error('model changed');
+          const live = runtime?.installed === true && runtime.modelPick === true ? privateSelection(identity, runtime) : null;
+          if (record.stale || !live?.model || probeContext(runtime, live) !== context || live.model.name !== local.model.name ||
+              live?.model?.baseUrl !== local.model.baseUrl || live?.model?.key !== local.model.key) {
+            record.stale = true;
+            throw Error('model changed');
+          }
         };
-        const record = { action, requested: action, turnId, scope: scopeOf(machine), result: problem('running', '本机正在测试此底座。') }; jobs.set(target, record);
+        jobs.set(target, record);
         try {
           const result = await privateProbe({ runner: require('../runner-runtime'), agentId: agentKey, model: local.model, assertCurrent });
-          assertCurrent();
+          // The Runner receipt describes the installation at launch. Recheck once
+          // at completion, without fetching the inventory on every private poll.
+          const latest = await available((await json(inventoryPath)).machines);
+          const device = latest.length === 1 && scopeOf(latest[0]) === 'current-instance' ? latest[0] : null;
+          assertCurrent(device?.agents?.find(a => a.key === agentKey) || null);
           return record.result = { state: 'done', ok: result.ok === true, operation: 'probe', probeKind: 'agent-execution',
             message: result.ok === true ? '本机私有模型与底座实测通过。' : '本机私有模型与底座实测失败。' };
-        } finally {
-          if (record.result.state === 'running') record.result = problem('interrupted', '本地测试已中断，请重新检查。');
+        } catch (error) {
+          if (record.stale) return record.result = staleProbe();
+          record.result = problem('interrupted', '本地测试已中断，请重新检查。');
+          throw error;
         }
       }
       const op = action === 'install' && inspected.runtimeState === 'broken' ? 'update' : action;
@@ -220,7 +257,7 @@ function create({ identity, current, request = deviceAuth.fetchWithDeviceAuthRet
         : await json('agent-setup/install', { runnerId, key: agentKey, action: op });
       const parts = typeof started.jobId === 'string' ? started.jobId.split('|') : [];
       if (parts.length !== 3 || parts[0] !== 'runner' || parts[1] !== runnerId || !JOB.test(parts[2])) throw Error('job');
-      jobs.set(target, { id: started.jobId, action: op, requested: action, turnId, scope: scopeOf(machine) });
+      jobs.set(target, { id: started.jobId, action: op, requested: action, turnId, context, scope: scopeOf(machine) });
       return { state: 'running', operation: op, message: '作业已提交到所选执行机，请使用 status 查询结果。' };
     } catch (error) {
       if ([401, 403].includes(error.status)) return problem('denied', '账号身份已失效或没有管理这台执行机的权限。');

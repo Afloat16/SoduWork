@@ -69,21 +69,72 @@ test('invalid files reject; incomplete tail skips; long sessions are bounded', (
 function fixture(t) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'soduwork-memory-test-'));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
-  const app={getPath:()=>root}, handlers=new Map(), sent=[], dimensionSent=[];
+  const app={getPath:()=>root}, handlers=new Map(), sent=[], dimensionSent=[], dialogs=[];
   const file=path.join(root,'rollout.jsonl');
   fs.writeFileSync(file,rollout([message('user','目标'),message('assistant','已完成摘要')]));
-  let auth=identity('one');
+  let auth=identity('one'), selected={canceled:false,filePaths:[file]};
   const service=memory.install({app,ipcMain:{handle:(k,fn)=>handlers.set(k,fn)},
-    BrowserWindow:{fromWebContents:()=>null},dialog:{showOpenDialog:async()=>({canceled:false,filePaths:[file]})},
+    BrowserWindow:{fromWebContents:()=>null},dialog:{showOpenDialog:async(_window,options)=>{dialogs.push(options);return selected;}},
     identityOf:async()=>auth,requestFn:async(_auth,route,method,body)=>{
       sent.push({route,method,body});return {ok:true,item:{id:'memory-one',title:body?.title}};
     },dimensionRequestFn:async(_auth,route,method,body)=>{
       dimensionSent.push({route,method,body});return {ok:true,item:{id:'dimension-one',title:body?.title}};
     }});
   const call=(name,...args)=>handlers.get('session-memory-'+name)({sender:{id:1}},...args);
-  return {app,root,file,call,handlers,sent,dimensionSent,service,setAuth:v=>auth=v};
+  return {app,root,file,call,handlers,sent,dimensionSent,service,dialogs,setSelected:v=>selected=v,setAuth:v=>auth=v};
 }
 const edits={title:'导入',fields:{summary:'已核对'},confirmed:true};
+
+function codexHome(t, value) {
+  const previous = process.env.CODEX_HOME;
+  if (value === undefined) delete process.env.CODEX_HOME;
+  else process.env.CODEX_HOME = value;
+  t.after(() => { if (previous === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = previous; });
+}
+
+test('Codex import starts in the current profile sessions directory and previews the chosen rollout', async t => {
+  const f = fixture(t);
+  codexHome(t, undefined);
+  t.mock.method(require('../main/source-windows-profile.cjs'), 'home', app => { assert.equal(app, f.app); return f.root; });
+  const sessions = path.join(f.root, '.codex', 'sessions'), day = path.join(sessions, '2026', '12', '13');
+  fs.mkdirSync(day, { recursive:true });
+  const selected = path.join(day, 'rollout-test.jsonl');
+  fs.copyFileSync(f.file, selected);
+  f.setSelected({ canceled:false, filePaths:[selected] });
+  const preview = await f.call('preview');
+  assert.equal(preview.ok, true, preview.reason);
+  assert.equal(f.dialogs[0].defaultPath, sessions);
+  assert.deepEqual(f.dialogs[0].properties, ['openFile']);
+  assert.deepEqual(f.dialogs[0].filters[0].extensions, ['jsonl','json','md','markdown']);
+  assert.equal(f.sent.length, 0, 'choosing the initial directory does not publish a transcript');
+  assert.equal((await f.call('confirm', preview.previewId, edits)).ok, true);
+  assert.equal(f.sent.length, 1);
+});
+
+test('Codex import honors a configured home without scanning or importing it on cancellation', async t => {
+  const f = fixture(t), custom = path.join(f.root, 'custom codex home'), sessions = path.join(custom, 'sessions');
+  codexHome(t, custom);
+  fs.mkdirSync(sessions, { recursive:true });
+  t.mock.method(require('../main/source-windows-profile.cjs'), 'home', () => { throw Error('Explicit Codex home must take precedence'); });
+  t.mock.method(fs.promises, 'readdir', () => { throw Error('Choosing a directory must not enumerate conversations'); });
+  f.setSelected({ canceled:true, filePaths:[] });
+  assert.equal((await f.call('preview')).canceled, true);
+  assert.equal(f.dialogs[0].defaultPath, sessions);
+  assert.equal(f.sent.length, 0);
+  assert.equal(f.dimensionSent.length, 0);
+});
+
+for (const existsAsFile of [false, true]) test(`Codex import keeps manual file selection when sessions is unavailable (${existsAsFile})`, async t => {
+  const f = fixture(t), custom = path.join(f.root, 'no-session-directory');
+  codexHome(t, custom);
+  fs.mkdirSync(custom);
+  if (existsAsFile) fs.writeFileSync(path.join(custom, 'sessions'), 'not a directory');
+  const preview = await f.call('preview');
+  assert.equal(preview.ok, true, preview.reason);
+  assert.equal(f.dialogs[0].defaultPath, undefined);
+  assert.equal(f.sent.length, 0);
+});
+
 test('preview is local; cancel uploads nothing; confirmation uses immutable evidence and is single-use',async t=>{
   const f=fixture(t);
   const preview=await f.call('preview');assert.equal(preview.ok,true,preview.reason);assert.equal(f.sent.length,0);

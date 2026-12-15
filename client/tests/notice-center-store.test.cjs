@@ -60,8 +60,11 @@ test('a downloaded installer is shown as a local client update in the received f
 test('notice center renders the shared store and refreshes receipt status without a parallel cache',async()=>{
   const f=fixture();f.rows.received=[row()];f.rows.sent=[{...row(),read:true}];await f.open();
   assert.match(f.html(),/收到需求/);assert.match(f.html(),/data-ntask="task-1"/);
-  await f.context._loadMateNoticeFolder('sent');assert.match(f.html(),/np-delivery np-delivered/);
-  f.rows.sent[0].sentStatus='read';f.context._renderNoticePanel();assert.match(f.html(),/np-delivery np-read/);
+  await f.context._loadMateNoticeFolder('sent');assert.match(f.html(),/已送达 · /);
+  assert.match(f.html(),/接收人已收到你发送的消息。\n收到需求/);
+  assert.doesNotMatch(f.html(),/np-delivery/);
+  f.rows.sent[0].sentStatus='read';f.context._renderNoticePanel();assert.match(f.html(),/已读 · /);
+  assert.match(f.html(),/接收人已读你发送的消息。/);
   assert.deepEqual(f.refreshes,['received','sent']);
 });
 test('library attachments expose open, download, and save actions in both folders',async()=>{
@@ -83,22 +86,44 @@ test('received task links open the authoritative detail even before task list hy
   f.click({'data-nnotice':'mate-client','data-server-message':'server-1','data-ntask':'task-1'});await settle();
   assert.deepEqual(f.opened,['task-1']);assert.deepEqual(f.reads,['server-1']);
 });
-test('sender receipt notifications are read locally and never call the recipient read API',async()=>{
-  const f=fixture();f.rows.received=[{...row(),kind:'mate_receipt'}];await f.open();
-  assert.match(f.html(),/收到需求/);
+test('sent receipt cards never call the recipient read API or consume inbox notices',async()=>{
+  const f=fixture();f.rows.sent=[{...row(),read:true}];await f.open();
+  await f.context._loadMateNoticeFolder('sent');
+  assert.match(f.html(),/接收人已收到你发送的消息。/);
   assert.doesNotMatch(f.html(),/data-server-message=/);
   f.click({'data-nnotice':'mate-client'});await settle();
-  assert.deepEqual(f.localReads,['mate-client']);assert.deepEqual(f.reads,[]);
+  assert.deepEqual(f.localReads,[]);assert.deepEqual(f.reads,[]);
 });
 
 for(const [receiptStatus,label] of [['accepted','已发送'],['delivered','已送达'],['read','已读']]){
-  test('回执标题直接展示'+label+'与接收人，发送状态不冒充送达',async()=>{
-    const f=fixture();f.rows.received=[{...row(),kind:'mate_receipt',receiptStatus}];await f.open();
-    assert.match(f.html(),new RegExp(label+' · 接收人'));
+  test('发件卡片直接展示'+label+'与接收人，发送状态不冒充送达',async()=>{
+    const f=fixture();f.rows.sent=[{...row(),read:true,sentStatus:receiptStatus}];await f.open();
+    await f.context._loadMateNoticeFolder('sent');
+    assert.match(f.html(),new RegExp(label+' · <span data-user-content>接收人</span>'));
     assert.doesNotMatch(f.html(),/送达与已读回执/);
     if(receiptStatus==='accepted')assert.doesNotMatch(f.html(),/>已送达</);
   });
 }
+test('sent receipt copy retains the complete original message, files, preview and send time',async()=>{
+  const text='完整正文\n'+ '长消息内容'.repeat(60)+'\n末尾原文';
+  const message={...row(),kind:'mate_message',taskId:'',read:true,text,bodyText:text,
+    at:new Date(2026,0,2,10,15).getTime(),readAt:new Date(2026,0,3,12,30).getTime(),
+    attachments:[{id:'file-1',name:'shared.txt',size:12}],website:{previewUrl:'https://example.com/preview'}};
+  const f=fixture();f.rows.sent=[message];await f.open();await f.context._loadMateNoticeFolder('sent');
+  assert.ok(f.html().includes('接收人已收到你发送的消息。\n'+text));
+  assert.match(f.html(),/shared.txt/);assert.match(f.html(),/展开全文/);assert.match(f.html(),/查看网页预览/);
+  assert.match(f.html(),/np-time">10:15</);assert.doesNotMatch(f.html(),/np-unread-dot|class="np-row[^\"]* unread/);
+  assert.equal(message.bodyText,text);assert.equal((f.html().match(/<article /g)||[]).length,1);
+});
+test('sent assignment receipts use the requirement title and existing localized receipt descriptors',async()=>{
+  const f=fixture(),text='发送人 将需求「完整需求标题」交给你';
+  f.rows.sent=[{...row(),read:true,text,bodyText:text}];await f.open();
+  f.context.SoduWorkI18n={t:(key,_fallback,params)=>key==='notification.receipt.delivered'
+    ? params.recipient+' received your message.'+params.subject:_fallback,translateText:value=>value==='已送达'?'Delivered':value};
+  await f.context._loadMateNoticeFolder('sent');
+  assert.match(f.html(),/Delivered · /);assert.match(f.html(),/接收人 received your message\.\n完整需求标题/);
+  assert.doesNotMatch(f.html(),/交给你/);assert.match(f.html(),/data-ntask="task-1"/);
+});
 test('changing accounts before a queued click cannot acknowledge the old message as the new account',async()=>{
   const f=fixture();f.rows.received=[row()];await f.open();
   f.click({'data-nnotice':'mate-client','data-server-message':'server-1'});

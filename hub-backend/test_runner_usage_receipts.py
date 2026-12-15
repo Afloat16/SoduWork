@@ -13,6 +13,38 @@ from runner_main import Runner
 
 
 class RunnerUsageReceiptTests(unittest.TestCase):
+    def test_pi_receipts_keep_nested_subsets_and_higher_explicit_totals(self):
+        from app.services import runtime_messages
+        from app.services.usage_values import normalize_usage
+
+        samples = [
+            ({"input_tokens": 100, "output_tokens": 9, "input_tokens_details": {"cached_tokens": 12},
+              "output_tokens_details": {"reasoning_tokens": 4}}, (100, 9, 12, 4, 109)),
+            ({"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15,
+              "prompt_tokens_details": {"cached_tokens": 3},
+              "completion_tokens_details": {"reasoning_tokens": 2}}, (10, 5, 3, 2, 15)),
+            ({"input": 100, "output": 5, "totalTokens": 108}, (100, 5, 0, 0, 108)),
+            ({"input": 100, "output": 5, "total": 2}, (100, 5, 0, 0, 105)),
+        ]
+        for key in ("totalTokens", "total", "total_tokens"):
+            samples.append(({"input": 100, "output": 5, "reasoning": 2, key: 107}, (100, 5, 0, 2, 107)))
+        fields = ("input", "output", "cacheRead", "reasoning", "total")
+        public_fields = ("input_tokens", "output_tokens", "cache_read_tokens", "reasoning_tokens", "total_tokens")
+        for raw, expected in samples:
+            with self.subTest(usage=raw):
+                run = {"cli": "pi", "cfg": {}, "state": "running", "lines": []}
+                event = {"type": "message_end", "message": {"role": "assistant", "usage": raw}}
+                with patch.dict(local_stream._RUNS, {"fixture": run}), patch.object(local_stream, "_append_raw"), \
+                        patch.object(local_stream, "_append_events"), patch.object(local_stream, "_save_meta"):
+                    local_stream._on_line("fixture", json.dumps(event), {})
+                self.assertEqual(len(run["usageReceipts"]), 1)
+                normalized = runtime_messages.usage(raw)
+                self.assertEqual(normalized["totalTokens"], expected[-1])
+                for row in (normalized, run["usage"], run["usageReceipts"][0]["usage"]):
+                    self.assertEqual(tuple(row[k] for k in fields), expected)
+                for row in (normalize_usage(raw), runner_usage_receipts.public_usage(run)):
+                    self.assertEqual(tuple(row[k] for k in public_fields), expected)
+
     def test_deadline_stop_public_copy_requires_current_host_outcome_and_matching_snapshot(self):
         from app.services import local_turn_outcome
         code = local_turn_outcome.TOOL_CLEANUP_DEADLINE

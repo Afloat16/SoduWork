@@ -9,13 +9,15 @@
   !include "${BUILD_RESOURCES_DIR}\file-open.nsh"
 !endif
 !macro customHeader
+  Var soduWorkRoot
   !ifndef BUILD_UNINSTALLER
     ; Package-check expands the payload macro in preInit, before the install
     ; Section. Declare its optional progress destination before either caller.
-    Var soduWorkRoot
     Var soduworkStage
     Var soduworkStageToken
     Var soduworkFreshEntry
+    Var soduworkCreatedUninstaller
+    Var soduworkCreatedIdentity
     Var soduWorkStartedAt
     !insertmacro soduworkRollbackFunctions
     !include "${PROJECT_DIR}\.runtime\installer\native-payload.nsh"
@@ -23,6 +25,7 @@
     !define SODUWORK_INSTALL_CONTEXT_WRITER
     !include "${BUILD_RESOURCES_DIR}\install-context.nsh"
   !else
+    !include "${PROJECT_DIR}\.runtime\installer\native-payload.nsh"
     !insertmacro soduworkUninstallDataFunctions
   !endif
   !addincludedir "${PROJECT_DIR}\node_modules\app-builder-lib\templates\nsis"
@@ -215,6 +218,12 @@ Function soduworkRollbackStage
   ${If} $soduworkFreshEntry == 2
     Delete "$soduWorkRoot\${APP_EXECUTABLE_FILENAME}"
     Delete "$soduWorkRoot\.soduwork-launcher"
+    ${If} $soduworkCreatedUninstaller == 1
+      Delete "$soduWorkRoot\${UNINSTALL_FILENAME}"
+    ${EndIf}
+    ${If} $soduworkCreatedIdentity == 1
+      Delete "$soduWorkRoot\.soduwork-install-id"
+    ${EndIf}
   ${EndIf}
   System::Call 'kernel32::SetEnvironmentVariableW(w "SODUWORK_ROLLBACK_STAGE", w "$soduworkStage")'
   System::Call 'kernel32::SetEnvironmentVariableW(w "SODUWORK_ROLLBACK_TOKEN", w "$soduworkStageToken")'

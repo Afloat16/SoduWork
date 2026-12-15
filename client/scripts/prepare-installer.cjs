@@ -79,6 +79,15 @@ async function prepare(context = {}) {
       'node_modules/app-builder-lib/templates/nsis/installer.nsi'), 'utf8');
     const header = template.indexOf('!insertmacro customHeader');
     const section = template.indexOf('Section "install"');
+    // customUnInit captures OUTDIR before the wizard can switch scopes.
+    // It must still hold the original NSIS directory, independent of INSTDIR.
+    const uninstaller = await fs.readFile(path.join(root,
+      'node_modules/app-builder-lib/templates/nsis/uninstaller.nsh'), 'utf8');
+    const init = uninstaller.match(/Function un\.onInit\b([\s\S]*?)FunctionEnd/)?.[1] || '';
+    if (!/^\s*SetOutPath \$INSTDIR\s+[\s\S]*!insertmacro initMultiUser[\s\S]*!insertmacro customUnInit/.test(init) ||
+        (init.match(/\bSetOutPath\b/g) || []).length !== 1) {
+      throw Error('NSIS uninstall initialization changed; review the original installation directory check');
+    }
     if (template.split('!include "installSection.nsh"').length !== 2 ||
         header < 0 || section < 0 || header > section) {
       throw new Error('NSIS transaction hooks changed; review versioned installer');

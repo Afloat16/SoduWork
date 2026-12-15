@@ -173,7 +173,12 @@ function LegalEditor({ uiLocale }) {
     setBusy(true); setError('')
     try {
       await api.publishLegalDocument(kind, { revision: state.revision, effectiveAt: effectiveAt ? new Date(effectiveAt).toISOString() : null })
-      toast(tx('协议版本已发布')); await load(); setPanel('history')
+      // A successful publication invalidates the draft revision and history together.
+      // Keep the reload action available if the follow-up read fails.
+      setState(null)
+      setPanel('history')
+      toast(tx('协议版本已发布'))
+      await load()
     } catch (e) { setError(e.message); setDialog(null) }
     finally { operation.current = false; setBusy(false) }
   }
