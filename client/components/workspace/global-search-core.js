@@ -33,16 +33,21 @@
   function createCache({ scope, ttl = 5000, maxEntries = 48, clock = Date.now }) {
     let owner = scope(), revision = 0;
     const entries = new Map();
+    function touch(key, entry) {
+      entries.delete(key);
+      entries.set(key, entry);
+      return entry.value;
+    }
     function clear() { entries.clear(); owner = scope(); revision++; }
     function sync() { if (scope() !== owner) clear(); }
     function peek(key) {
       sync(); const entry = entries.get(key);
-      return entry && entry.expires > clock() ? entry.value : undefined;
+      return entry && entry.expires > clock() ? touch(key, entry) : undefined;
     }
     function load(key, loader) {
       sync(); const existing = entries.get(key);
       if (existing?.pending) return existing.pending;
-      if (existing?.expires > clock()) return Promise.resolve(existing.value);
+      if (existing?.expires > clock()) return Promise.resolve(touch(key, existing));
       const actor = owner, ticket = revision, entry = {};
       entries.set(key, entry);
       while (entries.size > maxEntries) entries.delete(entries.keys().next().value);
