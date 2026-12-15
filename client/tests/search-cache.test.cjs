@@ -35,3 +35,12 @@ test('retain shared in-flight reads under cache pressure', async () => {
   resolve(4);
   assert.equal(await first, await second);
 });
+
+test('skip queued reads invalidated before dispatch', async () => {
+  let calls = 0;
+  const c = core.createCache({ scope: () => 1 });
+  const pending = c.load('a', () => ++calls);
+  c.clear();
+  await assert.rejects(pending, /STALE_SEARCH_SCOPE/);
+  assert.equal(calls, 0);
+});

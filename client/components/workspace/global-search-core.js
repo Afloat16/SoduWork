@@ -62,8 +62,14 @@
         }
         entries.delete(victim);
       }
-      entry.pending = Promise.resolve().then(loader).then(value => {
+      function checkScope() {
         if (actor !== scope() || ticket !== revision) throw Error('STALE_SEARCH_SCOPE');
+      }
+      entry.pending = Promise.resolve().then(() => {
+        checkScope();
+        return loader();
+      }).then(value => {
+        checkScope();
         entry.value = value; entry.expires = clock() + ttl; entry.pending = null; return value;
       }, error => { if (entries.get(key) === entry) entries.delete(key); throw error; });
       return entry.pending;
