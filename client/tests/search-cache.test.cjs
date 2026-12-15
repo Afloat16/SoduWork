@@ -12,3 +12,15 @@ test('keep frequently reused metadata in the bounded cache', async () => {
   assert.equal(c.peek('list'), 1);
   assert.equal(c.peek('old'), undefined);
 });
+
+test('give refreshed entries a new eviction position', async () => {
+  let now = 0;
+  const c = core.createCache({ scope: () => 1, maxEntries: 2, clock: () => now, ttl: 2 });
+  await c.load('a', () => 1);
+  now++;
+  await c.load('b', () => 2);
+  now++;
+  await c.load('a', () => 3);
+  await c.load('c', () => 4);
+  assert.equal(c.peek('a'), 3);
+});

@@ -42,12 +42,16 @@
     function sync() { if (scope() !== owner) clear(); }
     function peek(key) {
       sync(); const entry = entries.get(key);
-      return entry && entry.expires > clock() ? touch(key, entry) : undefined;
+      if (!entry || entry.pending) return undefined;
+      if (entry.expires > clock()) return touch(key, entry);
+      entries.delete(key);
+      return undefined;
     }
     function load(key, loader) {
       sync(); const existing = entries.get(key);
       if (existing?.pending) return existing.pending;
       if (existing?.expires > clock()) return Promise.resolve(touch(key, existing));
+      if (existing) entries.delete(key);
       const actor = owner, ticket = revision, entry = {};
       entries.set(key, entry);
       while (entries.size > maxEntries) entries.delete(entries.keys().next().value);
