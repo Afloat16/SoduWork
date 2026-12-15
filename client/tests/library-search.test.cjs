@@ -20,3 +20,10 @@ test('show cached remote library rows for flat storage status', async () => {
   await remote.load('');
   assert.equal(remote.peek('').rows[0].id, 'n');
 });
+
+test('stop superseded library requests after asynchronous reads', async () => {
+  let current = true, updates = 0;
+  const local = source([note], async () => { current = false; return { content: 'hit' }; });
+  await local.load('hit', () => current, () => updates++);
+  assert.equal(updates, 1);
+});

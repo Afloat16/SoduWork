@@ -32,11 +32,13 @@
     // The recommended scope spans folders; the all scope is folder-local.
     const result = await cache.load('library:' + storage, () => api.listLibrary({ scope: 'recommended', storage, query: '' }));
     if (owner !== scope()) throw Error('STALE_SEARCH_SCOPE');
+    if (!current()) return { rows: [] };
     const initial = result.items || [];
     const word = global.SoduWorkSearchCore.tokens(query)[0] || '';
     const matched = query && storage !== 'local' && initial.length >= 500
       ? (await cache.load('library-match:' + storage + ':' + word, () => api.listLibrary({ scope: 'recommended', storage, query: word }))).items || [] : [];
     if (owner !== scope()) throw Error('STALE_SEARCH_SCOPE');
+    if (!current()) return { rows: [] };
     const items = [...new Map([...initial, ...matched].filter(item => !item.isDeleted && !item.deletedAt).map(item => [item.id, item])).values()];
     const rows = libraryRows(cache, storage, query, items);
     progress({ rows });
@@ -52,6 +54,7 @@
         try {
           const content = await cache.load(contentKey(storage, item), () => api.readLibraryContent(item.id, { preview: true }));
           if (owner !== scope()) throw Error('STALE_SEARCH_SCOPE');
+          if (!current()) return;
           const text = String(content.content || '').slice(0, 512 * 1024);
           const full = rows[index].text + ' ' + text;
           if (global.SoduWorkSearchCore.match({ ...rows[index], text: full }, query) >= 0) {
