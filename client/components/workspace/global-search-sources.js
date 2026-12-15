@@ -43,13 +43,15 @@
     const rows = libraryRows(cache, storage, query, items);
     progress({ rows });
     let partial = storage !== 'local' && (initial.length >= 500 || matched.length >= 500), cursor = 0;
+    let reads = 0;
     if (query) await Promise.all([0, 1, 2].map(async () => {
       while (cursor < items.length) {
         if (!current()) return;
         const index = cursor++, item = items[index];
         if (global.SoduWorkSearchCore.match(rows[index], query) >= 0) continue;
         if (!/^text\//i.test(item.contentType || '') && !/\.(txt|md|markdown|csv)$/i.test(item.filename || '')) continue;
-        if (index >= 200 || Number(item.size) > 512 * 1024) { partial = true; continue; }
+        if (reads >= 200 || Number(item.size) > 512 * 1024) { partial = true; continue; }
+        reads++;
         if (owner !== scope()) throw Error('STALE_SEARCH_SCOPE');
         try {
           const content = await cache.load(contentKey(storage, item), () => api.readLibraryContent(item.id, { preview: true }));

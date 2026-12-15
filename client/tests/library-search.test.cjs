@@ -27,3 +27,11 @@ test('stop superseded library requests after asynchronous reads', async () => {
   await local.load('hit', () => current, () => updates++);
   assert.equal(updates, 1);
 });
+
+test('count eligible text previews against the library read budget', async () => {
+  const files = Array.from({ length: 200 }, (_, i) => ({ id: String(i), filename: 'a.pdf' }));
+  const local = source([...files, note], async () => ({ content: 'target' }));
+  const result = await local.load('target');
+  assert.equal(core.rank(result.rows, 'target')[0].id, 'n');
+  assert.equal(result.partial, false);
+});
