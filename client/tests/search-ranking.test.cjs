@@ -25,3 +25,11 @@ test('avoid copying rejected result payloads', () => {
   const miss = { title: 'unrelated', get payload() { throw Error('copied'); } };
   assert.deepEqual(core.rank([miss], 'alpha'), []);
 });
+
+test('reuse parsed timestamps during tie breaking', () => {
+  let calls = 0;
+  const at = { toString() { calls++; return '2026-01-01'; } };
+  const rows = core.rank(Array(100).fill({ title: 'same', at }), '');
+  assert.equal(rows.length, 100);
+  assert.equal(calls, 1);
+});

@@ -34,12 +34,18 @@
       const value = score(row, words);
       if (value >= 0) matches.push({ ...row, score: value });
     }
+    const times = new Map();
+    function time(value) {
+      if (typeof value === 'number') return value;
+      if (!times.has(value)) times.set(value, timestamp(value));
+      return times.get(value);
+    }
     return matches.sort((a, b) => {
         if (empty && (a.type === 'actions' || b.type === 'actions')) {
           if (a.type !== b.type) return a.type === 'actions' ? -1 : 1;
           return (a.order || 0) - (b.order || 0);
         }
-        return b.score - a.score || timestamp(b.at) - timestamp(a.at) || String(a.title).localeCompare(String(b.title));
+        return b.score - a.score || time(b.at) - time(a.at) || String(a.title).localeCompare(String(b.title));
       });
   }
   function createCache({ scope, ttl = 5000, maxEntries = 48, clock = Date.now }) {
