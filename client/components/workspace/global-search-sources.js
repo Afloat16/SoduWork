@@ -112,7 +112,7 @@
       sources.push({ id: 'library-local', categories: ['library'], peek: query => libraryPeek('local', query), load: async (query, current, progress) => {
         return library(cache, 'local', query, current, progress);
       } });
-      sources.push({ id: 'library-remote', categories: ['library'], peek: query => libraryPeek(cache.peek('storage')?.storage?.remote?.backend, query), load: async (query, current, progress) => {
+      sources.push({ id: 'library-remote', categories: ['library'], peek: query => libraryPeek((cache.peek('storage')?.storage?.remote || cache.peek('storage')?.remote)?.backend, query), load: async (query, current, progress) => {
         const status = await cache.load('storage', () => api.getLibraryStorageStatus());
         const remote = status.storage?.remote || status.remote;
         if (remote?.state === 'unavailable') throw Error('SEARCH_REMOTE_LIBRARY_UNAVAILABLE');
