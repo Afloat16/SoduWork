@@ -1,0 +1,23 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { create } = require('../main/conversation/native-transcript-pages.cjs');
+function fixture(t, records) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'archive-pages-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'history.jsonl');
+  fs.writeFileSync(file, records.join('\n'));
+  const read = create();
+  return (options = {}, guard) => read(file, options, guard);
+}
+const row = content => JSON.stringify({ type: 'message', message: { role: 'user', content } });
+
+test('keep valid archive messages around null records and blocks', async t => {
+  const read = fixture(t, ['null', row([null, { type: 'text', text: 'kept' }])]);
+  const page = await read();
+  assert.equal(page.items[0].text, 'kept');
+  assert.equal(page.items[0].hasNonTextContent, true);
+});
