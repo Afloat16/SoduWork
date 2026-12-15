@@ -7,7 +7,10 @@
   'use strict';
   const tokens = query => String(query || '').trim().toLocaleLowerCase().split(/\s+/u).filter(Boolean).slice(0, 12);
   function match(row, query) {
-    const words = tokens(query), title = String(row.title || '').toLocaleLowerCase();
+    return score(row, tokens(query));
+  }
+  function score(row, words) {
+    const title = String(row.title || '').toLocaleLowerCase();
     const haystack = [row.title, row.text, row.source].join(' ').toLocaleLowerCase();
     if (!words.every(word => haystack.includes(word))) return row.serverMatched ? 1 : -1;
     return words.length ? words.reduce((n, word) => n + (title === word ? 80 : title.startsWith(word) ? 40 : title.includes(word) ? 20 : 1), 0) : 0;
@@ -20,8 +23,8 @@
   }
   const timestamp = value => typeof value === 'number' ? value : Date.parse(value) || 0;
   function rank(rows, query) {
-    const empty = !tokens(query).length;
-    return rows.map(row => ({ ...row, score: match(row, query) })).filter(row => row.score >= 0)
+    const words = tokens(query), empty = !words.length;
+    return rows.map(row => ({ ...row, score: score(row, words) })).filter(row => row.score >= 0)
       .sort((a, b) => {
         if (empty && (a.type === 'actions' || b.type === 'actions')) {
           if (a.type !== b.type) return a.type === 'actions' ? -1 : 1;
