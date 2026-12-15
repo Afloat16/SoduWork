@@ -73,14 +73,15 @@ async def artifacts_zip(
     session: AsyncSession = Depends(get_session),
 ):
     """Behavior and constraints for this operation."""
-    import io
     import hashlib
+    import io
 
     from fastapi.responses import StreamingResponse
     from sqlalchemy import select as _sel
 
     from ..models import Attachment
-    from ..services import agent_outputs, delivery_bundle, delivery_manifest, delivery_truth
+    from ..services import agent_outputs, delivery_bundle, delivery_manifest
+
     t, artifact = await _artifact_download_scope(
         session, client, tid, str(artifact_version_id or ""))
     rows = (await session.execute(
