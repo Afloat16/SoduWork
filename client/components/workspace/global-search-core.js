@@ -29,8 +29,12 @@
   const timestamp = value => typeof value === 'number' ? value : Date.parse(value) || 0;
   function rank(rows, query) {
     const words = tokens(query), empty = !words.length;
-    return rows.map(row => ({ ...row, score: score(row, words) })).filter(row => row.score >= 0)
-      .sort((a, b) => {
+    const matches = [];
+    for (const row of rows) {
+      const value = score(row, words);
+      if (value >= 0) matches.push({ ...row, score: value });
+    }
+    return matches.sort((a, b) => {
         if (empty && (a.type === 'actions' || b.type === 'actions')) {
           if (a.type !== b.type) return a.type === 'actions' ? -1 : 1;
           return (a.order || 0) - (b.order || 0);

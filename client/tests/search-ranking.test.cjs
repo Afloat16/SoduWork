@@ -20,3 +20,8 @@ test('defer body matching until a title misses a term', () => {
   assert.equal(core.match({ title: 'Alpha Beta', text }, 'beta alpha'), 60);
   assert.equal(core.match({ title: 'Alpha', source: 'Beta' }, 'alpha beta'), 81);
 });
+
+test('avoid copying rejected result payloads', () => {
+  const miss = { title: 'unrelated', get payload() { throw Error('copied'); } };
+  assert.deepEqual(core.rank([miss], 'alpha'), []);
+});
