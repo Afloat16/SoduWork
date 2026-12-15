@@ -61,6 +61,8 @@ function create() {
         while ((end = chunk.indexOf(10, consumed)) >= 0) {
           const nextByte = byte + end + 1;
           let raw = chunk.subarray(consumed, end);
+          if (fragmentBytes + raw.length > 8 * 1024 * 1024)
+            throw Error('会话存档单行过大，请在原执行底座查看');
           if (fragments.length) {
             fragments.push(raw);
             raw = Buffer.concat(fragments, fragmentBytes + raw.length);

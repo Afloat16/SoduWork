@@ -27,3 +27,8 @@ test('preserve the first message in UTF-8 BOM archives', async t => {
   assert.equal((await read({ limit: 1 })).items[0].text, 'first');
   assert.equal((await read({ offset: 1 })).items[0].text, 'second');
 });
+
+test('enforce the archive line limit before joining the last fragment', async t => {
+  const read = fixture(t, [' '.repeat(8 * 1024 * 1024) + row('oversize'), row('next')]);
+  await assert.rejects(read(), /单行过大/);
+});
