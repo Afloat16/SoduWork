@@ -12,8 +12,13 @@ if (!parent && typeof process.send !== 'function') throw Error('Runtime must be 
 
 let app, engine, heartbeat, shuttingDown = false, powerEpoch = -1;
 const sessions = new Map(), publishers = new Map(), native = new WeakMap(), identities = new WeakMap();
+const grantOwners = new Map();
+function grantOwner(id) {
+  if (!grantOwners.has(id)) grantOwners.set(id, new AbortController());
+  return grantOwners.get(id);
+}
 const METHODS = new Set(['submit', 'continueGoal', 'pauseGoal', 'disableGoal', 'cancel', 'cancelQueued', 'updateQueue',
-  'setAccessPolicy', 'selectModel', 'setThinkingMode', 'bindTask', 'answerUi', 'toolDetail', 'snapshot',
+  'setAccessPolicy', 'manageGrants', 'selectModel', 'setThinkingMode', 'setThinkingLevel', 'bindTask', 'answerUi', 'toolDetail', 'snapshot',
   'outputSnapshotAsync', 'outputs', 'outputSnapshot', 'appendTaskMessage', 'appendTaskTool',
   'appendTaskRuntimeEvent', 'appendTaskBatch', 'rememberWorkflowPlugin',
   'taskExecutionChanged', 'pluginDebugChanged', 'claimInterruptedTask', 'releaseInterruptedTask', 'close']);
@@ -73,13 +78,19 @@ const peer = createRpcPeer({
   },
   decodeSpecial(tag, data) {
     if (tag === 'soduwork.app') return app;
-    if (tag === 'soduwork.identity') { const { id, ...value } = data; identities.set(value, id); return value; }
+    if (tag === 'soduwork.identity') {
+      const { id, grantsRevoked, ...value } = data;
+      if (grantsRevoked) grantOwner(id).abort();
+      identities.set(value, id);
+      return value;
+    }
     if (tag === 'soduwork.session') return session(data.ref);
     if (tag === 'soduwork.grant') return { ...data.value, redact: text => redact(text, data.rules),
       cleanup: () => peer.notify('releaseGrant', [data.id]) };
     throw Error('Unknown host capability');
   },
   handlers: {
+    revokeGrantOwner(id) { grantOwner(id).abort(); },
     initialize(data, _generation, powerState) {
       if (app) throw Error('Runtime is already initialized');
       applyHostPowerState(powerState);
@@ -87,7 +98,9 @@ const peer = createRpcPeer({
       if (data.resourcesPath && !process.resourcesPath) Object.defineProperty(process, 'resourcesPath', { value: data.resourcesPath });
       require('../native-locale.cjs').setLocale(data.locale);
       context.install({ resourcesPath: data.resourcesPath,
+        grantLifetime: identity => identities.has(identity) ? grantOwner(identities.get(identity)).signal : AbortSignal.abort(),
         deviceAuth: { ensureSession: (_, identity) => peer.call('ensureSession', [identities.get(identity)]) },
+        agentSetup: (ref, args, revision, signal) => peer.call('agentSetup', [ref, args, revision], { signal, timeoutMs: 335000 }),
         ensureSession: (_, identity) => peer.call('ensureSession', [identities.get(identity)]),
         // Resolve desktop-owned model credentials through the trusted host. The
         // renderer never receives this value and the runtime does not read the
@@ -130,6 +143,11 @@ const peer = createRpcPeer({
       return result;
     },
     async session(ref, method, args) {
+      if (method === 'readHistoryPage') {
+        if (require('../pi-session/snapshot-window').requestedEnd(args[0]) === null)
+          throw Error('Invalid history page cursor');
+        return session(ref).uiSnapshot(args[0]);
+      }
       if (!METHODS.has(method)) throw Error('Session operation is unavailable');
       const handle = session(ref);
       const result = method === 'appendTaskBatch'
@@ -142,9 +160,9 @@ const peer = createRpcPeer({
       return result;
     },
     property(ref, name, value) {
-      if (name !== 'captureDelivery') throw Error('Session property is not writable');
+      if (name !== 'captureDelivery' && name !== 'captureArtifactTurn') throw Error('Session property is not writable');
       const handle = session(ref);
-      handle.captureDelivery = typeof value === 'function' ? async (...args) => {
+      handle[name] = typeof value === 'function' ? async (...args) => {
         await context.current().synchronize(handle); return value(...args);
       } : undefined;
       return true;

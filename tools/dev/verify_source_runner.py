@@ -176,7 +176,7 @@ async def verify_ui(debug_port, password, state):
                 'agentCardCount': card_count, 'reloadPreservedRunner': True}
 
 
-def process_evidence(pid, *, expected_home=None):
+def process_evidence(pid, *, expected_home=None, expected_python=None):
     executable = subprocess.check_output(['ps', '-p', str(pid), '-o', 'comm='], text=True).strip()
     result = {'pid': pid, 'executable': executable}
     if expected_home is not None:
@@ -184,6 +184,18 @@ def process_evidence(pid, *, expected_home=None):
         match = re.search(r'(?:^| )HOME=(.*?)(?= [A-Za-z_][A-Za-z0-9_]*=|$)', environment)
         assert match and match[1].strip() == str(expected_home), 'Desktop HOME is not the real user home'
         result['realUserHome'] = True
+    if expected_python is not None:
+        command = subprocess.check_output(['ps', '-ww', '-p', str(pid), '-o', 'command='], text=True)
+        if command.startswith(f'{expected_python} '):
+            result['interpreterSource'] = 'command'
+        elif executable.endswith('/Python.app/Contents/MacOS/Python') and command.startswith(f'{executable} '):
+            # Framework builds re-exec Python.app and pass the original venv launcher
+            # in the initial environment. Never include that environment in the report.
+            environment = subprocess.check_output(['ps', 'eww', '-p', str(pid), '-o', 'command='], text=True)
+            marker = r'(?:^| )__PYVENV_LAUNCHER__=' + re.escape(str(expected_python)) + r'(?= |$)'
+            if re.search(marker, environment):
+                result['interpreterSource'] = 'framework-launcher'
+        assert 'interpreterSource' in result, 'Runner did not use the prepared source venv'
     return result
 
 
@@ -221,9 +233,7 @@ def verify():
             info = plistlib.load(stream)
         assert info['CFBundleName'] == 'SoduWork'
         report['nativeBundleName'] = info['CFBundleName']
-        report['runner'] = process_evidence(report['runnerPid'])
-        command = subprocess.check_output(['ps', '-p', str(report['runnerPid']), '-o', 'command='], text=True)
-        assert str(state / 'venv/bin/python') in command, 'Runner did not use the prepared source venv'
+        report['runner'] = process_evidence(report['runnerPid'], expected_python=state / 'venv/bin/python')
         assert not (state / 'application/hub-backend/.venv').exists()
         report['checks'].append('real-process-home-bundle-and-prepared-runner-interpreter')
         versions = subprocess.check_output([str(state / 'venv/bin/python'), '-c',

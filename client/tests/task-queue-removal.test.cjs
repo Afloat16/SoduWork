@@ -137,3 +137,42 @@ test('cancel response from the old conversation cannot replace the newly opened 
   const b = fixture(a.values); b.bind('one');
   assert.equal(b.visible('one'), false);
 });
+
+test('a history binding and legacy synthesized todo do not restore a pending send', async () => {
+  const a = fixture();
+  let reads = 0;
+  a.globals.SoduWorkAPI.getTask = async () => { reads++; };
+  a.store.upsertTask('chat-a', {taskId:'delivered', title:'已交付', status:'todo'});
+  a.ctx._bindCollaborationTask('bound', '历史关联', {passive:true, persist:false});
+  a.ctx._restoreCollaboration('chat-a');
+  assert.equal(a.visible('bound'), false);
+  assert.equal(a.visible('delivered'), false);
+  assert.doesNotMatch(a.host.innerHTML, /data-queue-action="(?:start|arrange)"/);
+  assert.equal(reads, 0);
+  a.ctx._snap.requirementDeliveryReceipts = {tasks:{delivered:[{id:'file'}]}};
+  a.ctx._render();
+  assert.match(a.host.innerHTML, /已完成 · 1/);
+});
+
+test('a saved unsent attachment survives passive binding, completion and stale clicks', async () => {
+  const a = fixture(); a.bind('one');
+  const b = fixture(a.values);
+  b.ctx._bindCollaborationTask('one', 'Task one', {passive:true, persist:false});
+  b.ctx._restoreCollaboration('chat-a');
+  assert.equal(b.visible('one'), true);
+  let opens = 0, starts = 0;
+  b.globals.RequirementAssignment = {open: async () => { opens++; }};
+  b.ctx._startTask = async () => { starts++; };
+  b.globals.Store = {confirmedTask: () => ({id:'one', status:'todo', requirementStage:'reviewing'})};
+  b.ctx._render(); assert.equal(b.visible('one'), false);
+  b.globals.Store.confirmedTask = () => ({id:'one', status:'done'});
+  await b.ctx._queueAction('arrange', 'task:one', 'one');
+  await b.ctx._queueAction('start', 'task:one', 'one');
+  b.ctx._render(); assert.equal(b.visible('one'), false);
+  assert.deepEqual([opens,starts],[0,0]);
+  b.ctx._setCollabEntryStatus(b.ctx._collabTasks.get('one'), 'completed');
+  const c = fixture(b.values);
+  c.ctx._restoreCollaboration('chat-a');
+  assert.equal(c.visible('one'), false);
+  assert.equal(c.store.list('chat-a')[0].pendingSend, false);
+});

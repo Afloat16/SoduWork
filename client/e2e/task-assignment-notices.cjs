@@ -38,7 +38,8 @@ if (typeof electron === 'string') {
     const socket = require('node:net').createServer();
     await new Promise(resolve => socket.listen(0, '127.0.0.1', resolve));
     const port = socket.address().port; await new Promise(resolve => socket.close(resolve));
-    server = require('node:child_process').spawn(path.join(backend, '.venv/Scripts/python.exe'),
+    const python = process.env.SODUWORK_TEST_PYTHON || path.join(backend, process.platform === 'win32' ? '.venv/Scripts/python.exe' : '.venv/bin/python');
+    server = require('node:child_process').spawn(python,
       ['-m', 'uvicorn', 'tests.task_notification_browser_server:app', '--host', '127.0.0.1', '--port', String(port)], {
         cwd: backend, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env,
           SODUWORK_COLLAB_E2E_ROOT: temporary, AUTH_SECRET: 'isolated-notification-browser-secret',
@@ -104,7 +105,9 @@ if (typeof electron === 'string') {
     await click(sender, '[data-cp-receipt-close]');
     report.cases.push('Explicit conversation reference -> real editable requirement -> real assigned API retains complete source; offline recipient has durable accepted notification');
     await js(sender, 'MateNoticeSync.refresh();');
-    assert(await js(sender, 'noticeUnread()') > 0);
+    assert.equal(await js(sender, 'noticeUnread()'), 0);
+    assert.equal(await js(sender, 'MateNoticeSync.rows("received").length'), 0);
+    assert.equal(await js(sender, 'MateNoticeSync.rows("sent").length'), 1);
     const recipient = await createWindow('recipient');
     await until(recipient, 'noticeUnread()===1');
     assert.equal(await js(recipient, 'Boolean(document.querySelector("#noticePanel"))'), false);
@@ -137,7 +140,10 @@ if (typeof electron === 'string') {
     for (const win of windows) assert.deepEqual(await js(win, 'errors'), []);
     fs.writeFileSync(path.join(out, 'recipient-read.png'), (await recipient.webContents.capturePage()).toPNG());
     await js(sender, 'openNoticePanel();');
-    await delay(200);
+    await js(sender, '_loadMateNoticeFolder("sent")');
+    await until(sender, 'document.querySelector(".np-subject")?.textContent.startsWith("已读 · ")');
+    assert.equal(await js(sender, 'document.querySelectorAll(".np-row").length'), 1);
+    assert.equal(await js(sender, 'noticeUnread()'), 0);
     fs.writeFileSync(path.join(out, 'sender-receipts.png'), (await sender.webContents.capturePage()).toPNG());
     report.ok = true;
   }).catch(async error => {

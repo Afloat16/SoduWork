@@ -68,7 +68,7 @@ class Column:
                 if self.scale < 0:
                     places_ok = int(number) == number and int(number) % (10 ** -self.scale) == 0
                 else:
-                    places_ok = number.as_tuple().exponent >= -self.scale
+                    places_ok = len(str(value).partition(".")[2].rstrip("0")) <= self.scale
                 if not places_ok or (number and number.adjusted() >= self.precision - self.scale):
                     raise InputError(f"{self.name} 必须符合 decimal({self.precision},{self.scale}) 的精度和取值范围")
             return number

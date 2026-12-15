@@ -1,14 +1,38 @@
 /* Renderer behavior extracted without copying its owner's state. */
 (function (global) {
   'use strict';
+  function outputPreviewButton(target) {
+    const explicit = target.closest('[data-open-app]');
+    if (explicit || target.closest('button,a,summary,[role="button"]')) return explicit;
+    // Delegate only the file row/header and the single-file card's own padding.
+    // Expanded lists and embedded previews keep their own click handling.
+    const libraryRow = target.closest('.noutput-library-row') ||
+      (target.matches?.('.noutput-library') && target.querySelector(':scope > .noutput-library-row:only-child'));
+    const header = target.closest('.ndelivery[data-preview-file] > header') ||
+      (target.matches?.('.ndelivery[data-preview-file]') && target.querySelector(':scope > header'));
+    const surface = libraryRow || header;
+    if (!surface) return null;
+    const selection = target.ownerDocument?.getSelection?.();
+    if (selection && !selection.isCollapsed && (surface.contains(selection.anchorNode) || surface.contains(selection.focusNode))) return null;
+    return libraryRow ? libraryRow.querySelector('.noutput-library-name[data-preview-file]')
+      : header.querySelector('.ndelivery-heading > button[data-open-app]');
+  }
   const nextMessageWindowSize = current => Math.min(2000, Math.max(80, Number(current) || 80) + 80);
   // Empty and form-only conversations use new-session options; selecting an option does not initialize an Agent.
   function createDraftControls(ctx) {
+    let checkedAt, retryable;
     let destroyed = false, loaded = false, loading = null, loadGeneration = 0, catalog = [], missing = [], defaultMode = 'standard', error = '';
-    let choiceScope = null, preferenceVersion = 0;
-    const active = () => !destroyed && !ctx._ref && (!ctx._sessionId || ctx._snap?.workOnly === true);
-    const scope = () => ({epoch:ctx._viewEpoch, sessionId:ctx._sessionId});
-    const matches = value => active() && value?.epoch === ctx._viewEpoch && value.sessionId === ctx._sessionId;
+    let choiceScope = null, preferenceVersion = 0, preferenceRead = null;
+    const devicePreview = () => Boolean(ctx._ref && ctx._snap?.execution?.canContinueOnDevice);
+    const continuationAccess = () => {
+      const saved = ctx._snap?.execution?.continuationAccess;
+      return devicePreview() && saved?.adapterId === (ctx._snap.adapterId || ctx._sessionOptions.adapterId) ? saved : null;
+    };
+    const previewMode = () => continuationAccess()?.mode || (defaultMode === 'readonly' ? 'readonly' : 'standard');
+    const active = () => !destroyed && (devicePreview() || !ctx._ref && (!ctx._sessionId || ctx._snap?.workOnly === true));
+    const owner = () => ctx._draftOwnerScope?.() || '';
+    const scope = () => ({epoch:ctx._viewEpoch, sessionId:ctx._sessionId, owner:owner()});
+    const matches = value => active() && value?.epoch === ctx._viewEpoch && value.sessionId === ctx._sessionId && value.owner === owner();
     const api = () => ctx._api?.() || global.soduWorkAPI?.conversationSession;
     const paint = () => { if (active()) ctx._paintBar?.(); };
     const say = message => { if (active()) global.petSay?.(message); };
@@ -17,12 +41,28 @@
     const off = global.soduWorkAPI?.accessPreferences?.onChange?.(value => {
       if (['standard', 'readonly', 'full'].includes(value?.mode)) { preferenceVersion++; defaultMode = value.mode; paint(); }
     });
+    function loadPreference(requested, force = false) {
+      if (preferenceRead && matches(preferenceRead.scope) && (!force || !preferenceRead.done)) return preferenceRead.promise;
+      const version = preferenceVersion;
+      const read = { scope: requested, done: false };
+      preferenceRead = read;
+      read.promise = Promise.resolve().then(() => global.soduWorkAPI?.accessPreferences?.get?.()).then(value => {
+        read.done = true;
+        if (read !== preferenceRead || !matches(requested)) return false;
+        if (version === preferenceVersion && ['standard', 'readonly', 'full'].includes(value?.mode)) defaultMode = value.mode;
+        return true;
+      }).catch(reason => {
+        if (preferenceRead === read) preferenceRead = null;
+        throw reason;
+      });
+      return read.promise;
+    }
     async function load(force = false) {
       if (loading && !force) return loading;
       if (force) { loaded = false; error = ''; loadGeneration++; }
       const generation = loadGeneration;
-      const requested = scope(), preferenceAt = preferenceVersion;
-      const job = Promise.all([api()?.runtimes?.(force ? { force: true } : undefined), global.soduWorkAPI?.accessPreferences?.get?.()]).then(([runtimes, preference]) => {
+      const requested = scope();
+      const job = Promise.all([api()?.runtimes?.(force ? { force: true } : undefined), loadPreference(requested, force)]).then(([runtimes]) => {
         if (generation !== loadGeneration || !matches(requested)) return;
         if (!runtimes?.ok) throw Error(runtimes?.reason || 'Agent 列表暂不可用，请重新打开选择器');
         const declared = Array.isArray(runtimes.runtimes) ? runtimes.runtimes : [];
@@ -35,45 +75,111 @@
         const declaredPi = declared.find(item => item && item.id === 'pi');
         if (declaredPi && !catalog.some(item => item && item.id === 'pi')) catalog = [declaredPi, ...catalog];
         missing = Array.isArray(runtimes.missing) ? runtimes.missing : [];
+        checkedAt = runtimes.checkedAt;
+        retryable = runtimes.retryable;
         loaded = true; error = '';
-        if (preferenceAt === preferenceVersion && ['standard', 'readonly', 'full'].includes(preference?.mode)) defaultMode = preference.mode;
       }).catch(reason => { if (generation === loadGeneration && matches(requested)) { error = String(reason.message || reason); loaded = true; } })
         .finally(() => { if (loading === job) loading = null; paint(); });
       loading = job;
       return job;
     }
     const offRuntimes = api()?.onRuntimesChanged?.(() => { void load(true); });
+    function runtimeAccess(runtime) {
+      if (!loaded || error || !runtime) return null;
+      // Resident Pi runs in the desktop and is also available during Runner discovery.
+      const access = runtime.id === 'pi' && !runtime.availability && runtime.accessControl?.supported === true
+        ? runtime.accessControl : runtime.availability?.ok ? runtime.availability.accessControl : null;
+      return access?.schema === 'soduwork.access-policy/v1' ? access : null;
+    }
     function state() {
       discardStaleChoice();
       if (!active()) return {};
       if (!loaded && !loading) void load();
-      const adapterId = ctx._sessionOptions.adapterId || 'pi', runtime = catalog.find(item => item.id === adapterId);
-      const mode = ctx._sessionOptions.accessMode || (ctx._sessionOptions.mode === 'readonly' ? 'readonly' : defaultMode);
-      return {draftOnly:true, draftId:ctx._sessionId || 'new:' + ctx._viewEpoch, adapterId, displayName:runtime?.displayName || ctx._sessionOptions.displayName,
-        accessPolicy:runtime?.accessControl?.supported && runtime.accessControl.modes?.includes(mode) ? {mode} : null,
-        nextAccessPolicy:null, accessControl:runtime?.accessControl || null,
+      const previewAdapter = devicePreview() && ctx._snap.adapterId;
+      // Discovery can temporarily return only Pi while the Runner starts.
+      // A history snapshot or an explicit switch already identifies the selected runtime.
+      if (devicePreview() && !previewAdapter && loaded && !error && catalog.some(item => item.id === 'pi') &&
+          !catalog.some(item => item.id === ctx._sessionOptions.adapterId)) {
+        ctx._sessionOptions.adapterId = 'pi'; ctx._sessionOptions.modelName = ''; ctx._sessionOptions.modelLabel = '';
+        ctx._sessionOptions.reasoningEffort = ''; ctx._sessionOptions.thinkingLevel = '';
+        ctx._snap = { ...ctx._snap, modelSelection: null };
+      }
+      const adapterId = previewAdapter || ctx._sessionOptions.adapterId || 'pi', runtime = catalog.find(item => item.id === adapterId);
+      const mode = ctx._sessionOptions.accessMode || (ctx._sessionOptions.mode === 'readonly' ? 'readonly' :
+        devicePreview() ? previewMode() : defaultMode);
+      const selection = ctx._snap?.modelSelection;
+      const access = runtimeAccess(runtime);
+      const accessControl = devicePreview() && !continuationAccess() && Array.isArray(access?.modes)
+        ? { ...access, modes: access.modes.filter(value => value === 'readonly' || value === 'standard') } : access;
+      return {draftOnly:true, devicePreview:devicePreview(), archivedModelName:ctx._sessionOptions.archivedModelName,
+        draftId:ctx._sessionId || 'new:' + ctx._viewEpoch, adapterId,
+        displayName:runtime?.displayName || (previewAdapter && ctx._snap.displayName) || ctx._sessionOptions.displayName,
+        accessPolicy:accessControl?.supported === true && accessControl.modes?.includes(mode) ? {mode} : null,
+        nextAccessPolicy:null, accessControl:accessControl || null,
         draftAccessHint:ctx._workCards?.draftSelectionError?.() || error || (!loaded ? '正在读取执行选项…' : ''),
-        selection:ctx._snap?.modelSelection || {name:ctx._sessionOptions.modelName || '',
-          model:ctx._sessionOptions.modelName ? {id:ctx._sessionOptions.modelName,
+        selection:(selection && (!devicePreview() || selection.name || selection.model?.unavailable) ? selection : null) || {name:ctx._sessionOptions.modelName || '',
+          providerId:ctx._sessionOptions.modelProviderId || '', model:ctx._sessionOptions.modelName ? {id:ctx._sessionOptions.modelName,
             label:ctx._sessionOptions.modelLabel || ctx._sessionOptions.modelName} : null},
-        ...(adapterId === 'codex' ? {thinking:{level:ctx._sessionOptions.reasoningEffort || ''}} : {})};
+        ...(adapterId === 'pi' || adapterId === 'codex' || runtime?.vendorModels || Array.isArray(runtime?.managedReasoning)
+          ? {thinking:{level:(adapterId === 'codex' || global.SoduWorkModelChoice?.parseVendorModelRef?.(ctx._sessionOptions.modelName)
+            ? ctx._sessionOptions.reasoningEffort : ctx._sessionOptions.thinkingLevel) || ''}} : {})};
     }
     return {active, state, async runtimes(force = false) { await load(force === true); return {ok:!error, reason:error, runtimes:catalog,
-        availableRuntimes:catalog, missing}; },
-      selectRuntime(id) {
-        const runtime = catalog.find(item => item.id === id);
-        if (!active() || !runtime) return {ok:false, reason:'请选择当前可用的 Agent'};
-        const mode = ctx._sessionOptions.accessMode;
-        if (mode && !runtime.accessControl?.modes?.includes(mode)) return {ok:false, reason:'该 Agent 不支持所选权限，请先调整权限'};
+        availableRuntimes:catalog, missing, checkedAt, retryable}; },
+      async selectRuntime(id) {
+        const unavailable = {ok:false, reason:'请选择当前可用的 Agent'};
+        if (!active() || !loaded || error || !catalog.some(item => item.id === id)) return unavailable;
+        const requested = scope(), ref = ctx._ref, bridge = api();
+        let health;
+        // An open draft menu can outlive the vendor login. Recheck only the
+        // chosen Runner and use its current permission contract for this click.
+        if (id !== 'pi') {
+          if (typeof bridge?.probe === 'function') {
+            const generation = loadGeneration;
+            health = await bridge.probe(id);
+            if (generation !== loadGeneration) return unavailable;
+            if (!health?.ok) return { ...unavailable, reason:health?.reason || unavailable.reason,
+              unavailable:{ ok:false, state:health?.state || 'unknown' } };
+          } else {
+            await load(true);
+          }
+        }
+        const row = catalog.find(item => item.id === id);
+        if (!matches(requested) || ctx._ref !== ref || !loaded || error || !row) return unavailable;
+        const runtime = health ? { ...row, availability:health } : row;
+        if (health) catalog = catalog.map(item => item === row ? runtime : item);
+        const mode = ctx._sessionOptions.accessMode || (ctx._sessionOptions.mode === 'readonly' || defaultMode === 'readonly' ? 'readonly' : '');
+        const accessControl = runtimeAccess(runtime);
+        if (mode && (accessControl?.supported !== true || !accessControl.modes?.includes(mode)))
+          return {ok:false, reason:'该 Agent 不支持所选权限，请先调整权限'};
         return {ok:true, adapterId:id, displayName:runtime.displayName, snapshot:{...ctx._snap, adapterId:id,
-          displayName:runtime.displayName, modelSelection:null, accessControl:runtime.accessControl}};
+          displayName:runtime.displayName, modelSelection:null, accessControl}};
       },
-      selectModel(name, label) { return active() ? {ok:true, selection:{name, model:{id:name, label:label || name}}}
+      selectModel(name, label, providerId = '') { return active() ? {ok:true, selection:{name, providerId, model:{id:name, label:label || name}}}
         : {ok:false, reason:'会话已变化，请重新选择模型'}; },
-      selectThinking(level) { return active() && ctx._sessionOptions.adapterId === 'codex'
+      selectThinking(level, levels) { return active() && (ctx._sessionOptions.adapterId === 'codex' || levels?.includes(level))
         ? {ok:true,thinking:{level,enabled:true,supported:true}} : {ok:false,reason:'会话已变化，请重新选择推理强度'}; },
       async chooseAccess(mode, adapterId, anchor) {
         if (!active() || !consent) return false;
+        const original = continuationAccess();
+        if (original) {
+          // Bind the normal session permission dialog to the executable handle,
+          // preserving its revision and native confirmation on a new full grant.
+          const requested = scope(), previewRef = ctx._ref;
+          ctx._sessionOptions.accessMode = original.mode;
+          if (!await ctx._ensure(ctx._sessionId, previewRef) || ctx._ref === previewRef) return false;
+          const ref = ctx._ref;
+          const current = () => !destroyed && ctx._viewEpoch === requested.epoch && owner() === requested.owner &&
+            ctx._sessionId === requested.sessionId && ctx._ref === ref;
+          if (!current()) return false;
+          const policy = ctx._snap.nextAccessPolicy || ctx._snap.accessPolicy;
+          const result = await api().setAccessMode(ref, mode, policy?.revision || 0, { anchor });
+          if (!current()) return false;
+          if (result?.snapshot) { ctx._snap = { ...ctx._snap, ...result.snapshot }; ctx._paintBar?.(); }
+          if (!result?.ok && !result?.cancelled) global.petSay?.(result?.reason || '权限更新失败，请重试');
+          return !!result?.ok;
+        }
+        if (devicePreview() && mode === 'full') return false;
         discardStaleChoice();
         const requested = choiceScope = scope(), oldDraft = ctx._sessionOptions.accessDraftId;
         if (mode === 'full' && ctx._sessionOptions.accessMode === 'full' && ctx._sessionOptions.accessConsentId) return true;
@@ -88,6 +194,18 @@
         if (!active()) return true;
         const requested = scope();
         if (!await (consent?.ready() || true) || !matches(requested)) return false;
+        if (devicePreview()) {
+          if (ctx._snap.adapterId === 'pi') {
+            // A saved resident Pi does not depend on discovery of optional Runners.
+            if (!await loadPreference(requested) || !matches(requested) || ctx._snap?.adapterId !== 'pi') return false;
+          } else {
+            if (!loaded) await load();
+            if (!matches(requested) || error) return false;
+          }
+          if (continuationAccess() || !ctx._snap?.execution?.requirementPreview)
+            ctx._sessionOptions.accessMode ||= previewMode();
+          return true;
+        }
         const saved = await (ctx._workCards?.ensureDraftSelectionSaved?.() ?? true);
         return saved && matches(requested);
       },
@@ -95,10 +213,18 @@
     };
   }
   function create(ctx) {
+  let resetHistoryLoad;
   let skillLoading = null, skillLoadingPicker = null, skillRefreshQueued = false;
-  const refreshSkills = () => { if (ctx._skillPicker) void _loadChatSkills(true); };
+  const refreshSkills = () => {
+    const picker = ctx._skillPicker;
+    if (!picker) return;
+    ctx._skillLoadSeq++;
+    if (picker.invalidate?.() === false) skillRefreshQueued = false;
+    else void _loadChatSkills(true);
+  };
   global.addEventListener?.('soduwork:skills-changed', refreshSkills);
   global.addEventListener?.('soduwork-data-scope-changed', () => {
+    resetHistoryLoad?.();
     ctx._skillLoadSeq++;
     ctx._skillPicker?.setItems([]);
     refreshSkills();
@@ -131,6 +257,7 @@ function _mount() {
         (global.ChatChrome ? ChatChrome.header() : '') +
         '<div class="nchat-content-area">' +
           '<div class="nchat-scroll" id="nchatScroll" tabindex="0">' +
+            '<div class="nchat-history-status" role="status" data-history-status></div>' +
             '<div class="nchat-inner" id="nchatList"></div>' +
             '<div class="nchat-inner nchat-draft">' +
               '<div class="nchat-task-suggest" id="nchatTaskSuggest"></div>' +
@@ -140,7 +267,10 @@ function _mount() {
           '<div class="nchat-collab-slot" id="nchatCollab"></div>' +
         '</div>' +
         '<div class="nchat-foot"><div class="nchat-footin"><div class="nchat-entry-dock">' +
+          '<div class="nchat-workflow-actions" data-chat-workflow-actions></div>' +
           '<div class="nchat-queue" id="nchatQueue" aria-live="polite"></div>' +
+          '<div class="nchat-rework-mode" data-chat-rework hidden><span data-i18n="返修中">返修中</span>' +
+            '<span data-chat-rework-title></span><button type="button" data-chat-rework-exit data-i18n="返回普通对话">返回普通对话</button></div>' +
           '<div class="nbox">' +
             '<textarea id="nchatInput" rows="1" placeholder="接着说…"></textarea>' +
             '<div class="nbar">' +
@@ -251,7 +381,7 @@ function _loadChatSkills(force) {
       const result = await Promise.race([api.capabilities({ force: force === true,
         adapterId: ctx._snap?.adapterId || ctx._sessionOptions.adapterId || '',
         executionLocation: ctx._snap?.cloudHandoff?.phase === 'committed' ? 'cloud' : ctx._sessionOptions.executionLocation,
-        modelName: ctx._sessionOptions.modelName || '' }), timeout]);
+        modelName: ctx._sessionOptions.modelName || '', modelProviderId: ctx._sessionOptions.modelProviderId || '' }), timeout]);
       if (seq !== ctx._skillLoadSeq) return;
       if (!result || result.ok === false || result.policyOk === false) {
         picker.setError((result && (result.policyReason || result.reason)) || '\u56e2\u961f Skill \u6682\u65f6\u4e0d\u53ef\u7528');
@@ -262,9 +392,9 @@ function _loadChatSkills(force) {
       // before asking the network for optional plugin icons, otherwise a slow or
       // offline catalog leaves the palette stuck on its loading spinner.
       picker.setItems(skills);
-      if (global.ComposeSkills && typeof ComposeSkills.withPluginIcons === 'function' &&
+      if (skills.some(item => !item.icon) && global.ComposeSkills && typeof ComposeSkills.withPluginIcons === 'function' &&
           global.SoduWorkAPI && typeof SoduWorkAPI.pluginCatalog === 'function') {
-        Promise.resolve().then(() => SoduWorkAPI.pluginCatalog()).then((catalog) => {
+        Promise.resolve().then(() => (global.WorkComposer?.loadMenuPlugins?.() || global.SoduWorkAPI.pluginCatalog())).then((catalog) => {
           if (seq !== ctx._skillLoadSeq) return;
           picker.setItems(ComposeSkills.withPluginIcons(skills, catalog));
         }).catch(() => { /* catalog is optional */ });
@@ -286,8 +416,9 @@ function _loadChatSkills(force) {
   }
 
 function _canStop() {
+    if (global.PluginDebugCard?.canContinue?.(ctx._ref)) return false;
     const snap = ctx._snap || {}, execution = snap.execution || {}, phase = execution.quality?.phase || '';
-    return ['streaming', 'queued'].includes(snap.status) || execution.running === true ||
+    return ['streaming', 'queued'].includes(snap.status) || execution.running === true || execution.waitingForStart === true ||
       ['executing', 'implementing', 'reviewing', 'repairing'].includes(phase);
   }
 
@@ -337,12 +468,135 @@ function _pluginConversationContext(ctx) {
   return priorConversationText ? { priorConversationText } : {};
 }
 
+function bindHistoryScroll(el) {
+    const scroll = el.querySelector('#nchatScroll');
+    const status = el.querySelector('[data-history-status]');
+    let pending = null, lastTop = scroll.scrollTop, generation = 0;
+    resetHistoryLoad = () => { generation++; pending = null; status.textContent = ''; };
+    async function loadOlder() {
+      if (scroll.scrollTop > 48 || !ctx._ref || !el.querySelector('[data-load-older]')) return;
+      const ref = ctx._ref, epoch = ctx._viewEpoch, owner = ctx._draftScopeEpoch, version = generation;
+      const current = () => ref === ctx._ref && epoch === ctx._viewEpoch && owner === ctx._draftScopeEpoch &&
+        generation === version && el.isConnected;
+      if (pending?.()) return;
+      const api = ctx._api();
+      if (!api?.snapshot) return;
+      const history = ctx._snap?.history || {};
+      const archive = scroll.querySelector('.nchat-archive');
+      const end = Number(archive?.dataset.historyStart ?? ctx._earliestLiveIndex);
+      const page = Number.isSafeInteger(history.messageEnd) && end > 0 && ctx._openEarlierPage;
+      const nextSize = nextMessageWindowSize(ctx._messageWindowSize);
+      const atLimit = nextSize <= ctx._messageWindowSize;
+      if ((archive || atLimit) && !page) return;
+      pending = current;
+      scroll.__soduworkScrollFollow?.pause?.();
+      const tr = value => global.SoduWorkI18n?.translateText?.(value) || value;
+      status.textContent = tr('正在加载更早记录…');
+      let error = '';
+      try {
+        // Keep one expanded, interactive live window. Older cursor reads must
+        // never rebuild the increasingly large tail the reader already saw.
+        if (archive || atLimit || (page && ctx._messageWindowSize >= 160)) {
+          await page(end, current); return;
+        }
+        let snapshot;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const before = ctx._snap;
+          const got = await api.snapshot(ref, { messageLimit: nextSize, toolLimit: nextSize * 2 });
+          if (!current()) return;
+          if (!got?.ok || !got.snapshot) throw Error(got?.reason);
+          if (ctx._snap === before) { snapshot = got.snapshot; break; }
+          // Prefer a newer publication if it already covers the expanded window.
+          if (ctx._snap?.history?.messageLimit >= nextSize) { snapshot = ctx._snap; break; }
+        }
+        if (!snapshot) throw Error(tr('更早的对话暂时加载失败，请稍后重试'));
+        if (page && snapshot.history?.messageStart === end && ctx._messageWindowSize >= ctx._snap.messages.length) {
+          await page(end, current); return;
+        }
+        const bounds = scroll.getBoundingClientRect();
+        const anchor = scroll.__soduworkScrollFollow?.follow ? null : [...el.querySelectorAll('#nchatList > [data-message-owner]')]
+          .find(node => node.getBoundingClientRect().bottom > bounds.top);
+        const offset = anchor?.getBoundingClientRect().top, messageOwner = anchor?.dataset.messageOwner;
+        ctx._rememberExpandedPage?.(snapshot);
+        ctx._messageWindowSize = nextSize; ctx._snap = snapshot; ctx._render();
+        if (messageOwner != null) {
+          const same = el.querySelector('#nchatList > [data-message-owner="' + messageOwner + '"]');
+          if (same) scroll.scrollTop += same.getBoundingClientRect().top - offset;
+        }
+      } catch {
+        error = tr('更早的对话暂时加载失败，请稍后重试');
+      } finally {
+        if (pending === current) {
+          pending = null;
+          status.textContent = current() ? error : '';
+        }
+      }
+    }
+    scroll.addEventListener('scroll', () => {
+      const up = lastTop > 48 && scroll.scrollTop <= 48;
+      lastTop = scroll.scrollTop;
+      if (up && !scroll.__soduworkScrollFollow?.follow) void loadOlder();
+    }, { passive: true });
+    // At the boundary a wheel or Home key may produce no scroll event.
+    scroll.addEventListener('wheel', event => {
+      if (!event.ctrlKey && event.deltaY < 0) { lastTop = scroll.scrollTop; void loadOlder(); }
+    }, { passive: true });
+    scroll.addEventListener('keydown', event => {
+      if (event.target === scroll && ['Home', 'PageUp', 'ArrowUp'].includes(event.key)) void loadOlder();
+    });
+  }
+
+function _bindWorkbenchReference(el) {
+    el.addEventListener('soduwork-workbench-reference', (event) => {
+      const detail = event.detail || {}, value = String(detail.text || '').trim();
+      const target = el.querySelector('#nchatInput');
+      if (!value || !target) return;
+      if (detail.attachment) {
+        const picker = ctx._messageAttachments;
+        if (!picker || global.ChatStatus?.canSendHistoryDraft?.(ctx._snap) || ctx._snap?.cloudHandoff?.workflow === true) {
+          global.petSay?.('当前对话暂不支持引用附件');
+          return;
+        }
+        if (!(detail.attachment instanceof File) || detail.attachment.type !== 'image/svg+xml') return;
+        picker.add([detail.attachment], 'workbench');
+        // The picker may refuse a duplicate or an input over its limits.
+        if (!picker.files().includes(detail.attachment)) return;
+      }
+      const current = String(target.value || '').trimEnd();
+      target.value = current ? current + '\n' + value : value;
+      target.dispatchEvent(new Event('input', { bubbles: true }));
+      target.focus();
+      if (typeof petSay === 'function') petSay(detail.kind === 'browser-element'
+        ? '网页元素已引用到对话输入框'
+        : detail.kind === 'browser' ? '网页已引用到对话输入框' : '文件已引用到对话输入框');
+    });
+  }
+
 function _bind(el) {
+    bindHistoryScroll(el);
     const input = el.querySelector('#nchatInput');
+    // A recovered history only carries text to the fresh conversation.
+    const preventHistoryFilePaste = event => {
+      if (!global.ChatStatus?.canSendHistoryDraft?.(ctx._snap) && !(ctx._snap?.cloudHandoff?.workflow === true)) return;
+      const transfer = event.clipboardData || event.dataTransfer;
+      if (Array.from(transfer?.types || []).includes('Files')) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    };
+    input.addEventListener('paste', preventHistoryFilePaste, true);
+    const composer = input.closest?.('.nbox');
+    for (const type of ['dragover', 'drop']) composer?.addEventListener(type, preventHistoryFilePaste, true);
+    el.querySelector('[data-chat-rework-exit]')?.addEventListener('click', () => {
+      ctx._discardComposerRework();
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      ctx._render();
+      input.focus();
+    });
     if (global.ComposeSkills) {
       ctx._skillPicker = ComposeSkills.create({
-        host: el.querySelector('.nbox'), input,
-        onRefresh: () => _loadChatSkills(true),
+        host: el.querySelector('.nbox'), input, loading: false,
+        onRefresh: force => _loadChatSkills(force),
         onChange: names => {
           el.dataset.skillCount = String(names.length);
           ChatTools.paintSendButton(el, ctx._runtimeBusy(), ctx._messageAttachments, ctx._stopState, _canStop(), ctx._sendState);
@@ -350,7 +604,6 @@ function _bind(el) {
         },
         say: (message) => { if (typeof petSay === 'function') petSay(message); },
       });
-      void _loadChatSkills(false);
     }
     if (global.ChatPluginMention) {
       ctx._pluginMention = ChatPluginMention.create({
@@ -362,9 +615,9 @@ function _bind(el) {
           attachmentNames: ctx._messageAttachments ? ctx._messageAttachments.names() : [],
           ..._pluginConversationContext(ctx),
         }),
-        catalog: async () => {
+        catalog: async ({ fresh } = {}) => {
           if (!global.SoduWorkAPI || typeof SoduWorkAPI.pluginCatalog !== 'function') throw new Error('Plugin service unavailable');
-          return SoduWorkAPI.pluginCatalog();
+          return global.WorkComposer?.loadMenuPlugins?.(fresh, 5000) || SoduWorkAPI.pluginCatalog();
         },
         actions: () => global.PluginUIHost ? PluginUIHost.actions() : [],
         createPlugin: (seed, context) => _openPluginBuilder(seed, context),
@@ -392,6 +645,9 @@ function _bind(el) {
       if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey &&
           !e.isComposing && !e.defaultPrevented) {
         e.preventDefault();
+        if (global.ChatStatus?.canSendHistoryDraft?.(ctx._snap) || (ctx._snap?.cloudHandoff?.workflow === true)) {
+          ctx._send(); return;
+        }
         const hasPayload = global.ChatTools?.composerHasPayload
           ? global.ChatTools.composerHasPayload(el, ctx._messageAttachments)
           : Boolean(String(input.value || '').trim());
@@ -415,6 +671,9 @@ function _bind(el) {
       input.focus();
     });
     el.querySelector('#nchatSend').addEventListener('click', () => {
+      if (global.ChatStatus?.canSendHistoryDraft?.(ctx._snap) || ctx._snap?.cloudHandoff?.workflow === true) {
+        ctx._send(); return;
+      }
       if ((ctx._sendState === 'sending' && !_canStop()) || ctx._stopState === 'requested') return;
       if (ctx._stopState === 'timeout' && _canStop()) { ctx._cancel(); return; }
       if (_canStop()) { ctx._cancel(); return; }
@@ -425,8 +684,10 @@ function _bind(el) {
     const draftControls = createDraftControls(ctx);
     if (global.ChatComposerControls) ctx._composerControls = ChatComposerControls.create(el, {
       draft: draftControls,
-      state: () => ({ ref: ctx._ref, adapterId: ctx._snap?.adapterId || ctx._sessionOptions.adapterId || 'pi', displayName: ctx._snap?.displayName || ctx._sessionOptions.displayName, model: ctx._model,
-        mode: ctx._mode, accessPolicy: ctx._snap?.accessPolicy, nextAccessPolicy: ctx._snap?.nextAccessPolicy, accessControl: ctx._snap?.accessControl || ctx._sessionOptions.accessControl,
+      state: () => ({ ref: ctx._ref, restoringHistory: Boolean(ctx._sessionId && !ctx._ref && !ctx._snap?.workOnly && !ctx._snap?.openBlocked),
+        readOnlyHistory: !!ctx._snap?.localReplica && !ctx._snap.execution?.canContinueOnDevice,
+        adapterId: ctx._snap?.adapterId || ctx._sessionOptions.adapterId || 'pi', displayName: ctx._snap?.displayName || ctx._sessionOptions.displayName, model: ctx._model,
+        mode: ctx._mode, accessPolicy: ctx._snap?.accessPolicy, nextAccessPolicy: ctx._snap?.nextAccessPolicy, accessControl: ctx._snap?.accessControl,
         selection: ctx._snap && ctx._snap.modelSelection, thinking: ctx._snap && ctx._snap.thinking,
         taskRuntime: ctx._activeCollabTaskId && !(ctx._sessionOptions.acceptanceSession || ctx._sessionOptions.acceptanceExecutionSession) &&
           global.RequirementSessionContext?.executionRuntime(ctx._collabTasks?.get(ctx._activeCollabTaskId)?.task ||
@@ -449,31 +710,45 @@ function _bind(el) {
       renderQueue: () => ctx._renderQueue(el),
       updateQueue: ctx._updateQueueOrder,
       runtimeSelected: result => { const draft = draftControls.active();
+        delete ctx._sessionOptions.archivedModelName;
         if (result.snapshot) ctx._snap = result.snapshot;
         ctx._sessionOptions.adapterId = result.snapshot?.adapterId || result.adapterId;
         ctx._sessionOptions.displayName = result.snapshot?.displayName || result.displayName;
         ctx._sessionOptions.modelName = result.snapshot?.modelSelection?.name || '';
         ctx._sessionOptions.modelLabel = result.snapshot?.modelSelection?.model?.label || ctx._sessionOptions.modelName;
-        if (draft) { ctx._sessionOptions.reasoningEffort = ''; ctx._sessionOptions.thinkingLevel = ''; }
+        ctx._sessionOptions.modelProviderId = result.snapshot?.modelSelection?.providerId || '';
+        if (draft) {
+          ctx._sessionOptions.reasoningEffort = ''; ctx._sessionOptions.thinkingLevel = '';
+          if (ctx._snap?.execution?.canContinueOnDevice && ctx._sessionOptions.accessMode === 'full')
+            delete ctx._sessionOptions.accessMode;
+        }
         ctx._model = result.snapshot?.modelSelection?.model || null;
-        if (draft) void ctx._workCards?.saveDraftSelection?.(); ctx._render(); },
+        if (draft && ctx._snap?.workOnly) void ctx._workCards?.saveDraftSelection?.(); ctx._render(); },
       modelSelected: selection => { const draft = draftControls.active();
-        if (draft && ctx._sessionOptions.modelName !== selection.name) {
+        const providerId = selection.providerId || selection.model?.providerId || '';
+        if (draft && (ctx._sessionOptions.modelName !== selection.name || (ctx._sessionOptions.modelProviderId || '') !== providerId)) {
           ctx._sessionOptions.reasoningEffort = ''; ctx._sessionOptions.thinkingLevel = '';
         }
-        if (ctx._snap) ctx._snap.modelSelection = selection;
+        if (ctx._snap) {
+          ctx._snap = { ...ctx._snap, modelSelection: selection };
+          if (ctx._ref && !draft) ctx._rememberConversationSnapshot(ctx._sessionId, ctx._snap);
+        }
         ctx._sessionOptions.modelName = selection.name;
+        ctx._sessionOptions.modelProviderId = providerId;
         ctx._sessionOptions.modelLabel = selection.model?.label || selection.name;
-        if (draft) void ctx._workCards?.saveDraftSelection?.(); ctx._render(); },
-      modelAvailabilityChanged: selection => {
-        if (ctx._snap) ctx._snap.modelSelection = selection;
+        if (draft && ctx._snap?.workOnly) void ctx._workCards?.saveDraftSelection?.(); ctx._render(); },
+      modelAvailabilityChanged: (selection, confirmedHubLabel) => {
+        if (ctx._snap) {
+          ctx._snap = { ...ctx._snap, modelSelection: selection };
+          if (confirmedHubLabel) ctx._rememberConversationSnapshot(ctx._sessionId, ctx._snap, true);
+        }
         ctx._render();
       },
       thinkingChanged: thinking => { if (ctx._snap) ctx._snap.thinking = thinking;
         if (draftControls.active()) {
-          if (ctx._sessionOptions.adapterId === 'codex') ctx._sessionOptions.reasoningEffort = thinking.level || '';
+          if (ctx._sessionOptions.adapterId === 'codex' || global.SoduWorkModelChoice?.parseVendorModelRef?.(ctx._sessionOptions.modelName)) ctx._sessionOptions.reasoningEffort = thinking.level || '';
           else ctx._sessionOptions.thinkingLevel = thinking.level || '';
-          void ctx._workCards?.saveDraftSelection?.(); }
+          if (ctx._snap?.workOnly) void ctx._workCards?.saveDraftSelection?.(); }
         if (ctx._composerControls && typeof ctx._composerControls.render === 'function') ctx._composerControls.render(); },
     });
     el.querySelector('[data-chat-requirement]')?.addEventListener('click', () => { void ctx._openTaskPicker(); });
@@ -524,7 +799,9 @@ function _bind(el) {
       ctx._proposalAction(event);
     });
     ctx._paintBar();
-    if (global.ChatChrome) ChatChrome.bind(el, () => ({ ref: ctx._ref, snapshot: ctx._snap }));
+    if (global.ChatChrome) ChatChrome.bind(el, () => ({
+      ref: ctx._ref, sessionId: ctx._sessionId, viewEpoch: ctx._viewEpoch, snapshot: ctx._snap,
+    }));
     if (global.LibraryTransfer?.bindSession) global.LibraryTransfer.bindSession(() => ({
       ref: ctx._ref, sessionId: ctx._sessionId,
       conversationTitle: (global.ChatChrome?.sessionTitle || '').trim(),
@@ -558,18 +835,7 @@ function _bind(el) {
       ref: () => ctx._ref, send: batch => ctx._sendCore(null, { annotationBatch: batch }),
       changed: () => { if (global.ChatWorkbench) ChatWorkbench.syncAnnotations(); },
     });
-    el.addEventListener('soduwork-workbench-reference', (event) => {
-      const detail = event.detail || {}, value = String(detail.text || '').trim();
-      const target = el.querySelector('#nchatInput');
-      if (!value || !target) return;
-      const current = String(target.value || '').trimEnd();
-      target.value = current ? current + '\n' + value : value;
-      target.dispatchEvent(new Event('input', { bubbles: true }));
-      target.focus();
-      if (typeof petSay === 'function') petSay(detail.kind === 'browser-element'
-        ? '网页元素已引用到对话输入框'
-        : detail.kind === 'browser' ? '网页已引用到对话输入框' : '文件已引用到对话输入框');
-    });
+    _bindWorkbenchReference(el);
     el.addEventListener('soduwork-workbench-send-annotations', () => {
       if (global.ChatWorkbenchAnnotations) {
         void ChatWorkbenchAnnotations.submit(batch => ctx._sendCore(null, { annotationBatch: batch }));
@@ -579,53 +845,17 @@ function _bind(el) {
       if (!e.target.matches('[data-chat-app]') || !['Enter', ' '].includes(e.key)) return;
       e.preventDefault(); e.target.click();
     });
-    el.querySelector('#nchatList').addEventListener('click', (e) => {
-      const crewAnchor = e.target.closest('[data-crew-run]');
-      if (crewAnchor) {
-        const taskId = crewAnchor.getAttribute('data-crew-task');
-        if (taskId) {
-          const entry = ctx._collabEntries().find((row) => row.taskId === taskId);
-          global.ChatCrew?.open({ taskId, runId: crewAnchor.getAttribute('data-crew-run'),
-            taskTitle: (entry && entry.title) || crewAnchor.getAttribute('data-crew-title') || '',
-            anchor: crewAnchor,
-            loadTrace: (id) => {
-              const live = ctx._collabEntries().find((row) => row.taskId === id);
-              if (live && live.trace) return live.trace;
-              return SoduWorkAPI.taskTrace(id);
-            } });
-        }
-        return;
-      }
-      const rework = e.target.closest('[data-task-rework]');
-      if (rework) { void ctx._collabAction('rework-task', { taskId: rework.getAttribute('data-task-rework') }); return; }
-      const receipt = e.target.closest('[data-task-receipt]');
-      if (receipt) { ctx._collabAction('open-task', { taskId: receipt.getAttribute('data-task-receipt') }); return; }
-      const failure = e.target.closest('[data-skill-failure]');
-      if (failure) { void global.ChatToolDetails?.openSkillFailure(ctx, failure); return; }
-      const detailRetry = e.target.closest('[data-tool-detail-retry]');
-      if (detailRetry) { global.ChatToolDetails?.activate(ctx, detailRetry.dataset.toolDetailRetry, true); return; }
-      const read = e.target.closest('[data-dks-read]');
-      if (read) { global.TaskExecutionStream?.openRead(read, ctx._collabEntries()); return; }
-      const taskTool = e.target.closest('[data-dks-tool]');
-      if (taskTool) {
-        const card = taskTool.closest('.ntool,.nthink');
-        const open = taskTool.getAttribute('aria-expanded') !== 'true';
-        taskTool.setAttribute('aria-expanded', String(open));
-        if (card) {
-          card.classList.toggle('open', open);
-          if (card.classList.contains('nthink')) card.dataset.dksUserOpen = String(open);
-          if (open) global.TaskExecutionStream?.hydrateTool(taskTool, ctx._collabEntries());
-        }
-        return;
-      }
+    function handleMessageContent(e) {
       const attachmentImage = e.target.closest('[data-catt-message-image]');
-      if (attachmentImage) {
-        if (global.ConversationAttachments && typeof ConversationAttachments.openMessageImage === 'function') {
-          ConversationAttachments.openMessageImage(attachmentImage, {
-            ref: ctx._ref, api: ctx._api(), say: typeof petSay === 'function' ? petSay : null,
-          });
-        }
-        return;
+      const attachmentFile = e.target.closest('[data-catt-message-file]');
+      if (attachmentImage || attachmentFile) {
+        if (!global.ConversationAttachments) return true;
+        const ref = ctx._ref, epoch = ctx._viewEpoch, owner = ctx._draftScopeEpoch;
+        const isCurrent = () => ctx._ref === ref && ctx._viewEpoch === epoch && ctx._draftScopeEpoch === owner;
+        const options = { ref, api: ctx._api(), isCurrent, say: text => { if (isCurrent()) global.petSay?.(text); } };
+        if (attachmentImage) void ConversationAttachments.openMessageImage(attachmentImage, options);
+        else void ConversationAttachments.openMessageFile(attachmentFile, options);
+        return true;
       }
       const copyMessage = e.target.closest('[data-copy-message]');
       if (copyMessage) {
@@ -660,6 +890,75 @@ function _bind(el) {
           if (ok) setTimeout(() => { if (copyMessage.isConnected) { copyMessage.classList.remove('is-copied'); copyMessage.title = '\u590d\u5236\u5185\u5bb9'; copyMessage.setAttribute('aria-label', copyMessage.title); } }, 1200);
           if (!ok && typeof petSay === 'function') petSay('暂时没能复制，请选中文字后按 Ctrl+C');
         })();
+        return true;
+      }
+      return false;
+    }
+    function openMarkdownLink(e) {
+      const link = e.target.closest('.nmd a[href],.nmd a[data-output-href]');
+      if (link) {
+        e.preventDefault();
+        const href = link.getAttribute('data-output-href') || link.getAttribute('href') || '';
+        const opened = global.ChatWorkbench && typeof ChatWorkbench.openLink === 'function'
+          ? ChatWorkbench.openLink(href, { source: link }) : false;
+        if (!opened && /^https?:\/\//i.test(href) && global.soduWorkAPI &&
+            typeof global.soduWorkAPI.openExternal === 'function') {
+          global.soduWorkAPI.openExternal(href);
+        } else if (!opened && global.ChatOutputLinks?.markdownPath(href)) {
+          global.petSay?.('这条会话中没有可打开的对应文件');
+        }
+        return true;
+      }
+      return false;
+    }
+    function handleLibraryAction(target) {
+      const save = target.closest('[data-library-output]');
+      const bundle = target.closest('[data-library-bundle]');
+      if (bundle) { void global.LibraryTransfer?.downloadBundle(bundle); return true; }
+      if (!save) return false;
+      if (!save.disabled) void global.LibraryTransfer?.saveDecorated(save);
+      return true;
+    }
+    function handleDeliveryAction(target) {
+      const action = target.closest('[data-delivery-export-version],[data-delivery-reveal],[data-delivery-archive],[data-delivery-retry],[data-delivery-local],[data-cloud-artifact-url]');
+      if (!action) return false;
+      void global.ChatDeliveries?.handle(action, ctx._api(), ctx._ref);
+      return true;
+    }
+    // Archived pages expose reading actions. Live task and session commands
+    // stay delegated to the active message list.
+    el.querySelector('#nchatScroll').addEventListener('click', event => {
+      if (!event.target.closest('.nchat-archive') || handleMessageContent(event) || openMarkdownLink(event)) return;
+      if (handleLibraryAction(event.target)) return;
+      if (handleDeliveryAction(event.target)) return;
+      const preview = outputPreviewButton(event.target);
+      if (preview) global.ChatWorkbench?.openOutput(preview.dataset.openApp, { source: preview });
+    });
+    el.querySelector('#nchatList').addEventListener('click', (e) => {
+      const olderTools = e.target.closest('[data-earlier-tools]');
+      if (olderTools) {
+        const before = ctx._snap;
+        void global.ChatToolDetails?.loadEarlier(ctx, before, olderTools, () => ctx._snap === before, updated => {
+          ctx._snap = updated;
+          ctx._rememberExpandedPage?.(updated);
+          ctx._render();
+        });
+        return;
+      }
+      const crewAnchor = e.target.closest('[data-crew-run]');
+      if (crewAnchor) {
+        const taskId = crewAnchor.getAttribute('data-crew-task');
+        if (taskId) {
+          const entry = ctx._collabEntries().find((row) => row.taskId === taskId);
+          global.ChatCrew?.open({ taskId, runId: crewAnchor.getAttribute('data-crew-run'),
+            taskTitle: (entry && entry.title) || crewAnchor.getAttribute('data-crew-title') || '',
+            anchor: crewAnchor,
+            loadTrace: (id) => {
+              const live = ctx._collabEntries().find((row) => row.taskId === id);
+              if (live && live.trace) return live.trace;
+              return SoduWorkAPI.taskTrace(id);
+            } });
+        }
         return;
       }
       const branchButton = e.target.closest('[data-branch-conversation]');
@@ -667,25 +966,27 @@ function _bind(el) {
         if (ctx._ref) void global.ChatCloudHandoff?.branch?.(ctx._ref);
         return;
       }
-      const older = e.target.closest('[data-load-older]');
-      if (older) {
-        if (ctx._loadingOlder || !ctx._ref) return;
-        const api = ctx._api(); if (!api || typeof api.snapshot !== 'function') return;
-        const scroll = el.querySelector('#nchatScroll'); const height = scroll ? scroll.scrollHeight : 0;
-        const top = scroll ? scroll.scrollTop : 0; const requestedRef = ctx._ref;
-        // Explicit history reads keep the backend's existing 2000-message limit.
-        const nextSize = nextMessageWindowSize(ctx._messageWindowSize);
-        if (nextSize <= Number(ctx._messageWindowSize)) {
-          older.disabled = true; older.textContent = '已显示最近 2000 条消息'; return;
+      const rework = e.target.closest('[data-task-rework]');
+      if (rework) { void ctx._collabAction('rework-task', { taskId: rework.getAttribute('data-task-rework') }); return; }
+      const receipt = e.target.closest('[data-task-receipt]');
+      if (receipt) { ctx._collabAction('open-task', { taskId: receipt.getAttribute('data-task-receipt') }); return; }
+      const detailRetry = e.target.closest('[data-tool-detail-retry]');
+      if (detailRetry) { global.ChatToolDetails?.activate(ctx, detailRetry.dataset.toolDetailRetry, true); return; }
+      const read = e.target.closest('[data-dks-read]');
+      if (read) { global.TaskExecutionStream?.openRead(read, ctx._collabEntries()); return; }
+      const taskTool = e.target.closest('[data-dks-tool]');
+      if (taskTool) {
+        const card = taskTool.closest('.ntool,.nthink');
+        const open = taskTool.getAttribute('aria-expanded') !== 'true';
+        taskTool.setAttribute('aria-expanded', String(open));
+        if (card) {
+          card.classList.toggle('open', open);
+          if (card.classList.contains('nthink')) card.dataset.dksUserOpen = String(open);
+          if (open) global.TaskExecutionStream?.hydrateTool(taskTool, ctx._collabEntries());
         }
-        ctx._loadingOlder = true; older.disabled = true; older.textContent = '\u6b63\u5728\u52a0\u8f7d\u66f4\u65e9\u8bb0\u5f55\u2026';
-        Promise.resolve(api.snapshot(requestedRef, { messageLimit: nextSize, toolLimit: nextSize * 2 })).then((got) => {
-          if (requestedRef !== ctx._ref || !got || !got.ok || !got.snapshot) return;
-          ctx._messageWindowSize = nextSize; ctx._snap = got.snapshot; ctx._render();
-          if (scroll) requestAnimationFrame(() => { scroll.scrollTop = top + scroll.scrollHeight - height; });
-        }).catch(() => { if (typeof petSay === 'function') petSay('\u66f4\u65e9\u7684\u5bf9\u8bdd\u6682\u65f6\u52a0\u8f7d\u5931\u8d25\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5'); }).finally(() => { ctx._loadingOlder = false; });
         return;
       }
+      if (handleMessageContent(e)) return;
       const appCard = e.target.closest('[data-chat-app]');
       if (appCard && e.target.closest('.appsx-set')) {
         void global.SoduWorkApps.settingsById(appCard.dataset.chatApp)
@@ -715,6 +1016,8 @@ function _bind(el) {
           .finally(() => { if (button.isConnected) button.disabled = false; appCard?.removeAttribute('aria-busy'); });
         return;
       }
+      const newChat = e.target.closest('[data-new-chat-from-history]');
+      if (newChat) { void ctx._openHistoryDraft?.({ button: newChat }); return; }
       const pluginRetry = e.target.closest('[data-plugin-retry]');
       const pluginNewSession = e.target.closest('[data-plugin-new-session]');
       const sessionRetry = e.target.closest('[data-session-retry]');
@@ -733,28 +1036,13 @@ function _bind(el) {
         ctx._goalAction(goalAction.getAttribute('data-goal-action'));
         return;
       }
-      const link = e.target.closest('.nmd a[href], .nmd a[data-output-href]');
-      if (link) {
-        e.preventDefault();
-        const href = link.getAttribute('data-output-href') || link.getAttribute('href') || '';
-        const opened = global.ChatWorkbench && typeof ChatWorkbench.openLink === 'function'
-          ? ChatWorkbench.openLink(href, { source: link }) : false;
-        if (!opened && /^https?:\/\//i.test(href) && global.soduWorkAPI &&
-            typeof global.soduWorkAPI.openExternal === 'function') {
-          global.soduWorkAPI.openExternal(href);
-        }
-        return;
-      }
+      if (openMarkdownLink(e)) return;
       const inlineFile = e.target.closest('.nmd code');
       if (inlineFile && !inlineFile.closest('pre, [data-open-app]') &&
           global.ChatWorkbench?.openLink?.(inlineFile.textContent, { source: inlineFile, deferredOnly: true })) return;
-      const deliveryAction = e.target.closest('[data-delivery-reveal],[data-delivery-archive],[data-delivery-retry],[data-delivery-open],[data-delivery-local],[data-cloud-artifact-url]');
-      if (deliveryAction) { void global.ChatDeliveries?.handle(deliveryAction, ctx._api()); return; }
-      const librarySave = e.target.closest('[data-library-output]');
-      const libraryBundle = e.target.closest('[data-library-bundle]');
-      if (libraryBundle) { void global.LibraryTransfer?.downloadBundle(libraryBundle); return; }
-      if (librarySave) { if (!librarySave.disabled) void global.LibraryTransfer?.saveDecorated(librarySave); return; }
-      const preview = e.target.closest('[data-open-app]');
+      if (handleDeliveryAction(e.target)) return;
+      if (handleLibraryAction(e.target)) return;
+      const preview = outputPreviewButton(e.target);
       const pluginDraft = e.target.closest('[data-install-plugin-draft]');
       if (pluginDraft) {
         if (typeof global.openConversationPluginDraft === 'function') {
@@ -836,7 +1124,7 @@ function _toggleChatMic() {
     } catch (error) { ctx._speech = null; if (button) button.classList.remove('on'); }
   }
 
-  return { _bind, _mount, _loadChatSkills, _openPluginBuilder, _toggleChatMic };
+  return { _bind, _bindWorkbenchReference, _mount, _loadChatSkills, _openPluginBuilder, _toggleChatMic };
   }
-  global.ChatComposerBindings = { create, createDraftControls, _nextMessageWindowSize: nextMessageWindowSize };
+  global.ChatComposerBindings = { create, createDraftControls, outputPreviewButton, _nextMessageWindowSize: nextMessageWindowSize };
 })(window);

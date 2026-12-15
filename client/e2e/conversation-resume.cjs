@@ -42,6 +42,7 @@ function installSend() {
   const source = read('main/pi-session/ipc.js');
   const code = source.slice(source.indexOf('  async function sendConversation('), source.indexOf("  ipcMain.handle('pi-session-send',"));
   const context = vm.createContext({ app, BrowserWindow, path, Promise, Date,
+    firstTurnTitle: require('../main/conversation/first-turn-title').create({ app }),
     _uiWindow: require('../main/pi-session/ui-window').create(),
     // Keep production routing: these isolated archived sessions run locally.
     _cloudHandoff: { guard: () => false },
@@ -65,6 +66,7 @@ app.whenReady().then(async () => {
   win.webContents.on('console-message', event => { if (event.level === 'error') runtimeErrors.push(event.message); });
   win.webContents.session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (_req, done) => done({ cancel: true }));
   installSend(); off = handle.on(event => publish(null, handle, event, handle.uiSnapshot()));
+  ipcMain.handle('pi-session-open-application', () => ({ ok: true, handled: false }));
   ipcMain.handle('pi-session-open', () => ({ ok: true, ref: handle.ref, sessionId: handle.sessionId, adapterId: 'pi', displayName: 'Pi',
     cwd: fixture.cwd, model: { label: 'Local regression model' }, snapshot: handle.uiSnapshot() }));
   ipcMain.handle('pi-session-snapshot', () => ({ ok: true, snapshot: handle.uiSnapshot() }));
@@ -74,7 +76,8 @@ app.whenReady().then(async () => {
     return await handle.cancel() || { ok: true, accepted: true, stopped: true };
   });
   for (const [channel, value] of Object.entries({ 'pi-session-history': { ok: true, chats: [] }, 'pi-session-outputs': { ok: true, items: [] },
-    'pi-session-runtimes': {ok:true,runtimes:[]}, 'access-preferences-get': {ok:true,mode:'default'},
+    'pi-session-runtimes': { ok: true, runtimes: [require('../main/agent-runtime/runtime-catalog').runtime('pi')] },
+    'access-preferences-get': {ok:true,mode:'default'},
     'work-preview-reset-embedded': {ok:true},
     'pi-session-release': { ok: true }, 'pi-session-runtime-models': { ok: true, items: [] },
     'work-preview-hide': { ok: true }, 'work-preview-destroy': { ok: true } })) ipcMain.handle(channel, () => value);
@@ -91,6 +94,7 @@ app.whenReady().then(async () => {
     await js(read('components/panels/' + file) + '\nvoid 0;');
   }
   for (const script of scripts) await js(script + '\nvoid 0;');
+  await js("SoduWorkAPI.myModels = async () => ({ usable: [{ name: 'fixture-model', label: 'Local regression model' }] }); void 0;");
   ready = true; await js(`SoduWorkI18n.setLocale('zh-CN');NativeChat.enter('',${JSON.stringify(handle.sessionId)},{adapterId:'pi'});`);
   await until(() => js("document.querySelector('#nchatList')?.textContent.includes('Previous report is preserved.')"), 'history visible');
   assert.equal(fixture.requests.length, 0); assert.equal(fs.existsSync(fixture.loaded), false);

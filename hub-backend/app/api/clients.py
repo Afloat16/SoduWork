@@ -68,6 +68,8 @@ async def enroll(
         c.platform = body.platform
     if body.version is not None:
         c.app_version = body.version
+    if body.inventoryKey:
+        c.inventory_key = body.inventoryKey
     if body.workRoot:
         c.work_root = str(body.workRoot).strip()[:400]
     c.last_seen_at = datetime.now(timezone.utc)
@@ -140,6 +142,8 @@ async def register(
         c.platform = body.platform
     if body.version is not None:
         c.app_version = body.version
+    if body.inventoryKey:
+        c.inventory_key = body.inventoryKey
     # Update the workspace only when the client supplies a nonempty value.
     # Partial registration requests must not erase a directory needed for automatic dispatch.
     if body.workRoot:
@@ -265,6 +269,32 @@ async def claim_inbox_task(
                "already_claimed": "该需求已被别人认领", "out_of_scope": "该需求不在你的团队收件箱内"}.get(r.get("reason"), "认领失败")
         raise HTTPException(status_code=code, detail=msg)
     return r
+
+
+@router.post("/team/inbox/{tid}/dispatch-issue")
+async def dispatch_claimed_issue(
+    tid: str,
+    body: dict = Body(...),
+    client: Client = Depends(current_client),
+    session: AsyncSession = Depends(get_session),
+):
+    """Dispatch this device's existing claim through its project's approved Issue workflow."""
+    from ..models import Task
+    from ..services import issue_auto_dispatch
+
+    required = {"projectId", "repoId", "catalogId", "requirementVersion"}
+    if (set(body) != required or type(body["requirementVersion"]) is not int or body["requirementVersion"] < 1
+            or any(not isinstance(body[key], str) or not body[key].strip() or len(body[key]) > 128
+                   for key in ("projectId", "repoId", "catalogId"))):
+        raise HTTPException(422, "请选择已绑定项目和仓库的 Issue")
+    task = await session.get(Task, tid)
+    if (not client.user_ref or task is None or task.owner_client_id != client.id
+            or task.assignee_user_id != client.user_ref):
+        raise HTTPException(409, "请在本人认领的设备上处理需求")
+    # The service repeats ownership, source and version checks under the workflow lock.
+    return await issue_auto_dispatch.dispatch_claimed(
+        session, tid, client.user_ref, client.id, project_id=body["projectId"], repo_id=body["repoId"],
+        catalog_id=body["catalogId"], requirement_version=body["requirementVersion"])
 
 
 @router.post("/team/inbox/{tid}/assign")

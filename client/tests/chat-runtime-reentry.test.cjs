@@ -19,12 +19,12 @@ function fixture(runtime = 'opencode') {
   } };
   const ctx = {
     global: {}, document: { getElementById: () => null }, setTimeout: () => 1, clearTimeout() {},
-    _ref: '', _sessionId: '', _draftKey: 'new', _busy: false, _viewEpoch: 1, _entryRequest: 0,
+    _ref: '', _sessionId: '', _draftKey: 'new', _busy: false, _viewEpoch: 1, _entryRequest: 0, _readingPosition: null,
     _openingTask: null, _openingEpoch: -1, _sessionOptions: {}, _snap: null,
     _wd: {}, _mode: 'full', _sessionCaps: [], _sessionInputs: [], _activeCollabTaskId: '', _workModel: () => 'selected-model',
     _collabEntries: () => [], _mount() {}, _render() {}, _paintOpening() {},
     _pending: '', _pendingPlugins: [], _pendingAttachmentNames: [], _restoreFailedDraft() {},
-    _rememberConversationDraft() {}, _clearConversationDraft() {}, _restoreConversationDraft() {},
+    _rememberConversationDraft() {}, _clearConversationDraft() {}, _restoreConversationDraft() {}, _draftOwnerScope: () => 'owner',
     _restoreRetainedConversationFailure() {},
     _api: () => api,
     async _ensureOnce(chatId) {
@@ -46,10 +46,65 @@ function fixture(runtime = 'opencode') {
   vm.createContext(ctx);
   vm.runInContext(section('  async function _ensure(chatId)', '  async function _ensureOnce(') +
     section('  function _fail(', '  async function refreshHistory') +
-    section('  async function enter(first, chatId, options)', '  function _paintOpening()') +
+    section('  async function enter(', '  function _paintOpening()') +
     section('  function sessionInfo()', '  function hasSession()'), ctx);
   return { ctx, opened, reset, api, applicationChecks };
 }
+
+test('returning to a sent chat mounts its cached Agent and model before work cards finish restoring', async () => {
+  const { ctx } = fixture();
+  vm.runInContext(section('  const _conversationSnapshots', '  /* Associate attachments'), ctx);
+  const first = { adapterId: 'pi', modelSelection: { name: 'glm' } };
+  ctx._rememberConversationSnapshot('first', first);
+  await ctx.enter('', 'other');
+  const frames = [];
+  ctx._mount = () => frames.push([ctx._sessionId, ctx._snap?.adapterId, ctx._snap?.modelSelection?.name]);
+  let resume;
+  ctx._workCards = { restore: () => new Promise(resolve => { resume = resolve; }) };
+  const returning = ctx.enter('', 'first');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(frames[0], ['first', 'pi', 'glm']);
+  assert.equal(ctx._ref, '');
+  resume(null);
+  assert.equal(await returning, true);
+});
+
+test('only the same authorized archive, owner, Agent and model reuse a confirmed Hub label after navigation', () => {
+  const { ctx } = fixture();
+  vm.runInContext(section('  const _conversationSnapshots', '  /* Associate attachments'), ctx);
+  const make = (name = 'hub-id', label = name) => ({ adapterId: 'pi', execution: { canContinueOnDevice: true },
+    modelSelection: { name, model: { id: name, label } } });
+  const remember = (id, snap, confirmed = false) => { ctx._rememberConversationSnapshot(id, snap, confirmed); return snap.modelSelection.model.label; };
+  const prime = () => remember('a', make('hub-id', 'Hub display'), true);
+  prime();
+  remember('b', make());
+  assert.equal(ctx._cachedConversationSnapshot('a').modelSelection.model.label, 'Hub display');
+  assert.equal(remember('a', make()), 'Hub display');
+  assert.equal(remember('a', make('hub-id', 'Native display')), 'Native display');
+  for (const changed of [make('other'), { ...make(), adapterId: 'opencode' }, { ...make(), execution: {} }]) {
+    prime(); assert.equal(remember('a', changed), changed.modelSelection.name);
+  }
+  prime();
+  const unavailable = make(); unavailable.modelSelection.model.unavailable = true;
+  assert.equal(remember('a', unavailable), 'hub-id');
+  assert.equal(remember('a', make()), 'hub-id');
+  prime(); ctx._draftOwnerScope = () => 'bob';
+  assert.equal(ctx._cachedConversationSnapshot('a'), null);
+  assert.equal(remember('a', make()), 'hub-id');
+  remember('a', make('other', 'Unconfirmed'), false);
+  assert.equal(remember('a', make('other')), 'other');
+});
+
+test('reentering a live DeepSeek conversation while attachment settles preserves its execution handle', async () => {
+  const { ctx, opened, reset } = fixture('dsh');
+  assert.equal(await ctx.enter('', 'active-chat'), true);
+  ctx._busy = true;
+  const snapshot = ctx._snap;
+  assert.equal(await ctx.enter('', 'active-chat', { passiveHistory: true }), true);
+  assert.equal(ctx._snap, snapshot);
+  assert.deepEqual(reset, []);
+  assert.equal(opened.length, 1);
+});
 
 test('handled or denied application navigation preserves the current renderer session', async () => {
   for (const response of [{ ok: true, handled: true }, { ok: false, reason: 'Application unavailable' }, Error('Navigation disconnected')]) {
@@ -65,6 +120,46 @@ test('handled or denied application navigation preserves the current renderer se
     assert.deepEqual(opened.map(row => row.id), ['current-chat']); assert.deepEqual(reset, []);
     assert.deepEqual(notices, response.ok ? [] : [response.reason || response.message]);
   }
+});
+
+test('one sidebar click checks the application once, and a refused or redirected entry keeps the mounted selection', async () => {
+  const { ctx, api, applicationChecks } = fixture();
+  const selected = [];
+  ctx.global.soduWorkAPI = { conversationSession: api };
+  ctx.global.WorkspaceShell = { setActiveChat: id => selected.push(id) };
+  ctx.window = ctx.global;
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../components/workspace/workspace-navigation.js'), 'utf8'), ctx);
+  const navigation = ctx.global.WorkspaceNavigation;
+  const open = (_view, payload) => ctx.enter('', payload.chatId, { applicationRoute: payload.applicationRoute });
+  assert.equal(await navigation.open('create', { chatId: 'local' }, open), true);
+  assert.deepEqual(applicationChecks, ['local']);
+  assert.deepEqual(selected, ['local']);
+  const mounted = ctx._snap;
+  for (const result of [{ ok: true, handled: true }, { ok: false, reason: 'Unavailable' }]) {
+    api.openApplication = async () => result;
+    await navigation.open('create', { chatId: 'other' }, open);
+    assert.equal(ctx._snap, mounted);
+    assert.deepEqual(selected, ['local']);
+  }
+});
+
+test('slow business detail restoration does not delay the transcript or overwrite a later selection', async () => {
+  const { ctx } = fixture();
+  const notices = [], selections = [];
+  let failDetail;
+  ctx.global.WorkspaceShell = { setActiveChat: id => selections.push(id) };
+  ctx.global.petSay = text => notices.push(text);
+  ctx._workCards = { restore: async id => id === 'requirement' ? {workOnly:false} : null,
+    restoreActive: () => new Promise((_, reject) => { failDetail = reject; }) };
+  assert.equal(await ctx.enter('', 'requirement'), true);
+  assert.equal(ctx._ref, 'ref-requirement');
+  assert.equal(typeof failDetail, 'function');
+  assert.equal(await ctx.enter('', 'next'), true);
+  failDetail(Error('Old detail'));
+  await new Promise(setImmediate);
+  assert.deepEqual(selections, ['requirement', 'next']);
+  assert.deepEqual(notices, []);
+  assert.equal(ctx._ref, 'ref-next');
 });
 
 test('the latest ordinary navigation wins when application checks finish in either order', async () => {
@@ -303,9 +398,10 @@ test('空白页面连续点开历史时，迟到的首次卡片读取不能启�
   const old = ctx.enter('', 'old');
   for (let n = 0; n < 10 && !finishOld; n++) await Promise.resolve();
   assert.equal(typeof finishOld, 'function', 'the old navigation is awaiting its work cards');
+  assert.equal(ctx._sessionId, 'old', 'the loading archive must not be editable as a new draft');
   assert.equal(await ctx.enter('', 'new'), true);
   finishOld(null); assert.equal(await old, false);
-  assert.deepEqual(opened.map(row=>row.id), ['new']); assert.equal(reset.length,0);
+  assert.deepEqual(opened.map(row=>row.id), ['new']); assert.deepEqual(reset, ['old']);
   assert.equal(ctx._sessionId,'new');
 });
 

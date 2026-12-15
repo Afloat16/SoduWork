@@ -202,7 +202,7 @@ export default {
   "我确认企业拥有这些插件包的导入与内部使用权": "I confirm the organization may import and use these packages internally",
   "具有明确宽松开源许可证的包无需勾选；未知授权包会被拒绝。": "Packages with an explicit permissive license need no confirmation. Unknown licenses will be rejected.",
   "待导入文件": "Files to import",
-  "个 · 单包不超过 10 MB": "packages · Maximum 10 MB each",
+  "个 · 普通内容 10 MiB，含共享媒体的即用包最多 512 MiB": "packages · 10 MiB standard content, up to 512 MiB with shared app media",
   "导入完成：": "Import complete:",
   "个成功，": "succeeded,",
   "个未导入": "not imported",

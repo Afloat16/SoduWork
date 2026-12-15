@@ -106,3 +106,43 @@ test('real plugin form chooses a runnable requirement, changes binding safely an
   assert.equal(notices.length, 1)
   host.unmount()
 })
+
+test('switching plugin bindings keeps version-specific inputs with their original binding', async t => {
+  const calls = []
+  const plugin = {
+    name: 'Issue workflow',
+    bindings: [
+      { id: 'alpha', projectId: 'project', enabled: true, versionId: 'v1', config: {} },
+      { id: 'beta', projectId: 'project', enabled: true, versionId: 'v2', config: {} },
+    ],
+    versions: [
+      { id: 'v1', manifest: { inputs: [{ key: 'reviewer', type: 'text' }] } },
+      { id: 'v2', manifest: { inputs: [{ key: 'suite', type: 'text' }] } },
+    ],
+  }
+  const host = await createComponentHarness(new URL('../src/screens/PluginRunDialogs.jsx', import.meta.url), {
+    exportName: 'PluginRunForm', props: { plugin, onStarted() {}, onClose() {} },
+    dependencies: {
+      './requirement-governance.js': governance,
+      '../api.js': { api: { tasks: async () => [row('issue-1', { projectId: 'project' })],
+        startPluginRun: async (...args) => calls.push(args) } },
+      '../ui.jsx': { Icon: 'svg', Modal: 'dialog', SelectMenu: 'select', toast: assert.fail },
+      './PluginOverviewParts.jsx': {}, './PluginDialogParts.jsx': { Field: 'Field', NoticeList: 'NoticeList' },
+    },
+  })
+  t.after(host.unmount)
+  host.render()
+  await host.flush()
+  const input = () => host.nodes(node => node.type.name === 'InputField')[0].props
+  const selectBinding = value => host.act(() =>
+    host.nodes(node => node.type === 'select')[1].props.onChange({ target: { value } }))
+  host.act(() => input().onChange('Reviewer A'))
+  selectBinding('beta')
+  assert.equal(input().def.key, 'suite')
+  host.act(() => input().onChange('unit'))
+  selectBinding('alpha')
+  assert.equal(input().value, 'Reviewer A')
+  selectBinding('beta')
+  await host.render().props.foot.props.children[1].props.onClick()
+  assert.deepEqual(calls, [['issue-1', { bindingId: 'beta', inputs: { suite: 'unit' } }]])
+})

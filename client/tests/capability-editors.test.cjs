@@ -64,6 +64,79 @@ test('missing skill route gives an actionable version message without confusing 
   }
 });
 
+function detailFixture(api, skillForName) {
+  const nodes = new Map();
+  const node = selector => {
+    if (!nodes.has(selector)) nodes.set(selector, {
+      classList: { add() {} }, textContent: '', innerHTML: '', querySelector: node,
+      setAttribute() {}, append(...children) { this.children = children; },
+      replaceChildren(...children) { this.children = children; },
+    });
+    return nodes.get(selector);
+  };
+  const globals = { window: {}, document: { createElement: node } };
+  vm.runInNewContext(read('components/panels/panels-capability-editors.js'), globals);
+  const layer = { hidden: false, querySelector: node };
+  const editor = globals.window.SoduWorkCapabilityEditors.create({
+    api, skillForName, h: String, errorText: error => error.message, openModal: () => layer,
+  });
+  return { editor, layer, node };
+}
+
+test('a local-only skill retries on the desktop and renders instructions as plain text', async () => {
+  const calls = [];
+  const text = '<strong>synthetic skill</strong>';
+  const fixture = detailFixture({
+    localSkillPreview: async (...args) => {
+      calls.push(args);
+      return calls.length === 1 ? { ok: false, code: 'LOCAL_SKILL_UNAVAILABLE' } : { ok: true, text };
+    },
+    skillDetails: async () => assert.fail('Local skills never request a Hub package'),
+  }, name => ({ name, scope: 'local', localOnly: true, sourceKey: 'pi' }));
+  await fixture.editor.openSkillDetails('fixture');
+  assert.match(fixture.node('#capModalBody').textContent, /当前设备没有可预览的技能说明/);
+  await fixture.node('[data-detail-retry]').onclick();
+  assert.deepEqual(calls, [['fixture', 'pi'], ['fixture', 'pi']]);
+  const [reader] = fixture.node('#capModalBody').children;
+  const [title, area] = reader.children;
+  assert.equal(title.textContent, 'SKILL.md');
+  assert.equal(area.tabIndex, 0);
+  assert.equal(area.children[0].textContent, text);
+});
+
+test('a Hub skill installed on this device does not fall back to local content', async () => {
+  for (const scope of ['company', 'personal']) {
+    const calls = [];
+    const fixture = detailFixture({
+      localSkillPreview: async () => { calls.push('local'); },
+      skillDetails: async name => {
+        calls.push(name);
+        throw Object.assign(Error('当前无权查看'), { status: 404 });
+      },
+    }, name => ({ name, scope, sourceKey: 'pi', runtimeAvailable: true }));
+    await fixture.editor.openSkillDetails('fixture');
+    assert.deepEqual(calls, ['fixture']);
+    assert.match(fixture.node('#capModalBody').textContent, /当前无权查看/);
+  }
+});
+
+test('a local preview returned after an account switch or dismissal does not populate the dialog', async () => {
+  for (const change of ['account', 'dialog']) {
+    let scope = 'alice';
+    let finish;
+    const fixture = detailFixture({
+      taskStorageKey: () => scope,
+      localSkillPreview: () => new Promise(resolve => { finish = resolve; }),
+    }, name => ({ name, scope: 'local', localOnly: true, sourceKey: 'pi' }));
+    const opening = fixture.editor.openSkillDetails('fixture');
+    if (change === 'account') scope = 'bob';
+    else fixture.layer._skillView = null;
+    finish({ ok: true, text: 'previous preview' });
+    await opening;
+    assert.equal(fixture.node('pre').textContent, '');
+  }
+});
+
 test('skill installation commits once and keeps refresh failures separate from import failures', async () => {
   const globals = { window: {} }, messages = [], nodes = new Map();
   vm.runInNewContext(read('components/panels/panels-capability-editors.js'), globals);

@@ -2,7 +2,11 @@
 
 [简体中文](codebuddy-acp.md) · **English** · [Documentation](README.md)
 
-You can opt in to Tencent CodeBuddy Code through **Agent Management → Connect a new Agent runtime** (`Agent 管理 → 接入新底座`). This recipe uses the installed desktop client's existing custom ACP support. It does not add a built-in runtime or bundle Tencent software.
+In **Settings → Engine Management → Agent**, select **Install** on the **CodeBuddy Code** card. Review or edit the prefilled message in the Pi chat and send it. Pi can use its setup tool to ask the selected Runner to prepare Node.js 22.23.3 and install the pinned `@tencent-ai/codebuddy-code@2.191.0` package in CodeBuddy’s own package directory. If CodeBuddy is already present, open **Details** on the management card.
+
+Select the enterprise model in **Details** and run **Test**. The built-in adapter uses the specified model and gateway. The Windows acceptance test completed a conversation with an empty vendor profile. [Supported ACP runtimes](acp-runtimes.en.md)
+
+The custom recipe below gives a separate CodeBuddy installation its own ID and configuration.
 
 Use your own CodeBuddy account and credits. Do not share an account between people or use this setup to resell access; teams should arrange their own authorized accounts with the vendor. SoduWork's model allowance does not cover calls made with that account. Review the vendor's current terms before use.
 

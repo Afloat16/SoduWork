@@ -15,7 +15,8 @@ class RunnerAccessDenied(RuntimeError):
 
 
 _content_transaction = ContextVar("runner_content_transaction", default=None)
-_CONTENT_OPS = frozenset({"content.put", "content.seal", "content.read", "content.status"})
+_CONTENT_OPS = frozenset({"content.put", "content.seal", "content.read", "content.status",
+                          "content.discardUpload", "job.file", "job.captureOutput"})
 
 
 @contextmanager
@@ -50,8 +51,8 @@ async def acquire_runner_policy_lock(session, runner_id):
 
 _DISABLED_ALLOWED = frozenset({
     "welcome", "ping", "session.ack", "session.nack", "runner.probe", "job.has", "job.status", "job.info",
-    "job.session", "job.file", "job.stop", "input.drop",
-    "content.put", "content.seal", "content.read", "content.status",
+    "job.session", "job.file", "job.captureOutput", "job.stop", "input.drop",
+    "content.put", "content.seal", "content.read", "content.status", "content.discardUpload",
     "agent.setup", "agent.job", "component.list", "component.job",
     "deploy.status", "quality.status", "term.close", "term.detach",
 })

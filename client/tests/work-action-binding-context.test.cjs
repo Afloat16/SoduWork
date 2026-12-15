@@ -140,6 +140,7 @@ test('plugin-looking body text never becomes selected binding metadata', async (
 test('blank compose passes the actual chosen adapter and independent engineering identities to its route', async () => {
   let received;
   const c = { _workspace: { repoId: 'repo-compose', projectId: 'project-compose', sidebarProjectId: 'local-group' },
+    _accessExplicit: false, _accessConsent: null,
     _composeViewSeq: 1, _menuSelectionSeq: 0, _pickedModel: 'model', _mode: 'standard', _skillPicker: null, _attachments: null,
     _pluginMention: {}, document: { getElementById: () => ({ value: 'create automation' }) },
     ComposeExecution: { value: () => 'local' }, ComposeRuntime: { value: () => 'codex-harness', accessSupported: () => false },
@@ -152,6 +153,8 @@ test('blank compose passes the actual chosen adapter and independent engineering
   const end = source.indexOf('  function _openCreatedTask', start);
   assert(start >= 0 && end > start);
   vm.createContext(c); vm.runInContext(read('compose-directory-preferences'), c);
+  const accessStart = source.indexOf('  function allowDraftAccess(');
+  vm.runInContext(source.slice(accessStart, source.indexOf('  let _setupRevision', accessStart)), c);
   const preferenceStart = source.indexOf('  async function _readyDirectoryPreferences()');
   vm.runInContext(source.slice(preferenceStart, source.indexOf('  /* Synchronize manual directory', preferenceStart)), c);
   vm.runInContext(source.slice(start, end), c);
@@ -165,7 +168,7 @@ test('new compose preserves an explicit repository and clears it on a later unbo
   const panel = { classList: { add() {} }, dataset: {}, querySelector: () => ({ value: '' }) };
   const c = { _panel: () => panel, _rememberComposeDraft() {}, _restoreComposeDraft() {},
     _closeRequirementPicker() { pickerClosures++; },
-    _chatOpenSeq: 0, _composeViewSeq: 0, _pluginResolveSeq: 0, _pluginSelectSeq: 0,
+    _chatOpenSeq: 0, _composeViewSeq: 0, _submittingView: null, _pluginResolveSeq: 0, _pluginSelectSeq: 0,
     _pluginResolveBusy: false, _pluginSelectError: '', _pluginSelectTask: null, _entryContextPrompts: [],
     _setupRevision: 0, _accessExplicit: false, _mode: 'standard', _workspace: { repoId: 'old-repo' },
     _usedAtts: [], _attachments: null, _skillPicker: null, _pluginMention: null, _intent: null,
@@ -173,7 +176,8 @@ test('new compose preserves an explicit repository and clears it on a later unbo
   };
   c.window = c; c.global = c; vm.createContext(c);
   vm.runInContext(read('compose-surface'), c);
-  const source = read('panels-compose'), start = source.indexOf('  function openComposePanel(payload)');
+  const source = read('panels-compose'), start = source.indexOf('  const historySubmissions = new WeakMap()');
+  vm.runInContext(source.slice(source.indexOf('  function advanceStarterView()'), source.indexOf('  function _leaveStarterForHistory()')), c);
   const end = source.indexOf('  function closeComposePanel()', start);
   assert(start >= 0 && end > start); vm.runInContext(source.slice(start, end), c);
   c.openComposePanel({ newSession: true, repoId: 'repo-current', projectId: 'project-current' });

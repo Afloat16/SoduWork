@@ -3,8 +3,9 @@ from __future__ import annotations
 
 from sqlalchemy import select, update
 
-from .. import automation_models as am, models
-from . import execution_sessions
+from .. import automation_models as am
+from .. import models
+from . import execution_sessions, task_notifications
 from .runner_event_outbox import MAX_PACKET_BYTES, snapshot_bytes, snapshot_digest
 
 
@@ -94,6 +95,8 @@ async def ingest(session, runner, message: dict) -> tuple[dict, list[dict]]:
                 delivery_digest=message["digest"]).execution_options(synchronize_session=False))
         if applied.rowcount != 1:
             raise DeliveryRejected("DELIVERY_CONCURRENT_UPDATE")
+        await task_notifications.enqueue_execution(session, row, sequence,
+                                                    task_changed=bool(updates[0].get("task")))
     ack = {"op": "session.ack", "version": 1, "runnerId": runner.id,
            "bootId": runner.boot_id, "ref": snapshot["ref"],
            "streamId": message["streamId"], "deliverySeq": sequence,

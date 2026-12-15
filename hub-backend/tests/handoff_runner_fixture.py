@@ -13,27 +13,35 @@ work = Path(sys.argv[1]).resolve()
 os.environ["SODUWORK_DATA_ROOT"] = str(work / "data")
 os.environ["SODUWORK_LOCAL_STALL_RETRIES"] = "0"
 sys.path.insert(0, str(root))
-from app.services import local_base, local_process, local_stream, runner_admission, acp_agents
+from app.services import local_base, local_process, local_stream, runner_admission, acp_agents, museapp_acp
+from muse_receptionist import receptionist
 import runner_main
 
-for profile in local_base._PROFILES.values():
+for key, profile in local_base._PROFILES.items():
+    if key == "museapp":
+        continue
     profile["bin"] = lambda: sys.executable
     profile.pop("runtime_probe", None)
     profile.pop("runtime_issue", None)
 original_argv = local_base._command_argv
+original_env = local_process._env_for
 def command(exe, args, ws, cfg, profile):
     agent = next(key for key, value in local_base._PROFILES.items() if value is profile)
     peer = [sys.executable, str(Path(__file__).with_name("handoff_vendor_peer.py")), agent]
     if agent == "opencode":
         sid = args[args.index("--session") + 1] if "--session" in args else ""
         actual = acp_agents.command_argv(agent, exe, acp_agents.run_args(sid, "work", ws, cfg), ws, cfg)
-    elif agent in {"codex-harness", "qwen", "dsh"}:
+    elif agent == "museapp":
+        return original_argv(exe, args, ws, cfg, profile)
+    elif agent in acp_agents.CATALOG:
         actual = original_argv(exe, args, ws, cfg, profile)
     else:
-        actual = None
-    return [*actual[:actual.index("--") + 1], *peer] if agent in {"codex-harness", "opencode", "qwen", "dsh"} else [*peer, *args]
+        return [*peer, *args]
+    return [*actual[:actual.index("--") + 1], *peer, "--acp-fixture"]
 local_process._command_argv = command
 def environment(profile, *_args, **_kwargs):
+    if profile is local_base._PROFILES.get("museapp"):
+        return original_env(profile, *_args, **_kwargs)
     if profile is local_base._PROFILES["opencode"]:
         from tests.opencode_peer_session import environment as opencode_environment
         return opencode_environment(work / "opencode")
@@ -42,7 +50,7 @@ local_process._env_for = environment
 local_stream._llm_gate_check = lambda *_args: ""
 
 
-async def run():
+async def run(worker):
     workspace = work / "workspace"
     workspace.mkdir(parents=True, exist_ok=True)
     machine = runner_main.Runner("http://127.0.0.1:1", "fixture", "cloud", "fixture", str(workspace))
@@ -71,6 +79,9 @@ async def run():
     try:
         while line := await asyncio.to_thread(sys.stdin.readline):
             message = json.loads(line)
+            if message["op"] == "fixture.museRequests":
+                print(json.dumps({"data": worker.posts}), flush=True)
+                continue
             if message["op"] == "fixture.desktop":
                 from types import SimpleNamespace
                 async def native_plugin(packet):
@@ -90,7 +101,13 @@ async def run():
             if message["op"] == "fixture.close":
                 break
             try:
-                reply = await (machine._input(message) if message["op"].startswith("input.") else machine._job(message))
+                if message["op"].startswith("content."):
+                    import hashlib
+                    realm = hashlib.sha256(machine.http_base.encode()).hexdigest()
+                    store = await machine._conversation_content_store(realm)
+                    reply = await asyncio.to_thread(store.handle, message)
+                else:
+                    reply = await (machine._input(message) if message["op"].startswith("input.") else machine._job(message))
             except Exception as exc:
                 reply = {"ok": False, "error": type(exc).__name__ + ": " + str(exc)}
             data = reply.get("data")
@@ -105,4 +122,6 @@ async def run():
         await asyncio.gather(*machine._admission_workers, return_exceptions=True)
 
 
-asyncio.run(run())
+with receptionist() as worker:
+    museapp_acp.capture_host_account()
+    asyncio.run(run(worker))

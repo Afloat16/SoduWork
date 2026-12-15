@@ -212,6 +212,41 @@ check('工具执行：start/update/end 收成一条，partialResult 是累计值
   assert.equal(tools[0].state, 'done');
 });
 
+check('full archive replay resolves interleaved receipts without revisiting every earlier tool', () => {
+  const acc = stream.create({ archiveReplay: true });
+  const ids = Array.from({ length: 128 }, (_, index) => 'history-call-' + index);
+  let inspected = 0;
+  for (const id of ids) {
+    const { tool } = acc.push({ type: 'tool_execution_start', toolCallId: id, toolName: 'read' });
+    Object.defineProperty(tool, 'id', { enumerable: true, get() { inspected++; return id; } });
+  }
+  for (const id of [...ids].reverse()) {
+    acc.push({ type: 'message_update', assistantMessageEvent: {
+      type: 'toolcall_end', contentIndex: 0, toolCall: { id, name: 'read' },
+    } });
+    acc.push({ type: 'tool_execution_end', toolCallId: id, result: { content: [{ type: 'text', text: id }] } });
+  }
+  assert.ok(inspected <= ids.length * 4, 'tool lookups must stay linear in the number of archived calls');
+  assert.deepEqual(acc.state.tools.map(tool => tool.result), ids);
+  assert.equal(acc.snapshot().toolPreparations.length, 0);
+});
+
+check('normalizing a batch of stored turns does not resolve dependencies on each event', () => {
+  const { mock } = require('node:test');
+  const lookups = ['./event-stream', './plugin-context'].map(module =>
+    mock.method(require.cache[require.resolve(module)], 'require').mock);
+  try {
+    const acc = stream.create();
+    for (let turn = 0; turn < 32; turn++) {
+      acc.push({ type: 'message_end', replay: true, message: { role: 'user', content: 'question', plugins: [] } });
+      acc.push({ type: 'message_end', replay: true, message: { role: 'assistant', content: 'answer' } });
+    }
+    assert.equal(acc.state.messages.length, 64);
+    for (const lookup of lookups)
+      assert.ok(lookup.callCount() < 10, 'large archives must reuse event normalization dependencies');
+  } finally { for (const lookup of lookups) lookup.restore(); }
+});
+
 check('★工具记着自己属于哪一轮（否则多轮之后全堆在最末尾）', () => {
   const acc = feed([
     ...INTERLEAVED,                                        // The first turn contains one assistant message.
@@ -232,6 +267,39 @@ check('工具报错标成 error，界面能红出来', () => {
     { type: 'tool_execution_end', toolCallId: 'c9', isError: true, result: { content: [{ type: 'text', text: 'ENOENT' }] } },
   ]);
   assert.equal(acc.snapshot().tools[0].state, 'error');
+});
+
+check('未执行取消保留原因，真实失败不能变为中性取消', () => {
+  for (const cancelReason of ['access-change', 'output-limit', 'model-error']) {
+    const acc = feed([
+      { type: 'tool_execution_start', toolCallId: 'cancelled', toolName: 'write' },
+      { type: 'tool_execution_end', toolCallId: 'cancelled', state: 'cancelled', cancelReason,
+        isError: false, result: { content: [] } },
+    ]);
+    assert.equal(acc.snapshot().tools[0].state, 'cancelled');
+    assert.equal(acc.snapshot().tools[0].cancelReason, cancelReason);
+    const failed = feed([
+      { type: 'tool_execution_start', toolCallId: 'failed', toolName: 'write' },
+      { type: 'tool_execution_end', toolCallId: 'failed', state: 'cancelled', cancelReason,
+        isError: true, result: { content: [{ type: 'text', text: 'Actual failure' }] } },
+    ]);
+    assert.equal(failed.snapshot().tools[0].state, 'error');
+    assert.equal(failed.snapshot().tools[0].cancelReason, undefined);
+  }
+});
+
+check('后来的真实失败更新已缓存的模型错误预览取消', () => {
+  const acc = feed([
+    { type: 'tool_execution_start', toolCallId: 'late-error', toolName: 'write' },
+    { type: 'tool_execution_end', toolCallId: 'late-error', state: 'cancelled', cancelReason: 'model-error',
+      isError: false, result: { content: [] } },
+  ]);
+  assert.equal(acc.snapshot().tools[0].state, 'cancelled');
+  acc.push({ type: 'tool_execution_end', toolCallId: 'late-error', isError: true,
+    result: { content: [{ type: 'text', text: 'Actual failure' }] } });
+  assert.equal(acc.snapshot().tools[0].state, 'error');
+  assert.equal(acc.snapshot().tools[0].result, 'Actual failure');
+  assert.equal(acc.snapshot().tools[0].cancelReason, undefined);
 });
 
 check('★扩展要人回答时挂起成 waiting-user（对话有人在场，该问就问）', () => {
@@ -327,6 +395,33 @@ check('an archived user prompt alone is not a failed execution receipt', () => {
   acc.push({ type: 'message_end', replay: true, message: { role: 'user', content: 'saved prompt' } });
   acc.push({ type: 'agent_settled' });
   assert.equal(acc.status(), 'idle');
+});
+
+check('reopening an exhausted reasoning continuation preserves its terminal outcome', () => {
+  const seed = require('./history-seed').seed;
+  const thinking = { type: 'thinking', thinking: 'Synthetic reasoning at the output limit' };
+  const assistant = { role: 'assistant', stopReason: 'length', content: [thinking] };
+  const messages = [{ role: 'user', content: 'Build a small model' }, assistant,
+    { role: 'user', content: outputContinuation.continuationPrompt(1, 'reasoning-limit') }, assistant];
+  const replay = messages => {
+    const acc = stream.create();
+    seed(acc, { state: { messages } });
+    return acc.snapshot();
+  };
+  const failed = replay(messages);
+  assert.equal(failed.status, 'incomplete');
+  assert.equal(failed.completion.incompleteReason, 'reasoning-limit');
+  assert.equal(failed.messages.filter(message => message.role === 'user').length, 1);
+
+  const partial = replay([...messages.slice(0, -1),
+    { ...assistant, content: [thinking, { type: 'text', text: 'A partial answer' }] }]);
+  assert.equal(partial.completion.incompleteReason, 'length');
+  const unanswered = replay([...messages.slice(0, -1), { ...assistant, stopReason: 'stop' }]);
+  assert.equal(unanswered.completion.incompleteReason, 'missing-answer');
+  const complete = replay([...messages,
+    { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'A complete answer' }] }]);
+  assert.equal(complete.completion.incompleteReason, '');
+  assert.equal(complete.status, 'idle');
 });
 
 check('叫停之后再发一轮，不该还挂着 aborted', () => {

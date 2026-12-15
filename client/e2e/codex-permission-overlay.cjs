@@ -82,7 +82,7 @@ if (typeof electron === 'string') {
     return complete(jobId, allowed);
   }
   async function verifyLayout(name) {
-    const result = await js(`(()=>{const d=document.querySelector('.access-request'),r=d.getBoundingClientRect(),b=document.querySelector('.nbox').getBoundingClientRect(),buttons=[...d.querySelectorAll('[data-ui-answer]')];return{width:innerWidth,inside:r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight,overflow:d.scrollWidth>d.clientWidth+1,centerDelta:Math.abs((r.left+r.right-b.left-b.right)/2),buttons:buttons.map(x=>({decision:x.dataset.uiValue,text:x.textContent,top:x.getBoundingClientRect().top})),accent:getComputedStyle(document.documentElement).getPropertyValue('--accent').trim(),primary:getComputedStyle(d.querySelector('.primary')).backgroundColor,locale:SoduWorkI18n.getLocale?.()};})()`);
+    const result = await js(`(()=>{const d=document.querySelector('.access-request'),r=d.getBoundingClientRect(),b=document.querySelector('.nbox').getBoundingClientRect(),buttons=[...d.querySelectorAll('[data-ui-answer]')];return{width:innerWidth,inside:r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight,overflow:d.scrollWidth>d.clientWidth+1,centerDelta:Math.abs((r.left+r.right-b.left-b.right)/2),buttons:buttons.map(x=>({decision:x.dataset.uiValue,text:x.textContent,top:x.getBoundingClientRect().top})),accent:getComputedStyle(document.documentElement).getPropertyValue('--accent').trim(),allowOnce:getComputedStyle(d.querySelector('[data-ui-value=once]')).backgroundColor,locale:SoduWorkI18n.getLocale?.()};})()`);
     assert.equal(result.inside, true, JSON.stringify(result)); assert.equal(result.overflow, false);
     assert.ok(result.centerDelta <= 2);
     assert.ok(result.buttons.every(button => Math.abs(button.top - result.buttons[0].top) < 2));
@@ -161,21 +161,32 @@ if (typeof electron === 'string') {
     report.cases.push('An exact native Codex command retains consent across a new turn and changed itemId/title/reason.');
 
     await start('browser-goto', 'browser-first'); const browser = await pending('browser-first');
-    assert.equal(browser.sessionScope?.kind, 'browser-preview', JSON.stringify(browser));
-    for (const [width, height, locale, theme] of [[1120, 850, 'en-US', 'azure'], [360, 700, 'zh-CN', 'ruby'], [360, 700, 'en-US', 'azure']]) {
-      win.setSize(width, height); await js(`SoduWorkI18n.setLocale(${JSON.stringify(locale)});document.documentElement.dataset.theme=${JSON.stringify(theme)};`);
-      await delay(120); await verifyLayout('browser-preview-scope-' + width + '-' + locale + '-' + theme);
-      const text = await js('document.querySelector(".access-request").textContent');
-      assert.match(text, locale === 'zh-CN' ? /会话授权范围/ : /Chat permission scope/);
+    if (process.platform === 'win32') {
+      assert.equal(browser.sessionScope?.kind, 'browser-preview', JSON.stringify(browser));
+      for (const [width, height, locale, theme] of [[1120, 850, 'en-US', 'azure'], [360, 700, 'zh-CN', 'ruby'], [360, 700, 'en-US', 'azure']]) {
+        win.setSize(width, height); await js(`SoduWorkI18n.setLocale(${JSON.stringify(locale)});document.documentElement.dataset.theme=${JSON.stringify(theme)};`);
+        await delay(120); await verifyLayout('browser-preview-scope-' + width + '-' + locale + '-' + theme);
+        const text = await js('document.querySelector(".access-request").textContent');
+        assert.match(text, locale === 'zh-CN' ? /会话授权范围/ : /Chat permission scope/);
+      }
+      await choose('browser-first', 'session', true);
+      win.setSize(1120, 850); await delay(100);
+      const browserAnswers = report.answers.length;
+      for (const kind of ['browser-shot', 'browser-errors', 'browser-title', 'browser-scroll', 'browser-do', 'browser-shot-again', 'browser-anchor']) {
+        await start(kind, kind); await complete(kind, true);
+      }
+      assert.equal(report.answers.length, browserAnswers);
+      report.cases.push('Explicit page-preview session consent covers later screenshots, errors, literal title/scroll, bounded combined preview steps and local anchors without another prompt. Current-page actions do not assert that the page URL is local.');
+    } else {
+      // The trusted Windows PowerShell identity cannot be established on this
+      // host. A remembered exact command cannot silently expand into preview.
+      assert.equal(browser.sessionScope, null);
+      await choose('browser-first', 'session', true);
+      await start('browser-goto', 'browser-repeat'); await complete('browser-repeat', true);
+      await start('browser-shot', 'different-preview'); await pending('different-preview');
+      await choose('different-preview', 'deny', false);
+      report.cases.push('A non-Windows host remembers the exact command and requires a new decision for another preview operation.');
     }
-    await choose('browser-first', 'session', true);
-    win.setSize(1120, 850); await delay(100);
-    const browserAnswers = report.answers.length;
-    for (const kind of ['browser-shot', 'browser-errors', 'browser-title', 'browser-scroll', 'browser-do', 'browser-shot-again', 'browser-anchor']) {
-      await start(kind, kind); await complete(kind, true);
-    }
-    assert.equal(report.answers.length, browserAnswers);
-    report.cases.push('Explicit page-preview session consent covers later screenshots, errors, literal title/scroll, bounded combined preview steps and local anchors without another prompt. Current-page actions do not assert that the page URL is local.');
     for (const kind of ['browser-arbitrary-js', 'browser-outside', 'browser-network']) {
       await start(kind, kind); const row = await pending(kind);
       assert.equal(row.sessionScope?.kind, undefined);

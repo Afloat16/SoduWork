@@ -264,6 +264,10 @@ class InstalledLifecycleTests(unittest.IsolatedAsyncioTestCase):
             plugin = await self.session.get(am.Plugin,version.plugin_id)
             self.assertEqual(version.trust_state,"quarantined")
             self.assertEqual((await http.get("/api/v1/plugins/catalog",headers=reader)).json()["items"],[])
+            pending = await http.post(f"/api/v1/admin/plugins/versions/{version.id}/trust",
+                                      json={"enabled": True, "note": "Publisher not registered yet"})
+            self.assertEqual(pending.status_code, 409, pending.text)
+            self.assertIn("发布者", pending.json()["detail"])
             await plugin_signatures.register_candidate(self.session,version,plugin,admin,{})
             response = await http.post(f"/api/v1/admin/plugins/versions/{version.id}/trust",
                                        json={"enabled":True,"note":"Verified isolated package"})

@@ -19,9 +19,16 @@ function create({directory,enabled=false,maxBytes=5*1024*1024}={}) {
   function record(event, data={}) {
     if(!enabled || stopped)return;
     try {
-      if(!/^(native\.(send|prepared|capture|terminal|error)|receipt\.(send|result|error)|http\.result|renderer\.task|diagnostics\.startup)$/.test(event))return;
+      if(!/^(native\.(send|prepared|capture|terminal|error)|receipt\.(send|result|error)|http\.result|renderer\.task|history\.merge|diagnostics\.startup)$/.test(event))return;
       const row={at:new Date().toISOString(),event,pid:process.pid};
-      for(const [key,value] of Object.entries(data)) {
+      if(event==='history.merge') {
+        if(data.source!=='local' && data.source!=='account')return;
+        row.source=data.source;
+        for(const key of ['received','rowsBefore','rowsAfter']) {
+          if(!Number.isSafeInteger(data[key]) || data[key]<0)return;
+          row[key]=data[key];
+        }
+      } else for(const [key,value] of Object.entries(data)) {
         if(value===undefined || value===null)continue;
         if(ids.has(key) && typeof value==='string' && value)row[key]=hash(value);
         else if(flags.has(key) && typeof value==='boolean')row[key]=value;
@@ -67,7 +74,7 @@ function install({app,ipcMain}) {
   } catch (_) { /* Installed builds may have no git checkout. */ }
   record('diagnostics.startup',{revision,sourceFingerprint,profileKey:app.getPath('userData')});
   ipcMain.on('requirement-diagnostics-record',(event,kind,data)=>{
-    if(!require('./access-control/preferences').isTrusted(event) || !['http.result','renderer.task'].includes(kind))return;
+    if(!require('./access-control/preferences').isTrusted(event) || !['http.result','renderer.task','history.merge'].includes(kind))return;
     record(kind,{...data,origin:'renderer'});
   });
   console.info('[requirement-diagnostics] '+active.file);

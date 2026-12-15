@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { api } from '../api.js'
 import { translateText as tx, localeMap, useLocale } from '../i18n.js'
-import { Icon, SelectMenu, toast } from '../ui.jsx'
+import { Icon, Modal, SelectMenu, toast } from '../ui.jsx'
 import './mail-settings.css'
 
 const EMPTY = { enabled: false, host: 'smtp.126.com', port: 465, security: 'ssl', username: '', senderAddress: '', senderName: 'SoduWork', password: '' }
@@ -21,6 +21,8 @@ export default function MailSettings() {
   const [saved, setSaved] = useState(null)
   const [settingsAttempt, setSettingsAttempt] = useState(0)
   const [settingsError, setSettingsError] = useState('')
+  const [reauthError, setReauthError] = useState(null)
+  const [alertWarning, setAlertWarning] = useState('')
   const [deliveryError, setDeliveryError] = useState('')
   const [legalLoading, setLegalLoading] = useState(true)
   const deliveryRevision = useRef(0)
@@ -63,14 +65,26 @@ export default function MailSettings() {
     return () => { live = false; clearInterval(timer) }
   }, [deliveries])
   const field = key => ({ value: form[key], disabled: !!busy || !saved, onChange: e => setForm(old => ({ ...old, [key]: e.target.value })) })
-  async function save() {
+  async function save(currentPassword) {
     if (!saved || busy) return
     setBusy('save'); setError('')
     try {
       const body = Object.fromEntries(Object.keys(EMPTY).map(key => [key, key === 'port' ? Number(form[key]) : form[key]]))
+      if (currentPassword !== undefined) body.currentPassword = currentPassword
       const result = await api.saveMailSettings(body)
+      setReauthError(null)
+      if (result.securityAlert) {
+        const status = result.securityAlert.status
+        setAlertWarning(status === 'unconfigured' ? tx('邮件配置已保存。请前往「系统集成 → 告警通道」配置安全告警通道。')
+          : status === 'failed' ? tx('邮件配置已保存，但安全告警发送失败。请检查「系统集成 → 告警通道」。') : '')
+      }
       setForm({ ...EMPTY, ...result, password: '' }); setSaved(result); toast(tx('邮件配置已保存'))
-    } catch (e) { setError(e.message) } finally { setBusy('') }
+    } catch (e) {
+      if (e.status === 403 && e.code === 'MAIL_REAUTH_REQUIRED') setReauthError('')
+      else if (e.status === 403 && e.code === 'MAIL_REAUTH_FAILED') setReauthError(tx('管理员登录密码有误，请重新输入。'))
+      else if (currentPassword !== undefined) setReauthError(e.message)
+      else setError(e.message)
+    } finally { setBusy('') }
   }
   async function test() {
     setBusy('test'); setError('')
@@ -110,6 +124,26 @@ export default function MailSettings() {
       <span className={'mail-status ' + (saved?.ready ? 'ready' : '')}>{saved?.ready ? tx('已配置') : tx('待配置')}</span></header>
     {settingsError && <div className="mail-error" role="alert">{settingsError} <button className="btn btn-ghost xs" disabled={!!busy} onClick={() => setSettingsAttempt(value => value + 1)}>{tx('重试')}</button></div>}
     {error && <div className="mail-error" role="alert">{error}</div>}
+    {alertWarning && <div className="mail-error" role="alert">{alertWarning}</div>}
+    {reauthError !== null && <Modal title={tx('确认发件设置变更')} size="compact" icon="shield" busy={busy === 'save'} onClose={() => setReauthError(null)}
+      foot={<><button className="btn btn-ghost" type="button" disabled={!!busy} onClick={() => setReauthError(null)}>{tx('取消')}</button>
+        <button className="btn btn-primary" type="submit" form="mail-reauth" disabled={!!busy}>{busy === 'save' ? tx('保存中…') : tx('确认保存')}</button></>}>
+      <form id="mail-reauth" onSubmit={event => {
+        event.preventDefault()
+        const input = event.currentTarget.elements.currentPassword
+        if (busy || !input.value) return
+        const password = input.value
+        input.value = ''
+        input.focus()
+        save(password)
+      }}>
+        <p className="modal-confirm-copy" id="mail-reauth-hint">{tx('更改 SMTP 服务器或发件地址需要验证你的 SoduWork 管理员登录密码。')}</p>
+        <label className="f-lbl" htmlFor="mail-admin-password">{tx('当前管理员登录密码')}</label>
+        <input id="mail-admin-password" name="currentPassword" className="f-in" type="password" autoComplete="current-password" required
+          data-dialog-autofocus readOnly={!!busy} aria-describedby={reauthError ? 'mail-reauth-hint mail-reauth-error' : 'mail-reauth-hint'} />
+        {reauthError && <p id="mail-reauth-error" className="mail-error" role="alert">{reauthError}</p>}
+      </form>
+    </Modal>}
     <div className="mail-layout">
       <div className="mail-card">
         <div className="mail-card-heading"><h4>{tx('发件设置')}</h4><div className="mail-presets"><button className="btn btn-ghost xs" disabled={!!busy || !saved} onClick={() => setForm(old => ({ ...old, host: 'smtp.126.com', port: 465, security: 'ssl' }))}>{tx('填入 126 邮箱配置')}</button><button className="btn btn-ghost xs" disabled={!!busy || !saved} onClick={() => setForm(old => ({ ...old, host: 'smtp.qiye.aliyun.com', port: 465, security: 'ssl' }))}>{tx('填入阿里邮箱配置')}</button></div></div>

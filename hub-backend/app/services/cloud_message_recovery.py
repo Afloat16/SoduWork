@@ -11,14 +11,16 @@ import logging
 import os
 from datetime import datetime, timedelta, timezone
 
+from fastapi import HTTPException
 from sqlalchemy import select, update
+from sqlalchemy.exc import SQLAlchemyError
 
 from .. import models
 from ..automation_models import ExecutionSession
 from ..conversation_handoff_models import ConversationHandoff as Handoff
 from ..conversation_handoff_models import ConversationMessageReceipt as Receipt
 from ..db import SessionLocal
-from . import ai_exec, ai_remote, cloud_turn_selection, runner_hub
+from . import ai_exec, ai_remote, cloud_turn_selection, conversation_content, runner_hub
 
 log = logging.getLogger(__name__)
 PENDING = ("queued", "sending", "uncertain")
@@ -31,20 +33,24 @@ def now():
 async def envelope(session, client, task_id, ref, text, ctx):
     """Capture immutable routing and selection, excluding renewable secrets."""
     handoff = await session.scalar(select(Handoff).where(Handoff.task_id == task_id))
+    if handoff is None:
+        return None
     execution = await session.scalar(select(ExecutionSession).where(
         ExecutionSession.task_id == task_id, ExecutionSession.ref == ref))
-    if (handoff is None or handoff.phase != "committed" or not client.user_ref
+    if (handoff.phase != "committed" or not client.user_ref
             or handoff.owner_user_id != client.user_ref or execution is None):
-        return None
+        raise HTTPException(409, "请先确认云端会话的归属和执行状态")
+    conversation_content.require_cloud_endpoint(execution.runner_id)
     runner = runner_hub.get(execution.runner_id)
     if not runner or "admit1" not in getattr(runner, "caps", []):
-        return None
+        raise HTTPException(409, "请更新并连接支持可靠续聊的原执行机")
     cfg = ai_exec._cfg_of(ctx, ai_remote)
-    from .execution_selection import normalize
+    from .execution_selection import normalize, provider_choice
     chosen = cfg.get("_executionSelection") or (handoff.receipt or {}).get("activeExecutionSelection") or {
         "agentId": cfg.get("local_cli") or (handoff.options or {}).get("agentId") or
                    ((handoff.options or {}).get("targetSnapshot") or {}).get("agentId"),
-        "modelName": (handoff.options or {}).get("model", ""), "reasoningEffort": ""}
+        "modelName": (handoff.options or {}).get("model", ""), "reasoningEffort": "",
+        **provider_choice(handoff.options or {})}
     result = {"schema": 1, "ownerUserId": client.user_ref, "ref": ref,
             "runnerId": runner.id, "runnerBootId": "", "text": text,
             "executionSelection": normalize(chosen)}
@@ -61,7 +67,7 @@ async def envelope(session, client, task_id, ref, text, ctx):
 
 
 def public(row):
-    result = dict(row.receipt or {})
+    result = conversation_content.admission_receipt(row.receipt or {})
     if row.phase == "accepted":
         return {**result, "ok": True, "messageId": row.message_id,
                 "delivery": "accepted", "duplicate": bool(result.get("duplicate"))}
@@ -76,7 +82,7 @@ def public(row):
 
 
 async def _save(session, row, attempts, phase, result, *, retry=True, commit=True):
-    values = {"phase": phase, "receipt": dict(result),
+    values = {"phase": phase, "receipt": conversation_content.admission_receipt(result),
               "retry_after": (now() + timedelta(seconds=min(900, 10 * 2 ** min(attempts, 6))))
               if retry and phase in PENDING else None}
     if phase == "accepted":
@@ -99,13 +105,27 @@ async def _accept(session, row, attempts, handoff, receipt):
     ref = str((row.payload or {}).get("ref") or "")
     changed = await _save(session, row, attempts, "accepted", receipt, commit=False)
     if changed:
-        await cloud_turn_selection.accepted(session, handoff, receipt, commit=False)
+        await cloud_turn_selection.accepted(session, handoff, conversation_content.admission_receipt(receipt), commit=False)
         from . import task_rework
         await task_rework.acknowledge_continuation(session, row.task_id,
             ref, row.created_at,
             actor=row.owner_client_id)
     await session.commit()
     return changed
+
+
+async def _default_skills(session, client, runner, repo_id=""):
+    """Resolve preferences on the Hub and move only authorized package bytes."""
+    from . import skills
+    rows = await skills.resolve(session, repo_id=repo_id, client=client)
+    inventory = set(runner.skills or [])
+    selected = [row for row in rows if not row.get("disableModelInvocation") and (
+        row.get("bundled") or (row["name"] in inventory and (
+            not row.get("runtimeRunnerId") or row["runtimeRunnerId"] == runner.id)))]
+    await session.commit()  # Release the policy transaction before cache probes or uploads.
+    installed = await asyncio.to_thread(ai_remote.ensure_skill_packages, runner, selected, required_names=[])
+    return [{key: row[key] for key in ("name", "bundleChecksum", "packageChecksum") if key in row}
+            for row in installed]
 
 
 async def deliver(row_id):
@@ -133,11 +153,11 @@ async def deliver(row_id):
             await _save(session, row, attempts, "uncertain", {"error": "原执行会话待核对"}, retry=False)
             return "uncertain"
         runner = runner_hub.get(payload["runnerId"])
-        if not runner or not runner.alive() or "admit1" not in getattr(runner, "caps", []):
+        if (not runner or not runner.alive() or "admit1" not in getattr(runner, "caps", [])
+                or not conversation_content.supported(runner.id)):
             return "waiting"
         durable_payload = dict(payload)
         if payload.get("contentRef"):
-            from . import conversation_content
             try:
                 saved = await conversation_content.get_json(payload["contentRef"], user.id, "message:" + row.id, session=session)
             except Exception:
@@ -146,6 +166,10 @@ async def deliver(row_id):
                 await _save(session, row, attempts, "uncertain", {"error": "已保存消息的执行归属不匹配"}, retry=False)
                 return "uncertain"
             payload = {**saved, "runnerBootId": durable_payload.get("runnerBootId", "")}
+        else:
+            # A queued pre-upgrade intent can be resumed after a durable write
+            # on its original Runner. Subsequent claims only rewrite its pointer.
+            durable_payload = await conversation_content.save_message(row.id, payload, session=session)
         # Hydration borrows this transaction's personal Runner policy lock.
         # Admission probes and file uploads authorize in their own transaction;
         # release the read lock before either RPC can wait on its own caller.
@@ -180,6 +204,19 @@ async def deliver(row_id):
         cfg = dict(ai_exec._cfg_of(ctx, ai_remote))
         selection = cfg.pop("_executionSelection", None)
         plugin_turn = None
+        if payload.get("plugins") and not payload.get("skills") and "turnSkillCatalog1" in runner.caps:
+            cfg["skillSelection"] = []
+        elif not payload.get("skills") and "turnSkillCatalog1" in runner.caps:
+            cfg["automaticSkills"] = True
+            try:
+                cfg["skillSelection"] = await _default_skills(session, caller, runner, task.repo_id or "")
+            except SQLAlchemyError as error:
+                log.warning("Cloud message awaits a healthy policy transaction: %s", type(error).__name__)
+                return "waiting"
+            except Exception as error:
+                # Clear the prior segment's catalog before sending the original request.
+                cfg["skillSelection"] = []
+                log.warning("Skipping unavailable automatic skill catalog: %s", type(error).__name__)
         if payload.get("skills"):
             from . import conversation_turn_skills
             try:
@@ -212,7 +249,7 @@ async def deliver(row_id):
             if error:
                 return "waiting"
         payload["runnerBootId"] = boot
-        durable_payload = {**durable_payload, "runnerBootId": boot} if durable_payload.get("contentRef") else payload
+        durable_payload["runnerBootId"] = boot
         changed = await session.execute(update(Receipt).where(
             Receipt.id == row.id, Receipt.phase.in_(PENDING), Receipt.recovery_attempts == attempts,
         ).values(phase="sending", payload=durable_payload).execution_options(synchronize_session=False))

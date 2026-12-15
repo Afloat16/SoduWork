@@ -3,6 +3,75 @@ const {createRunnerRuntimeAdapter,getRunnerSessionDetails,_uuidV5}=require('../m
 const policy=require('../main/access-control/policy');
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(check){for(let n=0;n<300;n++){if(check())return;await delay(10);}throw Error('Condition timeout');}
+test('a new Runner chat negotiates its selected access while CLI discovery is busy', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-cold-access-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const accessPolicy = policy.create('full', root);
+  const supported = { ok: true, data: { accessControl: { schema: policy.SCHEMA, supported: true, modes: ['full'] } } };
+  const busy = { ok: false, code: 'RUNNER_RPC_BUSY', retryable: true, uncertain: false, error: 'Runner busy' };
+  const request = { identity: { clientId: 'fixture' }, native: { runner: { openOptions: {
+    cwd: root, ref: 'plugin-author', accessPolicy, contextPrompts: ['Prepare a plugin draft'],
+  } } } };
+  function adapter(reply) {
+    return createRunnerRuntimeAdapter({ runnerRuntime: { async rpc(op, payload) {
+      assert.equal(op, 'runtime.detect');
+      assert.deepEqual(payload, { key: 'codex-harness', accessControlOnly: true });
+      return reply();
+    } }, modelConfig: { fetchModel: async () => ({ ok: true, model: { id: 'fixture' } }) } });
+  }
+  const replies = [busy, supported];
+  const opened = await adapter(() => replies.shift()).createSession(request);
+  try {
+    assert.equal(getRunnerSessionDetails(opened).handle.snapshot().accessPolicy.mode, 'full');
+    assert.equal(replies.length, 0);
+  } finally { await opened.dispose(); }
+  for (const data of [{}, { accessControl: { ...supported.data.accessControl, modes: ['readonly'] } }]) {
+    await assert.rejects(adapter(() => ({ ok: true, data })).createSession(request), { code: 'ACCESS_POLICY_UNSUPPORTED' });
+  }
+  await assert.rejects(adapter(() => ({ ok: false, code: 'UNAVAILABLE', error: 'Runner offline' })).createSession(request),
+    { code: 'UNAVAILABLE', message: 'Runner offline' });
+});
+test('a legacy Runner waits for its active discovery then verifies the actual mode before admission', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-legacy-access-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const request = { identity: { clientId: 'fixture' }, native: { runner: { openOptions: {
+    cwd: root, accessPolicy: policy.create('full', root),
+  } } } };
+  for (const modes of [['full'], ['standard']]) {
+    const gate = Promise.withResolvers(), busy = Promise.withResolvers();
+    let discovering = true, checks = 0;
+    const adapter = createRunnerRuntimeAdapter({
+      runnerRuntime: { async rpc(op, payload) {
+        assert.equal(op, 'runtime.detect');
+        if (!payload.accessControlOnly) {
+          await gate.promise;
+          discovering = false;
+          return { ok: true, data: { installed: true, state: 'ready',
+            accessControl: { schema: policy.SCHEMA, supported: true, modes: ['full'] } } };
+        }
+        checks++;
+        if (discovering) {
+          busy.resolve();
+          return { ok: false, code: 'RUNNER_RPC_BUSY', retryable: true, uncertain: false };
+        }
+        return { ok: true, data: { accessControl: { schema: policy.SCHEMA, supported: true, modes } } };
+      } },
+      modelConfig: { fetchModel: async () => ({ ok: true, model: { id: 'fixture' } }) },
+    });
+    const discovery = adapter.detect();
+    const result = adapter.createSession(request);
+    const verified = modes.includes('full') ? result.then(async session => {
+      try { assert.equal(getRunnerSessionDetails(session).handle.snapshot().accessPolicy.mode, 'full'); }
+      finally { await session.dispose(); }
+    }) : assert.rejects(result, { code: 'ACCESS_POLICY_UNSUPPORTED' });
+    await busy.promise;
+    await delay(100);
+    gate.resolve();
+    assert.equal((await discovery).ok, true);
+    await verified;
+    assert.equal(checks, 2, 'one pre-admission refusal followed by one fresh capability check');
+  }
+});
 test('Runner approval waits without settling; routes exact request and keeps policy on follow-up',async t=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'soduwork-access-runner-'));
  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));

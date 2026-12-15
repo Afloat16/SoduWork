@@ -81,7 +81,8 @@
         try {
           if (!saved.upload) throw new Error('附件上传暂时不可用');
           saved.onStage?.('正在上传材料（' + (index + 1) + '/' + saved.files.length + '）…');
-          const result = await saved.upload(state.id, file);
+          // The Task and its sealed file order survive a retry or restored card.
+          const result = await saved.upload(state.id, file, 'creation-' + index);
           if (!result || result.ok === false || !result.id) throw new Error('服务未确认附件保存成功');
           state.uploaded.add(file);
           // Final cards display server-confirmed attachments; clearing the draft must not leave an empty materials section.
@@ -126,7 +127,7 @@
       const result = await submit(state, {
         guard: () => { if (dataScope !== ownerScope()) throw Error('账号或服务已切换，请在当前账号中重新打开需求'); },
         files: record.files.slice(),
-        upload: A.uploadAttachment ? (id, file) => A.uploadAttachment(id, file, { purpose: 'requirement_input' }) : null,
+        upload: A.uploadAttachment ? (id, file, uploadId) => A.uploadAttachment(id, file, { purpose: 'requirement_input', uploadId }) : null,
         onStage: stage,
         onProgress: () => publish(record),
         onStored: stored => { publish(record); if (current()) options.onTaskStored?.(stored.id, stored.title); },

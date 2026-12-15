@@ -38,7 +38,7 @@ test('native region dedup keeps show/reload recovery and failed-apply retries wo
 test('dynamic passthrough accepts regions without setShape and parks on reload', () => {
   const syncs = [];
   const scope = { _overlayShape:shape, _overlayShapeEnabled:false, _appliedOverlayShape:[],
-    _overlayInputRects:[], _lastOverlayRects:[], NATIVE_SHAPE:false,
+    _overlayInputRects:[], _overlayPetPriorityRects:[], _lastOverlayRects:[], NATIVE_SHAPE:false,
     _overlayShapeRevision:0, _overlayAwaitingShape:false, _overlayShapeReported:false,
     _overlayContentSize:()=>({width:1920,height:1080}),
     _startOverlayInputGuard(){ scope.guardStarted=true; },
@@ -64,7 +64,7 @@ test('dynamic passthrough accepts regions without setShape and parks on reload',
 test('dynamic input guard accepts the cursor inside any component and ignores elsewhere', () => {
   const cursor = { x:10, y:10 };
   const scope = { _overlayShape:shape, _overlayGeometry:geometry, _overlayDragging:false, _emergencyMode:false, _overlayAwaitingShape:false, _overlayShapeEnabled:true,
-    _overlayInputRects:[], NATIVE_SHAPE:false,
+    _overlayInputRects:[], _overlayPetPriorityRects:[], NATIVE_SHAPE:false,
     screen:{ getCursorScreenPoint:()=>cursor },
     _isPointOverWorkWindow:()=>false,
     mainWindow:{ isDestroyed:()=>false, isVisible:()=>true, getContentBounds:()=>({x:0,y:0,width:1920,height:1080}) },
@@ -97,6 +97,7 @@ test('native platforms guard transparent gaps without disabling visible componen
   let cursor = { x: 10, y: 10 };
   const scope = { _overlayShape:shape, _overlayGeometry:geometry, _overlayDragging:false, _emergencyMode:false, _overlayShapeEnabled:true,
     _overlayAwaitingShape:false,
+    _overlayPetPriorityRects:[],
     _overlayInputRects:[{x:1800,y:900,width:72,height:132},{x:1880,y:300,width:36,height:500}],
     NATIVE_SHAPE:true,
     screen:{ getCursorScreenPoint:()=>cursor },

@@ -22,13 +22,12 @@ test('shared shell lets long content shrink without hiding page overflow', () =>
 })
 
 test('known long-content pages have explicit containment', () => {
-  for (const screen of ['operations', 'usage', 'repositories', 'skills', 'capabilities', 'work-catalog', 'insights']) {
+  for (const screen of ['operations', 'usage', 'repositories', 'skills', 'capabilities', 'insights']) {
     assert.match(css, new RegExp(`data-screen=["']${screen}["']`), `${screen} needs a layout guard`)
   }
   assert.match(css, /\.ops-runner-name[\s\S]*?width:\s*0/)
   assert.match(css, /\.ugc-recent-list[\s\S]*?overflow:\s*hidden/)
   assert.match(css, /\.rc-source-id[\s\S]*?width:\s*0/)
-  assert.match(css, /\.wc-scenario-grid[\s\S]*?min-width:\s*980px/)
   assert.match(css, /oi-shimmer-safe/)
 })
 

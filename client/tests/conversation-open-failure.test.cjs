@@ -75,6 +75,12 @@ test('retrying a failed historical attach clears stale task context before conti
   vm.createContext(sandbox);
   vm.runInContext(body, sandbox);
 
+  ctx._snap.sessionOpenCode = 'WORKSPACE_RECORD_UNAVAILABLE';
+  assert.equal(await sandbox._retryOpenChat(), true);
+  assert.deepEqual(opened.pop(), { chatId: 'history-a', options: { taskRef: 'task-a', taskTitle: '旧需求',
+    taskSession: true, requireTaskBinding: true } });
+  assert.equal(ctx._activeCollabTaskId, 'task-a');
+  ctx._snap.sessionOpenCode = 'TASK_ACCESS_DENIED';
   assert.equal(await sandbox._retryOpenChat(), true);
   assert.deepEqual(opened, [{ chatId: 'history-a', options: { resumeAsOrdinary: true } }]);
   assert.equal(ctx._activeCollabTaskId, '');

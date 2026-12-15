@@ -24,82 +24,142 @@ function _humanErr(e, fallback) {
 
 /* Speech bubbles. */
 let bubbleTimer = null;
-function petSay(msg, dur = 2800, opts) {
+let bubbleUndoTimer = null;
+let bubbleVisible = false;
+function hidePetBubble() {
+  bubbleVisible = false;
   const bubble = document.getElementById('petBubble');
+  if (bubbleTimer) { clearTimeout(bubbleTimer); bubbleTimer = null; }
+  if (bubbleUndoTimer) { clearTimeout(bubbleUndoTimer); bubbleUndoTimer = null; }
   if (!bubble) return;
-  /* Remove stale undo and open handlers before showing a new message. */
   if (bubble._undoHandler) { bubble.removeEventListener('click', bubble._undoHandler); bubble._undoHandler = null; }
   if (bubble._openHandler) { bubble.removeEventListener('click', bubble._openHandler); bubble._openHandler = null; }
-  bubble.classList.remove('undoable');
+  bubble.classList.remove('show', 'undoable');
+  bubble.textContent = '';
+}
 
+function canShowPetNotice() {
+  if (typeof cfg === 'undefined' || cfg.petVisible !== true ||
+      typeof pet === 'undefined' || !pet || pet.isConnected === false ||
+      !document.getElementById('petBubble')) return false;
+  const style = getComputedStyle(pet), rect = pet.getBoundingClientRect();
+  return style.display !== 'none' && style.visibility !== 'hidden' &&
+    style.visibility !== 'collapse' && style.opacity !== '0' && rect.width > 0 && rect.height > 0 &&
+    rect.left < window.innerWidth && rect.top < window.innerHeight && rect.left + rect.width > 0 && rect.top + rect.height > 0;
+}
 
-  const openTask = opts && opts.taskId && typeof openDetailEntry === 'function'
-    ? String(opts.taskId) : '';
-  if (openTask) {
-    const handler = (e) => {
-      e.stopPropagation();
-      bubble.removeEventListener('click', handler);
-      bubble._openHandler = null;
-      bubble.classList.remove('undoable', 'show');
-      if (bubbleTimer) { clearTimeout(bubbleTimer); bubbleTimer = null; }
-      openDetailEntry(openTask);
-    };
-    bubble._openHandler = handler;
-    bubble.addEventListener('click', handler);
-    bubble.classList.add('undoable');   /* Reuse the clickable bubble styles. */
-  }
-  bubble.textContent = msg;
-  // Measure the visible bubble at its natural width, then clamp its top-left position to the viewport.
-  // Avoid left plus translateX(-50%): shrink-to-fit near the right edge would collapse the bubble's width.
+function _petViewportIntersection(area) {
+  if (!area || ![area.x, area.y, area.width, area.height, window.innerWidth, window.innerHeight].every(Number.isFinite)) return null;
+  const x = Math.max(0, area.x), y = Math.max(0, area.y);
+  const right = Math.min(window.innerWidth, area.x + area.width), bottom = Math.min(window.innerHeight, area.y + area.height);
+  return right > x && bottom > y ? { x, y, width: right - x, height: bottom - y } : null;
+}
+
+function showPetNotice(msg, dur = 5000) {
+  if (!canShowPetNotice()) { hidePetBubble(); return false; }
+  return _showPetBubble(msg, dur);
+}
+
+function _showPetBubble(msg, dur) {
+  const bubble = document.getElementById('petBubble');
+  if (!bubble) return false;
+  hidePetBubble();
+  if (typeof document.createElement === 'function' && typeof bubble.replaceChildren === 'function') {
+    const text = document.createElement('span');
+    text.className = 'pet-bubble-text';
+    text.textContent = msg;
+    bubble.replaceChildren(text);
+  } else bubble.textContent = msg;
+  bubbleVisible = true;
+  bubble.classList.add('show');
+  positionPetBubble();
+  bubbleTimer = setTimeout(() => { hidePetBubble(); }, dur);
+  return true;
+}
+
+/* Reuse this placement while the existing expiry timer owns the notice lifetime. */
+function positionPetBubble() {
+  if (!bubbleVisible || typeof pet === 'undefined' || !pet) return;
+  const bubble = document.getElementById('petBubble');
+  if (!bubble) return;
+  const pr = pet.getBoundingClientRect();
+  const fallback = { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight };
+  const candidate = typeof getOverlayWorkArea === 'function'
+    ? getOverlayWorkArea(pr.left, pr.top, pr.width, pr.height, true) : fallback;
+  const area = _petViewportIntersection(candidate);
+  if (!area) { hidePetBubble(); return; }
+  const margin = Math.min(8, area.width / 4, area.height / 4), gap = 12;
+  const maxWidth = Math.max(1, area.width - margin * 2), maxHeight = Math.max(1, area.height - margin * 2);
+  // Reset a previous small-display constraint before measuring on another screen.
+  bubble.style.maxWidth = '';
+  bubble.style.maxHeight = '';
+  const content = bubble.querySelector?.('.pet-bubble-text');
+  if (content) content.style.maxHeight = '';
+  const style = getComputedStyle(bubble);
+  const normalMax = parseFloat(style.maxWidth);
+  bubble.style.maxWidth = Math.min(maxWidth, Number.isFinite(normalMax) ? normalMax : maxWidth) + 'px';
+  const chromeHeight = ['paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth']
+    .reduce((total, key) => total + (parseFloat(style[key]) || 0), 0);
+  const constrainHeight = limit => {
+    bubble.style.maxHeight = Math.max(1, limit) + 'px';
+    if (content) content.style.maxHeight = Math.max(0, limit - chromeHeight) + 'px';
+    return Math.min(bubble.offsetHeight, Math.max(1, limit));
+  };
+  let height = constrainHeight(maxHeight);
+  const above = Math.max(0, pr.top - gap - area.y - margin);
+  const below = Math.max(0, area.y + area.height - margin - pr.bottom - gap);
+  let placement = 'above';
+  if (height > above) placement = height <= below || below > above ? 'below' : 'above';
+  const space = placement === 'above' ? above : below;
+  if (space > 0 && height > space) height = constrainHeight(space);
+  const width = Math.min(bubble.offsetWidth, maxWidth);
+  let left = pr.left + pr.width / 2 - width / 2;
+  left = Math.max(area.x + margin, Math.min(left, area.x + area.width - margin - width));
+  let top = placement === 'above' ? pr.top - gap - height : pr.bottom + gap;
+  top = Math.max(area.y + margin, Math.min(top, area.y + area.height - margin - height));
   bubble.style.right = 'auto';
   bubble.style.transform = 'none';
-  bubble.style.left = '-9999px';
-  bubble.style.top = '0px';
-  bubble.classList.add('show');
-  const pr = pet.getBoundingClientRect();
-  const bw = bubble.offsetWidth, bh = bubble.offsetHeight;
-  const M = 8;                                              // Viewport margin.
-  let left = pr.left + pr.width / 2 - bw / 2;               // Center horizontally over the pet.
-  left = Math.max(M, Math.min(left, window.innerWidth - bw - M));   // Clamp to the viewport.
-  let top = pr.top - 12 - bh;                              // Prefer placement above the pet.
-  if (top < M) top = pr.bottom + 12;                       // Place below when there is insufficient room above.
   bubble.style.left = left + 'px';
   bubble.style.top = top + 'px';
-  if (bubbleTimer) clearTimeout(bubbleTimer);
-  bubbleTimer = setTimeout(() => {
-    bubble.classList.remove('show');
-    bubbleTimer = null;
-  }, dur);
+  if (bubble.dataset) bubble.dataset.placement = placement;
+  const tailMargin = Math.min(10, width / 2);
+  const tail = Math.max(tailMargin, Math.min(pr.left + pr.width / 2 - left, width - tailMargin)) + 'px';
+  if (typeof bubble.style.setProperty === 'function') bubble.style.setProperty('--pet-bubble-tail-left', tail);
+}
+
+/* Ordinary operation feedback uses the shared toast route in either window. */
+function petSay(msg, dur = 2800) {
+  const notifications = window.SoduWorkNotifications;
+  return typeof notifications?.feedback === 'function' ? notifications.feedback(msg, dur) : false;
 }
 
 /*
- * Show a one-shot undo action for dur. The visible bubble already participates in Electron
- * hit-testing; undoable also enables DOM pointer events.
+ * Keep undo available through the local toast even when the pet is disabled. A visible
+ * pet bubble is only a compatibility fallback for hosts without the shared helper.
  */
 function petSayUndo(msg, onUndo, dur = 6000) {
-  petSay(msg, dur);
+  const notifications = window.SoduWorkNotifications;
+  if (typeof notifications?.undo === 'function') return notifications.undo(msg, onUndo, dur);
+  if (!showPetNotice(msg, dur)) return false;
   const bubble = document.getElementById('petBubble');
-  if (!bubble) return;
-  if (bubble._openHandler) { bubble.removeEventListener('click', bubble._openHandler); bubble._openHandler = null; }
   bubble.classList.add('undoable');
   const handler = (e) => {
     e.stopPropagation();
-    bubble.removeEventListener('click', handler);
-    bubble._undoHandler = null;
-    bubble.classList.remove('undoable', 'show');
-    if (bubbleTimer) { clearTimeout(bubbleTimer); bubbleTimer = null; }
-    onUndo();
+    hidePetBubble();
+    if (typeof onUndo === 'function') onUndo();
   };
   bubble._undoHandler = handler;
   bubble.addEventListener('click', handler);
-  /* On expiry, remove this handler and clickable styling; petSay owns the hide timer. */
-  setTimeout(() => {
+  /* The bubble's hide timer also clears this compatibility action on expiry. */
+  bubbleUndoTimer = setTimeout(() => {
+    bubbleUndoTimer = null;
     if (bubble._undoHandler === handler) {
       bubble.removeEventListener('click', handler);
       bubble._undoHandler = null;
     }
     bubble.classList.remove('undoable');
   }, dur + 60);
+  return true;
 }
 
 /* Reaction animation. */
@@ -213,44 +273,106 @@ function _scheduleBlink() {
   _blinkTimer = setTimeout(() => { blink(); _scheduleBlink(); }, delay);
 }
 
-/* Set the pet position. */
-function setPetPos(x, y) {
-  /*
-   * Move the element inside the full-screen transparent window.
-   */
-  pet.style.right = 'auto';
-  pet.style.bottom = 'auto';
-  pet.style.left = Math.round(x) + 'px';
-  pet.style.top = Math.round(y) + 'px';
-  cfg.hubX = Math.round(x);
-  cfg.hubY = Math.round(y);
-  saveCfg();
+/* Stable layout dimensions also work while the pet is display:none. Reserve its
+   full awake size rather than clamping against a transient idle animation. */
+function _petPositionSize() {
+  const rootStyle = getComputedStyle(document.documentElement);
+  const scale = parseFloat(rootStyle.getPropertyValue?.('--ui-scale')) || 1;
+  const style = getComputedStyle(pet);
+  const baseWidth = pet.offsetWidth || parseFloat(style.width) || 72;
+  const baseHeight = pet.offsetHeight || parseFloat(style.height) || 72;
+  return { width: baseWidth * scale, height: baseHeight * scale,
+    insetX: (baseWidth - baseWidth * scale) / 2, insetY: (baseHeight - baseHeight * scale) / 2 };
 }
 
-/*
- * Clamp out-of-bounds positions after display or viewport changes, preserving a 12px
- * margin and saving corrections. Shared by restoration and resize handling.
- */
-function clampPetIntoView() {
-  if (!pet) return;
-  /*
-   * Use getBoundingClientRect for dimensions affected by --ui-scale; offsetWidth returns
-   * unscaled layout dimensions.
-   */
-  const pr = pet.getBoundingClientRect();
-  const pw = pr.width || pet.offsetWidth || 72, ph = pr.height || pet.offsetHeight || 72;
-  const maxX = window.innerWidth - pw, maxY = window.innerHeight - ph;
-  let x = (cfg.hubX != null) ? cfg.hubX : (parseFloat(pet.style.left) || 0);
-  let y = (cfg.hubY != null) ? cfg.hubY : (parseFloat(pet.style.top) || 0);
-  let nx = x, ny = y;
-  if (nx < 0 || nx > maxX) nx = Math.max(12, Math.min(nx, Math.max(12, maxX - 12)));
-  if (ny < 0 || ny > maxY) ny = Math.max(12, Math.min(ny, Math.max(12, maxY - 12)));
-  if (typeof clampOverlayPosition === 'function') ({ x: nx, y: ny } = clampOverlayPosition(nx, ny, pw, ph));
-  if (nx !== x || ny !== y) {
-    pet.style.right = 'auto'; pet.style.bottom = 'auto';
-    pet.style.left = nx + 'px'; pet.style.top = ny + 'px';
-    cfg.hubX = nx; cfg.hubY = ny; saveCfg();
+function _petPositionDisplay(x, y, size) {
+  if (typeof getOverlayDisplay === 'function') return getOverlayDisplay(x + size.insetX, y + size.insetY, size.width, size.height, true);
+  const area = typeof getOverlayWorkArea === 'function'
+    ? getOverlayWorkArea(x, y, size.width, size.height, true)
+    : { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight };
+  return { ...area, workArea: area, id: null, scaleX: 1, scaleY: 1 };
+}
+
+/* Automatic geometry repairs are device-local facts, not a new preference
+   choice. Merge only those fields into the latest mirror without setting the
+   Store's revision/pending markers or publishing stale configuration to Hub. */
+function _persistPetPlacementLocally(patch) {
+  try {
+    const storage = window.localStorage;
+    if (!storage || typeof storage.getItem !== 'function' || typeof storage.setItem !== 'function') return;
+    const key = typeof LS_CFG === 'string' ? LS_CFG : 'soduwork_work_cfg_v5';
+    const raw = storage.getItem(key), latest = raw ? JSON.parse(raw) : {};
+    if (!latest || typeof latest !== 'object' || Array.isArray(latest)) return;
+    let changed = false;
+    for (const field of ['hubX', 'hubY', 'petAnchor', 'docked']) {
+      if (!Object.prototype.hasOwnProperty.call(patch, field)) continue;
+      if (JSON.stringify(latest[field]) === JSON.stringify(patch[field])) continue;
+      changed = true;
+      if (patch[field] === undefined) delete latest[field];
+      else latest[field] = patch[field];
+    }
+    if (changed) storage.setItem(key, JSON.stringify(latest));
+  } catch (_) { /* Keep safe in-memory placement when the local mirror is unavailable. */ }
+}
+
+function _validPetPositionAnchor(anchor) {
+  if (!anchor || typeof anchor !== 'object' || Array.isArray(anchor)) return false;
+  const id = anchor.displayId;
+  if (!(typeof id === 'string' && id.length || typeof id === 'number' && Number.isFinite(id))) return false;
+  if (![anchor.offsetX, anchor.offsetY, anchor.displayX, anchor.displayY].every(Number.isFinite)) return false;
+  if (!(anchor.savedX === undefined && anchor.savedY === undefined) &&
+      ![anchor.savedX, anchor.savedY].every(Number.isFinite)) return false;
+  return [anchor.scaleX, anchor.scaleY].every(value => value === undefined || Number.isFinite(value) && value > 0);
+}
+
+function _placePetPosition(x, y, display, size, persist) {
+  let area = display.workArea || display;
+  const clamped = target => ({
+    x: Math.round(Math.max(target.x - size.insetX, Math.min(x, target.x - size.insetX + Math.max(0, target.width - size.width)))),
+    y: Math.round(Math.max(target.y - size.insetY, Math.min(y, target.y - size.insetY + Math.max(0, target.height - size.height)))),
+  });
+  let point = clamped(area);
+  const rounding = 0.51;
+  if (point.x + size.insetX < -rounding || point.y + size.insetY < -rounding ||
+      point.x + size.insetX + size.width > window.innerWidth + rounding || point.y + size.insetY + size.height > window.innerHeight + rounding) {
+    const visible = _petViewportIntersection(area);
+    if (visible && visible.width >= size.width && visible.height >= size.height) {
+      area = visible;
+      point = clamped(area);
+    } else hidePetBubble();
+    // A delayed native resize must never move the pet onto another display or
+    // turn temporary viewport clipping into a saved position.
+    persist = false;
   }
+  const nx = point.x, ny = point.y;
+  pet.style.right = 'auto';
+  pet.style.bottom = 'auto';
+  pet.style.left = nx + 'px';
+  pet.style.top = ny + 'px';
+  if (persist) {
+    const anchor = display.id != null ? { displayId: display.id, offsetX: nx - area.x, offsetY: ny - area.y,
+      displayX: display.x, displayY: display.y, scaleX: display.scaleX || 1, scaleY: display.scaleY || 1,
+      savedX: nx, savedY: ny } : null;
+    const changed = cfg.hubX !== nx || cfg.hubY !== ny || JSON.stringify(cfg.petAnchor || null) !== JSON.stringify(anchor);
+    cfg.hubX = nx; cfg.hubY = ny;
+    if (anchor) cfg.petAnchor = anchor;
+    else delete cfg.petAnchor;
+    if (persist === 'user') { if (changed) saveCfg(); }
+    else _persistPetPlacementLocally({ hubX: nx, hubY: ny, petAnchor: anchor || undefined });
+  }
+  positionPetBubble();
+}
+
+/* Save only primary work-area positions; pointer capture and drag thresholds stay
+   with the existing gesture handlers. Gaps and taskbars are not resting places. */
+function setPetPos(x, y) {
+  if (!pet || !Number.isFinite(x) || !Number.isFinite(y)) return;
+  const size = _petPositionSize(), display = _petPositionDisplay(x, y, size);
+  _placePetPosition(x, y, display, size, typeof hasOverlayDisplayInfo !== 'function' || hasOverlayDisplayInfo() ? 'user' : false);
+}
+
+function clampPetIntoView() {
+  restorePetPos();
 }
 
 /*
@@ -285,6 +407,7 @@ function _keepRingOnScreen() {
   pet.style.transform = (dx || dy)
     ? 'translate(' + Math.round(dx) + 'px,' + Math.round(dy) + 'px) scale(var(--ui-scale,1))'
     : '';
+  positionPetBubble();
 }
 
 /* Dragging. */
@@ -351,10 +474,7 @@ function _onPetPointerMove(e) {
   if (_dragFrame) return;
   _dragFrame = requestAnimationFrame(() => {
     _dragFrame = null;
-    /* Constrain movement to the viewport. */
-    const w = pet.offsetWidth, h = pet.offsetHeight;
-    _pendX = Math.max(0, Math.min(_pendX, window.innerWidth - w));
-    _pendY = Math.max(0, Math.min(_pendY, window.innerHeight - h));
+    /* Use the same scaled primary-work-area constraint during every drag frame. */
     setPetPos(_pendX, _pendY);
     /* Move the task area with the pet without moving the pet back from task layout. */
 
@@ -373,10 +493,7 @@ function _onPetPointerUp(e) {
   const wasDragging = dragging;
   // A release can arrive before the next animation frame; retain its last move.
   if (wasDragging) {
-    let x = Math.max(0, Math.min(_pendX, window.innerWidth - pet.offsetWidth));
-    let y = Math.max(0, Math.min(_pendY, window.innerHeight - pet.offsetHeight));
-    if (typeof clampOverlayPosition === 'function') ({ x, y } = clampOverlayPosition(x, y, pet.offsetWidth, pet.offsetHeight));
-    setPetPos(x, y);
+    setPetPos(_pendX, _pendY);
   }
   dragging = false;
   dragOX = dragOY = 0;
@@ -461,25 +578,40 @@ function _toggleTasks() {
 }
 /* Restore saved position and visibility state. */
 function restorePetPos() {
-
+  if (!pet) return;
   /* Clear obsolete cfg.docked state so legacy edge docking cannot hide the pet. */
-  if (cfg.docked) { cfg.docked = false; saveCfg(); pet.style.display = ''; }
-  if (cfg.hubX != null && cfg.hubY != null) {
-    pet.style.right = 'auto';
-    pet.style.bottom = 'auto';
-    /*
-     * Correct off-screen saved positions after display changes; preserve valid positions and a
-     * 12px margin.
-     */
-    const pw = pet.offsetWidth || 72, ph = pet.offsetHeight || 72;
-    const maxX = window.innerWidth - pw, maxY = window.innerHeight - ph;
-    let x = cfg.hubX, y = cfg.hubY;
-    if (x < 0 || x > maxX) x = Math.max(12, Math.min(x, maxX - 12));
-    if (y < 0 || y > maxY) y = Math.max(12, Math.min(y, maxY - 12));
-    pet.style.left = x + 'px';
-    pet.style.top = y + 'px';
-    if (x !== cfg.hubX || y !== cfg.hubY) { cfg.hubX = x; cfg.hubY = y; saveCfg(); }
+  if (cfg.docked) { cfg.docked = false; _persistPetPlacementLocally({ docked: false }); }
+  const size = _petPositionSize(), saved = Number.isFinite(cfg.hubX) && Number.isFinite(cfg.hubY);
+  let x = saved ? cfg.hubX : 0, y = saved ? cfg.hubY : 0;
+  let anchor = saved && _validPetPositionAnchor(cfg.petAnchor) ? cfg.petAnchor : null;
+  // A late Hub config can replace coordinates without carrying an anchor. The
+  // local anchor must describe this same point before it can select a display.
+  if (anchor && anchor.savedX !== undefined && (anchor.savedX !== x || anchor.savedY !== y)) anchor = null;
+  const display = _petPositionDisplay(x, y, size), area = display.workArea || display;
+  const sameDisplay = anchor && display.id != null && String(anchor.displayId) === String(display.id);
+  if (saved && sameDisplay) {
+    const sx = display.scaleX || 1, sy = display.scaleY || 1;
+    const oldSx = anchor.scaleX ?? 1, oldSy = anchor.scaleY ?? 1;
+    const frameChanged = display.x !== anchor.displayX || display.y !== anchor.displayY || sx !== oldSx || sy !== oldSy;
+    if (anchor.savedX === undefined && !frameChanged &&
+        (Math.abs(display.workArea.x + anchor.offsetX - x) > .001 || Math.abs(display.workArea.y + anchor.offsetY - y) > .001)) {
+      anchor = null;
+    } else if (frameChanged) {
+      x = display.workArea.x + anchor.offsetX * sx / oldSx;
+      y = display.workArea.y + anchor.offsetY * sy / oldSy;
+    }
   }
+  const rounding = 0.51;
+  const inside = x + size.insetX >= area.x - rounding && y + size.insetY >= area.y - rounding &&
+    x + size.insetX + size.width <= area.x + area.width + rounding &&
+    y + size.insetY + size.height <= area.y + area.height + rounding;
+  // Legacy secondary-screen locations and invalid points use the same friendly
+  // primary-screen default as first launch. Valid primary positions stay put.
+  if (!saved || anchor && !sameDisplay || !inside) {
+    x = area.x + area.width - 24 - size.width - size.insetX;
+    y = area.y + area.height - 24 - size.height - size.insetY;
+  }
+  _placePetPosition(x, y, display, size, typeof hasOverlayDisplayInfo !== 'function' || hasOverlayDisplayInfo() ? 'local' : false);
   /* _syncSidebar() owns shortcut-dock visibility and placement. */
 }
 
@@ -509,6 +641,8 @@ function _bindPetEvents() {
   pet.addEventListener('dblclick', _onPetDblClick);
   /* Prevent native image and selection dragging. */
   pet.addEventListener('dragstart', e => e.preventDefault());
+  pet.addEventListener('transitionend', positionPetBubble);
+  pet.addEventListener('animationend', positionPetBubble);
   /*
    * Use mouseenter, mouseleave, and ring-open because CSS hover is unreliable during
    * transparent-window passthrough.
@@ -519,6 +653,7 @@ function _bindPetEvents() {
   pet.addEventListener('mouseleave', () => {
     pet.classList.remove('ring-open');
     pet.style.transform = '';   /* Reset the temporary offset used to keep the expanded ring on screen. */
+    positionPetBubble();
   });
 }
 

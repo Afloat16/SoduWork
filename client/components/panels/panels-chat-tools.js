@@ -232,12 +232,13 @@
     return compact((labels[kind] || '\u6267\u884c') + (subject ? ' ' + baseName(subject) : ''), 44);
   }
   function unexecuted(item) {
-    return item?.state === 'cancelled' && ['access-change', 'output-limit'].includes(item.cancelReason) && item.isError === false;
+    return item?.state === 'cancelled' && ['access-change', 'output-limit', 'model-error'].includes(item.cancelReason) && item.isError === false;
   }
   function recordOwner(ctx) {
     return JSON.stringify([ctx._ref, ctx._viewEpoch, ctx._draftScopeEpoch, ctx._draftOwnerScope?.()]);
   }
   function cancellationTitle(item) {
+    if (item.cancelReason === 'model-error') return '模型调用失败，未执行';
     return item.cancelReason === 'output-limit' ? '输出截断，未执行' : '权限已调整，未执行';
   }
   function batchSummary(input) {
@@ -272,25 +273,35 @@
     if (!items.length) return '';
     const summary = batchSummary(items);
     const id = String(key || (items[0] && items[0].id) || 'batch');
-    if (summary.commandsOnly) {
+    const hasReasoning = summary.commandsOnly && items.some(tool => tool.commandActivity);
+    const endedWithErrors = summary.commandsOnly && summary.state === 'error';
+    const title = endedWithErrors
+      ? summary.total + ' 次命令调用，其中 ' + summary.errors + ' 次异常'
+      : summary.title;
+    const detail = !summary.commandsOnly ? summary.detail : endedWithErrors ? '' :
+      summary.errors ? '其中 ' + summary.errors + ' 次异常' : summary.state !== 'running' ? summary.detail : '';
+    if (summary.commandsOnly && !hasReasoning) {
       return '<div class="ntool-batch ' + summary.state +
         '" data-tool-node="batch:commands:' + esc(id) + '">' +
         '<div class="ntool-batch-head ntool-summary">' + icon(items[0]) +
-          '<span class="ntool-batch-title">' + esc(summary.title) + '</span>' +
-          (summary.total > 1 ? '<span class="ntool-batch-count">' + summary.total + ' 项</span>' : '') +
-          (summary.errors ? '<span class="ntool-batch-detail">' + summary.errors + ' 项异常</span>' :
-            summary.detail && summary.state !== 'running' ? '<span class="ntool-batch-detail">' + esc(summary.detail) + '</span>' : '') +
+          '<span class="ntool-batch-title">' + esc(title) + '</span>' +
+          (!endedWithErrors && summary.total > 1 ? '<span class="ntool-batch-count">' + summary.total + ' 次调用</span>' : '') +
+          (detail ? '<span class="ntool-batch-detail">' + esc(detail) + '</span>' : '') +
         '</div></div>';
     }
-    const rows = typeof itemHtml === 'function' ? items.map(itemHtml).join('') : '';
-    return '<div class="ntool-batch ' + summary.state + (open ? ' open' : '') +
+    const rows = typeof itemHtml === 'function' ? items.map(item => {
+      const activity = item.commandActivity;
+      return (activity?.before || '') + itemHtml(item) + (activity?.after || '');
+    }).join('') : '';
+    const count = summary.total > 1 && !endedWithErrors ? summary.total + (summary.commandsOnly ? ' 次调用' : ' 项') : '';
+    return '<div class="ntool-batch ' + summary.state + (hasReasoning ? ' has-reasoning' : '') + (open ? ' open' : '') +
       '" data-tool-node="batch:' + esc(id) + '">' +
       '<button class="ntool-batch-head" type="button" data-tool-group="' + esc(id) +
         '" aria-expanded="' + (open ? 'true' : 'false') + '">' +
         icon(items[0]) +
-        "<span class=\"ntool-batch-copy\"><b class=\"ntool-batch-title\">" + esc(summary.title) + '</b>' +
-          (summary.detail ? '<span class="ntool-batch-detail">' + esc(summary.detail) + '</span>' : '') + '</span>' +
-        (summary.total > 1 ? '<span class="ntool-batch-count">' + summary.total + ' 项</span>' : '') +
+        "<span class=\"ntool-batch-copy\"><b class=\"ntool-batch-title\">" + esc(title) + '</b>' +
+          (detail ? '<span class="ntool-batch-detail">' + esc(detail) + '</span>' : '') + '</span>' +
+        (count ? '<span class="ntool-batch-count">' + esc(count) + '</span>' : '') +
         '<svg class="ntool-batch-caret" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>' +
       '</button><div class="ntool-batch-body">' + rows + '</div></div>';
   }
@@ -399,6 +410,7 @@
         title: cancellationTitle(t), sub: conciseTool(t), tip: t.name || '',
         body: '<pre>' + esc(t.cancelReason === 'output-limit'
           ? '模型输出被截断，此工具调用尚未执行。'
+          : t.cancelReason === 'model-error' ? '模型调用失败，此工具调用尚未执行。'
           : '此操作在执行前因权限调整而取消，将按新权限继续当前任务。') + '</pre>',
       };
     }
@@ -508,7 +520,10 @@
     // runtime snapshots can briefly report idle while the active turn is still
     // settling, so busy alone must not clear this state.
     const stopping = state === 'requested';
-    const canStop = stoppable === undefined ? Boolean(busy) : Boolean(stoppable);
+    const chat = root.closest?.('.nchat') || root;
+    const textContinuation = root.dataset?.historyContinuation === 'true' ||
+      root.dataset?.remoteWorkflow === 'true' || chat.dataset?.workflowContinuation === 'true';
+    const canStop = !textContinuation && (stoppable === undefined ? Boolean(busy) : Boolean(stoppable));
     // Once the runtime has accepted the turn, the same submission may still
     // be awaiting its final IPC receipt. The visible action must already be
     // stop in that window; only a not-yet-stoppable submission shows sending.
@@ -517,12 +532,14 @@
     // the normal send/stop state instead of exposing a third retry action.
     const showStop = Boolean(canStop || stopping);
     const transient = Boolean(sending || stopping);
-    const modelBlocked = !showStop && root.dataset?.modelCatalogBlocked === 'true';
+    const modelBlocked = !showStop && !textContinuation && root.dataset?.modelCatalogBlocked === 'true';
     const title = stopping ? '\u505c\u6b62\u4e2d\u2026' : sending ? '\u53d1\u9001\u4e2d\u2026' :
       showStop ? '\u505c\u6b62\u751f\u6210' : modelBlocked ? root.dataset.modelCatalogReason : '\u53d1\u9001';
     send.classList.toggle('stop', showStop && !transient);
     send.classList.toggle('stop-pending', transient);
-    send.disabled = transient || modelBlocked;
+    const input = root.querySelector('#nchatInput');
+    send.disabled = transient || modelBlocked || input?.disabled === true ||
+      (textContinuation && !String(input?.value || '').trim());
     send.setAttribute('aria-busy', String(transient));
     send.title = title;
     send.setAttribute('aria-label', title);
@@ -575,7 +592,15 @@
     if (!input.length) return;
     const staged = narrated && Array.isArray(progressRows) && progressRows.length && progressState;
     if (!staged) {
-      const rows = narrated ? timeline(input, previous) : [{ tools: input, key: anchor }];
+      const rows = narrated ? timeline(input, previous) : [];
+      if (!narrated) {
+        for (const tool of input) {
+          const activity = tool.commandActivity?.key;
+          const tail = rows.at(-1);
+          if (tail && tail.activity === activity) tail.tools.push(tool);
+          else rows.push({ tools: [tool], activity, key: activity ? 'commands:' + activity : rows.length ? anchor + ':' + rows.length : anchor });
+        }
+      }
       rows.forEach((row) => {
         if (row.note) {
           parts.push('<div class="nprocess" data-chat-node="process:' + esc(anchor + ':' + row.key) + '">' +
@@ -583,7 +608,7 @@
         }
         if (row.tools && row.tools.length) {
           const groupKey = anchor + ':' + row.key;
-          const content = row.tools.length >= 2
+          const content = row.tools.length >= 2 || row.activity
             ? batchHtml(row.tools, groupKey, openGroups.has(groupKey), itemHtml)
             : row.tools.map(itemHtml).join('');
           parts.push('<div class="nmsg ai" data-chat-node="tools:' + esc(anchor + ':' + row.key) + '">' +
@@ -728,16 +753,20 @@
   const ARCHIVE_MIME = /^application\/(?:zip|x-zip-compressed|x-rar-compressed|vnd\.rar|x-7z-compressed|x-tar|gzip|x-gzip|x-bzip2|x-xz)$/;
   const OFFICE_MIME = /^(?:application\/(?:msword|rtf|vnd\.ms-[\w.+-]+|vnd\.openxmlformats-officedocument\.[\w.+-]+|vnd\.oasis\.opendocument\.[\w.+-]+)|text\/rtf)$/;
   const TEXT_MIME = /^(?:text\/.+|application\/(?:json|xml|yaml|x-yaml|javascript|typescript|sql))$/;
+  function hasExternalFileExtension(name) {
+    const suffix = ext(name);
+    return OFFICE_EXTENSIONS.test(suffix) || ARCHIVE_EXTENSIONS.test(suffix);
+  }
   function previewKind(file) {
     const item = file || {};
     const declared = String(item.kind || '').trim().toLowerCase();
     const mime = String(item.contentType || item.mimeType || item.type || '').split(';', 1)[0].trim().toLowerCase();
     const suffix = ext(item.name || item.relative || item.path);
+    if (suffix === 'csv' || suffix === 'tsv') return 'text';
     // Office and other explicitly packaged outputs stay out of the workbench.
     // They are handed to the OS so Excel/PowerPoint/Word (or the user's
     // configured equivalent) can render the original bytes faithfully.
-    if (OFFICE_EXTENSIONS.test(suffix) || OFFICE_MIME.test(mime) ||
-        ARCHIVE_EXTENSIONS.test(suffix) || ARCHIVE_MIME.test(mime) ||
+    if (hasExternalFileExtension(item.name || item.relative || item.path) || OFFICE_MIME.test(mime) || ARCHIVE_MIME.test(mime) ||
         ['presentation', 'spreadsheet', 'archive', 'binary'].includes(declared)) return 'external';
     const mapped = { website: 'web', pdf: 'pdf', image: 'image', video: 'video' }[declared];
     if (mapped) return mapped;
@@ -784,7 +813,7 @@
     return (snap.tools || []).filter((item) => Number(item && item.after || 0) >= turnAt);
   }
   function latestTurnWebFile(files, changes, previewKind) {
-    const candidates = (files || []).filter((item) => previewKind(item) === 'web' && item.primary !== false && !item.processEvidence)
+    const candidates = (files || []).filter((item) => previewKind(item) === 'web' && (item.primary !== false || item.pluginPageEntry) && !item.processEvidence)
       .sort((left, right) => Number(right.at || 0) - Number(left.at || 0));
     const normalized = (changes || []).map((item) =>
       String(item && item.path || '').replace(/\\/g, '/').replace(/^\.\//, ''));
@@ -847,6 +876,6 @@
     isCommandTool, groupConsecutiveCommands, recordOwner, openSide, closeSide,
     phaseNarrative, batchSummary, batchHtml, composerHasPayload, paintSendButton, toggleGroup,
     appendTimeline, appendGoalProgress, goalProgressRows, goalPhaseHtml, artifactKey,
-    artifactRequest, previewKind, fileUrl, normalizeAddress, currentTurnTools, latestTurnWebFile };
+    artifactRequest, previewKind, hasExternalFileExtension, fileUrl, normalizeAddress, currentTurnTools, latestTurnWebFile };
   if (typeof module !== 'undefined' && module.exports) module.exports = global.ChatTools;
 })(window);

@@ -209,6 +209,7 @@ export default {
   "对不上的 bug 不会瞎猜归属": "Unmatched bugs are not assigned by guesswork",
   "—— 它们留在未分配池，并出现在下面「等着配映射」里。": "— they remain in the unassigned pool and appear below under Awaiting mapping.",
   "等着配映射": "Awaiting mapping",
+  "当前筛选范围没有匹配记录": "No records match the current filters.",
   "条 bug 卡在这儿": "bugs blocked here",
   "没有卡住的：推进来的 bug 都认出了工程（或者还没有 bug 推进来）。": "Nothing blocked: incoming bugs have recognized projects, or no bugs have arrived yet.",
   "已配的映射（": "Existing mappings (",

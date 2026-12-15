@@ -16,6 +16,25 @@ from ..conversation_handoff_models import ConversationMessageReceipt as Receipt
 from . import ai_exec
 
 
+def _dispatch_receipt(result):
+    """Keep admission metadata for a retry without archiving the Runner's response."""
+    from . import turn_correlation
+    receipt = {"ok": bool(result.get("ok")), **turn_correlation.public(result)}
+    for key in ("queued", "duplicate", "uncertain"):
+        if type(result.get(key)) is bool:
+            receipt[key] = result[key]
+    if not receipt["ok"]:
+        errors = {"RUNNER_OFFLINE": "原执行机不在线，请重新连接后重试",
+                  "RUNNER_IDENTITY_CHANGED": "原执行机身份已变化，请刷新状态后重试",
+                  "DESKTOP_CONVERSATION_RUNNER_REQUIRED": "请更新并连接原执行机，再继续本地会话"}
+        code = result.get("code")
+        if isinstance(code, str) and code in errors:
+            receipt.update(code=code, error=errors[code])
+        else:
+            receipt["error"] = "执行机未确认接收，请在原执行机查看详情"
+    return receipt
+
+
 async def send(session, client, task_id, ref, text, message_id, ctx, *, execution_selection=None, file_manifest=None):
     from . import cloud_acceptance
     if await cloud_acceptance.status(session, task_id):
@@ -49,11 +68,7 @@ async def send(session, client, task_id, ref, text, message_id, ctx, *, executio
         if payload:
             row_id = account_id
             from . import conversation_content
-            conversation_content.require_endpoint(payload["runnerId"])
-            if conversation_content.supported(payload["runnerId"]):
-                pointer = await conversation_content.put_json(payload["runnerId"], client.user_ref, "message:" + row_id, payload, session=session)
-                payload = {key: payload[key] for key in ("schema", "ownerUserId", "ref", "runnerId", "runnerBootId")}
-                payload["contentRef"] = pointer
+            payload = await conversation_content.save_message(row_id, payload, session=session)
         row = Receipt(id=row_id, task_id=task_id, owner_client_id=client.id,
                       message_id=message_id, content_hash=digest, payload=payload,
                       created_at=cloud_message_recovery.now(),
@@ -70,14 +85,15 @@ async def send(session, client, task_id, ref, text, message_id, ctx, *, executio
                 row = await session.get(Receipt, row_id, populate_existing=True)
                 return cloud_message_recovery.public(row)
             result = await asyncio.to_thread(ai_exec.say_sync, ctx, ref, text, message_id=row_id)
+            receipt = _dispatch_receipt(result)
             if result.get("ok"):
-                row.phase, row.receipt = "accepted", dict(result)
+                row.phase, row.receipt = "accepted", receipt
                 await session.commit()
-                return {**result, "messageId": message_id, "delivery": "accepted"}
+                return {**receipt, "messageId": message_id, "delivery": "accepted"}
             # An explicit refusal before send is retryable; an unconfirmed RPC
-            # remains fenced. Keep the original error for a useful user recovery.
+            # remains fenced.
             row.phase = "uncertain" if result.get("uncertain") else "rejected"
-            row.receipt = dict(result)
+            row.receipt = receipt
             await session.commit()
     row = await session.get(Receipt, row_id, populate_existing=True)
     if row.content_hash != digest:

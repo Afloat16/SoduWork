@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import copy
 import sys
+import tempfile
 import unittest
 from contextlib import ExitStack
+from pathlib import Path
 from unittest.mock import patch
 
 from app.services import agent_setup, local_base, managed_agents
@@ -45,6 +47,60 @@ class AgentSetupStateTests(unittest.TestCase):
         self.assertEqual(item.get("setupState"), "missing")
         self.assertEqual(item["warnNow"], "")
         self.version.assert_not_called()
+
+    def test_current_codex_execution_failure_expires_on_account_or_adapter_change(self):
+        from app.services import codex_account_acp, codex_account_home
+        with tempfile.TemporaryDirectory() as root:
+            home = Path(codex_account_home.connected_home(root, create=True))
+            login_file = home / "auth.json"
+            login_file.write_text("synthetic login")
+            adapter = Path(root, "adapter")
+            adapter.write_text("synthetic adapter")
+            with (patch.object(agent_setup, "_runtime_issue", return_value=""),
+                  patch.object(agent_setup, "_data_root", return_value=root),
+                  patch.object(codex_account_acp, "adapter_bin", return_value=str(adapter)),
+                  patch.object(agent_setup, "_short", return_value="1.2.3"),
+                  patch.object(agent_setup, "_probe_ws", return_value=root),
+                  patch.object(local_base, "_env_for", return_value={"CODEX_HOME": str(home)}),
+                  patch.object(agent_setup, "_command_argv", return_value=[sys.executable]),
+                  patch.object(agent_setup, "_stream", return_value=(2, '{"error":{"name":"AcpBridgeError","message":"Authentication required"}}')),
+                  patch.object(agent_setup, "_PROBE_FILE", str(Path(root, "probe.json")))):
+                for change in [lambda: login_file.write_text("replacement credential"),
+                               lambda: adapter.write_text("replacement adapter"),
+                               lambda: codex_account_home.activate(root, connected=True)]:
+                    agent_setup._run_probe("fixture", "codex", {})
+                    saved = agent_setup._load_probes()
+                    item = self.detect("codex", probes=saved)
+                    self.assertEqual(item["setupState"], "bad")
+                    self.assertFalse(item["probe"]["historical"])
+                    self.assertNotIn(root, str(saved))
+                    change()
+                    refreshed = self.detect("codex", probes=saved)
+                    self.assertEqual(refreshed["setupState"], "ready")
+                    self.assertTrue(refreshed["probe"]["historical"])
+
+    def test_keychain_codex_failure_only_blocks_the_current_runtime_briefly(self):
+        from app.services import codex_account_acp, codex_account_home
+        with tempfile.TemporaryDirectory() as root:
+            home = codex_account_home.connected_home(root, create=True)
+            with (patch.object(agent_setup, "_runtime_issue", return_value=""),
+                  patch.object(agent_setup, "_data_root", return_value=root),
+                  patch.object(codex_account_acp, "adapter_bin", return_value=sys.executable),
+                  patch.object(agent_setup.time, "time", return_value=1000) as now):
+                revision = codex_account_home.probe_revision(home, sys.executable)
+                self.assertTrue(revision.startswith("opaque-"))
+                saved = {"codex": {"ok": False, "at": 1000, "runtimeRevision": revision}}
+                for elapsed, expected_state in [(0, "bad"), (59, "bad"), (60, "ready"), (-1, "ready")]:
+                    now.return_value = 1000 + elapsed
+                    result = self.detect("codex", probes=saved)
+                    self.assertEqual(result["setupState"], expected_state)
+                    self.assertEqual(result["probe"]["historical"], expected_state == "ready")
+                now.return_value = 1010
+                self.assertEqual(self.detect("codex", probes={"codex": {**saved["codex"], "ok": True}})["setupState"], "ready")
+                codex_account_home.activate(root, connected=True)
+                self.assertTrue(self.detect("codex", probes=saved)["probe"]["historical"])
+                self.assertNotEqual(revision, codex_account_home.probe_revision(
+                    codex_account_home.account_home(root, create=True), sys.executable))
 
     def test_unknown_codex_auth_cannot_dispatch_through_an_old_hub(self):
         from app.services import ai_remote
@@ -153,6 +209,138 @@ class AgentSetupStateTests(unittest.TestCase):
             item = self.detect("codex")
         self.assertTrue(item["installed"])
         self.assertEqual(item["setupState"], "unauthed")
+
+    def test_explicit_account_acp_probe_survives_refresh_and_expires_on_time_or_replacement(self):
+        with tempfile.TemporaryDirectory() as root:
+            cli = Path(root, "agent")
+            cli.write_text("first")
+            self.bin.return_value = str(cli)
+            with (patch.object(agent_setup, "_probe_ws", return_value=root),
+                  patch.object(local_base, "_env_for", return_value={}),
+                  patch.object(agent_setup, "_command_argv", return_value=[sys.executable]),
+                  patch.object(agent_setup, "_stream", return_value=(2, "fixture connection failure")),
+                  patch.object(agent_setup, "_PROBE_FILE", str(Path(root, "probe.json"))),
+                  patch.object(agent_setup.time, "time", return_value=1000) as now):
+                agent_setup._run_probe("fixture", "cursor", {})
+                saved = agent_setup._load_probes()
+                for elapsed, expected in ((5, "bad"), (61, "ready")):
+                    now.return_value = 1000 + elapsed
+                    current = self.detect("cursor", probes=saved)
+                    self.assertEqual(current["setupState"], expected)
+                    self.assertEqual(current["probe"]["historical"], expected == "ready")
+                now.return_value = 1010
+                cli.write_text("second installation")
+                self.assertTrue(self.detect("cursor", probes=saved)["probe"]["historical"])
+
+    def test_require_login_only_when_no_managed_or_custom_route_is_declared(self):
+        self.stub(agent_setup, "_auth_probe", ("unauthed", "请登录厂商账号"))
+        for key in ("cursor", "devin", "traecli"):
+            with self.subTest(key=key):
+                self.assertEqual(self.detect(key)["state"], "unauthed")
+        for key in ("claude-acp", "qoder", "copilot"):
+            with self.subTest(key=key):
+                self.assertNotEqual(self.detect(key)["authStatus"], "unauthed")
+
+    def test_antigravity_only_runs_noninteractive_status_in_versions_that_supply_it(self):
+        auth = self.stub(agent_setup, "_auth_probe", ("unauthed", "请登录厂商账号"))
+        for version, calls in (("1.5.27", 0), ("unknown", 0), ("1.5.29", 1)):
+            with self.subTest(version=version), patch.object(agent_setup.acp_native_packages, "current",
+                                                            return_value=(sys.executable, version)):
+                auth.reset_mock()
+                row = self.detect("antigravity")
+                self.assertEqual(auth.call_count, calls)
+                self.assertEqual(row["authStatus"] == "unauthed", bool(calls))
+
+    def test_unresolved_login_evidence_survives_expiry_restart_and_inconclusive_retest(self):
+        import uuid
+        with tempfile.TemporaryDirectory() as root, patch.object(agent_setup, "_PROBE_FILE", str(Path(root, "probes.json"))):
+            cli = Path(root, "qoder-cli")
+            cli.write_text("first")
+            self.bin.return_value = str(cli)
+            rev = agent_setup._account_acp_probe_revision("qoder", str(cli))
+            rec = {"ok": False, "at": 1000, "runtimeRevision": rev, "detail": "qoder 需要厂商账号授权。",
+                   "probeGeneration": agent_setup._ACP_PROBE_GENERATION.hex}
+            def detect():
+                return self.detect("qoder", probes=agent_setup._load_probes())
+            with patch.object(agent_setup.time, "time", return_value=1005) as now:
+                agent_setup._save_probe("qoder", rec)
+                self.assertEqual(detect()["authStatus"], "unauthed")
+                with patch.object(agent_setup, "_ACP_PROBE_GENERATION", uuid.uuid4()):
+                    self.assertTrue(detect()["probe"]["requiresAccountVerification"])
+                now.return_value = 1061
+                stale = detect()
+                self.assertEqual(stale["setupState"], "ready")  # Agent management offers an explicit retest.
+                self.assertEqual(stale["authStatus"], "unknown")
+                self.assertTrue(stale["probe"]["historical"])
+                self.assertTrue(stale["probe"]["requiresAccountVerification"])
+                agent_setup._save_probe("qoder", {**rec, "at": 1061, "detail": "timeout"})
+                self.assertTrue(detect()["probe"]["requiresAccountVerification"])
+                agent_setup._save_probe("qoder", {**rec, "at": 1061, "ok": True, "detail": "completed"})
+                self.assertNotIn("requiresAccountVerification", detect()["probe"])
+                now.return_value = 1122
+                self.assertTrue(detect()["probe"]["historical"], "success must use the original freshness window")
+                agent_setup._save_probe("qoder", rec)
+                cli.write_text("replacement")
+                self.assertNotIn("requiresAccountVerification", detect()["probe"])
+
+    def test_failed_write_does_not_discard_other_account_probe_evidence(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(agent_setup, "_PROBE_FILE", str(Path(root, "probe.json"))):
+            record = {"ok": False, "runtimeRevision": "opaque-test", "detail": "qoder 需要厂商账号授权。"}
+            agent_setup._save_probe("qoder", record)
+            with patch.object(agent_setup.os, "replace", side_effect=OSError("simulated failed replacement")):
+                agent_setup._save_probe("cursor", {"ok": True})
+            saved = agent_setup._load_probes()
+            self.assertEqual(saved["qoder"]["rejectedAccountRevision"], "opaque-test")
+            self.assertNotIn("cursor", saved)
+
+    def test_only_a_current_login_failure_blocks_cli_configured_models(self):
+        self.stub(agent_setup, "_account_acp_probe_revision", "opaque-test")
+        with patch.object(agent_setup.time, "time", return_value=1000):
+            for key in ("claude-acp", "dim", "droid", "grok", "qoder", "muse"):
+                detail = (f"它自己报的是：{key} 需要厂商账号授权。请先登录。" if key != "muse" else
+                          "它自己报的是：log in to Muse before opening a session")
+                record = {"ok": False, "at": 990, "detail": detail, "runtimeRevision": "opaque-test"}
+                with self.subTest(key=key):
+                    row = self.detect(key, probes={key: record})
+                    self.assertEqual(row["authStatus"], "unauthed")
+                    self.assertEqual(row["probe"]["failureKind"], "account_auth_required")
+                    row = self.detect(key, probes={key: {**record, "at": 900}})
+                    self.assertNotEqual(row["authStatus"], "unauthed")
+                    row = self.detect(key, probes={key: {**record, "detail": "connection refused"}})
+                    self.assertNotEqual(row["authStatus"], "unauthed")
+
+    def test_native_status_probes_distinguish_a_logged_out_account_from_a_broken_or_older_cli(self):
+        from app.services import cli_account_auth
+        for key, argv, exit_code in (("cursor", ["status"], 0), ("devin", ["auth", "status"], 0),
+                                     ("traecli", ["login", "status"], 1), ("antigravity", ["login", "--status"], 1)):
+            with self.subTest(key=key):
+                def status(executable, args):
+                    self.assertEqual((executable, args), ("fixture-cli", argv))
+                    return exit_code, "Not logged in."
+                self.assertEqual(cli_account_auth.probe(key, "fixture-cli", runner=status)[0], "unauthed")
+                self.assertEqual(cli_account_auth.probe(key, "fixture-cli", runner=lambda *_: (1, "Unknown option"))[0], "")
+                self.assertEqual(cli_account_auth.probe(key, "fixture-cli", runner=lambda *_: None)[0], "unknown")
+
+    def test_antigravity_reports_missing_login_as_a_prefixed_error_on_windows(self):
+        from app.services import cli_account_auth
+        for line, expected in (("Error: not signed in; run 'cli_windows_x64.exe login' to sign in", "unauthed"),
+                               ("Error: status check timed out", "unknown")):
+            with self.subTest(line=line):
+                result = cli_account_auth.probe("antigravity", "fixture-cli", runner=lambda *_: (1, line))
+                self.assertEqual(result[0], expected)
+
+    def test_native_status_reads_share_a_short_cache_scoped_to_the_profile(self):
+        from app.services import cli_account_auth
+        with (patch.object(cli_account_auth, "_run", return_value=(0, "Not logged in.")) as run,
+              patch.object(cli_account_auth.time, "monotonic", return_value=1000) as clock):
+            options = {"env": {"HOME": "isolated-a"}}
+            for _ in range(2):
+                self.assertEqual(cli_account_auth.probe("devin", sys.executable, **options)[0], "unauthed")
+            self.assertEqual(run.call_count, 1)
+            cli_account_auth.probe("devin", sys.executable, env={"HOME": "isolated-b"})
+            clock.return_value += 6
+            cli_account_auth.probe("devin", sys.executable, env={"HOME": "isolated-b"})
+            self.assertEqual(run.call_count, 3)
 
     def test_saved_probe_is_historical_and_never_changes_installation_facts(self):
         for ok in (True, False):

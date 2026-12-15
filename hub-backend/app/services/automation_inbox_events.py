@@ -26,7 +26,7 @@ def _view(row, previous=False):
         history = state.attrs[name].history
         return history.deleted[0] if previous and history.deleted else state.dict.get(name)
     receipt = value("receipt") or {}
-    return (value("owner_client_id"), value("owner_user_id") or "", value("state"),
+    return (receipt.get("targetClientId") or value("owner_client_id"), value("owner_user_id") or "", value("state"),
             receipt.get("executionMode"), receipt.get("conversationId"))
 
 

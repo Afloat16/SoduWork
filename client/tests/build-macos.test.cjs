@@ -327,3 +327,22 @@ test('a macOS release refuses missing identity or disabled notarization before t
     assert.deepEqual(f.calls, []);
   }
 });
+
+test('a timed-out submission resumes by ID and staples only an accepted ticket', () => {
+  const id = '12345678-1234-1234-1234-123456789abc';
+  for (const status of ['Accepted', 'Invalid']) {
+    const calls = [];
+    const run = (_, args) => {
+      calls.push(args[1]);
+      if (args[1] === 'submit') throw Object.assign(new Error('request timed out'), { stdout: 'id: ' + id });
+      if (args[1] === 'info') {
+        assert.equal(args[2], id);
+        return JSON.stringify({ id, status: calls.length === 2 ? 'In Progress' : status });
+      }
+    };
+    const execute = () => notarizeArtifact({ artifactPath: 'fixture.dmg', env: {}, run, sleep() {} });
+    if (status === 'Accepted') execute();
+    else assert.throws(execute, /Invalid/);
+    assert.deepEqual(calls, status === 'Accepted' ? ['submit', 'info', 'info', 'staple'] : ['submit', 'info', 'info']);
+  }
+});

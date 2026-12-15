@@ -50,13 +50,16 @@ async def pull_integration(session: AsyncSession, integ_or_id) -> dict:
         # Move blocking HTTP retrieval to the thread pool.
         envelopes, new_cursor = await asyncio.to_thread(conn.pull, config, integ.cursor or {})
         res = await agg.ingest_many(session, integ, envelopes)
-        integ.cursor = new_cursor  # Assign a new dictionary to trigger JSON-column change detection.
+        integ.cursor = new_cursor
         integ.last_pull_at = datetime.now(timezone.utc)
-        integ.last_pull_ok = True
-        integ.last_pull_error = None
+        integ.last_pull_ok = res["ok"]
+        if res["rejected"]:
+            first = res["rejected"][0]
+            res["error"] = f'Item {first["index"]}: {first["reason"]}'
+        integ.last_pull_error = res.get("error")
         integ.last_pull_count = len(envelopes)
         await session.commit()
-        return {"ok": True, "pulled": len(envelopes), **res}
+        return {"pulled": len(envelopes), **res}
     except Exception as e:  # noqa: BLE001 - Record integration health and return an observable failure result.
         await session.rollback()
         fresh = await session.get(models.Integration, iid)

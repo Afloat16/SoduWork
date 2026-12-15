@@ -46,15 +46,28 @@ function location(app, sessionId) {
   assertNoLinks(root, file);
   return file;
 }
+const targetFields = ['acceptanceArtifactId', 'acceptanceRequirementVersion', 'acceptanceTimelineRevision'];
 function selection(value) {
   const mode = value.acceptanceMode === undefined ? 'manual' : value.acceptanceMode;
   if (!['manual', 'auto'].includes(mode)) throw Error('验收方式无效，请重新选择');
+  // An unattended review is authorized for exactly one ticket and version.
+  // Existing interactive sessions continue to select a version at send time.
+  const target = {};
+  if (targetFields.some(key => value[key] !== undefined)) {
+    if (mode !== 'auto' || !value.approvalId || String(value.approvalId).startsWith('direct:') ||
+        !Number.isSafeInteger(value.acceptanceRequirementVersion) || value.acceptanceRequirementVersion < 1 ||
+        typeof value.acceptanceTimelineRevision !== 'string' || !/^[a-f0-9]{64}$/.test(value.acceptanceTimelineRevision))
+      throw Error('自动验收版本不完整，请重新发起验收');
+    target.acceptanceArtifactId = identifier(value.acceptanceArtifactId, '交付版本');
+    target.acceptanceRequirementVersion = value.acceptanceRequirementVersion;
+    target.acceptanceTimelineRevision = value.acceptanceTimelineRevision;
+  }
   const attachmentIds = Array.isArray(value.acceptanceAttachmentIds)
     ? [...new Set(value.acceptanceAttachmentIds.map(id => identifier(String(id), '验收附件编号')))].slice(0, 60)
     : [];
   return { acceptanceSession: true, taskRef: identifier(value.taskRef, '需求编号'),
     acceptanceMode: mode, approvalId: identifier(value.approvalId, '审批单编号', true),
-    ...(attachmentIds.length ? { acceptanceAttachmentIds: attachmentIds } : {}) };
+    ...target, ...(attachmentIds.length ? { acceptanceAttachmentIds: attachmentIds } : {}) };
 }
 function read(app, sessionId) {
   try {
@@ -91,7 +104,7 @@ function checkTask(handle, selected) {
 }
 function checkRequested(requested, selected) {
   // History restoration reads existing authorization only; renderer parameters cannot change review mode, task, or approval identity.
-  for (const key of ['taskRef', 'acceptanceMode', 'approvalId', 'acceptanceAttachmentIds']) {
+  for (const key of ['taskRef', 'acceptanceMode', 'approvalId', 'acceptanceAttachmentIds', ...targetFields]) {
     if (requested[key] !== undefined && requested[key] !== selected[key])
       throw Error('验收会话的需求、方式或审批单不一致，请重新发起验收');
   }

@@ -5,7 +5,7 @@
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 const ID = '[A-Za-z0-9][A-Za-z0-9._:-]{0,159}';
 const RULES = [
-  ['GET', /^\/api\/v1\/ai-proxy\/config$/, ['agent', 'model']],
+  ['GET', /^\/api\/v1\/ai-proxy\/config$/, ['agent', 'model', 'provider']],
   ['GET', /^\/api\/v1\/ai-proxy\/media\/config$/, []],
   ['POST', /^\/api\/v1\/ai-proxy\/vision\/analyze$/, []],
   ['POST', new RegExp('^/api/v1/conversations/' + ID + '/images$'), []],
@@ -111,29 +111,56 @@ async function responseBody(response, limit = MAX_RESPONSE_BYTES) {
   return body;
 }
 
-function createHostAuth({ app, identity, identityOf, deviceAuth, fetchImpl = global.fetch } = {}) {
+function createHostAuth({ app, identity, identityOf, deviceAuth, onGrantRevoked, fetchImpl = global.fetch } = {}) {
   const auth = deviceAuth || require('../device-auth');
   const trusted = { hub: originOf(identity?.hub), clientId: String(identity?.clientId || ''),
     secret: String(identity?.secret || ''), session: String(identity?.session || '') };
   if (!trusted.clientId || (!trusted.secret && !trusted.session))
     throw failure('INVALID_RUNTIME_IDENTITY', '执行会话没有可信身份');
-  const account = owner(trusted);
+  let account = '', grantLifetime;
+  function bindAccount(candidate) {
+    if (account) return;
+    account = owner(candidate);
+    if (account) {
+      grantLifetime = require('../device-auth-request').grantLifetime(candidate);
+      if (onGrantRevoked) grantLifetime?.addEventListener('abort', onGrantRevoked, { once: true });
+    }
+  }
+  bindAccount(trusted);
   let closed = false, latestSession = trusted.session;
   const controllers = new Set();
   const resolveIdentity = identityOf || (async () => typeof auth.authenticatedIdentity === 'function'
     ? auth.authenticatedIdentity(app) : auth.identity(app));
   function assertSame(current) {
-    if (closed || !current || current.hub !== trusted.hub || current.clientId !== trusted.clientId ||
+    if (closed || grantLifetime?.aborted || !current || current.hub !== trusted.hub || current.clientId !== trusted.clientId ||
         current.secret && trusted.secret && current.secret !== trusted.secret ||
         account && owner({ ...current, session: current.session || latestSession }) !== account)
       throw changed();
-    return { hub: trusted.hub, clientId: trusted.clientId, secret: trusted.secret,
+    const result = { hub: trusted.hub, clientId: trusted.clientId, secret: trusted.secret,
       session: String(current.session || latestSession || '') };
+    // A device-only bootstrap acquires its login lifetime at the first
+    // account-bearing exchange. Later requests keep that exact lifetime.
+    bindAccount(result);
+    if (grantLifetime?.aborted) throw changed();
+    return result;
   }
-  async function current() { return assertSame(await resolveIdentity(app)); }
-  function publicIdentity() {
+  async function current() {
+    if (closed || grantLifetime?.aborted) throw changed();
+    return assertSame(await resolveIdentity(app));
+  }
+  function publicIdentity(candidate) {
     if (closed) throw changed();
-    return { hub: trusted.hub, clientId: trusted.clientId, ...(latestSession ? { session: latestSession } : {}) };
+    // A new open can carry a renewed token before this capability makes its
+    // next authenticated request. Only accept a live token for this owner.
+    if (!grantLifetime?.aborted && candidate?.session && candidate.session !== latestSession &&
+        account && candidate.hub === trusted.hub && candidate.clientId === trusted.clientId && owner(candidate) === account) {
+      try {
+        require('../platform-connections/runtime.cjs').connectionScope(candidate);
+        latestSession = candidate.session;
+      } catch { /* Keep the last admitted session. */ }
+    }
+    return { hub: trusted.hub, clientId: trusted.clientId, ...(latestSession ? { session: latestSession } : {}),
+      ...(grantLifetime?.aborted ? { grantsRevoked: true } : {}) };
   }
   async function ensureSession() {
     const before = await current();
@@ -151,7 +178,7 @@ function createHostAuth({ app, identity, identityOf, deviceAuth, fetchImpl = glo
     const admitted = auth.requestAdmission?.(app, active);
     const controller = new AbortController();
     controllers.add(controller);
-    const signal = AbortSignal.any([controller.signal, init.signal, admitted?.signal].filter(Boolean));
+    const signal = AbortSignal.any([controller.signal, init.signal, admitted?.signal, grantLifetime].filter(Boolean));
     const send = () => {
       const headers = safeHeaders(init.headers);
       if (active.session) headers.set('Authorization', 'Device ' + active.session);
@@ -202,6 +229,7 @@ function createHostAuth({ app, identity, identityOf, deviceAuth, fetchImpl = glo
   function close() {
     if (closed) return;
     closed = true;
+    if (onGrantRevoked) grantLifetime?.removeEventListener('abort', onGrantRevoked);
     for (const controller of controllers) controller.abort(changed());
     controllers.clear();
     latestSession = '';

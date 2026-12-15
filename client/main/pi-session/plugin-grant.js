@@ -89,23 +89,21 @@ function safeRef(value) {
 }
 
 function writeConfig(app, identity, ref, ticket) {
+  return writeServers(app, ref, { [SERVER_NAME]: {
+    type: 'http',
+    url: String(identity.hub).replace(/\/+$/, '') + '/api/v1/mcp',
+    headers: { Authorization: 'Bearer ' + String(ticket || '') },
+    // The Hub ticket remains the authority for the actual deadline.
+    toolTimeoutSeconds: 300,
+    description: '仅限当前 @插件 轮次的企业 MCP 代理',
+  } });
+}
+
+function writeServers(app, ref, servers) {
   const root = grantRoot(app);
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-  const file = path.join(root, safeRef(ref) + '-' + crypto.randomBytes(6).toString('hex') + '.json');
-  const payload = {
-    servers: {
-      [SERVER_NAME]: {
-        type: 'http',
-        url: String(identity.hub).replace(/\/+$/, '') + '/api/v1/mcp',
-        headers: { Authorization: 'Bearer ' + String(ticket || '') },
-        // The Hub ticket remains the authority for the actual deadline.  The
-        // local bridge must allow long-running video generation to reach it.
-        toolTimeoutSeconds: 300,
-        description: '仅限当前 @插件 轮次的企业 MCP 代理',
-      },
-    },
-  };
-  fs.writeFileSync(file, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600 });
+  const file = path.join(root, safeRef(ref) + '-' + crypto.randomBytes(12).toString('hex') + '.json');
+  fs.writeFileSync(file, JSON.stringify({ servers }), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
   try { fs.chmodSync(file, 0o600); } catch (_) { /* Windows ACL follows the user profile. */ }
   return file;
 }
@@ -153,11 +151,10 @@ async function resolve(options) {
   if (!ids.length) return { items: [], grant: null };
   const localIds = ids.filter((id) => id.startsWith('local:'));
   const remoteIds = ids.filter((id) => !id.startsWith('local:'));
-  const sourceAccess = require('../plugin-source-access');
-  if (localIds.length) await sourceAccess.check({ app: opts.app, identityOf: opts.identityOf,
-    fetchImpl: opts.fetchImpl, timeoutMs: opts.timeoutMs, action: 'use',
-    sourceIds: sourceAccess.sourcesForIds(personalPlugins._read(opts.app).plugins, localIds) });
-  const local = localIds.length ? personalPlugins.resolve(opts.app, localIds, { cwd: opts.cwd }) : { items: [] };
+  const local = localIds.length ? await personalPlugins.resolveForUse(opts.app, localIds, {
+    identityOf: opts.identityOf, fetchImpl: opts.fetchImpl, timeoutMs: opts.timeoutMs,
+    cwd: opts.cwd, ref: opts.ref, owner: opts.owner,
+  }) : { items: [] };
   const readRoots = [...(local.readRoots || [])], resourceBundles = [...(local.resourceBundles || [])];
   // Restore the account/MCP before asking the Hub for a grant. Otherwise a
   // fresh Feishu installation can request a ticket before its connection exists.
@@ -251,9 +248,10 @@ async function resolve(options) {
     if (pluginResources.digest(files) !== incoming.digest) throw new Error('插件资源清单校验失败');
     if (files.length) {
       if (!opts.cwd) throw new Error('当前会话没有可用的插件资源目录');
-      const bundle = pluginResources.materialize(files, opts.cwd, item.key);
+      const bundle = pluginResources.forTurn(files, opts.app, { cwd: opts.cwd, ref: opts.ref,
+        owner: require('../device-auth-request').accountScopeKey(identity) }, item.key);
       readRoots.push(bundle.directory);
-      resourceBundles.push({ pluginId: item.pluginId, key: item.key, digest: bundle.digest, resources: files });
+      resourceBundles.push({ pluginId: item.pluginId, key: item.key, digest: bundle.digest, cacheScope: bundle.cacheScope, resources: files });
       item.context = pluginResources.guidance(bundle) + '\n\n' + String(item.context || '');
     }
     // Never retain base64 resources in renderer state, transcript or turn badges.
@@ -296,6 +294,6 @@ async function resolve(options) {
 }
 
 module.exports = {
-  resolve, request, writeConfig, removeConfig, guide, headers,
+  resolve, request, writeConfig, writeServers, removeConfig, guide, headers,
   SERVER_NAME, _unique: unique, _grantRoot: grantRoot, _bridgePath: bridgePath,
 };

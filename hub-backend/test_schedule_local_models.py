@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, patch
 from fastapi import HTTPException
 
 from app import models
-from app.agent_catalog import AGENTS
+from app.agent_catalog import DISPATCH_AGENTS as AGENTS
 from app.api.schedule_contract import apply_schedule_update, schedule_payload
 
 from app.services.schedule_execution import (

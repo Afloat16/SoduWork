@@ -65,6 +65,27 @@ test('ready and waiting remain pending, only an active install highlights the in
   assert.equal(installed.currentStage, -1);
 });
 
+test('macOS DMG updates guide the user through quitting and replacing the app in Finder', () => {
+  const offer = { macDmg: true, targetVersion: '1.2.3' };
+  const ready = describe({ ...offer, state: 'downloaded' });
+  assert.equal(ready.installable, true);
+  assert.equal(ready.installAction, '退出并打开安装包');
+  assert.equal(ready.steps[2], '待打开安装包');
+  assert.match(ready.detail, /Finder.*拖到“应用程序”.*“替换”/);
+
+  const handoff = describe({ ...offer, state: 'installing', phase: 'restarting' });
+  assert.equal(handoff.active, true);
+  assert.equal(handoff.installable, false);
+  assert.equal(handoff.title, '正在退出 SoduWork');
+  assert.equal(handoff.detail, ready.detail);
+
+  const retry = describe({ ...offer, state: 'deferred', error: '安装尚未完成。' });
+  assert.equal(retry.installable, true);
+  assert.equal(retry.installAction, ready.installAction);
+  assert.equal(retry.detail, '安装尚未完成。');
+  assert.equal(describe({ ...offer, state: 'failed' }).installable, false);
+});
+
 function detailsFixture(useEntry) {
   const frames = [], events = [], panel = { scrollTop: 900 };
   const openSettings = () => {

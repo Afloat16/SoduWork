@@ -18,7 +18,8 @@ function fixture(t, { active = [], ticket = { ok: true }, resolve } = {}) {
     turnQueue: { active: () => null, size: () => 0 },
     persistPluginSelection(ids) { ctx.activePluginIds = ids.slice(); commits.push(ids.slice()); },
     liveAccess: { wait: async () => ({ ok: true }) }, accessChanges: { apply: async () => {} },
-    modelSelection: { capture: () => 'fixture-model' }, refreshModelTicketIfNeeded: async () => ticket,
+    modelSelection: { capture: () => 'fixture-model', needsApply: () => false }, refreshModelTicketIfNeeded: async () => ticket,
+    piSession: { thinkingLevel: 'off' }, thinkingChoice: { level: 'off' },
     resourceActivation: { required: () => false }, sdk: {},
     shared: { pluginContext, _pluginIds: rows => [...new Set(rows.filter(Boolean))],
       skillTurn: { prepare: async () => ({ ok: true, items: [] }) } },
@@ -90,7 +91,7 @@ test('an ordinary Pi message after a settled preflight failure can send without 
     taskBinding: { taskIds: [], taskBindings: [] }, goal: {}, prep: { model: {} },
     shared: { stream, messageTime: require('../main/conversation/message-time'),
       skillTurn: { resumeRetry: () => false } }, turnQueue: queue,
-    run: {}, modelRecovery: { view: () => null }, modelSelection: { capture: () => 'model' },
+    run: {}, modelRecovery: { view: () => null }, modelSelection: { captureTurn: () => ({ modelName: 'model', modelProviderId: '' }) },
     piSession: { sessionManager: { getSessionId: () => 'ordinary-recovery' } }, handle: {}, _emit() {},
     _enqueueTurn: (text, attachments, options) => queue.add({ text, attachments, options }),
     _drainTurns() {

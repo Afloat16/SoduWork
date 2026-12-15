@@ -4,6 +4,103 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const status = require('../components/panels/panels-chat-status.js');
 
+test('a finished requirement does not keep showing generation while the queue saves its results', async () => {
+  const { createTurnQueue } = require('../main/pi-session/turn-queue');
+  const queue = createTurnQueue();
+  let release, startSaving;
+  const saving = new Promise(resolve => { startSaving = resolve; });
+  const saved = new Promise(resolve => { release = resolve; });
+  const item = queue.add({ text: 'Update a guide', options: {
+    taskId: 'issue', submissionId: 'submit-issue',
+    afterTurn() { startSaving(); return saved; },
+  } });
+  const turn = queue.run(queue.take(), async () => ({ ok: true }));
+  await saving;
+  try {
+    const snap = { status: 'idle', messages: [{ role: 'assistant', done: true, text: 'Guide updated' }],
+      execution: { running: false, turnQueue: queue.state() } };
+    assert.equal(queue.blocked(), true);
+    assert.equal(snap.execution.turnQueue.tasks[0].queueId, item.id);
+    assert.equal(snap.execution.turnQueue.tasks[0].status, 'completed');
+    assert.equal(status.runtimeBusy(snap, '', 0), false);
+    assert.doesNotMatch(status.createThinking(() => ({ snap })).statusHtml(status.runtimeBusy(snap)), /class="nstatus show"/);
+    const late = { ...snap, status: 'streaming', execution: { ...snap.execution, running: true } };
+    assert.equal(status.canStopGeneration(late), false);
+    const next = { ...snap, status: 'streaming',
+      execution: { running: true, turnQueue: { ...snap.execution.turnQueue, activeQueueId: 'new-turn' } } };
+    assert.equal(status.runtimeBusy(next, '', 0), true);
+    assert.equal(status.canStopGeneration(next), true);
+  } finally {
+    release();
+    await turn;
+  }
+});
+
+test('the delegated Runner final receipt ends generation before pending delivery checks return', () => {
+  const project = require('../main/pi-session/controlled-execution-snapshot.cjs').project;
+  const projection = project({ taskId: 'issue', status: 'completed', timing: { updatedAt: 500 } }, 'current');
+  const snap = { ...projection, execution: { ...projection.execution, turnQueue: {
+    activeQueueId: 'current', activeTaskId: 'issue', tasks: [{ queueId: 'current', taskId: 'issue', status: 'running' }],
+  } } };
+  assert.equal(status.runtimeBusy(snap, 'same request', 100), false);
+  assert.equal(status.runtimeBusy(snap, 'next request', 600), true);
+  assert.equal(status.canStopGeneration(snap), false);
+  snap.execution.turnQueue.activeQueueId = 'different';
+  assert.equal(status.runtimeBusy(snap, '', 0), true);
+});
+
+test('missing history content remains visible without implying active or successful execution', () => {
+  const current = { ref: 'metadata-only', snap: { status: 'idle', historyRecovery: {
+    bodyMissing: true, incomplete: true, reason: '仅剩会话标题，正文文件已丢失，无法恢复原会话内容' } } };
+  const view = status.createThinking(() => current);
+  assert.match(view.statusHtml(false), /nstatus show/);
+  assert.match(view.statusHtml(false), /正文文件已丢失/);
+  assert.doesNotMatch(view.statusHtml(false), /ndot|处理中/);
+  view.stopThinkingClock();
+});
+
+test('passive history reports the reason a new turn is blocked while eligible histories keep the normal composer status', () => {
+  const current = { ref: 'preview', snap: { status: 'idle', localReplica: true,
+    historyRecovery: { reason: 'A tool result has not been confirmed' }, execution: { readOnly: true, canContinueOnDevice: false } } };
+  const view = status.createThinking(() => current);
+  assert.match(view.statusHtml(false), /A tool result has not been confirmed/);
+  current.snap.historyRecovery = { reasonCode: 'HISTORY_UNCONFIRMED_USER_TAIL',
+    reason: 'The runtime has not confirmed receipt of your last message.' };
+  assert.match(view.statusHtml(false), /nstatus-history-reason[^>]*>The runtime has not confirmed receipt/);
+  current.snap.historyRecovery = undefined;
+  assert.match(view.statusHtml(false), /当前仅可查看/);
+  current.snap.execution.canContinueOnDevice = true;
+  assert.doesNotMatch(view.statusHtml(false), /当前仅可查看|nstatus show/);
+});
+
+test('partial history offers one reopen action only on its attached read-only preview', () => {
+  const current = { ref: 'preview', sessionId: 'one', snap: { status: 'idle', localReplica: true,
+    historyRecovery: { reasonCode: 'HISTORY_INCOMPLETE', reason: 'Partial history', incomplete: true },
+    execution: { readOnly: true, canContinueOnDevice: false } } };
+  const view = status.createThinking(() => current);
+  assert.equal(status.canSendHistoryDraft(current.snap), false);
+  const html = view.statusHtml(false);
+  assert.match(html, /nstatus-history-reason[^>]*>Partial history/);
+  assert.equal(html.match(/data-session-retry/g)?.length, 1);
+  assert.match(html, /data-session-retry>重新打开会话/);
+  assert.doesNotMatch(html, /data-new-chat-from-history/);
+  assert.equal(status.canReopenHistory({ ...current.snap, cloudHandoff: {} }), false);
+  assert.equal(status.canReopenHistory({ ...current.snap, execution: { readOnly: true, canContinueOnDevice: true } }), false);
+  current.snap.historyRecovery.reasonCode = 'NATIVE_SEGMENT_UNAVAILABLE';
+  assert.match(view.statusHtml(false), /data-new-chat-from-history/);
+  assert.doesNotMatch(view.statusHtml(false), /data-session-retry/);
+  current.snap.historyRecovery.reasonCode = 'HISTORY_INCOMPLETE';
+  current.ref = '';
+  current.snap.status = 'unreachable';
+  current.snap.openBlocked = true;
+  current.snap.sessionOpenCode = 'HISTORY_INCOMPLETE';
+  // The runtime error now owns both the text and the retry button.
+  assert.doesNotMatch(view.statusHtml(false), /Partial history|data-session-retry|nstatus show/);
+  current.snap.artifactCaptureWarning = 'Keep the original files';
+  assert.match(view.statusHtml(false), /Keep the original files/);
+  assert.doesNotMatch(view.statusHtml(false), /Partial history|data-session-retry/);
+});
+
 test('Runner queue waiting is visible without claiming model work or carrying wait into execution', () => {
   const originalNow = Date.now;
   let now = 1792810800000;

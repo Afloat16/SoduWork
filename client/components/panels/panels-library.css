@@ -132,6 +132,8 @@ html[data-desk-panel="workspace"] #libraryPanel{position:fixed!important;left:va
 .library-card-copy{min-width:0;padding:12px 13px 14px;display:flex;flex-direction:column;gap:5px;}
 .library-card-copy b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px));font-weight:500;}
 .library-card-copy small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink-4);font-size:max(var(--font-min-readable, 14.5px), 12px);}
+.library-download-status{display:block;min-width:0;max-width:100%;margin-top:1px;color:var(--ink-3);font-size:max(var(--font-min-readable, 14.5px), 12px);line-height:1.35;pointer-events:none;}
+.library-download-status[hidden]{display:none!important;}
 .library-card-date,.library-card-size{display:none;}
 .library-card-actions{position:absolute;right:8px;bottom:8px;}
 .library-card-actions>.library-icon-button{width:28px;height:28px;}
@@ -634,6 +636,12 @@ html[data-window-menu] .library-image-dialog{
 }
 .library-content:not(.is-list) .library-file-card .library-card-copy small,
 .library-content:not(.is-list) .library-folder-card .library-card-copy small{display:none;}
+.library-content:not(.is-list) .library-file-card .library-download-status{
+  order:1;
+  width:100%;
+  box-sizing:border-box;
+  padding-right:20px;
+}
 .library-content:not(.is-list) .library-file-card .library-card-preview,
 .library-content:not(.is-list) .library-folder-card .library-card-preview{
   order:2;

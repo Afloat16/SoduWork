@@ -166,6 +166,7 @@ if (typeof electron === 'string') {
           const result=optionsFixture(body);if(fixture.mode==='hold-api'&&body.repoId==='a')return new Promise(resolve=>fixture.pending.a=()=>resolve(result));
           return result;},
         dispatchToAI:async(...args)=>{calls.push({kind:'direct',args:clone(args)});return {ok:true};},
+        handoffTask:async(...args)=>{calls.push({kind:'handoff',args:clone(args)});return {ok:false};},
         startTaskPlugin:async(...args)=>{calls.push({kind:'plugin',args:clone(args)});return {ok:true};}};
       window.soduWorkAPI={conversationSession:{history:async()=>({ok:true,chats:[]}),runtimes:async()=>{
         calls.push({kind:'runtime-catalog'});return {ok:true,runtimes:fixture.mode.startsWith('local-')?
@@ -236,12 +237,15 @@ if (typeof electron === 'string') {
       await open();await key('Shift');
       row.layout=await js(`(()=>{const main=document.querySelector('.frw-main'),settings=document.querySelector('.fwd-settings');return {
         title:main?.querySelector('.fwd-task-context h3')?.textContent,note:main?.querySelector('.fwd-task-context p')?.textContent,
+        modes:[...document.querySelectorAll('#fwdPop .fwd-head [data-fwdtab]')].map(n=>n.dataset.fwdtab),
+        footer:document.querySelector('#fwdConfirm')?.closest('.fwd-actions')?.contains(document.getElementById('fwdFoot')),
         left:['fwdRepo','fwdNote'].every(id=>main?.contains(document.getElementById(id))),
         right:['fwdPluginSelect','fwdAgentSelect','fwdModel','fwdSubmissionMode'].every(id=>settings?.contains(document.getElementById(id))),
         summaries:document.querySelectorAll('.fwd-picked,#fwdAgentSummary').length,
         visibleNative:[...document.querySelectorAll('#fwdPop select')].filter(e=>e.getClientRects().length).map(e=>e.id),
         pickers:[...document.querySelectorAll('.fwd-select-trigger')].map(e=>e.dataset.selectId)};})()`);
       assert.equal(row.layout.title,'修复接收需求后的执行入口');assert.match(row.layout.note,/完整任务原文与验收要求/);
+      assert.deepEqual(row.layout.modes,['ai','mate']);assert.equal(row.layout.footer,true);
       assert.equal(row.layout.left,true);assert.equal(row.layout.right,true);assert.equal(row.layout.summaries,0);
       assert.deepEqual(row.layout.visibleNative,[]);
       for(const id of ['fwdRepoSel','fwdPluginSelect','fwdAgentSelect','fwdModel','fwdSubmissionMode'])assert(row.layout.pickers.includes(id));
@@ -279,6 +283,29 @@ if (typeof electron === 'string') {
       assert.equal((await state()).agent,'local:codex');
       await openPicker('fwdPluginSelect');await key('Home');await key('Down');await key('Enter');
       row.state=await state();assert.equal(row.state.plugin,'flow-office');assert.equal(row.state.choice.type,'workflow');
+      assert(!row.state.calls.some(c=>['plugin','direct','native'].includes(c.kind)));
+    });
+    await run('底座按设备分组，搜索后键盘选中同名远程底座且不派发', async row=>{
+      await open('multi');
+      await js(`_fwdOptions.substrates.find(r=>r.cli==='pi').locations=[
+        {assigneeId:'local:pi',mode:'local',label:'本机 · 隔离电脑'},
+        {assigneeId:'runner:qa:pi',runnerId:'qa',mode:'remote',label:'远程 Runner · 研发工作站'}
+      ];_fwdRenderAIPickers('qa-task',document.querySelector('#fwdList'));void 0;`);
+      await openPicker('fwdAgentSelect');
+      row.groups=await js(`[...document.querySelectorAll('.fwd-runtime-group')].map(group=>({
+        device:group.getAttribute('aria-label'),names:[...group.querySelectorAll('.fwd-runtime-name')].map(el=>el.textContent)
+      }))`);
+      assert.deepEqual(row.groups.map(r=>r.device),['本机','研发工作站']);
+      assert(row.groups[0].names.includes('Pi'));
+      assert.deepEqual(row.groups[1].names,['Pi']);
+      assert.equal(await js(`document.querySelector('.fwd-runtime-status').textContent`),'未就绪');
+      assert.equal(await js(`document.querySelector('.fwd-runtime-menu').getBoundingClientRect().bottom<=document.querySelector('#fwdConfirm').getBoundingClientRect().top`),true);
+      await win.webContents.insertText('研发工作站');
+      await until(`document.querySelectorAll('.fwd-runtime-menu [role="option"]').length===1`);
+      await key('Enter');
+      row.state=await state();
+      assert.equal(row.state.agent,'runner:qa:pi');
+      assert.equal(await js(`document.querySelector('.fwd-runtime-device').textContent`),'研发工作站');
       assert(!row.state.calls.some(c=>['plugin','direct','native'].includes(c.kind)));
     });
     await run('主题菜单禁用项不可点击且 Escape 只关闭菜单后返回触发器',async row=>{
@@ -552,6 +579,37 @@ if (typeof electron === 'string') {
       await js(`document.querySelector('#fwdConfirm').focus();void 0;`);await key('Tab');assert.equal(await js(`document.activeElement===document.querySelector('[data-act="fwd-close"]')`),true);
       await key('Escape');await until(`!document.querySelector('#fwdPop')`);row.focus=await js('document.activeElement.id');assert.equal(row.focus,'opener');
     });
+    await run('在转给同事中选人后返回交给 AI，保留并提交原来手选的模型',async row=>{
+      await open('mates');
+      await js(`fixture.models=['first-model','chosen-model'];void 0`);
+      await click('[data-fwd-recheck]');
+      await choosePopup('fwdModel','chosen-model');
+      await click('[data-fwdtab="mate"]');
+      await click('[data-aid="fixture-colleague"]');
+      await click('[data-fwdtab="ai"]');
+      await until(`Boolean(document.querySelector('#fwdModel'))&&!_fwdLoading.ai`);
+      row.restored=await js(`document.querySelector('#fwdModel').value`);
+      await click('#fwdConfirm');await until(`calls.some(c=>c.kind==='direct')`);
+      row.submitted=await js(`calls.find(c=>c.kind==='direct').args[4]`);
+      assert.equal(row.submitted,'chosen-model');
+      assert.equal(row.restored,'chosen-model');
+    });
+    await run('搜索同事移除已选对象后，不向隐藏联系人转交需求',async row=>{
+      await open('mates');
+      await click('[data-fwdtab="mate"]');
+      await click('[data-aid="fixture-colleague"]');
+      await click('#fwdMateSearch');await win.webContents.insertText('no-match');
+      await until(`Boolean(document.querySelector('.fwd-mate-empty'))`);
+      row.hidden=await js(`({id:_fwdSelection.mate?.id,disabled:document.querySelector('#fwdConfirm').disabled})`);
+      await click('#fwdConfirm');
+      row.handoffs=await js(`calls.filter(c=>c.kind==='handoff')`);
+      assert.deepEqual(row.handoffs,[]);
+      assert.equal(row.hidden.disabled,true);
+      await click('[data-fwd-mate-clear]');
+      assert.equal((await state()).disabled,true);
+      await click('[data-aid="fixture-colleague"]');
+      assert.equal((await state()).disabled,false);
+    });
     await run('同事候选沿用紧凑布局并可选择，不受左列样式影响',async row=>{
       await open('mates');await click('[data-fwdtab="mate"]');await until(`Boolean(document.querySelector('[data-aid="fixture-colleague"]'))`);
       await click('[data-aid="fixture-colleague"]');
@@ -574,6 +632,7 @@ if (typeof electron === 'string') {
       await js(fs.readFileSync(path.join(client, file), 'utf8') + '\nvoid 0;');
     }
     await js(`window.productionDispatchToAI=SoduWorkAPI.dispatchToAI;
+      window.productionTaskExecutionOptions=SoduWorkAPI.taskExecutionOptions;
       const {clientId,...fixtureAPI}=choiceFixtureAPI;
       Object.defineProperty(SoduWorkAPI,'clientId',{get:()=>clientId});
       Object.assign(SoduWorkAPI,fixtureAPI,{dispatchToAI:productionDispatchToAI});void 0;`);
@@ -588,6 +647,31 @@ if (typeof electron === 'string') {
     };
     win.setContentSize(1280, 960);
 
+    await run('A requirement on device B cannot select device A from a legacy same-account directory', async row => {
+      const targets = [
+        { assigneeId:'runner:sibling:pi', clientId:'fixture-sibling', runnerKind:'work-computer', mode:'remote', label:'Sibling PC' },
+        { assigneeId:'runner:current:pi', clientId:'fixture-client', runnerKind:'work-computer', mode:'local', label:'This PC' },
+        { assigneeId:'runner:cloud:pi', runnerKind:'cloud', mode:'remote', label:'Cloud' },
+      ];
+      await js(`window.originalChoiceFetch=window.fetch; window.User={id:'fixture-client'};
+        window.fetch=async(url,opts)=>{
+          if (!String(url).endsWith('/task-execution-options') || opts.headers['X-Soduwork-Device']!=='fixture-client')
+            throw Error('Unexpected fixture request');
+          const reply=optionsFixture({});reply.substrates=[{key:'local:pi',name:'Pi',cli:'pi',available:true,locations:${JSON.stringify(targets)}}];
+          return new Response(JSON.stringify(reply),{status:200});
+        };
+        SoduWorkAPI.taskExecutionOptions=productionTaskExecutionOptions; void 0;`);
+      try {
+        await open();
+        row.selectable=(await state()).agents.filter(option=>!option.disabled && option.value).map(option=>option.value);
+        assert.deepEqual(row.selectable,['runner:current:pi','runner:cloud:pi']);
+        await select('#fwdAgentSelect','runner:cloud:pi');
+        assert.equal((await state()).agent,'runner:cloud:pi');
+      } finally {
+        await js(`RequirementAssignment.close();SoduWorkAPI.taskExecutionOptions=choiceFixtureAPI.taskExecutionOptions;
+          window.fetch=originalChoiceFetch;delete window.User;void 0;`);
+      }
+    });
     await run('Current-device endpoint aliases collapse without changing model values or leaking Runner identity', async row => {
       await open('local-pending-device-key');
       await until(`Boolean(fixture.localPending.pi && fixture.localPending.codex)`);
@@ -675,6 +759,13 @@ if (typeof electron === 'string') {
       row.workflowModels=await js(`[...document.querySelector('[data-fwp-model]').options].map(o=>o.value)`);
       assert.equal(row.workflowModels.includes('local:model-fixture'),false);
       assert.equal(row.workflowModels.includes('隔离模型'),true);
+      // The Hub omits the catalog default from its legacy model-name list.
+      await js(`_fwdOptions.defaultModel='hub-default';
+        _fwdOptions.modelOptions.push({name:'hub-default', label:'Team assistant'});
+        _fwdRenderAIPickers('qa-task', document.querySelector('#fwdList'));void 0;`);
+      assert.equal(await js(`document.querySelector('[data-fwp-model] option[value="hub-default"]').textContent`),'Team assistant');
+      await select('[data-fwp-model]', 'hub-default');
+      assert.equal(await js(`_fwdWorkflowChoices.get('flow-office').model`), 'hub-default');
       await choosePopup('fwdPluginSelect','');
       assert.equal(await js(`document.querySelector('#fwdModel').value`),'local:model-fixture');
       await choosePopup('fwdPluginSelect','flow-office');
@@ -901,7 +992,7 @@ if (typeof electron === 'string') {
         agentLabel:document.querySelector('label[for="fwdAgentSelect"]').textContent,
         submission:document.querySelector('#fwdSubmissionMode option[value=""]').textContent})`);
       assert.equal(row.labels.title,'修复接收需求后的执行入口');assert.equal(row.labels.note,'完整任务原文与验收要求');
-      assert.equal(row.labels.pluginLabel,'Select a plugin');assert.equal(row.labels.agentLabel,'Select an agent');
+      assert.equal(row.labels.pluginLabel,'Select a plugin');assert.equal(row.labels.agentLabel,'Runtime');
       assert.equal(row.labels.submission,'Choose based on deliverables (recommended)');
       row.state=await state();
       assert.equal(row.state.plugins.find(o=>o.value==='').text,'No plugin · Run directly');
@@ -911,6 +1002,11 @@ if (typeof electron === 'string') {
       assert.match(row.state.agents.find(o=>o.value==='local:pi').text,/^Pi 星河 · /);
       assert.equal(row.state.agents.find(o=>o.value==='local:opencode').text,'OpenCode · Local · Not ready');
       assert.equal(row.state.agents.find(o=>o.value==='local:opencode').disabled,true);
+      await openPicker('fwdAgentSelect');
+      await until(`document.querySelector('.fwd-runtime-menu .fwd-select-search').placeholder==='Search runtimes or devices'`);
+      assert.equal(await js(`document.querySelector('.fwd-runtime-group').getAttribute('aria-label')`),'Local');
+      assert.equal(await js(`document.querySelector('.fwd-runtime-status').textContent`),'Not ready');
+      await key('Escape');
       await choosePopup('fwdPluginSelect','installed-method');
       assert.equal((await state()).plugin,'installed-method');
       await until(`document.querySelector('.fwd-select-trigger[data-select-id="fwdPluginSelect"]').title==='项目 星河 / Polaris'`);

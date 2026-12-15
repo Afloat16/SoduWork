@@ -9,6 +9,7 @@ const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
 function views() {
   const scope = { Requirements: R, SoduWorkAPI: {clientId: 'device-a'} };
   scope.window = scope;
+  vm.runInNewContext(read('components/panels/agent-brand.js'), scope);
   vm.runInNewContext(read('components/requirements/requirements-view.js'), scope);
   return scope.RequirementsView;
 }
@@ -71,6 +72,29 @@ test('四级优先级旗帜位于卡片顶部更多按钮前并有文字标签',
     assert.ok(html.indexOf('rq-priority-flag') < html.indexOf('rq-card-menu'));
     assert.doesNotMatch(html, /rq-priority is-/);
   }
+});
+
+test('看板卡片只展示执行底座，列表保留完整执行名称', () => {
+  const view = views(), state = {archive: 'active', group: 'stage', limits: {}};
+  for (const [name, engine, brand, label] of [
+    ['小林的电脑 · Codex', 'codex', 'codex', 'Codex'],
+    ['小林的电脑 · Pi', undefined, 'pi', 'Pi'],
+    ['小林 · 工作站 · Qwen Code', 'qwen', 'qwen', 'Qwen Code'],
+    ['小林的电脑', 'zeroclaw', 'zeroclaw', 'ZeroClaw'],
+  ]) {
+    const task = {...mine, status: 'doing', ai: {name, engine}};
+    const board = view.board([task], state, {});
+    assert.ok(board.includes('data-agent-brand="' + brand + '"'));
+    assert.ok(board.includes('title="执行智能体：' + label + '"'));
+    assert.ok(board.includes('<span data-user-content>' + label + '</span>'));
+    assert.doesNotMatch(board, /小林/);
+    assert.ok(view.list([task], state, {}).includes(name));
+  }
+  const card = fields => view.board([{...mine, ...fields}], state, {});
+  assert.match(card({ai: {name: '小林的电脑 · 自定义 & 测试'}}), /执行智能体：自定义 &amp; 测试"/);
+  assert.match(card({ai: {name: '小林的电脑'}}), /执行智能体：AI"/);
+  assert.match(card({assigneeName: '设计组 · 小林'}), /负责人：设计组 · 小林"/);
+  assert.match(card({canClaim: true}), /待认领/);
 });
 
 test('看板与列表展示服务端更新时间、创建回退和缺失记录，不混淆截止日', () => {

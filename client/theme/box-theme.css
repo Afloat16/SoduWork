@@ -17,14 +17,35 @@ html[data-skin="box"]{
 }
 
 /* Use stable module identities, never DOM position, to keep navigation and pages consistent. */
-html[data-skin="box"] :is([data-rail-view="create"],[data-view="create"],[data-rail-view="history"],[data-view="history"],#historyBoard,.edge-dock .ed-home,.edge-dock .ed-taskboard,#windowMenu-file){--box-ui-color:var(--box-ui-blue)}
+html[data-skin="box"] :is([data-rail-view="create"],[data-view="create"],[data-rail-view="history"],[data-view="history"],
+  #historyBoard,.rq-detail-backdrop,.rq-assignment-backdrop,.rq-action-confirm,.wes-plugin-surface,.wes-result-dialog,
+  .edge-dock .ed-home,.edge-dock .ed-taskboard,#windowMenu-file){--box-ui-color:var(--box-ui-blue)}
 html[data-skin="box"] :is([data-rail-view="schedules"],[data-view="schedules"],#schPanel,.edge-dock .ed-automation,.window-menu .wm-sidebar){--box-ui-color:var(--box-ui-orange)}
 html[data-skin="box"] :is([data-rail-view="library"],[data-view="library"],#libraryPanel,[data-rail-view="briefs"],[data-view="briefs"],#briefPanel,#windowMenu-view){--box-ui-color:var(--box-ui-green)}
 html[data-skin="box"] :is([data-rail-view="aidesk"],[data-view="aidesk"],#aiDeskPanel,[data-rail-view="team"],[data-view="team"],#teamPanel,[data-rail-view="notices"],[data-view="notices"],#noticePanel,.edge-dock .ed-notice){--box-ui-color:var(--box-ui-rose)}
-html[data-skin="box"] :is([data-rail-view="skills"],[data-view="skills"],#capPanel,#appsPanel,[data-view="models"],#mdPanel,#windowMenu-help){--box-ui-color:var(--box-ui-violet)}
+html[data-skin="box"] :is([data-rail-view="skills"],[data-view="skills"],#capPanel,#appsPanel,#windowMenu-help){--box-ui-color:var(--box-ui-violet)}
+/* The preferences window and workspace share the same controls. Keep these
+   tokens local so switching to settings never recolors a conversation. */
+html[data-skin="box"] :is(
+  #wsSettingsDialog,.ws-rail-settings,.workspace-shell[data-layout="settings"] :is(#wsNav,.ws-profile),
+  #personalAccountPanel,#usagePanel,#agPanel,#agDrawerWrap,#mdPanel,.md-delete-dialog,
+  #sessionMemoryPanel,[data-rail-view="memory"],[data-view="memory"],
+  :root[data-workspace-view="memory"] [data-rail-menu="more"],
+  #cloudEnvironmentPanel,.ce-dialog,#caPanel,#archivePanel,#settingsPanel,#skinManager,#shortcutsPanel,
+  .ws-nav-group .ws-nav-item:has(.ws-settings-icon)
+){
+  --box-ui-color:color-mix(in srgb,var(--box-ui-blue) 84%,var(--ink));
+  --accent:var(--box-ui-color);
+  --accent-hover:color-mix(in srgb,var(--accent) 84%,var(--ink));
+  --accent-soft:color-mix(in srgb,var(--accent) 8%,transparent);
+  --accent-soft-2:color-mix(in srgb,var(--accent) 14%,transparent);
+  --brand-grad:linear-gradient(var(--accent),var(--accent));
+}
 
 /* Derive local tokens at each module so descendants inherit that module's single hue. */
-html[data-skin="box"] :is(.ws-rail-button,.ws-nav-item,.edge-dock .ed-view,.window-menu button,#schPanel,#historyBoard,#libraryPanel,#briefPanel,#aiDeskPanel,#teamPanel,#noticePanel,#capPanel,#appsPanel,#mdPanel){
+html[data-skin="box"] :is(.ws-rail-button,.ws-nav-item,.edge-dock .ed-view,.window-menu button,#schPanel,
+  #historyBoard,.rq-detail-backdrop,.rq-assignment-backdrop,.rq-action-confirm,.wes-plugin-surface,.wes-result-dialog,
+  #libraryPanel,#briefPanel,#aiDeskPanel,#teamPanel,#noticePanel,#capPanel,#appsPanel,#mdPanel){
   --accent:var(--box-ui-color);--accent-hover:color-mix(in srgb,var(--accent) 84%,var(--ink));
   --accent-soft:color-mix(in srgb,var(--accent) 7%,transparent);
   --accent-soft-2:color-mix(in srgb,var(--accent) 12%,transparent);
@@ -42,10 +63,7 @@ html[data-skin="box"] .ws-rail-button:is(.active,:hover){
 }
 html[data-skin="box"] .ws-nav-item.active{background:var(--accent-soft);color:var(--accent)}
 html[data-skin="box"] .ws-nav-item.active::before{background:var(--accent)}
-html[data-skin="box"] #mdPanel .cfg-nav-item.is-selected{
-  border-color:color-mix(in srgb,var(--accent) 36%,var(--bg-0));background:var(--accent-soft);
-}
-html[data-skin="box"] :is(#mdPanel .cfg-detail-icon,#mdPanel .md-provider-icon,.wm-current){color:var(--accent);background:var(--accent-soft)}
+html[data-skin="box"] .wm-current{color:var(--accent);background:var(--accent-soft)}
 
 /* Window menus gain a single color on interaction, without a decorative rainbow strip. */
 html[data-skin="box"] .window-menu button:is(:hover,[aria-expanded="true"]):not(:disabled){background:var(--accent-soft);color:var(--accent)}

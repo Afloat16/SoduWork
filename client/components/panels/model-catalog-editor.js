@@ -60,7 +60,6 @@ function _mdModelListHtml(p, models, own) {
   const editable = _mdCanEdit(p);
   if (!editable) own = [];
   const rows = models.map(model => ({ model, index: -1 })).concat(own.map((model, index) => ({ model, index })));
-  if (!rows.length) return '<p class="md-model-help">' + (editable ? '添加模型后可配置能力并进行检测。' : '服务端尚未配置模型。') + '</p>';
   return '<div class="md-model-list">' + rows.map(({ model, index }) => {
     const id = _mdCheckKey(p.id, model.name), check = _mdChecks.get(id);
     const stale = p._capStale && !check?.usesSavedService;
@@ -68,17 +67,20 @@ function _mdModelListHtml(p, models, own) {
     const report = stale ? null : check || item.capabilityCheck;
     const inlineStatus = _mdType(model.modality) === 'chat' && !report && !item.capabilityEvidenceError;
     return '<article class="md-model-row md-mtag' + (index >= 0 ? ' is-own' : '') + '" data-md-model="' + esc(id) + '">' +
-      '<div><div class="md-model-name"><i class="md-model-type is-' + _mdType(model.modality) + '">' + _MD_TYPES[_mdType(model.modality)] + '</i>' +
-      '<span data-user-content>' + esc(model.label || model.name) + '</span></div>' +
-      (model.label && model.label !== model.name ? '<span class="md-model-id" data-user-content>' + esc(model.name) + '</span>' : '') +
-      ModelCapabilitiesUI.badges(item, report) + '</div><div class="md-model-footer">' +
-      (inlineStatus ? '<div class="md-model-status">' + ModelCapabilitiesUI.report(null) + '</div>' : '') +
+      '<div class="md-model-heading"><div class="md-model-name"><span data-user-content>' + esc(model.label || model.name) + '</span>' +
+      '<i class="md-model-type is-' + _mdType(model.modality) + '">' + _MD_TYPES[_mdType(model.modality)] + '</i></div>' +
       '<div class="md-model-actions">' +
       (editable && _mdType(model.modality) === 'chat' ? '<button type="button" data-mdcheck' + (check?.pending ? ' disabled' : '') + '>' + (check?.pending ? '检测中…' : '检测能力') + '</button>' : '') +
       (editable && check?.pending && check.modelRef ? '<button type="button" data-mdcancelcheck>取消检测</button>' : '') +
-      (editable && index >= 0 ? '<button type="button" data-mdedit="' + esc(p.id) + '|' + index + '">编辑</button>' +
-        '<button type="button" data-mdel="' + esc(p.id) + '|' + index + '" title="移除模型" aria-label="移除模型">移除模型</button>' : '<span class="md-cap-unchecked">组织管理</span>') +
-      '</div></div>' + (_mdType(model.modality) === 'chat' && !inlineStatus ? '<div class="md-model-report">' +
+      (editable && index >= 0 ? '<button type="button" data-mdedit="' + esc(p.id) + '|' + index + '" title="编辑" aria-label="编辑">' +
+        '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 4 4m-16 12 5-1L21 7a2.8 2.8 0 0 0-4-4L4 16Z"/></svg></button>' +
+        '<button type="button" data-mdel="' + esc(p.id) + '|' + index + '" title="移除模型" aria-label="移除模型">' +
+        '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15m-9 4v7m4-7v7"/></svg></button>' : '<span class="md-cap-unchecked">组织管理</span>') +
+      '</div></div>' +
+      (model.label && model.label !== model.name ? '<span class="md-model-id" data-user-content>' + esc(model.name) + '</span>' : '') +
+      ModelCapabilitiesUI.badges(item, report) +
+      (inlineStatus ? '<div class="md-model-status">' + ModelCapabilitiesUI.report(null) + '</div>' : '') +
+      (_mdType(model.modality) === 'chat' && !inlineStatus ? '<div class="md-model-report">' +
         (p._capStale && check?.usesSavedService ? '<small>检测使用已保存的服务配置。</small>' : '') +
         ModelCapabilitiesUI.evidenceWarning(item) + ModelCapabilitiesUI.report(report, item) + '</div>' : '') + '</article>';
   }).join('') + '</div>';

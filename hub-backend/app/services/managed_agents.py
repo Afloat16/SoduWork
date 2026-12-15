@@ -169,7 +169,9 @@ def _prepare_dependencies(binary: str, say: Callable[[str], None]):
 
 def _atomic_json(path: Path, value: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(path.name + ".next-" + uuid.uuid4().hex[:8])
+    # Keep the JSON suffix. Windows file filters can place files with unknown
+    # extensions on a different backing volume, breaking a same-directory rename.
+    temp = path.with_name(path.stem + ".next-" + uuid.uuid4().hex + path.suffix)
     try:
         temp.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(temp, path)
@@ -283,7 +285,10 @@ def _sha256(path: Path) -> str:
 
 
 def _download(url: str, target: Path, expected: str,
-              say: Callable[[str], None]) -> None:
+              say: Callable[[str], None], *, name: str = "OpenCode",
+              max_bytes: int | None = None) -> None:
+    if max_bytes is None:
+        max_bytes = _MAX_ARCHIVE_BYTES
     if target.is_file() and _sha256(target) == expected:
         say("\u5b89\u88c5\u5305\u5df2\u4e0b\u8f7d\u5e76\u901a\u8fc7\u5b8c\u6574\u6027\u6821\u9a8c")
         return
@@ -307,7 +312,7 @@ def _download(url: str, target: Path, expected: str,
                     offset = 0
                 length = int(response.headers.get("Content-Length") or 0)
                 total = offset + length if length else 0
-                if total and total > _MAX_ARCHIVE_BYTES:
+                if total and total > max_bytes:
                     raise RuntimeError("\u4e0b\u8f7d\u6587\u4ef6\u8d85\u8fc7\u5b89\u5168\u5927\u5c0f\u9650\u5236")
                 mode = "ab" if append else "wb"
                 received, next_notice = offset, 10
@@ -317,7 +322,7 @@ def _download(url: str, target: Path, expected: str,
                         if not chunk:
                             break
                         received += len(chunk)
-                        if received > _MAX_ARCHIVE_BYTES:
+                        if received > max_bytes:
                             raise RuntimeError("\u4e0b\u8f7d\u5185\u5bb9\u8d85\u8fc7\u5b89\u5168\u5927\u5c0f\u9650\u5236")
                         stream.write(chunk)
                         if total:
@@ -359,7 +364,7 @@ def _download(url: str, target: Path, expected: str,
             if not retry:
                 break
             time.sleep(min(attempt * 2, 5))
-    raise RuntimeError("OpenCode \u4e0b\u8f7d\u5931\u8d25\uff1a" + (last_error or "\u7f51\u7edc\u9519\u8bef"))
+    raise RuntimeError(name + " 下载失败：" + (last_error or "网络错误"))
 
 
 def _extract_binary(archive: Path, target: Path) -> None:

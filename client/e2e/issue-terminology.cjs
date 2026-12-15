@@ -37,14 +37,16 @@ app.whenReady().then(async () => {
   assert.equal(await js('document.querySelector("#hbSearch").placeholder'), 'Search issues');
   assert.equal(await js('document.querySelector("#rqFilterToggle").getAttribute("aria-label")'), 'Filter issues');
   assert.equal(await js('document.querySelector(".rq-scopes").getAttribute("aria-label")'), 'Issue views');
-  assert.ok(await js(`[...document.querySelectorAll('[data-hbid="ready-0"] button')].some(n=>n.textContent.trim()==='Assign issue')`));
+  await click('[data-rq-actions="ready-0"]');
+  assert.equal(await js('document.querySelector("#rqCardActions [data-rq-assign]")?.textContent.trim()'), 'Assign issue');
+  await click('[data-rq-actions="ready-0"]');
   assert.ok(await js(`document.querySelector('[data-hbid="ready-0"]').textContent.includes(${JSON.stringify(title)})`));
   fs.writeFileSync(path.join(output, 'board-en.png'), (await win.webContents.capturePage()).toPNG());
   report.checks.push('English board heading, creation, search, filter and view labels use Issue; user title remains literal');
 
   await click('[data-rq-view="list"]');
   assert.deepEqual(await js('[...document.querySelectorAll(".rq-table th")].map(n=>n.textContent)'),
-    ['Issue', 'Stage', 'Owner / assignee', 'Creator', 'Project', 'Priority', 'Due date', 'Actions']);
+    ['Issue', 'Stage', 'Owner / assignee', 'Creator', 'Project', 'Priority', 'Due date', 'Recently updated', 'Actions']);
   assert.equal(await js('document.querySelector("[data-hbid=ready-2] .rq-table-project").textContent'), 'No project');
   for (const width of [1400, 800]) {
     win.setContentSize(width, 900); await wait(80);
@@ -88,6 +90,22 @@ app.whenReady().then(async () => {
   report.checks.push('Native detail open/close works in English and Chinese without remounting or translating user form data');
   await click('#hbAdd');
   assert.equal(await js('fixtureCalls.at(-1)[0]'), 'create');
+  await js(`(() => { const search=document.querySelector('#hbSearch'); search.value=''; search.dispatchEvent(new Event('input',{bubbles:true})); })()`);
+  await click('[data-rq-open="github-claim"]');
+  assert.equal(await js('document.querySelector("[data-rq-claim]")?.textContent.trim()'), 'Claim issue');
+  await click('[data-rq-claim]');
+  assert.ok(await js('fixtureCalls.some(call=>call[0]==="claim" && call[1]==="github-claim")'));
+  assert.ok(await js('!document.querySelector("[data-rq-claim]")'));
+  await js(`(() => {
+    const issue=tasks.find(task=>task.id==='github-claim');
+    Object.assign(issue,{status:'doing',requirementStage:'delivering',ai:{state:'running',workflowRunId:'fixture-run'},
+      workRouting:{issueDelivery:{state:'started',runId:'fixture-run'}}});
+    return RequirementsDetail.refresh(issue.id);
+  })()`);
+  assert.equal(await js('document.querySelector("[data-rq-chat]")?.textContent.trim()'), 'View execution chat');
+  await click('[data-rq-chat]');
+  assert.ok(await js('fixtureCalls.some(call=>call[0]==="chat" && call[1]==="github-claim")'));
+  report.checks.push('Imported Issue can be claimed and its active execution chat can be opened');
   assert.deepEqual(await js('fixtureErrors'), []);
   assert.deepEqual(report.errors, []);
   report.checks.push('Translated creation button retains its original action; no renderer errors');

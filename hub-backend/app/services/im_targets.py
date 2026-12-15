@@ -1,12 +1,13 @@
 """Remote-start choices reuse the Runner inventory and the owner's model catalog."""
 from fastapi import HTTPException
 
-from ..agent_catalog import AGENTS
+from ..agent_catalog import DISPATCH_AGENTS as AGENTS
 from . import model_catalog, runner_hub
 
 
 async def models(session, client):
-    return [{"name": item["name"], "providerId": item.get("providerId", ""), "label": item.get("label") or item["name"]}
+    return [{"name": item["name"], "providerId": item.get("providerId", ""), "label": item.get("label") or item["name"],
+             **({"providerKind": item["providerKind"]} if item.get("providerKind") else {})}
             for item in await model_catalog.usable(session, client)]
 
 
@@ -21,14 +22,16 @@ def agents(client, runner, choices):
                 or str(item.get("auth") or "").lower() == "unauthed"):
             continue
         managed = declaration["modelMode"] == "managed"
-        if managed and not choices:
+        eligible = model_catalog.agent_model_rows(choices, key) if managed else []
+        if managed and not eligible:
             continue
         seen.add(key)
         selected, provider = model_catalog.agent_choice(client, key)
-        hit = model_catalog.agent_choice_row(choices, selected, provider)
-        effective = selected if hit else (choices[0]["name"] if choices and not provider else "")
+        hit = model_catalog.agent_choice_row(eligible, selected, provider)
+        pinned = provider or (selected and declaration.get("runner", {}).get("managedProvider"))
+        effective = selected if hit else (eligible[0]["name"] if eligible and not pinned else "")
         result.append({"id": key, "name": declaration["displayName"], "modelPick": managed,
-                       "models": choices if managed else [], "modelEffective": effective if managed else ""})
+                       "models": eligible, "modelEffective": effective})
     return result
 
 

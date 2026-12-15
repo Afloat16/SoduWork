@@ -17,11 +17,12 @@ from ..deps import has_perm, require_any_perm, require_perm
 from ..models import Project, Task, User
 from ..services import (
     audit,
+    file_io,
     plugin_audience,
     plugin_evaluations,
     plugin_governance,
     plugin_lifecycle_notifications,
-    plugin_marketplace,
+plugin_marketplace,
     plugin_mcp_gateway,
     plugin_packages,
     plugin_rollout,
@@ -136,10 +137,7 @@ async def bulk_import_plugins(
     for file in files:
         filename = str(file.filename or "plugin.zip")[:180]
         try:
-            data = await file.read(10 * 1024 * 1024 + 1)
-            if len(data) > 10 * 1024 * 1024:
-                raise ValueError("Plugin package exceeds 10 MB")
-            parsed = plugin_packages.parse(data)
+            parsed = await file_io.run(plugin_packages.parse, file.file)
             proof = await plugin_signatures.inspect(session, parsed, user.org_id)
             plugin_signatures.assert_importable(proof)
             open_source = dict(parsed["manifest"].get("openSource") or {})
@@ -147,8 +145,8 @@ async def bulk_import_plugins(
                 raise ValueError(
                     "No verifiable permissive license. Confirm enterprise import rights")
             out = await plugin_service.install(
-                session, data, user, user.org_id,
-                source_channel="external-batch",
+                session, file.file, user, user.org_id,
+                source_channel="external-batch", parsed_package=parsed,
                 source_name=source_label + " / " + filename)
             plugin = out["plugin"]
             results.append({
@@ -200,9 +198,8 @@ async def preflight_plugin(
     session: AsyncSession = Depends(get_session),
 ):
     """Inspect an upload without persisting a plugin or creating a version."""
-    data = await file.read(10 * 1024 * 1024 + 1)
     try:
-        parsed = plugin_packages.parse(data)
+        parsed = await file_io.run(plugin_packages.parse, file.file)
         proof = await plugin_signatures.inspect(session, parsed, user.org_id)
         plugin_signatures.assert_importable(proof)
         return plugin_packages.public_summary(parsed, proof)
@@ -414,10 +411,9 @@ async def import_plugin(
     user: User = Depends(require_perm("plugin.manage")),
     session: AsyncSession = Depends(get_session),
 ):
-    data = await file.read(10 * 1024 * 1024 + 1)
     try:
         out = await plugin_service.install(
-            session, data, user, user.org_id,
+            session, file.file, user, user.org_id,
             source_channel="admin-import", source_name=file.filename or "")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
@@ -528,8 +524,11 @@ async def trust_version(
             "advisory": dict(
                 (version.capability_report or {}).get("qualitySummary") or {}),
         }
-    await plugin_service.approve_version(
-        session, version, enabled, user.display_name or user.username, commit=False)
+    try:
+        await plugin_service.approve_version(
+            session, version, enabled, user.display_name or user.username, commit=False)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
     notices = []
     if not enabled and previous_state == "approved" and was_enabled:
         notices = await plugin_lifecycle_notifications.create(
@@ -777,18 +776,19 @@ async def _binding_readiness(session: AsyncSession, binding: am.PluginBinding) -
 @run_router.get("/plugin-runs")
 async def runs(
     taskId: str = "",
+    pluginId: str = "",
     user: User = Depends(require_any_perm("plugin.manage", "plugin.run")),
     session: AsyncSession = Depends(get_session),
 ):
     if taskId:
         await task_or_404(session, user, taskId)
-        return {"items": await workflow_engine.list_runs(session, taskId)}
+        return {"items": await workflow_engine.list_runs(session, taskId, plugin_id=pluginId)}
     visible = await visible_clients(session, user)
     if visible is None:
-        return {"items": await workflow_engine.list_runs(session)}
+        return {"items": await workflow_engine.list_runs(session, plugin_id=pluginId)}
     task_ids = set((await session.execute(select(Task.id).where(
         Task.owner_client_id.in_(visible or {"__none__"})))).scalars().all())
-    return {"items": await workflow_engine.list_runs(session, task_ids=task_ids)}
+    return {"items": await workflow_engine.list_runs(session, task_ids=task_ids, plugin_id=pluginId)}
 
 
 @run_router.get("/plugin-runs/{run_id}")

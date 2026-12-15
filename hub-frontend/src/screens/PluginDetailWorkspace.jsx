@@ -3,7 +3,7 @@ import PluginLocalesReview from './PluginLocalesReview.jsx'
 import { getLocale, translateText as tx, localeMap, useLocale } from '../i18n.js'
 import React, { lazy, Suspense } from 'react'
 import { can } from '../api.js'
-import { Icon } from '../ui.jsx'
+import { Icon, Loading } from '../ui.jsx'
 import { Capability, PluginAudienceReview, PluginHealth, PluginInvocationActivity, PluginVersionHistory } from './PluginOverviewParts.jsx'
 import { CompatibilityNotice, bindingRouteSummary } from './PluginBindingDialog.jsx'
 import { PluginCatalogPolicy } from './PluginCatalogPolicy.jsx'
@@ -30,7 +30,7 @@ const RUN = localeMap(() => ({ running: '运行中', dispatching: '正在派发'
 const fmt = (ms) => ms ? new Date(ms).toLocaleString(getLocale(), { hour12: false }) : '—'
 
 export default function PluginDetailWorkspace({
-  plugin, version, section, runs = [], evaluationData, audienceData,
+  plugin, version, section, runs = [], runsError = false, evaluationData, audienceData,
   busy, evaluationBusy, actions, issues = [], issueCount = issues.length, categoryRevision = 0,
 }) {
   const uiLocale = useLocale();
@@ -41,7 +41,6 @@ export default function PluginDetailWorkspace({
     (capabilities.executionMode === 'workflow' || (((version.workflow || {}).nodes || []).length > 0))
   const entrypoints = (version.manifest || {}).entrypoints || capabilities.entrypoints || {}
   const provenance = version.provenance || {}
-  const pluginRuns = runs.filter((item) => item.pluginId === plugin.id)
   const bindings = plugin.bindings || []
   const activeBindings = bindings.filter((item) => item.enabled && item.versionId === version.id)
   const approved = Boolean(plugin.enabled && version.trustState === 'approved' && version.enabled)
@@ -111,7 +110,7 @@ export default function PluginDetailWorkspace({
 
     {section === 'versions' && <div className="plugin-detail-panel plugin-release-panel">
       {!internalReview && <PluginLifecycleRail version={version} evaluationData={evaluationData} bindings={bindings}
-        runs={pluginRuns} onNavigate={(target) => actions.selectSection(['bindings', 'blueprint'].includes(target) ? 'settings' : target)} />}
+        runs={runs || []} onNavigate={(target) => actions.selectSection(['bindings', 'blueprint'].includes(target) ? 'settings' : target)} />}
       {version.trustState === 'quarantined' && canManage && <ReviewCallout plugin={plugin} version={version}
         provenance={provenance} busy={busy} actions={actions} />}
       <PluginInstallContract version={version} />
@@ -159,7 +158,7 @@ export default function PluginDetailWorkspace({
     </div>}
 
     {section === 'runs' && <div className="plugin-detail-panel plugin-runs-panel">
-      <RunList runs={pluginRuns} onOpen={actions.openRun} />
+      {runs ? <RunList runs={runs} onOpen={actions.openRun} /> : !runsError && <Loading />}
       {plugin.health?.runs > 0 && <PluginHealth data={plugin.health} />}
       {canManage && <details className="plugin-contract-disclosure"><summary>{tx("管理操作与连接调用审计")}</summary>
         <div className="plugin-contract-disclosure-body"><PluginInvocationActivity plugin={plugin} /></div>

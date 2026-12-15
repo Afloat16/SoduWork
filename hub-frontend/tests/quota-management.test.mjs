@@ -262,6 +262,36 @@ test('member search debounces requests, ignores stale responses and does not upd
   pending[2].resolve({ items: [], total: 50 }); await new Promise(resolve => setImmediate(resolve))
 })
 
+test('failed quota filters hide previous totals and page actions until a successful retry', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let fail = false
+  const page = await createComponentHarness(new URL('../src/screens/QuotaMembers.jsx', import.meta.url), {
+    props: { config, revision: 0 }, dependencies: {
+      '../api.js': { api: { quotaMembers: async ({ isActive }) => {
+        if (fail) throw new Error('fixture unavailable')
+        return { total: isActive ? 101 : 2, items: [] }
+      } } },
+      '../FilterControls.jsx': { FilterSelect: 'FilterSelect' }, '../ui.jsx': { Icon: 'Icon' },
+      './QuotaEditors.jsx': { MemberEditor: 'MemberEditor' }, './quota-model.js': model,
+    },
+  })
+  t.after(() => page.unmount())
+  const settle = async () => { t.mock.timers.tick(0); await page.flush() }
+  const count = () => page.nodes(node => node.props['aria-live'] === 'polite')[0]?.props.children
+  page.render(); await settle()
+  assert.equal(count(), '共 101 位成员')
+  fail = true
+  page.act(() => page.nodes(node => node.type === 'FilterSelect')[0].props.onChange({ target: { value: 'disabled' } }))
+  await settle()
+  assert.equal(page.nodes(node => node.props.role === 'alert').length, 1)
+  assert.equal(count(), undefined)
+  assert.equal(page.nodes(node => node.props['aria-label'] === '下一页').length, 0)
+  fail = false
+  page.act(page.nodes(node => node.props.children === '重试')[0].props.onClick)
+  await settle()
+  assert.equal(count(), '共 2 位成员')
+})
+
 test('refreshing a shrinking member list returns to its last valid filtered page', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const members = Array.from({ length: 101 }, (_, i) => ({

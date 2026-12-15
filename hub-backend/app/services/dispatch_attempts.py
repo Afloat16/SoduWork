@@ -68,7 +68,7 @@ def _agent_detail(requested_id: str, picked: dict | None = None) -> dict:
 
 async def start(session: AsyncSession, task_id: str, actor: str,
                 requested_id: str = "", requested_type: str = "",
-                model: str = "", *, stable_id: str = "", runner_route: dict | None = None) -> str:
+                model: str = "", *, stable_id: str = "", runner_route: dict | None = None, recovery_route: dict | None = None) -> str:
     """Persist the intent before touching a Runner and return its correlation id."""
     attempt_id = dispatch_identity.clean_dispatch_id(stable_id) or uuid.uuid4().hex
     detail = {
@@ -84,6 +84,12 @@ async def start(session: AsyncSession, task_id: str, actor: str,
     }
     if runner_route is not None:
         detail.update(_runner_intent(requested_id, runner_route, detail["expectedRef"]))
+    if recovery_route is not None:
+        detail.update(_agent_detail(requested_id, recovery_route))
+        detail["recoverReceipt"] = True
+        # Before the transport has returned, a negative existence probe cannot
+        # prove that the request is no longer in flight.
+        detail["runnerBootId"] = ""
     task_events.record(session, task_id, ai_exec.EV_DISPATCH_STARTED, detail, actor=actor)
     await session.commit()
     return attempt_id
@@ -167,7 +173,7 @@ def _existing_receipt(event, task_status: str, execution_state, now: datetime) -
         at = at.replace(tzinfo=timezone.utc)
     age = now - at if isinstance(at, datetime) else None
     if (event.kind == ai_exec.EV_DISPATCH_STARTED and not detail.get("dispatchIntentAt") and age is not None
-            and age > timedelta(minutes=10)):
+            and age > timedelta(minutes=10) and not detail.get("recoverReceipt")):
         return None
     if (event.kind in ai_exec.KINDS_DISPATCHED and task_status == "todo"
             and age is not None and age > timedelta(minutes=10)):
@@ -211,7 +217,7 @@ def _existing_receipt(event, task_status: str, execution_state, now: datetime) -
 
 
 def uncertain(session: AsyncSession, task_id: str, actor: str, attempt_id: str,
-              error, requested_id: str = "", picked: dict | None = None) -> dict:
+              error, requested_id: str = "", picked: dict | None = None, *, conversation_turn=None) -> dict:
     """Record an indeterminate ACK without claiming that Agent startup failed.
 
     Once the RPC bytes may have reached a Runner, rolling the task back invites a
@@ -227,6 +233,7 @@ def uncertain(session: AsyncSession, task_id: str, actor: str, attempt_id: str,
         "summary": "执行机回执暂未确认，SoduWork 正在按执行实况自动核对",
         "retryable": False,
         "uncertain": True,
+        **({"conversationTurn": conversation_turn} if conversation_turn else {}),
         **_agent_detail(requested_id, picked),
     }
     if (picked or {}).get("dispatchIntentAt"):

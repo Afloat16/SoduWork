@@ -9,7 +9,7 @@ import time
 import unittest
 import uuid
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 os.environ.setdefault("AUTH_SECRET", "isolated-native-push-redis-tests")
@@ -80,6 +80,39 @@ class RedisNegotiationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await discovery.confirmed_topics(["automation-inbox"]), [])
         await self.redis.set(self.bus.key("state", "unknown"), b"corrupt")
         self.assertEqual(await discovery.confirmed_topics(["automation-inbox"]), [])
+
+    async def test_cross_desktop_automation_hints_use_only_target_and_actor_across_real_redis(self):
+        from app import realtime
+        from app.services import automation_inbox_events, cluster_bus, cluster_runtime
+
+        settings = SimpleNamespace(cluster_redis_url="redis://isolated", cluster_lease_seconds=30,
+            cluster_namespace=self.bus.codec.aad.decode(), auth_secret="isolated-secret")
+        origin = cluster_bus.ClusterBus(settings)
+        destination = cluster_bus.ClusterBus(settings)
+        origin.redis = destination.redis = self.redis
+        destination.on_event = cluster_runtime.on_event
+        await self.node(origin.node, ["automation-inbox"])
+        await self.node(destination.node, ["automation-inbox"])
+
+        source_hub, target_hub = realtime.Hub(), realtime.Hub()
+        target, source, wrong_account = AsyncMock(), AsyncMock(), AsyncMock()
+        self.assertTrue(await target_hub.connect("desktop-b", target, accept=False, user_id="alice"))
+        self.assertTrue(await target_hub.connect("desktop-b", wrong_account, accept=False, user_id="bob"))
+        self.assertTrue(await source_hub.connect("desktop-a", source, accept=False, user_id="alice"))
+        with patch.object(cluster_bus, "bus", origin), patch.object(realtime, "hub", source_hub):
+            await automation_inbox_events._publish({("desktop-b", "alice")})
+
+        entries = await self.redis.xrange(origin.key("inbox", destination.node))
+        self.assertEqual(len(entries), 1)
+        wire = entries[0][1][b"packet"]
+        envelope = destination.codec.decode(wire)
+        self.assertEqual(envelope["event"], {"kind": "publish", "device": "desktop-b", "userId": "alice",
+            "event": {"type": "native-discovery", "topic": "automation-inbox"}})
+        with patch.object(realtime, "hub", target_hub):
+            await destination._consume(envelope)
+        target.send_json.assert_awaited_once_with({"type": "native-discovery", "topic": "automation-inbox"})
+        source.send_json.assert_not_awaited()
+        wrong_account.send_json.assert_not_awaited()
 
     async def test_only_expired_registry_members_are_excluded_and_redis_loss_disables_v2(self):
         await self.node("new", ["automation-inbox"])

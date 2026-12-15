@@ -44,7 +44,7 @@ class MobileAcceptanceTests(unittest.IsolatedAsyncioTestCase):
             evidence_meta={'round': 1, 'sha256': hashlib.sha256(self.data).hexdigest()})
         self.session.add_all([self.task, self.handoff, self.execution, self.file])
         await self.session.commit()
-        self.storage = patch.object(svc.storage, 'get', side_effect=lambda *args: self.data)
+        self.storage = patch('app.services.storage.get', side_effect=lambda *args: self.data)
         self.storage.start()
 
     async def asyncTearDown(self):

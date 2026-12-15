@@ -5,6 +5,15 @@ const fs = require('node:fs');
 const path = require('node:path');
 const script = fs.readFileSync(path.join(__dirname, '../core/i18n.js'), 'utf8');
 
+test('archive recovery status and actions follow the active chat locale', () => {
+  const c = client();
+  for (const phrase of ['仍在打开对话…', '已取消打开对话', '取消', '重试']) {
+    for (const locale of ['en-US', 'ja-JP', 'ko-KR']) {
+      assert.notEqual(c.api.translateText(phrase, locale), phrase, locale + ' ' + phrase);
+    }
+  }
+});
+
 test('model catalog recovery and send guidance follow every supported locale', () => {
   const c = client();
   const phrases = [
@@ -91,6 +100,18 @@ test('device and account history controls retain all four locale translations', 
     assert.deepEqual(keys.map(key => c.api.t('workspace.history.' + key)), values);
   }
 });
+test('conversation folder actions report failures in every supported locale', () => {
+  const c = client();
+  for (const message of ['会话工作目录尚未就绪，请稍后重试', '打开文件位置失败', '会话不在了，请重新打开',
+    '会话已变化，请重新打开', '此会话没有可打开的本机工作目录', '未找到可核验的本机会话工作目录',
+    '原工作目录已移动、被替换或无法验证，请重新定位工作目录', '系统文件管理器无法打开这个目录',
+    '无法读取会话工作目录记录，请检查本机账号的文件读取权限后重试', '会话工作目录记录在读取时变化或被占用，请重新打开会话',
+    '无法安全读取会话工作目录记录，请检查本地存储和记录文件是否为普通文件', '会话工作目录记录的格式无效，请从可信的本机备份恢复该记录后重试']) {
+    const values = ['zh-CN', 'en-US', 'ja-JP', 'ko-KR'].map(locale => c.api.translateText(message, locale));
+    assert.equal(new Set(values).size, 4, message);
+  }
+});
+
 test('settings placeholders and screenshot notices follow every supported locale', () => {
   const c = client();
   const phrases = [

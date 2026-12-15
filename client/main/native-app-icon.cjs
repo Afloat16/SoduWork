@@ -31,6 +31,20 @@ function create({ app, profile, launchPath, shell, root = path.join(__dirname, '
       return fs.existsSync(ico) ? ico : fs.existsSync(png) ? png : undefined;
     }
   }
+  function setWindowIcon(win) {
+    const file = icon();
+    if (!file) return;
+    for (const candidate of new Set([file, path.join(root, 'icon.png')])) {
+      try {
+        win.setIcon(candidate);
+        // Only the loose ICO is usable by Explorer. The PNG can live inside app.asar.
+        return cachedIcon;
+      } catch (error) {
+        cachedIcon = undefined;
+        warn('[shell] window icon:', error.message);
+      }
+    }
+  }
   function repairPins() {
     if (platform !== 'win32' || !app.isPackaged || !shell || !cachedIcon) return;
     const directory = path.join(app.getPath('appData'), 'Microsoft', 'Internet Explorer', 'Quick Launch', 'User Pinned', 'TaskBar');
@@ -71,14 +85,14 @@ function create({ app, profile, launchPath, shell, root = path.join(__dirname, '
     app.whenReady().then(() => { icon(); repairPins(); }).catch(error => warn('[shell] icon setup:', error.message));
     app.on('browser-window-created', (_event, win) => {
       try {
-        const file = icon();
-        if (file) win.setIcon(file);
+        const shellIcon = setWindowIcon(win);
         const launcher = development ? executable : launchPath();
-        const shellIcon = cachedIcon || launcher;
         // Set relaunch properties before the window ID triggers a taskbar refresh.
-        win.setAppDetails({ appIconPath: shellIcon, appIconIndex: 0,
+        win.setAppDetails({ appIconPath: shellIcon || launcher, appIconIndex: 0,
           relaunchCommand: '"' + launcher + '"' + (development ? ' "' + app.getAppPath() + '"' : ''),
           relaunchDisplayName: profile.productName + (development ? ' (Dev)' : '') });
+      } catch (error) { warn('[shell] taskbar relaunch:', error.message); }
+      try {
         win.setAppDetails({ appId });
       } catch (error) { warn('[shell] taskbar identity:', error.message); }
     });

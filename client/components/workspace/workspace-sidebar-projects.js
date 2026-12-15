@@ -44,7 +44,24 @@
     let store = null, scope = '', dialog = null, sync = null;
     const archivingProjects = new Set();
     const expandedProjects = new Set();
-    let lastSync = 0;
+    let lastSync = 0, lastOrder = '';
+    function publishOrder(view) {
+      const api = global.SoduWorkAPI;
+      const auth = api?.clientAuthSnapshot?.();
+      const direct = global.soduWorkAPI?.deviceDirect;
+      if (!auth?.user?.id || !direct?.publishSidebarOrder) { lastOrder = ''; return; }
+      const member = row => row.cloud && row.taskId ? 'cloud-task:' + row.taskId : row.id;
+      const order = { projects: view.projects.map(p => ({ id: p.id,
+        items: view.manualOrder.projects[p.id] ? p.items.map(member) : [] })),
+        recent: view.manualOrder.recent ? view.recent.map(member) : [] };
+      const packet = { hub: hubOrigin(api.hubBase()), device: auth.clientId, account: auth.user.id, order };
+      const serialized = JSON.stringify(packet);
+      if (serialized === lastOrder) return;
+      lastOrder = serialized;
+      const retry = () => { if (lastOrder === serialized) lastOrder = ''; };
+      direct.publishSidebarOrder(packet).then(ok => { if (!ok) retry(); }, retry);
+    }
+    function hubOrigin(url) { try { return new URL(url).origin; } catch { return ''; } }
     invalidations.set(box, () => { void sync?.run(); });
     const notify = error => {
       const message = error.message || String(error);
@@ -333,10 +350,16 @@
         node?.scrollIntoView({ block: 'nearest' }); node?.querySelector('.ws-project-toggle')?.focus();
       },
       pins: () => new Set(state().view(getItems()).pinned.map(row => row.id)),
-      projectForChat(id) {
+      recoverFirstSend(row) {
+        return state().fileChat(row.sessionId, row.sidebarProjectId,
+          { id: row.sessionId, title: row.title, at: row.at }, { ifUnassigned: true });
+      },
+      projectForChat(id, pendingProjectId) {
         const wanted = String(id || '');
         if (!wanted) return null;
-        const project = state().view(getItems()).projects.find(item => item.items.some(row => row.id === wanted));
+        const groups = state().view(getItems());
+        const project = groups.projects.find(item => item.items.some(row => row.id === wanted || row.historyAliasIds?.includes(wanted))) ||
+          (pendingProjectId && !groups.hasPlacement(wanted) && groups.projects.find(item => item.id === pendingProjectId));
         return project ? { id: project.id, name: project.name, businessProjectId: project.businessProjectId || '', folders: project.folders.slice() } : null;
       },
       /* Pinning uses togglePin independently of drag-based project moves. */
@@ -345,7 +368,7 @@
         const item = allItems().find(row => String(row.id) === wanted);
         if (!item) throw Error('会话已不在列表中，请刷新后重试');
         if (item.pending) throw Error('会话建立后即可置顶');
-        state().togglePin(wanted, item);
+        state().togglePin(wanted, item, getItems());
         const pinned = state().view(getItems()).pinned.some(row => row.id === wanted);
         if (pinned) {
           const body = root.querySelector('#wsPinnedChats');
@@ -442,6 +465,7 @@
           });
         }
         const data = state().view(items);
+        publishOrder(data);
         list.hidden = data.collapsed; toggle.setAttribute('aria-expanded', String(!data.collapsed));
         toggle.title = (data.collapsed ? '展开' : '收起') + '项目';
         const wanted = new Set(data.projects.map(p => p.id));

@@ -12,7 +12,9 @@ let _agTimer = null;                /* Follow active jobs to completion even aft
 let _agConfirm = '';                /* Agent awaiting uninstall confirmation. */
 let _agView = 'agents';             /* Separate agent capabilities from Runner node management. */
 const _agLoaded = { agents: false, runners: false };
+const _agFlights = { agents: null, runners: null };
 let _agLoadSeq = 0;                 /* Discard stale requests after tab switches so they cannot replace the new page with an empty state. */
+let _agInventorySeq = 0, _agAppliedInventory = 0;
 let _agRunnerPoll = null;
 let _agRunnerTick = null;
 let _agScopeEpoch = 0;
@@ -51,6 +53,8 @@ const _AG_ST = {
   disabled:{ t: '已停用',     o: 4, tone: 'missing' },
   broken:  { t: '需要修复',   o: 2, tone: 'bad' },
   unknown: { t: '待重新探测', o: 5, tone: 'missing' },
+  runnerUpdate: { t: '需更新执行机', o: 3, tone: 'nollm' },
+  retired: { t: '已停用', o: 6, tone: 'missing' },
 };
 
 function openAgentsPanel(options) {
@@ -101,22 +105,31 @@ function openAgentsPanel(options) {
   _agArmRunnerRefresh();
   if (Object.values(_agJobs).some(job => job.state === 'running')) _agPoll();
   if (typeof expandForOverlay === 'function') expandForOverlay();
-  _agLoad(true);
+  const target = options?.runnerId && options?.agentKey && ['model', 'account', 'cli'].includes(options.mode) ? options : null;
+  if (target) { _agOpen = ''; _agConfirm = ''; _agDrawerSync(); }
+  _agLoad(false, target);
+}
+
+function _agRefreshVisibleRunners() {
+  if (_agView === 'runners' && !_agFlights.runners && document.getElementById('agPanel')?.classList.contains('show')) {
+    void _agLoad(true);
+  }
 }
 
 function _agArmRunnerRefresh() {
+  if (_agRunnerTick) { clearTimeout(_agRunnerTick); _agRunnerTick = null; }
   if (_agRunnerPoll) { clearInterval(_agRunnerPoll); _agRunnerPoll = null; }
   const p = document.getElementById('agPanel');
   if (_agView !== 'runners' || !p || !p.classList.contains('show')) return;
   /* Refresh heartbeat/load every fifteen seconds; throttle session events separately rather than polling frequently. */
-  _agRunnerPoll = setInterval(() => _agLoad(true), 15000);
+  _agRunnerPoll = setInterval(_agRefreshVisibleRunners, 15000);
 }
 
 function _agOnExecution() {
   const p = document.getElementById('agPanel');
   if (_agView !== 'runners' || !p || !p.classList.contains('show')) return;
   if (_agRunnerTick) clearTimeout(_agRunnerTick);
-  _agRunnerTick = setTimeout(() => { _agRunnerTick = null; _agLoad(true); }, 550);
+  _agRunnerTick = setTimeout(() => { _agRunnerTick = null; _agRefreshVisibleRunners(); }, 550);
 }
 window.addEventListener('soduwork-work-execution', _agOnExecution);
 function _agOwnerScope() {
@@ -129,6 +142,7 @@ function _agResetScope() {
   _agProbeBindings.clear();
   _agProbeResults.clear();
   _agLoaded.agents = false; _agLoaded.runners = false;
+  _agFlights.agents = _agFlights.runners = null;
   if (_agTimer) { clearInterval(_agTimer); _agTimer = null; }
   if (_agRunnerPoll) { clearInterval(_agRunnerPoll); _agRunnerPoll = null; }
   if (_agRunnerTick) { clearTimeout(_agRunnerTick); _agRunnerTick = null; }
@@ -153,11 +167,35 @@ function _agScopeChanged(force) {
   const panel = document.getElementById('agPanel');
   if (panel?.classList.contains('show')) {
     _agArmRunnerRefresh();
-    Promise.resolve().then(() => _agLoad(true));
+    const seq = _agLoadSeq;
+    Promise.resolve().then(() => {
+      if (seq === _agLoadSeq && panel.classList.contains('show')) void _agLoad();
+    });
   }
 }
 window.addEventListener('soduwork-data-scope-changed', () => _agScopeChanged(true));
 window.addEventListener('soduwork-device-auth', () => _agScopeChanged(false));
+
+// Only the workspace warms the list. Never open a panel or wait for discovery at boot.
+window.addEventListener('soduwork-workspace-ready', () => {
+  window.requestIdleCallback?.(async () => {
+    _agEnsureScope();
+    if (_agLoaded.agents || _agFlights.agents || !window.SoduWorkAPI?.localAgentSetup) return;
+    const scope = _agScopeEpoch;
+    const flight = { inventorySeq: ++_agInventorySeq, pending: Promise.resolve().then(() => SoduWorkAPI.localAgentSetup()) };
+    _agFlights.agents = flight;
+    try {
+      const result = await flight.pending;
+      // A real open joins the same request and owns rendering. Never retain a
+      // disconnected startup snapshot or publish a superseded identity's data.
+      if (scope !== _agScopeEpoch || _agScope !== _agOwnerScope() || flight !== _agFlights.agents ||
+          !result?.machines?.length || !result.agents?.length) return;
+      if (!_agData) _agData = { runners: [] };
+      _agApplyInventory(result, flight.inventorySeq, false);
+    } catch (_) { /* First open will retry. */ }
+    finally { if (flight === _agFlights.agents) _agFlights.agents = null; }
+  });
+}, { once: true });
 
 function _agSyncHeader() {
   const p = document.getElementById('agPanel');
@@ -196,32 +234,38 @@ function closeAgentsPanel() {
   if (typeof shrinkFromOverlay === 'function') shrinkFromOverlay();
 }
 
-async function _agLoad(force) {
+async function _agLoad(force, target, notified = false) {
   _agEnsureScope();
   const box = document.getElementById('agBody');
   if (!box) return;
   const view = _agView;
   const runners = view === 'runners';
-  const loaded = runners ? _agLoaded.runners : _agLoaded.agents;
-  if (loaded && !force) { _agRender(); return; }
+  const loaded = _agLoaded[view];
   const seq = ++_agLoadSeq;
   const scope = _agScopeEpoch;
   const ownerScope = _agScope;
+  // Navigation always fences the preceding view, even when it can paint from memory.
+  if (loaded && !force) _agRender();
   if (!loaded) {
+    if (runners) { _agOpen = ''; _agConfirm = ''; _agDrawerSync(); }
     box.innerHTML = '<div class="ag-load"><i></i><i></i><i></i>' +
       '<span>' + (runners ? '正在读取运行节点…' : '正在查看本机底座…') + '</span></div>';
     _agTranslate(box);
   }
-  let r = null, nodes = null;
+  let flight = !force && _agFlights[view], result;
   try {
-    if (runners) {
-      nodes = await SoduWorkAPI.runners();
+    if (!flight) {
+      const pending = runners ? SoduWorkAPI.runners() : SoduWorkAPI.localAgentSetup();
+      // Reopening a tab joins the original request, which may predate a probe.
+      flight = _agFlights[view] = { pending, notified, inventorySeq: runners ? 0 : ++_agInventorySeq };
     }
-    else r = await SoduWorkAPI.localAgentSetup();
+    result = await flight.pending;
   } catch (e) { /* Render a retryable empty state below. */ }
-  if (scope !== _agScopeEpoch || ownerScope !== _agOwnerScope() || seq !== _agLoadSeq || document.getElementById('agBody') !== box) return;
-  if (!r && !nodes) {
-    if (_agView !== view || seq !== _agLoadSeq) return;       /* Do not show an old error after switching views. */
+  finally { if (_agFlights[view] === flight) _agFlights[view] = null; }
+  if (scope !== _agScopeEpoch || ownerScope !== _agOwnerScope() || seq !== _agLoadSeq ||
+      view !== _agView || document.getElementById('agBody') !== box) return;
+  if (!result) {
+    if (target) window.petSay?.(_agTx('无法读取所选执行机的配置，请重新探测。'));
     if (loaded) return;                                       /* Keep visible data when a background refresh fails. */
     box.innerHTML = '<div id="agCustomAgents"></div><div class="ag-blank">' + _AG_ICON +
       '<b>没连上后台</b><span>探测不了执行机上装了什么。等连上了再打开这一页。</span>' +
@@ -233,25 +277,61 @@ async function _agLoad(force) {
     return;
   }
   if (!_agData) _agData = { env: {}, agents: [], modelCount: 0, runners: [] };
-  if (r) {
-    const before = JSON.stringify(_agData.agents || []);
-    _agData = Object.assign(_agData, r);
-    if (before !== JSON.stringify(_agData.agents || [])) {
-      try { window.soduWorkAPI?.broadcast?.('agent-runtimes-changed'); } catch (_) {}
-    }
-    _agLoaded.agents = true;
+  if (runners) {
+    _agData.runners = result.runners || [];
+    _agData.localRunnerReason = result.localRunnerReason || '';
+  } else {
+    const unchanged = loaded && !force && !target && Object.keys(result).every(key =>
+      JSON.stringify(_agData[key]) === JSON.stringify(result[key]));
+    // A cached response still fences earlier probes. Job completion already broadcasts changes.
+    _agApplyInventory(result, flight.inventorySeq, loaded && !flight.notified);
+    if (unchanged) return;
   }
-  if (nodes) {
-    _agData.runners = nodes.runners || [];
-    _agData.localRunnerReason = nodes.localRunnerReason || '';
-    _agLoaded.runners = true;
+  _agLoaded[view] = true;
+  if (_agView !== view || seq !== _agLoadSeq) return;
+  if (target) {
+    const machine = _agMachines().find(row => row.runnerId === target.runnerId);
+    const agent = machine?.agents?.find(row => row.key === target.agentKey && !row.cleanupOnly);
+    if (agent) _agOpen = target.runnerId + '~' + agent.key;
+    else window.petSay?.(_agTx('此执行机上的底座已不可用，请重新探测。'));
   }
-  if (_agView === view && seq === _agLoadSeq) _agRender();
+  _agRender();
+  if (target && _agOpen) {
+    const drawer = document.getElementById('agDrawerWrap');
+    const selector = target.mode === 'model' ? '[data-amodel], [data-aaddmodel]' :
+      target.mode === 'account' ? '[data-alogin], [data-account-setup]' : '[data-cli-config]';
+    (drawer?.querySelector(selector) || drawer?.querySelector('[data-cli-config]') || drawer?.querySelector('.ag-drawer-x'))?.focus();
+  }
+}
+
+// A probe may finish on another tab or alongside another probe. Only order
+// inventory updates here, independently of rendering and tab navigation.
+function _agApplyInventory(data, seq, notify = true) {
+  if (seq < _agAppliedInventory) return;
+  _agAppliedInventory = seq;
+  const before = JSON.stringify(_agData.agents || []);
+  Object.assign(_agData, data);
+  _agLoaded.agents = true;
+  for (const [ak, result] of _agProbeResults) {
+    if (result.probeKind !== 'agent-execution' || _agMatchesProbe(data, ak, result.context)) continue;
+    _agProbeResults.delete(ak);
+    if (_agJobs[ak]?.probeKind === 'agent-execution') delete _agJobs[ak];
+  }
+  if (notify && before !== JSON.stringify(_agData.agents || [])) {
+    try { window.soduWorkAPI?.broadcast?.('agent-runtimes-changed'); } catch (_) {}
+  }
+}
+
+function _agMatchesProbe(data, ak, context) {
+  const { rid, key } = _agParse(ak);
+  const device = _agMachines(data).find(m => m.runnerId === rid);
+  const agent = device?.agents?.find(a => a.key === key);
+  return agent && agent.modelPick !== false && context === _agProbeContext(agent) && _agPresentation(agent, ak).canProbe;
 }
 
 function _agProbeContext(a) {
   return JSON.stringify([a.key, a.version || '', a.bin || '', a.model || '', a.modelProviderId || '', a.modelEffective || '',
-    a.modelGone === true, a.configRevision || '', a.runtimeRevision || '']);
+    a.modelGone === true, a.configRevision || '', a.runtimeRevision || '', a.dependencyEnvironment?.installedVersion || '']);
 }
 
 /* Resolve server-provided localized descriptors while preserving diagnostic params.
@@ -301,6 +381,13 @@ function _agTx(value) {
 }
 
 function _agPresentation(a, ak) {
+  if (a.cleanupOnly === true) {
+    return { state: 'retired', label: _AG_ST.retired.t, tone: _AG_ST.retired.tone,
+      installed: false, canProbe: false, probe: {},
+      primaryAction: _agCanUninstall(a) ? 'uninstall' : 'details',
+      primaryLabel: _agCanUninstall(a) ? '卸载受管副本' : '详情',
+      reason: _agTx('此底座已停止接收任务。执行机上留有 SoduWork 安装的副本。') };
+  }
   const aliases = { needmodel: 'nollm', auth: 'unauthed', probeFailed: 'bad' };
   const declared = a.setupState || a.displayState || a.state;
   let state = aliases[declared] || declared || (a.installed ? 'ready' : 'missing');
@@ -313,6 +400,9 @@ function _agPresentation(a, ak) {
   }
   if (['ready', 'ok', 'bad'].includes(state) && a.installed === false) {
     state = (a.present || a.bin) && issue ? 'broken' : 'missing';
+  }
+  if (state === 'unknown' && a.installed === true && a.modelMode === 'managed' && a.modelPick === false) {
+    state = 'runnerUpdate';
   }
   const unknownAccount = state === 'unknown' && a.key === 'codex' && a.authStatus === 'unknown';
   const installed = (!['missing', 'setup', 'disabled', 'broken', 'unknown'].includes(state)
@@ -335,7 +425,8 @@ function _agPresentation(a, ak) {
   const superseded = job?.recordSignature ? signature !== job.recordSignature
     : recordAt > finishedAt + tolerance;
   const currentJob = canProbe && job?.action === 'probe' && job.state === 'done'
-    && job.context === _agProbeContext(a) && typeof job.ok === 'boolean' && !superseded;
+    && job.context === _agProbeContext(a) && typeof job.ok === 'boolean' && !superseded
+    && !(probe.runtimeRevision && probe.historical === true && signature === job.recordSignature);
   // Legacy Runners do not bind saved probes to configuration. Once this panel
   // has observed one, retain its original context across model/version changes.
   if (probe.at && probe.historical !== true) {
@@ -353,25 +444,49 @@ function _agPresentation(a, ak) {
   const info = _AG_ST[state];
   const login = (state === 'unauthed' || (state === 'unknown' && a.authStatus === 'unknown'))
     && a.key === 'codex' && a.loginAvailable === true;
-  const primaryAction = login ? 'login' : ['missing', 'setup', 'disabled', 'broken'].includes(state) ? 'install'
+  const needsSetup = ['missing', 'setup', 'disabled', 'broken'].includes(state);
+  const remoteSetup = needsSetup && a.key === 'museapp';
+  const platformLimited = needsSetup && a.installSupported === false && !remoteSetup;
+  const manualSetup = needsSetup && (a.installer === 'manual' || platformLimited || remoteSetup);
+  const configMode = state === 'nollm' && a.modelPick ? 'model' : login ? 'account'
+    : state === 'unauthed' && (a.modelPick === false || a.vendorModels) ? (a.cliModelConfig ? 'cli' : 'account') : '';
+  const primaryAction = configMode ? 'configure' : manualSetup ? 'details' : needsSetup ? 'install'
     : canProbe ? 'probe' : state === 'unknown' ? 'refresh' : 'details';
   const missingAdapter = state === 'missing' && a.key === 'dsh';
-  const primaryLabel = { missing: missingAdapter ? '安装适配器' : '装上', setup: '准备组件', disabled: '启用', broken: '修复安装',
-    nollm: '选择模型', unauthed: login ? '连接 Codex' : '查看登录说明', unknown: '重新探测' }[state] || '测一下';
-  const reason = missingAdapter ? _agTx(a.desktopAppDetected === true
+  const guideLabel = a.key === 'museapp' ? '配置服务' : a.installSupported === false ? '平台说明' : '安装说明';
+  const primaryLabel = manualSetup ? _agTx(guideLabel) : { missing: missingAdapter ? '安装适配器' : '装上', setup: '准备组件', disabled: '启用', broken: '修复安装',
+    nollm: '选择模型', unauthed: login ? '连接 Codex' : '查看登录说明', unknown: '重新探测', runnerUpdate: '查看更新说明' }[state] || '测试';
+  const vendorAlternative = state === 'nollm' && a.vendorModels === true;
+  const untestedAccount = state === 'ready' && a.modelPick === false && a.auth !== 'authed';
+  const label = remoteSetup ? '待配置' : platformLimited ? '无适用安装包' : missingAdapter ? '缺少适配器'
+    : vendorAlternative ? '企业模型待配置' : untestedAccount ? '待实测' : info.t;
+  const reason = remoteSetup ? _agTx(a.installHow || a.configHow) : platformLimited ? _agTx('当前执行机没有适用的一键安装包。')
+    : vendorAlternative ? _agTx('登录厂商 CLI 后，可在本机对话中选择账号模型。在此选择企业模型可测试企业连接。')
+    : untestedAccount && (a.cliModelConfig || a.configurationRequirement === 'gateway') && a.configHow ? _agTx(a.configHow)
+    : untestedAccount ? _agTx('请先在此执行机配置厂商账号，再点击「测试」。')
+    : missingAdapter ? _agTx(a.desktopAppDetected === true
     ? '已检测到 DeepSeek Harness App。安装 dsh-acp 适配器后即可配置执行。' : '未找到命令行适配器 dsh-acp。')
     : state === 'bad' ? _agMessage(null, '已安装，实际测试未通过。请查看下方测试结果并处理后重试。')
     : state === 'broken' ? issue || _agMessage(a.whyMessage || a.why, '安装组件无法正常启动，请修复后重试。')
+    : state === 'runnerUpdate' ? _agMessage(a.why || a.whyMessage, '请更新执行机以使用企业模型')
     : state === 'unknown' ? _agMessage(null, '状态暂时无法识别，请重新探测。') : _agMessage(a.whyMessage || a.why, issue || '');
-  return { state, missingAdapter, label: missingAdapter ? '缺少适配器' : info.t, tone: info.tone || state, reason, issue, installed, canProbe,
-    primaryAction, primaryLabel, probe, probeCurrent };
+  return { state, missingAdapter, label, tone: info.tone || state, reason, issue, installed, canProbe,
+    primaryAction, primaryLabel: configMode === 'account' ? '引导配置厂商账号' : configMode === 'cli' ? '引导配置 CLI' : primaryLabel,
+    configMode, guideLabel, probe, probeCurrent };
 }
 
 function _agState(a, ak) { return _agPresentation(a, ak).state; }
 
-function _agMachines() {
+function _agModelSource(a) {
+  if (a.modelMode === 'managed' && a.modelPick === false) return '请更新执行机以使用企业模型';
+  if (a.vendorModels && a.modelPick) return '厂商账号模型与企业模型，也可选自添加模型';
+  if (a.modelMode === 'managed' || a.modelPick) return '支持企业模型和自添加模型';
+  return a.cliModelConfig ? 'CLI 自行配置模型' : '仅厂商账号模型';
+}
+
+function _agMachines(data = _agData) {
   // Never promote a legacy top-level payload or a cloud alias into this client.
-  return (_agData?.machines || []).filter(m => m.runnerId &&
+  return (data?.machines || []).filter(m => m.runnerId &&
     (m.scope ? m.scope === 'current-instance' : m.isCurrentDevice === true));
 }
 
@@ -414,8 +529,17 @@ function _agEnvironmentLabel(m) {
   return window.SoduWorkI18n?.translateText?.(label) || label;
 }
 
+function _agCanUpdate(a) {
+  if (a.bundled || a.key === 'pi' || a.cleanupOnly || a.installSupported === false || a.installer === 'manual') return false;
+  return typeof a.canUpdate === 'boolean' ? a.canUpdate : ['managed', 'npm'].includes(a.installer) &&
+    (a.canUninstall === true || a.verFrom === 'managed');
+}
+
 function _agCanUninstall(a) {
-  return !!a && a.key !== 'pi' && a.canUninstall !== false && !a.bundled;
+  if (!a || a.key === 'pi' || a.bundled) return false;
+  if (a.cleanupOnly === true) return a.canUninstall === true;
+  if (typeof a.canUninstall === 'boolean') return a.canUninstall;
+  return a.installer !== 'manual' && a.installSupported !== false;
 }
 
 function _agMachineHtml(m) {
@@ -429,8 +553,8 @@ function _agMachineHtml(m) {
   const testN = list.filter(a => presentation(a).canProbe).length;
   const envCopy = env.ok
     ? '<span translate="no">Node ' + esc(env.node || '?') + ' · npm ' + esc(env.npm || '?') +
-      '</span> · <span>每个助手可以单独指定模型，派活时按这里的选择执行。</span>'
-    : '<span>运行环境会由 SoduWork 自动准备；无需手动安装 Node/npm。</span>';
+      '</span>'
+    : '<span>安装时会检查所选底座需要的运行环境。</span>';
   return '<section class="rn-section ag-section">' +
     '<div class="rn-section-head"><div><span class="cfg-eyebrow" data-i18n="eyebrow.my_agents">MY AGENTS</span>' +
       '<h3>本机 AI 助手</h3><p>' +
@@ -440,11 +564,10 @@ function _agMachineHtml(m) {
       '<span><b>' + okN + '</b> 测通</span><span><b>' + list.length + '</b> 可管理</span></div>' +
     '</div>' +
     (_agData?.modelCount === 0 && testN === 0 && list.some(a => presentation(a).state === 'nollm')
-      ? '<div class="ag-warn">你这台 SoduWork 现在一个模型都用不了，所以要模型的助手装了也派不了活。' +
-        '先去「我的模型」配一把 key，再回来测。</div>'
+      ? '<div class="ag-warn">' + _agTx('尚未配置 SoduWork 模型。需要企业模型的底座可在「我的模型」中配置。') + '</div>'
       : '') +
     (okN === 0 && testN > 0
-      ? '<div class="cfg-notice"><b>还没有测通的助手</b><span>点任一已安装助手上的「测一下」，会真跑一轮最小的活。</span></div>'
+      ? '<div class="cfg-notice"><span>' + esc(_agTx(_AG_PROBE_NOTICE)) + '</span></div>'
       : '') +
     (list.length
       ? '<div class="ag-grid">' + list.map(a => _agRowHtml(a, m)).join('') + '</div>'
@@ -453,13 +576,23 @@ function _agMachineHtml(m) {
   '</section>';
 }
 
+const _AG_PROBE_NOTICE = '测试会发起真实请求，可能产生用量。';
+const _AG_DETAIL_CHEVRON = '<svg aria-hidden="true" viewBox="0 0 20 20"><path d="m7.5 4.5 5.5 5.5-5.5 5.5"/></svg>';
+function _agProbeButton(ak) {
+  const job = _agJobs[ak], busy = job?.state === 'running', testing = busy && job.action === 'probe';
+  const icon = testing ? 'M17 10a7 7 0 1 1-7-7' : 'M5.5 4.6a1 1 0 0 1 1.52-.86l9 5.4a1 1 0 0 1 0 1.72l-9 5.4a1 1 0 0 1-1.52-.86z';
+  return '<button type="button" class="btn-mini primary ag-test" data-aprobe="' + esc(ak) + '" title="' +
+    esc(_agTx(_AG_PROBE_NOTICE)) + '"' + (busy ? ' disabled' : '') + (testing ? ' aria-busy="true"' : '') +
+    '><svg aria-hidden="true" viewBox="0 0 20 20"><path d="' + icon + '"/></svg>' + (testing ? '测试中…' : '测试') + '</button>';
+}
+
 /* One card per agent. Brand identifies the runtime; status describes availability. */
 function _agRowHtml(a, m) {
   const rid = (m && m.runnerId) || '';
   const ak = (rid ? rid + '~' : '') + a.key;   /* Drawer identity includes the machine because runtimes can exist on several machines. */
   const status = _agPresentation(a, ak), s = status.state, p = status.probe;
   const displayName = _agCopy(a, 'name', a.name || a.key);
-  const blurb = status.missingAdapter ? status.reason : _agCopy(a, 'blurb', a.blurb || '');
+  const blurb = status.missingAdapter || a.cleanupOnly === true ? status.reason : _agCopy(a, 'blurb', a.blurb || '');
   const busy = _agJobs[ak]?.state === 'running';
   const bundled = !!a.bundled;
   const bot = window.AgentBrand
@@ -483,15 +616,19 @@ function _agRowHtml(a, m) {
         /* Allow two description lines instead of truncating them beside the status badge. */
         '<span class="ag-l2"><span class="ag-row-x" title="' + esc(blurb) + '">' +
           esc(blurb) + '</span></span>' +
+        (a.cleanupOnly !== true && typeof a.modelPick === 'boolean' ? '<span class="ag-l2">' +
+          esc(_agTx(_agModelSource(a))) + '</span>' : '') +
       '</span>' +
     '</button>' +
 
     '<div class="ag-quick">' +
-      '<button class="btn-mini primary" ' + ({ probe: 'data-aprobe', install: 'data-ainstall',
-        details: 'data-atoggle', refresh: 'data-arefresh', login: 'data-alogin' }[status.primaryAction]) + '="' + esc(ak) + '"' +
-        (busy ? ' disabled' : '') + '>' + status.primaryLabel + '</button>' +
-      (p.at ? '<span class="ag-l2-t">' + (status.probeCurrent ? '上次测：' : '历史测试：') + _agAgo(p.at) + '</span>' : '<span></span>') +
-      '<button class="btn-mini ag-more" data-atoggle="' + esc(ak) + '">详情</button>' +
+      (status.primaryAction === 'probe' ? _agProbeButton(ak) :
+        '<button type="button" class="btn-mini primary" ' + ({ install: 'data-ainstall',
+          details: 'data-atoggle', refresh: 'data-arefresh', configure: 'data-aconfigure', uninstall: 'data-aunin' }[status.primaryAction]) + '="' + esc(ak) + '"' +
+          (status.configMode ? ' data-config-mode="' + status.configMode + '"' : '') +
+          (busy ? ' disabled' : '') + '>' + status.primaryLabel + '</button>') +
+      (p.at ? '<span class="ag-l2-t">' + (status.probeCurrent ? '上次测试：' : '历史测试：') + _agAgo(p.at) + '</span>' : '') +
+      (s === 'runnerUpdate' || a.cleanupOnly ? '' : '<button type="button" class="btn-mini ag-more" data-atoggle="' + esc(ak) + '" aria-haspopup="dialog">详情' + _AG_DETAIL_CHEVRON + '</button>') +
     '</div>' +
   '</article>';
 }
@@ -562,22 +699,26 @@ function _agChoiceValue(row) {
 function _agModelHtml(a) {
   if (!a.modelPick) {
     return '<div class="ag-model is-own"><span class="ag-model-cap">模型</span>' +
-      '<span class="ag-model-own">用它自己的账号与模型，这儿不用配</span></div>';
+      '<span class="ag-model-own">' + esc(_agTx(_agModelSource(a))) + '</span></div>';
   }
   const availableModels = (_agData && _agData.models) || [];
   // This panel manages the current device. Local defaults never enter Hub settings.
-  const list = availableModels;
+  const list = a.managedProvider ? (_agData?.completionsModels || []) : availableModels;
   const localHint = availableModels.some(model => model.localOnly === true || String(model.name || '').startsWith('local:'))
     ? '<span class="ag-model-own">本地默认模型仅保存在当前设备，供本机执行使用</span>' : '';
-  if (!list.length && !a.modelGone) {
+  if (!list.length && !a.modelGone && !a.model) {
     return '<div class="ag-model is-none"><span class="ag-model-cap">模型</span>' +
-      (localHint || '<span class="ag-model-own">还没有能用的模型，先去「我的模型」配一把 key</span>') + '</div>';
+      (a.managedProvider ? '<span class="ag-model-own">请在「我的模型」添加 OpenAI Chat Completions 兼容服务</span>'
+        : localHint || '<span class="ag-model-own">还没有能用的模型，先去「我的模型」配一把 key</span>') + '</div>';
   }
   const fallback = a.modelEffective || '';
   const saved = a.modelAutomatic ? fallback : a.model || '';
-  const choice = list.find(row => row.name === saved && (!a.modelProviderId || a.modelProviderId === row.providerId));
-  const cur = choice ? _agChoiceValue(choice) : saved;
-  const fallbackLabel = list.find(model => model.name === fallback)?.label || fallback;
+  const candidates = list.filter(row => row.name === saved && (!a.modelProviderId || a.modelProviderId === row.providerId));
+  const ambiguous = !a.modelAutomatic && candidates.length > 1;
+  const choice = !ambiguous && !a.modelGone ? candidates[0] : null;
+  const cur = choice ? _agChoiceValue(choice) : saved && list.some(row => _agChoiceValue(row) === saved)
+    ? JSON.stringify([null, saved]) : saved;
+  const fallbackLabel = choice?.name === fallback ? choice.label || fallback : fallback;
   return '<div class="ag-model' + (a.modelGone ? ' is-bad' : '') + '">' +
     '<span class="ag-model-cap">模型</span>' +
     '<select class="ag-model-sel" data-amodel="' + esc(a.key) + '" data-amodel-value="' + esc(cur) + '">' +
@@ -585,6 +726,7 @@ function _agModelHtml(a) {
         (fallback && !cur ? '（' + esc(fallbackLabel) + '）' : '') + '</option>' +
       list.map(m => '<option value="' + esc(_agChoiceValue(m)) + '"' +
         (_agChoiceValue(m) === cur ? ' selected' : '') + '>' + esc(m.label || m.name) +
+        ' · ' + esc(_agTx(m.localOnly || String(m.name || '').startsWith('local:') ? '本机模型' : m.own ? '账号添加的模型' : '企业模型')) +
         (m.provider ? ' · ' + esc(_agTx(m.provider)) : '') +
         (m.providerKind === 'anthropic' ? ' · Anthropic' : '') +
         (m.keyFrom === 'mine' ? ' · 走我的额度' : '') + '</option>').join('') +
@@ -592,17 +734,39 @@ function _agModelHtml(a) {
        * Keep unavailable selected models visible and labeled rather than silently reverting the
        * user's choice.
        */
-      (a.modelGone ? '<option value="' + esc(cur) + '" selected>' +
-        (a.localModelDefault ? '原本地模型已删除或不可用' : esc(cur) + '（已不可用）') + '</option>' : '') +
+      (saved && !choice ? '<option value="' + esc(cur) + '" selected disabled>' +
+        (ambiguous ? esc(saved) + ' · ' + esc(_agTx('请选择模型服务商')) :
+          a.localModelDefault ? '原本地模型已删除或不可用' : esc(saved) + '（已不可用）') + '</option>' : '') +
     '</select>' + localHint +
     (list.some(m => m.providerKind === 'anthropic')
       ? '<span class="ag-model-warn" role="note">企业模型对话通道只支持 OpenAI 兼容协议；列表中的 Anthropic 模型需使用支持其协议的 Agent。</span>' : '') +
     (a.modelGone
-      ? '<span class="ag-model-warn">' + (a.localModelDefault || a.modelProviderId
+      ? '<span class="ag-model-warn">' + (a.localModelDefault || a.modelProviderId || a.managedProvider
         ? '请主动选择可用模型后再执行，不会自动切换模型'
         : '这个模型现在用不了，派活会退回默认' + (fallback ? '（' + esc(fallback) + '）' : '')) + '</span>'
       : '') +
   '</div>';
+}
+
+function _agUninstallConfirmation(a, ak, externalSetup) {
+  if (_agConfirm !== ak || !_agCanUninstall(a)) return '';
+  return '<div class="sch-confirm"><div>真的把 ' + esc(a.name) + ' 从执行机上卸掉？' +
+    '<i>' + (externalSetup ? '将移除 SoduWork 管理的副本。此执行机目前无法一键重装。'
+      : '这台机器上所有人都会少一个能派活的助手；手上正在跑的活会失败。装回来只要点一次「装上」。') + '</i></div>' +
+    '<div class="sch-c-ops">' +
+    '<button class="btn-mini" data-acancel="1">算了</button>' +
+    '<button class="btn-mini danger-solid" data-adoun="' + esc(ak) + '">确定卸载</button>' +
+    '</div></div>';
+}
+
+function _agInterpreterHtml(agent) {
+  const env = agent.dependencyEnvironment;
+  if (env?.scope !== 'agent' || !env.installedVersion || !['node', 'python'].includes(env.runtime)) return '';
+  const name = env.runtime === 'node' ? 'Node.js' : 'Python';
+  const target = env.version && env.version !== env.installedVersion && _agCanUpdate(agent)
+    ? ' → ' + esc(env.version) : '';
+  return '<div class="ag-cfg"><b>' + esc(_agTx('独立运行时')) + '</b><span translate="no">' +
+    name + ' ' + esc(env.installedVersion) + target + '</span></div>';
 }
 
 function _agBodyHtml(a, s, ak) {
@@ -614,22 +778,49 @@ function _agBodyHtml(a, s, ak) {
   const p = status.probe;
   const bundled = !!a.bundled;
   const dis = busy ? ' disabled' : '';
+  if (a.cleanupOnly === true) {
+    return '<div class="ag-row-b"><p>' + esc(status.reason) + '</p>' +
+      (_agConfirm === ak ? _agUninstallConfirmation(a, ak, true) : _agCanUninstall(a)
+        ? '<button class="btn-mini danger" data-aunin="' + esc(ak) + '"' + dis + '>卸载受管副本</button>' : '') +
+      (job?.action === 'uninstall' ? _agJobHtml(job) : '') + '</div>';
+  }
+  const externalSetup = a.installer === 'manual' || a.installSupported === false;
+  const cliConfig = a.cliModelConfig || a.configurationRequirement === 'gateway';
+  const accountGuide = /^https:\/\//i.test(a.accountGuide || '') ? a.accountGuide : '';
+  const setupCommand = a.accountSetup?.command;
+  const terminalSetup = status.installed && (!a.modelPick || a.vendorModels) && (setupCommand || accountGuide);
+  const cliOnly = a.setupCommandKind === 'cli' || a.configurationRequirement === 'gateway';
+  const accountConfig = !cliOnly && (a.loginAvailable || (!a.modelPick || a.vendorModels) &&
+    (terminalSetup || !cliConfig && (a.vendorModels || a.modelPick === false)));
+  const sharesCliGuide = terminalSetup && a.accountHow === a.configHow;
+  const upgrade = status.installed && !bundled && a.key !== 'pi' ? _agCanUpdate(a)
+    ? '<button class="btn-mini" data-aupdate="' + esc(ak) + '"' + dis + '>升级底座</button>'
+    : '<button class="btn-mini" data-aconfigure="' + esc(ak) + '" data-config-mode="upgradeGuide"' + dis + '>查看升级方式</button>' : '';
+  const uninstall = _agCanUninstall(a)
+    ? '<button class="btn-mini danger" data-aunin="' + esc(ak) + '"' + dis + '>卸载</button>' : '';
   const why = status.reason;
   const warn = _agMessage(a.warnMessage || a.warn, '');
   return '<div class="ag-row-b" id="ag-body-' + esc(ak) + '" role="region">' +
     '<div class="cfg-result is-' + status.tone + '"><span class="cfg-result-dot"></span>' +
-      '<div><b>' + status.label + '</b><span>' + esc(why) + '</span></div></div>' +
+      '<div><b>' + status.label + '</b>' + (sharesCliGuide && why === _agTx(a.accountHow) ? '' :
+        '<span>' + esc(why) + '</span>') + '</div></div>' +
     (status.missingAdapter && a.desktopAppDetected !== true ? '<div class="ag-note">' +
       esc(_agTx('如果你已安装 DeepSeek Harness App，还需安装命令行适配器，SoduWork 才能调用它。')) + '</div>' : '') +
     (status.issue && status.issue !== why ? '<div class="ag-note">' + esc(status.issue) + '</div>' : '') +
     (warn && !status.installed ? '<div class="ag-note">' + esc(warn) + '</div>' : '') +
     /* Group model settings with configuration instructions in the drawer. */
     _agModelHtml(a) +
+    (status.installed && s !== 'runnerUpdate' && (a.modelPick || accountConfig || cliConfig) ? '<div class="ag-ops">' +
+      (a.modelPick ? '<button class="btn-mini" data-aconfigure="' + esc(ak) + '" data-config-mode="model"' + dis + '>引导配置模型</button>' +
+        '<button class="btn-mini" data-aaddmodel' + dis + '>我的模型</button>' : '') +
+      (accountConfig ? '<button class="btn-mini" data-aconfigure="' + esc(ak) + '" data-config-mode="account"' + dis + '>引导配置厂商账号</button>' : '') +
+      (cliConfig ? '<button class="btn-mini" data-aconfigure="' + esc(ak) + '" data-config-mode="cli"' + dis + '>引导配置 CLI</button>' : '') + '</div>' : '') +
     /* Keep installation facts separate from the latest real execution result. */
     (p.at ? '<div class="ag-probe is-' + (status.probeCurrent ? (p.ok ? 'ok' : 'bad') : 'ing') + '">' +
-        '<span class="ag-p-t">' + (status.probeCurrent ? (p.ok ? '测通了' : '没通') : '历史测试') + '</span>' +
+        '<span class="ag-p-t">' + (status.probeCurrent ? (p.ok ? '测通了' : '没通')
+          : p.ok === true ? '上次测试通过' : p.ok === false ? '上次测试失败' : '历史测试') + '</span>' +
         '<span class="ag-p-d">' + esc(p.detail || '') + '</span>' +
-        '<span class="ag-p-when">' + _agAgo(p.at) + '</span>' +
+        '<span class="ag-p-when">' + esc(_agProbeTime(p.at)) + '</span>' +
       '</div>' +
       (status.probeCurrent && (p.steps || []).length
         ? '<div class="ag-steps">' + p.steps.map(st =>
@@ -638,41 +829,46 @@ function _agBodyHtml(a, s, ak) {
             esc(_agTx(st.detail || '')) + '</span></div>').join('') + '</div>'
         : '')
       : '') +
-    '<div class="ag-cfg"><b>配置方式</b><span>' + esc(a.configHow || '') + '</span></div>' +
-    (a.accountSetup?.command && a.auth !== 'authed'
-      ? '<div class="ag-cfg"><b>官方账号授权</b><span>在此执行机的终端运行以下命令，按官方页面完成登录，再刷新状态。</span>' +
-        '<small translate="no">' + esc(a.accountSetup.shell) + '</small><pre class="ag-log" translate="no">' + esc(a.accountSetup.command) + '</pre></div>' : '') +
+    (!sharesCliGuide && a.configHow && (a.configHow !== a.installHow || (!externalSetup && status.installed))
+      ? '<div class="ag-cfg" data-cli-config tabindex="-1"><b>配置方式</b><span>' + esc(_agTx(a.configHow)) + '</span></div>' : '') +
+    (terminalSetup
+      ? '<div class="ag-cfg" data-account-setup' + (sharesCliGuide ? ' data-cli-config' : '') + ' tabindex="-1"><b>' +
+        (cliOnly ? 'CLI 配置' : '官方账号授权') + '</b><span>' + esc(_agTx(setupCommand
+          ? a.accountHow || '在所选执行机的终端运行以下命令，并按 CLI 提示完成配置。'
+          : '打开官方配置说明，在所选执行机完成配置。更新 Runner 后可复制此执行机的专用命令。')) + '</span>' +
+        (setupCommand ? '<small translate="no">' + esc(a.accountSetup.shell) + '</small><pre class="ag-log" translate="no">' +
+          esc(setupCommand) + '</pre><button class="btn-mini" data-acopycmd><em>复制</em></button>' : '') +
+        (accountGuide ? '<button class="btn-mini" data-aguide="' + esc(accountGuide) + '">官方配置说明</button>' : '') + '</div>' : '') +
     (a.key === 'codex' && a.loginAvailable === true
       ? '<div class="ag-cfg"><b>Codex 账号</b><span>优先使用这台机器已有的 Codex 登录；未登录时再由官方页面完成授权。</span>' +
         '<button class="btn-mini" data-alogin="' + esc(ak) + '"' + dis + '>连接 Codex</button></div>' : '') +
+    _agInterpreterHtml(a) +
     (bundled ? '<div class="ag-cfg"><b>随 SoduWork 内置</b><span>' +
       ('安装包已包含 ' + esc(a.name || a.key) +
           '；升级 SoduWork 时会一起升级，不需要单独安装、更新或卸载。') + '</span></div>' : '') +
-    /*
-     * Tailor actions to installation state. Keep primary test/install actions on the card and
-     * secondary actions in details without duplicates.
-     */
-    (bundled ? '' : '<div class="ag-ops">' +
+    /* Continue directly from an installation or repair to its first execution test. */
+    (status.canProbe ? '<div class="ag-ops">' + _agProbeButton(ak) + '</div>' : '') +
+    (externalSetup ? '<div class="ag-cfg"><b>' + _agTx(status.guideLabel) + '</b>' +
+      (a.installHow ? '<span>' + esc(_agTx(a.installHow)) + '</span>' : '') +
+      (/^https:\/\//i.test(a.source || '') ? '<button class="btn-mini" data-aguide="' +
+        esc(a.source) + '">' + esc(a.source) + '</button>' : '') +
+      '<button class="btn-mini" data-arefresh' + dis + '>重新探测</button>' + upgrade + uninstall + '</div>'
+    : bundled ? '' : (a.installHow && !status.installed ? '<div class="ag-cfg"><b>' + _agTx('安装说明') +
+      '</b><span>' + esc(_agTx(a.installHow)) + '</span></div>' : '') + '<div class="ag-ops">' +
       (status.installed || s === 'broken'
-        ? '<button class="btn-mini" data-acheck="' + esc(ak) + '"' + dis + '>看看有没有新版</button>' +
-          '<button class="btn-mini" data-ainstall="' + esc(ak) + '"' + dis + '>' +
-            (status.installed ? '重装 / 升到最新' : status.primaryLabel) + '</button>' +
-          (_agCanUninstall(a) ? '<span class="ag-spacer"></span>' +
-          '<button class="btn-mini danger" data-aunin="' + esc(ak) + '"' + dis + '>卸载</button>' : '')
-        : '<button class="btn-mini primary" data-ainstall="' + esc(ak) + '"' + dis + '>' + status.primaryLabel + '</button>' +
-          '<button class="btn-mini" data-acheck="' + esc(ak) + '"' + dis + '>看看是哪一版</button>') +
+        ? '<button class="btn-mini" data-acheck="' + esc(ak) + '"' + dis + '>检查版本</button>' +
+          (s === 'broken' ? '<button class="btn-mini" data-ainstall="' + esc(ak) + '"' + dis + '>' + status.primaryLabel + '</button>' :
+            upgrade) +
+          (uninstall ? '<span class="ag-spacer"></span>' + uninstall : '')
+        : a.key === 'codex' && status.primaryAction === 'refresh'
+          ? '<button class="btn-mini primary" data-arefresh' + dis + '>' + status.primaryLabel + '</button>'
+          : '<button class="btn-mini primary" data-ainstall="' + esc(ak) + '"' + dis + '>' + status.primaryLabel + '</button>' +
+            '<button class="btn-mini" data-acheck="' + esc(ak) + '"' + dis + '>看看是哪一版</button>') +
       '</div>') +
     /*
      * Confirm uninstallation inline with its consequences rather than window.confirm.
      */
-    (_agConfirm === ak && _agCanUninstall(a)
-      ? '<div class="sch-confirm"><div>真的把 ' + esc(a.name) + ' 从执行机上卸掉？' +
-        '<i>' + '这台机器上所有人都会少一个能派活的助手；手上正在跑的活会失败。装回来只要点一次「装上」。' + '</i></div>' +
-        '<div class="sch-c-ops">' +
-        '<button class="btn-mini" data-acancel="1">算了</button>' +
-        '<button class="btn-mini danger-solid" data-adoun="' + esc(ak) + '">确定卸载</button>' +
-        '</div></div>'
-      : '') +
+    _agUninstallConfirmation(a, ak, externalSetup) +
     (job ? _agJobHtml(job) : '') +
     /* Place diagnostic paths and configuration files at the bottom. */
     '<details class="cfg-details"><summary>安装与配置信息</summary>' +
@@ -692,7 +888,7 @@ function _agBodyHtml(a, s, ak) {
 }
 
 function _agJobHtml(job) {
-  if (job.action === 'login' || job.action === 'login-isolated') return '<div class="ag-cfg"><b>Codex 账号</b><span>请在授权窗口中查看登录进度。</span></div>';
+  if (['login', 'login-reuse', 'login-isolated'].includes(job.action)) return '<div class="ag-cfg"><b>Codex 账号</b><span>请在授权窗口中查看登录进度。</span></div>';
   const running = job.state === 'running';
   const title = { install: '正在安装', repair: '正在修复安装', update: '正在安装', uninstall: '正在卸载',
                   check: '正在查版本', probe: '正在测', login: '等待官方登录授权' }[job.action] || '正在跑';
@@ -708,12 +904,20 @@ function _agJobHtml(job) {
   return '<div class="ag-job">' +
     '<div class="ag-job-h">' +
       (running ? '<span class="ag-spin"></span>' : '') +
-      '<b>' + (running ? _agTx(title) + '…' : (job.ok ? _agTx('完成') : _agTx(failed))) + '</b>' +
+      '<b>' + (running ? _agTx(title) + '…' : _agTx(job.state === 'lost' ? '作业记录已失效' : job.ok ? '完成' : failed)) + '</b>' +
       '<span>' + esc(_agTx(job.detail || (running ? runningHint : ''))) + '</span>' +
+      (job.state === 'lost' ? '<button class="btn-mini" data-arefresh>重新探测</button>' : '') +
       (running ? '' : '<button class="ag-job-t btn-mini" data-aclose="' + esc(job.key) + '">收起</button>') +
     '</div>' +
     '<pre class="ag-log" data-alog="' + esc(job.key) + '">' + lines + '</pre>' +
   '</div>';
+}
+
+function _agProbeTime(sec) {
+  const date = new Date(Number(sec) * 1000);
+  if (!Number.isFinite(date.getTime())) return '';
+  const options = { dateStyle: 'short', timeStyle: 'medium' };
+  return window.SoduWorkI18n?.formatDate?.(date, options) || date.toLocaleString(undefined, options);
 }
 
 function _agAgo(sec) {
@@ -762,7 +966,8 @@ function _agBind(box) {
       });
       if (hit) { hit.model = choice?.name || val; hit.modelProviderId = choice?.providerId || ''; hit.modelGone = false; }
       if (typeof petSay === 'function') {
-        petSay(val ? ('好，' + ((hit && hit.name) || key) + ' 以后用 ' + val)
+        const label = [choice?.label || choice?.name || val, choice?.provider].filter(Boolean).join(' · ');
+        petSay(val ? ('好，' + ((hit && hit.name) || key) + ' 以后用 ' + label)
           : (((hit && hit.name) || key) + ' 改回跟默认模型走'));
       }
       await _agLoad(true);                 /* Recheck readiness after a model change. */
@@ -773,10 +978,17 @@ function _agBind(box) {
       if (typeof petSay === 'function') {
         petSay(typeof _humanErr === 'function' ? _humanErr(e, '模型没存上') : '模型没存上');
       }
+      if (e?.code === 'LOCAL_AGENT_MODEL_CONFLICT') await _agLoad(true);
     }
   }));
   box.querySelectorAll('[data-ainstall]').forEach(el => el.addEventListener('click',
     () => _agRun(el.getAttribute('data-ainstall'), 'install')));
+  box.querySelectorAll('[data-aupdate]').forEach(el => el.addEventListener('click',
+    () => _agRun(el.getAttribute('data-aupdate'), 'update')));
+  box.querySelectorAll('[data-aconfigure]').forEach(el => el.addEventListener('click',
+    () => _agRun(el.getAttribute('data-aconfigure'), el.getAttribute('data-config-mode'))));
+  box.querySelectorAll('[data-aaddmodel]').forEach(el => el.addEventListener('click',
+    () => window.openModelsEntry?.()));
   box.querySelectorAll('[data-acheck]').forEach(el => el.addEventListener('click',
     () => _agRun(el.getAttribute('data-acheck'), 'check')));
   box.querySelectorAll('[data-aprobe]').forEach(el => el.addEventListener('click',
@@ -784,8 +996,15 @@ function _agBind(box) {
   box.querySelectorAll('[data-alogin]').forEach(el => el.addEventListener('click',
     () => _agRun(el.getAttribute('data-alogin'), 'login')));
   box.querySelectorAll('[data-arefresh]').forEach(el => el.addEventListener('click', () => _agLoad(true)));
+  box.querySelectorAll('[data-acopycmd]').forEach(el => el.addEventListener('click', () =>
+    _rnCopy(el.parentElement.querySelector('pre').textContent, el)));
+  box.querySelectorAll('[data-aguide]').forEach(el => el.addEventListener('click', () => {
+    const url = el.getAttribute('data-aguide');
+    if (/^https:\/\//i.test(url)) void window.soduWorkAPI?.openExternal?.(url);
+  }));
   box.querySelectorAll('[data-aunin]').forEach(el => el.addEventListener('click', () => {
     _agConfirm = el.getAttribute('data-aunin');
+    _agOpen = _agConfirm;
     _agRender();
   }));
   box.querySelectorAll('[data-acancel]').forEach(el => el.addEventListener('click', () => {
@@ -815,17 +1034,58 @@ function _agParse(ak) {
     : { rid: ak.slice(0, i), key: ak.slice(i + 1) };
 }
 
+const _AG_GUIDED = {
+  install: '请用底座安装工具在「{runner}」（执行机 ID：{runnerId}）安装 {agent}（底座 ID：{agentKey}）。请先检查运行环境，安装后带我完成配置和测试。',
+  repair: '请在「{runner}」（执行机 ID：{runnerId}）修复 {agent}（底座 ID：{agentKey}）的安装。请先检查故障，再用底座工具修复并验证。',
+  update: '请在「{runner}」（执行机 ID：{runnerId}）升级 {agent}（底座 ID：{agentKey}）的受管副本。请检查当前版本，使用底座工具升级，并核对升级后的版本和运行状态。',
+  upgradeGuide: '请在「{runner}」（执行机 ID：{runnerId}）检查 {agent}（底座 ID：{agentKey}）的版本和安装来源。请说明如何通过原安装渠道升级，保留其他底座和现有配置。',
+  model: '请帮我配置「{runner}」（执行机 ID：{runnerId}）上 {agent}（底座 ID：{agentKey}）的模型。请先检查底座，列出兼容的企业模型和我添加的模型，等我选定后再应用。',
+  account: '请引导我配置「{runner}」（执行机 ID：{runnerId}）上 {agent}（底座 ID：{agentKey}）的厂商账号。请先检查底座，通过官方授权入口完成本人登录，再核对账号状态与可用模型。',
+  cli: '请引导我配置「{runner}」（执行机 ID：{runnerId}）上 {agent}（底座 ID：{agentKey}）的 CLI。请先检查底座，再根据该 CLI 支持的账号、网关或自有模型配置方式，引导我完成设置。',
+};
+
+function _agOpenGuided(action, agent, machine) {
+  if (!machine.runnerId || typeof window.openCreateEntry !== 'function') {
+    window.petSay?.(_agTx('无法打开配置对话，请重新探测执行机后重试。'));
+    return;
+  }
+  const target = {runner: machine.label || machine.runnerId, runnerId: machine.runnerId,
+    agent: agent.name || agent.key, agentKey: agent.key};
+  const request = _agTx(_AG_GUIDED[action]).replace(/\{(runner|runnerId|agent|agentKey)\}/g, (_, field) => target[field]);
+  const prefill = request + '\n' + _agTx('遇到前置条件时请说明原因。如需选模型或授权，请用 configure 打开配置界面。密码和密钥由我在可信界面填写。');
+  closeAgentsPanel();
+  window.openCreateEntry({ tab: 'chat', newSession: true, adapterId: 'pi', prefill });
+}
+
 async function _agRun(ak, action) {
   _agEnsureScope();
   if (!ak) return;
   const { rid, key } = _agParse(ak);
   const scope = _agScopeEpoch;
   const ownerScope = _agScope;
-  const agent = (_agMachines().find(m => (m.runnerId || '') === rid)?.agents || []).find(a => a.key === key);
+  const machine = _agMachines().find(m => (m.runnerId || '') === rid);
+  const agent = (machine?.agents || []).find(a => a.key === key);
   if (!agent) return;
+  if (agent.cleanupOnly === true && action !== 'uninstall') return;
+  if ((agent.installer === 'manual' || agent.installSupported === false) &&
+      ['install', 'update', 'repair', 'check'].includes(action)) return;
   if (action === 'uninstall' && !_agCanUninstall(agent)) return;
-  const previousJob = _agJobs[ak];
-  if (previousJob?.state === 'running') return;
+  if (_agJobs[ak]?.state === 'running') return;
+  if (Object.hasOwn(_AG_GUIDED, action)) {
+    const status = _agPresentation(agent, ak);
+    if (action === 'install' && status.state === 'broken') action = 'repair';
+    if (action === 'install' && status.installed) action = 'update';
+    if (action === 'update' && (!status.installed || !_agCanUpdate(agent))) return;
+    if (action === 'upgradeGuide' && (!status.installed || _agCanUpdate(agent) || agent.bundled || key === 'pi')) return;
+    if (action === 'repair' && status.state !== 'broken') return;
+    if (['model', 'account', 'cli'].includes(action) && (!status.installed || status.state === 'runnerUpdate')) return;
+    if (action === 'model' && !agent.modelPick) return;
+    if (action === 'account' && (agent.setupCommandKind === 'cli' || agent.configurationRequirement === 'gateway' ||
+        !(agent.loginAvailable || (!agent.modelPick || agent.vendorModels) &&
+          (agent.accountSetup?.command || agent.accountGuide || agent.vendorModels || agent.modelPick === false)))) return;
+    if (action === 'cli' && !(agent.cliModelConfig || agent.configurationRequirement === 'gateway')) return;
+    return _agOpenGuided(action, agent, machine);
+  }
   if (action === 'login' || (action === 'probe' && key === 'codex' && agent?.auth === 'unauthed')) {
     if (key !== 'codex' || agent?.loginAvailable !== true) return;
     if (!window.CodexAuthDialog) { if (typeof petSay === 'function') petSay('登录窗口未加载，请更新 SoduWork 后重试。'); return; }
@@ -849,7 +1109,22 @@ async function _agRun(ak, action) {
       ? await SoduWorkAPI.agentProbe(key, '', rid)
       : await SoduWorkAPI.agentInstall(key, action === 'repair' ? 'update' : action, rid);
     if (scope !== _agScopeEpoch || ownerScope !== _agOwnerScope() || _agJobs[ak] !== job) return;
-    if (action === 'probe' && r?.probeAgent?.key === key) {
+    if (action === 'probe' && r?.localOnly && r.probeKind === 'agent-execution') {
+      // A private probe returns directly without the job poller's refresh.
+      // Validate against the new inventory even when the Agent tab is hidden.
+      const seq = ++_agInventorySeq;
+      const context = r.probeAgent?.key === key && _agProbeContext(r.probeAgent);
+      const fresh = context && await SoduWorkAPI.localAgentSetup().catch(() => null);
+      if (scope !== _agScopeEpoch || ownerScope !== _agOwnerScope() || _agJobs[ak] !== job) return;
+      if (fresh) _agApplyInventory(fresh, seq);
+      if (!fresh || !_agMatchesProbe(fresh, ak, context) ||
+          (seq < _agAppliedInventory && !_agMatchesProbe(_agData, ak, context))) {
+        job.state = 'lost';
+        _agRender();
+        return;
+      }
+      job.context = context;
+    } else if (action === 'probe' && r?.probeAgent?.key === key) {
       const context = _agProbeContext(r.probeAgent);
       const changed = context !== job.context;
       job.context = context;
@@ -906,10 +1181,16 @@ function _agPoll() {
     let changed = false, finished = false;
     for (const j of live) {
       let g = null;
-      try { g = await SoduWorkAPI.agentJob(j.jobId); } catch (e) { g = null; }
+      try { g = await SoduWorkAPI.agentJob(j.jobId); }
+      catch (e) { if (e.status === 410) g = { state: 'lost' }; }
       if (scope !== _agScopeEpoch || ownerScope !== _agOwnerScope() || _agTimer !== timer) return;
       if (_agJobs[j.key] !== j) continue;
       if (!g) continue;
+      if (g.state === 'lost') {
+        Object.assign(j, { state: 'lost', detail: '请重新探测此执行机，确认当前安装状态。' });
+        changed = true; finished = true;
+        continue;
+      }
       const before = (j.lines || []).length;
       /* Preserve the initial effective-model log entry and append backend logs after it. */
       const head = j.lines.filter(l => l.indexOf('用的模型：') === 0);
@@ -927,7 +1208,14 @@ function _agPoll() {
     if (finished) {
       /* Re-probe after installation or testing to replace stale availability results. */
       try { window.soduWorkAPI?.broadcast?.('agent-runtimes-changed'); } catch (_) {}
-      if (document.getElementById('agPanel')?.classList.contains('show')) await _agLoad(true);
+      if (_agView === 'agents' && document.getElementById('agPanel')?.classList.contains('show')) {
+        _agRender();
+        await _agLoad(true, null, true);
+      } else {
+        // A probe started before completion cannot represent the new installation.
+        _agFlights.agents = null;
+        _agLoaded.agents = false;
+      }
     } else if (changed && document.getElementById('agPanel')?.classList.contains('show')) {
       _agRender();
     }

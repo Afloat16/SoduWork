@@ -17,9 +17,9 @@ import test_conversation_handoffs as fixture
 from app import db, models
 from app.api import attachments, cloud_conversations, deliveries
 from app.conversation_handoff_models import ConversationHandoff
-from app.services import (ai_remote, cloud_conversations as svc, conversation_handoffs as handoffs,
+from app.services import (ai_remote, cloud_conversations as svc, conversation_content, conversation_handoffs as handoffs,
                           device_auth, execution_settlement, library_storage, model_catalog, runner_hub, storage)
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
@@ -88,9 +88,22 @@ class CloudConversationTests(unittest.IsolatedAsyncioTestCase):
     async def test_concurrent_submissions_keep_one_input_object(self):
         payload = b"same request bytes"
         files = (("one.txt", payload, "text/plain"),)
+        staged = []
+        both_uploaded = asyncio.Event()
+        put = svc.Upload.put
+
+        async def concurrent_put(upload, session, index, data):
+            pointer = await put(upload, session, index, data)
+            staged.append(pointer)
+            if len(staged) == 2:
+                both_uploaded.set()
+            await asyncio.wait_for(both_uploaded.wait(), 10)
+            return pointer
+
         with tempfile.TemporaryDirectory() as uploads, patch.object(storage, "_LOCAL_DIR", uploads):
-            replies = await asyncio.gather(self.create("double-submit", files=files),
-                                           self.create("double-submit", files=files))
+            with patch.object(svc.Upload, "put", concurrent_put):
+                replies = await asyncio.gather(self.create("double-submit", files=files),
+                                               self.create("double-submit", files=files))
             self.assertEqual([reply.status_code for reply in replies], [200, 200])
             ready = await self.create("double-submit", files=files)
             self.assertEqual(ready.json()["phase"], "committed", ready.text)
@@ -99,14 +112,20 @@ class CloudConversationTests(unittest.IsolatedAsyncioTestCase):
             row_id = handoffs.identity(self.fixture.client.id, "double-submit")
             async with db.SessionLocal() as session:
                 row = await session.get(ConversationHandoff, row_id)
-                inputs = list((await session.scalars(select(models.Attachment).where(
-                    models.Attachment.task_id == row.task_id, models.Attachment.role == "input"))).all())
-                self.assertEqual([item["id"] for item in row.options["inputs"]], [item.id for item in inputs])
-                self.assertEqual(len(inputs), 1)
-                self.assertEqual(storage.get(inputs[0].storage_key, inputs[0].backend), payload)
-            objects = [path for path in Path(uploads).rglob("*") if path.is_file()]
-            self.assertEqual(len(objects), 1)
-            self.assertEqual(objects[0].read_bytes(), payload)
+                options = await conversation_content.load_options(row.owner_user_id, "handoff:" + row_id,
+                                                                  row.options, session=session)
+                self.assertEqual(len(options["inputs"]), 1)
+                pointer = options["inputs"][0]["contentRef"]
+                self.assertIn(pointer, staged)
+                record = svc.input_record(row_id, options["inputBatch"], 0)
+                self.assertEqual(await conversation_content.get(pointer, row.owner_user_id, record, session=session), payload)
+                self.assertIsNone(await session.scalar(select(models.Attachment.id).where(
+                    models.Attachment.task_id == row.task_id, models.Attachment.role == "input")))
+            self.assertEqual(len({p["scope"] for p in staged}), 2)
+            for candidate in staged:
+                status = await self.fixture.runner.call("content.status", candidate)
+                self.assertEqual(status["data"]["durable"], candidate == pointer)
+            self.assertFalse(any(path.is_file() for path in Path(uploads).rglob("*")))
 
     async def test_mobile_automatic_review_real_report_transport_and_settlement(self):
         from app import automation_models as am
@@ -169,13 +188,46 @@ class CloudConversationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(Path(db.engine.url.database).resolve(), database.resolve())
         database.unlink(missing_ok=True)
 
-    async def create(self, request_id, *, files=(), options=None, **changes):
+    async def create(self, request_id, *, files=(), options=None, confirmation_generation=None, **changes):
         body = {"sessionId": "cloud-" + request_id, "agentId": "codex", "model": "",
                 "title": "Direct cloud verification", "text": "CLOUD_NEW_TEST: write a report",
                 "requiredSkills": [], **changes}
         return await self.http.post("/api/v1/cloud-conversations/" + request_id,
-            data={"options": json.dumps(body if options is None else options)},
+            data={"options": json.dumps(body if options is None else options),
+                  **({"confirmation_generation": confirmation_generation} if confirmation_generation else {})},
             files=[("files", item) for item in files])
+
+    async def test_model_revision_conflict_requires_explicit_retry_and_allows_abort(self):
+        self.fixture.runner.agents.append({"key": "pi", "name": "Pi", "auth": "authed"})
+        llm = {"base": "http://127.0.0.1:1/v1", "key": "fixture-only", "model": "fixture-model"}
+
+        async def send(request):
+            return await self.create(request, agentId="pi", model=llm["model"])
+
+        for action in ("abort", "retry"):
+            request = "revision-" + action
+            with patch.object(model_catalog, "resolve", side_effect=[
+                    {**llm, "configRevision": "A"}, {**llm, "configRevision": "B"}]):
+                response = await send(request)
+            self.assertEqual(response.status_code, 409, response.text)
+            base = "/api/v1/conversation-handoffs/" + request
+            state = (await self.http.get(base)).json()
+            self.assertTrue(state["canAbort"], state)
+            self.assertFalse(state["accepted"])
+            self.assertNotIn("job.dispatch", self.fixture.peer.calls)
+            if action == "abort":
+                aborted = await self.http.post(base + "/abort")
+                self.assertEqual(aborted.json()["phase"], "aborted")
+            else:
+                with patch.object(model_catalog, "resolve", return_value={**llm, "configRevision": "B"}):
+                    unchanged = await send(request)
+                    self.assertEqual(unchanged.json()["phase"], "prepared", unchanged.text)
+                    self.assertNotIn("job.dispatch", self.fixture.peer.calls)
+                    retry = await self.create(request, agentId="pi", model=llm["model"],
+                                              confirmation_generation=state["confirmationGeneration"])
+                self.assertEqual(retry.json()["phase"], "committed", retry.text)
+                self.assertEqual(self.fixture.peer.calls.count("job.dispatch"), 1)
+                await self.fixture.complete(retry.json()["ref"])
 
     async def test_endpoint_content_releases_policy_lock_before_personal_dispatch(self):
         from types import MethodType, SimpleNamespace
@@ -224,6 +276,23 @@ class CloudConversationTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(content_reads)
             self.assertEqual(peer.calls.count("job.dispatch"), 1)
             await self.fixture.complete(receipt["ref"])
+            from app.services import artifact_ingest
+            status = await asyncio.to_thread(ai_remote.status_sync, {}, receipt["ref"], runner_id=runner.id)
+            self.assertTrue(status["attachments"])
+            async with db.SessionLocal() as session:
+                # Settlement may already own SQLite's writer lock. Both the file
+                # read and its immutable endpoint snapshot use the same policy
+                # transaction, including the final real transport owner check.
+                await session.execute(update(models.Task).where(models.Task.id == receipt["taskId"]).values(
+                    title=models.Task.title))
+                result = await asyncio.wait_for(artifact_ingest.pull_artifacts(
+                    session, receipt["taskId"], {}, status, receipt["ref"], settle=False), 3)
+                self.assertGreater(result["files"], 0)
+                output = await session.scalar(select(models.Attachment).where(
+                    models.Attachment.task_id == receipt["taskId"], models.Attachment.filename == "delivery.md"))
+                self.assertEqual((output.backend, output.storage_key), ("conversation", ""))
+            self.assertIn("job.file", peer.calls)
+            self.assertIn("job.captureOutput", peer.calls)
             replay = await self.create("personal-content-lock")
             self.assertEqual(replay.json()["ref"], receipt["ref"])
             self.assertEqual(peer.calls.count("job.dispatch"), 1)
@@ -254,9 +323,9 @@ class CloudConversationTests(unittest.IsolatedAsyncioTestCase):
         runner = self.fixture.runner
         runner.client_id = "u-plugin-desktop"
         runner.tags = [runner_hub.CLIENT_TAG]
-        runner.caps = ["handoff1", "desktopCapabilities1", "desktopPluginTurn1", "desktopPluginStart1", "admit1"]
+        runner.caps = ["handoff1", "conversationContent1", "desktopCapabilities1", "desktopPluginTurn1", "desktopPluginStart1", "admit1"]
         async with db.SessionLocal() as session:
-            session.add(models.Client(id=runner.client_id, user_ref=self.fixture.owner.id, auth_state="active"))
+            session.add(models.Client(id=runner.client_id, user_ref=self.fixture.owner.id, auth_state="active", platform="darwin/arm64"))
             node = await session.get(RunnerNode, runner.id)
             node.client_id = runner.client_id
             await session.commit()
@@ -311,21 +380,24 @@ class CloudConversationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.create("foreign-org")).status_code, 409)
             runner.owner_user_id = self.fixture.owner.id
 
-        with self.subTest("storage failure cleans all new objects and creates no task"):
-            original_put = storage.put
+        with self.subTest("failed input upload releases endpoint bytes and leaves no task"):
+            from app.services import conversation_content
+            original_put = conversation_content.put
             saved = []
-            def broken_put(key, data, content_type):
-                backend = original_put(key, data, content_type)
-                saved.append((key, backend))
+
+            async def broken_put(runner_id, owner, record, data, **kwargs):
+                pointer = await original_put(runner_id, owner, record, data, **kwargs)
+                saved.append(pointer)
                 if len(saved) == 2:
                     raise OSError("injected second-object storage failure")
-                return backend
-            with patch.object(storage, "put", broken_put):
+                return pointer
+
+            with patch.object(conversation_content, "put", broken_put):
                 with self.assertRaisesRegex(OSError, "storage failure"):
                     await self.create("failed-input", files=(("one.txt", b"1"), ("two.txt", b"2")))
-            for key, backend in saved:
-                with self.assertRaises(FileNotFoundError):
-                    storage.get(key, backend)
+            for pointer in saved:
+                status = await runner.call("content.status", pointer)
+                self.assertFalse(status["data"]["durable"])
             async with db.SessionLocal() as session:
                 self.assertIsNone(await session.get(ConversationHandoff,
                     handoffs.identity(self.fixture.client.id, "failed-input")))
@@ -356,11 +428,25 @@ class CloudConversationTests(unittest.IsolatedAsyncioTestCase):
             excessive = await self.http.get(f'/api/v1/tasks/{receipt["taskId"]}/ai-session?limit=1001')
             self.assertEqual(excessive.status_code, 422)
             async with db.SessionLocal() as session:
+                dispatched = (await session.scalars(select(models.TaskEvent).where(
+                    models.TaskEvent.task_id == receipt["taskId"], models.TaskEvent.kind == "ai.dispatched"))).one()
+                self.assertEqual(dispatched.detail["carried"]["brief"], "")
+                self.assertNotIn(users[0]["text"], str(dispatched.detail))
                 settled = await execution_settlement.settle_terminal(session, receipt["taskId"], receipt["ref"])
                 self.assertTrue(settled["ok"], settled)
                 phone = models.Client(id="u-cloud-phone", user_ref=self.fixture.owner.id, auth_state="active")
                 session.add(phone)
                 await session.commit()
+                output = (await session.scalars(select(models.Attachment).where(
+                    models.Attachment.task_id == receipt["taskId"], models.Attachment.role == "output"))).one()
+                self.assertEqual(output.backend, "conversation")
+                self.assertEqual(output.storage_key, "")
+                self.assertTrue(output.evidence_meta["outputContent"]["parts"])
+            self.assertIn("job.captureOutput", peer.calls)
+            outputs = (await self.http.get(f'/api/v1/tasks/{receipt["taskId"]}/attachments')).json()
+            card = next(item for item in outputs if item["id"] == output.id)
+            self.assertNotIn("outputContent", card["evidenceMeta"])
+            self.assertIn(b"independent cloud workspace", (await self.http.get(card["url"])).content)
             phone_headers = {"Authorization": "Device " + device_auth.issue_session(phone)[0]}
             delivery_url = "/api/v1/deliveries/from-task/" + receipt["taskId"]
             pending = await self.http.get(delivery_url, headers=phone_headers)
@@ -436,10 +522,22 @@ class CloudConversationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(changed.status_code, 409, changed.text)
             attachments_reply = await self.http.get(f'/api/v1/tasks/{file_receipt["taskId"]}/attachments')
             self.assertEqual(attachments_reply.status_code, 200, attachments_reply.text)
-            input_id = next(item["id"] for item in attachments_reply.json() if item["filename"] == "验收输入.txt")
-            denied = await self.http.post("/api/v1/attachments/" + input_id + "/access",
-                headers={"Authorization": "Device " + self.fixture.other_token})
-            self.assertIn(denied.status_code, [403, 404], denied.text)
+            self.assertFalse(any(item["filename"] == "验收输入.txt" for item in attachments_reply.json()))
+            upload = await self.http.post(f'/api/v1/tasks/{file_receipt["taskId"]}/attachments',
+                files={"file": ("conversation.txt", b"chat attachment")})
+            self.assertEqual(upload.status_code, 409, upload.text)
+            extra = {"text": "Read the second file", "messageId": "attached-followup",
+                     "files": [{"name": "extra.txt", "data": "bW9yZQ=="}]}
+            sent = await self.http.post(f'/api/v1/tasks/{file_receipt["taskId"]}/ai-say', json=extra)
+            self.assertEqual(sent.json()["delivery"], "accepted", sent.text)
+            await self.fixture.complete(file_receipt["ref"])
+            raw = await asyncio.to_thread(peer.call, runner, "job.session", {"ref": file_receipt["ref"]})
+            last = [item for item in raw["data"]["items"] if item.get("kind") == "user"][-1]
+            self.assertEqual(Path(last["attachments"][0]["path"]).read_bytes(), b"more")
+            async with db.SessionLocal() as session:
+                dispatched = (await session.scalars(select(models.TaskEvent).where(
+                    models.TaskEvent.task_id == file_receipt["taskId"], models.TaskEvent.kind == "ai.dispatched"))).one()
+                self.assertEqual(dispatched.detail["carried"]["files"], [])
 
         with self.subTest("lost database commit ACK preserves referenced inputs for retry"):
             original_commit = AsyncSession.commit

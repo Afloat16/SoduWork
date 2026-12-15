@@ -189,7 +189,7 @@ async def _options(session: AsyncSession, client: Client) -> dict:
     except Exception as e:  # noqa: BLE001  Catalog lookup failure must not fail the entire tool.
         log.warning("MCP task_options 取 AI 清单失败：%s", type(e).__name__)
     return {
-        "agents": agents[:20],
+        "agents": agents,
         "flows": await svc._flow_choices(session, client, use_binding_ids=True),
         "repos": await svc._repo_choices(session, client),
         "priorities": [{"key": "low", "name": "低"}, {"key": "normal", "name": "普通"},

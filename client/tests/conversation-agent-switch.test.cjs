@@ -10,6 +10,100 @@ const { goalSwitchBlocked } = require('../main/agent-runtime/switchable-conversa
 const identity = uid => ({ hub: 'http://127.0.0.1:9', clientId: 'test-device', session:
   Buffer.from(JSON.stringify({ typ: 'device', uid, cid: 'test-device', iat: Math.floor(Date.now()/1000)-10, exp: Math.floor(Date.now()/1000)+3600 })).toString('base64url') + '.' + 'a'.repeat(64) });
 
+test('a bounded handover carries the opening request as well as the newest turn', () => {
+  const brief = require('../main/conversation/runtime-segments').brief({ messages: [
+    { role: 'user', text: 'Opening task' }, ...Array.from({ length: 9 }, () => ({ role: 'assistant', text: 'x'.repeat(6000) })),
+    { role: 'user', text: 'Newest task' },
+  ] });
+  const excerpt = brief.split('older details.\n')[1].split('\nRecent operations:')[0];
+  assert.equal(excerpt.length, 28000);
+  assert.ok(excerpt.startsWith('user: Opening task\n'));
+  assert.ok(excerpt.endsWith('user: Newest task'));
+});
+
+test('a restored multi-agent chat pages its frozen prefix and bounded Pi archive in one coordinate space', async () => {
+  const acc = require('../main/pi-session/event-stream').create(), base = 1700000000000;
+  const contract = require('../main/pi-session/attachment-contract');
+  const file = index => ({ name: index + '.pdf', path: 'inputs/' + index + '.pdf', type: 'application/pdf' });
+  const token = index => contract.previewRef(file(index).path);
+  const entries = Array.from({ length: 400 }, (_, index) => {
+    const timestamp = base + index * 6000, role = index % 2 ? 'assistant' : 'user';
+    // Usage-only messages have a native index but no visible UI row.
+    const content = index === 3 || index === 381 ? [] : [{ type: 'text', text: 'Active ' + index }];
+    if ([2, 22, 398].includes(index)) content[0].text = contract.augment(content[0].text, [file(index)]);
+    if (index === 5) content.push({ type: 'toolCall', id: 'active-tool', name: 'read', arguments: { path: 'a.txt' } });
+    return { type: 'message', message: { role, content, timestamp, completedAt: timestamp + 500, stopReason: 'stop' } };
+  });
+  entries.splice(6, 0, { type: 'message', message: { role: 'toolResult', toolName: 'read', toolCallId: 'active-tool',
+    content: [{ type: 'text', text: 'Active result' }], timestamp: base + 30500 } });
+  require('../main/pi-session/history-seed').seed(acc, { state: {}, sessionManager: { getEntries: () => entries } },
+    { maxMessages: 240, archivePages: true, nativeAgentId: 'pi' });
+  const native = { ref: 'native', adapterId: 'pi', sessionId: 'active',
+    snapshot: () => acc.snapshot(), uiSnapshot: options => acc.uiSnapshot(options), status: () => 'idle',
+    inFlight: () => false, historyRow: () => null, goalView: () => ({}), resumeLocation: () => '' };
+  const calls = [], mirror = require('../main/agent-runtime/process-handle').createProcessHandle({
+    ref: native.ref, invoke: async (_ref, method, [options]) => {
+      assert.equal(method, 'readHistoryPage');
+      calls.push(options.messageEnd);
+      return native.uiSnapshot(options);
+    } });
+  mirror.update(require('../main/agent-runtime/process-projection').createPublisher(native).capture());
+  const prefix = { messages: [{ role: 'user', text: 'Earlier user', submissionId: 'earlier' }, { role: 'assistant', text: 'Earlier reply' },
+    { role: 'user', text: 'Earlier follow-up' }], tools: [{ id: 'prefix-tool', name: 'read', state: 'done', after: 1 }],
+    turnMetrics: [{ fromMessage: 0, toMessage: 1, elapsedMs: 9000 }] };
+  const restore = raw => require('../main/agent-runtime/switchable-conversation').create({ raw, options: {},
+    restored: { id: 'original', originAdapter: 'qwen', segments: [{ adapterId: 'qwen' }], prefix,
+      historyRecovery: { mode: 'device-history' } } });
+  const handle = restore(mirror.handle);
+  assert.equal(handle.hasPresentedInputAttachment(token(398)), true, 'the latest native messages do not require a history-page read');
+  assert.equal(handle.hasPresentedInputAttachment(token(2)), false);
+  const tail = handle.uiSnapshot({ messageLimit: 80 });
+  assert.equal(tail.history.totalMessages, 403);
+  assert.equal(tail.history.messageEnd, 403);
+  assert.equal(tail.history.messageIndices.at(-1), 402);
+  assert.ok(!tail.history.messageIndices.includes(384));
+  const capped = handle.uiSnapshot({ messageLimit: 320 });
+  assert.ok(capped.history.messageStart >= 163, 'An unavailable gap between the frozen prefix and the Pi tail is never filled with unrelated rows');
+  const first = await handle.readHistoryPage({ messageEnd: 2, messageLimit: 80 });
+  assert.equal(calls.at(-1), 0);
+  assert.equal(first.history.totalMessages, 403);
+  assert.equal(first.history.totalTools, 2);
+  assert.deepEqual(first.turnMetrics, prefix.turnMetrics);
+  assert.deepEqual(first.messages, prefix.messages.slice(0, 2));
+  assert.deepEqual(first.history.messageIndices, [0, 1]);
+  assert.equal(first.history.nextIsUser, true);
+  assert.equal(first.tools[0].after, 1);
+  const crossing = await handle.readHistoryPage({ messageEnd: 13, messageLimit: 12 });
+  assert.equal(handle.hasPresentedInputAttachment(token(2)), true, 'visible old native documents survive the bounded RPC mirror');
+  assert.equal(handle.hasPresentedInputAttachment(token(22)), false, 'an unread page cannot grant a document');
+  assert.equal(calls.at(-1), 10, 'The native worker receives its segment-local end cursor');
+  assert.deepEqual(crossing.history.messageIndices, [1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12]);
+  assert.equal(crossing.messages[0].text, 'Earlier reply');
+  assert.equal(crossing.historyRecovery.prefixMessageCount, prefix.messages.length);
+  assert.equal(crossing.history.leadingUserMessageIndex, 0);
+  assert.equal(crossing.history.leadingUserSubmissionId, 'earlier');
+  const links = require('../components/panels/chat-output-links');
+  const files = [0, 2].map(i => ({ versionId: 'version-' + i, turnId: 'pi-history:' + i, userMessageIndex: i }));
+  assert.deepEqual(links.deliveryTurns(crossing, files).slice(0, 3), ['pi-history:0', 'pi-history:2', '']);
+  assert.equal(crossing.messages.at(-1).blocks[0].text, 'Active 9');
+  assert.equal(crossing.tools.find(tool => tool.id === 'prefix-tool').after, 0);
+  assert.equal(crossing.history.messageIndices[crossing.tools.find(tool => tool.id === 'active-tool').after], 8);
+  assert.ok(crossing.turnMetrics.some(turn => turn.fromMessage === 7 && turn.toMessage === 8));
+  const middle = await handle.readHistoryPage({ messageEnd: 123, messageLimit: 80 });
+  assert.equal(middle.messages[0].text, 'Active 40');
+  assert.equal(middle.history.messageStart, 43);
+  assert.equal(middle.history.totalMessages, 403);
+  assert.deepEqual(handle.uiSnapshot({ messageLimit: 80 }).history, tail.history);
+  assert.deepEqual(handle.runtimeAdapters, ['qwen', 'pi']);
+  // The in-process Pi handle serves the same archive cursor synchronously.
+  const inProcess = restore(native);
+  assert.deepEqual(await inProcess.readHistoryPage({ messageEnd: 2, messageLimit: 80 }), first);
+  const direct = await inProcess.readHistoryPage({ messageEnd: 13, messageLimit: 12 });
+  assert.deepEqual(direct.messages, crossing.messages);
+  assert.deepEqual(direct.history, crossing.history);
+  assert.deepEqual(direct.turnMetrics, crossing.turnMetrics);
+});
+
 test('completed goal conversations can switch while active goals remain protected', () => {
   assert.equal(goalSwitchBlocked({ execution: { configured: false } }), false);
   assert.equal(goalSwitchBlocked({ execution: { configured: true, active: true } }), true);
@@ -18,28 +112,44 @@ test('completed goal conversations can switch while active goals remain protecte
   assert.equal(goalSwitchBlocked({ execution: { configured: true, harness: { state: 'completed' } } }), false);
 });
 
-function fixture(t, { nativeHistory = false, nativeOutputs = false } = {}) {
+function fixture(t, { nativeHistory = false, nativeOutputs = false, persistPiTurns = false, modelConfig, vendorOnly, probeAccess, piAccess } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-agent-switch-')), app = { getPath: () => root };
   const archives = new Map(), runs = new Map(), openings = [], requests = [];
   let serial = 0, unavailable = '', busy = false, gate = null, strictMissing = false;
-  let absence = { has: false, inflight: false, persisted: false, admissionDurable: true, bootId: 'test-boot' };
+  let absence = { has: false, inflight: false, persisted: false, admissionDurable: true, localWorkPending: false, bootId: 'test-boot' };
   const engine = {
     ...Object.fromEntries(['setArchived', 'isArchived', 'archiveState', 'archiveRoot'].map(k => [k, sessionArchive[k]])),
     probe: async () => ({ ok: true }),
     async open(options) {
       openings.push(options);
-      const id = archives.get(options.resumePath)?.raw.sessionId || 'pi-' + (++serial), file = options.resumePath || path.join(root, id + '.jsonl');
+      if (modelConfig) {
+        const result = await modelConfig.fetchModel(options.identity, options.modelName, undefined,
+          undefined, false, 'pi', { app, allowLocal: true });
+        if (!result.ok) return result;
+      }
+      let manager;
+      if (persistPiTurns) {
+        const { SessionManager, getDefaultSessionDir } = await import('../node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js');
+        manager = options.resumePath ? SessionManager.open(options.resumePath)
+          : SessionManager.create(root, getDefaultSessionDir(root, path.join(root, 'pi-agent')));
+      }
+      const id = manager?.getSessionId() || archives.get(options.resumePath)?.raw.sessionId || 'pi-' + (++serial);
+      const file = manager?.getSessionFile() || options.resumePath || path.join(root, id + '.jsonl');
       const messages = archives.get(file)?.messages || [];
       const listeners = new Set(); let model = options.modelName || 'model-a';
       const raw = { ref: options.ref, adapterId: 'pi', displayName: 'Pi', sessionId: id, cwd: root, ui: {},
         resumeLocation: () => file, status: () => 'idle', inFlight: () => busy,
         snapshot: () => ({ adapterId: 'pi', status: 'idle', activePlugins: options.activePluginIds || ['meeting'],
-          modelSelection: { name: model, model: { id: model } }, accessPolicy: options.accessPolicy,
+          modelSelection: { name: model, model: { id: model } }, accessPolicy: piAccess ? piAccess(options) : options.accessPolicy,
           messages: messages.slice(), tools: [] }),
         historyRow: () => ({ id, adapterId: 'pi', path: file, cwd: root, title: 'Switch test', count: messages.length }),
         on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
         submit(text) { messages.push({ role: 'user', text }, { role: 'assistant', blocks: [{ kind: 'text', text: 'Pi reply' }], done: true });
-          fs.writeFileSync(file, 'archive'); listeners.forEach(fn => fn({ kind: 'settled' }, raw.snapshot()));
+          if (manager) {
+            manager.appendMessage({ role: 'user', content: text, timestamp: Date.now() });
+            manager.appendMessage({ role: 'assistant', content: [{ type: 'text', text: 'Pi reply' }], stopReason: 'stop', timestamp: Date.now() });
+          } else fs.writeFileSync(file, 'archive');
+          listeners.forEach(fn => fn({ kind: 'settled' }, raw.snapshot()));
           return { accepted: true, completion: Promise.resolve({ ok: true }) }; },
         selectModel(name) { model = name; return { ok: true, selection: raw.snapshot().modelSelection }; },
         close() { listeners.clear(); },
@@ -65,7 +175,8 @@ function fixture(t, { nativeHistory = false, nativeOutputs = false } = {}) {
     history: async () => ({ ok: true, chats: [...archives.values()].map(x => x.raw.historyRow()).filter(Boolean) }),
     historyEntry: async (_app, id) => {
       const found = [...archives.values()].find(x => x.raw.sessionId === id);
-      return found ? { ok: true, entry: found.raw.historyRow() } : { ok: false, notFound: true };
+      const row = found?.raw.historyRow();
+      return row && (!persistPiTurns || fs.existsSync(row.path)) ? { ok: true, entry: row } : { ok: false, notFound: true };
     },
     archiveHistory: async (_app, id) => { sessionArchive.setArchived(app, id, true); return { ok: true }; },
     restoreHistory: async (_app, id) => { sessionArchive.setArchived(app, id, false); return { ok: true }; },
@@ -76,9 +187,13 @@ function fixture(t, { nativeHistory = false, nativeOutputs = false } = {}) {
   };
   const runtime = { async rpc(op, input) {
     requests.push({ op, input });
+    if (op === 'runtime.models') return { ok: true, data: { ok: true, catalogAvailable: true,
+      ...(vendorOnly === input.key ? { vendorModels: true, nativeDefaultAvailable: true } : {}),
+      models: [{ id: 'native-model' }] } };
     if (op === 'runtime.detect') { if (gate) await gate;
-      return { ok: true, data: { installed: input.key !== unavailable, state: input.key === unavailable ? 'missing' : 'ready',
-        accessControl: { ...catalog.runtime(input.key).accessControl, canChangeDuringSession: true } } }; }
+      return { ok: true, data: { installed: input.key !== unavailable, state: input.key === unavailable ? 'missing' : vendorOnly === input.key ? 'nollm' : 'ready',
+        ...(vendorOnly === input.key ? { vendorModels: true } : {}),
+        accessControl: probeAccess ? probeAccess(input) : require('./fixture/runner-access.cjs').runnerAccess(input.key) } }; }
     if (op === 'job.dispatch') {
       const ref = _uuidV5('9af442c8-cd1d-4b91-a668-22da2b2635bf', input.dispatchId || 'chat:' + input.task.id + ':' + input.cli);
       runs.set(ref, { ref, cli: input.cli, taskId: input.task.id, workDir: input.ctx.workDir, state: 'done', title: input.task.title,
@@ -88,9 +203,10 @@ function fixture(t, { nativeHistory = false, nativeOutputs = false } = {}) {
     }
     if (op === 'job.comment') { const run = runs.get(input.ref); run.items.push({ seq: run.items.length+1, kind: 'say', text: 'Followup' }); return { ok: true, data: { ok: true } }; }
     if (op === 'job.session') { const run = runs.get(input.ref);
-      if (!run && strictMissing) return { ok: true, data: { ok: false, error: 'Native session does not exist' } };
+      if (!run && strictMissing) return { ok: true, data: { ok: false, ref: input.ref, items: [],
+        ...(input.historyRead ? { code: 'NATIVE_HISTORY_MISSING' } : {}), error: 'Native session does not exist' } };
       return { ok: true, data: { status: 'done', round: 1, items: (run?.items || []).filter(x => x.seq > (input.since || 0)) } }; }
-    if (op === 'job.has') { if (absence instanceof Error) throw absence; return { ok: true, data: { ...absence } }; }
+    if (op === 'job.has') { if (absence instanceof Error) throw absence; return { ok: true, data: { ...absence, admissionKey: input.admissionKey || '' } }; }
     if (op === 'runtime.sessions') return { ok: true, data: { runs: [...runs.values()] } };
     if (op === 'runtime.session.forget') { runs.delete(input.ref); return { ok: true, data: { ok: true } }; }
     if (op === 'job.stop') return { ok: true, data: { ok: true } };
@@ -98,7 +214,7 @@ function fixture(t, { nativeHistory = false, nativeOutputs = false } = {}) {
   } };
   function bridge() { return createPiSessionBridge({ app, sessionModule: engine, runnerAdapters: catalog.runnerRuntimes().map(spec => createRunnerRuntimeAdapter({
     app, runtimeSpec: spec, runnerRuntime: runtime,
-    modelConfig: { fetchModel: async (_id, name) => name === 'denied' ? { ok: false, reason: 'unauthorized model' } :
+    modelConfig: modelConfig || { fetchModel: async (_id, name) => name === 'denied' ? { ok: false, reason: 'unauthorized model' } :
       { ok: true, model: { id: name || 'model-a', name: name || 'model-a', key: 'fixture-secret', baseUrl: 'http://fixture.invalid' } } },
   })) }); }
   let current = bridge();
@@ -153,6 +269,287 @@ test('switching an unused Qwen draft to Pi keeps its public ID out of local hist
     assert.equal(archived.count, 2);
   } finally { await history.close(); }
 });
+test('a saved Codex execution opens, accepts one new turn and reopens under the same sidebar id', async t => {
+  const f = fixture(t), actor = options(f).identity;
+  const store = require('../main/conversation/replica-store.cjs').create(path.join(f.root, 'replicas.sqlite'));
+  let current = actor;
+  const history = require('../main/conversation/shared-history.cjs').create({
+    app: f.app, session: f.bridge, store, identityOf: () => current });
+  f.bridge.setReplicaHistory(history);
+  const source = { hub: actor.hub, account: require('../main/device-auth-request').accountId(actor), id: 'task-execution:retired' };
+  const id = require('../main/conversation/history-cache-policy.cjs').capturedCopyId(source.hub, source.account, source.id);
+  const row = { id, title: 'Saved issue', adapterId: 'codex', cached: true, historyProtection: 'account',
+    source, creator: { hub: source.hub, account: source.account }, taskId: 'retired', taskBindings: [{ taskId: 'retired' }],
+    cwd: 'old-remote-workspace', locationMode: 'remote', state: 'completed', readOnly: true, canSend: false };
+  try {
+    const messages = [{ role: 'user', text: 'Earlier question' }, { role: 'assistant', text: 'Earlier reply' }];
+    const runRef = 'source-run';
+    await history.capture({ historyRow: () => ({ ...row, id: source.id, ref: runRef, cloud: true }),
+      snapshot: () => ({ messages }) }, actor);
+    const preview = await history.open(id, { historyPreview: true, allowContinuation: true });
+    assert.equal(preview.snapshot().execution.canContinueOnDevice, true);
+    assert.equal(f.requests.filter(x => x.op === 'job.dispatch').length, 0);
+    await preview.close();
+    const recovery = await history.prepareSavedContinuation(id);
+    assert.deepEqual(recovery.row, { id, title: row.title, adapterId: 'codex' });
+    assert.equal(recovery.savedCopyRunRef, runRef);
+    const opened = await f.bridge.open({ ...options(f), adapterId: 'codex', modelName: 'native-model', deviceHistoryRecovery: recovery });
+    assert.equal(opened.ok, true, opened.reason);
+    assert.equal(opened.session.sessionId, id);
+    assert.deepEqual(opened.session.snapshot().messages.map(m => m.text), ['Earlier question', 'Earlier reply']);
+    assert.equal(f.requests.filter(x => x.op === 'job.dispatch').length, 0);
+    await send(opened.session, 'One new question');
+    const dispatches = f.requests.filter(x => x.op === 'job.dispatch');
+    assert.equal(dispatches.length, 1);
+    assert.equal(dispatches[0].input.ctx.conversationUserText, 'One new question');
+    await history.capture(opened.session, actor);
+    await f.restart();
+    f.bridge.setReplicaHistory(history);
+    const native = await history.resolve(id);
+    assert.equal(native.continuedSavedCopy, true);
+    assert.equal(native.savedCopyRunRef, runRef);
+    assert.equal(native.cached, false);
+    assert.ok(!native.taskId);
+    assert.equal(native.cwd, f.root);
+    const again = await f.bridge.open({ ...options(f), runtimeConversationId: native.id });
+    assert.equal(again.ok, true, again.reason);
+    assert.equal(again.session.sessionId, id);
+    await waitIdle(again.session);
+    assert.ok(again.session.snapshot().messages.some(m => m.text === 'Earlier question'));
+    assert.ok(again.session.snapshot().messages.some(m => m.text === 'One new question'));
+    assert.equal(f.requests.filter(x => x.op === 'job.dispatch').length, 1);
+    await store.register([row]);
+    assert.equal((await history.resolve(id)).cached, false, 'remote refresh cannot restore a retired execution binding');
+    assert.equal(store.cache(id, [{ role: 'assistant', text: 'Stale remote update' }], { expectedRevision: native.replicaRevision }).ok, false);
+    current = identity('another');
+    assert.equal(await history.resolve(id), null);
+    assert.equal(await history.resolve(segments.read(f.app, id).active.sessionId), null);
+    current = { ...actor, hub: 'https://another-service.invalid' };
+    assert.equal(await history.resolve(id), null);
+    assert.equal(await history.resolve(segments.read(f.app, id).active.sessionId), null);
+  } finally { await history.close(); }
+});
+test('a cold Runner segment restores the picked provider only for its saved model', async t => {
+  const routes = [];
+  const f = fixture(t, { modelConfig: { async fetchModel(_identity, name, _timeout, _fetch, _force, adapter, config) {
+    routes.push({ name, adapter, provider: config.providerId });
+    return { ok: true, model: { id: name, key: 'fixture-secret', baseUrl: 'http://fixture.invalid' } };
+  } } });
+  const id = 'original-provider-conversation';
+  const opened = await f.bridge.open({ ...options(f), adapterId: 'qwen', modelName: 'shared-model', modelProviderId: 'first',
+    deviceHistoryRecovery: { row: { id, title: 'Saved', adapterId: 'qwen' }, prefix: { messages: [], tools: [] } } });
+  assert.equal(opened.ok, true, opened.reason);
+  assert.equal((await opened.session.selectModel('shared-model', 'picked')).ok, true);
+  await send(opened.session, 'Start the active segment');
+  await f.restart();
+  const active = segments.read(f.app, id).active;
+  assert.equal(active.modelProviderId, 'picked');
+  for (const [legacy, changed, expected] of [[false, false, 'picked'], [true, false, 'picked'], [true, true, '']]) {
+    if (legacy) {
+      const row = segments.read(f.app, id);
+      const { modelProviderId, ...old } = row.active;
+      await segments.save(f.app, { ...row, active: { ...old, modelName: changed ? 'different' : 'shared-model' } });
+    }
+    const again = await f.bridge.open({ ...options(f), ref: 'provider-reopen', runtimeConversationId: id, modelProviderId: 'stale-picker' });
+    assert.equal(again.ok, true, again.reason);
+    await waitIdle(again.session);
+    assert.equal(again.session.snapshot().modelSelection.providerId, expected);
+    assert.equal(routes.filter(row => row.adapter === 'qwen').at(-1).provider, expected);
+    await f.restart();
+  }
+});
+test('retiring a recovered segment waits for its actual user receipt before freezing the changed prompt', async t => {
+  const f = fixture(t);
+  const prefix = { messages: [{ role: 'user', text: 'earlier' }, { role: 'assistant', text: 'done' }], tools: [] };
+  const recovery = { mode: 'device-history', transcriptTail: { prefixLength: 2, digest: 'test-tail' } };
+  const row = { id: 'retained', adapterId: 'pi', title: 'retained' };
+  const opened = await f.bridge.open({ ...options(f), deviceHistoryRecovery: { row, prefix, historyRecovery: recovery } });
+  assert.equal(opened.ok, true, opened.reason);
+  const handle = opened.session;
+  let confirmed = prefix;
+  const checks = [];
+  f.bridge.setReplicaHistory({ prepareContinuation(id, opts) { checks.push({ id, opts }); return { prefix: confirmed }; } });
+  assert.equal((await handle.selectAgent('qwen')).ok, true);
+  assert.equal(checks.length, 0);
+  assert.deepEqual(segments.read(f.app, row.id).historyRecovery.transcriptTail, recovery.transcriptTail);
+  await send(handle, 'revised user message');
+  assert.equal((await handle.selectAgent('pi')).ok, false);
+  assert.equal(segments.read(f.app, row.id).active.adapterId, 'qwen');
+  confirmed = handle.snapshot();
+  assert.equal((await handle.selectAgent('pi')).ok, true);
+  assert.deepEqual(checks, [1, 2].map(() => ({ id: row.id, opts: { refresh: true } })));
+  assert.equal(segments.read(f.app, row.id).historyRecovery.transcriptTail, undefined);
+});
+
+for (const outcome of ['ended', 'interrupted before restart']) test(
+  'Pi turn ' + outcome + ' with an unknown publication accepts only new messages in the original chat', async t => {
+  const f = fixture(t, { persistPiTurns: true }), actor = identity('alice'), id = 'original-pi';
+  const file = path.join(f.root, 'pi-agent', 'sessions', 'fixture', id + '.jsonl');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const row = { id, adapterId: 'pi', cwd: f.root, path: file, title: 'Publication', count: 3,
+    workOwner: require('../main/platform-connections/runtime.cjs').scope(actor), creator: { account: 'alice', hub: actor.hub } };
+  const entries = [{ type: 'session', version: 3, id, cwd: row.cwd },
+    { type: 'model_change', id: 'model', parentId: null, provider: 'fixture', modelId: 'model-a' },
+    { type: 'thinking_level_change', id: 'level', parentId: 'model', thinkingLevel: 'low' },
+    { type: 'custom', id: 'selected', parentId: 'level', customType: 'soduwork.model.selection', data: { name: 'model-a' } },
+    { type: 'message', id: 'system', parentId: 'selected', message: { role: 'system', content: '', sections: [],
+      timestamp: 1700000000000, toolsAdded: [{ name: 'bash' }] } },
+    { type: 'message', id: 'request', parentId: 'system', message: { role: 'user', content: 'Publish the agent' } },
+    { type: 'message', id: 'checked', parentId: 'request', message: { role: 'assistant', stopReason: 'toolUse',
+      content: [{ type: 'toolCall', id: 'check', name: 'read', arguments: { path: 'index.txt' } }] } },
+    { type: 'message', id: 'result', parentId: 'checked', message: { role: 'toolResult', toolCallId: 'check',
+      toolName: 'read', content: [{ type: 'text', text: 'Ready' }] } },
+    { type: 'custom', id: 'policy', parentId: 'result', customType: 'soduwork.access.policy', data: { mode: 'standard' } },
+    { type: 'message', id: 'operation', parentId: 'policy', message: { role: 'assistant', stopReason: 'toolUse',
+      content: [{ type: 'thinking', thinking: 'fixture' }, { type: 'text', text: 'Publishing the fixture' },
+        { type: 'toolCall', id: 'lost-call', name: 'bash', arguments: { command: 'publish-fixture-agent' } }] } }];
+  fs.writeFileSync(file, entries.map(entry => JSON.stringify(entry)).join('\n') + '\n');
+  f.archives.set(file, { raw: { sessionId: id, historyRow: () => row }, messages: [] });
+  const openHistory = () => require('../main/conversation/shared-history.cjs').create({ app: f.app, session: f.bridge,
+    store: require('../main/conversation/replica-store.cjs').create(path.join(f.root, 'history.sqlite')), identityOf: () => actor });
+  let history = openHistory();
+  const preview = async () => {
+    const view = await history.open(id, { historyPreview: true, allowContinuation: true });
+    try { return view.snapshot(); } finally { await view.close(); }
+  };
+  try {
+    await history.projectRows([row]);
+    f.app.hasSingleInstanceLock = () => true;
+    assert.equal((await preview()).execution.canContinueOnDevice, false);
+    await assert.rejects(history.prepareContinuation(id, { refresh: true, allowRetiredTools: true }),
+      { code: 'HISTORY_UNRESOLVED_TOOLS' });
+    if (outcome === 'ended') {
+      fs.appendFileSync(file, JSON.stringify({ type: 'message', id: 'ended', parentId: 'operation', message: {
+        role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Please check whether the agent is listed.' }] } }) + '\n');
+    } else {
+      await history.close();
+      await f.restart();
+      history = openHistory();
+      const startup = Date.now() + 1000;
+      t.mock.getter(require('node:perf_hooks').performance, 'timeOrigin', () => startup);
+    }
+    const originalJournal = fs.readFileSync(file, 'utf8'), view = await preview();
+    assert.equal(view.execution.canContinueOnDevice, true);
+    assert.equal(view.historyRecovery.reasonCode, 'HISTORY_RETIRED_TOOL_RECEIPT');
+    await assert.rejects(history.exportPortable(id), { code: 'HISTORY_UNRESOLVED_TOOLS' });
+    await assert.rejects(history.prepareContinuation(id, { refresh: true }), { code: 'HISTORY_UNRESOLVED_TOOLS' });
+    const recovery = await history.prepareContinuation(id, { refresh: true, allowRetiredTools: true });
+    const opened = await f.bridge.open({ ...options(f), deviceHistoryRecovery: recovery });
+    assert.ok(opened.ok, opened.reason);
+    const handle = opened.session, active = handle.nativeSessionId, sources = recovery.historyRecovery.retiredPiSources;
+    assert.equal(handle.sessionId, id);
+    assert.notEqual(active, id);
+    assert.deepEqual(segments.read(f.app, id).segments.map(segment => segment.sessionId), [id]);
+    const newArchive = f.archives.get(handle.resumeLocation());
+    assert.deepEqual(newArchive.messages, []);
+    assert.equal(handle.snapshot().tools.find(tool => tool.callId === 'lost-call').state, 'unknown');
+    assert.ok(!f.openings[0].contextPrompts.join('\n').includes('publish-fixture-agent'));
+    f.busy = true;
+    await assert.rejects(history.verifyRetiredToolSend(id, active, sources), { code: 'HISTORY_UNRESOLVED_TOOLS' });
+    f.busy = false;
+    await history.verifyRetiredToolSend(id, active, sources);
+    await send(handle, 'Check whether the agent is listed');
+    assert.deepEqual(newArchive.messages.filter(message => message.role === 'user').map(message => message.text),
+      ['Check whether the agent is listed']);
+    assert.equal(fs.readFileSync(file, 'utf8'), originalJournal);
+    await history.close();
+    await f.restart();
+    history = openHistory();
+    assert.equal((await preview()).execution.canContinueOnDevice, true);
+    const resumed = await f.bridge.open({ ...options(f), runtimeConversationId: id });
+    assert.ok(resumed.ok, resumed.reason);
+    assert.equal(resumed.session.sessionId, id);
+    assert.equal(resumed.session.nativeSessionId, active);
+    await send(resumed.session, 'Summarize the result');
+    assert.deepEqual(newArchive.messages.filter(message => message.role === 'user').map(message => message.text),
+      ['Check whether the agent is listed', 'Summarize the result']);
+    fs.appendFileSync(file, JSON.stringify({ type: 'message', id: 'new-command', parentId: outcome === 'ended' ? 'ended' : 'operation',
+      message: { role: 'user', content: 'Another request on the original executor' } }) + '\n');
+    await assert.rejects(history.verifyRetiredToolSend(id, active, sources), { code: 'HISTORY_UNRESOLVED_TOOLS' });
+  } finally { await history.close(); }
+});
+
+test('retiring a Runner in a recovered chat carries its checked cursor through a switch and restart', async t => {
+  const f = fixture(t), prior = [{ id: 'old', adapterId: 'opencode', revision: '4' }];
+  const opened = await f.bridge.open({ ...options(f), deviceHistoryRecovery: {
+    row: { id: 'restored-runner', adapterId: 'pi' }, prefix: { messages: [], tools: [] },
+    historyRecovery: { mode: 'device-history', retiredRunnerSources: prior },
+  } });
+  assert.ok(opened.ok, opened.reason);
+  const handle = opened.session;
+  assert.ok((await handle.selectAgent('qwen')).ok);
+  await send(handle, 'A new turn');
+  const id = handle.nativeSessionId;
+  let verified = false;
+  const check = { id, adapterId: 'qwen', revision: '7' };
+  f.bridge.setReplicaHistory({ checkpointRetiringRunner(publicId, nativeId) {
+    assert.equal(publicId, handle.sessionId); assert.equal(nativeId, id);
+    if (!verified) throw Error('native history unavailable');
+    return [...prior, check];
+  } });
+  const refused = await handle.selectAgent('pi');
+  assert.equal(refused.ok, false); assert.equal(handle.nativeSessionId, id);
+  assert.deepEqual(segments.read(f.app, handle.sessionId).historyRecovery.retiredRunnerSources, prior);
+  verified = true;
+  assert.ok((await handle.selectAgent('pi')).ok);
+  await f.restart();
+  assert.deepEqual(segments.read(f.app, handle.sessionId).historyRecovery.retiredRunnerSources, [...prior, check]);
+});
+
+test('a switch can seal a second yielded Codex command while other executions and admissions stay fenced', async t => {
+  const f = fixture(t), id = 'initial-codex', binding = 'a'.repeat(64);
+  const previous = { id, adapterId: 'codex', revision: '4', backgroundCommands: { callIds: ['first'], binding } };
+  const opened = await f.bridge.open({ ...options(f), deviceHistoryRecovery: {
+    row: { id, adapterId: 'codex' }, prefix: { messages: [], tools: [] },
+    historyRecovery: { mode: 'device-history', retiredRunnerSources: [previous] },
+  } });
+  assert.ok(opened.ok, opened.reason);
+  const handle = opened.session, retiredPi = handle.nativeSessionId;
+  assert.ok((await handle.selectAgent('codex-harness')).ok);
+  await send(handle, 'Generate the next page');
+  const current = { id: handle.nativeSessionId, adapterId: 'codex-harness', revision: '4',
+    backgroundCommands: { callIds: ['second'] } };
+  let otherBusy = true, pending = '', checkpointIdle, promoted;
+  handle.bindSwitchedBackgroundProof = recovery => { promoted = recovery.retiredRunnerSources; };
+  f.bridge.attachView({ ref: 'other-view', sessionId: retiredPi, snapshot: () => ({ status: otherBusy ? 'streaming' : 'idle' }), close() {} });
+  const runtime = { async rpc(op, request) {
+    const source = request.ref === id ? previous : current;
+    assert.equal(request.ref, source.id);
+    if (op === 'job.session') return { ok: true, data: { ok: true, ref: source.id, cli: source.adapterId, status: 'done',
+      seq: 4, items: [], ended: 10, workDir: f.root, deviceTransfer: { schemaVersion: 1, quiescent: true } } };
+    if (op === 'job.has') return { ok: true, data: { inflight: false, localWorkPending: false,
+      localAdmissionsPending: pending === source.id, admissionDurable: true, bootId: 'runner' } };
+    assert.equal(op, 'runtime.history.codexBackgroundCommands');
+    assert.deepEqual(request.callIds, source.backgroundCommands.callIds);
+    return { ok: true, data: { ref: source.id, revision: 4, callIds: request.callIds, binding } };
+  } };
+  f.bridge.setReplicaHistory({ async checkpointRetiringRunner(publicId, nativeId, executionsIdle) {
+    assert.equal(publicId, id);
+    assert.equal(nativeId, current.id);
+    assert.equal(f.bridge.historyExecutionsIdle([publicId]), false, 'external callers still see the active switch');
+    checkpointIdle = executionsIdle;
+    const record = segments.read(f.app, id);
+    const result = await require('../main/conversation/retired-tool-continuation.cjs').idle(
+      f.app, runtime, executionsIdle, record, [previous, current], () => {});
+    if (!result) throw Error('A background execution is still busy');
+    return result;
+  } });
+  assert.equal((await handle.selectAgent('pi')).ok, false, 'a busy handle on an earlier segment still owns its execution');
+  otherBusy = false;
+  for (const blocked of [id, current.id]) {
+    pending = blocked;
+    assert.equal((await handle.selectAgent('pi')).ok, false, 'pending admission for ' + blocked);
+    assert.equal(handle.nativeSessionId, current.id);
+  }
+  assert.equal(promoted, undefined, 'a refused switch cannot promote a send guard');
+  pending = '';
+  const changed = await handle.selectAgent('pi');
+  assert.ok(changed.ok, changed.reason);
+  assert.equal(checkpointIdle([id]), false, 'the previous switch cannot authorize a different active segment');
+  const expected = [previous, { ...current, backgroundCommands: { ...current.backgroundCommands, binding } }];
+  assert.deepEqual(segments.read(f.app, id).historyRecovery.retiredRunnerSources, expected);
+  assert.deepEqual(promoted, expected);
+});
 
 test('successful execution stays completed after switching away from and back to a retained failed Pi conversation', async t => {
   const f = fixture(t, { nativeHistory: true }), actor = identity('owner');
@@ -193,7 +590,10 @@ test('history and live presence retain used runtimes across switches and exclude
   assert.deepEqual(handle.historyRow().usedHarnesses, []);
   await send(handle, 'Use Pi');
   assert.deepEqual(handle.historyRow().usedHarnesses, ['pi']);
+  assert.equal(handle.nativeSessionId, id);
   assert.equal((await handle.selectAgent('qwen')).ok, true);
+  assert.equal(handle.sessionId, id); assert.notEqual(handle.nativeSessionId, id);
+  assert.equal(handle.nativeSessionId, segments.read(f.app, id).active.sessionId);
   assert.deepEqual(handle.historyRow().usedHarnesses, ['pi'], 'selecting an idle runtime is not usage');
   await send(handle, 'Use Qwen');
   assert.deepEqual(handle.historyRow().usedHarnesses, ['pi', 'qwen']);
@@ -302,6 +702,64 @@ for (const selection of [undefined, { modelName: '' }, { modelName: 'limited' }]
   });
 }
 
+test('leaving Codex for a managed runtime selects a compatible device model and preserves the conversation', async t => {
+  const first = 'local:model-' + 'a'.repeat(32), streaming = 'local:model-' + 'b'.repeat(32);
+  const deviceModels = require('../main/local-model-store.cjs');
+  t.mock.method(deviceModels, 'get', () => ({ usable: [
+    { name: first, capabilityProfile: { streaming: { state: 'unsupported' } } }, { name: streaming },
+  ] }));
+  t.mock.method(deviceModels, 'resolve', name => [first, streaming].includes(name) ? {
+    modelRef: name, name: 'fixture-wire-model', baseUrl: 'https://fixture.invalid/v1', authMode: 'none',
+  } : null);
+  const hub = t.mock.method(global, 'fetch', async () => Response.json({ ok: false, reason: 'Hub has no models' }));
+  const f = fixture(t, { modelConfig: require('../main/pi-session/model-config') });
+  const handle = (await f.bridge.open({ ...options(f), adapterId: 'codex', modelName: 'native-model' })).session;
+  await send(handle, 'Keep this earlier turn');
+  const id = handle.sessionId;
+  for (const [target, expected] of [['pi', streaming], ['qwen', streaming], ['codex', 'native-model'], ['opencode', first]]) {
+    const switched = await handle.selectAgent(target, target === 'codex' ? { modelName: expected } : undefined);
+    assert.equal(switched.ok, true, switched.reason);
+    assert.equal(handle.snapshot().modelSelection.name, expected);
+    assert.equal(segments.read(f.app, id).active.modelName, expected);
+    assert.ok(handle.snapshot().messages.some(message => message.text === 'Keep this earlier turn'));
+  }
+  assert.equal(hub.mock.callCount(), 0);
+});
+
+test('the live conversation can switch to its CLI account when the target has no enterprise model', async t => {
+  t.mock.method(require('../main/local-model-store.cjs'), 'get', () => ({ usable: [] }));
+  let enterpriseReads = 0;
+  const f = fixture(t, { vendorOnly: 'copilot', modelConfig: { async fetchModel(_identity, _name, _type, _opts, _b, agent) {
+    if (agent === 'pi') return { ok: true };
+    enterpriseReads++; return { ok: false };
+  } } });
+  const handle = (await f.bridge.open(options(f))).session;
+  const result = await handle.selectAgent('copilot');
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(handle.snapshot().modelSelection.name, 'vendor::copilot::');
+  assert.equal(enterpriseReads, 0);
+});
+
+test('implicit device selection respects the target preference and an explicit switch selection', async t => {
+  const defaults = require('../main/local-agent-model-store.cjs');
+  t.mock.method(defaults, 'configured', () => true);
+  t.mock.method(defaults, 'fromIdentity', () => ({ configured: true, unavailable: true, modelName: 'local:removed' }));
+  const catalogRead = t.mock.method(require('../main/local-model-store.cjs'), 'get', () => ({ usable: [{ name: 'local:other' }] }));
+  const f = fixture(t, { modelConfig: require('../main/pi-session/model-config') });
+  const handle = (await f.bridge.open({ ...options(f), adapterId: 'codex', modelName: 'native-model' })).session;
+  for (const selection of [undefined, { modelName: '' }]) {
+    assert.equal((await handle.selectAgent('pi', selection)).ok, false);
+    assert.equal(f.openings.at(-1).modelName, '');
+    assert.equal(handle.snapshot().adapterId, 'codex');
+  }
+  const replacement = 'local:model-' + 'c'.repeat(32);
+  t.mock.method(require('../main/local-model-store.cjs'), 'resolve', name =>
+    name === replacement ? { modelRef: replacement, name: 'fixture', baseUrl: 'https://fixture.invalid/v1' } : null);
+  assert.equal((await handle.selectAgent('pi', { modelName: replacement })).ok, true);
+  assert.equal(handle.snapshot().modelSelection.name, replacement);
+  assert.equal(catalogRead.mock.callCount(), 0);
+});
+
 test('switching to Codex with an empty native directory retains an unknown default without invented levels', async t => {
   t.mock.method(require('../main/agent-runtime/native-model-catalog'), 'list', () => ({ ok: true, models: [] }));
   const f = fixture(t), handle = (await f.bridge.open(options(f))).session;
@@ -332,6 +790,54 @@ test('retired runtime switches preserve the active runtime and transcript withou
 const options = f => ({ app: f.app, ref: 'chat-switch', cwd: f.root, identity: identity('alice'), adapterId: 'pi', modelName: 'model-a',
   resolvePlugins: async ids => ({ items: ids.map(pluginId => ({ pluginId, name: 'Meeting', context: 'Fixture plugin context' })) }) });
 async function send(handle, text) { const sent = handle.submit(text, [], {}); assert.equal(sent.accepted, true); const done = await sent.completion; assert.equal(done.ok, true, JSON.stringify(done)); }
+
+test('a pending Pi archive read cannot publish after the logical conversation switches to another native Agent', async t => {
+  const f = fixture(t), opened = await f.bridge.open(options(f)), handle = opened.session;
+  await send(handle, 'Prefix before the switch');
+  assert.equal((await handle.selectAgent('qwen')).ok, true);
+  assert.equal((await handle.selectAgent('pi')).ok, true);
+  const pi = [...f.archives.values()].at(-1).raw, previous = pi.snapshot;
+  pi.snapshot = () => ({ ...previous(), archiveWindow: { totalMessages: 500, totalTools: 0, messageIndices: [], turnMetrics: [] } });
+  const wait = Promise.withResolvers();
+  pi.readHistoryPage = () => wait.promise;
+  const reading = handle.readHistoryPage({ messageEnd: 120, messageLimit: 80 });
+  const unavailable = await handle.selectAgent('qwen');
+  assert.equal(unavailable.ok, false);
+  assert.equal(handle.adapterId, 'pi');
+  const bounded = pi.snapshot;
+  const history = Array.from({ length: 500 }, (_, i) => ({ role: 'user', text: 'Archived ' + i }));
+  pi.snapshot = options => options?.completeHistory ? { ...previous(), messages: history } : bounded();
+  assert.equal((await handle.selectAgent('qwen')).ok, true);
+  assert.ok(segments.read(f.app, handle.sessionId).prefix.messages.some(message => message.text === 'Archived 0'));
+  wait.resolve({});
+  await assert.rejects(reading, /执行底座已变化/);
+});
+
+test('returning to each started chat restores its own runtime and next-turn model', async t => {
+  const f = fixture(t);
+  const chats = [];
+  for (const [adapterId, modelName] of [['qwen', 'model-a'], ['opencode', 'model-b']]) {
+    const opened = await f.bridge.open({ ...options(f), ref: 'chat-' + adapterId });
+    assert.equal(opened.ok, true, opened.reason);
+    const handle = opened.session;
+    await send(handle, 'Begin conversation');
+    const switched = await handle.selectAgent(adapterId, { modelName: '' });
+    assert.equal(switched.ok, true, switched.reason);
+    assert.equal(segments.read(f.app, handle.sessionId).active.modelName, 'model-a');
+    await send(handle, 'Use selected runtime');
+    if (modelName !== 'model-a') assert.equal((await handle.selectModel(modelName)).ok, true);
+    chats.push({ id: handle.sessionId, adapterId, modelName });
+    await handle.close();
+  }
+  await f.restart();
+  for (const chat of [chats[0], chats[1], chats[0]]) {
+    const restored = await f.bridge.open({ ...options(f), runtimeConversationId: chat.id });
+    assert.equal(restored.ok, true, restored.reason);
+    assert.equal(restored.session.adapterId, chat.adapterId);
+    assert.equal(restored.session.snapshot().modelSelection.name, chat.modelName);
+    await restored.session.close();
+  }
+});
 
 test('switching Runner preserves an indexed image without expanding the new delivery', async t => {
   const f = fixture(t), runtime = require('../main/conversation/artifact-runtime');
@@ -456,6 +962,11 @@ for (const spec of catalog.runnerRuntimes()) test(spec.id + ': controlled receip
   const f = fixture(t); f.strictMissing = true;
   const handle = (await f.bridge.open(options(f))).session;
   await send(handle, 'Requirement draft');
+  if (spec.id === 'freehand') {
+    assert.equal((await handle.selectAgent(spec.id)).ok, false, 'no implicit upgrade to full access');
+    assert.equal(f.requests.some(row => row.op === 'job.dispatch'), false);
+    return;
+  }
   assert.equal((await handle.selectAgent(spec.id)).ok, true);
   const id = handle.sessionId;
   assert.equal(handle.bindTask('requirement', 'Existing requirement').ok, true);
@@ -502,6 +1013,37 @@ for (const spec of catalog.runnerRuntimes()) test(spec.id + ': controlled receip
   const refused = again.session.submit(review.displayText, [], { beforeTurn: review.beforeTurn, promptText: review.text });
   assert.equal((await refused.completion).ok, false);
   assert.equal(f.requests.filter(row => row.op === 'job.comment').length, 1, 'revocation cannot start another review');
+});
+
+test('a journal-only Codex host opens and sends the next ordinary message under its original identity', async t => {
+  const f = fixture(t); f.strictMissing = true;
+  const nativeDispatchId = 'chat:chat-requirement:codex';
+  const id = require('../main/agent-runtime/runner-adapter').runnerRefForDispatch(nativeDispatchId);
+  const journal = await require('../main/conversation/task-output-journal').create(f.app, id);
+  journal.append(0, { kind: 'message', role: 'user', text: 'Original request', taskId: 'requirement' });
+  journal.append(0, { kind: 'message', role: 'assistant', text: 'Prior delivery', taskId: 'requirement' });
+  journal.close();
+  const native = { ...options(f), adapterId: 'codex', modelName: 'native-model', resumePath: id,
+    nativeDispatchId, nativeSessionStarted: false, ref: 'chat-followup' };
+  const opened = await f.bridge.open(native);
+  assert.equal(opened.ok, true, opened.reason);
+  assert.equal(opened.session.sessionId, id);
+  assert.match(JSON.stringify(opened.session.snapshot().messages), /Prior delivery/);
+  assert.equal(f.requests.filter(req => req.op === 'job.dispatch').length, 0);
+  await send(opened.session, 'Explain the last result');
+  const dispatched = f.requests.filter(req => req.op === 'job.dispatch');
+  assert.equal(dispatched.length, 1);
+  assert.equal(dispatched[0].input.ctx.conversationUserText, 'Explain the last result');
+  assert.match(dispatched[0].input.task.note, /Prior delivery/);
+  assert.equal(dispatched[0].input.dispatchId, nativeDispatchId);
+  await f.restart();
+  const again = await f.bridge.open({ ...native, nativeSessionStarted: true });
+  assert.equal(again.ok, true, again.reason);
+  await waitIdle(again.session);
+  assert.match(JSON.stringify(again.session.snapshot().messages), /Prior delivery/);
+  await send(again.session, 'Follow up again');
+  assert.equal(f.requests.filter(req => req.op === 'job.dispatch').length, 1);
+  assert.equal(f.requests.filter(req => req.op === 'job.comment').length, 1);
 });
 
 test('legacy message-count admission is repaired only with durable Runner absence proof', async t => {
@@ -572,6 +1114,9 @@ test('legacy native repair remains retryable when the public manifest cannot be 
 for (const [name, evidence] of [
   ['offline', Error('Runner request timed out')],
   ['old Runner', { has: false }],
+  ['a ledger without a work-lane check', { has: false, inflight: false, persisted: false, admissionDurable: true, bootId: 'boot' }],
+  ['a registered request still awaiting admission', { has: false, inflight: false, persisted: false, admissionDurable: true,
+    localWorkPending: true, bootId: 'boot' }],
   ['active admission', { has: true, inflight: true, persisted: true, admissionDurable: true, bootId: 'boot' }],
   ['retained admission', { has: true, inflight: false, persisted: true, admissionDurable: true, bootId: 'boot' }],
 ]) test('missing legacy native archive stays fenced with ' + name, async t => {
@@ -1059,8 +1604,129 @@ test('Runner 历史会话的失效模型回退到当前默认并同步清理选�
     runner: { openOptions: { app: { getPath: () => root }, cwd: root, resumePath: 'runner-stale', modelName: 'retired-model' } },
   } });
   assert.deepEqual(names, ['retired-model', '']);
-  assert.equal(session.snapshot().modelSelection.name, '');
+  assert.equal(session.snapshot().modelSelection.name, 'current-default');
   await session.dispose();
+});
+
+for (const [legacy, mode] of [['full', 'standard'], ['readonly', 'readonly']]) {
+  for (const target of ['pi', 'qwen']) test('legacy ' + legacy + ' switches to ' + target + ' with ' + mode + ' and persists it', async t => {
+    const adapterId = legacy === 'readonly' ? 'opencode' : 'codebuddy';
+    const f = fixture(t), start = await f.bridge.open({ ...options(f), adapterId, mode: legacy, readOnly: legacy === 'readonly' });
+    assert.equal(start.ok, true, start.reason);
+    const h = start.session, id = h.sessionId;
+    assert.equal(h.snapshot().accessPolicy, null);
+    const switched = await h.selectAgent(target);
+    assert.equal(switched.ok, true, switched.reason);
+    const policy = require('../main/access-control/policy').create(mode, f.root);
+    assert.deepEqual(h.snapshot().accessPolicy, policy);
+    const row = segments.read(f.app, id);
+    assert.deepEqual(row.accessPolicy, policy);
+    assert.equal(row.readOnly, mode === 'readonly');
+    await send(h, 'Continue after migration');
+    if (target === 'qwen') {
+      const dispatch = f.requests.find(row => row.op === 'job.dispatch').input;
+      assert.deepEqual(dispatch.ctx.accessPolicy, policy);
+      assert.equal(dispatch.ctx.mode, mode === 'readonly' ? 'plan' : 'work');
+    }
+    await f.restart();
+    const reopened = await f.bridge.open({ ...options(f), runtimeConversationId: id });
+    assert.equal(reopened.ok, true, reopened.reason);
+    assert.deepEqual(reopened.session.snapshot().accessPolicy, policy);
+  });
+}
+
+test('a switch cannot lose a policy to a request-only adapter, or silently drop legacy readonly', async t => {
+  for (const mode of ['standard', 'readonly', 'full', 'legacy-readonly']) {
+    const f = fixture(t, { probeAccess: () => ({ schema: 'soduwork.access-policy/v1', supported: false, approval: 'acp-request', modes: [] }) });
+    const accessPolicy = mode === 'legacy-readonly' ? undefined : require('../main/access-control/policy').create(mode, f.root);
+    const h = (await f.bridge.open({ ...options(f), accessPolicy, readOnly: mode === 'legacy-readonly' })).session;
+    const result = await h.selectAgent('codebuddy');
+    assert.equal(result.ok, false, mode);
+    assert.equal(h.adapterId, 'pi');
+    assert.deepEqual(h.snapshot().accessPolicy, accessPolicy);
+    assert.equal(segments.read(f.app, h.sessionId), null);
+  }
+});
+
+test('a switch from legacy access requires both Runner capability probes to confirm the selected policy', async t => {
+  for (const receipt of ['absent', 'old', 'unsupported', 'missing-mode', 'changed']) {
+    const f = fixture(t, { probeAccess: input => {
+      const expected = catalog.runtime(input.key).accessControl;
+      if (receipt === 'old') return { ...expected, schema: 'soduwork.access-policy/v0' };
+      if (receipt === 'unsupported') return { ...expected, supported: false, modes: [] };
+      if (receipt === 'missing-mode') return { ...expected, modes: ['full'] };
+      if (receipt === 'changed' && !input.accessControlOnly) return expected;
+      return undefined;
+    } });
+    const h = (await f.bridge.open(options(f))).session;
+    const result = await h.selectAgent('qwen');
+    assert.equal(result.ok, false, receipt);
+    assert.equal(h.adapterId, 'pi');
+    assert.equal(h.snapshot().accessPolicy, undefined);
+    assert.equal(segments.read(f.app, h.sessionId), null);
+    if (receipt !== 'changed') assert.ok(!f.requests.some(row => row.input.accessControlOnly));
+  }
+});
+
+test('a Pi candidate must acknowledge the exact permission before the old segment can retire', async t => {
+  for (const piAccess of [() => undefined, opts => ({ ...opts.accessPolicy, mode: 'full' })]) {
+    const f = fixture(t, { piAccess });
+    const h = (await f.bridge.open({ ...options(f), adapterId: 'qwen', readOnly: true })).session;
+    assert.equal((await h.selectAgent('pi')).ok, false);
+    assert.equal(h.adapterId, 'qwen');
+    assert.equal(h.snapshot().accessPolicy, null);
+    assert.equal(segments.read(f.app, h.sessionId), null);
+  }
+});
+
+test('request-only selection requires an explicit approval capability from the installed Runner', async t => {
+  const f = fixture(t, { probeAccess: input => ({ ...catalog.runtime(input.key).accessControl, approval: 'unsupported' }) });
+  const h = (await f.bridge.open(options(f))).session;
+  const result = await h.selectAgent('codebuddy');
+  assert.equal(result.ok, false);
+  assert.match(result.reason, /更新执行机/);
+  assert.equal(h.adapterId, 'pi');
+  assert.equal(segments.read(f.app, h.sessionId), null);
+});
+
+test('a copied catalog cannot stand in for native permission configuration on an older Runner', async t => {
+  const f = fixture(t, { probeAccess: input => catalog.runtime(input.key).accessControl });
+  const accessPolicy = require('../main/access-control/policy').create('readonly', f.root);
+  const h = (await f.bridge.open({ ...options(f), accessPolicy })).session;
+  for (const target of ['copilot', 'omp', 'zeroclaw']) {
+    const result = await h.selectAgent(target);
+    assert.equal(result.ok, false, target);
+    assert.match(result.reason, /权限|执行机/);
+    assert.equal(h.adapterId, 'pi');
+    assert.deepEqual(h.snapshot().accessPolicy, accessPolicy);
+    assert.equal(segments.read(f.app, h.sessionId), null);
+  }
+});
+
+test('pending permission changes finish before switching and survive the new segment', async t => {
+  const f = fixture(t), initial = require('../main/access-control/policy').create('standard', f.root);
+  const h = (await f.bridge.open({ ...options(f), adapterId: 'qwen', accessPolicy: initial })).session;
+  const pending = h.setAccessPolicy({ mode: 'readonly', revision: 2 }, 1);
+  const blocked = await h.selectAgent('pi');
+  assert.equal(blocked.ok, false);
+  assert.equal(h.adapterId, 'qwen');
+  assert.equal((await pending).ok, true);
+  const switched = await h.selectAgent('pi');
+  assert.equal(switched.ok, true, switched.reason);
+  assert.deepEqual(h.snapshot().accessPolicy, { ...initial, mode: 'readonly', revision: 2 });
+  assert.equal(segments.read(f.app, h.sessionId).readOnly, true);
+});
+
+test('a native policy revision observed during a switch invalidates the candidate', async t => {
+  let policy;
+  const f = fixture(t, { piAccess: () => policy });
+  policy = require('../main/access-control/policy').create('standard', f.root);
+  const h = (await f.bridge.open({ ...options(f), accessPolicy: policy })).session;
+  const result = await h.selectAgent('qwen', { validate: () => { policy = { ...policy, revision: 2, mode: 'readonly' }; } });
+  assert.equal(result.ok, false);
+  assert.equal(h.adapterId, 'pi');
+  assert.deepEqual(h.snapshot().accessPolicy, policy);
+  assert.equal(segments.read(f.app, h.sessionId), null);
 });
 
 for (const mode of ['standard', 'readonly', 'full']) test('Pi -> Codex -> DSH -> Pi retains ' + mode + ' policy and one conversation', async t => {
@@ -1168,4 +1834,134 @@ test('cold Runner open carries the saved title before history polling finishes',
   await settled(h);
   await send(h, 'Follow-up cannot rename history');
   assert.equal(h.historyRow().title, 'Original saved request');
+});
+
+test('ordinary chat reopens from desktop history after two runtimes, a model switch and loss of native archives', async t => {
+  const f = fixture(t), actor = identity('alice');
+  const database = path.join(f.root, 'conversation-replicas', 'history.sqlite');
+  const { createWorker } = require('../main/conversation/replica-store.cjs');
+  const { create } = require('../main/conversation/shared-history.cjs');
+  const openHistory = () => {
+    const store = createWorker(database);
+    return { store, history: create({ app: f.app, session: f.bridge, store, identityOf: () => actor }) };
+  };
+  let { history, store } = openHistory();
+  try {
+    const opened = await f.bridge.open({ ...options(f), identity: actor, activePluginIds: [] });
+    assert.equal(opened.ok, true, opened.reason);
+    const handle = opened.session, id = handle.sessionId;
+    require('../main/conversation/session-memory').bind(f.app, id, actor, [], true);
+    history.observe(handle, actor);
+    await send(handle, 'First ordinary question');
+    const switched = await handle.selectAgent('qwen', { modelName: 'model-b' });
+    assert.equal(switched.ok, true, switched.reason);
+    assert.equal(handle.sessionId, id);
+    assert.equal(handle.snapshot().modelSelection.name, 'model-b');
+    await send(handle, 'Second ordinary question');
+    assert.deepEqual(handle.historyRow().usedHarnesses, ['pi', 'qwen']);
+    await history.close();
+    // Assembly and persistence must survive the loss of the native files,
+    // runtime journal and all in-memory handles.
+    await f.restart();
+    for (const file of f.archives.keys()) fs.unlinkSync(file);
+    f.archives.clear(); f.runs.clear();
+    ({ history, store } = openHistory());
+    const expected = ['First ordinary question', 'Pi reply', 'Second ordinary question', 'Reply qwen'];
+    assert.deepEqual((await store.conversationTranscript(id)).map(item => item.text), expected);
+    const view = await history.open(id, { historyPreview: true, allowContinuation: true });
+    assert.deepEqual(view.snapshot().messages.map(item => item.text), expected);
+    assert.equal(view.snapshot().historyRecovery.incomplete, true);
+    assert.equal(view.snapshot().execution.canContinueOnDevice, false);
+  } finally { await history.close(); }
+});
+
+test('recovered Pi waits for a durable first admission before any native dispatch', async t => {
+  const { runtime, handle, calls } = await recoveredPiFixture(t);
+  const save = runtime.save;
+  let release, reject;
+  const write = t.mock.method(runtime, 'save', (...args) => new Promise((resolve, fail) => {
+    release = () => resolve(save(...args));
+    reject = fail;
+  }));
+  const failed = handle.submit('retryable');
+  assert.equal(handle.inFlight(), true);
+  assert.equal(failed.queued, true);
+  reject(Error('Simulated disk error'));
+  assert.deepEqual(await failed.completion, { ok: false, reason: 'Simulated disk error' });
+  assert.deepEqual(await failed, { accepted: false, result: { ok: false, reason: 'Simulated disk error' } });
+  assert.deepEqual(calls, []);
+
+  const first = handle.submit('first'), next = handle.send('next');
+  assert.equal(write.mock.callCount(), 2);
+  assert.equal(write.mock.calls[1].arguments[1].active.started, true);
+  assert.deepEqual(calls, []);
+  assert.equal((await handle.selectAgent('codex')).code, 'EXECUTION_SWITCH_BUSY');
+  release();
+  assert.deepEqual(await first, { accepted: true });
+  assert.deepEqual(await first.completion, { accepted: true });
+  assert.deepEqual(await next, { ok: true });
+  assert.deepEqual(calls, ['first', 'next']);
+  assert.equal(handle.inFlight(), false);
+  assert.deepEqual(handle.submit('later'), { accepted: true });
+  assert.equal(write.mock.callCount(), 2);
+});
+
+async function recoveredPiFixture(t) {
+  const runtime = require('../main/conversation/runtime-segments'), calls = [];
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'recovered-pi-gate-')), app = { getPath: () => root };
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const native = { sessionId: 'private-pi', adapterId: 'pi', ref: 'native',
+    snapshot: () => ({ messages: [], tools: [] }),
+    submit(text) { calls.push(text); return { accepted: true }; },
+    send(text) { calls.push(text); return { ok: true }; } };
+  const record = { id: 'public-chat', version: 1, originAdapter: 'pi', owner: 'a'.repeat(32),
+    segments: [], deviceHistoryComplete: true, prefix: { messages: [], tools: [] },
+    active: { sessionId: native.sessionId, adapterId: 'pi', piAdmissionVersion: 1, started: false } };
+  await runtime.save(app, record);
+  const reopen = () => require('../main/agent-runtime/switchable-conversation').create({ raw: native, options: { app },
+    restored: runtime.read(app, record.id) });
+  return { app, record, runtime, calls, handle: reopen(), reopen };
+}
+
+test('closing a recovered Pi before native admission leaves its same logical chat retryable', async t => {
+  const { app, record, runtime, calls, handle, reopen } = await recoveredPiFixture(t);
+  const first = handle.submit('never dispatched'), closed = handle.close();
+  assert.equal((await first).accepted, false);
+  await closed;
+  assert.deepEqual(calls, []);
+  assert.deepEqual(runtime.read(app, record.id).active, record.active);
+  const next = reopen();
+  assert.equal((await next.submit('one retry')).accepted, true);
+  assert.equal(next.sessionId, record.id);
+  assert.equal(runtime.read(app, record.id).active.started, true);
+  assert.deepEqual(calls, ['one retry']); await next.close();
+});
+
+test('one refused Pi waiter cannot undo a concurrent native admission or overwrite a replaced manifest', async t => {
+  const access = require('../main/conversation/history-access');
+  for (const replaced of [false, true]) await t.test(replaced ? 'manifest changed' : 'one turn admitted', async t => {
+    const { app, record, runtime, calls, handle } = await recoveredPiFixture(t);
+    let checks = 0;
+    t.mock.method(access, 'assertLocalCurrent', () => {
+      if (++checks !== 1) return;
+      if (replaced) {
+        const folder = path.join(app.getPath('userData'), 'conversation-runtime-segments');
+        const file = path.join(folder, fs.readdirSync(folder).find(item => item.endsWith('.json')));
+        fs.writeFileSync(file, JSON.stringify({ ...record, active: { ...record.active, sessionId: 'other-native' } }));
+      }
+      throw Error('Account changed before native admission');
+    });
+    const first = handle.submit('refused'), other = !replaced && handle.submit('approved');
+    assert.equal((await first).accepted, false);
+    if (replaced) {
+      assert.deepEqual(calls, []);
+      assert.equal(runtime.read(app, record.id).active.sessionId, 'other-native');
+      assert.equal((await handle.submit('stale retry')).accepted, false);
+    } else {
+      assert.equal((await other).accepted, true);
+      assert.equal(runtime.read(app, record.id).active.started, true);
+      assert.deepEqual(calls, ['approved']);
+    }
+    await handle.close();
+  });
 });

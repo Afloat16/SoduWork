@@ -85,6 +85,7 @@ function applyPetVisible() {
   /* Visibility follows the persisted preference; no temporary override is applied. */
   const on = cfg.petVisible === true;
   p.style.display = on ? '' : 'none';
+  if (!on && typeof hidePetBubble === 'function') hidePetBubble();
   if (typeof SoduWorkPetSkin !== 'undefined') SoduWorkPetSkin.sync();
   if (typeof _syncSidebar === 'function') _syncSidebar();
 }
@@ -153,7 +154,7 @@ function _paintClientUpdateStatus(status) {
   const action = document.getElementById('clientUpdateAction');
   const blockers = document.getElementById('clientUpdateBlockers');
   if (!badge || !dot || !title || !detail || !action || !blockers) return;
-  badge.textContent = progressView?.title || _clientUpdateLabels[state] || state;
+  badge.textContent = _clientUpdateText(progressView?.title || _clientUpdateLabels[state] || state);
   badge.className = 'client-update-badge is-' + state;
   dot.className = 'client-update-dot is-' + state;
   const current = String(_clientUpdateState.currentVersion || '').trim();
@@ -164,7 +165,7 @@ function _paintClientUpdateStatus(status) {
     (_clientUpdateLabels[state] || '客户端更新'));
   title.textContent = _clientUpdateText(baseTitle) +
     (current ? ' · ' + _clientUpdateText('当前版本') + ' ' + current : '');
-  detail.textContent = (progressView?.detail || _clientUpdateDetail(_clientUpdateState)) +
+  detail.textContent = _clientUpdateText(progressView?.detail || _clientUpdateDetail(_clientUpdateState)) +
     (!progressView && _clientUpdateState.actionMessage ? ' ' + _clientUpdateState.actionMessage : '');
   window.ClientUpdateView?.renderProgress(document.getElementById('clientUpdateProgress'), _clientUpdateState);
   const busy = progressView?.active || ['checking', 'downloading', 'waiting', 'installing'].includes(state);
@@ -175,7 +176,7 @@ function _paintClientUpdateStatus(status) {
     progressView?.active ? (progressView.percent == null ? '更新进行中' : progressView.percent + '%') :
     state === 'downloading' ? (Number(_clientUpdateState.progress || 0) + '%') :
     state === 'installing' ? '正在安装' :
-    installable ? '安全安装' : '检查更新';
+    installable ? _clientUpdateText(progressView?.installAction || '安全安装') : '检查更新';
   blockers.replaceChildren();
   const rows = Array.isArray(_clientUpdateState.blockers) ?
     _clientUpdateState.blockers : [];
@@ -369,11 +370,17 @@ function _bindAccount() {
   btn.addEventListener('click', async () => {
     const v = String(input.value || '').trim();
     if (!v) { petSay('名字不能为空哦'); return; }
-    if (typeof User !== 'undefined') await User.setName(v);
-    /* Reregister immediately so the management service receives the new name without waiting for a heartbeat. */
-    try { if (typeof SoduWorkAPI !== 'undefined' && SoduWorkAPI.registerClient) await SoduWorkAPI.registerClient(); } catch (e) {}
-    petSay('叫我「' + v + '」就行~');
-    _refreshBindNote();
+    btn.disabled = true;
+    try {
+      const result = await SoduWorkAPI.registerClient({ deviceName: v });
+      if (!result || result.ok === false || result.activationRequired) { petSay('保存失败'); return; }
+      await User.setName(v);
+      if (input.value.trim() === v) input.value = v;
+      petSay('叫我「' + v + '」就行~');
+      window.AccountCenter?.refreshDevices?.();
+      _refreshBindNote();
+    } catch (e) { petSay('保存失败'); }
+    finally { btn.disabled = false; }
   });
   _refreshBindNote();
 }

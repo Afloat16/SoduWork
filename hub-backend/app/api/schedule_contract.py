@@ -56,6 +56,7 @@ def schedule_payload(s, *, timestamp, administrative=False) -> dict:
             "endDate": str(getattr(s, "end_date", None) or ""),
             "timeZone": sch.clean_time_zone(s.time_zone),
             "assigneeId": s.assignee_id, "assigneeType": s.assignee_type,
+            "targetDesktopId": str(getattr(s, "target_desktop_id", "") or ""),
             # A device-owned model name never crosses the Hub boundary. The
             # source marker is enough for clients to enforce fail-closed use.
             "modelName": model_name,
@@ -131,6 +132,16 @@ def apply_schedule_update(s, body: dict) -> None:
         s.weekday = max(1, min(7, numbers["weekday"]))
     if "timeZone" in body:
         s.time_zone = body["timeZone"]
+    if "targetDesktopId" in body:
+        target = body["targetDesktopId"]
+        if not isinstance(target, str) or len(target) > 64:
+            raise HTTPException(400, "目标电脑标识无效")
+        s.target_desktop_id = target.strip()
+    elif "assigneeId" in body and body["assigneeId"] != s.assignee_id:
+        s.target_desktop_id = ""
+    from ..agent_catalog import LOCAL_DIALOGUE_ONLY
+    if str(body.get("assigneeId") or "").strip().lower().split(":")[-1] in LOCAL_DIALOGUE_ONLY:
+        raise HTTPException(400, "所选底座仅支持本机对话，不能配置自动化任务。")
     for k, f in (("assigneeId", "assignee_id"), ("assigneeType", "assignee_type"),
                  ("repoId", "repo_id"), ("ownerClientId", "owner_client_id")):
         if k in body:
@@ -168,7 +179,7 @@ def apply_schedule_update(s, body: dict) -> None:
             else:
                 match = re.fullmatch(r"runner:[^:]+:([a-z][a-z0-9-]{0,39})", target_assignee)
                 runtime_id = match.group(1) if match else ""
-            from ..agent_catalog import AGENTS
+            from ..agent_catalog import DISPATCH_AGENTS as AGENTS
             if not runtime_id or AGENTS.get(runtime_id, {}).get("modelMode") != "managed":
                 raise HTTPException(status_code=400,
                                     detail="本地模型只能绑定本机托管型执行底座")

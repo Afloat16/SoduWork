@@ -1,4 +1,5 @@
 export default {
+  "还没有集成源。点击「新建集成源」选择来源类型。": "No integrations yet. Choose New integration to select a source type.",
   "已配置机器人地址。输入新地址可替换，清除可关闭外部告警。": "A webhook is configured. Enter a new URL to replace it, or clear it to turn off external alerts.",
   "尚未配置机器人地址。": "No webhook is configured.",
   "清除地址": "Clear URL",
@@ -52,6 +53,7 @@ export default {
 }
 
 export const ja = {
+  "还没有集成源。点击「新建集成源」选择来源类型。": "連携元がありません。「連携元を新規作成」で種類を選んでください。",
   "已配置机器人地址。输入新地址可替换，清除可关闭外部告警。": "Webhook は設定済みです。新しい URL を入力すると置き換えられます。削除すると外部通知が停止します。",
   "尚未配置机器人地址。": "Webhook は未設定です。",
   "清除地址": "URL を削除",
@@ -107,6 +109,7 @@ export const ja = {
 }
 
 export const ko = {
+  "还没有集成源。点击「新建集成源」选择来源类型。": "연동 소스가 없습니다. 새 연동 소스에서 유형을 선택하세요.",
   "已配置机器人地址。输入新地址可替换，清除可关闭外部告警。": "웹훅이 설정되어 있습니다. 새 URL을 입력하여 교체하거나 지워서 외부 알림을 끄세요.",
   "尚未配置机器人地址。": "설정된 웹훅이 없습니다.",
   "清除地址": "URL 지우기",

@@ -24,6 +24,7 @@ from fastapi import FastAPI
 from sqlalchemy import delete, select, update, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from app import models
+from app.automation_models import RunnerNode
 from app.account_models import EmailChallenge, EmailRateLimit, UserConsent
 from app.mail_models import MailOutbox
 from app.auth import hash_password, verify_password, sign_token
@@ -38,7 +39,7 @@ for router in (client_auth.router, client_email_auth.router, clients.router):
     app.include_router(router)
 TABLES = [models.User.__table__, models.Client.__table__, models.OrgUnit.__table__, models.Role.__table__,
           models.AppSetting.__table__, models.AIUsageEvent.__table__, models.AIUsageDaily.__table__,
-          models.AuditLog.__table__,
+          models.AuditLog.__table__, RunnerNode.__table__,
           EmailChallenge.__table__, EmailRateLimit.__table__, UserConsent.__table__, MailOutbox.__table__]
 
 
@@ -380,6 +381,50 @@ class EmailAuthTests(unittest.IsolatedAsyncioTestCase):
             await session.commit()
         revoked = await self.http.get(path, params={"device": "email-device-1"}, headers=headers)
         self.assertEqual(revoked.status_code, 403)
+
+    async def test_switching_accounts_on_one_desktop_keeps_inventory_separate_from_ownership(self):
+        first, _ = await self.register()
+        second, _ = await self.register(email="second@example.test", device=2)
+        desktop = {"platform": "darwin/arm64", "inventoryKey": "c" * 64, "password": "Original-password-123"}
+        for email, owner in (("person@example.test", first), ("second@example.test", second)):
+            login = await self.post("/login/password", {**desktop, "email": email}, 1)
+            self.assertEqual(login.status_code, 200)
+            self.assertEqual(login.json()["device"]["id"], "email-device-1")
+            self.assertEqual(login.json()["user"]["id"], owner["user"]["id"])
+            async with SessionLocal() as session:
+                device = await session.get(models.Client, "email-device-1")
+                self.assertEqual(device.inventory_key, desktop["inventoryKey"])
+                self.assertEqual(device.user_ref, owner["user"]["id"])
+            logout = await self.post("/logout", {})
+            self.assertEqual(logout.status_code, 200)
+            async with SessionLocal() as session:
+                device = await session.get(models.Client, "email-device-1")
+                self.assertEqual(device.inventory_key, desktop["inventoryKey"])
+                self.assertIsNone(device.user_ref)
+
+    async def test_inventory_label_survives_legacy_renewal_and_version_update(self):
+        await self.register()
+        label = "a" * 64
+        login = await self.post("/login/password", {"email": "person@example.test",
+            "password": "Original-password-123", "platform": "darwin", "inventoryKey": label}, 2)
+        self.assertEqual(login.status_code, 200)
+        self.assertNotIn(label, login.text)
+        body = {"device": "email-device-2", "version": "1.14.3"}
+        headers = {"X-Device-Key": "2" * 48}
+        url = "/api/v1/clients/enroll"
+        invalid = await self.http.post(url, headers=headers, json={**body, "inventoryKey": "invalid"})
+        self.assertEqual(invalid.status_code, 422)
+        renewal = await self.http.post(url, headers=headers, json=body)
+        self.assertEqual(renewal.status_code, 200)
+        async with SessionLocal() as session:
+            client = await session.get(models.Client, body["device"])
+            self.assertEqual((client.inventory_key, client.app_version), (label, "1.14.3"))
+        updated = await self.http.post(url, headers=headers, json={**body, "inventoryKey": "b" * 64})
+        self.assertEqual(updated.status_code, 200)
+        async with SessionLocal() as session:
+            client = await session.get(models.Client, body["device"])
+            self.assertEqual(client.inventory_key, "b" * 64)
+            self.assertEqual(client.user_ref, login.json()["user"]["id"])
 
     async def test_password_and_code_login_share_user_and_do_not_autoregister(self):
         registered, _ = await self.register()

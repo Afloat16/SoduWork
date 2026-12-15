@@ -23,6 +23,8 @@
   function target(file, snapshot, messages) {
     const at = epoch(file.pluginRevisionAt || file.at), history = Array.isArray(snapshot?.messages) ? snapshot.messages : [];
     const starts = history.flatMap((message, index) => message?.role === 'user' ? [index] : []);
+    const leadingTime = epoch(snapshot?.history?.leadingUserSentAt);
+    if (leadingTime && history[0]?.role === 'assistant') starts.unshift(-1);
     if (!starts.length) return history.length ? null : undefined; // Pre-snapshot callers retain the legacy fallback.
     const clocks = history.map(message => userTime(message) || completion(message));
     const turns = starts.map((index, position) => {
@@ -31,7 +33,7 @@
       const before = clocks.slice(0, index).filter(time => time > 0);
       const after = clocks.slice(next).filter(time => time > 0);
       return { index, next, lastReply,
-        lower: userTime(history[index]) || (before.length ? Math.max(...before) : -Infinity),
+        lower: (index === -1 ? leadingTime : userTime(history[index])) || (before.length ? Math.max(...before) : -Infinity),
         upper: completion(lastReply) || (after.length ? Math.min(...after) : Infinity),
       };
     });

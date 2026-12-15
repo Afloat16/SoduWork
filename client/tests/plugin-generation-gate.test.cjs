@@ -16,6 +16,24 @@ function fixture(t) {
 }
 test.after(()=>cache.close());
 
+test('a malformed UI container gets an actionable example and is rechecked from disk', async t => {
+  const f = fixture(t);
+  const builder = require('../main/plugin-builder-plugin.cjs');
+  const app = { ...body, template: 'app', resources: [{ path: 'ui/index.html', kind: 'ui', encoding: 'utf8', content: '<p>Ready</p>' }] };
+  let repairs = 0;
+  const turn = await gate.begin({ handle: f.handle, repair: async prompt => {
+    repairs++;
+    assert.match(prompt, /ui\.contributions 必须是界面入口数组/);
+    assert.ok(prompt.includes(builder.packagedUiExample));
+    f.write({ ...app, ...JSON.parse(builder.packagedUiExample) });
+    return { ok: true };
+  } });
+  f.write({ ...app, ui: { contributions: 'ui/index.html' } });
+  assert.equal((await turn.finish({ ok: true })).ok, true);
+  assert.equal(repairs, 1);
+  assert.equal(gate.records(f.handle)[0].state, 'ready');
+});
+
 test('packaged Skill validation retains the host runtime entry when a profile is supplied', () => {
   const script = String.raw`
     const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),os=require('node:os'),Module=require('node:module');
@@ -587,4 +605,55 @@ test('discovery isolates an unreadable old draft and respects the aggregate reso
   assert.equal(bytes, require('../main/plugin-resources').MAX_BYTES);
   locked = true;
   assert.equal(candidates.collect(f.cwd, f.handle.outputSnapshot())[0].unavailable, true);
+});
+
+test('a final save during the draft read is rediscovered and checked without model repair', async t => {
+  const f = fixture(t);
+  const resource = path.join(f.cwd, 'ui', 'index.html');
+  fs.mkdirSync(path.dirname(resource));
+  fs.writeFileSync(resource, '<p>Initial</p>');
+  const draft = { ...body, resources: [{ path: 'ui/index.html', kind: 'ui' }] };
+  const seen = [];
+  let repairs = 0;
+  const turn = await gate.begin({
+    handle: f.handle,
+    preflight: async current => {
+      seen.push(Buffer.from(current.resources[0].content, 'base64').toString());
+      return { ok: true };
+    },
+    repair: async () => { repairs++; return { ok: true }; },
+  });
+  f.write(draft);
+  const request = cache.request;
+  let saved = false;
+  t.mock.method(cache, 'request', input => {
+    if (!saved && input.action === 'draft-check') {
+      saved = true;
+      fs.writeFileSync(resource, '<p>Complete</p>');
+    }
+    return request(input);
+  });
+  const result = await turn.finish({ ok: true });
+  assert.equal(result.ok, true, result.reason);
+  assert.deepEqual(seen, ['<p>Complete</p>']);
+  assert.equal(repairs, 0);
+  const [receipt] = gate.records(f.handle);
+  assert.equal(receipt.state, 'ready');
+  assert.equal(receipt.revision, candidates.describe(f.cwd, { path: f.file }).pluginRevision);
+});
+
+test('ongoing external writes leave a pending receipt without replaying the model', async t => {
+  const f = fixture(t);
+  let checks = 0, repairs = 0;
+  const turn = await gate.begin({
+    handle: f.handle,
+    preflight: async () => { f.write({ ...body, name: 'Save ' + ++checks }); return { ok: true }; },
+    repair: async () => { repairs++; return { ok: true }; },
+  });
+  f.write();
+  const result = await turn.finish({ ok: true });
+  assert.equal(result.ok, false);
+  assert.ok(checks > 1 && checks < 10);
+  assert.equal(gate.records(f.handle)[0].state, 'pending');
+  assert.equal(repairs, 0);
 });

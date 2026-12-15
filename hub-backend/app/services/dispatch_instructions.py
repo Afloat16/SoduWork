@@ -7,10 +7,10 @@ from . import task_events
 KIND = "execution.instructions"
 
 
-def confirmed_turn(task, claimed) -> dict:
-    """Correlate a Runner receipt only with the currently admitted queue head."""
+def confirmed_turn(task, claimed, executor="dispatch") -> dict:
+    """Correlate a receipt only with the currently admitted queue head."""
     current = (task.work_routing or {}).get("conversationTurn") or {}
-    if (not isinstance(claimed, dict) or current.get("executor") != "dispatch"
+    if (not isinstance(claimed, dict) or current.get("executor") != executor
             or current.get("state") != "running"):
         return {}
     keys = ("conversationId", "turnId")
@@ -18,6 +18,22 @@ def confirmed_turn(task, claimed) -> dict:
            or current[key] != claimed.get(key) for key in keys):
         return {}
     return {key: current[key] for key in keys}
+
+
+def desktop_execution(task, execution=None, *, ref=""):
+    """Classify a Runner event from Hub admission, including a heartbeat before its ACK."""
+    current = (getattr(task, "work_routing", None) or {}).get("conversationTurn") or {}
+    ref = ref or getattr(execution, "ref", "")
+    admitted_refs = {current.get("continuationRef"), current.get("executionRef")} - {None, ""}
+    if current.get("executor") == "dispatch" and ref and ref in admitted_refs:
+        return True
+    metadata = getattr(execution, "metadata_", None) or {}
+    if "desktopConversation" in metadata:
+        return metadata["desktopConversation"] is True
+    executor = current.get("executor")
+    if executor == "dispatch" and admitted_refs and ref:
+        return False
+    return executor in {"workflow", "dispatch"} and bool(confirmed_turn(task, current, executor))
 
 
 def submitted(body: dict, effective_mode: str) -> dict | None:

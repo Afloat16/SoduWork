@@ -285,7 +285,7 @@ def decision_prompt(node: dict | None) -> str:
     )
 
 
-def evaluate(node: dict | None, status: dict, receipt: dict) -> dict:
+def evaluate(node: dict | None, status: dict, receipt: dict, *, declared_text_only=False) -> dict:
     """Compare actual receipts with declared outputs for evidence validation and recovery
     decisions.
     """
@@ -334,7 +334,8 @@ def evaluate(node: dict | None, status: dict, receipt: dict) -> dict:
             "evidence": sorted(evidence),
             "invalid": list(receipt.get("invalid") or [])[:100],
             "ignored": sorted({str(x) for x in (receipt.get("ignored") or []) if x}),
-            "text": final_text,
+            "text": final_text if not declared_text_only or any(
+                item.get("kind") == "evidence" and item["value"] == "text" for item in items) else "",
             "gitBranch": git_branch, "gitHead": git_head, "artifactUrl": url}
 
 

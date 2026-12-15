@@ -19,7 +19,7 @@ sys.path.insert(0, ".")
 SMOKE_DATA = tempfile.mkdtemp(prefix="soduwork-smoke-codex-")
 os.environ["SODUWORK_DATA_ROOT"] = SMOKE_DATA
 
-from app.services import agent_setup, cli_account_auth, codex_account_acp, local_base, local_stream  # noqa: E402
+from app.services import agent_setup, codex_account_acp, codex_account_home, local_base, local_stream  # noqa: E402
 from app.services.local_base import _PROFILES, _RUNS, _codex_bin  # noqa: E402
 
 ok = fail = 0
@@ -54,7 +54,9 @@ vendor.write_bytes(b"offline codex fixture; never executed")
     '{"name":"@openai/codex","version":"0.166.0"}', encoding="utf-8")
 with (
     patch.object(local_base, "_WIN", True),
-    patch.object(local_base, "_npm_root", return_value=str(Path(SMOKE_DATA) / "node_modules")),
+    patch.object(local_base, "_npm_roots", return_value=[
+        str(Path(SMOKE_DATA) / "empty" / "node_modules"), str(Path(SMOKE_DATA) / "node_modules"),
+    ]),
     patch.object(agent_setup.agent_npm_runtime, "runtime_target", return_value=("win32", "x64")),
     patch.object(agent_setup.agent_npm_runtime, "private_bin", return_value=None),
     patch.object(local_base.shutil, "which", return_value=None) as which,
@@ -184,12 +186,13 @@ with (
     patch.object(agent_setup, "node_env", return_value={}),
     patch.object(codex_account_acp, "runtime_issue", return_value="") as adapter,
     patch.object(agent_setup, "_cached_version_probe", return_value="0.147.0") as version,
-    patch.object(cli_account_auth, "_run", return_value=(1, "Not logged in")) as login,
+    patch.object(codex_account_home, "status", return_value=("unauthed", "")) as login,
 ):
     det = agent_setup.detect("codex", has_model=False, probes={})
     chk("已安装但未登录不能宣称可派活",
         det["installed"] and det["state"] == "unauthed" and det["auth"] == "unauthed", det)
-    login.return_value = (0, "Logged in using ChatGPT")
+    codex_account_home.connected_home(SMOKE_DATA, create=True)
+    login.return_value = ("authed", "")
     det = agent_setup.detect("codex", has_model=False, probes={})
     chk("CLI 确认已登录才 ready，不依赖共享模型",
         det["installed"] and det["state"] == "ready" and det["auth"] == "authed", det)

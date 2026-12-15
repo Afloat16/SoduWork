@@ -190,8 +190,8 @@ async def recover_submissions(limit=BATCH_SIZE):
                 if row is not None and row.phase == "prepared" and row.submitted_at is None:
                     state = "awaitingConfirmation"
                 else:
-                    log.warning("Cloud submission recovery %s: %s", row_id, type(exc).__name__)
-                    if row is not None and row.phase in {"prepared", "committing"}:
+                    log.exception("Cloud submission recovery failed for %s", row_id)
+                    if row is not None and row.submitted_at and row.phase in {"prepared", "committing"}:
                         row.error = "云端受理请求正在等待恢复：" + type(exc).__name__
                         await session.commit()
         counts[state] = counts.get(state, 0) + 1

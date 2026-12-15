@@ -10,7 +10,7 @@ does not replace their upstream licenses.
 | `highlight.min.js` | highlight.js 11.11.1 的 `es/common.js`（常用语言那一档）用 esbuild 打成 IIFE，挂 `window.hljs` | BSD-3-Clause（见 LICENSE.highlight） |
 | `diff.min.js` | jsdiff 9.0.0 的 `dist/diff.min.js`，原样拷贝（工具卡里画改动用） | BSD-3（见 LICENSE.diff） |
 | `diff2html.min.js` + `d2h-theme.js` | diff2html 3.4.56 的浏览器包与样式（样式转成 JS 字符串注入） | MIT（LICENSE.diff2html） |
-| `purify.min.js` | DOMPurify 3.4.13 的 `dist/purify.min.js`，原样拷贝 | MPL-2.0/Apache-2.0（LICENSE.dompurify） |
+| `purify.min.js` | DOMPurify 3.5.1 的 `dist/purify.min.js`，原样拷贝 | MPL-2.0/Apache-2.0（LICENSE.dompurify） |
 | `hljs-theme.js` | 同版本 `styles/github.min.css` 转成 JS 字符串 `window.__HLJS_CSS` | BSD-3-Clause |
 
 ## 怎么更新

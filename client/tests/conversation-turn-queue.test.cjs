@@ -29,6 +29,21 @@ test('preflight failure belongs to its submission and survives snapshots until a
 const root = path.join(__dirname, '..');
 const read = (...parts) => fs.readFileSync(path.join(root, ...parts), 'utf8');
 
+test('editing a queued attachment request preserves an unchanged fallback and replaces it with an explicit instruction on edit', () => {
+  const queue = createTurnQueue();
+  const text = 'Workspace context\r\nAttachment details\rPlease process the attachment.';
+  const file = { name: 'note.txt' };
+  const item = queue.add({ text, attachments: [file], options: { inputPreparation: { userText: '', fallback: true } } });
+  assert.equal(queue.edit(item.id, text.replace(/\r\n?/g, '\n')), true);
+  assert.equal(item.text, text);
+  assert.equal(queue.edit(item.id, '   '), false);
+  assert.deepEqual(item.options.inputPreparation, { userText: '', fallback: true });
+  assert.equal(queue.edit(item.id, 'Extract the dates.'), true);
+  assert.equal(item.options.inputPreparation?.userText ?? item.text, 'Extract the dates.');
+  assert.equal(Boolean(item.options.inputPreparation?.fallback), false);
+  assert.deepEqual(item.attachments, [file]);
+});
+
 test('conversation follow-ups remain FIFO and expose stable queue positions', async () => {
   let tick = 1000;
   const queue = createTurnQueue(() => ++tick);
@@ -181,4 +196,20 @@ test('a follow-up submitted after the terminal stall settles clears only its aut
   queue.add({ text: '不能越过明确暂停', options: { resumeAfterTerminalAt: 42 } });
   assert.equal(queue.state().paused, true);
   assert.match(queue.state().reason, /用户明确暂停/);
+});
+
+test('synchronous cancellation receipt errors cannot strand completion or interrupt clearing', async () => {
+  const queue = createTurnQueue(); let receipts = 0;
+  const first = queue.add({ text: 'first', options: { taskId: 'one', afterTurn() {
+    receipts++; throw Error('receipt unavailable');
+  } } });
+  const second = queue.add({ text: 'second', options: { taskId: 'two' } });
+  assert.equal(queue.clear(), 2);
+  assert.equal(queue.size(), 0);
+  assert.deepEqual(await first.completion, { ok: false, reason: '会话已关闭' });
+  assert.deepEqual(await second.completion, { ok: false, reason: '会话已关闭' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(receipts, 1);
+  assert.equal(queue.state().paused, true);
+  assert.equal(queue.state().tasks.filter(row => row.status === 'cancelled').length, 2);
 });

@@ -117,44 +117,62 @@ test('late quota receipts preserve settled accounting across account changes and
   }
 });
 
-test('chat usage reports the conversation title (renamed first, else auto title)', async (t) => {
+test('chat usage never looks up titles or includes content in the queue or report', async t => {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-usage-title-'));
   t.after(() => fs.rmSync(userData, { recursive: true, force: true }));
-
+  const lookup = t.mock.method(require('../conversation/titles'), 'decorate',
+    () => ({ title: 'private renamed conversation' }));
+  const history = t.mock.fn(() => ({ title: 'private first message' }));
   const payloads = [];
+  const identity = { hub: 'https://hub.example', clientId: 'soduwork-device' };
   const reporter = createUsageReporter({
-    app: { getPath: (name) => userData },
-    identityOf: async (_app, hub, clientId) => ({ hub, clientId, session: 'session' }),
-    fetchImpl: async (_url, options) => {
-      payloads.push(JSON.parse(options.body));
-      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+    app: { getPath: () => userData },
+    identityOf: async () => identity,
+    fetchImpl: async (_url, request) => {
+      payloads.push(JSON.parse(request.body));
+      return { ok: true, text: async () => '{"ok":true}' };
     },
-    onQuotaExceeded: () => {},
   });
-  const snapshot = { messages: [{ role: 'assistant', done: true, usage: { totalTokens: 10 } }] };
-  /* A renamed second conversation overrides its stale history title. */
-  const crypto = require('node:crypto');
-  const titlesDir = path.join(userData, 'conversation-titles');
-  fs.mkdirSync(titlesDir, { recursive: true });
-  const hashed = crypto.createHash('sha256').update('chat-2').digest('hex');
-  fs.writeFileSync(path.join(titlesDir, hashed + '.json'), JSON.stringify({
-    id: 'chat-2', title: '用户改过的名字', titleUpdatedAt: 1,
-  }));
-  reporter.observe({
-    usageIdentity: { hub: 'https://hub.example', clientId: 'soduwork-device' },
-    sessionId: 'chat-2',
-    adapterId: 'pi',
-    historyRow: () => ({ title: '首句自动标题' }),
-  }, snapshot);
-  /* The first conversation falls back to its history-derived title when no rename exists. */
-  reporter.observe({
-    usageIdentity: { hub: 'https://hub.example', clientId: 'soduwork-device' },
-    sessionId: 'chat-3',
-    adapterId: 'pi',
-    historyRow: () => ({ title: '  首句自动   标题  ' }),
-  }, snapshot);
+  reporter.observe({ usageIdentity: identity, sessionId: 'chat-2', adapterId: 'pi', historyRow: history,
+    cwd: '/private-usage-sentinel/work' }, {
+    messages: [{ role: 'user', text: 'private-usage-sentinel prompt' },
+      { role: 'assistant', text: 'private-usage-sentinel reply', done: true, usage: { totalTokens: 10 } }],
+  });
+  await reporter.persist();
+  const pending = fs.readFileSync(path.join(userData, 'usage-outbox.json'), 'utf8');
+  assert.doesNotMatch(pending, /sourceTitle|private-usage-sentinel/);
   await reporter.flush();
-  assert.equal(payloads.length, 2);
-  assert.equal(payloads[0].sourceTitle, '用户改过的名字');
-  assert.equal(payloads[1].sourceTitle, '首句自动 标题');
+  assert.equal(lookup.mock.callCount(), 0);
+  assert.equal(history.mock.callCount(), 0);
+  assert.equal(payloads.length, 1);
+  assert.equal(payloads[0].usage.total, 10);
+  assert.equal(payloads[0].idempotencyKey, 'chat-2');
+  assert.doesNotMatch(JSON.stringify(payloads), /sourceTitle|private-usage-sentinel/);
+});
+
+test('older offline chat checkpoints retry only their accounting fields and keep their original counters', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-legacy-usage-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, 'usage-outbox.json');
+  const identity = { hub: 'https://hub.example', clientId: 'soduwork-device' };
+  const usage = { total: 18, input: 11, output: 7, costKnown: true, costUsd: '0.000001500000' };
+  const original = { idempotencyKey: 'original-chat', sourceType: 'chat', sourceId: 'original-chat',
+    conversationId: 'original-chat', occurredAt: '2026-01-01T00:00:00.000Z', model: 'managed-model',
+    quotaUsageToken: 'fixture-usage-token', usage };
+  const row = { ...identity, ownershipVersion: 1, payload: { ...original, sourceTitle: 'private title',
+    messages: [{ text: 'original reply' }], cwd: '/private/path', usage: { ...usage, prompt: 'original question' } } };
+  fs.writeFileSync(file, JSON.stringify({ v: 1, generation: 2, rows: { pending: row } }));
+
+  const sent = [];
+  const options = { app: { getPath: () => root }, identityOf: async () => identity,
+    fetchImpl: async (_url, request) => {
+      sent.push(JSON.parse(request.body));
+      const ok = sent.length > 1;
+      return { ok, status: ok ? 200 : 503, text: async () => JSON.stringify({ ok }) };
+    } };
+  await createUsageReporter(options).flush();
+  assert.ok(JSON.parse(fs.readFileSync(file)).rows.pending);
+  await createUsageReporter(options).flush();
+  assert.deepEqual(sent, [original, original]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)).rows, {});
 });

@@ -9,7 +9,7 @@ from pathlib import Path
 os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///:memory:"
 sys.path.insert(0, ".")
 
-from app.services import environment_service, runner_hub  # noqa: E402
+from app.services import ai_exec, environment_service, runner_hub  # noqa: E402
 
 
 passed = failed = 0
@@ -74,6 +74,15 @@ def main() -> None:
             ["windows", "build"], allowed_client_ids=set(),
             allowed_org_ids={"task-org"}, allowed_runner_ids={"runner-offline"})
         check("an offline explicit Runner fails closed without same-tag fallback", missing is None, missing)
+
+        allowed.client_id = "task-owner"
+        same_tag.client_id = "another-client"
+        owner_scope = ai_exec.with_client_runner_scope({}, allowed.client_id, runner_id=allowed.id)
+        check("an Issue retry can pin the task owner's desktop Runner",
+              owner_scope["_clientRunnerOnly"] and owner_scope["_runnerAllowedRunners"] == [allowed.id])
+        other_scope = ai_exec.with_client_runner_scope({}, allowed.client_id, runner_id=same_tag.id)
+        check("an Issue retry cannot pin another desktop's Runner",
+              other_scope["_clientRunnerOnly"] and other_scope["_runnerAllowedRunners"] == [])
     finally:
         runner_hub.supports_capabilities = original_supports
         runner_hub._RUNNERS.clear()
@@ -81,8 +90,9 @@ def main() -> None:
 
     workflow = (Path(__file__).resolve().parent.parent / "app/services/workflow_engine.py").read_text(
         encoding="utf-8")
-    check("plugin AI execution is scoped to the task owner's current desktop Runner",
-          "with_client_runner_scope(ctx, str(task.owner_client_id or \"\"))" in workflow)
+    check("plugin AI execution retains the task owner's Runner scope when loading Git credentials",
+          'with_client_runner_scope(ctx, str(task.owner_client_id or ""), runner_id=retry_runner_id)' in workflow
+          and 'with_task_git(session, ctx, task, lock_to_client=False)' in workflow)
 
     print(f"\ndeployment runner binding smoke: {passed} passed, {failed} failed")
     raise SystemExit(1 if failed else 0)

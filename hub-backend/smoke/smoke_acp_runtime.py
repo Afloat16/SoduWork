@@ -28,6 +28,36 @@ class AcpFileReadTests(unittest.TestCase):
     def read(self, **params):
         return self.bridge._read_text_file({"path": str(self.target), **params})["content"]
 
+    def test_svg_file_tool_decodes_complete_original_and_ranges_beyond_prompt_excerpt(self):
+        import codecs
+        from app.services import svg_source
+        self.target = self.root / "drawing.SVG"
+        last = "<text>小鸟 🐦</text>\r\n"
+        content = '<svg xmlns="http://www.w3.org/2000/svg">\r\n' + " " * svg_source.PREFIX_BYTES + "\r\n" + last + "</svg>"
+        for bom, encoding in ((b"", "utf-8"), (codecs.BOM_UTF8, "utf-8"),
+                              (codecs.BOM_UTF16_LE, "utf-16-le"), (codecs.BOM_UTF16_BE, "utf-16-be"),
+                              (codecs.BOM_UTF32_LE, "utf-32-le"), (codecs.BOM_UTF32_BE, "utf-32-be")):
+            with self.subTest(encoding=encoding, bom=bom):
+                original = bom + content.encode(encoding)
+                self.target.write_bytes(original)
+                self.assertEqual(self.bridge._client_request("fs/read_text_file", {
+                    "path": str(self.target), "line": 3, "limit": 1})["content"], last)
+                self.assertTrue(self.read() == content)
+                self.assertTrue(self.target.read_bytes() == original)
+
+    def test_svg_file_tool_rejects_invalid_encoding_and_preserves_non_svg_behavior(self):
+        from app.services.acp_bridge import BridgeError, _MAX_FILE_BYTES
+        malformed = b"\xff\xfe<\0s"
+        self.target.write_bytes(malformed)
+        self.assertEqual(self.read(), malformed.decode("utf-8", errors="replace"))
+        self.target = self.root / "drawing.svg"
+        self.target.write_bytes(malformed)
+        with self.assertRaisesRegex(BridgeError, "SVG"):
+            self.read()
+        self.target.write_bytes(b" " * (_MAX_FILE_BYTES + 1))
+        with self.assertRaisesRegex(BridgeError, "cannot exceed 4 MB"):
+            self.read(limit=1)
+
     def test_full_file_edit_preserves_tail_and_line_endings(self):
         for newline in ("\n", "\r\n"):
             with self.subTest(newline=repr(newline)):
@@ -136,7 +166,7 @@ def _fake_agent(expect_resume: bool = False) -> int:
             decision = json.loads(sys.stdin.readline())
             assert decision["id"] == 900
             assert decision["result"]["outcome"] == {
-                "outcome": "selected", "optionId": "once"}
+                "outcome": "selected", "optionId": "reject"}
             _send({"jsonrpc": "2.0", "method": "session/update", "params": {
                 "sessionId": "fake-session", "update": {"sessionUpdate": "plan", "entries": [
                     {"content": "检查输入", "priority": "high", "status": "completed"},
@@ -204,10 +234,10 @@ def main() -> int:
         AcpBridge, BridgeError, _safe_path, _stderr_detail)
     from app.services import acp_agents, agent_execution_options
 
-    allow = AcpBridge([], str(ROOT), "fake", "workspace")._permission_result({
+    unconfirmed = AcpBridge([], str(ROOT), "fake", "workspace")._permission_result({
         "options": [{"optionId": "always", "kind": "allow_always"},
                     {"optionId": "once", "kind": "allow_once"}]})
-    assert allow["outcome"] == {"outcome": "selected", "optionId": "once"}
+    assert unconfirmed["outcome"] == {"outcome": "cancelled"}
     reject = AcpBridge([], str(ROOT), "fake", "readonly")._permission_result({
         "options": [{"optionId": "once", "kind": "allow_once"},
                     {"optionId": "no", "kind": "reject_once"}]})

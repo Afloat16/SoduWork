@@ -20,7 +20,7 @@
   border-radius: 22px;
   background: var(--settings-canvas);
   color: var(--ink, #172235);
-  box-shadow: 0 18px 54px rgba(32, 52, 82, .10);
+  box-shadow: none;
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--line, #dfe7f1) transparent;
@@ -69,19 +69,19 @@
   padding: 20px;
   box-sizing: border-box;
   border: 1px solid var(--settings-line);
-  border-radius: 16px;
+  border-radius: 12px;
   background: var(--settings-paper);
-  box-shadow: 0 3px 12px rgba(32, 52, 82, .025);
+  box-shadow: none;
 }
 #settingsPanel > .set-group .k {
   margin: 0 0 12px;
   color: var(--ink, #172235);
-  font: 650 var(--settings-label)/1.45 var(--font-ui, sans-serif);
+  font: 600 var(--settings-label)/1.45 var(--font-ui, sans-serif);
   letter-spacing: 0;
 }
 #settingsPanel .set-kline { align-items: center; flex-wrap: wrap; gap: 10px; margin: 0 0 14px; }
 #settingsPanel .set-kline .k { margin: 0; }
-#settingsPanel .set-note { margin-top: 10px; color: var(--settings-muted); font-size: var(--settings-small); line-height: 1.65; overflow-wrap: anywhere; }
+#settingsPanel .set-note { margin-top: 10px; color: var(--settings-muted); font-size: var(--ui-font-13, 13px); line-height: 1.55; overflow-wrap: anywhere; }
 #settingsPanel .set-note.is-error { color: var(--s-critical, #c64151); }
 #settingsPanel .hub-row { display: flex; align-items: stretch; gap: 10px; min-width: 0; }
 #settingsPanel .hub-input,
@@ -92,13 +92,13 @@
   box-sizing: border-box;
   padding: 10px 12px;
   border: 1px solid var(--settings-line);
-  border-radius: 10px;
+  border-radius: 7px;
   background: var(--settings-paper);
   color: var(--ink-2, #24324a);
   font: 400 var(--settings-text)/1.5 var(--font-ui, sans-serif);
   box-shadow: none;
 }
-#settingsPanel .set-cur { align-content: center; }
+#settingsPanel .set-cur { align-content: center; padding-inline: 0; border: 0; }
 #settingsPanel .hub-input { transition: border-color .16s, box-shadow .16s; }
 #settingsPanel .hub-input:hover:not([readonly]):not(:disabled) { border-color: color-mix(in srgb, var(--settings-accent) 40%, var(--settings-line)); }
 #settingsPanel .hub-input:focus { border-color: var(--settings-accent); outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--settings-accent) 12%, transparent); }
@@ -114,7 +114,7 @@
   min-height: 42px;
   padding: 9px 16px;
   border: 1px solid transparent;
-  border-radius: 10px;
+  border-radius: 7px;
   background: var(--settings-accent);
   color: #fff;
   font-weight: 600;
@@ -136,24 +136,22 @@
 #settingsPanel :is(button, input):disabled { opacity: .5; cursor: not-allowed; box-shadow: none; filter: none; }
 #settingsPanel :is(button, input):focus-visible { outline: 2px solid var(--settings-accent); outline-offset: 3px; }
 #settingsPanel .chk-inline {
-  min-height: 42px;
+  min-height: 36px;
   box-sizing: border-box;
-  margin: 8px 0;
-  padding: 10px 12px;
-  border: 1px solid var(--settings-line);
-  border-radius: 10px;
-  background: var(--settings-paper);
+  margin: 0;
+  padding: 6px 0;
+  border: 0;
+  background: transparent;
   color: var(--ink-2, #24324a);
   font-size: var(--settings-text);
   line-height: 1.5;
-  transition: border-color .16s, background-color .16s;
+  transition: color .16s;
 }
-#settingsPanel .chk-inline:has(input:checked) { background: color-mix(in srgb, var(--settings-accent) 4%, var(--settings-paper)); border-color: color-mix(in srgb, var(--settings-accent) 20%, var(--settings-line)); }
-#settingsPanel .chk-inline:hover { border-color: color-mix(in srgb, var(--settings-accent) 40%, var(--settings-line)); }
+#settingsPanel .chk-inline:hover { color: var(--settings-accent); }
 #settingsPanel .chk-inline input { width: 17px; height: 17px; margin: 0 2px 0 0; accent-color: var(--settings-accent); }
-#settingsPanel .seg { flex-wrap: wrap; min-height: 42px; padding: 4px; gap: 3px; border: 1px solid var(--settings-line); border-radius: 11px; background: var(--settings-canvas); }
-#settingsPanel .seg button { flex: 1 0 auto; min-width: 0; min-height: 34px; padding: 6px 8px; border: 1px solid transparent; border-radius: 8px; color: var(--settings-muted); font-size: var(--settings-text); }
-#settingsPanel .seg button.active { background: var(--settings-paper); color: var(--settings-accent); border-color: color-mix(in srgb, var(--settings-accent) 20%, var(--settings-line)); box-shadow: 0 1px 4px rgba(32, 52, 82, .07); }
+#settingsPanel .seg { flex-wrap: wrap; min-height: 40px; padding: 3px; gap: 3px; border: 1px solid var(--settings-line); border-radius: 9px; background: var(--settings-paper); }
+#settingsPanel .seg button { flex: 1 0 auto; min-width: 0; min-height: 32px; padding: 5px 8px; border: 1px solid transparent; border-radius: 6px; color: var(--ink-2); font-size: var(--settings-text); }
+#settingsPanel .seg button.active { background: var(--accent-soft); color: var(--settings-accent); box-shadow: none; }
 #settingsPanel .seg button:hover:not(.active) { background: color-mix(in srgb, var(--settings-accent) 5%, var(--settings-paper)); color: var(--ink); }
 #settingsPanel .settings-select-wrap { position: relative; display: block; min-width: 0; }
 #settingsPanel .settings-select {
@@ -163,7 +161,7 @@
   appearance: none;
   padding: 9px 42px 9px 12px;
   border: 1px solid var(--settings-line);
-  border-radius: 10px;
+  border-radius: 7px;
   background: var(--settings-paper);
   color: var(--ink-2, #24324a);
   font: 400 var(--settings-text)/1.5 var(--font-ui, sans-serif);
@@ -180,7 +178,7 @@
   height: auto;
   padding: 9px 42px 9px 12px;
   border-color: var(--settings-line);
-  border-radius: 10px;
+  border-radius: 7px;
   background: var(--settings-paper);
   color: var(--ink-2, #24324a);
   font: 400 var(--settings-text)/1.5 var(--font-ui, sans-serif);
@@ -193,7 +191,7 @@
 #settingsPanel .hub-env-picker { gap: 12px; }
 #settingsPanel .hub-env-option { min-height: 72px; padding: 14px; border-radius: 12px; border-color: var(--settings-line); background: var(--settings-paper); color: var(--ink-2); }
 #settingsPanel .hub-env-option:hover { border-color: color-mix(in srgb, var(--settings-accent) 40%, var(--settings-line)); background: var(--settings-canvas); }
-#settingsPanel .hub-env-option.active { border-color: color-mix(in srgb, var(--settings-accent) 50%, var(--settings-line)); background: color-mix(in srgb, var(--settings-accent) 5%, var(--settings-paper)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--settings-accent) 10%, transparent); }
+#settingsPanel .hub-env-option.active { border-color: var(--settings-accent); background: var(--settings-paper); box-shadow: none; }
 #settingsPanel .hub-env-option.active .hub-env-dot { border-color: var(--settings-accent); background: var(--settings-paper); }
 #settingsPanel .hub-env-copy b { font-size: var(--settings-text); }
 #settingsPanel .hub-env-copy small { margin-top: 3px; font-size: var(--settings-small); white-space: normal; color: var(--settings-muted); }
@@ -219,7 +217,7 @@ html[data-desk-panel="workspace"] #settingsPanel {
   min-height: 0 !important;
   border: 1px solid var(--settings-line) !important;
   background: var(--settings-canvas) !important;
-  box-shadow: 0 18px 54px rgba(32, 52, 82, .10) !important;
+  box-shadow: none !important;
   overflow-y: auto !important;
 }
 html[data-desk-panel="workspace"] #settingsPanel:not(.show) { display: none !important; }

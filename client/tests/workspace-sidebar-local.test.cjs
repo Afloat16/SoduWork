@@ -88,6 +88,272 @@ test('device unpin, project removal and manual ordering survive restart without 
   }
 });
 
+test('pinning one of several fresh local chats restores its manual recent position after reopening', () => {
+  const f = fixture(), at = Date.parse('2026-12-09T10:00:00Z');
+  const older = [{ id: 'native-old-a', createdAt: at - 2000 }, { id: 'native-old-b', createdAt: at - 1000 }];
+  f.catalog(older.map(row => row.id), older);
+  const store = f.open('a');
+  store.move(older[0], 'recent', older[1].id, older);
+  const fresh = [{ id: 'native-fresh-a', createdAt: at + 1000 }, { id: 'native-fresh-b', createdAt: at + 2000 }];
+  const rows = [...fresh, ...older];
+  f.catalog(rows.map(row => row.id), rows, 2);
+  const ids = value => plain(value.view(rows).recent).map(row => row.id);
+  const expected = ['native-fresh-b', 'native-fresh-a', 'native-old-a', 'native-old-b'];
+  assert.deepEqual(ids(store), expected);
+  store.togglePin(fresh[0].id, fresh[0], rows);
+  assert.deepEqual(ids(store), expected.filter(id => id !== fresh[0].id));
+  const reopened = f.open('a');
+  reopened.togglePin(fresh[0].id, fresh[0], rows);
+  assert.deepEqual(ids(reopened), expected);
+  assert.deepEqual(ids(f.open('a')), expected);
+  assert.deepEqual(ids(f.open('b')), expected, 'Native order belongs to the device, including after another account opens it');
+});
+
+test('saving pin return positions keeps mixed recent order and private cloud rows scoped to their account', () => {
+  const at = Date.parse('2026-12-09T10:00:00Z');
+  const older = [{ id: 'native-old', title: 'Local older', createdAt: at - 2000 },
+    { id: 'cloud-live-old', title: 'Private older cloud', cloud: true, taskId: 'old-task', createdAt: at - 1000 }];
+  const f = fixture({ [key('a')]: JSON.stringify({ version: 1, pins: [],
+    recent: ['cloud-task:old-task', 'native-old'], rows: older, manualOrder: { recent: true } }) });
+  f.catalog(['native-old'], older.slice(0, 1));
+  const store = f.open('a');
+  const fresh = [{ id: 'native-fresh', title: 'Local fresh', createdAt: at + 1000 },
+    { id: 'cloud-live-fresh', title: 'Private fresh cloud', cloud: true, taskId: 'fresh-task', createdAt: at + 2000 }];
+  const rows = [...fresh, ...older], localRows = rows.filter(row => row.id.startsWith('native-'));
+  f.catalog(localRows.map(row => row.id), localRows, 2);
+  const ids = value => plain(value.view(rows).recent).map(row => row.id);
+  const expected = ['cloud-live-fresh', 'native-fresh', 'cloud-live-old', 'native-old'];
+  assert.deepEqual(ids(store), expected);
+  store.togglePin('native-fresh', fresh[0], rows);
+  store.togglePin('native-fresh', fresh[0], rows);
+  assert.deepEqual(ids(f.open('a')), expected);
+  const account = JSON.parse(f.values.get(key('a')));
+  assert.ok(account.recent.includes('cloud-task:old-task'), 'Preserve the stored cloud task identity behind its live display row');
+  assert.equal(account.recent.includes('cloud-live-old'), false);
+  assert.doesNotMatch(f.values.get(localKey), /cloud-live|cloud-task|Private .*cloud/);
+  store.togglePin('cloud-live-fresh', fresh[1], rows);
+  const other = f.open('b'), otherView = plain(other.view(localRows));
+  assert.deepEqual(otherView.recent.map(row => row.id), ['native-fresh', 'native-old']);
+  assert.deepEqual(otherView.pinned, []);
+  assert.equal(other.get().rows.some(row => row.id.startsWith('cloud-')), false);
+  assert.equal(f.open('a').get().pins.includes('cloud-live-fresh'), true);
+  store.togglePin('cloud-live-fresh', fresh[1], rows);
+  assert.deepEqual(ids(f.open('a')), expected);
+});
+
+test('pinning through a cloud display alias preserves the original recent source identity', () => {
+  const at = Date.parse('2026-12-09T10:00:00Z');
+  const cloud = { id: 'cloud-live', title: 'Private cloud', cloud: true, taskId: 'shared-task', createdAt: at };
+  const native = { id: 'native-old', createdAt: at - 1000 }, rows = [cloud, native];
+  const f = fixture({ [key('a')]: JSON.stringify({ version: 1, pins: [],
+    recent: ['cloud-task:shared-task', native.id], rows, manualOrder: { recent: true } }) });
+  f.catalog([native.id], [native]);
+  const store = f.open('a');
+  store.view(rows);
+  store.togglePin(cloud.id, cloud, rows);
+  f.open('a').togglePin(cloud.id, cloud, rows);
+  assert.deepEqual(plain(f.open('a').view(rows).recent).map(row => row.id), [cloud.id, native.id]);
+  const account = JSON.parse(f.values.get(key('a')));
+  assert.deepEqual(account.recent, ['cloud-task:shared-task', native.id]);
+  assert.doesNotMatch(f.values.get(localKey), /cloud-live|cloud-task|Private cloud/);
+});
+
+test('native aliases keep one saved return position when a pinned fresh chat joins its public identity', () => {
+  const at = Date.parse('2026-12-09T10:00:00Z'), f = fixture();
+  const older = [{ id: 'native-old-a', createdAt: at - 2000 }, { id: 'native-old-b', createdAt: at - 1000 }];
+  f.catalog(older.map(row => row.id), older);
+  const store = f.open('a');
+  store.move(older[0], 'recent', older[1].id, older);
+  const child = { id: 'runtime-child', title: 'New local chat', createdAt: at + 1000 };
+  f.catalog([...older.map(row => row.id), child.id], [child, ...older], 2);
+  store.view([child, ...older]);
+  store.togglePin(child.id, child, [child, ...older]);
+  const parent = { ...child, id: 'public-parent' };
+  f.catalog([...older.map(row => row.id), { id: child.id, deleted: true },
+    { id: parent.id, historyAliasIds: [child.id] }], [parent, ...older], 3);
+  const reopened = f.open('a');
+  reopened.view([parent, ...older]);
+  reopened.togglePin(parent.id, parent, [parent, ...older]);
+  assert.deepEqual(plain(f.open('a').view([parent, ...older]).recent).map(row => row.id),
+    [parent.id, ...older.map(row => row.id)]);
+  const device = JSON.parse(f.values.get(localKey));
+  assert.equal(device.recent.filter(id => id === parent.id).length, 1);
+  assert.equal(device.recent.includes(child.id), false);
+  assert.equal(device.pins.includes(child.id), false);
+});
+
+test('failure while saving a pin return position rolls back both account and device layouts', () => {
+  const at = Date.parse('2026-12-09T10:00:00Z'), f = fixture();
+  const older = [{ id: 'native-old-a', createdAt: at - 2000 }, { id: 'native-old-b', createdAt: at - 1000 }];
+  f.catalog(older.map(row => row.id), older);
+  const store = f.open('a');
+  store.move(older[0], 'recent', older[1].id, older);
+  const fresh = { id: 'native-fresh', createdAt: at + 1000 }, rows = [fresh, ...older];
+  f.catalog(rows.map(row => row.id), rows, 2);
+  const expected = plain(store.view(rows).recent).map(row => row.id);
+  const before = [...f.values.entries()];
+  f.block(localKey);
+  assert.throws(() => store.togglePin(fresh.id, fresh, rows), /quota/);
+  assert.deepEqual([...f.values.entries()], before);
+  f.block('');
+  assert.deepEqual(plain(f.open('a').view(rows).recent).map(row => row.id), expected);
+  assert.equal(f.open('a').get().pins.includes(fresh.id), false);
+  store.togglePin(fresh.id, fresh, rows);
+  const pinned = [...f.values.entries()];
+  f.block(localKey);
+  assert.throws(() => store.togglePin(fresh.id, fresh, rows), /quota/);
+  assert.deepEqual([...f.values.entries()], pinned);
+  f.block('');
+  const reopened = f.open('a');
+  assert.equal(reopened.get().pins.includes(fresh.id), true);
+  reopened.togglePin(fresh.id, fresh, rows);
+  assert.deepEqual(plain(f.open('a').view(rows).recent).map(row => row.id), expected);
+});
+
+test('order-only fresh slots survive catalog refresh and restart without blocking delayed project association', () => {
+  const at = Date.parse('2026-12-09T10:00:00Z'), f = fixture();
+  const older = [{ id: 'native-old-a', createdAt: at - 2000 }, { id: 'native-old-b', createdAt: at - 1000 }];
+  f.catalog(older.map(row => row.id), older);
+  const store = f.open('a'), project = store.saveProject({ name: 'Delayed project' });
+  store.move(older[0], 'recent', older[1].id, older);
+  const pinned = { id: 'native-pin-target', createdAt: at + 1000 };
+  const pending = { id: 'native-awaiting-project', title: 'Before catalog refresh', createdAt: at + 2000 };
+  const cloud = { id: 'cloud-private-fresh', title: 'Private account-only cloud', cloud: true,
+    taskId: 'private-task', createdAt: at + 3000 };
+  const rows = [cloud, pending, pinned, ...older], localRows = [pending, pinned, ...older];
+  f.catalog(localRows.map(row => row.id), localRows, 2);
+  store.view(rows);
+  store.togglePin(pinned.id, pinned, rows);
+  assert.equal(store.get().rows.find(row => row.id === pending.id).sidebarOrderOnly, true);
+  assert.equal(store.view(rows).hasPlacement(pending.id), false, 'Saving a return slot is not an explicit membership decision');
+  const updated = { ...pending, title: 'Fresh catalog title' }, refreshed = [updated, pinned, ...older];
+  f.catalog(refreshed.map(row => row.id), refreshed, 3);
+  const reopened = f.open('a'), savedRow = reopened.get().rows.find(row => row.id === pending.id);
+  assert.equal(savedRow.sidebarOrderOnly, true);
+  assert.equal(savedRow.title, updated.title, 'Only the layout marker survives; current catalog metadata remains authoritative');
+  const other = f.open('b');
+  assert.equal(other.get().rows.find(row => row.id === pending.id).sidebarOrderOnly, true);
+  assert.equal(other.get().rows.some(row => row.id === cloud.id), false);
+  assert.doesNotMatch(f.values.get(localKey), /cloud-private|Private account-only|private-task/);
+  assert.equal(reopened.fileChat(pending.id, project, { id: pending.id }, { ifUnassigned: true }), true);
+  const final = f.open('a').view([cloud, ...refreshed]);
+  assert.deepEqual(plain(final.projects.find(row => row.id === project).items).map(row => row.id), [pending.id]);
+  assert.equal(final.recent.some(row => row.id === pending.id), false);
+  assert.equal(reopened.fileChat(pinned.id, project, pinned, { ifUnassigned: true }), true);
+  assert.equal(f.open('a').get().projects.find(row => row.id === project).chatIds.includes(pinned.id), false,
+    'The actual pin target still outranks a delayed project receipt');
+});
+
+test('an explicit recent move clears an order-only native slot and still outranks a delayed project receipt', () => {
+  const at = Date.parse('2026-12-09T10:00:00Z'), f = fixture();
+  const older = [{ id: 'native-old-a', createdAt: at - 2000 }, { id: 'native-old-b', createdAt: at - 1000 }];
+  f.catalog(older.map(row => row.id), older);
+  const store = f.open('a'), project = store.saveProject({ name: 'Delayed destination' });
+  store.move(older[0], 'recent', older[1].id, older);
+  const pinned = { id: 'native-pin-target', createdAt: at + 1000 };
+  const pending = { id: 'native-awaiting-project', createdAt: at + 2000 }, rows = [pending, pinned, ...older];
+  f.catalog(rows.map(row => row.id), rows, 2);
+  store.togglePin(pinned.id, pinned, rows);
+  assert.equal(store.get().rows.find(row => row.id === pending.id).sidebarOrderOnly, true);
+  store.move(pending, 'recent', older[1].id, rows);
+  assert.notEqual(store.get().rows.find(row => row.id === pending.id).sidebarOrderOnly, true);
+  f.catalog(rows.map(row => row.id), rows, 3);
+  const reopened = f.open('a');
+  assert.equal(reopened.view(rows).hasPlacement(pending.id), true);
+  assert.equal(reopened.fileChat(pending.id, project, pending, { ifUnassigned: true }), true);
+  const view = f.open('a').view(rows);
+  assert.deepEqual(plain(view.projects.find(row => row.id === project).items), []);
+  assert.deepEqual(plain(view.recent).map(row => row.id), [older[0].id, pending.id, older[1].id]);
+});
+
+test('stored order-only native history sorts by creation time while actual manual anchors keep their order', () => {
+  const at = Date.parse('2026-12-10T10:00:00Z');
+  const automatic = [{ id: 'native-one', createdAt: at + 1000 }, { id: 'native-two', createdAt: at + 3000 },
+    { id: 'native-three', createdAt: at + 2000 }];
+  const anchors = [{ id: 'native-anchor-a', createdAt: at + 9000 }, { id: 'native-anchor-b', createdAt: at + 10000 }];
+  const rows = [...automatic, ...anchors];
+  const f = fixture({ [key('a')]: JSON.stringify({ version: 1, pins: [], recent: rows.map(row => row.id),
+    rows: [...automatic.map(row => ({ ...row, sidebarOrderOnly: true })), ...anchors], manualOrder: { recent: true } }) });
+  f.catalog(rows.map(row => row.id), rows);
+  const expected = ['native-two', 'native-three', 'native-one', 'native-anchor-a', 'native-anchor-b'];
+  for (const user of ['a', 'b', 'a']) assert.deepEqual(plain(f.open(user).view(rows).recent).map(row => row.id), expected);
+  assert.equal(f.open('a').view(rows).hasPlacement('native-one'), false);
+  assert.equal(f.open('a').view(rows).hasPlacement('native-anchor-a'), true);
+});
+
+test('late-loaded native history joins the middle of automatic dates after another row was pinned', () => {
+  const at = Date.parse('2026-12-10T10:00:00Z');
+  const anchors = [{ id: 'native-anchor-a', createdAt: at - 2000 }, { id: 'native-anchor-b', createdAt: at - 1000 }];
+  const automatic = [{ id: 'native-old', createdAt: at + 1000 }, { id: 'native-late', createdAt: at + 2000 },
+    { id: 'native-new', createdAt: at + 3000 }];
+  const initial = [automatic[0], automatic[2], ...anchors], all = [...automatic, ...anchors];
+  const f = fixture({ [key('a')]: JSON.stringify({ version: 1, pins: [], recent: anchors.map(row => row.id),
+    rows: anchors, manualOrder: { recent: true } }) });
+  f.catalog(all.map(row => row.id), initial);
+  const store = f.open('a'); store.view(initial);
+  store.togglePin(automatic[0].id, automatic[0], initial);
+  store.togglePin(automatic[0].id, automatic[0], initial);
+  f.catalog(all.map(row => row.id), all, 2);
+  assert.deepEqual(plain(f.open('a').view(all).recent).map(row => row.id),
+    ['native-new', 'native-late', 'native-old', 'native-anchor-a', 'native-anchor-b']);
+});
+
+test('implicit native references do not become private account anchors across account changes', () => {
+  const at = Date.parse('2026-12-10T10:00:00Z');
+  const native = [{ id: 'native-one', createdAt: at + 1000 }, { id: 'native-two', createdAt: at + 2000 },
+    { id: 'native-three', createdAt: at + 3000 }, { id: 'native-manual', createdAt: at - 1000 }];
+  const cloudA = [{ id: 'cloud-a-one', title: 'PRIVATE A ONE', cloud: true, taskId: 'a-one', createdAt: at + 1500 },
+    { id: 'cloud-a-two', title: 'PRIVATE A TWO', cloud: true, taskId: 'a-two', createdAt: at + 2500 },
+    { id: 'cloud-a-manual', title: 'PRIVATE A MANUAL', cloud: true, taskId: 'a-manual', createdAt: at - 2000 }];
+  const cloudB = { id: 'cloud-b', title: 'PRIVATE B', cloud: true, taskId: 'b', createdAt: at + 2200 };
+  const savedA = { version: 1, pins: [], manualOrder: { recent: true },
+    recent: [native[0].id, cloudA[0].id, native[1].id, cloudA[1].id, native[2].id, native[3].id, cloudA[2].id],
+    rows: [...native.slice(0, 3), ...cloudA.slice(0, 2)].map(row => ({ ...row, sidebarOrderOnly: true }))
+      .concat([native[3], cloudA[2]]) };
+  const savedB = { version: 1, pins: [], manualOrder: { recent: true },
+    recent: [native[2].id, cloudB.id, native[0].id, native[1].id, native[3].id],
+    rows: [{ ...cloudB, sidebarOrderOnly: true }] };
+  const f = fixture({ [key('a')]: JSON.stringify(savedA), [key('b')]: JSON.stringify(savedB) });
+  f.catalog(native.map(row => row.id), native);
+  const rowsA = [...native, ...cloudA], rowsB = [...native, cloudB];
+  const expectedA = ['native-three', 'cloud-a-two', 'native-two', 'cloud-a-one', 'native-one', 'native-manual', 'cloud-a-manual'];
+  const expectedB = ['native-three', 'cloud-b', 'native-two', 'native-one', 'native-manual'];
+  assert.deepEqual(plain(f.open('a').view(rowsA).recent).map(row => row.id), expectedA);
+  const other = f.open('b');
+  assert.deepEqual(plain(other.view(rowsB).recent).map(row => row.id), expectedB);
+  other.togglePin(native[1].id, native[1], rowsB);
+  other.togglePin(native[1].id, native[1], rowsB);
+  assert.deepEqual(plain(f.open('a').view(rowsA).recent).map(row => row.id), expectedA);
+  assert.deepEqual(plain(f.open('b').view(rowsB).recent).map(row => row.id), expectedB);
+  assert.equal(f.open('b').get().rows.some(row => row.id.startsWith('cloud-a')), false);
+  assert.equal(f.open('a').get().rows.some(row => row.id === cloudB.id), false);
+  assert.doesNotMatch(f.values.get(localKey), /cloud-a|cloud-b|PRIVATE/);
+});
+
+test('pin choice preserves automatic dates after restart while still overriding delayed project receipts', () => {
+  const at = Date.parse('2026-12-10T10:00:00Z');
+  const anchor = { id: 'native-manual', createdAt: at - 1000 };
+  const automatic = [{ id: 'native-old', createdAt: at + 1000 }, { id: 'native-middle', createdAt: at + 2000 },
+    { id: 'native-new', createdAt: at + 3000 }];
+  const rows = [...automatic, anchor];
+  const f = fixture({ [key('a')]: JSON.stringify({ version: 1, pins: [], recent: [anchor.id], rows: [anchor],
+    manualOrder: { recent: true } }) });
+  f.catalog(rows.map(row => row.id), rows);
+  const store = f.open('a'), project = store.saveProject({ name: 'Late receipt' });
+  store.togglePin(automatic[1].id, automatic[1], rows);
+  const pinned = f.open('a');
+  pinned.view(rows); pinned.togglePin(automatic[1].id, automatic[1], rows);
+  // Later delivery does not make a conversation with an intermediate creation date the newest.
+  const between = { id: 'native-between', createdAt: at + 2500 }, all = [between, ...rows];
+  f.catalog(all.map(row => row.id), all, 2);
+  const reopened = f.open('a');
+  assert.deepEqual(plain(reopened.view(all).recent).map(row => row.id),
+    ['native-new', 'native-between', 'native-middle', 'native-old', 'native-manual']);
+  assert.equal(reopened.view(all).hasPlacement(automatic[1].id), true, 'Pin is an explicit membership choice even when its date stays automatic');
+  assert.equal(reopened.fileChat(automatic[1].id, project, automatic[1], { ifUnassigned: true }), true);
+  assert.equal(f.open('a').get().projects.find(row => row.id === project).chatIds.includes(automatic[1].id), false);
+});
+
 for (const section of ['recent', 'pinned', 'project']) {
   test('mixed ' + section + ' drag order survives reopening without sharing account rows', () => {
     const f = fixture();
@@ -190,6 +456,130 @@ test('account project synchronization exports only the original account bindings
   assert.equal(f.open('b').getAccount().projects.length, 0);
 });
 
+test('cloud-only project synchronization retains native members through remote edits, deletion and restart', async () => {
+  const f = fixture();
+  f.catalog(['native-a']);
+  const store = f.open('a'), id = store.saveProject({ name: 'Mixed', folders: ['/local/work'] });
+  store.fileChat('native-a', id, { id: 'native-a', title: 'Private local title' });
+  store.fileChat('cloud-live', id, { id: 'cloud-live', title: 'Cloud', cloud: true, taskId: 'shared-task' });
+  let remote = [], writes = [];
+  const sync = f.api.projectSync({ store, storage: f.storage, key: key('a'), error: error => { throw error; }, api: {
+    conversationProjects: async () => ({ items: remote }),
+    saveConversationProject: async (projectId, body) => {
+      writes.push(plain(body));
+      const row = { ...body, id: projectId, revision: body.revision + 1 }; remote = [row]; return row;
+    },
+  } });
+  await sync.run();
+  assert.deepEqual(writes[0].chatIds, ['cloud-task:shared-task']);
+  assert.doesNotMatch(JSON.stringify(writes), /native-a|Private local title|local\/work/);
+  remote = [{ ...remote[0], name: 'Shared rename', revision: 2 }];
+  await sync.run();
+  assert.deepEqual(plain(f.open('a').get().projects[0].chatIds), ['native-a', 'cloud-task:shared-task']);
+  remote = [{ ...remote[0], deleted: true, chatIds: [], revision: 3 }];
+  await sync.run(); await sync.run();
+  const retained = f.open('a').get().projects.find(project => project.id === id);
+  assert.deepEqual(plain(retained.chatIds), ['native-a']);
+  assert.deepEqual(plain(retained.folders), ['/local/work']);
+  assert.equal(writes.length, 1, 'A remote deletion cannot republish a device-only group');
+});
+
+test('local project names and legacy device references never leave the desktop', async () => {
+  const f = fixture({ [key('a')]: JSON.stringify(saved()) });
+  f.catalog(['native-a']);
+  const store = f.open('a'), writes = [];
+  store.fileChat('account:foreign', 'project-a', { id: 'account:foreign' });
+  store.fileChat('member:encoded-device', 'project-a', { id: 'member:encoded-device' });
+  store.fileChat('cloud-sync-fake', 'project-a', { id: 'cloud-sync-fake', taskId: 'local-requirement' });
+  store.fileChat('cached-cloud', 'project-a', { id: 'cached-cloud', cloud: true, cached: true, taskId: 'cache-task' });
+  const before = plain(store.get().projects);
+  f.storage.setItem(key('a') + ':sync', JSON.stringify({ 'project-a': {
+    revision: 4, name: 'Local A', hash: JSON.stringify({ name: 'Local A', chatIds: before[0].chatIds, deleted: false }),
+  } }));
+  await f.api.projectSync({ store, storage: f.storage, key: key('a'), error: error => { throw error; }, api: {
+    conversationProjects: async () => ({ items: [] }),
+    saveConversationProject: async (id, body) => { writes.push({ id, body }); return { revision: 5 }; },
+  } }).run();
+  assert.deepEqual(writes, []);
+  assert.deepEqual(plain(store.get().projects), before);
+});
+
+test('a new device imports cloud members without deleting unseen membership or importing native locators', async () => {
+  const f = fixture(), store = f.open('a');
+  f.catalog(['native-a']);
+  const id = store.saveProject({ name: 'Local name' });
+  store.fileChat('native-a', id, { id: 'native-a' });
+  const writes = [];
+  await f.api.projectSync({ store, storage: f.storage, key: key('a'), error: error => { throw error; }, api: {
+    conversationProjects: async () => ({ items: [{ id, name: 'Shared name', revision: 6,
+      chatIds: ['cloud-task:remote-task', 'account:foreign', 'member:foreign', 'foreign-native'] }] }),
+    saveConversationProject: async (id, body) => { writes.push({ id, body }); return { revision: 7 }; },
+  } }).run();
+  assert.deepEqual(writes, []);
+  assert.deepEqual(plain(store.get().projects.find(project => project.id === id).chatIds),
+    ['native-a', 'cloud-task:remote-task']);
+});
+
+test('retired same-device requirement views stay out of recent, pins and projects even when old rows arrive again', () => {
+  const ids = ['a', 'b', 'c'].map(c => 'rq-view-' + c.repeat(64));
+  const rows = ids.map(id => ({id, title:'Other account requirement'}));
+  const original = JSON.stringify({ version:1, pins:[ids[0]], recent:[ids[1]],
+    projects:[{id:'project-old', name:'Old project', chatIds:[ids[2]]}], archivedProjects:[], rows });
+  const f = fixture({[key('a')]:original}), store = f.open('a');
+  const check = () => {
+    const view = store.view(rows);
+    assert.deepEqual(plain([...view.recent, ...view.pinned, ...view.projects.flatMap(p => p.items)]), []);
+  };
+  check();
+  f.catalog(ids, rows, 1);
+  check();
+  f.catalog([], [], 2);
+  check();
+});
+
+test('retired account snapshots never flash before discovery or return through pins and project caches', () => {
+  const retired = [
+    { id: 'acct-old-pinned', title: 'Private other PC pin', adapterId: 'account-sync' },
+    { id: 'copy-old-project', title: 'Private other PC project', adapterId: 'account-sync' },
+    { id: 'acct-old-recent', title: 'Private other PC recent' },
+  ];
+  const native = { id: 'native-offline', title: 'Native offline archive', adapterId: 'pi' };
+  const cloud = { id: 'cloud-sync-retained', title: 'Cloud retained', cloud: true, taskId: 'cloud-task' };
+  const original = JSON.stringify({ version: 1, pins: [retired[0].id, native.id, cloud.id],
+    recent: [retired[2].id], projects: [{ id: 'project-retained', name: 'Local group', chatIds: [retired[1].id] }],
+    archivedProjects: [], rows: [...retired, native, cloud] });
+  const f = fixture({ [key('a')]: original });
+  const visible = store => { const view = store.view([]); return plain([
+    ...view.pinned, ...view.recent, ...view.projects.flatMap(project => project.items),
+  ]).map(row => row.id); };
+  const store = f.open('a');
+  assert.deepEqual(visible(store), [native.id, cloud.id], 'Discovery has not started; account titles must stay hidden');
+  f.catalog([], [], 1);
+  assert.deepEqual(visible(store), [cloud.id], 'Pins and project snapshots cannot reintroduce an absent native ID');
+  assert.deepEqual(visible(f.open('a')), [cloud.id], 'Reload cannot restore filtered snapshots');
+  assert.equal(f.values.get(key('a')), original, 'Display filtering preserves all stored history metadata');
+  const imported = { ...retired[1], title: 'Explicitly imported copy' };
+  f.catalog([imported.id], [imported], 2);
+  assert.ok(visible(store).includes(imported.id), 'An authorized explicit import remains available');
+  f.api.clearLocalHistory();
+  assert.equal(visible(store).some(id => retired.some(row => row.id === id)), false,
+    'Account-scope reset hides old titles immediately, before the next index arrives');
+  assert.equal(f.values.get(key('a')), original);
+});
+
+test('remote updates preserve device project order after the local catalog is loaded', () => {
+  const initial = saved();
+  initial.projects.push(...saved({ project: 'project-b', local: 'native-b', remote: 'remote-b' }).projects);
+  const f = fixture({ [key('a')]: JSON.stringify(initial) });
+  f.catalog(['native-a', 'native-b']);
+  const store = f.open('a');
+  const order = () => plain(f.open('a').get().projects.map(row => row.id));
+  assert.deepEqual(order(), ['project-a', 'project-b']);
+  store.applyRemoteProject({ id: 'project-a', name: 'Updated', chatIds: ['native-a', 'remote-c'] });
+  assert.deepEqual(order(), ['project-a', 'project-b']);
+  assert.equal(f.open('a').get().projects[0].name, 'Updated');
+});
+
 test('a matching project ID in another account cannot rename or empty the device group', () => {
   const f = fixture({ [key('a')]: JSON.stringify(saved()) }); f.catalog(['native-a']);
   const a = f.open('a'), b = f.open('b');
@@ -253,6 +643,16 @@ test('an actual native join migrates retired-child pins and groups to the live p
   assert.deepEqual(plain(state.get().projects[0].chatIds), ['public-parent']);
   assert.equal(state.view([]).pinned[0].title, 'Public local title');
   assert.equal(f.api.localHistoryId('runtime-child'), 'public-parent');
+  const origin = state.get().projects[0].id;
+  const destination = state.saveProject({ name: 'Moved after joining' });
+  const parent = page.chats.find(row => row.id === 'public-parent');
+  state.move(parent, destination, '', page.chats);
+  const reopened = f.open('b');
+  assert.equal(reopened.view(page.chats).hasPlacement('runtime-child'), true);
+  assert.equal(reopened.fileChat('runtime-child', origin, { id: 'runtime-child', title: 'First send' },
+    { ifUnassigned: true }), true);
+  assert.deepEqual(plain(reopened.get().projects.find(row => row.id === origin).chatIds), []);
+  assert.deepEqual(plain(reopened.get().projects.find(row => row.id === destination).chatIds), ['public-parent']);
 });
 
 test('a later native join canonicalizes an already-saved device layout without reviving obsolete account pins', t => {

@@ -61,9 +61,10 @@
   }
 
   global.PluginBuilderEntry = {
-    async editApp(pluginId) {
-      const result = await global.SoduWorkAPI.personalPlugin(pluginId);
-      const installed = result?.plugin;
+    async editApp(pluginId, enterpriseDraft) {
+      const installed = enterpriseDraft?.sharedMedia && enterpriseDraft.sourcePluginId === pluginId
+        ? { template:enterpriseDraft.template, name:enterpriseDraft.name, localDraft:enterpriseDraft }
+        : (await global.SoduWorkAPI.personalPlugin(pluginId))?.plugin;
       if (!installed?.localDraft || installed.template !== 'app') throw Error('即用开发源码不可用');
       await global.SoduWorkPluginAccess.assertEditable(installed.localDraft);
       const payload = {newSession:true,pluginId:'local:app-developer',pluginEditId:pluginId,

@@ -75,12 +75,30 @@ app.whenReady().then(async () => {
     await pause(1300); // The independent Runner continues with no desktop view.
     current = await cloud.reopen(sessionId, 'preview-fixture');
     assert.ok(current, agent.id + ': archived cloud session reopens without a local SDK');
+    if (agent.id === 'museapp') {
+      const replies = () => current.snapshot().messages.filter(row =>
+        row.role === 'assistant' && row.blocks?.some(block =>
+          block.kind === 'text' && block.done && block.text === 'Hello world')).length;
+      await until(() => replies() === 1, 'text returned by the target receptionist');
+      assert.ok(current.snapshot().messages.some(row => row.text === 'Keep the report title unchanged.'));
+      const files = await request('/tasks/' + taskId + '/attachments');
+      assert.equal(files.some(row => row.role === 'output' || row.role === 'handoff'), false);
+      const followup = await cloud.send(current, 'Continue the remote text task.', [], { submissionId: 'verify-museapp' });
+      assert.equal(followup.ok, true, JSON.stringify(followup));
+      await until(() => replies() === 2, 'receptionist completed the follow-up after reopen');
+      assert.equal(localStarts, 0);
+      current.close(); current = null;
+      report.checks.push({ agent: agent.id, authenticatedHandoff: true, closeAndReopen: true,
+        remoteText: true, artifactCollected: false, followup: true, localReplays: localStarts });
+      continue;
+    }
     let files;
     await until(async () => {
       files = await request('/tasks/' + taskId + '/attachments');
       return files.some(row => row.role === 'output' && row.filename === 'delivery.md');
     }, agent.id + ': Runner output automatically collected');
-    assert.equal(files.filter(row => row.role === 'handoff').length, 1);
+    assert.equal(files.filter(row => row.role === 'handoff').length, 0,
+      'The execution endpoint owns the handoff archive; it must not appear as a Hub task attachment');
     assert.ok(current.snapshot().messages.some(row => row.text === 'Keep the report title unchanged.'));
     const thought = 'Inspect restored workspace before delivering.';
     await until(() => current.snapshot().messages.some(row => row.blocks?.some(block =>
@@ -92,9 +110,8 @@ app.whenReady().then(async () => {
     assert.equal(current.snapshot().tools.length, 0, agent.id + ': reasoning cannot invent tool calls');
     const page = await request('/tasks/' + taskId + '/ai-session');
     assert.ok(page.items.some(row => row.kind === 'thinking'));
-    // The vendor fixture emits model tokens for native/fallback runtimes, and
-    // These four ACP peers emit occupancy only, without native usage receipts.
-    const billed = !['codex-harness', 'qwen', 'opencode', 'dsh'].includes(agent.id);
+    // Only the native Pi and Codex peers report billed tokens. ACP peers report context occupancy.
+    const billed = agent.id === 'pi' || agent.id === 'codex';
     assert.equal(page.items.some(row => row.kind === 'usage'), billed,
       agent.id + ': bill reported model tokens, never ACP context occupancy');
     win = new BrowserWindow({ show: false, width: 1200, height: 820, webPreferences: { sandbox: true,

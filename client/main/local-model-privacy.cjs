@@ -234,18 +234,27 @@ function segments(file, root) {
   const before = read(file, root);
   if (before === null) return;
   const value = parse(before);
-  if (!object(value) || value.version !== 1 || !Array.isArray(value.segments)) return;
+  if (!object(value) || ![1, 2].includes(value.version) || !Array.isArray(value.segments)) return;
   const original = JSON.stringify(value);
   for (const row of [value, value.active, ...value.segments]) {
     if (!object(row)) continue;
     for (const field of modelFields) if (local(row[field])) row[field] = canonical(row[field]);
   }
+  if (value.prefix) value.prefix = cleanSegmentPrefix(value.prefix);
+  if (original !== JSON.stringify(value)) replace(file, before, JSON.stringify(value), root);
+}
+function cleanSegmentPrefix(prefix) {
   // Native switching snapshots contain structured local receipts as well as
   // user text. Never infer ownership from a model name alone.
+  if (!prefix) return prefix;
+  const copy = { ...prefix };
+  for (const key of ['messages', 'usageReceipts'])
+    if (Array.isArray(prefix[key])) copy[key] = prefix[key].map(row => object(row) ? { ...row } : row);
+  prefix = copy;
   let aliases;
   const localRows = [
-    ...(Array.isArray(value.prefix?.messages) ? value.prefix.messages.map(row => [row, 'usageModel']) : []),
-    ...(Array.isArray(value.prefix?.usageReceipts) ? value.prefix.usageReceipts.map(row => [row, 'model']) : []),
+    ...(Array.isArray(prefix?.messages) ? prefix.messages.map(row => [row, 'usageModel']) : []),
+    ...(Array.isArray(prefix?.usageReceipts) ? prefix.usageReceipts.map(row => [row, 'model']) : []),
   ];
   for (const [row, field] of localRows) {
     if (!object(row) || row.localOnly === false || row.usageLocalOnly === false || row.quotaUsageToken) continue;
@@ -264,7 +273,7 @@ function segments(file, root) {
     for (const field of ['provider', 'usageProvider']) if (typeof row[field] === 'string') row[field] = 'local';
     for (const field of ['modelLabel', 'label']) if (typeof row[field] === 'string') row[field] = 'Local model';
   }
-  if (original !== JSON.stringify(value)) replace(file, before, JSON.stringify(value), root);
+  return prefix;
 }
 function ensure(app, { resumePath = null } = {}) {
   const root = app?.getPath?.('userData');
@@ -288,4 +297,4 @@ async function prepare(app, resumePath = '') {
   if (context?.prepareLocalModels) return context.prepareLocalModels(resumePath);
   return ensure(app, { resumePath });
 }
-module.exports = { prepare, ensure, canonical, archive };
+module.exports = { prepare, ensure, canonical, archive, cleanSegmentPrefix };

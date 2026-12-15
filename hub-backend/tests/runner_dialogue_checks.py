@@ -5,11 +5,12 @@ from pathlib import Path
 
 
 async def exercise(machine, agent, workspace, until, refs):
-    from app.services import local_base
+    from app.services import local_base, local_stream
+    first_input = "  DIALOGUE_QUESTION\r\n"
     started = await machine._job({"op": "job.dispatch", "cli": agent, "dispatchId": "dialogue-" + agent,
         "task": {"id": "dialogue-" + agent, "title": "DIALOGUE_QUESTION", "note": "DIALOGUE_QUESTION"},
         "ctx": {"workDir": str(workspace), "workRoot": str(workspace), "conversationMode": "adaptive",
-                "conversationUserText": "DIALOGUE_QUESTION"}, "cfg": {}})
+                "conversationUserText": first_input}, "cfg": {}})
     assert started["ok"], started
     ref = started["data"]["ref"]
     refs.add(ref)
@@ -27,10 +28,13 @@ async def exercise(machine, agent, workspace, until, refs):
     await asyncio.sleep(.2)
     assert local_base._RUNS[ref]["round"] == 1, "interactive question must await its human"
     expected = ["DIALOGUE_QUESTION"]
+    journal_inputs = [first_input]
     outcomes = []
     for marker in ("DIALOGUE_EMPTY", "DIALOGUE_SUCCESS", "DIALOGUE_EMPTY", "DIALOGUE_THINKING", "DIALOGUE_ERROR", "DIALOGUE_EXIT", "DIALOGUE_SUCCESS"):
         before = local_base._RUNS[ref]["round"]
-        reply = await machine._job({"op": "job.comment", "ref": ref, "text": marker,
+        user_input = "\t" + marker + "\n"
+        journal_inputs.append(user_input)
+        reply = await machine._job({"op": "job.comment", "ref": ref, "text": user_input,
             "recordUser": True, "turnId": f"{agent}:{before}:{marker}", "cfg": {}})
         assert reply["ok"], reply
         data = await settled(before + 1)
@@ -58,6 +62,10 @@ async def exercise(machine, agent, workspace, until, refs):
     assert [row["label"] for row in prompts] == expected, prompts
     assert len({row["sid"] for row in prompts}) == 1
     last = local_base._RUNS[ref]
+    assert not local_stream.record_user_sync(ref, " \r\n\t")["ok"]
+    users = [event for event in local_base._read_events(ref, strict=True) if event["kind"] == "user"]
+    assert [(event["text"], event["full"], event.get("userTextUntrimmed")) for event in users] == [
+        (text, text, True) for text in journal_inputs]
     assert len([row for row in last["lines"] if row.get("kind") == "say" and row["text"] == "The requested follow-up is complete."]) == 2
     local_base._save_meta(ref)
     metadata = json.loads((Path(local_base._store_dir(ref)) / "meta.json").read_text(encoding="utf-8"))

@@ -148,12 +148,35 @@ test('direct IPC push repaints the card in the active language', async () => {
   assert.equal(title.textContent, EXPECT_TITLE['ja-JP']);
 });
 
+test('macOS update settings show the localized Finder steps and quit action', async () => {
+  const sandbox = bootClientUpdateCard();
+  sandbox.SoduWorkI18n.setLocale('en-US', { persist: false, broadcast: false });
+  let status = {
+    state: 'downloaded', macDmg: true, targetVersion: '1.12.80',
+  };
+  sandbox.soduWorkAPI.clientUpdateStatus = async () => status;
+  const action = sandbox.document.getElementById('clientUpdateAction');
+  const detail = sandbox.document.getElementById('clientUpdateDetail');
+  await sandbox._refreshClientUpdateStatus();
+  assert.equal(action.textContent, 'Quit and open installer');
+  assert.match(detail.textContent, /disk image opens in Finder.*Applications, choose Replace/);
+
+  status = { ...status, state: 'deferred', error: 'SoduWork 未能退出，安装包已保留，可重试。' };
+  await sandbox._refreshClientUpdateStatus();
+  assert.equal(action.textContent, 'Quit and open installer');
+  assert.match(detail.textContent, /SoduWork did not quit.*still available/);
+});
+
 test('update card phrase catalog stays complete for ja/ko/en', () => {
   // Assert the runtime dictionary assembled in manifest order.
   const sandbox = bootClientUpdateCard();
   const phrases = ['当前版本已就绪', '当前版本', '客户端更新', '已是最新', '尚未检查', '检查更新',
     '正在保护当前工作', '客户端更新没有完成', '客户端已更新', '开发模式',
-    '下载完成', '校验通过', '待重启', '重启后即可使用新版本。'];
+    '下载完成', '校验通过', '待重启', '重启后即可使用新版本。',
+    '退出并打开安装包', '待打开安装包', '正在退出 SoduWork',
+    '退出后，安装包会在 Finder 中打开。将 SoduWork 拖到“应用程序”，选择“替换”，再从“应用程序”打开。',
+    'SoduWork 未能退出，安装包已保留，可重试。', '无法打开安装包，可重新尝试。',
+    '更新尚未完成，请拖入“应用程序”并替换，或重新打开安装包。'];
   for (const locale of ['en-US', 'ja-JP', 'ko-KR']) {
     const catalog = sandbox.SoduWorkLocaleMessages[locale] || {};
     for (const phrase of phrases) {

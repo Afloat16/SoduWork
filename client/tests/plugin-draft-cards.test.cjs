@@ -106,6 +106,24 @@ test('package cards explain verification scope before installation, including fa
   }
 });
 
+test('a terminal check only exposes the current package from the failed submission', () => {
+  const file = manifest('key:weekly', { pluginRevision: 'checked', pluginValidation: { state: 'pending' } });
+  const receipt = { relative: file.relative, identity: file.pluginIdentity, revision: 'checked', previousRevision: 'old' };
+  const failure = { submissionId: 'authoring', checkedDrafts: [receipt] };
+  const snapshot = { status: 'unreachable', execution: { turnQueue: { failure } } };
+  const root = render([]);
+  for (const unrelated of [
+    { ...file, pluginRevision: 'old' }, { ...file, pluginIdentity: 'key:other' },
+    { ...file, relative: 'other/plugin.json' }, { ...file, versionId: 'archived' },
+  ]) links.failedPluginDrafts(root, [unrelated], 'ref', snapshot);
+  links.failedPluginDrafts(root, [file], 'ref', { ...snapshot, status: 'streaming' });
+  assert.equal(root.querySelector('.nplugin-draft'), null);
+  links.failedPluginDrafts(root, [file], 'ref', snapshot);
+  const card = root.querySelector('.nplugin-draft');
+  assert.equal(card.parent, root, 'an unknown reply owner keeps a standalone card');
+  assert.equal(card.querySelector('[data-install-plugin-draft]'), null);
+});
+
 test('resource-only repair renews the install card at the repaired reply and clears its stale error', () => {
   const { root, snapshot } = conversation();
   const original = manifest('name:sales-qa', { at: 130, pluginRevisionAt: 130, pluginRevision: 'before' });

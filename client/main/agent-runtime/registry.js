@@ -12,6 +12,8 @@ class AgentRuntimeRegistry {
     this._adapters = new Map();
     this._descriptors = new Map();
     this._sessions = new Map();
+    this._opening = new Set();
+    this._closing = new Map();
   }
 
   register(adapter) {
@@ -24,7 +26,7 @@ class AgentRuntimeRegistry {
     this._descriptors.set(descriptor.id, descriptor);
     let disposed = false;
     return () => {
-      if (disposed) return false;
+      if (disposed || this.describe(descriptor.id) !== descriptor) return false;
       const active = [...this._sessions.values()].some((item) => item.adapterId === descriptor.id);
       if (active) {
         throw new RuntimeContractError('ADAPTER_IN_USE',
@@ -80,7 +82,13 @@ class AgentRuntimeRegistry {
     return this._open('resumeSession', request);
   }
 
-  async _open(method, request) {
+  _open(method, request) {
+    const pending = this._openSession(method, request);
+    this._opening.add(pending);
+    return pending.finally(() => this._opening.delete(pending));
+  }
+
+  async _openSession(method, request) {
     const value = request || {};
     const lease = this.acquire(value.adapterId, value.consumer);
     if (typeof lease.adapter[method] !== 'function') {
@@ -92,6 +100,10 @@ class AgentRuntimeRegistry {
     let session;
     try {
       session = await lease.adapter[method](value);
+      if (this.describe(lease.descriptor.id) !== lease.descriptor) {
+        throw new RuntimeContractError('ADAPTER_NOT_FOUND',
+          'adapter was unregistered while opening a session: ' + lease.descriptor.id);
+      }
       validateSession(session, lease.descriptor);
       const key = lease.descriptor.id + ':' + session.id;
       if (this._sessions.has(key)) {
@@ -123,17 +135,25 @@ class AgentRuntimeRegistry {
     const key = String(adapterId) + ':' + String(sessionId);
     const record = this._sessions.get(key);
     if (!record) return false;
-    await record.session.dispose();
-    this._sessions.delete(key);
-    return true;
+    if (!this._closing.has(record)) {
+      const close = Promise.resolve().then(() => record.session.dispose()).then(() => {
+        if (this._sessions.get(key) === record) this._sessions.delete(key);
+        return true;
+      }).finally(() => this._closing.delete(record));
+      this._closing.set(record, close);
+    }
+    return this._closing.get(record);
   }
 
   async dispose() {
-    const rows = [...this._sessions.entries()];
-    this._sessions.clear();
-    await Promise.allSettled(rows.map(([, record]) => record.session.dispose()));
     this._adapters.clear();
     this._descriptors.clear();
+    const pending = [...this._opening, ...this._closing.values()];
+    for (const record of this._sessions.values()) {
+      pending.push(this.disposeSession(record.adapterId, record.session.id));
+    }
+    this._sessions.clear();
+    await Promise.allSettled(pending);
   }
 }
 

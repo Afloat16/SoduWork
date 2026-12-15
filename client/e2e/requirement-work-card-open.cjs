@@ -55,7 +55,7 @@ function createRuntime() {
   bridge = require('../main/agent-runtime/pi-session-bridge').createPiSessionBridge({
     app, sessionModule: runtime, runnerAdapters: [],
   });
-  sharedHistory = require('../main/conversation/shared-history.cjs').create({app, session: bridge});
+  sharedHistory = require('../main/conversation/shared-history.cjs').create({app, session: bridge, identityOf: () => current});
   bridge.setReplicaHistory(sharedHistory);
   controller = require('../main/conversation/work-conversation-cards').create({app,
     identityOf: async () => current, newCwd: () => cwd,
@@ -78,7 +78,9 @@ function openHarness() {
     require: name => {
       const value = localRequire(name);
       // Only the account transport is a fixture; retain production ownership checks.
-      return name === '../conversation/history-access' ? {...value, actor: target => value.actor(target, current)} : value;
+      return name === '../conversation/history-access' ? {...value,
+        actor: (target, identity = current) => value.actor(target, identity),
+        assertCurrent: (target, captured, identity = current) => value.assertCurrent(target, captured, identity)} : value;
     }, session: bridge, identityOf: async () => current, sendIdentityOf: null,
     _sharedHistory: sharedHistory, _sessionOwners: null,
     taskInput: localRequire('./task-input'), skillTurn: localRequire('./skill-turn'),
@@ -97,15 +99,15 @@ function openHarness() {
       taskIds: handle.taskIds, taskBindings: handle.taskBindings, snapshot: handle.snapshot()}),
   });
   vm.runInContext(source.slice(start, end), context, {filename: ipcPath});
-  return taskRef => context.openConversation(event, {chatId: sessionId, adapterId: 'pi',
+  return (taskRef, selection = {}) => context.openConversation(event, {chatId: sessionId, adapterId: 'pi', ...selection,
     taskRef, taskTitle: 'Isolated created requirement', taskSession: true,
     requireTaskBinding: true, accessMode: 'readonly', loadExtensions: false});
 }
 
 app.whenReady().then(async () => {
   server = http.createServer((request, response) => {
-    const route = new URL(request.url, 'http://127.0.0.1').pathname;
-    report.requests.push({method: request.method, route});
+    const url = new URL(request.url, 'http://127.0.0.1'), route = url.pathname;
+    report.requests.push({method: request.method, route, provider: url.searchParams.get('provider')});
     response.setHeader('Content-Type', 'application/json');
     if (route.includes('/chat/completions')) {
       report.modelRequests++;
@@ -117,7 +119,7 @@ app.whenReady().then(async () => {
       response.end(JSON.stringify({id: route.split('/').at(-1), status: 'todo', ownerClientId: current.clientId}));
     } else if (request.method === 'GET' && route === '/api/v1/ai-proxy/config') {
       response.end(JSON.stringify({ok: true, key: 'isolated-unused-model-ticket', model: 'work-card-fixture',
-        label: 'Isolated no-turn fixture', expiresIn: 3600, path: '/api/v1/ai-proxy/v1',
+        label: 'Isolated no-turn fixture', providerKey: url.searchParams.get('provider') || 'account-a', expiresIn: 3600, path: '/api/v1/ai-proxy/v1',
         contextWindow: 32000, maxOutputTokens: 1024, input: ['text'], reasoning: false}));
     } else if (request.method === 'GET' && /^\/api\/v1\/conversations\/[^/]+\/media$/.test(route)) {
       response.end('{"items":[]}');
@@ -132,7 +134,9 @@ app.whenReady().then(async () => {
     return originalFetch(url, init);
   };
   createRuntime();
-  const made = await bounded(controller.reserve({title: 'Isolated requirement work card'}), 'reserve work card');
+  const draftSelection = {adapterId: 'pi', modelName: 'work-card-fixture', modelProviderId: 'account-b',
+    modelLabel: 'Isolated account B'};
+  const made = await bounded(controller.reserve({title: 'Isolated requirement work card', draftSelection}), 'reserve work card');
   assert.equal(made.ok, true, made.reason); assert.equal(made.workOnly, true);
   sessionId = made.sessionId;
   const found = await runtime.historyEntry(app, sessionId);
@@ -158,10 +162,14 @@ app.whenReady().then(async () => {
   report.denied = {ok: denied.ok, reason: denied.reason};
   report.cases.push('The same owned draft rejects a different task before execution; its archive remains byte-identical.');
 
-  const opened = await bounded(openHarness()(taskId), 'first Pi open from successful work card');
+  const restored = await controller.read(sessionId);
+  assert.equal(restored.draftSelection?.modelProviderId, 'account-b');
+  const opened = await bounded(openHarness()(taskId, restored.draftSelection), 'first Pi open from successful work card');
   assert.equal(opened.ok, true, opened.reason);
   assert.equal(opened.sessionId, sessionId);
   assert.deepEqual(opened.taskIds, [taskId]);
+  assert.equal(opened.snapshot.modelSelection.providerId, 'account-b');
+  assert(report.requests.some(row => row.route === '/api/v1/ai-proxy/config' && row.provider === 'account-b'));
   assert.equal(bindings().length, 1);
   assert.equal(bindings()[0].data.activeTaskId, taskId);
   assert.deepEqual(bindings()[0].data.tasks.map(task => task.taskId), [taskId]);
@@ -188,6 +196,7 @@ app.whenReady().then(async () => {
   assert.deepEqual(bindings().at(-1).data.tasks.map(task => task.taskId), [taskId]);
   report.coldReopen = {sessionId: reopened.sessionId, taskIds: reopened.taskIds, otherTaskReason: coldDenied.reason};
   report.cases.push('A fresh runtime reopens the original task from its durable binding without duplicates and still rejects another task.');
+  assert.equal(reopened.snapshot.modelSelection.providerId, 'account-b');
   assert.equal(report.modelRequests, 0, 'Opening or restoring a task must not submit inference or warmup requests');
   assert(entries().every(row => row.type !== 'message'));
   assert(report.requests.some(row => row.route === '/api/v1/tasks/' + taskId));

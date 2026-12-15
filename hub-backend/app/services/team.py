@@ -19,7 +19,7 @@ _ME_COLOR = "#7c6cf0"
 _WEEKDAY = "一二三四五六日"  # weekday()=0(Mon)..6(Sun)
 
 # Permissions that confer team-management capability.
-_MANAGE_PERMS = {"task.dispatch", "user.manage"}
+TEAM_MANAGE_PERMS = {"task.dispatch", "user.manage"}
 
 # Map character identifiers to display names.
 _SKIN_NAMES = {"bear": "玻璃球", "box": "五彩盒子", "diamond": "钻石盒子"}
@@ -66,7 +66,7 @@ async def _can_manage(session: AsyncSession, user) -> bool:
     role = await session.get(models.Role, user.role_id)
     if role is None:
         return False
-    return bool(set(role.permissions or []) & _MANAGE_PERMS)
+    return bool(set(role.permissions or []) & TEAM_MANAGE_PERMS)
 
 
 async def direct_leaders(session: AsyncSession, user_id: str | None) -> list[str]:

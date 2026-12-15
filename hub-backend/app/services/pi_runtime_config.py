@@ -3,14 +3,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
-from pathlib import Path
 import re
 import tempfile
 import uuid
+from pathlib import Path
 
 from . import runtime_images
 from .runtime_defaults import DEFAULT_OUTPUT
+
+log = logging.getLogger(__name__)
 
 
 def _session_files(directory: Path, sid: str, cwd: str) -> list[Path]:
@@ -70,7 +73,16 @@ def _publish(target: Path, content: bytes) -> None:
             out.write(content)
             out.flush()
             os.fsync(out.fileno())
-        os.replace(temporary, target)
+        try:
+            os.replace(temporary, target)
+        except OSError as exc:
+            # Some Windows file filters reject renaming to a missing destination
+            # while leaving the staging file intact. Never overwrite an existing
+            # file in place or treat an unverified staging file as complete.
+            if (getattr(exc, "winerror", None) != 2 or os.path.lexists(target)
+                    or temporary.is_symlink() or temporary.read_bytes() != content):
+                raise
+            _publish_new(target, content)
     finally:
         if temporary is not None:
             try:
@@ -79,14 +91,39 @@ def _publish(target: Path, content: bytes) -> None:
                 pass  # Preserve the original failure if cleanup is also denied.
 
 
+def _publish_new(target: Path, content: bytes) -> None:
+    stream = target.open("x+b")
+    created = None
+    try:
+        with stream:
+            created = os.fstat(stream.fileno())
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+            stream.seek(0)
+            if stream.read() != content:
+                raise OSError("Pi runtime file verification failed")
+    except BaseException:
+        try:
+            if created is not None and os.path.samestat(created, target.lstat()):
+                target.unlink()
+        except OSError:
+            pass
+        raise
+
+
 def prepare_session_environment(env: dict, data_root: str, runtime_ref: str,
                                 run: dict | None = None) -> Path:
     """Bind owned history without requiring, loading or publishing model credentials."""
     scope = hashlib.sha256(str(runtime_ref or uuid.uuid4().hex).encode("utf-8")).hexdigest()[:32]
     directory = Path(data_root).absolute() / "agent-runtimes" / "pi" / scope
+    namespace = Path(data_root).resolve() / "agent-runtimes" / "pi" / scope
     try:
+        for path in (directory, directory / "sessions", directory / "models.json", directory / "npm-cache"):
+            if not path.resolve().is_relative_to(namespace):
+                raise OSError("Pi storage leaves the execution directory")
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:
         raise RuntimeError("Pi 模型配置无法写入，请检查执行机数据目录权限和磁盘空间后重试。") from exc
     try:
         _preserve_session(directory, env, run or {})
@@ -94,10 +131,12 @@ def prepare_session_environment(env: dict, data_root: str, runtime_ref: str,
         raise RuntimeError("Pi 原执行会话无法安全恢复，请保留现有记录并检查执行机上的会话文件后重试。") from exc
     # Explicit paths avoid Python/Node HOME differences and stale desktop state.
     for key in list(env):
-        if key.upper() in {"PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"}:
+        if key.upper() in {"PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR", "NPM_CONFIG_CACHE"}:
             del env[key]
     env["PI_CODING_AGENT_DIR"] = str(directory)
     env["PI_CODING_AGENT_SESSION_DIR"] = str(directory / "sessions")
+    # Even a native package lookup writes an npm debug log.
+    env["npm_config_cache"] = str(directory / "npm-cache")
     return directory
 
 
@@ -147,4 +186,6 @@ def prepare(env: dict, data_root: str, llm: dict, context_window: int, runtime_r
             # replacement must not launch against an old or partial model file.
             _publish(target, content.encode("utf-8"))
     except OSError as exc:
+        log.warning("Pi model configuration publication failed (errno=%s, winerror=%s)",
+                    exc.errno, getattr(exc, "winerror", None))
         raise RuntimeError("Pi 模型配置无法写入，请检查执行机数据目录权限和磁盘空间后重试。") from exc

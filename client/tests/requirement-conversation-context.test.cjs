@@ -210,7 +210,7 @@ function loadIpc(bridge) {
   return module.exports;
 }
 
-async function installFixtureIpc(t, f, bridge) {
+async function installFixtureIpc(t, f, bridge, { expectRefusal = false } = {}) {
   // The fixture's signed identity backs both the asynchronous resolver and
   // offline lookup. Register through the production open before testing reuse.
   t.mock.method(context, 'cachedIdentity', () => f.identity());
@@ -231,6 +231,11 @@ async function installFixtureIpc(t, f, bridge) {
   const installed = loadIpc(bridge).install({ app: f.app, ipcMain,
     BrowserWindow: { getAllWindows: () => [], fromWebContents: () => null }, identityOf: async () => f.identity() });
   const opened = await installed.open({ adapterId: f.handle.adapterId, cwd: f.cwd, capabilities: [] });
+  if (expectRefusal) {
+    assert.equal(opened.ok, false);
+    assert.equal(registered, false);
+    return { opened };
+  }
   assert.equal(opened.ok, true, opened.reason);
   assert.equal(opened.ref, f.handle.ref);
   assert.equal(registered, true, 'fixture setup must register through the actual IPC open');
@@ -286,6 +291,30 @@ test('repository symlinks cannot escape the work root, and a changed repo mappin
   fs.symlinkSync(outside, path.join(f.workRoot, 'escape'), process.platform === 'win32' ? 'junction' : 'dir');
   f.repos[0].localDir = 'escape'; await assert.rejects(f.validate(), /指向工作目录之外/);
   f.repos[0].localDir = 'repo-two'; await assert.rejects(f.validate(), /工程目录/);
+});
+
+test('a saved requirement can reuse a workspace whose native path expands a short parent name', async t => {
+  const f = fixture(t);
+  const shortRoot = path.join(f.root, 'SHORT~1');
+  fs.symlinkSync(f.workRoot, shortRoot, process.platform === 'win32' ? 'junction' : 'dir');
+  const shortCwd = path.join(shortRoot, 'repo-one');
+  f.handle.cwd = shortCwd;
+  f.handle.workspaceBinding = require('../main/conversation/workspace-binding.cjs').capture(shortCwd);
+  const original = fs.realpathSync;
+  // Simulate Windows 8.3 lookup on every platform. The native lookup still
+  // resolves the full path and the v1 context retains its original spelling.
+  t.mock.method(fs, 'realpathSync', function (directory, ...options) {
+    if (typeof directory === 'string' && [shortRoot, shortCwd].some(alias => !path.relative(alias, directory)))
+      return directory;
+    return original(directory, ...options);
+  });
+  const runtime = { ...f.runtime(), workRoot: shortRoot };
+  const requested = { reuseConversation: true };
+  for (const task of [f.tasks.one, f.tasks.two]) {
+    await context.validate(runtime, task, requested, executionSpec(task, requested), f.request);
+    const record = context.read(f.app, f.handle.sessionId);
+    assert.equal(record.cwd, process.platform === 'win32' ? shortCwd.toLowerCase() : shortCwd);
+  }
 });
 
 test('workflow, remote, squad, Agent/model mismatches and unauthorized tasks fail before any native work', async t => {
@@ -370,6 +399,12 @@ test('all registered Agents use the same IPC reuse boundary and sequential per-r
     };
     const bridge = { get: ref => ref === f.handle.ref ? f.handle : null, list: () => [], closeAll() {},
       open() { newRuntimeCalls++; throw Error('Reuse must not open another runtime'); } };
+    if (runtimeSpec.id === 'freehand') {
+      const { opened } = await installFixtureIpc(t, f, bridge, { expectRefusal: true });
+      assert.match(opened.reason, /FreeHand/, 'no headless task access');
+      assert.equal(turns.length, 0);
+      return;
+    }
     const { handlers } = await installFixtureIpc(t, f, bridge);
     for (const taskId of ['one', 'two']) {
       const result = await handlers.get('pi-session-send')({}, f.handle.ref, 'Execute ' + taskId, [], {

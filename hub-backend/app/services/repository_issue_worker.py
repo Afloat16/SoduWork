@@ -7,8 +7,10 @@ from datetime import timedelta
 from sqlalchemy import or_, select
 
 from ..db import SessionLocal
-from ..repository_issue_models import RepositoryIssueLink as Link, RepositoryIssueSync as Sync
-from . import repository_issue_sync as sync, resource_leases
+from ..repository_issue_models import RepositoryIssueLink as Link
+from ..repository_issue_models import RepositoryIssueSync as Sync
+from . import issue_auto_dispatch, resource_leases
+from . import repository_issue_sync as sync
 
 log = logging.getLogger("uvicorn.error")
 
@@ -67,6 +69,15 @@ async def writebacks(session, catalog_id):
             except resource_leases.LeaseBusy:
                 raise
             except Exception as exc:
+                if await sync.defer_github_quota(session, setting, exc):
+                    # A quota wait is shared by these queued receipts. Leave the
+                    # retry budget for actual delivery failures after reset.
+                    link.writeback_state = "error"
+                    link.writeback_attempts -= 1
+                    link.last_error = sync.safe_error(exc).replace("游标未推进", "执行继续，回写等待重试")
+                    await sync.fence(session, lease)
+                    await session.commit()
+                    break
                 link.writeback_state = "manual" if link.writeback_attempts >= 5 else "error"
                 link.next_retry_at = (None if link.writeback_state == "manual" else
                     sync.now() + timedelta(seconds=60 * 2 ** (link.writeback_attempts - 1)))
@@ -93,6 +104,11 @@ async def one(catalog_id, limit):
             return
         except Exception as exc:
             log.warning("repository issue scan failed repository=%s type=%s", catalog_id, type(exc).__name__)
+        try:
+            await issue_auto_dispatch.dispatch_for_catalog(session, catalog_id)
+        except Exception as exc:
+            await session.rollback()
+            log.warning("repository issue dispatch failed repository=%s type=%s", catalog_id, type(exc).__name__)
         try:
             await writebacks(session, catalog_id)
         except resource_leases.LeaseBusy:

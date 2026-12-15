@@ -39,6 +39,7 @@ async def bootstrap_example(session: AsyncSession, provenance_api) -> None:
         "document-studio.json",
         "engineering-delivery.json",
         "goal-delivery-harness.json",
+        "issue-code-delivery.json",
         "knowledge-synthesis.json",
         "mcp-studio.json",
         "meeting-to-action.json",
@@ -61,8 +62,7 @@ async def bootstrap_example(session: AsyncSession, provenance_api) -> None:
             continue
         if filename.endswith((".soduwork-plugin",)):
             try:
-                with open(path, "rb") as f:
-                    parsed = plugin_packages.parse(f.read(plugin_packages._MAX_PACKAGE + 1))
+                parsed = plugin_packages.parse_file(path)
                 relative = Path(filename)
                 if len(relative.parts) > 1 and (
                         parsed["manifest"]["key"] != relative.parent.name

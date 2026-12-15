@@ -12,6 +12,18 @@ class RequirementEditPolicyTests(unittest.IsolatedAsyncioTestCase):
     asyncTearDown = UnifiedRequirementTests.asyncTearDown
     call = UnifiedRequirementTests.call
 
+    async def test_unstarted_cloud_session_cannot_acquire_a_hub_title_or_note_through_task_edits(self):
+        for origin in ("cloud-conversation", "conversation-handoff"):
+            async with self.sessions() as session:
+                session.add(models.Task(id=origin, title="云端会话", note="", origin=origin,
+                    status="todo", owner_client_id="owner", created_by="owner"))
+                await session.commit()
+            reply = await self.call("PATCH", "tasks/" + origin, json={"title": "Private first turn", "note": "Chat body"})
+            self.assertEqual(reply.status_code, 409, reply.text)
+            async with self.sessions() as session:
+                task = await session.get(models.Task, origin)
+                self.assertEqual((task.title, task.note), ("云端会话", ""))
+
     async def test_started_and_historical_requirements_reject_definition_edits(self):
         now = datetime.now(timezone.utc)
         fixtures = {

@@ -52,8 +52,10 @@ test('catalog exposes versioned access support and never claims a universal sand
     const exported = catalog.publicRuntime(row);
     assert.equal(exported.accessControl.schema, policy.SCHEMA);
     assert.equal(exported.accessControl.sandbox, false);
-    assert.equal(exported.accessControl.supported, ['pi', 'codex-harness', 'opencode', 'qwen', 'codex', 'dsh', 'kimi'].includes(row.id));
-    assert.deepEqual(exported.accessControl.modes, exported.accessControl.supported ? ['standard', 'readonly', 'full'] : []);
+    assert.equal(exported.accessControl.supported, ['pi', 'codex-harness', 'opencode', 'qwen', 'codex', 'dsh', 'kimi', 'copilot', 'omp', 'zeroclaw', 'freehand'].includes(row.id));
+    if (!exported.accessControl.supported) assert.equal(exported.accessControl.approval, 'acp-request');
+    assert.deepEqual(exported.accessControl.modes, row.id === 'freehand' ? ['full'] :
+      exported.accessControl.supported ? ['standard', 'readonly', 'full'] : []);
   }
 });
 
@@ -77,5 +79,11 @@ test('waiting for permission freezes execution clocks without stalled or long-ru
   assert.equal(view.longRunning, false);
   runControl.permissionWait(run, false);
   assert.equal(run.permissionWaitSince, 0);
-  assert.ok(Date.now() - run.startedAt < 21000);
+  assert.equal(run.startedAt, now - 600000, 'permission waits preserve the file and journal boundary');
+  assert.ok(runControl.execution(run, context).elapsedMs < 21000);
+  assert.ok(run.permissionWaitMs >= 580000);
+  runControl.resetTurn(run, false, true);
+  assert.ok(run.permissionWaitMs >= 580000, 'native recovery retains the logical turn budget');
+  runControl.resetTurn(run, false);
+  assert.equal(run.permissionWaitMs, 0);
 });

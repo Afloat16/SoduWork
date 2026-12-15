@@ -7,6 +7,16 @@ const sourceCache = new Map();
 const journalPath = (app, ref) => app && typeof app.getPath === 'function'
   ? path.join(app.getPath('userData'), 'conversation-task-output', crypto.createHash('sha256').update(ref).digest('hex') + '.jsonl') : '';
 
+// Runner resume and the passive requirement viewer reconstruct the same chat row.
+function message(row) {
+  const time = require('./message-time').epoch;
+  return row.role === 'user'
+    ? { role: 'user', text: row.text, attachments: row.files || [], taskId: row.taskId, taskOutputKey: row.taskOutputKey,
+      sentAt: time(row.sentAt), plugins: require('./plugin-badges').publicBadges(row.plugins) }
+    : { role: 'assistant', taskId: row.taskId, taskOutputKey: row.taskOutputKey, ...require('./agent-source.cjs').fields(row.sourceAgent),
+      completedAt: time(row.completedAt), blocks: [{ kind: row.blockKind === 'thinking' ? 'thinking' : 'text', text: row.text }], done: true };
+}
+
 // Sidebar reads retain only a tiny provenance summary; streaming JSONL avoids
 // loading old tool receipts and transcript text into a second history cache.
 async function usedHarnesses(app, ref) {
@@ -92,9 +102,13 @@ async function create(app, ref) {
     if (row.kind === 'context-sent') messages.length = 0;
     else if (row.kind === 'message' && row.blockKind !== 'thinking')
       messages.push({ role: row.role, taskId: row.taskId, text: row.text });
-    else if (row.kind === 'tool' && row.event.type === 'tool_execution_end')
+    else if (row.kind === 'tool' && row.event.type === 'tool_execution_end') {
+      const cancelled = row.event.state === 'cancelled' && row.event.isError === false &&
+        ['access-change', 'output-limit', 'model-error'].includes(row.event.cancelReason);
       messages.push({ role: 'tool', taskId: row.taskId, name: row.event.toolName,
-        result: row.event.result, isError: row.event.isError });
+        result: row.event.result, isError: row.event.isError,
+        ...(cancelled ? { state: 'cancelled', cancelReason: row.event.cancelReason } : {}) });
+    }
   }
   // Locate the final context boundary before retaining any payload. Old tool
   // output must not accumulate in memory just to be discarded at that boundary.
@@ -119,4 +133,12 @@ async function create(app, ref) {
   }
   return { append, appendMany, restore, context, close, get nativeHistoryObserved() { return nativeHistoryObserved; } };
 }
-module.exports = { create, usedHarnesses };
+// Even a pre-dispatch controlled message needs its own projection. Do not
+// certify a segment as empty when its local journal contains such output.
+async function hasRecordedOutput(app, ref) {
+  const file = journalPath(app, ref);
+  if (!file) return false;
+  try { return (await fs.promises.stat(file)).size > 0; }
+  catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+}
+module.exports = { create, usedHarnesses, hasRecordedOutput, journalPath, message };

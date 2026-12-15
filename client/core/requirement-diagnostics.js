@@ -35,7 +35,10 @@
     } catch (_) { /* Diagnostics never affect requests. */ }
   }
   function emit(event,data) { try { root.soduWorkAPI?.recordRequirementDiagnostic?.(event,data); } catch (_) {} }
-  const api={task,http,emit};
+  function historyMerge(source, received, rowsBefore, rowsAfter) {
+    emit('history.merge', {source, received, rowsBefore, rowsAfter});
+  }
+  const api={task,http,emit,historyMerge};
   if(typeof module==='object' && module.exports)module.exports=api;
   else root.RequirementDiagnostics=api;
 })(typeof window==='object'?window:globalThis);

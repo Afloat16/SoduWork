@@ -20,24 +20,30 @@ async def _remote_execution_context(session, client, ctx, body, aid, task,
     runner = selection.get("runner")
     runner = runner if isinstance(runner, dict) else {}
     modes = {str(item.get("mode") or "") for item in (location, runner)} - {""}
+    rid = str(runner.get("runnerId") or runner.get("id") or "").strip()
+    selected_client = str(runner.get("clientId") or "")
     if "remote" not in modes:
+        if ((selected_client and selected_client != client.id)
+                or (rid and rid not in (ctx.get("_runnerAllowedRunners") or []))):
+            raise HTTPException(409, "所选本机执行机与当前设备不一致，请刷新后重新选择")
         return ctx, aid
     if modes != {"remote"} or personal_plugin:
         raise HTTPException(409, "执行位置与所选工作方法不一致，请刷新后重新选择")
-    rid = str(runner.get("runnerId") or runner.get("id") or "").strip()
     cli = ai_exec_route.cli_of(aid)
     if not rid or not cli:
         raise HTTPException(409, "请选择明确的远程执行机和执行底座")
     target_id = "runner:" + rid + ":" + cli
     if aid.startswith("runner:") and aid != target_id:
         raise HTTPException(409, "执行底座与所选执行机不一致，请刷新后重新选择")
+    from .conversation_content import is_cloud_task
+    from .dispatch_instructions import confirmed_turn
+    needs_content = is_cloud_task(task) or bool(confirmed_turn(task, body.get("conversationTurn")))
     picked = await conversation_handoffs.destination(session, client, {
         "assigneeId": target_id, "agentId": cli,
         "model": str(body.get("model") or ""),
         "targetRunnerKind": str(runner.get("runnerKind") or ""),
         "requiredSkills": list((task.work_routing or {}).get("requiredSkills") or []),
-    })
-    selected_client = str(runner.get("clientId") or "")
+    }, device_bound=True, require_content=needs_content)
     if selected_client and selected_client != str(picked.get("clientId") or ""):
         raise HTTPException(409, "目标执行机归属已变化，请刷新后重新选择")
     live = runner_hub.get(rid)
@@ -129,10 +135,15 @@ async def _attach_skills(session: AsyncSession, extra: dict, repo_ctx: dict | No
         log.warning("技能解析失败：%s", type(e).__name__)
     required = await _skills.resolve_named(
         session, extra.get("requiredSkills") or [], client)
+    if required:
+        extra["requiredSkills"] = [item["name"] for item in required]
     merged = {}
     for item in selected + required:
         merged[str(item.get("name") or "")] = item
-    extra["skills"] = list(merged.values())
+    # Hub-local execution can reuse catalog trust; a network hop requires
+    # the receiving Runner to resolve these identities on its own machine.
+    from ..services import skill_read_scope
+    extra["skills"] = skill_read_scope.trusted(merged.values())
     # MCP failure must not erase already-resolved skills; these are independent capability paths.
     if any(s.get("name") == "mcp-tools" for s in extra["skills"]):
         try:
@@ -164,7 +175,7 @@ def _fill_repo_wire(repo_ctx: dict, repo) -> None:
 
 
 async def _settle_work_dir(session, client, repo, repo_ctx: dict, task_id: str,
-                           remote: bool = False) -> dict:
+                           remote: bool = False, workspace_policy: dict | None = None) -> dict:
     """Behavior and constraints for this operation."""
     from ..services import code_creds, scm_support, workdirs
     scm_support.require_active(repo if repo is not None else repo_ctx)
@@ -182,8 +193,13 @@ async def _settle_work_dir(session, client, repo, repo_ctx: dict, task_id: str,
             creds = code_creds.for_repo(client, getattr(repo, "git_url", ""))
     except Exception:  # noqa: BLE001
         creds = None
-    r = await _aio_thread(workdirs.plan, root, repo,
-                          task_id, (repo_ctx or {}).get("path", ""), creds)
+    policy = workspace_policy or {}
+    r = await _aio_thread(
+        workdirs.plan, root, repo, task_id, (repo_ctx or {}).get("path", ""), creds,
+        execution_key=str(policy.get("isolationKey") or ""),
+        base_ref=str((repo_ctx or {}).get("branch") or ""),
+        require_fresh=bool(policy.get("requireFresh")),
+    )
     # Send the explicitly authorized work root with the execution directory.
     # Adapters must not infer broader permissions by walking parents with varying directory layouts.
     r["workRoot"] = root
@@ -196,9 +212,9 @@ async def _settle_work_dir(session, client, repo, repo_ctx: dict, task_id: str,
     return r
 
 
-async def _aio_thread(fn, *a):
+async def _aio_thread(fn, *a, **kw):
     import asyncio as _a
-    return await _a.to_thread(fn, *a)
+    return await _a.to_thread(fn, *a, **kw)
 
 
 def _link_task_repo(t, repo) -> None:

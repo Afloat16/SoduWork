@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { profile, view, set, conflict } = require('../main/conversation/thinking-capabilities');
+const { profile, view, set, setLevel, conflict } = require('../main/conversation/thinking-capabilities');
 const { piProvider } = require('../main/conversation/model-selection');
 const sessionSpec = require('../main/conversation/session-spec');
 
@@ -24,6 +24,15 @@ test('thinking capability profiles keep provider-specific request metadata consi
   assert.equal(provider.models[0].reasoning, true);
   assert.equal(provider.compat.thinkingFormat, 'deepseek');
   assert.equal(provider.compat.supportsReasoningEffort, true);
+});
+
+test('Pi applies only effort levels reported by the active session', () => {
+  const sdk = { thinkingLevel: 'low', supportsThinking: () => true,
+    getAvailableThinkingLevels: () => ['low', 'high'], setThinkingLevel(level) { this.thinkingLevel = level; } };
+  assert.equal(setLevel(sdk, 'high').thinking.level, 'high');
+  assert.equal(setLevel(sdk, 'medium').ok, false);
+  assert.equal(setLevel(sdk, 'off').ok, false);
+  assert.equal(sdk.thinkingLevel, 'high');
 });
 
 test('thinking profiles distinguish controllable, always-on, and unavailable models', () => {

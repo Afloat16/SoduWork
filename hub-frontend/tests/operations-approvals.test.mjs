@@ -73,8 +73,38 @@ test('a transfer submits only after choosing both the reviewer and a reason', as
   host.act(() => host.nodes(node => node.type === 'textarea')[0].props.onChange({ target: { value: '  Next shift  ' } }))
   assert.equal(confirm().disabled, true)
   host.act(() => host.nodes(node => node.props.fromUserId === 'old')[0].props.onChange('new'))
+  assert.deepEqual(host.render().props.draft, ['  Next shift  ', 'old', 'new'], 'closing the editor protects the pending transfer')
   assert.equal(confirm().disabled, false)
   await confirm().onClick()
   assert.deepEqual(requests, [['gate', 'transfer', { fromUserId: 'old', toUserId: 'new', note: 'Next shift' }]])
   assert.equal(saved, true)
+})
+
+test('a temporary approval failure keeps the note, but a resolved gate returns to the refreshed queue', async t => {
+  let refreshes = 0
+  const queue = await queueHost('OperationsApprovalQueue', {
+    onClose() {}, onChanged() { refreshes++ }, formatAge() {},
+  }, {})
+  t.after(queue.unmount)
+  const page = () => queue.nodes(node => node.type.name === 'ApprovalPage')[0]
+  const editor = () => queue.nodes(node => node.type.name === 'ApprovalEditor')[0]
+  const firstPage = page().key
+  queue.act(() => page().props.select({ id: 'gate', taskTitle: 'Issue fix', action: 'merge' }, 'reject'))
+  let failure = Object.assign(new Error('Service unavailable'), { status: 503 })
+  const dialog = await queueHost('ApprovalEditor', editor().props, { updateOperationsApproval: async () => { throw failure } })
+  t.after(dialog.unmount)
+  const note = () => dialog.nodes(node => node.type === 'textarea')[0].props
+  const submit = () => dialog.render().props.foot.props.children[1].props.onClick()
+  dialog.act(() => note().onChange({ target: { value: 'Needs a second check' } }))
+  await submit()
+  assert.equal(dialog.nodes(node => node.props.role === 'alert')[0].props.children, 'Service unavailable')
+  assert.equal(note().value, 'Needs a second check')
+  assert.ok(editor())
+  assert.equal(refreshes, 0)
+  failure = Object.assign(new Error('Another reviewer resolved the gate'), { status: 409 })
+  await submit()
+  assert.equal(Boolean(editor()), false, 'a stale approval must no longer accept decisions')
+  assert.equal(queue.nodes(node => node.props.role === 'status')[0].props.children, failure.message)
+  assert.notEqual(page().key, firstPage)
+  assert.equal(refreshes, 1)
 })

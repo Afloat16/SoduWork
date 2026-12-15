@@ -31,6 +31,90 @@ test('availableRuntimes probes every registered adapter, keeps Pi, and separates
   await bridge.dispose();
 });
 
+test('chooser probes stay within Runner discovery capacity and preserve catalog order', async () => {
+  const ids = ['opencode', 'codex', 'qwen', 'dsh', 'kimi'];
+  let active = 0, peak = 0;
+  const bridge = createPiSessionBridge({
+    adapter: adapter('pi', { ok: true }),
+    runnerAdapters: ids.map(id => adapter(id, async () => {
+      peak = Math.max(peak, ++active);
+      await new Promise(resolve => setImmediate(resolve));
+      active--;
+      return { ok: true };
+    })),
+    sessionModule: { open() {} },
+  });
+  try {
+    const result = await bridge.availableRuntimes(null, { force: true });
+    assert.deepEqual(result.availableRuntimes.map(row => row.id), ['pi', ...ids]);
+    assert.equal(peak, 2);
+  } finally { await bridge.dispose(); }
+});
+
+test('warming the local SDK never occupies either of the two Runner probe slots', async t => {
+  let ready, finish;
+  const pi = new Promise(resolve => { ready = resolve; });
+  const blocked = new Promise(resolve => { finish = resolve; });
+  const active = [];
+  const bridge = createPiSessionBridge({
+    adapter: adapter('pi', () => pi),
+    runnerAdapters: ['opencode', 'qwen'].map(id => adapter(id, async () => {
+      active.push(id); await blocked; return { ok: true };
+    })),
+    sessionModule: { open() {} },
+  });
+  t.after(() => bridge.dispose());
+  const pending = bridge.availableRuntimes(null);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(active, ['opencode', 'qwen']);
+  ready({ ok: true }); finish();
+  const result = await pending;
+  assert.deepEqual(result.availableRuntimes.map(row => row.id), ['pi', 'opencode', 'qwen']);
+});
+
+test('an early warmup while the Runner starts cannot cache a transient outage', async t => {
+  let online = false;
+  const bridge = createPiSessionBridge({
+    adapter: adapter('pi', { ok: true }),
+    runnerAdapters: [adapter('opencode', () => online ? { ok: true } : { ok: false, state: 'error' })],
+    sessionModule: { open() {} },
+  });
+  t.after(() => bridge.dispose());
+  const initial = await bridge.availableRuntimes(null);
+  assert.deepEqual(initial.availableRuntimes.map(row => row.id), ['pi']);
+  online = true;
+  const result = await bridge.availableRuntimes(null);
+  assert.deepEqual(result.availableRuntimes.map(row => row.id), ['pi', 'opencode']);
+});
+
+test('refresh after invalidation drops queued obsolete probes and shares the Runner capacity', async t => {
+  const ids = ['opencode', 'codex', 'qwen', 'dsh', 'kimi'];
+  let release, active = 0, peak = 0, calls = 0;
+  const held = new Promise(resolve => { release = resolve; });
+  const bridge = createPiSessionBridge({
+    adapter: adapter('pi', { ok: true }),
+    runnerAdapters: ids.map(id => adapter(id, async () => {
+      peak = Math.max(peak, ++active);
+      if (++calls <= 2) await held;
+      else await new Promise(resolve => setImmediate(resolve));
+      active--;
+      return { ok: true };
+    })),
+    sessionModule: { open() {} },
+  });
+  t.after(() => bridge.dispose());
+  const old = bridge.availableRuntimes(null);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls, 2);
+  bridge.invalidateRuntimes();
+  const latest = bridge.availableRuntimes(null);
+  release();
+  const [, result] = await Promise.all([old, latest]);
+  assert.deepEqual(result.availableRuntimes.map(row => row.id), ['pi', ...ids]);
+  assert.equal(calls, 2 + ids.length, 'only already running checks outlive the old catalog');
+  assert.equal(peak, 2);
+});
+
 test('availableRuntimes coalesces concurrent probes and reuses the short cache', async () => {
   let count = 0;
   const bridge = createPiSessionBridge({
@@ -38,11 +122,13 @@ test('availableRuntimes coalesces concurrent probes and reuses the short cache',
     runnerAdapters: [adapter('opencode', async () => { count++; await new Promise(resolve => setTimeout(resolve, 5)); return { ok: true }; })],
     sessionModule: { open: async () => { throw Error('not used'); }, probe: async () => ({ ok: true }) },
   });
-  const [a, b] = await Promise.all([
+  const [a, b, forced] = await Promise.all([
     bridge.availableRuntimes(null, { force: true }),
     bridge.availableRuntimes(null),
+    bridge.availableRuntimes(null, { force: true }),
   ]);
   assert.strictEqual(a, b);
+  assert.strictEqual(a, forced, 'manual refresh joins the inventory already probing this account');
   assert.equal(count, 1);
   const c = await bridge.availableRuntimes(null);
   assert.strictEqual(c, a);

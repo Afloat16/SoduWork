@@ -1,0 +1,77 @@
+.pid-panel {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  padding: 16px 18px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.pid-heading, .pid-actions, .pid-inline {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.pid-heading { justify-content: space-between; }
+.pid-heading h3 { margin: 0; font-size: 17px; }
+.pid-actions { justify-content: flex-end; }
+.pid-fields, .pid-repository { display: grid; gap: 12px; min-width: 0; }
+.pid-field { display: grid; gap: 6px; min-width: 0; }
+.pid-field .f-in { width: 100%; min-width: 0; }
+.pid-catalog-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+  gap: 12px;
+}
+.pid-switch { display: flex; align-items: center; gap: 8px; }
+.pid-switch input { accent-color: var(--accent); }
+.pid-execution-mode { max-width: 350px; }
+.pid-readiness {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0;
+}
+.pid-readiness > div {
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.pid-readiness dd { display: grid; gap: 4px; margin: 4px 0 0; overflow-wrap: anywhere; }
+.pid-check { color: var(--ink-3); }
+.pid-check[data-state="ready"], .pid-notice { color: var(--ok); }
+.pid-check[data-state="blocked"], .pid-error { color: var(--danger, var(--ink)); }
+.pid-hint, .pid-repository small, .pid-readiness small { color: var(--ink-3); margin: 0; }
+.pid-error, .pid-notice { margin: 0; overflow-wrap: anywhere; }
+.pid-advanced { padding-top: 8px; border-top: 1px solid var(--line); }
+.pid-advanced > summary { width: fit-content; cursor: pointer; }
+.pid-advanced > :not(summary) { margin-top: 12px; }
+.pid-participants ul { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; }
+.pid-participants li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding-left: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.pid-new-project { grid-column: 1 / -1; min-width: 0; }
+.pid-new-project > summary { margin-bottom: 10px; }
+.pid-owner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.pid-owner .pg-owner-edit { flex: 0 1 300px; margin: 0; padding: 0; border: 0; }
+@media (max-width: 560px) {
+  .pid-panel { padding: 12px; }
+  .pid-catalog-row, .pid-readiness { grid-template-columns: minmax(0, 1fr); }
+}

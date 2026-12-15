@@ -3,11 +3,31 @@
   'use strict';
   function install({ root, find, move }) {
     const scroller = root.querySelector('#wsSideScroll');
-    let source = '', target = null, before = '', marker = null, y = 0, frame = 0, suppressUntil = 0;
+    let source = '', target = null, marker = null, y = 0, frame = 0, suppressUntil = 0;
     function clearTarget() {
       target?.classList.remove('is-drop-target');
       marker?.classList.remove('is-drop-before', 'is-drop-after');
-      target = null; marker = null; before = '';
+      target = null; marker = null;
+    }
+    function rowId(row) {
+      const button = row.querySelector('.ws-chat');
+      return button?.dataset.sidebarChatId || button?.dataset.chatId || '';
+    }
+    function dropPosition(event) {
+      const zone = event.target.closest('[data-sidebar-section]');
+      if (!zone || !root.contains(zone)) return null;
+      const body = zone.querySelector('.ws-list-body');
+      if (!body) return { zone, beforeId: '' };
+      // Project headings add to the group; its list body selects a position.
+      if (zone.dataset.sidebarSection.startsWith('project-') && !body.contains(event.target))
+        return { zone, beforeId: '' };
+      const rows = Array.from(body.children).filter(row =>
+        row.classList.contains('ws-chat-row') && rowId(row) && rowId(row) !== source);
+      if (body.hidden) return { zone, beforeId: rows[0] ? rowId(rows[0]) : '' };
+      const visible = rows.map(row => ({ row, box: row.getBoundingClientRect() })).filter(item => item.box.height > 0);
+      const next = visible.find(item => event.clientY <= item.box.top + item.box.height / 2);
+      if (next) return { zone, beforeId: rowId(next.row), row: next.row, lower: false };
+      return { zone, beforeId: body.dataset.sidebarNextChatId || '', row: visible.at(-1)?.row, lower: true };
     }
     function stop() {
       clearTarget(); source = ''; root.classList.remove('is-chat-dragging');
@@ -44,37 +64,21 @@
     root.addEventListener('dragover', event => {
       if (!source) return;
       y = event.clientY;
-      const zone = event.target.closest('[data-sidebar-section]');
       clearTarget();
-      if (!zone) return;
+      const position = dropPosition(event);
+      if (!position) return;
       event.preventDefault(); event.dataTransfer.dropEffect = 'move';
-      target = zone; target.classList.add('is-drop-target');
-      const row = event.target.closest('.ws-chat-row');
-      if (!row && zone.dataset.sidebarSection === 'recent') {
-        // Outside a row, recent receives the conversation first; mark exactly that slot.
-        const first = [...zone.querySelectorAll('#wsChats .ws-chat-row')].find(el => !el.dataset.chatDragging);
-        const button = first?.querySelector('.ws-chat');
-        if (first && button) {
-          marker = first; marker.classList.add('is-drop-before');
-          before = button.dataset.sidebarChatId || button.dataset.chatId || '';
-        }
-        return;
-      }
-      if (!row || row.dataset.chatDragging) return;
-      marker = row;
-      const box = row.getBoundingClientRect(), lower = y > box.top + box.height / 2;
-      marker.classList.add(lower ? 'is-drop-after' : 'is-drop-before');
-      const next = lower ? row.nextElementSibling?.querySelector('.ws-chat') : row.querySelector('.ws-chat');
-      before = next?.dataset.sidebarChatId || next?.dataset.chatId ||
-        (lower ? row.parentElement.dataset.sidebarNextChatId : '') || '';
+      target = position.zone; target.classList.add('is-drop-target');
+      marker = position.row;
+      marker?.classList.add(position.lower ? 'is-drop-after' : 'is-drop-before');
     });
     root.addEventListener('drop', event => {
       if (!source) return;
       event.preventDefault(); event.stopPropagation();
-      const id = source, zone = event.target.closest('[data-sidebar-section]');
-      const destination = zone?.dataset.sidebarSection, beforeId = zone === target ? before : '';
+      // Scrolling or a history refresh may have changed rows since dragover.
+      const id = source, position = dropPosition(event);
       suppressUntil = Date.now() + 300; stop();
-      if (destination) move(id, destination, beforeId);
+      if (position) move(id, position.zone.dataset.sidebarSection, position.beforeId);
     });
     root.addEventListener('dragend', () => { suppressUntil = Date.now() + 300; stop(); });
     root.addEventListener('dragleave', event => {

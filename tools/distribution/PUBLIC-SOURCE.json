@@ -81,7 +81,9 @@
     "mobile/deploy/",
     "mobile/docker/",
     "mobile/docs/",
-    "mobile/ios/"
+    "mobile/.local-dev/",
+    "mobile/ios/Pods/",
+    "mobile/ios/Flutter/ephemeral/"
   ],
   "excludedFiles": [
     "client/tests/platform-plugins.test.cjs",

@@ -4,7 +4,7 @@ const { create: createBroker } = require('./broker');
 
 // The public Pi agent hook runs before built-in, MCP and extension tools.
 // This is an approval boundary, not an operating-system sandbox.
-function install(session, value, cwd, changed, { readScope = () => undefined } = {}) {
+function install(session, value, cwd, changed, { readScope = () => undefined, grantStore, checkWorkspace } = {}) {
   let policy = policies.normalize(value, cwd);
   if (!policy) return null;
   if (!session.agent || typeof session.agent.beforeToolCall !== 'function') throw new Error('This Pi runtime does not support access approvals');
@@ -32,7 +32,7 @@ function install(session, value, cwd, changed, { readScope = () => undefined } =
     executing.delete(event.toolCallId);
     if (!executing.size) { for (const resolve of waiters) resolve(); waiters.clear(); }
   });
-  const broker = createBroker({ policy, onChange: changed });
+  const broker = createBroker({ policy, onChange: changed, grantStore });
   const queries = require("./query-execution").create(cwd, policy, policies, readScope);
   session.agent.beforeToolCall = async (context, signal) => {
     if (suspended) return blockForChange(context);
@@ -40,6 +40,7 @@ function install(session, value, cwd, changed, { readScope = () => undefined } =
     const existing = await previous.call(session.agent, context, signal);
     if (existing?.block) return existing;
     if (suspended) return blockForChange(context);
+    try { checkWorkspace?.(); } catch (error) { return { block: true, terminate: true, reason: error.message }; }
     const name = String(context.toolCall?.name || '');
     const args = structuredClone(context.args || {});
     let operation = policies.operation(policy, name, args, cwd, readScope());
@@ -48,9 +49,10 @@ function install(session, value, cwd, changed, { readScope = () => undefined } =
     }
     const allowed = await broker.authorize(operation, signal);
     if (suspended) return blockForChange(context);
-    if (!allowed) return { block: true, reason: 'Access denied by user or policy. Do not retry the same operation or bypass the restriction.' };
+    if (!allowed || grantStore?.ownerCurrent?.() === false) return { block: true, reason: 'Access denied by user or policy. Do not retry the same operation or bypass the restriction.' };
     // Resolve aliases and read fallbacks again after the human delay. Neither a
     // renamed junction nor a newly selected filename may reuse old consent.
+    try { checkWorkspace?.(); } catch (error) { return { block: true, terminate: true, reason: error.message }; }
     if (!policies.current(policy, operation, cwd, readScope())) {
       return { block: true, reason: 'The target changed while awaiting approval. Submit a new request.' };
     }

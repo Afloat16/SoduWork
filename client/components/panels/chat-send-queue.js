@@ -16,7 +16,9 @@
   // Only the runtime's single activeTaskId may display a running indicator.
   function taskState(entry, pending) {
     const snapshot = ctx._snap || {}, execution = snapshot.execution || {}, state = execution.turnQueue || {};
-    const task = entry && entry.task || {}, id = String(entry && entry.taskId || pending && pending.taskId || '');
+    const id = String(entry && entry.taskId || pending && pending.taskId || '');
+    const confirmed = typeof Store !== 'undefined' && Store.confirmedTask?.(id);
+    const task = entry?.task || {}, businessTask = confirmed || task;
     const normalize = value => {
       const raw = String(value || '').trim().toLowerCase();
       return ({ complete: 'completed', done: 'completed', delivered: 'completed', cancel: 'cancelled',
@@ -26,7 +28,7 @@
     const receipt = (state.tasks || []).find(row => String(row.taskId) === id);
     const controlled = (execution.taskExecutions || []).find(row => String(row.taskId) === id);
     const active = Boolean(id && String(state.activeTaskId || '') === id);
-    if (task.readOnly) return normalize(task.status) === 'completed' ? 'completed' : 'transferred';
+    if (businessTask.readOnly || businessTask.canViewExecution === false) return normalize(businessTask.status) === 'completed' ? 'completed' : 'transferred';
     if (active) {
       if (terminal(receipt && receipt.status)) return normalize(receipt.status);
       if (snapshot.pendingUi || /waiting|paused/.test(snapshot.status || '') || /waiting|paused/.test(controlled && controlled.status || '')) return 'waiting-user';
@@ -37,21 +39,30 @@
     // A newly submitted turn owns its pending position even when an older attempt has a receipt.
     if (pending) return 'queued';
     if (ctx._collabStarts && ctx._collabStarts.has(id)) return 'starting';
-    const business = normalize(task.status);
+    const business = normalize(businessTask.status);
     if (business === 'completed' || business === 'cancelled') return business;
     if (terminal(receipt && receipt.status)) return normalize(receipt.status);
     if (terminal(controlled && controlled.status)) return normalize(controlled.status);
     const localStatus = normalize(entry && ctx._collabEntryStatus(entry));
-    const stored = (task.workRouting || {}).conversationTurn || {};
+    const stored = (businessTask.workRouting || {}).conversationTurn || {};
     const matching = stored.conversationId && stored.conversationId === ctx._sessionId;
     // A task-specific completion must not regress when cached Hub metadata still says running/waiting.
     if (terminal(localStatus)) return localStatus;
     const status = matching ? normalize(stored.state) : localStatus || business;
     if (terminal(status)) return status;
     // Delivery and human acceptance are separate. Neither belongs to the pending-send list.
-    if (/^(done|completed|delivered|reviewing|review|pending_review|waiting_review)$/.test(task.ai && (task.ai.executionState || task.ai.state) || '')) return 'awaiting-review';
+    if (businessTask.requirementStage === 'reviewing' ||
+        /^(done|completed|delivered|reviewing|review|pending_review|waiting_review)$/.test(businessTask.ai?.executionState || businessTask.ai?.state || '')) return 'awaiting-review';
     if (/waiting|paused/.test(status)) return 'waiting';
-    if (/^(todo|draft|pending)$/.test(status)) return 'todo';
+    if (/^(todo|draft|pending)$/.test(status) || status === 'idle' && confirmed) {
+      if (confirmed && !global.ChatTaskStart.isPickableTask(confirmed)) return 'linked';
+      if (entry?.pendingSend === false) return 'linked';
+      if (entry?.passive && !entry.pendingSend) {
+        if (snapshot.requirementDeliveryReceipts?.tasks?.[id]?.length) return 'awaiting-review';
+        if (!confirmed) return 'linked';
+      }
+      return 'todo';
+    }
     // Binding a task keeps its history/context available; it does not enqueue another execution.
     // Unknown/idle/stale running metadata must never invent a request for confirmation.
     return 'linked';
@@ -97,16 +108,21 @@
     const recovery = ((ctx._snap || {}).execution || {}).modelRecovery;
     const recoveryLabel = recovery?.mode === 'text-summary' ? '切换模型并总结已有结果'
       : recovery?.requiresModelChange ? '切换模型后恢复' : '恢复这一轮';
-    const recoveryRequired = ctx._snap?.execution?.recoveryRequired === true;
+    const recoveryRequired = ctx._snap?.execution?.recoveryRequired === true && !ctx._snap.execution.observingLocally;
     const checking = Boolean(currentVerification());
+    let pauseReason = state.reason || '队列已暂停';
+    if (recoveryRequired) pauseReason = checking ? '正在核实执行状态…' : ctx._snap.statusText || state.reason || '执行状态尚未确认';
+    else if (recovery && state.reason) pauseReason = global.ChatStatus?.notice?.(state.reason) || state.reason;
     const cloudConversation = ctx._snap?.cloudHandoff?.phase === 'committed' ||
       ctx._snap?.snapshot?.cloudHandoff?.phase === 'committed' ||
       ctx._snap?.execution?.cloud === true || ctx._snap?.execution?.mode === 'cloud' ||
       ctx._snap?.snapshot?.execution?.cloud === true || ctx._snap?.snapshot?.execution?.mode === 'cloud';
     // Cloud runs return their files directly into the conversation result
     // area. They do not enter the local requirement acceptance queue/history.
-    const completed = ctx._collabEntries().filter(entry => !cloudConversation &&
-      /^(completed|awaiting-review)$/.test(taskState(entry)));
+    const entries = ctx._collabEntries();
+    const states = new Map(entries.map(entry => [entry.taskId, taskState(entry)]));
+    const completed = entries.filter(entry => !cloudConversation &&
+      /^(completed|awaiting-review)$/.test(states.get(entry.taskId)));
     /*
      * Expand acceptance execution records once when completion first appears; polling must
      * respect a later manual collapse.
@@ -117,8 +133,8 @@
       ctx._queueHistoryOpen = true;
       ctx._acceptanceHistoryAutoExpanded = true;
     }
-    ctx._collabEntries().forEach(entry => {
-      const status = taskState(entry);
+    entries.forEach(entry => {
+      const status = states.get(entry.taskId);
 
       // Its status remains visible in the requirement pool and detail view.
       if (entry.queueRemoved || represented.has(entry.taskId) || /^(completed|awaiting-review|cancelled|stopped|linked|transferred)$/.test(status)) return;
@@ -129,10 +145,11 @@
     });
     const labels = { running: '执行中', waiting: '等待确认', 'awaiting-review': '待验收',
       'waiting-user': '等待输入', transferred: '已转交 · 查看进展', failed: '执行失败', stopped: '已停止', todo: '待发送', starting: '准备中' };
-    const action = (name, label, row) => '<button type="button" data-queue-action="' + name + '" data-queue-id="' +
+    const action = (name, label, row, hint) => '<button type="button" data-queue-action="' + name + '" data-queue-id="' +
       ctx.esc(row && row.id || '') + '" data-task-id="' + ctx.esc(row && row.taskId || '') + '"' +
       (currentSend() && row?.id === sendingNow.id || name === 'resume' && checking ? ' disabled' : '') +
-      (name === 'add' ? ' aria-label="添加需求" title="添加需求"' : '') + '>' + label + '</button>';
+      (name === 'add' ? ' aria-label="添加需求" title="添加需求"' : '') +
+      (hint ? ' title="' + ctx.esc(hint) + '"' : '') + '>' + label + '</button>';
     const icon = name => '<svg viewBox="0 0 20 20" aria-hidden="true">' + ({
       task: '<rect x="4.5" y="3" width="11" height="14" rx="2.5"/><path d="M7.5 7h5M7.5 10h5m-5 3 1.3 1.3 3-3"/>',
       message: '<path d="M6 4h8a3 3 0 0 1 3 3v5a3 3 0 0 1-3 3H8l-4 2v-3a3 3 0 0 1-1-2V7a3 3 0 0 1 3-3Z"/><path d="M7 8h6M7 11h4"/>',
@@ -149,8 +166,14 @@
       '<div class="nqueue-goal-slot"></div><div class="nqueue-items" aria-label="待发送队列">' + rows.map((row, index) => {
       const entry = ctx._collabTasks.get(row.taskId);
       const transferred = Boolean(entry && entry.task && entry.task.readOnly);
+      const handoff = ctx._snap?.cloudHandoff;
+      const remoteTask = handoff?.workflow === true && handoff.taskId === row.taskId;
+      const remoteRetry = remoteTask && handoff.workflowRecovery?.canRetry === true;
+      const remoteAttempt = remoteTask ? handoff.workflowAttempt : null;
+      const latestRemoteRef = remoteAttempt?.latestRef;
       const nativeId = !row.id.startsWith('task:');
-      const status = row.taskId ? taskState(entry || { taskId: row.taskId, task: {} }, nativeId ? row : null) : 'queued';
+      const queueStatus = nativeId ? (row.taskId ? taskState(entry || {taskId:row.taskId}, row) : 'queued') : states.get(row.taskId);
+      const status = ['queued', 'running'].includes(remoteAttempt?.state) ? remoteAttempt.state : queueStatus;
       const running = status === 'running';
       const controller = (ctx._snap?.execution?.taskExecutions || []).find(value => value.taskId === row.taskId);
       const waitLabel = controller?.status === 'waiting' && ({ connection: '等待连接', auth: '需要重新登录',
@@ -178,7 +201,10 @@
           '"' + (cannotSend ? ' disabled' : '') + (isSending ? ' aria-busy="true"' : '') + '>' +
           '<span>' + (isSending ? '引导中…' : '引导') + '</span>' + icon('steer') + '</button>' : '') +
         (movable && !showImmediate ? action('edit', icon('edit') + '<span class="nqueue-action-label">调整内容</span>', row) : '') +
-        (!active && !transferred && !nativeId && row.native && /^(failed|stopped)$/.test(status) ?
+        (latestRemoteRef && latestRemoteRef !== handoff.ref
+          ? action('open-remote-attempt', '查看本轮执行', row) :
+          remoteRetry ? action('retry-remote', '重试远程执行', row, handoff.workflowRecovery.reason) :
+          !remoteTask && !active && !transferred && !nativeId && row.native && /^(failed|stopped)$/.test(status) ?
           (recovery && recovery.taskId === row.taskId ? action('retry-model', recoveryLabel, { id: recovery.id }) : action('retry', '重试需求', row)) : '') +
         (!transferred && !nativeId && status === 'todo' && !row.native ?
           action('arrange', '执行方式', row) + action('start', '发送需求', row) : '') +
@@ -187,7 +213,7 @@
           '</summary><div>' + (showImmediate ? action('edit', '调整内容', row) : '') + action('up', '向上移动', row) + action('down', '向下移动', row) + '</div></details>' : '') + '</div>';
     }).join('') + '</div>' +
       (recoveryRequired || state.paused && (pendingCount || recovery) ? '<div class="nqueue-paused" role="status"><span>' +
-        ctx.esc(recoveryRequired ? (checking ? '正在核实执行状态…' : ctx._snap.statusText || state.reason || '执行状态尚未确认') : state.reason || '队列已暂停') +
+        ctx.esc(pauseReason) +
         '</span>' + (recoveryRequired ? action('resume', checking ? '核实中…' : '核实执行状态') :
           recovery ? action('retry-model', recoveryLabel, { id: recovery.id }) : action('resume', '继续队列')) + '</div>' : '') +
       (ctx._queueHistoryOpen && completed.length ? '<div class="nqueue-history">' + completed.map(entry => {
@@ -234,12 +260,29 @@
     if (action === 'history') { ctx._queueHistoryOpen = !ctx._queueHistoryOpen; _renderQueue(ctx._mount()); return; }
     if (action === 'add') { ctx._openTaskPicker(); return; }
     const entry = ctx._collabTasks.get(taskId);
-    if (action === 'arrange') { if (entry) await global.RequirementAssignment?.open(taskId, 'ai'); return; }
+    if ((action === 'start' || action === 'arrange') &&
+        (!entry || entry.queueRemoved || entry.nativeTurn || taskState(entry) !== 'todo')) return;
+    if (action === 'arrange') { await global.RequirementAssignment?.open(taskId, 'ai'); return; }
     if (action === 'detail') {
       if (entry && entry.task && entry.task.readOnly) {
         if (typeof global.openDetailEntry === 'function') global.openDetailEntry(taskId);
         else if (global.WorkspaceHost) global.WorkspaceHost.open('detail', { taskId });
       } else ctx._collabAction('open-task', { taskId });
+      return;
+    }
+    if (action === 'open-remote-attempt') {
+      const handoff = ctx._snap?.cloudHandoff;
+      const latestRef = handoff?.workflowAttempt?.latestRef;
+      const chatId = ctx._sessionId;
+      if (handoff?.taskId === taskId && latestRef && latestRef !== handoff.ref && chatId &&
+          global.NativeChat?.reset && global.WorkspaceHost?.open) {
+        global.NativeChat.reset();
+        await global.WorkspaceHost.open('create', { chatId, restoreReadingPosition: false });
+      }
+      return;
+    }
+    if (action === 'retry-remote') {
+      if (ctx._snap?.cloudHandoff?.taskId === taskId) await ctx._retryRemoteWorkflow?.({ withoutText: true });
       return;
     }
     if (action === 'start' || action === 'retry') { if (entry) await ctx._startTask(entry.task, { retry: action === 'retry', fromComposer: action === 'start' }); return; }

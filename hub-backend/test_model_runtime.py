@@ -512,6 +512,38 @@ class TransportTests(IsolatedDatabase):
             self.assertTrue(stream.closed)
         self.assertEqual((await runtime.snapshot())["running"], 0)
 
+    async def test_connection_failure_is_distinct_from_gateway_responses_in_json_and_sse(self):
+        from app.api.ai_proxy import _proxy_error, _in_stream_error_frame
+
+        private = "https://private.invalid/fixture-only"
+        for failure, status in (
+            (httpx.ConnectError(private), 502), (httpx.ReadError(private), 502),
+            (httpx.ConnectTimeout(private), 504), (502, 502), (503, 503), (504, 504),
+        ):
+            def upstream(request):
+                if isinstance(failure, Exception):
+                    raise failure
+                return httpx.Response(failure, text="ConnectError " + private)
+            with self.subTest(failure=failure):
+                async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as http:
+                    with patch.object(transport, "_client", return_value=http):
+                        with self.assertRaises(runtime.UpstreamError) as caught:
+                            await transport.open_response(CONF, "/responses", b"{}")
+                error = caught.exception
+                for responses in (False, True):
+                    response = _proxy_error(error, responses=responses)
+                    self.assertEqual(response.status_code, status)
+                    payload = json.loads(response.body)["error"]
+                    self.assertEqual(payload["code"], status)
+                    self.assertNotIn("private.invalid", response.body.decode())
+                    self.assertNotIn("超时或被重置", payload["message"])
+                    if isinstance(failure, httpx.ConnectError):
+                        self.assertTrue(payload["message"].startswith("无法连接模型服务，请检查服务状态和地址（HTTP 502）"))
+                    else:
+                        self.assertIn(f"模型服务暂时不可用（HTTP {status}）", payload["message"])
+                    frame = _in_stream_error_frame(error, responses=responses)
+                    self.assertEqual(json.loads(frame.strip().removeprefix(b"data: "))["error"], payload)
+
     async def test_upstream_rate_limit_preserves_retry_after_and_never_retries(self):
         seen = []
         def upstream(request):

@@ -23,22 +23,25 @@ function create({ app, identityOf, onQuotaExceeded, onQuotaChanged, fetchImpl = 
       const query = new URLSearchParams();
       if (typeof selection?.model === 'string') query.set('model', selection.model);
       if (typeof selection?.agent === 'string') query.set('agent', selection.agent);
+      if (selection?.providerId) query.set('provider', selection.providerId);
       const response = await fetchWithDeviceAuthRetry(identity,
         identity.hub.replace(/\/+$/, '') + '/api/v1/client-auth/authorize-ai' +
           (query.size ? '?' + query.toString() : ''),
         { signal: controller.signal }, fetchImpl);
       const result = await response.json().catch(() => null);
       if (!matches(await identityOf(app))) throw Error('账号或连接环境已变化，请重新发送');
+      if (selection?.providerId && response.status === 400) throw Error('所选模型服务已不可用，请重新选择模型');
       const quota = result?.quota;
       // Legacy Hubs retain their strict account gate. Only a versioned,
       // server-resolved response can grant personal funding.
       const versioned = result?.quotaVersion === 2;
-      const invalidScope = result?.quotaScope === 'personal' && (!versioned || !managedAgent(query.get('agent')) ||
+      const invalidScope = Boolean(selection?.providerId && (!versioned || result.providerId !== selection.providerId)) ||
+        result?.quotaScope === 'personal' && (!versioned || !managedAgent(query.get('agent')) ||
         result.personalQuotaSupported !== true) ||
         versioned && query.size && (!['personal', 'platform'].includes(result.quotaScope) ||
           typeof result.resolvedModel !== 'string' || !result.resolvedModel ||
           typeof result.providerId !== 'string' || !result.providerId ||
-          Boolean(selection?.model && result.resolvedModel !== selection.model));
+          Boolean(selection?.model && result.selectionName !== selection.model && result.resolvedModel !== selection.model));
       if (invalidScope || !response.ok || result?.ok !== true || typeof quota?.enabled !== 'boolean' ||
           typeof quota?.exceeded !== 'boolean' || quota.exceeded) {
         const detail = quota?.exceeded ? { code: 'TOKEN_QUOTA_EXCEEDED',
@@ -87,9 +90,14 @@ function beforeTurn(authorize, identity, previous, runtime) {
       return previous?.apply(this, args);
     }
     const agent = managedAgent(runtime?.agent);
-    const selection = agent && runtime.modelMode === 'managed' && !runtime.controlled &&
+    const vendor = require('../../core/model-choice').parseVendorModelRef(modelName);
+    const localAgent = String(runtime?.agent || '').replace(/^local:/, '').replace(/^runner:[^:]+:/, '');
+    if (modelName.startsWith(require('../../core/model-choice').VENDOR_PREFIX) &&
+        (!vendor || vendor.agent !== localAgent || !require('../agent-runtime/runtime-catalog').runtime(localAgent)?.vendorModels || turn?.modelProviderId))
+      throw Error('所选账号模型不属于当前底座');
+    const selection = !vendor && agent && runtime.modelMode === 'managed' && !runtime.controlled &&
       !require('../../core/model-choice').imageChoice(modelName) ? {
-      model: modelName, agent,
+      model: modelName, agent, ...(turn?.modelProviderId ? { providerId: turn.modelProviderId } : {}),
     } : undefined;
     await authorize(identity, expectedScope, selection);
     return previous?.apply(this, args);

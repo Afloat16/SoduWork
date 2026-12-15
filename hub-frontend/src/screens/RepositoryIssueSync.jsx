@@ -74,6 +74,11 @@ export default function RepositoryIssueSync({ row, onClose, onUpdated }) {
     if (!current(epoch)) return
     request.current.busy = ''; setBusy('')
   }
+  function edit(next) {
+    setDraft(next)
+    setError('')
+    setNotice('')
+  }
   function accept(value, resetDraft = false) {
     setData((previous) => ({ ...previous, ...value }))
     if (resetDraft) setDraft({ enabled: !!value.enabled, startedLabel: value.startedLabel || '' })
@@ -150,23 +155,26 @@ export default function RepositoryIssueSync({ row, onClose, onUpdated }) {
 
   return <Modal scope="repository-issue-sync" title={tx('Issue 自动同步：{0}', [row.displayName || row.fullName])} dirty={dirty || memberDirty} busy={!!busy} onClose={onClose}
     footer={dismiss => <>
+      {(error || notice) && <div className="rc-issue-feedback">
+        {error && <div className="rc-issue-error" role="alert">{error}</div>}
+        {notice && <div className="rc-issue-notice" role="status">{notice}</div>}
+      </div>}
       <button className="btn btn-ghost" disabled={!!busy} onClick={dismiss}>{tx('关闭')}</button>
       <button className="btn btn-primary" disabled={loading || !!busy || !data || !dirty} onClick={save}>{busy === 'save' ? tx('正在保存…') : tx('保存设置')}</button>
     </>}>
     <div className="rc-issue-dialog">
-      <p className="rc-issue-intro">{teamVisible ? tx('每 60 秒检查此仓库的新 Issue，自动进入收集箱，当前团队成员认领后移到待开始。') : tx('每 60 秒检查此仓库的新 Issue，自动进入收集箱，仓库成员认领后移到待开始。')}</p>
+      <p className="rc-issue-intro">{teamVisible ? tx('每 60 秒检查此仓库的新 Issue。匹配负责人绑定的 Issue 自动分配。项目也可指定负责人接手未指派的 Issue。其余需求进入收集箱。') : tx('每 60 秒检查此仓库的新 Issue。未分配的需求进入收集箱，关联的仓库成员可以认领。')}</p>
       <p className="rc-issue-note">{tx('首次开启只同步此后新建的 Issue；暂停后重新开启会补拉暂停期间的新 Issue。')}</p>
-      {error && <div className="rc-issue-error" role="alert">{error}</div>}
-      {notice && <div className="rc-issue-notice" role="status">{notice}</div>}
       {loading ? <Loading /> : !data ? <button className="btn btn-ghost" onClick={() => setReload((value) => value + 1)}>{tx('重新加载')}</button> : <>
         <label className="rc-issue-toggle">
-          <input type="checkbox" checked={draft.enabled} disabled={!!busy} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} />
+          <input type="checkbox" checked={draft.enabled} disabled={!!busy} onChange={(event) => edit({ ...draft, enabled: event.target.checked })} />
           <span><b>{tx('自动同步 Issue')}</b><small>{teamVisible ? tx('保存时验证仓库读取权限，通过后才会开启。') : tx('保存时验证仓库和成员读取权限，通过后才会开启。')}</small></span>
         </label>
         <label className="rc-issue-field"><span>{tx('开始处理时添加的标签')}</span>
-          <input className="f-in" value={draft.startedLabel} maxLength={providerName === 'GitHub' ? 50 : 120} disabled={!!busy} onChange={(event) => setDraft({ ...draft, startedLabel: event.target.value })} />
+          <input className="f-in" value={draft.startedLabel} maxLength={providerName === 'GitHub' ? 50 : 120} disabled={!!busy} onChange={(event) => edit({ ...draft, startedLabel: event.target.value })} />
         </label>
-        <p className="rc-issue-note">{tx('认领后移到待开始，不启动执行或修改标签；真正开始后才添加此标签。后续状态由成员手动维护，不自动关闭源 Issue。')}</p>
+        <p className="rc-issue-note">{tx('认领后移到待开始，开始执行时才添加此标签。')}{' '}
+          {teamVisible ? tx('启用 GitHub Issue 自动交付后，交付流程在验证通过并确认 PR 已合并后关闭来源 Issue。') : tx('GitLab 来源 Issue 由成员在源站关闭。')}</p>
         <div className="rc-issue-health">
           <RepositoryIssueSyncStatus value={data} />
           <dl>
@@ -207,7 +215,7 @@ export default function RepositoryIssueSync({ row, onClose, onUpdated }) {
         </section>}
         {teamVisible ? <section className="rc-issue-team" aria-label={tx('当前团队可见范围')}>
           <h4>{tx('当前团队全员')}</h4>
-          <p className="rc-issue-note">{tx('同步的 Issue 对当前团队全员可见，团队成员均可认领，无需关联 GitHub 成员。')}</p>
+          <p className="rc-issue-note">{tx('同步的 Issue 对当前团队全员可见，未分配的 Issue 可由团队成员认领。自动分配可在「系统集成 → 负责人绑定」配置。')}</p>
         </section> : <section className="rc-issue-members" aria-label={tx('仓库成员关联')}>
           <div className="rc-issue-members-title"><h4>{tx('仓库成员关联')}</h4><span>{tx('已关联 {0} / {1}', [data.mappedMembers || 0, data.totalMembers || 0])}</span></div>
           <p className="rc-issue-note">{tx('仅已验证身份或明确关联的仓库成员可查看并认领。同名不会自动授权；待关联成员需选择对应的 SoduWork 账号。')}</p>
@@ -221,7 +229,7 @@ export default function RepositoryIssueSync({ row, onClose, onUpdated }) {
                   <span className={member.userId ? 'linked' : 'pending'}>{!member.active ? tx('仓库成员已失效') : member.userId ? tx('已关联') : tx('待关联')}</span>
                 </div>
                 <SelectMenu className="f-sel" aria-label={tx('关联账号：{0}', [member.displayName || member.username])} value={selected} disabled={!!busy}
-                  onChange={(event) => setMemberDrafts({ ...memberDrafts, [key]: event.target.value })}>
+                  onChange={(event) => { setMemberDrafts({ ...memberDrafts, [key]: event.target.value }); setNotice(''); setError('') }}>
                   <option value="">{tx('暂不关联')}</option>
                   {member.userId && !options.some((option) => option.id === member.userId) && <option value={member.userId}>{member.userName || tx('当前关联账号')}</option>}
                   {options.map((option) => <option key={option.id} value={option.id}>{option.name || option.username}{option.name && option.username ? ' (@' + option.username + ')' : ''}</option>)}

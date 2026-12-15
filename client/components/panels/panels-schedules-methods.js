@@ -404,6 +404,7 @@ async function _schmCreateAutomation(text, intent, options) {
       endDate: sch.every === 'once' || sch.every === 'custom' ? null : sch.endDate || null, timeZone,
       assigneeId: selectedAgent.id, assigneeType: 'agent',
       assigneeMode: String(selectedAgent.mode || selectedAgent.locationMode || ''),
+      targetDesktopId: selectedAgent.targetDesktopId || '',
       assigneeClientId: String(selectedAgent.clientId || ''),
       modelName: selectedModel,
       repoId: String(sch.repoId || options?.repoId || '').trim(),

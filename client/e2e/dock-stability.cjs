@@ -68,6 +68,7 @@ app.whenReady().then(async () => {
       window.unread=0;window.noticeUnread=()=>unread;
       window.dragHooks={begin:0,end:0};window.beginOverlayDrag=()=>dragHooks.begin++;
       window.endOverlayDrag=()=>dragHooks.end++;
+      window.primaryArea=null;window.getOverlayWorkArea=()=>primaryArea||{x:0,y:0,width:innerWidth,height:innerHeight};
       window.SkinRegistry={getSkins:()=>[],applySkinCSSVars:()=>{}};window.currentSkinId=()=>'';
       window.fixtureErrors=[];addEventListener('error',event=>fixtureErrors.push(event.message));
     </script><script src="${pathToFileURL(source).href}"></script></body></html>`);
@@ -127,6 +128,33 @@ app.whenReady().then(async () => {
   }
   await forceState([]);
   await js('document.documentElement.style.setProperty("--ui-scale","1");resetDock();pause(300)');
+
+  for (const scale of [0.8, 1, 1.25]) {
+    await check('Primary work-area default and drag bounds at UI scale ' + scale, async item => {
+      item.evidence = await js(`(async()=>{
+        document.documentElement.style.setProperty('--ui-scale',${scale});
+        primaryArea={x:36,y:28,width:innerWidth-90,height:innerHeight-110};
+        cfg.dockX=null;cfg.dockY=null;_syncSidebar();await pause(300);
+        const initial=rectOf(dock),area={...primaryArea};saved.length=0;
+        const origin={x:initial.x+10,y:initial.y+10};
+        emitPointer(dock.querySelector('.ed-grip'),'pointerdown',origin.x,origin.y,1);
+        emitPointer(document,'pointermove',origin.x+3000,origin.y+3000,1);await pause(80);
+        const lower=rectOf(dock),savesDuringDrag=saved.length;
+        emitPointer(document,'pointermove',origin.x-3000,origin.y-3000,1);await pause(80);
+        const upper=rectOf(dock);emitPointer(document,'pointerup',origin.x-3000,origin.y-3000,0);await pause(80);
+        return{initial,area,lower,upper,savesDuringDrag,savesAfterRelease:saved.length};
+      })()`);
+      const { initial, area, lower, upper } = item.evidence;
+      assert.ok(Math.abs(initial.x + initial.width - area.x - area.width) < 1);
+      assert.ok(Math.abs(initial.y + initial.height / 2 - area.y - area.height / 2) < 1);
+      assert.ok(lower.x >= area.x && lower.y >= area.y &&
+        lower.x + lower.width <= area.x + area.width + 0.1 && lower.y + lower.height <= area.y + area.height + 0.1);
+      assert.ok(Math.abs(upper.x - area.x) < 0.1 && Math.abs(upper.y - area.y) < 0.1);
+      assert.equal(item.evidence.savesDuringDrag, 0);
+      assert.equal(item.evidence.savesAfterRelease, 1);
+    });
+  }
+  await js('primaryArea=null;document.documentElement.style.setProperty("--ui-scale","1");resetDock();pause(300)');
 
   await check('Background sidebar sync during a drag preserves position and floating state; release saves final position', async item => {
     item.evidence = await js(`(async()=>{

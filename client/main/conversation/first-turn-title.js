@@ -7,21 +7,21 @@ const { fetchModel } = require('../pi-session/model-config');
 const { runtime } = require('../agent-runtime/runtime-catalog');
 const { create: createGenerator } = require('../app-ai-generate.cjs');
 
-const beijingTime = new Intl.DateTimeFormat('en-CA', {
-  timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
-  hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-});
-
-function formatBeijingTime(at) {
-  const { year, month, day, hour, minute } = Object.fromEntries(
-    beijingTime.formatToParts(at).map(({ type, value }) => [type, value]),
-  );
-  return `${year}-${month}-${day} ${hour}:${minute}`;
+function summaryDescription(value) {
+  const text = value.trim();
+  // Only unwrap complete title containers; literal tag mentions are topic text.
+  const details = text.match(/^<details(?:\s+open)?\s*>([\s\S]*)<\/details\s*>$/iu);
+  const candidate = details ? details[1].trim() : text;
+  const summary = candidate.match(/^<summary\s*>([\s\S]*?)<\/summary\s*>/iu);
+  if (!summary || /<\/?summary\b/iu.test(summary[1])) return text;
+  const rest = candidate.slice(summary[0].length).trim();
+  if (details ? /<\/?(?:details|summary)\b/iu.test(rest) : rest) return text;
+  return summary[1].trim();
 }
 
 function modelDescription(result, input) {
   if (!result.ok || result.finishReason === 'length') return '';
-  const text = result.text.trim();
+  const text = summaryDescription(result.text);
   if (/[\x00-\x1f\x7f]/.test(text)) return '';
   // Some providers still echo the date format requested in the user's message.
   const prefix = text.match(/^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?)(?:\s*[｜|]\s*|(\s*[—–]\s*|\s+-(?:\s+|$))|$)/);
@@ -32,19 +32,20 @@ function modelDescription(result, input) {
 }
 
 function fallbackDescription(input) {
+  const candidate = (summaryDescription(input) || input).match(/^.{1,512}/u)?.[0] || '';
   // A title instruction may already supply the subject after the time placeholder.
-  const example = input.match(/\bYYYY-MM-DD HH:mm\s*[｜|]\s*([^」』”"`]+?)(?:[」』”"`]\s*|\s+)生成(?:会话)?标题[。.!！]?$/u)?.[1].trim();
+  const example = candidate.match(/\bYYYY-MM-DD HH:mm\s*[｜|]\s*([^」』”"`]+?)(?:[」』”"`]\s*|\s+)生成(?:会话)?标题[。.!！]?$/u)?.[1].trim();
   const placeholder = /^(?:具体描述|描述|主题|标题|会话标题|description|topic|title|<[^<>]+>)$/iu;
-  const text = example && !placeholder.test(example) ? example : input;
+  const text = example && !placeholder.test(example) ? example : candidate;
   return Array.from(text).slice(0, 40).join('').trimEnd();
 }
 
-function create({ app, identityOf, authorizeAI, isCurrent, now = Date.now,
+function create({ app, identityOf, authorizeAI, isCurrent,
   resolveModel = fetchModel, fetchImpl = global.fetch }) {
   const drafts = new WeakSet(), generators = new Map();
   function generator(agent) {
     if (!generators.has(agent)) generators.set(agent, createGenerator({
-      app, authenticatedIdentityOf: identityOf, authorizeAI, fetchImpl,
+      app, authenticatedIdentityOf: identityOf, authorizeAI, fetchImpl, usageSource: 'conversation_title',
       async resolveModel(identity, name, timeout, fetch, force, _defaultAgent, options) {
         const result = await resolveModel(identity, name, timeout, fetch, force, agent, options);
         return result?.model?.id === name ? result : null;
@@ -63,7 +64,7 @@ function create({ app, identityOf, authorizeAI, isCurrent, now = Date.now,
       if (!input || titles.read(app, handle.sessionId)) return null;
       const snapshot = handle.snapshot();
       if (snapshot.messages?.some(message => message.role === 'user')) return null;
-      const request = { input, fallback: fallbackDescription(input) };
+      const request = { input, fallback: fallbackDescription(visible) };
       const agent = handle.adapterId || 'pi';
       if (Array.from(input).length <= 40 || runtime(agent)?.modelMode !== 'managed') return request;
       const selected = snapshot.modelSelection?.model;
@@ -83,8 +84,7 @@ function create({ app, identityOf, authorizeAI, isCurrent, now = Date.now,
     }
     try {
       assertCurrent();
-      const prefix = `${formatBeijingTime(now())}｜`;
-      const initial = titles.save(app, id, prefix + request.fallback, { automatic: true });
+      const initial = titles.save(app, id, request.fallback, { automatic: true });
       if (!initial) return;
       revision = initial.titleUpdatedAt;
       handle.applyGeneratedTitle(initial.title);
@@ -100,7 +100,7 @@ function create({ app, identityOf, authorizeAI, isCurrent, now = Date.now,
       const description = modelDescription(result, request.input);
       if (!description || description === request.fallback) return;
       assertCurrent();
-      const refined = titles.save(app, id, prefix + description, { automatic: true, expectedRevision: revision });
+      const refined = titles.save(app, id, description, { automatic: true, expectedRevision: revision });
       if (refined) handle.applyGeneratedTitle(refined.title);
     } catch (_) { /* Naming failures must not interrupt a conversation. */ }
   }

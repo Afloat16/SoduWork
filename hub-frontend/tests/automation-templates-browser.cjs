@@ -15,8 +15,8 @@ let failNextSave = false, saveCount = 0
 const checks = [], errors = []
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const js = code => win.webContents.executeJavaScript(code, true)
-async function waitFor(code, name) {
-  for (let i = 0; i < 160; i++) { if (await js(code)) return; await sleep(50) }
+async function waitFor(code, name, evaluate = js) {
+  for (let i = 0; i < 160; i++) { if (await evaluate(code)) return; await sleep(50) }
   throw new Error('Timed out: ' + name)
 }
 async function click(text) {
@@ -87,6 +87,14 @@ app.whenReady().then(async () => {
           const read = async route => { const r = await fetch('/api/v1/' + route, {headers:deviceHeaders}); if(!r.ok)throw Error('HTTP '+r.status);return r.json(); };
           SoduWorkAPI.listSchedules=()=>read('schedules');
           SoduWorkAPI.listScheduleTemplates=()=>read('schedules/templates');
+          SoduWorkAPI.listAIAgents=async()=>({agents:[{id:'local:codex',name:'Fixture Codex'}]});
+          SoduWorkAPI.createSchedule=async body=>{
+            const response=await fetch('/api/v1/schedules',{method:'POST',
+              headers:{...deviceHeaders,'Content-Type':'application/json'},body:JSON.stringify(body)});
+            const plan=await response.json();
+            if(!response.ok)throw Error(plan.detail);
+            return plan;
+          };
           window.pageReady=openSchedulePanel();
         </script>`)
       res.writeHead(200, { 'Content-Type': 'text/html' }); res.end(html); return
@@ -272,6 +280,12 @@ app.whenReady().then(async () => {
   assert.equal(forbidden.status, 403)
   assert.deepEqual((await api('GET', '')).data.items, createdCatalog)
   assert.equal(saveCount, 6)
+  await js("localStorage.setItem('soduwork.locale','zh-CN')")
+  await win.loadURL(origin)
+  await waitFor('document.querySelectorAll(".at-card").length === 3', 'template catalog')
+  await require('./automation-template-cadences.cjs')({ js, click, fill, waitFor, clientJs, refreshClient, deviceGet, api })
+  checks.push('All six template cadences create personal schedules with the same timing through the desktop and Hub')
+  checks.push('After a concurrent cadence change, the administrator can save the edited weekdays and range while retaining the other administrator’s description')
   assert.deepEqual(await clientJs('errors'), [])
   assert.deepEqual(errors, [])
   checks.push('Existing authorization denies ordinary members; no client errors or duplicate saves')

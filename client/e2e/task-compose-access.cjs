@@ -18,7 +18,7 @@ if (typeof electron === 'string') {
   const baseline = process.argv.includes('--baseline'), report = { ok: false, baseline, cases: [], errors: [] };
   app.setPath('userData', path.join(root, 'profile')); app.on('window-all-closed', () => {});
   fs.mkdirSync(app.getPath('userData'), { recursive: true });
-  fs.writeFileSync(path.join(app.getPath('userData'), 'access-preferences.json'), JSON.stringify({ schema: 1, mode: 'full', revision: 1, fullConsentVersion: 1 }));
+  fs.writeFileSync(path.join(app.getPath('userData'), 'access-preferences.json'), JSON.stringify({ schema: 2, mode: 'full', revision: 1, fullConsentVersion: 1 }));
   const read = file => fs.readFileSync(path.join(client, file), 'utf8');
   const desk = path.join(client, 'desk.html'), pageURL = pathToFileURL(desk).href;
   const surface = baseline ? require('node:child_process').execFileSync('git', ['show', '20add34a:client/components/panels/compose-surface.js'], { cwd: client, encoding: 'utf8' }) : read('components/panels/compose-surface.js');
@@ -64,12 +64,15 @@ if (typeof electron === 'string') {
     const confirmFullAccess = parent => { confirmations++; return nativeConfirm(parent); };
     const newChatAccess = require('../main/access-control/new-chat-consent').create({ BrowserWindow, confirmFullAccess });
     fixture = await require('./fixtures/resumed-pi.cjs').create(path.join(root, 'runtime'));
+    const identity = require('../tests/helpers/platform-session-fixture.cjs').identity();
+    require('../main/conversation/requirement-context').cachedIdentity = () => identity;
     const source = read('main/pi-session/ipc.js');
     const handler = source.slice(source.indexOf('  async function openConversation('), source.indexOf("  ipcMain.handle('pi-session-open',"));
     context = vm.createContext({
       app, path, BrowserWindow, confirmFullAccess, newChatAccess,
       _cloudHandoff: { observe() {} }, skillTurn: require('../main/pi-session/skill-turn'), sendIdentityOf: null,
-      identityOf: async () => ({ hub: 'http://127.0.0.1', clientId: 'fixture' }),
+      identityOf: async () => identity, _sharedHistory: null, _sessionOwners: null,
+      prepareRequirementPartition: async () => {},
       memories: { context: async () => ({}), attach: async () => {} }, updateWorkloads: { guard: () => ({ ok: true }) },
       session: { open: async value => { opens++; const session = await fixture.open({ resumePath: '',
         ref: value.ref, taskRef: value.taskRef, accessPolicy: value.accessPolicy, readOnly: value.readOnly }); return { ok: true, session }; } },
@@ -78,7 +81,7 @@ if (typeof electron === 'string') {
       attachments: { stage: async () => ({ files: [], warnings: [] }) }, sessionSpec: require('../main/conversation/session-spec'),
       _conf: () => ({}), _entryContextPrompts: () => [], _awaitBounded: value => value, OPEN_TIMEOUT_MS: 45000,
       _bindUsage() {}, _attach() {}, _detach() {}, _wire() {}, _openReply: session => ({ ok: true, ref: session.ref, snapshot: session.snapshot() }),
-      require: name => require(path.join(client, 'main/pi-session', name)),
+      require: name => require(name.startsWith('node:') ? name : path.join(client, 'main/pi-session', name)),
     });
     vm.runInContext(handler, context);
     ipcMain.handle('pi-session-open', (event, options) => context.openConversation(event, options));
@@ -89,7 +92,7 @@ if (typeof electron === 'string') {
     if (!baseline) {
       for (const mode of ['readonly', 'standard', 'full']) {
         fs.writeFileSync(path.join(app.getPath('userData'), 'access-preferences.json'),
-          JSON.stringify({ schema: 1, mode, revision: 2, fullConsentVersion: mode === 'full' ? 1 : 0 }));
+          JSON.stringify({ schema: 2, mode, revision: 2, fullConsentVersion: mode === 'full' ? 1 : 0 }));
         await start(undefined); await until(() => js(owner, 'last?.ok'), mode + ' system default');
         assert.equal(fixture.handle.snapshot().accessPolicy.mode, mode);
         assert.equal(await js(owner, 'document.querySelector("#actual").textContent'),
@@ -101,7 +104,7 @@ if (typeof electron === 'string') {
       report.cases.push('系统三种默认模式进入真实 Pi 会话并正确显示，已确认完全访问不重复询问');
       // Explicit elevation still requires native confirmation and cancellation when full access is unconfirmed.
       fs.writeFileSync(path.join(app.getPath('userData'), 'access-preferences.json'),
-        JSON.stringify({ schema: 1, mode: 'standard', revision: 3, fullConsentVersion: 0 }));
+        JSON.stringify({ schema: 2, mode: 'standard', revision: 3, fullConsentVersion: 0 }));
     }
     await start('full');
     const first = await until(async () => BrowserWindow.getAllWindows().find(win => win.getParentWindow() === owner) || await js(owner, 'last'), 'full permission dialog or actual runtime result');

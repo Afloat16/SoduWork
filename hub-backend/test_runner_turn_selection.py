@@ -60,6 +60,19 @@ class RunnerTurnSelectionTests(unittest.TestCase):
             self.assertFalse(result["ok"], changed)
             self.assertEqual(self.row["cli"], "pi")
 
+    def test_provider_and_catalog_choice_match_the_runtime_grant(self):
+        raw = {"agentId": "qwen", "modelName": "row-alias", "providerId": "service-b"}
+        cfg = {**self.cfg(), "_executionSelection": raw}
+        cfg["llm"].update(selectionName="row-alias", quotaProvider="service-a")
+        self.assertEqual(switching.resume(self.ref, "test", cfg)["code"], "EXECUTION_SELECTION_INVALID")
+        cfg["llm"]["quotaProvider"] = "service-b"
+        wanted = switching.validate(self.ref, raw, cfg)
+        self.assertEqual((wanted["modelName"], wanted["providerId"]), ("row-alias", "service-b"))
+        self.assertEqual(cfg["llm"]["model"], "b")
+        self.assertNotIn("providerId", execution_selection.normalize({"agentId": "pi", "modelName": "b"}))
+        with self.assertRaises(execution_selection.SelectionError):
+            execution_selection.normalize({**raw, "providerId": ["service-b"]})
+
     def test_goal_session_cannot_lose_its_native_executor(self):
         self.row["conversationMode"] = "goal"
         result = switching.resume(self.ref, "next", self.cfg())
@@ -112,6 +125,31 @@ class RunnerTurnSelectionTests(unittest.TestCase):
         metadata = (self.path / "archive" / self.ref / "meta.json").read_text(encoding="utf-8")
         self.assertNotIn("secret-only-memory", metadata)
         self.assertEqual(json.loads(metadata)["cli"], "qwen")
+
+    def test_switching_model_source_clears_previous_route_and_persists_account_selection(self):
+        self.row["cfg"]["llm"] = {"base": "https://example.invalid", "model": "a", "key": "old-grant"}
+        with patch.dict(local_base._PROFILES["copilot"], {"bin": lambda: sys.executable}):
+            cfg = {"agentModelSource": "vendor", "agentExecution": {"model": "team/gpt", "reasoningEffort": "high"},
+                   "_executionSelection": {"agentId": "copilot", "agentModelSource": "vendor",
+                                           "modelName": "team/gpt", "reasoningEffort": "high"}}
+            with self.assertRaises(ValueError):
+                switching.validate(self.ref, cfg["_executionSelection"], {**cfg, "llm": self.row["cfg"]["llm"]})
+            result = switching.resume(self.ref, "continue", cfg)
+            self.assertTrue(result["ok"], result)
+            self.assertNotIn("llm", self.row["cfg"])
+            self.assertNotIn("llm", local_stream._merge_runtime_cfg(self.row["cfg"], {"llm": {"key": "late-grant"}}))
+            self.assertEqual(execution_selection.current(self.row), cfg["_executionSelection"])
+            self.assertFalse(local_stream.authorization_required_sync(self.ref))
+            meta = json.loads((self.path / "archive" / self.ref / "meta.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta["agentModelSource"], "vendor")
+            self.assertNotIn("old-grant", str(meta))
+            self.row["state"] = "done"
+            managed = self.cfg()
+            managed["agentModelSource"] = "managed"
+            result = switching.resume(self.ref, "switch back", managed)
+            self.assertTrue(result["ok"], result)
+            self.assertNotIn("agentExecution", self.row["cfg"])
+            self.assertNotIn("agentModelSource", execution_selection.current(self.row))
 
     def test_two_different_switches_cannot_launch_in_parallel(self):
         cfg1, cfg2 = self.cfg(), self.cfg()

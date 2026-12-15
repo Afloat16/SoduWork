@@ -75,7 +75,7 @@ test('转出的需求被完成时，转交人收到通知与气泡提醒', () =>
   f.Store._setShadow([seedOne('doing', true)]);
   f.Store.save();
   f.Store.applyServerEvent(updated({ id: 'h-1', title: '狂野飙车基础版', status: 'done', readOnly: true }));
-  assert.deepEqual(f.petSays, ['你转出的「狂野飙车基础版」已完成，点击查看结果']);
+  assert.deepEqual(f.petSays, ['你转出的「狂野飙车基础版」已完成，可在需求详情查看结果']);
   const rows = savedNotices(f);
   assert.equal(rows.length, 1);
   assert.match(rows[0].text, /已完成/);
@@ -92,7 +92,7 @@ test('同一任务同一状态只提醒一次，不随重复事件刷屏', () =>
   f.Store.applyServerEvent(ev);
   f.Store.applyServerEvent(ev);
   f.Store.applyServerEvent(ev);
-  assert.deepEqual(f.petSays, ['你转出的「狂野飙车基础版」已完成，点击查看结果']);
+  assert.deepEqual(f.petSays, ['你转出的「狂野飙车基础版」已完成，可在需求详情查看结果']);
   assert.equal(savedNotices(f).length, 1);
 });
 

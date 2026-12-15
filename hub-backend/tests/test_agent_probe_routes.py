@@ -169,6 +169,25 @@ class AgentProbeRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["agents"][1]["modelPick"])
         self.assertEqual(result["agents"][1]["modelEffective"], "hub-model")
 
+    async def test_account_guides_survive_older_runner_inventory_without_guessing_a_login_command(self):
+        keys = ("codebuddy", "copilot", "mcode", "claude-acp", "reasonix", "openclaw")
+        machines = [{"execution": "runner", "isCurrentDevice": True, "env": {}, "agents": [
+            {"key": key, "installed": True, "vendorModels": True,
+             "managedProvider": agents.AGENTS[key]["runner"].get("managedProvider", "")}
+            for key in keys]}]
+        with (patch.object(agents.model_catalog, "usable", new=AsyncMock(return_value=[])),
+              patch.object(agents, "_machines", new=AsyncMock(return_value=machines))):
+            result = await agents.get_agent_setup(self.owner, self.session, None, False)
+        self.assertEqual([row["key"] for row in result["agents"]], list(keys))
+        for row in result["agents"]:
+            with self.subTest(key=row["key"]):
+                self.assertTrue(row["accountGuide"].startswith("https://"))
+                self.assertTrue(row["accountHow"])
+                self.assertNotIn("accountSetup", row)
+                self.assertEqual(row["setupCommandKind"], "cli" if row["key"] in ("openclaw", "reasonix") else "account")
+                if row["modelPick"]:
+                    self.assertIn("厂商账号", row["configHow"])
+
     async def test_account_agent_configure_does_not_resolve_or_forward_hub_credentials(self):
         for key in ("codex",):
             runner = SimpleNamespace(id="fixture-runner", client_id=self.owner.id)

@@ -100,7 +100,7 @@ if (typeof electron === 'string') {
     await menuCreate(menu, 'upload');
     assert.equal(await js('fixture.pickerCalls'), beforePicker + 1, 'Upload must open its picker once');
     await js(`(() => { const input = document.querySelector('[data-library-upload]'), transfer = new DataTransfer();
-      transfer.items.add(new File(['上传原文'], '验证上传.txt', { type: 'text/plain' }));
+      transfer.items.add(fixture.uploadFile());
       input.files = transfer.files; input.dispatchEvent(new Event('change', { bubbles: true })); })()`);
     await until(`fixture.uploads.length === ${beforeUploads + 1}`);
     await loaded();
@@ -179,6 +179,7 @@ if (typeof electron === 'string') {
         createLibraryFolder: async (name, folderId, storage) => { fixture.folders.push({ name, folderId, storage }); return { folder: { id: 'fixture-created-folder' } }; },
         uploadLibraryFile: async (file, folderId, storage) => { fixture.uploads.push({ name: file.name, content: await file.text(), folderId, storage }); return { item: { id: 'fixture-upload' } }; },
       }; void 0;`);
+    await js(`fixture.uploadFile = () => new File(['上传原文'], '验证上传.txt', { type: 'text/plain' }); void 0;`);
     for (const file of ['library-file-icons.js', 'panels-library-dialogs.js', 'panels-library.js'])
       await js(fs.readFileSync(path.join(client, 'components/panels', file), 'utf8') + '\nvoid 0;');
     await js('openLibraryPanel(); void 0;'); await loaded();

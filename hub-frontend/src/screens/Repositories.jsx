@@ -1,4 +1,5 @@
 import { catalogRows, catalogSearchView, scheduleCatalogSearch } from './repository-catalog-search.js'
+import { selectedRepositoryBranch } from './repository-branches.js'
 import { translateText as tx, localeMap, useLocale } from '../i18n.js'
 /*
  * Enterprise repository catalog exposes sync health, search, and project attachment. Each
@@ -94,7 +95,9 @@ export default function Repositories() {
       }
       if (request !== loadRequest.current) return
       setPages(results)
-    } catch (e) { if (request === loadRequest.current) toast(tx("仓库目录没有加载：") + e.message) }
+    } catch (e) {
+      if (request === loadRequest.current) setCatalogError({ detail: e.message || String(e) })
+    }
     finally { if (request === loadRequest.current) setLoading(false) }
   }, [manage])
   useEffect(() => {
@@ -178,8 +181,9 @@ export default function Repositories() {
     </div>}
 
     {!loading && catalogError && <div className="rc-source-err" role="alert">
-      <strong>{catalogError.retained ? tx("仓库目录读取失败，暂时保留已有目录。") : tx("部分仓库目录读取失败，以下代码源暂未显示。")}</strong>
-      <ul>{catalogError.failures.map((failure) => <li key={failure.id}>{failure.name}{'：'}{failure.detail}</li>)}</ul>
+      <strong>{catalogError.detail ? tx("仓库目录没有加载：") + catalogError.detail
+        : catalogError.retained ? tx("仓库目录读取失败，暂时保留已有目录。") : tx("部分仓库目录读取失败，以下代码源暂未显示。")}</strong>
+      {catalogError.failures && <ul>{catalogError.failures.map((failure) => <li key={failure.id}>{failure.name}{'：'}{failure.detail}</li>)}</ul>}
       <button className="btn btn-ghost btn-sm" onClick={load}>{tx("重新加载")}</button>
     </div>}
 
@@ -218,7 +222,7 @@ export default function Repositories() {
       onClose={() => setIssueSettings(null)}
       onUpdated={(value) => setPages(current => current.map(page => ({ ...page, items: page.items.map(row =>
         row.id === issueSettings.id ? { ...row, issueSync: value } : row) })))} />}
-    {mapping && <MapToProjectModal row={mapping} onClose={() => setMapping(null)}
+    {mapping && <MapToProjectModal key={mapping.id} row={mapping} onClose={() => setMapping(null)}
       onDone={() => { setMapping(null); toast(tx("已挂进项目，可在「项目与仓库」里继续配置流程")) }} />}
   </section>
 }
@@ -322,7 +326,7 @@ function SourceCard({ source: s, syncing, anySyncing, stage, syncError, onSync, 
       <span className={'rc-mark lg rc-pv-' + String(s.type).toLowerCase()}>{meta.mark}</span>
       <div className="rc-source-id">
         <b>{s.name}</b>
-        <small>{base || meta.label}</small>
+        <small title={base || meta.label}>{base || meta.label}</small>
       </div>
       <div className="rc-source-nums">
         {showLastSync && !bad && s.repositorySyncCount > 0 && <div><b>{s.repositorySyncCount}</b><span>{tx('仓库')}</span></div>}
@@ -375,28 +379,37 @@ function MapToProjectModal({ row, onClose, onDone }) {
   const uiLocale = useLocale();
   const [projects, setProjects] = useState([])
   const [pid, setPid] = useState('')
-  const [branches, setBranches] = useState([row.defaultBranch || 'main'])
+  const [branches, setBranches] = useState(null)
+  const [branchError, setBranchError] = useState('')
   const [form, setForm] = useState({
     name: row.displayName || row.fullName, kind: 'other',
     branch: row.defaultBranch || 'main', mergeBranch: row.defaultBranch || 'main', localDir: '',
   })
   const [busy, setBusy] = useState(false)
   useEffect(() => {
+    let active = true
     api.projects().then((items) => {
+      if (!active) return
       setProjects(items || [])
       if ((items || [])[0]) setPid(items[0].id)
-    }).catch((e) => toast(tx("项目列表没有加载：") + e.message))
+    }).catch((e) => { if (active) toast(tx("项目列表没有加载：") + e.message) })
     api.repositoryBranches(row.id)
-      .then((r) => { if ((r.items || []).length) setBranches(r.items) })
-      .catch(() => {})   // Fall back to the default branch if branch lookup is unavailable.
-  }, [row.id])
+      .then((r) => { if (active) setBranches(r.items || []) })
+      .catch((e) => {
+        if (!active) return
+        setBranches([row.defaultBranch || 'main'])
+        setBranchError(e.message || String(e))
+      })
+    return () => { active = false }
+  }, [row.id, row.defaultBranch])
 
+  const branch = selectedRepositoryBranch(branches, form.branch)
+  const mergeBranch = selectedRepositoryBranch(branches, form.mergeBranch)
   async function save() {
-    if (!pid) return toast(tx("请选择项目"))
-    if (!form.branch.trim()) return toast(tx("请选择工作分支"))
+    if (busy || !pid || !branch || !mergeBranch) return
     setBusy(true)
     try {
-      await api.addRepoFromCatalog(pid, { catalogId: row.id, ...form })
+      await api.addRepoFromCatalog(pid, { catalogId: row.id, ...form, branch, mergeBranch })
       onDone()
     } catch (e) { toast(tx("没挂上：") + e.message) } finally { setBusy(false) }
   }
@@ -404,7 +417,7 @@ function MapToProjectModal({ row, onClose, onDone }) {
   return <Modal scope="project-governance" title={tx("挂进项目：") + (row.displayName || row.fullName)} draft={[pid === projects[0]?.id ? '' : pid, form]} busy={busy} onClose={onClose} footer={dismiss =>
     <>
       <button className="btn btn-ghost" disabled={busy} onClick={dismiss}>{tx("取消")}</button>
-      <button className="btn btn-primary" disabled={busy} onClick={save}>{busy ? tx("正在挂载…") : tx("挂进项目")}</button>
+      <button className="btn btn-primary" disabled={busy || !pid || !branch || !mergeBranch} onClick={save}>{busy ? tx("正在挂载…") : tx("挂进项目")}</button>
     </>
   }>
     <div className="rc-map-grid">
@@ -412,13 +425,15 @@ function MapToProjectModal({ row, onClose, onDone }) {
           {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
         </SelectMenu></label>
       <label>{tx("在项目里叫什么")}<input className="f-in" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></label>
-      <label>{tx("工作分支（执行时从这里拉）")}<SelectMenu className="f-sel" value={form.branch} onChange={(e) => setForm({ ...form, branch: e.target.value, mergeBranch: form.mergeBranch === form.branch ? e.target.value : form.mergeBranch })}>
-          {branches.map((b) => <option key={b} value={b}>{b}</option>)}
+      <label>{tx("工作分支（执行时从这里拉）")}<SelectMenu className="f-sel" value={branch} disabled={!branches?.length || busy} onChange={(e) => setForm({ ...form, branch: e.target.value, mergeBranch: mergeBranch === branch ? e.target.value : mergeBranch })}>
+          {branches?.map((b) => <option key={b} value={b}>{b}</option>)}
         </SelectMenu></label>
-      <label>{tx("合并目标分支（交付判定）")}<SelectMenu className="f-sel" value={form.mergeBranch} onChange={(e) => setForm({ ...form, mergeBranch: e.target.value })}>
-          {branches.map((b) => <option key={b} value={b}>{b}</option>)}
+      <label>{tx("合并目标分支（交付判定）")}<SelectMenu className="f-sel" value={mergeBranch} disabled={!branches?.length || busy} onChange={(e) => setForm({ ...form, mergeBranch: e.target.value })}>
+          {branches?.map((b) => <option key={b} value={b}>{b}</option>)}
         </SelectMenu></label>
     </div>
+    {branchError ? <p className="rc-map-note" role="alert">{tx("分支列表暂不可用，可继续使用默认分支：")}{branchError}</p>
+      : branches?.length === 0 && <p className="rc-map-note" role="status">{tx("远端仓库暂无分支。创建分支后再挂进项目。")}</p>}
     <p className="rc-map-note">{tx("挂载只是登记映射，不会立即拉代码；安排执行时执行机才按需 clone。")}</p>
   </Modal>
 }

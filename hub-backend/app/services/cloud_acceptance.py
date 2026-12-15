@@ -5,7 +5,6 @@ existing acceptance service owns authorization, version checks and rework.
 """
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import re
@@ -13,8 +12,9 @@ import re
 from fastapi import HTTPException
 from sqlalchemy import select
 
-from .. import models, automation_models as am
-from . import storage, task_acceptance_review as review
+from .. import automation_models as am
+from .. import models
+from . import task_acceptance_review as review
 
 
 def clean(value):
@@ -66,7 +66,8 @@ async def inputs(session, row, *, instruction):
             raise HTTPException(409, "固定交付材料已变化，请刷新后重试")
         if attachment.size > 90 * 1024 * 1024 - total:
             raise HTTPException(413, "验收材料合计不能超过 90 MB")
-        data = await asyncio.to_thread(storage.get, attachment.storage_key, attachment.backend)
+        from . import cloud_output_content
+        data = await cloud_output_content.read(attachment, session)
         total += len(data)
         if not data or total > 90 * 1024 * 1024 or len(files) >= 20:
             raise HTTPException(413, "验收材料为空或超过大小、数量限制")
@@ -132,7 +133,8 @@ async def settle(session, task, execution):
     file = reports[0]
     if int((file.evidence_meta or {}).get("round") or 1) != 1:
         raise HTTPException(409, "验收报告不属于本轮执行")
-    data = await asyncio.to_thread(storage.get, file.storage_key, file.backend)
+    from . import cloud_output_content
+    data = await cloud_output_content.read(file, session)
     try:
         if (len(data) > 256 * 1024 or len(data) != file.size or
                 hashlib.sha256(data).hexdigest() != (file.evidence_meta or {}).get('sha256')):

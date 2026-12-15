@@ -1,6 +1,7 @@
 // Fixed copy for operations insights, metric definitions and its shared controls.
 // Keep business data such as plugin names and departments outside translation catalogs.
 export default {
+  "第 {0}–{1} 条，共 {2} 条": "Showing {0}–{1} of {2}",
   "近 30 个自然日 AI 会话": "AI sessions · 30 calendar days",
   "近 30 个自然日（北京时间 UTC+8，含今天）": "Last 30 calendar days · Beijing time UTC+8 (including today)",
   "{0} 至 {1} · 北京时间 UTC+8（含今天），日均按 {2} 个自然日计算。": "{0} to {1} · Beijing time UTC+8 (including today). Daily average over {2} calendar days.",
@@ -137,6 +138,7 @@ export default {
 }
 
 export const ja = {
+  "第 {0}–{1} 条，共 {2} 条": "全 {2} 件中 {0}～{1} 件を表示",
   "近 30 个自然日 AI 会话": "直近30暦日の AI 会話",
   "近 30 个自然日（北京时间 UTC+8，含今天）": "直近30暦日（北京時間 UTC+8・本日を含む）",
   "{0} 至 {1} · 北京时间 UTC+8（含今天），日均按 {2} 个自然日计算。": "{0}〜{1}・北京時間 UTC+8（本日を含む）。1日平均は{2}暦日で計算します。",
@@ -273,6 +275,7 @@ export const ja = {
 }
 
 export const ko = {
+  "第 {0}–{1} 条，共 {2} 条": "전체 {2}개 중 {0}~{1}개 표시",
   "近 30 个自然日 AI 会话": "최근 30일(달력 기준) AI 대화",
   "近 30 个自然日（北京时间 UTC+8，含今天）": "최근 30일(달력 기준, 베이징 시간 UTC+8, 오늘 포함)",
   "{0} 至 {1} · 北京时间 UTC+8（含今天），日均按 {2} 个自然日计算。": "{0}~{1} · 베이징 시간 UTC+8(오늘 포함). 일평균은 {2}일(달력 기준)로 계산합니다.",

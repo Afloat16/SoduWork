@@ -3,23 +3,46 @@ import base64
 import binascii
 import errno
 import hashlib
-import importlib
 import os
 import re
 import stat
 import tempfile
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-if __package__:
+if TYPE_CHECKING or __package__:
     from . import codex_image_pixels, delivery_manifest
 else:
-    codex_image_pixels = importlib.import_module("codex_image_pixels")
-    delivery_manifest = importlib.import_module("delivery_manifest")
+    import codex_image_pixels
+    import delivery_manifest
 
 
 _MAX_BYTES = 32 * 1024 * 1024
-MAX_PENDING_BYTES = 64 * 1024 * 1024
 MAX_PENDING_IMAGES = 32
+_DRAFT_KEY = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+
+
+def desktop_key(message):
+    if message.get("_localParent") is not True or "deliveryWorkspaceKey" not in message:
+        return ""
+    value = message["deliveryWorkspaceKey"]
+    if not isinstance(value, str) or not _DRAFT_KEY.fullmatch(value):
+        raise ValueError("Invalid desktop delivery workspace")
+    return value
+
+
+def _destination(workspace, key):
+    if not key:
+        return workspace
+    if not isinstance(key, str) or not _DRAFT_KEY.fullmatch(key):
+        raise ValueError("Invalid desktop delivery workspace")
+    current = workspace
+    for part in (".soduwork-drafts", key):
+        current /= part
+        current.mkdir(mode=0o700, exist_ok=True)
+        if _resolved(current) != current or not current.is_dir():
+            raise ValueError("Desktop delivery workspace was redirected")
+    return current
 
 
 def _resolved(path):
@@ -29,11 +52,13 @@ def _resolved(path):
         raise ValueError("Generated image path was redirected") from exc
 
 
-def _read_package_file(path):
+def _read_package_file(path, *, expected_stamp=None):
     """Read one stable regular file. Refuse redirects, reparse points and devices."""
     if _resolved(path) != path:
         raise ValueError("Generated image path was redirected")
     before = path.lstat()
+    if expected_stamp is not None and expected_stamp != (before.st_ino, before.st_size, before.st_mtime_ns):
+        raise ValueError("Generated image changed after the native tool read it")
     if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1
             or getattr(before, "st_reparse_tag", 0) or not 0 < before.st_size <= _MAX_BYTES):
         raise ValueError("Invalid generated image file")
@@ -90,11 +115,11 @@ def _exclusive_write(path, data):
             raise
 
 
-def publish(cwd, data, session_id, call_id, ext) -> Path:
-    workspace = Path(cwd)
-    identity = (session_id + "\0" + call_id).encode()
-    fingerprint = hashlib.sha256(identity + b"\0" + data).hexdigest()[:16]
-    stem = "generated-image-" + fingerprint
+def _publish(workspace, data, call_id, ext, *, filename_stem=None):
+    stem = filename_stem
+    if not stem:
+        fingerprint = hashlib.sha256(call_id.encode() + b"\0" + data).hexdigest()[:16]
+        stem = "generated-image-" + fingerprint
     if _resolved(workspace) != workspace:
         raise ValueError("Generated image destination was redirected")
     fd, name = tempfile.mkstemp(prefix=".soduwork-image-", suffix=".tmp", dir=workspace)
@@ -121,6 +146,9 @@ def publish(cwd, data, session_id, call_id, ext) -> Path:
                         _exclusive_write(path, data)
                 return path
             except FileExistsError:
+                if filename_stem:
+                    # A new conversation turn needs a fresh path for its versioned archive.
+                    continue
                 try:
                     if _read_package_file(path) == data:
                         return path
@@ -135,8 +163,21 @@ def publish(cwd, data, session_id, call_id, ext) -> Path:
             pass
 
 
-def collect(update, cwd, home, session_id, call_id) -> tuple[bytes, str]:
-    """Capture validated bytes without adding a file to the live output index."""
+def still_matches(path: Path, digest: bytes) -> bool:
+    """Confirm that the workspace file still contains the native tool's bytes."""
+    try:
+        return hashlib.sha256(_read_package_file(path)).digest() == digest
+    except (OSError, ValueError):
+        return False
+
+
+def collect(update, cwd, home, session_id, call_id, draft_key=""):
+    """Return a verified workspace path. Never inspect paths from ordinary text."""
+    return collect_with_digest(update, cwd, home, session_id, call_id, draft_key)[0]
+
+
+def collect_with_digest(update, cwd, home, session_id, call_id, draft_key="") -> tuple[Path, bytes]:
+    """Bind the published path to the bytes from the completed native tool call."""
     workspace = Path(cwd)
     if _resolved(workspace) != workspace:
         raise ValueError("Generated image workspace was redirected")
@@ -170,12 +211,12 @@ def collect(update, cwd, home, session_id, call_id) -> tuple[bytes, str]:
     if (len(data) > _MAX_BYTES or delivery_manifest.validate_bytes("image" + ext, data)["state"] != "passed"
             or not (codex_image_pixels.gif(data) if ext == ".gif" else codex_image_pixels.png(data))):
         raise ValueError("Invalid generated image content")
-    return data, ext
-
-
-def still_matches(path: Path, digest: bytes) -> bool:
-    """Confirm that the workspace file still contains the native tool's bytes."""
-    try:
-        return hashlib.sha256(_read_package_file(path)).digest() == digest
-    except (OSError, ValueError):
-        return False
+    destination = _destination(workspace, draft_key)
+    digest = hashlib.sha256(data).digest()
+    if source and source.is_relative_to(destination) and source.suffix == ext:
+        try:
+            if _read_package_file(source) == data:
+                return source, digest
+        except (ValueError, OSError):
+            pass
+    return _publish(destination, data, session_id + "\0" + call_id, ext), digest

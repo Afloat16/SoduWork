@@ -42,6 +42,7 @@ if (typeof electron === 'string') {
       : net.fetch(request, {bypassCustomProtocolHandlers: true}));
     win = new BrowserWindow({show: false, width: 900, height: 650, webPreferences: {
       session: isolated, preload: path.join(client, 'preload.js'), contextIsolation: true, nodeIntegration: false}});
+    handle.attachedWindow = win;
     await win.loadURL(desk);
     await js(`window.options={ref:'chat-reopened',api:soduWorkAPI.conversationSession};messages.innerHTML=ConversationAttachments.messageHtml(${JSON.stringify(rows)});
       ConversationAttachments.hydrateMessageImages(messages,options);void 0;`);

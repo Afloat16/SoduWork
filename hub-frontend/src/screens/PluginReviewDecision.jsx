@@ -1,4 +1,4 @@
-import { translateText as tx, localeMap, useLocale } from '../i18n.js'
+import { translateText as tx, useLocale } from '../i18n.js'
 import React, { useState } from 'react'
 import { Icon, Modal } from '../ui.jsx'
 import PluginAppTag from './PluginAppTag.jsx'

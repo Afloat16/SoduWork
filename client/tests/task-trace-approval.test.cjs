@@ -152,6 +152,32 @@ test('automatic preflight uses frozen approval criteria and allows retry after c
   assert.equal(calls[0][2].acceptanceMode, 'auto');
 });
 
+test('automatic-review handoffs use the confirmed target and canonical direct approval identity after navigation resets the source', async () => {
+  for (const approvalId of ['gate-1', 'direct:task-1', '']) {
+    const f = fixture({action:'review'}), recorded = [];
+    f.window.ChatAcceptanceResults = {rememberHandoff:receipt=>recorded.push(receipt)};
+    f.window.NativeChat = {sessionInfo:()=>({sessionId:'original',acceptanceSession:true,
+      acceptanceTaskId:'task-1',acceptanceApprovalId:approvalId.startsWith('direct:') ? '' : approvalId})};
+    f.window.openTaskConversation = async () => true;
+    assert.equal(await f.api.openAcceptance({id:'task-1'}, {acceptanceMode:'auto',approvalId}), true);
+    assert.equal(recorded.length,1);
+    assert.equal(recorded[0].sessionId,'original');
+    assert.equal(recorded[0].approvalId,approvalId || 'direct:task-1');
+    assert.equal(recorded[0].artifactVersionId,'fixed-v1');
+  }
+  for (const session of [
+    {sessionId:'other',acceptanceTaskId:'different-task',acceptanceApprovalId:'gate-1'},
+    {sessionId:'other',acceptanceTaskId:'task-1',acceptanceApprovalId:'different-review'},
+    {sessionId:'original',acceptanceTaskId:'task-1',acceptanceApprovalId:'gate-1',acceptanceSession:false},
+  ]) {
+    const f = fixture({action:'review'});
+    f.window.NativeChat = {sessionInfo:()=>({acceptanceSession:true,...session})};
+    f.window.ChatAcceptanceResults = {rememberHandoff:()=>assert.fail('unconfirmed target must not retire an entry')};
+    f.window.openTaskConversation = async () => true;
+    assert.equal(await f.api.openAcceptance({id:'task-1'}, {acceptanceMode:'auto',approvalId:'gate-1'}), true);
+  }
+});
+
 function acceptanceCardFixture() {
   const f = fixture({action: 'review'});
   f.state.opts = {taskId: 'task-1'};

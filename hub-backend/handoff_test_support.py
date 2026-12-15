@@ -96,7 +96,7 @@ class HandoffFixture:
         rid = self.prefix + "-" + name
         node = runner_hub._Runner(None, {
             "runnerId": rid, "host": name, "workRoot": str(self.work / "remote-work"),
-            "agents": [{"key": "codex", "auth": "authed"}], "caps": ["handoff1"],
+            "agents": [{"key": "codex", "auth": "authed"}], "caps": ["handoff1", "conversationContent1", "admit1"],
             "capabilities": {"available": ["files", "terminal"]},
         })
         node.client_id, node.org_id = client_id, self.org if org_id is None else org_id

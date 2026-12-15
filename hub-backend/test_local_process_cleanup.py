@@ -313,7 +313,7 @@ class ExecutionHostCleanupTests(unittest.TestCase):
         proc = Mock(pid=12345)
         proc.stdin = Mock()
         with patch.object(local_process, '_env_for', return_value={}), \
-                patch.object(local_process, '_command_argv', return_value=['synthetic']), \
+                patch.object(local_process, '_command_argv', return_value=[sys.executable, '--acp-bridge']), \
                 patch('app.services.access_broker.attach'), patch('app.services.access_broker.close'), \
                 patch.object(local_process, '_append_raw'), patch.object(local_process, '_watchdog'), \
                 patch.object(local_process.subprocess, 'Popen', return_value=proc), \

@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..auth import hash_password, verify_password
 from ..db import get_session
 from ..models import Client, User
+from ..schemas import InventoryKey
 from ..services import client_access, device_connections, email_auth, legal_publications
 from .client_auth import _access_error, _device_with_key, complete_login
 
@@ -21,6 +22,7 @@ router = APIRouter(prefix="/api/v1/client-auth", tags=["client-auth"])
 class DeviceEmail(BaseModel):
     model_config = ConfigDict(extra="ignore")
     device: str = Field(min_length=3, max_length=64)
+    inventoryKey: InventoryKey | None = None
     email: str = Field(min_length=3, max_length=254)
     name: str = Field(default="", max_length=64)
     platform: str = Field(default="", max_length=32)

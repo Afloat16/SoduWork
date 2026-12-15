@@ -33,6 +33,8 @@ const samples = titles.flatMap((names, lane) => names.map((title, index) => ({
   triageStage: lane === 0 ? (index ? 'clarifying' : 'intake') : 'ready',
   ...(lane === 4 ? {reviewedAt: Date.now()} : {}),
   ...(lane === 2 && !index ? {ai: {state: 'running', name: 'Pi · 反馈分析助手'}} : {}),
+  ...(lane === 3 && !index ? {ai: {state: 'done', name: 'Pi 测试机', engine: 'codex'}} : {}),
+  ...(lane === 4 && !index ? {ai: {state: 'done', name: '执行电脑', engine: 'qwen'}} : {}),
   priority: ['critical', 'high', 'normal', 'low'][(lane * 2 + index) % 4],
   note: '保留客户原始材料中的事实，按完成标准逐项核对，交付可直接使用的成果。',
   acceptanceCriteria: ['内容准确且覆盖全部范围', '文件可打开并清楚标注交付版本'],
@@ -86,7 +88,7 @@ app.whenReady().then(async () => {
         crowdedHeaders:cards.filter(n=>{const f=bounds(n.querySelector('.rq-card-top .rq-priority-flag')),m=bounds(n.querySelector('.rq-card-menu')),l=bounds(n.querySelector('.rq-card-labels'));return f.right>m.left||l.right>f.left}).map(n=>n.dataset.hbid),
         crowdedMeta:cards.filter(n=>{const o=bounds(n.querySelector('.rq-owner')),t=bounds(n.querySelector('.rq-card-trailing'));return o.right>t.left-1}).map(n=>n.dataset.hbid),
         tooManyTags:cards.some(n=>n.querySelectorAll('.rq-user-tag').length>2),
-        flagLabels:cards.every(n=>n.querySelector('.rq-priority-flag')?.getAttribute('aria-label')?.startsWith('优先级：')),
+        flagLabels:cards.every(n=>{const flag=n.querySelector('.rq-priority-flag');return flag.textContent&&flag.getAttribute('aria-label')==='优先级：'+flag.textContent}),
         titleClamped:cards.every(n=>getComputedStyle(n.querySelector('.rq-card-title')).webkitLineClamp==='3')}})()`);
       assert.equal(value.outerOverflow, false, label + ': outer overflow');
       assert.equal(value.fiveLanes && value.twoPerLane, true, label + ': five populated columns');
@@ -108,10 +110,19 @@ app.whenReady().then(async () => {
     // The default is now "needs my action", which excludes completed cards.
     // This layout suite explicitly exercises every lifecycle column.
     await click('[data-rq-scope="all"]');
+    await js(`Promise.all([...document.querySelectorAll('.rq-owner-brand img')].map(image=>image.decode()))`);
+    assert.deepEqual(await js(`Object.fromEntries([...document.querySelectorAll('.rq-owner-brand')].map(mark=>
+      [mark.closest('.rq-card').dataset.hbid,mark.dataset.agentBrand]))`),
+    {'design-2-0': 'pi', 'design-3-0': 'codex', 'design-4-0': 'qwen'});
     for (const theme of ['azure', 'ruby', 'steady', 'warm', 'minimal']) {
       await js(`document.documentElement.dataset.theme=${JSON.stringify(theme)}`);
-      const colors = await js(`(()=>{const s=getComputedStyle(document.documentElement);return{accent:s.getPropertyValue('--accent').trim(),flags:[...new Set([...document.querySelectorAll('.rq-priority-flag')].map(n=>getComputedStyle(n).color))]}})()`);
+      const colors = await js(`(()=>{
+        const s=getComputedStyle(document.documentElement);
+        const colors=(selector, property)=>[...new Set([...document.querySelectorAll(selector)].map(n=>getComputedStyle(n)[property]))];
+        return {accent:s.getPropertyValue('--accent').trim(),flags:colors('.rq-priority-flag','color'),kinds:colors('.rq-card .rq-kind','backgroundColor')};
+      })()`);
       assert.equal(colors.flags.length, 4, theme + ': four different priority colors');
+      assert.equal(colors.kinds.length, 5, theme + ': five different requirement type colors');
       report.themes.push({theme, ...colors});
       for (const zoom of [1, 1.25]) for (const width of [1440, 1366, 820, 480]) {
         win.setContentSize(width, 1000); win.webContents.setZoomFactor(zoom); await wait(90);
@@ -141,6 +152,7 @@ app.whenReady().then(async () => {
     assert.deepEqual(await js('fixtureErrors'), []);
     assert.deepEqual(report.errors, []);
     report.checks.push('40 theme/viewport/zoom combinations; no outer/card overflow or owner/flag collision',
+      'Pi, Codex and Qwen artwork loads from the shared brand assets; type and priority labels retain distinct colors',
       'Chinese and unbroken English titles, long owners/projects, two tags plus remaining count, all stages and priority colors',
       'Native menu/detail click, Escape focus restoration, Tab visible focus and Return activation across five themes');
     report.ok = true;

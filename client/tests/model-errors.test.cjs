@@ -240,6 +240,20 @@ test('a verified tool phase preserves recognized quota and billing diagnostics',
   }
 });
 
+test('only the fixed Hub connection guidance survives gateway error normalization', () => {
+  const message = '无法连接模型服务，请检查服务状态和地址（HTTP 502）';
+  const envelope = JSON.stringify({ error: { type: 'soduwork_proxy_error', message, code: 502, status: 502 } });
+  for (const raw of [message, '502 ' + message, envelope, '502 ' + envelope]) {
+    assert.equal(errors.forDisplay(raw), message);
+    assert.equal(errors.forDisplay(new Error(raw)), message);
+  }
+  for (const status of [502, 503, 504]) {
+    const error = { status, message: message + ' https://private.invalid/fixture' };
+    assert.equal(errors.forDisplay(error), '模型服务暂时不可用（HTTP ' + status + '）');
+    assert.equal(errors.describe(error).retryable, true);
+  }
+});
+
 test('public stream snapshots hide gateway bodies but retain interrupted state and completed work', () => {
   const acc = stream.create(), raw = '504 ' + secretBody;
   acc.push({ type: 'agent_start' });
@@ -274,6 +288,14 @@ test('legacy Hub capacity messages retain retryability without guessing unrelate
     assert.equal(errors.describe(raw).status, 429);
     assert.equal(errors.describe(raw).retryable, true);
   }
+  const trace = '0123456789abcdef0123456789abcdef';
+  const busy = '模型服务当前繁忙或额度受限，请稍后重试';
+  for (const suffix of ['', ' [soduwork-trace:' + trace + ']', ' Retry after 15 seconds.',
+    ' [soduwork-trace:' + trace + '] Retry after 2.5 seconds.']) {
+    assert.equal(errors.describe(busy + suffix).status, 429);
+    assert.equal(errors.describe(busy + suffix).retryable, true);
+  }
+  assert.equal(errors.describe(busy + ' (billing_required)').retryable, false);
   assert.equal(errors.describe('模型未授权，请稍后重试').retryable, false);
   assert.equal(errors.describe({status: 403, message: '模型并发调度连接中断，请稍后重试'}).retryable, false);
   const acc = stream.create();

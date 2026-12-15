@@ -6,6 +6,12 @@ const crypto = require('node:crypto');
 const brand = require('../components/panels/agent-brand');
 const brandAssetDir = path.join(__dirname, '../assets/agent-brands');
 const brandSources = JSON.parse(fs.readFileSync(path.join(brandAssetDir, 'sources.json'), 'utf8'));
+for (const { id, displayName } of require('../main/agent-runtime/runtime-catalog').runtimes()) {
+  assert.ok(brand.ICONS[id], id + ' is missing its runtime artwork');
+  assert.equal(brand.canonical({ key: 'runner:local:' + id }), id);
+  assert.equal(brand.canonical(displayName), id);
+  assert.equal(brand.LABELS[id], displayName);
+}
 const attributes = fs.readFileSync(path.join(__dirname, '../../.gitattributes'), 'utf8');
 assert.match(attributes, /^client\/assets\/agent-brands\/\*\.svg text eol=lf$/m,
   'brand artwork must retain LF bytes on Windows checkouts');

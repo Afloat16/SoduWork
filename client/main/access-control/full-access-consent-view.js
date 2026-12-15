@@ -34,7 +34,16 @@
   allow.addEventListener('click', () => answer('allow'));
   checkbox.addEventListener('change', () => { allow.disabled = !checkbox.checked; });
   // Report the natural content height so the window hugs its content.
-  function reportSize() {
+  function place(bounds) {
+    const style = document.querySelector('.consent').style;
+    style.position = 'absolute';
+    style.left = bounds.x + 'px';
+    style.top = bounds.y + 'px';
+    style.width = bounds.width + 'px';
+    style.height = bounds.height + 'px';
+  }
+  let measurement = 0;
+  async function reportSize() {
     if (!bridge.size) return;
     const el = document.querySelector('.consent');
     if (!el) return;
@@ -42,7 +51,12 @@
     el.style.height = 'auto';
     const natural = Math.ceil(el.getBoundingClientRect().height);
     el.style.height = prev;
-    if (natural > 0) bridge.size(natural + 4); // + body padding (2px top/bottom)
+    if (natural <= 0) return;
+    const current = ++measurement;
+    const bodyStyle = getComputedStyle(document.body);
+    const verticalInset = parseFloat(bodyStyle.paddingTop) + parseFloat(bodyStyle.paddingBottom);
+    const reply = await bridge.size(Math.ceil(natural + verticalInset));
+    if (!finished && current === measurement && reply?.bounds) place(reply.bounds);
   }
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape') { event.preventDefault(); answer('cancel'); }
@@ -70,15 +84,23 @@
       adjustment: 'You can change access from the chat composer at any time.',
     };
     data = { ...fallback, ...data };
+    if (data.bounds) {
+      place(data.bounds);
+      document.body.classList.add('anchored');
+      window.addEventListener('resize', reportSize);
+      document.body.addEventListener('click', event => { if (event.target === document.body) answer('cancel'); });
+    }
     applyAppearance(newestTheme?.requestId === data.requestId ? newestTheme.appearance : data.appearance);
     document.documentElement.lang = data.lang;
     document.title = data.title;
     for (const element of document.querySelectorAll('[data-text]')) element.textContent = data[element.dataset.text] || '';
     for (const element of document.querySelectorAll('[data-label]')) element.setAttribute('aria-label', data[element.dataset.label] || '');
     cancel.focus();
-    document.body.dataset.ready = 'true';
-    reportSize();
-    document.fonts?.ready?.then(reportSize);
     document.getElementById('permissionDetails').addEventListener('toggle', reportSize);
+    // Font metrics determine the footer position. Publish readiness after the
+    // main process has applied the initial size to the native window.
+    await document.fonts?.ready;
+    await reportSize();
+    document.body.dataset.ready = 'true';
   } catch (_) { /* No data means the confirmation remains disabled. */ }
 })();

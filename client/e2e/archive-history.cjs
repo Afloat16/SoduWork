@@ -35,7 +35,7 @@ if (typeof electron === 'string') {
     hub.on('upgrade', (_request, socket) => socket.destroy());
     await new Promise(resolve => hub.listen(0, '127.0.0.1', resolve));
     const synthetic = require('../tests/helpers/platform-session-fixture.cjs');
-    const identity = { ...synthetic.identity(), session: synthetic.backendSessions().one,
+    let identity = { ...synthetic.identity(), session: synthetic.backendSessions().one,
       hub: 'http://127.0.0.1:' + hub.address().port };
     const auth = require('../main/device-auth');
     auth.identity = () => identity; auth.session = () => identity.session; auth.profiles = () => [];
@@ -68,8 +68,14 @@ if (typeof electron === 'string') {
     require('../main/pi-session/ipc').install({ app, ipcMain, BrowserWindow, identityOf: () => identity, capabilityGrantsOf: () => [] });
     const panel = read('desk.html').match(/<section class="archive-history-panel"[\s\S]*?<\/section>\s*<div class="skin-manager"/)[0].replace(/<div class="skin-manager"$/, '');
     const styles = ['theme/variables.css', 'components/archive/archive-history-panel.css', 'theme/workspace-page-heads.css'].map(file => '<style>' + read(file) + '</style>').join('');
-    const file = path.join(out, 'fixture.html');
-    fs.writeFileSync(file, '<!doctype html><html data-desk-panel="workspace"><meta charset="utf-8">' + styles + '<style>body{margin:0;font:14px var(--font-ui);background:var(--bg-1)}</style>' + panel + '</html>');
+    // Serve only the isolated panel at the desktop origin used by local history IPC.
+    const file = path.join(client, 'desk.html');
+    const pageURL = require('node:url').pathToFileURL(file).href;
+    const html = '<!doctype html><html data-desk-panel="workspace"><meta charset="utf-8">' + styles +
+      '<style>body{margin:0;font:14px var(--font-ui);background:var(--bg-1)}</style>' + panel + '</html>';
+    electron.protocol.handle('file', request => request.url === pageURL
+      ? new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8' } })
+      : new Response(null, { status: 404 }));
     win = new BrowserWindow({ show: false, width: 1120, height: 760, webPreferences: { preload: path.join(client, 'preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
     win.webContents.on('console-message', event => { if (event.level === 'error') report.errors.push(event.message); });
     win.webContents.session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (_r, cb) => cb({ cancel: true }));
@@ -87,6 +93,8 @@ if (typeof electron === 'string') {
       legacyArchiveStore.move({id:${JSON.stringify(archiveIds[1])},title:'Saved local archive'},legacyArchiveProject);
       legacyArchiveStore.archiveProject(legacyArchiveProject);
       SoduWorkAPI.clientAuthSnapshot=()=>({clientId:'device',user:{id:'two'}});void 0;`);
+    // The renderer and the main process must represent the same signed-in viewer.
+    identity = { ...identity, session: synthetic.backendSessions().two };
     let releaseAccountHistory;
     bridge.setExternalHistory({ history: () => new Promise(resolve => { releaseAccountHistory = resolve; }) });
     await js('openArchiveHistory();void 0;');
@@ -94,10 +102,11 @@ if (typeof electron === 'string') {
     await until('document.querySelectorAll("#archiveProjectsList .archive-history-item").length===1');
     assert.equal(await js('document.querySelector("#archiveProjectsList .archive-history-item-title").textContent'), 'Shared archive fixture');
     assert.equal(typeof releaseAccountHistory, 'function');
-    bridge.setExternalHistory(null);
+    bridge.setExternalHistory({ history: async () => ({ ok: true, chats: [] }) });
     releaseAccountHistory({ ok: true, chats: [] });
-    await js(`WorkspaceSidebarState.create(WorkspaceSidebarState.accountOptions({storage:localStorage,api:SoduWorkAPI})).permanentlyDeleteProject(legacyArchiveProject);
-      SoduWorkAPI.clientAuthSnapshot=()=>({clientId:'device',user:{id:'one'}});
+    identity = { ...identity, session: synthetic.backendSessions().one };
+    await js(`SoduWorkAPI.clientAuthSnapshot=()=>({clientId:'device',user:{id:'one'}});
+      WorkspaceSidebarState.create(WorkspaceSidebarState.accountOptions({storage:localStorage,api:SoduWorkAPI})).permanentlyDeleteProject(legacyArchiveProject);
       window.dispatchEvent(new Event('soduwork-data-scope-changed'));void 0;`);
     await until('document.querySelectorAll("#archiveProjectsList .archive-history-item").length===0');
     report.cases.push('a cold archive view shares validated local groups across accounts without waiting for account history');
@@ -110,9 +119,9 @@ if (typeof electron === 'string') {
     }
     await click('#archiveHistorySortTrigger'); await click('[data-archive-sort="alpha"]');
     await js('SoduWorkI18n.setLocale("zh-CN");void 0;');
-    await until('document.querySelector("#archiveHistorySortLabel").textContent==="按字母顺序"');
+    await until('document.querySelector("#archiveHistorySortLabel").textContent==="按名称排序"');
     await js('SoduWorkI18n.setLocale("en-US");void 0;');
-    await until('document.querySelector("#archiveHistorySortLabel").textContent==="Alphabetical"');
+    await until('document.querySelector("#archiveHistorySortLabel").textContent==="Name"');
     report.cases.push('locale round trip, dynamic count/date/sort and original user titles retained');
     await js('document.querySelector("#archiveHistorySearch").value="设置";document.querySelector("#archiveHistorySearch").dispatchEvent(new Event("input"));void 0;');
     await until('document.querySelectorAll("#archiveHistoryList .archive-history-item").length===1');

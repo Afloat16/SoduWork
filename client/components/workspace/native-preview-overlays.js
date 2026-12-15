@@ -4,7 +4,7 @@
   // visibility once per document, rather than maintaining a list in each tab.
   // Older menus predate ARIA popup roles. Keep their concrete containers here
   // until they adopt the same semantic contract as newly added overlays.
-  const OVERLAYS = 'dialog,[aria-modal="true"],[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[popover],[data-native-preview-overlay],.ntool-drawer,.pui-layer,.tt-modal-mask,.wc-popover,.cp-modelpop,.ws-rail-popover,.cap-add-menu,.library-menu,.cp-skill-menu,.nchat-summary';
+  const OVERLAYS = 'dialog,[aria-modal="true"],[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[popover],[data-native-preview-overlay],.ntool-drawer,.pui-layer,.tt-modal-mask,.wc-popover,.cp-modelpop,.ws-rail-popover,.cap-add-menu,.library-menu,.library-download-notices,.cp-skill-menu,.nchat-summary';
   const SLOTS = '[data-native-preview-tab]';
   const MODAL = 'dialog[open],[aria-modal="true"],[data-native-preview-overlay],.ntool-drawer,.pui-layer,.tt-modal-mask';
   function create(window, send) {

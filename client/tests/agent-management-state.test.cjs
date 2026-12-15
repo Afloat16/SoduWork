@@ -16,6 +16,53 @@ const machine = agents => ({ runnerId: 'computer', scope: 'current-instance', la
 const base = { key: 'opencode', name: 'OpenCode', installed: true, present: true,
   state: 'ready', version: '1.18.18', bin: 'opencode.exe', model: 'selected-model' };
 
+test('workspace idle discovery feeds the first open without mounting UI or crossing owners', async () => {
+  for (const outcome of ['warm', 'joined', 'changed', 'offline', 'failed']) {
+    const f = fixture();
+    let finish, calls = 0, paints = 0, owner = 'first';
+    f.context.requestIdleCallback = fn => fn();
+    f.context.SoduWorkAPI.taskStorageKey = () => owner;
+    f.context.SoduWorkAPI.localAgentSetup = () => {
+      calls++;
+      return new Promise((resolve, reject) => { finish = outcome === 'failed' ? reject : resolve; });
+    };
+    f.context._agRender = () => { paints++; };
+    f.listeners['soduwork-workspace-ready']();
+    await Promise.resolve();
+    const joined = outcome === 'joined' && f.context._agLoad();
+    if (outcome === 'changed') owner = 'second';
+    finish(outcome === 'offline' ? { machines:[], agents:[] } : { machines:[machine([base])], agents:[base] });
+    await new Promise(resolve => setImmediate(resolve));
+    await joined;
+    assert.equal(calls, 1);
+    assert.equal(paints, joined ? 1 : 0);
+    assert.equal(f.run('_agLoaded.agents'), ['warm', 'joined'].includes(outcome));
+    assert.equal(f.run('_agFlights.agents'), null);
+    if (outcome === 'warm') {
+      const refresh = f.context._agLoad();
+      assert.equal(paints, 1);
+      finish(null);
+      await refresh;
+    }
+  }
+});
+
+test('local, account-added and enterprise model sources remain distinguishable in management', () => {
+  const f = fixture();
+  f.run("_agData={models:[{name:'local:opaque',label:'Personal'},{name:'hub-private',label:'Personal',own:true},{name:'shared',label:'Personal'}]}");
+  const html = f.context._agModelHtml({modelPick:true,key:'pi'});
+  for (const kind of ['本机模型','账号添加的模型','企业模型']) assert.ok(html.includes('Personal · ' + kind));
+});
+
+test('an unpinned duplicate name stays unresolved until the user chooses its provider', () => {
+  const f = fixture();
+  f.run("_agData={models:[{name:'shared',providerId:'a'},{name:'shared',providerId:'b'}]}");
+  const pair = { modelPick:true, key:'pi', model:'shared' };
+  assert.match(f.context._agModelHtml(pair), /selected disabled>shared · 请选择模型服务商/);
+  assert.doesNotMatch(f.context._agModelHtml({ ...pair, modelProviderId:'b' }), /请选择模型服务商/);
+  assert.match(f.context._agModelHtml({ ...pair, modelProviderId:'missing' }), /selected disabled>shared（已不可用）/);
+});
+
 test('managed Agent defaults disclose Anthropic incompatibility while account-based Agents remain unchanged', () => {
   const f = fixture();
   f.run("_agData={models:[{name:'anthropic-model',providerKind:'anthropic'},{name:'openai-model',providerKind:'openai-compat'}]}");
@@ -28,6 +75,18 @@ test('managed Agent defaults disclose Anthropic incompatibility while account-ba
   f.run("_agData={models:[{name:'openai-model',providerKind:'openai-compat'}]}");
   assert.doesNotMatch(f.context._agModelHtml({ modelPick: true, key: 'pi', model: 'openai-model' }), /ag-model-warn/);
   assert.doesNotMatch(f.context._agModelHtml({ modelPick: false, key: 'codex', model: 'anthropic-model' }), /OpenAI 兼容/);
+});
+
+test('enterprise ACP model menus offer only compatible services and preserve an unavailable choice', () => {
+  const f = fixture();
+  f.run("_agData={models:[{name:'native',providerKind:'anthropic'},{name:'compatible'}],completionsModels:[{name:'compatible'}]}");
+  const agent = { modelPick: true, key: 'copilot', managedProvider: 'copilot-openai-completions' };
+  const html = f.context._agModelHtml(agent);
+  assert.match(html, /value="compatible"/);
+  assert.doesNotMatch(html, /value="native"/);
+  assert.match(f.context._agModelHtml({ ...agent, model: 'native', modelGone: true }), /native（已不可用）/);
+  f.run('_agData.completionsModels=[]');
+  assert.match(f.context._agModelHtml(agent), /OpenAI Chat Completions/);
 });
 
 test('Agent management renders only this client even when cloud and other instances share its label', () => {
@@ -116,16 +175,99 @@ test('a changed probe selection refreshes the catalog and never certifies anothe
     f.context.SoduWorkAPI.agentProbe = async () => ({ ok: true, localOnly: true,
       probeKind: 'agent-execution', probeAgent: tested, modelName: 'tested-model' });
     let refreshes = 0;
-    f.context._agLoad = async () => {
+    f.context.SoduWorkAPI.localAgentSetup = async () => {
       refreshes++;
       f.context.current = { ...tested, modelEffective: next };
-      f.run('_agData={machines:[{...local,agents:[current]}]}');
+      return { machines: [machine([f.context.current])] };
     };
     await f.context._agRun('computer~opencode', 'probe');
     assert.equal(refreshes, 1);
     assert.equal(f.context._agState(f.context.current, 'computer~opencode'), next === 'tested-model' ? 'ok' : 'ready');
     assert.equal(f.context._agState(before, 'computer~opencode'), 'ready');
   }
+});
+
+test('private execution rechecks the installation before display and binds the result to the interpreter', async () => {
+  for (const change of ['none', 'interpreter', 'path', 'offline', 'removed', 'disabled', 'absent']) {
+    const f = fixture(), ak = 'computer~opencode';
+    const agent = { ...base, dependencyEnvironment: { runtime: 'node', installedVersion: '22.23.2' } };
+    f.context._agRender = () => {};
+    let reads = 0;
+    f.context.SoduWorkAPI.localAgentSetup = async () => {
+      if (++reads > 1 && change === 'offline') throw Error('offline');
+      if (reads > 1 && change === 'absent') return { machines: [] };
+      return { machines: [machine([structuredClone(agent)])] };
+    };
+    await f.context._agLoad(true);
+    f.context.SoduWorkAPI.agentProbe = async () => {
+      const probeAgent = structuredClone(agent);
+      if (change === 'interpreter') agent.dependencyEnvironment.installedVersion = '22.23.3';
+      if (change === 'path') agent.bin = 'new/opencode.exe';
+      if (change === 'removed') agent.installed = false;
+      if (change === 'disabled') agent.modelPick = false;
+      return { localOnly: true, probeKind: 'agent-execution', ok: true, probeAgent };
+    };
+    await f.context._agRun(ak, 'probe');
+    assert.equal(reads, 2);
+    const current = () => f.run('_agData.machines[0].agents[0]');
+    if (change !== 'none') {
+      assert.equal(f.run('_agJobs["computer~opencode"].state'), 'lost');
+      assert.equal(f.run('_agProbeResults.size'), 0);
+      assert.equal(f.context._agState({ ...base, dependencyEnvironment: { installedVersion: '22.23.2' } }, ak), 'ready');
+    }
+    if (change === 'none') {
+      assert.equal(f.context._agState(current(), ak), 'ok');
+      agent.dependencyEnvironment.installedVersion = '22.23.3';
+      await f.context._agLoad(true);
+      assert.equal(f.context._agState(current(), ak), 'ready');
+      agent.dependencyEnvironment.installedVersion = '22.23.2';
+      await f.context._agLoad(true);
+      assert.equal(f.context._agState(current(), ak), 'ready');
+    }
+  }
+});
+
+async function privateProbes() {
+  const f = fixture(), c = f.context;
+  const agents = [{ ...base }, { ...base, key: 'another' }];
+  c._agRender = () => {};
+  c.SoduWorkAPI.localAgentSetup = async () => ({ machines: [machine(structuredClone(agents))] });
+  c.SoduWorkAPI.runners = async () => ({ runners: [] });
+  c.SoduWorkAPI.agentProbe = async key => ({ localOnly: true, probeKind: 'agent-execution', ok: true,
+    probeAgent: structuredClone(agents.find(a => a.key === key)) });
+  await c._agLoad(true);
+  return { ...f, agents };
+}
+
+test('simultaneous private probes validate both receipts independently', async () => {
+  const { context, agents } = await privateProbes();
+  await Promise.all(agents.map(a => context._agRun('computer~' + a.key, 'probe')));
+  for (const agent of agents) assert.equal(context._agState(agent, 'computer~' + agent.key), 'ok');
+});
+
+test('switching to Runner nodes does not invalidate a private receipt or replace its inventory check', async () => {
+  const { context, run } = await privateProbes();
+  const pending = context._agRun('computer~opencode', 'probe');
+  run("_agView='runners'");
+  await pending;
+  assert.equal(context._agState(base, 'computer~opencode'), 'ok');
+  assert.equal(run('_agView'), 'runners');
+});
+
+test('a delayed older inventory cannot undo a newer refresh and revive a stale success', async () => {
+  const { context, run, agents } = await privateProbes();
+  let release;
+  context.SoduWorkAPI.localAgentSetup = () => new Promise(resolve => { release = resolve; });
+  const pending = context._agRun('computer~opencode', 'probe');
+  await new Promise(resolve => setImmediate(resolve));
+  const updated = { ...base, bin: 'updated/opencode.exe' };
+  context.SoduWorkAPI.localAgentSetup = async () => ({ machines: [machine([updated])] });
+  await context._agLoad(true);
+  release({ machines: [machine(agents)] });
+  await pending;
+  assert.equal(run('_agData.machines[0].agents[0].bin'), updated.bin);
+  assert.equal(run('_agJobs["computer~opencode"].state'), 'lost');
+  assert.equal(run('_agProbeResults.size'), 0);
 });
 
 test('Pi cannot be uninstalled when old runners omit bundled metadata or its payload is broken', async () => {
@@ -161,8 +303,40 @@ test('unknown Codex login keeps installation facts but offers connection instead
   const status = f.context._agPresentation(a);
   assert.equal(status.installed, true);
   assert.equal(status.canProbe, false);
-  assert.equal(status.primaryAction, 'login');
+  assert.equal(status.primaryAction, 'configure');
+  assert.equal(status.configMode, 'account');
   assert.equal(status.state, 'unknown');
+});
+
+test('agent list and details display the probe warning and distinguish busy jobs', () => {
+  const f = fixture(), agent = { ...base };
+  const card = () => f.context._agRowHtml(agent, machine([agent]));
+  const detail = () => f.context._agBodyHtml(agent, 'ready', 'computer~opencode');
+  const probe = render => render().match(/<button [^>]*data-aprobe="computer~opencode"[^>]*>.*?<\/button>/)?.[0] || '';
+  assert.match(card(), /data-atoggle="computer~opencode" aria-haspopup="dialog">详情<svg aria-hidden="true"/);
+  for (const render of [card, detail]) {
+    const html = probe(render);
+    assert.match(html, /title="测试会发起真实请求，可能产生用量。"/);
+    assert.match(html, /<svg aria-hidden="true".*<\/svg>测试<\/button>/);
+    assert.doesNotMatch(html, /disabled|aria-busy/);
+  }
+  f.run("_agJobs['computer~opencode'] = { state:'running', action:'probe', startedAt:Date.now(), lines:[] }");
+  for (const render of [card, detail]) assert.match(probe(render), /disabled aria-busy="true".*测试中…/);
+  f.run("_agJobs['computer~opencode'].action = 'update'");
+  for (const render of [card, detail]) {
+    assert.match(probe(render), /disabled/);
+    assert.doesNotMatch(probe(render), /aria-busy|测试中/);
+  }
+});
+
+test('unknown Codex installation offers refresh in the card and details', () => {
+  const f = fixture(), agent = { ...base, key: 'codex', installed: false, setupState: 'unknown' };
+  const card = f.context._agRowHtml(agent, machine([agent]));
+  const details = f.context._agBodyHtml(agent, 'unknown', 'computer~codex');
+  for (const html of [card, details]) {
+    assert.match(html, /data-arefresh[^>]*>重新探测/);
+    assert.doesNotMatch(html, /data-ainstall/);
+  }
 });
 
 test('native login requires advertised support and remains scoped to its machine', async () => {
@@ -282,6 +456,92 @@ test('unknown states are renderable and overview counts only complete installati
   assert.match(html, /待重新探测/);
 });
 
+test('reopening a view paints its own snapshot immediately, coalesces requests and only publishes changes', async () => {
+  const f = fixture(), requests = [], broadcasts = [];
+  const make = version => {
+    const agents = [{ ...base, version }];
+    return { machines: [machine(agents)], agents };
+  };
+  const panel = { classList: { add() {}, remove() {}, contains: () => true } };
+  f.context.document.getElementById = id => id === 'agBody' ? f.body : id === 'agPanel' ? panel : null;
+  f.context._agSyncHeader = () => {};
+  f.context._agDrawerSync = () => {};
+  f.context._agRender = () => { f.body.innerHTML = f.run('_agView === "runners" ? "Runner" : _agData.agents[0].version'); };
+  f.context.soduWorkAPI = { broadcast: name => broadcasts.push(name) };
+  f.context.SoduWorkAPI.localAgentSetup = () => new Promise(resolve => requests.push(resolve));
+  const first = f.context._agLoad();
+  requests[0](make('1.0'));
+  await first;
+  assert.deepEqual(broadcasts, []);
+  f.context.SoduWorkAPI.runners = async () => ({ runners: [] });
+  f.run('_agView="runners"');
+  await f.context._agLoad();
+  assert.equal(f.body.innerHTML, 'Runner');
+  f.context.closeAgentsPanel();
+  f.context.openAgentsPanel();
+  assert.equal(f.body.innerHTML, '1.0');
+  f.context.openAgentsPanel();
+  assert.equal(requests.length, 2);
+  requests[1](make('2.0'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.body.innerHTML, '2.0');
+  assert.deepEqual(broadcasts, ['agent-runtimes-changed']);
+  const retry = f.context._agLoad();
+  requests[2](null);
+  await retry;
+  assert.equal(f.body.innerHTML, '2.0');
+});
+
+test('reopening Agents cannot give an old shared request priority over a newer probe', async () => {
+  const f = fixture();
+  const inventory = version => {
+    const agents = [{ ...base, version }];
+    return { agents, machines: [machine(agents)] };
+  };
+  let resolveOld, calls = 0;
+  f.context._agRender = () => {};
+  f.context.SoduWorkAPI.localAgentSetup = async () => inventory('initial');
+  await f.context._agLoad();
+  f.context.SoduWorkAPI.localAgentSetup = () => new Promise(resolve => { calls++; resolveOld = resolve; });
+  const first = f.context._agLoad();
+  f.context._agApplyInventory(inventory('probe'), f.run('++_agInventorySeq'));
+  const joined = f.context._agLoad();
+  resolveOld(inventory('stale'));
+  await Promise.all([first, joined]);
+  assert.equal(calls, 1);
+  assert.equal(f.run('_agData.agents[0].version'), 'probe');
+});
+
+test('switching back to a cached tab fences a pending request from the other tab', async () => {
+  const f = fixture(); let finish;
+  f.context._agRender = () => { f.body.innerHTML = f.run('_agView'); };
+  f.context._agDrawerSync = () => {};
+  f.context.SoduWorkAPI.localAgentSetup = async () => ({ agents: [base] });
+  f.context.SoduWorkAPI.runners = () => new Promise(resolve => { finish = resolve; });
+  await f.context._agLoad();
+  f.run('_agView="runners"');
+  const old = f.context._agLoad();
+  f.run('_agView="agents"');
+  await f.context._agLoad();
+  finish({ runners: [{ runnerId: 'stale' }] });
+  await old;
+  assert.equal(f.body.innerHTML, 'agents');
+  assert.equal(f.run('_agLoaded.runners'), false);
+  assert.equal(f.run('_agData.runners.length'), 0);
+});
+
+test('a pending Runner event cannot start a detector after switching to Agents', () => {
+  const f = fixture(); let tick, loads = 0;
+  f.context.document.getElementById = () => ({ classList: { contains: () => true } });
+  f.context.setTimeout = fn => { tick = fn; return 1; };
+  f.context._agLoad = () => { loads++; };
+  f.run('_agView="runners"');
+  f.context._agOnExecution();
+  f.run('_agView="agents"');
+  tick();
+  assert.equal(loads, 0);
+});
+
 test('an older successful response cannot replace a newer detector result', async () => {
   const f = fixture(); let resolveOld;
   f.context.SoduWorkAPI.localAgentSetup = () => new Promise(resolve => { resolveOld = resolve; });
@@ -300,7 +560,7 @@ test('scope changes clear cached agents and jobs and reject late reads and job r
   f.context.SoduWorkAPI.localAgentSetup = () => new Promise(resolve => { resolveRead = resolve; });
   const read = f.context._agLoad(true);
   f.context.SoduWorkAPI.agentInstall = () => new Promise(resolve => { resolveJob = resolve; });
-  const job = f.context._agRun('computer~opencode', 'install');
+  const job = f.context._agRun('computer~opencode', 'check');
   f.listeners['soduwork-data-scope-changed']();
   resolveRead({ agents: [base] }); resolveJob({ jobId: 'old-account' }); await Promise.all([read, job]);
   assert.equal(f.run('_agData'), null); assert.equal(f.run('_agLoaded.agents'), false);
@@ -339,6 +599,23 @@ test('stale cloud actions cannot start jobs from the local Agent surface', async
   assert.equal(f.run(`_agJobs['cloud~opencode'].jobId`), 'previous-cloud-job');
 });
 
+test('management confirms the visible model and provider after saving the exact selection', async () => {
+  const f = fixture();
+  const selected = { name: 'private-alias', label: 'Shared model', providerId: 'provider-id', provider: 'Team' };
+  const value = JSON.stringify([selected.providerId, selected.name]);
+  let onChange, notice;
+  f.context.selected = selected;
+  f.run('_agData={agents:[],models:[selected]}');
+  f.context._agLoad = async () => {};
+  f.context.petSay = text => { notice = text; };
+  f.context.SoduWorkAPI.setAgentModel = async (...args) => assert.deepEqual(args, ['pi', selected.name, selected.providerId]);
+  const select = { value, getAttribute: () => 'pi', addEventListener: (_, fn) => { onChange = fn; } };
+  f.context._agBind({querySelectorAll: selector => selector === '[data-amodel]' ? [select] : []});
+  await onChange();
+  assert.match(notice, /Shared model · Team/);
+  assert.doesNotMatch(notice, /provider-id|private-alias/);
+});
+
 test('changing a model invalidates completed probe evidence while preserving every running job', async () => {
   const f = fixture(); let onChange;
   const select = { value: 'next-model', getAttribute: () => 'opencode', addEventListener: (_name, callback) => { onChange = callback; } };
@@ -365,7 +642,8 @@ test('installation completes and notifies conversations after leaving Agent mana
   f.context.document.getElementById = key => key === 'agPanel' ? panel : key === 'agBody' ? f.body : null;
   f.context.setInterval = fn => { timers.set(++id, fn); return id; };
   f.context.clearInterval = key => timers.delete(key);
-  f.context._agLoad = async force => { assert.equal(force, true); refreshes++; };
+  f.context.SoduWorkAPI.localAgentSetup = async () => { refreshes++; return { agents: [base], machines: [machine([base])] }; };
+  f.run('_agLoaded.agents = true');
   f.run(`_agJobs['computer~opencode']={key:'computer~opencode',jobId:'live',action:'install',state:'running',lines:[]};_agPoll()`);
   assert.equal(timers.size, 1);
   const events = []; f.context.soduWorkAPI = { broadcast: kind => events.push(kind) };
@@ -378,7 +656,10 @@ test('installation completes and notifies conversations after leaving Agent mana
   assert.equal(refreshes, 0, 'do not render a hidden panel');
   await [...timers.values()][0](); assert.equal(timers.size, 0, 'stop once jobs finish');
   f.context.openAgentsPanel(); f.context.openAgentsPanel(); assert.equal(timers.size, 0);
-  assert.equal(refreshes, 2);
+  assert.equal(refreshes, 1, 'repeated opens share the same post-installation probe');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.run('_agLoaded.agents'), true);
+  assert.deepEqual(events, ['agent-runtimes-changed']);
 });
 
 test('dismissing completed probe logs does not discard its verified result', async () => {
@@ -405,6 +686,17 @@ test('version checks preserve probe evidence but newer Runner records supersede 
   assert.equal(f.context._agState(saved,'computer~opencode'),'ok');
   const changed = f.context._agPresentation({...saved,probe:{...saved.probe,at:101,ok:false,detail:'Changed on Runner'}},'computer~opencode');
   assert.equal(changed.state,'ready'); assert.equal(changed.probe.detail,'Changed on Runner');
+});
+
+test('an expired Runner-bound account probe stays historical after the drawer observed its failure', () => {
+  const f = fixture(), now = Date.now();
+  const agent = { ...base, key: 'codex', runtimeRevision: 'opaque-account' };
+  const probe = { ok: false, detail: 'Execution failed', at: now / 1000, runtimeRevision: agent.runtimeRevision };
+  f.context.agent = agent;
+  f.run(`_agJobs['computer~codex']={action:'probe',state:'done',startedAt:${now-10},finishedAt:${now},ok:false,detail:'Execution failed',context:_agProbeContext(agent)}`);
+  const item = historical => ({ ...agent, probe: { ...probe, historical } });
+  assert.equal(f.context._agState(item(false), 'computer~codex'), 'bad');
+  assert.equal(f.context._agState(item(true), 'computer~codex'), 'ready');
 });
 
 test('probe records use the Runner clock and bind only records from their own job', async () => {

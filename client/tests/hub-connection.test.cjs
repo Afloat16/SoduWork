@@ -8,7 +8,11 @@ function fixture(seed = {}, bridge = {}, storage, internal = true, clock = { set
   const window = { soduWorkAPI: bridge, dispatchEvent() {}, __SODUWORK_TEST_HUB_CONFIG__: { allowSwitch: internal } };
   vm.runInNewContext(source, { window, localStorage: storage, URL, URLSearchParams, AbortController,
     ...clock, console, User: { id: 'legacy-user' },
-    fetch: async (url, options) => { requests.push({ url, options }); return { ok: true, text: async () => '{}' }; } });
+    fetch: async (url, options) => {
+      requests.push({ url, options });
+      const body = url.endsWith('/my-models') ? { providers: [], usable: [], myModels: [] } : {};
+      return { ok: true, text: async () => JSON.stringify(body) };
+    } });
   return { api: window.SoduWorkAPI, values, requests, bridge };
 }
 const legacy = 'http://192.0.2.10:8989';

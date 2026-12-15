@@ -29,8 +29,8 @@ def skill_files(project: Path) -> list[Path]:
 
 def runtime_resources(backend: Path) -> list[Path]:
     """Non-Python contracts embedded by the standalone Runner recipe."""
-    names = ("app/agent_catalog.json", "app/services/dsh_session_storage.mjs",
-             "app/services/dsh_acp_settlement.mjs",
+    names = ("app/agent_catalog.json", "app/agent_toolchains.json", "app/services/dsh_session_storage.mjs",
+             "app/services/claude_windows_cli.cjs", "app/services/dsh_acp_settlement.mjs",
              "app/services/kimi_acp_outcome.mjs",
              "app/services/qwen_acp_outcome.mjs",
              "app/services/dsh_gateway_bundle/package.json",

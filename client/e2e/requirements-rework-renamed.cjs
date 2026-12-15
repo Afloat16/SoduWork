@@ -58,6 +58,8 @@ app.whenReady().then(async()=>{
    if(mode==='manual'){
     await js(`(async()=>{await Store.refreshTasks();await RequirementsDetail.open(${JSON.stringify(id)})})()`);
     await click('.rq-detail-more>summary');await click('[data-rq-submit-review]');
+    await until(()=>js("!!document.querySelector('[data-rq-action-confirm]')"),'delivery confirmation');
+    await click('[data-rq-action-confirm]');
     await until(()=>js(`document.querySelectorAll('.rq-detail-backdrop').length===0`),'manual submission closes detail');
    }
    const context=await json(route+'/acceptance-context');

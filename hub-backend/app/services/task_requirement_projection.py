@@ -1,13 +1,60 @@
-"""Public requirement stages derived from current review facts in one SQL query.
+"""Public requirement stages derived from current review facts in batched reads.
 
 This is a read model, never a second status machine or an approval permission.
-Only the latest delivery version's latest review can place work in review.
 """
 from datetime import datetime, timezone
 
 from sqlalchemy import and_, func, or_, select
+from sqlalchemy.orm import aliased
 
-from .. import automation_models as am, models
+from .. import automation_models as am
+from .. import models
+
+
+async def _issue_delivery_stages(session, pairs, now):
+    from .task_requirements import stage
+
+    runs = {}
+    for task, _ in pairs:
+        issue = (task.work_routing or {}).get("issueDelivery")
+        if not isinstance(issue, dict) or issue.get("state") != "started":
+            continue
+        run_id = issue.get("runId")
+        if isinstance(run_id, str) and run_id and stage(task) in {"delivering", "delivered"}:
+            runs[task.id] = run_id
+    if not runs:
+        return {}
+
+    run, node, artifact, request = am.WorkflowRun, am.NodeRun, am.ArtifactVersion, am.ApprovalRequest
+    version = aliased(artifact)
+    latest = select(version.id).where(version.task_id == run.task_id, version.kind != "requirement").order_by(
+        version.seq.desc(), version.created_at.desc(), version.id.desc()).limit(1).correlate(run).scalar_subquery()
+    newer = aliased(node)
+    is_latest_attempt = ~select(newer.id).where(newer.run_id == run.id, newer.node_key == node.node_key,
+                                               newer.attempt > node.attempt).correlate(run, node).exists()
+    waiting = select(node.id).join(request, request.id == node.output["requestId"].as_string()).where(
+        node.run_id == run.id, node.node_type.in_(("human_review", "merge")),
+        node.state == "waiting_human", is_latest_attempt,
+        node.output["artifactVersionId"].as_string() == artifact.id,
+        request.task_id == run.task_id, request.artifact_version_id == artifact.id,
+        request.action == "merge", request.status == "pending",
+        request.context["workflowRunId"].as_string() == run.id,
+        request.context["nodeRunId"].as_string() == node.id,
+        or_(request.expires_at.is_(None), request.expires_at > now),
+    ).correlate(run, artifact).exists()
+    query = select(run.task_id, run.id, run.state, artifact.state, waiting.label("awaiting_merge")).join(
+        artifact, artifact.id == latest,
+    ).where(run.id.in_(runs.values()), artifact.kind == "code", artifact.commit_sha != "")
+    stages = {}
+    for task_id, run_id, run_state, artifact_state, awaiting_merge in await session.execute(query):
+        if runs.get(task_id) != run_id:
+            continue
+        if run_state == "succeeded" and artifact_state == "merged":
+            stages[task_id] = "delivered"
+        elif (run_state in {"queued", "running", "waiting_human", "waiting_external"}
+                and artifact_state not in {"rejected", "superseded", "merged"} and awaiting_merge):
+            stages[task_id] = "reviewing"
+    return stages
 
 
 async def _legacy_rework_contexts(session, pairs, rejected_rows):
@@ -64,8 +111,8 @@ async def _legacy_rework_contexts(session, pairs, rejected_rows):
 
 
 async def decorate_many(session, tasks, apis):
-    from .task_requirements import stage
     from . import approval_routing, requirement_edit_policy, task_maintenance
+    from .task_requirements import stage
 
     pairs = list(zip(tasks, apis))
     if not pairs:
@@ -74,8 +121,10 @@ async def decorate_many(session, tasks, apis):
     await conversation_review_projection.decorate_many(session, tasks, apis)
     await task_maintenance.decorate_many(session, tasks, apis)
     await requirement_edit_policy.decorate_many(session, tasks, apis)
+    now = datetime.now(timezone.utc)
+    issue_delivery = await _issue_delivery_stages(session, pairs, now)
     candidates = [task.id for task, _ in pairs if stage(task) not in {"closed", "delivered"}]
-    reviewing, rejected = set(), set()
+    reviewing, rejected = {}, set()
     timestamps, rejected_rows = {}, {}
     if candidates:
         artifact = am.ArtifactVersion
@@ -105,15 +154,17 @@ async def decorate_many(session, tasks, apis):
         ).subquery()
         # An automatic delivery can save its output and an unassigned ticket together.
         # Keep the submission recoverable until an actual reviewer receives this ticket.
-        pending = select(latest.c.task_id).where(
+        pending = select(latest.c.task_id, latest.c.request_id, latest.c.artifact_id).where(
             latest.c.status == "pending", ~approval_routing.unassigned_review(latest.c.request_id, latest.c.task_id),
             latest.c.artifact_state.not_in({"rejected", "superseded"}),
-            or_(latest.c.expires_at.is_(None), latest.c.expires_at > datetime.now(timezone.utc)),
+            or_(latest.c.expires_at.is_(None), latest.c.expires_at > now),
         ).subquery()
         rejected_now = select(latest).where(
             latest.c.status == "rejected", latest.c.artifact_state != "superseded").subquery()
         query = select(models.Task.id, models.Task.updated_at,
                        pending.c.task_id.label("reviewing"),
+                       pending.c.request_id.label("pending_request_id"),
+                       pending.c.artifact_id.label("pending_artifact_id"),
                        rejected_now.c.task_id.label("rejected"), rejected_now.c.artifact_id,
                        rejected_now.c.source_ref, rejected_now.c.manifest,
                        rejected_now.c.request_id).outerjoin(
@@ -127,15 +178,22 @@ async def decorate_many(session, tasks, apis):
     for row in (await session.execute(query)).mappings():
         timestamps[row["id"]] = row["updated_at"]
         if row.get("reviewing"):
-            reviewing.add(row["id"])
+            reviewing[row["id"]] = (row["pending_request_id"], row["pending_artifact_id"])
         if row.get("rejected"):
             rejected.add(row["id"])
             rejected_rows[row["id"]] = row
     rework_contexts = await _legacy_rework_contexts(session, pairs, rejected_rows)
     from ..schemas import _ms
     for task, api in pairs:
-        api["requirementStage"] = "reviewing" if task.id in reviewing else stage(task)
-        if task.id in rejected and task.id not in reviewing:
+        delivery_stage = issue_delivery.get(task.id)
+        if delivery_stage == "reviewing" and stage(task) == "delivering":
+            api["issueDeliveryAwaitingMerge"] = True
+        elif delivery_stage == "delivered" and stage(task) == "delivered":
+            api["issueDeliveryCompleted"] = True
+        api["requirementStage"] = "reviewing" if task.id in reviewing or api.get("issueDeliveryAwaitingMerge") else stage(task)
+        if task.id in reviewing:
+            api["reviewRequestId"], api["reviewArtifactId"] = reviewing[task.id]
+        if task.id in rejected and api["requirementStage"] != "reviewing":
             # Show rejected acceptance when the latest request was rejected and no newer pending request exists.
             api["reviewRejected"] = True
         if task.id in rework_contexts:

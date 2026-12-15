@@ -17,7 +17,8 @@ from test_model_runtime import IsolatedDatabase
 
 
 # All shipped managed runtimes, including Kimi, must satisfy the same gateway contract.
-AGENTS = {"pi", "opencode", "qwen", "codex-harness", "dsh", "kimi"}
+AGENTS = {"pi", "opencode", "qwen", "codex-harness", "dsh", "kimi",
+          "copilot", "codebuddy", "hermes", "mcode", "omp", "zeroclaw", "freehand"}
 
 
 class MetadataTests(unittest.TestCase):
@@ -163,6 +164,29 @@ class ModelDefaultsTests(IsolatedDatabase):
         async with self.sessions() as session:
             self.assertEqual((await session.get(Client, "fixture")).agent_models,
                              {"kimi": "third"})
+
+    async def test_enterprise_acp_picker_and_proxy_admit_only_compatible_providers(self):
+        async with self.sessions() as session, session.begin():
+            (await session.get(ModelProvider, "fixture")).kind = "anthropic"
+            session.add_all([
+                ModelProvider(id="compatible", name="Compatible", kind="openai-compat",
+                              base_url="https://fixture.invalid/v1", api_key="fixture-only"),
+                ModelDef(id="compatible:chat", provider_id="compatible", name="compatible-chat"),
+            ])
+        metadata = await self.get("my-models")
+        self.assertEqual(metadata["defaultModels"]["copilot"], "compatible-chat")
+        self.assertEqual(metadata["defaultModels"]["pi"], "second")
+        config = await self.get("ai-proxy/config", agent="copilot")
+        self.assertTrue(config["ok"], config.get("reason"))
+        self.assertEqual((config["providerKey"], config["model"]), ("compatible", "compatible-chat"))
+
+        async with self.sessions() as session, session.begin():
+            (await session.get(Client, "fixture")).agent_models = {"copilot": {"name": "second", "providerId": "fixture"}}
+        metadata = await self.get("my-models")
+        self.assertEqual(metadata["defaultModels"]["copilot"], "")
+        rejected = await self.get("ai-proxy/config", agent="copilot")
+        self.assertFalse(rejected["ok"])
+        self.assertNotIn("key", rejected)
 
     async def test_ignore_preference_uses_catalog_default_without_mutating_agent_models(self):
         normal = await self.get("ai-proxy/config", agent="pi")

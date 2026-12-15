@@ -207,7 +207,7 @@ test('manual run wakes the native inbox only after the Hub accepts it, without w
   assert.deepEqual(copy(wakes), [{ hub: 'http://hub-a:8989' }]);
   assert.equal(h.calls.length, 1, 'waking must not create a second run request');
   assert.match(h.calls[0].url, /schedules\/schedule%2F1\/run$/);
-  assert.deepEqual(JSON.parse(h.calls[0].options.body), { instanceId: 'ui-owner' });
+  assert.deepEqual(JSON.parse(h.calls[0].options.body), { instanceId: 'ui-owner', planInputVersion: 1 });
   wake.resolve({ ok: true });
 });
 

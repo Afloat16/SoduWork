@@ -385,10 +385,17 @@
           Object.assign(detail,saved.plugin);Object.assign(item,saved.plugin);draft=saved.plugin.localDraft;
           const summary=layer.querySelector('.cap-publish-summary b');if(summary)summary.textContent=draft.name+' · v'+draft.version;
         }
-        const signed = await SoduWorkAPI.signPersonalPluginDraft(draft);
-        if (!current()) return;
-        const result = await SoduWorkAPI.publishPersonalPlugin(
-          draft, mode, userIds, orgUnitIds, signed.signature, signed.identity);
+        let result;
+        if (Object.keys(draft.sharedMedia || {}).length) {
+          result = await global.soduWorkAPI.personalPlugins.publishArchive(item.pluginId, {
+            checksum: detail.checksum, visibility: mode, userIds, orgUnitIds,
+          });
+        } else {
+          const signed = await SoduWorkAPI.signPersonalPluginDraft(draft);
+          if (!current()) return;
+          result = await SoduWorkAPI.publishPersonalPlugin(
+            draft, mode, userIds, orgUnitIds, signed.signature, signed.identity);
+        }
         if (!current()) return;
         const proof = result && result.preview && result.preview.signature || {};
         const message = application ? (proof.state === 'unknown-key'

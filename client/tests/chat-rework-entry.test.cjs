@@ -87,6 +87,9 @@ test('续接原会话时把打回意见预填入当前输入框', async () => {
   const controller = window.ChatTaskController.create(ctx);
   await controller._openTask(task.id, task.title, { source: 'rework', navigation: true,
     forceNew: false, reworkSession: true, task });
+  assert.equal(ctx._sessionOptions.reworkSession, true);
+  assert.equal(ctx._sessionOptions.reworkTaskId, task.id);
+  assert.equal(ctx._activeCollabTaskId, task.id);
   assert.match(input.value, /结构太松散，AI味也有些浓/);
   assert.match(input.value, /禁止从头重做/);
 });
@@ -162,6 +165,8 @@ test('原执行会话仍存在时复用原会话，并只带入最新交付批�
     forceNew: false, reworkSession: true, task });
   assert.equal(result, true);
   assert.deepEqual(opened, ['execution-session']);
+  assert.equal(ctx._sessionOptions.reworkSession, true);
+  assert.equal(ctx._sessionOptions.reworkTaskId, task.id);
   assert.match(input.value, /补充不同人群练太极的好处/);
   assert.match(input.value, /附件 ID: latest-output/);
   assert.doesNotMatch(input.value, /附件 ID: old-output/);
@@ -211,4 +216,37 @@ test('新返修会话在需求快照没有附件时也会读取附件清单并�
   assert.match(input.value, /附件 ID: latest-output/);
   assert.doesNotMatch(input.value, /附件 ID: old-output/);
   assert.match(input.value, /补充空状态说明/);
+});
+
+test('only the rejected round in the executor chat offers a revision draft and preserves existing input', () => {
+  const input = {value:'', dispatchEvent() {}};
+  const window = {};
+  vm.runInNewContext(controllerSource, {window, Event: class {}});
+  const task = {id:'task', title:'Essay', canContinueExecution:true, workRouting:{
+    conversationTurn:{conversationId:'execution'}, reworkPending:{requestId:'rejected', feedback:'Expand to 300 words'}}};
+  const ctx = {_sessionId:'execution', _sessionOptions:{}, _activeCollabTaskId:task.id,
+    _collabTasks:new Map([[task.id,{task}]]), _mount:()=>({querySelector:()=>input})};
+  const controller = window.ChatTaskController.create(ctx);
+  const offer = () => controller._offerReworkDraft(task.id, 'rejected');
+  controller._offerReworkDraft(task.id, 'old-review');
+  assert.equal(input.value, '');
+  ctx._sessionId = 'another';
+  offer(); assert.equal(input.value, '');
+  ctx._sessionId = 'execution';
+  task.canContinueExecution = false;
+  offer(); assert.equal(input.value, '');
+  task.canContinueExecution = true; input.value = 'Unrelated draft';
+  offer(); assert.equal(input.value, 'Unrelated draft'); assert.equal(ctx._sessionOptions.reworkSession, undefined);
+  input.value = '';
+  offer();
+  assert.match(input.value, /Expand to 300 words/);
+  assert.equal(ctx._sessionOptions.reworkSession, true);
+  assert.equal(ctx._sessionOptions.reworkTaskId, task.id);
+  assert.equal(ctx._sessionOptions.reworkRequestId, 'rejected');
+  input.value = '';
+  ctx._composerRework = () => ({taskId:task.id, requestId:'rejected'});
+  task.workRouting.reworkPending.requestId = 'new-review';
+  controller._offerReworkDraft(task.id, 'new-review');
+  assert.equal(input.value, '');
+  assert.equal(ctx._sessionOptions.reworkRequestId, 'rejected');
 });

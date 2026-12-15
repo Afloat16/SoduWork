@@ -75,6 +75,11 @@ async def my_models(
     Client-local services are removed from legacy rows and are never returned or persisted here.
     Credentials are masked and never returned in plaintext.
     """
+    return await model_directory(session, client)
+
+
+async def model_directory(session: AsyncSession, client: Client) -> dict:
+    """Build the same device-scoped public projection for HTTP and WebSocket clients."""
     from ..services import model_catalog
     from ..services import model_config_guard
     providers = await model_catalog.effective_provider_map(session, client)
@@ -92,7 +97,7 @@ async def my_models(
     from ..services import model_capabilities
     from ..services.model_defaults import public_defaults
     providers = await model_catalog.effective_provider_map(session, client)
-    own_models = [{**row, "own": True} for row in (getattr(client, "models", None) or [])
+    own_models = [{**row, "own": True} for row in model_catalog.personal_model_rows(client.models)
                   if isinstance(row, dict) and providers.get(row.get("providerId"), {}).get("personal")]
     await model_capabilities.enrich(session, own_models,
         providers, client)
@@ -214,6 +219,8 @@ async def put_my_models(
         cur.pop(pid, None)
     client.model_keys = cur
     if isinstance(body.get("models"), list):
+        previous = {row["selectionName"]: row for row in model_catalog.personal_model_rows(client.models)
+                    if row.get("selectionName")}
         out = []
         for m in body["models"][:40]:
             if not isinstance(m, dict):
@@ -232,13 +239,26 @@ async def put_my_models(
                 except (ValueError, TypeError) as exc:
                     headers = {"X-Error-Code": "model.config.invalid-object"} if isinstance(exc, ModelConfigTypeError) else None
                     raise HTTPException(status_code=400, detail=str(exc), headers=headers) from exc
-                out.append({"providerId": pid, "name": nm,
-                            "label": str(m.get("label") or nm)[:80],
+                label = str(m.get("label") or nm)[:80]
+                # Accept only this account's existing row reference for the
+                # same service and wire model. Older editors send just labels.
+                ref = m.get("selectionName")
+                if not isinstance(ref, str) or ref not in previous:
+                    ref = next((key for key, old in previous.items()
+                                if (old.get("providerId"), old.get("name"), old.get("label"))
+                                == (pid, nm, label)), "")
+                old = previous.get(ref)
+                if old and modality == "chat" and (old.get("providerId"), old.get("name")) == (pid, nm):
+                    previous.pop(ref)
+                else:
+                    ref = ""
+                out.append({"providerId": pid, "name": nm, "label": label,
+                            **({"selectionName": ref} if ref else {}),
                             "modality": modality, "config": config,
                             "ctxWindow": context_size})
             elif pid and nm:
                 raise HTTPException(status_code=400, detail="模型服务不存在，请刷新后重试")
-        client.models = historical_models + out
+        client.models = historical_models + model_catalog.personal_model_rows(out)
 
     async def usable_lists():
         return {

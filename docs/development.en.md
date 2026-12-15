@@ -79,6 +79,8 @@ python3 quality_gate.py --list
 python3 quality_gate.py --profile release --scope backend
 ```
 
+Use the target branch or base commit available in your Git checkout for the comparisons. CI blocks new lint and mypy findings in pull requests. The full mypy report lists existing type errors.
+
 Use the target branch or base commit available in your Git checkout for the comparisons. CI blocks on application-wide Ruff checks and on new lint and mypy findings in pull requests. The full mypy report lists existing type errors.
 
 The full offline gate takes time. Start with the registered checks relevant to your change. `live` checks connect to real services or models and require your own isolated environment; they are outside default offline validation.
@@ -134,6 +136,19 @@ Run `npm test` and `npm run check:layout` in `client/`. Electron end-to-end chec
 Ordinary interactive desktops on the same Hub follow one account, one desktop. The [login policy](../hub-backend/app/services/desktop_login_policy.py) lowercases the device platform and recognizes `win32/windows/darwin/macos/linux`; other platforms do not trigger desktop replacement. A device with a matching `RunnerNode.client_id == Client.id` and a non-null `owner_user_id` neither triggers replacement nor gets replaced by another desktop. This exemption follows Hub records, not source versus packaged startup or local profile directories.
 
 Both login completion and administrator assignment/activation apply this policy. Other active ordinary desktops for the account become `pending`, increment `auth_version` and clear `activated_at`, retaining `user_ref` for historical attribution; their old connections are disconnected. Existing [regression tests](../hub-backend/tests/test_desktop_login_policy.py) cover desktop replacement, coexistence with phones and personal Runners, and administrator activation. See the [usage and recovery steps](getting-started.en.md#can-i-use-one-account-on-several-computers) for user-facing guidance.
+### Local conversations, memory and deliverables
+
+The desktop assigns its own conversation ID. It stores device transcripts and tool receipts in `conversation-replicas/history.sqlite` under application data. Native CLI IDs identify execution segments. Ordinary chats are readable across accounts on the same desktop. Account resources, project tasks, imported records and cloud runs retain their ownership checks.
+
+The desktop saves verified output files in `conversation-artifacts/`. Opening the history list starts a background upgrade of older workspace receipts in batches. Opening a conversation also rechecks its files. The original files must still match the recorded receipts. A title or filename in a reply cannot reconstruct a file that was removed before any copy was saved. Include desktop application data and valuable working files in device backups. Each archive generation holds up to 4,000 files and 512 MiB in total, with a 128 MiB limit per file. Recovery keeps older generations while a file still references them. History shows when an archive is incomplete. Previously saved files remain available.
+
+Ordinary local chats that select the same project keep editing its source in place. Each chat stages standalone deliverables under `.soduwork-drafts/<conversation-key>/`. At the end of a turn, the desktop checks the recorded file hashes, saves the originals in application data and publishes working copies to `会话成果/<conversation-key>/turn-<id>/` in the selected project. Each historical card opens the saved version for its turn, including verified local website dependencies. Editing or deleting a working copy leaves that version available for viewing and download. The turn journal verifies individual files up to 32 MiB. If a file exceeds that limit or the journal is incomplete, the desktop shows a warning and the draft remains in place. Files written only to shared project paths remain project changes. Older chats keep their existing verified files. An earlier version can be recovered only if its bytes were saved.
+
+The desktop can use an installed CLI binary that supports the required protocol. The Runner directs native execution segments to application-managed data directories. Personal Codex connections belong to the signed-in SoduWork account. The model catalog and conversations use the same connection. A legacy connection with unverifiable ownership requires a one-time reconnect. The terminal CLI continues to use its own configuration.
+
+Automatic project and workspace memory is saved under `memory/` in application data, scoped to the account and project or workspace. Existing handwritten project memory remains readable. The default engineering workflow records progress in task replies. New tasks can link to outputs produced during the current turn in their final reply. Existing delivery manifests remain readable.
+
+Handoff requires two online desktops on the same account, a direct connection, review of the selected files and transfer of execution ownership. The target verifies the selected bytes. Native CLI databases and model logins stay on their devices. A conversation with an unresolved tool result remains available for reading. Execution recovery and handoff require a complete tool receipt.
 
 ## Skills and plugins
 

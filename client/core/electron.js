@@ -10,10 +10,96 @@ const IS_ELECTRON=typeof window.soduWorkAPI!=='undefined';
  */
 let HAS_NATIVE_SHAPE=IS_ELECTRON&&typeof window.soduWorkAPI.setOverlayShape==='function';
 let _overlayDisplays=[];
+let _lastOverlayDisplayRevision=-1;
+function _validOverlayRect(rect){
+  return rect&&[rect.x,rect.y,rect.width,rect.height].every(Number.isFinite)&&rect.width>0&&rect.height>0;
+}
+function _overlayWorkArea(bounds,area){
+  if(_validOverlayRect(area)){
+    const x=Math.max(bounds.x,area.x),y=Math.max(bounds.y,area.y);
+    const right=Math.min(bounds.x+bounds.width,area.x+area.width);
+    const bottom=Math.min(bounds.y+bounds.height,area.y+area.height);
+    if(right>x&&bottom>y)return {x,y,width:right-x,height:bottom-y};
+  }
+  return {x:bounds.x,y:bounds.y,width:bounds.width,height:bounds.height};
+}
 function rememberOverlayDisplays(info){
   if(!Array.isArray(info?.displays))return;
-  _overlayDisplays=info.displays.filter(r=>[r.x,r.y,r.width,r.height].every(Number.isFinite)&&r.width>0&&r.height>0);
+  const versioned=Number.isSafeInteger(info.displayRevision)&&info.displayRevision>=0;
+  if(info.displayRevision!==undefined&&!versioned)return;
+  // A metadata event may arrive before an older initial/resize query resolves.
+  // Once versioned native data arrives, an unversioned snapshot cannot replace it.
+  if(_lastOverlayDisplayRevision>=0&&(!versioned||info.displayRevision<_lastOverlayDisplayRevision))return;
+  if(versioned)_lastOverlayDisplayRevision=info.displayRevision;
+  _overlayDisplays=info.displays.filter(_validOverlayRect).map(r=>({
+    x:r.x,y:r.y,width:r.width,height:r.height,
+    id:typeof r.id==='string'||Number.isFinite(r.id)?r.id:null,primary:r.primary===true,
+    workArea:_overlayWorkArea(r,r.workArea),
+    scaleX:Number.isFinite(r.scaleX)&&r.scaleX>0?r.scaleX:1,
+    scaleY:Number.isFinite(r.scaleY)&&r.scaleY>0?r.scaleY:1,
+  }));
+  let primary=_overlayDisplays.findIndex(r=>r.primary);
+  if(primary<0)primary=_overlayDisplays.findIndex(r=>r.x<=0&&r.y<=0&&r.x+r.width>0&&r.y+r.height>0);
+  if(primary<0)primary=0;
+  _overlayDisplays.forEach((r,index)=>{r.primary=index===primary;});
   window.dispatchEvent(new CustomEvent('overlay-displays-changed'));
+}
+function hasOverlayDisplayInfo(){return _overlayDisplays.length>0;}
+function _copyOverlayDisplay(display){return {...display,workArea:{...display.workArea}};}
+function getOverlayDisplayById(id){
+  if(id==null)return null;
+  const display=_overlayDisplays.find(r=>r.id!=null&&String(r.id)===String(id));
+  return display?_copyOverlayDisplay(display):null;
+}
+/* Work areas share the overlay coordinate system; the dock keeps its bounds-based clamp below. */
+function getOverlayDisplay(x,y,width,height,preferPrimary=false){
+  if(!_overlayDisplays.length){
+    const area={x:0,y:0,width:Math.max(1,Number.isFinite(window.innerWidth)?window.innerWidth:1),
+      height:Math.max(1,Number.isFinite(window.innerHeight)?window.innerHeight:1)};
+    return {...area,id:null,primary:true,workArea:{...area},scaleX:1,scaleY:1};
+  }
+  if(preferPrimary)return _copyOverlayDisplay(_overlayDisplays.find(r=>r.primary)||_overlayDisplays[0]);
+  x=Number.isFinite(x)?x:0;y=Number.isFinite(y)?y:0;
+  width=Number.isFinite(width)?Math.max(0,width):0;height=Number.isFinite(height)?Math.max(0,height):0;
+  let best=null,overlap=-1,distance=Infinity;
+  for(const r of _overlayDisplays){
+    const area=Math.max(0,Math.min(x+width,r.x+r.width)-Math.max(x,r.x))*
+      Math.max(0,Math.min(y+height,r.y+r.height)-Math.max(y,r.y));
+    const dx=Math.max(r.x-x-width,x-r.x-r.width,0),dy=Math.max(r.y-y-height,y-r.y-r.height,0);
+    const nextDistance=dx*dx+dy*dy;
+    if(area>overlap||(area===overlap&&(nextDistance<distance||
+        (nextDistance===distance&&r.primary&&!best?.primary)))){
+      best=r;overlap=area;distance=nextDistance;
+    }
+  }
+  return _copyOverlayDisplay(best);
+}
+function getOverlayWorkArea(x,y,width,height,preferPrimary=false){
+  return getOverlayDisplay(x,y,width,height,preferPrimary).workArea;
+}
+/* A native window can temporarily cover less than the requested desktop union.
+   Keep its physical display metadata intact and expose a paint-only visible choice. */
+function getOverlayVisibleDisplay(x,y,width,height,preferPrimary=false){
+  const vw=window.innerWidth,vh=window.innerHeight;
+  if(!Number.isFinite(vw)||!Number.isFinite(vh)||vw<=0||vh<=0)return null;
+  x=Number.isFinite(x)?x:0;y=Number.isFinite(y)?y:0;
+  width=Number.isFinite(width)?Math.max(0,width):0;height=Number.isFinite(height)?Math.max(0,height):0;
+  const displays=_overlayDisplays.length?_overlayDisplays:[getOverlayDisplay(0,0,width,height)];
+  let best=null,distance=Infinity;
+  for(const display of displays){
+    const source=display.workArea;
+    const left=Math.max(0,source.x),top=Math.max(0,source.y);
+    const right=Math.min(vw,source.x+source.width),bottom=Math.min(vh,source.y+source.height);
+    if(right<=left||bottom<=top||right-left<width||bottom-top<height)continue;
+    const area={x:left,y:top,width:right-left,height:bottom-top};
+    const nx=Math.max(left,Math.min(x,right-width)),ny=Math.max(top,Math.min(y,bottom-height));
+    const nextDistance=(nx-x)**2+(ny-y)**2;
+    if(preferPrimary&&display.primary)return {..._copyOverlayDisplay(display),workArea:area};
+    if(nextDistance<distance||(nextDistance===distance&&display.primary&&!best?.primary)){
+      best={..._copyOverlayDisplay(display),workArea:area};distance=nextDistance;
+    }
+  }
+  return best;
 }
 /* Keep restored/released widgets on a real monitor, not a gap in the virtual
    desktop. During a gesture the pointer may still cross a display boundary. */
@@ -27,6 +113,9 @@ function clampOverlayPosition(x,y,width,height){
   }
   return best;
 }
+if(IS_ELECTRON&&typeof window.soduWorkAPI.onOverlayDisplaysChanged==='function'){
+  window.soduWorkAPI.onOverlayDisplaysChanged(rememberOverlayDisplays);
+}
 if(HAS_NATIVE_SHAPE&&typeof window.soduWorkAPI.getOverlayShape==='function'){
   window.soduWorkAPI.getOverlayShape().then(info=>{
     rememberOverlayDisplays(info);
@@ -38,7 +127,7 @@ if(HAS_NATIVE_SHAPE&&typeof window.soduWorkAPI.getOverlayShape==='function'){
 }
 let overlayDepth=0;
 let _interactiveCache=null,_interactiveCacheDirty=true;
-let _shapeFrame=null,_shapeTrackUntil=0,_lastShapeKey=null,_lastShapeRects=[];
+let _shapeFrame=null,_shapeTimer=null,_shapeTrackUntil=0,_lastShapeKey=null,_lastShapeRects=[];
 let _shapeEnvelopes=new WeakMap();
 
 /* Only the pet and dock remain topmost. Drop overlay topmost state while a panel matched by
@@ -59,7 +148,7 @@ const _markDirty=()=>{
   _topSyncTimer=setTimeout(()=>{_topSyncTimer=null;_syncTopmost();},60);
 };
 /*
- * Observe direct body child changes and class/style changes on interactive containers
+ * Observe direct body child changes and visibility changes on interactive containers
  * only. Coalesce callbacks through animation frames; style observation tracks dragging
  * without observing the entire subtree.
  */
@@ -72,7 +161,8 @@ var _observedInteractive=new Set();
 function _observeInteractive(){
   var next=new Set();
   var sels=['#pet','.img-viewer','.ring-btn','.panel',
-            '.dock-more','.edge-dock','.ctx-menu','.pet-bubble'];
+            '.dock-more','.edge-dock','.edge-dock .ed-grip','.edge-dock .ed-view',
+            '.ctx-menu','.pet-bubble','.desk-toast'];
   for(var i=0;i<sels.length;i++){
     var els=document.querySelectorAll(sels[i]);
     for(var j=0;j<els.length;j++){
@@ -86,7 +176,7 @@ function _observeInteractive(){
   _mo.observe(document.body,{childList:true});
   _observedInteractive.forEach(el=>{if(!next.has(el)&&_shapeRO)_shapeRO.unobserve(el)});
   next.forEach(el=>{
-    _mo.observe(el,{attributes:true,attributeFilter:['class','style']});
+    _mo.observe(el,{attributes:true,childList:el.id==='edgeDock',attributeFilter:['class','style','hidden']});
     if(_shapeRO&&!_observedInteractive.has(el))_shapeRO.observe(el);
   });
   _observedInteractive=next;
@@ -114,6 +204,7 @@ const interactiveEls=()=>{
     document.querySelector('.ctx-menu.show'),
     /* Non-undoable feedback bubbles are intentionally pointer-transparent. */
     document.querySelector('.pet-bubble.show.undoable'),
+    document.querySelector('.desk-toast.show.actionable'),
     document.querySelector('.edge-dock.show')
     /*
      * Register every interactive surface hosted in this transparent overlay. Separate native
@@ -140,6 +231,7 @@ const HIT_PAD=6;
 const DRAG_TILE_PAD=140;    /* Padding on each side of the element inside its tile. */
 const DRAG_TILE_SLACK=40;   /* Retile when the remaining edge clearance reaches this value (travel per tile: PAD-SLACK = 100px). */
 var _dragMode=false,_dragTiles=null;
+const _overlayPointerCancels=new Set();
 /* Capture the pressed element before the first move. Document listeners alone
    lose fast moves outside a shaped native region. Keeping the original target
    also preserves ordinary dock/ring button clicks. */
@@ -149,17 +241,36 @@ function captureOverlayPointer(event,onLost){
   try{target.setPointerCapture(event.pointerId);}catch(_){return ()=>{};}
   const report=flag=>{if(IS_ELECTRON&&soduWorkAPI.setOverlayDragging)soduWorkAPI.setOverlayDragging(flag);};
   let active=true;
-  const lost=e=>{if(e.pointerId===event.pointerId)onLost();};
-  target.addEventListener('lostpointercapture',lost);
-  report(true);
-  return ()=>{
+  const release=()=>{
     if(!active)return;
     active=false;
+    _overlayPointerCancels.delete(cancel);
     target.removeEventListener('lostpointercapture',lost);
     try{target.releasePointerCapture(event.pointerId);}catch(_){}
     report(false);
   };
+  const cancel=()=>{
+    if(!active)return;
+    try{if(typeof onLost==='function')onLost();}finally{release();}
+  };
+  const lost=e=>{if(e.pointerId===event.pointerId)cancel();};
+  target.addEventListener('lostpointercapture',lost);
+  _overlayPointerCancels.add(cancel);
+  report(true);
+  return release;
 }
+if(IS_ELECTRON&&typeof soduWorkAPI.onOverlayWindowBlur==='function')soduWorkAPI.onOverlayWindowBlur(()=>{
+  // Native geometry can revoke dragging while this window never owned focus.
+  // Cancel both gesture owners before later consumers acknowledge the revision.
+  for(const cancel of [..._overlayPointerCancels]){
+    try{cancel();}catch(_){/* One failing owner must not retain another capture. */}
+  }
+  if(_dragMode&&typeof window.endOverlayDrag==='function')window.endOverlayDrag();
+  // This can be the first consumer of a blur retained before DOM readiness.
+  // Always acknowledge it even when later widget consumers have not bound yet.
+  _lastShapeKey=null;_interactiveCacheDirty=true;
+  _queueOverlayShape(0);
+});
 function _dragTile(el,r){
   var t=_dragTiles&&_dragTiles.get(el);
   if(t&&r.x>=t.x+DRAG_TILE_SLACK&&r.y>=t.y+DRAG_TILE_SLACK&&
@@ -191,6 +302,27 @@ function _shapeEnvelope(el,r,settled){
   _shapeEnvelopes.set(el,next);
   return next;
 }
+/* Exact visible pet and rail controls may win over a work window. Keep the
+   legacy helper/IPC name; painting envelopes, rail gaps and feedback are not targets. */
+function _petPriorityRects(){
+  const pet=document.getElementById('pet');
+  const exact=el=>{
+    if(typeof getComputedStyle==='function'){
+      for(let node=el;node;node=node.parentElement){
+        const style=getComputedStyle(node);
+        if(style.display==='none'||style.visibility==='hidden'||style.visibility==='collapse'||
+           parseFloat(style.opacity)<=0||(node===el&&style.pointerEvents==='none'))return null;
+      }
+    }
+    const r=el.getBoundingClientRect();
+    if(![r.left,r.top,r.width,r.height].every(Number.isFinite)||r.width<=0||r.height<=0)return null;
+    return {x:r.left,y:r.top,width:r.width,height:r.height};
+  };
+  const body=pet&&exact(pet);
+  const targets=body?[body,...Array.from(document.querySelectorAll('#pet.ring-open .ring-btn'),exact).filter(Boolean)]:[];
+  targets.push(...Array.from(document.querySelectorAll('.edge-dock.show .ed-grip,.edge-dock.show .ed-view'),exact).filter(Boolean));
+  return targets;
+}
 function _syncOverlayShape(settled){
   if(!IS_ELECTRON||!window.soduWorkAPI||!soduWorkAPI.setOverlayShape)return;
   const els=interactiveEls(),rects=[];
@@ -199,11 +331,21 @@ function _syncOverlayShape(settled){
     if(!r)continue;
     rects.push(_dragMode?_dragTile(els[i],r):_shapeEnvelope(els[i],r,settled));
   }
-  const key=rects.map(r=>r.x+','+r.y+','+r.width+','+r.height).join('|');
+  // Ordinary feedback bubbles stay visible without becoming mouse targets. They
+  // can outlive the pet or dock, so native visibility cannot use hit regions alone.
+  const visualRects=rects.slice();
+  for(const bubble of document.querySelectorAll('.pet-bubble.show,.desk-toast.show')){
+    if(els.includes(bubble))continue;
+    const r=_shapeRect(bubble);
+    if(r)visualRects.push(_shapeEnvelope(bubble,r,settled));
+  }
+  const shapeKey=items=>items.map(r=>r.x+','+r.y+','+r.width+','+r.height).join('|');
+  const petPriorityRects=_petPriorityRects();
+  const key=shapeKey(rects)+';'+shapeKey(visualRects)+';'+shapeKey(petPriorityRects);
   if(key===_lastShapeKey)return;
   _lastShapeKey=key;
   _lastShapeRects=rects;
-  soduWorkAPI.setOverlayShape(rects);
+  soduWorkAPI.setOverlayShape(rects,visualRects,petPriorityRects);
 }
 /* Pet and dock drag implementations explicitly share this start and stop notification. */
 if(typeof window!=='undefined')window.beginOverlayDrag=function(){
@@ -230,14 +372,25 @@ if(typeof window!=='undefined')window.endOverlayDrag=function(){
 function _queueOverlayShape(trackMs){
   if(!IS_ELECTRON||!window.soduWorkAPI||!soduWorkAPI.setOverlayShape)return;
   _shapeTrackUntil=Math.max(_shapeTrackUntil,Date.now()+Math.max(0,Number(trackMs)||0));
-  if(_shapeFrame)return;
-  const tick=()=>{
-    _shapeFrame=null;
-    const tracking=Date.now()<_shapeTrackUntil;
-    _syncOverlayShape(!tracking);
-    if(tracking)_shapeFrame=requestAnimationFrame(tick);
+  if(_shapeFrame!==null||_shapeTimer!==null)return;
+  const schedule=()=>{
+    let pending=true;
+    const tick=()=>{
+      if(!pending)return;
+      pending=false;
+      if(_shapeFrame!==null)cancelAnimationFrame(_shapeFrame);
+      if(_shapeTimer!==null)clearTimeout(_shapeTimer);
+      _shapeFrame=null;_shapeTimer=null;
+      const tracking=Date.now()<_shapeTrackUntil;
+      _syncOverlayShape(!tracking);
+      if(tracking)schedule();
+    };
+    _shapeFrame=requestAnimationFrame(tick);
+    // A hidden native window may stop animation frames after reload even with
+    // background throttling disabled. Geometry must still wake it when needed.
+    _shapeTimer=setTimeout(tick,100);
   };
-  _shapeFrame=requestAnimationFrame(tick);
+  schedule();
 }
 /* Expose explicit refresh for dragging and dynamic positioning; observers handle ordinary class, style, and size changes. */
 if(typeof window!=='undefined')window.requestOverlayShapeSync=(trackMs,force)=>{

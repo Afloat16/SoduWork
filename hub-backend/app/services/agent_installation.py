@@ -6,7 +6,9 @@ import json
 import os
 import plistlib
 import re
+import subprocess
 import sys
+from functools import lru_cache
 from pathlib import Path
 from xml.parsers.expat import ExpatError
 
@@ -38,6 +40,39 @@ def dsh_desktop_detected() -> bool:
         except (OSError, ValueError, plistlib.InvalidFileException, ExpatError):
             continue
     return False
+
+
+_MACOS_CODEX_CLI = (
+    "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+    "/Applications/Codex.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+    "/Applications/Codex.app/Contents/Resources/codex",
+)
+
+
+@lru_cache(maxsize=8)
+def _signed_codex(path: str, stamp: tuple) -> bool:
+    # Cache by file identity so a desktop update is verified on the next lookup.
+    requirement = 'anchor apple generic and certificate leaf[subject.OU] = "2DC432GLL2" and identifier "codex"'
+    result = subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "-R=" + requirement, path],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+    return result.returncode == 0
+
+
+def macos_codex_cli() -> str:
+    """Resolve the signed native CLI installed with the macOS Codex desktop."""
+    if sys.platform != "darwin":
+        return ""
+    for candidate in _MACOS_CODEX_CLI:
+        path = Path(candidate)
+        try:
+            if path.resolve(strict=True) != path or not path.is_file() or not os.access(path, os.X_OK):
+                continue
+            info = path.stat()
+            if _signed_codex(candidate, (info.st_dev, info.st_ino, info.st_ctime_ns, info.st_size)):
+                return candidate
+        except (OSError, RuntimeError, subprocess.TimeoutExpired):
+            continue
+    return ""
 
 
 def path_directories(*, windows: bool = False) -> list[str]:
@@ -161,7 +196,7 @@ def _plain_node_entry(target: Path) -> bool:
             raw_first = stream.readline(4097)
         first = raw_first.removeprefix(b'\xef\xbb\xbf')
         if not first.startswith(b'#!'):
-            return True
+            return target.suffix in {'.js', '.cjs', '.mjs'}
         return len(raw_first) <= 4096 and re.fullmatch(
             rb'#![ \t]*(?:/usr/bin/env[ \t]+node|(?:/[^\s]+/)?node(?:\.exe)?)[ \t]*(?:\r?\n)?',
             first) is not None
@@ -182,9 +217,9 @@ def selected_node_entry(package: str, executable: str) -> tuple[str, str]:
         raw = Path(executable).absolute()
         for entry in entries:
             target = (directory / str(entry)).resolve()
-            if (target.suffix in {'.js', '.mjs', '.cjs'} and target.is_relative_to(directory)
-                    and target.is_file() and
-                    (_plain_node_entry(target) if raw.resolve() == target else _standard_npm_shim(raw, target))):
+            if (target.suffix in {'', '.js', '.mjs', '.cjs'} and target.is_relative_to(directory)
+                    and target.is_file() and _plain_node_entry(target)
+                    and (raw.resolve() == target or _standard_npm_shim(raw, target))):
                 return str(target), str((info.get('engines') or {}).get('node') or '')
     except (OSError, ValueError, TypeError, AttributeError):
         pass

@@ -484,8 +484,8 @@
         viewRevision++; tab = 'market'; query = ''; render();
       },
       createWithAgent: async function (existingDraft, pluginId) {
-        if (existingDraft?.template === "app" && pluginId) {
-          try { await window.PluginBuilderEntry.editApp(pluginId); closeModal(); }
+        if (existingDraft?.template === "app" && (pluginId || existingDraft.sharedMedia && existingDraft.sourcePluginId)) {
+          try { await window.PluginBuilderEntry.editApp(pluginId || existingDraft.sourcePluginId, existingDraft); closeModal(); }
           catch (error) { say(errorText(error, "没有打开即用改进会话")); }
           return;
         }
@@ -858,6 +858,7 @@
       api: SoduWorkAPI, h, say, errorText, openModal, closeModal, load, render, viewRevision: () => viewRevision,
       openMcpEditor: openMcpEditor,
       warnIcon: ICON.warn, skillIcon: ICON.skill, mcp, companyMcp, data,
+      skillForName: name => data?.skills?.find(item => item.name === name),
       beforeDelete: async function () {
         if (!await connectorController().flush()) throw new Error('请先重试保存连接器选择');
         const controller = skillController();

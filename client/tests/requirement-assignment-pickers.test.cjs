@@ -107,6 +107,52 @@ for (const change of ['brief', 'repository']) {
   }
 }
 
+test('direct dispatch binds only the current task preview and ignores a superseded response', async () => {
+  const calls = [], pending = [];
+  const h = fixture({}, {SoduWorkAPI: {
+    aiPreview: () => new Promise(resolve => pending.push(resolve)),
+    dispatchToAI: async (...args) => { calls.push(args); return {ok: true}; },
+  }});
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../components/panels/panels-forward.js'), 'utf8'), h.ctx);
+  h.ctx.window.RequirementAssignment.inScope = () => false;
+  const box = {style: {}, innerHTML: ''};
+  h.nodes.set('fwdPrev', box);
+  const send = tid => h.ctx._dispatchAITo(tid, {id: 'pi', type: 'agent'}, 'Pi');
+  const preview = (id, manifest) => ({title: id, description: id, carried: {confirmedDispatch: true, inputManifest: manifest}});
+  h.ctx._fwdReset('first', true);
+  await send('first');
+  assert.equal(calls.length, 1);
+  assert.equal(calls.at(-1).at(-1), undefined);
+  const old = h.ctx._fwdPreview('first');
+  await send('first');
+  assert.equal(calls.length, 1, 'a requested preview must be ready before sending');
+  h.ctx._fwdReset('second', true);
+  pending.shift()(preview('first', [{id: 'old'}]));
+  await old;
+  assert.equal(box.confirmedInputs, undefined);
+  await send('second');
+  assert.equal(calls.at(-1).at(-1), undefined);
+  const legacy = h.ctx._fwdPreview('second');
+  pending.shift()({carried: {files: []}}); await legacy;
+  assert.match(box.innerHTML, /升级 Hub/);
+  assert.equal(box.confirmedInputs, undefined);
+  await send('second');
+  assert.equal(calls.at(-1).at(-1), undefined);
+  const manifest = [{id: 'new', name: 'brief.txt', size: 1, sha256: 'digest'}];
+  const first = h.ctx._fwdPreview('second'), last = h.ctx._fwdPreview('second');
+  pending.pop()(preview('latest', manifest)); await last;
+  pending.pop()(preview('stale', [])); await first;
+  assert.match(box.innerHTML, /latest/);
+  const downgrade = h.ctx._fwdPreview('second');
+  pending.shift()({carried: {files: []}}); await downgrade;
+  assert.match(box.innerHTML, /升级 Hub/);
+  const beforeDowngrade = calls.length;
+  await send('second');
+  assert.equal(calls.length, beforeDowngrade, 'a downgraded Hub cannot verify the saved inputs');
+  h.ctx._fwdReset('second', true);
+  assert.equal(box.confirmedInputs, undefined);
+});
+
 test('assignment picker renders untrusted catalog names, identifiers and diagnostics as escaped text', () => {
   const definition = fs.readFileSync(path.join(__dirname, '../core/store.js'), 'utf8')
     .split(/\r?\n/).find(line => line.startsWith('const esc='));
@@ -125,6 +171,21 @@ test('assignment picker renders untrusted catalog names, identifiers and diagnos
   assert.ok(markup.includes(escape(payload)), 'catalog values remain visible as text');
   assert.ok(!markup.includes(payload), 'no raw catalog value reaches HTML');
   assert.doesNotMatch(markup, /<(?:img|script)\b/i);
+});
+
+test('assignment runtime display keeps device names out of labels and distinguishes same-name runners', () => {
+  const h = fixture();
+  const choice = (name, runnerId, locationLabel = '远程 Runner · 工作站') => ({
+    label: name + ' · ' + locationLabel, target: {cli: name.toLowerCase(), runnerId, remote: !!runnerId, locationLabel},
+  });
+  const rows = [{value: '', label: '自动选择'}, choice('Pi', '', '本机 · 测试电脑'),
+    choice('Pi', 'a'), choice('Codex', 'b'), choice('Pi', 'b')];
+  const display = h.ctx._fwdRuntimeDisplay(rows);
+  assert.equal(display[0], null);
+  assert.deepEqual(Array.from(display.slice(1), r => [r.name, r.device, r.ordinal, r.remote]), [
+    ['Pi', '本机', 1, false], ['Pi', '工作站', 1, true], ['Codex', '工作站', 2, true], ['Pi', '工作站', 2, true],
+  ]);
+  assert.equal(rows[1].label, 'Pi · 本机 · 测试电脑');
 });
 
 test('English assignment choices translate UI labels and preserve plugin and agent names', () => {

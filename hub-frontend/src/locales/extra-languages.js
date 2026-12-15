@@ -1,8 +1,7 @@
-import { ja as firstChatJa, ko as firstChatKo } from './first-chat.js'
 import { ja as auditJa, ko as auditKo } from './audit.js'
 import { ja as automationTemplatesJa, ko as automationTemplatesKo } from './automation-templates.js'
 import { ja as capabilityCatalogJa, ko as capabilityCatalogKo } from './capability-catalog.js'
-import { dictionary } from './shell.js'
+import { shellMessages } from './shell.js'
 import { ja as legalJa, ko as legalKo } from './legal-documents.js'
 // High-value admin-shell translations for the additional locales. The complete
 // English catalog remains the fallback, so adding a locale never leaves a
@@ -19,7 +18,13 @@ import { ja as modelJa, ko as modelKo } from './model-capabilities.js'
 import { ja as quotaJa, ko as quotaKo } from './quota-management.js'
 import { ja as accessCatalogJa, ko as accessCatalogKo } from './access-catalog.js'
 import { ja as operationsJa, ko as operationsKo } from './operations-overview.js'
+import { ja as projectIssueDeliveryJa, ko as projectIssueDeliveryKo } from './project-issue-delivery.js'
 const ja = {
+  '另有 {0} 条登记': '他の登録 {0} 件',
+  '当前终端': '現在の端末',
+  '历史及其他登记': '過去とその他の登録',
+  '这里保留已退出或被替换的离线登记，以及同一终端的其他账号登记。它们不计入当前终端。': 'ログアウトまたは切り替えでオフラインになった登録と、同じ端末の他のアカウントの登録は、現在の端末数に含まれません。',
+  '当前筛选范围没有匹配记录': '現在の絞り込み条件に一致するレコードはありません。',
   '多语言更新内容暂时无法加载。': '現在、各言語のリリースノートを読み込めません。',
   '未配置拉取账号': '同期用アカウントが未設定',
   '请先在上方代码源卡片保存拉取账号。': '上のソースカードで同期用アカウントを保存してください。',
@@ -43,12 +48,6 @@ const ja = {
   "请先接入代码源": "先にコードソースを接続してください",
   "从仓库目录选择仓库和分支，需求才能准确落到对应工程。": "リポジトリ一覧からリポジトリとブランチを選び、課題を対応するプロジェクトに割り当てます。",
   "使用 8–128 个字符，不能全为空白。": "8～128文字で、空白以外の文字を1文字以上含めてください。",
-  "请联系插件管理员启用流程。": "プラグイン管理者にワークフローの有効化を依頼してください。",
-  "前往插件与应用？未保存的场景修改将丢失。": "プラグインとアプリに移動しますか？ シナリオの未保存の変更は失われます。",
-  "前往插件与应用配置流程": "プラグインとアプリでワークフローを設定",
-  "默认流程不可用": "既定のワークフローは利用できません",
-  "请选择可用流程或“不指定”，也可以在「插件与应用」配置流程。": "利用可能なワークフローまたは「指定しない」を選択してください。「プラグインとアプリ」でワークフローを設定できます。",
-  "不可用的流程：{0}": "利用できないワークフロー：{0}",
   '升级动态加载失败': '更新状況を読み込めませんでした',
   'Anthropic 服务根地址': 'Anthropic サービスのルート URL',
   '连接成功，本次读取到 {0} 个模型。': '接続に成功しました。モデルを {0} 件取得しました。',
@@ -81,7 +80,7 @@ const ja = {
   '设置': '設定', '外观': '外観', '通知': '通知', '需求池': '課題', '团队': 'チーム', '简报': 'ブリーフ',
   '自动化模板': '自動化テンプレート', '运行监控': '実行モニター', '执行网络': '実行ネットワーク', '用量与成本': '使用量とコスト',
   '项目与仓库': 'プロジェクトとリポジトリ', '仓库目录': 'リポジトリカタログ', '模型目录': 'モデルカタログ', '插件与应用': 'プラグインとアプリ',
-  '能力目录': '機能カタログ', '系统集成': 'システム連携', '组织架构': '組織', '组织记忆': '組織メモリ', '工作目录': '作業カタログ',
+  '能力目录': '機能カタログ', '系统集成': 'システム連携', '组织架构': '組織', '组织记忆': '組織メモリ',
   '所属组织': '所属組織', '默认负责人组织': '既定で担当者の組織',
   '用户管理': 'ユーザー管理', '角色权限': 'ロールと権限', '身份接入': 'ID 接続', '审计日志': '監査ログ', '保存': '保存', '取消': 'キャンセル',
   '关闭': '閉じる', '确定': '確認', '删除': '削除', '编辑': '編集', '添加': '追加', '刷新': '更新', '搜索': '検索', '重试': '再試行',
@@ -97,9 +96,16 @@ const ja = {
   '部分已选领域已不存在，请点击对应项移除后再保存。': '選択した領域の一部は存在しません。該当する項目をクリックして削除してから保存してください。',
   '已不存在的领域：{0}': '存在しない領域：{0}',
   '领域列表加载失败，请重试。': '領域一覧を読み込めませんでした。再試行してください。',
+  '查看公开首页': '公開ホームページを見る',
+  '查看公开首页（新标签页）': '公開ホームページを開く（新しいタブ）',
 };
 
 const ko = {
+  '另有 {0} 条登记': '다른 등록 {0}건',
+  '当前终端': '현재 기기',
+  '历史及其他登记': '이전 및 기타 등록',
+  '这里保留已退出或被替换的离线登记，以及同一终端的其他账号登记。它们不计入当前终端。': '로그아웃하거나 교체되어 오프라인인 등록과 동일한 기기의 다른 계정 등록은 현재 기기 수에서 제외됩니다.',
+  '当前筛选范围没有匹配记录': '현재 필터와 일치하는 항목이 없습니다.',
   '多语言更新内容暂时无法加载。': '현재 다국어 릴리스 노트를 불러올 수 없습니다.',
   '未配置拉取账号': '동기화 계정 미설정',
   '请先在上方代码源卡片保存拉取账号。': '위의 소스 카드에서 동기화 계정을 저장하세요.',
@@ -123,12 +129,6 @@ const ko = {
   "请先接入代码源": "먼저 코드 소스를 연결하세요.",
   "从仓库目录选择仓库和分支，需求才能准确落到对应工程。": "저장소 목록에서 저장소와 브랜치를 선택해 이슈를 해당 프로젝트에 연결하세요.",
   "使用 8–128 个字符，不能全为空白。": "8~128자로 입력하고 공백이 아닌 문자를 하나 이상 포함하세요.",
-  "请联系插件管理员启用流程。": "플러그인 관리자에게 워크플로 활성화를 요청하세요.",
-  "前往插件与应用？未保存的场景修改将丢失。": "플러그인 및 앱으로 이동할까요? 저장하지 않은 시나리오 변경 사항은 사라집니다.",
-  "前往插件与应用配置流程": "플러그인 및 앱에서 워크플로 구성",
-  "默认流程不可用": "기본 워크플로를 사용할 수 없습니다",
-  "请选择可用流程或“不指定”，也可以在「插件与应用」配置流程。": "사용 가능한 워크플로 또는 ‘지정 안 함’을 선택하세요. ‘플러그인 및 앱’에서 워크플로를 구성할 수 있습니다.",
-  "不可用的流程：{0}": "사용할 수 없는 워크플로: {0}",
   '升级动态加载失败': '업데이트 활동을 불러오지 못했습니다',
   'Anthropic 服务根地址': 'Anthropic 서비스 루트 URL',
   '连接成功，本次读取到 {0} 个模型。': '연결했습니다. 모델 {0}개를 가져왔습니다. ',
@@ -161,7 +161,7 @@ const ko = {
   '设置': '설정', '外观': '모양', '通知': '알림', '需求池': '이슈', '团队': '팀', '简报': '브리핑',
   '自动化模板': '자동화 템플릿', '运行监控': '실행 모니터링', '执行网络': '실행 네트워크', '用量与成本': '사용량 및 비용',
   '项目与仓库': '프로젝트 및 저장소', '仓库目录': '저장소 카탈로그', '模型目录': '모델 카탈로그', '插件与应用': '플러그인 및 앱',
-  '能力目录': '기능 카탈로그', '系统集成': '시스템 통합', '组织架构': '조직', '组织记忆': '조직 메모리', '工作目录': '작업 카탈로그',
+  '能力目录': '기능 카탈로그', '系统集成': '시스템 통합', '组织架构': '조직', '组织记忆': '조직 메모리',
   '所属组织': '소속 조직', '默认负责人组织': '기본값: 담당자 조직',
   '用户管理': '사용자 관리', '角色权限': '역할 및 권한', '身份接入': 'ID 연동', '审计日志': '감사 로그', '保存': '저장', '取消': '취소',
   '关闭': '닫기', '确定': '확인', '删除': '삭제', '编辑': '편집', '添加': '추가', '刷新': '새로 고침', '搜索': '검색', '重试': '다시 시도',
@@ -177,13 +177,14 @@ const ko = {
   '部分已选领域已不存在，请点击对应项移除后再保存。': '선택한 영역 중 일부가 더 이상 존재하지 않습니다. 해당 항목을 클릭하여 제거한 후 저장하세요.',
   '已不存在的领域：{0}': '존재하지 않는 영역: {0}',
   '领域列表加载失败，请重试。': '영역 목록을 불러오지 못했습니다. 다시 시도하세요.',
+  '查看公开首页': '공개 홈페이지 보기',
+  '查看公开首页（新标签页）': '공개 홈페이지 열기(새 탭)',
 };
 
 // Authored NAV constants use Chinese source text; fill missing labels from the keyed
 // shell catalog before applying existing page translations. Those catalogs remain authoritative.
-const shellMessages = locale => Object.fromEntries(Object.entries(dictionary['zh-CN']).map(([key, source]) => [source, dictionary[locale][key]]))
 
 export const messagesByLocale = Object.freeze({
-  'ja-JP': Object.freeze({ ...shellMessages('ja-JP'), ...firstChatJa, ...auditJa, ...automationTemplatesJa, ...ja, ...connectorJa, ...cloudRunnerJa, ...modelJa, ...quotaJa, ...accessCatalogJa, ...operationsJa, ...governanceJa, ...insightsMetricsJa, ...usageCenterJa, ...modelRuntimeOverviewJa, ...modelDiscoveryJa, ...modelProviderDeletionJa, ...capabilityCatalogJa, ...legalJa }),
-  'ko-KR': Object.freeze({ ...shellMessages('ko-KR'), ...firstChatKo, ...auditKo, ...automationTemplatesKo, ...ko, ...connectorKo, ...cloudRunnerKo, ...modelKo, ...quotaKo, ...accessCatalogKo, ...operationsKo, ...governanceKo, ...insightsMetricsKo, ...usageCenterKo, ...modelRuntimeOverviewKo, ...modelDiscoveryKo, ...modelProviderDeletionKo, ...capabilityCatalogKo, ...legalKo }),
+  'ja-JP': Object.freeze({ ...shellMessages('ja-JP'), ...auditJa, ...automationTemplatesJa, ...ja, ...connectorJa, ...cloudRunnerJa, ...modelJa, ...quotaJa, ...accessCatalogJa, ...operationsJa, ...governanceJa, ...insightsMetricsJa, ...usageCenterJa, ...modelRuntimeOverviewJa, ...modelDiscoveryJa, ...modelProviderDeletionJa, ...capabilityCatalogJa, ...legalJa, ...projectIssueDeliveryJa }),
+  'ko-KR': Object.freeze({ ...shellMessages('ko-KR'), ...auditKo, ...automationTemplatesKo, ...ko, ...connectorKo, ...cloudRunnerKo, ...modelKo, ...quotaKo, ...accessCatalogKo, ...operationsKo, ...governanceKo, ...insightsMetricsKo, ...usageCenterKo, ...modelRuntimeOverviewKo, ...modelDiscoveryKo, ...modelProviderDeletionKo, ...capabilityCatalogKo, ...legalKo, ...projectIssueDeliveryKo }),
 });

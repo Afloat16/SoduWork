@@ -9,7 +9,8 @@ function fixture() {
     __soduworkScrollFollow: state, getBoundingClientRect() { return { top: 0 }; } };
   const node = { getAttribute() { return 'msg:1'; }, getBoundingClientRect() { return { top: 100, bottom: 200, height: 100 }; } };
   const list = { children: [node], querySelector() { return node; } };
-  const el = { querySelector(id) { return id === '#nchatScroll' ? scroll : list; } };
+  const elements = { '#nchatScroll': scroll, '#nchatList': list };
+  const el = { querySelector(id) { return elements[id] || null; } };
   const ctx = { _ref: 'chat-a', _viewEpoch: 1, _draftScopeEpoch: 1, _mount() { return el; } };
   const sandbox = { window: null, requestAnimationFrame(callback) { frames.push(callback); },
     ChatContextMeter: { create() { return {}; } },

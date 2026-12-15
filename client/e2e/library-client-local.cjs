@@ -548,6 +548,15 @@ if (typeof electron === 'string') {
     assert.ok((await listLocal()).items.some(row => row.id === missingRows[0].id));
     assert.doesNotMatch(await js('notices.join("\\n")'), /ENOENT|lstat|objects/);
     report.cases.push('Sharing a deleted file shows a narrow-layout modal, preserves recipients/note and metadata, and succeeds with exact bytes only after file restoration');
+    win.setSize(1200, 800);
+    await click('[data-library-scope="all"]');
+    await js(`(()=>{const dt=new DataTransfer();for(const name of ['50%预算.txt','无关文件.txt'])
+      dt.items.add(new File(['sample'],name,{type:'text/plain'}));
+      const input=document.querySelector('[data-library-upload]');input.files=dt.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    await until('document.querySelector("[data-library-content]").textContent.includes("无关文件.txt")');
+    await nativeEnter('[data-library-search]', '%');
+    await until('document.querySelectorAll(".library-file-card").length===1 && document.querySelector(".library-file-card").textContent.includes("50%预算")');
+    report.cases.push('PC-local filename search displays only the uploaded file containing a literal percent');
     assert.deepEqual(blocked, [], 'No request may attempt a production or external endpoint');
     report.counts = { cases: report.cases.length, httpRequests: requests.length, multipartUploads: uploads.length,
       emptyFileCreates: emptyCreates.length, historicalTrashClears: trashClears.length, blockedExternalRequests: blocked.length };

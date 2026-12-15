@@ -77,7 +77,7 @@ def _public(row, task, execution):
     receipt = conversation_handoffs.public(row)
     state = execution_sessions.session_api(execution) if execution else None
     return {"id": row.id, "receipt": receipt,
-            "title": task.title or (row.source or {}).get("title") or "云端会话",
+            "title": receipt["source"]["title"], "titleFromContent": True,
             "createdAt": iso_utc(row.created_at) if row.created_at else "",
             "execution": state, "artifactUrl": task.artifact_url or ""}
 
@@ -128,11 +128,11 @@ async def detail(session, client, handoff_id, *, ref="", since=0, limit=400):
         ConversationMessageReceipt.task_id == task.id,
         ConversationMessageReceipt.phase.in_(("queued", "sending", "uncertain")))
         .order_by(ConversationMessageReceipt.created_at, ConversationMessageReceipt.id))).all()
+    from .conversation_content import admission_receipt
     return {"ok": True, "conversation": _public(row, task, execution),
             "page": page, "attachments": [attachment_to_api(item) for item in attachments],
             "messages": [{"id": item.id, "messageId": item.message_id, "phase": item.phase,
-                "receipt": {key: value for key, value in (item.receipt or {}).items()
-                    if key in {"ok", "queued", "delivery", "note", "error", "messageId", "turnId", "round"}}}
+                "receipt": admission_receipt(item.receipt or {})}
                 for item in messages],
             "approvals": [{"id": item.id, "taskId": task.id, "action": item.action,
                 "status": item.status, "required": item.required_count,

@@ -11,6 +11,60 @@
   };
   const setText = (node, value) => { if (node.textContent !== value) node.textContent = value; };
   const optionDisabled = option => option.disabled || (option.parentElement?.tagName === 'OPTGROUP' && option.parentElement.disabled);
+  const translate = text => global.SoduWorkI18n?.translateText?.(text) || text;
+  function runtimeIcon(type) {
+    const path = {
+      local:'M4 3h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V5q0-2 2-2M12 17v4m-4 0h8',
+      remote:'M2 3h20v7H2zM2 14h20v7H2zM6 6.5h.1M6 17.5h.1',
+      search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6',
+      check:'M5 12l4.5 4.5L19 7',
+    }[type];
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg'), shape = document.createElementNS(ns, 'path');
+    svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('class', 'fwd-runtime-icon'); shape.setAttribute('d', path); svg.append(shape);
+    return svg;
+  }
+  function runtimeOf(option) {
+    if (!option?.dataset.fwdRuntime) return null;
+    const row = JSON.parse(option.dataset.fwdRuntime);
+    if (!row.remote || row.device === '远程设备') row.device = translate(row.device);
+    if (row.ordinal > 1) row.device += ' ' + row.ordinal;
+    return row;
+  }
+  function runtimeLabel(node, runtime, showDevice) {
+    const brand = global.AgentBrand?.element?.(runtime.brand, {document, className:'fwd-runtime-brand'});
+    if (brand) { brand.setAttribute('aria-hidden', 'true'); node.append(brand); }
+    const name = document.createElement('span');
+    name.className = 'fwd-runtime-name'; name.textContent = runtime.name; node.append(name);
+    if (!showDevice) return;
+    const device = document.createElement('span'), text = document.createElement('span');
+    device.className = 'fwd-runtime-device'; text.textContent = runtime.device;
+    device.append(runtimeIcon(runtime.remote ? 'remote' : 'local'), text); node.append(device);
+  }
+  // Keep native option indices for dispatch, with keyboard order matching the grouped menu.
+  function runtimeGroups(rows) {
+    const other = [], groups = new Map();
+    for (const row of rows) {
+      const {runtime} = row;
+      if (!runtime) { other.push(row); continue; }
+      const key = [runtime.remote, runtime.device].join(':');
+      if (!groups.has(key)) groups.set(key, {runtime, rows:[]});
+      groups.get(key).rows.push(row);
+    }
+    return [{rows:other}, ...Array.from(groups.values()).sort((a, b) => a.runtime.remote - b.runtime.remote)];
+  }
+  function runtimeGroup(list, runtime, count) {
+    const group = document.createElement('div'), heading = document.createElement('div'), number = document.createElement('span');
+    group.className = 'fwd-runtime-group'; group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', runtime.device); group.setAttribute('data-user-content', '');
+    heading.className = 'fwd-runtime-heading'; heading.setAttribute('aria-hidden', 'true'); heading.title = runtime.device;
+    const text = document.createElement('span'); text.textContent = runtime.device;
+    number.textContent = String(count);
+    heading.append(runtimeIcon(runtime.remote ? 'remote' : 'local'), text, number);
+    group.append(heading); list.append(group);
+    return group;
+  }
   function labelOf(select) {
     if (select.getAttribute('aria-label')) return select.getAttribute('aria-label');
     const named = (select.getAttribute('aria-labelledby') || '').split(/\s+/)
@@ -33,7 +87,13 @@
     const userContent = chosen?.hasAttribute('data-user-content');
     setAttr(value, 'data-user-content', userContent ? '' : null);
     setAttr(trigger, 'data-user-attributes', userContent ? 'title aria-label' : null);
-    setText(value, text);
+    const runtime = runtimeOf(chosen);
+    if (runtime) {
+      const key = JSON.stringify(runtime);
+      if (record.runtimeKey !== key) {
+        value.replaceChildren(); runtimeLabel(value, runtime, true); record.runtimeKey = key;
+      }
+    } else { record.runtimeKey = null; setText(value, text); }
     setAttr(trigger, 'title', chosen?.title || text);
     setAttr(trigger, 'aria-label', label + '：' + text);
     setAttr(trigger, 'aria-describedby', select.getAttribute('aria-describedby'));
@@ -49,6 +109,7 @@
   function close(restore = true) {
     if (!opened) return;
     const previous = opened; opened = null;
+    previous.themeObserver.disconnect();
     previous.popup.remove();
     setAttr(previous.record.trigger, 'aria-expanded', 'false');
     setAttr(previous.record.trigger, 'aria-controls', null);
@@ -83,10 +144,24 @@
     const compactTime = record.select.dataset.forwardSelect === 'compact-time';
     const menuWidth = Math.min(Math.max(rect.width, compactTime ? 96 : 240), width - margin * 2);
     popup.style.width = menuWidth + 'px';
-    const below = bottomEdge - rect.bottom - gap - margin, above = rect.top - topEdge - gap - margin;
-    const popupLimit = compactTime ? 220 : 340;
-    const upward = below < Math.min(popupLimit, popup.scrollHeight) && above > below;
-    popup.style.maxHeight = Math.max(96, Math.min(popupLimit, upward ? above : below)) + 'px';
+    const confirm = opened.runtime && opened.dialog?.querySelector('#fwdConfirm')?.getBoundingClientRect();
+    const lowerEdge = confirm?.height ? Math.min(bottomEdge, confirm.top) : bottomEdge;
+    const below = lowerEdge - rect.bottom - gap - margin, above = rect.top - topEdge - gap - margin;
+    const popupLimit = compactTime ? 220 : opened.runtime ? 386 : 340;
+    const upward = below < (opened.runtime ? 240 : Math.min(popupLimit, popup.scrollHeight)) && above > below;
+    const limit = Math.max(96, Math.min(popupLimit, upward ? above : below));
+    popup.style.maxHeight = limit + 'px';
+    if (opened.runtime && opened.list.scrollHeight > opened.list.clientHeight) {
+      // End on a complete row, even when the dialog footer reduces the available space.
+      const top = popup.getBoundingClientRect().top - opened.list.scrollTop;
+      let height = 0;
+      for (const {node} of opened.rows) {
+        const bottom = Math.ceil(node.getBoundingClientRect().bottom - top) + 6;
+        if (bottom > limit) break;
+        height = bottom;
+      }
+      if (height) popup.style.maxHeight = height + 'px';
+    }
     popup.style.left = Math.max(leftEdge + margin, Math.min(rect.left, rightEdge - menuWidth - margin)) + 'px';
     const actualHeight = popup.getBoundingClientRect().height;
     popup.style.top = Math.max(topEdge + margin, upward ? rect.top - gap - actualHeight : Math.min(rect.bottom + gap, bottomEdge - actualHeight - margin)) + 'px';
@@ -109,8 +184,15 @@
     const {record, search, list} = opened, query = search.value.trim().toLocaleLowerCase();
     const oldActive = opened.active;
     list.replaceChildren(); opened.rows = [];
-    Array.from(record.select.options).forEach((option, index) => {
-      if (option.hidden || option.parentElement?.hidden || (query && !option.textContent.toLocaleLowerCase().includes(query))) return;
+    const rows = Array.from(record.select.options, (option, index) => ({option, index, runtime:runtimeOf(option)}))
+      .filter(({option, runtime}) => !option.hidden && !option.parentElement?.hidden &&
+        (!query || option.textContent.toLocaleLowerCase().includes(query) || runtime?.device.toLocaleLowerCase().includes(query)));
+    const groups = opened.runtime ? runtimeGroups(rows) : [{rows}];
+    for (const group of groups) {
+      const parent = group.runtime ? runtimeGroup(list, group.runtime, group.rows.length) : list;
+      for (const row of group.rows) appendOption(parent, row);
+    }
+    function appendOption(parent, {option, index, runtime}) {
       const node = document.createElement('div'), disabled = optionDisabled(option);
       node.className = 'fwd-select-option'; node.id = opened.id + '-option-' + index;
       if (option.hasAttribute('data-user-content')) node.setAttribute('data-user-content', '');
@@ -118,14 +200,24 @@
       if (option.title) node.title = option.title;
       node.setAttribute('aria-selected', String(index === record.select.selectedIndex));
       node.setAttribute('aria-disabled', String(Boolean(disabled)));
-      const text = document.createElement('span'); text.textContent = option.textContent; node.appendChild(text);
-      const mark = document.createElement('span'); mark.className = 'fwd-select-check'; mark.setAttribute('aria-hidden', 'true');
-      mark.textContent = index === record.select.selectedIndex ? '✓' : ''; node.appendChild(mark);
+      if (runtime) {
+        runtimeLabel(node, runtime, false);
+        node.title = option.textContent;
+        if (disabled) {
+          const status = document.createElement('span'); status.className = 'fwd-runtime-status';
+          status.textContent = translate('未就绪'); node.append(status);
+        }
+        if (index === record.select.selectedIndex) node.append(runtimeIcon('check'));
+      } else {
+        const text = document.createElement('span'); text.textContent = option.textContent; node.appendChild(text);
+        const mark = document.createElement('span'); mark.className = 'fwd-select-check'; mark.setAttribute('aria-hidden', 'true');
+        mark.textContent = index === record.select.selectedIndex ? '✓' : ''; node.appendChild(mark);
+      }
       node.addEventListener('pointermove', () => { if (!disabled) activate(index, false); });
       node.addEventListener('pointerdown', event => event.preventDefault());
       node.addEventListener('click', () => choose(index));
-      list.appendChild(node); opened.rows.push({index, node, disabled});
-    });
+      parent.appendChild(node); opened.rows.push({index, node, disabled});
+    }
     if (!opened.rows.length) {
       const empty = document.createElement('div'); empty.className = 'fwd-select-empty';
       empty.textContent = '没有匹配的选项'; empty.setAttribute('role', 'status'); list.appendChild(empty);
@@ -179,23 +271,36 @@
     const id = 'fwd-select-menu-' + (++nextId);
     const compactTime = record.select.dataset.forwardSelect === 'compact-time';
     popup.className = 'fwd-select-popup' + (compactTime ? ' fwd-select-compact-time' : ''); popup.id = id;
-    const style = getComputedStyle(record.trigger);
-    for (const key of themeKeys) popup.style.setProperty(key, style.getPropertyValue(key));
-    popup.style.fontSize = style.fontSize; popup.style.fontFamily = style.fontFamily;
+    // The menu is portaled to body, outside its module's skin and font scope.
+    function syncTheme() {
+      const style = getComputedStyle(record.trigger);
+      for (const key of themeKeys) popup.style.setProperty(key, style.getPropertyValue(key));
+      popup.style.fontSize = style.fontSize; popup.style.fontFamily = style.fontFamily;
+    }
+    syncTheme();
     search.type = 'search'; search.className = 'fwd-select-search'; search.placeholder = record.select.dataset.searchPlaceholder || '搜索选项…'; search.autocomplete = 'off';
     search.setAttribute('role', 'combobox'); search.setAttribute('aria-label', record.select.dataset.searchPlaceholder || '搜索' + labelOf(record.select));
     search.setAttribute('aria-autocomplete', 'list'); search.setAttribute('aria-expanded', 'true');
     list.className = 'fwd-select-options'; list.id = id + '-list'; list.setAttribute('role', 'listbox');
     list.setAttribute('aria-label', labelOf(record.select)); search.setAttribute('aria-controls', list.id);
-    popup.append(search, list); document.body.appendChild(popup);
+    const runtime = record.select.dataset.forwardSelect === 'runtime';
+    if (runtime) {
+      popup.classList.add('fwd-runtime-menu');
+      const field = document.createElement('label'); field.className = 'fwd-runtime-search';
+      field.append(runtimeIcon('search'), search); popup.append(field, list);
+    } else popup.append(search, list);
+    document.body.appendChild(popup);
     const dialog = record.trigger.closest('[role="dialog"]'), owns = dialog?.getAttribute('aria-owns');
     if (dialog) setAttr(dialog, 'aria-owns', [owns, id].filter(Boolean).join(' '));
-    opened = {record, popup, search, list, id, rows: [], active: record.select.selectedIndex, dialog, owns, compactTime};
+    const themeObserver = new MutationObserver(() => { syncTheme(); position(); });
+    themeObserver.observe(document.documentElement, {attributeFilter: ['data-theme', 'data-skin', 'data-character', 'style']});
+    opened = {record, popup, search, list, id, rows: [], active: record.select.selectedIndex, dialog, owns, compactTime, runtime, themeObserver};
     setAttr(record.trigger, 'aria-expanded', 'true'); setAttr(record.trigger, 'aria-controls', list.id);
     search.value = compactTime ? '' : initial;
     search.addEventListener('input', () => { renderOptions(); position(); });
     popup.addEventListener('keydown', keydown);
     renderOptions(); position();
+    if (runtime && opened) activate(opened.active);
     if (compactTime) {
       list.tabIndex = -1;
       list.focus({preventScroll: true});

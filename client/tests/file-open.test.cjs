@@ -149,6 +149,18 @@ test('structured launch requests reject malformed input and never fall back to u
   assert.deepEqual(instanceFiles(args, process.cwd(), false,
     instanceData(['electron.exe', path.resolve('main.js')], process.cwd(), false)), []);
 });
+test('OS SVG inputs preview only the isolated copy before an artifact ID exists', async t => {
+  const h = await setup(t), file = path.join(h.root, '小鸟.SVG');
+  await fs.writeFile(file, '<svg xmlns="http://www.w3.org/2000/svg"/>');
+  h.broker.enqueue([file]);
+  const result = await h.call('claim', (await h.call('list')).items[0].id);
+  assert.equal(result.preview, true);
+  assert.equal(result.file.type, 'image/svg+xml');
+  const target = require('../main/pi-session/attachment-contract').previewPath(result.file.previewRef);
+  assert.equal(target, result.file.path);
+  assert.notEqual(target, file);
+  assert.equal(path.dirname(target), result.cwd);
+});
 test('cold OS request snapshots previewable files before opening a conversation', async t => {
   const h = await setup(t), file = path.join(h.root, '中文 页面.html');
   await fs.writeFile(file, '<h1>原文件</h1>');

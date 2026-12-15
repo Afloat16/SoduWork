@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import os
 import re
 import sqlite3
@@ -80,6 +81,43 @@ class Store:
             raise ValueError("Invalid conversation storage identity")
         return scope, digest
 
+    def capture_output(self, request, read_chunk):
+        """Seal one range of an execution output in a single FULL transaction."""
+        scope, digest = self._identity(request)
+        size, offset, total = request.get("size"), request.get("offset"), request.get("total")
+        from .artifact_bytes import MAX_BYTES
+        if (any(type(value) is not int for value in (size, offset, total))
+                or not 0 <= total <= MAX_BYTES or not 0 <= offset <= total or offset % MAX_OBJECT
+                or size != min(MAX_OBJECT, total - offset)):
+            raise ValueError("Invalid output snapshot range")
+        with self.lock, self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            identity = (scope, digest)
+            row = db.execute("SELECT size,sealed FROM objects WHERE scope=? AND digest=?", identity).fetchone()
+            if row and row[0] != size:
+                raise ValueError("Output snapshot size changed")
+            if not row:
+                used = db.execute("SELECT bytes FROM quota WHERE id=1").fetchone()[0]
+                if used + size > self.quota:
+                    raise ValueError("Conversation storage quota reached")
+                db.execute("INSERT INTO objects(scope,digest,size) VALUES(?,?,?)", (*identity, size))
+                db.execute("UPDATE quota SET bytes=bytes+? WHERE id=1", (size,))
+            if not row or not row[1]:
+                hasher = hashlib.sha256()
+                for position in range(0, max(1, size), CHUNK):
+                    length = min(CHUNK, size - position)
+                    part = read_chunk(offset + position, length)
+                    data = base64.b64decode(part["b64"], validate=True)
+                    if part["size"] != total or len(data) != length:
+                        raise ValueError("Output changed during archive")
+                    hasher.update(data)
+                    db.execute("INSERT OR REPLACE INTO chunks VALUES(?,?,?,?)", (*identity, position, data))
+                if hasher.hexdigest() != digest:
+                    raise ValueError("Output digest changed during archive")
+                db.execute("UPDATE objects SET sealed=1 WHERE scope=? AND digest=?", identity)
+            db.commit()
+        return {"ok": True, "data": {"scope": scope, "sha256": digest, "size": size, "durable": True}}
+
     def handle(self, request: dict) -> dict:
         scope, digest = self._identity(request)
         op = request.get("op")
@@ -89,6 +127,19 @@ class Store:
             if op == "content.status":
                 result = {"durable": bool(row and row[1]), "size": row[0] if row else 0,
                           "sha256": digest, "scope": scope}
+            elif op == "content.discardUpload":
+                # Only staged chat inputs are discardable. Normal content and
+                # other attempts cannot be addressed with a copied pointer.
+                owner, record = request.get("owner"), request.get("record")
+                if (not isinstance(owner, str) or not owner or not isinstance(record, str)
+                        or not re.fullmatch(r"cloud-upload:[a-f0-9-]{36}:[a-f0-9]{32}:(?:archive|[0-9]{1,2})", record)
+                        or hashlib.sha256(json.dumps([owner, record], separators=(",", ":")).encode()).hexdigest() != scope):
+                    raise ValueError("Invalid staged upload identity")
+                if row:
+                    db.execute("DELETE FROM chunks WHERE scope=? AND digest=?", (scope, digest))
+                    db.execute("DELETE FROM objects WHERE scope=? AND digest=?", (scope, digest))
+                    db.execute("UPDATE quota SET bytes=bytes-? WHERE id=1", (row[0],))
+                result = {"scope": scope, "sha256": digest, "discarded": True}
             elif op == "content.put":
                 size, offset = request.get("size"), request.get("offset")
                 if (type(size) is not int or not 0 <= size <= MAX_OBJECT or

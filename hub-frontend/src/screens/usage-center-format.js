@@ -7,19 +7,10 @@ const AGENT_NAMES = {
 }
 
 export const numeric = (value) => Math.max(0, Number(value) || 0)
-export const precise = (value) => (
-  typeof value === 'string' && /^\d+$/.test(value) ? BigInt(value) : numeric(value)
-).toLocaleString(getLocale())
+export const precise = (value) => numeric(value).toLocaleString(getLocale())
 export const count = (value) => new Intl.NumberFormat(getLocale(), {
   notation: numeric(value) >= 10000 ? 'compact' : 'standard', maximumFractionDigits: 1,
 }).format(numeric(value))
-
-export function money(value, empty = tx("待对账")) {
-  const amount = numeric(value) / 1000000
-  if (!amount) return empty
-  if (amount < 0.01) return '< $0.01'
-  return '$' + amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-}
 
 export function duration(ms) {
   const mins = numeric(ms) / 60000
@@ -37,11 +28,14 @@ export function when(value) {
   return date.toLocaleString(getLocale(), { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 }
 
-export const agentName = (key) => AGENT_NAMES[String(key || '').toLowerCase()] || key || tx("未知 Agent")
+export const agentName = (key, names) => names && Object.hasOwn(names, key)
+  ? names[key] : AGENT_NAMES[String(key || '').toLowerCase()] || key || tx("未知 Agent")
 export const ratio = (value, total) => total > 0 ? Math.min(100, numeric(value) * 100 / total) : 0
-export const share = (value, total) => {
+export const share = (value, total, digits = 0) => {
   const percent = ratio(value, total)
-  return percent > 0 && percent < 1 ? '<1%' : Math.round(percent) + '%'
+  const threshold = 10 ** -digits
+  if (percent > 0 && percent < threshold) return '<' + threshold.toLocaleString(getLocale()) + '%'
+  return percent.toLocaleString(getLocale(), { maximumFractionDigits: digits }) + '%'
 }
 
 // These labels are system enums. Unknown source names remain business data.

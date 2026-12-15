@@ -171,7 +171,10 @@ def normalize_output_contract(t: "models.Task") -> bool:
 
 def apply_detail(t: "models.Task", data: dict) -> None:
     """Apply only supplied camelCase metadata fields to the task."""
-    if data.get("priority"):
+    if "priority" in data:
+        from .task_requirements import validate_priority
+
+        validate_priority(data["priority"])
         t.priority = data["priority"]
     if "start" in data:
         t.start_at = ms_to_dt(data.get("start"))
@@ -279,6 +282,7 @@ async def ai_states(session: AsyncSession, task_ids: list[str]) -> dict:
     refs: dict[str, str] = {}
     for e in rows:
         detail = e.detail or {}
+        engine = detail.get("agentCli") or detail.get("assigneeCli")
         if e.kind == ai_exec.EV_DISPATCH_STARTED:
             refs.pop(e.task_id, None)
             out[e.task_id] = {"state": "dispatching",
@@ -315,8 +319,12 @@ async def ai_states(session: AsyncSession, task_ids: list[str]) -> dict:
                 refs[e.task_id] = ref
             out[e.task_id] = {"state": "running",
                               "name": detail.get("assigneeName") or "AI"}
-        elif e.task_id in out:
-            out[e.task_id]["state"] = "done"
+        else:
+            if e.task_id in out:
+                out[e.task_id]["state"] = "done"
+            continue
+        if engine:
+            out[e.task_id]["engine"] = engine
     if refs:
         session_rows = list((await session.execute(select(am.ExecutionSession).where(
             am.ExecutionSession.ref.in_(set(refs.values()))))).scalars().all())
@@ -329,11 +337,17 @@ async def ai_states(session: AsyncSession, task_ids: list[str]) -> dict:
             # the actual execution location with list/realtime metadata so a
             # sidebar does not need to load each transcript to identify it.
             context = execution_context.public((row.metadata_ or {}).get("executionContext"))
+            engine = row.engine or (context.get("agent") or {}).get("cli")
+            if engine:
+                out[task_id]["engine"] = engine
             runner = context.get("runner") or {}
             if runner.get("clientId"):
                 out[task_id]["runnerKind"] = "work-computer"
             elif runner.get("mode") == "remote":
                 out[task_id]["runnerKind"] = "cloud"
+            if (context.get("strategy") == "workflow" and context["location"]["mode"] == "remote"
+                    and runner.get("runnerId") and runner["runnerId"] == row.runner_id and row.workflow_run_id):
+                out[task_id]["workflowRunId"] = row.workflow_run_id
             state = execution_sessions.canonical_state(row.state, "running")
             out[task_id]["executionState"] = state
             if state in {"done", "running", "queued", "dispatching", "working", "streaming"}:

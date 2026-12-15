@@ -33,6 +33,213 @@ function setup(t, createExecutor) {
 const request = plugin => ({ command: 'start', pluginId: plugin.pluginId, requestId: 'e2e-debug-request-0001',
   prompt: '验证插件节点', parameters: { format: 'md' } });
 
+async function savedConversation(f, amend) {
+  const started = await f.guard.submitConversation(f.handle, '保留原始协作任务', [], { submissionId: 'saved-flow-00000001' },
+    [{ pluginId: f.plugin.pluginId, inputValues: { format: 'md' } }]);
+  const journal = core.store(path.join(f.root, 'plugin-debug-runs'), f.handle.sessionId);
+  const record = journal.read();
+  record.announced = true; record.contextFrozen = true;
+  amend(record);
+  journal.write(record);
+  return { bridge: f.install(), journal, id: started.workflowRun.id };
+}
+function completed(node) {
+  node.status = 'completed'; node.attempt = 1;
+  node.outputsFound = node.outputs.map(output => ({ key: output.key, kind: output.kind, text: '保存的产出' }));
+}
+async function poll(test) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (test()) return;
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.fail('saved workflow state did not update');
+}
+
+test('same desktop composer Continue revalidates a saved result and stops at human review', async t => {
+  const calls = [];
+  const f = setup(t, () => ({ executeNode: async node => {
+    calls.push({ key: node.key, ref: node.ref, attempt: node.attempt });
+    completed(node); return node.outputsFound;
+  }, stopNode: async () => assert.fail('should not replace a verified prior attempt') }));
+  const { bridge, journal, id } = await savedConversation(f, record => {
+    completed(record.nodes[0]);
+    Object.assign(record.nodes[1], {status: 'failed', attempt: 1, ref: 'workflow-pi:first', dispatchId: 'old-dispatch',
+      directDispatchId: 'old-dispatch', directFinished: true, directResult: {ok: true}, reason: 'saved validation failure'});
+    record.status = 'failed';
+  });
+  const result = await bridge.submitContinuation(f.handle, '  继续。 ', [], {}, () => true);
+  assert.equal(result.accepted, true);
+  assert.deepEqual(result.workflowContinuation, {action: 'checking', runId: id});
+  const controlled = f.submissions[1].options.controlled;
+  const execution = controlled.execute();
+  await poll(() => journal.read().status === 'waiting');
+  assert.deepEqual(calls, [{key: journal.read().nodes[1].key, ref: 'workflow-pi:first', attempt: 1}]);
+  const waiting = await bridge.submitContinuation(f.handle, '続けて！', [], {}, () => true);
+  assert.equal(waiting.workflowContinuation.action, 'waiting-approval');
+  assert.equal(f.submissions.length, 2);
+  assert.equal(journal.read().nodes.find(node=>node.type==='human_review').status, 'waiting');
+  const current = journal.read(), gate = current.nodes.find(node=>node.type==='human_review');
+  const approve = await f.call({command:'approve', runId:id, nodeKey:gate.key, revision:current.revision});
+  assert.equal(approve.ok, true, approve.reason);
+  assert.equal((await execution).ok, true);
+});
+
+test('explicit approval on a cold waiting conversation runs post-approval stages only after queue admission', async t => {
+  const f = setup(t, () => ({ executeNode: async () => assert.fail('approved predecessors must not launch'), stopNode: async () => {} }));
+  const { journal, id } = await savedConversation(f, record => {
+    const gate = record.nodes.find(node => node.type === 'human_review');
+    for (const node of record.nodes.slice(0, record.nodes.indexOf(gate))) completed(node);
+    gate.status = 'waiting'; record.status = 'waiting';
+  });
+  const current = journal.read(), gate = current.nodes.find(node => node.type === 'human_review');
+  const approve = () => f.call({command:'approve', runId:id, nodeKey:gate.key, revision:current.revision});
+  const submit = f.handle.submit;
+  f.handle.submit = () => ({accepted:false});
+  assert.equal((await approve()).ok, false);
+  assert.equal(journal.read().status, 'waiting');
+  assert.equal(journal.read().nodes.find(node=>node.type==='human_review').approvedAt, undefined);
+  f.handle.submit = submit;
+  const accepted = await approve();
+  assert.equal(accepted.ok, true, accepted.reason);
+  assert.equal(f.submissions.length, 2);
+  assert.equal((await f.submissions[1].options.controlled.execute()).ok, true);
+  assert.equal(journal.read().status, 'completed');
+});
+
+test('only the active account in an ordinary desktop can continue, and duplicate commands echo once', async t => {
+  const f = setup(t, () => ({ executeNode: async () => assert.fail('human approval must remain explicit'), stopNode: async () => {} }));
+  const { bridge, journal } = await savedConversation(f, record => {
+    const gate = record.nodes.find(node => node.type === 'human_review');
+    for (const node of record.nodes.slice(0, record.nodes.indexOf(gate))) completed(node);
+    gate.status = 'waiting'; record.status = 'waiting';
+  });
+  const opts = { workflowContinuation: true, submissionId: 'workflow-continue-111' };
+  const send = (text, files, options, guard = () => true) => bridge.submitContinuation(f.handle, text, files, options, guard);
+  for (const [line, files, options, trusted] of [
+    ['继续这个普通话题', [], opts, true],
+    ['Continue', [{name:'kept.txt'}], opts, true],
+    ['Continue', [], {...opts, plugins:[{pluginId:f.plugin.pluginId}]}, true],
+    ['Continue', [], {...opts, taskId:'bound-req'}, true],
+    ['Continue', [], {...opts, source:'automation'}, true],
+    ['Continue', [], opts, false],
+  ]) await assert.rejects(send(line, files, options, () => trusted), /单独发送/);
+  assert.equal(await send('继续这个普通话题', [], {}), null);
+  assert.match(bridge.guard(f.handle), /单独发送/);
+  f.setIdentity(identity('bob'));
+  await assert.rejects(send('continue', [], opts), /另一个账号/);
+  f.setIdentity(identity());
+  const echoed = [];
+  f.handle.appendTaskMessage = (...args) => echoed.push(args);
+  const first = await send('계속.', [], opts);
+  const duplicate = await send('계속.', [], opts);
+  assert.equal(first.workflowContinuation.action, 'waiting-approval');
+  assert.deepEqual(duplicate.workflowContinuation, first.workflowContinuation);
+  assert.equal(echoed.length, 1);
+  assert.deepEqual(echoed[0].slice(0, 2), ['user', '계속.']);
+  assert.ok(echoed[0][4].endsWith(':continue:' + opts.submissionId));
+  assert.equal(f.submissions.length, 2);
+  assert.equal(journal.read().status, 'waiting');
+});
+
+test('a known blocked review cannot be continued or replayed as a normal model turn', async t => {
+  const f = setup(t, () => { assert.fail('the current negative decision does not start an executor'); });
+  const journal = core.store(path.join(f.root, 'plugin-debug-runs'), f.handle.sessionId);
+  const record = core.createRecord(f.plugin, f.handle.sessionId, 'Test a negative decision');
+  record.owner = require('../main/platform-connections/runtime.cjs').connectionScope(identity());
+  record.mode = 'conversation'; record.status = 'failed';
+  record.nodes[0].status = 'failed'; record.nodes[0].failureCode = 'WORKFLOW_DECISION_BLOCKED';
+  record.nodes[0].reason = '审查未通过。修正建议：先补足 P0 检查';
+  journal.write(record);
+  await assert.rejects(f.guard.submitContinuation(f.handle, 'Continue!', [], {}, () => true), /先补足 P0 检查/);
+  assert.equal(journal.read().status, 'failed');
+  assert.equal(f.submissions.length, 0);
+  record.status = 'completed'; journal.write(record);
+  assert.equal(await f.guard.submitContinuation(f.handle, 'Continue!', [], {}, () => true), null);
+  await assert.rejects(f.guard.submitContinuation(f.handle, 'Continue!', [], {workflowContinuation:true}, () => true), /没有可继续/);
+});
+
+test('Continue retries only an unfinished step after confirming its previous execution stopped', async t => {
+  let canStop = false;
+  const stops = [], executions = [];
+  const f = setup(t, () => ({
+    async stopNode(node) {
+      stops.push(node.ref);
+      if (!canStop) throw Error('original child stop unconfirmed');
+    },
+    async executeNode(node) {
+      executions.push([node.key, node.attempt]);
+      return node.outputs.map(output => ({ key: output.key, kind: output.kind, text: 'new evidence' }));
+    },
+  }));
+  let { bridge, journal, id } = await savedConversation(f, record => {
+    completed(record.nodes[0]);
+    Object.assign(record.nodes[1], {status:'failed', attempt:1, ref:'workflow-pi:interrupted', dispatched:true,
+      dispatchId:'interrupted', directDispatchId:'interrupted', directFinished:false});
+    record.status = 'failed';
+  });
+  const send = () => bridge.submitContinuation(f.handle, '继续执行', [], {}, () => true);
+  await assert.rejects(send(), /stop unconfirmed/);
+  assert.deepEqual(await f.submissions[1].options.controlled.execute(), {ok:true,cancelled:true});
+  assert.equal(journal.read().status, 'failed');
+  assert.deepEqual(executions, []);
+  canStop = true;
+  bridge = f.install();
+  assert.equal((await send()).workflowContinuation.action, 'retrying');
+  const execution = f.submissions[2].options.controlled.execute();
+  await poll(() => journal.read().status === 'waiting');
+  const current = journal.read(), gate = current.nodes.find(node => node.type === 'human_review');
+  assert.deepEqual(stops, ['workflow-pi:interrupted','workflow-pi:interrupted']);
+  assert.deepEqual(executions, [[current.nodes[1].key,2]]);
+  assert.equal((await f.call({command:'approve', runId:id, nodeKey:gate.key, revision:current.revision})).ok,true);
+  assert.equal((await execution).ok,true);
+});
+
+test('Continue on a cold preflight block rechecks readiness before the next node', async t => {
+  let ready = false, checks = 0;
+  const f = setup(t, () => ({
+    async preflight() { checks++; return {ok:ready, issues:ready ? [] : [{message:'Model unavailable'}]}; },
+    async executeNode(node) { return node.outputs.map(output => ({key:output.key,kind:output.kind,text:'validated'})); },
+    async stopNode() {},
+  }));
+  const { bridge, journal, id } = await savedConversation(f, record => {
+    record.status = 'blocked'; record.resumeStatus = 'running';
+  });
+  const send = () => bridge.submitContinuation(f.handle, '接着做', [], {}, () => true);
+  assert.equal((await send()).workflowContinuation.action, 'rechecking');
+  const execution = f.submissions[1].options.controlled.execute();
+  await poll(() => journal.read().status === 'blocked');
+  assert.equal(checks,1); assert.equal(journal.read().nodes[0].attempt,0);
+  ready = true;
+  assert.equal((await send()).workflowContinuation.action, 'rechecking');
+  await poll(() => journal.read().status === 'waiting');
+  const current = journal.read(), gate = current.nodes.find(node => node.type === 'human_review');
+  assert.equal(checks,2);
+  assert.equal(f.submissions.length,2);
+  assert.equal((await f.call({command:'approve', runId:id, nodeKey:gate.key, revision:current.revision})).ok,true);
+  assert.equal((await execution).ok,true);
+});
+
+test('resuming a previously queued workflow shows the original request before Continue', async t => {
+  const f = setup(t, () => ({
+    executeNode: async node => node.outputs.map(output => ({key:output.key,kind:output.kind,text:'verified'})),
+    stopNode: async () => {},
+  }));
+  const { bridge, journal, id } = await savedConversation(f, record => {
+    record.announced = false;
+  });
+  const userMessages = [];
+  f.handle.appendTaskMessage = (role, text) => { if (role === 'user') userMessages.push(text); };
+  const continued = await bridge.submitContinuation(f.handle, '继续', [], {submissionId:'workflow-queued-restore'}, () => true);
+  assert.equal(continued.workflowContinuation.action, 'resumed');
+  assert.deepEqual(userMessages, []);
+  const execution = f.submissions[1].options.controlled.execute();
+  await poll(() => journal.read().status === 'waiting');
+  assert.deepEqual(userMessages, ['保留原始协作任务', '继续']);
+  const current = journal.read(), gate = current.nodes.find(node => node.type === 'human_review');
+  assert.equal((await f.call({command:'approve', runId:id, nodeKey:gate.key, revision:current.revision})).ok,true);
+  assert.equal((await execution).ok,true);
+});
+
 test('conversation workflow receives the exact long original request before node preprocessing', async t => {
   const f = setup(t), raw = '  /需求 #1\r\n' + '原文'.repeat(900) + '\n  ';
   const result = await f.guard.submitConversation(f.handle, raw, [], { submissionId: 'original-source-request-0001' },
@@ -47,6 +254,17 @@ test('IPC is scoped to the owning conversation window, even for read requests', 
   const result = await f.call({ command: 'get' }, 8);
   assert.equal(result.ok, false); assert.match(result.reason, /当前打开的对话/);
   assert.equal(f.guard.guard(f.handle), '');
+});
+
+test('the plugin debug IPC cannot dispatch the first turn of a pending history recovery', async t => {
+  const f = setup(t);
+  f.handle.verifyRecoverySend = async () => {};
+  assert.equal((await f.call({ command: 'get' })).ok, true);
+  for (const command of ['start', 'resume']) {
+    const result = await f.call({ ...request(f.plugin), command });
+    assert.equal(result.ok, false); assert.match(result.reason, /桌面普通会话/);
+  }
+  assert.equal(f.submissions.length, 0);
 });
 test('debug creation is idempotent and creates no backend task or second conversation', async t => {
   const f = setup(t);

@@ -6,7 +6,20 @@
 .role-card-danger-group { margin-left: auto; }
 .role-card .int-top > div { min-width: 0; }
 .role-card .int-name,
-.role-card .role-card-perms > .chip { overflow-wrap: anywhere; }
+.role-card .role-card-perms > .chip { overflow-wrap: anywhere; white-space: normal; }
+.role-card-perms > button.chip {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--accent);
+  font-family: inherit;
+  cursor: pointer;
+}
+.role-card-perms > button.chip:is(:hover, [aria-expanded="true"]) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.role-card-perms > button.chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .role-permission-list { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); }
 .role-permission-choice { display: flex; align-items: flex-start; gap: 6px; cursor: pointer; }

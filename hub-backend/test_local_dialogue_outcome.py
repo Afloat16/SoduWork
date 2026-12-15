@@ -65,6 +65,14 @@ class DialogueOutcomeTests(unittest.TestCase):
         self.assertEqual(self.run["queue"], ["next real user prompt"])
         self.assertTrue(any(x.get("kind") == "thinking" for x in self.run["lines"]))
 
+    def test_confirmed_question_is_not_a_final_answer_after_recovery_exhausts(self):
+        self.run.update(cli="kimi", seq=2, lines=[
+            {"seq": 1, "kind": "do", "tool": "AskUserQuestion", "callId": "q"},
+            {"seq": 2, "kind": "out", "callId": "q", "text": "Choose for me"}])
+        self.finish([{"type": "step_finish", "part": {"reason": "reasoning_only"}}]).assert_not_called()
+        self.assertEqual(self.run["state"], "failed")
+        self.assertEqual(self.run["failureKind"], "execution_incomplete")
+
     def test_output_tokens_without_delivered_content_are_not_success(self):
         resumed = self.finish([{"type": "turn.completed", "usage": {
             "input_tokens": 20, "output_tokens": 12}}])

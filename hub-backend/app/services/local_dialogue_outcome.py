@@ -31,6 +31,8 @@ def current_rows(run: dict) -> list[dict]:
 def failure(run: dict, terminal: dict) -> dict:
     if not interactive(run) or not isinstance(run.get("turnStartSeq"), int):
         return {}
+    if terminal.get("dialogueAnswerMissing"):
+        return {"kind": "execution_incomplete", "reason": THINKING_ONLY}
     if str(terminal.get("result") or "").strip():
         return {}
     thinking = False

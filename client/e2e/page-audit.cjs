@@ -20,6 +20,7 @@ if (typeof electron === 'string') {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-page-audit-'));
   const settingsLayout = process.argv.includes('--settings-layout');
   const settingsAlignment = process.argv.includes('--settings-alignment');
+  const workspaceSettings = process.argv.includes('--settings-workspace');
   const settingsWindow = settingsLayout || settingsAlignment || process.argv.includes('--settings-window');
   app.setPath('userData', profile);
   const report = {ok: false, scope: 'Production renderer, synthetic API/bridge, blocked networking',
@@ -92,15 +93,30 @@ if (typeof electron === 'string') {
     win.webContents.on('console-message', event => {if (event.level === 'error') report.errors.push(event.message);});
     try {
       await win.loadFile(path.join(client, 'desk.html'), {query: {panel: settingsWindow ? 'preferences' : 'workspace'}});
-      if (settingsAlignment) {
-        await until('window.WorkspaceHost?.view === "account"');
-        await js(`setFixtureAuth("active");
+      if (settingsAlignment || workspaceSettings) {
+        if (workspaceSettings) {
+          await until('fixtureReady && document.querySelector(".workspace-shell")');
+          await js(`const demoUser = {id:'fixture-user', username:'demo', displayName:'示例用户', email: 'demo@example.test', emailVerified:true};
+            SoduWorkAPI.hubBase = () => 'fixture';
+            SoduWorkAPI.clientAuthSnapshot = () => ({state:'active', user:demoUser});
+            fixtureOverrides.clientAuthMe = () => ({user:demoUser});
+            fixtureOverrides.clientAccountRequest = operation => operation === 'devices' ? {ok:true,items:[
+              {id:'local', name:'工作电脑', current:true, platform:'Windows', lastSeenAt:'2026-11-30T04:00:00Z'},
+              {id:'other', name:'笔记本', platform:'macOS', lastSeenAt:'2026-11-29T03:30:00Z'}
+            ]} : {ok:true, documents:[]};
+            fixtureData.myModels.providers = [{id:'demo', name:'示例模型服务', modelNames:[]}]; void 0`);
+          await click('#wsRailMine');
+        } else {
+          await until('window.WorkspaceHost?.view === "account"');
+          await js('setFixtureAuth("active")');
+        }
+        await js(`
           const usage = {summary:{tokens:0}, trend:[{key:"2026-11-01",tokens:0},{key:"2026-11-30",tokens:0}]};
           fixtureData.myUsage = {hub:usage, local:usage, quota:{enabled:true,totalLimited:false,used:0}};`);
-        await until('document.querySelector("#account-tab-security[aria-selected=true]")');
+        await until('document.querySelector("#personalAccountContent [data-email-change]")');
         const frames = {
           account: '.personal-account-summary, .personal-account-content',
-          usage: '.usage-overview, .usage-columns, .usage-recent',
+          usage: '.usage-grid, .usage-records, .usage-quality',
           agents: '#agBody > *', models: '.cfg-master-detail', cloud: '.ce-content',
           codeacct: '.cfg-master-detail', archive: '.archive-history-filters',
           shortcuts: '.shortcut-group', skin: '.skin-grid', settings: '.set-group'
@@ -114,34 +130,35 @@ if (typeof electron === 'string') {
           await js('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
         }
         for (const [view, selector] of Object.entries(frames)) {
-          await click(`#wsSettingsDialog [data-view="${view}"]`);
+          await click(`${workspaceSettings ? '#wsNav' : '#wsSettingsDialog'} [data-view="${view}"]`);
           await until('WorkspaceHost.view === ' + JSON.stringify(view));
-          for (const width of [960, 1440, 560, 1920]) {
+          for (const width of workspaceSettings ? [960, 1440, 1920, 2450] : [960, 1440, 560, 1920]) {
             await resize(width, 700);
             const row = await js(`(() => {
-              const panel = document.querySelector('#wsSettingsContent > .show');
+              const panel = document.querySelector('${workspaceSettings ? '.workspace-hosted.show, #personalAccountPanel.show' : '#wsSettingsContent > .show'}');
               const bounds = panel.getBoundingClientRect();
               const boxes = [...panel.querySelectorAll(${JSON.stringify(selector)})]
                 .filter(e => e.checkVisibility()).map(e => e.getBoundingClientRect());
               const title = panel.querySelector('.shortcuts-search') || panel.querySelector('h1, .sch-h-title, .sm-title, .set-page-main-title');
               const actions = [...panel.querySelectorAll('.ag-tabs, .sch-h-acts, [data-shortcut-reset-all]')]
                 .filter(e => e.offsetWidth > 0);
-              return {left: boxes.map(b => b.left - bounds.left), right: boxes.map(b => bounds.right - b.right),
+              return {panelWidth: bounds.width, left: boxes.map(b => b.left - bounds.left), right: boxes.map(b => bounds.right - b.right),
                 title: title?.getBoundingClientRect().left - bounds.left,
                 actions: actions.length ? bounds.right - Math.max(...actions.map(e => e.getBoundingClientRect().right)) : null};
             })()`);
             report.pages.push({view, width, ...row});
-            if ((view === 'account' || view === 'usage') && width === 1440) {
+            if (workspaceSettings ? width === 1920 : (view === 'account' || view === 'usage') && width === 1440) {
               await delay(100);
               await shot(`alignment-${view}-${width}`);
             }
-            if (view === 'account') byWidth.set(width, row.left[0]);
+            if (view === 'usage') byWidth.set(width, row.left[0]);
+          }
+          if (workspaceSettings) {
+            if (view === 'account') await checkAccountOverview();
+            continue;
           }
           if (view === 'account') {
-            for (const tab of ['devices', 'privacy', 'security']) {
-              await click(`#personalAccountPanel [data-tab="${tab}"]`);
-              await until(`document.querySelector('#account-tab-${tab}[aria-selected=true]')`);
-            }
+            await checkAccountOverview();
           } else if (view === 'usage') {
             await click('[data-days="7"]');
             await until(`document.querySelector('.usage-range [data-days="7"][aria-pressed=true]')`);
@@ -152,9 +169,14 @@ if (typeof electron === 'string') {
           }
         }
         for (const row of report.pages) {
-          const gutter = byWidth.get(row.width);
+          const pageGutter = byWidth.get(row.width);
+          const gutter = row.view === 'account' ? Math.max(pageGutter, (row.panelWidth - 920) / 2) : pageGutter;
           const near = (value, expected) => assert.ok(Math.abs(value - expected) <= 1,
             `${row.view} at ${row.width}: expected ${expected}, got ${value}`);
+          if (workspaceSettings) {
+            if (row.width >= 1920) near(row.panelWidth - 2 * gutter, row.view === 'account' ? 920 : 1420);
+            else assert.ok(pageGutter <= 35, row.view + ' should use available space');
+          }
           // Settings groups share a multi-column grid. Compare its two outside edges.
           for (const edges of [row.left, row.right]) {
             if (row.view === 'settings') near(Math.min(...edges), gutter);
@@ -164,7 +186,8 @@ if (typeof electron === 'string') {
           near(row.title, gutter + headerInset);
           if (row.actions !== null) near(row.actions, gutter + headerInset);
         }
-        await require('./page-audit-settings-groups.cjs')({ win, js, click, type, until, shot, report, resize });
+        if (workspaceSettings) report.checks.push('Settings headings and actions follow page edges, with a centered 920px account column');
+        else await require('./page-audit-settings-groups.cjs')({ win, js, click, type, until, shot, report, resize });
         report.ok = true;
       } else if (settingsLayout) {
         await until('window.WorkspaceHost?.view === "account"');
@@ -233,10 +256,10 @@ if (typeof electron === 'string') {
         assert.equal(await js(accountText), await js('SoduWorkI18n.translateText("请先登录后管理个人信息。")'));
         assert.ok(await js('getComputedStyle(personalAccountContent).paddingTop === getComputedStyle(personalAccountContent).paddingBottom'));
         await js('setFixtureAuth("active")');
-        await until('document.querySelector("#account-tab-security[aria-selected=true]")');
+        await until('document.querySelector("#personalAccountContent [data-email-change]")');
         await until('fixtureCalls.some(call => call.key === "syncConfig")');
         assert.equal(await js('!!document.querySelector("#deskToast.show")'), false);
-        report.checks.push('delayed login restores account tabs; a background sync failure stays silent');
+        report.checks.push('delayed login restores the account overview; a background sync failure stays silent');
         const keys = await js('[...document.querySelectorAll("#wsSettingsDialog [data-view]")].map(item=>item.dataset.view)');
         assert.equal(keys.length, 10);
         for (const width of [960,800,620]) {
@@ -262,12 +285,14 @@ if (typeof electron === 'string') {
               assert.ok(Math.abs(inset - 8) < 1, key + ' heading inset at ' + width + ': ' + inset);
             }
             if (key === 'account') {
-              await click('[data-tab="devices"]'); await click('[data-tab="privacy"]'); await click('[data-tab="security"]');
+              await checkAccountOverview();
               await click('[data-email-change]'); await click('.ac-email-change [data-ac-close]');
               await shot('settings-account-' + width);
             } else if (width === 960) await shot('settings-' + key);
             report.pages.push({view:key,width,loaded:true});
           }
+          await click('#wsSettingsDialog [data-view="settings"]');
+          await until('WorkspaceHost.view === "settings" && document.querySelector("#wsSettingsContent > #settingsPanel.show")');
           await click('#skinOpenBtn');
           await until('WorkspaceHost.view === "skin" && document.querySelector("#wsSettingsContent > #skinManager.show")');
           await click('#wsSettingsDialog [data-view="agents"]');
@@ -289,9 +314,34 @@ if (typeof electron === 'string') {
         await until('fixtureReady && document.querySelector(".workspace-shell")');
         await auditWorkspace();
       }
-    } catch (error) {report.failure = String(error.stack || error); await shot('failure');}
+    } catch (error) {
+      report.failure = String(error.stack || error);
+      // A failed capture during a window resize must not hide the original assertion.
+      try { await shot('failure'); } catch (captureError) { report.errors.push(String(captureError)); }
+    }
 
+    async function checkAccountOverview() {
+      await until('document.querySelector("#personalAccountContent [data-delete]") && document.querySelector("#personalAccountContent .ac-device-list")');
+      assert.ok(await js(`(() => {
+        const page = document.getElementById('personalAccountContent');
+        const sections = [...page.querySelectorAll('[data-account-section]')];
+        const bounds = sections.map(el => el.getBoundingClientRect());
+        if (sections.map(el => el.dataset.accountSection).join() !== 'security,current,devices,privacy' ||
+            bounds.some((r, i) => i && (r.top < bounds[i - 1].bottom || Math.abs(r.left - bounds[0].left) > 1))) return false;
+        return !page.querySelector('[role="tablist"]') && ['[data-email-change]', '[data-delete]', '.ac-device-list', '#boxNameInput', '[data-logout]']
+          .every(selector => page.querySelector(selector)?.checkVisibility()) &&
+          page.scrollWidth <= page.clientWidth + 1;
+      })()`), 'Account actions should share one responsive page');
+    }
     async function auditWorkspace() {
+      if (process.argv.includes('--usage-only')) {
+        await navigate('usage');
+        await require('./page-audit-usage.cjs')({js, click, until, win, delay, shot});
+        report.uiErrors = await js('fixtureErrors');
+        assert.deepEqual(report.uiErrors, []);
+        report.ok = true;
+        return;
+      }
       const views = {create:'composePanel',history:'historyBoard',skills:'capPanel',schedules:'schPanel',
         library:'libraryPanel',notices:'noticePanel',aidesk:'aiDeskPanel',briefs:'briefPanel',team:'teamPanel',
         memory:'sessionMemoryPanel',usage:'usagePanel',agents:'agPanel',models:'mdPanel',cloud:'cloudEnvironmentPanel',

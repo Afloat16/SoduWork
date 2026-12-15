@@ -63,7 +63,7 @@ class ObjectList:
         self.directory = manifest_directory()
         self.handle = None
 
-    def store(self, write, key, *args):
+    def record(self, entries):
         creating = self.handle is None
         if creating:
             self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -71,22 +71,31 @@ class ObjectList:
             _lock(self.handle)
             # Leave byte zero for the Windows mandatory lock.
             self.handle.write(b"\n")
-        backend = storage.backend_name()
-        self.handle.write((json.dumps([key, backend]) + "\n").encode())
+        for entry in entries:
+            self.handle.write((json.dumps(entry) + "\n").encode())
         self.handle.flush()
         os.fsync(self.handle.fileno())
         if creating:
             storage._sync_directory(self.directory)
             storage._sync_directory(self.directory.parent)
+
+    def store(self, write, key, *args):
+        self.record([[key, storage.backend_name()]])
         return write(key, *args)
 
-    async def _fence(self, session, handle):
+    async def _fence(self, session, handle, *, abandoned=False):
         if handle is not None and session.get_bind().dialect.name == "postgresql":
             # A disconnected writer's COMMIT might still be in flight. Wait for
             # its transaction before deciding which objects lack a durable row.
             name = Path(handle.name).name
             key = int.from_bytes(hashlib.sha256(name.encode()).digest()[:8], "big", signed=True)
             await session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
+
+        if abandoned and session.get_bind().dialect.name == "sqlite":
+            # Wait for any in-flight SQLite writer before deciding that its
+            # attachment row is missing.
+            await session.execute(update(Attachment).where(False).values(size=Attachment.size)
+                                  .execution_options(synchronize_session=False))
 
     async def before_insert(self, session):
         await self._fence(session, self.handle)
@@ -104,12 +113,7 @@ class ObjectList:
                 raise ValueError("Invalid artifact manifest record")
             objects.add(tuple(record))
         if objects:
-            await self._fence(session, handle)
-            if abandoned and session.get_bind().dialect.name == "sqlite":
-                # Wait for any in-flight SQLite writer before deciding that its
-                # attachment row is missing.
-                await session.execute(update(Attachment).where(False).values(size=Attachment.size)
-                                      .execution_options(synchronize_session=False))
+            await self._fence(session, handle, abandoned=abandoned)
             keys = {key for key, _ in objects}
             referenced = set(await session.execute(select(Attachment.storage_key, Attachment.backend).where(
                 Attachment.storage_key.in_(keys))))

@@ -25,7 +25,7 @@ if (typeof electron === 'string') {
   const report = { ok: false, cases: [], errors: [], boundary: 'Real Electron and production artifact IPC; isolated shared project and synthetic session snapshots, no business data or model.' };
   const handles = new Map(['first', 'second'].map(id => [id, { cwd, sessionId: id,
     outputSnapshot: () => outputs.scan(cwd, 0, 1), snapshot: () => ({ tools: [] }) }]));
-  let win;
+  let win, deviceHistory;
   const js = code => win.webContents.executeJavaScript(code, true);
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   async function click(selector) {
@@ -39,13 +39,18 @@ if (typeof electron === 'string') {
     throw Error('Timed out: ' + label);
   };
   app.whenReady().then(async () => {
-    require('../main/pi-session/artifact-ipc').install({ app, ipcMain, BrowserWindow,
-      session: { get: ref => handles.get(ref) }, workDir: () => cwd });
-    require('../main/work-preview').install({ ipcMain, BrowserWindow, WebContentsView: electron.WebContentsView,
+    const bridge = require('../main/agent-runtime/pi-session-bridge');
+    const nativeGet = bridge.get;
+    bridge.get = ref => handles.get(ref) || nativeGet(ref);
+    const identity = require('../tests/helpers/platform-session-fixture.cjs').identity();
+    const handoff = require('../main/conversation/cloud-handoff').create({ app, identityOf: () => identity });
+    require('../main/pi-session/artifact-ipc').install({ app, ipcMain, BrowserWindow, session: bridge,
+      resolveSession: handle => handoff.artifactSession(handle), workDir: () => cwd });
+    require('../main/work-preview').install({ app, ipcMain, BrowserWindow, WebContentsView: electron.WebContentsView,
       shell: { openExternal: async () => { throw Error('External navigation is outside this fixture'); } } });
     const client = path.resolve(__dirname, '..');
     const url = file => pathToFileURL(path.join(client, file)).href;
-    const scripts = ['chat-dom-patch', 'panels-chat-tools', 'chat-output-links', 'chat-workspace-info',
+    const scripts = ['chat-dom-patch', 'panels-chat-tools', 'chat-output-links', 'chat-deliveries', 'chat-workspace-info',
       'chat-workspace-split', 'chat-workspace-controls', 'panels-chat-workspace', 'panels-chat-chrome'];
     const html = path.join(owned, 'fixture.html');
     fs.writeFileSync(html, '<!doctype html><meta charset="utf-8"><title>本次工作 · 隔离验证</title>' +
@@ -150,9 +155,138 @@ if (typeof electron === 'string') {
     await click('[data-chat-pane]');
     assert.equal(await js('document.querySelectorAll(".ncw-files [data-wb-file]").length'), 2);
     report.cases.push('The original summary count navigates to the latest modification. The existing pane toggle opens the file index without a tab, including its empty state.');
+    const journal = require('../main/conversation/file-change-journal');
+    const workspaces = require('../main/conversation/delivery-workspace.cjs');
+    const workspace = fs.realpathSync.native(cwd), deliveryWorkspace = workspaces.allocate(workspace);
+    const draft = workspaces.ensure(workspace, deliveryWorkspace), before = await journal.snapshot(draft);
+    const row = { cwd: workspace, id: 'website', adapterId: 'pi', count: 2, at: 1 };
+    const session = { historyEntry: async () => ({ ok: false, notFound: true }), archivedConversation: async () => null };
+    deviceHistory = require('../main/conversation/shared-history.cjs').create({ app, session, identityOf: () => identity });
+    const messages = [{ role: 'user', submissionId: 'web-turn', text: 'Create a website' },
+      { role: 'assistant', done: true, text: 'Created index.html' }];
+    const handle = bridge.attachView({ ref: row.id, sessionId: row.id, cwd: workspace, deliveryWorkspace,
+      historyRow: () => row, snapshot: () => ({ messages, tools: [] }),
+      outputSnapshot: () => outputs.scan(draft, 0, 1), close: async () => true });
+    deviceHistory.observe(handle, identity);
+    fs.writeFileSync(path.join(draft, 'index.html'), '<title>Turn result</title><link rel="stylesheet" href="site.css"><h1>Frozen website</h1>');
+    fs.writeFileSync(path.join(draft, 'site.css'), 'h1{color:rgb(111,22,33)}');
+    const change = journal.compare(before, await journal.snapshot(draft), { turnId: 'web-turn' });
+    await handle.captureArtifactTurn(change);
+    fs.writeFileSync(path.join(draft, 'index.html'), '<h1>Later working copy</h1>');
+    await js(`(async () => {
+      ChatWorkbench.reset(); ChatChrome.reset(); fixtureContext.ref = 'website';
+      ChatChrome.bind(fixtureRoot, contextValue); ChatWorkbench.bind(fixtureRoot, contextValue);
+      window.webFiles = (await soduWorkAPI.conversationSession.outputs('website')).artifacts;
+      window.webTurn = { messages: [{ role: 'user', submissionId: 'web-turn' }, { role: 'assistant', done: true }] };
+      ChatWorkbench.render(fixtureRoot, { ...webTurn, status: 'streaming' }, webFiles);
+    })()`);
+    assert.equal(await js('webFiles.filter(file => file.versionId && file.turnId === "web-turn").length'), 1);
+    assert.equal(await js('ChatWorkbench.state().open'), false);
+    await js('ChatWorkbench.render(fixtureRoot, { ...webTurn, status: "idle" }, webFiles);');
+    const rightWebsite = async () => {
+      for (const view of win.contentView.children) {
+        if (view.getVisible() && !view.webContents.isDestroyed() && await view.webContents.executeJavaScript(
+          'document.querySelector("h1")?.textContent === "Frozen website" && getComputedStyle(document.querySelector("h1")).color === "rgb(111, 22, 33)"')) return true;
+      }
+      return false;
+    };
+    await until(rightWebsite, 'frozen HTML in the real right-hand WebContentsView');
+    assert.equal(await js('ChatWorkbench.state().open'), true);
+    await click('[data-wb-close]');
+    await js('ChatWorkbench.render(fixtureRoot, webTurn, webFiles);');
+    assert.equal(await js('ChatWorkbench.state().open'), false, 'a refresh respects the hidden pane');
+    await handle.close();
+    fs.rmSync(draft, { recursive: true });
+    const historyView = bridge.attachView(await deviceHistory.open(row.id, { historyPreview: true }), { historyPreview: true });
+    await js(`(async () => {
+      ChatWorkbench.reset(); fixtureContext.ref = ${JSON.stringify(historyView.ref)}; ChatWorkbench.bind(fixtureRoot, contextValue);
+      window.webFiles = (await soduWorkAPI.conversationSession.outputs(fixtureContext.ref)).artifacts;
+      ChatWorkbench.render(fixtureRoot, { ...webTurn, localReplica: true, execution: { readOnly: true } }, webFiles);
+    })()`);
+    assert.equal(await js('ChatWorkbench.state().open'), false, 'returning to passive history must not reactivate a result');
+    assert.equal(await js('ChatWorkbench.openOutput(webFiles.find(f => f.versionId).artifactId)'), true);
+    await until(rightWebsite, 'explicit reopen of frozen HTML from history');
+    await historyView.close();
+    report.cases.push('A settled live turn opens the frozen HTML with its CSS. After the draft is deleted, the artifact IPC lists the version through the native history source and the right pane opens the same version through its registered facade. Manual close survives refresh.');
+
+    const textName = '春天的短文.txt', originalText = '春水刚刚漫过青石，岸边的柳树冒出了新芽。';
+    const textWorkspace = workspaces.allocate(workspace), textDir = workspaces.ensure(workspace, textWorkspace);
+    const textBefore = await journal.snapshot(textDir);
+    const textRow = { ...row, id: 'spring-essay' };
+    const textPath = path.relative(workspace, path.join(textDir, textName)).split(path.sep).join('/');
+    const textSnapshot = { status: 'idle', tools: [], messages: [
+      { role: 'user', submissionId: 'spring-turn', text: '请写一篇春天的短文。' },
+      { role: 'assistant', done: true, blocks: [{ index: 0, kind: 'text', text: '短文已完成，已保存为 txt 文件：' + textPath + '。' }] },
+    ] };
+    const textHandle = bridge.attachView({ ref: textRow.id, sessionId: textRow.id, cwd: workspace, deliveryWorkspace: textWorkspace,
+      historyRow: () => textRow, snapshot: () => textSnapshot, outputSnapshot: () => outputs.scan(textDir, 0, 1), close: async () => true });
+    deviceHistory.observe(textHandle, identity);
+    fs.writeFileSync(path.join(textDir, textName), originalText);
+
+    // Mount the production message renderer, composer click delegate and workbench together.
+    const transcriptFixture = path.join(client, 'e2e/fixtures/tool-details-lazy.html');
+    async function openTranscript(ref, snap, loadIndex = true) {
+      await win.loadFile(transcriptFixture);
+      await js(`(async () => {
+        ctx._ref = ${JSON.stringify(ref)};
+        ctx._outs = ${loadIndex} ? (await soduWorkAPI.conversationSession.outputs(ctx._ref)).artifacts : [];
+        showSnapshot(${JSON.stringify(snap)});
+      })()`);
+    }
+    const textLink = '#nchatList .nmsg.ai .ntext .noutput-inline';
+    async function clickEssay() {
+      const version = await js('ctx._outs.find(file => file.versionId && file.turnId === "spring-turn")');
+      assert.equal(version?.deliveryRelativePath, textPath, 'production IPC returns the verified draft reference for the frozen original');
+      const message = await js('document.querySelector("#nchatList").textContent');
+      assert.ok(message.includes(textName));
+      assert.doesNotMatch(message, /\.soduwork-drafts|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+      assert.deepEqual(await js(`[...document.querySelectorAll(${JSON.stringify(textLink)})].map(button => [button.textContent, button.dataset.openApp])`),
+        [[textName, version.artifactId]], 'the visible filename in assistant prose targets the turn original');
+      if (await js('ChatWorkbench.state().open')) await click('[data-wb-close]');
+      await js(`document.querySelector(${JSON.stringify(textLink)}).scrollIntoView({ block: 'center' })`);
+      await until(() => js(`(() => {
+        const link = document.querySelector(${JSON.stringify(textLink)}), r = link.getBoundingClientRect();
+        return link.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+      })()`), 'the scrolled transcript filename to become clickable');
+      await click(textLink);
+      await until(() => js(`ChatWorkbench.state().open && document.querySelector('.ncw-body')?.innerText.includes(${JSON.stringify(originalText)})`),
+        'reading the original essay in the right pane after clicking its filename');
+      return version.artifactId;
+    }
+    const live = { ...textSnapshot, status: 'streaming', execution: { running: true }, messages: [
+      textSnapshot.messages[0], { ...textSnapshot.messages[1], done: false },
+    ] };
+    await openTranscript(textHandle.ref, live, false);
+    assert.equal(await js('document.querySelector(' + JSON.stringify(textLink) + ')'), null);
+    await js(`(async () => {
+      ctx._outs = (await soduWorkAPI.conversationSession.outputs(ctx._ref)).artifacts;
+      showSnapshot(ctx._snap);
+      ctx._snap.messages[1].blocks[0].text += ' Work continues.';
+      showSnapshot(ctx._snap);
+    })()`);
+    await until(() => js('Boolean(document.querySelector(' + JSON.stringify(textLink) + '))'), 'an indexed intermediate file link');
+    if (await js('ChatWorkbench.state().open')) await click('[data-wb-close]');
+    await click(textLink);
+    await until(() => js(`ctx._snap.execution.running && ChatWorkbench.state().open &&
+      document.querySelector('.ncw-body')?.innerText.includes(${JSON.stringify(originalText)})`), 'opening the live file before the turn is archived');
+    report.cases.push('Clicking a private draft reference opens the indexed working copy while its turn is still running');
+    await textHandle.captureArtifactTurn(journal.compare(textBefore, await journal.snapshot(textDir), { turnId: 'spring-turn' }));
+    await openTranscript(textHandle.ref, textHandle.snapshot());
+    const originalId = await clickEssay();
+    await textHandle.close();
+    fs.rmSync(textDir, { recursive: true });
+    fs.writeFileSync(path.join(workspaces.ensure(workspace, workspaces.allocate(workspace)), textName), '另一个会话写入的同名文件。');
+    await openTranscript('second', snapshot('second'));
+    assert.equal(await js('document.querySelector("#nchatList").textContent.includes("春天的短文.txt")'), false);
+    const textHistory = bridge.attachView(await deviceHistory.open(textRow.id, { historyPreview: true }), { historyPreview: true });
+    await openTranscript(textHistory.ref, textHistory.snapshot());
+    assert.equal(await clickEssay(), originalId, 'reopened replies still target the original version');
+    await textHistory.close();
+    report.cases.push('A native mouse click on 春天的短文.txt in the actual assistant reply opens its text on the right. The same visible filename reopens the frozen original from device history after switching sessions and replacing the draft workspace.');
     assert.deepEqual(report.errors, []);
     report.ok = true;
-  }).catch(error => { report.error = String(error.stack || error); }).finally(() => {
+  }).catch(error => { report.error = String(error.stack || error); }).finally(async () => {
+    await deviceHistory?.close();
     fs.writeFileSync(path.join(out, 'report.json'), JSON.stringify(report, null, 2));
     console.log(JSON.stringify(report)); win?.destroy(); app.exit(report.ok ? 0 : 1);
   });

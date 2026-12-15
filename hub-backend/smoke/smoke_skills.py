@@ -9,6 +9,8 @@ import shutil
 import stat
 import sys
 import tempfile
+from pathlib import Path
+from unittest.mock import patch
 
 tmp = tempfile.mkdtemp(prefix="soduwork_skills_")
 os.environ["SODUWORK_DATA_ROOT"] = os.path.join(tmp, "data")
@@ -172,52 +174,83 @@ r6 = asyncio.run(_resolve_with({"allowed": ["alpha-skill"], "roots": [tmp]},
 chk("磁盘上没有的技能跳过", r6 == ["alpha-skill"], r6)
 
 
-# Exercise the real dispatch function's skill handoff.
-# Intercept process startup only to inspect the command arguments.
-# Actual runtime interpretation of SKILL.md is covered by separate live execution verification.
-from app.services import ai_local as AL  # noqa: E402
+# Resolve test roots through the same policy boundary as a Hub task. Raw
+# directory paths from callers are deliberately not trusted by the Runner.
+from app.db import SessionLocal  # noqa: E402
+from app.services import ai_local as AL, local_stream, task_dispatch_context  # noqa: E402
 
 
-class _T:                      # Use a minimal task with the fields consumed by dispatch.
+async def _task_context():
+    async with SessionLocal() as session:
+        await SK.save_cfg(session, ALLOW_BOTH)
+        ctx = {}
+        await task_dispatch_context._attach_skills(session, ctx, {}, _Client(["alpha-skill", "beta-skill"]))
+        await session.rollback()
+        return ctx
+
+
+class _T:
     id, title, note, progress, tags = "tmsSKILL", "验技能注入", "", [], []
 
 
-def _cap(cli_key):
-    got = {}
+def _cap(cli_key, ctx):
+    workspace = Path(tmp, "work", cli_key)
+    workspace.mkdir(parents=True)
+    receipt = Path(tmp, cli_key + "-wire.json")
+    script = ("import json, pathlib, sys; "
+              "pathlib.Path(sys.argv[1]).write_text(json.dumps("
+              "{'args':sys.argv[2:], 'prompt':sys.stdin.buffer.read().decode('utf8')}), encoding='utf8')")
+    # Keep profile argument construction, spool launch and actual stdin delivery.
+    # The child records the wire data without contacting a model or using a CLI.
+    def recorder(exe, args, ws, cfg):
+        return [sys.executable, "-c", script, str(receipt), *args]
 
-    def fake_spawn(exe, args, prompt, ws, ref, cfg, prof):
-        got["args"] = list(args)
-        got["prompt"] = prompt
-        with AL._LOCK:                       # Remove synthetic runtime state from memory.
-            AL._RUNS.pop(ref, None)
-    real = AL._spawn
-    AL._spawn = fake_spawn
-    try:
-        AL.dispatch_sync({"llm": {"base": "b", "key": "k", "model": "m"}}, _T(),
-                         assignee={"id": "local:" + cli_key, "type": "agent"},
-                         # Keep test workspaces inside the temporary directory rather than the user's configured root.
-                         ctx={"skills": sel, "repo": {}, "workDir": tmp})
-    finally:
-        AL._spawn = real
-    return got
+    profile = LB._PROFILES[cli_key]
+    before = set(LB._THREADS)
+    with patch.dict(profile, {"bin": lambda: sys.executable, "command": recorder, "runtime_probe": None}), \
+            patch.object(LB, "_pi_cli_js", return_value="fixture-pi-cli.js"), \
+            patch.object(local_stream, "_llm_gate_check", return_value=""), \
+            patch.object(local_stream, "_finish") as finish:
+        result = AL.dispatch_sync({"llm": {"base": "http://127.0.0.1", "key": "fixture", "model": "m"}}, _T(),
+            assignee={"id": "local:" + cli_key, "type": "agent"}, ctx={**ctx, "workDir": str(workspace)})
+        if not result.get("ok"):
+            raise AssertionError(result.get("error"))
+        ref = result["issueId"]
+        try:
+            for worker in LB._THREADS - before:
+                worker.join(timeout=20)
+                if worker.is_alive():
+                    raise AssertionError(f"{cli_key} did not finish its offline skill dispatch")
+            finish.assert_called_once()
+            if finish.call_args.args[1] or finish.call_args.args[3]:
+                raise AssertionError(finish.call_args.args[1:])
+            return json.loads(receipt.read_text(encoding="utf8"))
+        finally:
+            with AL._LOCK:
+                run = AL._RUNS.pop(ref, {})
+            if run.get("proc"):
+                run["proc"].wait(timeout=5)
 
 
-if LB._PROFILES["pi"]["bin"]():
-    g = _cap("pi")
-    chk("★派活给 Pi：命令行真的带上 --skill", g.get("args", []).count("--skill") == 2, g.get("args"))
-    chk("Pi 的正文只提一句、不重复描述",
-        "alpha-skill" in g.get("prompt", "") and "做 A 事" not in g.get("prompt", ""),
-        g.get("prompt", "")[-300:])
-else:
-    log.append("  SKIP  这台机器没装 pi，跳过命令行注入那条")
+task_context = asyncio.run(_task_context())
+expected = {row["name"]: row for row in sel}
+pi = _cap("pi", task_context)
+paths = [pi["args"][index + 1] for index, arg in enumerate(pi["args"]) if arg == "--skill"]
+chk("Pi receives only policy-selected native skill paths",
+    "--no-skills" in pi["args"] and sorted(paths) == sorted(row["path"] for row in sel), pi["args"])
+chk("Pi receives its task without a duplicate textual skill catalog",
+    _T.title in pi["prompt"] and all(row["name"] not in pi["prompt"] for row in sel))
 
-if LB._PROFILES["opencode"]["bin"]():
-    g2 = _cap("opencode")
-    chk("★派活给 OpenCode：不给参数、正文里给全清单",
-        "--skill" not in g2.get("args", []) and "做 A 事" in g2.get("prompt", ""), g2.get("args"))
-    chk("降级正文里给了绝对路径", sel[0]["path"] in g2.get("prompt", ""))
-else:
-    log.append("  SKIP  这台机器没装 opencode，跳过降级那条")
+opencode = _cap("opencode", task_context)
+entries = [json.loads(line) for line in opencode["prompt"].splitlines() if line.startswith('{"name":')]
+chk("OpenCode receives its task and complete selected catalog on stdin",
+    "--skill" not in opencode["args"] and _T.title in opencode["prompt"]
+    and sorted(row["name"] for row in entries) == sorted(expected))
+chk("OpenCode can resolve every guide name and description to a real local file",
+    len(entries) == len(expected) and all(
+        row["name"] in expected and row["description"] == expected[row["name"]]["description"]
+        and Path(row["file"]) == Path(expected[row["name"]]["path"], "SKILL.md") and Path(row["file"]).is_file()
+        for row in entries))
 
 asyncio.run(engine.dispose())
 rm_tree(tmp)

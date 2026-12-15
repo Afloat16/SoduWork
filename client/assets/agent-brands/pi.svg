@@ -1,1 +1,1 @@
-<svg fill="#000000" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><title>Pi</title><path d="M0 0v24h6v-6h6v-6H6V6h6v6h6V0Zm18 12v12h6V12Z"/></svg>
+<svg role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><title>Pi</title><path fill="#f09082" d="M0 0h18v12h-6V6H0Z"/><path fill="#4d9abf" d="M0 6h6v6h6v6H6v6H0Z"/><path fill="#f1be58" d="M18 12h6v12h-6Z"/></svg>

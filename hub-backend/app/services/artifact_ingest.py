@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from types import SimpleNamespace
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -65,7 +66,14 @@ async def _pull_artifacts(session: AsyncSession, tid: str, ctx: dict, s: dict, r
     from datetime import datetime, timezone
 
     from ..models import Attachment, Task, TaskEvent
-    from . import delivery_manifest, storage, task_events
+    from . import (
+        cloud_output_content,
+        conversation_content,
+        delivery_manifest,
+        storage,
+        task_events,
+    )
+    from .runner_access_policy import content_transaction
     t = await session.get(Task, tid)
     if t is None:
         return {"files": 0, "url": ""}
@@ -96,13 +104,25 @@ async def _pull_artifacts(session: AsyncSession, tid: str, ctx: dict, s: dict, r
     _source_session = None
     if ref:
         _source_session = (await session.execute(select(am.ExecutionSession).where(
-            am.ExecutionSession.ref == ref).limit(1))).scalar_one_or_none()
+            am.ExecutionSession.ref == ref, am.ExecutionSession.task_id == tid).limit(1))).scalar_one_or_none()
     _plugin_source = dict(_route.get("plugin") or {})
     _source_run = str(getattr(_source_session, "workflow_run_id", "") or
                       _plugin_source.get("runId") or "")
     _source_node = str(getattr(_source_session, "node_run_id", "") or
                        _plugin_source.get("nodeId") or "")
     _atts = s.get("attachments") or []
+    cloud_owner = None
+    cloud_runner = ""
+    endpoint = None
+    if _atts and conversation_content.is_cloud_task(t):
+        from .conversation_handoffs import dispatch_record
+        handoff = await dispatch_record(session, tid)
+        cloud_runner = str((handoff.options.get("targetSnapshot") or {}).get("runnerId") or "") if handoff else ""
+        if (not cloud_runner or not ref or not handoff.owner_user_id or handoff.owner_user_id != t.owner_user_id
+                or actual_provider != "runner" or (_route.get("runnerId") and _route["runnerId"] != cloud_runner)
+                or (_source_session and (_source_session.task_id != tid or _source_session.runner_id != cloud_runner))):
+            raise ValueError("云端成果未匹配当前会话执行机")
+        cloud_owner = handoff.owner_user_id
     marker = str(s.get("identifier") or "")
     try:
         round_no = max(0, int(s.get("round") or 0))
@@ -134,7 +154,7 @@ async def _pull_artifacts(session: AsyncSession, tid: str, ctx: dict, s: dict, r
 
     received, valid, deliverables, evidence, ignored, invalid, known_urls = await receipts_now()
     got: list[str] = []
-    staged = []
+    staged: list[dict] = []
     oversized = {}
     # For local execution, prefer reading the original workspace file.
     # Process-specific transparent encryption can make another uploader read encrypted bytes.
@@ -161,14 +181,19 @@ async def _pull_artifacts(session: AsyncSession, tid: str, ctx: dict, s: dict, r
         fn = delivery_manifest.normalize_name(a.get("filename") or "")
         if not fn or fn in received:
             continue                                  # Deduplicate within one execution only; rework outputs with the same name create a new version.
+        if cloud_owner and endpoint is None:
+            endpoint = await conversation_content.owned_endpoint(session, SimpleNamespace(user_ref=cloud_owner), cloud_runner)
         try:
             data = await file_io.run(_read_local_artifact, wd, fn) if wd else None
             if data is None:
                 _fp = _ref_provider or _p(ctx)
                 # Relative paths can repeat across executions. Prefer a scoped lookup.
                 if ref and hasattr(_fp, "fetch_attachment_for_sync"):
-                    data = await _aio.to_thread(
-                        _fp.fetch_attachment_for_sync, _cfg_of(ctx, _fp), ref, a["id"])
+                    # Cloud status and terminal settlement may already own the
+                    # writer lock. Reuse it for reads as well as capture RPCs.
+                    with content_transaction(session if cloud_owner else None):
+                        data = await _aio.to_thread(_fp.fetch_attachment_for_sync, _cfg_of(ctx, _fp),
+                            ref, a["id"], **({"runner_id": cloud_runner} if cloud_owner else {}))
                 else:
                     data = await _aio.to_thread(_fp.fetch_attachment_sync, _cfg_of(ctx, _fp), a["id"])
             if data is not None and len(data) > artifact_bytes.MAX_BYTES:
@@ -182,7 +207,12 @@ async def _pull_artifacts(session: AsyncSession, tid: str, ctx: dict, s: dict, r
         import uuid as _uuid
         ctype = mimetypes.guess_type(fn)[0] or "application/octet-stream"
         verification, digest = await file_io.run(_verify_bytes, fn, data, ctype)
-        category = delivery_manifest.classify_name(fn, role="output")
+        # A workflow can explicitly request a screenshot as the result. The
+        # reserved capture directory stays verification-only for every provider.
+        declared_image = a.get("declaredOutput") is True and ctype.startswith("image/")
+        category = delivery_manifest.classify_name(fn, role="output", meta={
+            "category": "primary" if declared_image else None,
+        })
         if verification.get("state") != "passed":
             # Keep damaged deliverables and supporting files visible as failed delivery items.
             # Reclassifying them as process evidence would hide incomplete output packages.
@@ -201,18 +231,24 @@ async def _pull_artifacts(session: AsyncSession, tid: str, ctx: dict, s: dict, r
             role = "process"
             ignored.add(fn)
             valid.add(fn)  # Explicit file contracts may accept types that generic evidence classification does not.
-        key = f"ai/{tid}/{_uuid.uuid4().hex}"
-        backend = await file_io.run(objects.store, storage.put, key, data, ctype)
         # The existing receipt is the primary idempotency record. A stable
         # primary key also fences an insert racing a stale transaction snapshot.
         identity = ({"id": str(_uuid.uuid5(_uuid.NAMESPACE_URL, "soduwork:artifact:" + json.dumps(
             [tid, ref or marker, round_no, fn], ensure_ascii=False, separators=(",", ":"))))}
             if ref or marker else {})
+        content = {}
+        if cloud_owner:
+            content["outputContent"] = await cloud_output_content.save(
+                session, cloud_owner, endpoint, identity["id"], data, ref=ref, file_id=a["id"], digest=digest)
+            key, backend = "", "conversation"
+        else:
+            key = f"ai/{tid}/{_uuid.uuid4().hex}-{fn}"
+            backend = await file_io.run(objects.store, storage.put, key, data, ctype)
         staged.append(dict(**identity, task_id=tid, filename=fn, content_type=ctype, size=len(data),
                                storage_key=key, backend=backend, uploaded_by=who,
                                role=role, source_ref=ref,
                                workflow_run_id=_source_run, node_run_id=_source_node,
-                               evidence_meta={"provider": actual_provider,
+                               evidence_meta={**content, "provider": actual_provider,
                                               "sha256": digest,
                                               "identifier": marker,
                                               **({"round": round_no} if round_no else {}),

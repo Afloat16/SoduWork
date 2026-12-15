@@ -78,6 +78,7 @@ test('failed baseline scanning reports a retryable failure without dispatching a
   assert.equal(result.ok, false);
   assert.equal(result.failureKind, 'plugin-validation');
   assert.equal(result.retrySafe, true);
+  assert.equal(result.checkedDrafts, undefined);
   assert.equal(f.handle.snapshot().status, 'unreachable');
   assert.equal(f.handle.inFlight(), false);
   assert.equal(f.calls.some(row => row.op.startsWith('job.')), false);
@@ -97,6 +98,10 @@ test('final recollection failure preserves files and pauses dependent work until
   assert.equal(result.failureKind, 'plugin-validation');
   assert.equal(result.retrySafe, false, 'native writes must not be automatically replayed');
   const failed = f.handle.snapshot();
+  const [draft] = failed.execution.turnQueue.failure.checkedDrafts;
+  assert.equal(draft.relative, 'soduwork-plugin-draft.json');
+  assert.equal(draft.identity, 'key:worker-recovery');
+  assert.ok(draft.revision);
   assert.equal(failed.status, 'unreachable');
   assert.equal(failed.execution.running, false);
   assert.equal(failed.execution.turnQueue.paused, true);
@@ -133,6 +138,7 @@ for (const phase of ['baseline', 'final']) for (const control of ['cancel', 'clo
     const result = await turn.completion;
     await delay(20);
     assert.equal(result.cancelled, true);
+    assert.equal(result.checkedDrafts, undefined);
     assert.notEqual(result.failureKind, 'plugin-validation');
     const after = f.handle.snapshot();
     assert.doesNotMatch(after.statusText || '', /Synthetic worker unavailable/);

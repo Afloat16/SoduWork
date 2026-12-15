@@ -20,7 +20,7 @@ from ..deps import (
     require_platform_quota_admin,
 )
 from ..models import AuditLog, Client, User
-from ..schemas import client_to_api
+from ..schemas import InventoryKey, client_to_api
 from ..services import (
     account_security,
     audit,
@@ -37,6 +37,7 @@ log = logging.getLogger(__name__)
 class ClientLogin(BaseModel):
     model_config = ConfigDict(extra="ignore")
     device: str
+    inventoryKey: InventoryKey | None = None
     account: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=128)
     displayName: str = Field(default="", max_length=64)
@@ -156,6 +157,8 @@ def _update_device(client: Client, body: ClientLogin) -> None:
         client.platform = body.platform
     if body.version:
         client.app_version = body.version
+    if body.inventoryKey:
+        client.inventory_key = body.inventoryKey
     if body.workRoot:
         client.work_root = body.workRoot.strip()[:400]
     client.last_seen_at = datetime.now(timezone.utc)
@@ -376,7 +379,7 @@ async def me(
 
 @router.get("/client-auth/authorize-ai")
 @quota_prefetch
-async def authorize_ai(response: Response, model: str = "", agent: str = "",
+async def authorize_ai(response: Response, model: str = "", agent: str = "", provider: str = "",
                        client: Client = Depends(authenticated_client),
                        session: AsyncSession = Depends(get_session)):
     """A fresh admission check for cached personal models and queued desktop turns."""
@@ -385,8 +388,9 @@ async def authorize_ai(response: Response, model: str = "", agent: str = "",
     conf = {}
     runtime = model_quota.managed_runtime(agent)
     if runtime:
-        want, provider = model_catalog.agent_choice(client, runtime, model)
-        conf = await model_catalog.resolve(session, client, want, provider_id=provider)
+        want, preferred_provider = model_catalog.agent_choice(client, runtime, model)
+        picked_provider = provider.strip() if model.strip() and provider.strip() else preferred_provider
+        conf = await model_catalog.resolve(session, client, want, provider_id=picked_provider, agent=runtime)
         if not conf:
             raise HTTPException(400, "所选模型不可用，请刷新模型列表后重试")
         conf["quotaScope"] = conf.get("fundingScope", "platform")
@@ -395,7 +399,8 @@ async def authorize_ai(response: Response, model: str = "", agent: str = "",
     return {"ok": True, "quota": status, "platformQuota": platform,
             "quotaScope": conf.get("quotaScope", "platform"), "quotaVersion": model_quota.VERSION,
             "personalQuotaSupported": bool(runtime),
-            "resolvedModel": conf.get("model", ""), "providerId": conf.get("provider", "")}
+            "resolvedModel": conf.get("model", ""), "providerId": conf.get("provider", ""),
+            **({"selectionName": conf["selectionName"]} if conf.get("selectionName") else {})}
 
 
 @router.get("/admin/client-auth-policy")

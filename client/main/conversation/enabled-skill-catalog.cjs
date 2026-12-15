@@ -1,0 +1,56 @@
+'use strict';
+
+const capabilities = require('./capabilities');
+const { accountScopeKey } = require('../device-auth-request');
+
+function snapshot(resolved) {
+  return { skillDirs: resolved.skillDirs, optionalSkillDirs: resolved.optionalSkillDirs,
+    capabilityIds: resolved.capabilityIds };
+}
+
+// Reuse verified packages while the Hub selection, package revisions and device
+// grants agree. A fresh policy at dequeue also picks up changes from other devices.
+function create({ app, identity, identityOf, skillDirs, deviceGrants, openingGrants, requested, opening,
+  fetchPolicy = capabilities.fetchPolicy, resolve = capabilities.resolve }) {
+  const owner = accountScopeKey(identity);
+  async function currentIdentity() {
+    const current = await identityOf(app);
+    if (!current || current.hub !== identity.hub || current.clientId !== identity.clientId ||
+        accountScopeKey(current) !== owner) throw Error('账号或服务已变化，请重新打开这条对话');
+    return current;
+  }
+  function fingerprint(policy, grants) {
+    return JSON.stringify([policy?.ok, policy?.enabled, policy?.revoked,
+      policy?.skills?.map(row => [row.name, row.checksum, row.downloadable]), grants]);
+  }
+  let previous = opening, key = fingerprint(opening.catalog.policy, openingGrants);
+  let lastPolicy = opening.catalog.policy?.ok ? opening.catalog.policy : null;
+  let checkedAt = Date.now();
+  return {
+    allowsConnectors: () => (previous.skills || []).some(row => row.name === 'mcp-tools'),
+    async refresh() {
+      const current = await currentIdentity();
+      let policy = await fetchPolicy(current, 4000, undefined, true, app);
+      if (policy.ok) lastPolicy = policy;
+      else if (lastPolicy && !Array.isArray(policy.revoked)) {
+        // An outage can drop optional packages, but cannot undo a known opt-out
+        // on a built-in device guide while its underlying integration stays ready.
+        policy = { ...policy, revoked: capabilities.disabledGuides(lastPolicy) };
+      }
+      const grants = deviceGrants();
+      const nextKey = fingerprint(policy, grants);
+      // Local prerequisites can be installed or removed during a conversation.
+      const changed = key !== nextKey || previous.catalog.runtime?.warning || Date.now() - checkedAt >= 60000;
+      let next = previous;
+      if (changed) {
+        next = await resolve({ app, identity: current, policy, skillDirs: skillDirs(),
+          deviceGrants: grants, requested, selectedSkills: opening.selectedSkills });
+      }
+      await currentIdentity();
+      if (changed) { previous = next; key = nextKey; checkedAt = Date.now(); }
+      return snapshot(previous);
+    },
+  };
+}
+
+module.exports = { create };

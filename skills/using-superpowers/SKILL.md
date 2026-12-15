@@ -30,7 +30,8 @@ Then announce "Using [skill] to [purpose]" and follow the skill exactly. If it h
 
 When multiple skills apply, process skills come first — they set the approach, then implementation skills (frontend-design, etc.) carry it out. Brainstorming and systematic-debugging are Superpowers' most common process skills, but the rule holds for any of them.
 
-- "Let's build X" → superpowers:brainstorming first, then implementation skills.
+- "Help me explore designs before we build X" → superpowers:brainstorming first, then implementation skills after design approval.
+- "Draw a concept floor plan" or another request for a visual draft → use the relevant creation skill directly. The draft is the design the user will review.
 - "Fix this bug" → superpowers:systematic-debugging first, then domain skills.
 
 ## Red Flags

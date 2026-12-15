@@ -308,6 +308,100 @@ class HubContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(statements), 2)
         self.assertTrue(all("LIMIT" in statement for statement in statements))
 
+    async def test_desktop_history_retains_old_ids_and_exports_without_inflating_totals(self):
+        now = datetime.now(timezone.utc)
+        old = now - timedelta(days=21)
+        async with self.sessions() as session:
+            current = await session.get(models.Client, "row-0")
+            current.name, current.platform = "Shared Mac", "darwin/arm64"
+            current.app_version, current.last_seen_at = "1.14.3", now
+            session.add_all([models.Client(id=f"old-{i}", name=current.name, platform="MacIntel" if i == 4 else "macOS",
+                                           app_version="1.13.20", last_seen_at=old) for i in range(5)])
+            await session.commit()
+
+        path = "admin/client-inventory"
+        page = await self.request("GET", path, params={"q": "shared mac"})
+        self.assertEqual((page["total"], page["items"][0]["version"]), (1, "1.14.3"))
+        self.assertEqual(page["counts"], dict(all=3, online=1, offline=2, pending=0, mobile=0, history=5))
+        for state in ("all", "pending", "offline"):
+            filtered = await self.request("GET", path, params={"state": state, "q": "old-"})
+            self.assertEqual(filtered["total"], 0)
+        other = await self.request("GET", "admin/clients?paged=1&state=history&q=old-3")
+        self.assertEqual([c["id"] for c in other["items"]], ["old-3"])
+        for state, expected in (("all", ["row-0"]), ("history", [f"old-{i}" for i in range(5)])):
+            response = await self.http.get(path + "/export.csv", params={"state": state, "q": "shared mac"})
+            exported = list(csv.DictReader(io.StringIO(response.content.decode("utf-8-sig"))))
+            self.assertEqual(sorted(row["id"] for row in exported), expected)
+        raw = await self.request("GET", "admin/clients")
+        self.assertEqual(len(raw), 8)
+        self.assertEqual(sum(row["inventoryHistory"] for row in raw), 5)
+        async with self.sessions() as session:
+            reconnected = await session.get(models.Client, "old-2")
+            self.assertEqual((reconnected.app_version, reconnected.user_ref), ("1.13.20", None))
+            reconnected.last_seen_at = datetime.now(timezone.utc)
+            await session.commit()
+        page = await self.request("GET", path + "?state=pending")
+        self.assertEqual([c["id"] for c in page["items"]], ["old-2"])
+        self.assertEqual(page["counts"]["history"], 4)
+
+    async def test_shared_desktop_ranks_visible_accounts_before_filters_and_pagination(self):
+        now = datetime.now(timezone.utc)
+        old = now - timedelta(days=1)
+        async with self.sessions() as session:
+            for i in range(3):
+                device = await session.get(models.Client, f"row-{i}")
+                device.name, device.platform = "Office", "darwin/arm64"
+                device.inventory_key = ("a" if i < 2 else "b") * 64
+                device.last_seen_at = now if i == 1 else old
+            session.add_all([
+                models.Client(id="unmarked", name="Office", platform="macOS", auth_state="active",
+                              last_seen_at=old, user_ref="row-0"),
+                models.Client(id="replaced", platform="windows", auth_version=3, last_seen_at=old, user_ref="row-0"),
+                models.Client(id="fresh", platform="linux"),
+                models.Client(id="phone", platform="iOS", last_seen_at=old, inventory_key="a" * 64),
+                models.Client(id="revoked", platform="linux", auth_state="revoked", last_seen_at=old),
+            ])
+            session.add(models.Task(id="old-task", owner_client_id="row-0", title="Retained task"))
+            await session.commit()
+
+        path = "admin/client-inventory"
+        page = await self.request("GET", path + "?pageSize=1")
+        self.assertEqual((page["total"], page["items"][0]["id"]), (6, "row-1"))
+        self.assertEqual((page["counts"]["history"], page["counts"]["mobile"]), (2, 1))
+        self.assertEqual(page["items"][0]["otherRegistrations"], 1)
+        self.assertNotIn("a" * 64, str(page))
+        current = await self.request("GET", path + "?q=Office")
+        self.assertEqual({c["id"] for c in current["items"]}, {"row-1", "row-2", "unmarked"})
+        self.assertEqual((await self.request("GET", path + "?q=row-0&state=offline"))["total"], 1)
+        history = await self.request("GET", path + "?state=history")
+        self.assertEqual({c["id"] for c in history["items"]}, {"row-0", "replaced"})
+        self.user.is_super = False
+        scoped = await self.request("GET", path + "?q=office")
+        self.assertEqual({c["id"] for c in scoped["items"]}, {"row-0", "unmarked"})
+        self.assertTrue(all(c["otherRegistrations"] == 0 for c in scoped["items"]))
+        self.assertEqual(scoped["counts"]["history"], 1)
+        self.assertEqual((await self.request("GET", path + "?state=history&q=row-1"))["total"], 0)
+        async with self.sessions() as session:
+            self.assertEqual((await session.get(models.Task, "old-task")).owner_client_id, "row-0")
+            self.assertEqual((await session.get(models.Client, "row-0")).user_ref, "row-0")
+
+    async def test_concurrent_desktop_accounts_keep_a_stable_owner_between_heartbeats(self):
+        now = datetime.now(timezone.utc)
+        async with self.sessions() as session:
+            for i in range(2):
+                device = await session.get(models.Client, f"row-{i}")
+                device.platform, device.inventory_key = "win32/x64", "c" * 64
+                device.activated_at = now - timedelta(hours=i + 1)
+                device.last_seen_at = now - timedelta(seconds=2 - i)
+            await session.commit()
+        path = "admin/client-inventory?form=desktop&state=online"
+        page = await self.request("GET", path)
+        self.assertEqual([(c["id"], c["ownerUserId"]) for c in page["items"]], [("row-0", "row-0")])
+        async with self.sessions() as session:
+            (await session.get(models.Client, "row-0")).last_seen_at = now - timedelta(days=1)
+            await session.commit()
+        self.assertEqual([c["id"] for c in (await self.request("GET", path))["items"]], ["row-1"])
+
     async def test_client_inventory_sort_applies_before_pagination(self):
         now = datetime.now(timezone.utc)
         async with self.sessions() as session:

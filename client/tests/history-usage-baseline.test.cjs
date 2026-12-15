@@ -18,6 +18,47 @@ function restore(acc, entries) {
     { maxMessages: 240, nativeAgentId: 'pi' });
 }
 
+test('live and archived Pi receipts retain nested token details without counting subsets twice', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-history-usage-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const identity = { hub: 'https://fixture.invalid', clientId: 'device' };
+  const uploads = [];
+  const reporter = createUsageReporter({
+    app: { getPath: () => root }, identityOf: async () => ({ ...identity, session: 'fixture' }),
+    fetchImpl: async (_url, opts) => {
+      uploads.push(JSON.parse(opts.body).usage);
+      return { ok: true, status: 200, text: async () => '{"ok":true}' };
+    },
+  });
+  const samples = [
+    { input_tokens: 100, output_tokens: 9, input_tokens_details: { cached_tokens: 12 },
+      output_tokens_details: { reasoning_tokens: 4 } },
+    { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15, prompt_tokens_details: { cached_tokens: 3 },
+      completion_tokens_details: { reasoning_tokens: 2 } },
+    { input: 100, output: 5, reasoning: 2, totalTokens: 107 },
+  ];
+  const entries = samples.map((usage, i) => {
+    const row = entry(i);
+    row.message = { ...row.message, usage, completedAt: start + i * 1000 };
+    return row;
+  });
+  for (const sessionId of ['live', 'history']) {
+    const acc = stream.create();
+    if (sessionId === 'history') restore(acc, entries);
+    else for (const { message } of entries) {
+      acc.push({ type: 'message_start', message });
+      acc.push({ type: 'message_end', message });
+    }
+    reporter.observe({ sessionId, usageIdentity: identity, usageAgentKey: 'pi' }, acc.snapshot());
+    await reporter.persist();
+    await reporter.flush();
+    const { input, output, cacheRead, reasoning, total, requests } = uploads.at(-1);
+    assert.deepEqual({ input, output, cacheRead, reasoning, total, requests },
+      { input: 210, output: 19, cacheRead: 15, reasoning: 8, total: 231, requests: 3 }, sessionId);
+  }
+  assert.equal(uploads.length, 2);
+});
+
 test('restoring over 240 messages keeps every accounting fact without expanding the UI replay', () => {
   const entries = Array.from({ length: 260 }, (_, n) => entry(n, 1,
     n >= 10 && n < 20 ? 'historical-personal-ticket' : '', n >= 10 && n < 20 ? 'personal-provider' : 'platform-provider'));

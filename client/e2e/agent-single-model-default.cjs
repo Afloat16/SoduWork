@@ -170,7 +170,7 @@ app.whenReady().then(async () => {
   for (const key of ['codex']) {
     await drawer(key);
     assert.equal(await js('document.querySelectorAll(".ag-drawer [data-amodel]").length'), 0);
-    assert.match(await js('document.querySelector(".ag-drawer .ag-model").textContent'), /自己的账号与模型/);
+    assert.match(await js('document.querySelector(".ag-drawer .ag-model").textContent'), /仅厂商账号模型/);
   }
   mark('Codex retains its own account without managed model selectors');
 

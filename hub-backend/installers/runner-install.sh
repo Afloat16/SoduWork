@@ -106,7 +106,8 @@ ensure_base_tools() {
 }
 select_python() {
   PY=""
-  for candidate in python3.14 python3.13 python3.12 python3.11 python3.10 python3; do
+  # Preserve the previous selection on hosts with multiple supported interpreters.
+  for candidate in python3.14 python3.13 python3.12 python3.11 python3.10 python3 python3.15; do
     candidate_path="$(command -v "$candidate" || true)"
     if [ -n "$candidate_path" ] && "$candidate_path" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null; then
       PY="$candidate_path"
@@ -387,7 +388,7 @@ for command_name in npm node; do
     RUNTIME_PATH="$(dirname "$executable"):$RUNTIME_PATH"
   fi
 done
-UNIT_PATH="$($PY -c 'import json,sys; print("Environment=" + json.dumps("PATH=" + sys.argv[1], ensure_ascii=False).replace("%", "%%"))' "$RUNTIME_PATH")"
+UNIT_PATH="$("$PY" -c 'import json,sys; print("Environment=" + json.dumps("PATH=" + sys.argv[1], ensure_ascii=False).replace("%", "%%"))' "$RUNTIME_PATH")"
 say "   Node/npm/Pi 已通过自检；Agent 安装位于 Runner 私有数据目录。"
 
 START_CMD="$RUN_PY $ROOT/src/hub-backend/runner_main.py --config $CFG"

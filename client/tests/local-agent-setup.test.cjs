@@ -110,6 +110,24 @@ async function automaticModelFixture({ agents = [{ key: 'dsh', modelPick: true, 
   return h;
 }
 
+test('enterprise ACP defaults skip a native provider and keep an unavailable explicit pick', async () => {
+  const base = { key: 'copilot', modelPick: true, installed: true, state: 'ready',
+    managedProvider: 'copilot-openai-completions' };
+  const hubModels = [{ name: 'native', providerKind: 'anthropic' }, { name: 'compatible', providerKind: 'openai-compat' }];
+  const h = await automaticModelFixture({ agents: [base, { key: 'pi', modelPick: true }], localNames: [], hubModels });
+  const setup = await h.api.localAgentSetup();
+  assert.deepEqual(plain(setup.completionsModels).map(row => row.name), ['compatible']);
+  assert.deepEqual(plain(setup.agents).map(agent => agent.modelEffective), ['compatible', 'native']);
+  const pinned = await automaticModelFixture({ agents: [{ ...base, model: 'native', modelGone: true, modelEffective: '' }],
+    localNames: [automaticLocalModel], hubModels });
+  const result = await pinned.api.localAgentSetup();
+  assert.deepEqual(plain(result.completionsModels).map(row => row.name), [automaticLocalModel, 'compatible']);
+  assert.equal(result.agents[0].modelGone, true);
+  assert.equal(result.agents[0].modelEffective, '');
+  await assert.rejects(pinned.api.agentProbe('copilot', '', localRunner.runnerId));
+  assert.equal(pinned.privateProbes.length, 0);
+});
+
 test('the sole local model becomes an effective managed Agent default without persisting a selection', async () => {
   const managed = ['pi', 'qwen', 'opencode', 'dsh', 'kimi', 'codex-harness'];
   const agents = managed.map(key => ({ key, modelPick: true, installed: true, state: 'ready',
@@ -134,6 +152,7 @@ test('the sole local model becomes an effective managed Agent default without pe
 
 test('an empty current Runner probe uses its sole local model privately without writing defaults', async () => {
   const h = await automaticModelFixture();
+  h.data.machines[0].agents[0].dependencyEnvironment = { installedVersion: '22.23.2', extra: 'unrelated' };
   const result = await h.api.agentProbe('dsh', '', localRunner.runnerId);
   assert.equal(result.ok, true);
   assert.equal(result.probeKind, 'agent-execution');
@@ -143,10 +162,42 @@ test('an empty current Runner probe uses its sole local model privately without 
   assert.equal(h.privateProbes[0].scopeKey, 'scope-a');
   assert.equal(result.probeAgent.modelEffective, automaticLocalModel);
   assert.equal(result.probeAgent.configRevision, 'local:4');
+  assert.deepEqual(plain(result.probeAgent.dependencyEnvironment), { installedVersion: '22.23.2' });
   assert.equal(Object.hasOwn(result.probeAgent, 'baseUrl'), false);
   assert.equal(h.defaultWrites.length, 0);
   assert.equal(h.calls.some(row => row.url.includes('/agent-setup/probe')), false);
   assert.doesNotMatch(JSON.stringify(h.calls), /local:model-|private-endpoint|private-provider-key/);
+});
+
+test('Agent management reads both private metadata stores concurrently before requesting inventory', async () => {
+  const h = await automaticModelFixture(), catalog = deferred(), defaults = deferred(), reads = [];
+  h.bridge.localModels.get = () => { reads.push('catalog'); return catalog.promise; };
+  h.bridge.localAgentModels.get = () => { reads.push('defaults'); return defaults.promise; };
+  const pending = h.api.localAgentSetup();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(reads.sort(), ['catalog', 'defaults']);
+  assert.equal(h.calls.length, 0);
+  catalog.resolve({ providers: [], usable: [] });
+  defaults.resolve({ ok: true, scopeKey: 'scope-a', revision: 1, selections: {} });
+  await pending;
+  assert.equal(h.calls.length, 2);
+});
+
+test('Runner management requests the Hub and local status concurrently and rejects stale status', async () => {
+  const h = await fixture(), inventory = deferred(), status = deferred();
+  let statusCalls = 0;
+  h.fetch = () => inventory.promise;
+  h.bridge.runnerStatus = () => { statusCalls++; return status.promise; };
+  const pending = h.api.runners();
+  const rejected = assert.rejects(pending, stale);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.calls.length, 1);
+  assert.equal(statusCalls, 1);
+  inventory.resolve(reply({ runners: [localRunner] }));
+  await new Promise(resolve => setImmediate(resolve));
+  await h.switch('account');
+  status.resolve({ connected: false, error: 'previous account' });
+  await rejected;
 });
 
 test('an unreadable local catalog cannot become an automatic Hub model fallback', async () => {
@@ -346,6 +397,22 @@ test('saved local Agent defaults stay on the device while a deleted selection us
   assert.equal(JSON.parse(h.calls[0].options.body).model, 'hub-model');
   assert.equal(selected, null);
   assert.equal(mutations[1].scopeKey, 'scope-a');
+});
+
+test('saving from management preserves a device model selected while the Hub write is in flight', async () => {
+  const h = await fixture();
+  const started = deferred(), saved = deferred();
+  const selection = { configured: true, modelName: 'local:model-0123456789abcdef0123456789abcdef' };
+  let defaults = { ok:true, scopeKey:'scope-a', revision:1, selections:{} };
+  h.bridge.localAgentModels = { get: async () => defaults, remove: () => assert.fail('erased newer selection') };
+  h.fetch = async () => { started.resolve(); await saved.promise; return reply({ ok:true, key:'pi', model:'shared' }); };
+  const changing = h.api.setAgentModel('pi', 'shared', 'org');
+  await started.promise;
+  defaults = { ...defaults, revision:2, selections:{ pi:selection } };
+  saved.resolve();
+  await assert.rejects(changing, error => error.code === 'LOCAL_AGENT_MODEL_CONFLICT');
+  assert.equal(defaults.selections.pi, selection);
+  assert.doesNotMatch(JSON.stringify(h.calls), /local:model-/);
 });
 
 test('device default availability updates all Agent readiness fields without masking runtime or account failures', async () => {

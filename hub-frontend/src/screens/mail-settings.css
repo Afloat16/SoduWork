@@ -3,3 +3,14 @@
 .mail-section-head h3 svg{width:20px;height:20px;flex:0 0 20px}.mail-section-head h3{white-space:nowrap}
 
 .mail-presets{display:flex;flex-wrap:wrap;gap:6px}.mail-card-heading{flex-wrap:wrap}
+
+.mail-section-head { flex-wrap: wrap; gap: 8px 14px; }
+.mail-section-head > div { flex: 1 1 240px; min-width: 0; }
+.mail-section-head h3 { white-space: normal; overflow-wrap: anywhere; }
+.mail-card, .mail-card-heading > *, .mail-history-head > * { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 560px) {
+  .app .content .mail-settings { margin-top: 0; padding: 0; }
+  .mail-layout, .mail-fields { grid-template-columns: minmax(0, 1fr); }
+  .mail-card-actions, .mail-history-head { flex-wrap: wrap; gap: 10px; }
+  .mail-card .btn { max-width: 100%; white-space: normal; }
+}

@@ -85,16 +85,19 @@ if (typeof electron === 'string') {
     for (const next of [fixtureIdentity('two'), { ...fixtureIdentity(), hub: 'https://another-fixture.invalid' }, null]) {
       currentIdentity = next;
       const visible = (await history.list()).items;
-      for (const id of ['copy', 'native']) {
-        assert.equal(visible.some(item => item.id === id), false);
-        await assert.rejects(history.read(id), /账号|归属|登录|不存在/);
-        assert.equal(await history.open(id), null, 'Unauthorized history cannot expose a passive view');
-      }
+      assert.equal(visible.some(item => item.id === 'copy'), false);
+      await assert.rejects(history.read('copy'), /账号|归属|登录|不存在/);
+      assert.equal(await history.open('copy'), null, 'A private cached transcript cannot expose a passive view');
+      assert.ok(visible.some(item => item.id === 'native'), 'Verified ordinary history stays available on this desktop');
+      const native = await history.open('native');
+      assert.ok(native.snapshot().messages.some(message => message.text.includes('Native saved answer')));
+      assert.equal((await native.send('Do not execute')).accepted, false);
+      await native.close();
     }
     currentIdentity = fixtureIdentity();
     assert.equal((await history.list()).items.some(item => item.id === 'copy'), true);
     report.cases.push('Cached transcript list, read and open reject other accounts and Hubs; returning to the original connection restores access.');
-    report.cases.push('Owned native history is hidden from other accounts, other Hubs and signed-out sessions; returning to its original account restores read-only access.');
+    report.cases.push('Verified ordinary native history stays read-only on this desktop across account, Hub and sign-out changes.');
     const snapshots = {};
     for (const id of ['copy', 'native']) {
       const view = await history.open(id);

@@ -41,11 +41,12 @@ const task = extra => ({ id: 'requirement', title: 'Saved requirement', note: 'F
 test('a restored index waits for full task data and preserves the draft model instead of its normalized empty model', async () => {
   const f = fixture();
   assert.equal(f.ctx._collabTasks.get('requirement').task.model, '', 'real index normalizes missing model');
+  assert.equal(f.reads.length, 0, 'ordinary history restores only local task labels');
   const first = f.start();
   assert.equal(f.opened.length, 0, 'index metadata must not initialize a runtime');
   assert.equal(await f.start(), false, 'the pending authority check also deduplicates clicks');
-  assert.equal(f.reads.length, 2, 'one display read and one guarded execution read');
-  f.reads[1].resolve(task());
+  assert.equal(f.reads.length, 1, 'only the explicit execution reads the requirement');
+  f.reads[0].resolve(task());
   assert.equal(await first, true);
   assert.equal(f.opened.length, 1);
   assert.equal(f.opened[0].modelName, 'chosen-model');
@@ -62,22 +63,22 @@ for (const [label, saved, options, expected] of [
 ]) test(label + ' retains its intended precedence after index recovery', async () => {
   const f = fixture(), pending = f.start(options);
   assert.equal(f.opened.length, 0);
-  f.reads[1].resolve(task(saved));
+  f.reads[0].resolve(task(saved));
   assert.equal(await pending, true);
   assert.equal(f.opened[0].modelName, expected);
 });
 
 test('a failed index refresh preserves the draft and releases the start lock for retry', async () => {
   const f = fixture(), pending = f.start();
-  assert.equal(f.reads.length, 2);
-  f.reads[1].reject(Error('offline'));
+  assert.equal(f.reads.length, 1);
+  f.reads[0].reject(Error('offline'));
   assert.equal(await pending, false);
   assert.equal(f.opened.length, 0);
   assert.equal(f.ctx._sessionOptions.modelName, 'chosen-model');
   assert.equal(f.ctx._collabStarts.size, 0);
   assert.match(f.ctx._taskOpenError, /offline/);
   const retry = f.start();
-  f.reads[2].resolve(task());
+  f.reads[1].resolve(task());
   assert.equal(await retry, true);
   assert.equal(f.opened[0].modelName, 'chosen-model');
 });
@@ -85,7 +86,7 @@ test('a failed index refresh preserves the draft and releases the start lock for
 test('removing an indexed requirement while its start is waiting cancels that start', async () => {
   const f = fixture(), pending = f.start();
   f.ctx._collabTasks.get('requirement').queueRemoved = true;
-  f.reads[1].resolve(task());
+  f.reads[0].resolve(task());
   assert.equal(await pending, false);
   assert.equal(f.opened.length, 0);
   assert.equal(f.ctx._collabStarts.size, 0);
@@ -95,19 +96,19 @@ test('removing an indexed requirement while its start is waiting cancels that st
 test('a delayed index read cannot follow a changed session id before view teardown', async () => {
   const f = fixture(), pending = f.start();
   f.ctx._sessionId = 'another-draft';
-  f.reads[1].resolve(task());
+  f.reads[0].resolve(task());
   assert.equal(await pending, false);
   assert.equal(f.opened.length, 0);
 });
 
 for (const change of ['session', 'account']) test('late index authority response cannot affect another ' + change, async () => {
   const f = fixture(), pending = f.start(), priorStarts = f.ctx._collabStarts;
-  assert.equal(f.reads.length, 2);
+  assert.equal(f.reads.length, 1);
   if (change === 'session') { f.ctx._viewEpoch++; f.ctx._sessionId = 'new-draft'; }
   else f.owner('bob');
   f.ctx._sessionOptions = { adapterId: 'qwen', modelName: 'new-model' };
   f.ctx._collabStarts = new Set(['requirement']);
-  f.reads[1].resolve(task({ model: 'old-saved-model' }));
+  f.reads[0].resolve(task({ model: 'old-saved-model' }));
   assert.equal(await pending, false);
   assert.equal(f.opened.length, 0);
   assert.equal(f.ctx._sessionOptions.modelName, 'new-model');
@@ -118,8 +119,8 @@ for (const change of ['session', 'account']) test('late index authority response
 for (const result of [null, task({ id: 'wrong-task' }), task({ readOnly: true }), task({ canViewExecution: false })]) {
   test('an unavailable or mismatched task cannot start from the restored index: ' + JSON.stringify(result), async () => {
     const f = fixture(), pending = f.start();
-    assert.equal(f.reads.length, 2);
-    f.reads[1].resolve(result);
+    assert.equal(f.reads.length, 1);
+    f.reads[0].resolve(result);
     assert.equal(await pending, false);
     assert.equal(f.opened.length, 0);
     assert.equal(f.ctx._sessionOptions.modelName, 'chosen-model');
@@ -131,5 +132,5 @@ test('a full Hub task with no explicit model preserves the draft without an extr
   const accepted = await f.controller._startTask(task({ model: '' }));
   assert.equal(accepted, true);
   assert.equal(f.opened[0].modelName, 'chosen-model');
-  assert.equal(f.reads.length, 2, 'only initial display and the final binding refresh read the task');
+  assert.equal(f.reads.length, 1, 'only the final binding refresh reads the task');
 });

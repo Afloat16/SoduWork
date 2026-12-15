@@ -21,6 +21,14 @@ async function copyFixture(source, target) {
     await fs.cp(path.join(source, name), path.join(target, name), { recursive: true });
   }
 }
+async function prepareFixture(fixture, version) {
+  await copyFixture(client, fixture);
+  await fs.symlink(await fs.realpath(path.join(client, 'node_modules')), path.join(fixture, 'node_modules'), 'junction');
+  const fixturePkg = await readJson(path.join(fixture, 'package.json'));
+  if (version) fixturePkg.version = version;
+  fixturePkg.build = { nsis: fixturePkg.build.nsis };
+  await fs.writeFile(path.join(fixture, 'package.json'), JSON.stringify(fixturePkg, null, 2));
+}
 async function main() {
   const [input, destination] = process.argv.slice(2);
   assert.ok(input && path.isAbsolute(input), 'Usage: node installer-compatibility-gate.cjs <absolute installer.exe> [new report.json]');
@@ -82,12 +90,7 @@ async function main() {
   }
   try {
     // No .runtime output or production data is shared with test fixture builds.
-    await copyFixture(client, fixture);
-    await fs.symlink(await fs.realpath(path.join(client, 'node_modules')), path.join(fixture, 'node_modules'), 'junction');
-    const fixturePkg = await readJson(path.join(fixture, 'package.json'));
-    fixturePkg.version = version;
-    fixturePkg.build = { nsis: fixturePkg.build.nsis };
-    await fs.writeFile(path.join(fixture, 'package.json'), JSON.stringify(fixturePkg, null, 2));
+    await prepareFixture(fixture, version);
     await check('native-boundaries', ['--test', path.join(fixture, 'tests/native-payload.test.cjs')]);
     const transaction = path.join(work, 'transaction');
     await check('install-update-recovery', [path.join(fixture, 'e2e/installer-update.cjs'), transaction]);
@@ -96,6 +99,8 @@ async function main() {
     await check('bootstrap-installation-compatibility', [path.join(fixture, 'e2e/installer-bootstrap-compatibility.cjs'), transactionReport]);
     await check('static-text-installation', [path.join(fixture, 'e2e/installer-static-text-compatibility.cjs'), transactionReport]);
     await check('runtime-rejection-rollback', [path.join(fixture, 'e2e/installer-payload-rejection.cjs'), transactionReport]);
+    // Last consumer of these isolated installations. This removes the fixtures.
+    await check('uninstall-recovery', [path.join(fixture, 'e2e/installer-uninstall.cjs'), transactionReport]);
     const candidate = path.join(payload, 'candidate.json'), copied = path.join(payload, path.basename(installer));
     await fs.copyFile(installer, copied);
     assert.deepEqual(await fingerprint(copied), { size: artifact.size, sha256: artifact.sha256 });
@@ -121,5 +126,5 @@ async function main() {
     console.log('Installer compatibility receipt: ' + reportFile);
   }
 }
-module.exports = { copyFixture };
+module.exports = { copyFixture, prepareFixture };
 if (require.main === module) main().catch(error => { console.error(error); process.exitCode = 1; });

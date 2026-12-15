@@ -60,7 +60,8 @@ app.whenReady().then(async()=>{
   fs.writeFileSync(path.join(folder,'host.html'),'<!doctype html><title>App startup check</title>');
   fs.writeFileSync(path.join(folder,'composer.html'),'<!doctype html><meta charset="utf-8"><style>body{margin:0}footer{position:fixed;bottom:6px;left:8px;right:8px;color:#8b8b93;font:12px/16px "Segoe UI",sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}</style><footer title="AI业务未在隔离预检中执行">AI业务未在隔离预检中执行</footer><script>soduWorkAPI.workPreview.onComposerSubmit(p=>soduWorkAPI.workPreview.composerSubmitResult({id:p.id,ok:false,reason:"隔离预检不执行真实AI，请通过页面操作实测"}));</script>');
   let observed=Promise.resolve(),contentReady=Promise.resolve(),composerReady=Promise.resolve(),composerContent;
-  require('./work-preview').install({app,ipcMain,
+  if (entry.source.mediaUrls?.length) check('package-media', '已校验公共媒体声明，隔离预检未联网加载素材', true);
+  require('./work-preview').install({app,ipcMain,offlinePackagePreflight:true,
     BrowserWindow:Object.assign(function(options){const win=new BrowserWindow({...options,show:false,webPreferences:{...options.webPreferences,offscreen:true}});win.show=()=>{};win.maximize=()=>{};windows.push(win);return win;},{fromWebContents:wc=>BrowserWindow.fromWebContents(wc)}),
     WebContentsView:function(options){
       const view=new WebContentsView({...options,webPreferences:{...options.webPreferences,offscreen:true,backgroundThrottling:false}}),load=view.webContents.loadFile.bind(view.webContents);

@@ -5,6 +5,9 @@ const fs = require('fs');
 const context = require('./personal-plugin-context.cjs');
 const core = require('./personal-plugin-debug');
 const personal = require('./personal-plugins');
+const resumeText = /^(?:继续|继续执行|接着做|continue|続ける|続けて|계속)[.!。！｡]?$/iu;
+const activeActions = new Set(['approve', 'recheck', 'reconnect', 'retry']);
+const paused = new Set(['blocked', 'failed', 'waiting']);
 function install({ app, ipcMain, session, identityOf, skillDirs, deviceGrants, managedInputsRoot,
   assertOwner = () => {}, createExecutor = options => require('./personal-plugin-debug-runner').create(options) }) {
   const controllers = new Map(), pending = new Map();
@@ -19,10 +22,17 @@ function install({ app, ipcMain, session, identityOf, skillDirs, deviceGrants, m
     return { identity, owner };
   }
   const receipt = (handle, owner, requestId) => core.store(path.join(root, 'requests'), owner + ':' + handle.sessionId + ':' + requestId);
+  const continueReceipt = (handle, owner, id) => core.store(path.join(root, 'continuations'), owner + ':' + handle.sessionId + ':' + id);
   function persist(handle, record) {
     core.store(path.join(root, 'archive'), record.id).write(record);
     journal(handle).write(record);
     receipt(handle, record.owner, record.requestId).write({ runId: record.id });
+  }
+  async function echoContinuation(handle, record, selection) {
+    try {
+      // Both desktop transcript implementations deduplicate this durable key.
+      await handle.appendTaskMessage('user', selection.text, [], '', record.id + ':continue:' + selection.submissionId);
+    } catch (_) { /* A lost transcript response does not undo an accepted command. */ }
   }
   function owned(event, ref) {
     const handle = session.get(String(ref || ''));
@@ -124,7 +134,7 @@ function install({ app, ipcMain, session, identityOf, skillDirs, deviceGrants, m
     controllers.set(handle.sessionId, controller);
     return controller;
   }
-  async function queue(handle, controller) {
+  async function queue(handle, controller, activate) {
     if (controller.submitted) return controller.submission;
     if (((handle.snapshot().execution || {}).turnQueue || {}).paused) {
       throw new Error('当前会话队列已暂停，请先在输入框上方恢复队列，再恢复插件调试');
@@ -134,10 +144,13 @@ function install({ app, ipcMain, session, identityOf, skillDirs, deviceGrants, m
     persist(handle, record);
     const submissionId = record.queueAttempt === 1 ? record.requestId : 'workflow-resume-' + record.id + '-' + record.queueAttempt;
     controller.submitted = true;
+    let releaseActivation;
+    const activation = activate ? new Promise(resolve => { releaseActivation = resolve; }) : null;
     let result;
     try { result = await handle.submit(record.mode === 'conversation' ? record.prompt : '本机调试插件：' + record.name, [], {
       executor: 'plugin-debug', pluginDebug: true, submissionId,
       controlled: { execute: async () => {
+        if (activation && !await activation) return { ok: true, cancelled: true };
         await checkedIdentity(handle, record);
         await captureContext(handle, record);
         await checkedIdentity(handle, record);
@@ -151,6 +164,14 @@ function install({ app, ipcMain, session, identityOf, skillDirs, deviceGrants, m
           await handle.appendTaskMessage('user', record.mode === 'conversation' ? record.userText : '本机调试插件「' + record.name + '」v' + record.version + '\n' + record.prompt, (record.attachments || []).map(item => ({ ...item, path: path.join(handle.cwd, item.path) })), '', record.id + ':start', undefined, undefined, plugins);
           record.announced = true; persist(handle, record);
         }
+        if (record.queuedContinuations?.length) {
+          for (const selection of record.queuedContinuations) {
+            await checkedIdentity(handle, record);
+            await echoContinuation(handle, record, selection);
+          }
+          delete record.queuedContinuations;
+          persist(handle, record);
+        }
         const result = await controller.execute();
         await controller.flush();
         return result;
@@ -159,10 +180,17 @@ function install({ app, ipcMain, session, identityOf, skillDirs, deviceGrants, m
         controller.submitted = false;
         if (status === 'stopped' && record.status === 'queued') await controller.cancel();
       },
-    }); } catch (error) { controller.submitted = false; throw error; }
-    if (!result.accepted) { controller.submitted = false; throw new Error('调试未能进入当前对话队列'); }
+    }); } catch (error) { releaseActivation?.(false); controller.submitted = false; throw error; }
+    if (!result.accepted) {
+      releaseActivation?.(false); controller.submitted = false;
+      throw new Error('调试未能进入当前对话队列');
+    }
     controller.submission = result;
     Promise.resolve(result.completion).finally(() => { controller.submitted = false; }).catch(() => {});
+    if (activate) {
+      try { await activate(); releaseActivation(true); }
+      catch (error) { releaseActivation(false); throw error; }
+    }
     return result;
   }
   function snapshot(handle) {
@@ -175,8 +203,10 @@ function install({ app, ipcMain, session, identityOf, skillDirs, deviceGrants, m
     const handle = owned(event, ref);
     return invokeHandle(handle, options);
   }
-  async function invokeHandle(handle, options) {
+  async function invokeHandle(handle, options, beforeDispatch, checkContinuation) {
     const optionsSafe = options || {}, command = optionsSafe.command;
+    if (handle.verifyRecoverySend && (['start', 'resume', 'continue'].includes(command) || activeActions.has(command)))
+      throw Error('请在打开这条历史的桌面普通会话中发送。');
     const existing = controllers.get(handle.sessionId)?.record || journal(handle).read();
     const { owner } = await checkedIdentity(handle, existing);
     if (command === 'get') return snapshot(handle);
@@ -188,10 +218,70 @@ function install({ app, ipcMain, session, identityOf, skillDirs, deviceGrants, m
       let controller = controllers.get(handle.sessionId);
       let record = controller ? controller.record : journal(handle).read();
 
-      if (command === 'start') {
+      if (command === 'continue') {
+        if (!checkContinuation?.()) throw Error('请在原桌面协作会话中发送「继续」。');
+        const selection = { submissionId: optionsSafe.submissionId, text: optionsSafe.text };
+        const accepted = continueReceipt(handle, owner, selection.submissionId);
+        const prior = accepted.read();
+        if (prior) {
+          const original = record?.id === prior.runId ? record : core.store(path.join(root, 'archive'), prior.runId).read();
+          if (!original || original.owner !== owner) throw Error('协作回执无法核对，请重新打开原会话。');
+          return { run: core.view(original), continuation: prior };
+        }
+        if (record?.mode !== 'conversation' || core.terminal.has(record.status)) {
+          if (optionsSafe.required) throw Error('这条会话当前没有可继续的协作，请刷新后重试。');
+          return null;
+        }
+        const node = record.nodes.find(item => item.status !== 'completed');
+        let next, action;
+        switch (record.status) {
+          case 'blocked': next = 'recheck'; action = 'rechecking'; break;
+          case 'failed': {
+            if (node?.failureCode === 'WORKFLOW_DECISION_BLOCKED' || /^审查未通过[。请]/.test(node?.reason || ''))
+              throw Error(node.reason || '审查未通过，请处理修正建议后再继续。');
+            if (!node) throw Error('没有找到可继续的步骤。');
+            const direct = node.ref?.startsWith('workflow-pi:');
+            const savedSuccess = node.directFinished && node.directResult?.ok === true &&
+              node.directDispatchId && node.directDispatchId === node.dispatchId;
+            if (direct && node.directFinished && node.directResult?.ok === true && !savedSuccess)
+              throw Error('已保存的执行回执与原步骤不一致，请核对原执行记录。');
+            const runnerFailed = node.reason?.startsWith('节点未正常完成：') ||
+              node.reason === '执行机返回失败，请检查当前会话中的执行记录';
+            if (node.ref && (savedSuccess || !direct && !runnerFailed)) {
+              next = 'reconnect'; action = 'checking';
+            } else {
+              if (node.dispatched && !node.ref) throw Error('原步骤的执行下落尚未确认，请核对原执行记录。');
+              next = 'retry'; action = 'retrying';
+            }
+            break;
+          }
+          case 'waiting': action = 'waiting-approval'; break;
+          default: action = controller?.submitted ? 'running' : 'resumed';
+        }
+        if (!controller) controller = make(handle, record);
+        const continuation = { action, runId: record.id };
+        const activate = async () => {
+          await checkedIdentity(handle, record);
+          if (!checkContinuation()) throw Error('当前桌面会话已变化，请重新打开原协作。');
+          if (core.terminal.has(record.status)) throw Error('当前协作已经结束，请刷新会话。');
+          if (next) await controller.action(next, record.revision, node?.key, {});
+          accepted.write(continuation);
+          if (record.announced) await echoContinuation(handle, record, selection);
+          else {
+            // A previously queued run may not have rendered its original user turn yet.
+            record.queuedContinuations = [...(record.queuedContinuations || []), selection];
+            persist(handle, record);
+          }
+        };
+        const wasSubmitted = controller.submitted;
+        if (wasSubmitted) await activate();
+        else await queue(handle, controller, activate);
+        return { ...snapshot(handle), submitted: wasSubmitted ? null : controller.submission, continuation };
+      } else if (command === 'start') {
         if (!/^[a-zA-Z0-9_-]{12,80}$/.test(optionsSafe.requestId || '')) throw new Error('缺少有效的协作请求标识');
         const accepted = receipt(handle, owner, optionsSafe.requestId).read();
         if (accepted) {
+          beforeDispatch?.();
           const prior = core.store(path.join(root, 'archive'), accepted.runId).read();
           if (!prior || prior.owner !== owner) throw new Error('协作回执无法核对，请保留记录后重试');
           return { ok: true, duplicate: true, run: core.view(prior),
@@ -212,6 +302,8 @@ function install({ app, ipcMain, session, identityOf, skillDirs, deviceGrants, m
         record.inputAttachments = await stageInputs(handle, record, Array.isArray(optionsSafe.attachments) ? optionsSafe.attachments : []);
         await captureContext(handle, record);
         await checkedIdentity(handle, record);
+        // From the first durable mutation onward a failed response cannot prove non-admission.
+        beforeDispatch?.();
         persist(handle, record);
         controller = make(handle, record);
         await queue(handle, controller);
@@ -222,7 +314,13 @@ function install({ app, ipcMain, session, identityOf, skillDirs, deviceGrants, m
           if (optionsSafe.revision !== record.revision) throw new Error('调试状态已更新，请重试');
           if (!controller.submitted) await queue(handle, controller);
         } else {
-          await controller.action(command, optionsSafe.revision, optionsSafe.nodeKey, optionsSafe);
+          if (optionsSafe.revision !== record.revision) throw new Error('调试状态已更新，请查看最新状态后重试');
+          const action = async () => {
+            await checkedIdentity(handle, record);
+            await controller.action(command, optionsSafe.revision, optionsSafe.nodeKey, optionsSafe);
+          };
+          if (!controller.submitted && activeActions.has(command)) await queue(handle, controller, action);
+          else await action();
           try { await controller.flush(); }
           catch (error) {
             // action() has already confirmed node stop and saved cancellation.
@@ -241,7 +339,31 @@ function install({ app, ipcMain, session, identityOf, skillDirs, deviceGrants, m
     catch (error) { return { ok: false, reason: error.message || '插件调试暂时不可用' }; }
   });
   return {
-    async submitConversation(handle, text, files, options, selections) {
+    async submitContinuation(handle, text, files, options = {}, canContinue) {
+      const required = options.workflowContinuation === true;
+      const command = typeof text === 'string' ? text.trim() : '';
+      const hasItems = value => Array.isArray(value) && value.length > 0;
+      const incompatible = hasItems(files) || hasItems(options.plugins) || hasItems(options.pluginIds) ||
+        hasItems(options.skills) || hasItems(options.annotationBatch?.notes) || options.taskId || options.taskExecution ||
+        options.clearPluginSelection || options.pluginSelection === 'clear' || options.nativeRelayGuard ||
+        options.appRequestId || options.source === 'automation' || handle.taskRef ||
+        handle.taskId || handle.activeTaskId || hasItems(handle.taskIds) || hasItems(handle.taskBindings);
+      if (!resumeText.test(command) || incompatible || !canContinue?.()) {
+        if (required) throw Error('请在原桌面协作会话中单独发送「继续」。');
+        return null;
+      }
+      // Reading an ordinary dialogue without a saved run needs no plugin authority.
+      if (!(controllers.get(handle.sessionId)?.record || journal(handle).read())) {
+        if (required) throw Error('这条会话当前没有可继续的协作，请刷新后重试。');
+        return null;
+      }
+      const requestedId = String(options.submissionId || '');
+      const submissionId = /^[a-zA-Z0-9_.:-]{1,120}$/.test(requestedId) ? requestedId : crypto.randomUUID();
+      const result = await invokeHandle(handle, { command: 'continue', text: command, submissionId, required }, null, canContinue);
+      return result && { ok: true, accepted: true, queued: Boolean(result.submitted?.queued),
+        completion: result.submitted?.completion, workflowRun: result.run, workflowContinuation: result.continuation };
+    },
+    async submitConversation(handle, text, files, options, selections, beforeDispatch) {
       const explicit = Array.isArray(selections) ? selections : [];
       const workflows = explicit.filter(item => String(item?.pluginId || '').startsWith('local:'))
         .map(item => ({ selection: item, plugin: personal.get(app, item.pluginId) }))
@@ -253,14 +375,16 @@ function install({ app, ipcMain, session, identityOf, skillDirs, deviceGrants, m
       if (item.plugin.conversationUse?.available === false) throw new Error(item.plugin.conversationUse.reason || '请先完成插件设置');
       const result = await invokeHandle(handle, { command: 'start', mode: 'conversation',
         pluginId: item.plugin.pluginId, requestId: options.submissionId, prompt: text,
-        parameters: item.selection.inputValues || {}, includeContext: true, attachments: files });
+        parameters: item.selection.inputValues || {}, includeContext: true, attachments: files }, beforeDispatch);
       const submitted = result.submitted || { accepted: true, queued: false, completion: Promise.resolve({ ok: true, duplicate: true }) };
       return { ...submitted, workflowRun: result.run };
     },
     guard(handle) {
       const record = journal(handle).read(), controller = controllers.get(handle.sessionId);
-      return record && !core.terminal.has(record.status) && !(controller && controller.submitted)
-        ? (record.mode === 'conversation' ? '本次协作尚未恢复，请在对话下方恢复或停止后再继续' : '本次对话还有未恢复的插件调试，请输入 /调试插件，恢复或停止后再继续') : '';
+      return record && !core.terminal.has(record.status) && (!controller?.submitted ||
+        record.mode === 'conversation' && paused.has(record.status))
+        ? (record.mode === 'conversation' ? '本次协作已暂停，请在原会话单独发送「继续」，或停止协作后再发送新消息。'
+          : '本次对话还有未恢复的插件调试，请输入 /调试插件，恢复或停止后再继续') : '';
     },
   };
 }

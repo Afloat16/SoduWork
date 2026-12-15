@@ -207,3 +207,38 @@ test('late image receipts cannot reopen the workbench after a conversation switc
   await tick();
   assert.deepEqual(opened, []);
 });
+
+test('earlier tool batches remap absolute anchors, deduplicate overlapping summaries and leave messages intact', async () => {
+  const {ctx, details} = harness();
+  const messages = [{text:'first'},{text:'second'}], original = {messages, tools:[{id:'seen',after:1}],
+    history:{messageStart:40,messageEnd:44,messageIndices:[40,43],pageRevision:'v1',toolPageBefore:'seen'}};
+  const args = [], button = {setAttribute(){},removeAttribute(){}};
+  ctx._api = () => ({snapshot: async (_ref, options) => {
+    args.push({...options});
+    return {ok:true, snapshot:{history:{...original.history,messageIndices:[40,41,43],toolPageBefore:'older'},
+      tools:[{id:'older',after:2},{id:'hidden',after:1},{id:'seen',after:2}]}};
+  }});
+  let result;
+  await details.loadEarlier(ctx,original,button,()=>true,value=>{result=value;});
+  assert.deepEqual(args,[{messageEnd:44,messageLimit:4,toolBefore:'seen'}]);
+  assert.equal(result.messages,messages);
+  assert.deepEqual(Array.from(result.tools, t=>[t.id,t.after]),[['older',1],['seen',1]]);
+  assert.equal(result.history.toolPageBefore,'older');
+  assert.equal(original.tools.length,1);
+});
+test('in-flight operation pages belong to the original account, conversation and mounted message window', async () => {
+  const {ctx, details} = harness();
+  const original = {messages:[{}],tools:[],history:{messageStart:3,messageEnd:4,toolPageBefore:'cursor'}};
+  let release, painted = 0, calls = 0;
+  ctx._api = () => ({snapshot:()=>{calls++;return new Promise(resolve=>{release=resolve;});}});
+  const button = {setAttribute(){},removeAttribute(){}};
+  const run = current=>details.loadEarlier(ctx,original,button,current,()=>{painted++;});
+  let pending=run(()=>true);
+  await run(()=>true); assert.equal(calls,1);
+  ctx._draftScopeEpoch=2;release({ok:true,snapshot:{tools:[],history:{messageStart:3,messageEnd:4}}});await pending;
+  assert.equal(painted,0);
+  pending=run(()=>false);release({ok:true,snapshot:{tools:[],history:{messageStart:3,messageEnd:4}}});await pending;
+  assert.equal(painted,0);
+  pending=run(()=>true);release({ok:false});await pending;
+  assert.match(button.textContent,/重试/);
+});

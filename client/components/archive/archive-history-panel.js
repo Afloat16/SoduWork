@@ -7,9 +7,10 @@
   let stateStore = null;
   let stateKey = '';
   let activeTab = 'chats';
-  const filters = { query: '', sort: 'updated' };
+  const filters = { query: '', sort: 'archived' };
   let archiveChats = [];
   let archiveProjects = [];
+  let activeRead = null;
 
   function api() {
     return global.soduWorkAPI?.conversationSession || global.soduWorkAPI?.piSession || null;
@@ -25,7 +26,7 @@
   }
   function date(value) {
     const at = Number(value || 0);
-    if (!at) return '时间未知';
+    if (!at) return tr('时间未知');
     try { return new Intl.DateTimeFormat(locale(), { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(at)); }
     catch (_) { return new Date(at).toLocaleString(); }
   }
@@ -46,17 +47,27 @@
     button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13M10 11v5M14 11v5"></path></svg>';
     return button;
   }
+  function format(source, params = {}) {
+    return global.SoduWorkI18n?.t(source, source, params) || source.replace(/\{(\w+)\}/g, (_, key) => params[key] ?? '');
+  }
   function copy(node, source, params = {}) {
     node.setAttribute('data-i18n', source);
     node.setAttribute('data-i18n-source', source);
     node.setAttribute('data-i18n-params', JSON.stringify(params));
-    node.textContent = global.SoduWorkI18n?.t(source, source, params) || source.replace(/\{(\w+)\}/g, (_, key) => params[key] ?? '');
+    node.textContent = format(source, params);
     return node;
   }
   function message(value, error = false, params = {}) {
     const el = document.getElementById('archiveHistoryStatus');
     if (!el) return;
     copy(el, value || '', params); el.classList.toggle('is-error', !!error);
+  }
+  function success(value, params) {
+    message('');
+    const content = copy(text('span'), value, params);
+    global.SoduWorkNotifications?.localToast(content.textContent, 3000);
+    // Keep the template parameters attached so user titles are not retranslated.
+    document.getElementById('deskToast')?.replaceChildren(content);
   }
   function confirmPermanentDeletion(title, detail, confirmLabel, params = {}) {
     return new Promise(resolve => {
@@ -139,10 +150,10 @@
         sortMenu?.classList.toggle('is-open', !open);
       });
       sortOptions.querySelectorAll('[data-archive-sort]').forEach(option => option.addEventListener('click', () => {
-        filters.sort = option.getAttribute('data-archive-sort') || 'updated';
+        filters.sort = option.getAttribute('data-archive-sort') || 'archived';
         sortOptions.querySelectorAll('[data-archive-sort]').forEach(item => item.setAttribute('aria-selected', item === option ? 'true' : 'false'));
         const label = panel.querySelector('#archiveHistorySortLabel');
-        if (label) label.textContent = { updated: '更新时间', created: '创建时间', alpha: '按字母顺序' }[filters.sort];
+        if (label) label.textContent = { archived: '归档时间', created: '创建时间', alpha: '按名称排序' }[filters.sort];
         global.SoduWorkI18n?.translateNode(label);
         sortOptions.hidden = true; sortTrigger.setAttribute('aria-expanded', 'false'); sortMenu?.classList.remove('is-open');
         renderFiltered();
@@ -170,21 +181,27 @@
   function sortRows(rows, projectRows = false) {
     return rows.slice().sort((left, right) => {
       if (filters.sort === 'alpha') return String(projectRows ? left.name : left.title || '').localeCompare(String(projectRows ? right.name : right.title || ''), locale());
-      const leftAt = Number((filters.sort === 'created' ? left.createdAt || left.at || left.archivedAt : left.archivedAt || left.at) || 0);
-      const rightAt = Number((filters.sort === 'created' ? right.createdAt || right.at || right.archivedAt : right.archivedAt || right.at) || 0);
+      const field = filters.sort === 'created' ? 'createdAt' : 'archivedAt';
+      const leftAt = Number(left[field]) || 0;
+      const rightAt = Number(right[field]) || 0;
       return rightAt - leftAt;
     });
   }
-  function renderFiltered() {
+  function renderFiltered({ preserveChats = false } = {}) {
     const list = document.getElementById('archiveHistoryList');
     const projectsList = document.getElementById('archiveProjectsList');
     const count = document.getElementById('archiveHistoryCount');
     if (!list || !projectsList) return;
-    list.replaceChildren(); projectsList.replaceChildren();
+    if (!preserveChats) list.replaceChildren();
+    projectsList.replaceChildren();
     const chats = sortRows(archiveChats.filter(matchesChat));
     const projects = sortRows(archiveProjects.filter(matchesProject), true);
+    if (preserveChats) {
+      const visible = new Set(chats.map(row => row.id));
+      for (const node of [...list.children]) if (!visible.has(node._archiveChatId)) node.remove();
+    }
     if (!chats.length) renderEmpty(list, filters.query ? '没有匹配的归档会话' : '还没有归档会话');
-    else chats.forEach(row => conversationRow(row, list));
+    else if (!preserveChats) chats.forEach(row => conversationRow(row, list));
     if (!projects.length) renderEmpty(projectsList, filters.query ? '没有匹配的归档项目' : '还没有归档项目');
     else projects.forEach(project => projectRow(project, projectsList));
     if (count) count.textContent = chats.length + ' 条会话 · ' + projects.length + ' 个项目';
@@ -192,12 +209,14 @@
   function isMissingResult(result) {
     return Boolean(result && (result.notFound || result.alreadyDeleted));
   }
-  async function runChatOperation(ids, operation, rollback, failureLabel) {
+  async function runChatOperation(ids, operation, rollback, failureLabel, current = () => true) {
     const completed = [];
     for (const id of ids || []) {
+      if (!current()) throw Error('账号或页面已变化，请重新打开归档');
       let result;
       try { result = await operation(id); }
       catch (error) { result = { ok: false, reason: String(error?.message || error) }; }
+      if (!current()) throw Error('账号或页面已变化，请重新打开归档');
       if (result?.ok) { completed.push(id); continue; }
       if (isMissingResult(result)) continue;
       if (rollback) {
@@ -210,9 +229,10 @@
   }
   function conversationRow(row, target) {
     const item = text('article', 'archive-history-item');
+    item._archiveChatId = row.id;
     const main = text('div', 'archive-history-item-main');
     main.append(text('strong', 'archive-history-item-title', row.title || tr('未命名对话')));
-    const meta = text('div', 'archive-history-item-meta', [date(row.archivedAt || row.at), row.cwd || row.workdir || tr('本机对话')].join(' · '));
+    const meta = text('div', 'archive-history-item-meta', [format('归档于 {time}', { time: date(row.archivedAt) }), row.cwd || row.workdir || tr('本机对话')].join(' · '));
     meta.setAttribute('data-user-content', '');
     main.append(meta);
     const actions = text('div', 'archive-history-item-actions');
@@ -223,22 +243,25 @@
         const got = await api()?.restoreHistory?.(row.id);
         if (!got?.ok) throw Error(got?.reason || '恢复失败');
         store?.restoreChat?.(row.id);
-        message('已恢复“{title}”', false, { title: row.title || tr('未命名对话') });
+        success('会话“{title}”已取消归档', { title: row.title || tr('未命名对话') });
         global.WorkspaceShell?.refreshConversationHistory?.();
         await render();
       } catch (error) { message(error.message || '恢复失败', true); actions.querySelectorAll('button').forEach(button => { button.disabled = false; }); }
     }));
     actions.append(iconAction('\u5220\u9664', 'archive-history-delete', async () => {
-      if (!await confirmPermanentDeletion('彻底删除这条会话？', '“{title}”以及它的本地会话记录将被永久删除，删除后无法恢复。', undefined, { title: row.title || tr('未命名对话') })) return;
+      const view = activeRead;
+      if (!view?.current()) return;
+      if (!await confirmPermanentDeletion('彻底删除这条会话？', '“{title}”以及它的本地会话记录将被永久删除，删除后无法恢复。', undefined, { title: row.title || tr('未命名对话') }) || !view.current()) return;
       actions.querySelectorAll('button').forEach(button => { button.disabled = true; });
       const store = projectStore();
       try {
         const got = await api()?.permanentDeleteHistory?.(row.id);
+        if (!view.current()) return;
         if (!got?.ok) throw Error(got?.reason || '彻底删除失败');
         store?.forget?.(row.id);
-        message('已彻底删除对话');
-        await render();
-      } catch (error) { message(error.message || '彻底删除失败', true); actions.querySelectorAll('button').forEach(button => { button.disabled = false; }); }
+        success('已彻底删除对话');
+        view.remove([row.id, got.id, ...(got.aliasIds || [])]);
+      } catch (error) { if (view.current()) message(error.message || '彻底删除失败', true); actions.querySelectorAll('button').forEach(button => { button.disabled = false; }); }
     }));
     item.append(main, actions); target.appendChild(item);
   }
@@ -246,7 +269,9 @@
     const item = text('article', 'archive-history-item');
     const main = text('div', 'archive-history-item-main');
     main.append(text('strong', 'archive-history-item-title', project.name || tr('未命名项目')));
-    main.append(text('div', 'archive-history-item-meta', [date(project.archivedAt), (project.chatIds || []).length + ' 条会话'].join(' · ')));
+    const meta = text('div', 'archive-history-item-meta', [format('归档于 {time}', { time: date(project.archivedAt) }), format('{count} 条会话', { count: (project.chatIds || []).length })].join(' · '));
+    meta.setAttribute('data-user-content', '');
+    main.append(meta);
     if (project.folders?.length) main.append(text('div', 'archive-history-item-detail', project.folders.join('、')));
     const actions = text('div', 'archive-history-item-actions');
     actions.append(action('\u53d6\u6d88\u5f52\u6863', 'archive-history-restore', async () => {
@@ -264,24 +289,26 @@
         if (!store?.restoreProject) throw Error('项目数据暂不可用，请重试');
         store.restoreProject(project.id);
         global.WorkspaceShell?.refreshConversationHistory?.();
-        message('已恢复项目“{name}”', false, { name: project.name || tr('未命名项目') });
+        success('项目“{name}”已取消归档', { name: project.name || tr('未命名项目') });
         await render();
       } catch (error) { message(error.message || '恢复项目失败', true); actions.querySelectorAll('button').forEach(button => { button.disabled = false; }); }
     }));
     actions.append(iconAction('\u5220\u9664\u9879\u76ee', 'archive-history-delete', async () => {
-      if (!await confirmPermanentDeletion('彻底删除这个项目？', '“{name}”及其中的会话记录将被永久删除，删除后无法恢复。', '删除项目', { name: project.name || tr('未命名项目') })) return;
+      const view = activeRead;
+      if (!view?.current()) return;
+      if (!await confirmPermanentDeletion('彻底删除这个项目？', '“{name}”及其中的会话记录将被永久删除，删除后无法恢复。', '删除项目', { name: project.name || tr('未命名项目') }) || !view.current()) return;
       actions.querySelectorAll('button').forEach(button => { button.disabled = true; });
       try {
         const store = projectStore();
         const sessionApi = api();
         if (!sessionApi?.permanentDeleteHistory) throw Error('归档会话接口暂不可用，请重试');
-        await runChatOperation(project.chatIds, id => sessionApi.permanentDeleteHistory(id), null, '删除项目中的会话失败');
+        await runChatOperation(project.chatIds, id => sessionApi.permanentDeleteHistory(id), null, '删除项目中的会话失败', view.current);
         if (!store?.permanentlyDeleteProject) throw Error('项目数据暂不可用，请重试');
         store.permanentlyDeleteProject(project.id);
         global.WorkspaceShell?.refreshConversationHistory?.();
-        message('已彻底删除项目');
-        await render();
-      } catch (error) { message(error.message || '彻底删除项目失败', true); actions.querySelectorAll('button').forEach(button => { button.disabled = false; }); }
+        success('已彻底删除项目');
+        view.remove(project.chatIds);
+      } catch (error) { if (view.current()) message(error.message || '彻底删除项目失败', true); actions.querySelectorAll('button').forEach(button => { button.disabled = false; }); }
     }));
     item.append(main, actions); target.appendChild(item);
   }
@@ -297,6 +324,16 @@
     const viewer = global.WorkspaceSidebarState?.accountOptions?.({ api: global.SoduWorkAPI }).viewer;
     const sessionApi = api();
     const current = () => { projectStore(); return epoch === renderEpoch && scope === stateKey; };
+    const removed = new Set();
+    activeRead = { current, remove(ids) {
+      if (!current()) return;
+      for (const id of ids.filter(Boolean)) removed.add(String(id));
+      archiveChats = archiveChats.filter(row => !removed.has(row.id));
+      archiveProjects = (projectStore()?.get().archivedProjects || []).slice();
+      // A confirmed receipt already identifies the removed records. Keep the
+      // loaded inventory and unaffected DOM instead of reading every page again.
+      renderFiltered({ preserveChats: true });
+    } };
     let localRows = [], remoteRows = [], catalog = null;
     function paint() {
       if (!current()) return;
@@ -304,6 +341,7 @@
       const rows = new Map();
       for (const row of [...remoteRows, ...localRows]) {
         const canonical = global.WorkspaceSidebarState?.localHistoryId?.(row.id) || row.id;
+        if (removed.has(row.id) || removed.has(canonical)) continue;
         const record = records.get(canonical);
         if (record && (record.deleted || !record.archived)) continue;
         rows.set(record?.id || row.id, { ...row, id: record?.id || row.id });
@@ -411,6 +449,7 @@
     if (stateKey === before && !workspaceChanged) return;
     if (workspaceChanged) global.WorkspaceSidebarState?.clearLocalHistory?.();
     renderEpoch++;
+    activeRead = null;
     archiveChats = []; archiveProjects = [];
     if (document.getElementById('archivePanel')?.classList.contains('show')) {
       renderFiltered();

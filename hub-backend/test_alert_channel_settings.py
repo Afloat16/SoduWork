@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app import models
 from app.account_models import EmailRateLimit
 from app.api import admin, admin_mail
-from app.auth import sign_token
+from app.auth import hash_password, sign_token
 from app.db import Base, get_session
 from app.services.notify import ALERT_URL_KEY
 
@@ -31,7 +31,9 @@ class AlertChannelSettingsTests(unittest.IsolatedAsyncioTestCase):
                 models.User, models.OrgUnit, models.Role, models.AppSetting, models.AuditLog, EmailRateLimit)]
             await conn.run_sync(lambda sync: Base.metadata.create_all(sync, tables=tables))
         async with self.sessions() as session:
-            session.add(models.User(id="fixture-admin", username="fixture-admin", is_super=True))
+            self.admin_password = "isolated-settings-admin-password"
+            session.add(models.User(id="fixture-admin", username="fixture-admin", is_super=True,
+                                    password_hash=hash_password(self.admin_password)))
             await session.commit()
 
         async def isolated_session():
@@ -57,9 +59,10 @@ class AlertChannelSettingsTests(unittest.IsolatedAsyncioTestCase):
             await session.commit()
         operator = {"Authorization": "Bearer " + sign_token("settings-operator")}
         cases = [
-            ("alert-config", {"url": "https://example.invalid/fixture"}, {"url": ""}),
             ("mail-settings", {"senderName": "Fixture sender", "username": "sender@example.invalid",
-                               "senderAddress": "sender@example.invalid"}, {"senderName": "Other sender"}),
+                               "senderAddress": "sender@example.invalid", "currentPassword": self.admin_password},
+             {"senderName": "Other sender"}),
+            ("alert-config", {"url": "https://example.invalid/fixture"}, {"url": ""}),
         ]
         for path, initial, edit in cases:
             with self.subTest(path=path):

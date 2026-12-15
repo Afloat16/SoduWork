@@ -6,6 +6,8 @@
 
 连接器图标来源记录在 client/assets/connector-brands/sources.json。开源许可不等同于第三方商标授权。
 
+[底座图标清单](client/assets/agent-brands/sources.json)记录各图标的来源和文件哈希。[底座图标许可声明](client/assets/agent-brands/LICENSE.runtime-brands.txt)随桌面端素材一起分发。
+
 `client/tests/dsh-acp-settlement.test.cjs` 中的提示结算和工具预览测试样例保留了 `@openma/deepseek-harness-acp` 0.4.40/0.4.41 的代码片段。Copyright 2026 The @openma/deepseek-harness-acp authors。该片段仍适用 Apache-2.0，原文见 `third-party/licenses/deepseek-harness-acp-LICENSE.txt`。SoduWork 的兼容加载器及周边测试为项目自有代码。
 
 `hub-backend/app/services/qwen_acp_outcome.mjs` 中的兼容锚点保留了 Qwen Code 0.27.4 的 Apache-2.0 代码片段（Copyright 2025 Google LLC；Copyright 2025 Qwen），原文见 `third-party/licenses/qwen-code-LICENSE.txt`。`hub-backend/app/services/kimi_acp_outcome.mjs` 中的锚点保留了 Kimi Code 2.6.2 的 MIT 代码片段（Copyright (c) 2026 Moonshot AI），原文见 `third-party/licenses/kimi-code-LICENSE.txt`。周边兼容逻辑和测试为 SoduWork 项目自有代码。

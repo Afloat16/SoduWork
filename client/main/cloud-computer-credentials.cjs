@@ -16,6 +16,7 @@
  *   soduWorkAPI.cloudComputer.save(payload)
  *   soduWorkAPI.cloudComputer.test(payload)          // no persistence
  *   soduWorkAPI.cloudComputer.install(payload)       // setup from Hub's one-time response
+ *   soduWorkAPI.cloudComputer.recover({ runnerId })   // start an existing managed Linux Runner
  *   soduWorkAPI.cloudComputer.clear({ hub? })
  *
  * `payload` accepts { hub, host, port, username, platform, workRoot,
@@ -36,6 +37,9 @@ const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
 const { replaceFileSync } = require('./verified-file-replace.cjs');
+const { isTrusted } = require('./access-control/preferences');
+const { fetchWithDeviceAuthRetry } = require('./device-auth-request');
+const { commandFor, resultFor } = require('./cloud-runner-recovery.cjs');
 
 const SCHEMA = 1;
 const HOST_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,252}$/;
@@ -46,8 +50,28 @@ const COMMAND_MAX = 24 * 1024;
 const TIMEOUT_MS = 12000;
 // A fresh Linux host also installs Python, native Node/npm and the default Agent.
 const INSTALL_TIMEOUT_MS = 45 * 60 * 1000;
+const RECOVERY_TIMEOUT_MS = 35000;
+const RECOVERY_HUB_TIMEOUT_MS = 10000;
 const AUTH_METHODS = new Set(['password', 'privateKey']);
 const PLATFORMS = new Set(['linux', 'windows', 'macos', 'other']);
+const recoveringProfiles = new Set();
+
+const RECOVERY_ERRORS = {
+  RUNNER_RECOVERY_INVALID_ID: '执行机标识无效，请刷新云端环境后重试',
+  RUNNER_RECOVERY_NO_PROFILE: '请先通过 SSH 验证并保存这台 Linux 云端电脑的连接信息',
+  RUNNER_RECOVERY_BUSY: '这台云端电脑正在恢复连接，请等待结果',
+  RUNNER_RECOVERY_SCOPE_CHANGED: '当前账号、后台或 SSH 凭据已变更，请重新检查云端环境',
+  RUNNER_RECOVERY_NOT_ALLOWED: '当前执行机无法恢复，请刷新云端环境并检查状态',
+  RUNNER_RECOVERY_HUB_UNAVAILABLE: '无法向 SoduWork 服务确认执行机状态，请稍后重试',
+  RUNNER_RECOVERY_FAILED: '无法启动执行机，请检查云端电脑后重试',
+  SSH_UNAVAILABLE: '当前客户端缺少 SSH 运行组件，请更新客户端后重试',
+  SSH_HOST_UNTRUSTED: '云端电脑的 SSH 主机指纹已变更，请核实后重新配置连接',
+  SSH_AUTH_FAILED: 'SSH 认证失败，请检查已保存的账号和凭据',
+  SSH_TIMEOUT: '恢复连接超时，请检查云端电脑的 SSH 连接与 Runner 服务',
+  SSH_REFUSED: '云端电脑拒绝 SSH 连接，请检查 SSH 服务和端口',
+  SSH_HOST_NOT_FOUND: '找不到云端电脑，请检查已保存的 SSH 地址',
+  SSH_CONNECT_FAILED: '无法建立 SSH 连接，请检查云端电脑和网络',
+};
 
 let _safeStorage = null;
 let _deviceAuth = null;
@@ -265,6 +289,7 @@ function withSsh(profile, operation, operationTimeoutMs = TIMEOUT_MS) {
     };
     const timer = setTimeout(() => done({ ok: false, code: 'SSH_TIMEOUT', error: '连接云端电脑超时，请检查地址、端口和防火墙' }), operationTimeoutMs + 1000);
     conn.once('ready', async () => {
+      if (settled) return;
       try { const value = await operation(conn); clearTimeout(timer); done(value); }
       catch (error) { clearTimeout(timer); done({ ok: false, code: 'SSH_OPERATION_FAILED', error: sanitizeSshError(error) }); }
     });
@@ -357,6 +382,81 @@ async function install(app, input = {}) {
   } catch (error) { return { ok: false, code: 'CLOUD_INSTALL_FAILED', error: String(error.message || error) }; }
 }
 
+function recoveryError(code) {
+  return { ok: false, code, error: RECOVERY_ERRORS[code] };
+}
+
+async function recover(app, input = {}) {
+  const runnerId = input?.runnerId;
+  let command;
+  try { command = commandFor(runnerId); }
+  catch { return recoveryError('RUNNER_RECOVERY_INVALID_ID'); }
+
+  let current;
+  try { current = readCurrent(app); }
+  catch { return recoveryError('RUNNER_RECOVERY_NO_PROFILE'); }
+  const profile = current.row;
+  if (profile?.metadata.platform !== 'linux' || !/^sha256:[0-9a-f]{64}$/i.test(profile.metadata.hostFingerprint)) {
+    return recoveryError('RUNNER_RECOVERY_NO_PROFILE');
+  }
+  const device = _deviceAuth.identity(app);
+  if (device?.hub !== current.hub) return recoveryError('RUNNER_RECOVERY_SCOPE_CHANGED');
+  const session = _deviceAuth.session(app, device.hub, device.clientId);
+  if (!session) return recoveryError('RUNNER_RECOVERY_SCOPE_CHANGED');
+  const identity = { ...device, session };
+  let lifetime;
+  try { lifetime = _deviceAuth.requestAdmission(app, identity)?.signal; }
+  catch { return recoveryError('RUNNER_RECOVERY_SCOPE_CHANGED'); }
+  if (!lifetime || lifetime.aborted) return recoveryError('RUNNER_RECOVERY_SCOPE_CHANGED');
+  const slot = keyFor(current.hub, current.owner);
+  const isCurrent = () => {
+    if (lifetime.aborted) return false;
+    try {
+      return ownerScope(app, current.hub).owner === current.owner &&
+        JSON.stringify(parseDoc(app).profiles[slot]) === JSON.stringify(current.raw);
+    } catch { return false; }
+  };
+
+  if (recoveringProfiles.has(slot)) return recoveryError('RUNNER_RECOVERY_BUSY');
+  recoveringProfiles.add(slot);
+  try {
+    let rows;
+    try {
+      const response = await fetchWithDeviceAuthRetry(identity, current.hub + '/api/v1/cloud-environments', {
+        redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(RECOVERY_HUB_TIMEOUT_MS),
+      });
+      if (response.ok) rows = (await response.json())?.environments;
+    } catch { /* The status could not be verified. */ }
+    if (!isCurrent()) return recoveryError('RUNNER_RECOVERY_SCOPE_CHANGED');
+    if (!Array.isArray(rows)) return recoveryError('RUNNER_RECOVERY_HUB_UNAVAILABLE');
+    const runner = rows.find(row => row?.id === runnerId);
+    if (runner?.canManage !== true || runner.mode === 'disabled') return recoveryError('RUNNER_RECOVERY_NOT_ALLOWED');
+    if (runner.online === true) return { ok: true, code: 'RUNNER_ALREADY_ONLINE' };
+    if (runner.status !== 'offline' || runner.online !== false) return recoveryError('RUNNER_RECOVERY_NOT_ALLOWED');
+
+    // The pinned host, saved account scope and exact Runner are independently
+    // checked before asking systemd to start the existing service.
+    const result = await withSsh(profile, conn => new Promise(resolve => {
+      if (!isCurrent()) return resolve(recoveryError('RUNNER_RECOVERY_SCOPE_CHANGED'));
+      conn.exec(command, (error, stream) => {
+        if (error) return resolve(recoveryError('RUNNER_RECOVERY_FAILED'));
+        let output = '';
+        stream.on('data', data => {
+          if (output.length <= 1024) output += String(data).slice(0, 1025 - output.length);
+        });
+        stream.stderr.resume();
+        stream.once('close', code => resolve(resultFor(code, output)));
+      });
+    }), RECOVERY_TIMEOUT_MS);
+    if (!isCurrent()) return recoveryError('RUNNER_RECOVERY_SCOPE_CHANGED');
+    if (result.ok) return { ok: true, code: result.code };
+    if (Object.hasOwn(RECOVERY_ERRORS, result.code)) return recoveryError(result.code);
+    return result.code?.startsWith('RUNNER_') ? result : recoveryError('RUNNER_RECOVERY_FAILED');
+  } finally {
+    recoveringProfiles.delete(slot);
+  }
+}
+
 function installIpc({ app, ipcMain, deviceAuth, safeStorage }) {
   _deviceAuth = deviceAuth;
   if (safeStorage) _safeStorage = safeStorage;
@@ -365,9 +465,11 @@ function installIpc({ app, ipcMain, deviceAuth, safeStorage }) {
   ipcMain.handle('cloud-computer-save', (_event, input) => save(app, input || {}));
   ipcMain.handle('cloud-computer-test', (_event, input) => test(app, input || {}));
   ipcMain.handle('cloud-computer-install', (_event, input) => install(app, input || {}));
+  ipcMain.handle('cloud-computer-recover', (event, input) => isTrusted(event)
+    ? recover(app, input) : recoveryError('RUNNER_RECOVERY_NOT_ALLOWED'));
   ipcMain.handle('cloud-computer-clear', (_event, input) => clear(app, input || {}));
 }
 
-module.exports = { install: installIpc, get, save, test, installRemote: install, clear,
+module.exports = { install: installIpc, get, save, test, installRemote: install, recover, clear,
   _private: { normalizeInput, publicProfile, keyFor, sshCode,
     setSafeStorage: value => { _safeStorage = value; } } };

@@ -4,7 +4,7 @@
 const NODE_KEY = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 const TAG = /^[a-z0-9][a-z0-9._-]{0,39}$/;
 const AGENT_KINDS = new Set(['', 'hosted']);
-const LOCAL_AGENT_KIND = /^local:[a-z0-9][a-z0-9-]{0,31}$/;
+const LOCAL_AGENT_KIND = /^local:(?:[a-z][a-z0-9-]{0,39}|[0-9][a-z0-9-]{0,31})$/;
 const validAgentKind = (value) =>
   AGENT_KINDS.has(value) || LOCAL_AGENT_KIND.test(value);
 const ENTERPRISE_TYPES = new Set([
@@ -83,7 +83,7 @@ function normalizeOutputs(value, nodeKey, nodeType) {
 function normalizeRoute(raw, nodeKey) {
   raw = object(raw);
   const route = require('./personal-plugin-agent-route.cjs').read(raw);
-  const agentKind = text(route.agentKind, 40);
+  const agentKind = route.agentKind;
   const fallbackMode = text(route.fallbackMode, 20).toLowerCase();
   const model = text(route.model, 160);
   const runnerTags = uniqueNames(route.runnerTags, 12, 40)

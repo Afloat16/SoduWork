@@ -12,12 +12,73 @@
 window.errors=[];window.notices=[];window.refreshCalls=0;window.writes=0;
 addEventListener('error',e=>errors.push(e.message));addEventListener('unhandledrejection',e=>errors.push(String(e.reason)));
 window.petSay=message=>notices.push(message);
-window.catalog={skills:Array.from({length:10},(_,i)=>({name:'fixture-'+i,enabled:true,available:false})),mcpTemplates:[],summary:{mcpReady:true}};
-window.SoduWorkAPI={capabilityCatalog:async()=>structuredClone(catalog),myMcpServers:async()=>({company:[],personal:[],enabledCompany:['fixture-a','fixture-b','fixture-c']}),
- setMySkills:async()=>{writes++},refreshMySkills:async()=>{refreshCalls++;if(window.holdRefresh)await new Promise(resolve=>window.finishRefresh=()=>{window.holdRefresh=false;resolve()});if(window.failRefresh)throw Error('模拟本机目录暂不可用');return structuredClone(catalog)}};
+window.localPreviewCalls = [];
+window.hubSkillCalls = [];
+window.remoteCopyAvailable = false;
+window.localSkillText = '# Test skill\n<b id="preview-fixture-html">Show literally</b>';
+window.catalog = {
+  skills: [
+    { name: 'fixture-local', description: 'Local skill', scope: 'local', localOnly: true, sourceKey: 'pi',
+      enabled: true, available: true, runtimeAvailable: true },
+    { name: 'fixture-remote', description: 'Skill discovered by a Runner', scope: 'local', localOnly: true, sourceKey: 'pi',
+      enabled: true, available: true },
+    { name: 'fixture-company', scope: 'company', enabled: true, available: true, portable: true },
+    { name: 'fixture-personal', scope: 'personal', enabled: true, available: true, portable: true },
+    ...Array.from({ length: 6 }, (_, index) => ({ name: 'fixture-' + index, enabled: true, available: false })),
+  ],
+  mcpTemplates: [],
+  summary: { mcpReady: true },
+};
+window.soduWorkAPI = {
+  conversationSession: {
+    async capabilities() {
+      return { skills: [
+        { name: 'fixture-local', installed: true, installState: 'installed', scope: 'local', localOnly: true, sourceKey: 'pi' },
+        { name: 'fixture-remote', installed: false, installState: 'remote', scope: 'local', localOnly: true, sourceKey: 'pi' },
+        { name: 'fixture-company', installed: true, installState: 'installed', scope: 'local', localOnly: true, sourceKey: 'pi' },
+      ] };
+    },
+    async localSkillPreview(name, sourceKey) {
+      localPreviewCalls.push([name, sourceKey]);
+      return name === 'fixture-local' || (name === 'fixture-remote' && remoteCopyAvailable)
+        ? { ok: true, text: localSkillText }
+        : { ok: false, code: 'LOCAL_SKILL_UNAVAILABLE' };
+    },
+  },
+};
 const renderStub=(content,title)=>{content.innerHTML='<section class="cap-section"><div class="cap-section-head"><b>'+title+'</b><span>隔离页面 · 不连接真实服务</span></div><div class="cap-empty">工具栏交互验证</div></section>'};
 window.SoduWorkCapabilityPlugins={load:async()=>({items:[],submissions:[]}),hasCompleteCatalog:()=>true,snapshot:()=>({items:[],submissions:[]}),managedCount:()=>33,marketCount:()=>26,hasPendingReview:()=>false,revision:()=> 'fixture',render:content=>renderStub(content,'我的插件')};
 window.SoduWorkCapabilityDirectory={appCount:()=>3,renderApps:content=>renderStub(content,'连接外部系统'),renderMarket:content=>renderStub(content,'企业能力市场')};
+</script>
+<script src="../../core/api-work-plugins.js"></script>
+<script src="../../api.js"></script>
+<script>
+Object.assign(SoduWorkAPI, {
+  capabilityCatalog: async () => structuredClone(catalog),
+  myMcpServers: async () => ({ company: [], personal: [], enabledCompany: ['fixture-a', 'fixture-b', 'fixture-c'] }),
+  setMySkills: async () => { writes++; },
+  async refreshMySkills() {
+    refreshCalls++;
+    if (window.holdRefresh) await new Promise(resolve => {
+      window.finishRefresh = () => { window.holdRefresh = false; resolve(); };
+    });
+    if (window.failRefresh) throw Error('模拟本机目录暂不可用');
+    return structuredClone(catalog);
+  },
+  async skillDetails(name) {
+    hubSkillCalls.push(['details', name]);
+    const item = catalog.skills.find(skill => skill.name === name);
+    if (!['company', 'personal'].includes(item?.scope)) {
+      throw Object.assign(new Error('Skill 或文件不存在，或当前无权查看'), { status: 404 });
+    }
+    return { ...item, description: name, checksum: 'fixture-checksum', fileCount: 1, unpackedBytes: 20,
+      files: [{ path: 'SKILL.md', kind: 'text' }] };
+  },
+  async skillContent(name, checksum, file, offset) {
+    hubSkillCalls.push(['content', name, checksum, file, offset]);
+    return { kind: 'text', text: 'Hub skill content for ' + name, totalCharacters: 40 };
+  },
+});
 </script>
 <script src="../../components/panels/skill-catalog-sync.js"></script>
 <script src="../../components/panels/plugin-catalog-sync.js"></script>

@@ -6,10 +6,17 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const runtime = require('../platform-connections/runtime.cjs');
+const runtimeSegments = require('./runtime-segments');
+const metadataSnapshot = require('./metadata-snapshot.cjs');
 const { assertNoLinks } = require('../plugin-resources');
 const LEGACY_OWNER_DIRECTORY = 'conversation-history-owners';
 function metadataReader(app, batch = false) {
   const root = app.getPath('userData'), directories = new Map(), values = new Map();
+  const filenames = new Map();
+  const filename = id => {
+    if (!filenames.has(id)) filenames.set(id, crypto.createHash('sha256').update(id).digest('hex') + '.json');
+    return filenames.get(id);
+  };
   const names = directory => {
     if (!directories.has(directory)) {
       try {
@@ -24,21 +31,28 @@ function metadataReader(app, batch = false) {
     ['session-memory-bindings', LEGACY_OWNER_DIRECTORY].includes(directory) || names(directory).has(name);
   const load = file => {
     if (values.has(file)) return values.get(file);
-    let stat;
-    try { stat = fs.lstatSync(file); } catch (error) { if (error.code === 'ENOENT') { values.set(file, null); return null; } throw error; }
-    assertNoLinks(root, file);
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 2 * 1024 * 1024) throw Error('Invalid conversation metadata');
-    const value = JSON.parse(fs.readFileSync(file, 'utf8'));
+    // Most sessions have no sidecars. Only establish a snapshot for existing files.
+    if (!fs.lstatSync(file, { throwIfNoEntry: false })) { values.set(file, null); return null; }
+    const value = JSON.parse(metadataSnapshot.read(root, file).bytes.toString('utf8'));
     if (!value || typeof value !== 'object') throw Error('Invalid conversation metadata');
     values.set(file, value);
     return value;
   };
   const read = (directory, target) => {
-    const name = crypto.createHash('sha256').update(target).digest('hex') + '.json';
+    const name = filename(target);
     if (directory === 'conversation-runtime-segments') {
       const file = path.join(root, directory, name);
       if (values.has(file)) return values.get(file);
-      const record = require('./runtime-segments').read(app, target);
+      // The parent scan verified existing manifests. For an unlisted name,
+      // check the directory and file again so a new manifest is still observed.
+      if (batch && directories.has(directory) && !directories.get(directory).has(name)) {
+        const parent = fs.lstatSync(path.dirname(file), { throwIfNoEntry: false });
+        if (!parent || (parent.isDirectory() && !fs.lstatSync(file, { throwIfNoEntry: false }))) {
+          values.set(file, null);
+          return null;
+        }
+      }
+      const record = runtimeSegments.snapshot(app, file, true).record;
       values.set(file, record); return record;
     }
     return contains(directory, name) ? load(path.join(root, directory, name)) : null;
@@ -49,10 +63,10 @@ function metadataReader(app, batch = false) {
     if (!parents) {
       const index = new Map();
       try {
-        const records = require('./runtime-segments').identities(app), filenames = new Set();
+        const records = runtimeSegments.identities(app), manifestNames = new Set();
         for (const record of records) {
-          const name = crypto.createHash('sha256').update(record.id).digest('hex') + '.json';
-          filenames.add(name);
+          const name = filename(record.id);
+          manifestNames.add(name);
           values.set(path.join(root, 'conversation-runtime-segments', name), record);
           for (const part of [...record.segments, record.active]) {
             if (typeof part?.sessionId !== 'string' || !part.sessionId || part.sessionId.length > 512)
@@ -61,13 +75,13 @@ function metadataReader(app, batch = false) {
             index.get(part.sessionId).add(record.id);
           }
         }
-        directories.set('conversation-runtime-segments', filenames);
+        directories.set('conversation-runtime-segments', manifestNames);
         parents = index;
       } catch (error) { parentFailure = error; throw error; }
     }
     return parents.get(id) || [];
   };
-  read.contains = (directory, id) => contains(directory, crypto.createHash('sha256').update(id).digest('hex') + '.json');
+  read.contains = (directory, id) => contains(directory, filename(id));
   return read;
 }
 function classify(app, id, row, metadata) {
@@ -95,12 +109,20 @@ function classify(app, id, row, metadata) {
         }
       const record = metadata('conversation-runtime-segments', current);
       if (record) {
+        // A continued cloud transcript remains private on every native alias.
+        if (record.savedCopy) { protectedData = true; authority.push(record.owner); }
         if (record.version !== 1 || record.id !== current || !Array.isArray(record.segments) || !record.active?.sessionId)
           return result('unknown', true);
         for (const part of [...record.segments, record.active]) {
           if (typeof part?.sessionId !== 'string' || !part.sessionId || part.sessionId.length > 512) return result('unknown', true);
           if (!ids.has(part.sessionId)) { ids.add(part.sessionId); pending.push(part.sessionId); }
         }
+      }
+      const memory = metadata('session-memory-bindings', current);
+      if (memory && (memory.historyProtection === 'account' || !Array.isArray(memory.ids) || memory.ids.length)) {
+        if (typeof memory.owner !== 'string' || !memory.owner) return result('unknown', true);
+        protectedData = true;
+        authority.push(memory.owner);
       }
       for (const directory of ['requirement-session-context', 'acceptance-session-context']) {
         const value = metadata(directory, current);
@@ -123,7 +145,7 @@ function classify(app, id, row, metadata) {
         ? (metadata.protection ? metadata.protection(current) : require('./work-conversation-cards').protection(app, current)) : null;
       if (forms) {
         if (forms.invalid || forms.unknown && (typeof forms.owner !== 'string' || !forms.owner)) return result('unknown', true);
-        if (forms.hasRequirement || forms.unknown) {
+        if (forms.hasRequirement || forms.hasPrivateCards || forms.unknown) {
           if (typeof forms.owner !== 'string' || !forms.owner) return result('unknown', true);
           protectedData = true; authority.push(forms.owner);
         }
@@ -208,11 +230,11 @@ function catalogChecker(app, captured, entries) {
   // bytes, even if a file changes and changes back while the query yields.
   const snapshotActor = { ...captured, readMetadata: metadata };
   return row => {
-    try { assertClassifiedReadable(app, row.id, snapshotActor, row, classify(app, row.id, row, metadata)); return true; }
+    try { assertClassifiedReadable(app, row.id, snapshotActor, row, classify(app, row.id, row, metadata), true); return true; }
     catch (_) { return false; }
   };
 }
-function actor(app, identity) {
+function connectionActor(app, identity) {
   const auth = require('../device-auth');
   if (identity === undefined) identity = require('./requirement-context').cachedIdentity(app);
   let owner = '', authenticated = false;
@@ -220,14 +242,20 @@ function actor(app, identity) {
   // A retained offline owner is evidence from a previous Hub login, not an
   // anonymous device identity. Logout clears it; token expiry alone does not.
   if (!identity && owner) identity = auth.identity(app);
-  return { identity, owner, candidates: [identity, ...auth.profiles(app)].filter(Boolean), readScope: readScope(identity, owner),
+  const connectionEpoch = auth.historyEpoch?.(identity);
+  return { identity, owner, authenticated, connectionEpoch, readScope: readScope(identity, owner),
     // Credential expiry changes protected-read authority even when the saved
     // account/Hub still permits ordinary offline history. Invalidate cached views.
-    authenticated, epoch: JSON.stringify([auth.historyEpoch?.(identity), authenticated]) };
+    epoch: JSON.stringify([connectionEpoch, authenticated]) };
+}
+function actor(app, identity) {
+  const captured = connectionActor(app, identity);
+  return { ...captured, candidates: [captured.identity, ...require('../device-auth').profiles(app)].filter(Boolean) };
 }
 function saved(app, directory, id) {
   const file = path.join(app.getPath('userData'), directory,
     crypto.createHash('sha256').update(String(id)).digest('hex') + '.json');
+  if (directory === 'conversation-runtime-segments') return require('./runtime-segments').snapshot(app, file, true).record;
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
   catch (error) { if (error.code === 'ENOENT') return null; throw error; }
 }
@@ -247,11 +275,13 @@ function legacyOwner(app, id) {
     throw Error('无法读取会话归属记录，请重新打开 SoduWork');
   }
   if (!record) return null;
-  if (record.version !== 1 || record.sessionId !== id ||
-      !/^[a-f0-9]{32}$/.test(String(record.owner || ''))) {
+  if (!validLegacyOwner(record, id)) {
     throw Error('无法读取会话归属记录，请重新打开 SoduWork');
   }
   return record;
+}
+function validLegacyOwner(record, id) {
+  return record.version === 1 && record.sessionId === id && typeof record.owner === 'string' && /^[a-f0-9]{32}$/.test(record.owner);
 }
 function isOwnerlessNativeArchive(row) {
   // Native archive projections carry an absolute JSONL path and at least one
@@ -261,11 +291,28 @@ function isOwnerlessNativeArchive(row) {
     path.isAbsolute(row.path) && path.extname(row.path).toLowerCase() === '.jsonl' &&
     Number.isSafeInteger(Number(row.count)) && Number(row.count) > 0;
 }
+function ownsHandoff(cloud, identity) {
+  if (!cloud.owner) return false;
+  if (cloud.owner === runtime.connectionScope(identity)) return true;
+  // A synchronized receipt may predate the current device enrollment.
+  return Boolean(cloud.syncOwner) && cloud.syncOwner === require('./cloud-execution-sync').scope(identity);
+}
 function assertOwner(app, id, captured = actor(app), row = {}, options = {}) {
   return assertClassifiedOwner(app, id, captured, row, options, null);
 }
+function nativeOwners(row) {
+  if (row.historyNativeOwners === undefined) return [];
+  const owners = row.historyNativeOwners;
+  if (!Array.isArray(owners) || owners.length > 1001 ||
+      owners.some(owner => typeof owner !== 'string' || !/^[a-f0-9]{32}$/.test(owner)))
+    throw Error('无法读取会话归属记录，请重新打开 SoduWork');
+  return owners;
+}
 function assertClassifiedOwner(app, id, captured, row, options, classified) {
   if (!id || !captured.owner) throw Error('请先登录 SoduWork 后查看会话');
+  if (nativeOwners(row).some(owner => owner !== captured.owner &&
+      !runtime.scopeMatches(owner, captured.identity, captured.candidates)))
+    throw Error('这条会话属于另一个账号或服务，请切回原账号');
   // Account projections are authenticated Hub records, not ownerless native archives.
   if (row.accountProjection === true) {
     if (row.accountConversation !== true || row.adapterId !== 'account-sync' ||
@@ -304,8 +351,7 @@ function assertClassifiedOwner(app, id, captured, row, options, classified) {
   if (local.kind === 'protected' && (local.authority.length || local.clouds.length)) {
     if (local.authority.some(owner => !runtime.scopeMatches(owner, captured.identity, captured.candidates)))
       throw Error('无法确认这条会话属于当前账号，请切回原账号');
-    const syncOwner = require('./cloud-execution-sync').scope(captured.identity);
-    if (local.clouds.some(cloud => cloud.owner !== runtime.connectionScope(captured.identity) && (!syncOwner || cloud.syncOwner !== syncOwner)))
+    if (local.clouds.some(cloud => !ownsHandoff(cloud, captured.identity)))
       throw Error('这条云端会话属于其他账号或服务，请切回原连接');
     if (row.workOwner && !runtime.scopeMatches(row.workOwner, captured.identity, captured.candidates)) {
       // Adding a requirement to a shared ordinary draft does not transfer its
@@ -322,14 +368,12 @@ function assertClassifiedOwner(app, id, captured, row, options, classified) {
   const owners = records.map(record => record.owner);
   if (row.workOwner) owners.push(row.workOwner);
   const legacy = captured.readMetadata ? captured.readMetadata(LEGACY_OWNER_DIRECTORY, id) : legacyOwner(app, id);
-  if (legacy && (legacy.version !== 1 || legacy.sessionId !== id || !/^[a-f0-9]{32}$/.test(legacy.owner)))
+  if (legacy && !validLegacyOwner(legacy, id))
     throw Error('无法读取会话归属记录，请重新打开 SoduWork');
   if (legacy) owners.push(legacy.owner);
   const cloud = captured.readMetadata ? captured.readMetadata('conversation-handoffs', id) : saved(app, 'conversation-handoffs', id);
   if (cloud) {
-    const syncOwner = require('./cloud-execution-sync').scope(captured.identity);
-    if (cloud.sessionId !== id || !cloud.owner || (cloud.owner !== runtime.connectionScope(captured.identity) &&
-        (!syncOwner || cloud.syncOwner !== syncOwner)))
+    if (cloud.sessionId !== id || !ownsHandoff(cloud, captured.identity))
       throw Error('这条云端会话属于其他账号或服务，请切回原连接');
     // A verified cloud receipt also owns a remote-only conversation.
     if (!owners.length) return;
@@ -346,60 +390,118 @@ function assertClassifiedOwner(app, id, captured, row, options, classified) {
 function assertReadable(app, id, captured = actor(app), row = {}) {
   return assertClassifiedReadable(app, id, captured, row, null);
 }
-function assertClassifiedReadable(app, id, captured, row, classified, allowRetired = true) {
+function assertDeviceReadable(app, id, captured = actor(app), row = {}) {
+  return assertClassifiedReadable(app, id, captured, row, null, true);
+}
+// An original oversized archive may use a retired enrollment only for its
+// authenticated creator on the original Hub. General desktop sharing is wider.
+function assertOriginalPreviewReadable(app, id, captured, row, local) {
+  const hub = origin(captured.identity?.hub);
+  const sameHub = captured.candidates.filter(candidate => origin(candidate.hub) === hub);
+  return assertClassifiedReadable(app, id, { ...captured, candidates: sameHub }, row, local, false, true);
+}
+function isDeviceChat(row, classification) {
+  return classification.kind === 'ordinary' && !row.deviceTransferId && !row.importedHistory &&
+    !row.importDigest && !row.sourceSessionId && !row.sourceClientId && !row.sourceLocalId &&
+    (!row.location || row.location === 'local') && (!row.locationMode || row.locationMode === 'local');
+}
+function requestsAccountContext(options) {
+  return Boolean(options.taskRef || options.taskId || options.taskSession || options.requireTaskBinding ||
+    options.taskExecution || options.acceptanceSession || options.acceptanceExecutionSession ||
+    options.reworkSession || options.projectId || options.repoId || options.memoryIds?.length ||
+    options.plugins?.length || options.pluginIds?.length || options.initialPlugins?.length ||
+    options.skills?.length || options.libraryItemIds?.length || options.contextPrompts?.length ||
+    options.pluginEditId || options.appRequestId || options.nativeRelay || options.nativeRelayGuard ||
+    options.intent === 'goal' || options.mode === 'goal' || options.goal || options.acceptance);
+}
+function usesDeviceChatContext(app, options, indexedRow, nativeRow) {
+  if (requestsAccountContext(options)) return false;
+  if (!options.chatId) return !options.cloud && !options.remoteProjection && !options.accountProjection &&
+    !options.accountConversation && (!options.locationMode || options.locationMode === 'local');
+  if (!indexedRow || indexedRow.workOnly || nativeRow?.workOnly) return false;
+  const row = require('./history-evidence.cjs').mergeNativeEvidence(indexedRow, nativeRow);
+  return isDeviceChat(row, classifyLocal(app, indexedRow.id, row));
+}
+function assertClassifiedReadable(app, id, captured, row, classified, desktop = false, originalPreview = false) {
   if (!id || typeof id !== 'string' || id.length > 512 || (row.id || row.sessionId) !== id)
     throw Error('会话标识无效');
-  if (!captured.readScope) throw Error('请先登录 SoduWork 后查看会话');
   // Trusted local provenance is necessary even for offline native data.
   // Requirement/work-card protection can add restrictions, never relax it.
   const local = classified || classifyLocal(app, id, row);
   if (local.invalid) throw Error('无法读取会话归属记录，请重新打开 SoduWork');
+  const deviceChat = desktop && !row.cached && !row.workOnly && !row.accountConversation &&
+    !row.remoteProjection && !row.accountProjection && !row.cloud && row.adapterId !== 'account-sync' && isDeviceChat(row, local);
+  if (!captured.readScope && !deviceChat) throw Error('请先登录 SoduWork 后查看会话');
   if (row.remoteProjection === true || row.accountProjection === true || row.accountConversation === true ||
       (!row.localReplica && row.adapterId === 'account-sync') || row.cloud === true)
     return assertClassifiedOwner(app, id, captured, row, {}, local);
-  const hub = new URL(captured.identity.hub).origin;
+  const hub = origin(captured.identity?.hub);
   const provenance = row.creator || (row.cached && row.source?.account ? row.source : null);
+  // Desktop sharing applies only to native rows. Transfers, imports and remote
+  // locators keep their original account boundary even when stored locally.
+  const recordHubs = new Set();
+  const creatorOwner = provenance?.account && accountOwner(provenance.account);
   let proven = false;
   if (provenance) {
-    const owner = provenance.account && crypto.createHash('sha256').update('soduwork-account\0' + provenance.account).digest('hex').slice(0, 32);
-    if (owner !== captured.owner || origin(provenance.hub) !== hub)
+    const creatorHub = origin(provenance.hub);
+    if (!creatorOwner || !creatorHub || (!deviceChat && (creatorOwner !== captured.owner || creatorHub !== hub)))
       throw Error('这条会话属于另一个账号或服务，请切回原账号');
+    recordHubs.add(creatorHub);
     proven = true;
   }
   // Check all persisted aliases for conflicting owners. Missing aliases do not
   // create ownership; immutable capture/import provenance can own a read-only copy.
-  const owners = row.workOwner ? [row.workOwner] : [];
-  let privateBinding = false;
-  for (const alias of new Set([id, ...(row.historyAliasIds || [])])) {
+  const owners = [...nativeOwners(row)];
+  if (row.workOwner) owners.push(row.workOwner);
+  for (const alias of deviceChat ? local.ids : new Set([id, ...(row.historyAliasIds || [])])) {
     const indexed = captured.ownership?.(alias) || local.ownership(alias);
     const records = indexed ? indexed.records.slice() : ['session-memory-bindings', 'requirement-session-context', 'conversation-runtime-segments']
       .map(directory => saved(app, directory, alias)).filter(Boolean);
     const legacy = indexed ? indexed.legacy : legacyOwner(app, alias);
-    if (legacy && (legacy.version !== 1 || legacy.sessionId !== alias || !/^[a-f0-9]{32}$/.test(legacy.owner)))
+    if (legacy && !validLegacyOwner(legacy, alias))
       throw Error('无法读取会话归属记录，请重新打开 SoduWork');
     if (legacy) records.push(legacy);
     for (const record of records) {
       owners.push(record.owner);
-      if (record.ids?.length) privateBinding = true;
       if (record.hub) {
-        if (origin(record.hub) !== hub) throw Error('这条会话属于另一个账号或服务，请切回原账号');
+        const recordHub = origin(record.hub);
+        recordHubs.add(recordHub);
+        if (!recordHub || (!deviceChat && recordHub !== hub)) throw Error('这条会话属于另一个账号或服务，请切回原账号');
         proven = true;
       }
     }
   }
+  if (deviceChat && proven) {
+    const originalOwners = new Set(creatorOwner ? [creatorOwner, ...owners] : owners);
+    const [owner] = originalOwners;
+    if (recordHubs.size !== 1) throw Error('会话服务归属冲突，请重新核实历史来源');
+    // Migrated account bindings alone do not attest that the transcript was created on this device.
+    if ((!captured.readScope || !recordHubs.has(hub)) && !creatorOwner)
+      throw Error('这条会话属于另一个账号或服务，请切回原账号');
+    if (originalOwners.size === 1 && /^[a-f0-9]{32}$/.test(owner) &&
+        (!captured.readScope || !recordHubs.has(hub) || owner !== captured.owner && !runtime.scopeMatches(owner, captured.identity, captured.candidates)))
+      return { sharedOnDevice: true, originalOwner: owner };
+  }
+  if (!captured.readScope || recordHubs.size && !recordHubs.has(hub)) throw Error('这条会话属于另一个账号或服务，请切回原账号');
+  if (creatorOwner && creatorOwner !== captured.owner) throw Error('这条会话属于另一个账号或服务，请切回原账号');
   const unmatched = owners.filter(owner => !owner || owner !== captured.owner &&
     !runtime.scopeMatches(owner, captured.identity, captured.candidates));
   if (unmatched.length) {
-    // An old registration only confirms native, same-account history already
-    // authenticated by its creator. Private artifacts and mutations stay scoped.
-    const nativePreview = allowRetired && proven && row.creator && !row.workOwner && !row.workOnly && !privateBinding &&
-      local.kind === 'ordinary' && local.ids.length === 1 && !row.deviceTransferId && !row.importedHistory &&
-      !row.importDigest && !row.sourceSessionId && !row.sourceClientId && !row.sourceLocalId &&
-      (!row.location || row.location === 'local') && (!row.locationMode || row.locationMode === 'local');
-    const sameHub = captured.candidates.filter(candidate => origin(candidate.hub) === hub);
-    const required = owners.filter(owner => owner !== captured.owner && !runtime.scopeMatches(owner, captured.identity, sameHub));
-    if (!nativePreview || !require('./legacy-history-devices.cjs').verified(app, captured, required))
-      throw Error('这条会话属于另一个账号或服务，请切回原账号');
+    // Reconstructed enrollments can prove ordinary desktop history. Keep the
+    // original execution permissions and private memory behind their own checks.
+    if (originalPreview && captured.authenticated && creatorOwner === captured.owner && recordHubs.size === 1 &&
+        recordHubs.has(hub) && local.ids.length === 1 && isDeviceChat(row, local) &&
+        require('./legacy-history-devices.cjs').verified(app, captured, unmatched))
+      return { retiredRegistration: true };
+    if (deviceChat && creatorOwner === captured.owner && recordHubs.size === 1 && recordHubs.has(hub)) {
+      const sameHub = captured.candidates.filter(candidate => origin(candidate.hub) === hub);
+      const retired = owners.filter(owner => !runtime.scopeMatches(owner, captured.identity, sameHub));
+      // An already-open native view can outlive a registration backup or its
+      // directory record. Revalidate the evidence before releasing its page.
+      if (require('./legacy-history-devices.cjs').verified(app, captured, retired))
+        return { sharedOnDevice: true, originalOwner: creatorOwner };
+    }
+    throw Error('这条会话属于另一个账号或服务，请切回原账号');
   }
   // Older environment fingerprints can prove their original Hub without
   // rewriting the archive. A newer account-only fingerprint cannot do so.
@@ -420,6 +522,10 @@ function assertClassifiedReadable(app, id, captured, row, classified, allowRetir
     assertClassifiedOwner(app, id, captured, row, { readOnly: true }, local);
 }
 function origin(value) { try { return new URL(value).origin; } catch (_) { return ''; } }
+const signedOutActor = Object.freeze({ identity: null, owner: '', readScope: '', authenticated: false, candidates: Object.freeze([]) });
+function accountOwner(account) {
+  return crypto.createHash('sha256').update('soduwork-account\0' + account).digest('hex').slice(0, 32);
+}
 function assertHistoryViewer(captured, viewer) {
   if (!viewer || typeof viewer.user !== 'string' || !viewer.user || origin(viewer.hub) !== origin(captured.identity?.hub) ||
       crypto.createHash('sha256').update('soduwork-account\0' + viewer.user).digest('hex').slice(0, 32) !== captured.owner)
@@ -433,14 +539,20 @@ function readScope(identity, trustedOwner = '') {
 }
 function assertLocalMutation(app, id, captured = actor(app), row = {}) {
   const local = classifyLocal(app, id, row);
-  if (local.kind !== 'ordinary' && (!captured.owner || runtime.scope(captured.identity) !== captured.owner))
+  if (local.kind !== 'ordinary' &&
+      (!captured.owner || runtime.scope(captured.identity) !== captured.owner))
     throw Error('请先登录 SoduWork 后查看会话');
-  assertClassifiedReadable(app, id, captured, row, local, false);
+  assertClassifiedReadable(app, id, captured, row, local);
 }
-function visible(app, rows, identity) {
-  const captured = actor(app, identity), metadata = metadataReader(app, true);
-  return filterVisible(app, rows, captured, row => classify(app, row.sessionId || row.id, row, metadata));
+function authorizedRows(app, rows, identity, desktop = false, captured = actor(app, identity)) {
+  const metadata = metadataReader(app, true);
+  return filterVisible(app, rows, captured, row => classify(app, row.sessionId || row.id, row, metadata), desktop);
 }
+const publicRow = ({ workOwner, historyNativeOwners, ...row }) => row;
+function visible(app, rows, identity, desktop = false, captured) {
+  return authorizedRows(app, rows, identity, desktop, captured).map(publicRow);
+}
+const visibleOnDevice = (app, rows, identity) => visible(app, rows, identity, true);
 async function visibleAsync(app, rows, identityOf) {
   const metadata = metadataReader(app, true), classified = new Map();
   for (let index = 0; index < rows.length; index++) {
@@ -450,28 +562,36 @@ async function visibleAsync(app, rows, identityOf) {
   }
   // Metadata discovery may yield to an account switch. Apply its authority only
   // once all batches are ready, using the identity that will receive the page.
-  return filterVisible(app, rows, actor(app, identityOf()), row => classified.get(row));
+  return filterVisible(app, rows, actor(app, identityOf()), row => classified.get(row)).map(publicRow);
 }
-function filterVisible(app, rows, captured, classification) {
+function filterVisible(app, rows, captured, classification, desktop = false) {
   return rows.filter(row => {
     try {
       const id = row.sessionId || row.id;
-      assertClassifiedReadable(app, id, captured, row, classification(row));
+      assertClassifiedReadable(app, id, captured, row, classification(row), desktop);
       return true;
     }
     catch (_) { return false; }
-  }).map(row => { const { workOwner, ...visible } = row; return visible; });
+  });
 }
 function assertLocalCurrent(app, captured, row, identity) {
-  assertCurrent(app, captured, identity);
+  if (captured.readScope) return assertCurrent(app, captured, identity);
+  const current = connectionActor(app, identity);
+  if (current.readScope || current.epoch !== captured.epoch ||
+      current.identity?.hub !== captured.identity?.hub || current.identity?.clientId !== captured.identity?.clientId)
+    throw Error('账号已切换，请在当前账号重新打开会话');
 }
 function assertCurrent(app, captured, identity) {
-  const current = actor(app, identity);
+  assertSameActor(captured, connectionActor(app, identity));
+}
+function assertSameActor(captured, current) {
   const connection = value => JSON.stringify([origin(value.identity?.hub), String(value.identity?.clientId || '')]);
   if (connection(current) !== connection(captured)) throw Error('账号已切换，请在当前账号重新打开会话');
   if (!captured.owner || current.owner !== captured.owner || current.readScope !== captured.readScope ||
       captured.epoch !== undefined && current.epoch !== captured.epoch)
     throw Error('账号已切换，请在当前账号重新打开会话');
 }
-module.exports = { assertLocalCurrent, assertLocalMutation, actor, assertOwner, assertReadable, assertCurrent,
-  visible, visibleAsync, isOwnerlessNativeArchive, classifyLocal, catalogChecker, readScope, assertHistoryViewer };
+module.exports = { ownsHandoff, assertLocalCurrent, assertLocalMutation, actor, assertOwner, assertReadable, assertCurrent, assertSameActor,
+  assertHistoryViewer, signedOutActor, assertDeviceReadable, assertOriginalPreviewReadable,
+  usesDeviceChatContext, requestsAccountContext, visible, visibleOnDevice,
+  authorizedRows, visibleAsync, isOwnerlessNativeArchive, classifyLocal, catalogChecker, readScope };

@@ -5,13 +5,15 @@ import unittest
 os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///:memory:"
 os.environ.setdefault("ADMIN_PASS", "isolated-count-fixture")
 
-from sqlalchemy import event
+from fastapi import HTTPException
+from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import models
 # Inbox ACL queries reference these tables before any repository model is loaded lazily.
 from app import automation_models, repository_issue_models  # noqa: F401
 from app.db import Base
+from app.permissions import ALL_KEYS
 from app.services import inbox
 
 
@@ -49,19 +51,43 @@ class InboxCountTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.engine.dispose()
 
-    async def test_count_matches_visible_unassigned_active_rows(self):
-        async with self.sessions() as session:
-            client = await session.get(models.Client, "active")
-            self.assertEqual(await inbox.inbox_count(session, client), 3)
-            _, scope = await inbox._me_scope(session, client)
-            rows = await inbox._pool_query(session, scope)
-            self.assertEqual({row.id for row in rows}, {"ancestor", "own", "descendant"})
+    async def test_inbox_lists_and_badge_match_department_membership_and_task_permissions(self):
+        hierarchy = {"ancestor", "own", "descendant"}
+        for role, permissions, expected in (
+            (None, [], {"own"}),
+            ("empty-role", [], {"own"}),
+            ("auditor", ["audit.view"], {"own"}),
+            ("viewer", ["task.view"], hierarchy),
+            ("dispatcher", ["task.dispatch"], hierarchy),
+            ("manager", ["user.manage"], hierarchy),
+            ("super", ALL_KEYS, hierarchy),
+        ):
+            with self.subTest(role=role):
+                async with self.sessions() as session:
+                    user = await session.get(models.User, "active")
+                    client = await session.get(models.Client, "active")
+                    if role == "super":
+                        user.is_super = True
+                    elif role is not None:
+                        session.add(models.Role(id=role, name=role, permissions=permissions))
+                        user.role_id = role
+                    await session.flush()
+
+                    desktop = await inbox.list_inbox(session, client)
+                    badge = await inbox.inbox_count(session, client)
+                    # Administrative authentication attaches permissions; device requests load the role.
+                    user._perms = set(permissions)
+                    personal = await inbox.list_for_user(session, user)
+                    for result in (desktop, personal):
+                        self.assertEqual({row["id"] for row in result["items"]}, expected)
+                        self.assertEqual(result["count"], len(expected))
+                    self.assertEqual(badge, len(expected))
 
     async def test_count_does_not_fetch_or_sort_task_payloads(self):
         async with self.sessions() as session:
             client = await session.get(models.Client, "active")
             self.statements.clear()
-            self.assertEqual(await inbox.inbox_count(session, client), 3)
+            self.assertEqual(await inbox.inbox_count(session, client), 1)
             queries = [sql for sql in self.statements if "from task" in sql]
             self.assertEqual(len(queries), 1)
             self.assertIn("count(", queries[0])
@@ -76,6 +102,32 @@ class InboxCountTests(unittest.IsolatedAsyncioTestCase):
                 self.statements.clear()
                 self.assertEqual(await inbox.inbox_count(session, client), 0)
                 self.assertFalse(any("from task" in sql for sql in self.statements))
+
+    async def test_invalid_priority_is_rejected_before_persistence(self):
+        title = "Team inbox task with invalid priority"
+        for priority in ("unknown", ["high"], {"level": "high"}, False, None):
+            with self.subTest(priority=priority):
+                async with self.sessions() as session:
+                    with self.assertRaises(HTTPException) as error:
+                        await inbox.create_pool_task(session, "own", {"title": title, "priority": priority},
+                                                     creator=("active", "Active"))
+                self.assertEqual(error.exception.status_code, 400)
+                self.assertEqual(error.exception.detail, "优先级不正确")
+        async with self.sessions() as session:
+            self.assertIsNone(await session.scalar(select(models.Task.id).where(models.Task.title == title)))
+
+    async def test_supported_priorities_and_omitted_priority_are_preserved(self):
+        for priority in (None, "low", "normal", "high", "critical"):
+            with self.subTest(priority=priority):
+                data = {"title": "Team inbox task"}
+                if priority is not None:
+                    data["priority"] = priority
+                async with self.sessions() as session:
+                    result = await inbox.create_pool_task(session, "own", data, creator=("active", "Active"))
+                    self.assertEqual(result["task"]["priority"], priority or "normal")
+                async with self.sessions() as session:
+                    task = await session.get(models.Task, result["task"]["id"])
+                    self.assertEqual(task.priority, priority or "normal")
 
 
 if __name__ == "__main__":

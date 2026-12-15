@@ -20,3 +20,5 @@ third-party/licenses/legal-import/option-LICENSE.txt whitespace=-blank-at-eol
 third-party/licenses/legal-import/inherits-LICENSE.txt whitespace=-blank-at-eof
 third-party/licenses/legal-import/string_decoder-LICENSE.txt whitespace=-blank-at-eof
 third-party/licenses/duck-0.1.12-LICENSE.txt whitespace=-blank-at-eol
+# The original MPL text included in the Lightning CSS tarballs ends with a blank line.
+third-party/licenses/lightningcss-1.33.0-LICENSE.txt whitespace=-blank-at-eof

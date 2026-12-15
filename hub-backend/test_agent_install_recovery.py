@@ -78,6 +78,7 @@ class CodexPackageOwnershipTests(unittest.TestCase):
             patch.object(npm, "private_root", return_value=str(self.root)),
             patch.object(npm, "runtime_target", return_value=("win32", "x64")),
             patch.object(local_base, "_npm_root", return_value=""),
+            patch.object(local_base, "_npm_roots", return_value=[]),
             patch.object(runtime, "_npm_root", return_value=""),
             patch.object(local_base, "_WIN", True),
             patch.object(local_base.shutil, "which", return_value=None),

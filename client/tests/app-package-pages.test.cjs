@@ -21,7 +21,7 @@ function fixture(t) {
   t.after(() => { store.configure(undefined); fs.rmSync(root, { recursive: true, force: true }); });
   return { app, body, pluginId, deps, session, setOwner: value => { owner = value; },
     open: () => pages.prepare(deps, { pluginId, contributionId: 'main' }),
-    request: (url, method = 'GET') => handler({ url, method }) };
+    request: (url, method = 'GET', headers) => handler(new Request(url, { method, headers })) };
 }
 test('offline installed pages serve only declared UI/assets and reject other apps, scripts and writes', async t => {
   const f = fixture(t), opened = await f.open(), origin = new URL(opened.url).origin;
@@ -149,4 +149,114 @@ test('remote package responses cannot open or keep serving across logout, accoun
   const opened = await pages.prepare(f.deps, raw);
   f.setOwner(null);
   assert.equal((await f.request(opened.url)).status, 403, 'logout revokes the already-open resource handler');
+});
+
+test('installed packages stream only their declared public media without account headers', async t => {
+  const f = fixture(t);
+  f.setOwner('hub/account-a');
+  const url = 'https://assets.example.org/library/clip.mp4';
+  f.body.ui.contributions[0].source.mediaUrls = [url];
+  let allowed = true;
+  f.deps.identityOf = () => ({ hub: 'https://fixture.invalid', clientId: 'fixture', session: 'isolated' });
+  f.deps.fetchImpl = () => allowed ? Response.json({ ui: f.body.ui, resources: f.body.resources })
+    : new Response(null, { status: 403 });
+  let calls = 0, upstreamType = 'video/mp4', upstreamStatus = 206;
+  f.deps.packageMediaTransport = require('../e2e/fixtures/package-media-transport.cjs')((target, options) => {
+    calls++;
+    assert.equal(target, url);
+    assert.equal(options.method, 'GET');
+    assert.deepEqual(options.headers, { 'Accept-Encoding': 'identity', Range: 'bytes=0-3' });
+    return { statusCode: upstreamStatus, bytes: Buffer.from('clip'), headers: { 'content-type': upstreamType,
+      'content-length': '4', 'content-range': 'bytes 0-3/12', 'set-cookie': 'unrelated=1' } };
+  });
+  const opened = await pages.prepare(f.deps, { pluginId: 'published-app', contributionId: 'main' });
+  const html = await f.request(opened.url);
+  const policy = html.headers.get('content-security-policy');
+  assert.match(policy, /media-src [^;]+https:\/\/assets\.example\.org/);
+  assert.doesNotMatch(policy, /script-src [^;]*https:/);
+  const headers = { Range: 'bytes=0-3', Cookie: 'private=1', Authorization: 'private' };
+  const res = await f.request(url, 'GET', headers);
+  assert.equal(res.status, 206);
+  assert.equal(res.headers.get('content-range'), 'bytes 0-3/12');
+  assert.equal(res.headers.get('set-cookie'), null);
+  assert.equal(await res.text(), 'clip');
+  for (const target of [url + '?new', url.replace('clip', 'other')])
+    assert.equal((await f.request(target)).status, 403);
+  assert.equal((await f.request(url, 'POST')).status, 403);
+  assert.equal(calls, 1);
+  upstreamType = 'text/html';
+  assert.equal((await f.request(url, 'GET', headers)).status, 502);
+  upstreamType = 'video/mp4';
+  upstreamStatus = 302;
+  assert.equal((await f.request(url, 'GET', headers)).status, 502);
+  allowed = false;
+  assert.equal((await f.request(url, 'GET', headers)).status, 403);
+  assert.equal(calls, 3);
+});
+
+test('the media socket connects to the verified public records and rejects mixed DNS answers', async t => {
+  const url = 'https://assets.example.org/static/photo.webp';
+  const dns = require('node:dns');
+  let rows = [{ family: 4, address: '1.1.1.1' }];
+  t.mock.method(dns, 'lookup', (_name, options, callback) => {
+    assert.equal(options.all, true);
+    callback(null, rows);
+  });
+  const { serve } = require('../main/package-media-request.cjs');
+  const { EventEmitter } = require('node:events');
+  let resolved;
+  const transport = (_url, options) => {
+    const req = new EventEmitter();
+    req.setTimeout = () => req;
+    req.end = () => options.lookup('assets.example.org', { all: true }, (error, addresses) => {
+      resolved = addresses;
+      req.emit('error', error || new Error('No socket is opened for this resolver test'));
+    });
+    return req;
+  };
+  const request = () => serve(new Request(url), [url], 'https://fixture.invalid', () => {}, transport);
+  await assert.rejects(request(), /No socket/);
+  assert.deepEqual(resolved, rows);
+  rows = [...rows, { family: 6, address: '::1' }];
+  await assert.rejects(request(), /公共地址/);
+  assert.equal(resolved, undefined);
+});
+
+test('a package page streams only media pinned to its authorized Hub version', async t => {
+  const f = fixture(t);
+  f.setOwner('hub/viewer');
+  f.deps.identityOf = async () => ({ hub: 'https://fixture.invalid', clientId: 'viewer', session: 'isolated' });
+  const mediaPath = 'shared-media/样片.mp4';
+  const media = { [mediaPath]: { size: 12, sha256: '0'.repeat(64) } };
+  let mediaRequests = 0;
+  f.deps.fetchImpl = async (url, options) => {
+    assert.match(options.headers.Authorization, /^Device /);
+    if (url.endsWith('/ui-package')) return Response.json({
+      ui: f.body.ui, resources: f.body.resources, versionId: 'pinned', sharedMedia: media,
+    });
+    assert.equal(url, 'https://fixture.invalid/api/v1/plugins/market-app/versions/pinned/shared-media/' + encodeURIComponent('样片.mp4'));
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.headers.Range, 'bytes=8-11');
+    mediaRequests++;
+    return new Response('tail', { status: 206, headers: {
+      'content-type': 'video/mp4', 'content-range': 'bytes 8-11/12', 'content-length': '4',
+    } });
+  };
+  const opened = await pages.prepare(f.deps, { pluginId: 'market-app', contributionId: 'main' });
+  const origin = new URL(opened.url).origin;
+  assert.equal((await f.request(origin + '/shared-media/missing.mp4')).status, 404);
+  const res = await f.request(origin + '/' + mediaPath, 'GET', { Range: 'bytes=8-11' });
+  assert.equal(res.status, 206);
+  assert.equal(await res.text(), 'tail');
+  assert.equal(res.headers.get('content-range'), 'bytes 8-11/12');
+  f.setOwner('other-viewer');
+  assert.equal((await f.request(origin + '/' + mediaPath)).status, 403);
+  assert.equal(mediaRequests, 1);
+});
+
+test('public package media checks credential parameter names after URL decoding', () => {
+  const { mediaUrls } = require('../core/plugin-package-page.cjs');
+  assert.throws(() => mediaUrls(['https://assets.example.org/image.png?ap%69_key=fixture']), /公共 HTTPS/);
+  const url = 'https://assets.example.org/image.png?width=1600';
+  assert.deepEqual(mediaUrls([url]), { mediaUrls: [url] });
 });

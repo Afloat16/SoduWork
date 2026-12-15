@@ -216,8 +216,7 @@ if (typeof electron === 'string') {
     await until('document.querySelector("#personalAccountPanel.show")');
     assert.equal(await js("document.querySelector('.soduwork-account-menu-btn,.soduwork-account-menu')"), null,
       'account summary no longer exposes the duplicate three-dot menu');
-    await click('.ac-center [data-tab=security]');
-    await click('.ac-center [data-logout]');
+    await click('#personalAccountContent [data-logout]');
     const beforeNavigation = await js('performance.timeOrigin');
     await click('.ac-logout-confirm [data-ac-confirm]');
     // Logout can reveal the gate in the departing document before reloading.

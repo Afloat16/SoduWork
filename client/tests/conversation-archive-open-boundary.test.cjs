@@ -21,7 +21,7 @@ function fixture(open,options={}){
     _isEmptyStalledSnapshot:()=>options.stalled===true,
     _fail(title,reason){failures.push({title,reason});ctx._snap={...ctx._snap,status:'unreachable',statusText:[title,reason].filter(Boolean).join(': ')};},
   };
-  vm.runInNewContext(source,{window,setTimeout,clearTimeout});
+  vm.runInNewContext(source,{window,setTimeout:options.setTimeout || setTimeout,clearTimeout});
   const controller=window.ChatSessionController.create(ctx);Object.assign(ctx,controller);
   return{ctx,controller,window,native,opens,sends,released,failures,input,owner:value=>{owner=value;}};
 }
@@ -39,6 +39,301 @@ for(const code of ['ACCOUNT_HISTORY_UNAVAILABLE','SESSION_FORBIDDEN','OWNER_MISM
   });
 }
 
+test('desktop preview keeps its transcript, draft and handle across failed activation and only releases it after a writable reply', async () => {
+  const preview = { ...opened('original'), ref: 'preview-original', localReplica: true,
+    snapshot: { messages: [{ role: 'assistant', text: 'Retained reply' }], localReplica: true,
+      modelSelection: {name: 'glm', model: {id: 'glm', label: 'GLM'}},
+      execution: { readOnly: true, canContinueOnDevice: true } } };
+  const f = fixture((options, index) => index === 1 ? preview : index === 2 ? { ok: false, reason: 'Model unavailable' } : opened('original'));
+  assert.equal(await f.controller._ensure('original'), true);
+  assert.equal(f.opens[0].historyIntent, 'view');
+  f.ctx._sessionOptions.taskRef = 'old-draft-task';
+  assert.equal(await f.controller._ensure('original', preview.ref), false);
+  assert.equal(f.opens[1].historyIntent, 'continue');
+  assert.equal(f.opens[1].adapterId, 'qwen');
+  assert.equal(f.opens[1].modelName, 'glm');
+  assert.equal(Object.hasOwn(f.opens[1], 'accessDraftId'), false, 'An absent consent must not reserve a new-chat grant');
+  assert.equal(Object.hasOwn(f.opens[1], 'accessConsentId'), false);
+  assert.equal(f.opens[1].taskRef, undefined);
+  delete f.ctx._sessionOptions.taskRef;
+  assert.equal(f.ctx._ref, preview.ref);
+  assert.equal(f.ctx._snap.messages[0].text, 'Retained reply');
+  assert.equal(f.input.value, 'Retained review draft');
+  assert.deepEqual(f.released, []);
+  assert.equal(await f.controller._ensure('original', preview.ref), true);
+  assert.equal(f.ctx._ref, 'ref-original');
+  assert.deepEqual(f.released, [preview.ref]);
+  assert.equal(f.sends.length, 0);
+});
+
+test('sidebar requirement browsing paints the local snapshot once and activates its authorized binding only on continuation', async () => {
+  const preview = { ...opened('original'), ref: 'req-preview', localReplica: true,
+    taskBindings: [{taskId:'task', title:'Saved task'}], activeTaskId:'task',
+    acceptanceSession:{approvalId:'review', acceptanceMode:'manual'},
+    snapshot:{localReplica:true, messages:[{role:'assistant', text:'saved'}],
+      modelSelection:{name:'review-model'}, execution:{readOnly:true, canContinueOnDevice:true, requirementPreview:true}} };
+  const f = fixture((_options, n) => n === 1 ? preview : { ...opened('original'), taskBindings:preview.taskBindings });
+  let sidebarReads = 0, snapshotReads = 0;
+  f.ctx.refreshHistory = () => sidebarReads++;
+  f.native.snapshot = async () => { snapshotReads++; return {ok:false}; };
+  f.ctx._sessionOptions = {passiveHistory:true, taskSession:true, projectId:'sidebar-project'};
+  f.ctx._bindCollaborationTask = id => { f.ctx._sessionOptions.taskRef = id; };
+  assert.equal(await f.controller._ensure('original'), true);
+  assert.deepEqual(f.opens, [{chatId:'original', historyIntent:'view'}]);
+  assert.equal(f.ctx._snap.messages[0].text, 'saved');
+  assert.equal(sidebarReads, 0);
+  assert.equal(snapshotReads, 0);
+  assert.equal(await f.controller._ensure('original', 'req-preview'), true);
+  assert.equal(f.opens[1].chatId, 'original');
+  assert.equal(f.opens[1].taskRef, 'task');
+  assert.notEqual(f.opens[1].projectId, 'sidebar-project');
+  assert.equal(f.opens[1].approvalId, 'review');
+  assert.equal(f.opens[1].requireTaskBinding, true);
+  assert.equal(f.opens[1].historyIntent, undefined);
+  assert.equal(f.opens[1].passiveHistory, undefined);
+  assert.deepEqual(f.sends, []);
+});
+
+test('a Codex history continues with the provider and reasoning level shown in its composer', async () => {
+  const preview = { ...opened('original'), adapterId: 'codex', ref: 'codex-preview', localReplica: true,
+    snapshot: { localReplica: true, messages: [{ role: 'assistant', text: 'Earlier reply' }], tools: [],
+      modelSelection: { name: 'shared-model', providerId: 'first-provider', model: { label: 'My model' } },
+      thinking: { level: 'high' }, execution: { readOnly: true, canContinueOnDevice: true } } };
+  const f = fixture((_opts, n) => n === 1 ? preview : n === 2 ? { ok: false, reason: 'Retry' } : opened('original'));
+  assert.equal(await f.controller._ensure('original'), true);
+  assert.equal(f.ctx._sessionOptions.modelProviderId, 'first-provider');
+  assert.equal(f.ctx._sessionOptions.reasoningEffort, 'high');
+  assert.equal(await f.controller._ensure('original', preview.ref), false);
+  assert.equal(f.opens[1].modelProviderId, 'first-provider');
+  assert.equal(f.opens[1].reasoningEffort, 'high');
+  Object.assign(f.ctx._sessionOptions, { modelProviderId: 'second-provider', reasoningEffort: 'medium' });
+  assert.equal(await f.controller._ensure('original', preview.ref), true);
+  assert.equal(f.opens[2].modelName, 'shared-model');
+  assert.equal(f.opens[2].modelProviderId, 'second-provider');
+  assert.equal(f.opens[2].reasoningEffort, 'medium');
+});
+
+test('an account change during preview activation releases only the late writable handle', async () => {
+  const pending = deferred(), f = fixture(() => pending.promise), notices = [];
+  f.window.petSay = text => notices.push(text);
+  f.ctx._ref = 'preview-original'; f.ctx._sessionId = 'original';
+  f.ctx._snap = { localReplica: true, execution: { canContinueOnDevice: true } };
+  const changing = f.controller._ensure('original', 'preview-original');
+  await tick();
+  f.owner('account-b'); f.ctx._viewEpoch++; f.ctx._ref = 'unrelated-live'; f.ctx._sessionId = 'other';
+  f.ctx._sessionOptions.modelName = 'other-account-model';
+  pending.resolve(opened('original'));
+  assert.equal(await changing, false);
+  assert.deepEqual(notices, []);
+  assert.equal(f.ctx._ref, 'unrelated-live');
+  assert.deepEqual(f.released, ['ref-original']);
+  assert.equal(f.sends.length, 0);
+});
+
+test('Recent follows a verified settled Issue copy only while the original empty composer is still selected', async () => {
+  for (const action of ['open', 'edit', 'switch', 'account', 'refused', 'formal', 'approval', 'restore', 'running', 'noMount', 'replacedInput']) {
+    const gate = deferred(), navigations = [], checks = [];
+    const remote = opened('remote-issue');
+    remote.snapshot.codeDelivery = { state: 'committed', prUrl: 'https://github.com/example/docs/pull/2' };
+    remote.snapshot.cloudHandoff = { workflow: true, canSend: false, canOpenHistoryCopy: action !== 'running',
+      pendingApprovals: action === 'approval' ? 1 : 0 };
+    const f = fixture(() => remote);
+    f.window.ChatStatus = require('../components/panels/panels-chat-status.js');
+    f.window.WorkspaceHost = { open(...args) { navigations.push(args); } };
+    f.native.settledHistoryCopy = async ref => { checks.push(ref); return gate.promise; };
+    if (action === 'noMount') delete f.ctx._mount;
+    if (action === 'formal') f.ctx._mount = () => { throw Error('Formal receipt open should not inspect the composer'); };
+    f.input.value = '';
+    f.ctx._sessionOptions = { passiveHistory: action !== 'formal', ...(action === 'restore' ? { restoreRef: remote.ref } : {}) };
+    assert.equal(await f.controller._ensure('remote-issue'), true);
+    await tick();
+    if (['formal', 'approval', 'restore', 'running', 'noMount'].includes(action)) {
+      assert.deepEqual(checks, []);
+      assert.equal(f.ctx._snap.codeDelivery.prUrl, remote.snapshot.codeDelivery.prUrl);
+      continue;
+    }
+    assert.deepEqual(checks, [remote.ref]);
+    if (action === 'edit') f.input.value = 'Draft';
+    if (action === 'replacedInput') f.ctx._mount = () => ({ querySelector: () => ({ value: '' }) });
+    if (action === 'switch') f.ctx._viewEpoch++;
+    if (action === 'account') f.owner('account-b');
+    gate.resolve(action === 'refused' ? {ok:false} : {ok:true, chatId:'verified-copy'});
+    await tick();
+    assert.deepEqual(navigations.map(args => [args[0], args[1].chatId]), action === 'open' ? [['create','verified-copy']] : []);
+  }
+});
+
+test('continuing a recovered draft rechecks its receipt and keeps edits when the preview is stale', async () => {
+  const reason = '最后一条消息的发送状态已变化，请重新打开会话后确认。';
+  const f = fixture(async options => options.historyIntent === 'continue'
+    ? { ok: false, code: 'HISTORY_PENDING_USER_TAIL_CHANGED', reason } : opened('original'));
+  f.ctx._ref = 'preview-a'; f.ctx._sessionId = 'original';
+  f.ctx._snap = { localReplica: true, messages: [], historyRecovery: { reasonCode: 'HISTORY_UNDISPATCHED_USER_TAIL',
+    pendingUserDigest: 'receipt-a', pendingUserText: 'original text' }, execution: { canContinueOnDevice: true } };
+  f.input.value = 'user edits';
+  assert.equal(await f.controller._ensure('original', 'preview-a'), false);
+  await tick();
+  assert.equal(f.opens[0].expectedPendingUserDigest, 'receipt-a');
+  assert.equal(f.input.value, 'user edits'); assert.equal(f.sends.length, 0);
+  assert.equal(f.ctx._snap.sessionOpenCode, 'HISTORY_PENDING_USER_TAIL_CHANGED');
+  assert.equal(f.ctx._snap.execution.canContinueOnDevice, false);
+  assert.equal(f.ctx._snap.historyRecovery.pendingUserText, undefined);
+  assert.equal(f.ctx._ref, ''); assert.deepEqual(f.released, ['preview-a']);
+  assert.equal(await f.controller._retryOpenChat(), true);
+  assert.equal(f.opens[1].historyIntent, 'view'); assert.equal(f.opens[1].expectedPendingUserDigest, undefined);
+  assert.equal(f.input.value, 'user edits'); assert.equal(f.sends.length, 0);
+});
+
+for (const recovered of [true, false]) test('an incomplete preview keeps the unsent draft through an explicit reopen, recovered: ' + recovered, async () => {
+  const activation = deferred(), messages = [{ role: 'assistant', text: 'Saved report' }];
+  const preview = n => ({ ...opened('original'), ref: 'preview-' + n, localReplica: true,
+    snapshot: { localReplica: true, messages, execution: { readOnly: true, canContinueOnDevice: n !== 3 || recovered },
+      ...(n === 3 && !recovered ? { historyRecovery: { reasonCode: 'HISTORY_INCOMPLETE', incomplete: true } } : {}) } });
+  const f = fixture((options, n) => options.historyIntent === 'continue' ? activation.promise : preview(n));
+  f.window.ChatStatus = require('../components/panels/panels-chat-status.js');
+  f.ctx._runtimeBusy = () => false;
+  const files = [{ name: 'draft.txt' }];
+  f.ctx._messageAttachments = { files: () => files, names: () => files.map(file => file.name), clear: () => { files.length = 0; } };
+  assert.equal(await f.controller._ensure('original'), true);
+  const send = f.controller._sendCore();
+  await tick();
+  f.input.value = 'Updated while checking the archive';
+  activation.resolve({ ok: false, code: 'HISTORY_INCOMPLETE', reason: 'History is incomplete' });
+  assert.equal(await send, false);
+  await tick();
+  assert.deepEqual(f.released, ['preview-1']);
+  assert.equal(f.ctx._ref, '');
+  assert.equal(f.ctx._sessionId, 'original');
+  assert.equal(f.ctx._snap.sessionOpenCode, 'HISTORY_INCOMPLETE');
+  assert.equal(f.ctx._snap.openBlocked, true);
+  assert.equal(f.ctx._snap.execution.canContinueOnDevice, false);
+  assert.equal(f.ctx._snap.messages[0].text, 'Saved report');
+  assert.equal(await f.controller._sendCore(), false);
+  assert.equal(await f.controller._retryOpenChat(), true);
+  assert.deepEqual(f.opens.map(row => row.historyIntent), ['view', 'continue', 'view']);
+  assert.deepEqual(f.opens[2], { chatId: 'original', historyIntent: 'view' });
+  assert.equal(f.ctx._ref, 'preview-3');
+  assert.equal(f.ctx._snap.execution.canContinueOnDevice, recovered);
+  if (!recovered) {
+    assert.equal(await f.controller._sendCore(), false);
+    // A still-partial read-only view can be checked again, without resubmitting.
+    await Promise.all([f.controller._retryOpenChat(), f.controller._retryOpenChat()]);
+    assert.deepEqual(f.opens.slice(3), [{ chatId: 'original', historyIntent: 'view' }]);
+    assert.deepEqual(f.released, ['preview-1', 'preview-3']);
+    assert.equal(f.ctx._ref, 'preview-4');
+    assert.equal(f.ctx._snap.execution.canContinueOnDevice, true);
+  }
+  assert.equal(f.input.value, 'Updated while checking the archive');
+  assert.deepEqual(f.ctx._messageAttachments.files(), [{ name: 'draft.txt' }]);
+  assert.equal(f.sends.length, 0);
+});
+
+for (const code of ['HISTORY_INCOMPLETE', 'HISTORY_CONCURRENT_UPDATE']) {
+  test('a passive reopen keeps the draft model and read-only restriction after ' + code, async () => {
+    const f = fixture((options, n) => {
+      if (options.historyIntent === 'continue') return { ok: false, code, reason: 'Review the chat again.' };
+      return { ...opened('original'), ref: 'preview-' + n, adapterId: 'pi', localReplica: true,
+        snapshot: { localReplica: true, messages: [], modelSelection: { name: 'archived', providerId: 'original' },
+          execution: { readOnly: true, canContinueOnDevice: n !== 3 },
+          ...(n === 3 ? { historyRecovery: { reasonCode: 'HISTORY_INCOMPLETE', incomplete: true } } : {}) } };
+    });
+    f.window.ChatStatus = require('../components/panels/panels-chat-status.js');
+    assert.ok(await f.controller._ensure('original'));
+    f.ctx._snap.modelSelection = { name: 'chosen', providerId: 'second' };
+    Object.assign(f.ctx._sessionOptions, { modelName: 'chosen', modelProviderId: 'second',
+      accessMode: 'readonly', accessConsentId: 'old-grant' });
+    assert.equal(await f.controller._ensure('original', f.ctx._ref), false);
+    assert.equal(f.ctx._snap.sessionOpenCode, code);
+    assert.equal(f.ctx._ref, '');
+    assert.ok(await f.controller._retryOpenChat());
+    assert.ok(await f.controller._retryOpenChat());
+    for (const options of f.opens.slice(2)) assert.deepEqual(options, { chatId: 'original', historyIntent: 'view' });
+    assert.equal(f.ctx._snap.modelSelection.name, 'chosen');
+    assert.equal(f.ctx._sessionOptions.archivedModelName, 'archived');
+    assert.equal(f.ctx._sessionOptions.accessConsentId, undefined);
+    assert.equal(await f.controller._ensure('original', f.ctx._ref), false);
+    const continuation = f.opens.at(-1);
+    assert.equal(continuation.accessMode, 'readonly');
+    assert.equal(continuation.modelName, 'chosen');
+    assert.equal(continuation.modelProviderId, 'second');
+    assert.deepEqual(f.sends, []);
+  });
+}
+
+for (const change of ['account', 'adapter']) {
+  test('a history recheck drops the previous model and grant on a change of ' + change, async () => {
+    const f = fixture((options, n) => {
+      if (options.historyIntent === 'continue') return { ok: false, code: 'HISTORY_CONCURRENT_UPDATE' };
+      const adapterId = n > 1 && change === 'adapter' ? 'qwen' : 'pi';
+      return { ...opened('original'), adapterId, ref: 'preview-' + n, localReplica: true,
+        snapshot: { localReplica: true, messages: [], modelSelection: { name: 'current', providerId: 'current-provider' },
+          execution: { readOnly: true, canContinueOnDevice: true } } };
+    });
+    assert.ok(await f.controller._ensure('original'));
+    f.ctx._snap.modelSelection = { name: 'private', providerId: 'previous-provider' };
+    Object.assign(f.ctx._sessionOptions, { modelName: 'private', modelProviderId: 'previous-provider',
+      accessMode: 'full', accessConsentId: 'old-grant' });
+    assert.equal(await f.controller._ensure('original', f.ctx._ref), false);
+    if (change === 'account') f.owner('account-b');
+    assert.ok(await f.controller._retryOpenChat());
+    assert.deepEqual(f.opens.at(-1), { chatId: 'original', historyIntent: 'view' });
+    assert.equal(f.ctx._snap.modelSelection.name, 'current');
+    assert.equal(f.ctx._sessionOptions.modelProviderId, 'current-provider');
+    assert.equal(f.ctx._sessionOptions.accessConsentId, undefined);
+    assert.notEqual(f.ctx._sessionOptions.accessMode, 'full');
+    assert.deepEqual(f.sends, []);
+  });
+}
+
+test('reopening an incomplete preview never detaches other read-only archives', async () => {
+  const f = fixture(() => { throw Error('unexpected reopen'); });
+  f.window.ChatStatus = require('../components/panels/panels-chat-status.js');
+  f.ctx._ref = 'preview';
+  f.ctx._sessionId = 'original';
+  f.ctx._snap = { localReplica: true, historyRecovery: { reasonCode: 'NATIVE_SEGMENT_UNAVAILABLE' },
+    execution: { readOnly: true, canContinueOnDevice: false } };
+  await f.controller._retryOpenChat();
+  await tick();
+  assert.equal(f.ctx._ref, 'preview');
+  assert.deepEqual(f.opens, []);
+  assert.deepEqual(f.released, []);
+});
+
+test('a late history recheck cannot replace a different chat or its draft', async () => {
+  const recheck = deferred();
+  const f = fixture(() => recheck.promise);
+  f.ctx._sessionId = 'original';
+  f.ctx._snap = { localReplica: true, openBlocked: true, sessionOpenCode: 'HISTORY_INCOMPLETE' };
+  const retry = f.controller._retryOpenChat();
+  await tick();
+  f.ctx._viewEpoch++;
+  f.ctx._sessionId = 'other';
+  f.ctx._ref = 'other-ref';
+  const current = f.ctx._snap = opened('other').snapshot;
+  f.input.value = 'Other draft';
+  recheck.resolve(opened('original'));
+  assert.equal(await retry, false);
+  await tick();
+  assert.equal(f.ctx._snap, current);
+  assert.equal(f.ctx._ref, 'other-ref');
+  assert.equal(f.input.value, 'Other draft');
+  assert.deepEqual(f.released, ['ref-original']);
+  assert.equal(f.sends.length, 0);
+});
+
+test('a view-only history rejects typed and programmatic sends before composer or runtime work', async () => {
+  const f = fixture(() => { throw Error('must not execute'); });
+  f.ctx._ref = 'preview-original';
+  f.ctx._sessionId = 'original';
+  f.ctx._snap = { localReplica: true, execution: { readOnly: true, canContinueOnDevice: false },
+    historyRecovery: { incomplete: true, reason: 'A tool outcome is unknown' } };
+  f.ctx._mount = () => { throw Error('must not consume draft'); };
+  assert.equal(await f.controller._sendCore(), false);
+  assert.equal(await f.controller._sendCore('Retry tool'), false);
+  assert.equal(f.input.value, 'Retained review draft');
+  assert.equal(f.sends.length, 0);
+});
+
 test('a thrown native open is a blocked archive failure rather than permission to start a new chat',async()=>{
   const f=fixture(async()=>{throw Error('Synthetic IPC failure');});
   assert.equal(await f.controller._ensure('original'),false);
@@ -47,14 +342,220 @@ test('a thrown native open is a blocked archive failure rather than permission t
   assert.equal(f.opens.length,1);assert.equal(f.sends.length,0);
 });
 
-test('a native archive timeout stays blocked and releases its own late successful handle',async()=>{
-  const reply=deferred(),f=fixture(()=>reply.promise,{timeout:8});
-  const pending=f.controller._ensure('original');assert.equal(f.ctx._sessionId,'original');
-  assert.equal(await pending,false);assert.equal(f.ctx._snap.openBlocked,true);
-  assert.equal(f.ctx._snap.sessionOpenCode,'SODUWORK_OPEN_TIMEOUT');assert.equal(f.ctx._snap.sessionNotFound,false);
-  assert.equal(await f.controller._sendCore(),false);assert.equal(f.opens.length,1);
-  reply.resolve(opened('original'));await tick();assert.deepEqual(f.released,['ref-original']);
-  assert.equal(f.ctx._ref,'');assert.equal(f.ctx._snap.openBlocked,true);
+// The native bridge and clock are controlled. All state transitions and button
+// handlers are created by the production controller.
+function slowOpen() {
+  let timeout, notice;
+  const requests = [];
+  const f = fixture(() => {
+    const request = deferred(); requests.push(request); return request.promise;
+  }, {timeout:30000, setTimeout(callback, ms) {
+    assert.equal(ms, 30000); timeout = callback; return 1;
+  }});
+  function element() {
+    return {children:[], attrs:{}, setAttribute(name, value) { this.attrs[name] = value; },
+      append(child) { this.children.push(child); }, remove() { if (notice === this) notice = null; },
+      focus() {}, querySelector(selector) {
+        return this.children.find(child => selector === '[role=status]' ? child.attrs.role === 'status'
+          : Object.hasOwn(child.attrs, selector.slice(1,-1)));
+      }};
+  }
+  const list = {ownerDocument:{createElement:element}, querySelector:()=>null, before(node) { notice = node; }};
+  const originalMount = f.ctx._mount;
+  f.ctx._mount = () => ({querySelector: key => key === '#nchatList' ? list : key === '.nchat-content-area' ? null : originalMount().querySelector(key)});
+  return {...f, requests, slow:()=>timeout(), notice:()=>notice,
+    click:action=>notice.querySelector('[data-history-open-'+action+']').onclick()};
+}
+
+test('the slow archive notice accepts the authoritative success or timeout and removes the recovery controls',async()=>{
+  for (const success of [true,false]) {
+    const f=slowOpen(), pending=f.controller._ensure('original');
+    await tick(); f.slow();
+    assert.equal(f.notice().querySelector('[role=status]').textContent,'仍在打开对话…');
+    assert.deepEqual(f.failures,[]);
+    f.requests[0].resolve(success ? opened('original') : {ok:false,reason:'执行底座初始化超过 45 秒没有响应，请重试'});
+    assert.equal(await pending,success);assert.equal(f.notice(),null);
+    if(success) assert.equal(f.ctx._snap.messages[0].text,'original saved history');
+    else assert.equal(f.failures[0].reason,'执行底座初始化超过 45 秒没有响应，请重试');
+  }
+});
+
+test('a slow writable activation preserves the preview and draft until native success', async () => {
+  const f = slowOpen();
+  const preview = { localReplica:true, messages:[{ role:'user', text:'Prior message' }],
+    execution:{ readOnly:true, canContinueOnDevice:true } };
+  f.ctx._sessionId = 'original';
+  f.ctx._ref = 'reader';
+  f.ctx._snap = preview;
+  const activating = f.controller._ensure('original', 'reader');
+  await tick();
+  f.slow();
+  await tick();
+  assert.deepEqual(f.failures, [], 'Reaching the slow threshold must not fail the activation');
+  assert.equal(f.ctx._snap, preview);
+  assert.equal(f.ctx._ref, 'reader');
+  assert.equal(f.input.value, 'Retained review draft');
+  assert.deepEqual(f.opens.map(options => options.historyIntent), ['continue']);
+  f.requests[0].resolve(opened('original'));
+  assert.equal(await activating, true);
+  assert.equal(f.ctx._ref, 'ref-original');
+  assert.deepEqual(f.released, ['reader']);
+  assert.deepEqual(f.sends, []);
+});
+
+test('a changed preview selection discards the original writable reply and ignores its rejection', async () => {
+  for (const [field, before, after] of [['modelName', 'first-model', 'next-model'], ['accessMode', 'full', 'standard']]) {
+    for (const success of [true, false]) {
+      const reply = deferred(), f = fixture(() => reply.promise), notices = [];
+      f.window.petSay = text => notices.push(text);
+      f.ctx._sessionId = 'original';
+      f.ctx._ref = 'reader';
+      const preview = f.ctx._snap = { localReplica:true, messages:[], execution:{ readOnly:true, canContinueOnDevice:true } };
+      f.ctx._sessionOptions[field] = before;
+      const activating = f.controller._ensure('original', 'reader');
+      await tick();
+      assert.equal(f.opens[0][field], before);
+      f.ctx._sessionOptions[field] = after;
+      if (success) reply.resolve(opened('original'));
+      else reply.reject(Error('Original selection became unavailable'));
+      assert.equal(await activating, false);
+      await tick();
+      assert.equal(f.ctx._ref, 'reader');
+      assert.equal(f.ctx._snap, preview);
+      assert.equal(f.ctx._sessionOptions[field], after);
+      assert.deepEqual(notices, ['会话设置已变化，请重新发送']);
+      assert.equal(f.input.value, 'Retained review draft');
+      assert.deepEqual(f.failures, []);
+      assert.deepEqual(f.sends, []);
+      assert.deepEqual(f.released, success ? ['ref-original'] : []);
+    }
+  }
+});
+
+test('retrying a preview after its settings change keeps the draft and explains how to send it', async () => {
+  const f = slowOpen(), notices = [];
+  f.window.SoduWorkI18n = {translateText: text => 'translated ' + text};
+  f.window.petSay = text => notices.push(text);
+  f.ctx._sessionId = 'original';
+  f.ctx._ref = 'reader';
+  f.ctx._snap = {localReplica:true, execution:{canContinueOnDevice:true}};
+  f.ctx._sessionOptions.accessMode = 'full';
+  const opening = f.controller._ensure('original', 'reader');
+  await tick();
+  f.slow();
+  f.ctx._sessionOptions.accessMode = 'readonly';
+  f.click('retry');
+  assert.equal(await opening, false);
+  f.requests[0].resolve(opened('original'));
+  await tick();
+  assert.deepEqual(notices, ['translated 会话设置已变化，请重新发送']);
+  assert.deepEqual(f.released, ['ref-original']);
+  assert.equal(f.opens.length, 1);
+  assert.equal(f.ctx._ref, 'reader');
+  assert.equal(f.input.value, 'Retained review draft');
+  assert.deepEqual(f.sends, []);
+});
+
+test('cancelling a slow preview activation keeps the draft editable and permits another activation', async () => {
+  const f = slowOpen();
+  f.ctx._sessionId = 'original';
+  f.ctx._ref = 'reader';
+  f.ctx._snap = { localReplica:true, messages:[], execution:{ readOnly:true, canContinueOnDevice:true } };
+  const activating = f.controller._ensure('original', 'reader');
+  await tick();
+  f.slow();
+  f.click('cancel');
+  assert.equal(await activating, false);
+  assert.equal(f.ctx._ref, 'reader');
+  assert.notEqual(f.ctx._snap.openBlocked, true);
+  assert.equal(f.ctx._snap.execution.canContinueOnDevice, true);
+  assert.equal(f.input.value, 'Retained review draft');
+  assert.deepEqual(f.failures, []);
+  const again = f.controller._ensure('original', 'reader');
+  await tick();
+  f.requests[0].resolve({...opened('original'), ref:'cancelled-runtime'});
+  f.requests[1].resolve(opened('original'));
+  assert.equal(await again, true);
+  await tick();
+  assert.equal(f.ctx._ref, 'ref-original');
+  assert.deepEqual(f.released.sort(), ['cancelled-runtime', 'reader']);
+  assert.deepEqual(f.sends, []);
+});
+
+test('cancelling workspace selection during send preserves the completed preview, draft and attachments', async () => {
+  const f = fixture((_options, index) => index === 1
+    ? { ok:false, code:'WORKSPACE_RELOCATION_CANCELLED', reason:'尚未选择工作目录，会话内容已保留' }
+    : opened('original'));
+  const preview = { status:'idle', localReplica:true, messages:[{role:'assistant', text:'Saved reply'}],
+    execution:{readOnly:true, canContinueOnDevice:true} };
+  const files = [{ name:'report.txt' }];
+  Object.assign(f.ctx, { _sessionId:'original', _ref:'reader', _snap:preview, _runtimeBusy:() => false,
+    _messageAttachments:{names:() => files.map(file => file.name), files:() => files, clear:assert.fail} });
+  assert.equal(await f.controller._sendCore(), false);
+  assert.equal(f.ctx._snap, preview);
+  assert.equal(f.ctx._ref, 'reader');
+  assert.equal(f.ctx._sendPreflight, null);
+  assert.equal(f.input.value, 'Retained review draft');
+  assert.deepEqual(f.failures, []);
+  assert.deepEqual(f.released, []);
+  assert.deepEqual(f.sends, []);
+  assert.equal(await f.controller._ensure('original', 'reader'), true);
+  assert.deepEqual(f.opens.map(options => options.historyIntent), ['continue','continue']);
+});
+
+test('cancelling workspace selection with no preview offers an archive retry', async () => {
+  const f = slowOpen(), opening = f.controller._ensure('original');
+  await tick();
+  f.requests[0].resolve({ok:false, code:'WORKSPACE_RELOCATION_CANCELLED'});
+  assert.equal(await opening, false);
+  assert.equal(f.notice().querySelector('[role=status]').textContent, '已取消打开对话');
+  assert.equal(f.ctx._snap.openBlocked, true);
+  assert.deepEqual(f.failures, []);
+  assert.equal(f.input.value, 'Retained review draft');
+  let target;
+  f.ctx.enter = (_first, id) => { target = id; };
+  f.click('retry');
+  assert.equal(target, 'original');
+});
+
+test('cancel keeps the selected archive, blocks send, and discards a late handle', async()=>{
+  const f=slowOpen(),pending=f.controller._ensure('original');await tick();f.slow();f.click('cancel');
+  assert.equal(await pending,false);assert.equal(f.ctx._sessionId,'original');assert.equal(f.ctx._openingTask,null);
+  assert.equal(f.notice().querySelector('[role=status]').textContent,'已取消打开对话');
+  assert.deepEqual(f.failures,[]);assert.equal(await f.controller._sendCore(),false);
+  f.requests[0].resolve(opened('original'));await tick();assert.deepEqual(f.released,['ref-original']);
+  f.ctx.enter=(_first,id,options)=>{assert.equal(id,'original');assert.deepEqual({...options},{...f.ctx._sessionOptions});};
+  f.click('retry');f.controller._dismissHistoryWait();assert.equal(f.notice(),null);
+});
+
+test('retry resends a silent bridge request with the same task binding, and late handles belong to the current view',async()=>{
+  for (const order of ['old-first','retry-first','old-silent']) {
+    for (const sameRef of [true,false]) {
+      const f=slowOpen();f.ctx._sessionOptions={taskRef:'task-a',modelName:'fixture'};
+      const pending=f.controller._ensure('original');await tick();f.slow();f.click('retry');await tick();
+      assert.equal(f.opens.length,2);assert.deepEqual(f.opens[0],f.opens[1]);assert.equal(f.opens[1].requireTaskBinding,true);
+      const old={...opened('original'),ref:sameRef?'winner':'obsolete',taskBindings:[{taskId:'task-a'}]};
+      if(order==='old-first'){f.requests[0].resolve(old);await tick();assert.deepEqual(f.released,[]);}
+      f.requests[1].resolve({...opened('original'),ref:'winner',taskBindings:[{taskId:'task-a'}]});
+      assert.equal(await pending,true);assert.equal(f.ctx._ref,'winner');
+      if(order==='retry-first'){f.requests[0].resolve(old);await tick();}
+      assert.deepEqual(f.released,sameRef||order==='old-silent'?[]:['obsolete']);
+    }
+  }
+});
+
+test('leaving a silent open settles its caller immediately and prevents late UI or ref adoption',async()=>{
+  const f=slowOpen(),pending=f.controller._ensure('original');await tick();f.slow();
+  f.ctx._viewEpoch++;f.controller._dismissHistoryWait();
+  assert.equal(await pending,false);assert.equal(f.notice(),null);
+  f.requests[0].resolve(opened('original'));await tick();
+  assert.equal(f.ctx._ref,'');assert.deepEqual(f.released,['ref-original']);assert.deepEqual(f.failures,[]);
+});
+
+test('a null native archive reply produces a retryable failure',async()=>{
+  const f=fixture(async()=>null);
+  assert.equal(await f.controller._ensure('original'),false);
+  assert.equal(f.ctx._snap.openBlocked,true);assert.equal(f.failures.length,1);
 });
 
 test('an invalid native handle cannot make the original archive appear open',async()=>{
@@ -106,24 +607,38 @@ test('two pending exact archive targets do not share an opening and a late first
   const a=f.controller._ensure('first');await tick();const b=f.controller._ensure('second');await tick();
   assert.deepEqual(f.opens.map(row=>row.chatId),['first','second']);assert.equal(f.ctx._sessionId,'second');
   second.resolve(opened('second'));assert.equal(await b,true);const snapshot=f.ctx._snap;
-  first.resolve(opened('first'));assert.equal(await a,false);
+  first.resolve(opened('first'));assert.equal(await a,false);await tick();
   assert.equal(f.ctx._sessionId,'second');assert.equal(f.ctx._ref,'ref-second');assert.equal(f.ctx._snap,snapshot);
   assert.deepEqual(f.released,['ref-first']);assert.equal(f.failures.length,0);
 });
 
-for(const timedOut of [false,true])test(`a late same-archive ACK cannot release the public ref reattached by a newer ${timedOut?'timeout retry':'view epoch'}`,async()=>{
-  const first=deferred(),f=fixture((_options,count)=>count===1?first.promise:opened('original'),{timeout:timedOut?8:1000});
+test('a late same-archive ACK cannot release the public ref reattached by a newer view epoch',async()=>{
+  const first=deferred(),f=fixture((_options,count)=>count===1?first.promise:opened('original'));
   const previous=f.controller._ensure('original');await tick();
-  if(timedOut)assert.equal(await previous,false);
-  else {f.ctx._viewEpoch++;f.ctx._ref='';f.ctx._sessionId='';f.ctx._snap=null;}
+  f.ctx._viewEpoch++;f.ctx._ref='';f.ctx._sessionId='';f.ctx._snap=null;
   assert.equal(await f.controller._ensure('original'),true);const snapshot=f.ctx._snap;
   first.resolve(opened('original'));assert.equal(await previous,false);await tick();
   assert.equal(f.ctx._sessionId,'original');assert.equal(f.ctx._ref,'ref-original');assert.equal(f.ctx._snap,snapshot);
   assert.deepEqual(f.released,[],'A reused public ref already owned by the active view must not be detached');
 });
 
+test('a new model or task binding gets its own open even at the same archive and view epoch', async()=>{
+  for (const field of ['modelName','taskRef']) {
+    const f=slowOpen();f.ctx._sessionOptions[field]='first';
+    const stale=f.controller._ensure('original');await tick();
+    f.ctx._sessionOptions[field]='second';
+    const replacement=f.controller._ensure('original');await tick();assert.equal(await stale,false);
+    assert.deepEqual(f.opens.map(options=>options[field]),['first','second']);
+    f.requests[0].resolve({...opened('original'),ref:'old-handle'});await tick();
+    f.requests[1].resolve({...opened('original'),taskBindings:[{taskId:'second'}]});assert.equal(await replacement,true);
+    assert.deepEqual(f.released,['old-handle']);
+  }
+});
+
 test('a repeated request for the same pending archive shares one native open',async()=>{
   const reply=deferred(),f=fixture(()=>reply.promise);
+  const metadata = { id: 1n }; metadata.self = metadata;
+  f.ctx._sessionOptions={inputPreparation:metadata};
   const first=f.controller._ensure('original'),second=f.controller._ensure('original');await tick();
   assert.equal(f.opens.length,1);reply.resolve(opened('original'));
   assert.equal(await first,true);assert.equal(await second,true);assert.equal(f.ctx._sessionId,'original');
@@ -179,8 +694,28 @@ test('task navigation from a pending archive A to exact archive B ignores and re
   const b=controller._openTask(tasks.b.id,tasks.b.title,{task:tasks.b,chatId:'archive-b',navigation:true});await tick();
   second.resolve({...opened('archive-b'),taskBindings:[{taskId:tasks.b.id}]});assert.equal(await b,true);
   const snapshot=f.ctx._snap;
-  first.resolve({...opened('archive-a'),taskBindings:[{taskId:tasks.a.id}]});assert.equal(await a,false);
+  first.resolve({...opened('archive-a'),taskBindings:[{taskId:tasks.a.id}]});assert.equal(await a,false);await tick();
   assert.deepEqual(f.opens.map(row=>row.chatId),['archive-a','archive-b']);assert.equal(f.ctx._sessionId,'archive-b');
   assert.equal(f.ctx._draftKey,'archive-b');assert.equal(f.ctx._ref,'ref-archive-b');assert.equal(f.ctx._snap,snapshot);
   assert.deepEqual(f.released,['ref-archive-a']);assert.equal(f.sends.length,0);
+});
+
+test('existing archive recovery controls retain localization sources as the status changes',async()=>{
+  const f=slowOpen(), pending=f.controller._ensure('original');await tick();f.slow();
+  function keyed(selector,source,key=source) {
+    const element=f.notice().querySelector(selector);
+    assert.equal(element.attrs['data-i18n'],key);
+    assert.equal(element.attrs['data-i18n-source'],source);
+    return element;
+  }
+  const status=keyed('[role=status]','仍在打开对话…');
+  keyed('[data-history-open-cancel]','取消');
+  const retry=keyed('[data-history-open-retry]','重试');
+  f.click('retry');await tick();
+  assert.equal(keyed('[role=status]','正在打开对话…','chat.opening'),status);
+  f.slow();
+  assert.equal(keyed('[role=status]','仍在打开对话…'),status);
+  assert.equal(keyed('[data-history-open-retry]','重试'),retry);
+  f.click('cancel');assert.equal(await pending,false);
+  keyed('[role=status]','已取消打开对话');keyed('[data-history-open-retry]','重试');
 });

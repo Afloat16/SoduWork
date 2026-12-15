@@ -29,6 +29,7 @@ class RunnerPackageSourcesTest(unittest.TestCase):
         self.write("hub-backend/runner_main.py", "from app.services import root\n")
         self.write("hub-backend/app/__init__.py", "")
         self.write("hub-backend/app/agent_catalog.json", '{"schemaVersion":1,"agents":[]}')
+        self.write("hub-backend/app/agent_toolchains.json", '{}')
         self.write("hub-backend/app/services/__init__.py", "")
         self.write("hub-backend/app/services/root.py", "from . import child\nfrom .. import db\n")
         self.write("hub-backend/app/services/child.py", "value = 1\n")
@@ -70,16 +71,21 @@ class RunnerPackageSourcesTest(unittest.TestCase):
         self.write("hub-backend/app/services/child.py", "from .new_dependency import value\n")
         self.assertIn(added, runner_sources.build_inputs(self.backend, self.project))
 
-    def test_agent_declaration_changes_require_a_fresh_runner(self):
-        for source in runner_sources.build_inputs(self.backend, self.project):
-            os.utime(source, (1000, 1000))
-        os.utime(self.binary, (2000, 2000))
-        os.utime(self.backend / "app/agent_catalog.json", (3000, 3000))
-        runner_sources._STAMP_CACHE.clear()
-        self.assertTrue(runner_enroll.packages_info()["windows"]["stale"])
+    def test_agent_declarations_and_pinned_toolchains_ship_in_source_and_invalidate_the_runner(self):
+        for name in ("app/agent_catalog.json", "app/agent_toolchains.json"):
+            with self.subTest(resource=name):
+                for source in runner_sources.build_inputs(self.backend, self.project):
+                    os.utime(source, (1000, 1000))
+                os.utime(self.binary, (2000, 2000))
+                source = self.backend / name
+                os.utime(source, (3000, 3000))
+                runner_sources._STAMP_CACHE.clear()
+                self.assertTrue(runner_enroll.packages_info()["windows"]["stale"])
+                with tarfile.open(runner_enroll.source_package(), "r:gz") as archive:
+                    self.assertEqual(archive.extractfile("hub-backend/" + name).read(), source.read_bytes())
 
-    def test_dsh_adapter_resources_require_a_fresh_runner(self):
-        for name in ("dsh_session_storage.mjs", "dsh_acp_settlement.mjs",
+    def test_adapter_resources_require_a_fresh_runner(self):
+        for name in ("claude_windows_cli.cjs", "dsh_session_storage.mjs", "dsh_acp_settlement.mjs",
                      "dsh_gateway_bundle/package.json",
                      "dsh_gateway_bundle/cordis.patch.yml"):
             with self.subTest(resource=name):
@@ -94,8 +100,8 @@ class RunnerPackageSourcesTest(unittest.TestCase):
                 self.assertTrue(runner_enroll.packages_info()["windows"]["stale"])
 
 
-    def test_source_archive_refreshes_each_changed_dsh_resource(self):
-        for name in ("dsh_session_storage.mjs", "dsh_acp_settlement.mjs",
+    def test_source_archive_refreshes_each_changed_adapter_resource(self):
+        for name in ("claude_windows_cli.cjs", "dsh_session_storage.mjs", "dsh_acp_settlement.mjs",
                      "dsh_gateway_bundle/package.json",
                      "dsh_gateway_bundle/cordis.patch.yml"):
             with self.subTest(resource=name):
@@ -134,7 +140,7 @@ class RunnerPackageSourcesTest(unittest.TestCase):
                 self.assertIn("app.db", excluded)
                 self.assertEqual("winpty" in excluded, platform != "win32")
 
-    def test_current_recipe_embeds_dsh_loaders_in_the_service_package(self):
+    def test_current_recipe_embeds_adapter_loaders_in_the_service_package(self):
         recipe = ast.parse((Path(__file__).parent / "runner.spec").read_text(encoding="utf-8"))
         analysis = next(node for node in ast.walk(recipe)
                         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
@@ -147,7 +153,7 @@ class RunnerPackageSourcesTest(unittest.TestCase):
                 if isinstance(source, ast.Call) and isinstance(destination, ast.Constant):
                     parts = [arg.value for arg in source.args if isinstance(arg, ast.Constant)]
                     embedded.append((parts, destination.value))
-        for name in ("dsh_session_storage.mjs", "dsh_acp_settlement.mjs"):
+        for name in ("dsh_session_storage.mjs", "dsh_acp_settlement.mjs", "claude_windows_cli.cjs"):
             with self.subTest(resource=name):
                 self.assertIn((["app", "services", name], "app/services"), embedded)
 

@@ -25,6 +25,7 @@ import webbrowser
 from .local_environment import (ROOT, StartupError, check_dependencies, check_desktop_session, dependency_report,
                                 prepare, prepare_desktop, source_copy_targets, spawn_options, stop_child, wait_child)
 from .local_path_check import check_windows_source_paths
+from .windows_known_folders import isolated_paths
 
 
 STATE_VERSION = 1
@@ -443,10 +444,31 @@ def launch_desktop(state: Path, client: Path, env: dict, base: str, output) -> s
             json.dump({'workDir': str(work)}, stream)
     desktop_env = {key: value for key, value in env.items()
                    if key not in {'ADMIN_USER', 'ADMIN_PASS', 'AUTH_SECRET', 'DATABASE_URL'}}
+    codex_home = os.environ.get('CODEX_HOME', '').strip()
+    if codex_home:
+        desktop_env['CODEX_HOME'] = os.path.abspath(os.path.expanduser(codex_home))
+    elif sys.platform == 'win32':
+        # Preserve explicit and older source logins when Runner restores its isolated profile.
+        legacy = state / 'home/.codex'
+        desktop_env['CODEX_HOME'] = str(legacy if (legacy / 'auth.json').is_file() else Path.home() / '.codex')
     # Explicit diagnostic output is desktop-only; do not broaden the Hub environment allowlist.
     if os.environ.get('SODUWORK_REQUIREMENT_DIAGNOSTICS_DIR'):
         desktop_env['SODUWORK_REQUIREMENT_DIAGNOSTICS_DIR'] = os.environ['SODUWORK_REQUIREMENT_DIAGNOSTICS_DIR']
-    if sys.platform == 'darwin':
+    if sys.platform == 'win32':
+        # The shell caches Known Folders per process. Capture the original application
+        # paths before Electron starts with the login session used by native file pickers.
+        paths = isolated_paths(desktop_env)
+        if paths.get('documents'):
+            desktop_env['SODUWORK_SOURCE_WINDOWS_PATHS'] = json.dumps(paths)
+            desktop_env['USERPROFILE'] = str(Path.home())
+            for key in ('HOMEDRIVE', 'HOMEPATH', 'HOMESHARE', 'APPDATA', 'LOCALAPPDATA',
+                        'OneDrive', 'OneDriveConsumer', 'OneDriveCommercial'):
+                if os.environ.get(key):
+                    desktop_env[key] = os.environ[key]
+        else:
+            print('Could not resolve the Windows source workspace folders. '
+                  'Starting with the existing isolated desktop profile.', file=sys.stderr)
+    elif sys.platform == 'darwin':
         # macOS resolves the user's default Keychain through HOME. Isolate the
         # application profile, not the native desktop's operating-system home.
         desktop_env['HOME'] = str(Path.home())
@@ -623,6 +645,8 @@ def main(argv=None) -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="Check prerequisites and HTTP port availability without installing or changing files")
     mode.add_argument("--prepare-only", action="store_true", help="Install dependencies and build the UI, without starting a service or asking for a password")
+    mode.add_argument("--prepare-runtime", choices=("electron", "portablegit"),
+                      help="Prepare only the selected desktop runtime in this instance without starting a service")
     parser.add_argument("--password-stdin", action="store_true", help="Read the first administrator password from stdin, never arguments or a file")
     args = parser.parse_args(argv)
     if not 1024 <= args.port <= 65535:
@@ -634,8 +658,10 @@ def main(argv=None) -> int:
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
         check_source_checkout(ROOT)
-        if args.desktop:
-            check_desktop_session()
+        if args.prepare_runtime == 'portablegit' and sys.platform != 'win32':
+            raise StartupError('PortableGit is only available on Windows.')
+        if args.desktop or args.prepare_runtime:
+            check_desktop_session(require_display=not args.prepare_runtime)
         if args.check:
             profile = desktop_profile(args.data_dir.expanduser().resolve()) if args.desktop else None
             dependency_report(desktop=args.desktop)
@@ -656,6 +682,10 @@ def main(argv=None) -> int:
             print(f"数据目录 / Data directory: {state}\n详细日志 / Detailed log: {state / 'startup.log'}\n"
                   "首次启动需要联网下载依赖，可能需要数分钟。已完成的步骤会复用，请勿重复启动。\n"
                   "First setup downloads dependencies and can take several minutes. Completed steps are reused.", flush=True)
+            if args.prepare_runtime:
+                prepare_desktop(state, state / 'startup.log', runtime=args.prepare_runtime)
+                print(f"已完成运行时准备 / Finished preparing {args.prepare_runtime}.")
+                return 0
             if args.prepare_only:
                 prepare(state, state / 'startup.log')
                 if args.desktop:
@@ -665,7 +695,7 @@ def main(argv=None) -> int:
             serve(state, config, args)
         return 0
     except DataDirectoryInUse as exc:
-        if args.desktop and not args.prepare_only:
+        if args.desktop and not (args.prepare_only or args.prepare_runtime):
             try:
                 attached = attach_to_browser_session(state)
             except KeyboardInterrupt:
@@ -695,7 +725,7 @@ def main(argv=None) -> int:
         return 1
     except KeyboardInterrupt:
         print("\nSoduWork stopped. Your data is retained.")
-        return 0
+        return 130 if args.prepare_runtime else 0
     except (StartupError, OSError, subprocess.SubprocessError) as exc:
         print(f"\nSoduWork 启动未完成 / SoduWork could not start: {exc}\n"
               "修正上方问题后，重新运行同一个启动文件；无需删除数据或重装整个工程。\n"

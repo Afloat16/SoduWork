@@ -1,6 +1,7 @@
 """Standard-library HTTP business assertions shared by server verification and Runner deployment."""
 from __future__ import annotations
 
+import codecs
 import http.client
 import io
 import re
@@ -113,14 +114,28 @@ def once(spec: dict) -> dict:
                     "detail": "返回 %d，期望 %d" % (status, want_status)}
         if not contains and not not_contains:
             return {"name": name, "ok": True, "detail": "%s → HTTP %d" % (method, status)}
+        if any(coding.strip().lower() not in {"", "identity"}
+               for key, value in response.headers.items() if key.lower() == "content-encoding"
+               for coding in value.split(",")):
+            return {"name": name, "ok": False,
+                    "detail": "不支持响应的 Content-Encoding，无法验证正文"}
         # HTTPResponse accounts for HEAD, bodyless statuses and chunked framing.
         expected = getattr(response, "length", None)
         try:
             raw = _read_body(response, deadline)
+            charset = response.headers.get_content_charset() or "utf-8"
+            if not raw:
+                # bytes.decode skips charset validation on empty input.
+                "".encode(charset)
+            elif codecs.lookup(charset).name == "utf-16" and not raw.startswith(
+                (codecs.BOM_UTF16_BE, codecs.BOM_UTF16_LE)
+            ):
+                # RFC 2781 section 4.3 uses big-endian when the BOM is absent.
+                charset = "utf-16-be"
+            body = raw[:_BODY_LIMIT].decode(charset, "replace")
         except Exception as exc:  # noqa: BLE001
             return {"name": name, "ok": False,
                     "detail": "读取响应失败（%s）" % type(exc).__name__}
-    body = raw[:_BODY_LIMIT].decode("utf-8", "replace")
     if contains and contains not in body:
         return {"name": name, "ok": False,
                 "detail": "响应里没有「%s」" % contains[:40]}

@@ -135,7 +135,7 @@ class WhereCacheTests(unittest.TestCase):
 
 
 class AgentOutputCollectionTests(DeliveryCollectionsTestCase):
-    async def check_outputs(self, expected):
+    async def check_outputs(self, expected, *, legacy=False):
         workspace = self.root / "workspace"
         workspace.mkdir()
         (workspace / "opencode.json").write_text("{}")
@@ -149,6 +149,15 @@ class AgentOutputCollectionTests(DeliveryCollectionsTestCase):
             await session.flush()
             session.add(models.Task(id="collected-output", title="Reports", status="doing",
                                     owner_client_id="desktop", owner_user_id="alice"))
+            if legacy:
+                await session.flush()
+                key = "agent/collected-output/1234abcd-report.md"
+                backend = agent_runner.storage.put(key, b"old", "text/markdown")
+                session.add(models.Attachment(
+                    task_id="collected-output", filename="report.md", content_type="text/markdown",
+                    size=3, storage_key=key, backend=backend, uploaded_by="agent:SoduWork",
+                    role="output", source_ref="agent-runner:collected-output"))
+                await session.flush()
             names = await agent_runner._collect_files(session, "collected-output", str(workspace))
             await session.commit()
             files = await workflow_inputs.all_files(session, "collected-output")
@@ -175,6 +184,22 @@ class AgentOutputCollectionTests(DeliveryCollectionsTestCase):
             "en/report.md": b"# English report\n",
             "zh/report.md": "# 中文报告\n".encode(),
         })
+
+    async def test_legacy_report_is_superseded_in_workflow_and_zip(self):
+        await self.check_outputs({"en/report.md": b"# Updated"}, legacy=True)
+
+    async def test_root_and_nested_reports_coexist_in_workflow_and_zip(self):
+        await self.check_outputs({"report.md": b"# Root", "en/report.md": b"# English"})
+
+    def test_invalid_paths_are_skipped_before_upload(self):
+        with patch.object(agent_runner.os, "walk", return_value=[
+            (os.path.join("ws", "AUX"), [], ["report.md"]),
+            (os.path.join("ws", "a" * 130, "b" * 130), [], ["report.md"]),
+        ]), patch.object(agent_runner.os.path, "getsize") as size, \
+                patch.object(agent_runner.storage, "put") as put:
+            self.assertEqual(agent_runner._collect_files_sync("ws", "task"), [])
+            size.assert_not_called()
+            put.assert_not_called()
 
     async def test_root_outputs_keep_names_and_exclude_agent_configuration(self):
         await self.check_outputs({"report.md": b"# Report\n", "notes.txt": b"Supporting notes"})

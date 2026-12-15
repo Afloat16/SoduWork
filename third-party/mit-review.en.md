@@ -22,9 +22,9 @@ node --test tools/check-source-provenance.test.cjs client/tests/third-party-noti
 
 Review origin, original terms, local changes and applicable obligations before changing hashes. A matching hash proves consistency with the record; it cannot establish ownership, supply missing permission or license unknown material under MIT. Package-manager dependencies, project-owned images and final installers need separate review. This inventory is not a complete SBOM.
 
-Both npm lockfiles use only HTTPS downloads from the official `registry.npmjs.org` with integrity hashes; dependency versions remain unchanged. Private registries, credential-bearing URLs, local links and missing integrity records are rejected. Declared license identifiers do not substitute for original permission.
+Both npm lockfiles use only HTTPS downloads from the official `registry.npmjs.org` with integrity hashes and exact resolved versions. Private registries, credential-bearing URLs, local links and missing integrity records are rejected. Declared license identifiers do not substitute for original permission.
 
-The Windows validation wheel for `dnspython 2.9.0` omits the original license file. Its complete ISC notice was obtained from the matching official pinned commit and recorded with a hash. Runner builds include that text and verify the installed version and notice hash. Future versions require review rather than inheriting an old record. Other platforms and final runtime dependencies still require artifact-level checks.
+The `dnspython 2.9.2` wheel includes the original ISC notice. Its text matches the notice at the release provenance commit and the recorded hash. Runner builds include the reviewed text and verify the installed version and notice hash. Review the upstream notice again when upgrading this dependency. Final runtime dependencies still require artifact-level checks.
 
 ## Source launches and local validation builds
 

@@ -5,13 +5,13 @@ if (typeof electron === 'string') {
   const env = { ...process.env };
   for (const key of ['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'ELECTRON_NO_ATTACH_CONSOLE',
     'CHROME_CRASHPAD_PIPE_NAME', 'CHROME_CRASHPAD_PIPE_HANDLE']) delete env[key];
-  require('node:child_process').spawn(electron, [__filename], { env, windowsHide: true, stdio: 'inherit' })
+  require('node:child_process').spawn(electron, [__filename, ...process.argv.slice(2)], { env, windowsHide: true, stdio: 'inherit' })
     .on('exit', code => { process.exitCode = code ?? 1; });
 } else {
   const { app, BrowserWindow } = electron;
   const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
   const assert = require('node:assert/strict');
-  const out = path.resolve(__dirname, '../../work/ui-polish/presentation');
+  const out = path.resolve(process.argv[2] || path.join(__dirname, '../../work/ui-polish/presentation'));
   fs.mkdirSync(out, { recursive: true });
   app.disableHardwareAcceleration();
   app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-picker-presentation-')));
@@ -198,6 +198,12 @@ if (typeof electron === 'string') {
     await until("window.ComposeModelPicker && document.querySelector('#cpModelBtn') && document.querySelector('.cp-hero')");
     win.webContents.debugger.attach('1.3');
     await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+    const runtimeMatrix = () => require('./model-picker-runtime-matrix.cjs')({ js, click, until, search });
+    if (process.env.SODUWORK_RUNTIME_MATRIX_ONLY === '1') {
+      report.catalog = await runtimeMatrix();
+      report.ok = true;
+      return;
+    }
     await js(`
       window.presentationRuntime='pi';
       window.presentationModels=[{name:'office-fast',label:'办公快速模型',providerName:'公司网关',thinkingMode:'none'},
@@ -224,6 +230,9 @@ if (typeof electron === 'string') {
     await shot('homepage-1440');
     await click('#cpModelBtn');
     await until('document.querySelectorAll("[data-model]").length===2');
+    assert.equal(await js('document.querySelector(".cp-model-search input").getAttribute("aria-label")'), '搜索模型');
+    assert.equal(await js('document.querySelector("#cpModelPop .model-count").innerText'), '2 个模型');
+    assert.equal(await js('document.querySelectorAll(".cp-mrow .model-mark").length'), 2);
     assert.equal(await js('document.querySelector("[data-thinking-toggle]")'), null);
     assert.match(await js('document.querySelector(".cp-model-summary").textContent'), /不支持/);
     await geometry(1440, 1000, false);
@@ -239,12 +248,14 @@ if (typeof electron === 'string') {
     await click('[data-model-close]');
     await click('#cpModelBtn');
     await click('[data-model="office-reasoning"]');
-    await click('#cpModelBtn');
-    assert.equal(await js('document.querySelector("[data-thinking-toggle]").disabled'), false);
-    await click('[data-thinking-toggle]');
-    assert.equal(await js('ComposeModelPicker.value().thinkingLevel'), 'medium');
-    await click('[data-thinking-toggle]');
+    await until('document.querySelector("[data-effort-slider]")');
     assert.equal(await js('ComposeModelPicker.value().thinkingLevel'), 'off');
+    await js('document.querySelector("[data-effort-slider]").focus()');
+    await key('End');
+    assert.equal(await js('ComposeModelPicker.value().thinkingLevel'), 'high');
+    await key('Home');
+    assert.equal(await js('ComposeModelPicker.value().thinkingLevel'), 'off');
+    await click('[data-native-list]');
     await click('[data-model="office-fast"]');
     assert.equal(await js('ComposeModelPicker.value().thinkingLevel'), '');
     report.checks.push('Production homepage copy; compact unsupported-thinking status; supported thinking on/off; close restores focus');
@@ -274,12 +285,16 @@ if (typeof electron === 'string') {
     await shot('codex-model-list-1440');
     await search('精简');
     assert.equal(await js('document.querySelectorAll(".cp-mrow:not([hidden])").length'), 1);
+    assert.equal(await js('document.querySelector("#cpModelPop .model-count").innerText'), '1 个模型');
+    await js(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',isComposing:true,bubbles:true,cancelable:true}))`);
+    assert.equal(await js('ComposeModelPicker.value().modelName'), 'fixture-sol', 'IME confirmation leaves model selection unchanged');
     await key('ENTER');
     assert.equal(await js('ComposeModelPicker.value().modelName'), 'fixture-luna');
     assert.equal(await js('document.querySelector("#cpModelPop").classList.contains("show")'), true);
     await openNativeModels();
     await search('不存在的模型');
     assert.equal(await js('document.querySelectorAll(".cp-mrow:not([hidden])").length'), 0);
+    assert.equal(await js('document.querySelector("#cpModelPop .model-count").innerText'), '0 个模型');
     assert.equal(await js('document.querySelector(".cp-model-empty").hidden'), false);
     const untrustedSearch = '\"><img src=x onerror="window.presentationInjected=true">';
     await search(untrustedSearch);
@@ -288,6 +303,12 @@ if (typeof electron === 'string') {
     assert.equal(await js('document.querySelectorAll("#cpModelPop img").length'), 0);
     assert.equal(await js('Boolean(window.presentationInjected)'), false);
     await search('');
+    await key('ArrowUp');
+    assert.equal(await js('document.activeElement.dataset.nativeModel'), 'fixture-archive-11');
+    await key('Home');
+    assert.equal(await js('document.activeElement.dataset.nativeModel'), 'fixture-sol');
+    await key('End');
+    assert.equal(await js('document.activeElement.dataset.nativeModel'), 'fixture-archive-11');
     await key('ArrowDown');
     assert.equal(await js('document.activeElement.dataset.nativeModel'), 'fixture-sol');
     await key('ArrowDown');
@@ -371,6 +392,9 @@ if (typeof electron === 'string') {
     report.checks.push('Compact Codex first; model list is a separate view; selection/back/Escape return to effort; full names and effort remain readable at 1440px/390px without covering send');
     assert.deepEqual(await js('fixtureErrors'), []);
     assert.equal(await js("fixtureCalls.filter(row=>row[0]==='send').length"), 0);
+    win.setContentSize(1100, 780);
+    await delay(100);
+    report.catalog = await runtimeMatrix();
     report.ok = true;
   }
   app.whenReady().then(run).catch(error => { report.error = error.stack; }).finally(async () => {

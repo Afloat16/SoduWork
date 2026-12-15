@@ -2,7 +2,7 @@
 (function (global) {
   'use strict';
   function create(ctx) {
-function _syncRunnerTaskGoal(snapshot = ctx._snap) {
+  function _syncRunnerTaskGoal(snapshot = ctx._snap) {
     const adapter = snapshot?.adapterId || ctx._sessionOptions?.adapterId;
     const goal = snapshot?.taskGoal;
     if (!adapter || adapter === 'pi' || !goal ||
@@ -14,7 +14,7 @@ function _syncRunnerTaskGoal(snapshot = ctx._snap) {
         acceptance: goal.acceptance ?? ctx._sessionOptions?.acceptance ?? '',
         budgetMinutes: goal.budgetMs / 60000, maxSteps: goal.maxSteps };
   }
-function _awaitBounded(promise, timeoutMs, label) {
+  function _awaitBounded(promise, timeoutMs, label) {
     let timer = null;
     const timeout = new Promise((_, reject) => {
       timer = setTimeout(() => {
@@ -28,10 +28,145 @@ function _awaitBounded(promise, timeoutMs, label) {
     });
   }
 
-async function _ensure(chatId) {
+  let historyWait = null;
+  const abandonedHistoryOpen = Symbol();
+
+  function _dismissHistoryWait() {
+    historyWait?.dismiss();
+    historyWait = null;
+  }
+
+  // Option controls replace top-level selections. Compare their snapshot without
+  // copying attachment bytes or serializing structured-cloneable IPC values.
+  function sameArchiveOptions(snapshot, options = {}) {
+    const keys = Object.keys(snapshot);
+    return keys.length === Object.keys(options).length &&
+      keys.every(key => Object.hasOwn(options, key) && Object.is(snapshot[key], options[key]));
+  }
+
+  function _openHistory(api, options, owner, current, previewRef) {
+    _dismissHistoryWait();
+    return new Promise((resolve, reject) => {
+      let generation = 0, timer, notice;
+      const originalOptions = { ...ctx._sessionOptions };
+      const wait = { chatId: options.chatId, owner, pending: true, held: new Set(), dismiss };
+      historyWait = wait;
+      // A slow activation may outlast the selected model or access mode. In that
+      // case keep the current selection and unsent draft on the original preview.
+      function dismissIfStale() {
+        if (current() && (!previewRef || ctx._ref === previewRef)) {
+          if (!previewRef || sameArchiveOptions(originalOptions, ctx._sessionOptions)) return false;
+          const message = '会话设置已变化，请重新发送';
+          global.petSay?.(global.SoduWorkI18n?.translateText?.(message) || message);
+        }
+        dismiss();
+        return true;
+      }
+
+      function release(ref) {
+        if (ref) Promise.resolve().then(() => {
+          if (ref !== ctx._ref) return api.release?.(ref);
+        }).catch(() => {});
+      }
+      function discard(reply) {
+        if (!reply?.ok || !reply.ref || reply.ref === ctx._ref) return;
+        const next = historyWait;
+        // A retried IPC can receive the same main-process view handle. Let its
+        // current consumer claim the handle before releasing obsolete replies.
+        if (next?.owner === owner && next.chatId === options.chatId) {
+          if (next.pending) { next.held.add(reply.ref); return; }
+          if (reply.ref === next.acceptedRef) return;
+        }
+        release(reply.ref);
+      }
+      function finish(acceptedRef) {
+        wait.pending = false;
+        wait.acceptedRef = acceptedRef;
+        clearTimeout(timer);
+        for (const ref of wait.held) if (ref !== acceptedRef) release(ref);
+        wait.held.clear();
+        notice?.remove();
+        notice = null;
+      }
+      function dismiss() {
+        finish();
+        resolve(abandonedHistoryOpen);
+      }
+      function cancel() {
+        if (historyWait !== wait || !current()) return;
+        dismiss();
+        // A cancelled activation leaves the existing preview and its composer usable.
+        if (previewRef) return;
+        ctx._snap = { ...ctx._snap, openBlocked: true };
+        show(true);
+        notice?.querySelector('[data-history-open-retry]')?.focus();
+      }
+      function show(cancelled) {
+        const panel = ctx._mount?.();
+        const list = panel?.querySelector('#nchatList');
+        if (!list?.ownerDocument) return;
+        const doc = list.ownerDocument;
+        list.querySelector('.nchat-opening')?.remove();
+        const setLabel = (element, source, key = source) => {
+          element.setAttribute('data-i18n', key);
+          element.setAttribute('data-i18n-source', source);
+          element.textContent = global.SoduWorkI18n?.t?.(key, source) || source;
+        };
+        const label = cancelled ? '已取消打开对话' : '仍在打开对话…';
+        if (notice) { setLabel(notice.querySelector('[role=status]'), label); return; }
+        notice = doc.createElement('div');
+        notice.className = 'nchat-opening-status nchat-opening-actions';
+        notice.setAttribute('data-history-open-wait', '');
+        const status = doc.createElement('span');
+        status.setAttribute('role', 'status');
+        status.setAttribute('aria-live', 'polite');
+        const button = (attribute, label, action) => {
+          const element = doc.createElement('button');
+          element.type = 'button'; element.setAttribute(attribute, '');
+          setLabel(element, label); element.onclick = action;
+          notice.append(element);
+        };
+        setLabel(status, label);
+        notice.append(status);
+        if (!cancelled) button('data-history-open-cancel', '取消', cancel);
+        button('data-history-open-retry', '重试', () => {
+          if (historyWait !== wait || owner !== (ctx._draftOwnerScope?.() || '')) return;
+          if (!cancelled && dismissIfStale()) return;
+          if (cancelled || !sameArchiveOptions(originalOptions, ctx._sessionOptions)) {
+            if (ctx._sessionId === options.chatId) void ctx.enter('', options.chatId, {...ctx._sessionOptions});
+          } else if (current()) {
+            request();
+            setLabel(status, '正在打开对话…', 'chat.opening');
+          }
+        });
+        (panel.querySelector('.nchat-content-area') || list).before(notice);
+      }
+      function request() {
+        const turn = ++generation;
+        clearTimeout(timer);
+        timer = setTimeout(() => { if (wait.pending && current()) show(false); }, ctx.OPEN_TIMEOUT_MS);
+        Promise.resolve().then(() => api.open(options)).then(reply => {
+          if (!wait.pending || turn !== generation) { discard(reply); return; }
+          if (dismissIfStale()) { discard(reply); return; }
+          if (reply?.ok === false && reply.code === 'WORKSPACE_RELOCATION_CANCELLED') { cancel(); return; }
+          finish(reply?.ok && reply.ref);
+          resolve(reply);
+        }, error => {
+          if (!wait.pending || turn !== generation) return;
+          if (dismissIfStale()) return;
+          finish(); reject(error);
+        });
+      }
+      request();
+    });
+  }
+
+  async function _ensure(chatId, previewRef = '', firstIntentId = '', firstAttemptId = firstIntentId) {
     // Form-only conversations have persistent archives; the first ordinary message continues that session.
     chatId = chatId || ctx._sessionId || undefined;
-    if (ctx._ref) {
+    if (previewRef) {
+      if (previewRef !== ctx._ref || ctx._snap?.execution?.canContinueOnDevice !== true || chatId !== ctx._sessionId) return false;
+    } else if (ctx._ref) {
       if (chatId && String(chatId) !== String(ctx._sessionId)) return false;
       return true;
     }
@@ -40,8 +175,11 @@ async function _ensure(chatId) {
     let task;
     const current = () => epoch === ctx._viewEpoch && owner === (ctx._draftOwnerScope?.() || '') &&
       (!task || ctx._openingTask === task);
-    if (ctx._openingTask && ctx._openingEpoch === epoch &&
-        ctx._openingTask.archiveTarget === (chatId || '') && ctx._openingTask.ownerScope === owner) return ctx._openingTask;
+    if (ctx._openingTask && ctx._openingEpoch === epoch && ctx._openingTask.ownerScope === owner &&
+        ctx._openingTask.archiveTarget === (chatId || '') && (!chatId || sameArchiveOptions(ctx._openingTask.archiveOptions, ctx._sessionOptions)) &&
+        ctx._openingTask.previewRef === previewRef && ctx._openingTask.firstIntentId === firstIntentId &&
+        ctx._openingTask.firstAttemptId === firstAttemptId &&
+        (!chatId || sameArchiveOptions(ctx._openingTask.archiveOptions, ctx._sessionOptions))) return ctx._openingTask;
     // Retain the requested archive even when its native handle cannot open.
     // A failed resume must never turn a later composer send into a fresh chat.
     if (chatId) {
@@ -69,9 +207,11 @@ async function _ensure(chatId) {
         }
         if (!await ctx._workCards.ensureDraftSelectionSaved() || !current() || draftId !== ctx._sessionId) return false;
       }
-      return _ensureOnce(chatId, epoch, owner, current);
+      return _ensureOnce(chatId, epoch, owner, current, previewRef, firstIntentId, firstAttemptId);
     })();
     task.archiveTarget = chatId || ''; task.ownerScope = owner;
+    task.previewRef = previewRef; task.firstIntentId = firstIntentId; task.firstAttemptId = firstAttemptId;
+    if (chatId) task.archiveOptions = { ...ctx._sessionOptions };
     ctx._openingTask = task;
     try { return await task; }
     catch (error) {
@@ -82,7 +222,7 @@ async function _ensure(chatId) {
          same explicit, retryable UI used by structured open errors. */
       if (current()) {
         const reason = String((error && error.message) || error || '');
-        if (chatId) {
+        if (chatId && !previewRef) {
           const previousSnapshot = ctx._snap || {};
           ctx._snap = { ...previousSnapshot, openBlocked: true, sessionNotFound: false,
             sessionOpenCode: typeof error?.code === 'string' ? error.code : '',
@@ -100,15 +240,43 @@ async function _ensure(chatId) {
     }
   }
 
-async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() || '', isCurrent) {
+  const recheckHistory = code => code === 'HISTORY_INCOMPLETE' || code === 'HISTORY_CONCURRENT_UPDATE';
+  const staleHistory = code => recheckHistory(code) || code === 'HISTORY_PENDING_USER_TAIL_CHANGED';
+  function retirePendingHistory(ref, api, reason, code = 'HISTORY_PENDING_USER_TAIL_CHANGED') {
+    // Release the stale handle, keeping the historical identity and the editable
+    // draft for the normal reopen action. The caller has checked its view and owner.
+    ctx._off?.(); ctx._off = null; ctx._ref = '';
+    void Promise.resolve().then(() => api?.release?.(ref)).catch(() => {});
+    ctx._snap = { ...ctx._snap, openBlocked: true, sessionOpenCode: code,
+      ...(staleHistory(code)
+        ? { historyRecovery: { mode: 'device-history', reasonCode: code, reason } } : {}),
+      execution: { ...ctx._snap?.execution, canContinueOnDevice: false } };
+  }
+
+  async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() || '', isCurrent, previewRef = '', firstIntentId = '', firstAttemptId = firstIntentId) {
     const current = () => epoch === ctx._viewEpoch && ownerScope === (ctx._draftOwnerScope?.() || '') && (!isCurrent || isCurrent());
+    const previewSnapshot = previewRef && ctx._snap, previousListener = ctx._off;
+    const draftModel = ctx._historyDraftModel;
+    if (draftModel && (draftModel.chatId !== chatId || draftModel.epoch !== epoch || draftModel.owner !== ownerScope))
+      ctx._historyDraftModel = null;
     let attachedRef = '';
     const failOpen = (title, reason, failure) => {
       const failedRef = chatId ? attachedRef : ''; attachedRef = '';
       if (failedRef && typeof api?.release === 'function')
         void Promise.resolve().then(() => api.release(failedRef)).catch(() => {});
       if (!current()) return false;
-      if (chatId) {
+      if (previewRef) {
+        if (ctx._off !== previousListener) ctx._off?.();
+        ctx._ref = previewRef; ctx._off = previousListener; ctx._snap = previewSnapshot;
+        // A newer archive check invalidates the preview's permission to continue.
+        // Keep the transcript and unsent draft for the explicit reopen action.
+        if (recheckHistory(failure?.code) && previewSnapshot.modelSelection?.name && !previewSnapshot.execution?.requirementPreview) {
+          ctx._historyDraftModel = { chatId, epoch, owner: ownerScope, adapterId: ctx._sessionOptions.adapterId,
+            selection: previewSnapshot.modelSelection };
+        }
+        if (staleHistory(failure?.code))
+          retirePendingHistory(previewRef, api, reason, failure.code);
+      } else if (chatId) {
         const previousSnapshot = ctx._snap || {};
         ctx._ref = ''; ctx._sessionId = String(chatId);
         ctx._snap = { ...previousSnapshot, openBlocked: true,
@@ -126,26 +294,51 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
       // process. A separate serial probe delays model/policy preparation and
       // repeats CLI discovery; use the authoritative open result instead.
       const resumeAsOrdinary = ctx._sessionOptions.resumeAsOrdinary === true;
-      const openOptions = chatId
-        ? { ...ctx._sessionOptions, chatId, requireTaskBinding: !resumeAsOrdinary && Boolean(ctx._sessionOptions.taskRef) }
+      const selected = ctx._sessionOptions;
+      const pendingTail = previewSnapshot?.historyRecovery?.reasonCode === 'HISTORY_UNDISPATCHED_USER_TAIL';
+      const expectedPendingUserDigest = pendingTail && previewSnapshot.historyRecovery.pendingUserDigest;
+      if (pendingTail && !expectedPendingUserDigest) return failOpen('无法继续会话', '最后一条消息的发送状态已变化，请重新打开会话后确认。', {
+        code: 'HISTORY_PENDING_USER_TAIL_CHANGED' });
+      const requirementActivation = previewRef && previewSnapshot.execution?.requirementPreview === true;
+      const passiveOpen = chatId && !previewRef && selected.passiveHistory && !ctx._snap?.workOnly &&
+        !selected.taskRef && !selected.attachTask && !selected.requireTaskBinding && !selected.relocateWorkspace;
+      const openOptions = requirementActivation
+        ? { ...selected, chatId, taskSession: true, requireTaskBinding: Boolean(selected.taskRef) }
+        : passiveOpen ? { chatId, historyIntent: 'view', ...(selected.restoreRef ? { restoreRef: selected.restoreRef } : {}) }
+        : previewRef
+        ? { chatId, historyIntent: 'continue', adapterId: selected.adapterId, modelName: selected.modelName,
+          ...(selected.modelProviderId ? { modelProviderId: selected.modelProviderId } : {}),
+          ...(expectedPendingUserDigest ? { expectedPendingUserDigest } : {}),
+          ...(selected.reasoningEffort ? { reasoningEffort: selected.reasoningEffort } : {}),
+          ...(selected.thinkingLevel ? { thinkingLevel: selected.thinkingLevel } : {}),
+          accessMode: selected.accessMode || 'standard' }
+        : chatId
+        ? { ...selected, chatId, ...(!ctx._snap?.workOnly && !selected.relocateWorkspace && !selected.attachTask && !selected.taskRef ? { historyIntent: 'view' } : {}),
+          requireTaskBinding: !resumeAsOrdinary && Boolean(selected.taskRef) }
         : { ...ctx._sessionOptions };
-      let openTimedOut = false;
-      const openPromise = Promise.resolve().then(() => api.open(openOptions));
-      // If the main process eventually finishes after the renderer has shown a
-      // timeout, release the late handle instead of leaking a detached runtime.
-      openPromise.then((late) => {
-        if (!openTimedOut || !late || !late.ok || !late.ref || late.ref === ctx._ref || typeof api.release !== 'function') return;
-        Promise.resolve(api.release(late.ref)).catch(() => {});
-      }).catch(() => {});
+      delete openOptions.passiveHistory;
       let got;
-      try {
-        got = await _awaitBounded(openPromise, !chatId && openOptions.accessMode === 'full' ? 10 * 60 * 1000 : ctx.OPEN_TIMEOUT_MS, '执行底座响应超时');
-      } catch (error) {
-        openTimedOut = error && error.code === 'SODUWORK_OPEN_TIMEOUT';
-        if (openTimedOut) {
-          return failOpen('打开对话超时', '执行底座超过 30 秒没有响应，请重试', error);
+      if (chatId && !firstIntentId) {
+        got = await _openHistory(api, openOptions, ownerScope, current, previewRef);
+        if (got === abandonedHistoryOpen) return false;
+      } else {
+        let openTimedOut = false;
+        const openPromise = Promise.resolve().then(() => firstIntentId ? api.attachFirstSend(firstIntentId, firstAttemptId) : api.open(openOptions));
+        // If the main process eventually finishes after the renderer has shown a
+        // timeout, release the late handle instead of leaking a detached runtime.
+        openPromise.then((late) => {
+          if (!openTimedOut || !late || !late.ok || !late.ref || late.ref === ctx._ref || typeof api.release !== 'function') return;
+          Promise.resolve(api.release(late.ref)).catch(() => {});
+        }).catch(() => {});
+        try {
+          got = await _awaitBounded(openPromise, openOptions.accessMode === 'full' ? 10 * 60 * 1000 : ctx.OPEN_TIMEOUT_MS, '执行底座响应超时');
+        } catch (error) {
+          openTimedOut = error && error.code === 'SODUWORK_OPEN_TIMEOUT';
+          if (openTimedOut) {
+            return failOpen('打开对话超时', '执行底座超过 30 秒没有响应，请重试', error);
+          }
+          throw error;
         }
-        throw error;
       }
       if (!current()) {
         if (got && got.ok && got.ref && got.ref !== ctx._ref && typeof api.release === 'function') await api.release(got.ref);
@@ -155,7 +348,7 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
       if (!got || !got.ok) {
         const reason = String(got && got.reason || '');
         const missing = Boolean(got && got.notFound === true);
-        if (chatId && missing) {
+        if (chatId && missing && !previewRef) {
           // A deleted archive must not remain as a clickable stale sidebar row,
           // and its requirement bindings must not hijack the next open attempt.
           if (global.WorkspaceShell && typeof WorkspaceShell.removeChat === 'function') {
@@ -174,6 +367,10 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
       }
       const openedRef = String(got.ref || '').trim();
       const openedSessionId = String(got.sessionId || chatId || '').trim();
+      if (previewRef && (openedRef === previewRef || openedSessionId !== chatId || !got.sessionId || got.localReplica || got.snapshot?.execution?.readOnly)) {
+        if (openedRef && openedRef !== previewRef) await api.release?.(openedRef);
+        return failOpen('无法继续会话', got.snapshot?.historyRecovery?.reason || '这条历史当前仅可查看');
+      }
       if (!openedRef || !openedSessionId) {
         if (openedRef && typeof api.release === 'function') await api.release(openedRef);
         return failOpen('开不了对话', '执行底座没有返回有效的会话标识', {code:'INVALID_SESSION_REPLY'});
@@ -190,7 +387,7 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
         }
       }
       /* Associate project-created conversations immediately with that project. */
-      if (!chatId && ctx._sessionOptions.sidebarProjectId && global.WorkspaceShell?.fileChatInProject) {
+      if (!firstIntentId && !chatId && ctx._sessionOptions.sidebarProjectId && global.WorkspaceShell?.fileChatInProject) {
         try {
           WorkspaceShell.fileChatInProject(openedSessionId, String(ctx._sessionOptions.sidebarProjectId),
             { id: openedSessionId });
@@ -230,6 +427,7 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
       ctx._boundFromServer = expectedTaskId ? serverTaskIds.has(expectedTaskId) : serverTaskIds.size > 0;
       ctx._model = got.model;
       ctx._snap = openedSnapshot;
+      if (chatId && !firstIntentId) global.ChatWorkbench?.restoreConversation?.(openedSnapshot, Boolean(previewRef));
       global.SoduWorkQuotaNotice?.modelChanged?.(openedSnapshot.modelSelection?.model || got.model,
         got.adapterId || openedSnapshot.adapterId || ctx._sessionOptions.adapterId || 'pi', ctx._mount?.());
       ctx._rememberConversationSnapshot(ctx._sessionId || chatId, ctx._snap);
@@ -252,6 +450,32 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
       if (got.snapshot?.cloudHandoff?.phase === 'committed') ctx._sessionOptions = { ...ctx._sessionOptions, intent: '', goal: '' };
       ctx._sessionOptions = { ...ctx._sessionOptions, adapterId: got.adapterId || openedSnapshot.adapterId || ctx._sessionOptions.adapterId || 'pi',
         displayName: got.displayName || openedSnapshot.displayName || '', accessControl: got.accessControl || openedSnapshot.accessControl };
+      if (openedSnapshot.execution?.canContinueOnDevice === true) {
+        // Use only choices confirmed by this preview; discard options from the previous chat.
+        const taskOptions = openedSnapshot.execution.requirementPreview ? {
+          taskSession: serverTaskIds.size > 0,
+          projectId: got.requirementContext?.projectId || '', repoId: got.requirementContext?.repoId || '',
+          acceptanceSession: Boolean(got.acceptanceSession), acceptanceMode: got.acceptanceSession?.acceptanceMode,
+          approvalId: got.acceptanceSession?.approvalId || '', acceptanceAttachmentIds: got.acceptanceSession?.acceptanceAttachmentIds || [],
+        } : {};
+        // Keep the unsent draft's model on this preview only. The main process
+        // validates its provider again when the user explicitly sends.
+        const keepModel = passiveOpen && resumeAsOrdinary && ctx._historyDraftModel === draftModel && draftModel?.chatId === openedSessionId &&
+          draftModel.adapterId === ctx._sessionOptions.adapterId && !openedSnapshot.execution.requirementPreview;
+        const modelSelection = keepModel ? draftModel.selection : openedSnapshot.modelSelection;
+        if (keepModel) ctx._snap = { ...ctx._snap, modelSelection };
+        ctx._historyDraftModel = null;
+        const effort = openedSnapshot.thinking?.level;
+        ctx._sessionOptions = { ...taskOptions,
+          // A passive recheck may retain a restriction, never a previous grant.
+          ...(passiveOpen && resumeAsOrdinary && selected.accessMode === 'readonly' ? { accessMode: 'readonly' } : {}),
+          adapterId: ctx._sessionOptions.adapterId,
+          archivedModelName: openedSnapshot.modelSelection?.name || '',
+          modelName: modelSelection?.name || '',
+          modelLabel: modelSelection?.model?.label || '',
+          modelProviderId: modelSelection?.providerId || modelSelection?.model?.providerId || '',
+          ...(effort && ctx._sessionOptions.adapterId === 'codex' ? { reasoningEffort: effort } : {}) };
+      }
       if (resumeAsOrdinary) {
         // The marker is renderer-only and must never leak into the persisted
         // goal/task session options after the ordinary archive is reopened.
@@ -267,40 +491,88 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
       ctx._mode = got.mode || ctx._mode;
       ctx._sessionCaps = got.capabilities || ctx._sessionCaps;
       ctx._sessionInputs = got.inputAttachments || ctx._sessionInputs;
+      const taskPreview = openedSnapshot.execution?.requirementPreview === true;
+      const savedTasks = taskPreview && global.ChatCollaborationStore?.get?.(ctx._sessionId);
+      const savedById = new Map((savedTasks?.tasks || []).map(task => [task.taskId, task]));
+      const removedIds = new Set(savedTasks?.removedQueueTaskIds || []);
       serverTaskRows.forEach((row) => {
         const id = String(row && (row.taskId || row.id) || '').trim();
-        if (id) ctx._bindCollaborationTask(id, row.title || row.taskTitle || (id === expectedTaskId ? ctx._sessionOptions.taskTitle : '当前协作需求'), { persist: false });
+        if (!id) return;
+        const cached = savedById.get(id);
+        const label = row.title || row.taskTitle || cached?.title || (id === expectedTaskId ? ctx._sessionOptions.taskTitle : '当前协作需求');
+        ctx._bindCollaborationTask(id, label, { persist: false, passive: true,
+          ...(taskPreview ? {preview:true, queueRemoved:removedIds.has(id), taskMeta:{...cached, ...row, taskId:id}} : {}) });
       });
       const serverActive = resumeAsOrdinary ? '' : String(got.activeTaskId || expectedTaskId || got.taskId || '').trim();
-      if (serverActive && ctx._collabTasks.has(serverActive)) ctx._selectCollabTask(serverActive, { keepPicker: true });
+      if (serverActive && ctx._collabTasks.has(serverActive)) ctx._selectCollabTask(serverActive, { keepPicker: true, preview:taskPreview });
       const shouldRestoreCollaboration = !resumeAsOrdinary && Boolean(
         ctx._sessionOptions.taskSession || expectedTaskId || serverTaskIds.size || serverActive,
       );
-      if (shouldRestoreCollaboration) ctx._restoreCollaboration(ctx._sessionId, expectedTaskId || serverActive);
+      if (shouldRestoreCollaboration && !openedSnapshot.localReplica)
+        ctx._restoreCollaboration(ctx._sessionId, expectedTaskId || serverActive);
       const activeRef = ctx._ref;
+      const readingRecent = passiveOpen && !selected.restoreRef && api.settledHistoryCopy && global.WorkspaceHost?.open;
+      const composerInput = () => ctx._mount?.()?.querySelector?.('#nchatInput');
+      const initialInput = readingRecent ? composerInput() : null;
+      const initialEdit = initialInput?.dataset?.editRevision;
+      let checkedSettledCopy = false;
+      function openSettledCopy() {
+        if (!initialInput || checkedSettledCopy) return;
+        const canNavigate = () => epoch === ctx._viewEpoch && ownerScope === (ctx._draftOwnerScope?.() || '') &&
+          ctx._ref === activeRef && ctx._sessionId === openedSessionId && composerInput() === initialInput &&
+          initialInput.checkVisibility?.() !== false &&
+          ctx._snap?.cloudHandoff?.workflow === true && ctx._snap.cloudHandoff.canOpenHistoryCopy === true &&
+          !ctx._snap.deliveryPending && !ctx._snap.cloudHandoff.pendingApprovals && !ctx._snap.cloudHandoff.pendingMessages &&
+          !initialInput?.value && initialInput?.dataset?.editRevision === initialEdit &&
+          !ctx._messageAttachments?.has?.() && ctx._sendState !== 'sending';
+        if (!canNavigate()) return;
+        checkedSettledCopy = true;
+        // Keep a formal task entry on its live receipt. From Recent, open the
+        // ordinary chat only after the main process has captured that exact run.
+        void Promise.resolve().then(() => api.settledHistoryCopy(activeRef)).then(reply => {
+          if (reply?.ok && reply.chatId && canNavigate())
+            return global.WorkspaceHost.open('create', { tab: 'chat', chatId: reply.chatId, chatTitle: got.title || '' });
+        }).catch(() => {});
+      }
       if (global.ChatChrome) {
         if (got.title) ChatChrome.resume(got.title);
-        else if (ctx._pending) ChatChrome.begin(ctx._pending);
+        else if (ctx._pending && !firstIntentId) ChatChrome.begin(ctx._pending);
       }
       if (global.ChatChrome) ChatChrome.identify(got.sessionId);
       if (global.WorkIntent) WorkIntent.showGoal(ctx._mount(), got.goal || ctx._sessionOptions, 'nchat');
       ctx._paintBar();
+      let liveScanPending = false, liveScanDirty = false;
+      function refreshLiveOutputs() {
+        if (liveScanPending) { liveScanDirty = true; return; }
+        liveScanPending = true;
+        setTimeout(async () => {
+          const current = () => activeRef === ctx._ref && epoch === ctx._viewEpoch &&
+            (ctx._snap?.status === 'streaming' || ctx._snap?.execution?.running);
+          liveScanDirty = false;
+          try { if (current()) await ctx._pullOuts(0, true); }
+          finally {
+            liveScanPending = false;
+            if (liveScanDirty && current()) refreshLiveOutputs();
+          }
+        }, 150);
+      }
       const handleEvent = (p, effects) => {
         if (!p || p.ref !== activeRef || activeRef !== ctx._ref || epoch !== ctx._viewEpoch) return;
         if (Array.isArray(p?.events)) {
-          const batchEffects = {};
+          const batchEffects = { before: ctx._snap };
           for (const event of p.events) {
             try { handleEvent({ ...p, ...event, events: undefined }, batchEffects); } catch (_) {}
           }
           if (batchEffects.proposal) ctx._maybeProposal(ctx._snap);
           if (batchEffects.outputs) ctx._pullOuts();
+          else if (batchEffects.liveOutputs) refreshLiveOutputs();
           if (batchEffects.history) ctx.refreshHistory();
           return;
         }
         const eventTaskId = String(p.taskId || p.task_id || (p.scope || {}).taskId || '').trim();
         let eventEntry = eventTaskId ? ctx._collabTasks.get(eventTaskId) : null;
         if (eventTaskId && !eventEntry) {
-          ctx._bindCollaborationTask(eventTaskId, p.taskTitle || '当前协作需求', { persist: false });
+          ctx._bindCollaborationTask(eventTaskId, p.taskTitle || '当前协作需求', { persist: false, pendingSend:false });
           eventEntry = ctx._collabTasks.get(eventTaskId);
         }
         const eventController = eventEntry && eventEntry.controller;
@@ -315,6 +587,11 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
           if (eventEntry && ctx._collabTerminal.has(taskStatus)) {
             ctx._setCollabEntryStatus(eventEntry, taskStatus, taskStatus === 'completed' ? 'complete' : 'failed');
           }
+        }
+        if (p.kind === 'artifact-capture-error') {
+          const warning = p.snapshot?.artifactCaptureWarning || p.reason || '部分成果尚未保存到会话档案，请保留原工作目录';
+          global.petSay?.(global.SoduWorkI18n?.translateText?.(warning) || warning);
+          if (effects) effects.outputs = true; else ctx._pullOuts();
         }
         if (!p.snapshot) return;
         if (p.kind === 'media-artifact-error') {
@@ -341,9 +618,15 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
           if (retryDraft?.requirement) {
             retryDraft.requirement.deliveryState = 'failed';
             ctx._retainFailedConversationDraft(ctx._draftKeyForCurrentSession(), retryDraft, p.reason || '需求执行失败');
+          } else if (retryDraft?.firstSendRetry && (p.notSent === true || p.retrySafe === true &&
+              ['plugin-validation', 'plugin-grant', 'skill-selection'].includes(p.failureKind))) {
+            ctx._retainFailedConversationDraft(ctx._draftKeyForCurrentSession(), retryDraft, p.reason);
           }
           if (p.submissionId) ctx._submissionDrafts.delete(p.submissionId);
           ctx._fail('这一轮没跑成', p.reason || '执行底座返回错误', retryDraft, p);
+          if (p.snapshot.execution?.turnQueue?.failure?.checkedDrafts?.length) {
+            if (effects) effects.outputs = true; else ctx._pullOuts();
+          }
           if (effects) effects.history = true; else ctx.refreshHistory();
           return;
         }
@@ -354,6 +637,7 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
         const was = ctx._lastStatus;
         ctx._snap = p.snapshot;
         if (ctx._snap?.taskGoal) _syncRunnerTaskGoal();
+        openSettledCopy();
         ctx._rememberConversationSnapshot(ctx._sessionId, ctx._snap);
         ctx._lastStatus = ctx._snap && ctx._snap.status;
         if (p.kind === 'settled' || was === 'streaming' && ctx._lastStatus === 'idle') {
@@ -369,11 +653,14 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
             was === 'streaming' && ctx._lastStatus !== 'streaming') {
           if (effects) { effects.outputs = true; effects.history = true; }
           else { ctx._pullOuts(); ctx.refreshHistory(); }
+        } else if (global.ChatOutputLinks?.liveFilesChanged?.(p, effects?.before || before)) {
+          if (effects) effects.liveOutputs = true; else refreshLiveOutputs();
         }
       };
       ctx._off = (api.onEventBatch || api.onEvent)(handleEvent);
       ctx._render();
-      if (typeof api.snapshot === 'function') {
+      openSettledCopy();
+      if (!openedSnapshot.execution?.requirementPreview && typeof api.snapshot === 'function') {
         const initialSnapshot = ctx._snap;
         (async () => {
           try {
@@ -382,9 +669,16 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
                 activeRef !== ctx._ref || ctx._snap !== initialSnapshot) return;
             if (latest && latest.ok && latest.snapshot) {
               ctx._snap = latest.snapshot;
+              openSettledCopy();
+              if (chatId && !firstIntentId && !ctx._pending && !openedSnapshot.messages?.length && !openedSnapshot.history?.totalMessages)
+                global.ChatWorkbench?.restoreConversation?.(ctx._snap, Boolean(previewRef));
               if (ctx._snap?.taskGoal) _syncRunnerTaskGoal();
               ctx._rememberConversationSnapshot(ctx._sessionId, ctx._snap);
               ctx._render();
+              // The turn can settle between opening the handle and subscribing.
+              // The opening scan may already have returned an empty workspace.
+              if (global.ChatOutputLinks?.shouldRefresh?.({ kind: 'snapshot', snapshot: ctx._snap }, initialSnapshot))
+                void ctx._pullOuts();
             }
           } catch (e) { /* Live events continue; a failed refresh must not hide history. */ }
         })();
@@ -396,32 +690,50 @@ async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() 
         petSay(got.attachmentWarnings[0]);
       }
       ctx._pullOuts();                      // Restore files created earlier in a resumed conversation.
-      ctx.refreshHistory();                 // Show newly opened or resumed conversations in the sidebar immediately.
+      if (!got.localReplica) ctx.refreshHistory();
+      if (previewRef) {
+        try { previousListener?.(); } catch (_) { /* The completed switch no longer needs the preview listener. */ }
+        if (previewRef !== openedRef) void Promise.resolve(api.release?.(previewRef)).catch(() => {});
+      }
+      if ((!chatId || previewRef) && !ctx._snap?.cloudHandoff) ctx._bindHistoryReading?.(ctx._sessionId, ownerScope);
       return true;
     } catch (e) {
       return failOpen('开对话时出错', String((e && e.message) || e), e);
     }
   }
 
-/* Retry a historical archive after a failed attach.  The archive is still
- * readable, but a stale taskRef/requireTaskBinding from the original entry can
- * block opening the ordinary conversation on the current device.  Retrying as
- * a normal chat keeps the persisted transcript and never dispatches the task;
- * any later task execution still goes through the normal server-side checks. */
-async function _retryOpenChat() {
+  /* Retry a historical archive after a failed attach.  The archive is still
+   * readable, but a stale taskRef/requireTaskBinding from the original entry can
+   * block opening the ordinary conversation on the current device.  Retrying as
+   * a normal chat keeps the persisted transcript and never dispatches the task;
+   * any later task execution still goes through the normal server-side checks. */
+  async function _retryOpenChat() {
     const chatId = String(ctx._sessionId || '').trim();
-    if (!chatId || ctx._ref) return Boolean(ctx._ref);
+    if (!chatId || (ctx._ref && !global.ChatStatus?.canReopenHistory?.(ctx._snap))) return Boolean(ctx._ref);
     if (ctx._openingTask) return Boolean(await ctx._openingTask);
+    if (ctx._ref) retirePendingHistory(ctx._ref, ctx._api(), ctx._snap.historyRecovery.reason, 'HISTORY_INCOMPLETE');
     const previous = ctx._sessionOptions || {};
     // An unreadable archive may still be a work-only draft. Restore its cards
     // and saved selection before deciding whether an Agent needs to open.
     if (ctx._snap?.sessionOpenCode === 'WORK_CARDS_BLOCKED') {
       return Boolean(await ctx.enter('', chatId, { ...previous }));
     }
-    const options = { ...previous, resumeAsOrdinary: true };
+    if (ctx._snap?.sessionOpenCode === 'WORKSPACE_RECORD_UNAVAILABLE')
+      return Boolean(await _ensure(chatId));
+    if (ctx._snap?.sessionOpenCode === 'WORKSPACE_RELOCATION_REQUIRED') {
+      // Keep the original task binding and unsent draft while opening the
+      // authenticated native session through its workspace resolver.
+      ctx._sessionOptions = { ...previous, relocateWorkspace: true };
+      try { return Boolean(await _ensure(chatId)); }
+      finally { delete ctx._sessionOptions.relocateWorkspace; }
+    }
+    const options = ['HISTORY_INCOMPLETE', 'HISTORY_CONCURRENT_UPDATE'].includes(ctx._snap?.sessionOpenCode)
+      ? { passiveHistory: true, resumeAsOrdinary: true, ...(previous.accessMode === 'readonly' ? { accessMode: 'readonly' } : {}) }
+      : { ...previous, resumeAsOrdinary: true };
     delete options.taskSession;
     delete options.taskRef; delete options.taskTitle; delete options.requireTaskBinding;
     ctx._sessionOptions = options;
+    ctx._discardComposerRework?.();
     // Prevent a stale collaboration selection from turning the first follow-up
     // message into an unauthorized task execution after the archive is reopened.
     ctx._activeCollabTaskId = '';
@@ -442,7 +754,162 @@ async function _retryOpenChat() {
     return false;
   }
 
-async function _send(textOverride, sendOptions) {
+  async function _openHistoryDraft({ button, submit = false } = {}) {
+    const snapshot = ctx._snap;
+    const reason = snapshot?.historyRecovery?.reasonCode;
+    const textContinuation = global.ChatStatus?.canSendHistoryDraft?.(snapshot) === true;
+    const replicaDraft = textContinuation || snapshot?.localReplica && reason === 'NATIVE_SEGMENT_UNAVAILABLE';
+    if (snapshot?.sessionOpenCode !== 'HISTORY_TOO_LARGE' &&
+        !(snapshot?.localReplica && reason === 'HISTORY_TOO_LARGE') && !replicaDraft) return false;
+    if (button?.disabled || (submit && ctx._sendState === 'sending')) return false;
+    const input = ctx._mount()?.querySelector('#nchatInput');
+    const text = input?.value || '';
+    if (submit && (!text.trim() || !textContinuation)) return false;
+    const { _ref: ref, _viewEpoch: view, _draftScopeEpoch: scope } = ctx;
+    const owner = ctx._draftOwnerScope();
+    const revision = input?.dataset?.editRevision;
+    const current = () => ref === ctx._ref && view === ctx._viewEpoch && scope === ctx._draftScopeEpoch &&
+      owner === ctx._draftOwnerScope();
+    const currentDraft = () => current() && input?.value === text && input?.dataset?.editRevision === revision &&
+      ctx._snap?.historyRecovery?.reasonCode === reason && global.ChatStatus?.canSendHistoryDraft?.(ctx._snap) === true;
+    const token = submit ? ctx._beginSendState?.() : null;
+    if (button) button.disabled = true;
+    try {
+      const folder = ref ? await ctx._api()?.newChatWorkdir?.(ref) : null;
+      if (submit ? !currentDraft() : !current()) return false;
+      if ((ref || replicaDraft) && !folder?.ok) throw Error(folder?.reason || '会话已变化，请重新打开');
+
+      const draft = { newSession: true, tab: 'chat' };
+      if (reason === 'HISTORY_CACHED_TASK_COPY') {
+        const continuation = folder?.continuation;
+        if (!continuation?.adapterId || !continuation.contextPrompt?.trim()) throw Error('这条需求记录已变化，请重新打开会话');
+        draft.historyAdapterId = continuation.adapterId;
+        // Entry context is limited to 16k code units per entry. A device handover
+        // is bounded to 24 KiB and its terminal receipts can extend past the first entry.
+        const context = continuation.contextPrompt;
+        const split = context.length > 16000 ? context.lastIndexOf('\n', 16000) : -1;
+        draft.contextPrompts = split > 0 ? [context.slice(0, split), context.slice(split + 1)] : [context];
+        draft.historyDraftText = text;
+      } else if (folder?.reference) {
+        const tr = value => global.SoduWorkI18n?.translateText?.(value) || value;
+        const info = folder.reference;
+        const lines = [tr('历史参考（可编辑草稿）')];
+        if (info.title) lines.push(tr('原对话') + ' · ' + JSON.stringify(info.title));
+        lines.push(tr('历史消息数') + ' · ' + info.messageCount, tr('结果未确认的工具调用数') + ' · ' + info.unknownTools);
+        if (info.files.length) lines.push(tr('原对话中可查看的文件') + ' · ' + info.files.map(name => JSON.stringify(name)).join(', '));
+        if (folder.cwd) lines.push(tr('工作目录') + ' · ' + JSON.stringify(folder.cwd));
+        draft.historyDraftText = [text, lines.join('\n')].filter(Boolean).join('\n\n');
+      } else if (replicaDraft) draft.historyDraftText = text;
+      else if (!ref) draft.historyDraftText = '';
+      if (reason !== 'HISTORY_CACHED_TASK_COPY' && folder?.cwd) draft.cwd = folder.cwd;
+
+      const opened = submit
+        ? typeof global.submitHistoryContinuation === 'function' && await global.submitHistoryContinuation(draft, currentDraft)
+        : typeof global.WorkspaceHost?.open === 'function' && await global.WorkspaceHost.open('create', draft);
+      if (opened === false) throw Error('新建会话入口暂不可用，请重试');
+      return true;
+    } catch (error) {
+      if (current()) global.petSay?.(String(error?.message || error));
+      return false;
+    } finally {
+      if (button?.isConnected) button.disabled = false;
+      if (submit) ctx._finishSendState?.(token);
+    }
+  }
+
+  async function _retryRemoteWorkflow({ withoutText = false } = {}) {
+    const recovery = ctx._snap?.cloudHandoff?.workflowRecovery;
+    const api = global.SoduWorkAPI;
+    if (!recovery?.canRetry || !recovery.runId || !recovery.nodeKey || !recovery.ref ||
+        typeof api?.retryTaskPluginGate !== 'function' || ctx._sendState === 'sending') return false;
+    const input = ctx._mount()?.querySelector('#nchatInput');
+    const text = input?.value || '';
+    const instruction = text.trim();
+    if (!instruction && !withoutText) return false;
+    if (instruction.length > 5000) {
+      global.petSay?.(global.SoduWorkI18n?.translateText?.('补充说明最多 5000 字') || '补充说明最多 5000 字');
+      return false;
+    }
+    const { _ref: ref, _viewEpoch: view, _draftScopeEpoch: scope } = ctx;
+    const owner = ctx._draftOwnerScope();
+    const revision = input?.dataset?.editRevision;
+    const current = () => ref === ctx._ref && view === ctx._viewEpoch && scope === ctx._draftScopeEpoch &&
+      owner === ctx._draftOwnerScope();
+    const token = ctx._beginSendState?.();
+    try {
+      const result = await api.retryTaskPluginGate(recovery.runId, recovery.nodeKey, undefined,
+        { sourceRef: recovery.ref, instruction });
+      if (result?.ok !== true) throw Error(result?.reason || '未能重试远程执行，请重试');
+      if (current()) {
+        if (input && input.value === text && input.dataset?.editRevision === revision) {
+          input.value = '';
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        if (ctx._snap?.cloudHandoff?.workflowRecovery === recovery) {
+          ctx._snap = { ...ctx._snap, status: 'queued', statusText: '',
+            cloudHandoff: { ...ctx._snap.cloudHandoff, workflowRecovery: { ...recovery, canRetry: false, reason: '' } } };
+          ctx._retryDraft = null;
+          ctx._render?.();
+        }
+      }
+      return true;
+    } catch (error) {
+      if (current()) global.petSay?.(String(error?.message || error));
+      return false;
+    } finally {
+      ctx._finishSendState?.(token);
+    }
+  }
+
+  async function _sendPausedWorkflow(input, options) {
+    const text = String(input?.value || '');
+    const api = ctx._api();
+    if (!text.trim() || !api?.send || ctx._sendState === 'sending') return false;
+    const say = reason => global.petSay?.(global.SoduWorkI18n?.translateText?.(reason) || reason);
+    if (ctx._messageAttachments?.names?.().length || ctx._skillPicker?.selected?.().length ||
+        ctx._pluginMention?.selected?.().length || options?.annotationBatch?.notes?.length ||
+        options?.attachments?.length || options?.skills?.length || options?.plugins?.length) {
+      say('请只发送「继续」，当前草稿和附件已保留');
+      return false;
+    }
+
+    const { _ref: ref, _viewEpoch: view, _draftScopeEpoch: scope } = ctx;
+    const owner = ctx._draftOwnerScope();
+    const revision = input.dataset?.editRevision;
+    const snapshot = ctx._snap;
+    const current = () => ref === ctx._ref && view === ctx._viewEpoch &&
+      scope === ctx._draftScopeEpoch && owner === ctx._draftOwnerScope();
+    const submissionId = 'ui-' + Date.now().toString(36) + '-' + (++ctx._submissionSeq).toString(36);
+    const token = ctx._beginSendState?.();
+    try {
+      const result = await api.send(ref, text, [], { submissionId, workflowContinuation: true });
+      if (!current()) return result?.ok === true && Boolean(result.workflowContinuation);
+      if (!result?.ok || !result.workflowContinuation) {
+        say(result?.reason || '当前工作流暂时无法继续，请重试');
+        return false;
+      }
+      if (input.value === text && input.dataset?.editRevision === revision) {
+        input.value = '';
+        input.style.height = 'auto';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      if (result.snapshot && ctx._snap === snapshot) ctx._snap = result.snapshot;
+      void global.PluginDebugCard?.open?.({ ref, mode: 'conversation' });
+      return true;
+    } catch (error) {
+      if (current()) say(String(error?.message || error));
+      return false;
+    } finally {
+      ctx._finishSendState?.(token);
+      if (current()) ctx._render?.();
+    }
+  }
+
+  async function _send(textOverride, sendOptions) {
+    if (textOverride == null && global.ChatStatus?.canSendHistoryDraft?.(ctx._snap)) {
+      return _openHistoryDraft({ submit: true });
+    }
+    if (textOverride == null && ctx._snap?.cloudHandoff?.workflow === true) return _retryRemoteWorkflow();
     const options = {...sendOptions, requestedAt:sendOptions?.requestedAt ?? Date.now()};
     if (textOverride == null && global.ChatWorkbenchAnnotations) {
       return ChatWorkbenchAnnotations.submit(batch => _sendCore(textOverride, {
@@ -452,12 +919,17 @@ async function _send(textOverride, sendOptions) {
     return _sendCore(textOverride, options);
   }
 
-async function _sendCore(textOverride, sendOptions) {
+  async function _sendCore(textOverride, sendOptions) {
     // A refused archive may have no native id yet. Never turn its retained
     // input into a new conversation; reopen it after resolving the error.
-    if (ctx._snap?.openBlocked) return false;
+    if (ctx._snap?.openBlocked || ctx._snap?.cloudHandoff?.workflow === true ||
+        ctx._snap?.cloudHandoff?.canSend === false ||
+        ctx._snap?.localReplica && ctx._snap.execution?.canContinueOnDevice !== true) return false;
     const el = ctx._mount();
     if (!el) return false;
+    const input = el.querySelector('#nchatInput');
+    if (textOverride == null && !sendOptions?.taskId && !sendOptions?.taskExecution &&
+        global.PluginDebugCard?.canContinue?.(ctx._ref)) return _sendPausedWorkflow(input, sendOptions);
     // Keyboard and shortcut submissions follow the same catalog gate as the button.
     // Programmatic tasks still use the authoritative preflight below.
     const catalog = ctx._composerControls?.modelCatalogState?.();
@@ -465,56 +937,88 @@ async function _sendCore(textOverride, sendOptions) {
       global.petSay?.(catalog.reason);
       return false;
     }
+    const entryInput = input?.value, entryRevision = input?.dataset?.editRevision;
     const accessEpoch = ctx._viewEpoch, sendScopeEpoch = ctx._draftScopeEpoch, sendOwnerScope = ctx._draftOwnerScope();
     const previousPreflight = ctx._sendPreflight;
-    const composerPreflight = textOverride == null ? { view: accessEpoch, scope: sendScopeEpoch, owner: sendOwnerScope } : null;
+    const ordinaryFirst = global.ChatSessionController?.ordinaryFirstSend?.(ctx, sendOptions);
+    const composerPreflight = textOverride == null || ordinaryFirst ? { view: accessEpoch, scope: sendScopeEpoch, owner: sendOwnerScope } : null;
     if (composerPreflight && previousPreflight?.view === accessEpoch &&
         previousPreflight.scope === sendScopeEpoch && previousPreflight.owner === sendOwnerScope) return false;
     if (composerPreflight) ctx._sendPreflight = composerPreflight;
     const releasePreflight = () => {
-      if (composerPreflight && ctx._sendPreflight === composerPreflight) ctx._sendPreflight = null;
+      if (!composerPreflight || ctx._sendPreflight !== composerPreflight) return;
+      ctx._sendPreflight = null;
+      if (composerPreflight.historyMessage) {
+        ctx._finishSendState?.(composerPreflight.token);
+        if (!ctx._pending && accessEpoch === ctx._viewEpoch && sendScopeEpoch === ctx._draftScopeEpoch &&
+            sendOwnerScope === ctx._draftOwnerScope()) ctx._render();
+      }
     };
     try {
-    if (ctx._composerControls?.waitForAccess) {
+    const starter = textOverride && (ordinaryFirst || sendOptions?.homeDraft?.readyCapabilities)
+      ? sendOptions?.homeDraft : null;
+    if (ctx._composerControls?.waitForAccess || starter?.readyCapabilities) {
       // Preflight can fetch the model directory before any message is admitted.
       // Keep the draft intact and show the same bounded submission state here.
       const accessToken = ctx._beginSendState?.();
+      // A starter prompt has already left the home composer. Use the same
+      // transient row as history reattachment, never the native transcript.
+      // Skip this render entirely if preflight completes in the same tick.
+      const preview = starter && composerPreflight && setTimeout(() => {
+        if (ctx._sendPreflight !== composerPreflight || accessEpoch !== ctx._viewEpoch ||
+            sendScopeEpoch !== ctx._draftScopeEpoch || sendOwnerScope !== ctx._draftOwnerScope()) return;
+        composerPreflight.historyMessage = { text: textOverride, sentAt: sendOptions.requestedAt,
+          attachments: ctx._pendingAttachmentNames.slice(), plugins: sendOptions.plugins || [] };
+        if (!ctx._snap) ctx._snap = { status: 'idle', messages: [], tools: [] };
+        ctx._render();
+      }, 0);
       try {
-        if (!await ctx._composerControls.waitForAccess()) return false;
+        if (starter?.readyCapabilities) {
+          const capabilities = await starter.readyCapabilities();
+          if (accessEpoch !== ctx._viewEpoch || sendScopeEpoch !== ctx._draftScopeEpoch ||
+              sendOwnerScope !== ctx._draftOwnerScope()) return false;
+          if (!capabilities || ctx._sessionOptions.adapterId !== starter.adapterId)
+            throw Error('执行选项尚未确认，请稍候重试；输入已保留。');
+          ctx._sessionCaps = ctx._sessionOptions.capabilities = capabilities;
+        }
+        if (ctx._composerControls?.waitForAccess && !await ctx._composerControls.waitForAccess()) return false;
       } catch (error) {
         if (accessEpoch === ctx._viewEpoch && sendScopeEpoch === ctx._draftScopeEpoch &&
             sendOwnerScope === ctx._draftOwnerScope()) {
           const reason = String(error?.message || '发送前检查失败，请重试');
           sendOptions?.onRefusal?.(error?.detail);
           if (ctx._runtimeBusy()) global.petSay?.(reason);
-          else ctx._fail('这一轮没发出去', reason);
+          else ctx._fail('这一轮没发出去', reason, starter ? { text: starter.text, files: starter.files || [],
+            skills: sendOptions.skills || [], plugins: sendOptions.plugins || [] } : null);
         }
         return false;
       } finally {
+        if (preview) clearTimeout(preview);
         ctx._finishSendState?.(accessToken);
       }
     }
     if (accessEpoch !== ctx._viewEpoch || sendScopeEpoch !== ctx._draftScopeEpoch || sendOwnerScope !== ctx._draftOwnerScope()) return false;
+    // While the check was in flight the user may have kept typing. Never
+    // submit their newer text (even a retyped identical draft) on the old click.
+    if (textOverride == null && (entryInput !== input?.value || entryRevision !== input?.dataset?.editRevision)) return false;
     if ((ctx._snap?.modelSelection?.model || ctx._model)?.unavailable) {
       const reason = '原本地模型已删除或不可用，请主动选择可用模型后继续发送';
       sendOptions?.onRefusal?.(reason);
       ctx._fail(reason);
       return false;
     }
-    const input = el.querySelector('#nchatInput');
     const useComposer = textOverride == null || sendOptions?.useComposer === true;
-    const draftRework = useComposer ? ctx._composerRework?.() : null;
+    const draftRework = ctx._composerRework?.(useComposer);
     const matchingReworkTask = () => {
       const active = ctx._activeCollabTaskId;
       if (sendOptions?.taskId && sendOptions.taskId !== draftRework.taskId ||
           active && active !== draftRework.taskId ||
-          ctx._collabTasks?.get(draftRework.taskId)?.queueRemoved ||
           ctx._sessionOptions.resumeAsOrdinary || sendOptions?.taskExecution?.acceptanceOnly) return false;
       return Boolean(active || (ctx._ref && draftRework.owner && draftRework.requestId));
     };
     const unchangedRework = (value, revision) => {
-      const current = ctx._composerRework?.();
-      return current === draftRework && matchingReworkTask() &&
+      const current = ctx._composerRework?.(useComposer);
+      return current?.taskId === draftRework.taskId && current?.requestId === draftRework.requestId && current?.owner === draftRework.owner && matchingReworkTask() &&
         input?.value === value && input?.dataset?.editRevision === revision;
     };
     const capturedInput = input?.value, capturedRevision = input?.dataset?.editRevision;
@@ -534,10 +1038,17 @@ async function _sendCore(textOverride, sendOptions) {
         return false;
       }
     }
-    const pendingTask = ctx._collabTasks?.get(ctx._activeCollabTaskId);
+    const homeDraft = sendOptions?.homeDraft;
+    const acceptanceSession = ctx._sessionOptions?.acceptanceSession === true || ctx._sessionOptions?.acceptanceExecutionSession === true;
+    const reworkTaskId = draftRework?.taskId, reworkRequestId = draftRework?.requestId;
+    const reworkSession = Boolean(reworkTaskId && matchingReworkTask() &&
+      (useComposer || sendOptions?.taskId === reworkTaskId));
+    const taskEntry = acceptanceSession || Boolean(ctx._snap?.cloudHandoff);
+    const requestedTaskId = sendOptions?.taskId || (reworkSession && reworkTaskId) || (taskEntry && ctx._activeCollabTaskId) || '';
+    const pendingTask = requestedTaskId && ctx._collabTasks?.get(requestedTaskId);
     const pendingBrief = pendingTask && !pendingTask.queueRemoved && (!pendingTask.nativeTurn || pendingTask.queueState === 'failed') &&
       pendingTask.task?.status === 'todo' ? pendingTask.task.note || pendingTask.task.description || pendingTask.task.title : '';
-    const composerInput = String(input?.value || '');
+    const composerInput = String(input?.value || ''), composerRevision = input?.dataset?.editRevision;
     const originalText = useComposer
       ? ctx._messageAttachments?.submissionText?.(composerInput) ?? composerInput : '';
     let typed = String(useComposer ? originalText || textOverride || (!draftRework && pendingBrief) || '' : textOverride || '');
@@ -562,13 +1073,36 @@ async function _sendCore(textOverride, sendOptions) {
       if (routed.handled) return routed.accepted;
     }
     if (accessEpoch !== ctx._viewEpoch || sendScopeEpoch !== ctx._draftScopeEpoch || sendOwnerScope !== ctx._draftOwnerScope() || ctx._pluginResolveBusy) return false;
+    if (ctx._snap?.execution?.canContinueOnDevice === true) {
+      const previewRef = ctx._ref;
+      if (!previewRef || !ctx._sessionId) return false;
+      const fileIdentity = global.ConversationAttachments?.fileIdentity || (file => file);
+      const selectedFiles = fromComposer ? ctx._messageAttachments.files().map(fileIdentity) : [];
+      if (composerPreflight && !wasRunning) {
+        // Reopening verifies the archived turn and its permissions. Keep the
+        // new message in the view only until the writable session is ready.
+        composerPreflight.historyMessage = { text: typed.trim() ? typed : '请查看并处理我附上的文件。',
+          attachments: attachmentNames, plugins: ctx._pluginMention?.selected?.() || [], sentAt: Date.now() };
+        composerPreflight.token = ctx._beginSendState?.();
+        ctx._render();
+      }
+      if (!await _ensure(ctx._sessionId, previewRef) || ctx._ref === previewRef ||
+          ctx._snap?.localReplica || accessEpoch !== ctx._viewEpoch ||
+          sendScopeEpoch !== ctx._draftScopeEpoch || sendOwnerScope !== ctx._draftOwnerScope()) return false;
+      if (fromComposer) {
+        const files = ctx._messageAttachments.files();
+        if (String(input?.value || '') !== composerInput ||
+            files.length !== selectedFiles.length || files.some((file, i) => fileIdentity(file) !== selectedFiles[i])) return false;
+      }
+      retainedRef = ctx._ref;
+      retainedApi = ctx._api();
+    }
     const sendEpoch = ctx._viewEpoch, resolveSeq = ++ctx._pluginResolveSeq;
     let sendDraftKey = ctx._draftKeyForCurrentSession();
     const sendProjectId = ctx._sessionOptions.projectId || '';
     // Attachment preparation and the submit queue may outlive this view.
     // Keep task ownership with the retained session, not the newly active tab.
-    const activeTaskId = pendingTask?.queueRemoved ? '' : ctx._activeCollabTaskId;
-    const sendTaskId = draftRework?.taskId || sendOptions?.taskId || activeTaskId || '';
+    const sendTaskId = requestedTaskId;
     const sendTaskExecution = draftRework ? { ...sendOptions?.taskExecution, reuseConversation: true,
       followUp: false, reworkSession: true,
       ...(draftRework.requestId ? { expectedReworkRequestId: draftRework.requestId } : {}) } :
@@ -579,7 +1113,8 @@ async function _sendCore(textOverride, sendOptions) {
         ...(typeof ctx._sessionOptions.acceptanceInstruction === 'string' ? {acceptanceInstruction:ctx._sessionOptions.acceptanceInstruction} : {}),
         ...(ctx._sessionOptions?.acceptanceExecutionSession === true ? {acceptanceExecutionSession: true} : {}),
         ...(ctx._sessionOptions.acceptanceAttachmentIds ? {acceptanceAttachmentIds: ctx._sessionOptions.acceptanceAttachmentIds.slice()} : {}) } :
-        activeTaskId ? { reuseConversation: true, followUp: !pendingBrief } : undefined);
+        sendTaskId ? { reuseConversation: true, followUp: !pendingBrief && !reworkSession,
+          ...(reworkSession ? { reworkSession: true, ...(reworkRequestId ? { expectedReworkRequestId: reworkRequestId } : {}) } : {}) } : undefined);
     const selectedPlugins = fromComposer && ctx._pluginMention ? ctx._pluginMention.selected() : []; let resolvedPlugins = Array.isArray(sendOptions && sendOptions.plugins) ? sendOptions.plugins.slice() : [];
     try {
       if (!resolvedPlugins.length && selectedPlugins.length) {
@@ -598,14 +1133,19 @@ async function _sendCore(textOverride, sendOptions) {
     }
     if (sendEpoch !== ctx._viewEpoch || sendScopeEpoch !== ctx._draftScopeEpoch || sendOwnerScope !== ctx._draftOwnerScope() ||
         draftRework && !unchangedRework(capturedInput, capturedRevision)) return false;
+    if (reworkSession) {
+      const current = ctx._composerRework(useComposer);
+      if (current?.taskId !== reworkTaskId || current.requestId !== reworkRequestId || !matchingReworkTask()) return false;
+    }
     const text = typed.trim() ? typed : '请查看并处理我附上的文件。';
     const sentAt = Date.now();
     const draftText = annotations.length || composerText.trim() ? composerText : text;
+    const retrySource = useComposer && !sendTaskId && ctx._conversationDrafts?.get(sendDraftKey)?.firstSendRetry;
     const sentFiles = fromComposer ? ctx._messageAttachments.files() : []; const attachmentRefsPromise = fromComposer ? ctx._messageAttachments.refs(retainedApi || ctx._api()) : Promise.resolve(appAttachments);
     const pluginDraft = fromComposer ? (ctx._pluginMention?.draft?.() || selectedPlugins) : [];
-    const failedDraft = { text: draftText, files: sentFiles.slice(), skills: skillSubmission.skills.slice(), plugins: resolvedPlugins.map(item =>
+    const failedDraft = { text: homeDraft?.text ?? draftText, files: (homeDraft?.files || sentFiles).slice(), skills: skillSubmission.skills.slice(), plugins: resolvedPlugins.map(item =>
       ({ ...item, ...pluginDraft.find(draft => draft.pluginId === item.pluginId) })) };
-    if (sendOptions?.taskId || draftRework || (sendTaskId && pendingBrief)) failedDraft.requirement = {
+    if (sendOptions?.taskId || draftRework || (sendTaskId && (pendingBrief || reworkSession))) failedDraft.requirement = {
       taskId: String(sendTaskId), taskExecution: JSON.parse(JSON.stringify(sendTaskExecution || {})),
       conversationId: String(ctx._sessionId || retainedRef || ''), ownerScope: sendOwnerScope,
       submissionId: '', deliveryState: 'not-sent',
@@ -614,6 +1154,122 @@ async function _sendCore(textOverride, sendOptions) {
     const currentSendScope = () => sendScopeEpoch === ctx._draftScopeEpoch && sendOwnerScope === ctx._draftOwnerScope();
     const retainFailure = reason => { if (currentSendScope()) ctx._retainFailedConversationDraft(sendDraftKey, failedDraft, reason); };
     const currentSendView = () => currentSendScope() && sendEpoch === ctx._viewEpoch && (!retainedRef || retainedRef === ctx._ref);
+    if (ordinaryFirst && !retainedRef && !ctx._sessionId && !sendTaskId) {
+      const api = ctx._api(), attemptId = 'first-' + global.crypto.randomUUID();
+      const intentId = retrySource?.intentId || attemptId;
+      const open = { ...ctx._sessionOptions };
+      delete open.attachments;
+      const turn = { inputPreparation: sendOptions?.inputPreparation || {
+        userText: composerText, ...(!composerText.trim() && attachmentNames.length ? { fallback: true } : {}) },
+        plugins: resolvedPlugins, skills: skillSubmission.skills, sentAt, requestedAt: sendOptions?.requestedAt, projectId: sendProjectId };
+      const token = ctx._beginSendState?.();
+      const submittedInput = useComposer ? composerInput : homeDraft?.text;
+      const inputRevision = useComposer ? composerRevision : entryRevision;
+      const recoveryKey = 'first-send-draft:' + intentId;
+      let saved = false, refusedBeforeOpen = false;
+      // The native ID is assigned later. Give next-turn edits their own key before
+      // invoking IPC so navigation during admission cannot move them into a new chat.
+      ctx._draftKey = intentId;
+      const releaseStarterDraft = () => {
+        if (ctx._draftKey === intentId && sendDraftKey !== intentId) {
+          ctx._clearConversationDraft(sendDraftKey, { preserveRequirement: true });
+        }
+      };
+      composerPreflight.releaseStarterDraft = releaseStarterDraft;
+      // The original draft stays in its starter slot until saved or the user explicitly
+      // leaves. The visible controls now own the next turn, including edits made in flight.
+      if (input && (useComposer || entryInput === submittedInput) &&
+          input.value === submittedInput && input.dataset?.editRevision === inputRevision) {
+        input.value = ''; input.style.height = 'auto';
+      }
+      if (fromComposer) {
+        ctx._messageAttachments.clear();
+        ctx._pluginMention?.consume?.(resolvedPlugins); ctx._skillPicker?.consume?.(selectedSkills);
+      }
+      // Edits for the next turn may already be waiting under the intent ID.
+      if (retrySource && sendDraftKey === recoveryKey) ctx._restoreConversationDraft(intentId);
+      else ctx._rememberConversationDraft();
+      // Paint the submitted turn while the main process stages its durable receipt.
+      delete composerPreflight.historyMessage;
+      ctx._pending = text; ctx._pendingSentAt = sentAt;
+      ctx._pendingAttachmentNames = attachmentNames; ctx._pendingPlugins = resolvedPlugins;
+      ctx._pendingBaseline = { messageCount: 0, submissionId: attemptId };
+      if (!ctx._snap) ctx._snap = { status: 'idle', messages: [], tools: [] };
+      ctx._render();
+      try {
+        const files = await attachmentRefsPromise;
+        if (!currentSendScope()) return false;
+        const admission = await api.startFirstSend({ intentId, open, turn, text, attachments: files,
+          sidebarProjectId: open.sidebarProjectId, ...(retrySource ? { retryAttempt: { expected: retrySource.attemptId, next: attemptId } } : {}) });
+        if (admission?.ok || admission?.row?.attemptId === attemptId) failedDraft.firstSendRetry = { intentId, attemptId };
+        else if (retrySource) failedDraft.firstSendRetry = retrySource;
+        refusedBeforeOpen = admission?.row?.status === 'failed' && !admission.row.sessionId && admission.row.attemptId === attemptId;
+        if (!admission?.ok) throw Error(admission?.reason || '首条消息未保存');
+        saved = true;
+        if (currentSendView()) {
+          if (admission.attachmentWarnings?.length) global.petSay?.(admission.attachmentWarnings[0]);
+          releaseStarterDraft();
+          if (admission.attachmentWarnings?.length) ctx._pendingAttachmentNames = admission.row.attachmentNames;
+          ctx._rememberSubmission(attemptId, failedDraft);
+          global.ChatChrome?.resume?.(admission.row.title); ctx._render();
+        }
+        const result = await api.waitFirstSend(intentId);
+        refusedBeforeOpen = result?.row?.status === 'failed' && !result.row.sessionId && result.row.attemptId === attemptId;
+        if (!result?.ok || (result.row.attemptId && result.row.attemptId !== attemptId) ||
+            (result.row.status !== 'accepted' && !result.row.canAttachFailed))
+          throw Error(result?.row?.reason || result?.reason || '请在侧栏查看首条消息的状态');
+        if (!currentSendScope()) return false;
+        if (result.row.sessionId) {
+          ctx._moveConversationDraft(intentId, result.row.sessionId);
+          if (currentSendView() && ctx._draftKey === intentId) {
+            ctx._draftKey = result.row.sessionId;
+            if (el.dataset.firstSendDraftId === intentId) delete el.dataset.firstSendDraftId;
+          }
+          if (result.row.status === 'failed' && result.row.canAttachFailed && failedDraft.firstSendRetry)
+            ctx._retainFailedConversationDraft(result.row.sessionId, failedDraft, result.row.reason);
+        }
+        // The workspace files the session in its sidebar project after the native receipt.
+        // Queue admission can still end in a pre-dispatch refusal.
+        if (!currentSendView()) {
+          if (result.row.canAttachFailed) void ctx.refreshHistory();
+          return true;
+        }
+        if (!await _ensure(undefined, '', intentId, attemptId)) return true;
+        // Completion may have arrived before this renderer subscribed to the handle.
+        if (currentSendView() && ctx._submissionDrafts?.has(attemptId)) {
+          const latest = await api.waitFirstSend(intentId);
+          if (currentSendView() && latest?.row?.status === 'failed' && latest.row.attemptId === attemptId &&
+              ctx._submissionDrafts.delete(attemptId)) {
+            if (latest.row.canAttachFailed) ctx._retainFailedConversationDraft(result.row.sessionId, failedDraft, latest.row.reason);
+            ctx._fail('这一轮没跑成', latest.row.reason, failedDraft);
+          }
+        }
+        if (currentSendView() && result.workflowRun && global.PluginDebugCard) void PluginDebugCard.open({ ref: ctx._ref, mode: 'conversation' });
+        if (currentSendView()) void ctx.refreshHistory();
+        return true;
+      } catch (error) {
+        const retained = refusedBeforeOpen && failedDraft.firstSendRetry && currentSendScope();
+        if (retained) {
+          if (currentSendView()) releaseStarterDraft();
+          ctx._retainFailedConversationDraft(recoveryKey, failedDraft, String(error.message || error));
+          if (currentSendView() && !ctx._hasConversationDraft(intentId)) ctx._draftKey = recoveryKey;
+          if (!currentSendView()) void ctx.refreshHistory();
+        }
+        if (currentSendView()) {
+          if (!retained && !saved && ctx._draftKey === intentId && sendDraftKey !== intentId) {
+            releaseStarterDraft();
+            ctx._moveConversationDraft(intentId, sendDraftKey);
+            ctx._draftKey = sendDraftKey;
+          }
+          ctx._pending = ''; ctx._pendingBaseline = null;
+          // Unconfirmed delivery stays with its own sidebar record.
+          const keepNewInput = retained && ctx._draftKey !== recoveryKey;
+          ctx._fail(saved && !refusedBeforeOpen ? '请在侧栏查看这条首发请求' : '这一轮没发出去',
+            String(error.message || error), !keepNewInput && (refusedBeforeOpen || !saved) ? failedDraft : null);
+        }
+        return false;
+      } finally { ctx._finishSendState?.(token); }
+    }
     const waitForPrior = ctx._submitTail; let releaseSubmit;
     // A failed preparation releases its own slot without bypassing earlier admissions.
     ctx._submitTail = Promise.all([waitForPrior,
@@ -648,7 +1304,8 @@ async function _sendCore(textOverride, sendOptions) {
     if (fromComposer) ctx._messageAttachments.clear();
     if (input && useComposer) { input.value = ''; input.style.height = 'auto'; }
     if (useComposer) {
-      if (draftRework) ctx._sessionOptions = { ...ctx._sessionOptions, reworkSession: false };
+      // The submitted turn owns this intent. A new draft can be typed before its receipt arrives.
+      ctx._discardComposerRework();
       ctx._clearConversationDraft(undefined, { preserveRequirement: true });
     }
     // Once this draft has been consumed, a new composer message may queue
@@ -669,7 +1326,7 @@ async function _sendCore(textOverride, sendOptions) {
         if (!ready && ctx._snap?.sessionNotFound === true) sendOptions?.onAdmission?.({ notSent: true, code: 'SESSION_NOT_FOUND' });
         if (!ready) { retainFailure('会话尚未打开，这一轮未发送'); if (currentSendView()) ctx._restoreFailedDraft(failedDraft);
           // Remove the optimistic bubble when no send occurred.
-          ctx._pending = ''; ctx._pendingAttachmentNames = []; ctx._pendingPlugins = []; ctx._pendingBaseline = null;
+          if (currentSendView()) { ctx._pending = ''; ctx._pendingAttachmentNames = []; ctx._pendingPlugins = []; ctx._pendingBaseline = null; }
         }
         if (currentSendView() && localQueue && localQueue.cancelled && fromComposer && sentFiles.length) ctx._messageAttachments?.add(sentFiles, 'retry');
         return false;
@@ -678,7 +1335,8 @@ async function _sendCore(textOverride, sendOptions) {
       if (!currentSendScope() || (!retainedRef && sendEpoch !== ctx._viewEpoch) || (localQueue && localQueue.cancelled)) return false;
       const api = retainedApi || ctx._api();
       const submissionId = sendOptions?.taskId && /^[a-zA-Z0-9_-]{1,64}$/.test(sendOptions.submissionId || '')
-        ? sendOptions.submissionId : 'ui-' + Date.now().toString(36) + '-' + (++ctx._submissionSeq).toString(36);
+        ? sendOptions.submissionId : retrySource ? 'ui-' + global.crypto.randomUUID()
+          : 'ui-' + Date.now().toString(36) + '-' + (++ctx._submissionSeq).toString(36);
       if (!wasRunning && ctx._pendingBaseline) ctx._pendingBaseline.submissionId = submissionId;
       if (failedDraft.requirement) {
         failedDraft.requirement.submissionId = submissionId;
@@ -686,6 +1344,7 @@ async function _sendCore(textOverride, sendOptions) {
           failedDraft.requirement.conversationId = String(ctx._sessionId || retainedRef || '');
       }
       if (localQueue) localQueue.submissionId = submissionId;
+      if (retrySource) failedDraft.firstSendRetry = { intentId: retrySource.intentId, attemptId: submissionId };
       if (currentSendView()) {
         ctx._retryDraft = null;
         const displayPlugins = selectedPlugins.length ? selectedPlugins : resolvedPlugins;
@@ -693,7 +1352,7 @@ async function _sendCore(textOverride, sendOptions) {
           ...failedDraft,
           files: sentFiles.slice(),
           // A queued requirement may need its confirmed inputs after acknowledgement.
-          plugins: sendTaskExecution?.assignmentPluginId ? failedDraft.plugins : displayPlugins.map(item => ({
+          plugins: retrySource || sendTaskExecution?.assignmentPluginId ? failedDraft.plugins : displayPlugins.map(item => ({
             pluginId: item.pluginId, name: item.name, version: item.version, scopeLabel: item.scopeLabel,
           })),
         });
@@ -701,22 +1360,24 @@ async function _sendCore(textOverride, sendOptions) {
       const submissionRef = retainedRef || ctx._ref; if (!api || !submissionRef) return false;
       const submissionSnapshot = ctx._snap;
       if (failedDraft.requirement) failedDraft.requirement.deliveryState = 'uncertain';
-      const r = await api.send(submissionRef, text, attachmentRefs, {
+      const turnOptions = {
         plugins: resolvedPlugins,
         sentAt,
         projectId: sendProjectId,
-        inputPreparation: sendOptions?.inputPreparation || ctx._sessionOptions?.inputPreparation || {
+        inputPreparation: sendOptions?.inputPreparation || {
           userText: composerText,
           ...( !composerText.trim() && attachmentRefs.length ? { fallback: true } : {}),
         },
         submissionId,
-        // Ordinary follow-up messages in task sessions also retain task receipts and output collection;
-        // corrections after a completed run can create additional task deliverables.
+        // Only an explicit requirement action can create a task receipt.
         taskId: sendTaskId,
         taskExecution: sendTaskExecution,
         retry: Boolean(sendOptions && sendOptions.retry),
         skills: skillSubmission.skills.slice(),
-      });
+      };
+      const r = retrySource
+        ? await api.retryFirstSendInPlace(retrySource.intentId, retrySource.attemptId, submissionRef, text, attachmentRefs, turnOptions)
+        : await api.send(submissionRef, text, attachmentRefs, turnOptions);
       if (r?.ok === false && r.notSent === true && r.code === 'SESSION_NOT_FOUND' && !r.uncertain)
         sendOptions?.onAdmission?.({ notSent: true, code: r.code });
       // Do not show an optimistic queue row while a normal send is still
@@ -743,6 +1404,7 @@ async function _sendCore(textOverride, sendOptions) {
         if (!currentSendView()) return false;
       }
       if (r?.ok && r.workflowRun && global.PluginDebugCard) void PluginDebugCard.open({ ref: submissionRef, mode: 'conversation' });
+      if (retrySource && r?.attachmentWarnings?.length) global.petSay?.(r.attachmentWarnings[0]);
       if (r && r.snapshot && ctx._snap === submissionSnapshot) ctx._snap = r.snapshot;
       /*
        * The main process rewrites task messages with requirements or rework feedback, so
@@ -759,7 +1421,22 @@ async function _sendCore(textOverride, sendOptions) {
       if (!r || !r.ok) {
         retainFailure(r && r.reason || '发送未能确认，请重试');
         ctx._submissionDrafts.delete(submissionId);
-        if (!wasRunning) ctx._fail('这一轮没发出去', r && r.reason, failedDraft, r);
+        if (r?.code === 'WORKFLOW_CONTINUATION_NOT_SENT') {
+          if (ctx._pendingBaseline?.submissionId === submissionId) {
+            ctx._pending = ''; ctx._pendingAttachmentNames = []; ctx._pendingPlugins = []; ctx._pendingBaseline = null;
+          }
+          if (useComposer && input && input.dataset?.editRevision === entryRevision && !input.value &&
+              ctx._conversationDraftText(sendDraftKey) === draftText) {
+            ctx._restoreConversationDraft(sendDraftKey);
+            ctx._failedConversationDrafts.delete(sendDraftKey);
+          }
+          global.petSay?.(global.SoduWorkI18n?.translateText?.(r.reason) || r.reason);
+          void global.PluginDebugCard?.open?.({ ref: submissionRef, mode: 'conversation' });
+        } else if (r?.notSent === true && r.accepted === false && ['HISTORY_PENDING_USER_TAIL_CHANGED', 'WORKSPACE_RELOCATION_REQUIRED'].includes(r.code)) {
+          ctx._localQueue = ctx._localQueue.filter(row => row !== localQueue);
+          retirePendingHistory(submissionRef, api, r.reason, r.code);
+          ctx._fail('这一轮没发出去', r.reason, failedDraft, r);
+        } else if (!wasRunning) ctx._fail('这一轮没发出去', r && r.reason, failedDraft, r);
         else if (!global.SoduWorkQuotaNotice?.show(r) && typeof petSay === 'function') petSay((r && r.reason) || '排队消息没有发出去');
       } else {
         // A late receipt must preserve new text/skills typed after this send.
@@ -786,7 +1463,7 @@ async function _sendCore(textOverride, sendOptions) {
     } finally { releasePreflight(); }
   }
 
-function _paintOpening() {
+  function _paintOpening() {
     const el = ctx._mount();
     const list = el && el.querySelector('#nchatList');
     if (!list || list.childElementCount) return;   // Preserve existing user input.
@@ -802,7 +1479,16 @@ function _paintOpening() {
             '<span class="nchat-opening-line"></span><span class="nchat-opening-line"></span>' +
             '<span class="nchat-opening-line"></span></div></div></div>';
   }
-  return { _ensureOnce, _ensure, _retryOpenChat, _awaitBounded, _send, _sendCore, _paintOpening, _syncRunnerTaskGoal };
+  return { _dismissHistoryWait, _ensureOnce, _ensure, _retryOpenChat, _openHistoryDraft, _retryRemoteWorkflow, _awaitBounded, _send, _sendCore, _paintOpening, _syncRunnerTaskGoal };
   }
-  global.ChatSessionController = { create };
+  function ordinaryFirstSend(ctx, turn = {}) {
+    const options = ctx._sessionOptions || {};
+    return !ctx._ref && !ctx._sessionId && !ctx._openingTask && (!options.intent || options.intent === 'chat') &&
+      options.mode !== 'goal' && !options.pluginEditId &&
+      !ctx._pendingLibraryIds?.length && !ctx._messageAttachments?.libraryItems?.()?.length &&
+      !ctx._activeCollabTaskId && !turn.taskId && !options.taskRef &&
+      !options.taskSession && !options.acceptanceSession && !options.automationId && !options.appRequestId &&
+      !options.nativeRelay && global.__deskPanel !== 'chatbar' && Boolean(ctx._api()?.startFirstSend);
+  }
+  global.ChatSessionController = { create, ordinaryFirstSend };
 })(window);

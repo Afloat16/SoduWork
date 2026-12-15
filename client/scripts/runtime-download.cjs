@@ -7,6 +7,13 @@ const { isIP } = require('node:net');
 const { pipeline } = require('node:stream/promises');
 
 class DownloadError extends Error {}
+class TransientDownloadError extends DownloadError {}
+
+const transientNetworkCodes = new Set([
+  'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'EPIPE', 'EHOSTUNREACH', 'ENETUNREACH',
+  'ERR_STREAM_PREMATURE_CLOSE', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT',
+  'UND_ERR_RES_CONTENT_LENGTH_MISMATCH', 'UND_ERR_SOCKET',
+]);
 
 function downloadLabel(value) {
   try {
@@ -47,12 +54,22 @@ function checkedUrl(value) {
 }
 
 async function downloadFile(url, target, { environment = process.env, timeoutMs = 300000,
-  idleTimeoutMs = 60000, expectedBytes, resume = false, log = console.error, tls = {} } = {}) {
+  idleTimeoutMs = 60000, expectedBytes, resume = false, retryTransient = false, log = console.error, tls = {} } = {}) {
   // CA injection is used by isolated TLS tests and managed certificate stores.
   // It never allows a caller to disable peer or hostname verification.
   if (Object.keys(tls).some(key => key !== 'ca')) throw new DownloadError('Only a trusted CA may configure download TLS');
   const { EnvHttpProxyAgent, Client, request } = require('undici');
-  const certificate = tls.ca ? { ca: tls.ca } : {};
+  const certificate = {
+    ...(tls.ca ? { ca: tls.ca } : {}),
+    checkServerIdentity(host, cert) {
+      const tlsCheck = require('node:tls').checkServerIdentity;
+      if (isIP(host) !== 6) return tlsCheck(host, cert);
+      // Node releases that apply IDNA to an IPv6 literal lose the comparison
+      // name. OpenSSL checks the binary IP SAN directly, independently of SNI.
+      if (new (require('node:crypto').X509Certificate)(cert.raw).checkIP(host)) return undefined;
+      return Object.assign(Error('Certificate does not match the destination IPv6 address'), { code: 'ERR_TLS_CERT_ALTNAME_INVALID' });
+    },
+  };
   const dispatcher = new EnvHttpProxyAgent({ ...proxyOptions(environment),
     connect: certificate, requestTls: certificate, proxyTls: certificate,
     clientFactory: (origin, options) => new Client(origin, { ...options,
@@ -70,7 +87,8 @@ async function downloadFile(url, target, { environment = process.env, timeoutMs 
   const partial = target + '.part';
   let body;
   let discardPartial = !resume;
-  try {
+  let checkpoint = 0;
+  async function transfer() {
     let current = checkedUrl(url), redirects = 0, resets = 0;
     if (!resume) fs.rmSync(partial, { force: true });
     for (;;) {
@@ -103,7 +121,11 @@ async function downloadFile(url, target, { environment = process.env, timeoutMs 
         if (++resets > 1) throw new DownloadError('Invalid runtime download byte range');
         continue;
       }
-      if (status !== 200 && status !== 206) throw new DownloadError('Runtime download failed: HTTP ' + status);
+      if (status !== 200 && status !== 206) {
+        const message = 'Runtime download failed: HTTP ' + status;
+        if ([408, 500, 502, 503, 504].includes(status)) throw new TransientDownloadError(message);
+        throw new DownloadError(message);
+      }
       const interval = range.match(/^bytes (\d+)-(\d+)\/(\d+|\*)$/);
       if (status === 206 && (!offset || !interval || Number(interval[1]) !== offset ||
           Number(interval[2]) < offset || (interval[3] !== '*' && Number(interval[2]) >= Number(interval[3])))) {
@@ -113,7 +135,7 @@ async function downloadFile(url, target, { environment = process.env, timeoutMs 
         continue;
       }
       let bytes = status === 206 ? offset : 0, lastProgress = Date.now();
-      let checkpoint = bytes;
+      checkpoint = Math.max(checkpoint, bytes);
       body.on('data', chunk => {
         bytes += chunk.length;
         if (expectedBytes !== undefined) {
@@ -123,7 +145,7 @@ async function downloadFile(url, target, { environment = process.env, timeoutMs 
             return;
           }
           // Only a pinned, finite payload can earn more time, in 64 KiB steps.
-          // Redirects, cached prefixes and tiny keepalive writes earn no extension.
+          // Redirects, cached or replayed prefixes and small writes earn no extension.
           if (bytes - checkpoint >= 64 * 1024) {
             timer.refresh();
             checkpoint = bytes;
@@ -147,10 +169,22 @@ async function downloadFile(url, target, { environment = process.env, timeoutMs 
         if (totalBytes === undefined || bytes < totalBytes) continue;
       }
       if (expectedBytes !== undefined && bytes !== expectedBytes) {
-        throw new DownloadError('Runtime download ended before the expected archive size');
+        throw new TransientDownloadError('Runtime download ended before the expected archive size');
       }
       fs.renameSync(partial, target);
       return target;
+    }
+  }
+  try {
+    try {
+      return await transfer();
+    } catch (error) {
+      const retryable = error instanceof TransientDownloadError || transientNetworkCodes.has(error?.cause?.code || error?.code);
+      if (!retryTransient || !retryable || controller.signal.aborted) throw error;
+      body?.destroy();
+      body = null;
+      log('[runtime-download] ' + errorLabel(error) + '; retrying the same source once');
+      return await transfer();
     }
   } catch (error) {
     if (discardPartial) fs.rmSync(partial, { force: true });

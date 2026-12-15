@@ -31,14 +31,16 @@ def inspect_sync(payload: dict) -> dict:
         return ready
     branch = str(payload.get("branch") or "")
     target = str(payload.get("target") or "")
+    work_base = str(payload.get("workBase") or "")
     result = git_ops.branch_commits(
-        repo_dir, str(payload.get("branch") or ""),
-        str(payload.get("target") or ""), 20, True,
-        dict(payload.get("git") or {}), str(payload.get("taskId") or "scm"))
+        repo_dir, branch, target, 20, True,
+        dict(payload.get("git") or {}), str(payload.get("taskId") or "scm"),
+        **({"work_base": work_base} if work_base else {}))
     if result.get("ok") and not result.get("commits"):
         result["merged"] = git_ops.branch_merged(
             repo_dir, branch, target, False,
-            dict(payload.get("git") or {}), str(payload.get("taskId") or "scm"))
+            dict(payload.get("git") or {}), str(payload.get("taskId") or "scm"),
+            expected_commit=result["head"])
     return result
 
 
@@ -62,10 +64,14 @@ def probe_sync(payload: dict) -> dict:
 
 def merge_sync(payload: dict) -> dict:
     """Merge an approved branch in the clean mirror and push the target."""
+    expected = str(payload.get("expectedCommit") or "")
+    if not git_ops.valid_commit_oid(expected):
+        return {"ok": False, "error": "合并操作缺少已审批的完整提交指纹"}
     repo_dir, ready = _ready(payload)
     if not ready.get("ok"):
         return ready
     return git_ops.merge_to(
         repo_dir, str(payload.get("branch") or ""),
         str(payload.get("target") or ""),
-        dict(payload.get("git") or {}), str(payload.get("taskId") or "scm"))
+        dict(payload.get("git") or {}), str(payload.get("taskId") or "scm"),
+        expected_commit=expected)

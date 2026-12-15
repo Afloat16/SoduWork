@@ -298,7 +298,8 @@ class ErrorRequestIdTests(unittest.IsolatedAsyncioTestCase):
             return StreamingResponse(chunks(), media_type="text/plain")
 
         # Exercise the production middleware stack without retaining fixture routes.
-        routes = patch.object(app.router, "routes", list(app.router.routes))
+        # The built frontend mounts at '/' and must stay behind the test routes.
+        routes = patch.object(app.router, "routes", [r for r in app.router.routes if getattr(r, "name", None) != "frontend"])
         routes.start()
         self.addCleanup(routes.stop)
         app.include_router(router)

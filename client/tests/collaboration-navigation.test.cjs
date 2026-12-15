@@ -16,13 +16,11 @@ test('collaboration entries are ordered, unique and use the same page and window
   for (const key of ['aidesk', 'briefs', 'team', 'memory']) {
     assert.equal(settings.flatMap(group => group[1]).filter(item => item === key).length, 0);
   }
-  assert.equal(settings.some(group => group[0] === '个人账户'), false);
-  const accountGroup = settings.find(group => group[0] === 'AI 与账号');
-  assert.equal(JSON.stringify(accountGroup[1].slice(0, 2)), JSON.stringify(['account', 'usage']));
-  const settingsKeys = settings.flatMap(group => group[1]);
-  assert.equal(settingsKeys.filter(key => key === 'account').length, 1);
-  assert.equal(settingsKeys.indexOf('account') < settingsKeys.indexOf('usage'), true);
-  assert.equal(JSON.stringify(settings.find(group => group[0] === '偏好')[1]), JSON.stringify(['shortcuts', 'skin', 'settings']));
+  assert.equal(JSON.stringify(settings.map(([label, items]) => [label, items])), JSON.stringify([
+    ['账号与用量', ['account', 'usage']],
+    ['AI 与执行', ['agents', 'models', 'cloud', 'codeacct']],
+    ['工作区', ['archive', 'settings', 'skin', 'shortcuts']],
+  ]));
   const titles = { history: '需求池', aidesk: 'AI 团队', briefs: '简报' };
   const specs = require('../main/window-specs.js');
   const html = read('desk.html');

@@ -35,6 +35,27 @@ async function fixture(t, options = {}) {
     changeIdentity: value => { current = value; }, imported: () => imported };
 }
 
+test('a conversation reopens without replaying retired cards and preserves their archive when other cards change', async t => {
+  const f = await fixture(t);
+  const made = await f.store.reserve({title:'Earlier Pi conversation', draftSelection:{adapterId:'pi'}});
+  const id = made.sessionId;
+  const file = f.module.location(f.app, id);
+  const stored = JSON.parse(await fsp.readFile(file, 'utf8'));
+  const earlier = {id:'work.agent.install', actionId:'work.agent.install', revision:2, createdAt:10, updatedAt:11,
+    prompt:'Install my agent', targetConnection:'older-device', files:[], seed:{key:'example', runnerId:'former-host'},
+    state:{phase:'submitted', progress:{state:'done', completedAction:'probe', ok:true}}, closed:false};
+  stored.cards.push(earlier);
+  await fsp.writeFile(file, JSON.stringify(stored));
+  const restored = await f.store.read(id);
+  assert.equal(restored.ok, true, restored.reason);
+  assert.deepEqual(restored.cards, []);
+  assert.equal(restored.draftSelection.adapterId, 'pi');
+  assert.equal((await f.store.save(id, earlier)).ok, false);
+  assert.equal((await f.store.save(id, card({id:earlier.id, revision:2}))).ok, false);
+  assert.equal((await f.store.save(id, card())).ok, true);
+  assert.deepEqual(JSON.parse(await fsp.readFile(file, 'utf8')).cards[0], earlier);
+});
+
 test('creation lookup uses owned durable receipts and ignores deleted or unrelated archives', async t => {
   const f=await fixture(t), made=await f.store.reserve({title:'Origin'});
   await f.store.save(made.sessionId,card({state:{phase:'succeeded',receipt:{id:'task',title:'Task'}},files:[]}));
@@ -46,6 +67,93 @@ test('creation lookup uses owned durable receipts and ignores deleted or unrelat
   const archive=(await sessions.historyEntry(f.app,made.sessionId)).entry;
   await fsp.unlink(archive.path);
   assert.deepEqual(await f.store.findTaskCreation('task'),{ok:true,sessionId:''});
+});
+
+test('saving only a requirement card publishes its native conversation in ordinary local history', async t => {
+  const f = await fixture(t);
+  const shared = require('../main/conversation/shared-history.cjs').create({
+    app: f.app, session: f.dependencies.session, identityOf: f.current,
+  });
+  try {
+    const controller = f.module.create({ ...f.dependencies, sharedHistory: shared });
+    assert.deepEqual((await shared.page({})).chats, []);
+    const made = await controller.reserve({ title: 'Card-only requirement' });
+    assert.equal(made.ok, true, made.reason);
+    const saved = await controller.save(made.sessionId, card({
+      state: { phase: 'succeeded', receipt: { id: 'task' } }, files: [],
+    }));
+    assert.equal(saved.ok, true, saved.reason);
+    assert.equal((await controller.read(made.sessionId)).cards[0].state.phase, 'succeeded');
+    const page = await shared.page({});
+    assert.deepEqual(page.chats.map(row => row.id), [made.sessionId]);
+    assert.equal(page.chats[0].workOnly, true);
+    assert.equal(page.chats[0].count, 0);
+    f.changeIdentity(identity('account-b'));
+    assert.deepEqual((await shared.page({})).chats, []);
+  } finally { await shared.close(); }
+});
+
+test('an older card retries a missing index write without losing its revision or undoing a later archive or deletion', async t => {
+  const f = await fixture(t), made = await f.store.reserve({ title: 'Legacy card' });
+  const legacy = await f.store.save(made.sessionId, card());
+  assert.equal(legacy.ok, true, legacy.reason);
+  const shared = require('../main/conversation/shared-history.cjs').create({
+    app: f.app, session: f.dependencies.session, identityOf: f.current,
+  });
+  try {
+    const controller = f.module.create({ ...f.dependencies, sharedHistory: shared });
+    t.mock.method(shared, 'register', async () => { throw Error('temporary index failure'); }, { times: 1 });
+    const next = { ...legacy.card, state: { phase: 'succeeded', receipt: { id: 'task' } } };
+    const failed = await controller.save(made.sessionId, next);
+    assert.equal(failed.ok, false);
+    assert.match(failed.reason, /temporary index failure/);
+    assert.deepEqual((await controller.read(made.sessionId)).cards, [legacy.card]);
+    const saved = await controller.save(made.sessionId, next);
+    assert.equal(saved.ok, true, saved.reason);
+    assert.deepEqual((await shared.page({})).chats.map(row => row.id), [made.sessionId]);
+
+    await shared.store.lifecycle(made.sessionId, 'archive');
+    const archived = await shared.store.get(made.sessionId);
+    const edited = await controller.save(made.sessionId, { ...saved.card, closed: true });
+    assert.equal(edited.ok, true, edited.reason);
+    assert.deepEqual(await shared.store.get(made.sessionId), archived);
+    assert.deepEqual((await shared.page({})).chats, []);
+    await shared.store.lifecycle(made.sessionId, 'delete');
+    assert.equal((await controller.save(made.sessionId, edited.card)).ok, false);
+    assert.equal((await shared.store.get(made.sessionId)).deleted, true);
+  } finally { await shared.close(); }
+});
+
+test('work cards use the logical size when reopening a form or looking up its task receipt', async t => {
+  const f = await fixture(t), made = await f.store.reserve({ title: 'Managed work card' });
+  const saved = await f.store.save(made.sessionId, card({ state: { phase: 'succeeded', receipt: { id: 'task' } } }));
+  assert.equal(saved.ok, true, saved.reason);
+  const target = f.module.location(f.app, made.sessionId), limit = f.module.MAX_STORE_BYTES;
+  const lstat = fsp.lstat;
+  t.mock.method(fsp, 'lstat', async (file, options) => {
+    const stat = await lstat(file, options);
+    if (file === target) stat.size = options?.bigint ? BigInt(limit + 1) : limit + 1;
+    return stat;
+  });
+  const reopened = await f.store.read(made.sessionId);
+  assert.equal(reopened.ok, true, reopened.reason);
+  assert.deepEqual(reopened.cards[0], saved.card);
+  assert.deepEqual(await f.store.findTaskCreation('task'), { ok: true, sessionId: made.sessionId });
+  f.changeIdentity(identity('account-b'));
+  assert.deepEqual(await f.store.findTaskCreation('task'), { ok: true, sessionId: '' });
+});
+
+test('a work card that disappears during lookup does not reopen as an empty form', async t => {
+  const f = await fixture(t), made = await f.store.reserve({ title: 'Changing work card' });
+  const saved = await f.store.save(made.sessionId, card());
+  assert.equal(saved.ok, true, saved.reason);
+  const target = f.module.location(f.app, made.sessionId), lstat = fsp.lstat;
+  t.mock.method(fsp, 'lstat', async (file, options) => {
+    const stat = await lstat(file, options);
+    if (file === target) await fsp.rename(target, target + '.moved');
+    return stat;
+  });
+  assert.equal((await f.store.read(made.sessionId)).ok, false);
 });
 
 test('draft selection restores the complete encoded local model reference', async t => {
@@ -233,7 +341,7 @@ test('work-card protection refreshes same-size owner changes using only the boun
     bytesRead = 0;
     assert.strictEqual(module.protection(app, id), first.summary, 'unchanged header bytes reuse the parsed summary');
     assert.ok(bytesRead <= 8192, 'even a cache check reads only the bounded header');
-    assert.equal(Buffer.byteLength(make('owner-b')), stat.size);
+    assert.equal(Buffer.byteLength(make('owner-b')), Buffer.byteLength(make('owner-a')));
     fs.writeFileSync(file, make('owner-b')); bytesRead = 0;
     const changed = module.protectionSnapshot(app, file);
     assert.equal(changed.summary.owner, 'owner-b'); assert.notEqual(changed.revision, first.revision);
@@ -261,6 +369,31 @@ test('legacy work-card protection hashes bounded contents beyond the header desp
     const changed = module.protectionSnapshot(app, file);
     assert.equal(changed.summary.hasRequirement, true); assert.notEqual(changed.revision, first.revision);
   } finally { fs.lstatSync = original; }
+});
+
+test('a legacy work card that disappears after the header read still restricts device history', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-work-cards-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const app = { getPath: () => root }, cards = require('../main/conversation/work-conversation-cards');
+  const metadata = require('../main/conversation/metadata-snapshot.cjs');
+  const access = require('../main/conversation/history-access');
+  const id = 'legacy-card', file = cards.location(app, id), viewer = identity('account-b');
+  const row = { id, nativeHistory: true, creator: { account: 'account-a', hub: viewer.hub } };
+  const visible = () => access.visibleOnDevice(app, [row], viewer);
+  fs.mkdirSync(path.dirname(file));
+  fs.writeFileSync(file, JSON.stringify({ version: 1, sessionId: id, owner: scope(identity()),
+    cards: [{ actionId: 'work.requirement.create' }] }));
+  assert.deepEqual(visible(), []);
+
+  const read = metadata.read;
+  t.mock.method(metadata, 'read', (root, target, options) => {
+    const result = read(root, target, options);
+    if (target === file && options?.prefix) fs.renameSync(file, file + '.moved');
+    return result;
+  });
+  assert.deepEqual(visible(), [], 'an incomplete protection read cannot expose the conversation');
+  assert.equal(fs.existsSync(file + '.moved'), true);
+  assert.deepEqual(visible(), [row], 'a later lookup can establish that the native chat has no card');
 });
 
 test('work-card protection snapshots reject mismatched filenames and outside paths', t => {
@@ -293,6 +426,7 @@ for (const actionId of ['work.automation.create', 'work.requirement.create']) {
     assert.ok(boundary > 0 && boundary < 8192);
     const header = JSON.parse(text.slice(0, boundary) + '}');
     assert.deepEqual(header.protection, { version: 1, owner: scope(f.current()),
+      ...(actionId === 'work.automation.create' ? { hasPrivateCards: true } : {}),
       hasRequirement: actionId === 'work.requirement.create' });
     assert.deepEqual(f.module.protection(f.app, made.sessionId), header.protection);
     const row = (await sessions.historyEntry(f.app, made.sessionId)).entry;
@@ -493,7 +627,7 @@ test('恢复身份末检等待期间已启动会话不能返回草稿执行选�
 });
 
 test('仅表单会话独立保存执行选择，跨实例恢复且不读取表单 seed', async t => {
-  const f = await fixture(t), selection = draftSelection();
+  const f = await fixture(t), selection = draftSelection({modelProviderId: 'provider-b'});
   const made = await f.store.reserve({ title: '保存执行选择', draftSelection: selection });
   assert.equal(made.ok, true, made.reason);
   assert.deepEqual(made.draftSelection, selection);
@@ -989,6 +1123,7 @@ test('较大附件及长正文保留完整字节，不受正则回溯或隐式�
 
 test('真实 IPC 只接受桌面主帧，创建后广播真实会话 presence', async t => {
   const f = await fixture(t), routes = new Map(), sent = [];
+  t.mock.method(require('../main/conversation/requirement-context'), 'cachedIdentity', f.current);
   f.module.install({ ...f.dependencies, ipcMain: { handle: (name, handler) => routes.set(name, handler) },
     BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: (...args) => sent.push(args) } }] } });
   const frame = {}, sender = { mainFrame: frame, isDestroyed: () => false,
@@ -1003,7 +1138,9 @@ test('真实 IPC 只接受桌面主帧，创建后广播真实会话 presence', 
   assert.equal(sent[0][1].presence.id, made.sessionId);
   assert.equal(sent[0][1].kind, 'work-conversation-created');
   assert.equal((await routes.get('pi-session-save-work-card')(event, made.sessionId, card())).ok, true);
-  assert.equal((await routes.get('pi-session-work-cards')(event, made.sessionId)).cards.length, 1);
+  const read = await routes.get('pi-session-work-cards')(event, made.sessionId);
+  assert.equal(read.ok, true, read.reason);
+  assert.equal(read.cards.length, 1);
   const writeSelection = routes.get('pi-session-save-work-draft-selection');
   assert.equal((await writeSelection({ sender, senderFrame: {} }, made.sessionId,
     { selection: draftSelection(), revision: 0 })).ok, false);

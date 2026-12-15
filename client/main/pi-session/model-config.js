@@ -122,6 +122,8 @@ function historicalModel(app, identity, modelName = '') {
 async function fetchModel(identity, modelName = '', timeoutMs = 8000, fetchImpl = global.fetch, force = false,
   agentId = 'pi', options = {}) {
   modelName = String(modelName || '').trim();
+  if (modelName.startsWith(require('../../core/model-choice').VENDOR_PREFIX))
+    return { ok: false, reason: '请选择此底座的账号模型' };
   const requestedAgent = String(agentId || 'pi').trim().toLowerCase().replace(/^local:/, '');
   const runtimeSpec = require('../agent-runtime/runtime-catalog').runtime(requestedAgent);
   // Only on-device calls may inherit a device-owned preference. Cloud and
@@ -143,6 +145,8 @@ async function fetchModel(identity, modelName = '', timeoutMs = 8000, fetchImpl 
             reason: 'Agent 原本地默认模型已删除或不可用，请主动选择可用模型' };
         }
         modelName = preferred.modelName;
+        if (String(modelName || '').startsWith(require('../../core/model-choice').VENDOR_PREFIX))
+          return { ok: false, code: 'LOCAL_AGENT_DEFAULT_UNAVAILABLE', reason: '请从底座模型选择器选择厂商账号模型' };
       }
     } catch (_) { return { ok: false, code: 'LOCAL_AGENT_DEFAULT_UNAVAILABLE',
       reason: '本机 Agent 默认模型无法读取，请检查账号和本地模型设置' }; }
@@ -185,12 +189,14 @@ async function fetchModel(identity, modelName = '', timeoutMs = 8000, fetchImpl 
       baseUrl: local.baseUrl, key: local.key, id: local.runtimeId || local.modelRef,
       wireModelId: local.name, label: local.label || local.name,
       provider: local.provider, providerName: local.providerName, authMode: local.authMode,
-      keyFrom: 'local', modelRef: local.modelRef,
+      keyFrom: 'local', modelRef: local.modelRef, imageGeneration: local.imageGeneration,
       configRevision: local.configRevision, runtimeRevision: local.runtimeRevision,
       ...capabilities, modality: local.modality || 'chat',
       ...contextWindow.resolveContextWindow({ contextWindow: local.ctxWindow, advertisedContextWindow: local.advertisedContextWindow,
         modelName: local.name, provider: local.provider }),
       ...thinking,
+      ...(config.thinkingMode === 'none' && config.supportsReasoningEffort !== false &&
+        typeof config.thinkingLevelMap?.off === 'string' ? { thinkingLevelMap: { off: config.thinkingLevelMap.off } } : {}),
       ...(['none', 'always', 'controllable'].includes(config.thinkingMode) ? { thinkingMode: config.thinkingMode } : {}),
       ...(typeof config.thinkingAlwaysOn === 'boolean' ? { thinkingAlwaysOn: config.thinkingAlwaysOn } : {}),
       ...(config.thinkingFormat || thinking.format ? { thinkingFormat: config.thinkingFormat || thinking.format } : {}),
@@ -207,7 +213,8 @@ async function fetchModel(identity, modelName = '', timeoutMs = 8000, fetchImpl 
   const agent = custom ? 'custom-acp' : requestedAgent;
   const accountScope = accountScopeKey(identity);
   const cacheKey = hub + '|' + String(identity.clientId || '') + '|' + accountScope + '|' + agent + '|' +
-    String(modelName || '') + '|' + (ignoreAgentPreference ? 'without-preference' : 'with-preference');
+    String(modelName || '') + '|' + (ignoreAgentPreference ? 'without-preference' : 'with-preference') + '|' +
+    String(options.providerId || '');
   const cacheable = fetchImpl === global.fetch && !!accountScope;
   if (cacheable && force) {
     _modelCache.delete(cacheKey);
@@ -236,8 +243,10 @@ async function fetchModel(identity, modelName = '', timeoutMs = 8000, fetchImpl 
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
   try {
+    const providerId = String(options.providerId || '').trim();
     const query = '?agent=' + encodeURIComponent(agent) + (String(modelName || '').trim()
       ? '&model=' + encodeURIComponent(String(modelName).trim()) : '') +
+      (providerId ? '&provider=' + encodeURIComponent(providerId) : '') +
       (ignoreAgentPreference ? '&ignore_preference=1' : '');
     const res = await fetchWithDeviceAuthRetry(identity,
       hub + '/api/v1/ai-proxy/config' + query, {
@@ -262,6 +271,10 @@ async function fetchModel(identity, modelName = '', timeoutMs = 8000, fetchImpl 
     if (!d || !d.ok) return { ok: false, ...(d?.providerPinned === true ? { providerPinned: true } : {}), reason: custom && d?.reason === '此底座不使用企业模型配置，请检查执行底座'
       ? '后台尚不支持新底座的模型配置，请更新后台后重试' : (d && d.reason) || '后台没给出可用的模型' };
     if (!d.key || !d.model) return { ok: false, reason: '后台回的配置不完整（缺 key 或 model）' };
+    if ((providerId && (d.providerKey || d.provider) !== providerId) ||
+        ((providerId || modelName.startsWith('personal-row:')) && d.model !== modelName && d.selectionName !== modelName)) {
+      return { ok: false, providerPinned: true, reason: '后台未确认所选模型服务，请刷新并重新选择模型' };
+    }
     const thinkingConflict = thinkingCapabilities.conflict({ ...d, id: d.model });
     if (thinkingConflict) {
       if (options.allowHistorical && options.app) return historicalModel(options.app, identity, modelName);
@@ -279,9 +292,11 @@ async function fetchModel(identity, modelName = '', timeoutMs = 8000, fetchImpl 
       ok: true,
       model: {
         baseUrl: hub + (d.path || '/api/v1/ai-proxy/v1'),
+        providerKind: d.protocol || 'openai-compat',
         key: d.key,
         mcpKey: d.mcpKey || '',
         id: d.model,
+        ...(d.selectionName ? { selectionName: d.selectionName } : {}),
         quotaProvider: d.providerKey || d.provider || '',
         ...(d.quotaVersion === 2 && ['personal', 'platform'].includes(d.quotaScope) ? {
           quotaVersion: 2, quotaScope: d.quotaScope,
@@ -306,6 +321,7 @@ async function fetchModel(identity, modelName = '', timeoutMs = 8000, fetchImpl 
         // Image forwarding is an explicit server-side opt-in.  Older servers
         // advertised every model as image-capable, which made text-only
         // gateways reject an attached image with an opaque HTTP 400.
+        imageGeneration: require('../conversation/chat-image-generation.cjs').managedRoute(d.mediaModels?.image),
         imageRouting: d.imageRouting === 'native' ? 'native' : 'vision-fallback',
         visionFallbackAvailable: d.visionFallbackAvailable === true,
         input: d.imageRouting === 'native' && Array.isArray(d.input) && d.input.includes('image')

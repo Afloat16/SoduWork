@@ -106,6 +106,17 @@ test('verification replies cannot replace another chat or newer runtime events',
   }
 });
 
+test('automatic local observation does not show a manual verification banner on a running requirement', async () => {
+  const snapshot = await failedSnapshot(true);
+  snapshot.status = 'streaming';
+  snapshot.execution.observingLocally = true;
+  snapshot.execution.turnQueue = { activeTaskId: 'req-local', paused: false };
+  const f = queueFixture(snapshot);
+  assert.doesNotMatch(f.render(), /nqueue-paused|核实执行状态|data-queue-action="resume"/);
+  snapshot.execution.observingLocally = false;
+  assert.match(f.render(), /核实执行状态/);
+});
+
 test('known terminal empty failures do not invent a continue-queue action', async () => {
   const f = queueFixture(await failedSnapshot(false));
   assert.doesNotMatch(f.render(), /nqueue-paused|核实执行状态|data-queue-action="resume"/);

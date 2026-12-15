@@ -89,7 +89,7 @@ module.exports = async function navigationCases({ runCase, js, click, until, pha
       assert.equal(await js("document.querySelector('#nchatList [data-agent-brand]')?.dataset.agentBrand"), runtime.id);
       assert.equal(await js('calls.sends.length'), 0, 'cold renderer restore does not execute the requirement again');
     });
-    await runCase('paged historical requirement survives sidebar switching for ' + runtime.id, async () => {
+    await runCase('paged historical requirement restores after a task update across sidebar switches for ' + runtime.id, async () => {
       const id = 'legacy-' + runtime.id, taskId = 'task-' + runtime.id, ref = 'run-' + runtime.id;
       const chunks = ['完整历史开头。\n\n', '春', '春', ' ', '再次相逢。\n\n',
         '| 标准 | 结果 |\n| --- | --- |\n| 连续正文 | 完整 |\n\n',
@@ -121,7 +121,12 @@ module.exports = async function navigationCases({ runCase, js, click, until, pha
           };void 0;`);
         await sidebar([id, 'other-conversation']);
       };
-      const verify = async () => {
+      const taskUpdated = updatedId => js(`dispatchEvent(new CustomEvent('soduwork-work-task-change',
+        {detail:{type:'task.updated',taskId:${JSON.stringify(updatedId)}}}));void 0;`);
+      const verify = async previousReads => {
+        assert.equal(await js('transcriptReads.length'), previousReads, 'passive sidebar selection does not fetch Hub events');
+        assert.match(await js("document.querySelector('#nchatList').innerText"), /恢复历史正文/);
+        await taskUpdated(taskId);
         await until("document.querySelector('[data-task-stream]')?.innerText.includes('完整历史结尾。')");
         await js("document.querySelector('#nchatList').style.width='360px';void 0;");
         const body = await js("document.querySelector('[data-task-stream]').innerText");
@@ -135,13 +140,15 @@ module.exports = async function navigationCases({ runCase, js, click, until, pha
           'narrow panes retain wrapping without clipping the transcript: ' + JSON.stringify(bounds));
         assert.equal(await js("document.querySelector('#nchatRuntimeName').textContent"), runtime.displayName);
         assert.equal(await js('calls.sends.length'), 0);
-        assert.ok((await js('transcriptReads')).every(row => row.task === taskId && row.ref === ref));
+        assert.deepEqual(await js('transcriptReads.slice(' + previousReads + ')'),
+          [0, 200, 400].map(since => ({ task: taskId, since, ref })));
       };
-      await reloadPage(); await install(); await select(id); await verify();
+      await reloadPage(); await install(); await select(id); await verify(0);
       await select('other-conversation');
+      await taskUpdated(taskId);
       assert.doesNotMatch(await js("document.querySelector('#nchatList').innerText"), /完整历史开头/);
-      await select(id); await verify();
-      await reloadPage(); await install(); await select(id); await verify();
+      await select(id); await verify(3);
+      await reloadPage(); await install(); await select(id); await verify(0);
       await phase('sidebar-historical-' + runtime.id);
     });
   }

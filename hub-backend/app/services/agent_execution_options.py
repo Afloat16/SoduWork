@@ -9,8 +9,7 @@ from __future__ import annotations
 
 import re
 
-from ..agent_catalog import gateway_model_kinds
-
+from ..agent_catalog import AGENTS, gateway_model_kinds
 
 CODEX_KIND = "local:codex"
 # Keep one collection identity: local ACP registration updates the same view
@@ -76,14 +75,50 @@ def normalize_reasoning_effort(value: str, *, allow_empty: bool = True) -> str:
     return effort
 
 
-def runtime_options(kind: str, model: str = "", reasoning_effort: str = "") -> dict:
+def managed_effort(agent: str, llm: dict) -> str:
+    spec = AGENTS.get(agent, {}).get("runner", {})
+    requested = llm.get("thinkingLevel")
+    if not spec.get("managedReasoning") or not requested or requested == "off":
+        return ""
+    model = llm.get("model")
+    levels = (spec["managedReasoningModels"].get(model, ()) if "managedReasoningModels" in spec
+              else spec["managedReasoning"])
+    mapping = llm.get("thinkingLevelMap") or {}
+    wire = mapping.get(requested, requested)
+    if (llm.get("supportsReasoningEffort") is False or llm.get("thinkingMode") == "none"
+            or requested not in spec["managedReasoning"] or wire not in levels):
+        raise ValueError("该底座与所选模型不支持这个思考强度，请重新选择。")
+    return wire
+
+
+def vendor_options(agent: str, cfg: dict) -> dict:
+    if cfg.get("llm") or not AGENTS.get(agent, {}).get("runner", {}).get("vendorModels"):
+        raise ValueError("当前执行配置不支持所选的厂商账号模型。")
+    native = cfg.get("agentExecution") or {}
+    if not isinstance(native, dict):
+        raise ValueError("无效的厂商模型配置。")
+    return runtime_options("local:" + agent, native.get("model", ""), native.get("reasoningEffort", ""), "vendor")
+
+
+def runtime_options(kind: str, model: str = "", reasoning_effort: str = "", model_source: str = "") -> dict:
     """Validate and return the small, credential-free packet sent to a Runner."""
     kind = str(kind or "").strip().lower()
+    spec = AGENTS.get(kind.removeprefix("local:"), {}).get("runner", {})
+    if model_source == "vendor":
+        if not spec.get("vendorModels"):
+            raise ValueError("该 Agent 不支持厂商模型选择。")
+        if not isinstance(model, str) or model and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._@:/+-]{0,159}", model):
+            raise ValueError("无效的厂商模型名称。")
+        if not isinstance(reasoning_effort, str) or reasoning_effort and not re.fullmatch(r"[a-z][a-z0-9_-]{0,23}", reasoning_effort):
+            raise ValueError("无效的思考强度。")
+        return {"kind": kind, "model": model, "reasoningEffort": reasoning_effort}
+    if model_source not in ("", "managed"):
+        raise ValueError("无效的模型来源。")
     model_state = validate_runtime_model(kind, model)
     if model and not model_state["ok"]:
         raise ValueError(str(model_state["detail"]))
     effort = normalize_reasoning_effort(reasoning_effort)
-    if effort and kind != CODEX_KIND:
+    if effort and kind != CODEX_KIND and effort not in (spec.get("managedReasoning") or ()):
         raise ValueError("only Codex supports a SoduWork-selected reasoning effort")
     out = {"kind": kind}
     if model:

@@ -82,7 +82,8 @@ if (typeof electron === 'string') {
     for (const file of ['api-library-local.js', 'core/api-work-plugins.js', 'api.js', 'components/panels/library-file-icons.js', 'components/panels/panels-library-dialogs.js', 'components/panels/panels-library.js']) await js(read(file) + '\nvoid 0;');
     await call('registerClient');
     const content = 'Programmer joke\n程序员笑话\n<script>window.untrustedExecuted=true</script>';
-    const sent = await call('sendMateMessage', 'recipient', '看看好不好笑', {
+    const messageText = '看看好不好笑\n' + '这是用于验证完整发送内容的说明。'.repeat(8) + '\n原文结尾必须保留。';
+    const sent = await call('sendMateMessage', 'recipient', messageText, {
       messageId: crypto.randomUUID(), conversationId: 'fixture-conversation',
       files: [{ name: '程序员笑话.txt', data: Buffer.from(content).toString('base64') },
         { name: 'unsafe.command', data: Buffer.from('echo never-run').toString('base64') }],
@@ -98,7 +99,7 @@ if (typeof electron === 'string') {
     assert.equal(await response.text(), content);
     report.cases.push('A real colleague-message upload preserves the text bytes with generic binary MIME');
     await js(`window._taskStorageKey=kind=>SoduWorkAPI.taskStorageKey(kind);window.LS_KEY=()=>_taskStorageKey('tasks');void 0;`);
-    const store = read('core/store.js'), first = store.indexOf('const LS_NOTICES='), end = store.indexOf('function noticeUnread()', first);
+    const store = read('core/store.js'), first = store.indexOf('const LS_NOTICES='), end = store.indexOf('function markMateNoticeRead(', first);
     await js(store.slice(first, end) + '\nvoid 0;');
     for (const file of ['core/mate-notice-sync.js', 'components/panels/panels-desk.js']) await js(read(file) + '\nvoid 0;');
     await js('openNoticePanel();void 0;');
@@ -138,21 +139,26 @@ if (typeof electron === 'string') {
     // The full desktop periodically refreshes both folders; this fixture has no global tick.
     await js('MateNoticeSync.refresh()');
     await js('openNoticePanel();void 0;');
-    const receiptSelector = '.nk-mate_receipt ' + openSelector;
-    await until(`!!document.querySelector(${JSON.stringify(receiptSelector)})`);
-    assert.match(await js('document.querySelector(".nk-mate_receipt").textContent'), /已读/);
-    await verifyPreview(receiptSelector);
+    assert.equal(await js('MateNoticeSync.rows("received").length'), 0);
+    assert.equal(await js('noticeUnread()'), 0);
+    assert.equal(await js('document.querySelectorAll(".np-row").length'), 0);
+    await click('[data-notice-folder=sent]');
+    const sentSelector = '.nk-mate_message ' + openSelector;
+    await until(`!!document.querySelector(${JSON.stringify(sentSelector)})`);
+    assert.equal(await js('document.querySelectorAll(".np-row").length'), 1);
+    assert.match(await js('document.querySelector(".np-subject").textContent'), /^已读 · /);
+    assert((await js('document.querySelector(".np-txt").textContent')).includes(messageText));
+    assert.equal(await js('document.querySelectorAll(".np-delivery,.nk-mate_receipt").length'), 0);
+    await verifyPreview(sentSelector);
     fs.writeFileSync(path.join(output, 'sender-read-receipt.png'), (await win.webContents.capturePage()).toPNG());
     await js('MateNoticeSync.refresh()');
     await js('closeNoticePanel();openNoticePanel();void 0;');
-    await until(`!!document.querySelector(${JSON.stringify(receiptSelector)})`);
-    assert.equal(await js('document.querySelectorAll(".nk-mate_receipt").length'), 1);
-    assert.equal(await js('document.querySelectorAll(".nk-mate_receipt [data-notice-action=open]").length'), 2);
-    report.cases.push('Sender read receipts retain both attachment cards and authorized preview across refresh and reopening, without duplicates');
-    await click('[data-notice-folder=sent]');
-    await until(`!!document.querySelector(${JSON.stringify(openSelector)})`);
-    await verifyPreview(openSelector);
-    report.cases.push('The original sent-message card still opens the same immutable attachment');
+    await until(`!!document.querySelector(${JSON.stringify(sentSelector)})`);
+    assert.equal(await js('document.querySelectorAll(".np-row").length'), 1);
+    assert.equal(await js('document.querySelectorAll(".nk-mate_message [data-notice-action=open]").length'), 2);
+    assert.equal(await js('noticeUnread()'), 0);
+    await verifyPreview(sentSelector);
+    report.cases.push('Sender inbox and badge exclude receipts; one sent card retains the full message, read status and both authorized attachments across refresh and reopening');
     await call('clientLogin', { account: 'other' });
     assert.equal((await call('mateMessages', 'received')).items.length, 0);
     assert.equal((await call('mateMessages', 'sent')).items.length, 0);

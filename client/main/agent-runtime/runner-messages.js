@@ -4,6 +4,10 @@ const { epoch } = require('../conversation/message-time');
 const source = require('../conversation/agent-source.cjs');
 // Only events explicitly emitted by a native runtime become reasoning/usage.
 // Session totals and context occupancy never become assistant message usage.
+function streamKey(item, round = 1) {
+  return [item.round || item._round || round || 1, item.seg || 1, item.kind, item.streamId || item.seq].join(':');
+}
+
 function create(state, redact = value => value) {
   const streams = new Map();
   const rawStreams = new Map();
@@ -34,8 +38,7 @@ function create(state, redact = value => value) {
     if (preparation.runtime(state, item)) return true;
     if (item.kind === 'thinking' || item.kind === 'text' ||
         (item.kind === 'say' && (item.delta || item.streamId))) {
-      const key = [item.round || item._round || state.round || 1, item.seg || 1,
-        item.kind, item.streamId || item.seq].join(':');
+      const key = streamKey(item, state.round);
       if (filterDiagnostics) {
         const previous = rawStreams.get(key) || '';
         const raw = (text || !item.done || item.delta ? (item.delta ? previous + text : text) : previous).slice(-50000);
@@ -112,4 +115,4 @@ function create(state, redact = value => value) {
   }
   return { apply, finish, argumentsOf, takePreparation: item => preparation.take(state, item.callId) };
 }
-module.exports = { create };
+module.exports = { create, streamKey };

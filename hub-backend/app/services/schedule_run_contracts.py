@@ -327,10 +327,10 @@ def _new_run(s, trigger: str, idempotency_key: str = ""):
         owner_client_id=str(getattr(s, "owner_client_id", "") or ""),
         owner_user_id=getattr(s, "owner_user_id", None),
         trigger=trigger, attempt=attempt, state="starting",
+        plan_activation_at=getattr(s, "activation_at", None) or getattr(s, "created_at", None),
         receipt={"schema": "soduwork.automation-receipt/v1", "mode": mode,
                  "conversationTitle": automation_conversation_title(s, started_at),
-                 "plugin": plugin, "inputSnapshot": clean_plugin_inputs(
-                     getattr(s, "plugin_inputs", {}) or {}),
+                 "plugin": plugin,
                  "route": {"requested": requested}, "timing": snapshot(s), **origin},
         started_at=started_at,
     )

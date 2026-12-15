@@ -13,7 +13,7 @@ function fixture(t) {
   return bridge;
 }
 
-for (const adapterId of ['claude', 'harness2']) {
+for (const adapterId of ['claude', 'harness2', 'qwenpaw']) {
   test(`${adapterId} archives open as passive history without model or execution access`, async t => {
     const bridge = fixture(t), calls = [];
     bridge.setReplicaHistory({ open: async id => {

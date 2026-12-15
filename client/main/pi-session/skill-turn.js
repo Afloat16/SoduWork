@@ -43,8 +43,10 @@ function resolver({ app, identityOf, identity, skillDirs, fetchPolicy, ensure, o
     const available = new Set((policy.skills || []).map(row => row.name));
     const missing = wanted.filter(name => !available.has(name) || revoked.has(name));
     if (missing.length) throw Error('技能已撤回或当前账号不可用：' + missing.join('、'));
+    const selectedSkills = policy.skills.filter(row => wanted.includes(row.name));
+    const localDirs = selectedSkills.some(row => !row.downloadable) ? await skillDirs() : [];
     const synced = await (ensure || require('../conversation/skill-cache').ensure)({ app, identity: current,
-      policy: { ...policy, enabled: [] }, localDirs: await skillDirs(), names: wanted });
+      policy: { ...policy, skills: selectedSkills, enabled: [] }, localDirs, names: wanted, selectedOnly: true });
     if (!synced?.ok) throw Error(synced?.warning || '技能包同步失败');
     await currentIdentity();
     const items = wanted.map(name => (synced.contracts || []).find(row => row.name === name));

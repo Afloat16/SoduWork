@@ -56,6 +56,11 @@ for (const runtime of catalog.runtimes()) test(runtime.id + ': starts in cloud w
   const f = await fixture(t), cloud = f.controller();
   const input = { requestId: crypto.randomUUID(), agentId: runtime.id, text: 'Calculate 17 + 25', model: runtime.modelMode === 'account' ? '' : 'model1',
     attachments: [{ name: 'input.md', type: 'text/markdown', data: Buffer.from('17 + 25') }] };
+  if (runtime.id === 'freehand') {
+    await assert.rejects(cloud.start(input), /仅支持本机普通对话/);
+    assert.equal(f.starts(), 0);
+    return;
+  }
   const reply = await cloud.start(input);
   assert.equal(reply.ok, true); assert.equal(reply.handoff.entryKind, 'cloud');
   assert.equal(f.remote().files[0].text, '17 + 25');

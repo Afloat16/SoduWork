@@ -1,16 +1,16 @@
 /* Dispatch reuses the original conversation state, view generation, and persistent binding without copying controller state. */
 (function (global) {
   'use strict';
+  const idleExecution = new Set(['', 'failed', 'cancelled', 'canceled', 'stopped', 'interrupted']);
   function isPickableTask(task) {
     if (!task || !task.id || task.readOnly || task.canViewExecution === false || task.archivedAt ||
         task.requirementStage === 'reviewing' ||
         ['intake', 'clarifying'].includes(task.triageStage) || task.status !== 'todo') return false;
-    const idle = new Set(['', 'failed', 'cancelled', 'canceled', 'stopped', 'interrupted']);
     const receipt = (task.workRouting || {}).conversationTurn || {};
     const ai = task.ai || {};
-    return idle.has(String(receipt.state || '').toLowerCase()) &&
-      idle.has(String(ai.state || '').toLowerCase()) &&
-      idle.has(String(ai.executionState || '').toLowerCase());
+    return idleExecution.has(String(receipt.state || '').toLowerCase()) &&
+      idleExecution.has(String(ai.state || '').toLowerCase()) &&
+      idleExecution.has(String(ai.executionState || '').toLowerCase());
   }
 
   function dispatchScope(task) {
@@ -23,10 +23,138 @@
       routing.conversationTurn]);
   }
 
+  // Repository execution stays on its selected Runner. When it needs a new
+  // conversation, use the matching local runtime to host the queue as well.
+  function localDispatchHost(config) {
+    const context = config.executionContext, runner = context.runner || {};
+    if (config.assigneeType !== 'agent' || config.bindingId || context.strategy === 'workflow' ||
+        runner.mode === 'remote' || runner.remote || context.location?.mode === 'remote' ||
+        (runner.clientId && runner.clientId !== global.SoduWorkAPI?.clientId)) return '';
+    const portable = /^local:([a-z][a-z0-9-]{0,39})$/.exec(config.agentId);
+    if (portable) return portable[1];
+    const cli = context.agent?.cli || '', runnerId = runner.runnerId || runner.id;
+    return runner.mode === 'local' && runner.clientId && runnerId && /^[a-z][a-z0-9-]{0,39}$/.test(cli) &&
+      config.agentId === 'runner:' + runnerId + ':' + cli ? cli : '';
+  }
+
+  function mountDispatchPrompt(box, prompt) {
+    const document = box.ownerDocument;
+    const agents = (prompt.agents || []).filter(row => String(row?.id ?? '').trim());
+    const chevron = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+    box.innerHTML = '<div class="nts-dispatch-layout">' +
+      '<span class="nts-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="11" rx="2"/><path d="M9 20h6m-3-4v4"/></svg></span>' +
+      '<span class="nts-copy"><b id="nchatTaskAgentLabel">选择执行 Agent</b><i>沿用需求已保存的工程、分支和模型配置</i></span>' +
+      '<div class="nts-dispatch-actions">' +
+      '<div class="nts-agent-picker"><input type="hidden" id="nchatTaskAgent">' +
+      '<button type="button" class="nts-agent-trigger" aria-haspopup="listbox" aria-expanded="false" ' +
+      'aria-controls="nchatTaskAgents" aria-labelledby="nchatTaskAgentLabel nchatTaskAgentName">' +
+      '<span class="nts-agent-brand" aria-hidden="true"></span><span id="nchatTaskAgentName" data-user-content></span>' + chevron + '</button>' +
+      '<div class="nchat-access-pop nts-agent-list" id="nchatTaskAgents" popover="auto" role="listbox" aria-labelledby="nchatTaskAgentLabel"></div>' +
+      '</div><button type="button" class="nts-dispatch-start" data-task-start-dispatch>开始执行</button></div>' +
+      '<button type="button" class="nts-close" data-task-start-cancel aria-label="取消"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>';
+    const picker = box.querySelector('.nts-agent-picker');
+    const pop = picker.querySelector('#nchatTaskAgents');
+    const trigger = picker.querySelector('.nts-agent-trigger');
+    const value = picker.querySelector('#nchatTaskAgent');
+    const name = picker.querySelector('#nchatTaskAgentName');
+    const triggerBrand = picker.querySelector('.nts-agent-brand');
+    const start = box.querySelector('[data-task-start-dispatch]');
+    const labels = agents.map(row => String(row.name || row.label || row.id));
+    const brand = row => global.AgentBrand?.element?.(row.cliName || row.cli || row.id, { document });
+    const rows = agents.map((row, index) => {
+      const choice = document.createElement('button');
+      choice.type = 'button'; choice.tabIndex = -1;
+      choice.className = 'wc-pop-row nts-agent-option';
+      choice.setAttribute('role', 'option');
+      const icon = brand(row);
+      if (icon) { icon.setAttribute('aria-hidden', 'true'); choice.append(icon); }
+      const text = document.createElement('span');
+      text.textContent = text.title = labels[index]; text.setAttribute('data-user-content', '');
+      const check = document.createElement('b');
+      check.className = 'wc-check'; check.textContent = '✓'; check.setAttribute('aria-hidden', 'true');
+      choice.append(text, check);
+      choice.addEventListener('click', () => { select(index); close(); trigger.focus({ preventScroll: true }); });
+      return choice;
+    });
+    pop.append(...rows);
+    let selected = -1, resize;
+    function select(index) {
+      selected = index;
+      const row = agents[index];
+      value.value = row ? String(row.id) : '';
+      name.textContent = name.title = row ? labels[index] : (global.SoduWorkI18n?.translateText?.('没有可用 Agent') || '没有可用 Agent');
+      const icon = row && brand(row);
+      triggerBrand.replaceChildren(...(icon ? [icon] : []));
+      trigger.disabled = start.disabled = !row;
+      rows.forEach((choice, at) => {
+        choice.setAttribute('aria-selected', String(at === index));
+        choice.classList.toggle('on', at === index);
+      });
+    }
+    function position() { global.WorkComposer?.placeRuntime(trigger, pop); }
+    function close() {
+      resize?.disconnect();
+      if (pop.matches(':popover-open')) pop.hidePopover();
+    }
+    function open(index) {
+      if (selected < 0) return;
+      if (!pop.matches(':popover-open')) pop.showPopover();
+      trigger.setAttribute('aria-expanded', 'true');
+      position();
+      rows[index].focus({ preventScroll: true });
+      rows[index].scrollIntoView({ block: 'nearest' });
+    }
+    pop.addEventListener('beforetoggle', event => {
+      if (event.newState === 'open') {
+        resize = new global.ResizeObserver(position);
+        resize.observe(trigger);
+      } else {
+        resize?.disconnect();
+        trigger.setAttribute('aria-expanded', 'false');
+      }
+    });
+    trigger.addEventListener('click', () => pop.matches(':popover-open') ? close() : open(selected));
+    trigger.addEventListener('keydown', event => {
+      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+      event.preventDefault(); open(event.key === 'ArrowUp' ? rows.length - 1 : selected);
+    });
+    pop.addEventListener('keydown', event => {
+      const index = rows.indexOf(document.activeElement);
+      if (event.key === 'Escape') {
+        event.preventDefault(); event.stopPropagation(); close(); trigger.focus({ preventScroll: true }); return;
+      }
+      if (event.key === 'Tab') {
+        event.preventDefault(); close();
+        const nextControl = event.shiftKey ? trigger : start;
+        nextControl.focus({ preventScroll: true });
+        return;
+      }
+      if (index >= 0 && (event.key === 'Enter' || event.key === ' ')) {
+        event.preventDefault(); rows[index].click(); return;
+      }
+      let next;
+      switch (event.key) {
+        case 'ArrowDown': next = (index + 1) % rows.length; break;
+        case 'ArrowUp': next = (index + rows.length - 1) % rows.length; break;
+        case 'Home': next = 0; break;
+        case 'End': next = rows.length - 1; break;
+        default: return;
+      }
+      event.preventDefault(); rows[next].focus();
+    });
+    picker.addEventListener('focusout', event => {
+      if (event.relatedTarget && !picker.contains(event.relatedTarget)) close();
+    });
+    picker.addEventListener('click', event => event.stopPropagation());
+    select(agents.length ? 0 : -1);
+    return { picker, close };
+  }
+
   function create(ctx, {
     _viewGuard, _sessionContext, _collabEntryStatus, _persistTaskBinding,
     _bindCollaborationTask, _setCollabEntryStatus, _openTaskPicker, _openTask,
   }) {
+    let dispatchUi = null;
     function _taskExecutionConfig(task, requested) {
       const item = task || {}, opts = requested || {}, routing = item.workRouting || {};
       // Represent only the executor's explicit selection; the main process and Hub still validate permissions, directories, and pending state.
@@ -60,6 +188,13 @@
       const box = document.getElementById('nchatTaskSuggest');
       const prompt = ctx._taskStartPrompt;
       if (!box) return;
+      const dispatch = prompt?.kind === 'dispatch' &&
+        !ctx._sessionOptions.acceptanceSession && !ctx._sessionOptions.acceptanceExecutionSession;
+      if (dispatchUi && (!dispatch || dispatchUi.prompt !== prompt || !box.contains(dispatchUi.picker))) {
+        dispatchUi.close();
+        dispatchUi = null;
+      }
+      box.classList.toggle('is-agent-dispatch', dispatch);
       if (ctx._sessionOptions.acceptanceSession || ctx._sessionOptions.acceptanceExecutionSession) {
         // Acceptance sessions populate task context in the editor. Users select plugins through
         // the existing editor entry point; avoid a duplicate card implying mandatory configuration.
@@ -71,13 +206,8 @@
         if (!ctx._pendingProposal) { box.classList.remove('show'); box.innerHTML = ''; }
         return;
       }
-      if (prompt.kind === 'dispatch') {
-        box.innerHTML = '<span class=nts-copy><b>选择执行 Agent</b><i>沿用需求已保存的工程、分支和模型配置</i></span>' +
-          '<select id=nchatTaskAgent class=nts-agent-select>' +
-          (prompt.agents || []).map((row) => '<option value=' + ctx.esc(row.id) + '>' +
-            ctx.esc(row.name || row.label || row.id) + '</option>').join('') +
-          '</select><button class=nts-create data-task-start-dispatch>开始执行</button>' +
-          '<button class=nts-close data-task-start-cancel aria-label=取消>×</button>';
+      if (dispatch) {
+        if (!dispatchUi) dispatchUi = { prompt, ...mountDispatchPrompt(box, prompt) };
       } else if (prompt.kind === 'confirm') {
         box.innerHTML = '<span class="nts-mark"><svg viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></svg></span>' +
           '<span class="nts-copy"><b>开始执行这个需求？</b><i>' + ctx.esc(prompt.title || '当前需求') +
@@ -106,7 +236,7 @@
         // The collaboration index has taskId and display fields only. Unlike
         // Hub tasks it has neither routing nor execution context; never start
         // from that partial snapshot while its background refresh is pending.
-        const indexOnly = String(item.taskId || '') === id &&
+        const indexOnly = (String(item.taskId || '') === id || ctx._collabTasks.get(id)?.passive === true) &&
           !Object.hasOwn(item, 'workRouting') && !Object.hasOwn(item, 'executionContext');
         if ((indexOnly || item.readOnly || item.canViewExecution === false || item.archivedAt ||
             ['intake', 'clarifying'].includes(item.triageStage)) && typeof api.getTask === 'function') {
@@ -121,7 +251,8 @@
             throw new Error('这条需求暂时不能开始，请先在需求池确认准备阶段和执行权限');
         } else if (indexOnly) throw new Error('需求详情暂时无法读取，请重新打开后重试');
         if (item.readOnly || item.canViewExecution === false || item.archivedAt ||
-            ['intake', 'clarifying'].includes(item.triageStage)) {
+            ['intake', 'clarifying'].includes(item.triageStage) ||
+            (opts.fromComposer && !opts.retry && !isPickableTask(item))) {
           if (typeof global.petSay === 'function') global.petSay('这条需求暂时不能开始，请先在需求池确认准备阶段和执行权限');
           return false;
         }
@@ -167,7 +298,8 @@
           if (!controlled && ctx._ref && wanted && wanted.replace(/^local:/, '') !== String(ctx._sessionOptions.adapterId || 'pi'))
             throw new Error('需求选择的 Agent 与当前对话不同，请确认执行配置，已有对话不会被更换底座');
         }
-        const ready = await ctx._ensure();
+        const ready = ctx._snap?.execution?.canContinueOnDevice
+          ? await ctx._ensure(ctx._sessionId, ctx._ref) : await ctx._ensure();
         if (!current()) return false;
         current = _viewGuard();
         if (!ready) throw new Error('当前会话还没有准备好');
@@ -194,6 +326,7 @@
         });
         if (!current()) return Boolean(accepted);
         if (!accepted) _setCollabEntryStatus(entry, 'failed', 'failed');
+        else if (entry.queueState === 'queued') _setCollabEntryStatus(entry, 'queued');
         ctx._render(); ctx.refreshHistory(); return Boolean(accepted);
       } catch (error) {
         if (!current()) return false;
@@ -258,6 +391,8 @@
       }
       const sessionOptions = !controlled ? { adapterId: kind || info.adapterId || 'pi',
         modelName: config.model, reasoningEffort: config.reasoningEffort } : {};
+      const host = controlled && opts.source === 'task-dispatch' && task.workRouting?.selectedStrategy !== 'workflow'
+        ? localDispatchHost(config) : '';
       if (!ctx._ref && !opts.reuseConversation) ctx._sessionOptions = { ...ctx._sessionOptions, ...sessionOptions };
       const validatingCurrent = !opts.chatId || opts.chatId === ctx._sessionId;
       if (!taskNavigation && validatingCurrent && ctx._ref && kind && kind !== info.adapterId) return { ok: false,
@@ -266,6 +401,7 @@
         reason: '当前会话使用的模型与派活选择不同，请先在会话中确认模型，避免静默更换配置' };
       const openOptions = { source: 'task-dispatch',
         task, ...(opts.reuseConversation ? {} : {sessionOptions}), forceNew, chatId: opts.chatId || '', navigation: taskNavigation,
+        ...(host ? {newSessionOptions:{adapterId:host, modelName:config.model, modelProviderId:'', reasoningEffort:config.reasoningEffort}} : {}),
         preferredConversation: opts.preferredConversation === true,
         reuseCurrent: opts.reuseConversation ? (!opts.chatId || opts.chatId === ctx._sessionId) :
           !taskNavigation && (!task.projectId || !info.projectId || task.projectId === info.projectId) };

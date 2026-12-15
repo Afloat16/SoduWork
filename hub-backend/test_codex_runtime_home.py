@@ -7,7 +7,7 @@ import traceback
 import unittest
 from unittest.mock import patch
 
-from app.services import codex_runtime_home as home
+from app.services import codex_account_home as account, codex_runtime_home as home
 
 
 class CodexLoginTests(unittest.TestCase):
@@ -123,6 +123,13 @@ class CodexLoginTests(unittest.TestCase):
                 self.sync()
         self.assertEqual(self.login.read_bytes(), previous)
 
+    def test_explicit_import_rejects_linked_file_without_overwriting_its_target(self):
+        original = self.source / "auth.json"
+        os.link(original, self.login)
+        with self.assertRaisesRegex(RuntimeError, "登录文件位置异常"):
+            self.sync()
+        self.assertEqual(original.read_bytes(), self.data)
+
     def test_invalid_source_fails_before_replacing_valid_login(self):
         self.login.write_bytes(self.data)
         (self.source / "auth.json").write_bytes(b"not-readable-json")
@@ -184,6 +191,31 @@ class CodexLoginTests(unittest.TestCase):
         with self.cross_device(), self.assertRaises(OSError):
             home._replace_login(str(self.target / "missing.json"), str(self.login), self.data)
         self.assertFalse(self.login.exists())
+
+    def test_windows_conversation_temp_has_room_for_git_credential_manager(self):
+        scope = "a" * 64
+        ref = "22a00000-0000-4000-8000-000000000000"
+        sentinel = "system-commandline-sentinel-files"
+        with patch.object(account, "_DESKTOP_SCOPE", scope), patch.object(home, "_WINDOWS", True):
+            old_temp = Path(account.conversation_dir(self.temp.name, ref)) / ".soduwork-tmp"
+            root = Path(self.temp.name, "r" * max(1, 234 - len(str(old_temp))))
+            root.mkdir()
+            old_temp = Path(account.conversation_dir(str(root), ref)) / ".soduwork-tmp"
+            self.assertGreaterEqual(len(str(old_temp / sentinel)), 260)
+
+            env, resumed, other = {}, {}, {}
+            home.prepare(env, str(root), ref)
+            home.prepare(resumed, str(root), ref)
+            home.prepare(other, str(root), "other-conversation")
+            scratch = Path(env["TEMP"])
+            self.assertLess(len(str(scratch / sentinel)), 248)
+            self.assertTrue(scratch.is_relative_to(root / "codex-accounts" / scope))
+            self.assertTrue(scratch.is_dir())
+            self.assertEqual(env["CODEX_HOME"], account.connected_home(str(root)))
+            self.assertEqual(env["TEMP"], env["TMP"])
+            self.assertEqual(env["TEMP"], env["TMPDIR"])
+            self.assertEqual(env["TEMP"], resumed["TEMP"])
+            self.assertNotEqual(env["TEMP"], other["TEMP"])
 
 
 if __name__ == "__main__":

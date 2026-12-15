@@ -10,6 +10,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const materialReader = require('./material-reader.cjs');
+const { decodePrefix, truncateText } = require('./material-text.cjs');
+const svg = require('./svg-source.cjs');
 
 const MAX_SNIPPET = 12000;
 const MAX_TOTAL_SNIPPET = 36000;
@@ -19,7 +21,7 @@ const TEMPLATE_RE = /(模板|template|样例|示例|example|sample)/i;
 const REFERENCE_RE = /(参考|背景|资料|reference|background|readme|说明)/i;
 
 function text(value, max = MAX_SNIPPET) {
-  return String(value == null ? '' : value).replace(/\u0000/g, '').trim().slice(0, max);
+  return truncateText(String(value == null ? '' : value).replace(/\u0000/g, '').trim(), max);
 }
 function roleHints(item, content) {
   const hay = `${item.name || ''}\n${content || ''}`;
@@ -43,7 +45,9 @@ function classify(item, material) {
     attachmentId: text(item && (item.attachmentId || item.id || item.previewRef), 200),
     name: fileName(item),
     roles: explicitRoles.length ? [...new Set(explicitRoles)] : roleHints(item || {}, content),
-    status: text(material && material.status || (content ? 'read' : 'metadata'), 30),
+    status: material?.svgPrefixHash && material.text?.length > MAX_SNIPPET ? 'partial'
+      : text(material && material.status || (content ? 'read' : 'metadata'), 30),
+    ...(material?.svgPrefixHash ? { svgPrefixHash: material.svgPrefixHash } : {}),
     coverage: text(material && (material.coverage || material.range || ''), 240),
     excerpt: content,
     digest: digest(`${fileName(item)}\n${content}`),
@@ -81,13 +85,33 @@ function materialRows(files, materials) {
   });
   return rows;
 }
+// For turns containing SVG, keep short sources intact and divide remaining
+// prompt space among longer excerpts. Preserve attachment order in the prompt.
+function mixedExcerptLimit(rows) {
+  if (!rows.some(row => row.svgPrefixHash)) return MAX_SNIPPET;
+  const sizes = rows.map(row => row.excerpt.length).sort((a, b) => a - b);
+  let remaining = MAX_TOTAL_SNIPPET;
+  for (let i = 0; i < sizes.length; i++) {
+    const share = Math.floor(remaining / (sizes.length - i));
+    if (sizes[i] > share) return share;
+    remaining -= sizes[i];
+  }
+  return MAX_SNIPPET;
+}
 function promptContext({ text: userText = '', files = [], materials = [], plugins = [], fallback = false } = {}) {
   const rows = materialRows(files, materials);
   if (!rows.length) return { eligible: false, status: 'bypass', rows: [], prompt: '' };
   let budget = MAX_TOTAL_SNIPPET;
+  const limit = mixedExcerptLimit(rows);
   const safeRows = rows.map((row) => {
-    const excerpt = row.excerpt.slice(0, Math.max(0, budget));
+    const excerpt = truncateText(row.excerpt, Math.min(limit, budget));
     budget -= excerpt.length;
+    if (row.svgPrefixHash && (row.status === 'partial' || excerpt.length < row.excerpt.length)) {
+      return { ...row, excerpt, status: 'partial', coverage: '仅包含部分 SVG 源码，完整内容请按权限读取原附件' };
+    }
+    if (limit < MAX_SNIPPET && excerpt.length < row.excerpt.length) {
+      return { ...row, excerpt, status: 'partial', coverage: '本轮仅包含前 ' + excerpt.length + ' 个字符' };
+    }
     return { ...row, excerpt };
   });
   const pluginNames = (Array.isArray(plugins) ? plugins : []).map((item) => text(item && (item.name || item.pluginId), 120)).filter(Boolean);
@@ -104,7 +128,8 @@ function promptContext({ text: userText = '', files = [], materials = [], plugin
     `材料 ${index + 1}：${row.name}`,
     `候选角色：${row.roles.join('、')}`,
     `读取状态：${row.status}${row.coverage ? `；覆盖：${row.coverage}` : ''}`,
-    row.excerpt ? `可核对片段：${row.excerpt}` : '可核对片段：未读取，不得声称已理解正文。',
+    row.excerpt ? '可核对片段：' + (row.svgPrefixHash ? svg.sourceBlock(row.excerpt, row.svgPrefixHash) : row.excerpt)
+      : '可核对片段：未读取，不得声称已理解正文。',
     `材料摘要：${row.digest}`,
   ].join('\n')).join('\n\n');
   return {
@@ -125,19 +150,24 @@ function readSnippet(source) {
       if (!count) break;
       length += count;
     }
-    return buffer.toString('utf8', 0, length).slice(0, MAX_SNIPPET);
+    return buffer.subarray(0, length);
   } finally { fs.closeSync(fd); }
 }
 function readSimpleMaterials(files) {
   const materials = [];
   for (const item of (Array.isArray(files) ? files : [])) {
-    const source = String(item && item.path || '').trim();
+    const source = String(item && (item.stagedPath || item.path) || '').trim();
     const ext = path.extname(fileName(item)).toLowerCase();
     let row = { attachmentId: item && (item.attachmentId || item.id || item.name), name: fileName(item), status: 'metadata' };
-    if (source && ['.txt', '.md', '.markdown', '.csv', '.json', '.log'].includes(ext)) {
+    const isSvg = svg.isSvgAttachment(item);
+    if (item?.trusted === false) row.status = 'excluded';
+    else if (source && (isSvg || ['.txt', '.md', '.markdown', '.csv', '.json', '.log'].includes(ext))) {
       try {
-        const value = readSnippet(source);
-        row = { ...row, status: 'read', text: value.slice(0, MAX_SNIPPET), coverage: `前 ${Math.min(value.length, MAX_SNIPPET)} 个字符` };
+        const bytes = readSnippet(source);
+        const partial = bytes.length === MAX_SNIPPET * 4;
+        const value = isSvg ? svg.decode(bytes, partial) : truncateText(decodePrefix(bytes, partial), MAX_SNIPPET);
+        row = isSvg ? { ...row, status: 'read', text: value, svgPrefixHash: svg.prefixHash(bytes) }
+          : { ...row, status: 'read', text: value, coverage: `前 ${value.length} 个字符` };
       } catch (_) { row = { ...row, status: 'unreadable' }; }
     } else if (source && !fs.existsSync(source)) row = { ...row, status: 'unreadable' };
     materials.push(row);
@@ -152,10 +182,13 @@ function prepareSync(input = {}) {
 async function prepare(input = {}) {
   const files = Array.isArray(input.files) ? input.files : [];
   if (!files.length) return { eligible: false, status: 'bypass', prompt: '', rows: [], materials: [] };
-  const stagedFiles = files.map((file) => ({ ...file, trusted: true, stagedPath: file.stagedPath || file.path }));
+  const stagedFiles = files.map((file) => ({ ...file, trusted: file.trusted !== false, stagedPath: file.stagedPath || file.path }));
   const read = await materialReader.readMaterials({ attachments: stagedFiles }, {
     signal: input.signal, timeoutMs: input.timeoutMs, readers: input.readers,
     includeImageBytes: false,
+    // A large document must not consume all 240k reader characters before
+    // a later SVG. Up to 20 attachments can each contribute 12k characters.
+    maxTextPerFile: stagedFiles.some(svg.isSvgAttachment) ? MAX_SNIPPET : undefined,
   });
   const result = promptContext({ ...input, materials: read.materials });
   return { ...result, materials: read.materials, totalText: read.totalText };

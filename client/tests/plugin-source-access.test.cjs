@@ -22,13 +22,22 @@ function fixture(fetchImpl, identityOf = async () => identity) {
   return { root, app, handlers, close: () => fs.rmSync(root, { recursive: true, force: true }) };
 }
 
-test('native personal plugins preserve offline install and execution without identity requests', async () => {
+test('native personal turns read their installed catalog once and run offline', async t => {
   const f = fixture(() => { throw Error('must stay offline'); }, () => { throw Error('must stay offline'); });
   try {
     const localBody = { ...body }; delete localBody.sourcePluginId;
     const made = await f.handlers.get('personal-plugin-create')(null, localBody);
-    const out = await grant.resolve({ app: f.app, pluginIds: [made.plugin.pluginId],
-      identityOf: () => { throw Error('must stay offline'); } });
+    const original = fs.readFileSync;
+    let catalogReads = 0;
+    t.mock.method(fs, 'readFileSync', function (file, ...args) {
+      if (file === path.join(f.root, 'personal-plugins.json')) catalogReads++;
+      return original.call(this, file, ...args);
+    });
+    const options = { app: f.app, identityOf: () => { throw Error('must stay offline'); } };
+    await grant.resolve({ ...options, pluginIds: [] });
+    assert.equal(catalogReads, 0);
+    const out = await grant.resolve({ ...options, pluginIds: [made.plugin.pluginId] });
+    assert.equal(catalogReads, 1);
     assert.equal(out.items.length, 1);
     assert.equal(out.grant, null);
   } finally { f.close(); }

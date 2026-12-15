@@ -208,7 +208,7 @@ async def _dispatch_flow(session: AsyncSession, g: dict, client, repo) -> dict:
         await session.rollback()
         return {**g, "dispatched": False, "error": str(error)}
     if len(rows) < 2:
-        return {**g, "dispatched": False, "error": "源任务状态刚变了（不足两条待办），这轮先不派"}
+        return {**g, "dispatched": False, "error": "不足两条待办，这轮先不派"}
     # Include every source task's title and description, matching batch_dispatch.
     # Use plain-text emphasis because the detail panel does not render Markdown.
     parts = ["本批合并自测试平台推来的 %d 条 bug，请「一条一条修、每条单独提交」：" % len(rows)]

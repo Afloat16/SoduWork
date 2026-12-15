@@ -44,6 +44,7 @@
   let lifecycleEpoch = 0, batchBusy = false;
   let loadedFilterKey = '', contentMarkup = '';
   let libraryRefreshTimer = null, listRequest = null, statusRequest = null;
+  let downloadController = null, downloadUnsubscribe = null;
   function filterKey() { return JSON.stringify([state.scope, storedBackend(state.folder), state.query, state.folderId]); }
   function hasCurrentSnapshot() { return loadedFilterKey === filterKey(); }
   function invalidateSnapshot(clear = false) {
@@ -75,6 +76,34 @@
   const isStorageError = error => ['LIBRARY_STORAGE_NOT_CONFIGURED', 'LIBRARY_STORAGE_UNAVAILABLE'].includes(String(error && error.code || ''));
   const tx = (source, params) => global.SoduWorkI18n?.t('library.copy', source, params) || String(source).replace(/\{(\w+)\}/g, (all, key) => params?.[key] ?? all);
   const notify = message => { if (typeof global.petSay === 'function') global.petSay(tx(message)); };
+  const downloads = () => global.SoduWorkLibraryDownloads;
+  async function downloadItem(id, filename, member) {
+    const controller = downloads();
+    if (controller && typeof controller.start === 'function') return controller.start(id, filename, member);
+    return global.SoduWorkAPI.downloadLibraryItem(id, filename, member);
+  }
+  function paintDownloadFeedback(row) {
+    if (!root) return;
+    const controller = downloads();
+    if (row?.member) return; // The preview owns progress for individual archive members.
+    if (row && global.CSS?.escape) {
+      const target = root.querySelector('[data-library-download-status="' + global.CSS.escape(String(row.id)) + '"]');
+      if (target) controller?.paint?.(target, row.id);
+      return;
+    }
+    root.querySelectorAll('[data-library-download-status]').forEach(element => {
+      if (controller && typeof controller.paint === 'function') controller.paint(element, element.dataset.libraryDownloadStatus);
+      else { element.hidden = true; element.replaceChildren(); }
+    });
+  }
+  function bindDownloadFeedback() {
+    const controller = downloads() || null;
+    if (controller === downloadController) return;
+    downloadUnsubscribe?.(); downloadUnsubscribe = null; downloadController = controller;
+    if (controller && typeof controller.subscribe === 'function') {
+      downloadUnsubscribe = controller.subscribe(paintDownloadFeedback);
+    }
+  }
   const newShareRequestId = () => {
     try { if (global.crypto && typeof global.crypto.randomUUID === 'function') return global.crypto.randomUUID(); } catch (_) {}
     const hex = '0123456789abcdef'; let value = '';
@@ -167,6 +196,7 @@
     uploadInput.addEventListener('change', uploadFiles);
     document.addEventListener('pointerdown', event => { if (root.classList.contains('show') && !event.target.closest('#libraryPanel .library-menu-wrap')) closeMenus(); });
     root.addEventListener('keydown', event => { if (event.key === 'Escape') closeMenus(); });
+    bindDownloadFeedback();
     return root;
   }
   function closeMenus(except) {
@@ -251,7 +281,7 @@
     }
     if (d.libraryDownload !== undefined) {
       const epoch = lifecycleEpoch;
-      closeMenus(); try { await global.SoduWorkAPI.downloadLibraryItem(d.libraryDownload, d.filename); } catch (error) { if (epoch === lifecycleEpoch) await dialogs.showError(error, '下载失败'); } return;
+      closeMenus(); try { await downloadItem(d.libraryDownload, d.filename); } catch (error) { if (epoch === lifecycleEpoch) await dialogs.showError(error, '下载失败'); } return;
     }
     if (d.libraryFilePreview !== undefined) {
       closeMenus(); const item = state.items.find(row => row.id === d.libraryFilePreview);
@@ -882,7 +912,7 @@
     const iconKind = image ? 'image' : ['document', 'note'].includes(String(item.kind || '').toLowerCase()) ? 'document' : item.kind;
     const preview = (image && !trashed ? '<img class="library-card-image" data-library-image="' + esc(item.id) + '" alt="" hidden>' : '') + '<span class="library-file-glyph" data-library-image-fallback>' + global.SoduWorkLibraryFileIcons.markup(item) + '</span>';
     return '<article class="library-card library-file-card kind-' + esc(iconKind || 'document') + '"><label class="library-row-select"><input type="checkbox" data-library-select="' + esc(item.id) + '" data-user-attributes="aria-label" aria-label="' + esc(tx('选择资料：{name}', { name })) + '"' + (state.selected.has(item.id) ? ' checked' : '') + '></label><button class="library-card-main"' + action + '>' +
-      '<span class="library-card-name"><span class="library-card-preview kind-' + esc(iconKind) + '">' + preview + '</span><span class="library-card-copy"><b data-user-content>' + esc(name) + '</b><small data-user-content>' + esc(formatSize(item.size) + deliveryLabel) + (item.favorite ? ' · ' + tx('已收藏') : '') + '</small></span></span>' +
+      '<span class="library-card-name"><span class="library-card-preview kind-' + esc(iconKind) + '">' + preview + '</span><span class="library-card-copy"><b data-user-content>' + esc(name) + '</b><small data-user-content>' + esc(formatSize(item.size) + deliveryLabel) + (item.favorite ? ' · ' + tx('已收藏') : '') + '</small><span class="library-download-status" data-library-download-status="' + esc(item.id) + '" role="status" aria-live="polite" hidden></span></span></span>' +
       '<span class="library-card-date">' + esc(formatDate(trashed ? item.deletedAt : item.updatedAt)) + '</span><span class="library-card-size">' + esc(formatSize(item.size)) + '</span><span class="library-card-grid-date">' + tx('已修改') + ' · ' + esc(formatGridDate(trashed ? item.deletedAt : item.updatedAt)) + '</span></button>' + '<div class="library-source-cell">' + sourceChip + '</div>' + itemActions(item) + '</article>';
   }
   function folderRow(folder) {
@@ -1008,6 +1038,7 @@
     content.hidden = unavailable || !rows.length;
     const markup = unavailable ? '' : rows.join('');
     if (markup !== contentMarkup) { content.innerHTML = markup; contentMarkup = markup; }
+    bindDownloadFeedback(); paintDownloadFeedback();
     root.querySelector('[data-library-list-head]').hidden = state.view !== 'list' || unavailable || !rows.length;
     const batchToolbar = root.querySelector('[data-library-batch-toolbar]');
     if (batchToolbar) {
@@ -1192,7 +1223,7 @@
     return previewPane.open(item);
   }
   function closeLibraryPanel() {
-    requestId++; storageStatusRequest++; lifecycleEpoch++; uploadTarget = null; clearTimeout(searchTimer);
+    requestId++; storageStatusRequest++; lifecycleEpoch++; clearTimeout(searchTimer);
     clearTimeout(libraryRefreshTimer); libraryRefreshTimer = null; listRequest = null; statusRequest = null;
     shareBusy = false;
     batchBusy = false;

@@ -6,6 +6,7 @@ binding, version, project and audience checks run against real ORM rows.
 import os
 import unittest
 from contextlib import ExitStack
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -58,6 +59,21 @@ class PluginTaskScopeTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(plugins.plugin_route_readiness, 'context_for_task', AsyncMock(return_value={})), \
              patch.object(plugins.plugin_route_readiness, 'catalog_check', AsyncMock(return_value={'ok': True})):
             return await plugins.available_bindings(self.session, self.task, **kwargs)
+
+    async def test_plugin_history_filters_before_the_shared_limit_and_within_task_scope(self):
+        from app.services.workflow_runs import list_runs
+        start = datetime.now(timezone.utc)
+        for index in range(102):
+            plugin = 'parent' if index < 2 else 'own'
+            self.session.add(am.WorkflowRun(
+                id=f'run-{index}', task_id=f'task-{index}', plugin_id=plugin, plugin_version_id=plugin+'-v',
+                created_at=start + timedelta(seconds=index)))
+        await self.session.commit()
+        self.assertEqual({row['pluginId'] for row in await list_runs(self.session)}, {'own'})
+        history = await list_runs(self.session, plugin_id='parent')
+        self.assertEqual([row['id'] for row in history], ['run-1', 'run-0'])
+        scoped = await list_runs(self.session, plugin_id='parent', task_ids={'task-0', 'task-2'})
+        self.assertEqual([row['id'] for row in scoped], ['run-0'])
 
     async def test_task_and_automation_inherit_only_parent_and_own_bindings(self):
         for entry in ['task', 'automation']:

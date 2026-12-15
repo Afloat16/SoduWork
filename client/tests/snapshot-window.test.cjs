@@ -27,11 +27,24 @@ test('limitSnapshot keeps the tail and remaps tool positions', () => {
     totalTools: 120,
     loadedMessages: 20,
     loadedTools: 20,
-    messageStart: 100,
+    messageStart: 100, messageEnd: 120,
     messageLimit: 20, messageIndices: Array.from({ length: 20 }, (_, index) => 100 + index),
   });
 });
 
+test('Runner pages use the existing turn ranges to resolve the preceding user', () => {
+  const source = { messages: [{ role: 'user', submissionId: 'early', sentAt: 100, plugins: [{ pluginId: 'local:app-developer' }] }, { role: 'assistant' },
+    { role: 'user' }, { role: 'assistant' }, { role: 'user', submissionId: 'latest' }, { role: 'assistant' }],
+    turnMetrics: [{fromMessage:0, toMessage:1}, {fromMessage:2, toMessage:3}, {fromMessage:4, toMessage:5}] };
+  const owner = end => limitSnapshot(source, { messageLimit: 1, messageEnd: end }).history.leadingUserSubmissionId;
+  assert.equal(owner(2), 'early');
+  assert.equal(owner(4), undefined);
+  assert.equal(owner(6), 'latest');
+  const first = limitSnapshot(source, { messageLimit: 1, messageEnd: 2 }).history;
+  assert.equal(first.leadingInstallOnly, true);
+  assert.equal(first.leadingUserSentAt, 100);
+  assert.equal(limitSnapshot(source, { messageLimit: 1, messageEnd: 4 }).history.leadingInstallOnly, undefined);
+});
 test('limitSnapshot preserves running tools even when they are older than the message window', () => {
   const result = limitSnapshot({
     messages: Array.from({ length: 100 }, () => ({ role: 'assistant', blocks: [] })),
@@ -70,6 +83,19 @@ function windowState() {
 }
 
 for (const [name, project] of Object.entries(projectors)) {
+  test(name + ' serves an absolute historical page without live tools or newer messages', () => {
+    const state = windowState();
+    state.tools = [{ id: 'older', after: 5, state: 'running' }, { id: 'page', after: 12, state: 'done' },
+      { id: 'newer', after: 95, state: 'running' }];
+    const result = project(state, { messageLimit: 10, messageEnd: 20 });
+    assert.deepEqual(result.history.messageIndices, [10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
+    assert.equal(result.history.messageEnd, 20);
+    assert.deepEqual(result.tools.map(tool => [tool.id, tool.after]), [['page', 2]]);
+    assert.equal(result.history.totalMessages, 100);
+    assert.equal(project(state, { messageLimit: 10, messageEnd: 0 }).messages.length, 0);
+    assert.equal(project(state, { messageLimit: 10 }).history.messageEnd, 100);
+  });
+
   test(name + ' does not duplicate old running tools or overflow a saturated running budget', () => {
     const state = windowState();
     state.tools = [{ id: 'old', after: 2, state: 'running' },
@@ -119,4 +145,96 @@ test('native UI projection never visits messages outside its requested tail', ()
   assert.equal(result.messages.length, 10);
   assert.deepEqual(result.history.messageIndices, [90, 91, 92, 93, 94, 95, 96, 97, 98, 99]);
   assert.ok(reads <= 25, 'history traversal should be bounded by the requested tail: ' + reads);
+});
+
+test('bound requirement windows page tool IDs independently of message positions in Pi and Runner', () => {
+  const { window } = require('../main/conversation/requirement-history-preview.cjs');
+  const stream = require('../main/pi-session/event-stream').create();
+  stream.push({ type: 'message_end', message: { role: 'user', content: [{ type: 'text', text: 'Build' }], sentAt: 100 } });
+  const receipts = Array.from({ length: 4300 }, (_, i) => ({ id: 'task-tool-' + i, name: 'read', toolKind: 'read',
+    after: 0, state: 'done', result: 'result ' + i, args: { path: 'file-' + i } }));
+  stream.state.tools.push(...receipts);
+  const source = { messages: stream.state.messages, tools: receipts, taskIds: ['req'] };
+  for (const read of [
+    options => limitSnapshot(source, options),
+    options => stream.uiSnapshot({ ...options, requirementTools: true }),
+    options => {
+      const page = window({ digest: 'body', coverage: { complete: true }, snapshot: source }, 80, options.messageEnd, options.toolBefore);
+      return { tools: page.items.flatMap(item => item.historyTools), history: { messageIndices: [0], toolPageBefore: page.toolPageBefore } };
+    },
+  ]) {
+    const first = read({ messageLimit: 80, toolLimit: 160 });
+    assert.equal(first.tools.length, 4000);
+    const previous = read({ messageEnd: 1, messageLimit: 80, toolLimit: 160, toolBefore: first.history.toolPageBefore });
+    assert.deepEqual(previous.history.messageIndices, first.history.messageIndices);
+    assert.ok(!previous.history.toolPageBefore);
+    assert.deepEqual([...previous.tools, ...first.tools].map(tool => tool.id), receipts.map(tool => tool.id));
+  }
+  assert.equal(limitSnapshot({ ...source, taskIds: [] }).tools.length, 160);
+});
+
+test('large results remain on demand and later text tokens reuse encoded terminal tool summaries', t => {
+  const receipts = Array.from({ length: 400 }, (_, i) => ({ id: 'encode-' + i, name: 'write', after: 0,
+    endedAt: 200 + i, state: 'done', result: i === 0 ? 'data'.repeat(20000) : 'ok', args: { path: 'f' + i } }));
+  const source = { messages: [{ role: 'assistant', text: 'token' }], tools: receipts, taskId: 'req' };
+  let serializations = 0;
+  const stringify = JSON.stringify;
+  t.mock.method(JSON, 'stringify', (item, ...args) => {
+    if (item?.id?.startsWith('encode-')) serializations++;
+    return stringify(item, ...args);
+  });
+  const first = limitSnapshot(source);
+  assert.equal(first.tools.length, 400);
+  assert.equal(first.tools[0].detailsDeferred, true);
+  assert.equal(first.tools[0].result, undefined);
+  assert.equal(serializations, 400);
+  source.messages[0].text += ' token';
+  limitSnapshot({ ...source, tools: receipts.map(tool => ({ ...tool })) });
+  assert.equal(serializations, 400);
+  receipts[1].args.path = 'updated';
+  receipts[2].result = 'changed';
+  const update = limitSnapshot(source);
+  assert.equal(update.tools[1].args.path, 'updated');
+  assert.equal(update.tools[2].result, 'changed');
+  assert.equal(serializations, 402);
+});
+
+test('tool payload byte budget advances the cursor before the count ceiling', () => {
+  const pages = require('../main/pi-session/requirement-tool-page.cjs');
+  const tools = Array.from({ length: 1500 }, (_, i) => ({ id: 'budget-' + i, name: 'read', after: 0, state: 'done',
+    result: 'r'.repeat(2500), args: { path: 'file' + i } }));
+  const all = [];
+  let before, n = 0;
+  do {
+    const page = pages.page(tools, 0, 1, before);
+    assert.ok(Buffer.byteLength(JSON.stringify(page.tools)) <= pages.MAX_BYTES);
+    all.unshift(...page.tools.map(tool => tool.id)); n++; before = page.before;
+  } while (before);
+  assert.ok(n > 1);
+  assert.deepEqual(all, tools.map(tool => tool.id));
+});
+
+test('a requirement tool cursor crosses the native segment boundary while preserving public message positions', async () => {
+  const rows = (segment, n) => Array.from({ length: n }, (_, i) => ({
+    id: segment + i, after: 0, name: 'read', state: 'done', args: { path: segment + i },
+  }));
+  const prefix = { messages: [{ role: 'user', text: 'prefix' }], tools: rows('p', 2300) };
+  const active = { taskId: 'requirement', messages: [{ role: 'user', text: 'current' }], tools: rows('n', 4300) };
+  const raw = { adapterId: 'pi', sessionId: 'active', ref: 'active', status: () => 'idle', inFlight: () => false,
+    snapshot: () => ({ ...active, archiveWindow: {} }), uiSnapshot: options => limitSnapshot(active, options),
+    readHistoryPage: options => limitSnapshot(active, options) };
+  const handle = require('../main/agent-runtime/switchable-conversation').create({ raw, options: {},
+    restored: { id: 'initial', originAdapter: 'qwen', segments: [{ adapterId: 'qwen' }], prefix } });
+  let result = handle.uiSnapshot({ messageLimit: 80 });
+  const all = [...result.tools];
+  let pages = 1;
+  while (result.history.toolPageBefore) {
+    assert.ok(++pages < 10);
+    result = await handle.readHistoryPage({ messageLimit: 2, messageEnd: 2, toolBefore: result.history.toolPageBefore });
+    assert.deepEqual(result.history.messageIndices, [0, 1]);
+    all.unshift(...result.tools);
+  }
+  assert.deepEqual(all.map(tool => [tool.id, tool.after]), [
+    ...prefix.tools.map(tool => [tool.id, 0]), ...active.tools.map(tool => [tool.id, 1]),
+  ]);
 });

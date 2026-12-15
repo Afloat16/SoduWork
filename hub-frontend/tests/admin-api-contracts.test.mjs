@@ -64,6 +64,42 @@ const authenticatedOperations = {
   download: api => api.downloadClientRelease('synthetic-release', 'fixture.bin'),
 }
 
+test('mail reauthentication exposes the structured 403 code and preserves the active login', async t => {
+  const f = await fixture(t)
+  for (const code of ['MAIL_REAUTH_REQUIRED', 'MAIL_REAUTH_FAILED']) {
+    f.respond(403, { detail: { code, message: 'Confirmation required' } })
+    await assert.rejects(f.api.saveMailSettings({}), error =>
+      error.status === 403 && error.code === code && error.message === 'Confirmation required')
+  }
+  assert.deepEqual(f.events, [])
+  assert.ok(f.exports.getToken())
+})
+
+test('creating a GitHub actor binding posts the selected source and enrolled device', async t => {
+  const f = await fixture(t)
+  const body = { integration_id: 'github-source', external_actor: 'example-user', client_id: 'desktop-device' }
+  f.respond(200, { id: 'new-binding' })
+  assert.deepEqual(await f.api.createBinding(body), { id: 'new-binding' })
+  assert.equal(f.requests[0].method, 'POST')
+  assert.equal(f.requests[0].path, '/api/v1/admin/bindings')
+  assert.deepEqual(JSON.parse(f.requests[0].body), body)
+})
+
+test('project Issue delivery checks and saves the selected repository and opt-in policy', async t => {
+  const f = await fixture(t)
+  const checks = { sync: { state: 'ready' }, execution: { state: 'pending' }, delivery: { state: 'ready' } }
+  const body = { catalogId: 'catalog-1', repoId: 'repo-1', issueSyncEnabled: true,
+    autoRun: false, agentKind: '', bindingId: '', fallbackToOwner: false }
+  f.respond(200, { projectId: 'project/1', checks, ...body })
+  assert.deepEqual((await f.api.projectIssueDelivery('project/1')).checks, checks)
+  assert.equal((await f.api.saveProjectIssueDelivery('project/1', body)).autoRun, false)
+  assert.deepEqual(f.requests.map(({ method, path }) => [method, path]), [
+    ['GET', '/api/v1/admin/automation-projects/project%2F1/issue-delivery'],
+    ['PUT', '/api/v1/admin/automation-projects/project%2F1/issue-delivery'],
+  ])
+  assert.deepEqual(JSON.parse(f.requests[1].body), body)
+})
+
 test('client release upload sends one installer and channel without a signing manifest', async t => {
   const f = await fixture(t)
   f.respond(200, { ok: true, created: true })
@@ -125,6 +161,16 @@ test('invalid model configuration is rejected in each selected language', async 
       { status: 400, code, message })
   }
   assert.ok(f.requests.every(request => request.method === 'PUT' && request.path === '/api/v1/admin/model-defs'))
+})
+
+test('client release upload sends one installer and channel without a signing manifest', async t => {
+  const f = await fixture(t)
+  f.respond(200, { ok: true, created: true })
+  await f.api.uploadClientRelease(new Blob(['synthetic installer']), { channel: 'beta' })
+  assert.equal(f.requests[0].path, '/api/v1/admin/client-releases/upload')
+  assert.match(f.requests[0].body, /name="installer"/)
+  assert.match(f.requests[0].body, /name="channel"\r\n\r\nbeta/)
+  assert.doesNotMatch(f.requests[0].body, /name="bundle"/)
 })
 
 for (const [kind, operation] of Object.entries(authenticatedOperations)) {
@@ -248,6 +294,8 @@ test('department and role deletion errors use the selected locale and preserve u
   const previous = getLocale()
   t.after(() => setLocale(previous))
   const cases = [
+    [f.api.deleteOrg, 'org.delete.has_positions', '该部门下还有职业画像，请先转移或删除这些职业画像。', 'Move or delete the professional profiles in this department before deleting it.'],
+    [f.api.deleteOrg, 'org.delete.has_scenarios', '该部门下还有工作场景，请先转移或删除这些工作场景。', 'Move or delete the work scenarios in this department before deleting it.'],
     [f.api.deleteOrg, 'org.delete.has_children', '该部门下还有子部门，请先删除或移动子部门后再删除该部门', 'This department still has subdepartments. Move or delete them before deleting this department.'],
     [f.api.deleteRole, 'role.delete.in_use', '仍有用户在用该角色', 'This role is still assigned to users.'],
   ]

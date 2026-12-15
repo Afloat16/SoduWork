@@ -95,7 +95,7 @@ class CloudBranchTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('continue on desktop', created['options']['text'])
         self.assertEqual(created['options']['targetRunnerId'], 'desktop-2')
 
-    async def test_account_projection_can_continue_from_another_owned_device(self):
+    async def test_source_device_can_branch_existing_hub_copy(self):
         row = types.SimpleNamespace(
             id='account-conversation-1', owner_user_id='user-1',
             source_client_id='desktop-1', deleted=False, revision=7,
@@ -127,10 +127,10 @@ class CloudBranchTests(unittest.IsolatedAsyncioTestCase):
                     'instruction': '在我的电脑上继续整理',
                     'agentId': 'pi',
                     'targetRunnerId': 'desktop-1',
-                }, types.SimpleNamespace(id='mobile-1', user_ref='user-1'), Session())
+                }, types.SimpleNamespace(id='desktop-1', user_ref='user-1'), Session())
 
         self.assertEqual(result['taskId'], 'branched-task')
-        self.assertEqual(created['client'].id, 'mobile-1')
+        self.assertEqual(created['client'].id, 'desktop-1')
         self.assertEqual(created['options']['targetRunnerId'], 'desktop-1')
         self.assertEqual(created['options']['userText'], '在我的电脑上继续整理')
         self.assertEqual(created['files'], [])

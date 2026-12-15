@@ -33,3 +33,8 @@ def hub_local_allowed() -> bool:
 def local_disabled_result() -> dict:
     return {"ok": False, "code": "HUB_LOCAL_EXECUTION_DISABLED",
             "error": "当前服务仅承载后台服务，请选择在线执行机，不能在服务主机上执行任务"}
+
+
+def desktop_runner_required() -> dict:
+    return {"ok": False, "code": "DESKTOP_CONVERSATION_RUNNER_REQUIRED",
+            "error": "本地会话需要在线执行机，请连接原执行机或重新安排执行"}

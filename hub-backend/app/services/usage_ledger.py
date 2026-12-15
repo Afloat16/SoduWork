@@ -112,13 +112,16 @@ async def record_cumulative(
 
     for field in (
         "org_id", "billing_user_id", "actor_user_id", "client_id", "runner_id",
-        "source_type", "source_id", "source_title", "conversation_id", "task_id",
+        "source_type", "source_id", "conversation_id", "task_id",
         "workflow_run_id", "node_run_id", "agent_key", "provider", "model",
         "credential_scope", "billing_mode", "currency",
     ):
         value = values.get(field)
         if value not in (None, ""):
             setattr(row, field, str(value)[:240])
+    # A retried legacy chat may still carry a title derived from its first turn.
+    if row.source_type == "chat":
+        row.source_title = ""
     deltas = {}
     for field in _COUNTERS:
         previous = _number(getattr(row, field, 0))
@@ -226,7 +229,15 @@ async def from_execution(
     *, owner_client: models.Client | None = None,
     billing_user: models.User | None = None,
 ) -> models.AIUsageEvent | None:
-    usage = normalize_usage(dict(dict(row.metadata_ or {}).get("usage") or {}))
+    from .conversation_content import is_cloud_task, numeric_usage
+    raw = dict(dict(row.metadata_ or {}).get("usage") or {})
+    if is_cloud_task(task):
+        # Old Runner metadata can carry arbitrary labels. Accounting a retry
+        # must not duplicate those diagnostics into a new usage event.
+        usage = normalize_usage(numeric_usage(raw))
+        usage["raw_usage"] = {}
+    else:
+        usage = normalize_usage(raw)
     if not any(usage.get(key) for key in _COUNTERS):
         return None
     client = owner_client
@@ -335,7 +346,6 @@ async def prepare_client_event(
         "source_type": source_type,
         "reported_chat_session_id": claim,
         "source_id": (source_id or reported_key) if claim is None else "",
-        "source_title": str(payload.get("sourceTitle") or "").strip()[:200],
         "conversation_id": str(payload.get("conversationId") or source_id) if claim is None else "",
         "task_id": task_id,
         "workflow_run_id": workflow_run_id,
@@ -347,6 +357,10 @@ async def prepare_client_event(
         "billing_mode": str(payload.get("billingMode") or "unknown"),
         "occurred_at": payload.get("occurredAt"),
     }
+    if source_type == "chat":
+        # Counters and cost are already normalized above. Arbitrary diagnostic
+        # keys in an older client payload can contain conversation text.
+        values["raw_usage"] = {}
     # Old reports used only the device ID. Reuse an old counter only when its
     # stored billing identity proves it belongs to this same account.
     legacy_key = ("client:" + client.id + ":" + reported_key)[:240]

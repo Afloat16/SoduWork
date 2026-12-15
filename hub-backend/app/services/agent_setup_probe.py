@@ -205,11 +205,26 @@ def _hint_in(text: str, *, allow_codes: bool) -> str:
     return ""
 
 
-def _why_failed(out: str, code: int) -> str:
+def vendor_login_required(key: str, detail: str) -> bool:
+    """Recognize explicit login failures from the current execution probe."""
+    message = str(detail or "").removeprefix("它自己报的是：").strip()
+    return (message.startswith(f"{key} 需要厂商账号授权。") or
+            (key == "devin" and message.startswith("Please log in to use Devin.")) or
+            (key == "muse" and message.lower().rstrip(".") == "log in to muse before opening a session"))
+
+
+def _why_failed(out: str, code: int, *, enterprise: bool = False) -> str:
     """Only inspect HTTP codes inside a real error, never random event IDs."""
     answers, failure = _responses(out)
     hits = _ERR_FIELD.findall(out or "")
     said = (failure or (hits[-1] if hits else "")).strip()[:160]
+    if enterprise:
+        # Responses and vendor diagnostics can repeat an Authorization header or
+        # other provider data. Expose a category rather than echoing those bytes.
+        if any(value in (said or out).lower() for value in ("authenticat", "not logged in", "unauthorized")):
+            return "模型服务未接受当前授权，请检查所选模型及其访问凭据。"
+        return (_hint_in(said, allow_codes=True) or _hint_in(out, allow_codes=False) or
+                f"底座未能通过所选模型返回完整测试口令（退出码 {code}）。")
     if said:
         hint = _hint_in(said, allow_codes=True)
         return f"{hint}　（它自己报的是：{said}）" if hint else f"它自己报的是：{said}"

@@ -79,20 +79,20 @@ test('device models are offered as local Agent defaults and deleted selections r
 });
 
 for (const outcome of ['accepted', 'rejected']) {
-  test(`a previous account's ${outcome} installation cannot replace a new account job`, async () => {
+  test(`a previous account's ${outcome} uninstall cannot replace a new account job`, async () => {
     const f = fixture();
     let resolve, reject;
-    f.read('_agData = { machines: [{ runnerId: "machine", scope: "current-instance", agents: [{ key: "pi" }] }] }');
+    f.read('_agData = { machines: [{ runnerId: "machine", scope: "current-instance", agents: [{ key: "opencode", canUninstall: true }] }] }');
     f.context.SoduWorkAPI.agentInstall = () => new Promise((yes, no) => { resolve = yes; reject = no; });
-    const pending = f.context._agRun('machine~pi', 'repair');
+    const pending = f.context._agRun('machine~opencode', 'uninstall');
     f.setScope('account-b');
     f.events.get('soduwork-device-auth')();
-    f.read('_agJobs["machine~pi"] = { jobId: "new-account-job", state: "running" }');
+    f.read('_agJobs["machine~opencode"] = { jobId: "new-account-job", state: "running" }');
     if (outcome === 'accepted') resolve({ jobId: 'old-account-job' });
-    else reject(new Error('Old account installation details'));
+    else reject(new Error('Old account uninstall details'));
     await pending;
-    assert.equal(f.read('_agJobs["machine~pi"].jobId'), 'new-account-job');
-    assert.equal(f.read('_agJobs["machine~pi"].state'), 'running');
+    assert.equal(f.read('_agJobs["machine~opencode"].jobId'), 'new-account-job');
+    assert.equal(f.read('_agJobs["machine~opencode"].state'), 'running');
   });
 }
 

@@ -35,6 +35,7 @@ async function run() {
       detail:'模型列表可访问；尚未验证聊天生成、余额或当前 Agent 的协议兼容性'}};
     _mdLoad();void 0`);
   await click('[data-mdselect="claude"]');
+  await click('#md-connection-tab');
   await until('document.querySelector("[data-pkind]")?.value==="anthropic"');
   assert.match(await js('document.querySelector(".cfg-detail").textContent'), /Anthropic 协议.*OpenAI 兼容/);
   assert.match(await js('document.querySelector(".cfg-detail").textContent'), /最小聊天请求，可能产生用量/);

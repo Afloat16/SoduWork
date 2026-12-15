@@ -28,6 +28,15 @@ async function main() {
   const catalog = require(path.join(app, 'main/agent-runtime/runtime-catalog.js'));
   const expected = JSON.parse(fs.readFileSync(catalogPath)).agents;
   assert.deepEqual(catalog.runtimes().map(row => row.id), expected.map(row => row.id));
+  const packagedRequire = require('node:module').createRequire(path.join(app, 'main/agent-runtime/cordis-host.js'));
+  for (const name of ['@cordisjs/core', 'cosmokit']) {
+    assert.equal(packagedRequire.resolve(name), require.resolve(path.join(resources, 'node_modules', name)));
+  }
+  const { AgentRuntimeRegistry } = packagedRequire('./registry');
+  const runtimeHost = packagedRequire('./cordis-host').createCordisHost(new AgentRuntimeRegistry());
+  assert.ok(runtimeHost.register({ id: 'packaged', displayName: 'Packaged', capabilities: [],
+    detect() {}, createSession() {} })());
+  await runtimeHost.dispose();
   const inventory = JSON.parse(fs.readFileSync(path.join(root, '.soduwork-payload.json'))).files;
   assert.ok(!inventory.some(row => /(?:^|\/)opencode(?:\/|\.exe$)/i.test(row.path)));
   assert.equal(fs.existsSync(path.join(resources, 'opencode')), false);

@@ -172,10 +172,10 @@ class ManualSubmissions(unittest.IsolatedAsyncioTestCase):
         entered, release = asyncio.Event(), asyncio.Event()
         load = schedule_content.load
 
-        async def hold_claim(*args):
+        async def hold_claim(*args, **kwargs):
             entered.set()
             await asyncio.wait_for(release.wait(), 10)
-            return await load(*args)
+            return await load(*args, **kwargs)
 
         with patch.object(schedule_content, "load", hold_claim):
             competitor = asyncio.create_task(self.http.post(endpoint + "/claim", json={"instanceId": "rival"}))
@@ -199,7 +199,11 @@ class ManualSubmissions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(terminal, {"ok": True, "state": "succeeded"})
 
     async def test_rejection_keeps_failed_receipt_and_requires_distinct_fresh_submission(self):
-        await self.http.put("/schedules/daily", json={"assigneeId": "runner:offline:pi"})
+        # A previously valid Runner can go offline after the schedule is saved.
+        async with self.sessions() as session:
+            plan = await session.get(models.AiSchedule, "daily")
+            plan.assignee_id = "runner:offline:pi"
+            await session.commit()
         refusal = await self.http.post(self.path, json=self.body)
         self.assertEqual(refusal.status_code, 502, refusal.text)
         self.assertEqual(refusal.json()["detail"]["code"], "MANUAL_SUBMISSION_REJECTED")
@@ -220,12 +224,13 @@ class ManualSubmissions(unittest.IsolatedAsyncioTestCase):
         first = (await self.http.post(self.path, json=self.body)).json()
         peer = {"test-device": "mobile"}
         self.assertEqual((await self.http.get(self.path, headers=peer)).json()["submissionState"], "absent")
-        second = (await self.http.post(self.path, headers=peer, json=self.body)).json()
+        denied = await self.http.post(self.path, headers=peer, json=self.body)
+        self.assertEqual(denied.status_code, 409, denied.text)
         separate = (await self.http.post(self.path.replace("/daily/", "/separate/"), json=self.body)).json()
         self.assertNotIn("conversationInput", (await self.http.get(self.path, headers=peer)).json())
         self.assertEqual((await self.http.get(self.path, headers={"test-device":"other"})).status_code, 404)
-        ids = {result["scheduleRunId"] for result in (first, second, separate)}
+        ids = {result["scheduleRunId"] for result in (first, separate)}
         for _ in range(2):
             ids.add((await self.http.post("/schedules/daily/run", json=self.body)).json()["scheduleRunId"])
-        self.assertEqual(len(ids), 5)
-        self.assertEqual(len(await self.runs()), 5)
+        self.assertEqual(len(ids), 4)
+        self.assertEqual(len(await self.runs()), 4)

@@ -1,5 +1,5 @@
 import { serverMessage } from '../i18n.js'
-import { getLocale, translateText as tx, localeMap, useLocale } from '../i18n.js'
+import { getLocale, translateText as tx, useLocale } from '../i18n.js'
 import { catalogPlugin } from '../plugin-locales.js'
 import React, { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { api, can } from '../api.js'
@@ -40,7 +40,9 @@ export default function PluginCenter({ setupContext, onNavigate }) {
   const [data, setData] = useState(null)
   const [selected, setSelected] = useState('')
   const [detail, setDetail] = useState(null)
-  const [runs, setRuns] = useState([])
+  const [runs, setRuns] = useState(null)
+  const runsRequest = useRef(0)
+  const runsPluginId = useRef('')
   const [error, setError] = useState(null)
   const [syncIssue, setSyncIssue] = useState('')
   const [lastSyncedAt, setLastSyncedAt] = useState(0)
@@ -85,12 +87,17 @@ export default function PluginCenter({ setupContext, onNavigate }) {
   }
 
   async function refreshRuns(quiet = false) {
+    const pluginId = runsPluginId.current
+    if (!pluginId) return
+    const request = ++runsRequest.current
     try {
-      const runData = await api.pluginRuns()
-      setRuns(runData.items || [])
+      const runData = await api.pluginRuns('', pluginId)
+      if (request !== runsRequest.current) return
+      setRuns((runData.items || []).filter(item => item.pluginId === pluginId))
       setSyncIssue('')
       setLastSyncedAt(Date.now())
     } catch (e) {
+      if (request !== runsRequest.current) return
       setSyncIssue(e.message || tx("无法连接插件运行服务"))
       if (!quiet) toast(tx("运行数据刷新失败：") + (e.message || tx("请检查服务连接")))
     }
@@ -137,7 +144,6 @@ export default function PluginCenter({ setupContext, onNavigate }) {
       requestedWorkflow.current = null
       setError(null)
     } catch (e) { setError(e); setData(null); return }
-    if (detailOpen) await refreshRuns(true)
   }
   async function loadDetail(id) {
     const request = ++detailRequest.current
@@ -192,18 +198,25 @@ export default function PluginCenter({ setupContext, onNavigate }) {
     if (recommended) setSelected(recommended.id)
   }, [data, setupProject && setupProject.projectId])
   useEffect(() => {
+    setRuns(null)
+    setSyncIssue('')
+    setLastSyncedAt(0)
     if (detailOpen) loadDetail(selected)
     return () => { detailRequest.current += 1 }
   }, [selected, detailOpen])
   useEffect(() => {
-    if (!detailOpen) return undefined
+    if (!detailOpen || !selected) return undefined
+    runsPluginId.current = selected
     refreshRuns(true)
-    if (detailSection !== 'runs') return undefined
-    const timer = setInterval(() => {
+    const timer = detailSection === 'runs' && setInterval(() => {
       if (document.visibilityState === 'visible') refreshRuns(true)
     }, 10000)
-    return () => clearInterval(timer)
-  }, [detailOpen, detailSection])
+    return () => {
+      clearInterval(timer)
+      runsPluginId.current = ''
+      runsRequest.current += 1
+    }
+  }, [selected, detailOpen, detailSection])
   const evaluationVersionId = activeVersionId ||
     (detail && detail.versions && detail.versions[0] && detail.versions[0].id)
   const evaluationActive = Boolean(evaluationData && (evaluationData.items || [])
@@ -535,7 +548,7 @@ export default function PluginCenter({ setupContext, onNavigate }) {
         {chosen && !detail && !detailError && <Loading />}
         {detail && !latest && <div className="auto-empty"><Icon name="plug" /><b>{tx("还没有可查看的版本")}</b><span>{tx("请作者从客户端提交插件，或导入已有插件包。")}</span></div>}
         {detail && latest && <PluginDetailWorkspace plugin={detail} version={latest}
-          section={detailSection} runs={runs} evaluationData={evaluationData}
+          section={detailSection} runs={runs} runsError={Boolean(syncIssue)} evaluationData={evaluationData}
           audienceData={audienceData} busy={busy} evaluationBusy={evaluationBusy}
           categoryRevision={categoryRevision}
           issues={pluginIssues(governance?.queues)[selected] || []}
@@ -575,7 +588,7 @@ export default function PluginCenter({ setupContext, onNavigate }) {
       onClose={closeBulkImport} onConfirm={confirmBulkImport} />}
     {simulation && <SimulationModal plugin={simulation.plugin} version={simulation.version} initialProjectId={setupProject && setupProject.projectId} onClose={() => setSimulation(null)} />}
     {bindingOpen && detail && <BindingForm plugin={detail} binding={bindingEdit} onClose={() => { setBindingOpen(false); setBindingEdit(null) }} onSaved={async () => { setBindingOpen(false); setBindingEdit(null); setDetail(await api.pluginDetail(selected)); await refreshGovernance(true) }} />}
-    {can('plugin.run') && runOpen && detail && <PluginRunForm plugin={detail} onClose={() => setRunOpen(false)} onStarted={(run) => { setRunOpen(false); setRunDetail(run); load() }} />}
+    {can('plugin.run') && runOpen && detail && <PluginRunForm plugin={detail} onClose={() => setRunOpen(false)} onStarted={(run) => { setRunOpen(false); setRunDetail(run); refreshRuns(true); load() }} />}
     {runDetail && <RunDrawer run={runDetail} onClose={() => setRunDetail(null)} />}
     {authorOpen && <Suspense fallback={null}><PluginAuthorGuide adminOnly onClose={() => setAuthorOpen(false)} /></Suspense>}
     {publishersOpen && <PluginPublisherKeys onClose={() => setPublishersOpen(false)} />}
@@ -639,7 +652,7 @@ function BulkImportModal({ data, busy, onClose, onConfirm }) {
         <span><b>{tx("我确认企业拥有这些插件包的导入与内部使用权")}</b><small>{tx("具有明确宽松开源许可证的包无需勾选；未知授权包会被拒绝。")}</small></span>
       </label>
       <div className="plugin-bulk-files">
-        <header><b>{tx("待导入文件")}</b><span>{files.length}{tx(" 个 · 单包不超过 10 MB")}</span></header>
+        <header><b>{tx("待导入文件")}</b><span>{files.length}{tx(" 个 · 普通内容 10 MiB，含共享媒体的即用包最多 512 MiB")}</span></header>
         {files.map((file) => <span key={file.name + file.size}><b>{file.name}</b><small>{Math.max(1, Math.round(file.size / 1024))} KB</small></span>)}
       </div>
       {result && <div className="plugin-bulk-result">

@@ -337,8 +337,49 @@ test('controlled dispatch keeps the creation host and its separately selected ex
     repo:{id:'repo',path:'/synthetic/repo'},model:'executor-model'})).ok, true);
   assert.equal(f.nativeOpens.length, 1);
   assert.equal(f.ctx._sessionOptions.adapterId, 'pi');
+  assert.equal(f.nativeOpens[0].firstTaskHost.chatId, 'creation-chat');
+  assert.equal(f.nativeOpens[0].firstTaskHost.adapterId, 'qwen');
+  assert.equal(f.ctx._sessionOptions.firstTaskHost, undefined);
   assert.equal(f.sent[0].options.taskExecution.agentId, 'local:qwen');
   assert.equal(f.sent[0].options.taskExecution.model, 'executor-model');
+});
+
+for (const cli of ['codex', 'qwen', 'codex-harness']) {
+  for (const concrete of [false, true]) test(`new repository dispatch hosts ${cli} on the selected local runtime (concrete seat: ${concrete})`, async () => {
+    const task = {id:'repo-task', title:'Repository task', status:'todo'};
+    const f = nativeOpeningFixture(task, {open: opts => opts.adapterId === cli ? openedNative(opts) :
+      {ok:false, reason:'No shared model configured for the unrelated host'}});
+    f.window.SoduWorkAPI.clientId = 'current-device';
+    f.ctx._sessionOptions = {adapterId:'pi', modelName:'previous-choice', modelProviderId:'previous-provider'};
+    const agentId = concrete ? 'runner:local-seat:' + cli : 'local:' + cli;
+    const model = cli === 'codex' ? '' : 'selected-gateway-model';
+    const repo = {id:'mapped-repo', branch:'main'};
+    const result = await f.api.enqueueTask(task.id, {source:'task-dispatch',agentId,repo,model,
+      executionContext:{strategy:'direct', agent:{id:agentId,cli}, repo,
+        runner:{mode:'local',id:'local-seat',clientId:'current-device'}}});
+    assert.equal(result.ok, true);
+    assert.equal(f.nativeOpens.length, 1);
+    assert.equal(f.nativeOpens[0].adapterId, cli);
+    assert.equal(f.nativeOpens[0].modelName, model);
+    assert.equal(f.nativeOpens[0].modelProviderId, '');
+    assert.equal(f.sent.length, 1);
+    const spec = controlled.executionSpec(task, f.sent[0].options.taskExecution);
+    assert.equal(spec.mode, 'dispatch');
+    assert.equal(spec.agentId, agentId);
+    assert.equal(spec.repo.id, repo.id);
+  });
+}
+
+test('a Runner seat for another device cannot select a local account host', async () => {
+  const task = {id:'remote-task',status:'todo'};
+  const f = fixture(task);
+  f.window.SoduWorkAPI.clientId = 'current-device';
+  const id = 'runner:remote-seat:codex';
+  const result = await f.api.enqueueTask(task.id, {source:'task-dispatch',agentId:id,repo:{id:'repo'},
+    executionContext:{strategy:'direct',agent:{id,cli:'codex'},runner:{mode:'local',id:'remote-seat',clientId:'another-device'}}});
+  assert.equal(result.ok,true);
+  assert.notEqual(f.opened[0].options.adapterId,'codex');
+  assert.equal(f.sent[0].options.taskExecution.agentId,id);
 });
 
 for (const mode of ['explicit-chat','explicit-reuse']) {
@@ -414,6 +455,25 @@ test('a preferred original archive opens as an ordinary chat and binds before di
   assert.equal(f.bound.length, 1);
   assert.equal(f.bound[0][1], task.id);
   assert.equal(f.ctx._sessionId, 'original-with-messages');
+});
+
+for (const alreadyOpen of [true, false]) test('first dispatch activates an ordinary history preview, already open: ' + alreadyOpen, async () => {
+  const task = {id:'created-here', title:'First requirement', status:'todo'};
+  const chatId = 'creation-chat';
+  const preview = {status:'idle', messages:[{role:'user',text:'Build a page'}], localReplica:true,
+    execution:{readOnly:true, canContinueOnDevice:true}};
+  const f = nativeOpeningFixture(task, {open: options => options.historyIntent === 'view'
+    ? {...openedNative(options), sessionId:chatId, ref:'preview', snapshot:preview}
+    : {...openedNative(options), sessionId:chatId}});
+  const native = f.ctx._api();
+  f.ctx._api = () => ({...native, bindTask:(ref, ...args) => ref === 'preview'
+    ? {ok:false, reason:'当前客户端不支持需求会话绑定'} : native.bindTask(ref, ...args)});
+  if (alreadyOpen) Object.assign(f.ctx, {_ref:'preview', _sessionId:chatId, _snap:preview});
+  const result = await f.api.enqueueTask(task.id, {source:'task-dispatch', chatId, preferredConversation:true});
+  assert.equal(result.ok, true, result.reason);
+  assert.deepEqual(f.nativeOpens.map(options => options.historyIntent), alreadyOpen ? ['continue'] : ['view', 'continue']);
+  assert.ok(f.bound.length > 0 && f.bound.every(([ref, id]) => ref === 'fresh-native-ref' && id === task.id));
+  assert.equal(f.sent.length, 1);
 });
 
 for (const mode of ['manual', 'auto']) for (const missing of [true, false]) {

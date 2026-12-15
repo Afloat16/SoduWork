@@ -69,6 +69,8 @@ try {
     await page.call('Input.setInterceptDrags', { enabled: true });
     try {
       await page.run(() => { window.dragEvents=[]; for(const type of ['pointerdown','dragstart','dragend','blur']) window.addEventListener(type,e=>dragEvents.push({type,target:e.target?.className,dragging:!!document.querySelector('.is-chat-dragging')}),true); });
+      // Finish a preceding move's queued reveal before capturing mouse coordinates.
+      await page.run(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       const point = await page.run(id => {
         row(id).scrollIntoView({ block: 'center' }); const r = row(id).querySelector('.ws-chat-title').getBoundingClientRect();
         return { x: r.x + 24, y: r.y + r.height / 2 };
@@ -97,6 +99,20 @@ try {
   }
   report.stage = 'drag';
   const project = await page.run(() => projectId());
+  report.stage = 'recent-top';
+  await drag('chat-3', 'recent');
+  assert.equal(await page.run(() => document.querySelector('#wsChats .ws-chat').dataset.sidebarChatId), 'chat-3',
+    'Native mouse release on the Recent heading must put the conversation first');
+  await drag('chat-4', 'recent', '.ws-chat-row:first-child');
+  assert.deepEqual(await page.run(() => [...document.querySelectorAll('#wsChats .ws-chat')].slice(0, 2).map(el => el.dataset.sidebarChatId)),
+    ['chat-4', 'chat-3'], 'Native mouse release above the first row midpoint must prepend');
+  const recentTopImage = await page.call('Page.captureScreenshot', { format: 'png' });
+  await fs.writeFile(path.join(output, 'recent-top-native.png'), Buffer.from(recentTopImage.data, 'base64'));
+  await page.run(() => { window.drag('chat-4', 'recent', 'chat-5'); window.drag('chat-3', 'recent', 'chat-4'); });
+  assert.deepEqual(await page.run(() => [...document.querySelectorAll('#wsChats .ws-chat')].map(el => el.dataset.sidebarChatId)),
+    Array.from({ length: 30 }, (_, i) => 'chat-' + i));
+  report.cases.push('native mouse drops on the Recent heading and upper half of its first row both prepend without moving the conversation to the bottom');
+  report.stage = 'drag';
   async function dragDuringRefresh(endpoint) {
     // Keep Chromium's drag lifecycle intact: injecting a drop masks detached targets.
     await page.call('Input.setInterceptDrags', { enabled: false });
@@ -261,13 +277,21 @@ try {
   await delay(400);
   assert.equal((await recentIds())[0], dialogMoved, 'the move dialog also places the conversation first');
   assert.equal(await inView(dialogMoved), true, 'a move from far down scrolls back to the conversation');
-  // Unpinning returns the conversation to the top of a manually ordered list.
-  const pinnedId = (await recentIds()).at(-1);
+  // Pinning changes visibility, not the saved relative order of recent chats.
+  const beforePin = await recentIds();
+  const pinnedId = beforePin.at(-1);
   await page.run(id => row(id).querySelector('.ws-chat-pin').click(), pinnedId);
   await page.run(id => row(id).querySelector('.ws-chat-pin').click(), pinnedId);
-  assert.equal((await recentIds())[0], pinnedId, 'unpinning returns to the top of recent');
+  assert.deepEqual(await recentIds(), beforePin, 'unpinning restores the saved relative position');
+  // reveal() runs on the next animation frame, after the synchronous list repaint.
+  await page.waitFor(id => {
+    const element = row(id), box = element.getBoundingClientRect();
+    const view = document.querySelector('#wsSideScroll').getBoundingClientRect();
+    return element.hasAttribute('data-just-moved') && box.top >= view.top && box.bottom <= view.bottom;
+  }, pinnedId);
+  assert.equal(await inView(pinnedId), true, 'the restored conversation is scrolled into view');
   assert.equal(await page.run(() => window.toasts), 0, 'moves show no toast');
-  report.cases.push('recent heading, move-dialog and unpin place the conversation first and reveal it; the heading drop marks the first slot; no toast');
+  report.cases.push('recent heading and move-dialog place conversations first; unpin restores relative order; all reveal the row; the heading drop marks the first slot; no toast');
   assert.deepEqual(page.takeRuntimeErrors(), []);
   report.ok = true;
 } catch (error) { report.error = error.stack; report.cause = String(error.cause || ''); report.browserLog = browserLog; report.runtimeErrors = page?.takeRuntimeErrors(); process.exitCode = 1; }

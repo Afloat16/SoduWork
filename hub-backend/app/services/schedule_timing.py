@@ -223,7 +223,7 @@ def execution_snapshot(s) -> tuple:
     version = ((str(getattr(s, "personal_plugin_version_policy", "") or "latest"),
                 str(getattr(s, "personal_plugin_version", "") or ""),
                 str(getattr(s, "personal_plugin_checksum", "") or "")) if personal else ())
-    return (str(getattr(s, "assignee_id", "") or ""),
+    return (str(getattr(s, "assignee_id", "") or ""), str(getattr(s, "target_desktop_id", "") or ""),
             str(getattr(s, "model_name", "") or ""),
             str(getattr(s, "model_source", "") or "managed"),
             str(getattr(s, "plugin_binding_id", "") or ""),
@@ -283,6 +283,41 @@ def matches(s, run) -> bool:
     if current["startDate"] or current["endDate"]:
         return False
     return current["every"] != "weekly" or len(current["weekdays"]) <= 1
+
+
+def consume_withdrawn_occurrence(plan, run):
+    """Advance only the timer or retry that owned this cancelled receipt."""
+    if not matches(plan, run):
+        return
+    if run.trigger == "retry" and plan.next_retry_at and (run.receipt or {}).get("triggerOrigin") != "manual":
+        from .schedules import trigger_identity
+        if trigger_identity(plan, "retry") == run.idempotency_key:
+            plan.retry_count, plan.next_retry_at = 0, None
+            if plan.every == "once" and plan.once_fired:
+                plan.enabled = False
+    if run.trigger != "timer":
+        return
+    if plan.every == "once":
+        plan.once_fired, plan.enabled = True, False
+    if plan.last_run_at is None or utc(plan.last_run_at) < utc(run.started_at):
+        plan.last_run_at = run.started_at
+
+
+def withhold_dispatch(plan, run, *, reinstalled=False):
+    """Keep a paused appointment resumable until handoff or explicit retirement."""
+    if run.state == "starting":
+        receipt = dict(run.receipt or {})
+        if run.task_id or run.workflow_run_id or receipt.get("executionMode"):
+            return
+        if (not reinstalled and plan is not None and plan.every == "once" and matches(plan, run)
+                and (run.trigger != "timer" or not plan.once_fired)):
+            run.receipt = {**receipt, "phase": "paused_before_dispatch"}
+            return
+        run.state, run.finished_at = "cancelled", datetime.now(timezone.utc)
+        run.error = ("原客户端已卸载，本次定时触发已取消" if reinstalled else
+                     "计划已暂停或预约已变更，本次定时触发已取消")
+    if plan is not None and run.state == "cancelled":
+        consume_withdrawn_occurrence(plan, run)
 
 
 def settle(s, run, out: dict, *, outcome_of=None) -> dict:

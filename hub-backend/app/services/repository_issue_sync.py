@@ -2,21 +2,32 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
 import urllib.error
-from urllib.parse import unquote, urlsplit
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from urllib.parse import unquote, urlsplit
 
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import automation_models as am, models
-from ..repository_issue_models import RepositoryIssueLink as Link, RepositoryIssueMember as Member, RepositoryIssueSync as Sync
-from ..connectors import gitlab_repository_issues as remote
+from .. import automation_models as am
+from .. import models
 from ..connectors import github_repository_issues as github_remote
-from . import repository_catalog, resource_leases
+from ..connectors import gitlab_repository_issues as remote
+from ..repository_issue_models import RepositoryIssueLink as Link
+from ..repository_issue_models import RepositoryIssueMember as Member
+from ..repository_issue_models import RepositoryIssueSync as Sync
+from . import (
+    issue_auto_dispatch,
+    rbac,
+    repository_catalog,
+    repository_issue_access,
+    resource_leases,
+    task_assignment,
+)
 
 INTERVAL = 60
+GITHUB_SCAN_OVERLAP = timedelta(minutes=5)
 PROVIDERS = {"gitlab", "github"}
 
 
@@ -62,6 +73,8 @@ def safe_error(exc):
             404: "仓库或 Issue 不存在，或当前账号不可见",
             429: f"{provider} 请求限流，请稍后重试",
         }.get(code, f"{provider} 服务暂时异常，请稍后重试" if code >= 500 else "请检查账号权限或服务状态")
+        if isinstance(exc, github_remote.GitHubHTTPError) and (exc.code == 429 or exc.rate_limited):
+            hint = "GitHub 请求限流，等待配额恢复"
         return f"{provider} 请求失败（HTTP {code}），{hint}；游标未推进"
     return f"Issue 同步未完成（{type(exc).__name__}），游标未推进，请检查连接与账号配置"
 
@@ -105,17 +118,20 @@ async def owns_envelope(session, integration, env):
         Sync.catalog_id == repo.id, Sync.enabled_at.isnot(None))))
 
 
-async def source(session, catalog_id, *, require_enabled=False):
+async def source(session, catalog_id, *, require_enabled=False, lock_for_import=False):
     # Resolve the current authorization snapshot in one query before each side
     # effect. Identity-map hits must not hide revocation between HTTP calls.
-    result = (await session.execute(select(am.ScmRepository, models.Integration,
+    query = (select(am.ScmRepository, models.Integration,
         models.OrgUnit.id, Sync.enabled)
         .select_from(am.ScmRepository)
-        .outerjoin(models.Integration, models.Integration.id == am.ScmRepository.integration_id)
+        .join(models.Integration, models.Integration.id == am.ScmRepository.integration_id, isouter=not lock_for_import)
         .outerjoin(models.OrgUnit, models.OrgUnit.id == am.ScmRepository.org_id)
-        .outerjoin(Sync, Sync.catalog_id == am.ScmRepository.id)
+        .join(Sync, Sync.catalog_id == am.ScmRepository.id, isouter=not lock_for_import)
         .where(am.ScmRepository.id == catalog_id)
-        .execution_options(populate_existing=True))).first()
+        .execution_options(populate_existing=True))
+    if lock_for_import:
+        query = query.with_for_update(read=True, of=(am.ScmRepository, models.Integration, Sync))
+    result = (await session.execute(query)).first()
     repo, integration, org_id, enabled = result if result else (None, None, None, None)
     if repo is None or repo.provider not in PROVIDERS or not repo.active or repo.archived:
         raise ValueError("仅支持有效且未归档的 GitLab 或 GitHub 仓库")
@@ -159,6 +175,21 @@ async def fence(session, lease):
         ).values(heartbeat_at=moment, lease_until=moment + timedelta(seconds=120)))
     if result.rowcount != 1:
         raise resource_leases.LeaseBusy("Issue synchronization lease expired")
+
+
+async def defer_github_quota(session, setting, exc):
+    """Use GitHub's deadline for polling and for first-start writes already in the queue."""
+    if not isinstance(exc, github_remote.GitHubHTTPError) or (exc.code != 429 and not exc.rate_limited):
+        return False
+    deadline = now() + timedelta(seconds=exc.retry_after)
+    if setting.next_poll_at:
+        deadline = max(deadline, utc(setting.next_poll_at))
+    setting.next_poll_at = deadline
+    await session.execute(update(Link).where(
+        Link.catalog_id == setting.catalog_id, Link.writeback_state.in_(("pending", "error")),
+        Link.next_retry_at.is_(None) | (Link.next_retry_at < deadline),
+    ).values(next_retry_at=deadline).execution_options(synchronize_session="fetch"))
+    return True
 
 
 async def refresh_members(session, repo, items):
@@ -260,7 +291,7 @@ async def detail(session, catalog_id, scope):
     return info
 
 
-async def configure(session, catalog_id, *, enabled, started_label, user_id):
+async def configure(session, catalog_id, *, enabled, started_label, user_id, before_save=None):
     if not isinstance(enabled, bool):
         raise ValueError("enabled 必须是布尔值")
     catalog = await session.get(am.ScmRepository, catalog_id)
@@ -283,6 +314,10 @@ async def configure(session, catalog_id, *, enabled, started_label, user_id):
         row.started_label = label
         row.next_poll_at = now() if enabled else None
         row.last_error = ""
+        if before_save is not None:
+            # Publish the project routing policy in the same transaction as its source settings.
+            # A poll must never see an enabled source without the selected receiver.
+            await before_save()
         await fence(session, lease)
         await session.commit()
     except BaseException:
@@ -315,6 +350,59 @@ async def map_member(session, catalog_id, external_id, user_id, scope):
         await resource_leases.release(session, lease)
 
 
+async def _github_assignees(session, repo, issues):
+    """Resolve explicit bindings for open issues in one batch per group of logins."""
+    logins_by_issue = {}
+    for issue in issues:
+        upstream_assignees = issue.get("assignees", [])
+        if issue.get("state") != "opened" or len(upstream_assignees) != 1:
+            continue
+        username = str(upstream_assignees[0].get("username") or "").strip().lower()
+        if username:
+            logins_by_issue[int(issue["iid"])] = username
+    logins = sorted(set(logins_by_issue.values()))
+    binding, client, user = models.IntegrationBinding, models.Client, models.User
+    login = func.lower(binding.external_actor)
+    by_login = {}
+    for offset in range(0, len(logins), 500):
+        rows = (await session.execute(select(login, client.id, user.id).select_from(binding)
+            .join(client, client.id == binding.client_id).join(user, user.id == client.user_ref)
+            .where(binding.integration_id == repo.integration_id, login.in_(logins[offset:offset + 500]),
+                client.auth_state == "active", client.revoked_at.is_(None), user.account_deleted_at.is_(None),
+                user.id.in_(repository_issue_access.github_user_ids(repo.id))))).all()
+        for username, client_id, user_id in rows:
+            by_login.setdefault(username, set()).add((client_id, user_id))
+    assignees = {}
+    for iid, username in logins_by_issue.items():
+        targets = by_login.get(username, set())
+        if len(targets) == 1:
+            assignees[iid] = next(iter(targets))
+    return assignees
+
+
+async def github_project_mapping(session, catalog):
+    """Find the explicit same-company project mapping without guessing a branch."""
+    company = await rbac.company_org_ids_for_org(session, catalog.org_id)
+    if not company:
+        return None
+    repo, project = models.Repo, models.Project
+    rows = (await session.execute(select(repo, project).join(project, project.id == repo.project_id)
+        .where(repo.source_repository_id == catalog.id, repo.is_archived.is_(False), repo.org_id.in_(company),
+            project.status == "active", project.is_archived.is_(False), project.org_id.in_(company)))).all()
+    if len(rows) > 1:
+        rows = [row for row in rows if row[0].default_branch == catalog.default_branch]
+    return rows[0] if len(rows) == 1 else None
+
+
+async def github_project_assignee(session, catalog, project):
+    owner_id = await session.scalar(select(models.User.id).where(models.User.id == project.owner_user_id,
+        models.User.account_deleted_at.is_(None), models.User.id.in_(repository_issue_access.github_user_ids(catalog.id))))
+    if not owner_id:
+        return None, None
+    device = await task_assignment.pick_device(session, owner_id, project_id=project.id)
+    return (device.id, owner_id) if device else (None, None)
+
+
 async def run(session: AsyncSession, catalog_id: str, *, force=False):
     lease = await resource_leases.acquire(session, "repository-issues", catalog_id, ttl_seconds=120)
     try:
@@ -324,18 +412,22 @@ async def run(session: AsyncSession, catalog_id: str, *, force=False):
         if not force and setting.next_poll_at and utc(setting.next_poll_at) > now():
             return {"ok": True, "skipped": "not_due", "created": 0}
         repo, cfg = await source(session, catalog_id)
+        source_identity = (repo.provider, repo.external_id, repo.integration_id, repo.org_id, repo.full_name)
         upper = now()
-        lower = utc(setting.cursor_at or setting.enabled_at) - timedelta(seconds=2)
+        # GitHub may list a new Issue after the scan that first covered its
+        # creation time. Re-read recent Issues and deduplicate by their source IDs.
+        overlap = GITHUB_SCAN_OVERLAP if repo.provider == "github" else timedelta(seconds=2)
+        lower = max(utc(setting.enabled_at), utc(setting.cursor_at or setting.enabled_at) - overlap)
         snapshot = await call_remote(session, lease, adapter(repo).scan, cfg, repo.external_id, lower, upper)
         await refresh_members(session, repo, snapshot["members"])
         issue_ids = list({int(issue["iid"]) for issue in snapshot["issues"]})
-        existing = set()
+        existing: set[int] = set()
         for offset in range(0, len(issue_ids), 500):
             existing.update((await session.scalars(select(Link.issue_iid).where(
                 Link.catalog_id == catalog_id, Link.issue_iid.in_(issue_ids[offset:offset + 500])))).all())
         authors = {m.external_user_id: m.user_id for m in (await session.scalars(select(Member).where(
             Member.catalog_id == catalog_id, Member.active.is_(True), Member.user_id.isnot(None)))).all()} if repo.provider == "gitlab" else {}
-        created, skipped = [], 0
+        pending, skipped = [], 0
         for issue in snapshot["issues"]:
             iid = int(issue["iid"])
             if iid in existing or utc(issue["created_at"]) < utc(setting.enabled_at):
@@ -343,21 +435,56 @@ async def run(session: AsyncSession, catalog_id: str, *, force=False):
             if issue.get("confidential"):
                 skipped += 1
                 continue
+            existing.add(iid)
+            pending.append(issue)
+        assignees, mapping, fallback = {}, None, (None, None)
+        delivery, explicitly_configured = (await issue_auto_dispatch.project_mapping(session, repo)
+                                            if pending else (None, False))
+        if repo.provider == "github" and pending:
+            assignees = await _github_assignees(session, repo, pending)
+        if repo.provider == "github" and pending and not explicitly_configured:
+            mapping = await github_project_mapping(session, repo)
+            if mapping and any(issue.get("state") == "opened" and not issue.get("assignees") for issue in pending):
+                fallback = await github_project_assignee(session, repo, mapping[1])
+        project_id: str | None
+        if delivery:
+            repo_id, project_id = delivery.repo_id, delivery.project_id
+            delivery_assignees = await issue_auto_dispatch.import_assignees(session, repo, delivery, pending, assignees)
+            delivery_devices = await issue_auto_dispatch.import_devices(session, delivery, delivery_assignees)
+        else:
+            repo_id, project_id = (mapping[0].id, mapping[1].id) if mapping else ("", None)
+            delivery_assignees, delivery_devices = {}, {}
+        created = []
+        for issue in pending:
+            iid = int(issue["iid"])
+            owner_client_id, owner_user_id = None, None
+            if delivery:
+                owner_user_id = delivery_assignees.get(iid)
+                owner_client_id = delivery_devices.get(owner_user_id or "")
+            elif not explicitly_configured:
+                owner_client_id, owner_user_id = (fallback if issue.get("state") == "opened" and not issue.get("assignees")
+                    else assignees.get(iid, (None, None)))
+            route = {}
+            if delivery and delivery.auto_run and issue.get("state") == "opened":
+                route["issueDelivery"] = issue_auto_dispatch.pending_route(delivery_assignees.get(iid, ""))
             author = issue.get("author") or {}
             task = models.Task(title=str(issue.get("title") or "未命名")[:200],
-                note=str(issue.get("description") or ""), kind="requirement", triage_stage="intake",
+                note=str(issue.get("description") or ""), kind="requirement", triage_stage="ready" if owner_client_id else "intake",
                 status="todo", origin=f"{repo.provider}_issue", source=f"{repo.full_name}#{iid}"[:120],
                 integration_id=repo.integration_id, external_id=f"{repo.external_id}:{iid}",
                 external_url=str(issue.get("web_url") or "")[:512], ext_repo=repo.full_name[:200],
                 created_by=authors.get(str(author.get("id"))),
                 created_by_name=str(author.get("name") or author.get("username") or "")[:64],
-                tags=[str(x) for x in issue.get("labels", [])], owner_client_id=None,
+                tags=[str(x) for x in issue.get("labels", [])], owner_client_id=owner_client_id,
+                owner_user_id=owner_user_id, assignee_user_id=owner_user_id,
+                project_id=project_id, repo_id=repo_id, work_routing=route,
                 requirement_content={"sourceIssue": {"catalogId": catalog_id, "iid": iid}})
             session.add(task)
             await session.flush()
             session.add(Link(catalog_id=catalog_id, issue_id=str(issue["id"]), issue_iid=iid,
                 task_id=task.id, issue_url=str(issue.get("web_url") or "")[:700]))
-            existing.add(iid)
+            if route:
+                issue_auto_dispatch.enroll(session, task, catalog_id, delivery_assignees.get(iid, ""))
             created.append(task)
             if len(created) % 100 == 0:
                 # Renew inside this transaction; never commit a partial import.
@@ -371,6 +498,14 @@ async def run(session: AsyncSession, catalog_id: str, *, force=False):
         setting.skipped_confidential = skipped
         setting.last_error = ""
         await fence(session, lease)
+        # An administrator can disable or reconfigure the source while its HTTP
+        # request is in flight. Keep only the original, still-authorized snapshot.
+        # The fence holds SQLite's writer lock. PostgreSQL locks the source rows
+        # for the remaining local transaction, after all network reads have ended.
+        current, current_cfg = await source(session, catalog_id, require_enabled=True, lock_for_import=True)
+        current_identity = (current.provider, current.external_id, current.integration_id, current.org_id, current.full_name)
+        if current_identity != source_identity or current_cfg != cfg:
+            raise ValueError("Issue 同步期间仓库配置已变化，请重新拉取")
         await session.commit()
         # A transport failure after commit must never roll the cursor backwards.
         from . import task_access
@@ -390,7 +525,8 @@ async def run(session: AsyncSession, catalog_id: str, *, force=False):
         setting = await session.get(Sync, catalog_id, populate_existing=True)
         if setting and setting.enabled:
             setting.last_polled_at = now()
-            setting.next_poll_at = next_poll(now())
+            if not await defer_github_quota(session, setting, exc):
+                setting.next_poll_at = next_poll(setting.last_polled_at)
             setting.last_error = safe_error(exc)
             try:
                 await fence(session, lease)

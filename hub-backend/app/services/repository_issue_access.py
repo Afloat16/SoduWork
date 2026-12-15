@@ -146,7 +146,8 @@ async def claim(session, client, tid):
         return {"ok": False, "reason": "inactive"}
     task = await session.scalar(select(models.Task).where(models.Task.id == tid)
         .with_for_update().execution_options(populate_existing=True))
-    if task is None or not await linked(session, tid):
+    catalog_id = await session.scalar(select(Link.catalog_id).where(Link.task_id == tid)) if task is not None else None
+    if not catalog_id:
         return {"ok": False, "reason": "not_found"}
     if not await is_member(session, client, task):
         return {"ok": False, "reason": "out_of_scope"}
@@ -154,9 +155,26 @@ async def claim(session, client, tid):
         return {"ok": False, "reason": "already_claimed"}
     if not _claimable(task):
         return {"ok": False, "reason": "not_claimable"}
+    assignment = {"owner_client_id": client.id, "owner_user_id": uid, "assignee_user_id": uid,
+                  "pool_org_id": None, "triage_stage": "ready"}
+    if not task.repo_id:
+        # The Issue may predate its project's delivery setup. Resolve the same
+        # explicit mapping as the importer, even when automatic dispatch is off.
+        from . import issue_auto_dispatch, repository_issue_sync
+        catalog = await session.get(automation_models.ScmRepository, catalog_id)
+        if (catalog and catalog.active and not catalog.archived and task.origin == f"{catalog.provider}_issue"
+                and (not task.integration_id or task.integration_id == catalog.integration_id)):
+            delivery, configured = await issue_auto_dispatch.project_mapping(session, catalog)
+            if delivery and (not task.project_id or task.project_id == delivery.project_id):
+                assignment.update(repo_id=delivery.repo_id, project_id=delivery.project_id)
+            elif not configured and task.origin == "github_issue" and not task.project_id:
+                mapping = await repository_issue_sync.github_project_mapping(session, catalog)
+                if mapping:
+                    repo, project = mapping
+                    assignment.update(repo_id=repo.id, project_id=project.id)
     claimed = await session.execute(update(models.Task).where(models.Task.id == tid,
-        claimable_clause(), visible_clause(client)).values(owner_client_id=client.id, owner_user_id=uid,
-            assignee_user_id=uid, pool_org_id=None, triage_stage="ready")
+        models.Task.repo_id == task.repo_id, models.Task.project_id == task.project_id,
+        claimable_clause(), visible_clause(client)).values(**assignment)
         .returning(models.Task.id).execution_options(synchronize_session=False))
     # SQLite reports rowcount=-1 for WITH ... UPDATE; RETURNING also keeps the
     # conditional ownership result reliable on PostgreSQL.

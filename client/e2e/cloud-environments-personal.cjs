@@ -86,7 +86,7 @@ app.whenReady().then(async () => {
     assert.equal(await js('fixture.enrollmentCount'), 1, 'finishing a partial setup must not enroll twice');
   }
   await js('soduWorkAPI.cloudComputer.install=fixture.successfulInstall; SoduWorkAPI.addCloudEnvironment=fixture.enroll; void 0');
-  await js('fixture.nodes=[{id:"personal",name:"我的专属电脑",canManage:true,status:"offline",workRoot:"/srv/work",credential:{configured:true,canRotate:true}}]; SoduWorkAPI.cloudEnvironments=async()=>({ok:true,environments:fixture.nodes,ownership:"personal",permissions:{canCreate:false,limit:1,canManage:true},service:{recommendedHub:"https://soduwork.example.test"}}); CloudEnvironments.refresh(); void 0');
+  await js('fixture.nodes=[{id:"personal",name:"我的专属电脑",canManage:true,online:false,status:"offline",workRoot:"/srv/work",credential:{configured:true,canRotate:true}}]; SoduWorkAPI.cloudEnvironments=async()=>({ok:true,environments:fixture.nodes,ownership:"personal",permissions:{canCreate:false,limit:1,canManage:true},service:{recommendedHub:"https://soduwork.example.test"}}); CloudEnvironments.refresh(); void 0');
   await until('document.querySelector("[data-ce-server=personal]")');
   await click('[data-ce-connection="personal"]');
   await until('document.querySelector("dialog")');

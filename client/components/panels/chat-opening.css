@@ -30,3 +30,9 @@
 @media(prefers-reduced-motion:reduce){
   .nchat-opening-spinner,.nchat-opening-preview{animation:none}
 }
+
+.nchat-opening-actions{flex-wrap:wrap;padding:12px 16px}
+.nchat-opening-actions button{
+  font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--line);
+  border-radius:6px;padding:3px 10px;cursor:pointer
+}

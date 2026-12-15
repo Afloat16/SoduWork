@@ -36,6 +36,13 @@ function inventory() {
     .split('\0').filter(name => name).sort();
 }
 
+// npm integrity fields contain base64-encoded binary digests. A coincidental
+// substring in those bytes has no more branding significance than in a PNG.
+function scanText(name, text) {
+  if (path.posix.basename(name) !== 'package-lock.json') return text;
+  return text.replace(/^([ \t]*"integrity":[ \t]*")sha512-[A-Za-z0-9+/]{85}[AQgw]==("[ \t]*,?[ \t]*\r?)$/gm, '$1$2');
+}
+
 function scan() {
   const errors = [];
   const scanned = { files: 0, hits: 0 };
@@ -49,7 +56,7 @@ function scan() {
     // Skip binary blobs: compressed bytes can coincide with the keyword and are
     // not human-readable copy. Text extensions and UTF-8 text are scanned.
     if (data.includes(0)) continue;
-    const text = data.toString('utf8');
+    const text = scanText(name, data.toString('utf8'));
     if (!LEGACY.test(text)) continue;
     scanned.hits += 1;
     const lines = text.split(/\r?\n/);
@@ -77,4 +84,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { root, scan, LEGACY };
+module.exports = { root, scan, scanText, LEGACY };

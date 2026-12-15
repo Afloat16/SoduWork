@@ -290,6 +290,8 @@ try {
     await conversation();
   } else if (phase === 'submit') {
     await detail(); await click('[data-rq-submit-review]');
+    await page.waitFor(() => document.querySelector('[data-rq-action-confirm]'), null, 20000);
+    await click('[data-rq-action-confirm]');
     record.submitted = await waitTruth('requirementStage', ['reviewing']);
   } else if (phase === 'reject' || phase === 'approve') {
     await detail();

@@ -20,6 +20,7 @@ if (typeof electron === 'string') {
   app.setPath('userData', path.join(root, phase === 'receiver' ? 'receiver-profile' : 'author-profile'));
   app.disableHardwareAcceleration(); app.on('window-all-closed', () => {});
   const personal = require('../main/personal-plugins'), resources = require('../main/plugin-resources');
+  const cdnImage = 'https://assets.example.org/gallery/picture.png';
   const windows = []; let host;
   const report = { phase, ok: false, boundary: 'Real Electron package resource protocol, isolated profiles, no HTTP server, business service, credentials or models.' };
   const js = async (wc, text) => { try { return await wc.executeJavaScript(text); }
@@ -41,6 +42,7 @@ if (typeof electron === 'string') {
         const color = x < 64 ? [255, 92, 124] : y < 64 ? [83, 196, 255] : [61, 200, 255];
         pixels.set([...color, 255], offset);
       }
+      draft.ui.contributions[0].source.mediaUrls = [cdnImage];
       draft.icon = 'data:image/png;base64,' + electron.nativeImage.createFromBitmap(pixels, { width: 128, height: 128 }).toPNG().toString('base64');
       fs.writeFileSync(path.join(root, 'expected-icon.txt'), draft.icon);
       let html = fs.readFileSync(path.join(out, 'ui/index.html'), 'utf8');
@@ -77,7 +79,13 @@ if (typeof electron === 'string') {
     assert.equal(personal.get(app, pluginId).icon, fs.readFileSync(path.join(root, 'expected-icon.txt'), 'utf8'));
     fs.writeFileSync(path.join(root, 'host.html'), '<!doctype html><title>Static package fixture</title>');
     fs.writeFileSync(path.join(root, 'composer.html'), '<!doctype html><textarea id="draft">保留草稿</textarea><script>window.received=[];soduWorkAPI.workPreview.onComposerSubmit(p=>{received.push(p.text);soduWorkAPI.workPreview.composerSubmitResult({id:p.id,ok:true})});</script>');
-    require('../main/work-preview').install({ app, ipcMain,
+    const packageMediaTransport = require('./fixtures/package-media-transport.cjs')((url, options) => {
+      assert.equal(url, cdnImage);
+      assert.deepEqual(options.headers, { 'Accept-Encoding': 'identity' });
+      const bytes = Buffer.from(personal.get(app, pluginId).icon.split(',')[1], 'base64');
+      return { bytes, headers: { 'content-type': 'image/png', 'content-length': String(bytes.length) } };
+    });
+    require('../main/work-preview').install({ app, ipcMain, packageMediaTransport,
       BrowserWindow: Object.assign(function(options) { const win = new BrowserWindow(options); windows.push(win); return win; }, { fromWebContents: wc => BrowserWindow.fromWebContents(wc) }),
       WebContentsView: function(options) { const view = new WebContentsView(options), load = view.webContents.loadFile.bind(view.webContents); view.webContents.loadFile = (file, options) => load(path.basename(file) === 'desk.html' ? path.join(root, 'composer.html') : file, options); return view; },
       shell: { openExternal: async () => { throw Error('No external navigation expected'); } } });
@@ -101,6 +109,17 @@ if (typeof electron === 'string') {
     const [, application, composer] = surface.contentView.children, wc = application.webContents;
     await until(() => js(wc, '!!window.staticReady && picture.naturalWidth===10'));
     console.log('Package phase',phase,'resources ready');
+    const cdnCheck = await js(wc, `(async url => {
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      const undeclared = new Image();
+      undeclared.src = url + '?different';
+      const otherLoaded = await undeclared.decode().then(() => true, () => false);
+      const canFetch = await fetch(url).then(() => true, () => false);
+      return [image.naturalWidth, otherLoaded, canFetch];
+    })(${JSON.stringify(cdnImage)})`);
+    assert.deepEqual(cdnCheck, [128, false, false], 'published media decodes without opening general network access');
     const stored = await js(wc, `(async()=>{const r=await soduWorkApp.data.get({collection:'notes',id:'native_note'});if(!r.ok)throw Error(r.reason);return r.item})()`);
     assert.equal(stored?.value.count || 0,phase === 'restart' ? 1 : 0);
     console.log('Package phase',phase,'SQLite read passed');

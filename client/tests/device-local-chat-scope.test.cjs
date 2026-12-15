@@ -6,7 +6,7 @@ const access = require('../main/conversation/history-access');
 const { identity } = require('./helpers/platform-session-fixture.cjs');
 const runtime = require('../main/platform-connections/runtime.cjs');
 
-function fixture(t) {
+function fixture(t, memoryIds = []) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-local-scope-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const app = { getPath: () => root }, a = identity(), b = identity('two');
@@ -17,17 +17,26 @@ function fixture(t) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value)); return file;
   };
-  const binding = save('session-memory-bindings', row.id, { owner: runtime.scope(a), ids: ['private-memory-a'] });
+  const binding = save('session-memory-bindings', row.id, { owner: runtime.scope(a), ids: memoryIds });
   return { app, root, a, b, row, save, binding, actor: value => access.actor(app, value) };
 }
 
-test('ordinary native data remains account and Hub scoped without changing private memory ownership', t => {
-  const f = fixture(t), before = fs.readFileSync(f.binding, 'utf8');
-  assert.equal(access.classifyLocal(f.app, f.row.id, f.row).kind, 'ordinary');
+test('revalidating an open reader detects a switched account without enumerating other login profiles', t => {
+  const f = fixture(t), captured = f.actor(f.a);
+  const profiles = t.mock.method(require('../main/device-auth'), 'profiles', () => []);
+  access.assertCurrent(f.app, captured, f.a);
+  assert.throws(() => access.assertCurrent(f.app, captured, f.b), /账号/);
+  assert.equal(profiles.mock.callCount(), 0);
+});
+
+test('native data with a private memory remains account and Hub scoped on the desktop', t => {
+  const f = fixture(t, ['private-memory-a']), before = fs.readFileSync(f.binding, 'utf8');
+  assert.equal(access.classifyLocal(f.app, f.row.id, f.row).kind, 'protected');
   assert.doesNotThrow(() => access.assertLocalMutation(f.app, f.row.id, f.actor(f.a), f.row));
   for (const actor of [f.b, { ...f.a, hub: 'https://other.invalid' }, null]) {
     assert.throws(() => access.assertLocalMutation(f.app, f.row.id, f.actor(actor), f.row));
     assert.throws(() => access.assertReadable(f.app, f.row.id, f.actor(actor), f.row));
+    assert.throws(() => access.assertDeviceReadable(f.app, f.row.id, f.actor(actor), f.row));
   }
   assert.doesNotThrow(() => access.assertLocalMutation(f.app, f.row.id, f.actor(f.a), f.row));
   assert.throws(() => access.assertOwner(f.app, f.row.id, f.actor(f.b), f.row), /账号/);
@@ -102,7 +111,7 @@ test('native registration cannot adopt a downloaded origin locator in either dis
 });
 
 test('a later conflicting requirement binding immediately revokes owner visibility without changing private memory', t => {
-  const f = fixture(t), before = fs.readFileSync(f.binding, 'utf8');
+  const f = fixture(t, ['private-memory-a']), before = fs.readFileSync(f.binding, 'utf8');
   assert.equal(access.visible(f.app, [f.row], f.a).length, 1);
   assert.equal(access.visible(f.app, [f.row], f.b).length, 0);
   f.save('requirement-session-context', f.row.id, { version: 1, owner: runtime.scope(f.b), hub: f.b.hub });
@@ -137,11 +146,14 @@ test('a protected parent also protects raw children before history merging can r
   assert.equal(access.visible(f.app, [f.row, child], f.a).length, 2);
 });
 
-test('ordinary Runner and automation drafts remain private alongside protected requirement cards', t => {
+test('an ordinary Runner chat becomes private when an automation or requirement card is saved', t => {
   const f = fixture(t), row = { ...f.row, adapterId: 'harness2', path: undefined };
+  assert.equal(access.classifyLocal(f.app, row.id, row).kind, 'ordinary');
+  assert.equal(access.assertDeviceReadable(f.app, row.id, f.actor(f.b), row).sharedOnDevice, true);
   f.save('conversation-work-cards', row.id, { version: 1, sessionId: row.id, owner: runtime.scope(f.a),
     cards: [{ actionId: 'work.automation.create' }] });
-  assert.equal(access.classifyLocal(f.app, row.id, row).kind, 'ordinary');
+  assert.equal(access.classifyLocal(f.app, row.id, row).kind, 'protected');
+  assert.throws(() => access.assertDeviceReadable(f.app, row.id, f.actor(f.b), row));
   assert.doesNotThrow(() => access.assertLocalMutation(f.app, row.id, f.actor(f.a), row));
   assert.throws(() => access.assertLocalMutation(f.app, row.id, f.actor(f.b), row));
   f.save('conversation-work-cards', row.id, { version: 1, sessionId: row.id, owner: runtime.scope(f.a),
@@ -184,6 +196,21 @@ test('absent native metadata is unknown rather than corrupt and cannot authorize
   assert.equal(fs.existsSync(app.getPath('userData')), false, 'Reading unknown history must not claim ownership');
 });
 
+test('a manifest written after the directory scan protects a newly attached private segment', t => {
+  const f = fixture(t), segments = require('../main/conversation/runtime-segments');
+  const privateId = 'private-child';
+  f.save('requirement-session-context', privateId, { version: 1, owner: runtime.scope(f.b), hub: f.b.hub });
+  assert.equal(access.visible(f.app, [f.row], f.a).length, 1);
+  const identities = segments.identities;
+  t.mock.method(segments, 'identities', app => {
+    const records = identities(app);
+    f.save('conversation-runtime-segments', f.row.id, { version: 1, id: f.row.id, owner: runtime.scope(f.a),
+      segments: [{ sessionId: f.row.id, adapterId: 'pi' }], active: { sessionId: privateId, adapterId: 'pi' } });
+    return records;
+  });
+  assert.deepEqual(access.visible(f.app, [f.row], f.a), []);
+});
+
 test('repeated 1200-row directories use bounded metadata batches and never read transcript bodies', t => {
   const f = fixture(t), rows = Array.from({ length: 1200 }, (_, i) => ({ id: 'local-' + i, localReplica: true,
     adapterId: 'pi', creator: f.row.creator }));
@@ -196,11 +223,11 @@ test('repeated 1200-row directories use bounded metadata batches and never read 
   fs.readdirSync = function (...args) { directoryReads++; return originals.readdirSync.apply(this, args); };
   fs.readFileSync = function (file, ...args) {
     assert.ok(!String(file).endsWith('.jsonl'), 'Authorization must not scan transcript bodies');
-    if (String(file).includes('requirement-session-context')) contentReads++;
     return originals.readFileSync.call(this, file, ...args);
   };
   fs.openSync = function (file, ...args) {
     assert.ok(!String(file).endsWith('.jsonl'), 'Bounded metadata reads must not open transcript bodies');
+    if (String(file).includes('requirement-session-context')) contentReads++;
     return originals.openSync.call(this, file, ...args);
   };
   JSON.parse = function (...args) {
@@ -213,7 +240,7 @@ test('repeated 1200-row directories use bounded metadata batches and never read 
   try {
     for (let run = 0; run < 3; run++) assert.equal(access.visible(f.app, rows, f.a).length, 1188);
     assert.equal(directoryReads, 18, 'Each of six fixed metadata directories is read once per batch');
-    assert.equal(contentReads, 36, 'Only the twelve existing metadata files are parsed per batch');
+    assert.equal(contentReads, 36, 'Only the twelve existing requirement context files are opened per batch');
     assert.equal(manifestParses, 120, 'Content validation reuses each unchanged manifest parse, never parsing per conversation');
   } finally { Object.assign(fs, originals); JSON.parse = parse; }
   assert.ok(performance.now() - started < 5000, 'A 3600-row directory check must remain bounded');

@@ -15,14 +15,20 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import AppSetting
-from .localized_text import normalize_locales as _locales
-from .schedule_timing import parse_schedule_date
 from . import template_catalog_revision as catalog_revision
+from .localized_text import normalize_locales as _locales
+from .schedule_custom import parse_custom_rule
+from .schedule_timing import (
+    EVERY,
+    clean_month_days,
+    clean_weekdays,
+    parse_run_at,
+    parse_schedule_date,
+)
 
 SETTING_KEY = "automation_templates_v1"
 MAX_ITEMS = 100
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,63}$")
-_EVERY = {"hourly", "daily", "weekly"}
 _CAPABILITIES = {"browser", "computer", "office"}
 
 
@@ -36,6 +42,49 @@ def _int(value, default: int, low: int, high: int) -> int:
     except (TypeError, ValueError):
         value = default
     return max(low, min(high, value))
+
+
+def _timing(raw: dict) -> dict:
+    every = _text(raw.get("every") or "daily", 16).lower()
+    if every not in EVERY:
+        raise ValueError("请选择支持的执行方式")
+    timing = {
+        "every": every,
+        "atHour": _int(raw.get("atHour"), 9, 0, 23),
+        "atMinute": _int(raw.get("atMinute"), 0, 0, 59),
+        "weekday": _int(raw.get("weekday"), 1, 1, 7),
+        "timeZone": _text(raw.get("timeZone") or "Asia/Shanghai", 64),
+        "startDate": "",
+        "endDate": "",
+    }
+    if every == "once":
+        # An expired template must remain readable and editable in the catalog.
+        timing["runAt"] = parse_run_at(raw.get("runAt")).isoformat()
+        return timing
+    if every == "custom":
+        rule = raw.get("customRule", "")
+        parsed = parse_custom_rule(rule, default_zone=timing["timeZone"])
+        timing.update(customRule=rule.strip(), timeZone=parsed.zone_name)
+        return timing
+    start_date = parse_schedule_date(raw.get("startDate"), "开始日期") or ""
+    end_date = parse_schedule_date(raw.get("endDate"), "结束日期") or ""
+    if start_date and end_date and start_date > end_date:
+        raise ValueError("开始日期不能晚于结束日期")
+    timing.update(startDate=start_date, endDate=end_date)
+    if every == "weekly":
+        days = clean_weekdays(raw.get("weekdays", timing["weekday"]))
+        if not days:
+            raise ValueError("请选择至少一个星期")
+        timing.update(weekdays=days, weekday=days[0])
+    if every == "monthly":
+        days = clean_month_days(raw.get("monthDays"))
+        if not days:
+            raise ValueError("请选择至少一个月度日期")
+        policy = raw.get("monthDayPolicy") or "skip"
+        if policy not in ("skip", "last_day"):
+            raise ValueError("月度无效日期处理方式无效")
+        timing.update(monthDays=days, monthDayPolicy=policy)
+    return timing
 
 
 def normalize(raw: dict, *, require_name: bool = True) -> dict:
@@ -65,9 +114,6 @@ def normalize(raw: dict, *, require_name: bool = True) -> dict:
         name = _text(raw_name, 80)
     if not _ID_RE.fullmatch(template_id):
         raise ValueError("模板标识只能包含小写字母、数字、点、短横线和下划线")
-    every = _text(raw.get("every") or "daily", 16).lower()
-    if every not in _EVERY:
-        raise ValueError("模板节奏只能是每小时、每天或每周")
     caps = raw.get("requiredCapabilities")
     if caps is None:
         caps = []
@@ -85,10 +131,6 @@ def normalize(raw: dict, *, require_name: bool = True) -> dict:
     # Reuse schedule input cleaning so template defaults and personal schedules
     # have exactly the same size and secret-handling contract.
     from . import schedules
-    start_date = parse_schedule_date(raw.get("startDate"), "开始日期") or ""
-    end_date = parse_schedule_date(raw.get("endDate"), "结束日期") or ""
-    if start_date and end_date and start_date > end_date:
-        raise ValueError("开始日期不能晚于结束日期")
     return {
         "id": template_id,
         "name": name,
@@ -99,13 +141,7 @@ def normalize(raw: dict, *, require_name: bool = True) -> dict:
         "titleLocales": _locales(raw.get("titleLocales"), 200),
         "descriptionLocales": _locales(raw.get("descriptionLocales"), 240),
         "noteLocales": _locales(raw.get("noteLocales"), 8000),
-        "every": every,
-        "atHour": _int(raw.get("atHour"), 9, 0, 23),
-        "atMinute": _int(raw.get("atMinute"), 0, 0, 59),
-        "weekday": _int(raw.get("weekday"), 1, 1, 7),
-        "startDate": start_date,
-        "endDate": end_date,
-        "timeZone": _text(raw.get("timeZone") or "Asia/Shanghai", 64),
+        **_timing(raw),
         "requiredCapabilities": caps,
         "retryLimit": _int(raw.get("retryLimit"), 2, 0, 10),
         "retryDelayMinutes": _int(raw.get("retryDelayMinutes"), 5, 1, 1440),

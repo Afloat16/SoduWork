@@ -7,6 +7,7 @@ const path = require('node:path')
 const http = require('node:http')
 const assert = require('node:assert/strict')
 const { checkAdminLayout } = require('./helpers/admin-layout-browser.cjs')
+const { checkAdminNavigation } = require('./helpers/admin-navigation-browser.cjs')
 const { checkOrgTreeSearch } = require('./helpers/org-tree-search-browser.cjs')
 const { checkInsightsUsage, checkInsightsMetricDefinitions } = require('./helpers/insights-usage-browser.cjs')
 const { checkGovernanceOverview } = require('./helpers/governance-overview-browser.cjs')
@@ -54,6 +55,14 @@ const fixtures = {
   '/admin/client-updates/attempts': { attempts: [], counts: {} },
   '/healthz': { ok: true, version: '1.0.5', commit: '1234567890abcdef1234567890abcdef12345678', releaseTag: 'hub-v1.0.5' },
   '/admin/me': user,
+  '/admin/quotas': { revision: 1, defaultLimit: 1000000, models: [], plans: [] },
+  '/admin/quotas/members': { total: 0, limit: 50, offset: 0, items: [] },
+  '/admin/mail-settings': { enabled: false, canEdit: true },
+  '/admin/mail-deliveries': { items: [] },
+  '/admin/account-privacy-requests': { items: [] },
+  '/admin/account-legal': { canEdit: true },
+  '/admin/legal-documents/terms': { revision: 1, currentLocales: [], history: [],
+    draft: { version: '', action: 'notice', defaultLocale: '', format: 'text', translations: {} } },
   '/admin/projects': projects,
   '/admin/orgs': [{ id: 'fixture-org', name: 'Fixture organization', parentId: null }],
   '/admin/project-owner-options': [{ id: 'fixture-user', name: '新建项目', username: 'fixture-user' }],
@@ -76,7 +85,6 @@ const fixtures = {
   '/admin/capabilities/catalog': { cfg: { allowed: [] }, skills: [], mcp: [], packages: [] },
   '/admin/capabilities': { cfg: { allowed: [] }, skills: [], mcp: [], packages: [] },
   '/admin/audit': { items: [], total: 0 },
-  '/admin/work-catalog': { professions: [], scenarios: [] },
   '/admin/permissions': permissionCatalog,
   '/admin/positions': professions,
   '/admin/domains': domains,
@@ -114,7 +122,8 @@ async function clickText(label) {
 async function visibleChinese() {
   // The translation editor intentionally uses LOCALES' native Japanese name.
   // Exempt only that exact label; untranslated field captions still fail.
-  return js(`(()=>{const values=[];const w=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);while(w.nextNode()){const n=w.currentNode,p=n.parentElement;if(!p||p.closest('script,style,option,textarea,pre,code')||!p.getClientRects().length)continue;const t=n.nodeValue.trim();if(t==='日本語'&&p.closest('.loc-grid label'))continue;if(/[\\u3400-\\u9fff]/.test(t)&&!['保存','新建项目','客户业务原文','新'].includes(t))values.push(t)}for(const p of document.querySelectorAll('[title],[placeholder],[aria-label]'))if(p.getClientRects().length)for(const k of ['title','placeholder','aria-label']){const t=p.getAttribute(k)||'';if(/[\\u3400-\\u9fff]/.test(t)&&!['保存','新建项目','客户业务原文','新'].includes(t))values.push(k+': '+t)}return [...new Set(values)]})()`)
+  // A business-record checkbox embeds the fixture's original project name.
+  return js(`(()=>{const values=[];const w=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);while(w.nextNode()){const n=w.currentNode,p=n.parentElement;if(!p||p.closest('script,style,option,textarea,pre,code')||!p.getClientRects().length)continue;const t=n.nodeValue.trim();if(t==='日本語'&&p.closest('.loc-grid label'))continue;if(/[\\u3400-\\u9fff]/.test(t)&&!['保存','新建项目','客户业务原文','新'].includes(t))values.push(t)}for(const p of document.querySelectorAll('[title],[placeholder],[aria-label]'))if(p.getClientRects().length)for(const k of ['title','placeholder','aria-label']){const t=p.getAttribute(k)||'';if(k==='aria-label'&&t==='Select 保存'&&p.matches('input[type=checkbox]'))continue;if(/[\\u3400-\\u9fff]/.test(t)&&!['保存','新建项目','客户业务原文','新'].includes(t))values.push(k+': '+t)}return [...new Set(values)]})()`)
 }
 async function screenshot(name) {
   await sleep(120)
@@ -242,8 +251,14 @@ app.whenReady().then(async () => {
   await checkOrgTreeSearch({ win, js, waitFor, sleep, screenshot, changeLocale, origin, fixtures, results })
   await checkDepartmentSelect({ win, js, waitFor, sleep, screenshot, changeLocale, origin, fixtures, results })
   await checkAdminLayout({ win, js, waitFor, sleep, screenshot, changeLocale, origin, fixtures, requests, results })
+  await checkAdminNavigation({ win, js, waitFor, sleep, changeLocale, origin, results })
   win.setSize(1280, 900)
-  const screens = ['overview','insights','automation-templates','operations','clients','usage','projects','repositories','models','plugins','capabilities','integrations','orgs','org-memory','work-catalog','users','roles','identity','audit']
+  await win.loadURL(origin + '/#/work-catalog')
+  await waitFor('location.hash === "#/overview" && document.querySelector(".app")?.dataset.screen === "overview"', 'retired catalog bookmark')
+  assert.equal(await js(`document.querySelectorAll('a[href="#/work-catalog"]').length`), 0)
+  assert.ok(!requests.some(request => request.path === '/api/v1/admin/work-catalog'))
+  results.push({ name: 'retired catalog bookmark opens the overview without loading the catalog', ok: true })
+  const screens = ['overview','insights','automation-templates','operations','clients','client-releases','usage','quotas','projects','repositories','models','plugins','capabilities','integrations','orgs','org-memory','users','roles','account-security','legal-documents','identity','audit']
   for (const screen of screens) {
     const before = consoleErrors.length
     await win.loadURL(origin + '/?screen=' + screen)
@@ -285,6 +300,11 @@ app.whenReady().then(async () => {
       await responsiveDialog(screen+'-editor')
       win.webContents.sendInputEvent({type:'keyDown',keyCode:'ESC'})
       win.webContents.sendInputEvent({type:'keyUp',keyCode:'ESC'})
+      if (screen === 'automation-templates') {
+        // The editor has a modified localized name, so Escape must protect the draft.
+        await waitFor('!!document.querySelector(".modal .btn-danger")', 'confirm discarding the edited template')
+        await clickText('Discard changes')
+      }
       await waitFor('!document.querySelector(".modal")',screen+' dialog Escape')
     }
   }
@@ -318,9 +338,16 @@ app.whenReady().then(async () => {
   await changeLocale('en-US')
   await clickText('Upload release')
   await waitFor('!!document.querySelector(".modal")', 'upload release dialog')
-  await waitFor('document.querySelectorAll(".cr-file-native").length === 2', 'two native file inputs')
+  // The Hub signs the installer. The user chooses a channel, not a separate signature.
+  await waitFor('!!document.querySelector(".cr-upload .cr-file-native")', 'installer input')
+  assert.equal(await js('document.querySelectorAll(".cr-upload input[type=file]").length'), 1)
+  assert.deepEqual(await js('[...document.querySelectorAll(".cr-upload select option")].map(e=>e.value)'), ['', 'stable', 'beta'])
+  assert.ok(await js(`(() => {
+    const select = document.querySelector('.cr-upload select'), style = getComputedStyle(select)
+    return select.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom) >= parseFloat(style.lineHeight)
+  })()`), 'release channel leaves room for a full line of text')
   assert.ok(await js('[...document.querySelectorAll(".cr-file-native")].every(e=>{const r=e.getBoundingClientRect();return r.width<=2&&r.height<=2})'), 'native file inputs are visually hidden')
-  assert.deepEqual(await js('[...document.querySelectorAll(".cr-file-chip")].map(e=>e.textContent)'), ['Choose file', 'Choose file'])
+  assert.deepEqual(await js('[...document.querySelectorAll(".cr-file-chip")].map(e=>e.textContent)'), ['Choose file'])
   assert.ok(await js('[...document.querySelectorAll(".cr-file-name")].every(e=>e.textContent==="No file chosen")'), 'empty file name fallback translated')
   await js('document.querySelector(".cr-notes")?.removeAttribute("open")')
   assert.deepEqual(await visibleChinese(), [])

@@ -136,6 +136,7 @@
           Promise.resolve({ online: false, waitingHeartbeat: true });
         return this.hydrate(true);
       },
+      confirmedTask(id) { return this._shadow[id] || null; },
       _writeShadow() {
         try { global.localStorage.setItem(hooks.shadowKey(), JSON.stringify(Object.values(this._shadow))); } catch (_) {}
       },

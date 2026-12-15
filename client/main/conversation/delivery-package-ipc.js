@@ -10,11 +10,14 @@ function install({ ipcMain, session, BrowserWindow, dialog, resolveSession = asy
       const original = session.get(ref);
       if (!original) return { ok: false, code: 'DELIVERY_LOCAL_UNAVAILABLE', reason: '会话已关闭，请重新打开' };
       const handle = await resolveSession(original);
-      const directory = handle.cwd, owner = handle.deliveryOwner;
+      const frozen = Array.isArray(ids) && ids.some(id => typeof id === 'string' && id.startsWith('version:'));
+      const deliveryRoot = current => frozen ? current.cwd : require('./delivery-workspace.cjs').root(current.cwd, current.deliveryWorkspace);
+      const directory = deliveryRoot(handle), owner = handle.deliveryOwner;
       const guard = async () => {
         if (!preferences.isTrusted(event) || session.get(ref) !== original) throw Error('会话已变化，请重新打开成果');
         const current = await resolveSession(original);
-        if (session.get(ref) !== original || current.cwd !== directory || current.deliveryOwner !== owner) {
+        if (frozen) await require('./artifact-runtime').resolveVersionGroup(current, ids);
+        if (session.get(ref) !== original || deliveryRoot(current) !== directory || current.deliveryOwner !== owner) {
           throw Error('账号或会话已变化，请重新打开成果');
         }
       };

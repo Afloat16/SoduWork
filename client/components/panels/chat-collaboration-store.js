@@ -14,6 +14,7 @@
       taskId,
       title: clean(source.title || source.taskTitle, 200),
       status: clean(source.status, 40),
+      ...(typeof source.pendingSend === 'boolean' ? {pendingSend:source.pendingSend} : {}),
       adapterId: clean(source.adapterId, 40),
       model: clean(source.model, 120),
       locationMode: clean(source.locationMode, 20),
@@ -25,7 +26,7 @@
       repoId: clean(source.repoId || (source.repo && source.repo.id), 120),
       strategy: clean(source.strategy || source.selectedStrategy, 24),
       workflowBindingId: clean(source.workflowBindingId || source.bindingId, 120),
-      agentKind: clean(source.agentKind || source.selectedAgentKind, 40),
+      agentKind: clean(source.agentKind || source.selectedAgentKind, 64),
       queueMode: clean(source.queueMode, 20),
       updatedAt: Number(source.updatedAt || Date.now()) || Date.now(),
     };

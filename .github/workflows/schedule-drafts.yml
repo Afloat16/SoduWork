@@ -1,0 +1,47 @@
+name: Schedule rolling drafts
+
+on:
+  schedule:
+    - cron: '17 */2 * * *'
+
+permissions: {}
+
+jobs:
+  discover:
+    if: github.repository == vars.PUBLIC_RELEASE_REPOSITORY
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      # GitHub lists draft releases only for callers with push access.
+      contents: write
+      actions: read
+    outputs:
+      branches: ${{ steps.discover.outputs.branches }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: discover
+        run: python3 tools/github/release.py scheduled-branches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROLLING_DRAFT_EXCLUDED_BRANCHES: ${{ vars.ROLLING_DRAFT_EXCLUDED_BRANCHES }}
+
+  dispatch:
+    needs: discover
+    if: needs.discover.outputs.branches != '[]'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.discover.outputs.branches) }}
+    steps:
+      - name: Start the combined build on the maintenance branch
+        run: gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH" -f component=all -f version="$VERSION"
+        env:
+          BRANCH: ${{ matrix.branch }}
+          VERSION: ${{ matrix.version }}
+          GH_TOKEN: ${{ github.token }}

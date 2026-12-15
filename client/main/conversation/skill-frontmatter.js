@@ -12,7 +12,7 @@ function runtimeEntry(app, optional = false) {
   return entry;
 }
 
-function parse(content, name, app) {
+function parse(content, name, app, { fallbackName } = {}) {
   const fail = reason => { throw Error('Skill ' + (name || 'SKILL.md') + '：' + reason + '。请修正 SKILL.md 后重新导入'); };
   // Resolve from the actual Pi entry, including packaged resources. A separate
   // parser dependency could disagree with the runtime or be absent in a build.
@@ -45,6 +45,8 @@ function parse(content, name, app) {
     fail('YAML 格式无效' + (at ? '（第 ' + at.line + ' 行，第 ' + at.col + ' 列）' : ''));
   }
   if (!data || typeof data !== 'object' || Array.isArray(data)) fail('YAML 文件头必须是字段映射');
+  // Installed runtime guides may inherit their folder name. Imported packages must declare it.
+  if (data.name === undefined && fallbackName) data.name = fallbackName;
   if (typeof data.name !== 'string' || !data.name.trim() || data.name.length > 64) fail('name 必须是 1–64 字符的文本');
   if (name !== undefined && data.name !== name) fail('name 与包清单名称不一致');
   if (typeof data.description !== 'string' || !data.description.trim()) fail('description 必须是非空文本');

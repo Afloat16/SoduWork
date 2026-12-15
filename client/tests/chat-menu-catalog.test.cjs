@@ -3,13 +3,13 @@ const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
 function setup() {
   const listeners = new Map(), pending = [], timers = new Map();
-  let now = 1000, calls = 0, timerId = 0;
+  let now = 1000, calls = 0, timerId = 0, scope = 'one';
   const window = {
     addEventListener(name, fn) {
       if (!listeners.has(name)) listeners.set(name, []);
       listeners.get(name).push(fn);
     },
-    SoduWorkAPI: { pluginCatalog: () => { calls++; return new Promise((resolve, reject) => pending.push({ resolve, reject })); } },
+    SoduWorkAPI: { taskStorageKey: () => scope, pluginCatalog: () => { calls++; return new Promise((resolve, reject) => pending.push({ resolve, reject })); } },
   };
   const document = { querySelectorAll: () => [] };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/work-composer.js'), 'utf8'), {
@@ -17,7 +17,7 @@ function setup() {
     setTimeout: fn => { const id = ++timerId; timers.set(id, fn); return id; },
     clearTimeout: id => timers.delete(id),
   });
-  return { api: window.WorkComposer, pending, timers, get calls() { return calls; },
+  return { api: window.WorkComposer, setScope: value => { scope = value; }, pending, timers, get calls() { return calls; },
     advance: value => { now += value; },
     emit: name => listeners.get(name)?.forEach(fn => fn()),
   };
@@ -44,7 +44,7 @@ test('expired menu data refreshes once while preserving same-account visible row
   s.pending[1].resolve(catalog('new')); await refresh;
   assert.equal(s.api.peekMenuPlugins().items[0].pluginId, 'new');
 });
-for (const event of ['soduwork-data-scope-changed', 'soduwork:plugins-changed', 'soduwork-plugin-policy']) {
+for (const event of ['soduwork-data-scope-changed', 'soduwork:plugins-changed', 'soduwork-plugin-policy', 'soduwork-locale-change']) {
   test(event + ' clears cached menu grants and prevents old requests repopulating them', async () => {
     const s = setup();
     const initial = s.api.loadMenuPlugins(); await flush(); s.pending[0].resolve(catalog('old')); await initial;
@@ -57,6 +57,30 @@ for (const event of ['soduwork-data-scope-changed', 'soduwork:plugins-changed', 
     assert.equal(s.api.peekMenuPlugins().items[0].pluginId, 'new');
   });
 }
+test('current menu consumers can require fresher data; partial or oversized directories only serve the current lookup', async () => {
+  const s = setup();
+  const read = s.api.loadMenuPlugins(); await flush(); s.pending[0].resolve(catalog('installed')); await read;
+  s.advance(6000);
+  await s.api.loadMenuPlugins(); assert.equal(s.calls, 1);
+  const current = s.api.loadMenuPlugins(false, 5000); await flush(); assert.equal(s.calls, 2);
+  s.pending[1].resolve({ items: [], remoteError: 'offline' }); await current;
+  assert.equal(s.api.peekMenuPlugins(), null);
+  const large = s.api.loadMenuPlugins(); await flush();
+  s.pending[2].resolve({ items: [{ pluginId: 'large', icon: 'x'.repeat(2 * 1024 * 1024) }] });
+  assert.equal((await large).items[0].pluginId, 'large'); assert.equal(s.api.peekMenuPlugins(), null);
+});
+
+test('changing account before its notification hides the previous catalog and fences any late result', async () => {
+  const s = setup();
+  const first = s.api.loadMenuPlugins(); await flush(); s.pending[0].resolve(catalog('one')); await first;
+  const stale = s.api.loadMenuPlugins(true); await flush();
+  s.setScope('two');
+  assert.equal(s.api.peekMenuPlugins(), null);
+  const current = s.api.loadMenuPlugins(); await flush();
+  s.pending[1].resolve(catalog('one')); await assert.rejects(stale, /scope changed/);
+  s.pending[2].resolve(catalog('two')); assert.equal((await current).items[0].pluginId, 'two');
+});
+
 test('a failed warmup can be retried and never becomes a successful empty catalog', async () => {
   const s = setup();
   const first = s.api.loadMenuPlugins().catch(error => error); await flush();

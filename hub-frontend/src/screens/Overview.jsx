@@ -4,8 +4,7 @@ import { api, can } from '../api.js'
 import { useViewportHeight } from '../viewport-height.js'
 import { useAsync, Loading, ErrorState, AUTO, Icon, navTo } from '../ui.jsx'
 import './overview.css'
-import { requirementSummary, requirementStage, hasExecutionIssue, isOverdue } from './requirement-governance.js'
-import FirstChatChecklist from './FirstChatChecklist.jsx'
+import { requirementSummary } from './requirement-governance.js'
 
 const COLORS = ['var(--c-blue)', 'var(--c-green)', 'var(--c-orange)', 'var(--c-rose)', 'var(--offline)']
 
@@ -59,10 +58,9 @@ export default function Overview({ me }) {
   const users = useAsync(() => hasDepartmentScope ? api.users() : Promise.resolve([]))
   const operations = useAsync(() => mayViewOperations ? api.operationsOverview() : Promise.resolve(null), AUTO)
   const sources = [clients, tasks, ints, unassigned, orgs, users, operations]
-  const checklist = mayManageIntegrations && me?.id && <FirstChatChecklist key={me.id} accountId={me.id} />
-  if (sources.some((source) => source.loading)) return <section className="gov-page">{checklist}<Loading /></section>
+  if (sources.some((source) => source.loading)) return <Loading />
   const failed = sources.find((source) => source.error)
-  if (failed) return <section className="gov-page">{checklist}<ErrorState msg={failed.error.message} onRetry={() => sources.forEach(source => source.reload())} /></section>
+  if (failed) return <ErrorState msg={failed.error.message} onRetry={() => sources.forEach((source) => source.reload())} />
 
   // Explain missing operational permissions rather than rendering an all-zero dashboard.
   if (!can('task.view') && !can('client.view')) {
@@ -74,41 +72,40 @@ export default function Overview({ me }) {
     )
   }
 
-  const cl = clients.data || [], it = ints.data || [], ua = unassigned.data || []
-  const summary = requirementSummary(tasks.data || [])
+  const registrations = clients.data || []
+  const cl = registrations.filter((c) => !c.inventoryHistory), it = ints.data || [], ua = unassigned.data || []
+  const now = Date.now()
+  const summary = requirementSummary(tasks.data || [], now)
   const tk = summary.active
   const ol = orgs.data || [], ul = users.data || []
   const online = cl.filter((c) => c.online).length
-  const now = Date.now()
 
   // Overall risk and completion.
   const { done, overdue, failed: stuck, rate } = summary
 
   // Aggregate members by their direct department.
-  const orgName = {}; ol.forEach((o) => { orgName[o.id] = o.name })
+  const orgName = new Map(ol.map((o) => [o.id, o.name]))
   const userOrg = {}; ul.forEach((u) => { userOrg[u.id] = u.orgId })
-  const clientUser = {}; cl.forEach((c) => { clientUser[c.id] = c.ownerUserId })
+  const clientUser = {}; registrations.forEach((c) => { clientUser[c.id] = c.ownerUserId })
   const dept = {}
   const ensure = (oid) => {
-    if (!dept[oid]) dept[oid] = { oid, name: oid === '__none__' ? tx("未归属 SoduWork") : (orgName[oid] || tx("未命名部门")), members: new Set(), boxes: 0, online: 0, total: 0, done: 0, open: 0, overdue: 0, stuck: 0 }
+    if (!dept[oid]) dept[oid] = { oid, name: oid === '__none__' ? tx("未归属 SoduWork") : (orgName.get(oid) || tx("未命名部门")), members: new Set(), boxes: 0, online: 0, tasks: [] }
     return dept[oid]
   }
   ul.forEach((u) => { if (u.orgId) ensure(u.orgId).members.add(u.id) })
   cl.forEach((c) => { const oid = userOrg[c.ownerUserId]; if (oid) { const d = ensure(oid); d.boxes++; if (c.online) d.online++ } })
   tk.forEach((t) => {
-    const uid = clientUser[t.ownerClientId]
-    const oid = (uid && userOrg[uid]) || '__none__'
-    const d = ensure(oid)
-    d.total++
-    if (requirementStage(t) === 'delivered') d.done++
-    else d.open++
-    if (isOverdue(t, now)) d.overdue++
-    if (hasExecutionIssue(t)) d.stuck++
+    const oid = userOrg[clientUser[t.ownerClientId]] || userOrg[t.assigneeUserId]
+      || (orgName.has(t.poolOrgId) ? t.poolOrgId : '__none__')
+    ensure(oid).tasks.push(t)
   })
   const deptRows = hasDepartmentScope ? Object.values(dept)
-    .map((d) => ({ ...d, members: d.members.size, rate: d.total ? Math.round(d.done / d.total * 100) : 0 }))
+    .map((d) => {
+      const { total, done, overdue, failed, risk, rate } = requirementSummary(d.tasks, now)
+      return { ...d, members: d.members.size, total, open: total - done, overdue, stuck: failed, risk, rate }
+    })
     .filter((d) => d.total > 0 || d.members > 0)
-    .sort((a, b) => (b.overdue + b.stuck) - (a.overdue + a.stuck) || b.total - a.total) : []
+    .sort((a, b) => b.risk - a.risk || b.total - a.total) : []
 
   // Source distributions.
   const by = new Map()
@@ -124,12 +121,11 @@ export default function Overview({ me }) {
   const onlineRate = cl.length ? Math.round(online / cl.length * 100) : 0
   return (
     <section className="gov-page">
-      {checklist}
       <div className="gov-ledger" aria-label={tx("核心治理指标")}>
         <Metric label={tx("需求池")} value={tk.length} note={tx("待整理与澄清 {0} · 已关闭 {1}", [summary.preparing, summary.closed])} />
         <Metric label={tx("需求交付率")} value={rate + '%'} note={tx("{0} / {1} 已交付，不含已关闭", [done, tk.length])} tone="good" />
         <Metric label={tx("需求风险")} value={summary.risk} note={tx("逾期 {0} · 执行异常 {1}", [overdue, stuck])} tone={summary.risk ? 'risk' : 'good'} />
-        <Metric label={tx("SoduWork 在线率")} value={onlineRate + '%'} note={tx("{0} / {1} 台在线", [online, cl.length])} tone={onlineRate < 60 && cl.length ? 'warn' : ''} />
+        {mayViewClients && <Metric label={tx("SoduWork 在线率")} value={onlineRate + '%'} note={tx("{0} / {1} 台在线", [online, cl.length])} tone={onlineRate < 60 && cl.length ? 'warn' : ''} />}
       </div>
 
       <div ref={mainGridRef} className="gov-main-grid">
@@ -139,11 +135,11 @@ export default function Overview({ me }) {
           {hasDepartmentScope && deptRows.length === 0 && <div className="gov-empty">{tx("作用域内暂无部门数据。")}</div>}
           {deptRows.length > 0 && <div className="gov-dept-table" tabIndex={0} role="region" aria-label={tx("部门需求态势")}>
             <div className="gov-dept-head"><span>{tx("部门与在线情况")}</span><span>{tx("完成进度")}</span><span>{tx("需求")}</span><span>{tx("风险")}</span></div>
-            {deptRows.map((d) => <article key={d.oid} className={d.overdue + d.stuck ? 'has-risk' : ''}>
+            {deptRows.map((d) => <article key={d.oid} className={d.risk ? 'has-risk' : ''}>
               <div className="gov-dept-name"><b title={d.name}>{d.name}</b><small>{tx("{0} 人 · SoduWork {1}/{2} 在线", [d.members, d.online, d.boxes])}</small></div>
               <div className="gov-dept-progress"><span><i style={{ width: d.rate + '%' }} /></span><b>{d.rate}%</b></div>
               <div className="gov-dept-count"><b>{d.total}</b><small>{tx("{0} 未完成", [d.open])}</small></div>
-              <div className="gov-dept-risk"><b>{d.overdue + d.stuck}</b><small>{tx("逾期 {0} · 执行异常 {1}", [d.overdue, d.stuck])}</small></div>
+              <div className="gov-dept-risk"><b>{d.risk}</b><small>{tx("逾期 {0} · 执行异常 {1}", [d.overdue, d.stuck])}</small></div>
             </article>)}
           </div>}
         </section>
@@ -176,7 +172,7 @@ export default function Overview({ me }) {
         </section>
 
         <section className="gov-section gov-network">
-          <header><div><h3>{tx("终端与业务来源")}</h3></div><button type="button" onClick={() => navTo('clients')}>{tx("查看执行网络")}<Icon name="external" /></button></header>
+          <header><div><h3>{tx("终端与业务来源")}</h3></div>{mayViewClients && <button type="button" onClick={() => navTo('clients')}>{tx("查看执行网络")}<Icon name="external" /></button>}</header>
           <div className="gov-network-ledger">
             {mayViewClients && <div><b>{online}<small> / {cl.length}</small></b><span>{tx("在线 SoduWork")}</span></div>}
             {mayManageBindings && <div><b>{ua.length}</b><span>{tx("未分配需求")}</span></div>}

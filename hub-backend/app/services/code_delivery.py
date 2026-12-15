@@ -13,8 +13,16 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import models
+from . import (
+    git_ops,
+    release_control,
+    resource_leases,
+    scm_support,
+    task_code_targets,
+    task_events,
+)
+from .repo_urls import remote_fingerprint
 from .task_access import publish_owner
-from . import git_ops, release_control, resource_leases, scm_support, task_code_targets, task_events
 
 log = logging.getLogger("uvicorn.error")
 
@@ -128,15 +136,18 @@ async def read_state(session: AsyncSession, tid: str) -> dict:
     if committed:
         d = committed.detail or {}
         st.update(stage="committed", branch=d.get("branch") or "",
-                  target=d.get("target") or "", commits=d.get("commits") or [],
+                  target=d.get("target") or "", head=d.get("head") or "", commits=d.get("commits") or [],
                   files=d.get("files") or [], scm=dict(d.get("scm") or {}),
                   containsTarget=bool(d.get("containsTarget")))
     if merged:
         d = merged.detail or {}
-        st.update(stage="merged", branch=d.get("branch") or st["branch"],
-                  target=d.get("target") or st["target"],
-                  mergeCommit=d.get("commit") or "")
-        return st
+        pull = d.get("pullRequest")
+        if not pull or not committed or pull.get("head") == st["head"]:
+            st.update(stage="merged", branch=d.get("branch") or st["branch"],
+                      target=d.get("target") or st["target"], mergeCommit=d.get("commit") or "")
+            if pull:
+                st["pullRequest"] = pull
+            return st
     # Expose conflicts separately; preserve other merge-failure details with committed state.
     # A failed merge applies only until a new candidate is submitted.
     # A later committed event supersedes an earlier conflict after rework.
@@ -172,7 +183,7 @@ def _merged_state_matches_head(state: dict, head_hint: str = "") -> bool:
     expected = str(head_hint or "").strip().lower()
     if not expected:
         return True
-    merged = str(state.get("mergeCommit") or "").strip().lower()
+    merged = str((state.get("pullRequest") or {}).get("head") or state.get("mergeCommit") or "").strip().lower()
     return bool(merged and merged == expected)
 
 
@@ -190,7 +201,8 @@ async def managed_by_active_workflow(session: AsyncSession, task_id: str) -> boo
 # Public delivery entry points.
 async def check(session: AsyncSession, t, who: str = "SoduWork", force: bool = False,
                 branch_hint: str = "", head_hint: str = "",
-                scm_hint: dict | None = None) -> dict:
+                scm_hint: dict | None = None, *, issue_delivery: bool = False,
+                work_base: str = "") -> dict:
     """Discover branch commits and create candidates and review requests idempotently. Return
     persisted state plus applies, delivered, and throttled flags; never merge or publish.
     """
@@ -225,13 +237,14 @@ async def check(session: AsyncSession, t, who: str = "SoduWork", force: bool = F
         known_scm = dict(scm_hint or state.get("scm") or {})
         return await _check_locked(
             session, t, repo, state, who, known_branch, head_hint, git_creds,
-            known_scm)
+            known_scm, issue_delivery=issue_delivery, work_base=work_base)
 
 
 async def _check_locked(session: AsyncSession, t, repo, state: dict, who: str,
                         branch_hint: str = "", head_hint: str = "",
                         git_creds: dict | None = None,
-                        scm_hint: dict | None = None) -> dict:
+                        scm_hint: dict | None = None, *, issue_delivery: bool = False,
+                        work_base: str = "") -> dict:
     """Perform Git discovery while holding the task lock; never merge or push."""
     br = str(branch_hint or "").strip()
     scm = dict(scm_hint or {})
@@ -242,7 +255,7 @@ async def _check_locked(session: AsyncSession, t, repo, state: dict, who: str,
             from . import ai_remote
             hinted = await asyncio.to_thread(ai_remote.git_inspect_sync, scm, {
                 "gitUrl": repo.git_url, "branch": br, "target": repo.merge_branch,
-                "git": git_creds or {}, "taskId": str(t.id)})
+                "git": git_creds or {}, "taskId": str(t.id), **({"workBase": work_base} if work_base else {})})
         else:
             ready = await _ensure_repo(repo, t, git_creds or {})
             if not ready.get("ok"):
@@ -250,12 +263,19 @@ async def _check_locked(session: AsyncSession, t, repo, state: dict, who: str,
                         "error": str(ready.get("error") or "服务端仓库未就绪")[:500]}
             hinted = await asyncio.to_thread(
                 git_ops.branch_commits, repo.server_dir, br, repo.merge_branch, 20, True,
-                git_creds, str(t.id))
+                git_creds, str(t.id), **({"work_base": work_base} if work_base else {}))
         expected = str(head_hint or "").strip().lower()
         actual = str(hinted.get("head") or "").strip().lower()
         if expected and actual and expected != actual:
             return {**state, "stage": "none", "branch": br,
                     "error": f"执行会话提交 {expected[:12]} 与远端分支最新提交 {actual[:12]} 不一致"}
+        if issue_delivery and hinted.get("ok"):
+            known_delivery = (state.get("stage") in {"committed", "merged"}
+                              and state.get("head") == actual and state.get("branch") == br)
+            if not known_delivery and (not hinted.get("commits") or not hinted.get("files")
+                                       or work_base and hinted.get("changesFromWorkBase") is not True):
+                return {**state, "stage": "none", "branch": br,
+                        "error": "Issue 没有相对工作区基线的新代码改动，不能作为已交付"}
         if not hinted.get("ok") or not hinted.get("commits"):
             # Zero commits ahead may mean either no work or content already merged into the target.
             # Conflict resolution may have completed and pushed the merge before this check.
@@ -263,23 +283,28 @@ async def _check_locked(session: AsyncSession, t, repo, state: dict, who: str,
             # Check ancestry to recognize content already contained in the target branch.
             # The Hub mirror can verify this independently of whether the Runner performed the merge.
             # If the Hub cannot fetch the repository, fail the containment check safely.
-            already = bool(hinted.get("merged"))
+            already = bool(hinted.get("ok") and hinted.get("merged"))
             if not already and hinted.get("ok") and repo.server_dir:
                 already = await asyncio.to_thread(
                     git_ops.branch_merged, repo.server_dir, br, repo.merge_branch,
-                    scm.get("provider") == "runner", git_creds, str(t.id))
+                    scm.get("provider") == "runner", git_creds, str(t.id), expected_commit=actual)
             if already:
-                commit = expected or actual
-                if not commit:
+                from . import github_issue_pull_requests
+                if await github_issue_pull_requests.owns_delivery(session, t):
+                    # Branch ancestry alone cannot establish a PR/MR merge.
+                    # A retry of the authorized merge reconciles the hosting receipt.
+                    return {**state, "stage": "none", "branch": br, "error": "Issue 需要已核实的 PR/MR 合并回执"}
+                commit = actual
+                if not git_ops.valid_commit_oid(commit):
                     return {**state, "stage": "none", "branch": br,
                             "error": "代码已在目标分支中，但缺少可固定的提交指纹"}
                 commits = [{"sha": commit, "subject": "已存在于目标分支的验证版本"}]
-                detail = {"branch": br, "target": repo.merge_branch,
+                detail = {"branch": br, "target": repo.merge_branch, "head": commit,
                           "commits": commits, "n": 1,
                           "files": hinted.get("files") or [], "scm": scm,
                           "adoptedExisting": True}
                 task_events.record(session, t.id, EV_COMMITTED, detail, actor=who)
-                state.update(stage="committed", branch=br, target=repo.merge_branch,
+                state.update(stage="committed", branch=br, target=repo.merge_branch, head=commit,
                              commits=commits, files=detail["files"], scm=scm)
                 artifact, _created = await release_control.ensure_code_candidate(
                     session, t, state, who)
@@ -321,15 +346,17 @@ async def _check_locked(session: AsyncSession, t, repo, state: dict, who: str,
 
     # Record first discovery or a changed branch; candidate checksums also detect new commits.
     # Rework commonly pushes to the same branch, so branch names alone are insufficient.
-    old_head = str((((state.get("commits") or [{}])[0] or {}).get("sha") or ""))
-    new_head = str((((info.get("commits") or [{}])[0] or {}).get("sha") or ""))
+    old_head = str(state.get("head") or ((state.get("commits") or [{}])[0] or {}).get("sha") or "")
+    new_head = str(info.get("head") or "")
+    if not git_ops.valid_commit_oid(new_head):
+        return {**state, "stage": "none", "error": "无法验证远端分支完整提交指纹，请刷新代码版本"}
     if state["stage"] in ("none", "conflict") or state["branch"] != br or old_head != new_head:
         task_events.record(session, t.id, EV_COMMITTED,
-                           {"branch": br, "target": repo.merge_branch,
+                           {"branch": br, "target": repo.merge_branch, "head": new_head,
                             "commits": info["commits"][:20], "n": len(info["commits"]),
                             "files": info.get("files") or [], "scm": scm,
                             "containsTarget": bool(info.get("containsTarget"))}, actor=who)
-    state.update(stage="committed", branch=br, target=repo.merge_branch,
+    state.update(stage="committed", branch=br, target=repo.merge_branch, head=new_head,
                  commits=info["commits"][:20], files=info.get("files") or [], scm=scm,
                  containsTarget=bool(info.get("containsTarget")))
 
@@ -351,28 +378,39 @@ async def ship(session: AsyncSession, t, repo, branch: str, who: str = "SoduWork
     command and run; merge approval does not authorize production deployment.
     """
     scm_support.require_active(repo)
-    artifact, allowed = await release_control.merge_authorization(session, t.id)
+    from . import github_issue_pull_requests
+    issue_pull = await github_issue_pull_requests.owns_delivery(session, t)
+    artifact, allowed = await release_control.merge_authorization(session, t.id, require_human=issue_pull)
     if not allowed:
         return {"ok": False, "stage": "approval", "error": "当前代码版本还没有获得合并授权"}
-    if artifact and artifact.branch and artifact.branch != branch:
-        return {"ok": False, "stage": "approval", "error": "审批绑定的分支已经变化，请重新审阅"}
+    if (not artifact or artifact.branch != branch or artifact.target != repo.merge_branch
+            or not git_ops.valid_commit_oid(artifact.commit_sha)):
+        return {"ok": False, "stage": "approval", "error": "审批未绑定当前分支、目标和完整提交指纹，请重新审阅"}
     route = dict(scm or {})
-    if route.get("provider") == "runner":
+    if issue_pull:
+        r = await github_issue_pull_requests.merge(session, t, repo, artifact)
+        if not r.get("ok"):
+            return {**r, "branch": branch, "target": repo.merge_branch}
+        existing = await read_state(session, t.id)
+        if (existing.get("pullRequest") == r["pullRequest"]
+                and (artifact.manifest or {}).get("mergeCommit") == r["commit"]):
+            return {**r, "already": True, "branch": branch, "target": repo.merge_branch}
+    elif route.get("provider") == "runner":
         from . import ai_remote
         r = await asyncio.to_thread(ai_remote.git_merge_sync, route, {
             "gitUrl": repo.git_url, "branch": branch, "target": repo.merge_branch,
-            "git": git_creds or {}, "taskId": str(t.id)})
+            "git": git_creds or {}, "taskId": str(t.id), "expectedCommit": artifact.commit_sha})
     else:
         r = await asyncio.to_thread(
             git_ops.merge_to, repo.server_dir, branch, repo.merge_branch,
-            git_creds, str(t.id))
+            git_creds, str(t.id), expected_commit=artifact.commit_sha)
     task_events.record(session, t.id, EV_MERGED,
                        {"ok": r.get("ok"), "branch": branch, "target": repo.merge_branch,
                         "commit": r.get("commit", ""), "conflict": bool(r.get("conflict")),
                         "error": r.get("error", ""), "tail": r.get("output", ""),
-                        "scm": route}, actor=who)
-    await session.commit()
+                        "scm": route, **({"pullRequest": r["pullRequest"]} if issue_pull else {})}, actor=who)
     if not r.get("ok"):
+        await session.commit()
         await notify_owner(session, t, f"合并到 {repo.merge_branch} 失败：{str(r.get('error',''))[:80]}")
         # Keep the immutable route beside the Git diagnostic.  The workflow
         # rework loop runs on the task branch, so it must know which protected
@@ -381,7 +419,8 @@ async def ship(session: AsyncSession, t, repo, branch: str, who: str = "SoduWork
         return {**r, "branch": branch, "target": repo.merge_branch}
     await release_control.mark_merged(session, t, r.get("commit", ""), who)
     await session.commit()
-    return {"ok": True, "branch": branch, "target": repo.merge_branch, "commit": r.get("commit", "")}
+    return {"ok": True, "branch": branch, "target": repo.merge_branch, "commit": r.get("commit", ""),
+            **({"pullRequest": r["pullRequest"]} if issue_pull else {})}
 
 
 async def _merge_approved_unleased(session: AsyncSession, t, who: str = "SoduWork") -> dict:
@@ -393,11 +432,20 @@ async def _merge_approved_unleased(session: AsyncSession, t, who: str = "SoduWor
     scm_support.require_active(repo)
     if repo is None:
         return {"ok": False, "stage": "config", "error": "这条需求没落在配好代码交付的工程上"}
-    git_creds = await _task_git_creds(session, t, repo)
     async with _merge_lock(t.id):
         state = await read_state(session, t.id)
+        from . import github_issue_pull_requests
+        if await github_issue_pull_requests.owns_delivery(session, t):
+            # A merged PR may have deleted its source branch or used squash/rebase.
+            # Always reconcile the approved candidate with the hosting provider.
+            artifact = await release_control.latest_artifact(session, t.id, stream="delivery")
+            if not artifact or artifact.kind != "code":
+                return {"ok": False, "stage": "approval", "error": "Issue 缺少已验证的代码候选版本"}
+            out = await ship(session, t, repo, artifact.branch, who, scm=dict(state.get("scm") or {}))
+            return {**state, **out, **({"stage": "merged", "delivered": False} if out.get("ok") else {})}
         if state["stage"] == "merged":
             return await _after_merge(session, t, {"ok": True, **state, "already": True}, who)
+        git_creds = await _task_git_creds(session, t, repo)
         state = await _check_locked(
             session, t, repo, state, who, str(state.get("branch") or ""),
             git_creds=git_creds, scm_hint=dict(state.get("scm") or {}))
@@ -421,7 +469,7 @@ async def merge_approved(session: AsyncSession, t, who: str = "SoduWork") -> dic
     if repo is None:
         return {"ok": False, "stage": "config",
                 "error": "This task has no delivery-ready repository mapping"}
-    key = f"{repo.id}:{repo.merge_branch or repo.default_branch}"
+    key = f"{remote_fingerprint(repo.git_url or repo.server_dir or repo.id)}:{repo.merge_branch or repo.default_branch}"
     try:
         lease = await resource_leases.acquire(
             session, "repository-merge", key, ttl_seconds=900,
@@ -482,18 +530,27 @@ async def settle_delivered(session: AsyncSession, t, state: dict, who: str = "So
     await notify_owner(session, t, what)
 
 
-async def notify_reviewer(session: AsyncSession, t, artifact_id: str, what: str, *, publish=None) -> None:
+async def notify_reviewer(session: AsyncSession, t, artifact_id: str, what: str, *, publish=None,
+                          review_request_id: str = "") -> None:
     """Deliver the invitation to the assignees of this version's pending review."""
     from . import requirement_review_access, task_access
     from .task_requirements import public_content
-    assignments = await requirement_review_access.pending_assignments(session, [t.id], artifact_id=artifact_id)
+    assignments = await requirement_review_access.pending_review_assignments(
+        session, [t.id], artifact_id=artifact_id, request_id=review_request_id or None)
     if not assignments:
         return
+    requests_by_user = {uid: request_id for _, request_id, uid in assignments}
     recipients = await session.execute(select(models.Client.id, models.Client.user_ref).where(
-        models.Client.user_ref.in_([uid for _, uid in assignments]), models.Client.auth_state == "active"))
+        models.Client.user_ref.in_(requests_by_user), models.Client.auth_state == "active",
+        models.Client.revoked_at.is_(None)))
     title = public_content(t)["title"]
     event = {"type": "notice", "text": f"AI 完成了「{title}」：{what}（可在需求详情里审核）", "taskId": t.id}
-    await task_access.publish_events([(device, event, uid) for device, uid in recipients], publish=publish)
+    # The same gate keeps its identity across jobs, direct delivery and devices;
+    # another version or a reopened gate has a distinct immutable request ID.
+    await task_access.publish_events([
+        (device, {**event, "noticeEventId": "review:" + requests_by_user[uid]}, uid)
+        for device, uid in recipients
+    ], publish=publish)
 
 
 # Background delivery discovery.

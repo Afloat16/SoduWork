@@ -122,8 +122,13 @@ class TaskMcpWorkflowCatalogTests(unittest.IsolatedAsyncioTestCase):
             await session.commit()
             client = await session.get(models.Client, "fixture-device")
 
-            with patch.object(tasks, "list_ai_agents", AsyncMock(return_value={"agents": []})):
+            from app.agent_catalog import AGENTS
+            available = [{"id": f"runner:fixture:{key}", "name": row["displayName"]}
+                         for key, row in AGENTS.items()]
+            inventory = [{"id": "unavailable", "off": True}, *available]
+            with patch.object(tasks, "list_ai_agents", AsyncMock(return_value={"agents": inventory})):
                 options = await task_mcp._call_tool("task_options", {}, session, client)
+            self.assertEqual([row["id"] for row in options["agents"]], [row["id"] for row in available])
             self.assertEqual([row["key"] for row in options["flows"]], ["fixture-binding-visible"])
             parser_choices = await task_mcp.svc._flow_choices(session, client)
             self.assertEqual([row["key"] for row in parser_choices], ["fixture-key-visible"])

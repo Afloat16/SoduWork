@@ -138,6 +138,43 @@ try {
     cases.push({ source, selectedPluginId: payload.pluginId, before: { source: before.delivery.source,
       files: before.files.map(file => file.relative) }, preview, previewPreserved: true, result, repairs, ...actual });
   }
+  if (!expectMissing) {
+    const cwd = control.cwd, app = { getPath: () => profile };
+    const manifest = JSON.parse(fs.readFileSync(path.join(cwd, 'soduwork-plugin-draft.json'), 'utf8'));
+    const updated = { ...manifest, version: '1.1.0', resources: [] };
+    const archive = updated.key + '-v1.1.0.soduwork-plugin';
+    fs.writeFileSync(path.join(cwd, archive), require('./main/conversation/zip-archive').createEntriesSync([
+      { name: 'plugin.json', bytes: Buffer.from(JSON.stringify(updated)) },
+    ]));
+    const selection = () => personal.catalog(app).find(plugin => plugin.key === manifest.key);
+    async function confirmInstall(relative, previous, next) {
+      await click('#reopen');
+      await page.waitFor(name => {
+        const buttons = document.querySelectorAll('[data-install-plugin-draft]');
+        return buttons.length === 1 && visibleArtifacts.some(file => file.relative === name &&
+          file.artifactId === buttons[0].dataset.installPluginDraft);
+      }, relative);
+      assert.equal(selection().version, previous);
+      await click('[data-install-plugin-draft]');
+      await page.waitFor(() => document.querySelector('#capLocalOnly'), null);
+      assert.equal(selection().version, previous);
+      await click('#capLocalOnly');
+      await page.waitFor(() => document.querySelector('#capLocalTry'), null);
+      assert.equal(selection().version, next);
+      await click('#capModalClose');
+    }
+    await confirmInstall(archive, manifest.version, updated.version);
+    checks.push('A newer archive beside its older manifest gets the sole install card and updates the installed version only on confirmation.');
+    const next = { ...manifest, version: '1.2.0' }, draft = 'soduwork-plugin-draft.json';
+    fs.writeFileSync(path.join(cwd, draft), JSON.stringify(next));
+    await personal.exportToFile(app, { showSaveDialog: async () => ({ canceled: false, filePath: path.join(cwd, archive) }) }, selection().pluginId);
+    const template = 'templates/report.html', edited = '<!doctype html><title>Edited after exporting the installed version</title>';
+    fs.writeFileSync(path.join(cwd, template), edited);
+    await confirmInstall(draft, updated.version, next.version);
+    const resource = personal.exportDraft(app, selection().pluginId).resources.find(row => row.path === template);
+    assert.equal(Buffer.from(resource.content, 'base64').toString('utf8'), edited);
+    checks.push('The install card reads the edited template and installs its draft version after a later export of the installed version.');
+  }
   assert.deepEqual(page.takeRuntimeErrors(), []);
   const report = { ok: true, sourceRoot: client, expectMissing, checks, cases, installedCount,
     scope: 'Isolated Windows Electron production authoring entry, output scan, generation gate, preload, draft/install IPC and disk. Model file writes are controlled fixtures; no actual model, external authorization or macOS execution.',

@@ -120,6 +120,61 @@ class RequirementProjectionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(batch_queries, single_queries,
                              "maintenance and stage reads stay batched regardless of requirement count")
 
+    async def test_issue_awaits_review_only_for_its_current_pending_code_merge_gate(self):
+        cases = {
+            "current": {}, "wrong-run": {"request_run": "another-run"},
+            "wrong-node": {"request_node": "another-node"},
+            "incomplete": {"kind": "files"}, "expired": {"expired": True},
+            "merged": {"approval": "approved"}, "new-artifact": {"newer": True},
+            "old-attempt": {"retry": True}, "done-node": {"node_state": "succeeded"},
+            "ended-run": {"run_state": "cancelled"}, "deploy": {"action": "deploy"},
+            "manual": {"managed": False}, "archived": {"archived": True},
+            "completed": {"status": "done", "run_state": "succeeded", "state": "merged", "approval": "approved"},
+            "no-merge-proof": {"status": "done", "run_state": "succeeded", "approval": "approved"},
+            "publish-failed": {"status": "done", "run_state": "failed", "state": "merged", "approval": "approved"},
+        }
+        for tid, options in cases.items():
+            seed = {key: options[key] for key in ("expired", "approval", "newer", "archived", "status", "state") if key in options}
+            await self.seed(tid, kind=options.get("kind", "code"), action=options.get("action", "merge"), **seed)
+            async with self.sessions() as session:
+                task = await session.get(models.Task, tid)
+                run_id, node_id = tid + "-run", tid + "-node"
+                if options.get("managed", True):
+                    task.work_routing = {"issueDelivery": {"state": "started", "runId": run_id}}
+                artifact = await session.get(am.ArtifactVersion, tid + "-v1")
+                artifact.commit_sha = "a" * 40
+                request = await session.get(am.ApprovalRequest, tid + "-r1")
+                request.context = {"workflowRunId": options.get("request_run", run_id),
+                                   "nodeRunId": options.get("request_node", node_id)}
+                session.add(am.WorkflowRun(id=run_id, task_id=tid, plugin_id="plugin",
+                    plugin_version_id="version", state=options.get("run_state", "running")))
+                session.add(am.NodeRun(id=node_id, run_id=run_id, idempotency_key=node_id,
+                    node_key="review", node_type="human_review", state=options.get("node_state", "waiting_human"),
+                    output={"requestId": request.id, "artifactVersionId": artifact.id}))
+                if options.get("retry"):
+                    session.add(am.NodeRun(run_id=run_id, idempotency_key=node_id + "-retry",
+                        node_key="review", node_type="human_review", attempt=2, state="queued"))
+                await session.commit()
+        async with self.sessions() as session:
+            rows = list((await session.scalars(select(models.Task))).all())
+            apis = await task_requirement_projection.decorate_many(session, rows, [task_to_api(t) for t in rows])
+            for api in apis:
+                tid = api["id"]
+                status = cases[tid].get("status", "doing")
+                expected = {"current": "reviewing", "archived": "closed"}.get(
+                    tid, "delivered" if status == "done" else "delivering")
+                self.assertEqual(api["requirementStage"], expected, tid)
+                self.assertEqual(api["status"], status)
+                self.assertEqual(bool(api.get("issueDeliveryAwaitingMerge")), tid == "current")
+                self.assertEqual(bool(api.get("issueDeliveryCompleted")), tid == "completed")
+        for tid, marker in (("current", "issueDeliveryAwaitingMerge"), ("completed", "issueDeliveryCompleted")):
+            response = await self.http.get("/api/v1/tasks/" + tid, headers={"X-Test-Identity": "peer"})
+            self.assertEqual(response.status_code, 200, response.text)
+            public_task = response.json()
+            self.assertTrue(public_task[marker])
+            self.assertFalse(public_task["canViewExecution"])
+            self.assertNotIn("workRouting", public_task)
+
     async def test_device_detail_list_and_shared_view_use_same_stage_without_private_data(self):
         await self.seed("shared")
         for who in ("owner", "peer"):

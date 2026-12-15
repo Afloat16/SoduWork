@@ -138,12 +138,13 @@ async def resolve(session: AsyncSession, org_id: str | None, plugin_ids,
                   *, include_resources: bool = False, client=None) -> dict:
     """Use the accepted installed version; workflow bindings never gate a chat."""
     from types import SimpleNamespace
-    from . import plugin_installed, plugin_package_resources
+
+    from . import file_io, plugin_installed, plugin_package_resources
     selected = await plugin_installed.resolve(
         session, org_id, user_id, plugin_ids if isinstance(plugin_ids, list) else [], client=client)
     items = []
     for plugin, version, preferences in selected:
-        bundle = plugin_package_resources.for_version(version) if include_resources else None
+        bundle = await file_io.run(plugin_package_resources.for_version, version) if include_resources else None
         context, steps = await _plugin_context(
             session, plugin, version, SimpleNamespace(project_id=""),
             preference_context=preferences, resource_bundle=bundle)

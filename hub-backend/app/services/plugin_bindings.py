@@ -271,7 +271,7 @@ def public_workflow_node(node: dict, binding_config: dict | None = None,
     node = dict(node or {})
     key = str(node.get("key") or "")[:64]
     node_type = str(node.get("type") or "")[:32]
-    item = {
+    item: dict[str, object] = {
         "key": key,
         "type": node_type,
         "name": str(node.get("name") or key)[:100],
@@ -298,7 +298,7 @@ def public_workflow_node(node: dict, binding_config: dict | None = None,
         return "runtime"
 
     item["route"] = {
-        "agentKind": str(route.get("agentKind") or "")[:40],
+        "agentKind": route["agentKind"],
         "model": str(route.get("model") or "")[:160],
         "fallbackMode": str(route.get("fallbackMode") or "")[:20],
         "runnerTags": list(route.get("runnerTags") or [])[:20],

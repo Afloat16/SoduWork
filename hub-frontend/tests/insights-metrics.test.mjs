@@ -33,6 +33,21 @@ function dependencies(data) {
     './operations-center.css': {}, './operations-insights.css': {},
   }
 }
+test('failure and plugin labels use local calendar days across midnight and New Year', async t => {
+  setLocale('zh-CN')
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2027, 0, 1, 0, 10) })
+  const timestamps = [new Date(2026, 11, 31, 23, 50).toISOString(), new Date(2027, 0, 1, 0, 5).toISOString()]
+  const data = {
+    automation: { failing: timestamps.map((lastFailedAt, i) => ({ id: String(i), lastFailedAt })) },
+    plugins: [{ pluginId: 'first', name: 'Plugin', lastUsedAt: timestamps[0] }],
+  }
+  const page = await mount(t, screenFile, { dependencies: dependencies(data) })
+  const labels = page.nodes(n => n.props.className === 'oi-fail-meta').map(n => textOf(n.props.children))
+  assert.match(labels[0], /昨天 23:50/)
+  assert.match(labels[1], /今天 00:05/)
+  assert.equal(textOf(page.nodes(n => n.type === 'td' && n.props.className === 'when')[0]), '昨天')
+})
+
 function trendFor(values) {
   return values.map((value, index) => ({
     date: '2026-10-' + String(index + 1).padStart(2, '0'),

@@ -1,8 +1,8 @@
 import { translateText as tx, useLocale } from '../i18n.js'
 import React, { useState } from 'react'
-import { api } from '../api.js'
+import { api, can } from '../api.js'
 import { useViewportHeight } from '../viewport-height.js'
-import { useAsync, Loading, Icon, Modal, Confirm, toast } from '../ui.jsx'
+import { useAsync, ErrorState, Loading, Icon, Modal, Confirm, toast } from '../ui.jsx'
 import './admin-access-pages.css'
 import './role-card-actions.css'
 
@@ -11,12 +11,15 @@ export default function Roles() {
   useLocale()
   const roles = useAsync(() => api.roles())
   const perms = useAsync(() => api.permissions())
-  const users = useAsync(() => api.users().catch(() => []))
+  const users = useAsync(() => can('user.manage') ? api.users() : null)
   const [edit, setEdit] = useState(null)
   const [del, setDel] = useState(null)
   if (roles.loading || perms.loading) return <Loading />
-  const list = roles.data || [], catalog = perms.data || [], us = users.data || []
-  const memberCount = (rid) => us.filter((u) => u.roleId === rid).length
+  const failed = [roles, perms].find(request => request.error)
+  if (failed) return <ErrorState msg={failed.error.message} onRetry={failed.reload} />
+  const list = roles.data || [], catalog = perms.data || []
+  const memberCounts = new Map()
+  for (const user of users.data || []) memberCounts.set(user.roleId, (memberCounts.get(user.roleId) || 0) + 1)
 
   async function doDelete() {
     await api.deleteRole(del.id)
@@ -35,16 +38,21 @@ export default function Roles() {
         <span className="admin-access-note">{tx("内置角色的名称和权限只读。可通过自定义角色授予其他权限。")}</span>
         <div className="admin-filter-actions"><button className="btn btn-primary" onClick={() => setEdit({ role: null })}><Icon name="plus" />{tx("新建角色")}</button></div>
       </div>
+      {users.error && <div className="admin-access-note" role="alert">
+        {tx("成员")} · {users.error.message}
+        <button className="btn btn-ghost btn-sm" onClick={users.reload}>{tx("重试")}</button>
+      </div>}
       <div ref={listRef} className="intgrid admin-viewport-list" tabIndex={0} role="region" aria-label={tx("角色权限")}>
+        {!list.length && <div className="empty" role="status">{tx("暂无数据")}</div>}
         {list.map((r) => {
-          const mc = memberCount(r.id)
+          const mc = users.data && !users.error ? (memberCounts.get(r.id) || 0) : null
           return (
             <div key={r.id} className="intcard role-card">
               <div className="int-top">
                 <span className="int-ico"><Icon name="shield" /></span>
                 <div style={{ flex: 1 }}>
                   <div className="int-name">{r.name}{r.isSystem && <span className="chip src-ext" style={{ marginLeft: 6, fontSize: 14.5 }}>{tx("内置")}</span>}</div>
-                  <div className="int-type">{r.permissions.length}{tx(" 项权限 · ")}{mc}{tx(" 名成员")}</div>
+                  <div className="int-type">{r.permissions.length}{tx(" 项权限 · ")}{mc ?? '—'}{tx(" 名成员")}</div>
                 </div>
               </div>
               <RolePermissions role={r} catalog={catalog} />

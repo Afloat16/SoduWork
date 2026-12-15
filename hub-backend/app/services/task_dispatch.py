@@ -213,26 +213,33 @@ async def dispatch(tid, body, client, session, *, actor=None, handoff_claim=None
         return active_dispatch
     if confirmed_inputs:
         if confirmed_files is None:
-            raise HTTPException(409, confirmation_error or "需求执行状态已变化，请重新预览后再派发")
+            raise HTTPException(409, {"message": confirmation_error or "需求执行状态已变化，请重新预览后再派发"})
         try:
             await ai_exec.verify_task_file_selection(session, tid, confirmed_sources)
         except ai_exec.TaskAttachmentError as error:
-            raise HTTPException(409, str(error)) from error
-    if explicit_direct:
-        from ..services.execution_context import public as public_execution_context
+            raise HTTPException(409, {"message": str(error)}) from error
+    stable_id = conversation_handoffs.dispatch_id(handoff) if handoff else stable_dispatch_id
+    if instruction_scope:
+        from uuid import uuid4
+
+        from .dispatch_identity import execution_ref
+        stable_id = stable_id or uuid4().hex
         routing = dict(t.work_routing or {})
-        routing["selectedStrategy"] = "direct"
-        routing["workflowBindingId"] = ""
-        routing["executionContext"] = public_execution_context(body.get("executionContext"))
+        routing["conversationTurn"] = {**routing["conversationTurn"], "executionRef": execution_ref(stable_id)}
         t.work_routing = routing
     attempt_id = await dispatch_attempts.start(
         session, tid, who, aid, atype, str(body.get("model") or ""),
-        stable_id=conversation_handoffs.dispatch_id(handoff) if handoff else stable_dispatch_id)
+        stable_id=stable_id)
     picked = None
 
     async def _fail(stage: str, message, status: int = 502,
                     retryable: bool = True, *, model_confirmation=None):
-        message = await _stale_runner_hint(session, stage, message, picked)
+        if handoff:
+            message = "云端执行未启动，请检查执行机的配置和运行状态"
+        elif instruction_scope and stage == "dispatch":
+            message = "执行机未能启动本轮需求，请在执行机查看详情"
+        else:
+            message = await _stale_runner_hint(session, stage, message, picked)
         detail = await dispatch_attempts.failed(
             session, tid, who, attempt_id, stage, message, aid, picked, retryable)
         fresh = await session.get(Task, tid)
@@ -263,8 +270,10 @@ async def dispatch(tid, body, client, session, *, actor=None, handoff_claim=None
             value = str((receipt or {}).get(key) or "")
             if value:
                 pending_pick[key] = value
+        if handoff or instruction_scope:
+            message = "正在等待执行机回执"
         detail = dispatch_attempts.uncertain(
-            session, tid, who, attempt_id, message, aid, pending_pick)
+            session, tid, who, attempt_id, message, aid, pending_pick, conversation_turn=instruction_scope)
         if t.status == "todo":
             from ..services import task_status
             await task_status.mark(session, t, "doing", why="等待 Runner 回执确认")
@@ -279,7 +288,8 @@ async def dispatch(tid, body, client, session, *, actor=None, handoff_claim=None
         final_ref = confirmed_ref or detail["expectedRef"]
         if me:
             await audit.log(
-                session, me, "task.ai_dispatch_pending", "task", tid, t.title,
+                session, me, "task.ai_dispatch_pending", "task", tid,
+                conversation_handoffs.conversation_content.CLOUD_TITLE if handoff else t.title,
                 {"attemptId": attempt_id, "expectedRef": detail["expectedRef"],
                  "runnerId": str(detail.get("runnerId") or "")})
         await session.commit()
@@ -322,6 +332,8 @@ async def dispatch(tid, body, client, session, *, actor=None, handoff_claim=None
         if not handoff:
             ctx, aid = await _remote_execution_context(
                 session, client, ctx, body, aid, t, personal_plugin)
+        if instruction_scope:
+            ctx = {**ctx, "_desktopConversation": True}
         if aid:
             picked = await _aio.to_thread(
                 ai_exec.resolve_requested_sync, ctx, aid, atype, client.id, "",
@@ -343,11 +355,20 @@ async def dispatch(tid, body, client, session, *, actor=None, handoff_claim=None
             "当前电脑没有可接这条需求的在线 Agent，请检查底座安装、Runner 状态和能力授权",
             409,
         )
+    if explicit_direct:
+        # Keep rejected or stale Runner selections out of the persisted task detail.
+        from ..services.execution_context import public as public_execution_context
+        routing = dict(t.work_routing or {})
+        routing["selectedStrategy"] = "direct"
+        routing["workflowBindingId"] = ""
+        routing["executionContext"] = public_execution_context(body.get("executionContext"))
+        t.work_routing = routing
     try:
         from ..services import task_execution_model
         ctx, agent_execution = await task_execution_model.prepare(
             session, client, ctx, picked, str(body.get("model") or ""),
-            str(body.get("reasoningEffort") or ""))
+            str(body.get("reasoningEffort") or ""),
+            **({"provider_id": handoff.options["providerId"]} if handoff and handoff.options.get("providerId") else {}))
     except ValueError as error:
         if (isinstance(error, task_execution_model.ManagedModelUnavailable)
                 and handoff and handoff.options.get("managedModelSelection")):
@@ -384,11 +405,33 @@ async def dispatch(tid, body, client, session, *, actor=None, handoff_claim=None
 
     # Use the execution device's supplied repository workspace path.
     extra["repo"] = _repo_ctx(body)
+    imported_issue = getattr(t, "origin", "") in {"github_issue", "gitlab_issue"} and bool(t.repo_id)
     try:
+        if explicit_direct and imported_issue:
+            requested_repo = extra["repo"].get("id")
+            if requested_repo and requested_repo != t.repo_id:
+                raise HTTPException(409, "请选择此 Issue 已绑定的项目仓库")
+            # The source binding owns the base repository and checkout location.
+            extra["repo"] = {"id": t.repo_id}
+        elif explicit_direct and not extra["repo"] and t.repo_id:
+            extra["repo"] = {"id": t.repo_id}
         _repo = await _resolve_repo(session, extra["repo"])
         # Use the configured work root, cloning project code when needed and isolating temporary tasks beneath temp.
         _remote = str((picked or {}).get("id") or "").startswith(ai_exec.REMOTE_PREFIX)
-        _wd = await _settle_work_dir(session, client, _repo, extra["repo"], tid, remote=_remote)
+        if explicit_direct and not handoff:
+            if extra["repo"].get("id") and _repo is None:
+                raise HTTPException(409, "所选工程已不存在，请重新选择工程")
+            if imported_issue and (_repo is None or _repo.is_archived or _repo.project_id != t.project_id):
+                raise HTTPException(409, "此 Issue 的项目仓库已失效，请检查来源配置")
+            if _repo is not None:
+                extra["repo"]["gitUrl"] = str(_repo.git_url or "")
+                extra["workspacePolicy"] = {
+                    "isolated": True,
+                    "isolationKey": attempt_id,
+                    "requireFresh": True,
+                }
+        _wd = await _settle_work_dir(session, client, _repo, extra["repo"], tid, remote=_remote,
+                                     workspace_policy=extra.get("workspacePolicy"))
     except HTTPException as error:
         await _fail("workspace", error.detail, error.status_code, error.status_code >= 500)
     except Exception as error:  # noqa: BLE001
@@ -397,6 +440,9 @@ async def dispatch(tid, body, client, session, *, actor=None, handoff_claim=None
         await _fail("workspace", _wd.get("detail") or "工作目录没准备好", 409)
     extra["workDir"] = _wd.get("dir", "")
     extra["workRoot"] = _wd.get("workRoot", "")
+    if _wd.get("isolated"):
+        extra["workspacePrepared"] = True
+        extra["workspaceManaged"] = True
     # Fill missing project association so code-delivery checks can resolve the repository.
     try:
         newly_linked = _repo is not None and not t.repo_id
@@ -474,6 +520,8 @@ async def dispatch(tid, body, client, session, *, actor=None, handoff_claim=None
     # This supports later diagnosis of incorrect or incomplete outputs.
     _prog = [p for p in (getattr(t, "progress", None) or [])
              if isinstance(p, dict) and (p.get("text") or "").strip()]
+    # A confirmed chat turn or handoff carries the turn text in the Runner's brief.
+    event_brief = "" if instruction_scope or handoff else extra["brief"].strip()[:300]
     dispatch_detail = {**dispatch_attempts.success_detail(attempt_id, aid, picked),
                 **({"conversationTurn": instruction_scope} if instruction_scope else {}),
                 "ref": r.get("issueId", ""), "issueId": r.get("issueId", ""),
@@ -488,20 +536,20 @@ async def dispatch(tid, body, client, session, *, actor=None, handoff_claim=None
                "carried": {"note": bool((t.note or "").strip()),
                            "tags": len(getattr(t, "tags", None) or []),
                            "progress": len(_prog), "comments": len(extra.get("comments") or []),
-                           "files": [f[0] for f in files][:r.get("files", 0)],
+                           "files": [] if handoff else [f[0] for f in files][:r.get("files", 0)],
                            **({"inputManifest": input_manifest} if input_manifest or confirmed_inputs else {}),
-                           "brief": "" if handoff and handoff.options.get("contentRef") else extra["brief"].strip()[:300]}}
+                                                      "brief": event_brief}}
     if confirmed_event is None:
         ev.record(session, tid, ai_exec.EV_DISPATCHED, dispatch_detail, actor=who)
     else:
         confirmed_event.detail = {**confirmed_event.detail, **dispatch_detail}
     from ..services import execution_sessions as _es
-    row = await _es.record_dispatch(session, t, r)
+    row = await _es.record_dispatch(session, t, r, desktop_conversation=bool(instruction_scope))
     if row is not None and confirmed_event is not None:
         meta = row.metadata_ or {}
         r.update(state=row.state, queued=row.state == "queued",
                  queuePosition=meta.get("queuePosition", 0), queueClass=meta.get("queueClass", ""))
-    await audit.log(session, me, "task.ai_dispatch", "task", tid, t.title,
+    await audit.log(session, me, "task.ai_dispatch", "task", tid, conversation_handoffs.conversation_content.CLOUD_TITLE if handoff else t.title,
                     {"identifier": r.get("identifier", "")}) if me else None
     await session.commit()
     # Send throttled upgrade guidance after successful dispatch to an outdated Runner.

@@ -127,9 +127,38 @@ function linkCloudHistory(rows) {
   });
 }
 
-function create({ app, identityOf, localIdentityOf, store, resolveNativeSource, resolveDisplayLinks, retryMs = 5000,
+function disabledSync(store) {
+  let closing;
+  const lifecycle = async id => {
+    if (typeof id !== 'string' || !id.trim() || id.length > 512)
+      return { ok: false, disabled: true, reason: '会话标识无效' };
+    if (id.startsWith('acct-'))
+      return { ok: false, disabled: true, reason: '跨设备本地会话同步已停用，请在来源设备管理会话' };
+    // Native ownership and archive checks remain with the local lifecycle
+    // caller. Disabling directory sync must not block offline local actions.
+    return { ok: true, disabled: true, found: false, localOnly: true, aliasIds: [id], nativeIds: [] };
+  };
+  return {
+    bind: () => null,
+    flush: async () => ({ ok: true, disabled: true }),
+    history: async () => ({ ok: true, disabled: true, chats: [], lifecycle: [] }),
+    row: async () => null, openProjection: async () => null,
+    sourceProjection: () => null, isRemote: () => false, isAccountConversation: () => false,
+    onChange: () => () => {}, jobs: () => [], resolveLifecycle: lifecycle,
+    setLifecycle: async (id, action) => ['archive', 'restore', 'delete'].includes(action)
+      ? lifecycle(id) : { ok: false, disabled: true, reason: '会话操作无效' },
+    // Keep legacy checkpoints, queued content and directory caches intact.
+    // Closing an already-created store releases its worker without flushing.
+    close: () => closing ||= Promise.resolve().then(() => store?.close?.()),
+  };
+}
+
+function create({ app, identityOf, localIdentityOf, store, enabled = true, legacyOnly = false, resolveNativeSource, resolveDisplayLinks, retryMs = 5000,
   fetch = fetchWithDeviceAuthRetry, now = () => Date.now(), realtime = false,
   discovery = require('../native-discovery.cjs'), refreshOptions = {}, metadataOnly = false, preserveLegacyOutbox }) {
+  // Stop before reading even a persisted outbox: startup replay is also sync.
+  if (enabled === false && !legacyOnly) return disabledSync(store);
+  if (legacyOnly) store = {}; // Historical Hub reads never open the local upload outbox.
   const bound = new Map();
   let closed = false;
   let timer = null;
@@ -259,7 +288,8 @@ function create({ app, identityOf, localIdentityOf, store, resolveNativeSource, 
   }
 
   function rememberDirectory(item) {
-    if (!item?.id) return;
+    if (!item?.id || legacyOnly && (item.sourceClientId !== directoryClientId ||
+        (item.storageMode || 'legacy') !== 'legacy')) return;
     const id = String(item.id), previous = accountRows.get(id);
     if (previous && Number(previous.revision || 0) > Number(item.revision || 0)) return;
     if (previous) {
@@ -1006,8 +1036,15 @@ function create({ app, identityOf, localIdentityOf, store, resolveNativeSource, 
     try {
       const identity = await (localIdentityOf || identityOf)?.(app);
       if (closed || !identity?.session || !identityKey(identity)) throw Error('请先登录 SoduWork 后操作会话');
-      const captured = directoryScope(identity), generation = historyGeneration;
-      const resolved = await lifecycleTarget(id, identity, true);
+      const captured = selectDirectory(identity), generation = historyGeneration;
+      let resolved;
+      if (legacyOnly) {
+        await loadHistory({ force: true });
+        const conversation = directoryRow(id);
+        resolved = { found: Boolean(conversation), conversation };
+      } else {
+        resolved = await lifecycleTarget(id, identity, true);
+      }
       const check = async () => {
         if (closed || generation !== historyGeneration || captured !== directoryScope(await (localIdentityOf || identityOf)?.(app)))
           throw Error('账号或服务已切换，请重新打开会话');
@@ -1016,8 +1053,10 @@ function create({ app, identityOf, localIdentityOf, store, resolveNativeSource, 
       if (resolved.pending) return { ok: false, reason: '本地会话同步尚未确认，本次操作未完成，请稍后重试' };
       const target = accountRows.get(resolved.conversation.id) || resolved.conversation;
       if (!target?.id || target.deleted === true) return { ok: false, reason: '该会话已关闭，无法创建分支' };
+      if ((target.storageMode || 'legacy') !== 'legacy')
+        return { ok: false, reason: '此会话正文保存在设备上，请使用设备直传或显式转云' };
       lockedId = captured + ':' + target.id;
-      if (branchLocks.has(lockedId)) throw Error('这条会话正在创建分支，请稍后重试');
+      if (branchLocks.has(lockedId)) return { ok: false, reason: '这条会话正在创建分支，请稍后重试' };
       branchLocks.set(lockedId, true);
       await check();
       const agent = String(agentId || '').trim() || 'pi';
@@ -1055,6 +1094,7 @@ function create({ app, identityOf, localIdentityOf, store, resolveNativeSource, 
     const currentScope = selectDirectory(identity), generation = historyGeneration;
     const cached = directoryRow(wanted);
     if (cached && currentScope === historyScope) return cached;
+    if (legacyOnly) return null;
     const response = await fetch(identity,
       endpoint(identity, '/account-conversations/' + encodeURIComponent(wanted) + '/source'), {
         method: 'GET', redirect: 'error', signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(15000)]) });
@@ -1083,7 +1123,7 @@ function create({ app, identityOf, localIdentityOf, store, resolveNativeSource, 
     // directory read used by the sidebar before constructing the messages URL.
     let cached = directoryRow(wanted);
     if (!cached) cached = await row(wanted);
-    if (!await current()) return null;
+    if (!await current() || legacyOnly && (!cached || cached.deleted)) return null;
     let accountId = String(cached?.id || wanted);
     let metadata = null;
     let snapshotValue = null;
@@ -1110,6 +1150,8 @@ function create({ app, identityOf, localIdentityOf, store, resolveNativeSource, 
             if (!response.ok || !data.conversation || !Array.isArray(data.items) || typeof data.cursor !== 'number') {
               throw Error('跨设备会话正文读取失败');
             }
+            if (legacyOnly && (data.conversation.sourceClientId !== identity.clientId ||
+                (data.conversation.storageMode || 'legacy') !== 'legacy')) return false;
             nextMetadata = data.conversation;
             for (const item of data.items) {
               if (!item || typeof item.id !== 'string') continue;
@@ -1151,7 +1193,8 @@ function create({ app, identityOf, localIdentityOf, store, resolveNativeSource, 
           messages: [...messages.values()].sort((a, b) => a.position - b.position).map(require('./history-message.cjs').project),
           status: safeText(metadata.state || 'idle', 24),
           adapterId: 'account-sync', displayName: '账号会话',
-          modelSelection: {}, execution: { accountConversation: true, readOnly: true },
+          modelSelection: {}, execution: { accountConversation: true, readOnly: true,
+            canBranch: (metadata.storageMode || 'legacy') === 'legacy' },
           accessControl: { mode: 'readonly', capabilities: [] },
         };
         return true;
@@ -1203,6 +1246,17 @@ function create({ app, identityOf, localIdentityOf, store, resolveNativeSource, 
     })();
     return closing;
   }
+
+  if (legacyOnly) return { ...disabledSync(), history, row, openProjection, branch, close,
+    canBranch(id, identity) {
+      const item = directoryRow(id);
+      if (!item) return false;
+      if (typeof identity === 'function') identity = identity();
+      if (!identity?.session || directoryScope(identity) !== historyScope) return false;
+      return Boolean(item && !item.deleted && item.sourceClientId === identity.clientId);
+    },
+    isAccountConversation: id => Boolean(accountIds.has(String(id))),
+  };
 
   Promise.resolve(store.jobs(1)).then(jobs => { if (jobs.length) schedule(); }).catch(() => {});
   return { bind, flush, close, history, row, openProjection, resolveLifecycle, setLifecycle, branch,

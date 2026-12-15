@@ -115,12 +115,13 @@
 .oi-auto-grid > .oi-chart { display: flex; min-height: 0; flex-direction: column; grid-column: 1 / -1; }
 .oi-auto-grid > .oi-chart .oi-bars { flex: 1 1 auto; height: auto; }
 .oi-auto-grid > .oi-healthy { grid-column: 1 / -1; }
-.oi-chart-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 16px; color: var(--ink-3); font-size: max(var(--font-min-readable, 14.5px), 12px); }
-.oi-legend { display: inline-flex; align-items: center; gap: 6px; font-size: max(var(--font-min-readable, 14.5px), 12px); }
+.oi-chart-head { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-bottom: 16px; color: var(--ink-3); font-size: max(var(--font-min-readable, 14.5px), 12px); }
+.oi-legend { display: inline-flex; flex-wrap: wrap; gap: 6px 11px; font-size: max(var(--font-min-readable, 14.5px), 12px); }
+.oi-legend > span { display: inline-flex; align-items: center; gap: 6px; }
 .oi-legend i { width: 7px; height: 7px; border-radius: 2px; }
 .oi-legend i.ok { background: var(--accent); }
-.oi-legend i.bad { margin-left: 5px; background: var(--crit); }
-.oi-legend i.pending { margin-left: 5px; background: var(--warn, #d59a36); }
+.oi-legend i.bad { background: var(--crit); }
+.oi-legend i.pending { background: var(--warn, #d59a36); }
 .oi-bars { position: relative; display: flex; height: 136px; gap: 5px; border-radius: 4px; background: repeating-linear-gradient(to top, transparent 0, transparent calc(33.333% - 1px), var(--line-2) calc(33.333% - 1px), var(--line-2) 33.333%); }
 .oi-col { display: flex; min-width: 1px; flex: 1 1 0; flex-direction: column; justify-content: flex-end; border-radius: 3px; }
 .oi-col.hot { background: var(--accent-soft); }
@@ -270,7 +271,7 @@
   .oi-delta { margin-left: 0; }
   .oi-delta > i { display: none; }
   .oi-trend-tabs { width: 100%; }
-  .oi-trend-tabs button { flex: 1; }
+  .oi-trend-tabs button { flex: 1; min-width: 0; padding-inline: 5px; white-space: normal; overflow-wrap: anywhere; }
   .oi-trend-summary { padding: 15px 15px 8px; }
   .oi-trend-plot { margin-right: 15px; margin-left: 0; }
   .oi-chart-foot { padding-inline: 15px; }

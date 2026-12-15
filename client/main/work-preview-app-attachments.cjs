@@ -10,7 +10,7 @@ const states = new WeakMap(), leases = new Map(), watched = new WeakSet();
 const appOwner = require('./work-preview-app-owner.cjs');
 const MAX_FILES = 20, MAX_BYTES = 256 * 1024 * 1024, CHUNK_BYTES = 1024 * 1024;
 const prefix = 'app-input:';
-const mimeTypes = { '.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.gif':'image/gif','.webp':'image/webp','.mp4':'video/mp4','.mov':'video/quicktime','.webm':'video/webm','.mp3':'audio/mpeg','.wav':'audio/wav','.pdf':'application/pdf','.txt':'text/plain','.md':'text/markdown','.docx':'application/vnd.openxmlformats-officedocument.wordprocessingml.document' };
+const mimeTypes = { '.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.gif':'image/gif','.webp':'image/webp','.svg':'image/svg+xml','.mp4':'video/mp4','.mov':'video/quicktime','.webm':'video/webm','.mp3':'audio/mpeg','.wav':'audio/wav','.pdf':'application/pdf','.txt':'text/plain','.md':'text/markdown','.docx':'application/vnd.openxmlformats-officedocument.wordprocessingml.document' };
 const safeName = value => (path.basename(String(value || 'attachment')).replace(/[\x00-\x1f<>:"/\\|?*]/g, '_').slice(0, 180) || 'attachment');
 const publicRow = row => ({ id: row.id, name: row.name, type: row.type, size: row.size });
 

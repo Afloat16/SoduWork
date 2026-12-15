@@ -53,12 +53,12 @@ def scan(config: dict, external_id, since: datetime, until: datetime) -> dict:
     if start > end:
         raise ValueError("GitHub Issue scan has an inverted time window")
     client = _Client(config or {})
-    _, prefix = client.repository(external_id)
+    repo, prefix = client.repository(external_id)
     # GitHub 'since' means updated-after, not created-after. Overlap by a second
     # for its strict timestamp boundary; filter the requested creation window here.
     lower = (start - timedelta(seconds=1)).replace(microsecond=0).isoformat().replace("+00:00", "Z")
     rows = client.pages(prefix + "/issues", {"state": "all", "since": lower,
-        "sort": "created", "direction": "asc"})
+        "sort": "created", "direction": "asc"}, canonical_endpoint=f"/repositories/{repo['id']}/issues")
     issues, seen = [], set()
     for row in rows:
         if "pull_request" in row:
@@ -120,3 +120,31 @@ def started(config: dict, external_id, iid, label: str) -> dict:
     if label.casefold() not in {value.casefold() for value in updated["labels"]}:
         raise ValueError("GitHub did not confirm the progress label after updating the Issue")
     return {"ok": True, "already_started": False, "issue": updated}
+
+
+def complete(config: dict, external_id, iid, issue_id) -> dict:
+    """Confirm the linked Issue's identity before closing it and read back its state."""
+    number = _positive_id(iid, "Issue number")
+    expected = _positive_id(issue_id, "Issue id")
+    client = _Client(config)
+    _, prefix = client.repository(external_id)
+    endpoint = prefix + f"/issues/{number}"
+
+    def read_issue():
+        raw = client.json(endpoint)[0]
+        issue = _issue(client, prefix, raw, number)
+        if issue["id"] != expected:
+            raise ValueError("GitHub returned a different source Issue id")
+        if issue["state"] == "closed" and raw.get("state_reason") != "completed":
+            raise ValueError("来源 GitHub Issue 已关闭，但关闭原因不是已完成，请人工核对")
+        return issue
+
+    # A closing keyword or a previous PATCH whose reply was lost may already
+    # have closed the Issue. Neither case needs another external write.
+    issue = read_issue()
+    if issue["state"] != "closed":
+        client.json(endpoint, method="PATCH", data={"state": "closed", "state_reason": "completed"})
+        issue = read_issue()
+        if issue["state"] != "closed":
+            raise ValueError("GitHub did not confirm closure of the source Issue")
+    return {"issueId": str(expected), "repositoryId": str(external_id), "number": number, "state": "closed"}

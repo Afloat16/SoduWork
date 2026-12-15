@@ -1,10 +1,12 @@
 """Installation job bookkeeping with mocked npm, never a real installation."""
-import threading
-import tempfile
 import json
-from pathlib import Path
+import os
+import shutil
+import tempfile
+import threading
 import unittest
-from unittest.mock import patch
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 from app.services import agent_setup
 
@@ -23,6 +25,102 @@ class NonReentrantLock:
 
 
 class AgentSetupInstallTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "An independent Node runtime is required for the ACP fixture")
+    def test_pinned_acp_install_negotiates_without_opening_a_session_then_removes_only_its_copy(self):
+        runtime = agent_setup.agent_npm_runtime
+        recipe = {"pkg": "@fixture/agent", "version": "1.2.3", "installer": "npm", "probe": "acp",
+                  "accountArgs": ["login"]}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            prefix = root / "private"
+            trace = root / "requests"
+            protocol = root / "protocol"
+            protocol.write_text("1")
+            external = root / "external" / ("fixture-acp.cmd" if os.name == "nt" else "fixture-acp")
+            external.parent.mkdir()
+            external.write_text("fixture system binary")
+            external.chmod(0o755)
+            templates = json.loads((Path(__file__).parent / "fixtures/npm-node-shims.json").read_text())
+
+            def fake_npm(_npm, args, **_kwargs):
+                package = Path(runtime.private_root()) / "@fixture/agent"
+                command = Path(runtime.private_bin_dir()) / external.name
+                if args[0] == "uninstall":
+                    self.assertEqual(args[-1], recipe["pkg"])
+                    command.unlink()
+                    shutil.rmtree(package)
+                    return 0, ""
+                self.assertEqual(args[-1], "@fixture/agent@1.2.3")
+                package.mkdir(parents=True, exist_ok=True)
+                command.parent.mkdir(parents=True, exist_ok=True)
+                (package / "package.json").write_text(json.dumps({
+                    "name": recipe["pkg"], "version": recipe["version"], "bin": {"fixture-acp": "cli"}}))
+                entry = package / "cli"
+                entry.write_text(
+                    "#!/usr/bin/env node\n"
+                    "const fs = require('node:fs');\n"
+                    "if (process.argv[2] !== '--fixture-acp' || process.env.FIXTURE_ACP_MODE !== 'on') process.exit(3);\n"
+                    "require('node:readline').createInterface({ input: process.stdin }).on('line', line => {\n"
+                    "  const msg = JSON.parse(line);\n"
+                    f"  fs.appendFileSync({json.dumps(str(trace))}, line + '\\n');\n"
+                    "  if (msg.method !== 'initialize') process.exit(4);\n"
+                    f"  const version = Number(fs.readFileSync({json.dumps(str(protocol))}, 'utf8'));\n"
+                    "  console.log(JSON.stringify({jsonrpc:'2.0', id:msg.id, result:{protocolVersion:version}}));\n"
+                    "});\n", encoding="utf8")
+                entry.chmod(0o755)
+                if os.name == "nt":
+                    command.write_text(templates["cmd"].replace("agent\\cli.js", "agent\\cli"), encoding="utf8")
+                elif not command.exists():
+                    command.symlink_to(entry)
+                return 0, ""
+
+            node = {"ok": True, "nodePath": shutil.which("node"), "npmPath": "fixture-npm"}
+            spec = {**recipe, "name": "Fixture", "bins": ["fixture-acp"], "acp": ["--fixture-acp"],
+                    "launchEnv": {"FIXTURE_ACP_MODE": "on"}}
+            with (patch.dict(agent_setup._SPECS, fixture=recipe),
+                  patch.dict(agent_setup.acp_agents.CATALOG, fixture=spec),
+                  patch.dict(agent_setup._PROFILES, fixture=agent_setup.acp_agents.profile("fixture", spec)),
+                  patch.object(runtime, "private_prefix", return_value=str(prefix)),
+                  patch.dict(os.environ, PATH=str(external.parent), SODUWORK_AGENT_FIXTURE_BIN=""),
+                  patch.object(agent_setup, "node_env", return_value=node),
+                  patch.object(runtime, "node_env", return_value=node),
+                  patch.object(runtime, "environment", return_value={}),
+                  patch.object(runtime, "activate_environment"),
+                  patch.object(agent_setup.agent_npm_network, "run", side_effect=fake_npm),
+                  patch.object(agent_setup, "_selected_cli_version", side_effect=AssertionError("unexpected --version")),
+                  patch.object(agent_setup, "_done") as done):
+                self.assertFalse(agent_setup.detect("fixture", probes={})["canUninstall"])
+                agent_setup._run_npm("fixture", "fixture", "install")
+                self.assertTrue(done.call_args.args[1], done.call_args)
+                info = agent_setup.detect("fixture", probes={})
+                self.assertTrue(info["installed"])
+                self.assertTrue(info["canUninstall"])
+                self.assertEqual(info["version"], "1.2.3")
+                self.assertIn("login", info["accountSetup"]["command"])
+                self.assertIn(str(prefix), info["accountSetup"]["command"])
+                self.assertNotIn("--fixture-acp", info["accountSetup"]["command"])
+                protocol.write_text("99")
+                agent_setup._run_npm("fixture", "fixture", "update")
+                self.assertFalse(done.call_args.args[1])
+                messages = [json.loads(line) for line in trace.read_text().splitlines()]
+                self.assertEqual([m["method"] for m in messages], ["initialize", "initialize"])
+                self.assertTrue(all(m["params"]["clientCapabilities"] == {} for m in messages))
+                agent_setup._run_npm("fixture", "fixture", "uninstall")
+                self.assertTrue(done.call_args.args[1], done.call_args)
+                info = agent_setup.detect("fixture", probes={})
+                self.assertEqual(info["bin"], str(external))
+                self.assertFalse(info["canUninstall"])
+
+    def test_unsupported_acp_install_never_starts_a_download(self):
+        with (patch.dict(agent_setup._SPECS["copilot"], platforms=["darwin-arm64"]),
+              patch.object(agent_setup.platform, "machine", return_value="AMD64"),
+              patch.object(agent_setup, "_bin_of", return_value=""),
+              patch.object(agent_setup, "_spawn", side_effect=AssertionError("unexpected install"))):
+            self.assertFalse(agent_setup.detect("copilot", probes={})["installSupported"])
+            job = agent_setup.job(agent_setup.start_install("copilot", "install"))
+            self.assertFalse(job["ok"])
+            self.assertIn("x64", job["detail"])
+
     def test_runtime_activation_preserves_backup_when_replacement_and_restore_fail(self):
         runtime = agent_setup.dsh_runtime
         for restore_fails in (False, True):
@@ -51,10 +149,28 @@ class AgentSetupInstallTests(unittest.TestCase):
                 self.assertEqual(original.read_text(encoding="utf-8"), "previous working runtime")
                 self.assertTrue((stage / "new.txt").exists())
 
-    def run_install(self, code=0, version=None, *, npm="fixture-npm", issue="", key="qwen", action="install", commands=None, reported=None):
+    def test_failed_adapter_publication_restores_the_previous_deepseek_host(self):
+        runtime = agent_setup.dsh_runtime
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(runtime.host_root(folder))
+            target.mkdir(parents=True)
+            (target / "version").write_text("working")
+            stage = Path(tempfile.mkdtemp(prefix=".dsh-host-stage-", dir=target.parent))
+            (stage / "version").write_text("candidate")
+            def reject():
+                self.assertEqual((target / "version").read_text(), "candidate")
+                raise OSError("failed to write adapter receipt")
+            with (patch.object(runtime, "_runtime_issue_at", return_value=""),
+                  patch.object(runtime, "_native_specs", return_value=[])):
+                with self.assertRaisesRegex(OSError, "receipt"):
+                    runtime.activate_stage(str(stage), folder, "fixture", commit=reject)
+            self.assertEqual((target / "version").read_text(), "working")
+            self.assertEqual((stage / "version").read_text(), "candidate")
+
+    def run_install(self, code=0, version=None, *, npm="fixture-npm", npm_version="", issue="", key="qwen", action="install", commands=None, reported=None, publish=None):
         if version is None:
             version = agent_setup._SPECS[key].get("version") or "0.25.0"
-        runtime = {"ok": bool(npm), "nodePath": "fixture-node", "npmPath": npm,
+        runtime = {"ok": bool(npm), "nodePath": "fixture-node", "npmPath": npm, "npm": npm_version,
                    "why": "Runner 需要可独立运行的 Node.js 和 npm" if not npm else ""}
         def stream(_jid, argv, **_kwargs):
             if commands is not None:
@@ -70,7 +186,7 @@ class AgentSetupInstallTests(unittest.TestCase):
               patch.object(agent_setup, "_short", return_value=version if reported is None else reported),
               patch.object(agent_setup, "_load_probes", side_effect=AssertionError("Install must not consume model probe state")),
               patch.object(agent_setup, "_done") as done):
-            agent_setup._run_npm("fixture", key, action)
+            agent_setup._run_npm("fixture", key, action, publish=publish)
         return done
 
     def test_dsh_cold_start_has_time_to_handshake_but_cannot_activate_after_timeout(self):
@@ -102,6 +218,44 @@ class AgentSetupInstallTests(unittest.TestCase):
         done.assert_called_once()
         self.assertIs(done.call_args.args[1], True)
         self.assertIn(agent_setup._SPECS["qwen"]["version"], done.call_args.args[2])
+
+    def test_openclaw_scopes_lifecycle_approval_to_its_package_on_supported_npm(self):
+        for version, allowed in (("11.15.9", False), ("11.16.0", True), ("12.0.0", True)):
+            commands = []
+            self.run_install(code=1, key="openclaw", npm_version=version, commands=commands)
+            self.assertEqual("--allow-scripts=openclaw" in commands[0], allowed)
+
+    def test_openclaw_publication_depends_on_the_installed_cli_and_never_starts_a_gateway(self):
+        for problem in ("", "ACP 子命令损坏"):
+            publish = Mock()
+            with (patch.object(agent_setup.agent_npm_runtime, "private_bin", return_value="fixture-agent"),
+                  patch.object(agent_setup, "_openclaw_install_issue", return_value=problem) as verify,
+                  patch.object(agent_setup, "_acp_install_issue", side_effect=AssertionError("requires a live Gateway"))):
+                done = self.run_install(key="openclaw", publish=publish)
+            verify.assert_called_once_with("fixture", "fixture-agent", agent_setup._SPECS["openclaw"]["version"])
+            self.assertEqual(done.call_args.args[1], not problem)
+            self.assertEqual(publish.call_count, 0 if problem else 1)
+            self.assertIn(problem or "配置并启动 Gateway", done.call_args.args[2])
+
+    def test_openclaw_local_check_requires_exact_version_and_recognized_acp_help(self):
+        version = agent_setup._SPECS["openclaw"]["version"]
+        for reported, help_text, accepted in [
+                (f"OpenClaw {version} (fixture)", "Usage: openclaw acp [options] [command]", True),
+                (f"OpenClaw {version}.9", "Usage: openclaw acp [options]", False),
+                (f"OpenClaw {version}", "Usage: openclaw [options] [command]", False)]:
+            calls = []
+            def execute(jid, argv, *, cwd, env, timeout, quiet_re):
+                self.assertNotIn("OPENCLAW_GATEWAY_TOKEN", env)
+                self.assertEqual(cwd, env["OPENCLAW_STATE_DIR"])
+                self.assertLessEqual(timeout, 60)
+                calls.append(argv[2:])
+                return (0, reported if argv[2:] == ["--version"] else help_text)
+            with (patch.dict(os.environ, OPENCLAW_GATEWAY_TOKEN="personal"),
+                  patch.object(agent_setup.acp_agents, "executable_command", return_value=["node", "openclaw.mjs"]),
+                  patch.object(agent_setup, "_stream", side_effect=execute), patch.object(agent_setup, "_say")):
+                issue = agent_setup._openclaw_install_issue("fixture", "openclaw", version)
+            self.assertEqual(not issue, accepted)
+            self.assertIn(calls, [[["--version"]], [["--version"], ["acp", "--help"]]])
 
     def test_verified_adapters_reject_wrong_metadata_before_runtime_activation(self):
         for key in ("kimi", "qwen", "dsh"):

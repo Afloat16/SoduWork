@@ -22,9 +22,22 @@ assert.match(normal[0], /不要把每条消息默认当成任务/);
 assert.match(normal[0], /咨询讨论.*直接回答/);
 assert.match(normal[0], /先不要做.*不授权实施/);
 assert.match(normal[0], /明确说“去做、执行、修改”/);
+assert.match(normal[0], /未指定格式时，每项成果只生成一种.*Markdown（\.md）.*PNG/);
+assert.match(normal[0], /用户指定的模板、格式或多个版本优先/);
 assert.match(normal[0], /最终答复必须以结果开头/);
 assert.match(normal[0], /最多 3 个关键成果/);
 assert.match(normal[0], /真实成果渲染成可打开的文件链接/);
+assert.match(normal[0], /画图或生成图片.*实际生成并核验的图片文件.*相对路径/);
+assert.match(normal[0], /查找参考图或展示已有远程媒体.*HTTP\(S\)/);
+const galleryExample = normal[0].match(/\{"type":"gallery","items":\[.*?\]\}/);
+assert(galleryExample, 'the shared contract includes a copyable multi-image declaration');
+assert.deepEqual(JSON.parse(galleryExample[0]).items.map(item => item.url), [
+  '.soduwork/evidence/desktop.png', '.soduwork/evidence/mobile.png',
+]);
+const mediaFence = normal[0].match(/```soduwork-media\n([^\n]+)\n```/);
+assert(mediaFence, 'the contract shows the complete fence, rather than leaving the language to inference');
+assert.equal(require('../../core/media-declaration.js').localDeclaration(mediaFence[1], true).type, 'gallery');
+assert.match(normal[0], /中间文件.*\.soduwork\/tmp\/.*截图.*\.soduwork\/evidence\//);
 assert.match(normal[0], /不逐条翻译命令/);
 assert.match(normal[0], /重新读取用户的目标与验收标准/);
 assert.match(normal[0], /自我声称完成不算证据/);
@@ -40,6 +53,13 @@ assert.match(normal[0], /不要用“还需要我做什么”/);
 for (const readOnly of [false, true]) {
   const items = contract.prompts({ readOnly }, ['【插件上下文】必要时读取资料']);
   const behavior = items[0];
+  assert.match(behavior, /结合原任务和选项.*随便吧.*保留先前明确的条件.*可查看的初稿/,
+    'an answer to a preference question continues the original task with the prior choices');
+  assert.match(behavior, /只在原请求的范围内有效.*仍须遵守只读限制、操作审批和用户要求的确认步骤/,
+    'delegating preferences does not grant execution permissions or approve a pending action');
+  assert.doesNotMatch(behavior, /grid-template-columns/);
+  assert.match(contract.floorPlanGuide('做一个室内设计的平面图'), /<style>main\{display:grid/);
+  assert.equal(contract.floorPlanGuide('做一个小游戏'), '');
   assert.match(behavior, /本轮首次调用工具前.*简短.*目标.*下一步/,
     'tool preambles belong to the shared contract, not only the goal-mode prompt');
   assert.match(behavior, /面向用户的正文.*不能只放在思考/,
@@ -92,5 +112,16 @@ const readonly = contract.prompts({ readOnly: true });
 assert.equal(readonly.length, 3);
 assert.match(readonly[1], /不得声称已经写入文件/);
 assert.equal(readonly.at(-1), contract.OUTPUT_LANGUAGE);
+
+const nativeBranch = [
+  {message:{ role:'user', content:[{type:'text', text:'做一个室内设计的平面图\n\n<soduwork-conversation-connectors>...'}] }},
+  {message:{ role:'assistant', content:[{type:'text', text:'请选择户型\nA. 两室\nB. 三室'}] }},
+  {message:{ role:'user', content:[{type:'text', text:'A\n\n<soduwork-conversation-connectors>...'}] }},
+  {message:{ role:'assistant', content:[{type:'text', text:'喜欢哪种风格？'}] }},
+];
+assert.match(contract.floorPlanGuide('随便吧',nativeBranch), /<style>main/);
+assert.equal(contract.floorPlanGuide('帮我做一个 SVG 户型图'), '');
+assert.equal(contract.floorPlanGuide('如何设计一个住宅平面图？'), '');
+assert.equal(contract.floorPlanGuide('随便吧',[...nativeBranch,{role:'user',text:'请写诗'},{role:'assistant',text:'押韵吗？'}]), '');
 
 console.log('conversation agent contract: ' + asserted + ' assertions passed');

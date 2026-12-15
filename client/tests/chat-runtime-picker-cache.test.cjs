@@ -67,7 +67,7 @@ const inventory = (id = 'opencode', extra = {}) => {
   const runtimes = ['pi', id].map((key, index) => ({ id: key, displayName: key, order: index + 1, availability: { ok: true } }));
   return { ok: true, runtimes, availableRuntimes: runtimes, missing: [], ...extra };
 };
-function fixture(t, initial = {}) {
+function fixture(t, initial = {}, selectDraftRuntime = id => ({ ok: true, adapterId: id })) {
   const state = { ref: 'chat-a', adapterId: 'pi', ...initial }, calls = [], projections = [], selections = [], notices = [];
   let now = 100000, owner = 'hub-a/device-a/user-a', locale = '', notify;
   const root = new Element(), button = new Element('button'), missingWrap = new Element(), missing = new Element(), more = new Element('button');
@@ -102,7 +102,7 @@ function fixture(t, initial = {}) {
     state: () => state, say: value => notices.push(value), runtimeAvailability: value => projections.push(value),
     runtimeSelected: value => selected.push(value),
     draft: { runtimes: force => load(state.draftId, force ? { force: true } : undefined, true),
-      selectRuntime: id => ({ ok: true, adapterId: id }) },
+      selectRuntime: selectDraftRuntime },
   });
   t.after(() => picker.destroy());
   const pop = root.querySelector('.nchat-runtime-pop');
@@ -189,6 +189,11 @@ test('host checkedAt bounds freshness and expiry reuses normal host cache semant
   f.calls[0].resolve(inventory('opencode', { checkedAt: 75000 })); await first; await f.click();
   f.clock(104999); await f.click(); await f.click(); assert.equal(f.calls.length, 1);
   f.clock(105000); const expired = f.click(); await settle();
+  const previous = f.pop.querySelectorAll('[data-runtime]');
+  assert.deepEqual(previous.map(row => row.dataset.runtime), ['pi', 'opencode']);
+  assert.ok(previous.every(row => row.disabled && row.querySelector('.cp-runtime-state').dataset.state === 'checking'));
+  await f.choose('opencode');
+  assert.equal(f.selections.length, 0, 'expired preview rows cannot authorize a switch');
   assert.match(f.pop.textContent, /正在读取/); assert.equal(f.calls.length, 2);
   assert.equal(f.calls[1].options, undefined, 'TTL expiry must not force all runtime probes');
   f.calls[1].resolve(inventory('codex')); await expired;
@@ -268,6 +273,22 @@ test('failed reads remain retryable and destroy suppresses late availability cal
   assert.equal(f.projections.length, before); assert.equal(f.pop.hidden, true);
 });
 
+test('the draft picker waits for login verification and keeps the active runtime when denied', async t => {
+  const check = deferred();
+  const f = fixture(t, { ref: '', draftOnly: true, draftId: 'draft-a' }, () => check.promise);
+  const opening = f.click(); await settle(); f.calls[0].resolve(inventory('cursor')); await opening;
+  await f.choose('cursor');
+  const waiting = f.picker.wait();
+  assert.equal(f.button.disabled, true);
+  check.resolve({ ok: false, unavailable: { ok: false, state: 'unauthed' }, reason: 'login required' });
+  assert.equal(await waiting, false);
+  assert.equal(f.selected.length, 0);
+  assert.match(f.pop.textContent, /login required/);
+  assert.match(f.pop.querySelector('.wc-runtime-missing-icon').title, /需登录/);
+  assert.deepEqual(f.pop.querySelectorAll('[data-runtime]').map(row => row.dataset.runtime), ['pi']);
+  assert.equal(f.button.disabled, false);
+});
+
 test('draft inventory shares reads but resets when the draft identity changes', async t => {
   const f = fixture(t, { ref: '', draftOnly: true, draftId: 'draft-a' });
   f.picker.render(); const first = f.click(); await settle();
@@ -300,7 +321,12 @@ test('authoritative selection failures and busy recovery keep the existing conve
   const f = fixture(t); const first = f.click(); await settle(); f.calls[0].resolve(inventory()); await first;
   await f.choose('opencode'); f.selection.resolve({ ok: false, reason: 'runtime unavailable now' });
   assert.equal(await f.picker.wait(), false); assert.equal(f.selected.length, 0);
-  assert.match(f.pop.textContent, /runtime unavailable now/); await f.click();
+  assert.match(f.pop.textContent, /runtime unavailable now/);
+  const target = f.pop.querySelectorAll('[data-runtime]').find(row => row.dataset.runtime === 'opencode');
+  assert.equal(target.querySelector('.cp-runtime-state').dataset.state, 'ready');
+  assert.equal(target.disabled, false);
+  assert.equal(f.pop.querySelector('[role=status]').hidden, false);
+  await f.click();
   f.state.busy = true; f.state.recoveryRequired = true; f.state.recoveryReason = 'fixture recovery required';
   await f.click(); assert.equal(f.pop.hidden, true); assert.equal(f.calls.length, 1);
   assert.match(f.notices[0], /fixture recovery required/);

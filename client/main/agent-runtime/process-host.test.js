@@ -92,7 +92,8 @@ function fixture(t, options = {}) {
     },
     authFactory: ({ identity }) => {
       const entry = { identity: { ...identity }, closed: 0,
-        publicIdentity: () => ({ hub: identity.hub, clientId: identity.clientId, session: currentIdentity.session }),
+        publicIdentity: () => ({ hub: identity.hub, clientId: identity.clientId, session: currentIdentity.session,
+          ...(entry.revoked ? { grantsRevoked: true } : {}) }),
         ensureSession: async () => currentIdentity.session,
         request: async () => ({ status: 200, statusText: 'OK', headers: [], body: new Uint8Array() }),
         close() { entry.closed++; } };
@@ -135,6 +136,44 @@ test('a delayed watchdog tick after host suspension grants the runtime a fresh h
   assert.equal(f.host.isDead(), false);
   assert.equal(f.operations.includes('health'), false, 'resume is not evidence of a worker stall');
   assert.equal(await f.host.call('echo', ['after-resume']), 'after-resume');
+});
+
+test('setup RPC is bound to a live signed-in Pi session and its current policy revision', async t => {
+  const f = fixture(t);
+  const requests = [];
+  t.mock.method(global, 'fetch', async (url, options) => {
+    requests.push({ url, method: options.method });
+    assert.equal(options.headers.Authorization, 'Device ' + f.identity.session);
+    assert.equal(options.redirect, 'error');
+    if (options.method === 'GET') return Response.json({ machines: [{ runnerId: 'office', execution: 'runner',
+      scope: 'current-instance', agents: [{ key: 'copilot', setupState: 'missing', installer: 'npm', installed: false }] }] });
+    return Response.json({ jobId: 'runner|office|job1' });
+  });
+  const ref = 'setup-permission-session';
+  const opened = await f.host.call('open', [{ ref, identity: f.identity }]);
+  const args = { action: 'install', agentKey: 'copilot', runnerId: 'office' };
+  const setup = (id, revision) => f.remote.call('agentSetup', [id, args, revision]);
+  await assert.rejects(setup('unrelated-session', 1));
+  await assert.rejects(setup(ref, 1));
+  const project = async (mode, revision, pending = null) => {
+    const packet = f.projection(ref);
+    packet.data.state.execution.turnQueue = { activeQueueId: 'user-turn', activeTaskId: '' };
+    Object.assign(packet.data.state, { accessPolicy: { mode, revision }, nextAccessPolicy: pending });
+    f.remote.notify('projection', [packet]);
+    await turn();
+  };
+  await project('readonly', 1);
+  await assert.rejects(setup(ref, 1));
+  await project('full', 2, { revision: 3 });
+  await assert.rejects(setup(ref, 2));
+  await project('full', 3);
+  await assert.rejects(setup(ref, 2));
+  assert.deepEqual(requests, []);
+  assert.equal((await setup(ref, 3)).state, 'running');
+  assert.deepEqual(requests.map(row => row.method), ['GET', 'POST']);
+  await opened.session.close();
+  await assert.rejects(setup(ref, 3));
+  assert.equal(requests.length, 2);
 });
 
 test('power suspend keeps a separately paused worker alive until resume and releases listeners on stop', async t => {
@@ -306,13 +345,36 @@ test('trusted identities use the flat capability codec and never send long-lived
 
 test('renewed identity objects for the same Hub and device reuse their trusted auth capability', async t => {
   const f = fixture(t);
+  const device = require('../../tests/helpers/platform-session-fixture.cjs').identity();
+  const claims = JSON.parse(Buffer.from(device.session.split('.')[0], 'base64url'));
   for (let index = 0; index < 60; index++) {
-    f.identity = { ...f.identity, session: 'renewed-session-' + index };
+    const payload = Buffer.from(JSON.stringify({ ...claims, jti: String(index) })).toString('base64url');
+    f.identity = { ...f.identity, ...device, session: payload + '.' + 'a'.repeat(64) };
     assert.equal(await f.host.call('renew', [{ ...f.identity }]), f.identity.session);
   }
   assert.equal(f.auths.length, 1); assert.equal(f.host.diagnostics().auths, 1);
   assert.equal(new Set(f.receivedIdentities.map(value => value.id)).size, 1);
   assert.equal(f.host.diagnostics().rpc.exported, 0);
+});
+
+test('worker capabilities separate accounts on one device, and relogin replaces an aborted capability', async t => {
+  const f = fixture(t);
+  const device = require('../../tests/helpers/platform-session-fixture.cjs');
+  const first = { ...f.identity, ...device.identity() };
+  const inspect = async identity => {
+    f.identity = identity;
+    await f.host.call('inspectIdentity', [identity]);
+    return f.receivedIdentities.at(-1);
+  };
+  const old = await inspect(first);
+  assert.equal((await inspect({ ...first, session: device.sessions().renewed })).id, old.id);
+  const other = await inspect({ ...first, session: device.sessions().two });
+  assert.notEqual(other.id, old.id, 'distinct users sharing the same enrollment secret');
+  f.auths[0].revoked = true;
+  const next = await inspect({ ...first });
+  assert.notEqual(next.id, old.id, 'fresh object after logout and same-account relogin');
+  assert.equal(next.grantsRevoked, undefined);
+  assert.deepEqual(await inspect(first), { ...old, grantsRevoked: true }, 'the retired object stays retired');
 });
 
 test('aborting a command forwards cancellation once without replaying it or replacing the runtime', async t => {

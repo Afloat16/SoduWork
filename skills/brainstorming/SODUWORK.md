@@ -12,6 +12,7 @@ This package retains the pinned upstream workflow and maps it to SoduWork's deli
 ## Local changes
 
 - Added this runtime note and its entry-point link; upstream workflow content otherwise remains intact except for the adjustments listed below.
+- Scoped the catalog description and entry point to distinguish a requested design artifact from implementation. Deliver reversible visual drafts for review using the user's choices and labeled assumptions. Use the upstream review workflow when the user asks to explore options or approve a design before implementation.
 - Retained the original MIT license and expanded the provenance record to the full upstream commit.
 - Corrected the visual-companion guide reference to be relative to this skill directory. The optional server, shell launchers, HTML frame, and client script are all packaged together under `scripts/`.
 - The visual companion needs an executor that can keep a local server alive and a browser that can reach it. If those capabilities are unavailable, use text or a static diagram instead and report the limitation. Keep the server on loopback unless the user has explicitly authorized network exposure. The companion does not install browser-control tools.

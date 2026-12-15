@@ -42,6 +42,22 @@ def chk(name, cond, extra=""):
 
 async def main():
     await init_db()
+    transient = (128, "Recv failure: Connection was aborted")
+    with patch.object(git_ops, "_git_once", side_effect=[transient, (0, "")]) as git:
+        chk("interrupted mirror fetch retries once",
+            git_ops._git(".", "fetch", "--prune", "origin") == (0, "")
+            and git.call_count == 2)
+    with patch.object(git_ops, "_git_once", return_value=transient) as git:
+        chk("a persistent connection interruption stops after two fetches",
+            git_ops._git(".", "fetch", "origin") == transient and git.call_count == 2)
+        git.reset_mock()
+        chk("an interrupted push is never retried automatically",
+            git_ops._git(".", "push", "origin", "main") == transient
+            and git.call_count == 1)
+    auth_failure = (128, "fatal: Authentication failed")
+    with patch.object(git_ops, "_git_once", return_value=auth_failure) as git:
+        chk("mirror fetch reports credential failures immediately",
+            git_ops._git(".", "fetch", "origin") == auth_failure and git.call_count == 1)
     real_git = git_ops._git
     try:
         def fake_identity_git(_cwd, *args, **_kwargs):
@@ -353,7 +369,8 @@ async def main():
                 executor_id="runner-release", executor_name="发布 Runner")
         await s.commit()
 
-        head = {"sha": "aaa1111", "subject": "first"}
+        first_sha, second_sha, gateway_sha = "a" * 40, "b" * 40, "c" * 40
+        head = {"sha": first_sha, "subject": "first"}
         merged_calls = []
         old_ensure, old_find, old_commits, old_merge = (
             git_ops.ensure_server_repo, git_ops.find_task_branch,
@@ -370,6 +387,7 @@ async def main():
                     "head": head["sha"]}
         git_ops.branch_commits = fake_commits
         def fake_merge(*args, **_kw):
+            assert _kw["expected_commit"] == head["sha"]
             credential_calls.append(args[3] if len(args) > 3 else {})
             merged_calls.append(dict(head))
             return {"ok": True, "commit": "merge999", "output": "ok"}
@@ -377,7 +395,7 @@ async def main():
         try:
             found = await code_delivery.check(
                 s, code_task, force=True,
-                branch_hint="feat/experience-teajing", head_hint="aaa1111")
+                branch_hint="feat/experience-teajing", head_hint=first_sha)
             v1 = await release_control.latest_artifact(s, code_task.id)
             chk("执行会话上报的语义分支可建立候选版本且不靠任务号猜测",
                 found.get("stage") == "committed"
@@ -415,7 +433,7 @@ async def main():
             _, allowed_v1 = await release_control.merge_authorization(s, code_task.id)
             chk("审阅后才产生并可批准合并授权", allowed_v1)
 
-            head.update(sha="bbb2222", subject="second")
+            head.update(sha=second_sha, subject="second")
             await code_delivery.check(s, code_task, force=True)
             v2 = await release_control.latest_artifact(s, code_task.id)
             _, old_still_allowed = await release_control.merge_authorization(s, code_task.id)
@@ -507,8 +525,8 @@ async def main():
             old_inspect, old_remote_merge = ai_remote.git_inspect_sync, ai_remote.git_merge_sync
             ai_remote.git_inspect_sync = lambda route, payload: (
                 scm_calls.append(("inspect", route, payload)) or {
-                    "ok": True, "head": "ccc3333",
-                    "commits": [{"sha": "ccc3333", "subject": "gateway"}],
+                    "ok": True, "head": gateway_sha,
+                    "commits": [{"sha": gateway_sha[:7], "subject": "gateway"}],
                     "files": ["gateway.py"]})
             ai_remote.git_merge_sync = lambda route, payload: (
                 scm_calls.append(("merge", route, payload)) or {
@@ -517,7 +535,7 @@ async def main():
                 route = {"provider": "runner", "runnerId": "runner-private", "ref": "job-private"}
                 gateway_found = await code_delivery.check(
                     s, gateway_task, force=True, branch_hint="feat/private-network",
-                    head_hint="ccc3333", scm_hint=route)
+                    head_hint=gateway_sha, scm_hint=route)
                 gateway_artifact = await release_control.latest_artifact(s, gateway_task.id)
                 await release_control.decide(
                     s, gateway_task, creator, action="review", decision="approve",
@@ -529,6 +547,8 @@ async def main():
                     s, gateway_task, who="发布审批人")
                 chk("Hub 无法直连代码平台时由原 Runner 的干净镜像检查并合并",
                     gateway_found.get("scm") == route and gateway_merged.get("ok")
+                    and gateway_artifact.commit_sha == gateway_sha
+                    and scm_calls[-1][2].get("expectedCommit") == gateway_sha
                     and [x[0] for x in scm_calls] == ["inspect", "inspect", "merge"],
                     (gateway_found, gateway_merged, scm_calls))
                 chk("Runner 代理 Git 同样只接收任务归属人的代码账号",
@@ -545,18 +565,19 @@ async def main():
             s.add(existing_task)
             await s.commit()
             previous_commits = git_ops.branch_commits
+            already_sha = "d" * 40
             git_ops.branch_commits = lambda *_args, **_kw: {
-                "ok": True, "head": "ddd4444", "commits": [], "files": [], "merged": True}
+                "ok": True, "head": already_sha, "commits": [], "files": [], "merged": True}
             try:
                 existing = await code_delivery.check(
                     s, existing_task, force=True,
-                    branch_hint="feat/already-there", head_hint="ddd4444")
+                    branch_hint="feat/already-there", head_hint=already_sha)
                 existing_artifact = await release_control.latest_artifact(s, existing_task.id)
                 persisted = await code_delivery.read_state(s, existing_task.id)
                 chk("目标分支已有同一提交时仍固定候选版本并持久化交付事实",
                     existing.get("stage") == "merged" and existing.get("alreadyMerged")
                     and existing_artifact is not None
-                    and existing_artifact.commit_sha == "ddd4444"
+                    and existing_artifact.commit_sha == already_sha
                     and persisted.get("stage") == "merged", (existing, persisted))
                 reviewed_existing = await release_control.decide(
                     s, existing_task, creator, action="review", decision="approve",

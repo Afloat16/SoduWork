@@ -129,49 +129,53 @@
       items.join('');
   }
 
+  function dockLimits(width, height) {
+    const viewport = { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight };
+    const workArea = typeof getOverlayWorkArea === 'function'
+      ? getOverlayWorkArea(0, 0, width, height, true) : viewport;
+    const area = workArea && [workArea.x, workArea.y, workArea.width, workArea.height].every(Number.isFinite)
+      ? workArea : viewport;
+    const left = Math.ceil(Math.max(0, area.x)), top = Math.ceil(Math.max(0, area.y));
+    const right = Math.floor(Math.min(viewport.width, area.x + area.width));
+    const bottom = Math.floor(Math.min(viewport.height, area.y + area.height));
+    if (right <= left || bottom <= top) return null;
+    return { left, top, maxX: Math.max(left, Math.floor(right - width)),
+      maxY: Math.max(top, Math.floor(bottom - height)) };
+  }
+
+  function dockSize(dock) {
+    // A scale transition reports an intermediate client rect. Reserve the final visual size.
+    if (dock.offsetWidth > 0 && dock.offsetHeight > 0 && typeof getComputedStyle === 'function') {
+      const scale = parseFloat(getComputedStyle(dock).getPropertyValue?.('--ui-scale')) || 1;
+      return { width: dock.offsetWidth * scale, height: dock.offsetHeight * scale };
+    }
+    return dock.getBoundingClientRect();
+  }
+
   function placeDock(dock) {
-    const rect = dock.getBoundingClientRect();
-    const width = rect.width || 36, height = rect.height || 185;
-    const maxX = Math.max(0, window.innerWidth - width);
-    const y = (cfg.dockY != null)
-      ? Math.max(0, Math.min(cfg.dockY, Math.max(0, window.innerHeight - height)))
-      : Math.max(12, Math.round(window.innerHeight / 2 - height / 2));
-    let edge = (cfg.dockX == null);
-
-    if (!edge) {
-      const x = Math.max(0, Math.min(cfg.dockX, maxX));
-      if (x >= maxX - DOCK_SNAP) {
-        edge = true;
-        if (document.readyState === 'complete') {
-          cfg.dockX = null;
-          if (typeof saveCfg === 'function') saveCfg();
-        }
-      } else {
-        dock.classList.add('floating');
-        dock.style.right = 'auto';
-        dock.style.transformOrigin = 'top left';
-        dock.style.left = Math.round(x) + 'px';
-        dock.style.top = Math.round(y) + 'px';
-      }
-    }
-
-    if (edge) {
-      dock.classList.remove('floating');
-      dock.style.left = 'auto';
-      dock.style.right = '';
-      dock.style.transformOrigin = '';
-      dock.style.top = Math.round(y) + 'px';
-    }
-    if (typeof clampOverlayPosition === 'function') {
-      const x = edge ? maxX : Math.max(0, Math.min(cfg.dockX, maxX));
-      const pos = clampOverlayPosition(x, y, width, height);
-      if (pos.x !== x || pos.y !== y) {
-        dock.classList.add('floating'); dock.style.right = 'auto';
-        dock.style.left = Math.round(pos.x) + 'px'; dock.style.top = Math.round(pos.y) + 'px';
-        cfg.dockX = Math.round(pos.x); cfg.dockY = Math.round(pos.y);
-        if (typeof saveCfg === 'function') saveCfg();
-      }
-    }
+    // Hidden elements have zero geometry. Measure after showing instead of saving a guessed position.
+    if (!dock.classList.contains('show')) return;
+    const rect = dockSize(dock);
+    if (!(rect.width > 0 && rect.height > 0)) return;
+    const limits = dockLimits(rect.width, rect.height);
+    if (!limits) return;
+    const { left, top, maxX, maxY } = limits;
+    const edge = cfg.dockX == null;
+    const validY = Number.isFinite(cfg.dockY) && cfg.dockY >= top && cfg.dockY <= maxY;
+    const validSaved = validY && (edge ||
+      (Number.isFinite(cfg.dockX) && cfg.dockX >= left && cfg.dockX <= maxX));
+    // Legacy secondary-screen or off-screen positions get a friendly primary-screen fallback.
+    // Automatic layout never publishes the whole configuration over newer settings.
+    const y = validSaved ? Math.round(cfg.dockY) : Math.round((top + maxY) / 2);
+    const snapped = !validSaved || edge || cfg.dockX >= maxX - DOCK_SNAP;
+    const x = snapped ? maxX : Math.round(cfg.dockX);
+    if (snapped) dock.classList.remove('floating');
+    else dock.classList.add('floating');
+    // Use visual top-left coordinates even at a scaled UI size; center-origin scaling shifts the rail vertically.
+    dock.style.right = 'auto';
+    dock.style.transformOrigin = 'top left';
+    dock.style.left = x + 'px';
+    dock.style.top = y + 'px';
   }
 
   function syncSidebar() {
@@ -263,11 +267,13 @@
      * every pointer event.
      */
     if (!dragW || !dragH) {
-      const rect = dock.getBoundingClientRect();
+      const rect = dockSize(dock);
       dragW = rect.width; dragH = rect.height;
     }
-    pendingLeft = Math.max(0, Math.min(baseLeft + dx, window.innerWidth - dragW));
-    pendingTop = Math.max(0, Math.min(baseTop + dy, window.innerHeight - dragH));
+    const limits = dockLimits(dragW, dragH);
+    if (!limits) return;
+    pendingLeft = Math.max(limits.left, Math.min(baseLeft + dx, limits.maxX));
+    pendingTop = Math.max(limits.top, Math.min(baseTop + dy, limits.maxY));
     if (dragFrame) return;
     dragFrame = requestAnimationFrame(() => {
       dragFrame = null;
@@ -299,11 +305,14 @@
     clearTimeout(suppressTimer);
     suppressTimer = setTimeout(() => { suppressClick = false; }, 350);
     const dock = document.getElementById('edgeDock');
-    const width = dock ? (dock.getBoundingClientRect().width || 36) : 36;
-    const maxX = Math.max(0, window.innerWidth - width);
-    cfg.dockY = Math.round(pendingTop);
-    cfg.dockX = (pendingLeft >= maxX - DOCK_SNAP) ? null : Math.round(pendingLeft);
-    if (typeof saveCfg === 'function') saveCfg();
+    const rect = dock && dockSize(dock);
+    const limits = rect && dockLimits(rect.width, rect.height);
+    if (limits) {
+      cfg.dockY = Math.round(Math.max(limits.top, Math.min(pendingTop, limits.maxY)));
+      const x = Math.max(limits.left, Math.min(pendingLeft, limits.maxX));
+      cfg.dockX = x >= limits.maxX - DOCK_SNAP ? null : Math.round(x);
+      if (typeof saveCfg === 'function') saveCfg();
+    }
     if (dock) placeDock(dock);
     if (typeof shrinkFromOverlay === 'function') shrinkFromOverlay();
   }
@@ -327,10 +336,12 @@
   global._syncSidebar = syncSidebar;
   global.setTeamCap = setTeamCap;
   global.updateNoticeBadge = paintDock;
-  global.addEventListener('overlay-displays-changed', () => {
+  function refreshDockPosition() {
     const dock = document.getElementById('edgeDock');
     if (dock && !dragActive) placeDock(dock);
-  });
+  }
+  global.addEventListener('overlay-displays-changed', refreshDockPosition);
+  global.addEventListener('resize', refreshDockPosition);
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', bindDock);

@@ -34,7 +34,7 @@ function executionSpec(task, requested = {}) {
     agentId, assigneeType,
     model: requested.model !== undefined ? requested.model : context.model || task.model || '', context,
     reasoningEffort: requested.reasoningEffort || context.reasoningEffort || '',
-    ...(Object.hasOwn(requested, 'inputManifest') ? { inputManifest: requested.inputManifest } : {}),
+    ...(requested.inputManifest !== undefined ? { inputManifest: requested.inputManifest } : {}),
     inputs: requested.inputs || {} };
 }
 

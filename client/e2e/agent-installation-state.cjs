@@ -69,19 +69,98 @@ if (typeof electron === 'string') {
       assert.equal(await js("document.querySelector('.rn-section-head h3').scrollWidth<=document.querySelector('.rn-section-head h3').clientWidth"),true);
       assert.equal(cards.find(c=>c.state==='missing').action,'装上');
       assert.equal(cards.find(c=>c.state==='broken').action,'修复安装');
+      assert.equal(cards.find(c=>c.state==='ready').action,'测试');
+      const detailColumn = await js(`Array.from(document.querySelectorAll('.ag-quick .ag-more'), button =>
+        Math.round(button.getBoundingClientRect().left))`);
+      assert.equal(detailColumn.length, cards.length);
+      if (width === 1280) assert.equal(new Set(detailColumn).size, 1, 'detail actions should line up');
       fs.writeFileSync(path.join(out,`cards-${width}.png`),(await win.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true})).toPNG());
       report.cases.push({width,cards});
-      await js(`document.querySelector('[data-atoggle="fixture-runner~kimi"]').click()`); await delay(100);
+      await js(`document.querySelector('.ag-more[data-atoggle="fixture-runner~kimi"] svg')
+        .dispatchEvent(new MouseEvent('click',{bubbles:true}))`); await delay(100);
       assert.equal(await js(`document.querySelector('.ag-drawer .cfg-state').textContent`),'没装');
       assert.equal(await js(`document.querySelector('.ag-drawer').scrollWidth>document.querySelector('.ag-drawer').clientWidth+1`),false);
       fs.writeFileSync(path.join(out,`drawer-${width}.png`),(await win.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true})).toPNG());
       await js(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))`);
       assert.equal(await js(`!!document.getElementById('agDrawerWrap')`),false);
     }
+    const decodedBrands = await js(`Promise.all(Object.keys(AgentBrand.ICONS).map(async id => {
+      const image = AgentBrand.element(id).querySelector('img');
+      await image.decode();
+      if (!image.naturalWidth || !image.naturalHeight) throw Error('Empty runtime icon ' + id);
+      return id;
+    }))`);
+    await js(`fixture.machines[0].agents.push({key:'cursor',name:'Cursor Agent',state:'missing',
+      setupState:'missing',installed:false,present:false,installer:'manual',
+      installHow:'Install Cursor Agent on this machine.',source:'https://example.test/setup'});
+      _agLoad(true)`);
+    await waitDOM(`document.querySelector('[data-ak="fixture-runner~cursor"] .ag-quick button')`);
+    await js(`document.querySelector('[data-ak="fixture-runner~cursor"] .ag-quick button').click()`);
+    assert.match(await js("document.querySelector('.ag-drawer').textContent"), /Install Cursor Agent on this machine/);
+    assert.equal(await js("document.querySelector('.ag-drawer [data-aguide]').dataset.aguide"), 'https://example.test/setup');
+    await js(`window.soduWorkAPI ||= {};
+      window.soduWorkAPI.openExternal = url => { window.openedVendorGuide = url; };
+      document.querySelector('.ag-drawer [data-aguide]').click()`);
+    assert.equal(await js('window.openedVendorGuide'), 'https://example.test/setup');
+    assert.equal(await js("!!document.querySelector('.ag-drawer [data-ainstall]')"), false);
+    await js(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
+      fixture.machines[0].agents.pop(); _agLoad(true)`);
+    report.cases.push({decodedRuntimeIcons:decodedBrands.length, manualSetupReachable:true});
+    await js(`window.provider={key:'codebuddy',name:'CodeBuddy Code',state:'missing',setupState:'missing',
+      installed:false,present:false,installer:'npm',modelPick:false,
+      dependencyEnvironment:{scope:'agent',runtime:'node',version:'22.23.3',supported:true}};
+      fixture.machines[0].agents.push(provider,
+        {key:'museapp',name:'MuseApp',state:'missing',installer:'manual',installHow:'Configure the receptionist endpoint.'},
+        {key:'dim',name:'DimCode',state:'missing',installer:'npm',installSupported:false,source:'https://example.test/platforms'});
+      window.beforeProvider={...SoduWorkAPI};
+      window.openCreateEntry=payload=>{window.installEntry=payload};
+      window.testScope='fixture-owner'; SoduWorkAPI.taskStorageKey=()=>testScope;
+      SoduWorkAPI.agentInstall=async(key,action,runner)=>{requests.push({key,action,runner});return {jobId:'fixture-provider-install'}};
+      SoduWorkAPI.agentJob=async () => ({state:'done',ok:true,detail:'Fixture completed'});
+      _agLoad(true)`);
+    for (const [key,action,hint] of [['museapp','配置服务','Configure the receptionist endpoint.'],['dim','平台说明','当前执行机没有适用的一键安装包。']]) {
+      const button = `document.querySelector('[data-ak="fixture-runner~${key}"] .ag-quick button')`;
+      await waitDOM(button);
+      assert.equal(await js(button + '.textContent'), action);
+      await js(button + '.click()');
+      assert.ok((await js("document.querySelector('.ag-drawer').textContent")).includes(hint));
+      assert.equal(await js("!!document.querySelector('.ag-drawer [data-ainstall]')"),false);
+      await js(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))`);
+    }
+    await js(`document.querySelector('[data-ak="fixture-runner~codebuddy"] [data-ainstall]').click()`);
+    assert.equal(await js('installEntry.adapterId'),'pi');
+    assert.match(await js('installEntry.prefill'),/CodeBuddy Code/);
+    assert.deepEqual(await js('Object.keys(installEntry).sort()'),['adapterId','newSession','prefill','tab']);
+    assert.match(await js('installEntry.prefill'), /执行机 ID：fixture-runner/);
+    assert.match(await js('installEntry.prefill'), /底座 ID：codebuddy/);
+    assert.deepEqual(await js('requests'),[]);
+    await js(`Object.assign(provider,{installed:true,present:true,state:'ready',setupState:'ready',version:'fixture',canUpdate:true,
+      modelPick:true,vendorModels:true,accountSetup:{command:'fixture login',shell:'Fixture terminal'}});
+      openAgentsPanel(); _agLoad(true)`);
+    await waitDOM(`document.querySelector('[data-atoggle="fixture-runner~codebuddy"]')`);
+    await js(`document.querySelector('[data-atoggle="fixture-runner~codebuddy"]').click()`);
+    await js(`document.querySelector('.ag-drawer [data-aupdate="fixture-runner~codebuddy"]').click()`);
+    assert.match(await js('installEntry.prefill'), /升级.*CodeBuddy Code/);
+    assert.deepEqual(await js('requests'), []);
+    for (const mode of ['account','model']) {
+      await js(`openAgentsPanel({runnerId:'fixture-runner', agentKey:'codebuddy', mode:${JSON.stringify(mode)}}); void 0`);
+      await waitDOM(`document.querySelector('.ag-drawer [data-aconfigure="fixture-runner~codebuddy"]')`);
+      const focused = mode === 'model' ? '[data-amodel],[data-aaddmodel]' : '[data-account-setup]';
+      assert.equal(await js(`document.activeElement.matches(${JSON.stringify(focused)})`),true);
+      await js(`document.querySelector('.ag-drawer [data-config-mode="${mode}"]').click()`);
+      assert.match(await js('installEntry.prefill'), mode === 'model' ? /等我选定/ : /官方授权/);
+      assert.deepEqual(await js('requests'), []);
+    }
+    await js('openAgentsPanel(); void 0');
+    await js(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
+      fixture.machines[0].agents.splice(-3); requests.length=0; window.SoduWorkAPI=beforeProvider;
+      fixture.machines[0].agents.find(a=>a.key==='kimi').setupState='broken';
+      _agLoad(true)`);
+    report.cases.push({piInstallPrompt:true,existingAgentUpdate:true,remoteSetup:true,platformUnavailable:true});
     await js(`document.querySelector('[data-ainstall="fixture-runner~kimi"]').click()`);
-    assert.deepEqual(await js('requests'),[{key:'kimi',action:'install',runner:'fixture-runner'}]);
-    await js('closeAgentsPanel();openAgentsPanel();void 0;'); await delay(1100);
-    assert.equal(await js(`_agJobs['fixture-runner~kimi'].state`),'done');
+    assert.deepEqual(await js('requests'), []);
+    assert.match(await js('installEntry.prefill'), /修复/);
+    assert.equal(await js(`_agJobs['fixture-runner~kimi']`),undefined);
     await js(`dispatchEvent(new Event('soduwork-data-scope-changed'));void 0;`);
     assert.equal(await js('Object.keys(_agJobs).length'),0);
     await js(`openAgentsPanel();void 0;`); await delay(180);
@@ -92,7 +171,7 @@ if (typeof electron === 'string') {
     assert.match(await js(`document.querySelector('.ag-drawer').textContent`),/优先使用这台机器已有的 Codex 登录/);
     await js(`document.querySelector('.ag-drawer [data-alogin]').click()`); await delay(180);
     assert.equal(await js(`document.querySelector('.codex-auth-dialog').dataset.state`),'ready');
-    assert.equal(await js('requests.length'),1);
+    assert.equal(await js('requests.length'),0, 'opening the sign-in screen must not submit a job');
     await js(`document.querySelector('.codex-auth-primary').click()`); await delay(180);
     assert.deepEqual((await js('requests')).at(-1),{key:'codex',action:'login',runner:'fixture-runner'});
     assert.equal(await js(`document.querySelector('.codex-auth-dialog').dataset.state`),'waiting');
@@ -162,7 +241,7 @@ if (typeof electron === 'string') {
     for (const key of ['codex']) {
       await js(`document.querySelector('[data-atoggle="fixture-local~${key}"]').click();void 0;`);
       assert.equal(await js(`document.querySelectorAll('.ag-drawer [data-amodel]').length`),0);
-      assert.match(await js(`document.querySelector('.ag-drawer .ag-model').textContent`),/自己的账号与模型/);
+      assert.match(await js(`document.querySelector('.ag-drawer .ag-model').textContent`),/仅厂商账号模型/);
       await js(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));void 0;`);
       report.cases.push({accountAgent:key,localModelsExcluded:true});
     }
@@ -190,7 +269,15 @@ if (typeof electron === 'string') {
     assert.match(await js(`document.querySelector('#agBody').textContent`),/1 个节点在线，1 个可接单/);
     assert.equal(await js('_agData.runners[0].agents.length'),6);
     assert.equal(await js(`document.querySelector('#rn-card-fixture-local .rn-state').textContent`),'可接任务');
-    assert.equal(await js(`document.querySelector('#rn-card-fixture-local .rn-chips em').textContent`),'+'+(managed.length-5));
+    const preview = await js(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+      const list = document.querySelector('#rn-card-fixture-local .rn-agent-tag-list');
+      const tags = [...list.querySelectorAll('span')], marker = list.querySelector('em');
+      resolve({ total: tags.length, hidden: tags.filter(tag => tag.hidden).length,
+        marker: marker.hidden ? '' : marker.textContent });
+    })))`);
+    assert.equal(preview.total, managed.length);
+    assert.ok(preview.hidden < preview.total);
+    assert.equal(preview.marker, preview.hidden ? '+' + preview.hidden : '');
     fs.writeFileSync(path.join(out,'local-only-runner.png'),(await win.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true})).toPNG());
     const hubCalls = await js('hubCalls');
     assert(hubCalls.every(call=>call.method==='GET'));

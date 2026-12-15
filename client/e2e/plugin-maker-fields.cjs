@@ -2,19 +2,28 @@
 // Production maker in a disposable Chromium renderer. All API replies and
 // persistence are inert fixtures; no user profile, platform or model is opened.
 const electron = require('electron');
+const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), assert = require('node:assert/strict');
 if (typeof electron === 'string') {
-  const env = { ...process.env };
+  const temporary = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'soduwork-maker-fields-'));
+  const env = { ...process.env, SODUWORK_MAKER_FIELDS_TEMP: temporary };
   for (const key of ['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'CHROME_CRASHPAD_PIPE_NAME', 'CHROME_CRASHPAD_PIPE_HANDLE']) delete env[key];
   const args = [__filename, '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'];
   if (process.platform === 'linux' && !env.DISPLAY) args.push('--ozone-platform=headless');
-  const result = require('node:child_process').spawnSync(electron, args, { env, encoding: 'utf8', timeout: 60000 });
-  process.stdout.write(result.stdout || ''); process.stderr.write(result.stderr || '');
-  if (result.error) console.error(result.error.message);
-  process.exit(result.status === 0 && /"ok":true/.test(result.stdout || '') ? 0 : 1);
+  try {
+    const result = require('node:child_process').spawnSync(electron, args, { env, encoding: 'utf8', timeout: 60000 });
+    process.stdout.write(result.stdout || ''); process.stderr.write(result.stderr || '');
+    if (result.error) console.error(result.error.message);
+    process.exitCode = !result.error && result.status === 0 && /"ok":true/.test(result.stdout || '') ? 0 : 1;
+  } finally {
+    // Chromium releases its profile handles when the child exits.
+    assert.equal(fs.realpathSync(temporary), temporary);
+    fs.rmSync(temporary, { recursive: true, force: true, maxRetries: 3 });
+  }
+  return;
 }
 const { app, BrowserWindow } = electron;
-const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), assert = require('node:assert/strict');
-const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-maker-fields-'));
+const temporary = process.env.SODUWORK_MAKER_FIELDS_TEMP;
+assert(temporary, 'Launch the maker fields fixture with Node to create its temporary profile directory');
 app.setPath('userData', path.join(temporary, 'profile')); app.disableHardwareAcceleration();
 app.on('window-all-closed', () => {});
 const deadline = setTimeout(() => app.exit(1), 45000);
@@ -54,7 +63,14 @@ app.whenReady().then(async () => {
     set('[data-setup-index="0"] [data-setup-field="defaultValue"]','one\\ntwo');click('#capMakerDo');await flush();
     const edited=structuredClone(checked.at(-1)),savesBeforeConfirmation=saved.length;click('#capMakerDo');await flush();const savedBody=structuredClone(saved.at(-1));
     SoduWorkPluginMaker.open(fixtureContext,{}, {...initial,inputs:[],setup:{}},[]);click('#capMakerDo');await flush();
-    return {first,edited,savedBody,savesBeforeConfirmation,resetLabel,untouched:JSON.stringify(initial)===before,reopened:checked.at(-1),markup};
+    const reopened=structuredClone(checked.at(-1));
+    fixtureContext.closeModal();
+    const media={'shared-media/clip.mp4':{sha256:'1'.repeat(64),size:1234}};
+    SoduWorkPluginMaker.open(fixtureContext,{}, {...initial,template:'app',sharedMedia:media},[]);
+    set('#capPluginName','Updated app');
+    click('#capMakerDo');await flush();click('#capMakerDo');await flush();
+    return {first,edited,savedBody,savesBeforeConfirmation,resetLabel,untouched:JSON.stringify(initial)===before,reopened,markup,media,editedApp:saved.at(-1)};
+
   })()`);
   assert.equal(result.first.inputs[0].default, false); assert.equal(result.first.inputs[1].default, 0);
   assert.equal(result.resetLabel, '检查并继续'); assert.equal(result.edited.inputs[0].default, true);
@@ -62,9 +78,34 @@ app.whenReady().then(async () => {
   assert.deepEqual(result.edited.setup.preferences[0].default, ['one', 'two']); assert.equal(result.savesBeforeConfirmation, 0);
   assert.deepEqual(result.savedBody, result.edited); assert.equal(result.untouched, true);
   assert.deepEqual(result.reopened.inputs, []); assert.deepEqual(result.reopened.setup.preferences, []);
-  fs.writeSync(1, JSON.stringify({ ok: true, scenarios: 7,
-    markupHash: require('node:crypto').createHash('sha256').update(JSON.stringify(result.markup)).digest('hex') }) + '\n');
+  const handoff = await run(`(() => {
+    fixtureContext.closeModal();
+    SoduWorkPluginMaker.open(fixtureContext, {}, {
+      key: 'workflow-text-fixture', name: '交接摘要样例', version: '1.0.0', template: 'workflow',
+      workflow: { nodes: [
+        { key: 'collect', type: 'ai', name: '收集 R&D &copy;',
+          outputs: [{ key: 'brief', kind: 'evidence', label: '报告 &lt; 5 页' }] },
+        { key: 'review', type: 'human_review', name: '核对', dependsOn: ['collect'] },
+      ] },
+    }, []);
+    const select = index => document.querySelectorAll('.cap-workflow-node')[index].click();
+    const summary = () => document.querySelector('.cap-node-handoff p').textContent;
+    select(1);
+    const draft = summary();
+    select(0);
+    const name = document.querySelector('[data-node-field="name"]');
+    name.value = '更新 R&D &reg;';
+    name.dispatchEvent(new Event('input', { bubbles: true }));
+    select(1);
+    return { draft, edited: summary(), childCount: document.querySelector('.cap-node-handoff p').childElementCount };
+  })()`);
+  assert.deepEqual(handoff, { draft: '收集 R&D &copy;的 报告 &lt; 5 页',
+    edited: '更新 R&D &reg;的 报告 &lt; 5 页', childCount: 0 });
+  assert.equal(result.editedApp.name, 'Updated app');
+  assert.deepEqual(result.editedApp.sharedMedia, result.media);
+  fs.writeSync(1, JSON.stringify({ ok: true, scenarios: 8,
+  markupHash: require('node:crypto').createHash('sha256').update(JSON.stringify(result.markup)).digest('hex') }) + '\n');
   win.destroy();
 }).catch(error => { fs.writeSync(2, String(error.stack || error) + '\n'); process.exitCode = 1; }).finally(() => {
-  clearTimeout(deadline); fs.rmSync(temporary, { recursive: true, force: true, maxRetries: 3 }); app.exit(process.exitCode || 0);
+  clearTimeout(deadline); app.exit(process.exitCode || 0);
 });

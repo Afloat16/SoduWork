@@ -185,7 +185,7 @@ def _sqlite(values, name, args, timeout):
         offset = args.get("offset", 0)
         if name == "list_tables":
             cursor = conn.execute("SELECT name FROM sqlite_schema WHERE type='table' "
-                "AND name NOT LIKE 'sqlite_%' AND upper(sql) NOT LIKE 'CREATE VIRTUAL%' ORDER BY name LIMIT ? OFFSET ?", (limit, offset))
+                "AND name NOT GLOB 'sqlite_*' AND upper(sql) NOT LIKE 'CREATE VIRTUAL%' ORDER BY name LIMIT ? OFFSET ?", (limit, offset))
         else:
             table = _identifier(args.get("table"))
             row = conn.execute("SELECT sql FROM sqlite_schema WHERE type='table' AND name=?", (table,)).fetchone()
@@ -196,7 +196,8 @@ def _sqlite(values, name, args, timeout):
                 cursor = conn.execute('SELECT name,type,"notnull" AS required,pk,dflt_value,hidden '
                                       'FROM pragma_table_xinfo(?) LIMIT 100', (table,))
             else:
-                order = _row_order(args, '"')
+                # Double quotes can turn a missing column into a string literal in SQLite.
+                order = _row_order(args, "`")
                 cursor = conn.execute('SELECT * FROM "' + table + '"' + order + ' LIMIT ? OFFSET ?', (limit, offset))
         columns = [c[0] for c in cursor.description]
         rows, total = [], 0

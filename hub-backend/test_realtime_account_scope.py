@@ -80,6 +80,51 @@ class RealtimeAccountScopeTests(unittest.IsolatedAsyncioTestCase):
             await cluster_runtime.on_event(envelope)
         publish.assert_awaited_once_with("device", event, _local=True, user_id="alice")
 
+    async def test_legacy_notice_fanout_shares_an_id_but_another_publish_is_a_new_event(self):
+        hub, first, second = Hub(), Socket(), Socket()
+        await hub.connect("device", first, user_id="alice")
+        await hub.connect("device", second, user_id="alice")
+        event = {"type": "notice", "text": "New comment", "taskId": "task"}
+        with patch.object(cluster_bus.bus, "enabled", False):
+            await hub.publish("device", event, user_id="alice")
+            await hub.publish("device", event, user_id="alice")
+        self.assertEqual(len(first.messages), 2)
+        self.assertEqual(first.messages, second.messages)
+        self.assertTrue(first.messages[0]["noticeEventId"])
+        self.assertNotEqual(first.messages[0]["noticeEventId"], first.messages[1]["noticeEventId"])
+        self.assertNotIn("noticeEventId", event, "publishing does not pin future independent calls to this ID")
+
+    async def test_explicit_notice_identities_are_preserved(self):
+        hub, socket = Hub(), Socket()
+        await hub.connect("device", socket, user_id="alice")
+        for identity in ({"noticeEventId": "review:request-1"},
+                         {"serverMessageId": "server-1"}, {"messageId": "message-1"}):
+            event = {"type": "notice", "text": "Existing identity", **identity}
+            with patch.object(cluster_bus.bus, "enabled", False):
+                await hub.publish("device", event, user_id="alice")
+            self.assertEqual(socket.messages[-1], event)
+
+    async def test_notice_cluster_and_local_fanout_keep_the_same_generated_id_for_both_publishers(self):
+        hub, socket = Hub(), Socket()
+        await hub.connect("device", socket, user_id="alice")
+        with patch.object(cluster_bus.bus, "enabled", True), \
+             patch.object(cluster_bus.bus, "broadcast", AsyncMock()) as broadcast, \
+             patch.object(task_access, "hub", hub):
+            for reliable in (False, True):
+                event = {"type": "notice", "text": "Legacy business notice"}
+                if reliable:
+                    await task_notifications.publish_reliably("device", event, user_id="alice")
+                else:
+                    await hub.publish("device", event, user_id="alice")
+                envelope = broadcast.await_args.args[0]
+                self.assertEqual(envelope["event"], socket.messages[-1])
+                self.assertTrue(envelope["event"]["noticeEventId"])
+                self.assertEqual(envelope["userId"], "alice")
+                if reliable:
+                    self.assertEqual(broadcast.await_args.kwargs, {"strict": True})
+                await hub.publish("device", envelope["event"], _local=True, user_id="alice")
+                self.assertEqual(socket.messages[-1], socket.messages[-2], "remote fanout preserves the chosen ID")
+
 
 if __name__ == "__main__":
     unittest.main()

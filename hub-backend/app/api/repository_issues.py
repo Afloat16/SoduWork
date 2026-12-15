@@ -1,11 +1,15 @@
 """Scoped admin controls for opt-in repository issue synchronization."""
+from types import SimpleNamespace
+
 from fastapi import APIRouter, Body, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import get_session
 from ..deps import require_perm
 from ..models import User
-from ..services import audit, repository_issue_sync as sync, repository_issue_worker as worker
+from ..services import audit, issue_auto_dispatch
+from ..services import repository_issue_sync as sync
+from ..services import repository_issue_worker as worker
 from ..services.resource_leases import LeaseBusy
 from .repositories import _catalog, _scope
 
@@ -51,12 +55,16 @@ async def put_issue_sync(catalog_id: str, body: dict = Body(...),
 async def run_issue_sync(catalog_id: str, user: User = Depends(require_perm("integration.manage")),
                          session: AsyncSession = Depends(get_session)):
     await _catalog(session, user, catalog_id)
+    # Automatic dispatch may roll back a failed preflight, expiring ORM attributes.
+    actor = SimpleNamespace(id=user.id, username=user.username,
+                            display_name=user.display_name, org_id=user.org_id)
     try:
         result = await sync.run(session, catalog_id, force=True)
+        result["autoDispatch"] = await issue_auto_dispatch.dispatch_for_catalog(session, catalog_id)
         await worker.writebacks(session, catalog_id)
     except Exception as exc:
         raise failure(exc) from exc
-    await audit.log(session, user, "repository.issue_sync.run", "repository", catalog_id,
+    await audit.log(session, actor, "repository.issue_sync.run", "repository", catalog_id,
         "Issue 同步", {"created": result.get("created", 0)})
     result["issueSync"] = (await sync.summaries(session, [catalog_id]))[catalog_id]
     return result

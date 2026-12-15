@@ -76,6 +76,8 @@ async function main() {
   assert(normal.skillDirs.some((item) => path.basename(item) === 'delivery-check'));
   assert(!normal.skillDirs.some((item) => path.basename(item) === 'computer-use'));
   assert.deepEqual(normal.optionalSkillDirs, ['C:/soduwork-skills/delivery-check']);
+  assert.deepEqual(normal.skillDirs, ['C:/soduwork-skills/delivery-check'],
+    'an enabled integration must respect the personal switch on a listed skill');
   const explicitSkill = await capabilities.resolve({
     policy, skillDirs, deps: deps(), selectedSkills: ['delivery-check'],
   });
@@ -93,7 +95,7 @@ async function main() {
   assert.deepEqual(explicitBrowser.capabilityIds, ['browser']);
 
   const elevated = await capabilities.resolve({
-    policy, skillDirs, deps: deps(), requested: ['browser', 'computer', 'office'],
+    policy: { ...policy, enabled: ['computer-use', 'office'] }, skillDirs, deps: deps(), requested: ['browser', 'computer', 'office'],
     deviceGrants: ['browser', 'computer'],
   });
   assert(elevated.skillDirs.some((item) => path.basename(item) === 'computer-use'));
@@ -134,6 +136,8 @@ async function main() {
     skillDirs, deps: deps(), requested: ['browser'],
   });
   assert.deepEqual(offlineBrowser.capabilityIds, ['browser']);
+  assert(offlineBrowser.skillDirs.some(dir => path.basename(dir) === 'browser-use'),
+    'legacy device capability packages remain available without a Hub catalog');
   const offlineBusiness = await capabilities.resolve({
     policy: { ok: false, skills: [], enabled: [], reason: 'offline' },
     skillDirs, deps: deps(), selectedSkills: ['delivery-check'],

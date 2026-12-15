@@ -306,7 +306,8 @@ for (const source of ['local', 'Hub']) test('new automation cards choose their o
   const catalogs = { agents: [{ id: 'local:codex', cli: 'codex', modelPick: false }], modelOptions: [{ name }] };
   assert.equal(f.context.WorkAutomationCardState.defaultModelFor(catalogs, 'local:codex'), '');
   catalogs.agents[0].nativeModelPick = true; catalogs.agents[0].modelOptions = [{ id: 'account-model' }];
-  assert.equal(f.context.WorkAutomationCardState.defaultModelFor(catalogs, 'local:codex'), 'account-model');
+  assert.equal(f.context.WorkAutomationCardState.defaultModelFor(catalogs, 'local:codex'), '');
+  assert.equal(f.context.WorkAutomationCardState.defaultModelFor(catalogs, 'local:codex', 'account-model'), 'account-model');
 });
 
 test('automation cards default to the first local model while explicit available choices remain selectable', async () => {
@@ -532,4 +533,23 @@ test('创建前等待提交意图写入会话，写入失败不调用服务端�
   assert.match(f.sheet.capture().error, /存储写入失败/); assert.equal(f.calls.create, 0);
   await f.probe.save(); assert.equal(attempts, 2); assert.equal(f.calls.create, 1);
   assert.equal(f.sheet.capture().phase, 'succeeded');
+});
+
+test('restoring a receipt on another device rechecks origin before offering configuration', async () => {
+  const f = fixture();
+  const receipt = {...proposal, id:'saved', isOriginDevice:true};
+  const pending = deferred();
+  f.api.listSchedules = () => pending.promise;
+  const opening = f.sheet.open({cardId:'saved-card',cardState:restored({phase:'succeeded', createdId:'saved', receipt})});
+  await tick();
+  assert.doesNotMatch(f.probe.state.layer.body.innerHTML, /data-waz-edit/);
+  pending.resolve([{...receipt,isOriginDevice:false}]);
+  await opening;
+  const html = f.probe.state.layer.body.innerHTML;
+  assert.match(html,/在其他设备执行/);
+  assert.match(html,/data-waz-pause/);
+  assert.match(html,/data-waz-open/);
+  assert.doesNotMatch(html,/data-waz-edit|可继续发送/);
+  assert.equal(f.sheet.startEdit(), false);
+  assert.equal(f.sheet.acceptsFollowup('修改自动化'), false);
 });

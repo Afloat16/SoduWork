@@ -173,6 +173,45 @@ test('source identifiers stay out of the editor; untouched work keeps updating a
   assert.match(item.content, /My persistent note/); assert.match(item.content, /My correction/);
   assert.match(item.content, /Updated second result/); assert.doesNotMatch(item.content, /Must not overwrite/);
 });
+test('new desktop chats skip social turns and keep the last useful personal summary', t => {
+  const f = fixture(t), messages = [];
+  const turn = (question, answer) => {
+    messages.push({ role: 'user', content: question }, { role: 'assistant', content: answer });
+    const digest = sessions.digestSnapshot({ status: 'idle', messages }, 'chat', { deviceChatContext: true });
+    if (digest) local.saveDigest({ ...f.options, digest, scopes: sessions.dimensionSpecs({}, 'chat') });
+    return digest;
+  };
+  assert.equal(turn('你好！', '你好，有什么可以帮你的吗？'), null);
+  assert.equal(turn('你是谁？', '我是一个 AI 助手。'), null);
+  assert.equal(f.read(), undefined);
+  const work = turn('核对清单', '第三项缺附件');
+  assert.equal(work.title, '核对清单');
+  const saved = f.read();
+  assert.match(saved.content, /第三项缺附件/);
+  assert.equal(turn('好的，谢谢！', '不客气。'), null);
+  assert.equal(turn('收到', '好的。'), null);
+  assert.equal(f.read().revision, saved.revision);
+  turn('谢谢，请再核对一次', '附件已补齐');
+  assert.match(f.read().content, /附件已补齐/);
+});
+
+test('desktop chat filtering keeps short requests, work results and other memory paths', () => {
+  const digest = (question, answer, extra = {}, options = { deviceChatContext: true }) =>
+    sessions.digestSnapshot({ status: 'idle', messages: [
+      { role: 'user', content: question, attachments: extra.attachments }, { role: 'assistant', content: answer },
+    ], tools: extra.tools }, 'chat', options);
+  for (const [question, answer] of [['Ｈｉ！', 'Hello!'], ['👍', '收到'], ['？？？', '在的'], ['收到请回复1', '1']])
+    assert.equal(digest(question, answer), null);
+  for (const [question, answer] of [['好的', '已导出报告.pdf'], ['以后用中文回复', '好的'], ['选 B', '收到'],
+    ['把“你好”译成英文', 'Hello!'], ['你好，帮我核对报告', '收到']])
+    assert.equal(digest(question, answer).fields.outcomes, answer);
+  assert.ok(digest('好的', '收到', { tools: [{ after: 1 }] }));
+  assert.ok(digest('好的', '收到', { attachments: [{ name: 'report.pdf' }] }));
+  assert.ok(digest('谢谢', '不客气，报告已更新'));
+  assert.ok(digest('谢谢', '不客气', {}, {}));
+  assert.ok(digest('谢谢', '不客气', {}, { deviceChatContext: true, resumed: true }));
+});
+
 test('only visible output after latest user contributes: thoughts, old answers and secrets cannot become outcomes', () => {
   const messages = [{ role: 'user', content: 'A task' }, { role: 'assistant', content: 'Previous result' }, { role: 'user', content: 'Continue' },
     { role: 'assistant', content: [{ type: 'thinking', text: 'HIDDEN THOUGHT' }, { type: 'tool_use', text: 'HIDDEN COMMAND' }] }];

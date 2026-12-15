@@ -539,8 +539,8 @@ def install_native_pack(stage: str, spec: dict) -> None:
 
 
 def activate_stage(stage: str, data_root: str, expected_version: str,
-                   archive_sha256: str = "", *, executable: str = "") -> None:
-    """Atomically replace the active host only after full static validation."""
+                   archive_sha256: str = "", *, executable: str = "", commit=None) -> None:
+    """Keep the previous host until live validation and adapter publication both finish."""
     staged = _stage_parent(stage)
     target_identity = _native_target(executable)
     issue = _runtime_issue_at(staged, expected_version, target=target_identity)
@@ -565,15 +565,22 @@ def activate_stage(stage: str, data_root: str, expected_version: str,
             os.replace(target, backup)
         os.replace(staged, target)
         activated = True
+        with _BOOT_LOCK:
+            _BOOT_CACHE.clear()
+        if commit:
+            commit()
     except Exception:
+        if activated:
+            os.replace(target, staged)
         if had_target and os.path.isdir(backup) and not os.path.exists(target):
             os.replace(backup, target)
         raise
-    finally:
-        if activated and os.path.isdir(backup):
+    else:
+        if os.path.isdir(backup):
             shutil.rmtree(_io_path(backup), ignore_errors=True)
-    with _BOOT_LOCK:
-        _BOOT_CACHE.clear()
+    finally:
+        with _BOOT_LOCK:
+            _BOOT_CACHE.clear()
 
 
 def discard_stage(stage: str) -> None:

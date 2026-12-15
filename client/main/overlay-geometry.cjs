@@ -23,6 +23,14 @@ function desktop(screen, platform = process.platform) {
   } };
 }
 
+// Desktop widgets share one host on the primary monitor on every platform.
+// Keep the Windows physical rectangle for comparing mixed-DPI native bounds.
+function primaryDesktop(screen, platform = process.platform) {
+  const bounds = { ...screen.getPrimaryDisplay().bounds };
+  return platform === 'win32' && screen.dipToScreenRect
+    ? { bounds, pixels: screen.dipToScreenRect(null, bounds) } : { bounds };
+}
+
 function localPoint(screen, win, point, platform = process.platform) {
   const bounds = win.getContentBounds();
   if (platform !== 'win32' || !screen.dipToScreenPoint || !screen.dipToScreenRect) {
@@ -35,18 +43,31 @@ function localPoint(screen, win, point, platform = process.platform) {
 
 function localDisplays(screen, win, platform = process.platform) {
   const all = screen.getAllDisplays?.();
-  const displays = all?.length ? all : [screen.getPrimaryDisplay()];
+  const primary = screen.getPrimaryDisplay?.();
+  const displays = all?.length ? all : primary ? [primary] : [];
+  let primaryIndex = primary ? displays.findIndex(d => d === primary ||
+    (d.id != null && primary.id != null && String(d.id) === String(primary.id))) : -1;
+  if (primaryIndex < 0 && primary) primaryIndex = displays.findIndex(d =>
+    ['x', 'y', 'width', 'height'].every(key => d.bounds[key] === primary.bounds[key]));
+  if (primaryIndex < 0) primaryIndex = displays.findIndex(d => d.bounds.x <= 0 && d.bounds.y <= 0 &&
+    d.bounds.x + d.bounds.width > 0 && d.bounds.y + d.bounds.height > 0);
+  if (primaryIndex < 0) primaryIndex = 0;
   const bounds = win.getContentBounds();
-  if (platform !== 'win32' || !screen.dipToScreenRect) {
-    return displays.map(d => ({ ...d.bounds, x: d.bounds.x - bounds.x, y: d.bounds.y - bounds.y }));
-  }
-  const windowPixels = screen.dipToScreenRect(win, bounds);
-  const sx = bounds.width / windowPixels.width, sy = bounds.height / windowPixels.height;
-  return displays.map(d => {
-    const pixels = screen.dipToScreenRect(null, d.bounds);
+  const physical = platform === 'win32' && screen.dipToScreenRect;
+  const windowPixels = physical ? screen.dipToScreenRect(win, bounds) : bounds;
+  const sx = physical ? bounds.width / windowPixels.width : 1;
+  const sy = physical ? bounds.height / windowPixels.height : 1;
+  const local = rect => {
+    const pixels = physical ? screen.dipToScreenRect(null, rect) : rect;
     return { x: (pixels.x - windowPixels.x) * sx, y: (pixels.y - windowPixels.y) * sy,
       width: pixels.width * sx, height: pixels.height * sy };
+  };
+  return displays.map((d, index) => {
+    const workArea = d.workArea && ['x', 'y', 'width', 'height'].every(key => Number.isFinite(d.workArea[key])) &&
+      d.workArea.width > 0 && d.workArea.height > 0 ? d.workArea : d.bounds;
+    return { ...local(d.bounds), id: d.id ?? null, primary: index === primaryIndex,
+      workArea: local(workArea), scaleX: sx, scaleY: sy };
   });
 }
 
-module.exports = { desktop, localPoint, localDisplays };
+module.exports = { desktop, primaryDesktop, localPoint, localDisplays };

@@ -34,7 +34,8 @@ chk("默认：分支名 fix/<任务号>", "fix/tms123" in d)
 chk("默认：基线分支写进正文", "`develop`" in d)
 chk("默认：切错分支的血泪口径还在", "把这一条的提交混进去" in d)
 chk("默认：截图那一步在（auto）", "截图验证" in d and "界面类改动必须" in d)
-chk("默认：本机的产出物口径", "SoduWork 会自己从这个目录把新文件收走" in d)
+chk("默认：效果截图留在预览证据目录，明确要求的图片进入交付清单",
+    ".soduwork/evidence/" in d and "供用户预览" in d and "明确要求交付图片文件" in d)
 chk("默认：通用自测说法", "跑这个工程既有的测试/构建" in d)
 chk("默认：带浏览器端口纪律", "随机高位端口" in d)
 chk("默认：提交信息使用任务语言", "提交信息用任务描述的语言" in d)
@@ -125,6 +126,7 @@ chk("extra 允许被清空", P.normalize({"extra": ""}, base=P.normalize({"extra
 # Verify flow presets.
 chk("预设至少 5 套", len(PS.PRESETS) >= 5)
 for p in PS.PRESETS:
+    chk("Built-in presets keep task handoff in the reply", all(".soduwork/progress.md" not in step["detail"] for step in p["cfg"].get("steps") or PS.DEFAULT_STEPS))
     chk("预设「%s」配置合法" % p["name"], P.check(p["cfg"]) == "", P.check(p["cfg"]))
     txt = P.dev_flow("develop", True, "tms1", cfg=p["cfg"], env=WIN)
     chk("预设「%s」渲染出正文且红线在" % p["name"], len(txt) > 400 and "force push" in txt)

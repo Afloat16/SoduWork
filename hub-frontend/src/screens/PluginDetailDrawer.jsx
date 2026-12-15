@@ -1,4 +1,4 @@
-import { translateText as tx, localeMap, useLocale } from '../i18n.js'
+import { translateText as tx, useLocale } from '../i18n.js'
 import React, { useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { lockDialogScroll } from '../dialog-focus.js'

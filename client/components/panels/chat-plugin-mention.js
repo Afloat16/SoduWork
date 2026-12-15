@@ -357,7 +357,7 @@
         retry.type = 'button';
         retry.className = 'nplugin-state retry';
         retry.textContent = '插件暂时没有加载出来 · 重试';
-        retry.addEventListener('click', () => load(true));
+        retry.addEventListener('click', () => load(true, true));
         menu.appendChild(retry);
         if (!actions.length && !catalog.length) return;
       }
@@ -368,7 +368,7 @@
         retry.setAttribute('role', 'status');
         retry.title = warning;
         retry.textContent = '企业插件暂时不可用，个人插件仍可使用 · 重试';
-        retry.addEventListener('click', () => load(true));
+        retry.addEventListener('click', () => load(true, true));
         menu.appendChild(retry);
       }
       const items = menuItems = matches();
@@ -398,7 +398,7 @@
       if (removed.length || selected.length) renderStrip();
     }
 
-    async function load(force) {
+    async function load(force, fresh = false) {
       if (destroyed) return;
       if (loaded && !force) return;
       if (loading) return loadTask || undefined;
@@ -417,7 +417,7 @@
                 'work.plugin.create')) actionRows.push(pluginBuilderAction());
             actions = normalizeActions(actionRows);
             let payload;
-            try { payload = typeof o.catalog === 'function' ? await o.catalog() : { items: [] }; }
+            try { payload = typeof o.catalog === 'function' ? await o.catalog({ fresh }) : { items: [] }; }
             catch (error) { if (revision !== catalogRevision) continue; throw error; }
             if (destroyed) return;
             // A mutation invalidates the whole response, including deleted entries.
@@ -491,7 +491,7 @@
           if (typeof o.errorText === 'function') return o.errorText(error, fallback);
           return String(error && error.message || error || fallback || '\u64cd\u4f5c\u6ca1\u6709\u5b8c\u6210');
         },
-        reload: () => load(true),
+        reload: () => load(true, true),
         onInstalled: async (installedItem) => {
           const fresh = catalog.find((row) => row.pluginId === item.pluginId);
           const chosen = fresh || Object.assign({}, item, {
@@ -675,7 +675,7 @@
           input.focus();
           return action;
         }
-        await load(true);
+        await load(true, true);
         if (destroyed || !current()) return null;
         action = actions.find((row) => row.actionId === key);
         if (action) {

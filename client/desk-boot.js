@@ -54,24 +54,11 @@
    * Implement petSay as a toast so workspace operations always provide feedback without a
    * pet element.
    */
-  let _toastT = null;
   window.petSay = function (msg, dur) {
-    let el = document.getElementById('deskToast');
-    if (!el) {
-      el = document.createElement('div');
-      el.id = 'deskToast';
-      el.className = 'desk-toast';
-      document.body.appendChild(el);
-    }
-    el.textContent = String(msg || '');
-    el.classList.add('show');
-    clearTimeout(_toastT);
-    _toastT = setTimeout(() => el.classList.remove('show'), Math.max(1800, dur || 2800));
+    window.SoduWorkNotifications.localToast(msg, dur);
   };
-  /*
-   * Fall back to a normal toast for undo bubbles when no clickable pet bubble exists.
-   */
-  window.petSayUndo = function (msg) { window.petSay(msg); };
+  /* Retain the existing undo action in the shared operation-feedback toast. */
+  window.petSayUndo = function (msg, onUndo, dur) { window.SoduWorkNotifications.undo(msg, onUndo, dur); };
   /* Transparent-overlay passthrough helpers are no-ops in native workspace windows. */
   window.expandForOverlay = function () {};
   window.shrinkFromOverlay = function () {};
@@ -213,7 +200,7 @@
       }
     },
     /* Install, configure, and test local CLI runtimes. */
-    agents: () => { if (typeof openAgentsPanel === 'function') openAgentsPanel(); },
+    agents: (p) => { if (typeof openAgentsPanel === 'function') openAgentsPanel(p); },
     cloud: () => window.openCloudEnvironmentsPanel?.(),
     /* Manage commit identity and push credentials. */
     codeacct: () => { if (typeof openCodeAcctPanel === 'function') openCodeAcctPanel(); },

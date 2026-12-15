@@ -48,7 +48,7 @@ function openReply(app, handle, extra) {
   } : null);
   return {
     ...ui, ...(extra || {}), ok: true,
-    ref: handle.ref, cwd: handle.cwd, workspaceName: path.basename(handle.cwd || ''),
+    ref: handle.ref, cwd: handle.cwd, workspaceName: path.basename(handle.cwd || '') || handle.workspaceName || '',
     sessionId: handle.sessionId, title: row ? row.title : (ui.title || ''),
     adapterId: handle.adapterId || snapshot.adapterId || 'pi',
     displayName: snapshot.displayName || handle.displayName || 'Pi',

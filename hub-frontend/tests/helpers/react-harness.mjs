@@ -1,4 +1,5 @@
 import * as selectPopover from '../../src/select-popover.js'
+import * as repositoryBranches from '../../src/screens/repository-branches.js'
 import * as orgOptions from '../../src/org-options.js'
 import * as enlargeTheme from '../../src/enlarge-theme.js'
 import assert from 'node:assert/strict'
@@ -76,7 +77,7 @@ export async function createComponentHarness(file, { dependencies = {}, exportNa
   }
   const hostJsx = { ...jsxRuntime, jsx: modalFooter(jsxRuntime.jsx), jsxs: modalFooter(jsxRuntime.jsxs) }
   const imports = { './i18n.js': localeHost, '../i18n.js': localeHost, './dialog-focus.js': dialogFocus, './select-popover.js': selectPopover, './org-options.js': orgOptions, '../org-options.js': orgOptions,
-    '../viewport-height.js': viewportHost, './polling.js': polling, '../polling.js': polling, './enlarge-theme.js': enlargeTheme, '../enlarge-theme.js': enlargeTheme,
+    '../viewport-height.js': viewportHost, './repository-branches.js': repositoryBranches, './polling.js': polling, '../polling.js': polling, './enlarge-theme.js': enlargeTheme, '../enlarge-theme.js': enlargeTheme,
     'react-dom': { createPortal: (children) => children }, 'react/jsx-runtime': hostJsx, ...dependencies, react: hooks }
   const module = { exports: {} }
   new Function('require', 'module', 'exports', code)((name) => {

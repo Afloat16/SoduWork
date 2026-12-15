@@ -25,6 +25,25 @@ test('media identity includes the owning conversation', () => {
   assert.ok(media.same({ dataset: { chatMedia: 'conversation-a:media' } }, { dataset: { chatMedia: 'conversation-a:media' } }));
   assert.equal(media.same({ dataset: { chatMedia: 'conversation-a:media' } }, { dataset: { chatMedia: 'conversation-b:media' } }), false);
 });
+test('multi-item image declarations normalize consistently and reject the whole malformed set', () => {
+  const local = ['清明上河图/00_完整长卷.jpg', '清明上河图/段3_原作分段高清.jpg',
+    '清明上河图/03_原作细节.jpg', '清明上河图/05_清院本局部.jpg'];
+  const payload = urls => JSON.stringify({ type: 'image', items: urls.map(url => ({ url })) });
+  assert.deepEqual(media.localDeclaration(payload(local), true), { type: 'gallery', paths: local });
+  const remote = local.map((_, i) => 'https://media.example/' + i);
+  assert.equal(media.declaration(payload(remote)).type, 'gallery');
+  assert.deepEqual(media.declaration(payload(remote)).items.map(item => item.url), remote);
+  const shots = ['.soduwork/tmp/harp-desktop-6.png', '.soduwork/tmp/harp-mobile-500.png'];
+  assert.deepEqual(media.localDeclaration(payload(shots), true).paths, shots);
+  for (const mixed of [[...local, remote[0]], [remote[0], null], [local[0], '../x.png'],
+    Array(101).fill(local[0]), [local[0], 'file:///outside.png']]) {
+    assert.equal(media.localDeclaration(payload(mixed), true), null);
+    assert.equal(media.declaration(payload(mixed)), null);
+  }
+  for (const bad of [{ url: remote[0], title: {} }, { url: remote[0], src: remote[1] }]) {
+    assert.equal(media.spec({ type: 'image', items: [{ url: remote[0] }, bad] }), null);
+  }
+});
 test('media declaration accepts the app sidebar quote-escaped JSON without relaxing URL checks', () => {
   const data = { type: 'video', items: [{ url: 'https://example.com/clip.mp4', muted: true }] };
   assert.equal(media.declaration(JSON.stringify(data)).type, 'video');

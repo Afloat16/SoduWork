@@ -2,9 +2,24 @@
 const errors = require('./model-errors');
 // This is an explicit continuation, not another dispatch or an automatic retry
 // loop. The original messages, attachment context and tool results stay intact.
-const PROMPT = '<soduwork-internal-output-continue>\n上一轮因模型服务临时故障中断。请从当前会话中最后一个已确认的工具结果继续完成原请求，不要从头重新执行任务，不要重复已有正文。已成功的写入、发送、提交和发布不得重复；结果不确定的操作先只读核验，无法核验时请向用户确认。\n</soduwork-internal-output-continue>';
+const PROMPT = '<soduwork-internal-output-continue>\n用户已选择恢复上一轮未完成的请求。请从当前会话中最后一个已确认的工具结果继续完成原请求，不要从头重新执行任务，不要重复已有正文。已成功的写入、发送、提交和发布不得重复；结果不确定的操作先只读核验，无法核验时请向用户确认。\n</soduwork-internal-output-continue>';
+const REASONING_PROMPT = '<soduwork-internal-output-continue>\n上一轮未给出答复。现在直接给出原请求的简洁答复；需要交付文件时，只做一个必要且原请求允许的动作。沿用已经确认的要求和工具结果，不要重新规划或重复任何操作。进度无法确认时先只读核验；缺少信息或权限时说明当前阻碍。\n</soduwork-internal-output-continue>';
 const SUMMARY_PROMPT = '仅根据这轮会话中已经完成的工具结果，总结已确认的成果和仍未完成的工作。区分已证实的结果和不确定的事项，不要执行操作。';
-function create({ beforeRetry } = {}) {
+function priorPrompts(history, item) {
+  const prompts = [...(item.options.reasoningRecovery?.prompts || [])];
+  if (!Number.isSafeInteger(item.messageFrom)) return prompts;
+  // Record only internal prompts belonging to the failed logical turn. The
+  // original user message may also contain literal markers and is kept intact.
+  for (const message of (history || []).slice(item.messageFrom + (item.options.reasoningRecovery ? 0 : 1))) {
+    if (message.role !== 'user') continue;
+    const content = typeof message.content === 'string' ? [{ type: 'text', text: message.content }]
+      : Array.isArray(message.content) ? message.content : [];
+    const entry = content.find(block => block.type === 'text' && block.text?.startsWith('<soduwork-internal-output-continue>'));
+    if (entry) prompts.push(entry.text);
+  }
+  return prompts.slice(-8);
+}
+function create({ beforeRetry, getHistory, getTools } = {}) {
   let failed = null;
   function remember(item, result) {
     failed = null;
@@ -20,21 +35,39 @@ function create({ beforeRetry } = {}) {
       failed = { item, summaryReceipt: item.summaryReceipt, failedModelName: item.summaryReceipt.modelRef };
       return;
     }
+    const outputIncomplete = result?.failureKind === 'output-incomplete' &&
+      ['reasoning-limit', 'missing-answer', 'length'].includes(completion.incompleteReason);
+    let reasoningRecovery = null;
+    if (outputIncomplete && completion.incompleteReason !== 'length') {
+      const { receipts } = require('./tool-progress');
+      const previous = item.options.reasoningRecovery?.receipts || [];
+      const current = Number.isSafeInteger(item.toolFrom)
+        ? (getTools?.() || []).slice(item.toolFrom).map(tool => receipts.get(tool)).filter(Boolean) : [];
+      reasoningRecovery = { prompts: priorPrompts(getHistory?.(), item), receipts: [...new Set([...previous, ...current])] };
+    }
     const renewal = item.options.modelRecovery && !item.stopRequested && result?.notSent === true &&
       result.failureKind === 'model-ticket-renewal' && result.retrySafe === true;
-    if (!renewal && !modelUnavailable && (completion.reason !== 'error' || !retryable)) return;
+    if (!renewal && !outputIncomplete && !modelUnavailable && (completion.reason !== 'error' || !retryable)) return;
     failed = { item, goalMode: Boolean(renewal ? item.options.goalMode : result.modelRecoveryGoal),
-      authExpired: authExpired || Boolean(renewal), modelUnavailable,
+      authExpired: authExpired || Boolean(renewal), modelUnavailable, reasoningRecovery,
       failedModelName: String(result.failedModelName || item.options.modelName || '') };
+  }
+  function allowsFollowUp(options) {
+    if (!failed || failed.summaryReceipt || failed.goalMode || failed.authExpired || failed.modelUnavailable) return false;
+    const ordinary = turn => !turn?.taskId && !turn?.controlled && !turn?.goalMode &&
+      !turn?.internal && turn?.source !== 'automation';
+    return ordinary(failed.item.options) && ordinary(options) &&
+      (!options?.submissionId || options.submissionId !== failed.item.options.submissionId);
   }
   function view() {
     return failed ? { id: failed.item.id, taskId: failed.item.options.taskId || '', available: true,
       ...(failed.summaryReceipt ? { mode: 'text-summary' } : {}),
-      requiresModelChange: Boolean(failed.modelUnavailable || failed.summaryReceipt), failedModelName: failed.failedModelName } : null;
+      requiresModelChange: Boolean(failed.modelUnavailable || failed.summaryReceipt), failedModelName: failed.failedModelName,
+      ...(failed.item.options.modelProviderId ? { failedProviderId: failed.item.options.modelProviderId } : {}) } : null;
   }
   function take(id, admit) {
     if (!failed || id !== failed.item.id) return null;
-    const { item, goalMode, authExpired } = failed;
+    const { item, goalMode, authExpired, reasoningRecovery } = failed;
     if (failed.summaryReceipt) {
       const payload = { text: SUMMARY_PROMPT, attachments: [], options: {
         modelRecovery: true, retry: true, summaryReceipt: { ...failed.summaryReceipt,
@@ -44,12 +77,13 @@ function create({ beforeRetry } = {}) {
       return payload;
     }
     const originalBeforeTurn = item.options.modelRecovery ? item.options.recoveryBeforeTurn : item.options.beforeTurn;
-    const payload = { text: PROMPT, attachments: [], options: { ...item.options,
+    const payload = { text: reasoningRecovery ? REASONING_PROMPT : PROMPT, attachments: [], options: { ...item.options,
       retry: true, modelRecovery: true, continuing: true, goalMode,
+      reasoningRecovery,
       recoveryBeforeTurn: originalBeforeTurn,
       beforeTurn: async function (...args) {
         // Acquire the model ticket before opening a new requirement receipt.
-        await beforeRetry?.({ authExpired, modelName: args[0]?.modelName });
+        await beforeRetry?.({ authExpired, ...args[0] });
         await item.options.beforeRetry?.(...args);
         await originalBeforeTurn?.apply(this, args);
       },
@@ -59,7 +93,7 @@ function create({ beforeRetry } = {}) {
     failed = null;
     return payload;
   }
-  return { remember, view, take, summarize, clear: () => { failed = null; } };
+  return { remember, view, take, summarize, allowsFollowUp, clear: () => { failed = null; } };
 }
 // A single completion has no agent loop, plugin loadout or tool dispatcher.
 async function summarize(ctx, item) {

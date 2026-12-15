@@ -90,7 +90,7 @@ function resourceDraft(entries, manifest) {
   });
 }
 
-function readPersonalArchive(input) {
+function readPersonalArchive(input, sharedMedia) {
   const entries = readEntries(input);
   const manifest = jsonEntry(entries, 'plugin.json') || jsonEntry(entries, 'soduwork/plugin.json');
   if (!manifest) throw new Error('插件包缺少 plugin.json');
@@ -130,6 +130,13 @@ function readPersonalArchive(input) {
       ? manifest.unsupportedComponents : [],
     resources: resourceDraft(entries, manifest),
   };
+  if (sharedMedia) {
+    if (!declaresMedia(manifest) || !require('node:util').isDeepStrictEqual(
+      require('../core/plugin-shared-media.cjs').normalize(manifest.sharedMedia), sharedMedia)) throw Error('共享媒体与清单不匹配');
+    draft.sharedMedia = sharedMedia;
+  } else if (declaresMedia(manifest)) {
+    throw Error('请选择本机媒体插件包，以校验其共享媒体');
+  }
   if (manifest.extensions != null) draft.extensions = require('../core/plugin-extensions.cjs').normalize(manifest.extensions);
   if (manifest.distribution) draft.distribution = String(manifest.distribution);
   if (manifest.locales != null) draft.locales = require('../core/plugin-locales').normalize(manifest.locales);
@@ -142,4 +149,42 @@ function readPersonalArchive(input) {
   return draft;
 }
 
-module.exports = { readPersonalArchive, _readEntries: readEntries };
+function declaresMedia(manifest) {
+  const index = manifest?.sharedMedia;
+  return manifest?.template === 'app' && !String(manifest.$schema || '').startsWith('https://agent-plugins.org/') && index && typeof index === 'object' && !Array.isArray(index) &&
+    Object.keys(index).length > 0;
+}
+
+function hasSharedMedia(bytes) {
+  // A native root manifest opts into file-backed media. Other ZIP formats
+  // can use the same directory name for ordinary compressed resources.
+  const floor = Math.max(0, bytes.length - 65557);
+  for (let end = bytes.length - 22; end >= floor; end--) {
+    if (bytes.readUInt32LE(end) !== 0x06054b50 || end + 22 + bytes.readUInt16LE(end + 20) !== bytes.length) continue;
+    const count = bytes.readUInt16LE(end + 10), directory = bytes.readUInt32LE(end + 16);
+    if (count > MAX_FILES || directory + bytes.readUInt32LE(end + 12) !== end) continue;
+    let cursor = directory;
+    for (let index = 0; index < count; index++) {
+      if (cursor + 46 > end || bytes.readUInt32LE(cursor) !== 0x02014b50) return false;
+      const length = bytes.readUInt16LE(cursor + 28), start = cursor + 46, header = cursor;
+      cursor = start + length + bytes.readUInt16LE(cursor + 30) + bytes.readUInt16LE(cursor + 32);
+      if (cursor > end) return false;
+      if (bytes.toString('utf8', start, start + length) !== 'plugin.json') continue;
+      // Streaming encoders only put the final sizes in the central directory.
+      const local = bytes.readUInt32LE(header + 42), size = bytes.readUInt32LE(header + 24);
+      const method = bytes.readUInt16LE(header + 10), compressed = bytes.readUInt32LE(header + 20);
+      if (size > MAX_UNPACKED_BYTES || ![0, 8].includes(method) || local + 30 > directory ||
+          bytes.readUInt32LE(local) !== 0x04034b50) return false;
+      const offset = local + 30 + bytes.readUInt16LE(local + 26) + bytes.readUInt16LE(local + 28);
+      if (offset + compressed > directory || method === 0 && size !== compressed) return false;
+      try {
+        const raw = bytes.subarray(offset, offset + compressed);
+        const body = method === 0 ? raw : zlib.inflateRawSync(raw, { maxOutputLength: Math.max(1, size) });
+        return body.length === size && Boolean(declaresMedia(JSON.parse(body.toString('utf8').replace(/^\uFEFF/, ''))));
+      } catch { return false; }
+    }
+    return false;
+  }
+  return false;
+}
+module.exports = { readPersonalArchive, hasSharedMedia, _readEntries: readEntries };

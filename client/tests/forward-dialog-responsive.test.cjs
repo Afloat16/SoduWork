@@ -93,6 +93,27 @@ test('assignment labels identify an unambiguous provider without changing model 
   assert.equal(context._fwpModelLabel({...options,modelOptions:[row,{...row,providerName:''}]},'model-a'),'model-a');
 });
 
+test('assignment displays Hub aliases and submits the catalog name for direct and workflow choices', () => {
+  const context = {window:{},esc:value=>String(value).replaceAll('<','&lt;')};
+  vm.runInNewContext(fs.readFileSync(path.join(root,'components/panels/panels-forward-plugin.js'),'utf8'),context);
+  const model = {name:'service-id', label:'Research <Team>', providerId:'a', providerName:'Provider'};
+  const options = {defaultModels:{pi:model.name},defaultModel:model.name,models:[],modelOptions:[model]};
+  for (const state of [context._fwpModelState, context._fwpWorkflowModelState]) {
+    assert.match(context._fwpModelOptions(state(options, model.name), 'Default'),
+      /value="service-id" selected>Research &lt;Team> · Provider</);
+  }
+  assert.equal(context._fwpDefaultModelTitle(options,{cli:'pi'}),'跟随底座默认 · Research <Team> · Provider');
+  const duplicateAlias = {...model,name:'second-service-id'};
+  const state = context._fwpModelState({modelOptions:[model,duplicateAlias]}, duplicateAlias.name);
+  assert.equal(state.value, 'second-service-id');
+  assert.equal(state.labels['service-id'], 'Research <Team> · Provider (service-id)');
+  assert.equal(state.labels['second-service-id'], 'Research <Team> · Provider (second-service-id)');
+  const other = {...model,providerId:'b',providerName:'Another provider'};
+  assert.equal(context._fwpModelLabel({modelOptions:[model,other]},model.name),model.label);
+  assert.equal(context._fwpModelLabel({modelOptions:[model,{...other,label:'Different'}]},model.name),model.name);
+  assert.equal(context._fwpModelLabel({modelOptions:[{...model,providerName:''}]},model.name),model.label);
+});
+
 test('assignment labels keep local model references distinct from Hub models', () => {
   const context = {window:{},esc:value=>String(value).replaceAll('<','&lt;')};
   vm.runInNewContext(fs.readFileSync(path.join(root,'components/panels/panels-forward-plugin.js'),'utf8'),context);

@@ -16,7 +16,7 @@ function project(receipt, turnId, now = Date.now()) {
     execution: {
       running, elapsedMs, timingTurn: String(turnId || ''),
       waitingPermission: false, stalled: false, longRunning: false,
-      stopped: false, stopKind: '', terminalAt: 0, finalizing: false,
+      stopped: false, stopKind: '', terminalAt: receipt.status === 'completed' ? end || 0 : 0, finalizing: false,
       reason: receipt.reason || '', quality: {},
       controlled: { taskId: receipt.taskId || '', status: receipt.status,
         waitingReason: receipt.waitingReason || '', reason: receipt.reason || '' },

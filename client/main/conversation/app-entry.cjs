@@ -2,6 +2,7 @@
 
 const origins = require('./app-origin.cjs');
 const access = require('./history-access');
+const { isLocalIdentity } = require('./shared-history.cjs');
 function create({ app, session, identityOf, preview, history, accountHistory, reattach,
   entry = require('../app-conversation-entry.cjs'), trusted = require('../access-control/preferences').isTrusted }) {
   async function context() {
@@ -35,18 +36,23 @@ function create({ app, session, identityOf, preview, history, accountHistory, re
   async function navigate(event, id) {
     if (!trusted(event)) throw Error('请在 SoduWork 主窗口中打开会话');
     if (typeof id !== 'string' || !id || id.length > 512) throw Error('会话标识无效');
+    if (id.startsWith('rq-view-')) throw Error('请切回原账号打开需求会话');
+    const fromDirectory = accountHistory?.isAccountConversation?.(id);
+    const ordinary = { ok: true, handled: false };
+    if (!fromDirectory && !origins.hasBindings(app)) return ordinary;
+    const indexed = await history?.store?.get(id);
+    const local = isLocalIdentity(indexed, id);
+    // The index resolves project aliases without opening an archive. Leave a
+    // non-application row to the history reader that owns its access policy.
+    if (local && !origins.exists(app, indexed.id)) return ordinary;
     let row = await history?.resolve(id);
-    if (!row || !require('./shared-history.cjs').isLocalIdentity(row, id)) row = null;
-    if (!row && history?.store) {
-      // A strict history filter already rejected this indexed native identity.
-      // Do not resurrect it from an older live handle or account-only archive.
-      // Remote source locators are not canonical local identities.
-      const indexed = await history.store.get(id);
-      if (require('./shared-history.cjs').isLocalIdentity(indexed, id))
-        throw Error('无法确认这条会话属于当前账号或服务，请切回原连接');
+    if (!isLocalIdentity(row, id)) row = null;
+    if (!row && local) {
+      // Never resurrect a filtered application through an older live handle.
+      throw Error('无法确认这条会话属于当前账号或服务，请切回原连接');
     }
-    const accountAlias = !row && accountHistory?.isAccountConversation?.(id);
-    if (!accountAlias && !origins.exists(app, row?.id || id)) return { ok: true, handled: false };
+    const accountAlias = !row && fromDirectory;
+    if (!accountAlias && !origins.exists(app, row?.id || id)) return ordinary;
     const { identity, assertCurrent } = await context();
     if (accountAlias) {
       // row() returns an authenticated Hub directory item, not a history
@@ -73,7 +79,7 @@ function create({ app, session, identityOf, preview, history, accountHistory, re
     const recheckIndex = async () => {
       if (history?.store) {
         const indexed = await history.store.get(canonical);
-        if (require('./shared-history.cjs').isLocalIdentity(indexed, canonical)) {
+        if (isLocalIdentity(indexed, canonical)) {
           const fresh = await history.resolve(canonical);
           if (!fresh || fresh.deleted || fresh.cached)
             throw Error('无法确认这条会话属于当前账号或服务，请切回原连接');

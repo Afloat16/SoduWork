@@ -29,10 +29,10 @@
     box.querySelector('[data-ce-progress-label]').textContent = (message);
     box.hidden = false;
   }
-  async function run(node, action) {
+  async function run(node, action, { showProgress = true } = {}) {
     if (busy || !isCurrent(node)) return;
     busy = true; node.querySelector('[role=alert]').hidden = true; node.setAttribute('aria-busy', 'true');
-    progress(node, '正在处理，请稍候…');
+    if (showProgress) progress(node, '正在处理，请稍候…');
     const controls = [...node.querySelectorAll('button,input,select,textarea')], prior = controls.map(item => item.disabled); controls.forEach(item => { item.disabled = true; });
     try { await action(); } catch (error) { if (isCurrent(node)) failure(node, error); }
     finally { if (active === node) busy = false; node.removeAttribute('aria-busy'); node.querySelector('[data-ce-progress]').hidden = true; controls.forEach((item, i) => { item.disabled = prior[i]; }); }
@@ -41,13 +41,22 @@
     const setup = result?.setup || result || {};
     return setup.commands?.[platform] || setup.command || '';
   }
+  function connectionCheckMarkup(initial) {
+    return '<div class="ce-connection-check"><div><p data-ce-connection role="status">' + esc(initial) +
+      '</p><p class="ce-check-feedback" data-ce-check-reason></p><p class="ce-check-feedback" data-ce-check-feedback role="status"></p></div><button type="button" data-ce-check>检查 Runner 状态</button></div>';
+  }
+  function bindConnectionCheck(node, runnerId, onChange) {
+    node.querySelector('[data-ce-check]').addEventListener('click', () => void run(node, async () => {
+      await checkConnection(node, runnerId); onChange?.();
+    }, { showProgress: false }));
+  }
   function showOneTimeCredential(node, result, platform, title, onChange) {
     const setup = result?.setup || result || {}, row = result?.environment || {};
     const command = setupCommand(result, platform), key = setup.key || setup.token || result?.key || '';
     if (!command && !key) throw Error(('环境已保存，但没有拿到一次性接入凭据，请重新生成'));
     const secret = command || key;
     node.dataset.created = 'true';
-    node.querySelector('.ce-dialog-body').innerHTML = '<div class="ce-onetime"><span class="ce-onetime-badge">仅显示一次</span><h3>' + esc((title)) + '</h3><p>请在这台云端电脑上完成接入。凭据不会保存到客户端，关闭窗口后无法再次查看。</p><div class="ce-command"><pre translate="no"></pre><button type="button" data-ce-copy>复制凭据</button></div><p class="ce-help">凭据拥有这台执行机的接入权限，请只在目标电脑的终端中使用，不要发到公开聊天或工单。</p></div><div class="ce-connection-check"><p data-ce-connection role="status">完成接入后，可以检查连接状态。</p><button type="button" data-ce-check>检查连接</button></div><p class="ce-error" role="alert" hidden></p>';
+    node.querySelector('.ce-dialog-body').innerHTML = '<div class="ce-onetime"><span class="ce-onetime-badge">仅显示一次</span><h3>' + esc((title)) + '</h3><p>请在这台云端电脑上完成接入。凭据不会保存到客户端，关闭窗口后无法再次查看。</p><div class="ce-command"><pre translate="no"></pre><button type="button" data-ce-copy>复制凭据</button></div><p class="ce-help">凭据拥有这台执行机的接入权限，请只在目标电脑的终端中使用，不要发到公开聊天或工单。</p></div>' + connectionCheckMarkup('完成接入后，可以检查连接状态。') + '<p class="ce-error" role="alert" hidden></p>';
     translateDialog(node);
     node.querySelector('pre').textContent = secret;
     node.querySelector('button[type=submit]').textContent = ('完成');
@@ -56,12 +65,7 @@
       try { await navigator.clipboard.writeText(secret); if (isCurrent(node)) event.currentTarget.textContent = ('已复制'); }
       catch (_) { if (isCurrent(node)) failure(node, Error(('无法复制，请手动选中凭据复制'))); }
     });
-    node.querySelector('[data-ce-check]').addEventListener('click', () => void run(node, async () => {
-      const latest = checked(await global.SoduWorkAPI.cloudEnvironments(), node);
-      const current = (latest.environments || []).find(item => item.id === (row.id || setup.runnerId));
-      node.querySelector('[data-ce-connection]').textContent = current?.online ? (current.statusText || '已连接') + ' · ' + (current.statusReason || '连接状态已更新') : ('尚未连接，请确认目标电脑已启动 Runner，并能访问 SoduWork 服务');
-      onChange?.();
-    }));
+    bindConnectionCheck(node, row.id || setup.runnerId, onChange);
   }
   function readCredential(form) {
     const host = String(form.elements.host?.value || '').trim();
@@ -96,15 +100,34 @@
   async function checkConnection(node, runnerId) {
     const button = node.querySelector('[data-ce-check]');
     const status = node.querySelector('[data-ce-connection]');
+    const feedback = node.querySelector('[data-ce-check-feedback]');
+    const reason = node.querySelector('[data-ce-check-reason]');
     button.disabled = true;
-    status.textContent = ('正在检查执行机在线状态…');
-    progress(node, '正在检查执行机在线状态…');
+    feedback.textContent = '正在检查执行机在线状态…';
     try {
       const latest = checked(await global.SoduWorkAPI.cloudEnvironments(), node);
-      const current = (latest.environments || []).find(item => item.id === runnerId);
-      status.textContent = current?.online ? (current.statusText || '已连接') : ('尚未连接，请确认 Runner 已启动并能访问 SoduWork 服务');
+      if (!Array.isArray(latest?.environments)) throw Error('暂时无法确认在线状态，请重试检查连接');
+      const current = runnerId && latest.environments.find(item => item.id === runnerId);
+      if (!current) {
+        status.dataset.state = 'unknown';
+        status.textContent = '未在服务返回的环境中找到此执行机，暂无法确认状态。';
+        reason.textContent = '';
+        feedback.textContent = '';
+      } else {
+        if (typeof current.online !== 'boolean') throw Error('暂时无法确认在线状态，请重试检查连接');
+        status.dataset.state = current.online ? 'online' : 'offline';
+        status.textContent = current.online ? (current.statusText || '已连接') : '尚未连接，请确认 Runner 已启动并能访问 SoduWork 服务';
+        reason.textContent = typeof current.statusReason === 'string' && current.statusReason !== status.textContent ? current.statusReason : '';
+        feedback.textContent = '连接状态已更新';
+      }
     } catch (error) {
-      if (isCurrent(node)) status.textContent = ('暂时无法确认在线状态，请重试检查连接');
+      if (isCurrent(node)) {
+        if (!status.dataset.state) {
+          status.dataset.state = 'unknown';
+          status.textContent = '暂时无法确认在线状态，请重试检查连接';
+        }
+        feedback.textContent = '状态检查未完成';
+      }
       throw error;
     } finally { button.disabled = false; }
   }
@@ -113,14 +136,15 @@
     const title = result?.connectionOnly ? '连接信息已保存' : installed ? 'Runner 安装已完成' : '连接测试通过，但 Runner 安装未完成';
     const fallback = setupCommand({ setup }, result?.platform || 'linux');
     node.dataset.created = 'true';
-    node.querySelector('.ce-dialog-body').innerHTML = '<div class="ce-onetime"><span class="ce-onetime-badge">' + (installed ? 'SSH 连接已验证' : '需要手动完成') + '</span><h3>' + title + '</h3><p>' + esc(result?.message || (installed ? 'SoduWork 已通过 SSH 完成 Runner 安装，稍后会自动检测在线状态。' : '请在目标电脑终端执行下方命令，完成后回到这里检查连接。')) + '</p>' + (installed || !fallback ? '' : '<div class="ce-command"><pre translate="no"></pre><button type="button" data-ce-copy>复制安装命令</button></div>') + '</div><div class="ce-connection-check"><p data-ce-connection role="status">正在刷新执行机状态…</p><button type="button" data-ce-check>检查连接</button></div><p class="ce-error" role="alert" hidden></p>';
+    node.querySelector('.ce-dialog-body').innerHTML = '<div class="ce-onetime"><span class="ce-onetime-badge">' + (installed ? 'SSH 连接已验证' : '需要手动完成') + '</span><h3>' + title + '</h3><p>' + esc(result?.message || (installed ? 'SoduWork 已通过 SSH 完成 Runner 安装，稍后会自动检测在线状态。' : '请在目标电脑终端执行下方命令，完成后回到这里检查连接。')) + '</p>' + (installed || !fallback ? '' : '<div class="ce-command"><pre translate="no"></pre><button type="button" data-ce-copy>复制安装命令</button></div>') + '</div>' + connectionCheckMarkup('正在刷新执行机状态…') + '<p class="ce-error" role="alert" hidden></p>';
     translateDialog(node);
     if (!installed && fallback) {
       node.querySelector('pre').textContent = fallback;
       node.querySelector('[data-ce-copy]').addEventListener('click', async event => { try { await navigator.clipboard.writeText(fallback); event.currentTarget.textContent = ('已复制'); } catch (_) { failure(node, Error(('无法复制，请手动选中命令复制'))); } });
     }
     node.querySelector('button[type=submit]').textContent = ('完成'); node.querySelector('footer [data-ce-dismiss]').hidden = true;
-    node.querySelector('[data-ce-check]').addEventListener('click', () => void run(node, async () => { await checkConnection(node, runnerId); onChange?.(); }));
+    node.querySelector('[data-ce-progress]').hidden = true;
+    bindConnectionCheck(node, runnerId, onChange);
     onChange?.();
     await checkConnection(node, runnerId);
   }

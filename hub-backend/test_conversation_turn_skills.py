@@ -62,7 +62,7 @@ class TurnSkillTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(ref, 'existing')
                 self.assertIn(root, text)
                 self.assertIn('office', text)
-                record.assert_called_once_with('existing', 'Write about snow', [], None, None)
+                record.assert_called_once_with('existing', 'Write about snow', [], None, None, submission_id=None)
                 scoped = {'ws': root}
                 skill_read_scope.for_run(scoped, cfg)
                 self.assertTrue(scoped['_skillReadScope'].allows(root, str(entry)))

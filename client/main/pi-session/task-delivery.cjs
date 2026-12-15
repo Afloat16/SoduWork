@@ -19,7 +19,7 @@ async function capture(handle, outcome, diagnosticScope = {}, {requiresFiles = f
   const note = captureReason => require('../requirement-diagnostics.cjs').record('native.capture',
     {...diagnosticScope,conversationId:diagnosticScope.conversationId || handle?.sessionId,outcome,captureReason});
   if (!handle) { note('no-handle'); return null; }
-  let snapshot = await artifacts.snapshotAsync(handle);
+  let snapshot = await require('./outputs').captureSnapshot(() => artifacts.snapshotAsync(handle));
   const required = outcome === 'completed' && requiresFiles;
   if (required && snapshot?.delivery?.source !== 'manifest' &&
       (snapshot?.got?.truncated || snapshot?.got?.fileChanges?.truncated))
@@ -40,6 +40,7 @@ async function capture(handle, outcome, diagnosticScope = {}, {requiresFiles = f
       items = [...items, ...extra];
     }
   }
+  if (items.some(item => item.journalConflict)) throw Error('本轮成果内容已经变化，请刷新后重新交付');
   if (!items.length) return empty('no-primary');
   const options = { completedTurn: true, includeEntries: true, snapshot, turnSince: snapshot?.got?.turnSince };
   let captured;
@@ -97,17 +98,23 @@ async function capture(handle, outcome, diagnosticScope = {}, {requiresFiles = f
     model: remoteModel(handle.model), files};
 }
 
-async function send(identity, route, scope, payload) {
+async function send(identity, route, scope, payload, app) {
   const form = new FormData();
+  let owner;
+  if (app) {
+    form.append('includeOutputIndex', 'true');
+    try { owner = require('../platform-connections/runtime.cjs').scope(identity); } catch (_) { /* older credentials */ }
+  }
   // Sanitize again when replaying receipts saved by an older desktop version.
   for (const [key, value] of Object.entries({...scope, model: remoteModel(payload.model), outcome: payload.outcome})) form.append(key, value);
   const replacements = new Map();
+  if (payload.submissionId && payload.submissionId !== scope.turnId) form.append('submissionId', payload.submissionId);
   for (const file of payload.files) {
-    form.append('paths', file.name); form.append('categories', file.category);
-    if (file.requested) form.append('declaredPaths', file.name);
-    if (file.replaces?.length) replacements.set(file.name, file.replaces);
-    form.append('files', new Blob([Buffer.from(file.data, 'base64')], {type: file.contentType}), file.name);
-  }
+  form.append('paths', file.name); form.append('categories', file.category);
+  if (file.requested) form.append('declaredPaths', file.name);
+  if (file.replaces?.length) replacements.set(file.name, file.replaces);
+  form.append('files', new Blob([Buffer.from(file.data, 'base64')], {type: file.contentType}), file.name);
+}
   if (replacements.size) form.append('replacements', JSON.stringify(Object.fromEntries(replacements)));
   const response = await fetchWithDeviceAuthRetry(identity,
     String(identity.hub).replace(/\/+$/, '') + '/api/v1' + route + '/conversation-delivery',
@@ -116,6 +123,15 @@ async function send(identity, route, scope, payload) {
   require('../requirement-diagnostics.cjs').http(identity, route + '/conversation-delivery', scope, data, response.status);
   if (!response.ok || data.ok === false) throw Object.assign(
     Error(typeof data.detail === 'string' ? data.detail : '交付物尚未同步，文件已保留待重试'), {status: response.status});
+  if (owner) {
+    try {
+      const taskId = decodeURIComponent(route.slice('/tasks/'.length));
+      // Older Hubs omit outputIndex. Mark any earlier full list for a refresh
+      // after display instead of hiding this newly published turn.
+      const rows = Array.isArray(data.outputIndex) ? data.outputIndex.filter(file => file?.evidenceMeta?.identifier === scope.turnId) : null;
+      require('../conversation/requirement-delivery-index.cjs').save(app, identity.hub, owner, scope.conversationId, taskId, rows);
+    } catch (_) { /* A desktop display cache cannot undo an acknowledged business delivery. */ }
+  }
   return data;
 }
 

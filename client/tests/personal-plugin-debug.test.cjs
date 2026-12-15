@@ -5,7 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const core = require('../main/personal-plugin-debug');
-const { verify, safeFile } = require('../main/personal-plugin-debug-runner');
+const { verify, safeFile, decisionPrompt } = require('../main/personal-plugin-debug-runner');
 function plugin() {
   return { pluginId: 'local:debug-test', enabled: true, name: '调试示例', version: '1.0.0', checksum: 'checksum',
     localDraft: { key: 'debug-test', name: '调试示例', template: 'workflow', instructions: '完成用户目标',
@@ -134,6 +134,53 @@ test('review nodes require a structured affirmative decision, not an AI claim', 
   fs.writeFileSync(path.join(cwd, 'review-decision.json'), JSON.stringify({ schemaVersion: 1, outcome: 'proceed', summary: '测试通过', reasonCode: 'ready', evidence: ['测试报告'] }));
   await verify(node, cwd, cwd, '');
 });
+test('a saved ordinary AI gate with the equivalent decision and reasoning fields can resume', async t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-plugin-decision-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true }));
+  const file = path.join(cwd, 'decision.json');
+  const node = { type: 'ai', outputs: [{ key: 'decision', kind: 'decision', path: 'decision.json', required: true }] };
+  const output = { schemaVersion: 1, decision: 'proceed', reasoning: 'Required checks passed',
+    gate: { evidence: ['test report'] }, nextAction: 'Run the defined independent review' };
+  fs.writeFileSync(file, JSON.stringify(output));
+  const [found] = await verify(node, cwd, cwd, '');
+  assert.equal(found.decisionFormat, 'legacy');
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), output);
+  await assert.rejects(verify({ ...node, type: 'ai_review' }, cwd, cwd, ''), /不符合/);
+  fs.writeFileSync(file, JSON.stringify({ ...output, outcome: 'blocked' }));
+  await assert.rejects(verify(node, cwd, cwd, ''), /不符合|修正建议/);
+});
+
+test('an explicitly blocked review with a custom reason remains a business rejection', async t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-plugin-decision-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true }));
+  const node = { type: 'ai_review', outputs: [] };
+  fs.writeFileSync(path.join(cwd, 'review-decision.json'), JSON.stringify({ schemaVersion: 1,
+    outcome: 'blocked', reasonCode: 'P0_NOT_PASSED', summary: 'Required verification failed',
+    nextAction: 'Fix the reported checks', evidence: ['test report'] }));
+  const assertBlocked = error => error.code === 'WORKFLOW_DECISION_BLOCKED' &&
+    error.nextAction === 'Fix the reported checks';
+  await assert.rejects(verify(node, cwd, cwd, ''), assertBlocked);
+  await assert.rejects(verify({ ...node, outputs: [{ key: 'decision', kind: 'decision',
+    path: 'review-decision.json', required: true }] }, cwd, cwd, ''), assertBlocked);
+  fs.writeFileSync(path.join(cwd, 'review-decision.json'), JSON.stringify({ schemaVersion: 1,
+    outcome: 'proceed', reasonCode: 'P0_NOT_PASSED', summary: 'Cannot override failure' }));
+  await assert.rejects(verify(node, cwd, cwd, ''), /不符合/);
+});
+
+test('all decision-producing nodes get the exact protocol and output path', () => {
+  for (const [node, file] of [
+    [{ type: 'ai', outputs: [{ kind: 'decision', path: 'result/decision.json' }] }, 'result/decision.json'],
+    [{ type: 'ai_review', outputs: [] }, 'review-decision.json'],
+  ]) {
+    const prompt = decisionPrompt(node);
+    assert.ok(prompt.includes(file));
+    for (const keyword of ['schemaVersion', 'outcome', 'reasonCode', 'summary', 'evidence', 'nextAction', 'proceed', 'blocked']) {
+      assert.ok(prompt.includes(keyword));
+    }
+  }
+  assert.equal(decisionPrompt({ type: 'ai', outputs: [{ kind: 'file', path: 'report.md' }] }), '');
+});
+
 test('path escape, absolute paths and symlink handoffs are rejected', t => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-plugin-path-'));
   t.after(() => fs.rmSync(cwd, { recursive: true }));
@@ -192,6 +239,39 @@ test('reconnect preserves the running attempt and does not reexecute completed p
   assert.equal(attempts.filter(item => item[0] === 'understand').length, 1);
   assert.deepEqual(attempts[1], attempts[2]);
   await f.controller.action('approve', f.record.revision, 'accept'); await done;
+});
+
+test('checking a paused workflow validates the saved Pi output and continues without a new model call', async t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-saved-decision-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true }));
+  fs.writeFileSync(path.join(cwd, 'decision.json'), JSON.stringify({
+    schemaVersion: 1, decision: 'proceed', reasoning: 'Implementation verified',
+    gate: { evidence: ['test report'] },
+  }));
+  const direct = require('../main/personal-plugin-direct-pi.cjs').create({ app: {}, session: {
+    open() { assert.fail('An existing completed Pi node must not send another turn'); },
+  } });
+  const f = setup({ executeNode: async (node, _inputs, record) => {
+    assert.equal(node.key, 'work');
+    const text = await direct.execute({ node, record });
+    return verify(node, cwd, cwd, text);
+  } });
+  const [understand, work] = f.record.nodes;
+  understand.status = 'completed';
+  understand.outputsFound = understand.outputs.map(output => ({ ...output, text: 'input ready' }));
+  Object.assign(work, { status: 'failed', attempt: 1, ref: 'workflow-existing',
+    dispatchId: 'one-attempt', directDispatchId: 'one-attempt', directFinished: true,
+    directResult: { ok: true, text: 'verified saved report' },
+    outputs: [...work.outputs, { key: 'decision', kind: 'decision', path: 'decision.json', required: true }] });
+  f.record.status = 'failed';
+
+  const done = f.controller.execute();
+  await f.controller.action('reconnect', f.record.revision, work.key);
+  await until(() => f.record.status === 'waiting');
+  assert.equal(work.attempt, 1);
+  assert.equal(work.outputsFound.find(output => output.key === 'decision').decisionFormat, 'legacy');
+  await f.controller.action('approve', f.record.revision, 'accept');
+  assert.equal((await done).ok, true);
 });
 
 test('restored blocked preflight retains a failed checkpoint across repeated checks', async () => {

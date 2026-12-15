@@ -25,6 +25,9 @@ def record(value):
 
 
 def prompt(text, sid, emit_text):
+    if "DRAWING_" in text:
+        from runner_drawing_checks import draw
+        return draw(text, emit_text)
     dialogue = next((name for name in ("DIALOGUE_QUESTION", "DIALOGUE_EMPTY", "DIALOGUE_SUCCESS",
         "DIALOGUE_ERROR", "DIALOGUE_EXIT", "DIALOGUE_THINKING") if name in text), "")
     if dialogue:
@@ -63,6 +66,7 @@ def acp(agent):
     native_outcome = NativeOutcome()
     sid = "native-" + agent
     resumed = False
+    expect_continuation = False
     for raw in sys.stdin:
         message = json.loads(raw)
         method = message.get("method")
@@ -73,6 +77,8 @@ def acp(agent):
             # wire contracts rather than giving every fixture session/resume.
             caps = {"loadSession": True, "sessionCapabilities": {} if agent == "dsh" else {"resume": {}}}
             result = {"protocolVersion": 1, "agentCapabilities": caps}
+            if agent == "freehand":
+                result["agentInfo"] = {"name": "freehand", "version": "0.1.5"}
         elif method == "session/new":
             assert not Path("native-session").exists(), "must not create another native session"
             if agent == "opencode":
@@ -91,12 +97,21 @@ def acp(agent):
         elif method == "session/prompt":
             native_outcome.begin(sid)
             text = "\n".join(x.get("text", "") for x in params["prompt"])
-            assert resumed == ("STEER_FIRST" not in text and "DIALOGUE_QUESTION" not in text)
+            assert resumed == all(first not in text for first in ("STEER_FIRST", "DIALOGUE_QUESTION", "DRAWING_FIRST"))
             def say(value):
                 emit({"jsonrpc": "2.0", "method": "session/update", "params": {
                     "sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk",
                     "content": {"type": "text", "text": value}}}})
-            outcome = prompt(text, sid, say)
+            if expect_continuation:
+                # The local permission broker allows one internal recovery prompt.
+                # Keep returning thoughts so the incomplete-turn check still runs.
+                assert text.startswith("上一步只有思考") and "DIALOGUE_" not in text, text
+                record({"event": "answer-continuation", "sid": sid, "text": text})
+                expect_continuation = False
+                outcome = "DIALOGUE_THINKING"
+            else:
+                outcome = prompt(text, sid, say)
+                expect_continuation = agent == "freehand" and outcome == "DIALOGUE_THINKING"
             if outcome == "DIALOGUE_THINKING":
                 emit({"jsonrpc": "2.0", "method": "session/update", "params": {
                     "sessionId": sid, "update": {"sessionUpdate": "agent_thought_chunk",

@@ -39,8 +39,9 @@ async def assert_actor(session, captured):
 async def account(session, client, row, target_client_id):
     captured_actor = actor(client)
     from ..api import desktop_capabilities, account_conversations
-    if row.owner_user_id != client.user_ref:
-        raise HTTPException(403, "会话不属于当前账号")
+    if (row.owner_user_id != client.user_ref or row.source_client_id != client.id
+            or target_client_id != client.id or client.auth_state != "active"):
+        raise HTTPException(403, "旧会话仅能恢复到原来源电脑")
     _, endpoint = await desktop_capabilities.resolve(session, client, target_client_id)
     if "desktopHistory1" not in endpoint.caps:
         raise HTTPException(409, "请更新目标电脑客户端后迁移")
@@ -64,7 +65,7 @@ async def account(session, client, row, target_client_id):
         raise HTTPException(409, "本地副本尚未完整保存，Hub 原文已保留")
     current = await session.scalar(select(AccountConversation).where(
         AccountConversation.id == identity).with_for_update().execution_options(populate_existing=True))
-    if (not current or current.owner_user_id != client.user_ref
+    if (not current or current.owner_user_id != client.user_ref or current.source_client_id != client.id
             or (current.source_revision, current.revision, current.deleted, current.archived) != version):
         raise HTTPException(409, "迁移期间会话已更新，原文已保留，请重试")
     await assert_actor(session, captured_actor)
@@ -85,9 +86,28 @@ async def handoff(session, client, row):
     captured = fingerprint([row.options, row.source, row.storage_key, row.backend, row.phase])
     runner_id = (row.options.get("targetSnapshot") or {}).get("runnerId") or row.options["assigneeId"].split(":")[1]
     await conversation_content.owned_endpoint(session, client, runner_id)
-    options = await conversation_content.load_options(row.owner_user_id, "handoff:" + row.id, row.options, session=session)
+    options = dict(await conversation_content.load_options(row.owner_user_id, "handoff:" + row.id,
+                                                           row.options, session=session))
     task = await session.get(Task, row.task_id)
-    task_note = task.note if task and task.origin in {"cloud-conversation", "conversation-handoff"} else None
+    cloud_task = conversation_content.is_cloud_task(task)
+    task_note = task.note if cloud_task else None
+    task_title = task.title if cloud_task else None
+    if cloud_task and ((task.owner_user_id and task.owner_user_id != row.owner_user_id)
+                       or (task.owner_client_id and task.owner_client_id != row.owner_client_id)):
+        raise HTTPException(409, "原会话归属无法核对，Hub 原文已保留")
+    generic_title = conversation_content.CLOUD_TITLE
+    source_title = (row.source or {}).get("title")
+    if source_title and source_title != generic_title:
+        if options.get("sourceTitle") and options["sourceTitle"] != source_title:
+            options["legacySourceTitle"] = options["sourceTitle"]
+        options["sourceTitle"] = source_title
+    if task_title and task_title != generic_title:
+        if not options.get("sourceTitle"):
+            options["sourceTitle"] = task_title
+        elif task_title != options["sourceTitle"]:
+            options["legacyTaskTitle"] = task_title
+    if options.get("inputs"):
+        options.setdefault("inputCount", len(options["inputs"]))
     if task_note:
         options["instruction"] = options.get("instruction") or task_note
         options["legacyTaskNote"] = task_note
@@ -98,7 +118,8 @@ async def handoff(session, client, row):
     brief_versions = {event.id: fingerprint(event.detail) for event in briefs}
     if briefs:
         options["legacyDispatchBriefs"] = [{"id": event.id, "brief": event.detail["carried"]["brief"]} for event in briefs]
-    material = {key: options[key] for key in ("instruction", "userText", "inputPreparation", "sourceGoal", "legacyTaskNote", "legacySourceGoal", "legacyDispatchBriefs") if key in options}
+    private_keys = (*conversation_content.OPTION_BODY_KEYS, "legacyTaskNote", "legacySourceGoal", "legacySourceTitle", "legacyTaskTitle", "legacyDispatchBriefs")
+    material = {key: options[key] for key in private_keys if key in options}
     if material:
         pointer = await conversation_content.put_json(runner_id, row.owner_user_id, "handoff:" + row.id, material, session=session)
         options = {**{key: value for key, value in options.items() if key not in material}, "contentRef": pointer}
@@ -117,7 +138,8 @@ async def handoff(session, client, row):
         .with_for_update().execution_options(populate_existing=True))
     if not current or current.owner_user_id != client.user_ref or captured != fingerprint([current.options, current.source, current.storage_key, current.backend, current.phase]):
         raise HTTPException(409, "迁移期间交接状态已变化，原文已保留")
-    if current_task and current_task.note != task_note:
+    if cloud_task and (current_task is None or current_task.note != task_note or current_task.title != task_title
+                       or not conversation_content.is_cloud_task(current_task)):
         raise HTTPException(409, "迁移期间会话内容已更新，原文已保留")
     current_briefs = list((await session.scalars(select(TaskEvent).where(TaskEvent.id.in_(brief_versions))
         .with_for_update().execution_options(populate_existing=True))).all()) if brief_versions else []
@@ -125,7 +147,8 @@ async def handoff(session, client, row):
         raise HTTPException(409, "迁移期间会话记录已更新，原文已保留")
     await assert_actor(session, captured_actor)
     current.options = options
-    current.source = {**current.source, "goal": ""}
+    current.source = {**current.source, "goal": "", "title": generic_title,
+                      "hasGoal": bool(current.source.get("goal") or current.source.get("hasGoal"))}
     current.storage_key, current.backend = "", ""
     for event in current_briefs:
         event.detail = {**event.detail, "carried": {**event.detail["carried"], "brief": ""}}
@@ -138,7 +161,10 @@ async def handoff(session, client, row):
                 "contentRef": options["archiveRef"], "contentRecord": "archive:" + row.id,
                 "contentOwner": row.owner_user_id}
     if task_note is not None:
-        await session.execute(update(Task).where(Task.id == row.task_id, Task.note == task_note).values(note=""))
+        changed = await session.execute(update(Task).where(Task.id == row.task_id, Task.note == task_note,
+            Task.title == task_title).values(note="", title=generic_title))
+        if not changed.rowcount:
+            raise HTTPException(409, "迁移期间会话标题已更新，Hub 原文已保留")
     await session.commit()
     legacy = options.get("legacyBlob")
     if legacy:
@@ -178,8 +204,9 @@ async def pending_message(session, client, row):
 async def relay(session, client, row):
     captured_actor = actor(client)
     from ..api import desktop_capabilities
-    if row.owner_user_id != client.user_ref:
-        raise HTTPException(403, "消息不属于当前账号")
+    if (row.owner_user_id != client.user_ref or row.source_client_id != client.id
+            or client.auth_state != "active"):
+        raise HTTPException(403, "旧消息仅能恢复到原来源电脑")
     if not row.instruction:
         return {"ok": True, "alreadyMigrated": True}
     captured = fingerprint([row.instruction, row.phase, row.owner_user_id])
@@ -188,7 +215,8 @@ async def relay(session, client, row):
                                                  {"instruction": row.instruction}, session=session)
     current = await session.scalar(select(PersonalConversationRelay).where(PersonalConversationRelay.id == row.id)
         .with_for_update().execution_options(populate_existing=True))
-    if not current or captured != fingerprint([current.instruction, current.phase, current.owner_user_id]):
+    if (not current or current.source_client_id != client.id
+            or captured != fingerprint([current.instruction, current.phase, current.owner_user_id])):
         raise HTTPException(409, "迁移期间接力状态已更新，原文已保留")
     await assert_actor(session, captured_actor)
     current.content_ref, current.instruction = pointer, ""

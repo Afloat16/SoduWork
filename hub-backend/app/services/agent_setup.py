@@ -9,17 +9,31 @@ from __future__ import annotations
 import json
 import logging
 import os
+import platform
 import re
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
-from ..agent_catalog import install_specs
-from . import agent_npm_network, agent_npm_runtime, dsh_runtime, managed_agents
+from ..agent_catalog import AGENTS, install_specs, managed_provider
+from . import (
+    acp_agents,
+    acp_native_packages,
+    agent_environments,
+    agent_npm_network,
+    agent_npm_runtime,
+    agent_python_packages,
+    dsh_runtime,
+    managed_agents,
+)
 from .acp_agents import runtime_issue as _acp_runtime_issue
+from .agent_account_command import account_command, profile_variables
 from .agent_messages import decorate as _decorate_agent
 from .agent_npm_runtime import node_env
 from .agent_setup_probe import (
@@ -27,6 +41,7 @@ from .agent_setup_probe import (
 )
 from .agent_setup_probe import (
     _why_failed,
+    vendor_login_required,
 )
 from .agent_setup_probe import (
     probe_succeeded as _probe_succeeded,
@@ -54,6 +69,8 @@ from .local_base import (
     bind_command_environment,
 )
 
+_CODEX_LOOKUP_ISSUE = "暂时无法读取 Codex 安装信息，请检查目录权限后重新探测。"
+
 log = logging.getLogger("uvicorn.error")
 
 # The probe marker must demonstrate an actual model response.
@@ -76,6 +93,7 @@ _SPECS: dict[str, dict] = install_specs()
 # Retain the previous successful probe across restarts.
 _PROBE_FILE = os.path.join(_data_root(), "agent-probe.json")
 _PROBE_LOCK = threading.Lock()
+_ACP_PROBE_GENERATION = uuid.uuid4()
 
 # Keep strong references to background jobs.
 _JOBS: dict[str, dict] = {}
@@ -85,10 +103,15 @@ _LOG_CAP = 400                      # Bound log history, including verbose npm o
 
 
 # Shared helpers.
-def _package_files(pkg: str) -> list[str]:
+def _package_files(pkg: str, *, executable: str | None = None) -> list[str]:
+    if not pkg:
+        return []
     files = []
     key = next((key for key, spec in _SPECS.items() if spec.get("pkg") == pkg), "")
-    selected = _pi_cli_js() if key == "pi" else _bin_of(key)
+    if key == "pi":
+        selected = _pi_cli_js()
+    else:
+        selected = executable if executable is not None else _bin_of(key)
     if selected:
         from .agent_installation import selected_manifest
         manifest = selected_manifest(pkg, selected)
@@ -97,15 +120,16 @@ def _package_files(pkg: str) -> list[str]:
         bundled_cli = _bundled_pi_cli_js()
         if bundled_cli:
             files.append(os.path.join(os.path.dirname(os.path.dirname(bundled_cli)), "package.json"))
-    for root in agent_npm_runtime.package_roots(_npm_root()):
+    for root in agent_npm_runtime.package_roots(_npm_root(), key=key):
         if pkg:
             files.append(os.path.join(root, *pkg.split("/"), "package.json"))
     return files
 
 
-def _pkg_version(pkg: str, *, root: str | None = None) -> str:
+def _pkg_version(pkg: str, *, root: str | None = None, executable: str | None = None) -> str:
     """Read live package metadata without launching npm or caching availability."""
-    files = _package_files(pkg) if root is None else [os.path.join(root, *pkg.split("/"), "package.json")]
+    files = (_package_files(pkg, executable=executable) if root is None
+             else [os.path.join(root, *pkg.split("/"), "package.json")])
     for package_file in files:
         try:
             with open(package_file, encoding="utf-8") as f:
@@ -124,6 +148,54 @@ def _verified_version(key: str) -> str:
     # These host compatibility modules are reviewed against exact native source.
     # Other agents retain their existing installation and upgrade policy.
     return str((_SPECS.get(key) or {}).get("version") or "") if key in {"kimi", "qwen", "dsh"} else ""
+
+
+def _install_platform_issue(spec: dict) -> str:
+    platforms = spec.get("platforms") or []
+    if not platforms:
+        return ""
+    machine = platform.machine().lower()
+    arch = {"amd64": "x64", "x86_64": "x64", "aarch64": "arm64", "i386": "ia32",
+            "i686": "ia32", "x86": "ia32", "armv7l": "arm"}.get(machine, machine)
+    host = f"{sys.platform}-{arch}"
+    return "" if host in platforms else f"官方安装包不支持当前执行机（{host}）。"
+
+
+def _private_acp_package(key: str) -> bool:
+    spec = _SPECS[key]
+    return any(os.path.isdir(os.path.join(root, *name.split("/")))
+               for root in agent_npm_runtime.package_roots(key=key)
+               for name in (spec["pkg"], *spec.get("previousPackages", ())))
+
+
+def _account_acp_probe_revision(key: str, executable: str) -> str:
+    """Identify the installed launch files and account profile without storing their paths."""
+    spec = _SPECS.get(key) or {}
+    if not executable or spec.get("probe") != "acp" or _PROFILES[key].get("needs_llm") or key == "museapp":
+        return ""
+    from .agent_installation import selected_node_entry
+    package = spec.get("pkg")
+    entry = selected_node_entry(package, executable)[0] if package else ""
+    stamps = []
+    for path in dict.fromkeys(filter(None, [executable, entry])):
+        try:
+            info = os.stat(path)
+        except OSError:
+            return ""
+        stamps.append((os.path.realpath(path), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+    profile = [(name, os.environ.get(name, "")) for name in profile_variables(key)]
+    return "opaque-acp-" + uuid.uuid5(uuid.NAMESPACE_URL, repr((key, stamps, profile))).hex
+
+
+def _account_setup(key: str, executable: str) -> dict:
+    spec = _SPECS.get(key) or {}
+    if "accountArgs" not in spec or not executable:
+        return {}
+    try:
+        command = [*acp_agents.executable_command(key, executable), *spec["accountArgs"]]
+    except RuntimeError:
+        return {}
+    return account_command(key, command)
 
 
 def _verified_version_issue(key: str, actual: str) -> str:
@@ -153,10 +225,12 @@ def _verified_cli_issue(key: str, reported: str) -> str:
     return ""
 
 
-def _selected_cli_version(key: str, *, cached: bool = True) -> str:
-    executable = _bin_of(key)
+def _selected_cli_version(key: str, *, cached: bool = True, executable: str | None = None) -> str:
+    if executable is None:
+        executable = _bin_of(key)
     if not executable:
         return ""
+    entry = executable
     prefix = list(((_PROFILES.get(key) or {}).get("argv_prefix") or (lambda: []))())
     if (_PROFILES.get(key) or {}).get('acp_key'):
         from .acp_agents import executable_command
@@ -168,19 +242,24 @@ def _selected_cli_version(key: str, *, cached: bool = True) -> str:
     if not cached:
         return _short(executable, [*prefix, "--version"])
     return _cached_version_probe(executable, [*prefix, "--version"], run=_short,
-                                 files=_package_files((_SPECS.get(key) or {}).get("pkg", "")))
+                                 files=_package_files((_SPECS.get(key) or {}).get("pkg", ""), executable=entry))
 
 
-def _runtime_issue(key: str) -> str:
+def _runtime_issue(key: str, *, package_version: str | None = None) -> str:
     if _verified_version(key):
-        issue = _verified_version_issue(key, _pkg_version((_SPECS.get(key) or {}).get("pkg", "")))
+        if package_version is None:
+            package_version = _pkg_version((_SPECS.get(key) or {}).get("pkg", ""))
+        issue = _verified_version_issue(key, package_version)
         if issue:
             return issue
     if key == "opencode":
         return managed_agents.runtime_issue()
     if key == "codex":
         from .codex_account_acp import runtime_issue
-        return runtime_issue()
+        try:
+            return runtime_issue()
+        except OSError:
+            return _CODEX_LOOKUP_ISSUE
     if key == "dsh":
         return _acp_runtime_issue("dsh")
     if key != "codex-harness":
@@ -212,20 +291,49 @@ def _load_probes() -> dict:
 def _save_probe(key: str, rec: dict) -> None:
     with _PROBE_LOCK:
         cur = _load_probes()
+        if rec.get("ok") is False and AGENTS.get(key, {}).get("modelMode") == "account":
+            prior = cur.get(key) or {}
+            rejected_revision = prior.get("rejectedAccountRevision")
+            if prior.get("ok") is False and vendor_login_required(key, prior.get("detail")):
+                rejected_revision = prior.get("runtimeRevision") or rejected_revision
+            if rec.get("runtimeRevision") and vendor_login_required(key, rec.get("detail")):
+                rejected_revision = rec["runtimeRevision"]
+            if rejected_revision:
+                # A timeout on the next explicit test does not demonstrate a successful login.
+                rec = {**rec, "rejectedAccountRevision": rejected_revision}
         cur[key] = rec
         try:
-            os.makedirs(os.path.dirname(_PROBE_FILE), exist_ok=True)
-            with open(_PROBE_FILE, "w", encoding="utf-8") as f:
-                json.dump(cur, f, ensure_ascii=False)
+            managed_agents._atomic_json(Path(_PROBE_FILE), cur)
         except Exception as e:  # noqa: BLE001
             log.warning("探活结果没存下来: %s", type(e).__name__)
 
 
-def _bin_of(key: str) -> str:
+def _bin_of(key: str, *, errors: list[Exception] | None = None) -> str:
     try:
         return ((_PROFILES.get(key) or {}).get("bin") or (lambda: None))() or ""
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        if errors is not None:
+            errors.append(exc)
         return ""
+
+
+def _owns_update_target(key: str, spec: dict, executable: str, managed_install) -> bool:
+    """An external override can point elsewhere even when a managed receipt exists."""
+    if not executable:
+        return False
+    if managed_install:
+        return os.path.normcase(os.path.realpath(executable)) == os.path.normcase(os.path.realpath(managed_install[0]))
+    if key == "opencode":
+        binary = managed_agents.managed_binary()
+        return bool(binary and os.path.normcase(os.path.realpath(executable)) == os.path.normcase(os.path.realpath(binary)))
+    if spec.get("installer") != "npm":
+        return False
+    entry = _pi_cli_js() if key == "pi" else executable
+    if not entry:
+        return False
+    selected = Path(entry).resolve()
+    return any(selected.is_relative_to(Path(prefix).resolve()) for prefix in (
+        agent_npm_runtime.private_prefix(key=key), agent_npm_runtime.private_prefix(shared=True)) if prefix)
 
 
 def is_bundled(key: str) -> bool:
@@ -235,17 +343,17 @@ def is_bundled(key: str) -> bool:
     return False
 
 
-def _version_of(key: str) -> tuple[str, str, str]:
+def _version_of(key: str, *, executable: str | None = None) -> tuple[str, str, str]:
     """Read the package version first, falling back to the CLI. An executable-only installation is
     also valid.
     """
-    binp = _bin_of(key)
+    binp = _bin_of(key) if executable is None else executable
     spec = _SPECS.get(key) or {}
     if spec.get("installer") == "managed":
         if key == "opencode" and (issue := managed_agents._cpu_compatibility_issue()):
             return managed_agents._read_active(), "managed-record", issue
         ver = (_cached_version_probe(binp, ["--version"], run=_short,
-                                     files=_package_files(spec.get("pkg", ""))) if binp else "")
+                                     files=_package_files(spec.get("pkg", ""), executable=binp)) if binp else "")
         if ver:
             source = "bundled" if is_bundled(key) else (
                 "managed" if managed_agents.managed_binary() else "cli")
@@ -254,11 +362,16 @@ def _version_of(key: str) -> tuple[str, str, str]:
         # or fails to start. A record must never count as a successful probe.
         recorded = managed_agents._read_active() if key == "opencode" else ""
         source = "managed-record" if recorded else "pkg"
-        recorded = recorded or _pkg_version(spec.get("pkg", ""))
+        recorded = recorded or _pkg_version(spec.get("pkg", ""), executable=binp)
         warning = ("找得到程序，但版本自检失败。建议重装。" if binp else
                    "保留了安装记录，但找不到执行程序。请点「重装」补齐。" if recorded else "")
         return recorded, source if recorded else "", warning
-    ver = _pkg_version(spec.get("pkg", ""))
+    if key == "codex" and binp:
+        from .agent_installation import macos_codex_cli
+        if binp == macos_codex_cli():
+            version = _cached_version_probe(binp, ["--version"], run=_short)
+            return version, "cli", "" if version else "Codex 版本自检失败"
+    ver = _pkg_version(spec.get("pkg", ""), executable=binp)
     if ver:
         return ver, "bundled" if is_bundled(key) else "pkg", (
             "保留了安装记录，但找不到执行程序。请点「重装」补齐。" if not binp else "")
@@ -266,7 +379,7 @@ def _version_of(key: str) -> tuple[str, str, str]:
         return "", "", ""
     argv0 = list(((_PROFILES.get(key) or {}).get("argv_prefix") or (lambda: []))())
     ver = _cached_version_probe(binp, [*argv0, "--version"], run=_short,
-                                files=_package_files(spec.get("pkg", "")))
+                                files=_package_files(spec.get("pkg", ""), executable=binp))
     if ver:
         if (_SPECS.get(key) or {}).get("installer") != "npm":
             return ver, "cli", ""
@@ -276,20 +389,44 @@ def _version_of(key: str) -> tuple[str, str, str]:
     return "", "", "找得到可执行文件，却问不出版本——多半是装到一半。建议「重装」。"
 
 
-def _auth_probe(key: str) -> tuple[str, str]:
+def _auth_probe(key: str, *, executable: str | None = None) -> tuple[str, str]:
     """Probe native account status in the same scope used by execution."""
     if key == "codex":
-        from . import codex_account_home
+        from . import codex_account_home, codex_login_flow
         try:
-            if codex_account_home.selected_home(_data_root()):
-                state, _ = _account_auth_probe(key, _bin_of(key),
-                    env=codex_account_home.environment(_data_root()))
-                if state == "authed":
-                    return "authed", "SoduWork 独立 Codex 账号已登录；新对话使用此账号"
-                return state, "独立 Codex 账号未通过本机验证，请点击「登录 Codex」后新建对话"
+            env = codex_login_flow.environment(_data_root())
+            if not os.path.isdir(env["CODEX_HOME"]):
+                return "unauthed", "还没登录：请在 Agent 管理中连接 Codex"
+            return codex_account_home.status(executable or _bin_of(key), env)
         except Exception:
             return "", "Codex 独立登录设置无法读取，请检查 Runner 数据目录后重新登录"
-    return _account_auth_probe(key, _bin_of(key))
+    if (_SPECS.get(key) or {}).get("probe") == "acp":
+        from .enterprise_acp import vendor_environment
+        return _account_auth_probe(key, executable or _bin_of(key), env=vendor_environment(os.environ, key))
+    return _account_auth_probe(key, executable or _bin_of(key))
+
+
+def _private_codex_present() -> bool:
+    """Only the personal package and its launchers establish a private installation."""
+    # An empty scope directory or the shared Harness package can survive uninstall.
+    # Propagate access errors so they cannot be mistaken for missing files.
+    launchers = ("codex", "codex.cmd", "codex.ps1", "codex.exe") if _WIN else ("codex",)
+    for key in ("codex", ""):
+        package = os.path.join(agent_npm_runtime.private_root(key=key), "@openai", "codex")
+        try:
+            with open(os.path.join(package, "package.json"), "rb"):
+                return True
+        except FileNotFoundError:
+            pass
+        directory = agent_npm_runtime.private_bin_dir(agent_npm_runtime.private_prefix(key=key))
+        paths = [os.path.join(directory, name) for name in launchers]
+        for path in [os.path.join(package, "bin", "codex.js"), *paths]:
+            try:
+                os.lstat(path)
+                return True
+            except FileNotFoundError:
+                continue
+    return False
 
 
 def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> dict:
@@ -299,44 +436,77 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
     if key not in _PROFILES:
         raise ValueError("该执行底座已不可用，请选择其他底座")
     prof, spec = _PROFILES[key], _SPECS.get(key) or {}
-    binp = _bin_of(key)
+    lookup_errors: list[Exception] = []
+    binp = _bin_of(key, errors=lookup_errors) if key == "codex" else _bin_of(key)
     pkg = spec.get("pkg", "")
     needs_llm = bool(prof.get("needs_llm"))
     bundled = is_bundled(key)
-    ver, ver_from, warn_now = _version_of(key)
+    # Resolve PATH once per detection. Version, login and runtime checks must
+    # refer to the same selection, even if the installation changes mid-scan.
+    ver, ver_from, warn_now = ("", "", "") if spec.get("probe") == "acp" else _version_of(key, executable=binp)
+    native_asset = acp_native_packages.asset_for(spec)
+    managed_install = (agent_python_packages.current(key, spec) if spec.get("pythonPackage") else
+                       acp_native_packages.current(key, spec))
+    if managed_install and managed_install[0] == binp:
+        ver, ver_from = managed_install[1], "managed"
+    npm_acp = spec.get("probe") == "acp" and spec.get("installer") == "npm"
+    private_command = (agent_npm_runtime.private_bin(acp_agents.CATALOG[key]["bins"], key=key) if npm_acp else
+                       managed_install[0] if managed_install else "")
+    owns_install = (can_uninstall(key) if npm_acp or spec.get("nativeRelease") or spec.get("pythonPackage") else False)
+    override = os.environ.get("SODUWORK_AGENT_" + key.upper().replace("-", "_") + "_BIN") if owns_install else ""
+    if npm_acp and binp:
+        ver = _pkg_version(pkg, executable=binp)
+        ver_from = "npm" if ver else ""
     # Runtimes can leave package metadata behind after an incomplete removal.
-    present = bool(binp or ver or bundled)
+    present = bool(binp or ver or bundled or owns_install)
     platform_issue = managed_agents._cpu_compatibility_issue() if key == "opencode" else ""
-    runtime_issue = platform_issue or (_runtime_issue(key) if binp else "")
+    # A CLI banner is not proof that the reviewed package is installed.
+    package_version = ver if ver_from in {"pkg", "npm"} else ""
+    runtime_issue = platform_issue or (_runtime_issue(key, package_version=package_version) if binp else "")
     # npm accepts unsupported engine versions with a warning. Treat an
     # installed CLI on an incompatible Node runtime as unavailable so the
     # Runner never advertises a seat that immediately crashes on dispatch.
-    if binp and not bundled and (spec.get("installer") == "npm"):
+    if binp and npm_acp:
+        from .agent_installation import selected_node_entry
+        entry, engine = selected_node_entry(pkg, binp)
+        if entry:
+            runtime_issue = node_env(key, engine=engine, executable=binp).get("why") or runtime_issue
+        if private_command and binp == private_command and ver != spec.get("version"):
+            runtime_issue = f"私有执行程序与管理页指定的 {pkg}@{spec['version']} 不匹配，请重新安装。"
+        if not ver and any(_pkg_version(previous, executable=binp) for previous in spec.get("previousPackages", ())):
+            runtime_issue = f"已找到旧版启动器，请重新安装完整的 {pkg}@{spec['version']}。"
+    elif binp and not bundled and (spec.get("installer") == "npm"):
         engine = ""
-        for manifest in _package_files(pkg):
+        for manifest in _package_files(pkg, executable=binp):
             try:
                 with open(manifest, encoding="utf8") as stream:
                     engine = str((json.load(stream).get("engines") or {}).get("node") or "")
                 break
             except (OSError, ValueError, TypeError, AttributeError):
                 continue
-        node_issue = node_env(key, engine=engine).get("why") or ""
+        runtime_entry = _pi_cli_js() if key == "pi" else binp
+        node_issue = node_env(key, engine=engine, executable=runtime_entry or "").get("why") or ""
         if node_issue:
             runtime_issue = node_issue
         elif not runtime_issue:
-            reported = _selected_cli_version(key)
+            reported = _selected_cli_version(key, executable=binp)
             if not reported:
                 runtime_issue = "Agent 启动自检失败，请检查 Node 版本、系统架构和原生依赖。"
             else:
                 runtime_issue = _verified_cli_issue(key, reported)
-    if binp and not runtime_issue and spec.get("installer") == "managed":
+    if binp and not runtime_issue and spec.get("installer") == "managed" and spec.get("probe") != "acp":
         if ver_from not in {"managed", "cli", "bundled"}:
             runtime_issue = "Agent 启动自检失败，请检查系统运行库、目录权限或重新安装。"
     if not binp and present and not platform_issue:
-        runtime_issue = "保留了安装记录，但找不到执行程序。请点「重装」补齐。"
+        runtime_issue = ("已安装私有底座，但执行机指定的覆盖路径无效。请修正或移除该路径，再重新探测。"
+                         if override else "保留了安装记录，但找不到执行程序。请点「重装」补齐。")
     installed = bool(binp) and not runtime_issue
     if runtime_issue:
         warn_now = runtime_issue
+    install_issue = _install_platform_issue(spec)
+    dependency = {"scope": "bundled"} if bundled else agent_environments.description(key, executable=binp)
+    if dependency.get("supported") is False and not install_issue:
+        install_issue = "此执行机没有匹配的独立运行时发行包。"
     # Installation alone does not imply readiness; preserve the four distinct states.
     if not installed:
         state = "missing"
@@ -349,21 +519,37 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
             why = install_how
         if runtime_issue:
             why = runtime_issue
+        elif install_issue:
+            why = install_issue
     elif needs_llm and not has_model:
         state, why = "nollm", "装好了，但 SoduWork 这边一个模型都用不了——去「我的模型」配一把 key。"
     elif bundled:
         name = str(prof.get("name") or key)
         state, why = "ready", (name + " 已随 SoduWork 内置，可以直接派活。"
                                "点「测一下」确认模型连接。")
+    elif spec.get("probe") == "acp":
+        state, why = "ready", (spec["config_how"] if key == "freehand" else
+                               "当前使用执行机指定的外部程序。卸载只会移除 SoduWork 的私有安装。"
+                               if override and binp != private_command else
+                               "已安装 OpenClaw。请配置并启动所选 Gateway，再点「测一下」验证模型对话。" if key == "openclaw" else
+                               "已找到执行程序。请点「测一下」验证它能用所选模型完成一轮对话。" if needs_llm else
+                               "已找到执行程序。请点「测一下」验证 ACP 连接和底座账号。")
     else:
         state, why = "ready", ("装好了，可以派活。建议点一次「测一下」确认真能跑通。"
                                if needs_llm else
                                "装好了。它用自己的账号，没登录过的话第一次跑会让你登录。")
     auth, auth_detail = ("", "")
     auth_status = ""
-    if installed and not needs_llm and not bundled:
-        auth, auth_detail = _auth_probe(key)
+    requires_account = AGENTS.get(key, {}).get("modelMode") == "account" and not AGENTS[key].get("cliModelConfig")
+    # Older agy versions have no non-interactive login --status command.
+    if requires_account and key == "antigravity":
+        match = re.match(r"^(\d+)\.(\d+)\.(\d+)\b", ver or "")
+        requires_account = bool(match and tuple(map(int, match.groups())) >= (1, 5, 28))
+    if installed and not needs_llm and not bundled and (spec.get("probe") != "acp" or requires_account):
+        auth, auth_detail = _auth_probe(key, executable=binp)
         auth_status = auth
+        if auth == "unknown":
+            auth = ""
         if key == "codex" and not auth:
             # Older Hubs only understand authed/unauthed. Fail closed for
             # dispatch while preserving uncertainty for current clients.
@@ -372,7 +558,7 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
         if auth == "authed" and state == "ready":
             why = auth_detail + "，可以直接派活。它用自己的模型，不占共享模型。"
         elif auth == "unauthed":
-            state, why = "unauthed", "装好了，但" + auth_detail +                 "。它用自己的账号和模型，SoduWork 不会给它配共享模型。"
+            state, why = "unauthed", auth_detail + "。它用自己的账号和模型，SoduWork 不会给它配共享模型。"
     # Keep the legacy state vocabulary for older desktop clients, which index
     # it directly. New clients use setupState without changing dispatch gates.
     setup_state = state
@@ -381,25 +567,88 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
         why = auth_detail
     if not installed:
         setup_state = "broken" if present or runtime_issue else "missing"
-        if setup_state in {"setup", "disabled"}:
-            warn_now = ""
+        if key == "codex":
+            from .codex_account_acp import MISSING_ADAPTER
+            try:
+                private_install = _private_codex_present()
+            except OSError as exc:
+                lookup_errors.append(exc)
+                private_install = False
+            if lookup_errors or runtime_issue == _CODEX_LOOKUP_ISSUE:
+                setup_state = "unknown"
+                why = warn_now = runtime_issue = _CODEX_LOOKUP_ISSUE
+            elif private_install and not binp:
+                present, setup_state = True, "broken"
+                why = warn_now = runtime_issue = "保留了安装记录，但找不到执行程序。请点「重装」补齐。"
+            elif not private_install and binp and runtime_issue == MISSING_ADAPTER:
+                # Package metadata alone cannot establish a healthy, standalone external CLI.
+                if ver_from == "cli" and ver:
+                    setup_state = "missing"
+                    why = warn_now = runtime_issue = "检测到系统 Codex，点「装上」安装 SoduWork 所需的权限适配器。"
+                else:
+                    setup_state = "unknown"
+                    why = warn_now = runtime_issue = "暂时无法确认系统 Codex 的安装状态，请重新探测。"
     p = (probes if probes is not None else _load_probes()).get(key) or {}
-    # Persisted probes are not bound to the current binary, account or model.
-    # Return history explicitly without mutating the stored record.
+    revision = ""
+    if installed:
+        revision = _account_acp_probe_revision(key, binp)
+    if key == "codex" and installed:
+        from . import codex_account_home, codex_login_flow
+        try:
+            revision = codex_account_home.probe_revision(codex_login_flow.environment(_data_root())["CODEX_HOME"], binp)
+        except (OSError, RuntimeError):
+            pass
     if p:
-        p = {**p, "historical": True}
+        same_installation = bool(revision and revision == p.get("runtimeRevision"))
+        current = same_installation
+        if current and revision.startswith("opaque-acp-"):
+            current = p.get("probeGeneration") == _ACP_PROBE_GENERATION.hex
+        if current and revision.startswith("opaque-"):
+            # Only a recent test can describe an account that may rotate outside the Runner.
+            at = p.get("at")
+            current = isinstance(at, (int, float)) and not isinstance(at, bool) and 0 <= time.time() - at < 60
+        p = {**p, "historical": not current}
+        previous_rejection = bool(revision and revision == p.get("rejectedAccountRevision"))
+        if (same_installation or previous_rejection) and setup_state in {"ready", "unknown"} and p.get("ok") is False:
+            auth_failure = (same_installation and AGENTS.get(key, {}).get("modelMode") == "account" and
+                            vendor_login_required(key, p.get("detail")))
+            if (auth_failure or previous_rejection) and auth != "authed":
+                if current and auth_failure:
+                    p["failureKind"] = "account_auth_required"
+                    auth = auth_status = state = "unauthed"
+                    setup_state = "bad"  # Keep the explicit execution test available after configuration.
+                    auth_detail = why = "当前执行机的底座在实际测试中要求登录，请在 Agent 管理完成授权后重新检测。"
+                else:
+                    # Expiry means the account might have changed. It does not
+                    # prove that a previously rejected execution route recovered.
+                    auth_status, setup_state = "unknown", "ready"  # Installed and eligible for an explicit retest.
+                    p["requiresAccountVerification"] = True
+                    auth_detail = why = "上次测试需要账号授权，请在 Agent 管理中重新测试。"
+            elif current and not auth_failure:
+                setup_state, why = "bad", p.get("detail") or "已安装，实际测试未通过。"
+
     agent = {
         "key": key,
         "name": prof.get("name") or key,
+        "dependencyEnvironment": dependency,
         "pkg": pkg,
+        "installer": "managed" if native_asset else spec.get("installer", ""),
+        **({"installSupported": False} if install_issue or (spec.get("nativeRelease") and not native_asset) else {}),
+        "installHow": install_issue or spec.get("install_how", ""),
         "source": spec.get("source", ""),
         "blurb": spec.get("blurb", ""),
         "warn": spec.get("warn", ""),
         "installed": installed,
         "present": present,
         "setupState": setup_state,
+        **({"runtimeRevision": revision} if revision else {}),
         "runtimeIssue": runtime_issue,
         "bundled": bundled,
+        "canUpdate": bool(installed and not bundled and not install_issue and
+                          _owns_update_target(key, spec, binp, managed_install)),
+        "catalogVersion": (managed_agents.OPENCODE_VERSION if key == "opencode" else
+                           (spec.get("nativeRelease") or {}).get("version") or
+                           (spec.get("pythonPackage") or {}).get("version") or spec.get("version") or ""),
         "canUninstall": can_uninstall(key),
         "bin": binp,
         # Display Pi's actual Node and cli.js entry point.
@@ -408,13 +657,19 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
         "auth": auth,
         "authStatus": auth_status,
         "authDetail": auth_detail,
+        **({"accountSetup": account_setup} if installed and (account_setup := _account_setup(key, binp)) else {}),
         "loginAvailable": key == "codex" and bool(binp),
         "loginFlowVersion": 1 if key == "codex" and binp else 0,
         "isolatedLoginAvailable": key == "codex" and bool(binp),
+        "managedLoginHome": key == "codex" and bool(binp),
         "version": ver,
         "verFrom": ver_from,        # Distinguish package metadata from CLI fallback version detection.
         "warnNow": warn_now,        # Separate this machine's issue from general runtime requirements.
         "needsLlm": needs_llm,
+        **({"configurationRequirement": "gateway"} if key == "openclaw" else {}),
+        **({"managedProvider": provider} if (provider := managed_provider(key)) else {}),
+        **{field: AGENTS[key]["runner"][field] for field in ("vendorModels", "managedReasoning", "managedReasoningModels")
+           if field in AGENTS.get(key, {}).get("runner", {})},
         "configHow": spec.get("config_how", ""),
         "configPath": spec.get("config_path", ""),
         "configReady": _config_ready(key),
@@ -438,6 +693,29 @@ def _config_ready(key: str) -> bool:
     return os.path.isfile(os.path.expanduser(path))
 
 
+def management_inventory(rows) -> list[dict]:
+    """Show installable Agents and existing installations the owner can inspect or remove."""
+    return [row for row in rows
+            if (row.get("installer") != "manual" and row.get("installSupported") is not False)
+            or row.get("present") or row.get("installed") or row.get("canUninstall")
+            or ("present" not in row and (row.get("bin") or row.get("version")))]
+
+
+def retired_cleanup_row():
+    # This shape is management-only. Never add the key to the execution catalog,
+    # heartbeat inventory, model picker, or executable search.
+    return {"key": agent_python_packages.RETIRED_QWENPAW, "name": "QwenPaw", "cleanupOnly": True,
+            "present": False, "installed": False, "installSupported": False, "canUninstall": True,
+            "setupState": "retired", "installer": "managed", "modelPick": False}
+
+
+def management_agents(*, has_model: bool) -> list[dict]:
+    rows = detect_all(has_model=has_model)
+    if agent_python_packages.owns_install(agent_python_packages.RETIRED_QWENPAW):
+        return [*rows, retired_cleanup_row()]
+    return rows
+
+
 def detect_all(*, has_model: bool = True) -> list[dict]:
     """List all supported agents, including missing agents that the user can install."""
     probes = _load_probes()
@@ -450,7 +728,7 @@ def detect_all(*, has_model: bool = True) -> list[dict]:
     # coalesces concurrent same-key calls under its lock, and detect() only reads
     # shared module state, so this is thread-safe.
     with ThreadPoolExecutor(max_workers=min(len(keys), 8)) as pool:
-        return list(pool.map(lambda k: detect(k, has_model=has_model, probes=probes), keys))
+        return management_inventory(pool.map(lambda k: detect(k, has_model=has_model, probes=probes), keys))
 
 
 # Installation, version-check, and probe jobs.
@@ -497,7 +775,7 @@ def job(jid: str, *, owner_id: str | None = None, include_private: bool = False)
             return {"id": j["id"], "key": j["key"], "action": "probe", "state": j["state"],
                     "ok": j["ok"], "detail": j["detail"] or "正在本机实际测试 Agent", "lines": [],
                     "private": True, "startedAt": j["startedAt"], "endedAt": j["endedAt"]}
-        if (j and owner_id is not None and j.get("action") in {"login", "login-isolated"}
+        if (j and owner_id is not None and j.get("action") in {"login", "login-reuse", "login-isolated"}
                 and j.get("_owner", "") != owner_id):
             return None
         return {k: v for k, v in j.items() if not k.startswith("_")} if j else None
@@ -546,7 +824,7 @@ def _stream(jid: str, argv: list[str], *, cwd: str | None = None, env: dict | No
         stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
         cwd=cwd, env=env,
         text=True, encoding="utf-8", errors="replace", bufsize=1,
-        **({} if _WIN else {"start_new_session": True}))
+        start_new_session=not _WIN)
     buf: list[str] = []
     quiet = re.compile(quiet_re) if quiet_re else None
     deadline = time.monotonic() + timeout
@@ -596,20 +874,36 @@ def _stream(jid: str, argv: list[str], *, cwd: str | None = None, env: dict | No
 # ---- Install / uninstall / update ----
 def can_uninstall(key: str) -> bool:
     """Pi is required even when its bundled payload is absent or being repaired."""
-    return key in _SPECS and key != "pi" and not is_bundled(key)
+    spec = _SPECS.get(key) or {}
+    if spec.get("pythonPackage") or key == agent_python_packages.RETIRED_QWENPAW:
+        return agent_python_packages.owns_install(key)
+    if spec.get("nativeRelease"):
+        return acp_native_packages.owns_install(key)
+    if spec.get("installer") == "npm" and spec.get("probe") == "acp":
+        return _private_acp_package(key)
+    return key in _SPECS and key != "pi" and spec.get("installer") != "manual" and not is_bundled(key)
 
 
 def start_install(key: str, action: str, *, owner_id: str = "") -> str:
     """Start an explicit lifecycle or account-login job and return its polling ID."""
     if key not in _SPECS:
+        if key == agent_python_packages.RETIRED_QWENPAW and action == "uninstall" and can_uninstall(key):
+            jid = _new_job(key, action)
+            _spawn(jid, _uninstall_retired, key)
+            return jid
         raise ValueError("该执行底座已不可用，请选择其他底座")
-    if action not in {"install", "update", "uninstall", "check", "login", "login-isolated"}:
+    if action not in {"install", "update", "uninstall", "check", "login", "login-reuse", "login-isolated"}:
         raise ValueError("Unsupported Agent installation action")
     if action.startswith("login") and key != "codex":
         raise ValueError("Account login is supported only for Codex")
     jid = _new_job(key, action)
+    if action in {"install", "update"} and (issue := _install_platform_issue(_SPECS[key])):
+        _done(jid, False, issue)
+        return jid
     if action == "uninstall" and not can_uninstall(key):
-        _done(jid, False, "该底座是 SoduWork 必需组件，不能单独卸载。")
+        detail = ("请通过原安装渠道卸载此外部底座。" if _SPECS[key].get("probe") == "acp"
+                  else "该底座是 SoduWork 必需组件，不能单独卸载。")
+        _done(jid, False, detail)
         return jid
     if action.startswith("login"):
         from . import codex_login_flow
@@ -633,6 +927,9 @@ def start_install(key: str, action: str, *, owner_id: str = "") -> str:
                   "无需单独安装，升级 SoduWork 时会一起升级。")
         return jid
     spec = _SPECS.get(key) or {}
+    if acp_native_packages.asset_for(spec) or (spec.get("nativeRelease") and action == "uninstall"):
+        _spawn(jid, _run_managed, key, action)
+        return jid
     if spec.get("installer") == "manual":
         _done(jid, False, str(spec.get("install_how") or
                               "Install this Agent in an isolated Runner environment, then retry detection."))
@@ -642,7 +939,7 @@ def start_install(key: str, action: str, *, owner_id: str = "") -> str:
     if spec.get("installer") == "managed":
         _spawn(jid, _run_managed, key, action)
     else:
-        _spawn(jid, _run_npm, key, action)
+        _spawn(jid, _run_npm_installation, key, action)
     return jid
 
 
@@ -653,9 +950,9 @@ def _run_codex_login(jid: str) -> None:
             if jid in _JOBS:
                 _JOBS[jid]["auth"] = dict(auth)
     with _JOB_LOCK:
-        isolated = (_JOBS.get(jid) or {}).get("action") == "login-isolated"
+        action = (_JOBS.get(jid) or {}).get("action")
     ok, detail, code = codex_login_flow.run(jid, _bin_of("codex"), _data_root(),
-                                         publish=publish, isolated=isolated)
+                                         publish=publish, isolated=action == "login-isolated", reuse=action == "login-reuse")
     _done(jid, ok, detail, code)
 
 
@@ -664,7 +961,7 @@ def cancel_login(jid: str, *, owner_id: str = "") -> dict:
     from . import codex_login_flow
     with _JOB_LOCK:
         current = _JOBS.get(jid)
-        if (not current or current.get("key") != "codex" or current.get("action") not in {"login", "login-isolated"}
+        if (not current or current.get("key") != "codex" or current.get("action") not in {"login", "login-reuse", "login-isolated"}
                 or current.get("_owner", "") != owner_id):
             raise ValueError("没有这个 Codex 授权任务，或任务不属于当前账号")
         if current["state"] == "done":
@@ -675,16 +972,115 @@ def cancel_login(jid: str, *, owner_id: str = "") -> dict:
 
 def _run_managed(jid: str, key: str, action: str) -> None:
     try:
-        ok, detail = managed_agents.install(action, lambda line: _say(jid, line))
+        def say(line):
+            _say(jid, line)
+        spec = _SPECS[key]
+        if spec.get("nativeRelease") or spec.get("pythonPackage"):
+            def verify(exe):
+                return _acp_install_issue(jid, key, exe)
+            if spec.get("pythonPackage"):
+                ok, detail = agent_python_packages.manage(key, spec, action, say,
+                    lambda args, **opts: _stream(jid, args, quiet_re=r".", **opts), verify)
+                active = agent_python_packages.current(key, spec)
+            else:
+                ok, detail = acp_native_packages.manage(key, spec, action, say, verify)
+                active = acp_native_packages.current(key, spec)
+            if ok and action in {"install", "update"}:
+                if not active or os.path.normcase(_bin_of(key)) != os.path.normcase(active[0]):
+                    ok, detail = False, "已安装私有底座，但执行机选中了其他路径。请检查底座路径覆盖配置。"
+        else:
+            ok, detail = managed_agents.install(action, say)
         _done(jid, ok, detail)
     except Exception as exc:  # noqa: BLE001
-        _done(jid, False, "OpenCode 安装失败：" + str(exc)[:220])
+        _done(jid, False, f"{(_PROFILES.get(key) or {}).get('name') or key} 安装失败：" + str(exc)[:220])
 
 
+
+
+def _uninstall_retired(jid: str, key: str) -> None:
+    ok, detail = agent_python_packages.uninstall(key)
+    _done(jid, ok, detail)
+
+
+def _acp_install_issue(jid: str, key: str, executable: str) -> str:
+    """Negotiate the actual ACP transport without opening a session or contacting a model."""
+    from .local_base import _env_for
+    _say(jid, "正在检查 ACP 初始化握手…")
+    try:
+        with tempfile.TemporaryDirectory(prefix="soduwork-acp-install-") as workspace:
+            prof = _PROFILES[key]
+            cfg = {"local_cli": key, "local_workspace_root": workspace}
+            args = prof["start"]("", "work", workspace, cfg)
+            if managed_provider(key):
+                env = _env_for(prof, cfg, require_model=False, runtime_root=workspace)
+            else:
+                env = _env_for(prof, cfg, require_model=False)
+            argv = _command_argv(executable, args, workspace, cfg, prof)
+            argv.insert(argv.index("--"), "--initialize-only")
+            code, _ = _stream(jid, argv, cwd=workspace, env=bind_command_environment(env, argv),
+                              timeout=60, quiet_re=r".")
+            if not code:
+                return ""
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return "ACP 初始化失败。请检查该执行机上的底座依赖、账号配置和启动路径后重试。"
+
+
+def _openclaw_install_issue(jid: str, executable: str, version: str) -> str:
+    """The ACP bridge connects to its Gateway before initialize. Check its installed CLI offline."""
+    try:
+        command = acp_agents.executable_command("openclaw", executable)
+        if len(command) != 2:
+            return "找不到 OpenClaw 固定 npm 包声明的 ACP 程序入口，请重新安装。"
+        with tempfile.TemporaryDirectory(prefix="soduwork-openclaw-install-") as root:
+            keep = {"PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC",
+                    "PROGRAMFILES", "PROGRAMFILES(X86)", "LANG"}
+            env = {key: value for key, value in os.environ.items() if key.upper() in keep}
+            env.update(HOME=root, USERPROFILE=root, LOCALAPPDATA=root, APPDATA=root,
+                       TMP=root, TEMP=root, TMPDIR=root, XDG_CONFIG_HOME=root,
+                       OPENCLAW_STATE_DIR=root, OPENCLAW_CONFIG_PATH=os.path.join(root, "openclaw.json"),
+                       NO_COLOR="1")
+            bind_command_environment(env, command)
+            _say(jid, "正在检查 OpenClaw 版本和本机 ACP 子命令…")
+            code, reported = _stream(jid, [*command, "--version"], cwd=root, env=env, timeout=30, quiet_re=r".")
+            if code or not re.search(r"(?m)^OpenClaw\s+" + re.escape(version) + r"(?:\s|$)", _probe_console_text(reported)):
+                return "OpenClaw 实际版本与所安装的固定版本不一致，请重新安装。"
+            code, help_text = _stream(jid, [*command, "acp", "--help"], cwd=root, env=env, timeout=45, quiet_re=r".")
+            if code or not re.search(r"(?m)^Usage:\s+openclaw acp\b", _probe_console_text(help_text)):
+                return "OpenClaw 的 ACP 子命令未能启动，请检查安装完整性。"
+    except (OSError, ValueError, RuntimeError):
+        return "无法启动 OpenClaw 固定版本的命令行程序，请检查运行环境。"
+    return ""
+
+
+def _run_npm_installation(jid: str, key: str, action: str) -> None:
+    # Previous installations remain usable. Only explicit setup creates a new
+    # toolchain and prefix; removing an old copy uses its original prefix.
+    try:
+        if action in {"install", "update"}:
+            with agent_environments.install_lock(key):
+                agent_environments.ensure(key, lambda line: _say(jid, line))
+                with agent_environments.staging_npm(key) as publish:
+                    _run_npm(jid, key, action, publish=publish)
+        elif action == "uninstall":
+            with agent_environments.install_lock(key):
+                if not agent_environments.owns_npm(key):
+                    _run_npm(jid, key, action)
+                    return
+                agent_environments.remove_npm(key)
+                if _SPECS[key].get("previousPackages") and _private_acp_package(key):
+                    # A Runner upgraded from the shared prefix can also own a legacy launcher.
+                    _run_npm(jid, key, action)
+                    return
+            _done(jid, True, "已卸载此底座的独立安装。")
+        else:
+            _run_npm(jid, key, action)
+    except Exception as exc:
+        _done(jid, False, f"准备独立依赖环境失败：{str(exc)[:220]}")
 
 
 @agent_npm_runtime.serial_install
-def _run_npm(jid: str, key: str, action: str) -> None:
+def _run_npm(jid: str, key: str, action: str, *, publish=None) -> None:
     if action == "uninstall" and not can_uninstall(key):
         _done(jid, False, "该底座是 SoduWork 必需组件，不能单独卸载。")
         return
@@ -692,11 +1088,13 @@ def _run_npm(jid: str, key: str, action: str) -> None:
     pkg = spec.get("pkg") or ""
     version = str(spec.get("version") or "").strip()
     verified = _verified_version(key)
+    npm_acp = spec.get("probe") == "acp"
     target_pkg = pkg + ("@" + version if version else "")
     if not pkg:
         _done(jid, False, "该 Agent 缺少安装包定义")
         return
-    env = node_env(key if action in {"install", "update", "check"} else "")
+    check_entry = (_pi_cli_js() if key == "pi" else _bin_of(key)) if action == "check" else ""
+    env = node_env(key if action in {"install", "update", "check"} else "", executable=check_entry or "")
     if not env.get("ok"):
         _done(jid, False, env.get("why") or "Node.js 版本不满足该 Agent 的要求")
         return
@@ -713,10 +1111,19 @@ def _run_npm(jid: str, key: str, action: str) -> None:
         latest = (out.strip().splitlines() or [""])[-1].strip()
         # Use package metadata with CLI fallback, matching installation detection.
         # Executable-only installations remain valid.
-        cur = _version_of(key)[0]
         if code != 0 or not latest:
             _done(jid, False, "查不到版本（多半是这台机器连不上 npm registry）", code)
             return
+        if npm_acp:
+            exe = _bin_of(key) or ""
+            cur = _pkg_version(pkg, executable=exe)
+            if latest != version:
+                _done(jid, False, f"版本查询不一致：需要 {version}，实际返回 {latest}", 2)
+            else:
+                current = f"当前版本 {cur}" if cur else ("已找到外部执行程序" if exe else "尚未安装")
+                _done(jid, True, f"{current}。管理页安装版本为 {version}。", code)
+            return
+        cur = _version_of(key)[0]
         if verified:
             if latest != verified:
                 _done(jid, False, f"版本查询不一致：需要已验证版本 {verified}，实际返回 {latest}", 2)
@@ -741,10 +1148,19 @@ def _run_npm(jid: str, key: str, action: str) -> None:
             _done(jid, True, f"有新版：{cur} → {latest}", code)
         return
     if action == "uninstall":
-        packages = [pkg]
+        packages = [pkg, *spec.get("previousPackages", ())]
         # Codex's native package is shared with personal-account execution.
         # Removing an adapter must not remove another runtime's dependency.
         code, _ = run(["uninstall", "-g", *packages], timeout=300)
+        if npm_acp and code == 0:
+            if _private_acp_package(key) or agent_npm_runtime.private_bin(acp_agents.CATALOG[key]["bins"]):
+                _done(jid, False, "私有安装目录仍有此底座的文件，请重新卸载。", 2)
+            else:
+                detail = "已卸载私有安装。"
+                if _bin_of(key):
+                    detail += "这台执行机仍可使用外部安装的执行程序。"
+                _done(jid, True, detail, code)
+            return
         if code == 0 and key == "dsh":
             try:
                 dsh_runtime.remove_host(_data_root())
@@ -764,8 +1180,33 @@ def _run_npm(jid: str, key: str, action: str) -> None:
     # Install and update use the catalog pin when one is declared; other
     # packages retain their existing latest-version behavior.
     runtime_detail = ""
-    code, _ = run(["install", "-g", "--include=optional", "--engine-strict", target_pkg], timeout=900)
+    options = ["--include=optional", "--engine-strict"]
+    if pkg == "openclaw" and agent_npm_runtime.version_tuple(env.get("npm", "")) >= (11, 16, 0):
+        options.append("--allow-scripts=openclaw")
+    code, _ = run(["install", "-g", *options, target_pkg], timeout=900)
     agent_npm_runtime.activate_environment()
+    if npm_acp:
+        if code:
+            _done(jid, False, f"安装失败（npm 退出码 {code}），请查看安装日志。", code)
+            return
+        exe = agent_npm_runtime.private_bin(acp_agents.CATALOG[key]["bins"])
+        if not exe or _pkg_version(pkg, executable=exe) != version:
+            _done(jid, False, f"找不到 {target_pkg} 对应的私有执行程序，请重新安装。", 2)
+            return
+        selected = _bin_of(key)
+        if not selected or os.path.normcase(os.path.abspath(selected)) != os.path.normcase(os.path.abspath(exe)):
+            _done(jid, False, f"已安装 {target_pkg}，但当前执行程序路径被覆盖。请检查执行机的底座路径配置。", 2)
+            return
+        if key == "openclaw":
+            issue = _openclaw_install_issue(jid, exe, version)
+            completed = f"已安装 {target_pkg} 并检查了 ACP 子命令。请配置并启动 Gateway，再点「测一下」验证模型对话。"
+        else:
+            issue = _acp_install_issue(jid, key, exe)
+            completed = f"已安装 {target_pkg} 并通过 ACP 握手。请点「测一下」验证模型连接。"
+        if not issue and publish:
+            publish()
+        _done(jid, not issue, issue or completed, 2 if issue else 0)
+        return
     if code == 0 and verified:
         # Inspect the tree npm was asked to install. Legacy/global metadata
         # must not hide a missing or wrong private installation, particularly
@@ -808,11 +1249,19 @@ def _run_npm(jid: str, key: str, action: str) -> None:
                 _bin_of(key), stage, str(plan["version"]), timeout=60)
             if stage_issue:
                 raise RuntimeError(stage_issue)
+            def commit_adapter():
+                issue = _runtime_issue(key) or _acp_runtime_issue(key, probe=True)
+                if issue:
+                    raise RuntimeError(issue)
+                if publish:
+                    publish()
+
             dsh_runtime.activate_stage(
                 stage, _data_root(), str(plan["version"]),
-                str(plan.get("sha256") or ""), executable=_bin_of(key))
+                str(plan.get("sha256") or ""), executable=_bin_of(key), commit=commit_adapter)
             stage = ""
-            _say(jid, "DeepSeek Harness 执行运行时已通过完整性校验并启用。")
+            _done(jid, True, f"已安装 {pkg}@{version} 并验证 DeepSeek Harness 执行运行时。", code)
+            return
         except Exception as exc:  # noqa: BLE001
             runtime_detail = "DeepSeek Harness 运行时准备失败：" + str(exc)[:300]
             _say(jid, runtime_detail)
@@ -828,8 +1277,6 @@ def _run_npm(jid: str, key: str, action: str) -> None:
             _say(jid, runtime_detail)
     ver = _pkg_version(pkg, root=agent_npm_runtime.private_root()) if verified else _pkg_version(pkg)
     issue = _verified_version_issue(key, ver) or _runtime_issue(key)
-    if code == 0 and key == "dsh" and not issue:
-        issue = _acp_runtime_issue("dsh", probe=True)
     if code == 0 and not issue:
         reported = _selected_cli_version(key, cached=False)
         if not reported:
@@ -838,6 +1285,8 @@ def _run_npm(jid: str, key: str, action: str) -> None:
             issue = _verified_cli_issue(key, reported)
     runtime_ready = not issue
     if code == 0 and ver and runtime_ready:
+        if publish:
+            publish()
         _done(jid, True, f"装好了：{pkg}@{ver}", code)
     else:
         # A zero exit code is insufficient unless the package is actually installed.
@@ -851,7 +1300,6 @@ def start_probe(key: str, llm: dict, *, private: bool = False) -> str:
     """The caller resolves llm base, key, and model using the dispatch credentials. An empty
     configuration selects runtime-managed authentication.
     """
-    from ..agent_catalog import AGENTS
     if key not in _PROFILES:
         raise ValueError("该执行底座已不可用，请选择其他底座")
     llm = dict(llm or {})
@@ -886,14 +1334,17 @@ def _probe_args(key: str, args: list[str]) -> list[str]:
 def _run_probe(jid: str, key: str, llm: dict) -> None:
     with _JOB_LOCK:
         private = bool((_JOBS.get(jid) or {}).get("_private"))
-    if private:
-        with tempfile.TemporaryDirectory(prefix="soduwork-private-agent-probe-") as root:
+    if private or managed_provider(key):
+        # MiniMax's SQLite backup appends a long filename beneath the scoped
+        # model home; short probe roots leave room on Windows.
+        with tempfile.TemporaryDirectory(prefix="sw-") as root:
             workspace = os.path.join(root, "workspace")
             os.makedirs(workspace)
-            _run_probe_once(jid, key, llm, workspace=workspace, runtime_root=root, private=True)
-        with _JOB_LOCK:
-            outcome = (_JOBS.get(jid) or {}).pop("_privateOutcome", False)
-        _done(jid, outcome, "")
+            _run_probe_once(jid, key, llm, workspace=workspace, runtime_root=root, private=private)
+        if private:
+            with _JOB_LOCK:
+                outcome = (_JOBS.get(jid) or {}).pop("_privateOutcome", False)
+            _done(jid, outcome, "")
         return
     _run_probe_once(jid, key, llm)
 
@@ -903,6 +1354,8 @@ def _run_probe_once(jid: str, key: str, llm: dict, *, workspace=None,
     prof = _PROFILES.get(key) or {}
     steps: list[dict] = []
 
+    revision = ""
+
     def _fin(ok: bool, detail: str) -> None:
         if private:
             # Do not expose completion before the private configuration is removed.
@@ -911,25 +1364,40 @@ def _run_probe_once(jid: str, key: str, llm: dict, *, workspace=None,
                     _JOBS[jid]["_privateOutcome"] = bool(ok)
             return
         rec = {"ok": ok, "detail": detail, "at": time.time(), "steps": steps}
+        if revision:
+            rec["runtimeRevision"] = revision
+            if revision.startswith("opaque-acp-"):
+                rec["probeGeneration"] = _ACP_PROBE_GENERATION.hex
         _save_probe(key, rec)
         _done(jid, ok, detail)
 
     binp = _bin_of(key)
     if not binp:
         steps.append({"name": "装了吗", "ok": False, "detail": "找不到可执行文件"})
-        _fin(False, "还没装。先点「装上」。")
+        _fin(False, (_SPECS.get(key) or {}).get("install_how") or "还没装。先点「装上」。")
         return
 
     # First check process startup without spending model tokens.
-    argv0 = list((prof.get("argv_prefix") or (lambda: []))())      # Pi uses its cli.js entry point.
-    _say(jid, "① 先看它跑不跑得起来…")
-    ver = _short(binp, [*argv0, "--version"], timeout=25)
-    if not ver:
-        steps.append({"name": "跑得起来吗", "ok": False, "detail": "问它版本，没有回话"})
-        _fin(False, "装是装了，但它跑不起来（问版本都不吭声）。多半是装坏了——试试「重装」。")
+    revision = _account_acp_probe_revision(key, binp)
+    ver = ""
+    if key == "freehand":
+        # Even a one-word prompt could invoke Bash. Never manufacture an
+        # unrestricted session for the management page's connection check.
+        issue = _acp_install_issue(jid, key, binp)
+        detail = issue or "ACP 握手通过。未调用模型，实际对话需明确授权完全访问。"
+        steps.append({"name": "ACP 握手", "ok": not issue, "detail": detail})
+        _fin(not issue, detail)
         return
-    steps.append({"name": "跑得起来吗", "ok": True, "detail": ver})
-    _say(jid, "   版本：" + ver)
+    if (_SPECS.get(key) or {}).get("probe") != "acp":
+        argv0 = list((prof.get("argv_prefix") or (lambda: []))())      # Pi uses its cli.js entry point.
+        _say(jid, "① 先看它跑不跑得起来…")
+        ver = _short(binp, [*argv0, "--version"], timeout=25)
+        if not ver:
+            steps.append({"name": "跑得起来吗", "ok": False, "detail": "问它版本，没有回话"})
+            _fin(False, "装是装了，但它跑不起来（问版本都不吭声）。多半是装坏了——试试「重装」。")
+            return
+        steps.append({"name": "跑得起来吗", "ok": True, "detail": ver})
+        _say(jid, "   版本：" + ver)
 
     # Then perform a minimal model request.
     if prof.get("needs_llm") and not (llm.get("base") and llm.get("model") and
@@ -939,13 +1407,13 @@ def _run_probe_once(jid: str, key: str, llm: dict, *, workspace=None,
         return
 
     from .local_base import _env_for
-    cfg = {"llm": llm, "local_cli": key}
+    cfg: dict = {"llm": llm, "local_cli": key}
     # _env_for writes models.json and prepares environment variables.
     # Reuse the execution configuration logic.
     try:
         ws = workspace or _probe_ws()
         sid = str(uuid.uuid4())
-        start = prof.get("start") or (lambda *a, **k: [])
+        start: Callable[..., list] = prof.get("start") or (lambda *a, **k: [])
         if key == "codex":
             from . import access_policy
             # The chat path selects account ACP before building its environment.
@@ -956,9 +1424,14 @@ def _run_probe_once(jid: str, key: str, llm: dict, *, workspace=None,
                 "workspaceRoot": os.path.abspath(ws)})
             args = _probe_args(key, start(sid, "plan", ws, cfg))
             env = _env_for(prof, cfg, runtime_ref="probe-" + sid)
+            from . import codex_account_home
+            revision = codex_account_home.probe_revision(env.get("CODEX_HOME", ""), binp)
         else:
             if private:
                 from . import access_policy
+                if key == "opencode" and managed_agents.managed_binary() == binp:
+                    from .opencode_dependencies import copy_for_probe
+                    copy_for_probe(_data_root(), runtime_root, ver)
                 cfg["local_workspace_root"] = ws
                 cfg["accessPolicy"] = access_policy.normalize({
                     "schema": access_policy.SCHEMA, "mode": "readonly", "revision": 1,
@@ -966,12 +1439,16 @@ def _run_probe_once(jid: str, key: str, llm: dict, *, workspace=None,
                 args = _probe_args(key, start(sid, "plan", ws, cfg))
                 env = _env_for(prof, cfg, runtime_ref="probe-" + sid, runtime_root=runtime_root)
             else:
-                env = _env_for(prof, cfg)
+                if managed_provider(key):
+                    env = _env_for(prof, cfg, runtime_ref="probe-" + sid, runtime_root=runtime_root)
+                else:
+                    env = _env_for(prof, cfg)
                 args = _probe_args(key, start(sid, "work", ws, cfg))
     except Exception as e:  # noqa: BLE001
         from .codex_runtime_home import CodexLoginError
-        # Only this typed error guarantees that its public text omits secrets.
-        detail = (str(e) if isinstance(e, CodexLoginError) else
+        from .enterprise_acp import ModelRouteError
+        # These typed errors contain credential-free public diagnostics.
+        detail = (str(e) if isinstance(e, (CodexLoginError, ModelRouteError)) else
                   f"准备 CLI 运行环境失败（{type(e).__name__}），请检查依赖、配置与目录权限后重试")
         steps.append({"name": "能干活吗", "ok": False, "detail": detail})
         _fin(False, detail)
@@ -986,7 +1463,7 @@ def _run_probe_once(jid: str, key: str, llm: dict, *, workspace=None,
         bind_command_environment(env, argv)
         options = {"timeout": 180}
         code, out = _stream(jid, argv, cwd=ws, env=env, **options,
-                            quiet_re=r"^\s*\{", stdin_text=_PROMPT)
+                            quiet_re=r"." if managed_provider(key) else r"^\s*\{", stdin_text=_PROMPT)
     except Exception as e:  # noqa: BLE001 - keep persisted probe and job outcome consistent
         detail = f"CLI 测试进程未能正常运行（{type(e).__name__}），请检查依赖、可执行文件与目录权限后重试"
         steps.append({"name": "能干活吗", "ok": False, "detail": detail})
@@ -997,11 +1474,15 @@ def _run_probe_once(jid: str, key: str, llm: dict, *, workspace=None,
     # Require the joined marker in the response.
     # An echoed prompt cannot satisfy this check.
     hit = _probe_succeeded(out, code, _TOKEN)
-    why = "" if hit else _why_failed(out, code)
+    why = "" if hit else _why_failed(out, code, enterprise=bool(managed_provider(key)))
+    if not hit and key == "openclaw":
+        if any(error in out.lower() for error in ("econnrefused", "gateway closed", "gateway connect failed")):
+            why = "OpenClaw 未能连接 Gateway。请检查所选执行机上的 Gateway 地址、认证和运行状态，再重新测试。"
     steps.append({"name": "能干活吗", "ok": hit,
                   "detail": ("通过" if hit else why)})
     if hit:
-        _fin(True, f"通了 —— {prof.get('name')} {ver} 真跑了一轮，口令对上了。")
+        label = " ".join(filter(None, (prof.get("name"), ver)))
+        _fin(True, f"通了 —— {label} 真跑了一轮，口令对上了。")
     else:
         # Include recognized failure reasons in the log.
         # Otherwise filtering JSON could hide the actual failure.
@@ -1020,6 +1501,13 @@ def configure(key: str, llm: dict) -> dict:
             (llm.get("key") or llm.get("localOnly") is True)):
         return {"ok": False, "detail": "还没有能用的模型——先去「我的模型」配一把 key"}
     from .local_base import _env_for
+    if managed_provider(key):
+        from .enterprise_acp import ModelRouteError, validate_route
+        try:
+            validate_route(llm)
+        except ModelRouteError as exc:
+            return {"ok": False, "detail": str(exc)}
+        return {"ok": True, "detail": "模型配置已检查，执行时会使用所选服务和模型。"}
     _env_for(prof, {"llm": llm, "local_cli": key})
     return {"ok": True, "detail": (_SPECS.get(key) or {}).get("config_how", "配好了")}
 

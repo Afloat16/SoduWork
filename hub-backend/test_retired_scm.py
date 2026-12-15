@@ -85,6 +85,8 @@ class RetiredExecutionTests(unittest.IsolatedAsyncioTestCase):
                               lambda: catalog.sync_integration(session, "old"),
                               lambda: catalog.branches(session, NS(integration_id="old")),
                               lambda: catalog.create_mapping(session, NS(id="p"), NS(provider="gerrit"), {}),
+                              lambda: catalog.create_mapping(session, NS(id="p"), NS(provider="gitlab"),
+                                                             {"scm": "gerrit"}),
                               lambda: catalog.copy_mapping(session, NS(scm="gerrit"), NS(id="p"), {})):
                 with self.assertRaises(scm.RetiredScmError):
                     await operation()

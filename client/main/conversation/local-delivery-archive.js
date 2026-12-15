@@ -52,8 +52,9 @@ async function publishArchive({ anchor, folder, target, bytes, guard }) {
     await fs.rmdir(staging).catch(() => {});
   }
 }
-async function create({ app, owner, result, guard }) {
-  if (!result.manifest?.files?.length || result.contentType !== 'application/zip' || !/\.zip$/i.test(result.filename || '') ||
+async function create({ app, owner, result, guard, revealFile = false }) {
+  if (!result.manifest?.files?.length || !result.filename ||
+      (!revealFile && (result.contentType !== 'application/zip' || !/\.zip$/i.test(result.filename))) ||
       !/^[a-f0-9]{64}$/.test(result.manifest?.revision || '') || !result.bytes) throw Error('当前成果不是压缩包');
   const anchor = app.getPath('userData');
   const folder = path.join(anchor, 'delivery-archives', hash(owner), result.manifest.revision);
@@ -63,8 +64,8 @@ async function create({ app, owner, result, guard }) {
   target = await publishArchive({ anchor, folder, target, bytes: result.bytes, guard });
   assertNoLinks(anchor, target);
   const stat = await fs.stat(target);
-  const mismatch = () => Object.assign(Error('本地压缩包与交付版本不一致，请重新生成成果后再试'), {code:'DELIVERY_ARCHIVE_INVALID'});
-  if (!stat.isFile() || stat.size !== result.bytes.length) throw mismatch();
+  const mismatch = () => Object.assign(Error('本地文件与交付版本不一致，请重新查看成果'), {code:'DELIVERY_ARCHIVE_INVALID'});
+  if (!stat.isFile() || stat.nlink !== 1 || stat.size !== result.bytes.length) throw mismatch();
   let offset = 0;
   for await (const chunk of createReadStream(target)) {
     if (!chunk.equals(result.bytes.subarray(offset, offset + chunk.length))) throw mismatch();

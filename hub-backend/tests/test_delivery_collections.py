@@ -17,7 +17,7 @@ import zipfile
 os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///:memory:"
 
 import httpx
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -29,7 +29,7 @@ from app.db import Base, get_session
 from app.deps import current_client
 from app.library_models import LibraryFolder, LibraryItem
 from app.models import Attachment, Client, Task, TaskEvent
-from app.services import cloud_deliveries, delivery_collections as svc, delivery_manifest, library_storage, storage
+from app.services import cloud_deliveries, delivery_bundle, delivery_collections as svc, delivery_manifest, library_storage, storage
 from test_unified_requirements import _schema_template
 
 
@@ -47,6 +47,14 @@ def archive_bytes(files, *, compression=zipfile.ZIP_STORED):
 
 
 class DeliveryStructureTests(unittest.TestCase):
+    def test_svg_probe_tolerates_split_surrogate_but_rejects_corrupt_utf16(self):
+        text = '<svg>' + "x" * 4089 + "\U0001f600" + '</svg>'
+        data = codecs.BOM_UTF16_LE + text.encode("utf-16-le")
+        result = delivery_manifest.validate_bytes("vector.svg", data)
+        self.assertEqual(result["state"], "passed", result)
+        broken = codecs.BOM_UTF16_LE + "<svg>".encode("utf-16-le") + b"\x00"
+        self.assertEqual(delivery_manifest.validate_bytes("vector.svg", broken)["state"], "failed")
+
     def test_delivery_display_title_normalizes_controls_without_changing_manifest_data(self):
         self.assertEqual(svc.display_title("  周报\r\n\t\x00版本  "), "周报 版本")
         self.assertEqual(svc.display_title("\x1f\x7f"), "本轮成果")
@@ -71,6 +79,34 @@ class DeliveryStructureTests(unittest.TestCase):
                 result = delivery_manifest.validate_bytes("report.html", data)
                 self.assertEqual(result["state"], "failed", result)
                 self.assertTrue(result["reason"])
+
+
+class DeliveryBundleBudgetTests(unittest.IsolatedAsyncioTestCase):
+    async def test_merged_budget_counts_duplicate_contents_once(self):
+        contents = [("results/a.txt", b"a" * 4096), ("results/b.txt", b"b" * 4096)]
+        archive = archive_bytes(contents, compression=zipfile.ZIP_DEFLATED)
+        extra = ("results/c.txt", b"c" * 4096)
+        with tempfile.TemporaryDirectory(prefix="soduwork-bundle-budget-") as folder, \
+                patch.object(storage, "_LOCAL_DIR", folder), \
+                patch.object(storage, "backend_name", return_value="local"):
+            rows = []
+            for index, (name, data) in enumerate([("完整产出-results.zip", archive), contents[1], extra]):
+                key = f"bundle-budget-{index}"
+                backend = storage.put(key, data, "application/octet-stream")
+                rows.append(Attachment(id=str(index), filename=name, size=len(data),
+                    storage_key=key, backend=backend, content_type="application/octet-stream"))
+            limits = svc.ValidationLimits(max_bytes=16384, max_files=3, max_unpacked=12288)
+            result = await delivery_bundle.collect(rows, primary_ids=["1"], limits=limits)
+            with zipfile.ZipFile(io.BytesIO(result["bytes"])) as merged:
+                self.assertEqual(merged.namelist(), [name for name, _ in contents] + [extra[0]])
+                self.assertEqual({name: merged.read(name) for name in merged.namelist()}, dict(contents + [extra]))
+            self.assertEqual(sum(item["size"] for item in result["files"]), 12288)
+            self.assertEqual(result["files"][1]["role"], "primary")
+            for changes in ({"max_unpacked": 12287}, {"max_files": 2}):
+                with self.subTest(changes=changes), self.assertRaises(HTTPException) as caught:
+                    await delivery_bundle.collect(rows, limits=svc.ValidationLimits(
+                        **{**limits.__dict__, **changes}))
+                self.assertEqual(caught.exception.status_code, 413)
 
 
 class DeliveryCollectionsTestCase(unittest.IsolatedAsyncioTestCase):
@@ -166,6 +202,25 @@ class DeliveryCollectionsTests(DeliveryCollectionsTestCase):
                 delivery_id = made.json()["delivery"]["id"]
                 download = await self.http.get(f"/api/v1/deliveries/{delivery_id}/download")
                 self.assertEqual(download.content, data)
+
+    async def test_svg_delivery_preserves_bytes_and_never_opens_inline_with_raster_mime(self):
+        text = '<svg xmlns="http://www.w3.org/2000/svg"><text>图形</text></svg>'
+        for encoding, data, mime in (
+            ("utf-8", text.encode(), "image/png"),
+            ("utf-16-le", codecs.BOM_UTF16_LE + text.encode("utf-16-le"), "image/svg+xml"),
+            ("utf-16-be", codecs.BOM_UTF16_BE + text.encode("utf-16-be"), "image/svg+xml"),
+        ):
+            with self.subTest(encoding=encoding):
+                manifest = self.manifest(files=[entry("bird.SVG", data, mime=mime)],
+                                         entryPath="bird.SVG", revision=encoding)
+                made = await self.upload(manifest, data)
+                self.assertEqual(made.status_code, 200, made.text)
+                delivery_id = made.json()["delivery"]["id"]
+                response = await self.http.get(f"/api/v1/deliveries/{delivery_id}/files/bird.SVG?preview=true")
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.content, data)
+                self.assertTrue(response.headers["content-disposition"].startswith("attachment;"))
+                self.assertIn("sandbox", response.headers["content-security-policy"])
 
     async def test_invalid_html_keeps_structure_reason_and_does_not_save_a_delivery(self):
         data = b"private non-HTML content"

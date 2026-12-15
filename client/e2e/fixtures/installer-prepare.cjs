@@ -7,6 +7,10 @@ const zipBytes = Buffer.from('UEsDBBQAAAAAAEuJKl0Ck5lQPAAAADwAAAATAAAAcnVudGltZS
 async function fixturePrepare(context) {
   if (context.appOutDir) {
     const root = context.appOutDir;
+    // Put the test runner through the production inventory and frozen payload.
+    // The uninstaller must still work when the installed runtime is gone.
+    await fs.mkdir(path.join(root, 'resources/node'), { recursive: true });
+    await fs.copyFile(process.execPath, path.join(root, 'resources/node/node.exe'));
     await fs.mkdir(path.dirname(path.join(root, longResource)), { recursive: true });
     await fs.writeFile(path.join(root, longResource), 'deep native runtime resource');
     await fs.mkdir(path.join(root, 'resources/runner/_internal'), { recursive: true });

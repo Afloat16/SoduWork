@@ -29,6 +29,25 @@ test('bounded files and unwritable destinations never interrupt execution', t =>
   const blocked = path.join(dir, 'not-a-directory'); fs.writeFileSync(blocked, 'file');
   assert.doesNotThrow(() => diagnostics.create({directory:blocked,enabled:true}).record('native.send', {}));
 });
+test('history merges record completion order and aggregate row counts only when enabled', t => {
+  const directory=fixture(t);
+  const counts={source:'local',received:2,rowsBefore:4,rowsAfter:3};
+  const privateFields={conversationId:'private-chat',accountKey:'private-account',title:'private-title',
+    text:'private-body',headers:{Authorization:'private-token'}};
+  diagnostics.create({directory}).record('history.merge',counts);
+  assert.deepEqual(fs.readdirSync(directory),[]);
+
+  const log=diagnostics.create({directory,enabled:true});
+  log.record('history.merge',{...counts,...privateFields});
+  log.record('history.merge',{...counts,source:'account',received:0,rowsBefore:3});
+  log.record('history.merge',{...counts,source:'private-host'});
+  log.record('history.merge',{...counts,rowsBefore:'private-data'});
+  const rows=fs.readFileSync(log.file,'utf8').trim().split('\n').map(JSON.parse);
+  assert.deepEqual(rows.map(({at,pid,...data})=>data),[
+    {event:'history.merge',source:'local',received:2,rowsBefore:4,rowsAfter:3},
+    {event:'history.merge',source:'account',received:0,rowsBefore:3,rowsAfter:3},
+  ]);
+});
 test('capture diagnostics distinguish empty and summary output without changing delivery results', async t => {
   const rows=[]; t.mock.method(diagnostics,'record',(event,data)=>rows.push({event,...data}));
   const capture=require('../main/pi-session/task-delivery.cjs').capture;

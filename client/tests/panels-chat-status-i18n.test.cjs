@@ -10,7 +10,8 @@ const vm = require('node:vm');
 const CORE = path.join(__dirname, '../core/');
 const LOCALES = path.join(CORE, 'locales/');
 const LOCALE_FILES = ['en-US.js', 'en-US-workspace.js', 'en-US-chat.js', 'en-US-notification-pages.js',
-  'en-US-chat-pages.js', 'en-US-plugin-pages.js', 'ja-JP.js', 'ja-JP-gap-pages.js', 'ko-KR.js', 'ko-KR-gap-pages.js',
+  'en-US-chat-pages.js', 'en-US-plugin-pages.js', 'en-US-dynamic-trace.js',
+  'ja-JP.js', 'ja-JP-gap-pages.js', 'ko-KR.js', 'ko-KR-gap-pages.js',
   'en-US-runtime-surfaces.js', 'ja-JP-runtime-surfaces.js', 'ko-KR-runtime-surfaces.js'];
 
 // Node locale modules export values instead of populating browser globals.
@@ -45,6 +46,53 @@ function mergedCatalog(locale) {
     require(path.join(LOCALES, locale + '.js')),
     require(path.join(LOCALES, locale + '-gap-pages.js')));
 }
+
+test('verified background cleanup stops have a localized explanation without model settings advice', () => {
+  const reason = '后台工具收尾超过时限，本轮已停止；工具回执已保存，可以继续对话。';
+  for (const locale of ['en-US', 'ja-JP', 'ko-KR']) {
+    const text = loadI18n(locale).translateText(reason);
+    assert.notEqual(text, reason);
+    assert.doesNotMatch(text, /check.*model.*settings|Local model request failed/i);
+  }
+});
+
+test('historical conversations localize delivery status and continuation notices', () => {
+  const keys = ['发送未确认',
+    '已保留最后一条用户消息，暂时无法确认执行底座是否收到。为避免重复执行，当前只能查看。', '最后一条消息的发送状态已变化，请重新打开会话后确认。',
+    '请在打开这条历史的桌面普通会话中发送。', '正在核对上一条消息的发送状态，请稍后再试。',
+    '本机执行机暂忙，未能核验历史。请稍后重新打开会话'];
+  for (const locale of ['en-US', 'ja-JP', 'ko-KR']) {
+    const i18n = loadI18n(locale);
+    for (const key of keys) assert.notEqual(i18n.translateText(key), key, locale + ': ' + key);
+  }
+});
+
+test('history recovery notices use the complete reason even when a legacy error ends in 执行', () => {
+  const status = require('../components/panels/panels-chat-status');
+  const i18n = loadI18n('en-US');
+  const legacy = '起会话失败：本机历史不完整，不能恢复执行';
+  const reasons = [legacy, '本机历史不完整，不能恢复执行', '会话已变化，请重新打开',
+    '本机执行记录尚不完整。请稍后重新打开会话再试。',
+    '本机对话与执行记录不一致。请核对历史消息，或新建会话继续。',
+    '本机对话记录校验失败。请保留原会话，新建会话继续。',
+    '暂时无法确认最后一条消息是否已发送。请重新打开会话核对，避免重复发送。'];
+  // The broad trace template used to read the entire failure as an executor's name.
+  assert.equal(i18n.translateText('Runner执行'), 'Executed by Runner');
+  assert.equal(status.notice('开不了对话（' + legacy + '）'), 'Could not open chat (Local history is incomplete)');
+  for (const locale of ['en-US', 'ja-JP', 'ko-KR', 'zh-CN']) {
+    i18n.setLocale(locale, { persist: false, broadcast: false });
+    const catalog = require(path.join(LOCALES, locale + '-runtime-surfaces.js'));
+    for (const reason of reasons) {
+      const message = '开不了对话（' + reason + '）';
+      const localized = catalog[reason];
+      assert.ok(localized, locale + ': ' + reason);
+      if (locale !== 'zh-CN') assert.notEqual(localized, reason);
+      assert.equal(status.notice(reason), localized);
+      assert.equal(status.notice(message), locale === 'zh-CN' ? message :
+        catalog['开不了对话（{reason}）'].replace('{reason}', localized));
+    }
+  }
+});
 
 test('Runner admission positions and long startup diagnostics translate without model-work claims', () => {
   const status = require('../components/panels/panels-chat-status');
@@ -198,6 +246,45 @@ test('model interruption notices translate their system envelope and safe diagno
   loadI18n('zh-CN');
   assert.equal(status.notice(denied), denied);
   assert.equal(status.notice(transient), transient);
+});
+
+test('one interrupted model retry and its paused queue keep the original item title in every locale', () => {
+  const status = require('../components/panels/panels-chat-status');
+  const events = require('../main/pi-session/event-stream');
+  const message = events.statusText({ settled: true, lastStopReason: 'error',
+    lastAssistantError: 'upstream connection reset', modelRetry: { attempt: 1 } });
+  const title = 'Review $& and {item}?!';
+  for (const [locale, retry, detail] of [
+    ['en-US', 'Retried automatically once.', 'temporarily unavailable'],
+    ['ja-JP', '自動的に 1 回再試行しました。', '一時的に利用できません'],
+    ['ko-KR', '자동으로 1회 재시도했습니다.', '일시적으로 사용할 수 없습니다'],
+    ['zh-CN', '已自动重试 1 次。', '模型服务暂时不可用'],
+  ]) {
+    loadI18n(locale);
+    const text = status.notice(message);
+    assert.ok(text.includes(retry) && text.includes(detail), text);
+    assert.doesNotMatch(text, /1 times|\.\)\.|。）。/);
+    for (const label of [title, '附件 ' + title]) {
+      const paused = '上一项「' + label + '」尚未完成，请处理后继续队列';
+      const notice = status.notice(paused);
+      assert.ok(notice.includes(title), notice);
+      if (locale === 'zh-CN') assert.equal(notice, paused);
+      else assert.doesNotMatch(notice, /上一项|附件 |处理后继续队列/);
+    }
+  }
+});
+
+test('a Hub connection failure keeps the HTTP status and the translated action', () => {
+  const status = require('../components/panels/panels-chat-status');
+  const events = require('../main/pi-session/event-stream');
+  const message = events.statusText({ settled: true, lastStopReason: 'error',
+    lastAssistantError: '无法连接模型服务，请检查服务状态和地址（HTTP 502）' });
+  for (const [locale, expected] of [['en-US', 'service status'], ['ja-JP', 'サービスの状態'],
+    ['ko-KR', '서비스 상태'], ['zh-CN', '请检查服务状态和地址']]) {
+    loadI18n(locale);
+    const notice = status.notice(message);
+    assert.ok(notice.includes(expected) && notice.includes('HTTP 502'), notice);
+  }
 });
 
 test('model authentication notices translate the recovery action and retain the Hub trace', () => {
@@ -362,4 +449,26 @@ test('status catalogs still cover every static status phrase (ja/ko)', () => {
     const catalog = JSON.stringify(mergedCatalog(locale));
     for (const phrase of phrases) assert.ok(catalog.includes(phrase), locale + ' catalog missing: ' + phrase);
   }
+});
+
+
+test('incomplete archives and failed working copies show the applicable recovery in English', () => {
+  loadI18n('en-US');
+  const status = require('../components/panels/panels-chat-status.js');
+  const current = { ref: 'chat', snap: { status: 'idle', localReplica: true, execution: { canContinueOnDevice: false } } };
+  const view = status.createThinking(() => current);
+  const reasons = [
+    ['本轮成果未能完整核对，未自动归档。请在会话生成目录中查看原文件。', /verified/],
+    ['本轮有 2 个文件超过 32 MiB，未自动归档。请在会话生成目录中查看原文件。', /32 MiB.+2/],
+    ['本轮成果归档失败。请在会话生成目录中查看原文件。', /Archiving failed/],
+    ['部分会话成果未完成归档，请保留工作目录中的文件。', /Keep the files/],
+    ['已归档的原件可从历史成果卡另存。工作副本未能投递，请检查目录权限和可用空间。', /disk space/],
+    ['会话成果原件已保存。工作目录已有不同内容的同名副本，可从历史成果卡另存。', /different contents/],
+  ];
+  for (const [warning, expected] of reasons) {
+    current.snap.artifactCaptureWarning = warning;
+    assert.match(view.statusHtml(false), expected);
+    assert.doesNotMatch(view.statusHtml(false), /[\u4e00-\u9fff]/u);
+  }
+  view.stopThinkingClock();
 });

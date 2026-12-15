@@ -6,6 +6,7 @@ const catalog = require('../agent-runtime/runtime-catalog');
 function withTaskAccessDefault(options) {
   const opts = options || {};
   if (!opts.taskRef || !opts.taskSession || opts.chatId || opts.accessMode) return opts;
+  if (opts.mode === 'readonly') return { ...opts, accessMode: 'readonly' };
   const access = catalog.runtime(opts.adapterId || 'pi')?.accessControl;
   return access?.supported && access.modes.includes('standard')
     ? { ...opts, accessMode: 'standard' } : opts;

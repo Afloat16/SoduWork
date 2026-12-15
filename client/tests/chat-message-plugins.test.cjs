@@ -101,3 +101,11 @@ test('应用右侧按宿主 ID 隐藏自身卡片，其他应用和主窗口历�
   assert.match(f.view.cards(apps), /data-chat-app="market:b"/, 'main window shows the same transcript card');
   assert.match(f.view.cards(apps), /data-chat-app="local:a"/);
 });
+
+test('recorded artwork survives catalog changes after reopening a conversation', async () => {
+  const icon = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jxqkAAAAASUVORK5CYII=';
+  const f = fixture(async () => ({ items: [{ ...badge, kind: 'skill' }] }));
+  const recorded = { ...badge, icon };
+  f.view.html([recorded]); await tick();
+  assert.ok(f.view.html([recorded]).includes(icons.image(icon)));
+});

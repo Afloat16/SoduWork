@@ -5,17 +5,20 @@
   const state = { ...R.defaults, limits: {}, drag: '', movingId: '', pending: false, busy: false, signature: '', year: null, month: null, onlyOverdue: false };
   let identity = '', epoch = 0, projects = new Map(), projectRequest = 0, menuAnchor = null;
   let createMenuDismiss = null;
+  let viewBeforeReview = null;
   const panel = () => document.getElementById('historyBoard');
   const rows = () => typeof tasks === 'undefined' ? [] : tasks.filter(R.isRequirement);
   const notify = text => global.petSay?.(text);
   const storageKey = () => global.SoduWorkAPI?.taskStorageKey?.('tasks');
   function syncIdentity() {
     const key = storageKey() || ''; if (identity === key) return;
-    identity = key; epoch++; projectRequest++; projects = new Map();
+    identity = key; epoch++; projectRequest++; projects = new Map(); viewBeforeReview = null;
     let saved = null;
     try {
       if (key && !key.endsWith('@unbound')) {
         saved = JSON.parse(localStorage.getItem(key + ':requirement-view') || 'null');
+        // Older clients also saved the acceptance shortcut as a normal phase filter.
+        if (saved?.phase === 'reviewing') saved.phase = '';
         /*
          * Migrate unchanged legacy defaults to actionable tasks and recent updates. Preserve
          * explicit alternative choices; versioned preferences use the user's selections directly.
@@ -31,7 +34,7 @@
     const filters = panel()?.querySelector('#rqFilters'); if (filters) filters.innerHTML = '';
   }
   function persist() {
-    if (!identity || identity.endsWith('@unbound') || identity !== storageKey()) return;
+    if (viewBeforeReview || !identity || identity.endsWith('@unbound') || identity !== storageKey()) return;
     try { localStorage.setItem(identity + ':requirement-view', JSON.stringify({ ...R.viewSettings(state), v: 2 })); } catch (_) {}
   }
   function context() {
@@ -197,9 +200,15 @@
     const gantt = body.querySelector('.gv-body'); if (gantt) { gantt.scrollLeft = ganttPosition.left; gantt.scrollTop = ganttPosition.top; }
     scrolls.forEach(([id,position]) => { const lane = document.getElementById(id); if (lane) lane.scrollTop = position; });
     if (focusAttribute) [...body.querySelectorAll('[' + focusAttribute + ']')].find(node => node.getAttribute(focusAttribute) === focusId)?.focus({preventScroll:true});
+    global.RequirementBotPanel?.sync();
   }
   async function refresh() {
     await Promise.allSettled([typeof Store !== 'undefined' ? Store.refreshTasks?.({ reconnect: true }) : null, global.TaskApprovalInbox?.refresh(), loadProjects()]); render();
+  }
+  async function refreshOnFocus() {
+    if (!panel()?.classList.contains('show') || document.visibilityState === 'hidden' || typeof Store === 'undefined') return;
+    // Reconcile missed task events when the user returns from another window.
+    try { await Store.refreshTasks?.(); render(); } catch (_) { /* Keep the last verified snapshot. */ }
   }
   /* Stage changes that cross execution boundaries must go through Hub facts.
      The preparation helper only handles intake/clarifying/ready; reviewing is
@@ -256,7 +265,7 @@
       if (decision.action === 'assign') { await global.RequirementAssignment?.open(id); return; }
       if (decision.action === 'review' && latest?.canViewExecution === false) {
         // Review-only assignees decide through their approval, which exposes its fixed evidence.
-        await global.RequirementsDetail.open(id); return;
+        await global.RequirementsDetail.open(id, '', task.requirementVersion, current); return;
       }
       if (decision.action === 'triage') await global.SoduWorkAPI.patchTask(id, decision.patch);
       else if (decision.action === 'review') await global.SoduWorkAPI.reviewTask(id);
@@ -298,7 +307,9 @@
   function mount() {
     const root = document.createElement('section'); root.id = 'historyBoard'; root.className = 'history-board requirements-board';
     root.innerHTML = '<header class="hb-head ws-page-head"><div class="hb-title"><span id="hbTitleText">需求池</span><span class="hb-count" id="hbCount"></span></div>' +
-      '<div class="hb-head-actions"><button type="button" id="rqArchiveEntry" data-rq-archive="archived" aria-label="查看归档需求">归档</button><button type="button" id="hbApprovalInbox" title="查看当前需要我确认的需求、交付验收、合并、环境验收或发布事项。" aria-label="待我确认" aria-expanded="false" aria-controls="taskApprovalInbox">待我确认<em data-task-approval-count></em></button>' +
+      '<div class="hb-head-actions">' + (global.RequirementBotPanel?.button('execute') || '') +
+      (global.RequirementBotPanel?.button('review') || '') +
+      '<button type="button" id="rqArchiveEntry" data-rq-archive="archived" aria-label="查看归档需求">归档</button><button type="button" id="hbApprovalInbox" title="查看当前需要我确认的需求、交付验收、合并、环境验收或发布事项。" aria-label="待我确认" aria-expanded="false" aria-controls="taskApprovalInbox">待我确认<em data-task-approval-count></em></button>' +
       '<div class="rq-create-group"><button type="button" id="hbAdd" class="rq-primary" data-rq-create>＋ 新建需求</button>' +
       '<button type="button" id="hbAddMenuToggle" class="rq-create-toggle" aria-haspopup="menu" aria-expanded="false" aria-controls="rqCreateMenu" aria-label="选择需求创建方式" title="选择需求创建方式"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg></button>' +
       '<div id="rqCreateMenu" class="rq-create-menu" role="menu" aria-label="需求创建方式" hidden>' +
@@ -433,6 +444,7 @@
   }
   function onClick(event) {
     const button = event.target.closest('button,[data-rq-open]'); if (!button) return;
+    if (button.dataset.rqBot) { global.RequirementBotPanel?.open(button); return; }
     if (button.id === 'hbAddMenuToggle') {
       const expanded = button.getAttribute('aria-expanded') === 'true';
       if (expanded) closeCreateMenu(true); else openCreateMenu(0);
@@ -465,13 +477,17 @@
     if (options?.phase === 'reviewing') {
       // A direct review entry must not inherit a previous archive/search/filter
       // that would hide the work the shortcut promised to show.
+      viewBeforeReview ??= { ...R.viewSettings(state), q: state.q, onlyOverdue: state.onlyOverdue,
+        year: state.year, month: state.month };
       Object.keys(V.labels).forEach(key => { state[key] = ''; });
       Object.assign(state, { phase: 'reviewing', scope: 'all', archive: 'active', q: '',
         view: 'kanban', group: 'stage', limits: {}, onlyOverdue: false, year: null, month: null });
-      persist();
-    } else if (!showing) {
-      // Every navigation back to the pool starts with current work needing me.
-      // In-place refresh/repeated open and explicit review entry retain their view.
+    } else if (!showing || viewBeforeReview || state.phase === 'reviewing') {
+      if (viewBeforeReview) {
+        Object.assign(state, viewBeforeReview);
+        viewBeforeReview = null;
+      }
+      if (state.phase === 'reviewing') state.phase = '';
       Object.assign(state, { scope: 'actionable', archive: 'active', limits: {} });
       persist();
     }
@@ -484,6 +500,7 @@
     }
   }
   function close() {
+    global.RequirementBotPanel?.close();
     const root = panel(); if (!root) return; hideMenu(); closeCreateMenu(false);
     root.querySelectorAll('[popover]').forEach(menu => { if (menu.matches(':popover-open')) menu.hidePopover(); });
     const finish = () => {
@@ -500,6 +517,7 @@
   }
   global.addEventListener('soduwork-approvals-changed',() => render());
   global.addEventListener('soduwork-task-source',() => render());
+  global.addEventListener('focus', () => { void refreshOnFocus(); });
   global.addEventListener('soduwork-data-scope-changed',() => { identity = null; syncIdentity(); render(true); if (panel()?.classList.contains('show')) void loadProjects(); });
   global.RequirementsBoard = {open,close,refresh,render,move,maintain,context};
   global.openHistoryBoard = open; global.openTaskCenter = open; global.closeHistoryBoard = close; global._renderHistoryBoard = render;

@@ -10,11 +10,12 @@ if (typeof electron === 'string') {
   const { app, BrowserWindow } = electron;
   const fs = require('node:fs'), path = require('node:path'), os = require('node:os'), assert = require('node:assert/strict');
   const { pathToFileURL } = require('node:url');
-  const client = path.resolve(__dirname, '..'), output = path.resolve(client, '../outputs/chat-completed-summary');
+  const client = path.resolve(__dirname, '..');
+  const output = path.resolve(process.env.SODUWORK_CHAT_COMPLETED_SUMMARY_OUTPUT || path.join(client, '../outputs/chat-completed-summary'));
   app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-completed-summary-'))); app.disableHardwareAcceleration();
   fs.mkdirSync(output, { recursive: true });
   const report = { ok: false, scope: 'Production renderer, completion helper, status metrics, crew, Markdown, delivery decorators, CSS and input bindings',
-    limits: ['Deterministic snapshots; no model/network calls.', 'Work/workflow controls are fixture buttons in production slots; no Hub actions.',
+    limits: ['Deterministic snapshots; no model/network calls.', 'Work and composer workflow controls are fixture buttons; no Hub actions.',
       'Clipboard writes captured at browser API boundary; system clipboard unchanged.', 'Real delivery decorators use fixture file metadata; no file open/download.'], results: [], layouts: [] };
   const scripts = ['vendor/markdown/marked.umd.js', 'vendor/markdown/purify.min.js',
     ...['agent-brand', 'chat-crew', 'chat-thinking-collapse', 'chat-dom-patch', 'chat-decorate-carry',
@@ -28,6 +29,7 @@ if (typeof electron === 'string') {
     ${styles.map(file => '<link rel="stylesheet" href="' + file + '">').join('\n')}
     <style>body{margin:0;color:var(--ink);background:var(--bg-0);font:14px var(--font-ui)}#cpChat{height:100vh}</style>
     <div id="cpChat" class="nchat"><div class="nchat-main"><div id="nchatScroll" class="nchat-scroll"><div id="nchatList" class="nchat-inner"></div></div>
+      <div class="nchat-entry-dock"><div data-chat-workflow-actions></div></div>
       <div hidden><textarea id="nchatInput"></textarea><button id="nchatSend"></button><div id="nchatQueue"></div><div id="nchatTaskSuggest"></div><button id="nchatWd"></button></div></div></div>
     <script>window.errors=[];addEventListener('error',e=>errors.push(e.message));addEventListener('unhandledrejection',e=>errors.push(String(e.reason)));</script>
     ${scripts.map(file => '<script src="' + file + '"></script>').join('\n')}
@@ -223,6 +225,10 @@ if (typeof electron === 'string') {
       await js('window.screenshotEntry=document.querySelector("[data-output-image=shot]")');
       await click('[data-turn-toggle]'); await click('[data-turn-toggle]'); await publish(website);
       assert.equal(await js('visible(window.screenshotEntry)&&document.querySelector("[data-output-image=shot]")===window.screenshotEntry'), true);
+      // The completed turn's archived screenshot carries its original user boundary.
+      // A mutable workspace file alone cannot authorize an older reply to display it.
+      await js(`ctx._outs=ctx._outs.map(file=>file.artifactId==='shot'
+        ? {...file,versionId:'shot-version',originalArtifactId:'shot-workspace',turnId:'turn:website',userMessageIndex:0} : file)`);
       website.messages.push(user('下一轮只回复文字', at + 60000), answer([text('下一轮已完成。')]));
       await publish(website);
       assert.equal(await js('document.querySelectorAll("[data-output-image=shot]").length'), 1);
@@ -321,38 +327,39 @@ if (typeof electron === 'string') {
       await viewport(width); await publish(stoppedWorkflow, true);
       await closed([pausedText]);
       const bounds = await pausedGap(); report.layouts.push({ width, pausedWorkflow: bounds });
-      assert.ok(bounds.gap <= 24, 'Collapsed empty workflow slots must not accumulate blank spacing: ' + JSON.stringify(bounds));
-      assert.equal(bounds.emptyProcessRows, 0, 'Empty workflow slots retain their DOM without layout boxes');
+      assert.ok(bounds.gap <= 24, 'Collapsed workflow steps keep the final reply close: ' + JSON.stringify(bounds));
+      assert.equal(bounds.emptyProcessRows, 0, 'Collapsed workflow process stays out of layout');
+      assert.equal(await js('document.querySelectorAll("#nchatList .nworkflow-message-slot,#nchatList .nworkflow-history-slot").length'), 0);
       await screenshot('paused-workflow-' + width);
     }
     await viewport(1100);
-    await js(`window.workflowSlot=document.querySelector('[data-workflow-message-key="workflow:step:5"]');
+    await js(`window.workflowActions=document.querySelector('.nchat-entry-dock [data-chat-workflow-actions]');
       window.pausedAction=document.createElement('button');pausedAction.textContent='Resume workflow';
-      pausedAction.onclick=()=>window.pausedActionClicks=(window.pausedActionClicks||0)+1;workflowSlot.append(pausedAction);`);
-    assert.ok(await js('visible(pausedAction)'), 'Late workflow actions must appear even inside a folded process row');
-    await click('[data-workflow-message-key="workflow:step:5"] button');
+      pausedAction.onclick=()=>window.pausedActionClicks=(window.pausedActionClicks||0)+1;workflowActions.append(pausedAction);`);
+    assert.ok(await js('visible(pausedAction)&&!document.querySelector("#nchatList").contains(pausedAction)'));
+    await click('[data-chat-workflow-actions] button');
     assert.equal(await js('pausedActionClicks'), 1);
     await publish(stoppedWorkflow);
-    assert.ok(await js('workflowSlot.firstChild===pausedAction&&visible(pausedAction)'), 'Rerender retains actionable workflow controls');
+    assert.ok(await js('workflowActions.firstChild===pausedAction&&visible(pausedAction)'), 'Rerender retains actionable workflow controls');
+    assert.ok((await pausedGap()).gap <= 24, 'A visible action in the composer does not reopen the collapsed process');
     await js('pausedAction.hidden=true');
-    assert.ok((await pausedGap()).gap <= 24, 'Hidden workflow controls must not keep an empty process row visible');
     await click('[data-turn-toggle]');
     assert.equal((await visibleTexts()).length, 21, 'Expanding still shows every workflow step');
     await click('[data-turn-toggle]'); await closed([pausedText]);
     assert.ok((await pausedGap()).gap <= 24, 'Collapsing again removes every empty process row');
     await publish(stoppedWorkflow, true);
     assert.ok((await pausedGap()).gap <= 24, 'Reopening a paused workflow keeps compact spacing');
-    report.results.push('Stopped workflow with 20 empty process slots stays compact at 1100/360px; late actions remain clickable and retain DOM; hidden actions, recollapse and reopen remove empty spacing');
+    report.results.push('Stopped workflow with 20 steps stays compact at 1100/360px and can expand all records; composer actions stay clickable across transcript renders');
     const controls = doneState(); controls.messages[1].taskOutputKey = 'workflow:waiting'; await publish(controls, true);
     await js(`ctx._workCards={timeline:()=>[{id:'retained-work',index:2}],paint(){const slot=document.querySelector('[data-work-card-slot="retained-work"]');
       if(slot&&!slot.firstChild){const button=document.createElement('button');button.textContent='需求回执';button.dataset.fixtureWork='';slot.append(button)}}};renderer._render();
-      const action=document.createElement('button');action.textContent='确认继续';action.dataset.fixtureWorkflow='';document.querySelector('.nworkflow-message-slot').append(action);
+      const action=document.createElement('button');action.textContent='确认继续';action.dataset.fixtureWorkflow='';workflowActions.replaceChildren(action);
       window.savedWorkflow=action;window.savedWork=document.querySelector('[data-fixture-work]');`);
     assert.equal(await js('visible(window.savedWorkflow)&&visible(window.savedWork)'), true); await publish(controls);
     assert.equal(await js('document.querySelector("[data-fixture-work]")===window.savedWork&&visible(window.savedWork)'), true);
     assert.equal(await js('document.querySelector("[data-fixture-workflow]")===window.savedWorkflow&&visible(window.savedWorkflow)'), true);
     await click('[data-turn-toggle]'); await click('[data-turn-toggle]'); assert.equal(await js('visible(window.savedWorkflow)&&visible(window.savedWork)'), true);
-    report.results.push('Production work/workflow slots retain visible fixture controls and DOM identity through rerender, expand and collapse');
+    report.results.push('Requirement receipts and composer workflow actions retain visible fixture controls and DOM identity through rerender, expand and collapse');
     assert.deepEqual(await js('window.errors'), []); report.ok = true;
   }).catch(async error => {
     report.error = error.stack || String(error);

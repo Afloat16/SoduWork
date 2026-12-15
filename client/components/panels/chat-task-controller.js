@@ -137,9 +137,10 @@
   function _viewGuard(allowOpening = false) {
     const epoch = ctx._viewEpoch, ref = ctx._ref, sessionId = ctx._sessionId;
     const owner = () => String(global.SoduWorkAPI?.taskStorageKey?.('ops') || '');
-    const scope = owner();
+    const scope = owner(), preview = ctx._snap?.execution?.canContinueOnDevice === true;
     return () => epoch === ctx._viewEpoch && scope === owner() &&
-      (allowOpening && !ref || ref === ctx._ref && sessionId === ctx._sessionId);
+      (allowOpening && !ref || sessionId === ctx._sessionId && (ref === ctx._ref ||
+        allowOpening && preview && ctx._ref && !ctx._snap?.localReplica));
   }
   function _sessionContext() {
     return { ...ctx._sessionOptions, ...ctx.sessionInfo?.(), sessionId: ctx._sessionId,
@@ -331,11 +332,17 @@
     const key = String(id || '').trim();
     const x = ctx._collabTasks.get(key);
     if (!x) return;
+    const intent = ctx._composerRework?.();
+    if (intent && intent.taskId !== key && !options?.preview && !options?.keepPicker) ctx._discardComposerRework();
     ctx._activeCollabTaskId = key;
     ctx._collaborationTask = x.task || ctx._collaborationTask;
     ctx._collaborationTaskId = key;
     ctx._taskSession = x.controller || ctx._taskSession;
     ctx._collaborationTrace = x.trace || null;
+    if (options?.preview) {
+      ctx._sessionOptions.taskRef = key; ctx._sessionOptions.taskTitle = x.task?.title || '';
+      return;
+    }
     if (global.ChatCollaborationStore && ctx._sessionId) ChatCollaborationStore.setActive(ctx._sessionId, key);
     // Automatic selection during restore must not close a requirement picker the user just opened.
     if (!(options && options.keepPicker)) ctx._collabPicker = { open: false, loading: false, tasks: [] };
@@ -355,7 +362,8 @@
       global.petSay?.('输入框已有草稿，请先发送或清空，再继续修正。');
       return;
     }
-    ctx._sessionOptions = { ...ctx._sessionOptions, reworkSession: true,
+    ctx._sessionOptions = { ...ctx._sessionOptions, reworkSession: true, reworkTaskId: task.id,
+      reworkRequestId: requestId, reworkOwner: ctx._draftOwnerScope?.() || '',
       acceptanceSession: false, acceptanceExecutionSession: false, approvalId: '', acceptanceAttachmentIds: [] };
     ctx._setComposerRework?.(task, requestId);
     input.value = reworkDraft(task, pending?.feedback);
@@ -375,6 +383,7 @@
 
   function _activateAcceptanceContext(opts, taskSnapshot, label) {
     if (!opts?.acceptanceSession && !opts?.acceptanceExecutionSession) return;
+    ctx._discardComposerRework?.();
     const taskId = String(opts.taskId || taskSnapshot?.id || ctx._sessionOptions.taskRef || '').trim();
     const approvalId = String(opts.approvalId || ''), mode = opts.acceptanceMode === 'auto' ? 'auto' : 'manual';
     const scope = JSON.stringify([taskId,approvalId,mode]);
@@ -454,9 +463,10 @@
         if (_collabTerminal.has(remoteStatus) || _collabRunning.has(remoteStatus)) {
           entry.queueState = remoteStatus;
         }
+        if (entry.nativeTurn || !isPickableTask(task)) entry.pendingSend = false;
         if (entry.controller) entry.controller.attach(task, { conversationId: ctx._sessionId });
         if (global.ChatCollaborationStore) ChatCollaborationStore.upsertTask(ctx._sessionId || ctx._ref, {
-          taskId: task.id, title: task.title, status: entry.nativeTurn ? entry.queueState : task.status,
+          taskId: task.id, title: task.title, status: entry.nativeTurn ? entry.queueState : task.status, pendingSend: entry.pendingSend,
           adapterId: entry.adapterId || ctx._sessionOptions.adapterId,
           projectId: entry.projectId || '',
           repoId: entry.repoId || '',
@@ -608,13 +618,13 @@
   }
 
   function _scheduleCollabPoll() {
-    if (ctx._collabPollTimer || !_collabEntries().some(entry => !entry.unavailable &&
-        (entry.transcriptPending || !_collabTerminal.has(_collabEntryStatus(entry))))) return;
+    const needsUpdate = entry => !entry.passive && !entry.unavailable &&
+      (entry.transcriptPending || _collabRunning.has(_collabEntryStatus(entry)));
+    if (ctx._collabPollTimer || !_collabEntries().some(needsUpdate)) return;
     const epoch = ctx._viewEpoch;
     ctx._collabPollTimer = setTimeout(async () => {
       try {
-        const entries = _collabEntries().filter(entry => !entry.unavailable &&
-          (entry.transcriptPending || !_collabTerminal.has(_collabEntryStatus(entry))));
+        const entries = _collabEntries().filter(needsUpdate);
         await Promise.all(entries.map(entry => entry.nativeTurn || entry.executionElsewhere ? _loadCollabTask(entry.taskId) : _loadCollabRun(entry.taskId)));
       } finally {
         if (epoch === ctx._viewEpoch) { ctx._collabPollTimer = null; _scheduleCollabPoll(); }
@@ -666,10 +676,11 @@
   }
 
   function _collabEntryStatus(entry) {
+    if (entry?.queueState) return _collabStatus(entry.queueState);
     const live = entry && entry.controller && typeof entry.controller.snapshot === 'function'
       ? entry.controller.snapshot() : {};
     const execution = live.execution || {};
-    return _collabStatus(entry && entry.queueState || live.status || execution.status ||
+    return _collabStatus(live.status || execution.status ||
       entry && entry.task && entry.task.status || 'todo');
   }
 
@@ -690,13 +701,14 @@
     if (!entry) return;
     const next = _collabStatus(status);
     entry.queueState = next;
+    if (!/^(idle|todo|draft|pending)$/.test(next)) entry.pendingSend = false;
     // Queue/run state is not the authoritative business task status.
     if (entry.controller && typeof entry.controller.update === 'function') {
       entry.controller.update(Object.assign({ status: next }, phase ? { phase } : {}));
     }
     if (global.ChatCollaborationStore && ctx._sessionId) {
       ChatCollaborationStore.upsertTask(ctx._sessionId, {
-        taskId: entry.taskId, title: entry.task && entry.task.title || '', status: next,
+        taskId: entry.taskId, title: entry.task && entry.task.title || '', status: next, pendingSend: entry.pendingSend,
         adapterId: entry.adapterId || ctx._sessionOptions.adapterId,
         projectId: entry.projectId || '',
         repoId: entry.repoId || '',
@@ -723,6 +735,12 @@
     const ref = ctx._ref;
     const current = _viewGuard();
     if (!ref) return false;
+    if (ctx._snap?.localReplica) {
+      ctx._taskOpenError = ctx._snap.historyRecovery?.reason || '本地历史为只读，请使用当前账号新建会话继续';
+      ctx._taskOpenPending = false;
+      ctx._render();
+      return false;
+    }
     if (!api || typeof api.bindTask !== 'function') {
       if (ref === ctx._ref) {
         ctx._taskOpenError = '\u5f53\u524d\u5ba2\u6237\u7aef\u4e0d\u652f\u6301\u9700\u6c42\u4f1a\u8bdd\u7ed1\u5b9a\uff0c\u8bf7\u91cd\u542f\u5ba2\u6237\u7aef\u540e\u91cd\u8bd5';
@@ -760,7 +778,7 @@
     const meta = opts.taskMeta && typeof opts.taskMeta === 'object' ? opts.taskMeta : {};
     const activate = opts.activate === true || ! ctx._collabTasks.size || ctx._activeCollabTaskId === id;
     const previous=ctx._collabTasks.get(id)||{};
-    const queueRemoved = global.ChatCollaborationStore && typeof ChatCollaborationStore.isQueueRemoved === 'function'
+    const queueRemoved = opts.preview ? opts.queueRemoved : global.ChatCollaborationStore && typeof ChatCollaborationStore.isQueueRemoved === 'function'
       ? ChatCollaborationStore.isQueueRemoved(ctx._sessionId || ctx._ref, id) : Boolean(previous.queueRemoved);
     const seed=String(ctx._collaborationTaskId||"")===id?(ctx._collaborationTask||{}):{}; const task=Object.assign({},previous.task||{},seed,meta,{id,title:label});
     let controller=previous.controller;
@@ -768,10 +786,16 @@
     const projectId = String(opts.projectId || task.projectId || (task.project && task.project.id) || '').trim();
     const repoId = String(opts.repoId || task.repoId || (task.repo && task.repo.id) || '').trim();
     const queueMode = _collabQueueMode({ queueMode: opts.queueMode }, task);
-    const initialStatus = _collabStatus(task.status) || (isNew ? 'todo' : 'starting');
-    const hasRunning = _collabEntries().some((entry) => _collabRunning.has(_collabEntryStatus(entry)));
-    const queueState = previous.queueState || (isNew && queueMode === 'serial' && hasRunning ? 'queued' : initialStatus);
-    ctx._collabTasks.set(id,{...previous,taskId:id,task,controller,trace:previous.trace||null,queueState,projectId,repoId,queueMode,queueRemoved});
+    // A restored id and title establish history membership only. Older indexes may
+    // even contain a synthesized todo, so persist explicit send intent separately.
+    const pendingSend = opts.passive ? meta.pendingSend ?? previous.pendingSend :
+      opts.pendingSend !== false && (!task.status || isPickableTask(task));
+    const initialStatus = task.status ? _collabStatus(task.status) : pendingSend ? 'todo' : 'idle';
+    const hasRunning = isNew && queueMode === 'serial' && _collabEntries().some((entry) => _collabRunning.has(_collabEntryStatus(entry)));
+    const queueState = previous.queueState && previous.queueState !== 'idle' ? previous.queueState :
+      hasRunning && pendingSend ? 'queued' : initialStatus;
+    const passive = opts.passive === true && (isNew || previous.passive === true);
+    ctx._collabTasks.set(id,{...previous,taskId:id,task,controller,trace:previous.trace||null,queueState,projectId,repoId,queueMode,queueRemoved,passive,pendingSend});
     if (activate) {
       ctx._activeCollabTaskId=id; ctx._collaborationTaskId=id; ctx._collaborationTask=task; ctx._taskSession=controller; ctx._collaborationTrace=previous.trace||null;
       ctx._sessionOptions={...ctx._sessionOptions,taskRef:id,taskTitle:label,
@@ -781,7 +805,16 @@
       ctx._sessionOptions={...ctx._sessionOptions,taskRef:ctx._activeCollabTaskId,
         taskTitle:activeEntry&&activeEntry.task&&activeEntry.task.title||ctx._sessionOptions.taskTitle};
     }
-    if(global.ChatCollaborationStore)ChatCollaborationStore.upsertTask(ctx._sessionId||ctx._ref,{taskId:id,title:label,status:queueState,adapterId:ctx._sessionOptions.adapterId||"pi",projectId,repoId,strategy:task.strategy||"",workflowBindingId:task.workflowBindingId||"",agentKind:task.agentKind||"",queueMode},{active:activate});
+    // The preview restores verified bindings as one render. Reading a chat
+    // must not rewrite the collaboration index or sidebar for each saved task.
+    if (opts.preview) return true;
+    if (global.ChatCollaborationStore && (!opts.passive || meta.status)) {
+      ChatCollaborationStore.upsertTask(ctx._sessionId || ctx._ref, {
+        taskId: id, title: label, status: queueState, pendingSend, projectId, repoId, queueMode,
+        adapterId: ctx._sessionOptions.adapterId || 'pi', strategy: task.strategy || '',
+        workflowBindingId: task.workflowBindingId || '', agentKind: task.agentKind || '',
+      }, { active: activate });
+    }
     const conversationTitle = global.ChatChrome?.sessionTitle || label;
     if(activate&&global.ChatChrome&&typeof ChatChrome.resume==="function")ChatChrome.resume(conversationTitle);
     if (ctx._sessionId && typeof global.WorkspaceShell?.upsertChat === 'function') {
@@ -793,7 +826,10 @@
         taskIds: Array.from(ctx._collabTasks.keys()), collaboration: true,
         state: ctx._pending ? 'starting' : status, status, live: Boolean(ctx._ref) });
     }
-    ctx._render(); _loadCollabTask(id); _scheduleCollabPoll(); if(opts.persist!==false&&ctx._ref)void _persistTaskBinding(id,label); return true;
+    ctx._render();
+    if (!opts.passive) { _loadCollabTask(id); _scheduleCollabPoll(); }
+    if (opts.persist !== false && ctx._ref) void _persistTaskBinding(id, label);
+    return true;
   }
 
   function _restoreCollaboration(sessionId, expectedTaskId) {
@@ -805,7 +841,7 @@
       const id = String(row.taskId || row.id || '').trim();
       if (!id || (expectedTaskId && !rows.some((item) => String(item.taskId || item.id) === String(expectedTaskId)))) return;
       _bindCollaborationTask(id, row.title || row.taskTitle || '当前协作需求', {
-        persist: false, taskMeta: row, projectId: row.projectId || '',
+        persist: false, passive: true, taskMeta: row, projectId: row.projectId || '',
         repoId: row.repoId || '', queueMode: row.queueMode || '',
       });
     });
@@ -849,7 +885,7 @@
     const label = String(title || (taskSnapshot && taskSnapshot.title) ||
       (mapped && mapped.title) || '\u5f53\u524d\u534f\u4f5c\u9700\u6c42').trim();
     const selection = { adapterId: ctx._sessionOptions.adapterId,
-      modelName: ctx._sessionOptions.modelName, reasoningEffort: ctx._sessionOptions.reasoningEffort,
+      modelName: ctx._sessionOptions.modelName, modelProviderId: ctx._sessionOptions.modelProviderId || '', reasoningEffort: ctx._sessionOptions.reasoningEffort,
       ...(opts.sessionOptions || {}) };
     const recoveryScope = taskRecoveryScope(taskSnapshot);
     ctx._taskOpenPending = true;
@@ -857,6 +893,26 @@
     ctx._render();
     const exactChatId = opts.forceNew ? '' : String(opts.chatId || taskSnapshot?.workRouting?.conversationTurn?.conversationId ||
       (mapped && mapped.conversationId) || '');
+    const reuseCurrent = Boolean(opts.reuseCurrent || opts.source === 'task-add');
+    const sameProject = Boolean(!opts.navigation && !exactChatId && ctx._ref && ctx._snap && !_taskSnapshotIsStale() && taskProjectId &&
+      currentProjectId && taskProjectId === currentProjectId && (ctx._collabTasks.size || reuseCurrent));
+    const usesCurrent = !opts.forceNew && (!exactChatId || exactChatId === ctx._sessionId) &&
+      (reuseCurrent || sameProject || exactChatId === ctx._sessionId || ctx._collaborationTaskId === id);
+    async function activatePreview() {
+      const ref = ctx._ref;
+      current = _viewGuard(true);
+      const ready = await ctx._ensure(ctx._sessionId, ref);
+      if (seq !== ctx._taskOpenSeq || !current()) return false;
+      if (!ready || ctx._ref === ref || ctx._snap?.localReplica) {
+        ctx._taskOpenError = ctx._snap?.historyRecovery?.reason || ctx._snap?.statusText || '当前会话还没有准备好';
+        ctx._taskOpenPending = false;
+        ctx._render();
+        return false;
+      }
+      current = _viewGuard();
+      return true;
+    }
+    if (usesCurrent && ctx._snap?.execution?.canContinueOnDevice && !await activatePreview()) return false;
     if (!opts.forceNew && ctx._ref && ctx._collaborationTaskId === id && ctx._snap && !_taskSnapshotIsStale() &&
         (!exactChatId || exactChatId === ctx._sessionId)) {
       // Restored collaboration cards are UI metadata. Confirm the native binding
@@ -866,7 +922,7 @@
         if (seq !== ctx._taskOpenSeq || !current()) return false;
         if (!bound) { ctx._taskOpenPending = false; ctx._render(); return false; }
       }
-      _bindCollaborationTask(id, label, { persist: false, taskMeta: taskSnapshot || {},
+      _bindCollaborationTask(id, label, { persist: false, activate: opts.reworkSession, taskMeta: taskSnapshot || {},
         projectId: taskProjectId, repoId: taskRepoId, queueMode });
       _activateAcceptanceContext(opts, taskSnapshot, label);
       ctx._taskOpenPending = false;
@@ -874,19 +930,17 @@
       if (opts.reworkSession) _prefillReworkInput(taskSnapshot);
       return true;
     }
-    const reuseCurrent = Boolean(opts.reuseCurrent || opts.source === 'task-add');
-    const sameProject = Boolean(!opts.navigation && !exactChatId && ctx._ref && ctx._snap && !_taskSnapshotIsStale() && taskProjectId &&
-      currentProjectId && taskProjectId === currentProjectId && (ctx._collabTasks.size || reuseCurrent));
     if (ctx._ref && ctx._snap && !_taskSnapshotIsStale() && !opts.forceNew && (reuseCurrent || sameProject)) {
       const bound = await _persistTaskBinding(id, label);
       if (seq !== ctx._taskOpenSeq || !current()) return false;
       if (!bound) { ctx._taskOpenPending = false; return false; }
       ctx._sessionOptions = {...ctx._sessionOptions, projectId: currentProjectId || taskProjectId,
         repoId: ctx._sessionOptions.repoId || taskRepoId, queueMode};
-      _bindCollaborationTask(id, label, { persist: false, taskMeta: taskSnapshot || {},
+      _bindCollaborationTask(id, label, { persist: false, activate: opts.reworkSession, taskMeta: taskSnapshot || {},
         projectId: taskProjectId, repoId: taskRepoId, queueMode });
       ctx._taskOpenPending = false;
       ctx._render();
+      if (opts.reworkSession) _prefillReworkInput(taskSnapshot);
       return true;
     }
     const mappedChatId = opts.forceNew ? '' : String(exactChatId ||
@@ -895,7 +949,10 @@
     // dispatch supplies sessionOptions, including an intentional empty default.
     if (mappedChatId) {
       if (!Object.hasOwn(opts.sessionOptions || {}, 'modelName')) delete selection.modelName;
+      if (!Object.hasOwn(opts.sessionOptions || {}, 'modelProviderId')) delete selection.modelProviderId;
       if (!Object.hasOwn(opts.sessionOptions || {}, 'reasoningEffort')) delete selection.reasoningEffort;
+    } else {
+      Object.assign(selection, opts.newSessionOptions);
     }
     // A reserved or released archive can retain its id without a live handle.
     // Explicit new execution must clear it before _ensure falls back to that id.
@@ -905,6 +962,7 @@
     // A task may already belong to this shared conversation. Its requested
     // runtime cannot relabel an existing native handle without opening it.
     const openingOptions = { ...(!ctx._ref ? selection : {}), taskRef: id, taskTitle: label, taskSession: true,
+      ...(mappedChatId && opts.newSessionOptions ? {firstTaskHost:{...opts.newSessionOptions, chatId:mappedChatId}} : {}),
       projectId: taskProjectId || (reuseCurrent ? currentProjectId : ''),
       repoId: taskRepoId || (reuseCurrent ? ctx._sessionOptions.repoId || '' : ''), queueMode, attachTask: true,
       acceptanceSession: opts.acceptanceSession === true,
@@ -943,7 +1001,14 @@
     }
     ctx._sessionOptions = { ...ctx._sessionOptions, ...openingOptions,
       ...(bindAfterDraftOpen ? {taskRef:'', taskTitle:'', taskSession:false, attachTask:false} : {}) };
-    let opened = await ctx._ensure(mappedChatId);
+    let opened;
+    try {
+      opened = await ctx._ensure(mappedChatId);
+    } finally {
+      if (openingOptions.firstTaskHost && ctx._sessionOptions.firstTaskHost === openingOptions.firstTaskHost)
+        delete ctx._sessionOptions.firstTaskHost;
+      delete openingOptions.firstTaskHost;
+    }
     if (seq !== ctx._taskOpenSeq || !current()) return false;
     // An unstarted task can outlive an empty local draft discarded at shutdown.
     // A stale collaboration mapping (a conversation the user already deleted, or
@@ -1008,7 +1073,7 @@
         openingOptions.acceptanceFallbackFrom = mappedChatId;
         opts = {...opts, acceptanceSession:true, acceptanceExecutionSession:false};
       }
-      ctx._sessionOptions = { ...openingOptions, ...(recoverDeletedRework ? {reworkSession: true} : {}) };
+      ctx._sessionOptions = { ...openingOptions, ...opts.newSessionOptions, ...(recoverDeletedRework ? {reworkSession: true} : {}) };
       ctx._taskOpenPending = true;
       opened = await ctx._ensure();
       if (seq !== ctx._taskOpenSeq || !current()) return false;
@@ -1027,11 +1092,14 @@
       return false;
     }
     if (bindAfterDraftOpen) {
+      // The ordinary history open can return a passive preview even on the
+      // first dispatch from the requirement pool.
+      if (ctx._snap?.execution?.canContinueOnDevice && !await activatePreview()) return false;
       const bound = await _persistTaskBinding(id, label);
       if (seq !== ctx._taskOpenSeq || !current()) return false;
       if (!bound) { ctx._taskOpenPending = false; ctx._render(); return false; }
     }
-    _bindCollaborationTask(id, label, { persist: false, taskMeta: taskSnapshot || {},
+    _bindCollaborationTask(id, label, { persist: false, activate: opts.reworkSession, taskMeta: taskSnapshot || {},
       projectId: taskProjectId, repoId: taskRepoId, queueMode });
     if (!bindAfterDraftOpen && (!ctx._boundFromServer || opts.acceptanceExecutionSession === true)) {
       const bound = await _persistTaskBinding(id, label);
@@ -1055,7 +1123,7 @@
     }
     const newReworkSession = opts.reworkSession === true && (opts.forceNew === true || recoverDeletedRework);
     if (newReworkSession) {
-      let reworkTask = taskSnapshot || {id, title: label};
+      let reworkTask = taskSnapshot;
       if (!reworkTask.attachments?.length && typeof global.SoduWorkAPI?.listAttachments === 'function') {
         try {
           const listed = await global.SoduWorkAPI.listAttachments(id);

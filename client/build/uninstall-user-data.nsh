@@ -24,6 +24,10 @@ Var soduworkUserDataTarget
 !endif
 
 !macro customUnInit
+  ; Upstream un.onInit saves the original NSIS install directory in OUTDIR
+  ; before initMultiUser replaces INSTDIR with a registry or default path.
+  ; Keep it across wizard pages and changes of shell context.
+  StrCpy $soduWorkRoot "$OUTDIR"
   StrCpy $soduworkDeleteUserData 0
   SetShellVarContext current
   StrCpy $soduworkCurrentAppData "$APPDATA"

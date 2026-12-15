@@ -3,7 +3,7 @@
   const labels = { queued: '排队中', pending: '未开始', running: '执行中', waiting: '等待你确认',
     blocked: '待处理', failed: '已暂停', completed: '已完成', cancelled: '已停止' };
   let active = null;
-  let currentView = null, viewGeneration = 0;
+  let viewGeneration = 0;
   const api = () => global.soduWorkAPI && global.soduWorkAPI.personalPlugins;
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -30,17 +30,21 @@
       await existing.refresh();
       if (active !== existing) return null;
       existing.place();
-      if (!existing.surface.root.hidden) existing.surface.root.scrollIntoView({ block: 'nearest' });
+      if (!existing.surface.root.hidden && !existing.surface.root.classList.contains('is-collaboration'))
+        existing.surface.root.scrollIntoView({ block: 'nearest' });
       return existing;
     }
     if (active) active.surface.destroy();
     let disposed = false, timer = null, run = null, recoverable = false, busy = false, editing = false, last = '';
-    let requestSequence = 0, appliedSequence = 0, mutationEpoch = 0, needsAction = false, fallback = null;
+    let requestSequence = 0, appliedSequence = 0, mutationEpoch = 0, needsAction = false;
+    const chatRoot = host.closest('.nchat');
     const surface = global.PluginUIHost.mount({ id: 'personal-plugin-debug', host,
       anchor: opts.anchor || host.querySelector('#nchatTaskSuggest'), className: 'pdebug',
       onDestroy() {
-        disposed = true; mutationEpoch++; clearTimeout(timer); fallback?.remove();
+        disposed = true; mutationEpoch++; clearTimeout(timer);
         if (active?.surface === surface) active = null;
+        global.AccessControls?.refresh?.(chatRoot);
+        global.NativeChat?.refreshWorkflowComposer?.(ref);
       } });
     surface.root.hidden = true; // No provisional debug card while an ordinary run is loading.
     const heading = el('header', 'pdebug-head');
@@ -61,45 +65,16 @@
     function place() {
       if (!stillCurrent()) return;
       if (run?.mode !== 'conversation') {
-        fallback?.remove();
         if (surface.inline) {
           if (surface.root.parentElement !== host) host.prepend(surface.root);
           host.classList.add('has-plugin-surface');
         }
         return;
       }
-      const view = currentView?.ref === ref ? currentView : null;
-      const list = view?.list;
-      const messages = view?.snapshot?.messages || [];
-      const node = run.nodes.find(item => item.status !== 'completed');
-      const keys = [];
-      if (node && run.status === 'failed') keys.push('plugin-debug:' + run.id + ':' + node.key + ':' + node.attempt + ':failed');
-      if (node && run.status === 'waiting') keys.push('plugin-debug:' + run.id + ':' + node.key + ':waiting');
-      keys.push(run.id + ':start');
-      let target = null;
-      for (const key of keys) {
-        const index = messages.findIndex(message => message.taskOutputKey === key);
-        if (index < 0 || !list?.isConnected) continue;
-        const original = view.snapshot.history?.messageIndices?.[index];
-        const owner = String(Number.isInteger(original) ? original : (Number(view.snapshot.history?.messageStart) || 0) + index);
-        target = [...list.querySelectorAll('.nworkflow-message-slot')].find(slot =>
-          slot.dataset.workflowMessageKey === key && slot.closest('.nmsg')?.dataset.messageOwner === owner);
-        if (target) break;
-      }
-      if (target) {
-        if (surface.root.parentElement !== target) target.append(surface.root);
-        fallback?.remove();
-      } else if (list?.isConnected && needsAction && !surface.root.hidden) {
-        if (!fallback) { fallback = el('details', 'pdebug-history'); fallback.append(el('summary', '', '')); }
-        if (fallback.dataset.workflowRun !== run.id) fallback.open = false;
-        fallback.dataset.workflowRun = run.id;
-        fallback.firstElementChild.textContent = '较早协作「' + run.name + '」待处理';
-        if (surface.root.parentElement !== fallback) fallback.append(surface.root);
-        const historical = [...list.querySelectorAll('.nworkflow-history-slot')]
-          .find(slot => slot.dataset.workflowRef === ref);
-        if (historical) { if (fallback.parentElement !== historical) historical.append(fallback); }
-        else if (fallback.parentElement !== list || list.firstElementChild !== fallback) list.prepend(fallback);
-      } else { surface.root.remove(); fallback?.remove(); }
+      const dock = chatRoot?.querySelector('[data-chat-workflow-actions]');
+      if (dock?.isConnected && needsAction && !surface.root.hidden) {
+        if (surface.root.parentElement !== dock) dock.append(surface.root);
+      } else surface.root.remove();
       if (!host.querySelector('.pui-surface')) host.classList.remove('has-plugin-surface');
     }
     async function request(payload) {
@@ -122,6 +97,41 @@
       if (run?.mode !== 'conversation' || needsAction) surface.root.hidden = false;
       place();
     }
+    function canContinue() {
+      return stillCurrent() && run?.mode === 'conversation' &&
+        !['waiting', 'completed', 'cancelled'].includes(run.status) &&
+        (recoverable || run.status === 'failed' || run.status === 'blocked');
+    }
+    function permissionPrompt() {
+      if (!stillCurrent() || global.NativeChat?.sessionInfo()?.ref !== ref ||
+          run?.mode !== 'conversation' || run.status !== 'running' || recoverable) return null;
+      const node = run.nodes.find(item => item.status !== 'completed');
+      if (node?.status !== 'running' || !node.pendingPermissions?.length) return null;
+      const { id, revision } = run;
+      return {
+        owner: [id, revision, node.key],
+        requests: node.pendingPermissions.map(item => ({
+          ...item, agent: run.name, tool: node.name + ' · ' + item.summary,
+          target: item.detail, title: item.detail, allowSession: false,
+        })),
+        async answerUi(answerRef, response) {
+          if (!stillCurrent() || global.NativeChat?.sessionInfo()?.ref !== ref || busy ||
+              answerRef !== ref || run?.id !== id || run.revision !== revision || run.status !== 'running' || recoverable)
+            return { ok: false, reason: '权限请求已失效' };
+          const currentNode = run.nodes.find(item => item.status !== 'completed');
+          const permission = currentNode?.pendingPermissions?.find(item => item.requestId === response.requestId &&
+            item.policyRevision === response.policyRevision);
+          if (currentNode?.key !== node.key || currentNode.status !== 'running' || !permission)
+            return { ok: false, reason: '权限请求已失效' };
+          const question = permission.action === 'native.question';
+          const permitted = question ? response.decision === 'answer' &&
+            permission.options?.some(option => option.optionId === response.optionId) : response.decision === 'once';
+          if (response.decision !== 'deny' && (permission.reviewable === false || !permitted))
+            return { ok: false, reason: '权限请求已失效' };
+          return change('permission', currentNode, { ...response, ...(question ? {} : { allow: permitted }) });
+        },
+      };
+    }
     async function change(command, node, payload = {}) {
       if (busy || !run || !stillCurrent()) return;
       mutationEpoch++;
@@ -130,7 +140,11 @@
       try {
         const result = await request({ ...payload, command, runId: run.id, revision: run.revision, nodeKey: node && node.key });
         if (result) { last = ''; render(result); }
-      } catch (failure) { showError(failure); }
+        return result || { ok: false, cancelled: true };
+      } catch (failure) {
+        if (command !== 'permission' || run?.mode !== 'conversation') showError(failure);
+        return { ok: false, reason: failure.message };
+      }
       finally { busy = false; if (!disposed) body.querySelectorAll('button').forEach(item => { item.disabled = false; }); }
     }
     async function viewOutput(output, container, trigger) {
@@ -171,14 +185,19 @@
       if (!run) return;
       const signature = run.id + ':' + run.revision + ':' + recoverable;
       if (signature === last) { place(); return; }
+      global.AccessControls?.refresh?.(chatRoot);
       error.hidden = true;
       last = signature; body.replaceChildren();
       const collaboration = run.mode === 'conversation';
       const node = run.nodes.find(item => item.status !== 'completed');
-      // Ordinary replies show progress. Decisions and recovery controls belong
-      // to the workflow's own message, including when later turns are running.
-      needsAction = recoverable || ['blocked', 'waiting', 'failed'].includes(run.status) || node?.pendingPermissions?.length;
+      // Conversation actions stay with the composer, independent of history paging.
+      // Only a real human checkpoint needs its own action. A paused workflow
+      // is continued by sending a message in the ordinary composer.
+      needsAction = collaboration ? run.status === 'waiting'
+        : recoverable || ['blocked', 'waiting', 'failed'].includes(run.status);
       surface.root.hidden = collaboration && !needsAction;
+      global.NativeChat?.refreshWorkflowComposer?.(ref);
+      if (surface.root.hidden) { place(); return; }
       heading.hidden = collaboration;
       surface.root.classList.toggle('is-collaboration', collaboration);
       title.querySelector('strong').textContent = collaboration ? run.name : '插件本机调试';
@@ -205,7 +224,16 @@
         body.append(steps);
       }
       const actions = el('footer', 'pdebug-actions');
-      for (const permission of node?.pendingPermissions || []) {
+      const copy = collaboration ? el('div', 'pdebug-dock-copy') : body;
+      if (collaboration && needsAction) {
+        const row = el('div', 'pdebug-dock-row');
+        const name = el('strong', 'pdebug-dock-title', run.name);
+        name.setAttribute('data-user-content', '');
+        copy.append(name);
+        row.append(copy, actions);
+        body.append(row);
+      }
+      for (const permission of collaboration ? [] : (node?.pendingPermissions || [])) {
         const prompt = el('section', 'pdebug-confirm');
         const question = permission.action === 'native.question';
         prompt.append(el('strong', '', question ? '请选择' : '需要你的许可'));
@@ -229,27 +257,27 @@
         prompt.append(controls); body.append(prompt);
       }
       if (run.status === 'blocked') {
-        for (const issue of run.issues || []) body.append(el('p', 'pdebug-note is-warning', (issue.nodeName ? issue.nodeName + '：' : '') + issue.message));
+        for (const issue of run.issues || []) copy.append(el('p', 'pdebug-note is-warning', (issue.nodeName ? issue.nodeName + '：' : '') + issue.message));
         actions.append(button('重新检查', () => change(recoverable ? 'resume' : 'recheck'), true));
-      } else if (recoverable) {
-        body.append(el('p', 'pdebug-note', '上次调试记录已保留。恢复后会先核对执行状态，不会重新派发已完成步骤。'));
-        actions.append(button(collaboration ? '恢复协作' : '恢复调试', () => change('resume'), true));
+      } else if (recoverable && !collaboration) {
+        copy.append(el('p', 'pdebug-note', '上次调试记录已保留。恢复后会先核对执行状态，不会重新派发已完成步骤。'));
+        actions.append(button('恢复调试', () => change('resume'), true));
       } else if (run.status === 'waiting' && node) {
-        const gate = el('section', 'pdebug-confirm');
+        const gate = el('section', collaboration ? 'pdebug-review-copy' : 'pdebug-confirm');
         gate.append(el('strong', '', '检查成果后再继续'), el('p', '', node.summary || '请核对上游产出'));
-        body.append(gate);
+        copy.append(gate);
         actions.append(button('确认通过并继续', () => change('approve', node), true));
       } else if (run.status === 'failed' && node) {
-        body.append(el('p', 'pdebug-note is-warning', run.reason || '节点未通过校验，后续步骤已暂停'));
+        copy.append(el('p', 'pdebug-note is-warning', run.reason || '节点未通过校验，后续步骤已暂停'));
         if (node.canReconnect) actions.append(button('核对执行状态', () => change('reconnect', node)));
         if (node.attempt < node.maxAttempts) actions.append(button('重试本步骤', () => change('retry', node), true));
-        else body.append(el('p', 'pdebug-note', '已达到重试上限，请停止后修改插件，再重新调试。'));
+        else copy.append(el('p', 'pdebug-note', '本步骤的尝试次数已用完，已校验的成果已保留。'));
       }
       const outputs = run.nodes.flatMap(item => item.outputs || []);
       if (outputs.length && (!collaboration || run.status === 'waiting' || run.status === 'failed')) {
         const details = el('details', 'pdebug-evidence');
         details.append(el('summary', '', '已校验成果 · ' + outputs.length + ' 项'));
-        details.open = run.status === 'waiting';
+        details.open = !collaboration && run.status === 'waiting';
         for (const output of outputs) {
           if (output.path) {
             const row = el('div', 'pdebug-file');
@@ -264,9 +292,9 @@
         }
         body.append(details);
       }
-      if (!['completed', 'cancelled'].includes(run.status)) actions.append(button(collaboration ? '停止协作' : '停止调试', () => change('cancel')));
+      if (!collaboration && !['completed', 'cancelled'].includes(run.status)) actions.append(button('停止调试', () => change('cancel')));
       else if (!collaboration) actions.append(button('新一轮调试', () => form(), true));
-      body.append(actions);
+      if (!collaboration) body.append(actions);
       place();
     }
     async function form() {
@@ -338,6 +366,12 @@
         const result = await request({ command: 'get' });
         if (!result) return;
         if (result.run) render(result);
+        else if (run) {
+          if (run.mode === 'conversation') surface.root.remove();
+          run = null; last = ''; needsAction = false; surface.root.hidden = true;
+          global.AccessControls?.refresh?.(chatRoot);
+          global.NativeChat?.refreshWorkflowComposer?.(ref);
+        }
         else if (showForm && opts.mode !== 'conversation') await form();
       } catch (failure) { showError(failure); }
     }
@@ -346,7 +380,7 @@
       await refresh();
       if (!disposed) timer = setTimeout(poll, 1200);
     }
-    const opened = { ref, surface, refresh, place };
+    const opened = { ref, surface, refresh, place, permissionPrompt, canContinue };
     active = opened;
     await refresh(true);
     if (!disposed) timer = setTimeout(poll, 1200);
@@ -363,7 +397,9 @@
     } catch (_) { /* An older main process has no debug IPC; normal chat stays available. */ }
   }
   global.PluginDebugCard = { open, restore,
-    reconcile(view) { currentView = view; if (active?.ref === view?.ref) active.place(); },
+    canContinue(ref) { return active?.ref === ref && active.canContinue(); },
+    permissionPrompt(ref) { return active?.ref === ref ? active.permissionPrompt() : null; },
+    reconcile(ref) { if (active?.ref === ref) active.place(); },
     close() { viewGeneration++; if (active) active.surface.destroy(); } };
   if (global.PluginUIHost) global.PluginUIHost.registerAction({
     id: 'work.plugin.debug', command: '调试插件', name: '调试插件', aliases: ['插件调试', 'debug-plugin'],

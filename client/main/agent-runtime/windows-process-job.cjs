@@ -5,16 +5,20 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { snapshot } = require('../pi-session/mcp-process-tree');
 
-async function attach(pid) {
+async function attach(pid, expectedCreated) {
   if (process.platform !== 'win32') return null;
-  const identity = (await snapshot(pid)).find(row => row.pid === pid);
-  if (!identity) throw Error('Runtime process exited before job assignment');
+  // The desktop already has a creation time from Electron's utility process
+  // handle. Standalone Node callers discover their target through a PID query.
+  if (expectedCreated === undefined) {
+    expectedCreated = (await snapshot(pid)).find(row => row.pid === pid)?.created;
+  }
+  if (!Number.isSafeInteger(expectedCreated) || expectedCreated <= 0) throw Error('Runtime process identity unavailable before job assignment');
   const script = fs.readFileSync(path.join(__dirname, 'windows-process-job.ps1'), 'utf8');
   const child = spawn(path.join(process.env.SystemRoot || 'C:\\Windows',
     'System32/WindowsPowerShell/v1.0/powershell.exe'),
   ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
     windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
-    env: { ...process.env, SODUWORK_JOB_PID: String(pid), SODUWORK_JOB_CREATED: String(identity.created) },
+    env: { ...process.env, SODUWORK_JOB_PID: String(pid), SODUWORK_JOB_CREATED: String(expectedCreated) },
   });
   let output = '', errors = '', resolveReady, rejectReady;
   const ready = new Promise((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });

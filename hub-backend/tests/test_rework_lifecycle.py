@@ -229,6 +229,7 @@ class ReworkLifecycleApi(_Base):
                 detail={"ref": "runner:original"}))
             await session.commit()
             await self._reject_via_api(session, task_id=task.id)
+            first_request = task.work_routing["reworkPending"]["requestId"]
             worker = await session.get(models.Client, "dev-1")
             with patch.object(ai_exec, "load", AsyncMock(return_value={})), \
                  patch.object(task_continuation, "prepare", AsyncMock(return_value={})), \
@@ -249,6 +250,15 @@ class ReworkLifecycleApi(_Base):
                 self.assertTrue(duplicate["duplicate"])
                 self.assertEqual(task.work_routing["reworkPending"]["feedback"], "Revise again")
                 self.assertEqual(send.call_count, 1)
+                # A delayed controlled send can arrive after another device has rejected the revision.
+                scope = {"conversationId": "chat", "turnId": "late-turn", "state": "running", "executor": "dispatch",
+                         "continuationRef": "runner:original", "reworkRequestId": first_request}
+                task.work_routing = {**task.work_routing, "conversationTurn": scope}
+                await session.commit()
+                acknowledged = await task_rework.acknowledge_continuation(session, task.id, "runner:original",
+                    _now(), conversation_id="chat", turn_id="late-turn", message_id="late-revision")
+                self.assertFalse(acknowledged)
+                self.assertEqual(task.work_routing["reworkPending"]["feedback"], "Revise again")
 
     async def test_controlled_continuation_checks_scope_and_reuses_delivery_receipt(self):
         from fastapi import HTTPException

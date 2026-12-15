@@ -40,6 +40,7 @@ async function open(opts) {
     get desktopControlScope() { return desktopControlScope; }, set desktopControlScope(value) { desktopControlScope = value; },
     get displayTitle() { return displayTitle; }, set displayTitle(value) { displayTitle = value; },
     get effectiveCwd() { return effectiveCwd; },
+    get outputRoot() { return require('../conversation/delivery-workspace.cjs').root(effectiveCwd, opts.deliveryWorkspace); },
     get failedLastTurn() { return failedLastTurn; }, set failedLastTurn(value) { failedLastTurn = value; },
     get finishTurnJournal() { return finishTurnJournal; },
     get goal() { return goal; },
@@ -64,6 +65,8 @@ async function open(opts) {
     get model() { return model; },
     get modelRecovery() { return modelRecovery; },
     get modelSelection() { return modelSelection; },
+    get thinkingChoice() { return thinkingChoice; },
+    get setThinkingChoice() { return setThinkingChoice; },
     get openStarted() { return openStarted; },
     get opts() { return opts; },
     get persistedScope() { return persistedScope; }, set persistedScope(value) { persistedScope = value; },
@@ -120,7 +123,7 @@ async function open(opts) {
   let storedTaskBinding = { taskId: '', taskTitle: '', tasks: [], taskIds: [], taskBindings: [], activeTaskId: '' };
   if (opts.resumePath) {
     try {
-      resumedManager = sdk.SessionManager.open(opts.resumePath);
+      resumedManager = require('./session-helpers').openArchive(sdk, opts.resumePath);
       if (goal.intent !== 'goal') goal = goalContract.fromEntries(resumedManager.getEntries());
       const entries = resumedManager.getEntries();
       storedTaskBinding = _taskBindingFromEntries(entries);
@@ -141,7 +144,7 @@ async function open(opts) {
   const savedModel = archiveEntries && [...archiveEntries].reverse().find(entry =>
     entry.type === 'custom' && entry.customType === 'soduwork.model.selection');
   const explicitModel = typeof opts.modelName === 'string';
-  let archivedLocalModel = '';
+  let archivedModel = '';
   if (!explicitModel && !savedModel?.data?.name && archiveEntries) {
     // Older sessions could persist an empty default choice. Only this archive's
     // active branch may identify that choice; models.json belongs to all chats.
@@ -149,35 +152,49 @@ async function open(opts) {
       entry.type === 'message' && entry.message?.role === 'assistant' && entry.message.model &&
         entry.message.model !== 'task-executor');
     const name = String(recorded?.type === 'model_change' ? recorded.modelId : recorded?.message?.model || '');
-    if (name.startsWith('local:')) archivedLocalModel = name;
-    else if (recorded?.localOnly === true || recorded?.message?.usageLocalOnly === true) {
+    if (!name.startsWith('local:') && (recorded?.localOnly === true || recorded?.message?.usageLocalOnly === true)) {
       return { ok: false, code: 'LOCAL_HISTORY_MODEL_UNAVAILABLE',
         reason: '历史会话的原本地模型无法确定，请主动选择可用模型后继续' };
     }
+    archivedModel = name;
   }
-  let modelName = explicitModel ? opts.modelName : savedModel?.data?.name || archivedLocalModel;
+  let modelName = explicitModel ? opts.modelName : savedModel?.data?.name || archivedModel;
+  // 持久化的选择带 providerId：同名模型（不同 provider 或显示名）时恢复态需要它做精确匹配，
+  // 旧 entry 没有该字段时保持空串并回退既有行为。
+  const savedProviderId = String(savedModel?.data?.providerId || '').trim();
   const localChoice = name => String(name || '').startsWith('local:') ||
     require('./image-model').imageChoice(name)?.name.startsWith('local:');
   if (require('./image-model').imageChoice(modelName) && ((goal.intent === 'goal' && restoredMode.visible) || opts.taskRef)) {
     return { ok: false, reason: '直接生图请使用普通对话；目标和需求可通过图片插件生成图片' };
   }
   let resetSavedModel = false;
-  const allowHistoricalModel = Boolean(opts.resumePath || opts.resumedConversation);
-  let prep = await modelConfig.prepare(app, identity, modelName, { allowHistorical: allowHistoricalModel, resumePath: opts.resumePath });
+  const allowHistoricalModel = !opts.startDeviceSegment && Boolean(opts.resumePath || opts.resumedConversation);
+  // Identical model names across providers are distinct picker rows. An explicit
+  // composer pick carries the picked provider id; a resumed selection reuses its
+  // persisted provider so the restore matches the same row instead of a
+  // name-only lookup that can land on another provider's model.
+  const restoreNativeProvider = opts.runtimeConversationId && opts.modelProviderId === undefined && savedModel?.data?.name === modelName;
+  const prepProviderId = explicitModel && !restoreNativeProvider ? String(opts.modelProviderId || '').trim() : savedProviderId;
+  let prep = await modelConfig.prepare(app, identity, modelName, {
+    allowHistorical: allowHistoricalModel, providerId: prepProviderId, resumePath: opts.resumePath,
+  });
   _openTiming('model-prepared', openStarted);
   // A conversation can outlive a personal model.  Its historical selection
   // must not make the whole conversation unopenable after that model is
   // removed from the personal model catalog; retry once with the current default and clear
   // the stale selection for future resumes.
-  const canRecoverStaleModel = Boolean(opts.resumePath || opts.resumedConversation) &&
-    !prep?.providerPinned && prep?.code !== 'LOCAL_AGENT_DEFAULT_UNAVAILABLE';
+  const canRecoverStaleModel = allowHistoricalModel &&
+    !prepProviderId && !prep?.providerPinned && prep?.code !== 'LOCAL_AGENT_DEFAULT_UNAVAILABLE';
   // Some older Hub releases returned a successful default configuration even
   // when the requested historical model had already been retired. Treat a
   // different returned model as stale in a resumed conversation so the same
   // recovery path is used instead of letting the SDK fail later with a vague
   // "model unavailable" error.
-  const returnedModel = String(prep?.model?.id || '').trim();
+  const returnedModel = String(prep?.model?.selectionName || prep?.model?.id || '').trim();
   const returnedDifferentModel = Boolean(prep.ok && !prep.model?.localOnly && modelName && returnedModel && returnedModel !== modelName);
+  if (opts.startDeviceSegment && returnedDifferentModel && !require('./image-model').imageChoice(modelName)) {
+    return { ok: false, reason: '当前账号无法使用所选模型，请重新选择模型后发送' };
+  }
   // A historical archive may predate the durable model-selection entry. In
   // that case `modelName` is empty, but the Hub can still reject its own stale
   // Agent preference. Only a resumed conversation may bypass that preference;
@@ -189,12 +206,13 @@ async function open(opts) {
     if (fallback.ok) {
       modelName = '';
       prep = fallback;
-      resetSavedModel = true;
     }
   }
   if (!prep.ok) return prep;
   if (prep.model.localOnly) modelName = prep.model.modality === 'image'
     ? prep.model.imageChoice || modelName : require('./local-model-runtime-privacy.cjs').reference(prep.model);
+  else if (!modelName) modelName = prep.model.id;
+  const imageTools = resources => require('./image-generation-tool.cjs').definitions(state, resources);
   const MODEL_TICKET_REFRESH_SKEW_MS = 2 * 60 * 1000;
   const MODEL_TICKET_FALLBACK_MS = 10 * 60 * 1000;
   const contextPrompts = Array.isArray(opts.contextPrompts)
@@ -211,12 +229,36 @@ async function open(opts) {
   const pendingEntry = resumedManager && [...resumedManager.getEntries()].reverse().find(entry =>
     entry.type === 'custom' && entry.customType === 'soduwork.access.pending');
   const accessRules = require('../access-control/policy');
-  const restoredAccess = resumedManager ? accessRules.restoreState(savedAccess?.data, pendingEntry?.data, effectiveCwd) : null;
+  const rebase = value => require('../conversation/workspace-binding.cjs').rebasePolicy(value, opts.workspaceBinding);
+  const restoredAccess = resumedManager ? accessRules.restoreState(rebase(savedAccess?.data), rebase(pendingEntry?.data), effectiveCwd) : null;
   let accessPolicy = savedAccess
     ? restoredAccess.accessPolicy
-    : accessRules.normalize(opts.accessPolicy, effectiveCwd);
+    : accessRules.normalize(opts.accessPolicy, effectiveCwd) || (opts.workspaceBinding?.unverifiedAliases.length
+      ? accessRules.create(opts.readOnly ? 'readonly' : 'standard', effectiveCwd) : null);
   if (accessPolicy) opts.readOnly = accessPolicy.mode === 'readonly';
   let access = null;
+  let setupService;
+  const setupTools = policy => require('./agent-setup-tool.cjs').definitions({ identity, policy,
+    async invoke(args, signal) {
+      const revision = access?.policy.revision;
+      const turn = require('./agent-setup-tool.cjs').currentTurn(piSession);
+      const check = () => {
+        if (!turn || turn !== require('./agent-setup-tool.cjs').currentTurn(piSession) ||
+            closed || liveAccess.changing() || accessChanges.pending() || !access ||
+            access.policy.mode === 'readonly' || access.policy.revision !== revision ||
+            grantStore?.ownerCurrent() === false) throw Error('会话身份或工具权限已变化，请重新检查底座。');
+      };
+      check();
+      const worker = require('../agent-runtime/process-context').current();
+      let result;
+      if (worker) result = await worker.agentSetup(ref, args, revision, signal);
+      else {
+        setupService ||= require('../agent-runtime/agent-setup-service.cjs').create({ identity,
+          current: () => deviceAuth.authenticatedIdentity(app) });
+        result = await setupService.run(args, signal, check, turnQueue.active()?.id);
+      }
+      check(); return result;
+    } });
   let resources;
   const resourceReads = require('../access-control/resource-read-scope');
   let turnReadScope;
@@ -271,7 +313,9 @@ async function open(opts) {
      * execution.
      */
     if (opts.readOnly) args.tools = ['read', 'list', 'glob', 'grep'];
-    const initialThinkingLevel = opts.thinkingLevel || (goal.intent === 'goal' || opts.resumePath ? '' : 'off');
+    const savedLevel = !resetSavedModel && savedModel?.data?.name === modelName && savedProviderId === prepProviderId
+      ? savedModel.data.thinkingLevel : undefined;
+    const initialThinkingLevel = opts.thinkingLevel || savedLevel || (goal.intent === 'goal' || opts.resumePath ? '' : 'off');
     if (initialThinkingLevel) args.thinkingLevel = initialThinkingLevel;
     /*
      * Resume the original archive and cwd so previously referenced files retain their meaning.
@@ -286,7 +330,7 @@ async function open(opts) {
      * Wrap the SDK Bash tool with a default timeout while retaining its native cancellation
      * and process-tree termination behavior.
      */
-    args.customTools = [prepared[1],
+    args.customTools = [prepared[1], ...imageTools(resources), ...setupTools(accessPolicy),
       require('./vision-read-tool').create(sdk, args.cwd, identity, () => prep.model)];
     created = await require('./background-process').run(() => sdk.createAgentSession(args));
     require('../access-control/pi-tool-selection').restore(created.session, sdk,
@@ -303,12 +347,22 @@ async function open(opts) {
       if (!closed) _emit({ kind: 'permission' });
     });
   };
-  access = require('../access-control/pi').install(piSession, accessPolicy, effectiveCwd, accessChanged, { readScope });
-  if (access && (!savedAccess || savedAccess.data?.mode !== access.policy.mode)) {
+  const checkWorkspace = opts.workspaceBinding
+    ? () => require('../conversation/workspace-binding.cjs').check(opts.workspaceBinding, effectiveCwd) : undefined;
+  const grantStore = require('../access-control/conversation-grants.cjs').create(app, identity,
+    opts.accessConversationId || opts.runtimeConversationId || opts.workConversationId ||
+      piSession.sessionId || piSession.sessionManager.getSessionId(), effectiveCwd);
+  access = require('../access-control/pi').install(piSession, accessPolicy, effectiveCwd, accessChanged, { readScope, grantStore, checkWorkspace });
+  if (access && (!savedAccess || savedAccess.data?.mode !== access.policy.mode || savedAccess.data?.workspaceRoot !== access.policy.workspaceRoot)) {
     piSession.sessionManager.appendCustomEntry('soduwork.access.policy', access.policy);
   }
-  if (resetSavedModel || ((explicitModel || prep.model.localOnly) && savedModel?.data?.name !== modelName)) {
-    piSession.sessionManager.appendCustomEntry('soduwork.model.selection', { name: modelName });
+  if (resetSavedModel || ((explicitModel || prep.model.localOnly) &&
+      (savedModel?.data?.name !== modelName || savedProviderId !== prepProviderId))) {
+    // An explicit picker pick persists its provider as a pair; identical model
+    // names across providers would restore as name-only rows otherwise.
+    piSession.sessionManager.appendCustomEntry('soduwork.model.selection', { name: modelName,
+      ...(explicitModel && modelName && !prep.model.localOnly && prepProviderId
+        ? { providerId: prepProviderId } : {}) });
   } else if (require('./image-model').imageChoice(modelName) && !savedModel) {
     piSession.sessionManager.appendCustomEntry('soduwork.model.selection', { name: modelName });
   }
@@ -356,7 +410,7 @@ async function open(opts) {
   );
   const acc = stream.create();
   const seeded = opts.resumePath
-    ? _seed(acc, piSession, { goal, internalGoal: internalGoalHistory, maxMessages: 240, nativeAgentId: 'pi' }) : 0;
+    ? _seed(acc, piSession, { goal, internalGoal: internalGoalHistory, maxMessages: 240, archivePages: true, nativeAgentId: 'pi' }) : 0;
   const lastStoredScope = [...sessionEntries].reverse().find((item) => item &&
     item.type === 'custom' && item.customType === SCOPE_ENTRY_TYPE);
   let persistedScope = String(lastStoredScope && lastStoredScope.data &&
@@ -387,7 +441,7 @@ async function open(opts) {
     pending: restoredPending && restoredPending.revision > (accessPolicy?.revision || 0) ? restoredPending : null,
     current: () => ({ session: piSession, access, policy: accessPolicy }),
     changed: accessChanged,
-    readScope,
+    readScope, grantStore, checkWorkspace,
     commitPolicy(policy) {
       accessPolicy = policy; opts.accessPolicy = policy; opts.readOnly = policy.mode === 'readonly';
     },
@@ -413,7 +467,7 @@ async function open(opts) {
         settingsManager: nextResources.settingsManager, resourceLoader: nextResources.resourceLoader,
         sessionManager: previous.sessionManager,
         ...(policy.mode === 'readonly' ? { tools: ['read', 'list', 'glob', 'grep'] } : {}),
-        customTools: [bash,
+        customTools: [bash, ...imageTools(nextResources), ...setupTools(policy),
           require('./vision-read-tool').create(sdk, effectiveCwd, identity, () => prep.model)],
       }));
       try {
@@ -443,10 +497,12 @@ async function open(opts) {
   const materializedMedia = new Set();
   const turnQueue = createTurnQueue(undefined, result => result?.summaryOnly ? undefined : handle.captureDelivery?.());
   const modelRecovery = require('./model-recovery').create({
-    beforeRetry: async ({ authExpired, modelName } = {}) => {
+    getHistory: () => piSession.messages,
+    getTools: () => acc.state.tools,
+    beforeRetry: async ({ authExpired, modelName, modelProviderId } = {}) => {
       if (!authExpired) return;
       // The queue applies a newly selected model before normal send preflight.
-      if (typeof modelName === 'string' && modelName !== modelSelection.view().activeName) return;
+      if (typeof modelName === 'string' && modelSelection.needsApply(modelName, modelProviderId)) return;
       const refreshed = await refreshModelTicketIfNeeded(true);
       if (!refreshed.ok) throw Object.assign(new Error(refreshed.reason || '模型会话凭据刷新失败'), {
         failureKind: 'model-ticket-renewal', retrySafe: refreshed.retryable === true,
@@ -539,10 +595,29 @@ async function open(opts) {
       try { process.env.SODUWORK_HUB_ORIGIN = new URL(identity?.hub || '').origin; } catch (_) {}
     }
   }
+  const capabilities = require('../conversation/thinking-capabilities');
+  let thinkingChoice = capabilities.choice(prep.model, piSession.thinkingLevel, loaded.thinkingApi);
+  function saveChoice(name, providerId, thinkingLevel) {
+    piSession.sessionManager.appendCustomEntry('soduwork.model.selection',
+      { name, ...(providerId ? { providerId } : {}), thinkingLevel });
+  }
+  function setThinkingChoice(level) {
+    if (!thinkingChoice.supported || !thinkingChoice.levels.includes(level))
+      return { ok: false, reason: '当前模型不支持此思考强度', thinking: thinkingChoice };
+    if (level !== thinkingChoice.level) {
+      const selected = modelSelection.view();
+      try { saveChoice(selected.name, selected.providerId, level); }
+      catch (_) { return { ok: false, reason: '思考强度未能保存，请重试', thinking: thinkingChoice }; }
+      thinkingChoice = { ...thinkingChoice, level, enabled: level !== 'off' };
+      _emit({ kind: 'thinking-level', level });
+    }
+    return { ok: true, thinking: thinkingChoice };
+  }
   const modelSelection = require('../conversation/model-selection').create({
-    name: modelName, model: prep.model,
+    captureThinkingLevel: () => thinkingChoice.level,
+    name: modelName, model: prep.model, providerId: prepProviderId,
     generation: modelConfig.generation,
-    resolve: async name => {
+    resolve: async (name, providerId) => {
       // Keep strict Hub deployments usable after the 30-minute device session
       // expires.  The fallback request still handles older compatibility
       // deployments, but renewing here avoids sending a stale session at all.
@@ -552,9 +627,17 @@ async function open(opts) {
           if (fresh) identity.session = fresh;
         } catch (_) { /* fetchSelection will perform the bounded secret fallback */ }
       }
-      return modelConfig.fetchSelection(identity, name, 8000, global.fetch, false, 'pi', { app });
+      return modelConfig.fetchSelection(identity, name, 8000, global.fetch, false, 'pi', { app, providerId });
     },
-    persist: name => piSession.sessionManager.appendCustomEntry('soduwork.model.selection', { name }),
+    persist(name, providerId, next) {
+      const selected = modelSelection.view();
+      const preference = name === selected.name && providerId === selected.providerId ? thinkingChoice.level
+        : next.thinkingLevel || resources.settingsManager.getModelThinkingLevel?.('soduwork', next.id)
+          || resources.settingsManager.getDefaultThinkingLevel?.() || thinkingChoice.level;
+      const choice = capabilities.choice(next, preference, loaded.thinkingApi);
+      saveChoice(name, providerId, choice.level);
+      thinkingChoice = choice;
+    },
     changed: () => _emit({ kind: 'model-selection' }),
     async apply(next) {
       if (next.modality === 'image') {
@@ -586,7 +669,7 @@ async function open(opts) {
       // A queued task may use a different model from the composer's future
       // selection. Renew the model already applied to this turn, never swap it.
       const name = prep.model.localOnly ? prep.model.modelRef || modelSelection.view().activeName || ''
-        : prep.model.id || modelSelection.view().activeName || '';
+        : prep.model.selectionName || prep.model.id || modelSelection.view().activeName || '';
       if (prep.model.localOnly && !String(name).startsWith('local:')) {
         return { ok: false, reason: 'Local model reference is unavailable; select the local model again.' };
       }
@@ -596,7 +679,8 @@ async function open(opts) {
           if (fresh) identity.session = fresh;
         } catch (_) { /* the request helper can still use the compatibility bridge */ }
       }
-      const next = await modelConfig.fetchSelection(identity, name, 8000, global.fetch, true, 'pi', { app });
+      const next = await modelConfig.fetchSelection(identity, name, 8000, global.fetch, true, 'pi',
+        { app, providerId: prep.model.quotaProvider || '' });
       if (!next || !next.ok || !next.model) {
         return { ok: false, reason: (next && next.reason) || '模型对话凭据刷新失败，请重试',
           retryable: !prep.model.localOnly && (['MODEL_CONFIG_TIMEOUT', 'MODEL_CONFIG_NETWORK_ERROR',
@@ -608,7 +692,12 @@ async function open(opts) {
       runtime.registerProvider('soduwork', require('../conversation/model-selection').piProvider(next.model));
       const target = configureLocalTransport(runtime.getModel('soduwork', next.model.id), next.model);
       if (!target) return { ok: false, reason: '模型对话凭据刷新后模型不可用，请重试' };
+      const turnLevel = piSession.thinkingLevel;
       await piSession.setModel(target);
+      if (piSession.thinkingLevel !== turnLevel) {
+        const restored = capabilities.setLevel(piSession, turnLevel);
+        if (!restored.ok) return { ok: false, reason: restored.reason };
+      }
       require('./context-recovery').configure(resources.settingsManager, target.contextWindow);
       model = target;
       prep.model = next.model;
@@ -647,13 +736,13 @@ async function open(opts) {
         modelRuntime: runtime, cwd: effectiveCwd, agentDir: prep.agentDir,
         settingsManager: nextResources.settingsManager, resourceLoader: nextResources.resourceLoader,
         sessionManager: previous.session.sessionManager,
-        customTools: [bash,
+        customTools: [bash, ...imageTools(nextResources), ...setupTools(previous.policy),
           require('./vision-read-tool').create(sdk, effectiveCwd, identity, () => prep.model)],
       }));
       try {
         require('../access-control/pi-tool-selection').restore(next.session, sdk,
           nextResources.settingsManager, effectiveCwd, previous.policy);
-        const nextAccess = require('../access-control/pi').install(next.session, previous.policy, effectiveCwd, accessChanged, { readScope });
+        const nextAccess = require('../access-control/pi').install(next.session, previous.policy, effectiveCwd, accessChanged, { readScope, grantStore, checkWorkspace });
         try {
           await initializeExtensions(next.session, nextResources);
           return { session: next.session, access: nextAccess };
@@ -674,7 +763,7 @@ async function open(opts) {
       (value, config) => require('./background-process').run(() =>
         liveAccess.run(() => options?.pluginRepair
           ? piSession.sendCustomMessage({ customType: 'soduwork.plugin.repair', display: false, content: value }, { triggerTurn: true })
-          : _rawPromptComplete(value, config)),
+          : _rawPromptComplete(value, config), options?.canResume),
         { desktopScope: desktopControlScope }), prompt, options)
       .finally(() => _openTiming('prompt-end', openStarted));
   };
@@ -713,12 +802,30 @@ async function open(opts) {
     const next = turnQueue.take();
     if (!next) return;
     modelRecovery.clear();
+    if (next.options.controlled && next.options.taskId) taskExecutions.delete(next.options.taskId);
+    if (!goalVisible && !taskBinding.taskId && !next.options.controlled && !next.options.taskId && !next.options.internal)
+      next.preparingAt = Date.now();
     const completion = turnQueue.run(next, async () => {
-      if (next.options.controlled) return next.options.controlled.execute(handle, next.text, next.attachments);
-      await modelSelection.applyForTurn(next.options.modelName);
+      if (next.options.controlled) {
+        const result = await next.options.controlled.execute(handle, next.text, next.attachments);
+        if (require('./task-turn').resultState(result) === 'completed') {
+          // Delegated output opens a turn in the host's transcript without
+          // running its Pi agent. Settle it before the queue releases the
+          // controller that was supplying the real execution status.
+          acc.push({ type: 'agent_settled' });
+        }
+        return result;
+      }
+      await modelSelection.applyForTurn(next.options.modelName, next.options.modelProviderId);
+      next.preparingAt = 0;
       if (next.stopRequested) return { ok: true, cancelled: true, manualStop: true };
+      if (next.options.thinkingLevel && prep.model.modality !== 'image' && piSession.thinkingLevel !== next.options.thinkingLevel) {
+        const applied = capabilities.setLevel(piSession, next.options.thinkingLevel);
+        if (!applied.ok) throw new Error(applied.reason);
+      }
       if (next.options.summaryReceipt) return modelRecovery.summarize(state, next);
       next.messageFrom = piSession.messages?.length || 0;
+      next.toolFrom = acc.state.tools.length;
       const result = await handle.send(next.text, next.attachments, { ...next.options, fromQueue: true });
       return runControl.finishRecovery(run, result);
     });
@@ -790,7 +897,8 @@ async function open(opts) {
   // accepted the generation request.  A persistent attachment index prevents
   // repeated downloads every time the conversation is reopened.
   queueMicrotask(() => {
-    mediaArtifacts.recover(identity, handle.sessionId, effectiveCwd).then(({ files, errors }) => {
+    Promise.resolve().then(() => mediaArtifacts.recover(identity, handle.sessionId, state.outputRoot, undefined,
+      require('../conversation/delivery-workspace.cjs').fileGuard(effectiveCwd, opts.deliveryWorkspace))).then(({ files, errors }) => {
       if (closed) return;
       for (const file of files || []) {
         if (file.artifactId) materializedMedia.add(String(file.artifactId));

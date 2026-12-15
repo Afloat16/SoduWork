@@ -16,6 +16,7 @@ const args = process.argv.slice(2), out = path.resolve(args.find(value => !value
 const baseline = args.find(value => value.startsWith('--baseline-source='))?.slice('--baseline-source='.length);
 const expectRegression = args.includes('--expect-regression');
 const prequeue = args.includes('--queued');
+const resultCards = args.includes('--result-cards');
 if (baseline) {
   const Module = require('node:module'), target = path.join(client, 'main/agent-runtime/runner-adapter.js');
   const loaded = new Module(target, module); loaded.filename = target; loaded.paths = Module._nodeModulePaths(path.dirname(target));
@@ -25,11 +26,13 @@ fs.mkdirSync(out, { recursive: true });
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-runner-plugin-ui-'));
 const cwd = path.join(root, 'workspace'), profile = path.join(root, 'profile'); fs.mkdirSync(cwd); fs.mkdirSync(profile);
 app.setPath('userData', profile);
-const report = { ok: false, expectRegression, scenario: prequeue ? 'prequeued-resume' : 'manual-continue',
+const recoveryScenario = prequeue ? 'prequeued-resume' : 'manual-continue';
+const report = { ok: false, expectRegression, scenario: resultCards ? 'plugin-result-cards' : recoveryScenario,
   baseline: baseline || null, source: client, cases: [], ipc: [], rpc: [], worker: [],
   boundaries: ['Real Windows Electron NativeChat composer, production queue/busy/error rendering and production preload.',
     'Real Runner adapter, turn queue, plugin generation gate and resource worker; synthetic Runner RPC produces two deterministic successful native rounds.',
-    'One final candidate-recollection request throws after a real draft preflight succeeds. No production code is changed for injection.',
+    resultCards ? 'A mismatched shared media size keeps both generated revisions pending in the real validator.'
+      : 'One final candidate-recollection request throws after a real draft preflight succeeds. No production code is changed for injection.',
     'Open/send/queue IPC routing is isolated wiring to the real handle. Hub admission/auth, external Runner process/CLI/model and macOS are outside this test.'] };
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const read = file => fs.readFileSync(path.join(client, file), 'utf8');
@@ -73,9 +76,17 @@ app.whenReady().then(async () => {
   const draft = path.join(cwd, 'soduwork-plugin-draft.json'), sideEffect = path.join(cwd, 'continued.txt');
   const body = { template: 'method', key: 'runner-recovery-ui', name: 'Runner recovery fixture', version: '1.0.0',
     description: 'Controlled plugin completion scan', instructions: 'Summarize supplied material.' };
+  if (resultCards) {
+    const media = Buffer.from('fixture');
+    fs.mkdirSync(path.join(cwd, 'shared-media'));
+    fs.writeFileSync(path.join(cwd, 'shared-media/sample.png'), media);
+    Object.assign(body, { template: 'app', sharedMedia: { 'shared-media/sample.png': {
+      size: media.length + 1, sha256: require('node:crypto').createHash('sha256').update(media).digest('hex'),
+    } } });
+  }
   cache.request = async input => {
     report.worker.push(input.action);
-    if (input.action === 'draft-candidates' && checked && ++followingScans === 2) {
+    if (!resultCards && input.action === 'draft-candidates' && checked && ++followingScans === 2) {
       injected = true; throw Error('Synthetic final plugin candidate worker failure');
     }
     const result = await originalRequest(input);
@@ -90,6 +101,7 @@ app.whenReady().then(async () => {
     }
     if (op === 'job.comment') {
       comments++; completedRound = 2; fs.appendFileSync(sideEffect, 'CONTINUED_ONCE\n');
+      if (resultCards) fs.writeFileSync(draft, JSON.stringify({ ...body, version: '1.1.0' }));
       return { ok: true, data: { ok: true, state: 'running' } };
     }
     if (op === 'job.session') {
@@ -124,7 +136,15 @@ app.whenReady().then(async () => {
   ipcMain.handle('pi-session-queue-update', (_event, ref, id, action, value) => {
     assert.equal(ref, handle.ref); report.ipc.push({ channel: 'queue-update', action }); return handle.updateQueue(id, action, value);
   });
-  for (const [channel, value] of Object.entries({ 'pi-session-history': { ok: true, chats: [] }, 'pi-session-outputs': { ok: true, items: [] },
+  ipcMain.handle('pi-session-outputs', async (_event, ref) => {
+    if (!resultCards && (!injected || expectRegression)) return { ok: true, items: [] };
+    assert.equal(ref, handle.ref);
+    const artifacts = require('../main/conversation/artifact-runtime');
+    const snapshot = await artifacts.viewSnapshotAsync(handle);
+    return { ok: true, artifacts: artifacts.decorate(ref, { items: snapshot.items }, handle) };
+  });
+  for (const [channel, value] of Object.entries({ 'pi-session-history': { ok: true, chats: [] },
+    'conversation-delivery-inspect': { ok: false },
     'pi-session-release': { ok: true }, 'pi-session-runtime-models': { ok: true, items: [] }, 'work-preview-hide': { ok: true },
     'work-preview-destroy': { ok: true }, 'pi-session-work-cards': { ok: true, cards: [] }, 'pi-session-recent-plugin-draft': { ok: true },
     'pi-session-open-application': { ok: true, handled: false } })) ipcMain.handle(channel, () => value);
@@ -137,6 +157,10 @@ app.whenReady().then(async () => {
   await win.loadFile(page);
   for (const file of JSON.parse(read('core/locales/manifest.json'))) await js(read('core/locales/' + file));
   for (const file of ['core/i18n-dom.js', 'core/i18n.js']) await js(read(file) + '\nvoid 0;');
+  if (!expectRegression) {
+    for (const script of ['chat-decorate-carry', 'chat-plugin-draft-placement', 'chat-deliveries'])
+      await js(read('components/panels/' + script + '.js') + '\nvoid 0;');
+  }
   for (const script of scripts) await js(script + '\nvoid 0;');
   await js('SoduWorkAPI.myModels=async()=>({usable:[{name:"fixture",id:"fixture",label:"Synthetic Runner model"}]});void 0;');
   ready = true;
@@ -152,6 +176,32 @@ app.whenReady().then(async () => {
   await shot('first-turn-running');
   releaseFirst = true;
   const failed = await first.completion;
+  if (resultCards) {
+    async function verifyCard(result, replyText) {
+      assert.equal(result.failureKind, 'plugin-validation');
+      assert.equal(result.ok, false);
+      const digest = require('../main/pi-session/plugin-draft-candidates').describe(cwd, { path: draft }).pluginRevision;
+      await until(() => js(`(() => {
+        const cards = [...document.querySelectorAll('#nchatList .nplugin-draft')];
+        return cards.length === 1 && cards[0].checkVisibility() && cards[0].dataset.pluginDraftRevision === ${JSON.stringify(digest)} &&
+          cards[0].closest('.nmsg.ai')?.textContent.includes(${JSON.stringify(replyText)}) &&
+          cards[0].querySelector('.nplugin-draft-error')?.textContent.includes(${JSON.stringify(result.reason)}) &&
+          !cards[0].querySelector('[data-install-plugin-draft]') && !!document.querySelector('[data-chat-node=runtime-error].show');
+      })()`), 'one current diagnostic card under ' + replyText);
+    }
+    await verifyCard(failed, 'Draft generated.');
+    report.cases.push('Creating the app shows its diagnostic card beside the completed native reply.');
+    await shot('created-draft-card');
+    const update = await send('CONTINUE_PLUGIN: finish the follow-up.');
+    if (update.queued && handle.snapshot().execution.turnQueue.paused) await click('[data-queue-action="resume"]');
+    await verifyCard(await update.completion, 'Follow-up completed');
+    assert.equal(JSON.parse(fs.readFileSync(draft, 'utf8')).version, '1.1.0');
+    assert.deepEqual(await js('window.errors'), []);
+    report.cases.push('Updating the same app replaces the stale card with the new revision in the second reply.');
+    await shot('updated-draft-card');
+    report.ok = true;
+    return;
+  }
   await until(() => injected && js('Boolean(document.querySelector("[data-chat-node=runtime-error].show"))'), 'worker failure shown');
   const snap = handle.snapshot();
   report.first = { result: { ok: failed.ok, reason: failed.reason, failureKind: failed.failureKind, retrySafe: failed.retrySafe },
@@ -185,6 +235,13 @@ app.whenReady().then(async () => {
   }
   assert.equal(failed.failureKind, 'plugin-validation'); assert.equal(failed.retrySafe, false);
   assert.equal(snap.execution.turnQueue.paused, true);
+  if (!prequeue) {
+    await until(() => js(`(() => {
+      const cards = document.querySelectorAll('#nchatList .nplugin-draft');
+      return cards.length === 1 && cards[0].checkVisibility() && cards[0].closest('.nmsg.ai')?.textContent.includes('Draft generated.');
+    })()`), 'preflighted draft card after the final scan failed');
+    report.cases.push('A final scan failure keeps the preflighted draft card with its originating reply.');
+  }
   report.cases.push(prequeue ? 'Completed native turn loses final plugin scan; queue remains paused with no active streaming execution and preserves prior work.'
     : 'Completed native turn loses final plugin scan; actual error banner retains earlier text/draft, adapter and NativeChat are not busy.');
   second ||= await send('CONTINUE_PLUGIN: finish the follow-up.');

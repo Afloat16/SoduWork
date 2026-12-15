@@ -2,6 +2,17 @@
 (function (global) {
   'use strict';
 
+  function isLocalSkill(item) {
+    return item?.scope === 'local' && item.localOnly === true;
+  }
+
+  const localPreviewErrors = {
+    LOCAL_SKILL_UNAVAILABLE: '当前设备没有可预览的技能说明。请刷新本机技能，或在安装该技能的设备上查看。',
+    LOCAL_SKILL_TOO_LARGE: '本机技能说明超过预览大小限制。',
+    LOCAL_SKILL_CHANGED: '本机技能或当前账号已发生变化，请刷新后重试。',
+    LOCAL_SKILL_PREVIEW_UNSUPPORTED: '请使用 SoduWork 桌面端查看本机技能说明。',
+  };
+
   function create(ctx) {
     const SoduWorkAPI = ctx.api;
     const h = ctx.h;
@@ -194,7 +205,7 @@
       : (on ? '等待同步到本机' : '启用后同步到本机');
     return '<div class="cap-card cap-skill-card' + (on ? ' on' : '') + '">' +
       '<button type="button" class="cap-skill-open" data-skill-details="' + h(item.name) +
-      '" aria-label="查看 ' + h(item.name) + ' 完整内容">' +
+      '" aria-label="查看 ' + h(item.name) + (isLocalSkill(item) ? ' 本机说明' : ' 完整内容') + '">' +
       '<span class="cap-card-icon cap-plugin-brand cap-ability-icon icon-skill" aria-hidden="true">' + ctx.skillIcon + '</span>' +
       '<span class="cap-card-main"><span class="cap-card-title"><b>' + (global.SoduWorkBuiltinSkills?.html(item) || h(item.name)) + '</b>' +
         '<em class="' + (personal ? 'personal' : '') + '">' + h(item.source || '公司能力库') + '</em></span>' +
@@ -327,15 +338,46 @@
   }
 
   async function openSkillDetails(name) {
-    const layer = openModal(name, '正在读取完整 Skill 包…', '<div class="cap-state">加载中…</div>', '');
+    const item = ctx.skillForName ? ctx.skillForName(name) : data?.skills?.find(skill => skill.name === name);
+    const local = isLocalSkill(item);
+    const scope = SoduWorkAPI.taskStorageKey?.();
+    const layer = openModal(name, local ? '正在读取本机技能说明…' : '正在读取完整 Skill 包…',
+      '<div class="cap-state">加载中…</div>', '');
     const modal = layer.querySelector('.cap-modal');
     modal.classList.add('cap-skill-detail-modal');
     const marker = {};
     layer._skillView = marker;
+    const current = () => !layer.hidden && layer._skillView === marker &&
+      scope === SoduWorkAPI.taskStorageKey?.();
     try {
+      if (local) {
+        const result = await SoduWorkAPI.localSkillPreview(name, item.sourceKey);
+        if (!current()) return;
+        if (!result?.ok || typeof result.text !== 'string') {
+          throw Object.assign(Error('Skill 内容读取失败'), { code: result?.code });
+        }
+        layer.querySelector('#capModalSub').textContent = '本机技能说明 · 只读预览';
+        const reader = document.createElement('section');
+        reader.className = 'cap-package-reader';
+        const title = document.createElement('header');
+        title.textContent = 'SKILL.md';
+        const area = document.createElement('div');
+        area.className = 'cap-package-content';
+        area.tabIndex = 0;
+        area.setAttribute('role', 'region');
+        area.setAttribute('aria-label', title.textContent);
+        const text = document.createElement('pre');
+        text.className = 'cap-source-prose';
+        text.setAttribute('data-user-content', '');
+        text.textContent = result.text;
+        area.append(text);
+        reader.append(title, area);
+        layer.querySelector('#capModalBody').replaceChildren(reader);
+        return;
+      }
       const info = await SoduWorkAPI.skillDetails(name);
-      if (layer.hidden || layer._skillView !== marker) return;
-      const presentation = { ...info, name, builtIn: info.builtIn || data.skills?.find(item => item.name === name)?.builtIn };
+      if (!current()) return;
+      const presentation = { ...info, name, builtIn: info.builtIn || item?.builtIn };
       layer.querySelector('#capModalTitle').innerHTML = global.SoduWorkBuiltinSkills?.html(presentation) || h(name);
       layer.querySelector('#capModalSub').innerHTML = global.SoduWorkBuiltinSkills?.html(presentation, 'description') || h(info.description);
       const submission = info.submission;
@@ -363,7 +405,7 @@
         layer.querySelector('#capModalFoot').append(button);
       }
       bindPackage(layer, info.files, (path, offset) => SoduWorkAPI.skillContent(name, info.checksum, path, offset),
-        path => SoduWorkAPI.downloadSkill(name, info.checksum, path));
+        path => SoduWorkAPI.downloadSkill(name, info.checksum, path), current);
       layer.querySelector('[data-package-download]').onclick = async function () {
         this.disabled = true;
         try { await SoduWorkAPI.downloadSkill(name, info.checksum); }
@@ -379,14 +421,15 @@
             await SoduWorkAPI.shareSkill(name, { checksum: info.checksum,
               note: layer.querySelector('[data-share-note]').value, resubmit: state === 'rejected' });
             say('共享申请已提交，审核开放后其他客户端可用');
-            if (!layer.hidden && layer._skillView === marker) await openSkillDetails(name);
+            if (current()) await openSkillDetails(name);
           } catch (error) { say(errorText(error, '共享申请提交失败')); submit.disabled = false; }
         };
       }
     } catch (error) {
-      if (layer.hidden || layer._skillView !== marker) return;
+      if (!current()) return;
       layer.querySelector('#capModalSub').textContent = '暂时无法读取';
-      layer.querySelector('#capModalBody').textContent = skillReadError(error, 'Skill 内容读取失败');
+      const localError = Object.hasOwn(localPreviewErrors, error?.code) ? localPreviewErrors[error.code] : 'Skill 内容读取失败';
+      layer.querySelector('#capModalBody').textContent = local ? localError : skillReadError(error, 'Skill 内容读取失败');
       layer.querySelector('#capModalFoot').innerHTML = '<button class="btn-mini" data-detail-retry>重新加载</button>';
       layer.querySelector('[data-detail-retry]').onclick = () => openSkillDetails(name);
     }

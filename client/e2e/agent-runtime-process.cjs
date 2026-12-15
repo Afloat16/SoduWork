@@ -31,6 +31,7 @@ const report = { ok: false, cases: [], root,
   boundary: 'Real isolated Electron main, BrowserWindow, utilityProcess, production Pi session/SDK and write tool. Auth/config and model SSE are loopback fixtures. No production app, account, business data or paid model.' };
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 let runtime, bridge, win, server, handle, heartbeat, ticks = 0, mode = 'normal';
+let grantCommand, beforeGrantTool;
 const requests = [], held = new Set(), serverErrors = [], rendererErrors = [], authCalls = [];
 const grantCounts = { connectors: { issued: 0, cleaned: 0 }, plugins: { issued: 0, cleaned: 0 } };
 const fixtureProcesses = new Map(), cleanupObservations = [];
@@ -106,7 +107,7 @@ async function createServer() {
           response.writeHead(200, { 'Content-Type': 'application/json' });
           response.end(JSON.stringify({ ok: true, key: 'loopback-only-model-ticket', model: 'runtime-fixture',
             label: 'Isolated local fixture', expiresIn: 3600, path: '/api/v1/ai-proxy/v1',
-            contextWindow: 128000, maxOutputTokens: 4096, input: ['text'], reasoning: false }));
+            contextWindow: 128000, maxOutputTokens: 4096, input: ['text'], reasoning: true, thinkingFormat: 'openai' }));
           return;
         }
         if (/^\/api\/v1\/conversations\/[^/]+\/media$/.test(url.pathname)) {
@@ -150,6 +151,13 @@ async function createServer() {
           response.end('data: [DONE]\n\n'); return;
         }
         const latest = body.messages.at(-1);
+        if (mode === 'grant-command' && latest.role !== 'tool') {
+          beforeGrantTool?.();
+          frame(response, {role:'assistant', tool_calls:[{index:0, id:'shell_' + requests.length, type:'function',
+            function:{name:'bash', arguments:JSON.stringify({command:grantCommand})}}]});
+          frame(response, {}, 'tool_calls', {prompt_tokens:20, completion_tokens:12, total_tokens:32});
+          response.end('data: [DONE]\n\n'); return;
+        }
         if (mode === 'approval' && latest.role !== 'tool') {
           assert.ok(body.tools.some(tool => tool.function.name === 'write'));
           frame(response, { role: 'assistant', tool_calls: [{ index: 0, id: 'runtime_denied_write', type: 'function',
@@ -184,7 +192,8 @@ async function createServer() {
 
 app.whenReady().then(async () => {
   stage('Prepare local auth/model and isolated BrowserWindow');
-  const hub = await createServer();
+  const hub = await createServer(), login = new AbortController();
+  require('../main/device-auth-request').setRequestAdmission(identity => ({identity, signal:login.signal}));
   const claims = { typ: 'device', uid: 'isolated-test-user', cid: 'isolated-test-device',
     iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 3600 };
   const identity = { hub, clientId: claims.cid, secret: 'isolated-device-secret-never-in-worker',
@@ -192,8 +201,7 @@ app.whenReady().then(async () => {
   const { createHostAuth } = require('../main/agent-runtime/process-auth');
   const { createProcessSession } = require('../main/agent-runtime/process-session');
   runtime = createProcessSession({ stallTimeoutMs: 2000,
-    treeFactory(config) {
-      const guard = require('../main/agent-runtime/process-tree').createProcessTreeGuard(config);
+    treeFactory(config, guard) {
       return { start: () => guard.start(), async stop() {
         const observation = { pid: config.pid, blockedBeforeConfirmation: runtime.maintenanceWorkloads().length > 0 };
         cleanupObservations.push(observation);
@@ -264,6 +272,9 @@ app.whenReady().then(async () => {
   assertMainHasNoSdk();
   report.cases.push('Real Pi SDK and session are created in a different utility-process PID; Electron main loads no SDK/execution module.');
 
+  const effort = await handle.setThinkingLevel('high');
+  assert.equal(effort.ok, true, effort.reason);
+  assert.equal(effort.thinking.level, 'high');
   stage('Stream response and execute the real write tool');
   const updates = [];
   const off = handle.on(event => updates.push({ event, text: text(handle.snapshot()) }));
@@ -291,6 +302,7 @@ app.whenReady().then(async () => {
   assert.equal(completionObserved, false, 'admission must not wait for model completion');
   const completed = await bounded(submitted.completion, 'real write turn');
   assert.equal(completed.ok, true, completed.reason);
+  assert.equal(requests[0].body.reasoning_effort, 'high', 'the worker sends the selected effort to the model');
   assert.equal(report.taskDeliveryCaptured, true, 'task settlement captures files through the real worker boundary');
   await until(() => !handle.inFlight(), 'write turn settles');
   assert.equal(handle.status(), 'idle');
@@ -735,6 +747,34 @@ app.whenReady().then(async () => {
   assert.equal(following.accepted, true); assert.equal((await bounded(following.completion, 'turn after permission denial')).ok, true);
   await until(() => !handle.inFlight(), 'follow-up after denied approval settles');
   assert.equal(fs.existsSync(approvalTarget), false);
+  mode = 'grant-command';
+  const file = path.join(approvalCwd, 'grant-count.txt');
+  const shell = async (mark, approve) => {
+    grantCommand = `node -e "require('fs').appendFileSync('grant-count.txt','${mark}')"`;
+    const turn = await handle.submit('Run the fixture command.', [], {submissionId: require('node:crypto').randomUUID()});
+    assert.equal(turn.accepted, true);
+    if (approve) {
+      const request = await until(() => handle.snapshot().pendingPermissions?.[0], 'one command scope');
+      assert.equal(request.action, 'command.execute');
+      const answer = await handle.answerUi({...request, decision:'session'});
+      assert.equal(answer.ok, true, answer.reason);
+    }
+    const result = await bounded(turn.completion, 'shell turn completion');
+    assert.equal(result.ok, true, result.reason);
+    await until(() => !handle.inFlight(), 'shell turn settles');
+  };
+  await shell('a', true);
+  await shell('a', false);
+  await shell('b', true);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'aab');
+  beforeGrantTool = () => login.abort();
+  await shell('a', false);
+  assert.ok(login.signal.aborted);
+  const toolReply = requests.at(-1).body.messages.at(-1);
+  assert.equal(toolReply.role, 'tool');
+  assert.match(JSON.stringify(toolReply.content), /Access denied by user or policy/);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'aab', 'a revoked login cannot reuse a prior shell grant in a running turn');
+  report.cases.push('Real Pi Bash reuses the exact command in its utility process, separately grants a different command, and drops both grants on login invalidation.');
   offApproval(); offRawApproval(); await handle.close();
   assertMainHasNoSdk();
   report.approval = { target: approvalTarget, decision: 'deny', events: approvalEvents, permissionKind: permission.action,

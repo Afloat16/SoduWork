@@ -227,7 +227,7 @@ def verify(*, desktop=False, temp_root: Path | None = None):
         bundle = request(base, "/api/v1/download/runner?os=src", raw=True)
         with tarfile.open(fileobj=io.BytesIO(bundle), mode="r:gz") as archive:
             required = {"hub-backend/runner_main.py", "hub-backend/requirements-runner.txt",
-                        "hub-backend/app/agent_catalog.json"}
+                        "hub-backend/app/agent_catalog.json", "hub-backend/app/agent_toolchains.json"}
             assert required <= set(archive.getnames()), "Runner source download is incomplete"
         checks.append("source-runner-download-has-dependencies-and-agent-catalog")
 

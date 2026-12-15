@@ -2,7 +2,7 @@
 const rules = require('./policy');
 const { install } = require('./pi');
 const PENDING_ENTRY = 'soduwork.access.pending';
-function create({ cwd, pending = null, current, preload = async () => undefined, release = () => {}, prepare, commit, commitPolicy, changed = () => {}, readScope, rememberDefault = () => {} }) {
+function create({ cwd, pending = null, current, preload = async () => undefined, release = () => {}, prepare, commit, commitPolicy, changed = () => {}, readScope, grantStore, checkWorkspace, rememberDefault = () => {} }) {
   let nextPolicy = pending, applying = null, loading = null, closed = false, rememberAfterApply = false;
   function discardResources() {
     const abandoned = loading; loading = null;
@@ -60,7 +60,7 @@ function create({ cwd, pending = null, current, preload = async () => undefined,
         try {
           if (closed) throw Error('会话已经关闭');
           if (session.sessionManager !== live.session.sessionManager) throw Error('Access change must preserve the session history');
-          access = install(session, policy, cwd, changed, { readScope });
+          access = install(session, policy, cwd, changed, { readScope, grantStore, checkWorkspace });
           session.sessionManager.appendCustomEntry('soduwork.access.policy', policy);
           // A newer choice made while resources load must remain pending.
           if (nextPolicy === policy) {

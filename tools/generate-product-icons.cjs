@@ -3,10 +3,7 @@
 // Uses the desktop client's existing Electron dependency; no model or network.
 const fs = require('node:fs');
 const path = require('node:path');
-const os = require('node:os');
 const { spawnSync } = require('node:child_process');
-const { iconGeometry } = require('./product-icon-geometry.cjs');
-const { opaqueIconBitmap } = require('./product-icon-bitmap.cjs');
 const root = path.resolve(__dirname, '..');
 const scriptIndex = process.argv.findIndex(arg => path.resolve(arg) === __filename);
 const args = process.argv.slice(scriptIndex + 1);
@@ -27,39 +24,34 @@ if (!process.versions.electron) {
   process.exit(result.status ?? 1);
 }
 
-const { app, BrowserWindow, nativeImage } = require('electron');
-const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-icons-'));
-app.setPath('userData', profile);
-app.setPath('sessionData', profile);
-app.disableHardwareAcceleration();
-const source = fs.readFileSync(path.join(root, 'docs/design/brand/app-tile.png'));
-const tile = nativeImage.createFromBuffer(source);
-if (tile.isEmpty() || tile.getSize().width !== 1024 || tile.getSize().height !== 1024) {
-  throw new Error('The approved app tile must be a 1024 × 1024 PNG.');
-}
-const desktop = nativeImage.createFromPath(path.join(root, 'docs/design/brand/icon-desktop-compact.png'));
-const desktopSize = desktop.getSize();
-if (desktop.isEmpty() || desktopSize.width !== desktopSize.height || desktopSize.width < 1024) {
-  throw new Error('The transparent desktop mark must be a square PNG of at least 1024 pixels.');
-}
+const { app, nativeImage } = require('electron');
+// These are the published masters. Keep a separate input for artwork with
+// rounded transparent corners and for the full-bleed iOS/maskable artwork.
+const sources = {
+  desktop: ['tools/product-icons/desktop.png', 1024],
+  hub: ['tools/product-icons/hub.png', 256],
+  tile: ['tools/product-icons/mobile-rounded.png', 512],
+  opaque: ['tools/product-icons/mobile-opaque.png', 1024],
+};
 const checking = args.includes('--check');
 const mobileOnly = args.includes('--mobile');
-const desktopOnly = args.includes('--desktop');
+const mobilePresent = fs.existsSync(path.join(root, 'mobile', 'pubspec.yaml'));
+if (mobileOnly && !mobilePresent) throw new Error('The mobile icon target requires the mobile source tree.');
 const targets = new Map();
-const add = (file, size, opaque = false, artwork = 'tile') => targets.set(file, { file, size, opaque, artwork });
+const add = (file, size, artwork = 'tile') => targets.set(file, { file, size, artwork });
 const iconSizes = [16, 24, 32, 48, 64, 128, 256];
 
 if (!mobileOnly) {
-  add('client/icon.png', 1024, false, 'desktop');
-  for (const size of [...iconSizes, 512]) add(`client/build/icons/${size}x${size}.png`, size, false, 'desktop');
-  add('hub-frontend/public/soduwork.png', 256, false, 'desktop');
+  add('client/icon.png', 1024, 'desktop');
+  for (const size of [...iconSizes, 512]) add(`client/build/icons/${size}x${size}.png`, size, 'desktop');
+  add('hub-frontend/public/soduwork.png', 256, 'hub');
 }
-if (!desktopOnly) {
+if (mobilePresent && !args.includes('--desktop')) {
   add('mobile/assets/brand/soduwork.png', 256);
   add('mobile/web/favicon.png', 32);
   for (const size of [192, 512]) {
     add(`mobile/web/icons/Icon-${size}.png`, size);
-    add(`mobile/web/icons/Icon-maskable-${size}.png`, size, true);
+    add(`mobile/web/icons/Icon-maskable-${size}.png`, size, 'opaque');
   }
   for (const [density, size] of Object.entries({ mdpi: 48, hdpi: 72, xhdpi: 96, xxhdpi: 144, xxxhdpi: 192 })) {
     add(`mobile/android/app/src/main/res/mipmap-${density}/ic_launcher.png`, size);
@@ -68,7 +60,7 @@ if (!desktopOnly) {
   const catalog = JSON.parse(fs.readFileSync(path.join(root, appIcons, 'Contents.json'), 'utf8'));
   for (const image of catalog.images) {
     const size = Number(image.size.split('x')[0]) * Number(image.scale.slice(0, -1));
-    add(`${appIcons}/${image.filename}`, size, true);
+    add(`${appIcons}/${image.filename}`, size, 'opaque');
   }
 }
 
@@ -95,69 +87,59 @@ function samePixels(actual, expected) {
     image.toBitmap().equals(expected.toBitmap());
 }
 
-async function main() {
-  await app.whenReady();
-  // iOS disallows alpha, and maskable icons need an opaque full-bleed background.
-  const window = new BrowserWindow({ show: false, webPreferences: {
-    offscreen: true, contextIsolation: true, nodeIntegration: false, sandbox: true
-  } });
-  const opaque = nativeImage.createFromBitmap(opaqueIconBitmap(tile.toBitmap()), {width: 1024, height: 1024});
-  let normalizedDesktop;
-  const geometry = iconGeometry(desktop.toBitmap(), desktopSize.width, desktopSize.height);
-  const desktopSource = desktop.crop(geometry.crop).toDataURL();
-  try {
-    await window.loadURL('data:text/html,<html></html>');
-    const data = await window.webContents.executeJavaScript(`(async () => {
-      const mark = new Image();
-      mark.src = ${JSON.stringify(desktopSource)};
-      await mark.decode();
-      const transparent = document.createElement('canvas');
-      transparent.width = transparent.height = 1024;
-      const target = ${JSON.stringify(geometry.target)};
-      transparent.getContext('2d').drawImage(mark, target.x, target.y, target.width, target.height);
-      return { desktop: transparent.toDataURL('image/png') };
-    })()`);
-    normalizedDesktop = nativeImage.createFromDataURL(data.desktop);
-  } finally {
-    window.destroy();
+function main() {
+  const masters = new Map(), sizes = new Map();
+  function resized(size, artwork) {
+    const key = artwork + ':' + size;
+    if (!sizes.has(key)) {
+      const [file, masterSize] = sources[artwork];
+      if (!masters.has(artwork)) {
+        const png = fs.readFileSync(path.join(root, file));
+        const image = nativeImage.createFromBuffer(png);
+        if (image.isEmpty() || image.getSize().width !== masterSize || image.getSize().height !== masterSize) {
+          throw new Error(`Expected a ${masterSize} × ${masterSize} PNG at ${file}`);
+        }
+        masters.set(artwork, { image, png });
+      }
+      const master = masters.get(artwork);
+      if (size === masterSize) sizes.set(key, master);
+      else {
+        const image = master.image.resize({ width: size, height: size, quality: 'best' });
+        sizes.set(key, { image, png: image.toPNG() });
+      }
+    }
+    return sizes.get(key);
   }
-  const cache = new Map();
-  const resized = (size, solid = false, artwork = 'tile') => {
-    const key = `${artwork}:${size}:${solid}`;
-    const image = solid ? opaque : artwork === 'desktop' ? normalizedDesktop : tile;
-    if (!cache.has(key)) cache.set(key, image.resize({ width: size, height: size, quality: 'best' }));
-    return cache.get(key);
-  };
   const errors = [];
-  for (const { file, size, opaque: solid, artwork } of targets.values()) {
+  for (const { file, size, artwork } of targets.values()) {
     const output = path.join(root, file);
-    const expected = resized(size, solid, artwork);
-    if (checking) {
-      if (!fs.existsSync(output) || !samePixels(fs.readFileSync(output), expected)) errors.push(file);
-    } else {
+    const expected = resized(size, artwork);
+    if (fs.existsSync(output) && samePixels(fs.readFileSync(output), expected.image)) continue;
+    if (checking) errors.push(file);
+    else {
       fs.mkdirSync(path.dirname(output), { recursive: true });
-      fs.writeFileSync(output, size === 1024 && !solid && artwork === 'tile' ? source : expected.toPNG());
+      fs.writeFileSync(output, expected.png);
     }
   }
   if (!mobileOnly) {
-    const frames = iconSizes.map(size => ({ size, png: resized(size, false, 'desktop').toPNG() }));
-    for (const file of ['client/icon.ico', 'hub-frontend/public/favicon.ico']) {
-      const output = path.join(root, file);
-      if (checking) {
-        const actual = fs.existsSync(output) ? fs.readFileSync(output) : Buffer.alloc(0);
-        const valid = actual.length >= 6 + frames.length * 16 && actual.readUInt16LE(0) === 0 &&
-          actual.readUInt16LE(2) === 1 && actual.readUInt16LE(4) === frames.length;
-        if (!valid || frames.some(({ size }, index) => {
-          const entry = 6 + index * 16;
-          const length = actual.readUInt32LE(entry + 8), offset = actual.readUInt32LE(entry + 12);
-          return (actual[entry] || 256) !== size || (actual[entry + 1] || 256) !== size ||
-            offset + length > actual.length || !samePixels(actual.subarray(offset, offset + length), resized(size, false, 'desktop'));
-        })) errors.push(file);
-      } else fs.writeFileSync(output, ico(frames));
-    }
+    const frames = iconSizes.map(size => ({ size, png: resized(size, 'desktop').png }));
+    const file = 'client/icon.ico';
+    const output = path.join(root, file);
+    if (checking) {
+      const actual = fs.existsSync(output) ? fs.readFileSync(output) : Buffer.alloc(0);
+      const valid = actual.length >= 6 + frames.length * 16 && actual.readUInt16LE(0) === 0 &&
+        actual.readUInt16LE(2) === 1 && actual.readUInt16LE(4) === frames.length;
+      if (!valid || frames.some(({ size }, index) => {
+        const entry = 6 + index * 16;
+        const length = actual.readUInt32LE(entry + 8), offset = actual.readUInt32LE(entry + 12);
+        return (actual[entry] || 256) !== size || (actual[entry + 1] || 256) !== size ||
+          offset + length > actual.length || !samePixels(actual.subarray(offset, offset + length), resized(size, 'desktop').image);
+      })) errors.push(file);
+    } else fs.writeFileSync(output, ico(frames));
   }
   if (errors.length) throw new Error('Icons differ from the approved source: ' + errors.join(', '));
-  console.log(JSON.stringify({ ok: true, mode: checking ? 'check' : 'generate', icons: targets.size + (mobileOnly ? 0 : 2) }));
+  console.log(JSON.stringify({ ok: true, mode: checking ? 'check' : 'generate', icons: targets.size + (mobileOnly ? 0 : 1) }));
 }
 
-main().then(() => app.exit(0), error => { console.error(error); app.exit(1); });
+try { main(); app.exit(0); }
+catch (error) { console.error(error); app.exit(1); }

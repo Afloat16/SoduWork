@@ -3,15 +3,35 @@ import json
 import re
 from datetime import datetime
 
-from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import (
+    APIRouter,
+    Body,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    UploadFile,
+)
 from sqlalchemy import and_, func, or_, select
 
+from ..automation_models import ExecutionSession, WorkflowRun
 from ..conversation_handoff_models import ConversationHandoff
 from ..db import get_session
 from ..deps import current_ai_client
 from ..models import Task, TaskEvent
-from ..services import ai_exec, cloud_conversations as svc
-from ..services import conversation_handoffs, task_access
+from ..repository_issue_models import RepositoryIssueLink
+from ..schemas import _ms
+from ..services import (
+    ai_exec,
+    conversation_content,
+    conversation_handoffs,
+    execution_sessions,
+    issue_auto_dispatch,
+    repository_issue_access,
+    task_access,
+)
+from ..services import cloud_conversations as svc
 from ..services import tasks as task_svc
 
 router = APIRouter(prefix="/api/v1/cloud-conversations", tags=["cloud-conversations"])
@@ -114,13 +134,8 @@ async def directory(
         detail = dict(event.detail or {}) if event else {}
         ref = str(receipt.get("ref") or receipt.get("issueId") or
                   detail.get("ref") or detail.get("issueId") or "")
-        target_snapshot = dict((handoff.options or {}).get("targetSnapshot") or {})
-        target = {
-            key: str(target_snapshot.get(key) or "")
-            for key in ("name", "runnerName", "agentId", "modelMode", "runnerId", "host", "runnerKind")
-        }
-        target.update({"id": str((handoff.options or {}).get("assigneeId") or ""),
-                       "model": str((handoff.options or {}).get("model") or "")})
+        target = conversation_handoffs.public_target(handoff)
+        active = receipt.get("activeExecutionSelection") or {}
         session_id = str(source.get("sessionId") or cloud.get("sessionId") or
                          "cloud-task:" + str(task["id"]))
         ai = dict(task.get("ai") or {})
@@ -132,15 +147,16 @@ async def directory(
             "taskId": str(task["id"]),
             "transferId": str(handoff.transfer_id or ""),
             "ref": ref,
-            "title": str((task.get("title") if task.get("conversationReview") else source.get("title"))
-                         or task.get("title") or "Cloud conversation")[:200],
+            "title": task["title"] if task.get("conversationReview") else conversation_content.CLOUD_TITLE,
+            "titleFromContent": not bool(task.get("conversationReview")),
             "conversationReview": task.get("conversationReview"),
             "at": task.get("updatedAt") or task.get("created"),
             "state": state,
             "remoteState": state,
             "phase": str(handoff.phase or "committed"),
-            "adapterId": str(source.get("adapterId") or target.get("agentId") or "pi"),
-            "model": str(source.get("modelName") or target.get("model") or ""),
+            "adapterId": str(active.get("agentId") or source.get("adapterId") or target.get("agentId") or "pi"),
+            "model": str(active.get("modelName") or source.get("modelName") or target.get("model") or ""),
+            **({"activeExecutionSelection": active} if active else {}),
             "target": target,
             "runnerKind": target.get("runnerKind") or "cloud",
             "ownerClientId": str(handoff.owner_client_id or ""),
@@ -165,6 +181,71 @@ async def directory(
         payload = json.dumps({"at": stamp.isoformat(), "id": str(cloud_rows[-1].id)}, separators=(",", ":")).encode()
         next_cursor = base64.urlsafe_b64encode(payload).decode().rstrip("=")
     return {"ok": True, "chats": rows, "hasMore": has_more, "nextCursor": next_cursor}
+
+
+@router.get("/issue-executions")
+async def issue_execution_directory(
+    client=Depends(current_ai_client), session=Depends(get_session),
+    limit: int = Query(default=100, ge=1, le=100),
+):
+    """Return device-owned, read-only history for actual automatic Issue workflows."""
+    if not client.user_ref:
+        return {"ok": True, "chats": []}
+
+    execution = ExecutionSession
+    stamp = func.coalesce(execution.last_event_at, execution.started_at, execution.created_at)
+    rank = func.row_number().over(
+        partition_by=Task.id,
+        order_by=(func.coalesce(execution.started_at, execution.created_at).desc(),
+                  execution.created_at.desc(), execution.id.desc()))
+    run_user = WorkflowRun.context["issueDeliveryOwner"]["userId"].as_string()
+    run_client = WorkflowRun.context["issueDeliveryOwner"]["clientId"].as_string()
+    enrolled = select(TaskEvent.id).where(
+        TaskEvent.task_id == Task.id, TaskEvent.kind == issue_auto_dispatch.ENROLLED_EVENT,
+        TaskEvent.detail["catalogId"].as_string() == RepositoryIssueLink.catalog_id,
+        TaskEvent.detail["projectId"].as_string() == Task.project_id,
+        TaskEvent.detail["repoId"].as_string() == Task.repo_id,
+        or_(and_(run_user == client.user_ref, run_client == client.id),
+            # Earlier auto-runs retained only the verified import-time assignee.
+            and_(run_user.is_(None), run_client.is_(None),
+                 TaskEvent.detail["sourceAssigneeUserId"].as_string() == client.user_ref)),
+    ).correlate(Task, RepositoryIssueLink, WorkflowRun).exists()
+    latest = select(
+        Task.id.label("task_id"), Task.title, Task.owner_client_id,
+        WorkflowRun.id.label("run_id"), execution.ref, execution.runner_id,
+        execution.runner_client_id, execution.host, execution.engine,
+        execution.model, execution.state, stamp.label("at"), rank.label("rank"),
+    ).join(RepositoryIssueLink, RepositoryIssueLink.task_id == Task.id
+    ).join(WorkflowRun, and_(WorkflowRun.task_id == Task.id,
+        WorkflowRun.id == Task.work_routing["issueDelivery"]["runId"].as_string())
+    ).join(execution, and_(execution.task_id == Task.id, execution.workflow_run_id == WorkflowRun.id)
+    ).where(
+        task_access.owner_clause(client), Task.origin.in_(repository_issue_access.ISSUE_ORIGINS),
+        Task.archived_at.is_(None), Task.status != "cancel",
+        WorkflowRun.state.not_in(("canceled", "cancelled")), enrolled,
+    ).subquery()
+    rows = (await session.execute(select(latest).where(
+        latest.c.rank == 1, latest.c.runner_client_id == client.id,
+        latest.c.runner_id.not_in(("", "backend-local")), latest.c.ref != "",
+    ).order_by(latest.c.at.desc(), latest.c.task_id.desc()).limit(limit))).all()
+    chats = []
+    for row in rows:
+        # The writable routing field is a lookup hint, never authority to expose a run.
+        if row.run_id != issue_auto_dispatch.execution_run_id(row.task_id):
+            continue
+        session_id = "task-execution:" + row.task_id
+        state = execution_sessions.canonical_state(row.state, "queued")
+        chats.append({
+            "id": session_id, "sessionId": session_id, "taskId": row.task_id, "ref": row.ref,
+            "title": row.title, "at": _ms(row.at), "state": state, "remoteState": state,
+            "adapterId": row.engine, "model": row.model,
+            "target": {"runnerId": row.runner_id, "runnerKind": "work-computer",
+                       "runnerName": row.host, "agentId": row.engine},
+            "ownerClientId": row.owner_client_id, "workflow": True, "issueExecution": True,
+            "workflowRunId": row.run_id, "runnerId": row.runner_id,
+            "canSend": False, "canContinue": False,
+        })
+    return {"ok": True, "chats": chats}
 
 
 @router.post("/{request_id}")
@@ -216,9 +297,13 @@ async def branch(task_id: str, body: dict = Body(default_factory=dict),
     active = dict((handoff.receipt or {}).get("activeExecutionSelection") or {})
     agent_id = requested_agent or str(active.get("agentId") or handoff.options.get("agentId") or "")
     model = requested_model or str(active.get("modelName") or handoff.options.get("model") or "")
+    current_choice = conversation_handoffs.public_target(handoff)
+    provider = body.get("providerId", "")
+    if "providerId" not in body and agent_id == current_choice.get("agentId") and model == current_choice.get("model"):
+        provider = current_choice.get("providerId", "")
     if not agent_id:
         raise HTTPException(status_code=409, detail="current Agent is unavailable")
-    if (handoff.options or {}).get("inputs"):
+    if (handoff.options or {}).get("inputCount") or (handoff.options or {}).get("inputs"):
         raise HTTPException(status_code=409, detail="conversation attachments must be attached again on the new Runner")
 
     event = await ai_exec.last_dispatch_event(session, task_id)
@@ -252,6 +337,7 @@ async def branch(task_id: str, body: dict = Body(default_factory=dict),
         "sessionId": "cloud-" + request_id,
         "agentId": agent_id,
         "model": model,
+        **({"providerId": provider} if provider else {}),
         "title": str((handoff.source or {}).get("title") or task.title or instruction[:80])[:200],
         "text": text,
         "userText": instruction,

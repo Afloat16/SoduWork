@@ -67,6 +67,22 @@ class EndpointContentTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "QUOTA_MIB"):
                     Store(self.directory.name)
 
+    def test_output_capture_validates_before_commit_and_idempotently_reuses_the_seal(self):
+        data = b"a" * (CHUNK + 3)
+        request = {**self.packet(data), "total": len(data), "offset": 0}
+        def read(start, size):
+            return {"size": len(data), "b64": base64.b64encode(data[start:start + size])}
+        wrong = {**request, "sha256": "0" * 64}
+        with self.assertRaisesRegex(ValueError, "digest"):
+            self.store.capture_output(wrong, read)
+        self.assertFalse(self.store.handle({**wrong, "op": "content.status"})["data"]["durable"])
+        self.assertTrue(self.store.capture_output(request, read)["data"]["durable"])
+        self.assertTrue(self.store.capture_output(request, lambda *_: self.fail("unexpected reread"))["data"]["durable"])
+        with closing(sqlite3.connect(self.store.file)) as db:
+            self.assertEqual(db.execute("SELECT bytes FROM quota").fetchone()[0], len(data))
+        with self.assertRaisesRegex(ValueError, "identity"):
+            self.store.handle({**request, "op": "content.discardUpload", "owner": "owner-a", "record": "record-a"})
+
     def test_checksum_and_bounded_inputs(self):
         packet = {**self.packet(b"first"), "sha256": "0" * 64}
         self.store.handle(packet)

@@ -125,9 +125,8 @@ async def collect_period(session: AsyncSession, user_id: str, period_type: str =
             elif entries:
                 closed = any(entry.get("status") == "done" for entry in entries)
             elif task.updated_at and owned_here:
-                updated = task.updated_at
-                if updated.tzinfo:
-                    updated = updated.astimezone().replace(tzinfo=None)
+                # The legacy fallback has the same naive-UTC SQLite contract.
+                updated = task.updated_at.replace(tzinfo=task.updated_at.tzinfo or timezone.utc)
                 closed = lo <= int(updated.timestamp() * 1000) < hi
         if texts or closed:
             items.append({

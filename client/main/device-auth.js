@@ -18,6 +18,12 @@ const _logouts = new Set();
 const _anonymous = new Map();
 const _requestLifetimes = new Map();
 let _onAuthUnavailable = () => {};
+function lifetimeSignal(id) {
+  if (!id?.hub || !id.clientId) return null;
+  const slot = _sessionSlot(id.hub, id.clientId);
+  if (!_requestLifetimes.has(slot)) _requestLifetimes.set(slot, new AbortController());
+  return _requestLifetimes.get(slot).signal;
+}
 function _cancelRequests(slot) {
   _requestLifetimes.get(slot)?.abort(new Error(TEXT.changed));
   _requestLifetimes.delete(slot);
@@ -43,16 +49,24 @@ function _setLoginState(app, id, signedOut, autoLogin, owner) {
       restoreAccount = '';
     }
   }
-  if (!!row.signedOut === signedOut && row.autoLoginAccountId === restoreAccount) return;
+  const firstDeviceLogin = !signedOut && Boolean(owner) && row.firstDeviceLoginPending === true;
+  if (!firstDeviceLogin && !!row.signedOut === signedOut && row.autoLoginAccountId === restoreAccount) return false;
+  if (firstDeviceLogin) delete row.firstDeviceLoginPending;
   if (signedOut) row.signedOut = true; else delete row.signedOut;
   if (restoreAccount !== undefined) row.autoLoginAccountId = restoreAccount;
   _writeDoc(app, doc);
+  return firstDeviceLogin;
 }
 
 function _needsLogin(row) {
   // Cached sessions exist only in this process. An expired token can still be
   // renewed here; after a restart, a manual-only profile needs a fresh login.
   return row.signedOut || (row.autoLoginAccountId === '' && !_sessions.has(_sessionSlot(row.hub, row.clientId)));
+}
+const _sessionIssued = new Set();
+function _notifySessionIssued(id) {
+  // Peer certificate issuance is optional and must not delay ordinary sign-in.
+  void Promise.allSettled([..._sessionIssued].map(listener => Promise.resolve().then(() => listener({ ...id }))));
 }
 const DEVICE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{2,63}$/;
 const TEXT = {
@@ -331,6 +345,10 @@ function _ensure(app, raw, allowLegacy = false) {
     if (!DEVICE_ID.test(clientId)) throw new Error(TEXT.badDevice);
     secret = legacy || crypto.randomBytes(32).toString('base64url');
     row = credentialRow(hub, clientId, secret);
+    // Mark only a new local profile. Legacy, recovered and previously bound profiles keep their existing experience.
+    const file = _file(app);
+    if (!savedProfile && !Object.keys(doc.profiles).length && !legacy && !preserveLegacy &&
+        !fs.existsSync(file) && !fs.existsSync(file + '.bak')) row.firstDeviceLoginPending = true;
     if (savedProfile?.autoLoginAccountId !== undefined) row.autoLoginAccountId = '';
     if (savedProfile?.signedOut) row.signedOut = true;
     doc.profiles[key] = row;
@@ -492,7 +510,7 @@ function libraryWorkRoot(app) {
   if (!id || !localOwner(app)) throw new Error('请先登录这台电脑');
   const profile = _readDoc(app).profiles[_slot(id.hub)];
   return String(profile?.workRoot || '').trim() || require('node:path').join(
-    require('node:os').homedir(), require('./distribution.cjs').current().workspaceName);
+    require('./source-windows-profile.cjs').home(app), require('./distribution.cjs').current().workspaceName);
 }
 
 function _sessionResult(id, row) {
@@ -521,11 +539,35 @@ function _failure(data, status) {
   };
 }
 
+// Share a random inventory label across desktop profiles for this OS user and Hub.
+// It is never a credential or a substitute for the per-profile device ID.
+function inventoryKey(app, hub) {
+  try {
+    const root = app.getPath('appData');
+    if (!root || !path.isAbsolute(root)) return undefined;
+    const directory = path.join(root, 'SoduWork Inventory');
+    const file = path.join(directory, crypto.createHash('sha256').update(hub).digest('hex'));
+    if (!fs.existsSync(file)) {
+      fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+      try {
+        fs.writeFileSync(file, crypto.randomBytes(32).toString('hex'), { flag: 'wx', mode: 0o600 });
+      } catch (error) {
+        if (error.code !== 'EEXIST') return undefined;
+      }
+    }
+    const key = fs.readFileSync(file, 'utf8');
+    if (/^[0-9a-f]{64}$/.test(key)) return key;
+  } catch {
+    // An unavailable or read-only app data directory must not prevent sign-in.
+  }
+  return undefined;
+}
+
 async function _requestEnrollment(id, raw, app, generation = _generation(id), { cache = true, restoreAccount, copyPairingToken } = {}) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 8000);
   try {
-    const body = { device: id.clientId };
+    const body = { device: id.clientId, inventoryKey: inventoryKey(app, id.hub) };
     for (const field of ['name', 'platform', 'version', 'workRoot']) {
       const value = String(raw && raw[field] || '').trim();
       if (value) body[field] = value.slice(0, field === 'workRoot' ? 400 : 64);
@@ -589,6 +631,7 @@ async function _requestEnrollment(id, raw, app, generation = _generation(id), { 
         workRoot,
         user: safe.user, quota: safe.quota,
       });
+      if (cache) _notifySessionIssued({ ...id, session: safe.session });
     } else if (cache) {
       _sessions.delete(_sessionSlot(id.hub, id.clientId));
       if (safe.activationRequired) _block(id);
@@ -596,8 +639,12 @@ async function _requestEnrollment(id, raw, app, generation = _generation(id), { 
     return safe;
   } catch (error) {
     if (!_current(generation)) return _changed(id);
-    return { ok: false, stored: true, hub: id.hub, clientId: id.clientId,
-      error: error && error.name === 'AbortError' ? TEXT.timeout : String(error.message || error) };
+    let reason = String(error?.message || error);
+    if (error?.name === 'AbortError') reason = TEXT.timeout;
+    if (error?.name === 'TypeError' && /^(fetch failed|failed to fetch)$/i.test(reason)) {
+      reason = '暂时无法连接 SoduWork 服务。';
+    }
+    return { ok: false, stored: true, hub: id.hub, clientId: id.clientId, error: reason };
   } finally { clearTimeout(timer); }
 }
 
@@ -608,6 +655,12 @@ async function enroll(app, raw = {}) {
 
   const slot = _sessionSlot(id.hub, id.clientId);
   if (_authChanges.has(slot) || _logouts.has(slot)) return _transitionPending(id);
+  // A rename must follow any in-flight enrollment carrying the old name.
+  while (raw.updateName === true && _enrollments.has(slot)) {
+    const generation = _generation(id);
+    await _enrollments.get(slot);
+    if (!_current(generation)) return _changed(id);
+  }
   const profile = _readDoc(app).profiles[_slot(id.hub)];
   const pairingRetry = raw.recheckAuth === true && _pairingRetries.has(slot);
   if (!profile || profile.signedOut || (_needsLogin(profile) && !pairingRetry)) return _pending(id);
@@ -616,7 +669,7 @@ async function enroll(app, raw = {}) {
   const current = _validSessionRow(app, id.hub, id.clientId);
   const staleSession = String(raw.staleSession || '');
   const requestedRoot = _workRoot(raw);
-  if (current && (!staleSession || current.row.token !== staleSession) &&
+  if (current && raw.updateName !== true && (!staleSession || current.row.token !== staleSession) &&
       (!requestedRoot || requestedRoot === String(current.row.workRoot || ''))) {
     return _sessionResult(id, current.row);
   }
@@ -668,6 +721,7 @@ async function login(app, raw = {}, action = 'legacy') {
     }
     const request = action === 'legacy' ? { path: '/api/v1/client-auth/login', body }
       : require('./account-auth-contract.cjs').request(action, raw, id.clientId);
+    if (action === 'legacy' || request.session) request.body.inventoryKey = inventoryKey(app, id.hub);
     const res = await fetchHubAuth(id.hub + request.path, {
       method: 'POST', signal: ctl.signal,
       headers: { 'Content-Type': 'application/json', 'X-Device-Key': id.secret },
@@ -688,7 +742,7 @@ async function login(app, raw = {}, action = 'legacy') {
       created: !!data.created, user: data.user || null, quota: data.quota || null,
     };
     if (!safe.session) return { ok: false, stored: true, error: TEXT.noSession };
-    _setLoginState(app, id, false, raw.autoLogin, safe.user?.id);
+    if (_setLoginState(app, id, false, raw.autoLogin, safe.user?.id)) safe.firstDeviceLogin = true;
     _sessions.set(_sessionSlot(id.hub, id.clientId), {
       token: safe.session, expiresAt: Date.now() + expiresIn * 1000,
       localOwner: _advanceOwner(app, _sessions.get(_sessionSlot(id.hub, id.clientId)), id, safe.session),
@@ -696,6 +750,7 @@ async function login(app, raw = {}, action = 'legacy') {
       workRoot: _workRoot(raw), user: safe.user, quota: safe.quota,
     });
     _anonymous.delete(generation.slot);
+    _notifySessionIssued({ ...id, session: safe.session });
     return safe;
   } catch (error) {
     if (!_current(generation)) return _changed(id);
@@ -882,8 +937,7 @@ function requestAdmission(app, previous) {
   const accountId = require('./device-auth-request').accountId;
   if (previous.session && previous.session !== row.token &&
       (!accountId(previous) || accountId(previous) !== accountId({ ...id, session: row.token }))) throw new Error(TEXT.changed);
-  if (!_requestLifetimes.has(slot)) _requestLifetimes.set(slot, new AbortController());
-  return { identity: { ...id, session: row.token }, signal: _requestLifetimes.get(slot).signal };
+  return { identity: { ...id, session: row.token }, signal: lifetimeSignal(id) };
 }
 
 function install({ app, ipcMain, safeStorage, credentials, onAuthUnavailable, copyText = value => require('electron').clipboard.writeText(value) }) {
@@ -940,6 +994,7 @@ function install({ app, ipcMain, safeStorage, credentials, onAuthUnavailable, co
   });
 }
 
-module.exports = { install, identity, session, localOwner, libraryWorkRoot, profiles, enroll, login, logout, clearSession, canConnect, requestAdmission,
+module.exports = { install, identity, lifetimeSignal, session, localOwner, libraryWorkRoot, profiles, enroll, login, logout, clearSession, canConnect, requestAdmission,
+  onSessionIssued(listener) { _sessionIssued.add(listener); return () => _sessionIssued.delete(listener); },
   historyEpoch: id => JSON.stringify(id?.hub && id?.clientId ? _generation(id) : { selection: _selectionVersion }),
   ensureSession, authenticatedIdentity, selectHub, accountAction, refreshProfile };

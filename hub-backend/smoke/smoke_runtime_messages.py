@@ -222,7 +222,7 @@ class MessageTests(unittest.TestCase):
     def test_unexecuted_cancellation_survives_public_projection_without_hiding_failures(self):
         from types import SimpleNamespace
         from app.services.execution_sessions import _event_api
-        for reason in ("access-change", "output-limit"):
+        for reason in ("access-change", "output-limit", "model-error"):
             for failed in (False, True):
                 with self.subTest(reason=reason, failed=failed):
                     raw = {"type": "tool_execution_end", "toolCallId": "withdrawn", "toolName": "Run command",
@@ -241,23 +241,26 @@ class MessageTests(unittest.TestCase):
                         self.assertEqual(archived["cancelReason"], reason)
 
     def test_neutral_cancellation_requires_explicit_nonerror_and_a_known_reason(self):
-        for reason in ("access-change", "output-limit", "unknown", None):
+        for reason in ("access-change", "output-limit", "model-error", "unknown", None):
             for failed in (False, True, None, 0, "false"):
                 with self.subTest(reason=reason, failed=failed):
                     raw = {"type": "tool_execution_end", "toolCallId": "untrusted",
                            "result": "Fixture result", "isError": failed,
                            "state": "cancelled", "cancelReason": reason}
                     event = parse(raw, {})[0]
-                    if reason in ("access-change", "output-limit") and failed is False:
+                    if reason in ("access-change", "output-limit", "model-error") and failed is False:
                         self.assertEqual(rm.public_fields(event)["cancelReason"], reason)
                     else:
                         self.assertNotIn("cancelReason", event)
                         self.assertNotIn("cancelReason", rm.public_fields(event))
 
     def test_context_occupancy_is_never_billed_and_partial_usage_only_once(self):
+        from app.services import local_base
         ref = "native-message-fixture"
         run = {"cli": "pi", "lines": [], "segment": 1, "state": "running", "metaAt": float("inf")}
-        with patch.dict(stream._RUNS, {ref: run}), patch.object(stream, "_append_raw"), patch.object(stream, "_append_events"), patch.object(stream, "_save_meta"):
+        # Only isolate the journal write. _append_events also publishes run["lines"].
+        with patch.dict(stream._RUNS, {ref: run}), patch.object(stream, "_append_raw"), \
+                patch.object(local_base, "_write_event_batch"), patch.object(stream, "_save_meta"):
             term = {}
             stream._on_line(ref, json.dumps({"type": "step_finish", "contextOnly": True, "part": {"tokens": {"input": 4096, "output": 0}}}), term)
             self.assertNotIn("usage", run)
@@ -266,6 +269,8 @@ class MessageTests(unittest.TestCase):
                 stream._on_line(ref, json.dumps({"type": kind, "message": {"role": "assistant", "usage": {"input": 0, "output": 7}}}), term)
             self.assertEqual(run["usage"]["output"], 7)
             self.assertEqual(len([x for x in run["lines"] if x["kind"] == "usage"]), 1)
+            self.assertEqual(len(run["usageReceipts"]), 1)
+            self.assertEqual(run["usageReceipts"][0]["usage"]["total"], 7)
 
     def test_actual_acp_child_emits_live_thoughts_and_context_only(self):
         root = Path(__file__).resolve().parent.parent

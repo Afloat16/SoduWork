@@ -12,7 +12,7 @@ import os
 import sys
 from datetime import timezone
 
-from sqlalchemy import create_engine, insert, select
+from sqlalchemy import create_engine, insert, inspect, null, select, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 sys.path.insert(0, ".")
@@ -64,7 +64,13 @@ def _read_all(sqlite_path: str, tables) -> tuple[dict[str, list[dict]], list[str
                 continue
             not_null = {c.name: c for c in table.columns if not c.nullable}
             rows = []
-            for row in sc.execute(select(table)).mappings():
+            query = select(table)
+            if table.name == "attachment" and "write_order" not in {
+                    c["name"] for c in inspect(sc).get_columns(table.name)}:
+                # An explicit NULL keeps pre-upgrade history out of the target sequence.
+                query = select(*(c for c in table.columns if c.name != "write_order"),
+                               null().label("write_order"))
+            for row in sc.execute(query).mappings():
                 item = dict(row)
                 for key, value in list(item.items()):
                     if hasattr(value, "tzinfo") and value is not None and value.tzinfo is None:
@@ -78,6 +84,22 @@ def _read_all(sqlite_path: str, tables) -> tuple[dict[str, list[dict]], list[str
     src.dispose()
     notes = ["%s ← 补了 %d 个空值" % (k, v) for k, v in sorted(filled.items())]
     return out, notes
+
+
+async def _copy_rows(conn, tables, data):
+    # Replace the stopped target in one transaction, including its sequence restart.
+    for table in reversed(tables):
+        await conn.execute(table.delete())
+    for table in tables:
+        rows = data.get(table.name) or []
+        for i in range(0, len(rows), 500):
+            await conn.execute(insert(table), rows[i:i + 500])
+    next_order = await conn.scalar(text("""
+        SELECT greatest(coalesce((SELECT max(write_order) + 1 FROM attachment), 1),
+                        last_value + CASE WHEN is_called THEN 1 ELSE 0 END)
+        FROM attachment_write_order_seq
+    """))
+    await conn.exec_driver_sql(f"ALTER SEQUENCE attachment_write_order_seq RESTART WITH {int(next_order)}")
 
 
 async def main() -> int:
@@ -107,15 +129,7 @@ async def main() -> int:
     print("PG 建表完成")
     engine = create_async_engine(args.pg)
     async with engine.begin() as conn:
-        # Clear partial target data before copying to avoid duplicate keys or incomplete mixed migrations.
-        for table in reversed(tables):
-            await conn.execute(table.delete())
-        for table in tables:
-            rows = data.get(table.name) or []
-            if not rows:
-                continue
-            for i in range(0, len(rows), 500):
-                await conn.execute(insert(table), rows[i:i + 500])
+        await _copy_rows(conn, tables, data)
     mismatch = []
     async with engine.connect() as conn:
         for table in tables:
@@ -138,4 +152,5 @@ async def main() -> int:
     return 0
 
 
-sys.exit(asyncio.run(main()))
+if __name__ == "__main__":
+    sys.exit(asyncio.run(main()))

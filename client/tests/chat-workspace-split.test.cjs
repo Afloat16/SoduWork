@@ -109,7 +109,8 @@ test('production workbench maximize and Escape preserve mounted preview, tabs, d
   const ctx = fixture();
   ctx.global.ChatTools = { esc: String, normalizeAddress: value => value, artifactKey: file => file?.path, previewKind: () => 'text' };
   ctx.global.ChatOutputLinks = { fileTarget: () => null };
-  ctx.global.ChatWorkspaceInfo = { baseName: String, browserToolbar: () => '<video>fixture preview</video>', ICONS: {} };
+  ctx.load('chat-workspace-info.js');
+  ctx.global.ChatWorkspaceInfo.browserToolbar = () => '<video>fixture preview</video>';
   ctx.global.requestAnimationFrame = () => 1; ctx.global.cancelAnimationFrame = () => {};
   ctx.load('chat-workspace-controls.js');
   ctx.load('panels-chat-workspace.js');

@@ -179,9 +179,9 @@
       ]
     },
     {
-      "id": "dompurify-3.4.13",
+      "id": "dompurify-3.5.1",
       "license": "Apache-2.0",
-      "source": "https://github.com/cure53/DOMPurify/tree/3.4.13",
+      "source": "https://github.com/cure53/DOMPurify/tree/3.5.1",
       "reviewBasis": "Version and transformation recorded in client/vendor/markdown/README.md; original notice and license headers preserved. DOMPurify uses its Apache-2.0 licensing option where applicable.",
       "notices": [
         {
@@ -196,7 +196,7 @@
         },
         {
           "path": "client/vendor/markdown/purify.min.js",
-          "sha256": "9ab3d44d73c3e3947f9ab72e0f0bc15c7f1931d60b365ba261fc85fe59013c56"
+          "sha256": "a13be6d8a4a810f42894a3112b219d642e403146100afee22d923a0ae9476d64"
         }
       ]
     },
@@ -214,7 +214,7 @@
       "files": [
         {
           "path": "client/vendor/markdown/README.md",
-          "sha256": "d2bd78d89ba4d5749d880bb74d6385202b5c05a714946e1c462056c0a8f74f5f"
+          "sha256": "b61201a34257ad92944534fa96618b2e5027257592ffd38df4282ad876771a95"
         }
       ]
     },

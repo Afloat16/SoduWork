@@ -2,13 +2,15 @@
 const assert = require('node:assert/strict');
 const REQUIRED_CHECKS = Object.freeze([
   'native-boundaries', 'install-update-recovery', 'notice-installation',
-  'bootstrap-installation-compatibility', 'runtime-rejection-rollback', 'delivered-payload', 'delivered-runtime',
+  'bootstrap-installation-compatibility', 'runtime-rejection-rollback', 'uninstall-recovery', 'delivered-payload', 'delivered-runtime',
   'delivered-notices', 'restored-payload', 'static-text-installation',
   'packaged-runner-lifecycle', 'packaged-runner-task',
 ]);
 const BUILD_INPUTS = Object.freeze([
   'build/installer.nsh', 'build/installer-language.nsh', 'build/install-versioned.nsh', 'build/package-check.nsh', 'build/rollback-stage.ps1',
   'build/soduwork-install-identity.nsh', 'build/file-open.nsh',
+  'build/uninstall-resources.nsh', 'build/uninstall-resources.cjs', 'build/uninstall-user-data.nsh',
+  'e2e/installer-uninstall.cjs', 'e2e/fixtures/isolated-installer-build.cjs', 'e2e/fixtures/installer-prepare.cjs',
   'build/launcher.nsi', 'build/launcher-progress.nsh', 'build/install-context.nsh', 'build/verify-payload.cjs', 'build/prune-versions.cjs',
   'scripts/native-payload.cjs', 'scripts/payload-sources.cjs', 'scripts/prepare-installer.cjs',
   'scripts/client-build-version.cjs',

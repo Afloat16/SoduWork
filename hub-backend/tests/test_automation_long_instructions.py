@@ -18,7 +18,7 @@ class AutomationLongInstructionTests(unittest.IsolatedAsyncioTestCase):
         self.engine = create_async_engine("sqlite+aiosqlite:///:memory:")
         self.addAsyncCleanup(self.engine.dispose)
         async with self.engine.begin() as conn:
-            for table in (models.Client.__table__, models.AiSchedule.__table__, models.AiScheduleRun.__table__):
+            for table in (models.Client.__table__, models.AiSchedule.__table__, models.AiSchedulePlanVersion.__table__, models.AiScheduleRun.__table__):
                 await conn.run_sync(table.create)
         self.session = async_sessionmaker(self.engine, expire_on_commit=False)()
         self.addAsyncCleanup(self.session.close)
@@ -48,8 +48,11 @@ class AutomationLongInstructionTests(unittest.IsolatedAsyncioTestCase):
         await self.session.commit()
         self.client = await self.session.get(models.Client, "audit-device")
         await schedule_conversations.prepare(self.session, saved, self.client, None, run.id, "pi", {})
-        dispatched = run.receipt["conversationInput"]["text"]
-        self.assertEqual(run.receipt["conversationInput"]["personalPlugin"], {
+        from app.services import schedule_content
+        input = await schedule_content.load(self.session, self.client, run, run.receipt["conversationInput"])
+        dispatched = input["text"]
+        self.assertNotIn(text, str(run.receipt))
+        self.assertEqual(input["personalPlugin"], {
             "key": "audit-method", "versionPolicy": "latest",
             "version": "", "checksum": "",
         })

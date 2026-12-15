@@ -90,7 +90,7 @@ test('native session preserves images; new images require vision while text foll
   assert.match(source, /imageRouting\.observationInputs\(ctx\.prep\.model, visualInputs, ctx\.piSession\.messages,\s*\{ allowHistoryOmission: true \}\)/);
   assert.match(source, /imageRouting\.historyNotice\(ctx\.prep\.model, visualInputs, ctx\.piSession\.messages\)/);
   assert.match(source, /modelPrompt = connectors\.augment\(modelPrompt, historyNotice\)/);
-  assert.match(source, /_promptComplete\(modelPrompt, \{ images: nativeImages \? visualInputs : \[\] \}\)/);
+  assert.match(source, /_promptComplete\(modelPrompt, \{ images: nativeImages \? visualInputs : \[\](?=\s*[,}])/);
   const continuation = fs.readFileSync(path.join(__dirname, '../main/pi-session/output-continuation.js'), 'utf8');
   assert.match(continuation, /return \(prompt, options\) => complete\(session, accumulator, prompt, options/);
 });

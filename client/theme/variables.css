@@ -374,6 +374,16 @@ body.dragging-window,body.dragging-window *{
 ::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--ink-5) 32%,transparent);border-radius:99px}
 ::-webkit-scrollbar-thumb:hover{background:color-mix(in srgb,var(--ink-5) 55%,transparent)}
 
+/* Toolbar and rail counters share the same optical position relative to the icon center. */
+.ui-count-badge{
+  position:absolute;left:calc(50% + 8px);bottom:calc(50% + 8px);transform:translateX(-50%);
+  display:grid;place-items:center;box-sizing:border-box;min-width:calc(1em + 4px);height:calc(1em + 4px);
+  border-radius:999px;padding:0 4px;white-space:nowrap;pointer-events:none;
+  background:#d63b43;color:#fff;box-shadow:0 0 0 1.5px var(--badge-surface,var(--bg-0));
+  font:600 var(--ui-font-12,12px)/1 var(--font-latin);font-variant-numeric:tabular-nums;
+}
+.ui-count-badge:empty{display:none}
+
 /*
  * Extend small icon hit regions with transparent pseudo-elements to reduce cursor changes
  * from slight pointer movement near visible edges.

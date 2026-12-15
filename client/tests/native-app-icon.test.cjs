@@ -38,8 +38,9 @@ function fixture(t, options = {}) {
   fs.copyFileSync(path.join(__dirname, '../icon.ico'), path.join(root, 'icon.ico'));
   fs.copyFileSync(path.join(__dirname, '../icon.png'), path.join(root, 'icon.png'));
   const launcher = path.join(root, 'installed', 'SoduWork.exe');
+  const executable = path.join(root, 'installed', '.soduwork-versions', 'ns123.tmp', 'SoduWork.exe');
   const args = { app, root, profile: { appId: 'com.soduwork.test', productName: 'SoduWork Test' },
-    platform: 'win32', executable: launcher, launchPath: candidate => candidate || launcher,
+    platform: 'win32', executable, launchPath: candidate => candidate || launcher,
     warn: () => {}, ...options };
   return { root, app, args, helper: create(args), launcher };
 }
@@ -74,6 +75,45 @@ test('process identity is set before windows and every window uses the stable la
     assert.equal(updates[0].appId, undefined, 'icon and relaunch properties must precede the shell refresh');
     assert.deepEqual(updates[1], { appId: app.identity });
   }
+});
+
+test('a rejected ICO falls back to the bundled PNG and keeps the stable taskbar entry', t => {
+  for (const rejectPng of [false, true]) {
+    const { root, app, helper, launcher } = fixture(t);
+    const ico = helper.icon();
+    const png = path.join(root, 'icon.png');
+    const attempts = [], details = {};
+    fs.unlinkSync(ico);
+    helper.install();
+    app.emit('browser-window-created', {}, {
+      setIcon(file) {
+        attempts.push(file);
+        if (!fs.existsSync(file) || rejectPng) throw Error('Image load failed');
+      },
+      setAppDetails(properties) { Object.assign(details, properties); },
+    });
+    assert.deepEqual(attempts, [ico, png]);
+    assert.equal(details.appIconPath, launcher);
+    assert.equal(details.appIconIndex, 0);
+    assert.equal(details.relaunchCommand, '"' + launcher + '"');
+    assert.equal(details.appId, app.identity);
+    assert.ok(fs.existsSync(helper.icon()), 'the next window can recover the removed ICO');
+  }
+});
+
+test('a failed relaunch property write still allows the window AppID to be set', t => {
+  const { app, helper } = fixture(t);
+  const updates = [];
+  helper.install();
+  app.emit('browser-window-created', {}, {
+    setIcon() {},
+    setAppDetails(properties) {
+      updates.push(properties);
+      if (properties.relaunchCommand) throw Error('Relaunch properties unavailable');
+    },
+  });
+  assert.ok(updates[0].relaunchCommand);
+  assert.deepEqual(updates[1], { appId: app.identity });
 });
 
 test('source profiles have separate taskbar identities and never repair installed pins', t => {
@@ -132,10 +172,10 @@ test('pin repair changes only this installation and preserves shortcut targets a
 });
 
 test('read-only icon cache falls back without preventing a window from opening', t => {
-  const { root, args, app } = fixture(t);
+  const { root, args, app, launcher } = fixture(t);
   fs.writeFileSync(path.join(root, 'userData'), 'not a directory');
   const helper = create(args); helper.install();
   const details = {};
   app.emit('browser-window-created', {}, { setIcon() {}, setAppDetails: value => { Object.assign(details, value); } });
-  assert.equal(details.appIconPath, args.executable);
+  assert.equal(details.appIconPath, launcher);
 });

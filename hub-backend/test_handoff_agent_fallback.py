@@ -64,7 +64,7 @@ class HandoffFallbackTests(unittest.IsolatedAsyncioTestCase):
         self.http, self.runner = self.fx.http, self.fx.runner
         self.model_requests = []
 
-        async def resolve(_session, _client, name="", *, provider_id=""):
+        async def resolve(_session, _client, name="", *, provider_id="", agent=""):
             self.model_requests.append(name)
             if name and name != "managed-choice":
                 raise ValueError("Requested model is unavailable")
@@ -112,7 +112,7 @@ class HandoffFallbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(denied_skill.status_code, 409)
         self.runner.caps = []
         self.assertEqual((await self.prepare("old-runner")).status_code, 409)
-        self.runner.caps = ["handoff1"]
+        self.runner.caps = ["handoff1", "conversationContent1", "admit1"]
         self.runner.client_id = self.fx.client.id
         self.assertEqual((await self.prepare("current-device")).status_code, 409)
         self.runner.client_id = ""
@@ -126,7 +126,9 @@ class HandoffFallbackTests(unittest.IsolatedAsyncioTestCase):
             node.owner_user_id = self.fx.owner.id
             await session.commit()
         # An aborted attempt stays fenced even when a valid fallback arrives late.
-        await self.http.post("/api/v1/conversation-handoffs/aborted/abort")
+        self.assertEqual((await self.prepare("aborted")).status_code, 200)
+        aborted = await self.http.post("/api/v1/conversation-handoffs/aborted/abort")
+        self.assertEqual(aborted.status_code, 200, aborted.text)
         self.assertEqual((await self.prepare("aborted")).json()["phase"], "aborted")
         self.assertNotIn("job.dispatch", self.fx.peer.calls)
 

@@ -134,7 +134,10 @@ if (typeof electron === 'string') {
           _send:async(instruction,opts)=>{const result=await fixtureDispatch.submit({instruction,taskId:opts.taskId,taskExecution:opts.taskExecution});return result.ok}};
         window.NativeChat=ChatTaskStart.create(ctx,{_viewGuard:()=>()=>true,_sessionContext:()=>({}),_collabEntryStatus:entry=>entry.status||'',
           _persistTaskBinding:async()=>true,_bindCollaborationTask:id=>ctx._collabTasks.set(id,{}),_setCollabEntryStatus:(entry,status)=>{if(entry)entry.status=status},
-          _openTaskPicker:async()=>{},_openTask:async(id,title,opts)=>{ctx._sessionId='renderer-'+Date.now();ctx._sessionOptions={...ctx._sessionOptions,...opts.sessionOptions};return true}});
+          _openTaskPicker:async()=>{},_openTask:async(id,title,opts)=>{
+            // Each simulated conversation has its own collaboration queue, just like the desktop panel.
+            ctx._collabTasks.clear();
+            ctx._sessionId='renderer-'+Date.now();ctx._sessionOptions={...ctx._sessionOptions,...opts.sessionOptions};return true}});
         NativeChat.sessionInfo=()=>({});
       })()`);
       const first='请保留这段完整补充说明。'+ '原始内容不截断。'.repeat(45) + '<img src=x onerror="window.injected=true">';

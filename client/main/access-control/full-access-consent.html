@@ -12,23 +12,22 @@
 <body>
   <main class="consent" role="dialog" aria-modal="true" aria-labelledby="consentTitle" aria-describedby="consentImpact consentScope">
     <header class="consent-header">
-      <span class="soduwork-signature" aria-label="SoduWork">SoduWork<span aria-hidden="true"></span></span>
-      <span class="consent-category" data-text="category"></span>
+      <span class="warning-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m10.4 4.5-8 14A1.7 1.7 0 0 0 4 21h16a1.7 1.7 0 0 0 1.5-2.5l-8-14a1.8 1.8 0 0 0-3.1 0Z"/><path d="M12 9v4m0 3.4v.2"/></svg></span>
+      <h1 id="consentTitle" data-text="title"></h1>
       <button type="button" id="consentClose" class="close-button" data-label="close"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m7 7 10 10M17 7 7 17"/></svg></button>
     </header>
     <div class="consent-content">
-      <h1 id="consentTitle" data-text="title"></h1>
       <p id="consentImpact" class="consent-impact" data-text="impact"></p>
       <section class="scope-summary" id="consentScope" aria-labelledby="scopeLabel">
         <div class="scope-boundary"><span id="scopeLabel" class="scope-label" data-text="scope"></span><strong data-text="scopeValue"></strong></div>
         <span class="scope-access"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 3 8 3.5v5c0 4.5-3.3 7.8-8 9.5-4.7-1.7-8-5-8-9.5v-5L12 3Z"/><path d="M12 8v5m0 3h.01"/></svg><span data-text="full"></span></span>
       </section>
-      <details class="permission-details" id="permissionDetails">
+      <details class="permission-details" id="permissionDetails" open>
         <summary><span class="details-show" data-text="detailShow"></span><span class="details-hide" data-text="detailHide"></span><svg aria-hidden="true" viewBox="0 0 16 16"><path d="m6 4 4 4-4 4"/></svg></summary>
         <dl class="permission-list">
-          <div><dt data-text="files"></dt><dd data-text="filesDetail"></dd></div>
-          <div><dt data-text="terminal"></dt><dd data-text="terminalDetail"></dd></div>
-          <div><dt data-text="network"></dt><dd data-text="networkDetail"></dd></div>
+          <div><dt><svg class="file-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7V5a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/><path d="M3 9h18"/></svg><span data-text="files"></span></dt><dd data-text="filesDetail"></dd></div>
+          <div><dt><svg class="terminal-icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3m6 0h4"/></svg><span data-text="terminal"></span></dt><dd data-text="terminalDetail"></dd></div>
+          <div><dt><svg class="network-icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg><span data-text="network"></span></dt><dd data-text="networkDetail"></dd></div>
         </dl>
       </details>
       <p class="consent-adjustment" data-text="adjustment"></p>

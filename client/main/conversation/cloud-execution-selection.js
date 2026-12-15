@@ -6,15 +6,17 @@ function create({ app, read, save, guard, identity, request, view, notify, busy 
   const catalog = require('../agent-runtime/runtime-catalog');
   const models = require('../pi-session/model-config');
   function active(record) {
-    return record.pendingExecutionSelection || record.activeExecutionSelection || {
-      agentId: record.target?.agentId || record.adapterId,
-      modelName: record.target?.model || record.options?.model || '',
-    };
+    if (record.pendingExecutionSelection || record.activeExecutionSelection)
+      return record.pendingExecutionSelection || record.activeExecutionSelection;
+    const agentId = record.target?.agentId || record.adapterId;
+    const modelName = record.target?.model ?? record.options?.model ?? '';
+    const initialChoice = agentId === record.adapterId && modelName === record.options?.model;
+    return { agentId, modelName, providerId: record.target?.providerId ?? (initialChoice ? record.options?.providerId || '' : '') };
   }
   async function executionRuntimes(handle) {
     const record = guard(handle), current = await identity(record);
     const data = await request(current, '/conversation-handoffs/targets');
-    const allowed = (data.targets || []).filter(r => r.runnerId === record.target?.runnerId);
+    const allowed = (data.targets || []).filter(r => r.runnerId === record.target?.runnerId && r.agentId !== 'freehand');
     const runtimes = allowed.map(r => catalog.runtime(r.agentId)).filter(Boolean);
     // Cloud targets have already passed the remote target/runner authorization
     // check above, so expose them through the same projection used by local
@@ -31,6 +33,7 @@ function create({ app, read, save, guard, identity, request, view, notify, busy 
         throw Error('请等待本轮和排队消息完成后切换');
       const current = await identity(record), previous = active(record);
       const next = { ...previous, ...input };
+      if (next.agentId === 'freehand') throw Error('FreeHand 仅支持本机普通对话');
       if (!catalog.runtime(next.agentId)) throw Error('未知 Agent');
       if (next.agentId !== previous.agentId) {
         const list = await executionRuntimes(handle);
@@ -43,15 +46,21 @@ function create({ app, read, save, guard, identity, request, view, notify, busy 
       if (next.modelName.startsWith('local:') || require('../../core/model-choice').imageChoice(next.modelName)?.name.trim().startsWith('local:')) {
         throw Error('云端暂不支持本地模型，请选择云端可用模型');
       }
+      if (!next.providerId || !next.modelName || catalog.runtime(next.agentId).modelMode !== 'managed' ||
+          (input.modelName !== undefined && !input.providerId)) delete next.providerId;
+      let modelLabel = '';
       if (catalog.runtime(next.agentId).modelMode === 'managed') {
-        const result = await models.fetchModel(current, next.modelName, undefined, undefined, false, next.agentId);
+        const result = await models.fetchModel(current, next.modelName, undefined, undefined, false, next.agentId,
+          { providerId: next.providerId });
         if (!result?.ok) throw Error(result?.reason || '当前账号无法使用所选模型');
+        modelLabel = result.model?.label || '';
       }
       // Recheck after network work; another window may have submitted meanwhile.
       const latest = read(handle.sessionId);
       if (latest.pendingMessage || ['running', 'queued'].includes(latest.remoteState)) throw Error('会话已开始执行，请等待本轮完成');
       await identity(latest);
-      await save({ ...latest, pendingExecutionSelection: next });
+      await save({ ...latest, pendingExecutionSelection: next,
+        pickedModel: { name: next.modelName, providerId: next.providerId || '', label: modelLabel } });
       notify(handle, { kind: 'runtime-selection' });
       const selected = view(handle, handle.snapshot());
       return { ok: true, adapterId: next.agentId, displayName: selected.displayName,

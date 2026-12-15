@@ -379,8 +379,9 @@ async def lock_mapping_project(session: AsyncSession, pid: str) -> models.Projec
                                 .execution_options(populate_existing=True, synchronize_session=False))
 
 
-async def create_mapping(session: AsyncSession, project: models.Project,
+async def create_mapping_uncommitted(session: AsyncSession, project: models.Project,
                          source: am.ScmRepository, body: dict, *, actor: models.User | None = None) -> models.Repo:
+    """Add a mapping under the project row lock without committing the caller transaction."""
     scm_support.require_active(source.provider)
     scm_support.require_active(body)
     local = validate_repo_local_dir(body.get("localDir"))
@@ -391,43 +392,54 @@ async def create_mapping(session: AsyncSession, project: models.Project,
     if not git_url:
         raise ValueError("The catalog repository has no clone URL")
     name = _text(body.get("name") or source.display_name or source.full_name, 120)
+    target_project = await lock_mapping_project(session, project.id)
+    if target_project is None:
+        raise ValueError("Target project no longer exists")
+    project = target_project
+    if project.is_archived:
+        raise ValueError("请先恢复项目再登记仓库")
+    existing = (await session.execute(select(models.Repo).where(
+        models.Repo.project_id == project.id,
+        models.Repo.source_repository_id == source.id,
+        models.Repo.default_branch == branch,
+    ))).scalar_one_or_none()
+    if existing is not None:
+        raise ValueError("This repository branch is already mapped to the project")
+    try:
+        route_priority = int(body.get("routePriority") or 0)
+    except (TypeError, ValueError):
+        raise InvalidRepositoryInput("routePriority must be an integer") from None
+    row = models.Repo(
+        project_id=project.id, org_id=project.org_id,
+        data_source=creation_source(actor, body.get("dataSource"), parent=project),
+        source_repository_id=source.id, name=name,
+        kind=_text(body.get("kind") or "other", 16), git_url=git_url,
+        default_branch=branch, merge_branch=target,
+        local_dir=validate_repo_local_dir(_text(local or _slug(
+            f"{source.display_name or source.full_name}-{branch}"), 200)),
+        note=_text(body.get("note"), 4000),
+        scm="git",
+        dev_flow=dict(body.get("devFlow") or {}),
+        route_keywords=list(body.get("routeKeywords") or []),
+        route_layer=_text(body.get("routeLayer"), 16),
+        route_priority=max(-100, min(100, route_priority)))
+    session.add(row)
+    await session.flush()
+    return row
+
+
+async def create_mapping(session: AsyncSession, project: models.Project,
+                         source: am.ScmRepository, body: dict, *, actor: models.User | None = None) -> models.Repo:
+    scm_support.require_active(source.provider)
+    scm_support.require_active(body)
+    branch = _text(body.get("branch") or source.default_branch or "main", 120)
     lease = await resource_leases.acquire(
         session, "repository-mapping", f"{project.id}:{source.id}:{branch}",
         ttl_seconds=45, detail={"projectId": str(project.id),
                                 "sourceRepositoryId": str(source.id),
                                 "branch": branch})
     try:
-        project = await lock_mapping_project(session, project.id)
-        if project is None:
-            raise ValueError("Target project no longer exists")
-        if project.is_archived:
-            raise ValueError("请先恢复项目再登记仓库")
-        existing = (await session.execute(select(models.Repo).where(
-            models.Repo.project_id == project.id,
-            models.Repo.source_repository_id == source.id,
-            models.Repo.default_branch == branch,
-        ))).scalar_one_or_none()
-        if existing is not None:
-            raise ValueError("This repository branch is already mapped to the project")
-        try:
-            route_priority = int(body.get("routePriority") or 0)
-        except (TypeError, ValueError):
-            raise InvalidRepositoryInput("routePriority must be an integer") from None
-        row = models.Repo(
-            project_id=project.id, org_id=project.org_id,
-            data_source=creation_source(actor, body.get("dataSource"), parent=project),
-            source_repository_id=source.id, name=name,
-            kind=_text(body.get("kind") or "other", 16), git_url=git_url,
-            default_branch=branch, merge_branch=target,
-            local_dir=validate_repo_local_dir(_text(local or _slug(
-                f"{source.display_name or source.full_name}-{branch}"), 200)),
-            note=_text(body.get("note"), 4000),
-            scm="git",
-            dev_flow=dict(body.get("devFlow") or {}),
-            route_keywords=list(body.get("routeKeywords") or []),
-            route_layer=_text(body.get("routeLayer"), 16),
-            route_priority=max(-100, min(100, route_priority)))
-        session.add(row)
+        row = await create_mapping_uncommitted(session, project, source, body, actor=actor)
         await session.commit()
         await session.refresh(row)
         return row

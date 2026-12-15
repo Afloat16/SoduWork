@@ -60,7 +60,7 @@ const TYPES = localeMap(() => ({
       { key: 'project', label: "需求拉取项目（可选）", ph: '123 或 group/proj' },
     ],
   },
-  ticket: { label: '工单系统', desc: "Push 工单为统一需求", pull: false, fields: [] },
+  ticket: { creatable: false, label: '工单系统', desc: "Push 工单为统一需求", pull: false, fields: [] },
   /*
    * Testing integrations push issues to /api/v1/webhooks/{integrationId}; fieldMap aligns
    * external names before project and owner mapping and batch dispatch.
@@ -100,7 +100,7 @@ export default function Integrations() {
             <button className="btn btn-ghost" onClick={() => navTo('repositories')}>{tx("下一步：打开仓库目录")}</button>}
         </div>
       </div>
-      {list.length === 0 && <div className="card"><div className="empty">{tx("还没有集成源。点右上「新建集成源」，选类型（通用/GitHub/GitLab/工单）并拿到接入令牌。")}</div></div>}
+      {list.length === 0 && <div className="card"><div className="empty">{tx("还没有集成源。点击「新建集成源」选择来源类型。")}</div></div>}
       <div ref={listRef} className="intgrid admin-viewport-list" tabIndex={0} role="region" aria-label={tx("接入源")}>
         {list.map((i) => <IntCard key={i.id} i={i} onChanged={ints.reload} onEdit={setEditing}
           onDelete={setDelTarget} onRotate={setRotateTarget} />)}
@@ -187,7 +187,9 @@ function IntCard({ i, onChanged, onEdit, onDelete, onRotate }) {
         {/* Show credentials only on creation or rotation; ordinary lists expose configuration status. */}
         <span className="tok" title={tx("安全起见，完整令牌不会再次回显")}>{i.ingestTokenSet ? tx("令牌已配置") : tx("令牌未配置")}</span>
       </div>
-      {repositoryOnly && <div className="int-hint">{tx("在「仓库目录」配置固定拉取账号，再按仓库开启 Issue 同步。")}</div>}
+      {repositoryOnly && !i.pullAccountSet && <div className="int-hint">{tx("在「仓库目录」配置固定拉取账号，再按仓库开启 Issue 同步。")}</div>}
+      {repositoryOnly && i.pullAccountSet && can('task.view') &&
+        <button className="admin-text-action" onClick={() => navTo('repositories')}>{tx("配置 Issue 同步")}</button>}
       <div className="int-stats">
         <div><span className="k">{tx("已入库")}</span><div className="v">{i.taskCount ?? 0}</div></div>
         <div><span className="k">{info.catalog ? tx("目录同步") : info.pull ? tx("最近拉取") : tx("最近接收")}</span><div className="v" title={syncSummary} style={{ fontSize: 14.5, color: 'var(--ink-2)' }}>{syncSummary}</div></div>
@@ -272,7 +274,7 @@ function IntForm({ initial, onClose, onSaved }) {
         <input className="f-in" value={name} onChange={(e) => setName(e.target.value)} disabled={editing} placeholder={tx("如：研发工单 / 产品需求池 / 客服工单")} autoFocus /></div>
       <div><label className="f-lbl">{tx("类型")}{editing && <span className="muted">{tx(" · 已创建不可改")}</span>}</label>
         <div className="typegrid">
-          {Object.entries(TYPES).map(([k, v]) => (
+          {Object.entries(TYPES).filter(([key, info]) => info.creatable !== false || (editing && type === key)).map(([k, v]) => (
             <div key={k} className={'typecard' + (type === k ? ' on' : '') + (editing && type !== k ? ' dim' : '')}
               onClick={() => { if (!editing) { setType(k); setConfig({}) } }}>
               <b>{v.label}{v.pull && <span className="pullbadge sm">{tx("可拉取")}</span>}</b>

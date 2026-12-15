@@ -54,11 +54,11 @@ if (typeof electron === 'string') {
     await js(`
       document.body.classList.add('compose-panel');document.body.dataset.stage='chat';
       window.nativeModels=[{id:'account-model',label:'Codex Current',reasoningLevels:['low','medium','high','xhigh'],defaultReasoning:'medium'},
-        {id:'other-model',label:'Codex Other',reasoningLevels:['low','high'],defaultReasoning:'low'}];
+        {id:'other-model',label:'Engineering-'+'LongVendorModelIdentifier'.repeat(6),reasoningLevels:['low','high'],defaultReasoning:'low'}];
       window.efforts=[];window.savedNative={name:'account-model',level:'medium'};
       window.nativeThinking=()=>{const m=nativeModels.find(m=>m.id===savedNative.name);return{supported:true,enabled:true,level:savedNative.level,levels:m.reasoningLevels,defaultLevel:m.defaultReasoning}};
       window.selection=()=>({name:savedNative.name,model:{id:savedNative.name,label:nativeModels.find(m=>m.id===savedNative.name).label}});
-      soduWorkAPI.conversationSession.conversationRuntimes=async()=>({ok:true,runtimes:fixtureRuntimes});
+      soduWorkAPI.conversationSession.conversationRuntimes=async()=>({ok:true,runtimes:fixtureRuntimes,availableRuntimes:fixtureRuntimes});
       soduWorkAPI.conversationSession.selectAgent=async(ref,id)=>({ok:true,snapshot:{adapterId:id,selection:id==='codex'?selection():{name:models[0].name,model:models[0]},thinking:id==='codex'?nativeThinking():{supported:true,canDisable:true,enabled:false}}});
       soduWorkAPI.conversationSession.runtimeModels=async()=>({ok:true,models:nativeModels});
       soduWorkAPI.conversationSession.selectModel=async(ref,name)=>{savedNative.name=name;const m=nativeModels.find(m=>m.id===name);if(!m.reasoningLevels.includes(savedNative.level))savedNative.level=m.defaultReasoning;return{ok:true,selection:selection(),thinking:nativeThinking()}};
@@ -84,6 +84,12 @@ if (typeof electron === 'string') {
     assert.equal(await js('state.selection.name'), 'other-model');
     assert.equal(await js('state.thinking.level'), 'low');
     assert.equal(await js('document.querySelector("[data-effort-slider]").max'), '1');
+    win.setContentSize(320, 480); await delay(150);
+    assert.ok(await js(`(()=>{const trigger=document.querySelector('[data-native-list]'), name=trigger.querySelector('.cp-native-model-name');
+      return trigger.title===nativeModels[1].label && trigger.getAttribute('aria-description')===trigger.title &&
+        name.clientHeight<=Math.ceil(2*parseFloat(getComputedStyle(name).lineHeight)) && name.scrollHeight>name.clientHeight})()`),
+      'Long model names occupy at most two lines and remain available to pointer and screen-reader users');
+    win.setContentSize(1160, 820); await delay(150);
     await slider(1);
     assert.equal(await js('state.thinking.level'), 'high');
     report.cases.push('Changing Codex model returns to the effort card, updates supported stops and uses the model-normalized effort');

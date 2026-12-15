@@ -1,0 +1,64 @@
+﻿.sw-intro {
+  width: min(850px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  padding: 0;
+  overflow: auto;
+  color: #202337;
+  background: #fff;
+  border: 1px solid #dce0ee;
+  border-radius: 20px;
+  box-shadow: 0 22px 72px #16204e38;
+}
+.sw-intro::backdrop { background: #11162b55; }
+.sw-intro-layout { display: grid; grid-template-columns: 210px minmax(0, 1fr); min-height: 480px; }
+.sw-intro-rail { padding: 30px 22px; background: #f0f2fc; color: #27325a; }
+.sw-intro-brand { display: flex; align-items: center; gap: 10px; font-weight: 720; }
+.sw-intro-brand img { width: 36px; height: 36px; }
+.sw-intro-steps { display: grid; gap: 10px; list-style: none; padding: 0; margin: 34px 0 0; }
+.sw-intro-steps li { display: grid; grid-template-columns: 26px minmax(0, 1fr); align-items: center; gap: 8px; min-height: 34px; font-size: 13px; }
+.sw-intro-steps li span { display: grid; place-items: center; width: 25px; height: 25px; border-radius: 8px; background: #e0e5f7; }
+.sw-intro-steps [aria-current] { color: #33258e; font-weight: 730; }
+.sw-intro-steps [aria-current] span { background: #4b3ab2; color: white; }
+.sw-intro-main { display: flex; flex-direction: column; padding: 32px 36px 26px; gap: 18px; }
+.sw-intro-top { display: flex; align-items: start; justify-content: space-between; gap: 16px; }
+.sw-intro h1 { margin: 0; font-size: 25px; line-height: 1.25; }
+.sw-intro p { margin: 0; color: #546078; font-size: 13px; line-height: 1.55; }
+.sw-intro-body { display: grid; gap: 17px; flex: 1; align-content: start; }
+.sw-intro fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }
+.sw-intro label, .sw-intro legend { color: #303952; font-weight: 650; font-size: 13px; }
+.sw-intro legend { margin-bottom: 7px; padding: 0; }
+.sw-intro input[type=text] {
+  display: block; width: 100%; margin-top: 7px; min-height: 40px; padding: 8px 12px;
+  color: inherit; font: inherit; border: 1px solid #cdd4e8; border-radius: 8px; box-sizing: border-box;
+}
+.sw-intro-options { display: flex; flex-wrap: wrap; gap: 6px; }
+.sw-intro button, .sw-intro-starters button {
+  color: #303952; background: #fff; border: 1px solid #d8def0; border-radius: 8px;
+  padding: 7px 10px; min-height: 34px; font: inherit; font-size: 12px; cursor: pointer;
+}
+.sw-intro button[aria-pressed=true] { color: #33258e; border-color: #6354cc; background: #edebff; }
+.sw-intro button:hover, .sw-intro-starters button:hover { border-color: #6354cc; }
+.sw-intro button:focus-visible, .sw-intro input:focus-visible, .sw-intro-starters button:focus-visible { outline: 2px solid #6354cc; outline-offset: 2px; }
+.sw-intro button.sw-intro-quiet { border-color: transparent; background: transparent; color: #495675; }
+.sw-intro button.sw-intro-primary { background: #4b3ab2; border-color: #4b3ab2; color: #fff; min-width: 102px; }
+.sw-intro button.sw-intro-primary:hover { background: #3e2d9c; }
+.sw-intro button:disabled, .sw-intro-starters button:disabled { opacity: .55; cursor: default; }
+.sw-intro-actions { display: flex; justify-content: space-between; gap: 8px; }
+.sw-intro-actions > :last-child { margin-inline-start: auto; }
+.sw-intro-setting { display: grid; gap: 6px; }
+.sw-intro-folder { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.sw-intro-folder p { overflow-wrap: anywhere; }
+.sw-intro p.sw-intro-status:not(:empty) { color: #a12635; }
+.sw-intro-starters { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 12px; }
+.sw-intro-starters[hidden] { display: none; }
+.sw-intro-starters button { background: var(--accent-soft, #f0f2fc); }
+@media (max-width: 650px) {
+  .sw-intro-layout { grid-template-columns: 1fr; }
+  .sw-intro-rail { padding: 12px 18px; }
+  .sw-intro-brand img { width: 24px; height: 24px; }
+  .sw-intro-steps { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; margin-top: 8px; }
+  .sw-intro-steps li { font-size: 12px; gap: 3px; grid-template-columns: 21px minmax(0, 1fr); }
+  .sw-intro-steps li span { width: 19px; height: 19px; }
+  .sw-intro-main { padding: 22px 18px 16px; }
+  .sw-intro h1 { font-size: 21px; }
+}

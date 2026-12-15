@@ -20,7 +20,7 @@ router = APIRouter(prefix="/api/v1", tags=["ingest"])
 def _items(body: dict) -> list[dict]:
     if isinstance(body, dict) and isinstance(body.get("items"), list):
         return body["items"]
-    if isinstance(body, dict) and body.get("external_id"):
+    if isinstance(body, dict):
         return [body]
     return []
 

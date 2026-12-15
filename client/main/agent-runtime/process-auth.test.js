@@ -79,6 +79,64 @@ test('expired initial token retains account provenance and can be renewed', asyn
   assert.equal(await host.ensureSession(), token());
 });
 
+test('reopening on a live capability forwards the renewed account session without an extra authenticated request', () => {
+  const { sessions, identity } = require('../../tests/helpers/platform-session-fixture.cjs');
+  const tokens = sessions(), expired = { ...identity(), session: tokens.expired };
+  const host = createHostAuth({ identity: expired });
+  try {
+    assert.equal(host.publicIdentity().session, tokens.expired);
+    assert.equal(host.publicIdentity({ ...expired, session: tokens.renewed }).session, tokens.renewed);
+    assert.equal(host.publicIdentity(expired).session, tokens.renewed);
+    assert.equal(host.publicIdentity({ ...expired, session: tokens.two }).session, tokens.renewed);
+  } finally { host.close(); }
+});
+
+test('logout cancels a pending request and renewal even after the same account signed in again', async t => {
+  const admission = require('../device-auth-request');
+  let login = new AbortController(), resolveRequest, resolveRenewal, resolutions = 0;
+  admission.setRequestAdmission(() => ({ signal: login.signal }));
+  t.after(() => admission.setRequestAdmission(null));
+  const id = { hub, clientId: 'device-a', secret: 'same-device', session: token() };
+  const old = createHostAuth({ identity: id, identityOf: async () => { resolutions++; return id; },
+    deviceAuth: { ensureSession: () => new Promise(resolve => { resolveRenewal = resolve; }) },
+    fetchImpl: (_url, init) => new Promise(resolve => { resolveRequest = () => {
+      assert.ok(init.signal.aborted);
+      resolve(Response.json({ ok: true }));
+    }; }) });
+  const pendingRequest = old.request(hub + '/api/v1/ai-proxy/config'), pendingRenewal = old.ensureSession();
+  while (!resolveRequest || !resolveRenewal) await new Promise(resolve => setImmediate(resolve));
+  login.abort();
+  login = new AbortController();
+  resolveRequest();
+  resolveRenewal(token('account-a', 1900000300));
+  for (const pending of [pendingRequest, pendingRenewal])
+    await assert.rejects(pending, { code: 'RUNTIME_IDENTITY_CHANGED' });
+  const count = resolutions;
+  await assert.rejects(old.ensureSession(), { code: 'RUNTIME_IDENTITY_CHANGED' });
+  await assert.rejects(old.request(hub + '/api/v1/ai-proxy/config'), { code: 'RUNTIME_IDENTITY_CHANGED' });
+  assert.equal(resolutions, count);
+  assert.equal(old.publicIdentity().grantsRevoked, true);
+  old.close();
+});
+
+test('an initial device-only exchange binds the first signed-in owner before later authenticated work', async t => {
+  const admission = require('../device-auth-request'), login = new AbortController();
+  let hasSession = false;
+  admission.setRequestAdmission(() => {
+    if (!hasSession) throw Error('device has not signed in');
+    return { signal: login.signal };
+  });
+  t.after(() => admission.setRequestAdmission(null));
+  const id = { hub, clientId: 'device-a', secret: 'bootstrap-device' };
+  const host = createHostAuth({ identity: id,
+    identityOf: async () => hasSession ? { ...id, session: token() } : id,
+    deviceAuth: { ensureSession() { hasSession = true; return token(); } } });
+  assert.equal(await host.ensureSession(), token());
+  login.abort();
+  await assert.rejects(host.ensureSession(), { code: 'RUNTIME_IDENTITY_CHANGED' });
+  host.close();
+});
+
 test('only explicit execution routes and methods are allowed', async () => {
   const { host, calls } = fixture();
   const routes = [

@@ -15,10 +15,13 @@ function policy(conf) {
   config, profile, always, outputLimit, budget: Math.min(always ? 2048 : 512, outputLimit) };
 }
 function thinkingParams(state) {
-  // A disabled thinking profile omits its UI format, but a known wire model
-  // still needs its provider's explicit off parameter. Generic aliases stay unknown.
+  // A disabled profile omits its UI format. An identifiable wire model or
+  // provider still needs its usual explicit off parameter, including for aliases.
   const format = state.config.thinkingFormat || state.profile.format ||
-    (state.config.thinkingMode === 'none' ? thinking.profile({ id: state.config.id }).format : '');
+    (state.config.thinkingMode === 'none' ? thinking.profile({
+      id: state.config.wireModelId || state.config.id,
+      provider: state.config.provider || state.config.providerName || state.config.providerId,
+    }).format : '');
   const enabled = state.always;
   const levels = state.profile.thinkingLevelMap || {};
   // A disabled low level must not fall back to the provider's default effort.
@@ -35,6 +38,11 @@ function thinkingParams(state) {
   if (format === 'together') return { reasoning: { enabled } };
   if (format === 'baseten') return { chat_template_kwargs: { enable_thinking: enabled } };
   if (format === 'string-thinking') return { thinking: enabled ? 'enabled' : 'disabled' };
+  // An omitted effort uses the server's default. Some compatible APIs
+  // require a specific wire value even when the UI exposes only "off".
+  if (format === 'openai' && !enabled && state.config.supportsReasoningEffort !== false &&
+      typeof state.config.thinkingLevelMap?.off === 'string' && state.config.thinkingLevelMap.off)
+    return { reasoning_effort: state.config.thinkingLevelMap.off };
   return effort;
 }
 function payload(conf, state, messages, stream, tools) {

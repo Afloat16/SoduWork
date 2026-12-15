@@ -1,4 +1,5 @@
 """Release-history endpoint: platform-wide upgrade attempts for the admin console."""
+from datetime import datetime, timezone
 import os
 import unittest
 
@@ -85,6 +86,26 @@ class UpdateAttemptsEndpointTests(unittest.IsolatedAsyncioTestCase):
         counts = data["counts"]
         self.assertEqual(counts.get("installed"), 2)
         self.assertEqual(counts.get("failed"), 1)
+
+    async def test_paging_keeps_all_filtered_devices_with_tied_request_times(self):
+        stamp = datetime.now(timezone.utc)
+        async with self.sessions() as session:
+            for n in range(60):
+                device = f'failed-{n:02d}'
+                session.add(Client(id=device))
+                attempt = _attempt(device, 'rel-65', '1.12.65', 'failed')
+                attempt.requested_at = stamp
+                session.add(attempt)
+            await session.commit()
+        pages = []
+        for page in (1, 2):
+            response = await self.http.get('/api/v1/admin/client-update-attempts', params={
+                'releaseId': 'rel-65', 'state': 'failed', 'page': page})
+            data = response.json()
+            self.assertEqual((data['page'], data['total'], data['counts']), (page, 60, {'failed': 60}))
+            pages.append([row['clientId'] for row in data['attempts']])
+        self.assertEqual([len(rows) for rows in pages], [50, 10])
+        self.assertEqual(set(pages[0] + pages[1]), {f'failed-{n:02d}' for n in range(60)})
 
     async def test_release_filter_and_state_filter(self):
         data = (await self.http.get(

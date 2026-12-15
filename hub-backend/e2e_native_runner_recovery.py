@@ -9,7 +9,6 @@ import asyncio
 import json
 import os
 from pathlib import Path
-import shutil
 import socket
 import subprocess
 import sys
@@ -90,9 +89,7 @@ async def run(root):
         env.pop(key, None)
     env.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8", HOME=str(profile), USERPROFILE=str(profile),
         APPDATA=str(profile / "AppData/Roaming"), LOCALAPPDATA=str(profile / "AppData/Local"),
-        NO_PROXY="*", SODUWORK_DATA_ROOT=str(data),
-        SODUWORK_BUNDLED_PI_CLI=str(client / "node_modules/@earendil-works/pi-coding-agent/dist/cli.js"),
-        SODUWORK_BUNDLED_NODE=shutil.which("node") or "")
+        NO_PROXY="*", SODUWORK_DATA_ROOT=str(data))
     child = None
     try:
         with (root / "electron.log").open("wb") as log:

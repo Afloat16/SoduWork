@@ -9,7 +9,7 @@ const { preparePiRuntime } = require('../scripts/prepare-pi-runtime.cjs');
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-runtime-layout-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const packages = { '': {}, 'node_modules/@earendil-works/pi-coding-agent': { version: '1.4.0' } };
+  const packages = { '': {} };
   function add(name, version, metadata = {}) {
     packages[name] = { version, ...metadata };
     const dir = path.join(root, name);
@@ -17,13 +17,37 @@ function fixture(t) {
     fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name, version }));
     fs.writeFileSync(path.join(dir, 'index.js'), 'module.exports = ' + JSON.stringify(version));
   }
-  add('node_modules/@earendil-works/pi-coding-agent', '1.4.0');
+  const name = '@earendil-works/pi-coding-agent';
+  add('node_modules/' + name, require('../package.json').dependencies[name]);
+  const core = path.join(root, 'node_modules', name, 'dist/core');
+  fs.mkdirSync(path.join(core, 'extensions'), { recursive: true });
+  for (const file of ['extensions/loader.js', 'agent-session.js', 'settings-manager.js']) {
+    fs.copyFileSync(path.join(__dirname, '../node_modules', name, 'dist/core', file), path.join(core, file));
+  }
   function run() {
     fs.writeFileSync(path.join(root, 'package-lock.json'), JSON.stringify({ packages }));
     return preparePiRuntime(root);
   }
-  return { root, packages, add, run };
+  return { root, core, packages, add, run };
 }
+
+test('the staged SDK contains both compatibility patches even without npm prebuild', t => {
+  const f = fixture(t);
+  const { output } = f.run();
+  const core = path.join(output, path.relative(f.root, f.core));
+  assert.match(fs.readFileSync(path.join(core, 'extensions/loader.js'), 'utf8'), /SODUWORK_GLOBAL_EXTENSION_FACTORY_CACHE/);
+  assert.match(fs.readFileSync(path.join(core, 'settings-manager.js'), 'utf8'), /delayScheduleMs: Array.isArray/);
+  assert.match(fs.readFileSync(path.join(core, 'agent-session.js'), 'utf8'), /this\.soduworkRetryPolicy\?\./);
+});
+
+test('staging rejects missing or incompatible SDK internals', t => {
+  const f = fixture(t);
+  fs.writeFileSync(path.join(f.core, 'agent-session.js'), 'export class AgentSession {}');
+  assert.throws(f.run, /agent-session\.js: unsupported agent retry layout/);
+  fs.unlinkSync(path.join(f.core, 'extensions/loader.js'));
+  assert.throws(f.run, /loader\.js: missing file/);
+  assert.equal(fs.existsSync(path.join(f.root, '.runtime/pi/runtime-packages.json')), false);
+});
 
 test('production staging preserves hoisted and nested versions and excludes build-only packages', t => {
   const f = fixture(t);
@@ -66,7 +90,6 @@ test('installer resource copying preserves the staged SDK used by the packaged l
   f.add('node_modules/dependency', '2.0.0');
   f.add('node_modules/@earendil-works/pi-coding-agent/node_modules/dependency', '1.0.0');
   const dist = path.join(f.root, 'node_modules/@earendil-works/pi-coding-agent/dist');
-  fs.mkdirSync(dist);
   fs.writeFileSync(path.join(dist, 'index.js'), "module.exports = require('dependency');");
   fs.writeFileSync(path.join(dist, 'cli.js'), '// fixture CLI');
   f.run();

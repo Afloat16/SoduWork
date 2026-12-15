@@ -35,7 +35,7 @@ test('SDK exposes actual readonly bridge calls and bilingual single-theme author
  const calls=[],window={crypto:require('node:crypto').webcrypto,addEventListener(){},soduWorkAppBridge:{request:async(m,p)=>{calls.push(m);return {ok:true};},events:{onTurnSettled(){}}}};window.parent=window;
  vm.runInNewContext(fs.readFileSync(path.resolve(__dirname,'../sdk/soduwork-app.js'),'utf8'),{window,location:{origin:'https://test.invalid'},document:{referrer:'',querySelectorAll:()=>[]},URL,Set,Map,Promise});
  await window.soduWorkApp.user.getCurrent();await window.soduWorkApp.notifications.list();await window.soduWorkApp.conversations.list();await window.soduWorkApp.conversations.messages({id:'s'});await window.soduWorkApp.library.list();await window.soduWorkApp.library.read({id:'f'});assert.equal(calls.length,6);
- const app={isPackaged:false},body=require('../main/app-developer-plugin.cjs').body(app);assert.equal(body.version,'1.7.4');assert.ok(body.resources.some(x=>x.path.endsWith('app-files.md')));assert.ok(body.resources.some(x=>x.path.endsWith('host-data-sdk.md')));assert.match(body.instructions,/不强制亮暗双模式/);
+ const app={isPackaged:false},body=require('../main/app-developer-plugin.cjs').body(app);assert.equal(body.version,'1.7.5');assert.ok(body.resources.some(x=>x.path.endsWith('app-files.md')));assert.ok(body.resources.some(x=>x.path.endsWith('host-data-sdk.md')));assert.match(body.instructions,/不强制亮暗双模式/);
 });
 
 test('Runner and cloud history use readonly event pages, cursor continuity and owned receipts',async t=>{
@@ -49,6 +49,14 @@ test('Runner and cloud history use readonly event pages, cursor continuity and o
  const owner=require('../main/platform-connections/runtime.cjs').connectionScope(identity);fs.writeFileSync(file,JSON.stringify({sessionId:'s',owner,taskId:'t',ref:'remote',phase:'committed'}));
  const cloud=require('../main/app-readonly-history.cjs').create({app:{getPath:()=>root},session,access,runner:{rpc:()=>assert.fail('cloud must not read local runner')},readCloud:async()=>({ref:'remote',last:8,items:[{seq:8,kind:'user',text:'Cloud text'}]})});
  assert.equal((await cloud('conversations.messages',{id:'s'})).items[0].text,'Cloud text');
+ const syncOwner=require('../main/conversation/cloud-execution-sync').scope(identity);
+ const receipt={sessionId:'s',owner:'retired-connection',syncOwner,taskId:'t',ref:'remote',phase:'committed'};
+ fs.writeFileSync(file,JSON.stringify(receipt));
+ assert.equal((await cloud('conversations.messages',{id:'s'})).items[0].text,'Cloud text');
+ for (const patch of [{sessionId:'another'}, {owner:''}, {syncOwner:'other-account'}]) {
+   fs.writeFileSync(file,JSON.stringify({...receipt,...patch}));
+   await assert.rejects(cloud('conversations.messages',{id:'s'}),/\u5f52\u5c5e/);
+ }
  fs.writeFileSync(file,JSON.stringify({sessionId:'s',owner:'foreign'}));await assert.rejects(cloud('conversations.messages',{id:'s'}),/归属/);
 });
 

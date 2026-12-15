@@ -456,6 +456,19 @@ function _noticePresentation(n) {
   if (mate) {
     const person = _noticeFolder === 'sent' ? n.recipientName : n.senderName;
     title = person ? '<span>' + (_noticeFolder === 'sent' ? '发送给' : '来自') + '</span> <span data-user-content>' + esc(person) + '</span>' : '同事消息';
+    if (_noticeFolder === 'sent') {
+      const state = ['delivered', 'read'].includes(n.sentStatus || n.status) ? (n.sentStatus || n.status) : 'accepted';
+      const status = { accepted: '已发送', delivered: '已送达', read: '已读' }[state];
+      const who = person || '对方';
+      title = esc(globalThis.SoduWorkI18n?.translateText?.(status) || status) + ' · <span data-user-content>' + esc(who) + '</span>';
+      const assigned = n.kind === 'task_assignment' && fallback.match(/^.+?将需求「([\s\S]+)」交给你$/);
+      const summary = assigned ? assigned[1] : text;
+      const subject = summary ? '\n' + summary : '';
+      const receipt = (state === 'accepted' ? '已发送给' + who + '，等待对方接收。'
+        : state === 'delivered' ? who + '已收到你发送的消息。' : who + '已读你发送的消息。') + subject;
+      text = globalThis.SoduWorkI18n?.t?.('notification.receipt.' + state, receipt,
+        { recipient: who, subject }) || receipt;
+    }
   }
   if (n.kind === 'plugin_lifecycle' && _noticeFolder === 'sent' && n.recipientName) {
     title += ' · <span data-user-content>' + esc(n.recipientName) + '</span>';
@@ -516,7 +529,7 @@ function _renderNoticePanel() {
         ' data-nnotice="' + esc(key) + '"' + (n.serverMessageId && n.kind !== 'mate_receipt' && _noticeFolder === 'received' ? ' data-server-message="' + esc(n.serverMessageId) + '"' : '') + (n.taskId ? ' data-ntask="' + esc(n.taskId) + '"' : '') + '>' +
         '<span class="np-ico" aria-hidden="true">' + view.icon + '</span><div class="np-copy' + (expanded ? ' is-expanded' : '') + '"><div class="np-message-head"><h3 class="np-subject">' + view.title + '</h3>' +
         '<div class="np-message-meta">' + (isUnread ? '<span class="np-unread-dot" title="未读" aria-label="未读"></span>' : '') + '<time class="np-time">' + tm + '</time>' +
-        (n.sentStatus && _noticeFolder === 'sent' ? '<span class="np-delivery np-' + esc(n.sentStatus) + '">' + (n.sentStatus === 'read' ? '已读' : n.sentStatus === 'delivered' ? '已送达' : '已发送') + '</span>' : '') + '</div></div>' +
+        (n.sentStatus && _noticeFolder === 'sent' && !view.mate ? '<span class="np-delivery np-' + esc(n.sentStatus) + '">' + (n.sentStatus === 'read' ? '已读' : n.sentStatus === 'delivered' ? '已送达' : '已发送') + '</span>' : '') + '</div></div>' +
         '<div class="np-txt' + (long ? ' is-long' : '') + '"' + (view.mate || n.textMessage ? ' data-user-content' : '') + '>' + esc(view.text) + '</div>' +
         (n.kind === 'legal_update' ? '<button type="button" class="np-preview" data-legal-update>' + esc(globalThis.SoduWorkI18n?.translateText?.('查看更新') || '查看更新') + '</button>' : '') +
         (long ? '<button type="button" class="np-expand" data-notice-expand="' + esc(key) + '" aria-expanded="' + expanded + '">' + (expanded ? '收起全文' : '展开全文') + '</button>' : '') +

@@ -1,6 +1,6 @@
 /*
  * Desktop-pet entry point: initialization, global errors, and team capability checks. Load
- * only in index.html; recurring-task inspection, update checks, notifyReady, and greetings
+ * only in index.html; recurring-task inspection, update checks, and notifyReady
  * must run once. desk.html loads shared components/settings/settings.js instead. Uses the
  * existing shared task, configuration, theme, rendering, and pet globals. Avoid
  * transition:all and throttle frequent events with requestAnimationFrame.
@@ -39,6 +39,7 @@ function _paintHydratedStore() {
   if (typeof applyTheme === 'function') applyTheme();
   if (typeof applyRemind === 'function') applyRemind();
   if (typeof applyShape === 'function') applyShape();
+  if (typeof restorePetPos === 'function') restorePetPos();
   if (typeof renderSoon === 'function') renderSoon();
   else if (typeof render === 'function') render();
   if (typeof updatePet === 'function') updatePet();
@@ -96,13 +97,10 @@ document.addEventListener('focusout', () => {
     _syncSeg('fontSeg', 'font', cfg.fontScale || 'medium');
   }
   /* Restore the pet position. */
-  if (cfg.hubX != null && typeof setPetPos === 'function') setPetPos(cfg.hubX, cfg.hubY);
+  if (typeof restorePetPos === 'function') restorePetPos();
   /* Render the initial view. */
   if (typeof render === 'function') render();
   _initialPaintDone = true;
-  /* Show the greeting. */
-  setTimeout(() => { if (typeof petSay === 'function') petSay('我是 SoduWork～\n点右侧竖条打开需求池', 3500); }, 900);
-
   /* Notify the main process that rendering is ready and cancel the fifteen-second startup timeout. */
   if (window.soduWorkAPI && window.soduWorkAPI.notifyReady) {
     try { window.soduWorkAPI.notifyReady(); } catch (e) {}

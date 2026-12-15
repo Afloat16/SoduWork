@@ -2,7 +2,7 @@ import { LOCALES, translateText as tx, localeMap, useLocale } from '../i18n.js'
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { api } from '../api.js'
 import { useViewportHeight } from '../viewport-height.js'
-import { Confirm, Icon, Loading, Modal, toast, SelectMenu } from '../ui.jsx'
+import { Confirm, Icon, Loading, Modal, toast } from '../ui.jsx'
 import LocalesEditor from '../components/LocalesEditor.jsx'
 import './automation-templates.css'
 
@@ -10,7 +10,25 @@ const blank = () => ({ id: '', name: '', description: '', title: '', note: '', e
   atHour: 9, atMinute: 0, weekday: 1, requiredCapabilities: [], retryLimit: 2,
   retryDelayMinutes: 5, pluginBindingId: '', enabled: true, startDate: '', endDate: '' })
 const capOptions = localeMap(() => ([['browser', '浏览网页'], ['computer', '操作电脑'], ['office', '办公文档']]))
-const rhythm = localeMap(() => ({ hourly: '每小时', daily: '每天', weekly: '每周' }))
+const rhythm = localeMap(() => ({ hourly: '每小时', daily: '每天', weekly: '每周', monthly: '每月', once: '仅一次', custom: '自定义' }))
+const weekdayLabels = localeMap(() => ['周一', '周二', '周三', '周四', '周五', '周六', '周日'])
+const monthDays = Array.from({ length: 31 }, (_, index) => index + 1)
+const calendarField = { weekly: 'weekdays', monthly: 'monthDays' }
+const timingFields = ['every', 'timeZone', 'atHour', 'atMinute', 'weekday', 'weekdays',
+  'monthDays', 'monthDayPolicy', 'startDate', 'endDate', 'runAt', 'customRule']
+const supportsDateRange = every => every !== 'once' && every !== 'custom'
+
+function timingSummary(item) {
+  const label = rhythm[item.every] || item.every
+  if (item.every === 'custom') return [label, item.customRule?.split(/\r?\n/).find(line => /^RRULE:/i.test(line.trim()))].filter(Boolean).join(' · ')
+  if (item.every === 'once') return label + ' · ' + new Date(item.runAt).toISOString().replace('T', ' ').slice(0, 16) + ' UTC'
+  const minute = String(item.atMinute ?? 0).padStart(2, '0')
+  if (item.every === 'hourly') return tx("每小时第 {0} 分钟", [minute])
+  let days = []
+  if (item.every === 'weekly') days = (item.weekdays || [item.weekday || 1]).map(day => weekdayLabels[day - 1])
+  if (item.every === 'monthly') days = item.monthDays || []
+  return [label, days.join(', '), String(item.atHour ?? 9).padStart(2, '0') + ':' + minute].filter(Boolean).join(' · ')
+}
 const examples = localeMap(() => ([
   {
     id: 'daily-report', name: '团队日报', every: 'daily',
@@ -39,6 +57,7 @@ function templateErrors(value, items = []) {
   if (typeof name !== 'string' || !name.trim()) errors.name = tx("请填写模板名称，不能全为空白")
   else if (Array.from(name.trim()).length > 80) errors.name = tx("模板名称最多 80 个字符")
   else if (/[\u0000-\u001f\u007f-\u009f]/.test(name)) errors.name = tx("模板名称不能包含换行或控制字符")
+  if (!supportsDateRange(value.every)) return errors
   for (const [key, message] of [['startDate', '开始日期无效，请重新选择'], ['endDate', '结束日期无效，请重新选择']]) {
     const date = value[key]
     if (date == null || date === '') continue
@@ -61,16 +80,32 @@ function applyChangedFields(previous = {}, draft = {}, latest = {}) {
   return result
 }
 
+function mergeSelections(previous = [], draft = [], latest = []) {
+  const retained = latest.filter(item => !previous.includes(item) || draft.includes(item))
+  return [...new Set([...retained, ...draft.filter(item => !previous.includes(item))])]
+}
+
 function rebaseTemplateDraft(previous, draft, latest) {
   const result = applyChangedFields(previous, draft, latest)
   // Each translation and capability checkbox is an independent editor control.
   for (const key of ['nameLocales', 'descriptionLocales', 'titleLocales', 'noteLocales']) {
     if (previous[key] !== draft[key]) result[key] = applyChangedFields(previous[key] || {}, draft[key] || {}, latest[key])
   }
-  const before = previous.requiredCapabilities || [], selected = draft.requiredCapabilities || []
-  const retained = (latest.requiredCapabilities || []).filter(cap => !before.includes(cap) || selected.includes(cap))
-  const added = selected.filter(cap => !before.includes(cap))
-  result.requiredCapabilities = [...new Set([...retained, ...added])]
+  result.requiredCapabilities = mergeSelections(previous.requiredCapabilities, draft.requiredCapabilities, latest.requiredCapabilities)
+  // A concurrent cadence change can hide the edited controls or discard their date range on save.
+  if (latest.every !== previous.every && latest.every !== draft.every &&
+      timingFields.some(key => JSON.stringify(previous[key]) !== JSON.stringify(draft[key]))) {
+    for (const key of timingFields) {
+      if (Object.hasOwn(draft, key)) result[key] = draft[key]
+      else delete result[key]
+    }
+    return result
+  }
+  const daysKey = calendarField[draft.every]
+  if (daysKey && previous.every === draft.every && latest.every === draft.every &&
+      previous[daysKey] !== draft[daysKey] && Array.isArray(draft[daysKey])) {
+    result[daysKey] = mergeSelections(previous[daysKey], draft[daysKey], latest[daysKey]).sort((a, b) => a - b)
+  }
   if ((previous.startDate || previous.endDate) && !draft.startDate && !draft.endDate) {
     result.startDate = ''
     result.endDate = ''
@@ -85,7 +120,10 @@ function Editor({ value, items = [], onChange, onCancel, onSave, busy, conflict,
   const startRef = useRef(null), endRef = useRef(null)
   const [touched, setTouched] = useState({})
   const [choosingDates, setChoosingDates] = useState(false)
-  const limitedDates = Boolean(value.startDate || value.endDate || choosingDates)
+  const recurring = supportsDateRange(value.every)
+  const limitedDates = recurring && Boolean(value.startDate || value.endDate || choosingDates)
+  const weekly = value.every === 'weekly'
+  const selectedDays = weekly ? value.weekdays ?? [value.weekday || 1] : value.monthDays ?? [1]
   const errors = templateErrors(value, items)
   if (limitedDates && !value.startDate && !value.endDate) errors.startDate = tx("请选择开始或结束日期，或选择长期有效")
   useEffect(() => {
@@ -96,6 +134,11 @@ function Editor({ value, items = [], onChange, onCancel, onSave, busy, conflict,
   }, [errors.id, errors.name, errors.startDate, errors.endDate])
   const touch = key => setTouched(previous => ({ ...previous, [key]: true }))
   const set = (key, next) => onChange({ ...value, [key]: next })
+  function chooseRhythm(every) {
+    rhythmChosen.current = true
+    if (every === 'monthly' && !value.monthDays) onChange({ ...value, every, monthDays: [1] })
+    else set('every', every)
+  }
   function applyExample(example) {
     let id = value.id
     if (!id) {
@@ -166,15 +209,36 @@ function Editor({ value, items = [], onChange, onCancel, onSave, busy, conflict,
     <details className="loc-block"><summary>{tx("调度与执行设置")}</summary>
     <div className="at-section"><b>{tx("默认节奏")}</b><div className="at-rhythm">
       {Object.entries(rhythm).map(([key, label]) => <button type="button" key={key}
-        className={value.every === key ? 'on' : ''} onClick={() => { rhythmChosen.current = true; set('every', key) }}>{label}</button>)}
-      <label className="at-time"><span>{tx("时")}</span><input type="number" min="0" max="23" value={value.atHour}
-        onChange={(e) => set('atHour', Number(e.target.value))} /><i>:</i><input type="number" min="0" max="59" value={value.atMinute}
+        aria-pressed={value.every === key} className={value.every === key ? 'on' : ''} onClick={() => chooseRhythm(key)}>{label}</button>)}
+    </div>
+    {recurring && <div className="at-rhythm">
+      {value.every !== 'hourly' && <label className="at-time">{tx("时")}<input type="number" name="atHour" min="0" max="23" value={value.atHour}
+        onChange={(e) => set('atHour', Number(e.target.value))} /></label>}
+      <label className="at-time">{tx("执行分钟")}<input type="number" name="atMinute" min="0" max="59" value={value.atMinute}
         onChange={(e) => set('atMinute', Number(e.target.value))} /></label>
-      {value.every === 'weekly' && <SelectMenu value={value.weekday} onChange={(e) => set('weekday', Number(e.target.value))}>
-        {[[tx("周一"), 1], [tx("周二"), 2], [tx("周三"), 3], [tx("周四"), 4], [tx("周五"), 5], [tx("周六"), 6], [tx("周日"), 7]].map(([label, key]) => <option key={key} value={key}>{label}</option>)}
-      </SelectMenu>}
-    </div></div>
-    <div className="at-section"><b>{tx("默认生效日期")}</b><div className="at-dates">
+    </div>}
+    {(weekly || value.every === 'monthly') && <fieldset className="at-calendar">
+      <legend>{weekly ? tx("每周执行日（可多选）") : tx("每月执行日（可多选）")}</legend>
+      <div>{(weekly ? monthDays.slice(0, 7) : monthDays).map(day =>
+        <label key={day}><input type="checkbox" name={calendarField[value.every]} value={day}
+          required={day === 1 && !selectedDays.length} checked={selectedDays.includes(day)}
+          onChange={event => set(calendarField[value.every], event.target.checked ?
+            [...selectedDays, day].sort((a, b) => a - b) : selectedDays.filter(selected => selected !== day))} />
+          {weekly ? weekdayLabels[day - 1] : day}</label>)}</div>
+      {!weekly && <label><input type="checkbox" name="monthLastDay" checked={value.monthDayPolicy === 'last_day'}
+        onChange={event => set('monthDayPolicy', event.target.checked ? 'last_day' : 'skip')} />{tx("缺少日期时使用当月最后一天")}</label>}
+    </fieldset>}
+    {value.every === 'once' && <label className="at-rule">{tx("执行时间（UTC）")}
+      <input type="datetime-local" required step="any" max="9999-12-31T23:59:59.999" name="runAt"
+        value={(value.runAt || '').replace(/(?:Z|\+00:00)$/, '').replace(/(\.\d{3})\d+$/, '$1')}
+        onChange={event => set('runAt', event.target.value ? event.target.value + 'Z' : '')} /></label>}
+    {value.every === 'custom' && <label className="at-rule">{tx("自定义规则")}
+      <textarea name="customRule" required maxLength="4096" rows="3" spellCheck={false} value={value.customRule || ''}
+        placeholder={'DTSTART;TZID=' + (value.timeZone || 'Asia/Shanghai') + ':20300101T090000\nRRULE:FREQ=WEEKLY;BYDAY=MO,FR;COUNT=8'}
+        onChange={event => set('customRule', event.target.value)} />
+      <small className="at-field-hint">{tx("用 DTSTART 指定开始时间，用 UNTIL 设置截止时间或用 COUNT 限制次数。")}</small></label>}
+    </div>
+    {recurring && <div className="at-section"><b>{tx("默认生效日期")}</b><div className="at-dates">
       <label className="at-unlimited"><input type="checkbox" name="unlimitedDates" checked={!limitedDates}
         onChange={(event) => {
           setChoosingDates(!event.target.checked)
@@ -197,7 +261,7 @@ function Editor({ value, items = [], onChange, onCancel, onSave, busy, conflict,
         {tx("按 {0} 时区计算，包含开始日和结束日；留空的一侧不限制。", [value.timeZone || 'Asia/Shanghai'])}
         <br />{tx("模板日期作为新自动化的默认值；已创建的自动化请单独修改。")}
       </small>
-    </div></div>
+    </div></div>}
     <div className="at-section"><b>{tx("执行要求")}</b><div className="at-checks">
       {capOptions.map(([key, label]) => <label key={key}><input type="checkbox" checked={value.requiredCapabilities.includes(key)} onChange={() => toggleCap(key)} />{label}</label>)}
       <label><span>{tx("失败重试")}</span><input className="small" type="number" min="0" max="10" value={value.retryLimit} onChange={(e) => set('retryLimit', Number(e.target.value))} />{tx(" 次")}</label>
@@ -281,7 +345,7 @@ export default function AutomationTemplates() {
     <div className="at-topbar"><div className="at-summary"><span><b>{items.length}</b>{tx(" 个模板")}</span><span><b>{enabled}</b>{tx(" 个已发布")}</span><span>{tx("模板只保存工作说明和默认节奏")}</span></div><button className="btn btn-primary at-create" disabled={busy} onClick={() => setEditing(blank())}><Icon name="plus" />{tx("新建模板")}</button></div>
     <p className="at-visibility-hint">{tx("停用后客户端不再展示模板，已创建的自动化不受影响。")}</p>
     {items.length === 0 && <div className="at-empty"><Icon name="box" /><b>{tx("还没有自动化模板")}</b><span>{tx("把团队重复工作配置一次，员工在客户端的自动化页面就能直接使用。")}</span><button className="btn btn-ghost" disabled={busy} onClick={() => setEditing(blank())}>{tx("创建第一个模板")}</button></div>}
-    <div className="at-list admin-viewport-list" ref={listRef} role="region" tabIndex={0} aria-label={tx("自动化模板")}>{items.map((item) => <article className={'at-card' + (item.enabled ? '' : ' off')} key={item.id}><div className="at-card-icon"><Icon name="activity" /></div><div className="at-card-main"><div className="at-card-title"><h3 title={item.name}>{item.name}</h3><code title={item.id}>{item.id}</code>{!item.enabled && <em>{tx("已停用")}</em>}</div><p title={item.description || item.note || tx("暂无说明")}>{item.description || item.note || tx("暂无说明")}</p><div className="at-card-meta"><span title={`${rhythm[item.every] || item.every} · ${String(item.atHour).padStart(2, '0')}:${String(item.atMinute).padStart(2, '0')}`}>{rhythm[item.every] || item.every} · {String(item.atHour).padStart(2, '0')}:{String(item.atMinute).padStart(2, '0')}</span><span title={(item.requiredCapabilities || []).map((key) => (capOptions.find((x) => x[0] === key) || [key, key])[1]).join('、') || tx("基础对话")}>{(item.requiredCapabilities || []).map((key) => (capOptions.find((x) => x[0] === key) || [key, key])[1]).join('、') || tx("基础对话")}</span></div></div><div className="at-card-actions admin-card-actions"><button className="admin-card-action is-primary" disabled={busy} onClick={() => setEditing({ ...item, requiredCapabilities: [...(item.requiredCapabilities || [])] })}>{tx("编辑")}</button><button type="button" className="admin-card-action at-toggle" disabled={busy}
+    <div className="at-list admin-viewport-list" ref={listRef} role="region" tabIndex={0} aria-label={tx("自动化模板")}>{items.map((item) => <article className={'at-card' + (item.enabled ? '' : ' off')} key={item.id}><div className="at-card-icon"><Icon name="activity" /></div><div className="at-card-main"><div className="at-card-title"><h3 title={item.name}>{item.name}</h3><code title={item.id}>{item.id}</code>{!item.enabled && <em>{tx("已停用")}</em>}</div><p title={item.description || item.note || tx("暂无说明")}>{item.description || item.note || tx("暂无说明")}</p><div className="at-card-meta"><span title={timingSummary(item)}>{timingSummary(item)}</span><span title={(item.requiredCapabilities || []).map((key) => (capOptions.find((x) => x[0] === key) || [key, key])[1]).join('、') || tx("基础对话")}>{(item.requiredCapabilities || []).map((key) => (capOptions.find((x) => x[0] === key) || [key, key])[1]).join('、') || tx("基础对话")}</span></div></div><div className="at-card-actions admin-card-actions"><button className="admin-card-action is-primary" disabled={busy} onClick={() => setEditing({ ...item, requiredCapabilities: [...(item.requiredCapabilities || [])] })}>{tx("编辑")}</button><button type="button" className="admin-card-action at-toggle" disabled={busy}
         aria-busy={toggling === item.id} aria-label={item.enabled ? tx("停用模板「{0}」", [item.name]) : tx("启用模板「{0}」", [item.name])}
         onClick={() => toggleEnabled(item)}>{toggling === item.id ? tx("保存中…") : item.enabled ? tx("停用") : tx("启用")}</button><button className="admin-card-action is-danger" disabled={busy} onClick={() => setPendingDelete(item)}>{tx("删除")}</button></div></article>)}</div>
     {editing && <Editor value={editing} items={items} onChange={setEditing} onCancel={() => setEditing(null)} onSave={save} busy={busy} conflict={conflict} onReload={load} />}

@@ -4,6 +4,9 @@
   --settings-accent: var(--accent);
   --settings-line: var(--line);
   --settings-canvas: var(--bg-1);
+  --account-max-width: 920px;
+  --account-inset: clamp(16px, 3cqw, 26px);
+  --account-label: 9.5em;
   --account-text: max(var(--font-min-readable, 14.5px), calc(14.5px * var(--font-scale, 1)));
   position: fixed;
   z-index: 20;
@@ -45,17 +48,15 @@
   background: var(--bg-0);
 }
 #personalAccountPanel .personal-account-head h1 {
-  margin: 0;
+  width: 100%;
+  max-width: calc(var(--account-max-width) - 2 * var(--settings-heading-inset, 0px));
+  margin: 0 auto;
   color: var(--ink);
   font: 650 var(--ui-font-18, 18px)/1.4 var(--font-display);
   letter-spacing: -.02em;
 }
-#personalAccountPanel .personal-account-head p {
-  margin: 0;
-  color: var(--ink-3);
-  font-size: var(--account-text);
-}
 #personalAccountPanel .personal-account-body {
+  container: personal-account / inline-size;
   width: 100%;
   min-height: 0;
   box-sizing: border-box;
@@ -68,79 +69,174 @@
 }
 #personalAccountPanel .personal-account-body > * {
   box-sizing: border-box;
-  width: 100%;
-  max-width: 920px;
+  width: min(100%, var(--account-max-width));
   margin-inline: auto;
 }
-#personalAccountPanel :is(.personal-account-summary, .personal-account-content, .personal-account-device) {
-  padding: 24px;
+#personalAccountPanel :is(.personal-account-summary, .personal-account-content) {
+  padding: 20px var(--account-inset);
   border: 1px solid var(--line);
-  border-radius: 16px;
+  border-radius: 12px;
   background: var(--bg-0);
 }
 #personalAccountPanel .personal-account-summary:empty { display: none; }
-#personalAccountPanel .personal-account-content,
-#personalAccountPanel .personal-account-device { margin-top: 18px; }
-#personalAccountPanel .personal-account-content { padding-top: 0; }
-#personalAccountPanel :is(h2, h3) {
-  margin: 0 0 8px;
+#personalAccountPanel .personal-account-summary:not(:empty) { border-radius: 12px 12px 0 0; border-bottom: 0; }
+#personalAccountPanel .personal-account-summary:not(:empty) + .personal-account-content { border-radius: 0 0 12px 12px; }
+#personalAccountPanel .personal-account-content:has(.ac-page-section) { padding-block: 0; }
+#personalAccountPanel .ac-page-section { min-width: 0; padding-block: 18px; }
+#personalAccountPanel .ac-section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+#personalAccountPanel .ac-page-section + .ac-page-section { border-top: 1px solid var(--line); }
+#personalAccountPanel h2 {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  margin: 0;
   color: var(--ink);
-  font: 650 var(--ui-font-16, 16px)/1.5 var(--font-display);
+  font: 600 var(--ui-font-16, 16px)/1.5 var(--font-display);
 }
-#personalAccountPanel :is(.ac-muted, .ac-status, .ac-info-row, .ac-form label, .ac-setting-row b, .ac-setting-row > div > span, .ac-avatar-actions .ac-muted, .ac-text) {
+#personalAccountPanel .ac-line-icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+#personalAccountPanel h2 .ac-line-icon { color: var(--accent); width: 20px; height: 20px; }
+#personalAccountPanel h2:focus { outline: none; }
+#personalAccountPanel .ac-session-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 8px; }
+#personalAccountPanel .ac-status:not(:empty) { margin-top: 10px; }
+#personalAccountPanel .ac-device-list { color: var(--ink-3); font-size: var(--ui-font-13, 13px); }
+#personalAccountPanel .ac-device-list:not(:has(.ac-setting-row)) { padding-block: 12px; }
+#personalAccountPanel .ac-scope { margin-top: 6px; font-size: var(--ui-font-13, 13px); color: var(--ink-3); }
+#personalAccountPanel .ac-scope summary { width: fit-content; cursor: pointer; }
+#personalAccountPanel .ac-scope summary:hover { color: var(--accent); }
+#personalAccountPanel .ac-data-note { margin: 8px 0 0; overflow-wrap: anywhere; }
+#personalAccountPanel .ac-account-id-value { font: var(--ui-font-13, 13px)/1.5 var(--font-mono, monospace); }
+#personalAccountPanel :is(.ac-muted, .ac-status, .ac-setting-row > div > span, .soduwork-account-id, .soduwork-account-badge, .set-note) {
+  font-size: var(--ui-font-13, 13px);
+}
+#personalAccountPanel :is(.ac-info-row, .ac-form label, .ac-setting-row b, .ac-text) {
   font-size: var(--account-text);
 }
-#personalAccountPanel :is(.ac-primary, .ac-secondary, .ac-center-tabs button) {
-  font-size: var(--account-text);
-  min-height: 40px;
+#personalAccountPanel :is(.ac-primary, .ac-secondary) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  max-width: 100%;
+  font-size: var(--ui-font-14, 14px);
+  min-height: 34px;
+  white-space: normal;
+  padding: 6px 12px;
+  border-radius: 7px;
 }
-#personalAccountPanel .ac-center-tabs {
-  position: static;
-  gap: 24px;
-  padding-top: 18px;
-  margin-bottom: 24px;
-  overflow-x: auto;
-  scrollbar-width: thin;
+#personalAccountPanel .ac-session-actions .ac-secondary,
+#personalAccountPanel .ac-device-tools .ac-secondary {
+  font-size: var(--ui-font-13, 13px);
 }
-#personalAccountPanel .ac-center-tabs button { flex: 0 0 auto; }
-#personalAccountPanel .ac-profile-head { align-items: flex-start; }
-#personalAccountPanel .ac-form input { min-height: 42px; font-size: var(--account-text); }
-#personalAccountPanel .ac-info-row { align-items: flex-start; }
-#personalAccountPanel .ac-info-row :is(b, code) { min-width: 0; overflow-wrap: anywhere; text-align: right; }
-#personalAccountPanel .ac-actions { flex-wrap: wrap; }
-#personalAccountPanel .ac-setting-row { gap: 16px; }
-#personalAccountPanel .ac-setting-row:last-child { border-bottom: 0; }
-#personalAccountPanel .personal-account-summary > .soduwork-account-settings { margin: 0; padding: 0; border: 0; background: transparent; }
-#personalAccountPanel .set-kline { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
-#personalAccountPanel :is(.soduwork-account-settings .k, .soduwork-account-name) { font-size: var(--ui-font-16, 16px); font-weight: 650; }
-#personalAccountPanel :is(.soduwork-account-id, .soduwork-account-badge, .soduwork-quota-head, .soduwork-quota-note) { font-size: var(--account-text); }
-#personalAccountPanel .soduwork-account-person { grid-template-columns: 52px minmax(0, 1fr) auto; min-width: 0; gap: 14px; }
-#personalAccountPanel .soduwork-account-person > span:nth-child(2) { min-width: 0; }
+#personalAccountPanel .ac-setting-row b { color: var(--ink-2); font-weight: 550; overflow-wrap: anywhere; }
+#personalAccountPanel .ac-setting-row .ac-danger { color: var(--s-danger, #b33847); }
+#personalAccountPanel .set-kline .k {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+}
+#personalAccountPanel .ac-section-body > .ac-muted { margin: 8px 0; }
+#personalAccountPanel .ac-setting-row { gap: 12px; padding: 10px 0; border: 0; font-size: var(--account-text); }
+#personalAccountPanel .ac-setting-row + .ac-setting-row { border-top: 1px solid var(--line); }
+#personalAccountPanel .ac-setting-row:not(:has(~ .ac-setting-row)) { padding-bottom: 0; }
+#personalAccountPanel .ac-setting-row > div:first-child { display: flex; align-items: center; gap: 12px; }
+#personalAccountPanel [data-account-section="security"] .ac-setting-row b,
+#personalAccountPanel .ac-danger-row b { flex: 0 0 var(--account-label); }
+#personalAccountPanel .ac-setting-row > div > span { margin-top: 0; min-width: 0; }
+#personalAccountPanel .ac-device-list .ac-setting-row b { flex: 0 0 var(--account-label); }
+#personalAccountPanel .ac-badge { white-space: nowrap; }
+#personalAccountPanel .ac-danger-row > div:first-child { align-items: baseline; }
+#personalAccountPanel .ac-danger-row:has([open]) { align-items: flex-start; }
+#personalAccountPanel .ac-danger-row .ac-scope { margin: 0; min-width: 0; }
+#personalAccountPanel .ac-local-device { display: grid; grid-template-columns: var(--account-label) minmax(0, 1fr); gap: 12px; }
+#personalAccountPanel .personal-account-device {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-row: 1 / span 3;
+  grid-template-columns: subgrid;
+  grid-template-rows: subgrid;
+  align-items: center;
+}
+#personalAccountPanel .ac-local-device :is(h2,.ac-status) { grid-column: 1 / -1; }
+#personalAccountPanel .personal-account-device .ac-scope { margin: 0; min-width: 0; }
+#personalAccountPanel .personal-account-device .ac-scope[open] { grid-column: 1 / -1; }
+#personalAccountPanel .ac-session-actions { grid-area: 3 / 2; }
+#personalAccountPanel .ac-local-device:has(.ac-scope[open]) .ac-session-actions { grid-row: auto; }
+#personalAccountPanel .personal-account-summary > .soduwork-account-settings {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(44%);
+  align-items: center;
+  gap: 4px 16px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+#personalAccountPanel .set-kline { grid-area: 1 / 2; justify-self: end; margin: 0; }
+#personalAccountPanel .soduwork-account-name { font-size: var(--ui-font-18, 18px); font-weight: 600; }
+#personalAccountPanel .soduwork-account-person {
+  grid-area: 1 / 1 / span 2;
+  grid-template-columns: 48px minmax(0, 1fr);
+  justify-self: start;
+  min-width: 0;
+  gap: 14px;
+}
+#personalAccountPanel .soduwork-account-person:hover .soduwork-account-name { color: var(--accent); }
+#personalAccountPanel .soduwork-account-name::after {
+  content: "";
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  margin-inline-start: 9px;
+  vertical-align: -1px;
+  background: var(--ink-3);
+  mask: center/contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 16 16 4a2.8 2.8 0 0 1 4 4L8 20l-5 1 1-5ZM14 6l4 4'/%3E%3C/svg%3E");
+}
+#personalAccountPanel .soduwork-account-person:hover .soduwork-account-name::after { background: var(--accent); }
 #personalAccountPanel :is(.soduwork-account-id, .soduwork-account-name) { overflow-wrap: anywhere; white-space: normal; color: var(--ink); }
 #personalAccountPanel .soduwork-account-id { color: var(--ink-3); }
-#personalAccountPanel .soduwork-account-avatar { width: 52px; height: 52px; border-radius: 50%; flex: none; background: var(--accent-soft); color: var(--accent); overflow: hidden; }
-#personalAccountPanel .soduwork-account-badge { color: var(--s-done); background: color-mix(in srgb, var(--s-done) 10%, var(--bg-0)); }
-#personalAccountPanel .personal-account-device label { display: block; margin: 16px 0 8px; color: var(--ink-2); }
-#personalAccountPanel .hub-row { display: flex; align-items: stretch; gap: 10px; min-width: 0; }
+#personalAccountPanel .soduwork-account-avatar { width: 48px; height: 48px; border-radius: 50%; flex: none; background: var(--accent-soft); color: var(--accent); overflow: hidden; }
+#personalAccountPanel .soduwork-account-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 2px 9px;
+  border: 1px solid var(--line);
+  color: var(--ink-2);
+  background: var(--bg-0);
+}
+#personalAccountPanel .soduwork-account-badge::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--s-done); }
+#personalAccountPanel .personal-account-device label { width: var(--account-label); color: var(--ink-2); font-weight: 550; }
+#personalAccountPanel .hub-row { display: flex; align-items: stretch; gap: 10px; min-width: 0; grid-column: 2; }
 #personalAccountPanel .hub-input {
   flex: 1;
   width: 100%;
   min-width: 0;
-  min-height: 42px;
+  min-height: 36px;
   box-sizing: border-box;
-  padding: 10px 12px;
+  padding: 6px 10px;
   border: 1px solid var(--line-3);
-  border-radius: var(--r-md);
+  border-radius: 7px;
   background: var(--bg-0);
   color: var(--ink);
   font: inherit;
 }
 #personalAccountPanel .hub-save {
   flex: none;
-  min-height: 42px;
-  padding: 8px 18px;
+  min-height: 36px;
+  padding: 6px 14px;
   border: 1px solid transparent;
-  border-radius: var(--r-md);
+  border-radius: 7px;
   background: var(--accent);
   color: #fff;
   font: 600 var(--account-text)/1.4 var(--font-ui);
@@ -148,22 +244,25 @@
 #personalAccountPanel .hub-save:hover:not(:disabled) { background: var(--accent-hover); }
 #personalAccountPanel .hub-save:disabled { opacity: .5; }
 #personalAccountPanel .set-note { margin: 10px 0 0; color: var(--ink-3); overflow-wrap: anywhere; }
+#personalAccountPanel .soduwork-account-quota { grid-area: 2 / 2; text-align: end; margin: 0; }
 #personalAccountPanel :is(button, input):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (max-width: 900px) {
-  #personalAccountPanel .personal-account-head p { flex-basis: 100%; }
   #personalAccountPanel .personal-account-body { padding: 16px; }
-  #personalAccountPanel :is(.personal-account-summary, .personal-account-content, .personal-account-device) { padding-inline: 18px; }
-  #personalAccountPanel .ac-center-tabs { gap: 20px; }
-  #personalAccountPanel .ac-setting-row { flex-wrap: wrap; }
-  #personalAccountPanel .ac-setting-row > div:first-child { flex-basis: 100%; }
-  #personalAccountPanel .ac-setting-row > button { margin-left: auto; }
+}
+@container personal-account (max-width: 650px) {
+  #personalAccountPanel .ac-setting-row > div:first-child { display: block; }
+  #personalAccountPanel :is(.ac-local-device,.personal-account-device) { display: flex; flex-direction: column; align-items: stretch; gap: 10px; }
+  #personalAccountPanel .ac-session-actions { justify-content: start; }
+}
+@container personal-account (max-width: 520px) {
+  #personalAccountPanel .soduwork-account-person { grid-row: 1; gap: 10px; }
+  #personalAccountPanel .soduwork-account-quota { grid-column: 1 / -1; text-align: start; }
+  #personalAccountPanel .ac-setting-row { flex-wrap: wrap; gap: 8px; }
+  #personalAccountPanel .ac-setting-row > div:first-child { flex-basis: 10em; }
+  #personalAccountPanel .ac-page-section { padding-block: 16px; }
 }
 @media (max-width: 640px) {
   #personalAccountPanel > .personal-account-head { padding-inline: 16px; }
-  #personalAccountPanel .ac-profile-head { flex-wrap: wrap; }
-  #personalAccountPanel .ac-profile-fields { flex-basis: 100%; }
-  #personalAccountPanel .soduwork-account-person { flex-wrap: wrap; }
-  #personalAccountPanel .soduwork-account-person > span:nth-child(2) { flex: 1; }
 }
 @media (prefers-reduced-motion: reduce) {
   #personalAccountPanel :is(button, input) { transition: none; }

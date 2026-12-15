@@ -26,7 +26,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.responses import FileResponse
-from sqlalchemy import func, select, true
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import auth
@@ -677,6 +677,7 @@ async def list_all_update_attempts(
     release_id: str = Query("", alias="releaseId", max_length=64),
     state: str = Query("all", max_length=16),
     limit: int = Query(50, ge=1, le=200),
+    page: int = Query(1, ge=1),
     _user: User = Depends(require_perm("client.view")),
     session: AsyncSession = Depends(get_session),
 ):
@@ -701,8 +702,15 @@ async def list_all_update_attempts(
             .join(ClientRelease, ClientRelease.id == ClientUpdateAttempt.release_id))
     if filters:
         base = base.where(*filters)
+    count_rows = (await session.execute(
+        base.with_only_columns(ClientUpdateAttempt.state, func.count())
+        .group_by(ClientUpdateAttempt.state))).all()
+    counts = {name: count for name, count in count_rows}
+    total = sum(counts.values())
+    page = min(page, max(1, (total + limit - 1) // limit))
     rows = (await session.execute(
-        base.order_by(ClientUpdateAttempt.requested_at.desc()).limit(limit))).all()
+        base.order_by(ClientUpdateAttempt.requested_at.desc(), ClientUpdateAttempt.id.desc())
+        .offset((page - 1) * limit).limit(limit))).all()
     attempts = []
     for attempt, client, release in rows:
         attempts.append({
@@ -715,14 +723,7 @@ async def list_all_update_attempts(
             "releasePlatform": release.platform if release else "",
             "requestedBy": str(attempt.requested_by or ""),
         })
-    count_rows = (await session.execute(
-        select(ClientUpdateAttempt.state, func.count())
-        .where(*(filters or [true()]))
-        .group_by(ClientUpdateAttempt.state))).all()
-    counts_out = {}
-    for state_name, state_count in count_rows:
-        counts_out[str(state_name)] = int(state_count)
-    return {"attempts": attempts, "counts": counts_out}
+    return {"attempts": attempts, "counts": counts, "total": total, "page": page, "limit": limit}
 
 
 @admin_router.get("/clients/{client_id}/updates")

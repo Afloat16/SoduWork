@@ -3,12 +3,18 @@ Runners, ingestion, workflow contracts, task views, and completion gates use the
 """
 from __future__ import annotations
 
-import io
 import codecs
+import io
 import json
 import os
 import re
 import zipfile
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING or __package__:
+    from . import svg_source
+else:  # Direct script entry through codex_generated_image.
+    import svg_source
 
 
 SCHEMA_VERSION = "1.0"
@@ -36,6 +42,9 @@ _SUPPORT_EXTS = {
 _EVIDENCE_WORDS = re.compile(
     r"(^|[/_.-])(screen(?:shot)?s?|shots|preview|evidence|proof|qa|verify|verification|test[-_ ]?report|"
     r"截图|预览|证据|验收|测试报告)([/_.-]|$)", re.I)
+# The desktop capture tool owns this directory. Older clients sometimes marked
+# its images "primary" when serializing every visible artifact in a turn.
+_RASTER_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 _CAPTURE_PATH = re.compile(r"(?:^|/)\.soduwork/evidence/[^/.][^/]*\.(?:png|jpe?g|gif|webp)$", re.I)
 _BUNDLE_WORDS = re.compile(r"(^|[/_.-])(完整产出|交付包|deliverable|artifact|bundle)([/_.-]|$)", re.I)
 _ZIP_MAX_ENTRIES = 10_000
@@ -63,8 +72,9 @@ def classify_name(name: object, *, role: str = "output", meta: dict | None = Non
     role = str(role or "").lower()
     meta = dict(meta or {})
     kind = str(meta.get("kind") or meta.get("type") or "").lower()
-    if is_capture_path(path) or role == "verification" or kind in {
-            "screenshot", "preview", "proof", "evidence", "test", "qa", "code_review"}:
+    if is_capture_path(path) or role in {"verification", "evidence"} or kind in {
+            "screenshot", "deploy_screenshot", "screen_shot", "screen_capture", "preview",
+            "proof", "evidence", "test", "qa", "code_review"}:
         return "evidence"
     explicit = str(meta.get("category") or "").strip().lower()
     if explicit in _CATEGORIES:
@@ -83,6 +93,8 @@ def classify_name(name: object, *, role: str = "output", meta: dict | None = Non
     if ext in _INTERNAL_EXTS or base.endswith(("~", ".bak")):
         return "internal"
     if _EVIDENCE_WORDS.search(path):
+        return "evidence"
+    if len(parts) == 1 and ext in _RASTER_EXTS and base[:-len(ext)].endswith("效果截图"):
         return "evidence"
     if _BUNDLE_WORDS.search(path) or base in {"index.html", "index.htm", "readme.md"}:
         return "primary"
@@ -266,8 +278,16 @@ def validate_bytes(name: object, data: bytes | bytearray | None,
             if (category or classify_name(path)) != "supporting" or not parser.recognized:
                 return _failed("HTML 缺少可识别的页面结构")
     if ext == ".svg":
-        text = raw[:8192].decode("utf-8", errors="ignore").lower()
-        if "<svg" not in text:
+        probe = raw[:8192]
+        if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE, codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+            try:
+                text = svg_source.decode_text(probe, partial=len(raw) > len(probe))
+            except ValueError:
+                return _failed("SVG 文本编码无法解析")
+        else:
+            # Retain the existing ASCII markup probe for legacy single-byte encodings.
+            text = probe.decode("utf-8", errors="ignore")
+        if "<svg" not in text.lower():
             return _failed("不是有效的 SVG 图片")
     return {"state": "passed"}
 

@@ -1,6 +1,9 @@
 """Removed execution runtimes cannot run, while their archived history survives."""
 from copy import deepcopy
 import importlib.util
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -10,12 +13,49 @@ from app.services import acp_agents, agent_setup, ai_local, local_base, local_ct
 
 
 class RetiredAgentTests(unittest.TestCase):
+    def setUp(self):
+        from app.services import agent_environments
+        self.managed = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(agent_environments, "_base", return_value=self.managed))
+
+    def test_qwenpaw_receipt_allows_only_removal_of_runner_owned_python(self):
+        from app.services import agent_python_packages
+        key = "qwenpaw"
+        root = agent_python_packages._root(key)
+        root.mkdir(parents=True)
+        env = root / ("env-" + "a" * 32)
+        env.mkdir()
+        external = self.managed / "external-python"
+        external.mkdir()
+        receipt = root / "active.json"
+        record = {"env": env.name, **agent_python_packages._QWENPAW_RECEIPT}
+        receipt.write_text(json.dumps({**record, "sha256": "invalid"}), encoding="utf-8")
+        with patch.object(agent_setup, "detect_all", return_value=[]):
+            self.assertEqual(agent_setup.management_agents(has_model=False), [])
+            with self.assertRaises(ValueError):
+                agent_setup.start_install(key, "uninstall")
+            self.assertTrue(env.exists())
+            receipt.write_text(json.dumps(record), encoding="utf-8")
+            self.assertEqual(agent_setup.management_agents(has_model=False), [agent_setup.retired_cleanup_row()])
+            for action in ("install", "update", "check", "login"):
+                with self.assertRaises(ValueError):
+                    agent_setup.start_install(key, action)
+            with self.assertRaises(ValueError):
+                agent_setup.start_probe(key, {})
+            with patch.object(agent_setup, "_spawn", side_effect=lambda jid, fn, *args: fn(jid, *args)):
+                result = agent_setup.job(agent_setup.start_install(key, "uninstall"))
+            self.assertTrue(result["ok"], result)
+            self.assertFalse(env.exists())
+            self.assertFalse(receipt.exists())
+            self.assertTrue(external.is_dir())
+            self.assertEqual(agent_setup.management_agents(has_model=False), [])
+
     def test_active_catalog_and_runtime_profiles_agree(self):
-        expected = {"pi", "codex", "codex-harness", "opencode", "qwen", "dsh", "kimi"}
-        self.assertEqual(set(AGENTS), expected)
-        self.assertEqual(set(local_base._PROFILES), expected)
-        self.assertEqual(set(agent_setup._SPECS), expected)
-        for key in ("claude", "harness2"):
+        self.assertLessEqual({"pi", "codex", "codex-harness", "opencode", "qwen", "dsh", "kimi"}, set(AGENTS))
+        self.assertEqual(set(local_base._PROFILES), set(AGENTS))
+        self.assertEqual(set(agent_setup._SPECS), set(AGENTS))
+        for key in ("claude", "harness2", "amp", "kiro", "codearts", "zcode", "museapp", "qwenpaw"):
+            self.assertNotIn(key, AGENTS)
             self.assertNotIn(key, acp_agents.CATALOG)
             self.assertNotIn("local:" + key, gateway_model_kinds())
             self.assertFalse(agent_setup.can_uninstall(key))
@@ -25,7 +65,7 @@ class RetiredAgentTests(unittest.TestCase):
 
     def test_retired_install_and_probe_do_not_start_jobs_or_read_credentials(self):
         with patch.object(agent_setup, "_new_job", side_effect=AssertionError("Created a retired job")):
-            for key in ("claude", "harness2"):
+            for key in ("claude", "harness2", "qwenpaw"):
                 for action in ("install", "update", "check", "uninstall"):
                     with self.subTest(key=key, action=action), self.assertRaisesRegex(ValueError, "选择其他底座"):
                         agent_setup.start_install(key, action)
@@ -34,6 +74,17 @@ class RetiredAgentTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "选择其他底座"):
                     agent_setup.detect(key)
                 self.assertFalse(agent_setup.configure(key, {})["ok"])
+
+    def test_management_inventory_omits_uninstallable_packages_but_preserves_owned_copies(self):
+        missing = [{"key": "dim", "installSupported": False},
+                   {"key": "omp", "installer": "manual", "installed": False, "setupState": "missing"}]
+        visible = [{"key": "custom-test", "installSupported": False, "present": True},
+                   {"key": "omp", "installer": "manual", "installed": True},
+                   {"key": "zeroclaw", "installer": "manual", "installed": False, "canUninstall": True},
+                   {"key": "cursor", "installer": "manual", "installed": False, "bin": "cursor-agent"},
+                   {"key": "mcode", "installer": "npm", "installed": False},
+                   {"key": "copilot"}]
+        self.assertEqual(agent_setup.management_inventory([*missing, *visible]), visible)
 
     def test_stale_runner_inventory_cannot_restore_removed_seats(self):
         rows = [{"key": key, "version": "fixture"} for key in ("claude", "harness2", "qwen")]
@@ -81,6 +132,37 @@ class RetiredAgentTests(unittest.TestCase):
 
 
 class RetiredAgentApiTests(unittest.IsolatedAsyncioTestCase):
+    async def test_remote_cleanup_requires_the_new_action_and_matching_owner_receipt(self):
+        from fastapi import HTTPException
+        from app.api import agents
+        import runner_main
+        owner = SimpleNamespace(id="client-1")
+        runner = SimpleNamespace(id="target", call=AsyncMock(return_value={"ok": True, "data": {"jobId": "clean"}}))
+        with patch.object(agents, "_pick_runner", return_value=runner) as target:
+            res = await agents.post_agent_install({"key": "qwenpaw", "action": "uninstall", "runnerId": "target"}, owner)
+            target.assert_called_once_with(owner, "target")
+            runner.call.assert_awaited_once_with("agent.install", {"key": "qwenpaw", "action": "uninstall-retired"}, timeout=60)
+            self.assertEqual(res["jobId"], "runner|target|clean")
+            for action in ("install", "update", "check", "uninstall-retired"):
+                with self.assertRaises(HTTPException):
+                    await agents.post_agent_install({"key": "qwenpaw", "action": action, "runnerId": "target"}, owner)
+        # A repeated click can reach the backend after a previous removal has finished.
+        with patch.object(agents, "_pick_runner", return_value=None), patch.object(
+                agent_setup, "start_install", side_effect=ValueError("missing receipt")):
+            with self.assertRaises(HTTPException) as missing:
+                await agents.post_agent_install({"key": "qwenpaw", "action": "uninstall"}, owner)
+            self.assertEqual(missing.exception.status_code, 404)
+        message = {"op": "agent.install", "key": "qwenpaw"}
+        with patch.object(agent_setup, "can_uninstall", return_value=False):
+            result = await runner_main.Runner._agent(runner, {**message, "action": "uninstall-retired"})
+            self.assertFalse(result["ok"])
+        with patch.object(agent_setup, "start_install", return_value="job") as launch:
+            self.assertFalse((await runner_main.Runner._agent(runner, {**message, "action": "install"}))["ok"])
+            self.assertFalse((await runner_main.Runner._agent(runner, {**message, "action": "uninstall"}))["ok"])
+            ok = await runner_main.Runner._agent(runner, {**message, "action": "uninstall-retired"})
+            self.assertEqual(ok, {"ok": True, "data": {"jobId": "job"}})
+            launch.assert_called_once_with("qwenpaw", "uninstall")
+
     async def test_retired_setup_requests_cannot_reach_credentials_or_remote_runners(self):
         from fastapi import HTTPException
         from app.api import agents

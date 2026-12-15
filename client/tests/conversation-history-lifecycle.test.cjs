@@ -10,7 +10,7 @@ const { identity } = require('./helpers/platform-session-fixture.cjs');
 const auth = require('../main/device-auth');
 const { scope } = require('../main/platform-connections/runtime.cjs');
 
-async function fixture(t, { native = true, synced = true, sidecar = true } = {}) {
+async function fixture(t, { native = true, synced = true, sidecar = true, missingRunner = false, retireFirstSends } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'conversation-lifecycle-'));
   const app = { getPath: () => root }, actor = identity(), saved = {};
   let current = actor;
@@ -54,7 +54,9 @@ async function fixture(t, { native = true, synced = true, sidecar = true } = {})
     return response(true, { items: [...(item ? [{ ...item }] : []), ...extraItems],
       cursor: Math.max(item?.revision || 0, ...extraItems.map(value => value.revision)), hasMore: false });
   };
-  const bridge = createPiSessionBridge({ app, sessionModule: sessions, runnerAdapters: [] });
+  const bridge = createPiSessionBridge({ app, sessionModule: sessions, runnerAdapters: [],
+    historyAdapters: missingRunner ? [{ id: 'opencode', history: async () => ({ ok: true, chats: [] }),
+      historyEntry: async () => ({ ok: true, chats: [] }) }] : [] });
   const startSync = () => createSync({ app, identityOf: async () => current,
     store: createStore(path.join(root, 'outbox.json')), fetch,
     resolveNativeSource: (item, identity) => nativeSource.resolve({ app, session: bridge, item, identity }) });
@@ -63,7 +65,7 @@ async function fixture(t, { native = true, synced = true, sidecar = true } = {})
   const accountHistory = { resolveLifecycle: (...args) => sync.resolveLifecycle(...args),
     setLifecycle: (...args) => sync.setLifecycle(...args) };
   const handlers = new Map();
-  require('../main/pi-session/history-ipc').install({ app, session: bridge, accountHistory,
+  require('../main/pi-session/history-ipc').install({ app, session: bridge, accountHistory, retireFirstSends,
     ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
     BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: (_name, event) => events.push(event) } }] },
     shell: {}, trash: async (_shell, file) => {
@@ -84,6 +86,18 @@ async function fixture(t, { native = true, synced = true, sidecar = true } = {})
     restart: async () => { await sync.close(); sync = startSync(); },
   };
 }
+
+test('native history cleans first sends only after the authorized permanent deletion succeeds', async t => {
+  const retired = [];
+  const f = await fixture(t, { retireFirstSends: (captured, id) => retired.push([scope(captured.identity), id]) });
+  assert.equal((await f.invoke('archive', 'native')).ok, true);
+  assert.equal((await f.invoke('restore', 'native')).ok, true);
+  assert.equal((await f.invoke('permanent-delete', 'native')).ok, false);
+  assert.deepEqual(retired, []);
+  assert.equal((await f.invoke('archive', 'native')).ok, true);
+  assert.equal((await f.invoke('permanent-delete', 'native')).ok, true);
+  assert.deepEqual(retired, [[scope(f.actor), 'native']]);
+});
 
 test('reinstalled account-only chats archive, restore and delete through the authenticated lifecycle IPC', async t => {
   const f = await fixture(t, { native: false });
@@ -248,6 +262,13 @@ test('permanent deletion covers a transitive alias group but never foreign sourc
 test('missing owned content requires confirmation and clears leftover local metadata without deleting outputs', async t => {
   const f = await fixture(t, { synced: false });
   const titles = require('../main/conversation/titles');
+  const workspaces = require('../main/conversation/workspace-binding.cjs');
+  const grants = require('../main/access-control/conversation-grants.cjs');
+  const root = f.app.getPath('userData'), workspace = workspaces.capture(root);
+  workspaces.write(f.app, 'native', workspace, null);
+  const store = grants.create(f.app, f.actor, 'native', root);
+  store.remember('a'.repeat(64), {action:'file.read', revision:1});
+  assert.equal(fs.existsSync(path.join(root, 'conversation-runtime-segments')), false);
   titles.save(f.app, 'native', 'Missing conversation');
   sessions.setArchived(f.app, 'native', true);
   fs.unlinkSync(f.file);
@@ -260,6 +281,8 @@ test('missing owned content requires confirmation and clears leftover local meta
   const result = await f.invoke('delete', 'native', { confirmed: true, missingOnly: true });
   assert.equal(result.ok, true, result.reason);
   assert.equal(result.missingContent, true);
+  assert.equal(workspaces.read(f.app, 'native'), null);
+  assert.deepEqual(store.list(), []);
   assert.equal(sessions.isArchived(f.app, 'native'), false);
   assert.equal(titles.decorate(f.app, { id: 'native' }).title, undefined);
   await f.restart();
@@ -394,7 +417,7 @@ test('missing switched history keeps all source aliases until every account dele
 });
 
 test('ordinary switched deletion preserves aliases for missing-content retry after partial account failure', async t => {
-  const f = await fixture(t);
+  const f = await fixture(t, { missingRunner: true });
   const segments = require('../main/conversation/runtime-segments');
   f.extraItems.push({ ...f.item, id: 'acct-second', sourceSessionId: 'missing-runner' });
   await segments.save(f.app, { version: 1, id: 'native', owner: scope(f.actor),

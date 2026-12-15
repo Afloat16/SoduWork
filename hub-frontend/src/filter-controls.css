@@ -17,28 +17,28 @@
   gap: 10px; min-width: 0; max-width: 100%; margin-left: auto;
 }
 .app .content .admin-filter-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
-.app .content :is(.admin-search, .searchbox, .search-box, .rc-search, .oi-search-field, .plugin-catalog-search, .cap-admin-search, .wc-search, .og-search) {
+.app .content :is(.admin-search, .searchbox, .search-box, .rc-search, .oi-search-field, .plugin-catalog-search, .cap-admin-search, .og-search) {
   display: flex; align-items: center; gap: 9px; box-sizing: border-box;
   flex: 0 1 var(--filter-search-width); width: var(--filter-search-width); min-width: 0; max-width: 100%;
   height: var(--filter-height); min-height: var(--filter-height); padding: 0 11px;
   border: 1px solid var(--line); border-radius: 8px; background: var(--surface);
   box-shadow: none; transition: border-color .15s, box-shadow .15s;
 }
-.app .content :is(.admin-search, .searchbox, .search-box, .rc-search, .oi-search-field, .plugin-catalog-search, .cap-admin-search, .wc-search, .og-search) > svg {
+.app .content :is(.admin-search, .searchbox, .search-box, .rc-search, .oi-search-field, .plugin-catalog-search, .cap-admin-search, .og-search) > svg {
   position: static; flex: 0 0 16px; width: 16px; height: 16px; margin: 0; color: var(--ink-3); pointer-events: none;
 }
-.app .content :is(.admin-search, .searchbox, .search-box, .rc-search, .oi-search-field, .plugin-catalog-search, .cap-admin-search, .wc-search, .og-search) > input {
+.app .content :is(.admin-search, .searchbox, .search-box, .rc-search, .oi-search-field, .plugin-catalog-search, .cap-admin-search, .og-search) > input {
   flex: 1 1 0; width: 0; min-width: 0; max-width: 100%; height: 100%; min-height: 0;
   padding: 0; margin: 0; border: 0; border-radius: 0; background: transparent;
   color: var(--ink); font: 14.5px/1.5 var(--sans); outline: none; box-shadow: none;
 }
-.app .content :is(.admin-search, .searchbox, .search-box, .rc-search, .oi-search-field, .plugin-catalog-search, .cap-admin-search, .wc-search, .og-search) > input:is(:focus, :focus-visible) {
+.app .content :is(.admin-search, .searchbox, .search-box, .rc-search, .oi-search-field, .plugin-catalog-search, .cap-admin-search, .og-search) > input:is(:focus, :focus-visible) {
   outline: none; box-shadow: none; border: 0;
 }
-.app .content :is(.admin-search, .searchbox, .search-box, .rc-search, .oi-search-field, .plugin-catalog-search, .cap-admin-search, .wc-search, .og-search):focus-within {
+.app .content :is(.admin-search, .searchbox, .search-box, .rc-search, .oi-search-field, .plugin-catalog-search, .cap-admin-search, .og-search):focus-within {
   border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 12%, transparent);
 }
-.app .content :is(.admin-search, .searchbox, .search-box, .rc-search, .oi-search-field, .plugin-catalog-search, .cap-admin-search, .wc-search, .og-search) input::placeholder { color: var(--ink-3); opacity: 1; }
+.app .content :is(.admin-search, .searchbox, .search-box, .rc-search, .oi-search-field, .plugin-catalog-search, .cap-admin-search, .og-search) input::placeholder { color: var(--ink-3); opacity: 1; }
 .app .content .filter-input.is-disabled { opacity: .6; }
 .app .content .filter-input input[type="search"]::-webkit-search-cancel-button { display: none; }
 .app .content .filter-clear {
@@ -98,7 +98,7 @@
 .app .content :is(.filterbar, .rb-filterbar, .en-filters) > :is(.stfilter, .rb-filters) { margin-left: auto; }
 @media (max-width: 760px) {
   .app .content :is(.admin-filterbar, .filterbar, .en-filters, .rb-filterbar) { padding: 10px; gap: 10px; }
-  .app .content :is(.admin-search, .searchbox, .search-box, .rc-search, .oi-search-field, .plugin-catalog-search, .cap-admin-search, .wc-search) { flex-basis: 100%; width: 100%; order: 0; }
+  .app .content :is(.admin-search, .searchbox, .search-box, .rc-search, .oi-search-field, .plugin-catalog-search, .cap-admin-search) { flex-basis: 100%; width: 100%; order: 0; }
   .app .content .admin-filter-options { margin-left: 0; justify-content: flex-start; }
   .app .content :is(.ugc-filterbar > label, .admin-filter-field) { flex: 1 1 220px; }
 }

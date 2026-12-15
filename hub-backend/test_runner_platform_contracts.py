@@ -71,7 +71,8 @@ class RunnerPlatformContractTests(unittest.TestCase):
             (project / "third-party/manifest.json").read_text(encoding="utf-8"))["pythonNoticeOverrides"]}
         required = {
             "app/services/darwin_process_tree.py", "app/services/linux_process_tree.py",
-            "app/agent_catalog.json",
+            "app/agent_catalog.json", "app/agent_toolchains.json",
+            "app/services/agent_environments.py", "app/services/agent_python_packages.py",
         }
         for platform in ("win32", "darwin", "linux"):
             with self.subTest(platform=platform):
@@ -108,8 +109,9 @@ class RunnerPlatformContractTests(unittest.TestCase):
                 self.assertFalse(any(part.startswith("harness2") for entry in captured["datas"]
                                      for path in entry for part in Path(path).parts))
                 self.assertIn((str(backend / "app/agent_catalog.json"), "app"), captured["datas"])
+                self.assertIn((str(backend / "app/agent_toolchains.json"), "app"), captured["datas"])
                 original = project / "third-party/licenses/dnspython-LICENSE.txt"
-                self.assertIn((str(original), "third-party/python/dnspython-2.9.0"), captured["datas"])
+                self.assertIn((str(original), "third-party/python/dnspython-2.9.2"), captured["datas"])
 
 
 if __name__ == "__main__":

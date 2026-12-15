@@ -136,9 +136,12 @@ class CodexLoginRouteTests(unittest.IsolatedAsyncioTestCase):
             rejected = await runner_main.Runner._agent(instance, {"op": "agent.install", "key": "codex-harness", "action": "login"})
             self.assertFalse(rejected["ok"])
             start.assert_not_called()
-            accepted = await runner_main.Runner._agent(instance, {"op": "agent.install", "key": "codex", "action": "login"})
-            self.assertTrue(accepted["ok"])
-            start.assert_called_once_with("codex", "login", owner_id="")
+            for action in ("login", "login-reuse", "login-isolated"):
+                start.reset_mock()
+                accepted = await runner_main.Runner._agent(instance, {"op": "agent.install", "key": "codex",
+                    "action": action, "ownerId": "fixture-device"})
+                self.assertTrue(accepted["ok"])
+                start.assert_called_once_with("codex", action, owner_id="fixture-device")
 
     async def test_local_polling_rejects_other_clients_login(self):
         with patch.dict(agent_setup._JOBS, {"secret-job": {"id": "secret-job", "key": "codex",
@@ -151,6 +154,16 @@ class CodexLoginRouteTests(unittest.IsolatedAsyncioTestCase):
             allowed = await agents.get_agent_job("secret-job", SimpleNamespace(id="owner"))
             self.assertEqual(allowed["auth"]["userCode"], "ABCD-EFGH")
             self.assertNotIn("_owner", allowed)
+
+    async def test_runner_polling_distinguishes_missing_job_from_unavailable_runner(self):
+        with patch.object(agent_setup, "job", return_value=None):
+            missing = await runner_main.Runner._agent(SimpleNamespace(), {
+                "op": "agent.job", "jobId": "missing", "ownerId": "device"})
+        runner = SimpleNamespace(call=AsyncMock(side_effect=[missing, {"ok": False, "error": "offline"}]))
+        for status in (410, 503):
+            with self.assertRaises(HTTPException) as raised:
+                await agents._runner_call(runner, "agent.job", {})
+            self.assertEqual(raised.exception.status_code, status)
 
 
 if __name__ == "__main__":

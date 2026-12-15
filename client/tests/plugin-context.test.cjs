@@ -148,7 +148,7 @@ test('IPC forwards only bounded ids, main process re-resolves them and events re
   assert.match(ipc, /clearPluginSelection/);
   assert.doesNotMatch(ipc, /pluginContext\.compact\(rawOptions/);
   assert.match(ipc, /resolvePlugins: async \(pluginIds, projectId, turnContext\) =>/);
-  assert.match(ipc, /await pluginGrant\.resolve\(\{ app, identityOf, appContext,\s*allowUnavailableApp: turnContext\?\.allowUnavailableApp === true && !automationPluginLock,\s*ref: session\.get\(ref\)\?\.sessionId \|\| ref, pluginIds, projectId, cwd: spec\.cwd \}\)/);
+  assert.match(ipc, /await pluginGrant\.resolve\(\{ app, identityOf, appContext,\s*allowUnavailableApp: turnContext\?\.allowUnavailableApp === true && !automationPluginLock,\s*ref: session\.get\(ref\)\?\.sessionId \|\| ref, owner: session\.get\(ref\)\?\.deliveryOwner,\s*pluginIds, projectId, cwd: spec\.cwd \}\)/);
   assert.match(ipc, /capabilityIds: spec\.capabilityIds/);
   assert.match(session, /pluginContext\.augment/);
   assert.match(session, /pluginContext\.authorization/);
@@ -187,7 +187,7 @@ test('IPC forwards only bounded ids, main process re-resolves them and events re
     metadata: { taskRef: 'forged' }, beforeTurn: () => 'forged', afterTurn: () => 'forged',
     promptText: 'Untrusted guidance', modelSource: 'device', inheritedPluginSelection: true, source: 'forged-source' };
   const options = (taskTurn, automationTurn = false) => require('node:vm').runInNewContext(optionsSource + '\nsendOptions;', {
-    rawOptions, taskTurn, taskLifecycle: false, pluginIds: ['resolved-plugin'], pluginInputs: {},
+    rawOptions, taskTurn, taskLifecycle: false, nativeRework: false, pluginIds: ['resolved-plugin'], pluginInputs: {},
     clearPluginSelection: false, selectedSkills: [], automationTurn,
   });
   const ordinary = options(null);

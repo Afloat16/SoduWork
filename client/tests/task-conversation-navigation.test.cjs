@@ -60,6 +60,17 @@ test('remote requirement viewing bypasses local review history and stale task ma
  assert.equal(f.calls[0].payload.forceNew,false);
  assert.equal(f.calls[0].payload.navigation,true);
 });
+test('an automatically dispatched Issue opens its workflow chat without creating a local conversation', async () => {
+ const task = { id: 'issue-task', kind: 'requirement', status: 'doing', canViewExecution: true,
+  workRouting: { issueDelivery: { state: 'started', runId: 'issue-workflow' } } };
+ const f = fixture({ SoduWorkAPI: { getTask: async () => task },
+  NativeChat: { sessionInfo: () => ({ sessionId: 'empty-local-chat', taskIds: [task.id] }) },
+  soduWorkAPI: { conversationSession: { history: async () => assert.fail('must use the workflow execution') } } });
+ assert.equal(await f.api.open(task.id, 'Issue', { source: 'requirement', navigation: true }), true);
+ assert.equal(f.calls[0].payload.chatId, 'task-execution:issue-task');
+ assert.equal(f.calls[0].payload.forceNew, false);
+ assert.equal(f.calls[0].payload.navigation, true);
+});
 test('remote navigation does not replace explicit review, dispatch, or local execution',()=>{
  const f=fixture(),task=remoteRequirement();
  for(const source of ['acceptance','rework','task-add','task-create','task-dispatch']) {

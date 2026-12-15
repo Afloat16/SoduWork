@@ -80,12 +80,12 @@ async def artifacts_zip(
     from sqlalchemy import select as _sel
 
     from ..models import Attachment
-    from ..services import delivery_bundle, delivery_manifest, delivery_truth
+    from ..services import agent_outputs, delivery_bundle, delivery_manifest, delivery_truth
     t, artifact = await _artifact_download_scope(
         session, client, tid, str(artifact_version_id or ""))
     rows = (await session.execute(
         _sel(Attachment).where(Attachment.task_id == tid)
-        .order_by(Attachment.created_at, Attachment.id))).scalars().all()
+        .order_by(*Attachment.chronological_order()))).scalars().all()
     if artifact is not None and artifact.kind == "code":
         raise HTTPException(status_code=400, detail="代码成果以仓库提交为准，不提供附件压缩包")
     selected = []
@@ -94,7 +94,7 @@ async def artifacts_zip(
     else:
         # No immutable version yet: keep the newest deliverable for every relative path.
         # This fallback is only for pre-review tasks; it must never put input/history in the zip.
-        candidates = [row for row in rows
+        candidates = [row for row in agent_outputs.current_rows(rows, tid)
                       if str(getattr(row, "uploaded_by", "") or "").startswith("agent:")
                       and delivery_manifest.item_from_attachment(row)["category"] in {"primary", "supporting"}]
         latest = {}
@@ -110,7 +110,7 @@ async def artifacts_zip(
 
     # Merge complete archives and all selected independent outputs together.
     try:
-        payload = await delivery_bundle.collect(selected, force_bundle=True,
+        payload = await delivery_bundle.collect(selected, session=session, force_bundle=True,
             validate_standalone=True, limits=delivery_bundle.task_download_limits())
     except FileNotFoundError as exc:
         raise HTTPException(status_code=502,

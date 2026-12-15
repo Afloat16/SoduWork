@@ -1,5 +1,6 @@
 // Capability policy and submission attribution copy.
 export default {
+  "已完成包结构、SKILL.md 和路径安全检查。相同版本保持原开放状态，新建或更新的 Skill 需由管理员开放。": "Package structure, SKILL.md and path safety checks passed. Identical versions keep their current access. An administrator must enable new or updated Skills.",
   "无法预览开放策略：": "Could not preview the access policy: ",
   "开放策略变更预览": "Review access policy changes",
   "确认保存": "Confirm and save",
@@ -58,6 +59,7 @@ export default {
 }
 
 export const ja = {
+  "已完成包结构、SKILL.md 和路径安全检查。相同版本保持原开放状态，新建或更新的 Skill 需由管理员开放。": "パッケージ構成、SKILL.md、パスの安全性を確認しました。同じバージョンは現在の公開状態を維持します。新規または更新した Skill は管理者による公開が必要です。",
   "无法预览开放策略：": "公開ポリシーをプレビューできません：",
   "开放策略变更预览": "公開ポリシーの変更を確認",
   "确认保存": "確認して保存",
@@ -116,6 +118,7 @@ export const ja = {
 };
 
 export const ko = {
+  "已完成包结构、SKILL.md 和路径安全检查。相同版本保持原开放状态，新建或更新的 Skill 需由管理员开放。": "패키지 구조, SKILL.md 및 경로 안전성 검사를 완료했습니다. 동일한 버전은 기존 공개 상태를 유지합니다. 새로 추가하거나 업데이트한 Skill은 관리자가 공개해야 합니다.",
   "无法预览开放策略：": "공개 정책을 미리 볼 수 없습니다: ",
   "开放策略变更预览": "공개 정책 변경 미리보기",
   "确认保存": "확인 후 저장",

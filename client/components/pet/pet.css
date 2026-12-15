@@ -161,6 +161,7 @@
      below the system-level account mask (2147483602) but above app overlays (<=10060). */
   position:fixed;z-index:10070;
   width:max-content;max-width:220px;        /* Size to content to avoid shrink-to-fit compression near the right edge. */
+  box-sizing:border-box;
   padding:10px 14px;
   border-radius:var(--r-lg);
   background:var(--bg-0);
@@ -173,18 +174,20 @@
   pointer-events:none;
   transition:opacity .18s ease;
 }
+.pet-bubble-text{display:block;overflow:hidden;overflow-wrap:anywhere;word-break:break-word}
 .pet-bubble.show{opacity:1}
 /* Undoable bubbles enable pointer events and a clickable cursor. */
 .pet-bubble.undoable{pointer-events:auto;}
 .pet-bubble.undoable:hover{filter:brightness(1.04)}
 .pet-bubble::after{
   content:'';position:absolute;
-  bottom:-6px;left:50%;margin-left:-6px;
+  bottom:-6px;left:var(--pet-bubble-tail-left,50%);margin-left:-6px;
   width:0;height:0;
   border:6px solid transparent;
   border-top-color:var(--bg-0);
   border-bottom:0;
 }
+.pet-bubble[data-placement="below"]::after{bottom:auto;top:-6px;transform:rotate(180deg)}
 /* Gift-box skin: white body, four-color lid edge, and compact rounded corners. */
 [data-skin] .pet-bubble{
   background:var(--box-face);

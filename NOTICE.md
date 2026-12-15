@@ -6,6 +6,8 @@ Project-owned source uses the root MIT license. Third-party code, fonts, assets,
 
 Connector icon provenance is recorded in `client/assets/connector-brands/sources.json`. An asset license does not grant a third-party trademark endorsement.
 
+Runtime icon sources and file hashes are recorded in [the agent artwork inventory](client/assets/agent-brands/sources.json). The [runtime artwork notices](client/assets/agent-brands/LICENSE.runtime-brands.txt) accompany the desktop assets.
+
 The prompt-settlement and tool-preview fixtures in `client/tests/dsh-acp-settlement.test.cjs` retain excerpts from `@openma/deepseek-harness-acp` 0.4.40/0.4.41. Copyright 2026 The @openma/deepseek-harness-acp authors. The excerpts remain under Apache-2.0; see `third-party/licenses/deepseek-harness-acp-LICENSE.txt`. SoduWork's compatibility loader and surrounding tests are project-owned code.
 
 The compatibility anchors in `hub-backend/app/services/qwen_acp_outcome.mjs` retain Qwen Code 0.27.4 excerpts under Apache-2.0 (Copyright 2025 Google LLC and Copyright 2025 Qwen); see `third-party/licenses/qwen-code-LICENSE.txt`. The Kimi Code 2.6.2 anchors in `hub-backend/app/services/kimi_acp_outcome.mjs` retain MIT-licensed excerpts (Copyright (c) 2026 Moonshot AI); see `third-party/licenses/kimi-code-LICENSE.txt`. SoduWork's surrounding compatibility logic and tests are project-owned code.

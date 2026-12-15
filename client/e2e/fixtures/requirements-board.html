@@ -1,17 +1,22 @@
-<!doctype html><html lang="zh-CN" data-theme="vivid" data-desk-panel="workspace" data-workspace-view="history">
-<head><meta charset="utf-8"><title>统一需求池 · 隔离交互验证</title>
-<link rel="stylesheet" href="../../theme/variables.css">
-<link rel="stylesheet" href="../../components/panels/panels-base.css">
-<link rel="stylesheet" href="../../components/panels/panels-desk.css">
-<link rel="stylesheet" href="../../components/requirements/requirements-board.css">
-<link rel="stylesheet" href="../../components/requirements/requirement-dispatch-instructions.css">
-<link rel="stylesheet" href="../../components/requirements/requirement-confirm.css">
-<link rel="stylesheet" href="../../components/panels/task-trace-view.css">
-<link rel="stylesheet" href="../../components/gantt/gantt.css">
-<link rel="stylesheet" href="../../components/workspace/workspace-shell.css">
-<link rel="stylesheet" href="../../components/workspace/workspace-page-layout.css">
-<link rel="stylesheet" href="../../theme/workspace-experience.css">
-<link rel="stylesheet" href="../../theme/workspace-page-heads.css">
+<!doctype html><html lang="zh-CN" data-theme="vivid" data-desk-panel="workspace" data-workspace-view="history" data-workspace-layout="utility">
+<head><meta charset="utf-8"><title>统一需求池 · 隔离交互验证</title><base href="../../">
+<link rel="stylesheet" href="theme/variables.css">
+<link rel="stylesheet" href="components/panels/panels-base.css">
+<link rel="stylesheet" href="components/panels/panels-desk.css">
+<link rel="stylesheet" href="components/panels/agent-brand.css">
+<link rel="stylesheet" href="components/requirements/requirements-board.css">
+<link rel="stylesheet" href="components/requirements/requirement-bots.css">
+<link rel="stylesheet" href="components/requirements/requirement-dispatch-instructions.css">
+<link rel="stylesheet" href="components/requirements/requirement-confirm.css">
+<link rel="stylesheet" href="components/panels/task-trace-view.css">
+<link rel="stylesheet" href="components/gantt/gantt.css">
+<link rel="stylesheet" href="components/workspace/workspace-shell.css">
+<link rel="stylesheet" href="components/workspace/workspace-page-layout.css">
+<link rel="stylesheet" href="theme/workspace-experience.css">
+<link rel="stylesheet" href="theme/workspace-page-heads.css">
+<link rel="stylesheet" href="theme/box-theme.css">
+<link rel="stylesheet" href="theme/enlarged-theme.css">
+<script src="core/skin-registry.js"></script>
 <style>html{--ws-side-w:60px;--ws-main-left:60px}body{margin:0;background:var(--bg-1);font-family:var(--font-ui)}</style>
 </head><body>
 <script>
@@ -40,10 +45,16 @@ tasks.push({...tasks[0],id:'approval-only',title:'核对新的交付成果',stat
 tasks.push({...tasks[0],id:'ai-returned',title:'智能体返回内容尚未提交验收',status:'doing',triageStage:'ready',ai:{state:'done',name:'Pi'}});
 tasks.push({...tasks[0],id:'paused-work',title:'等待外部材料的进行中工作',status:'paused',triageStage:'ready'});
 tasks.push({...tasks[0],id:'shared-only',title:'团队共享的需求',myRoles:[],canEditRequirement:false,canViewExecution:false,readOnly:true});
+tasks.push({...tasks[0],id:'github-claim',title:'Imported GitHub issue',origin:'github_issue',assigneeName:'',
+  assigneeUserId:null,myRoles:[],canClaim:true,canEditRequirement:false,canViewExecution:false,readOnly:true});
 let fixtureApprovals=[{taskId:'approval-only',id:'review-1',action:'review'}];
 const Store={taskState:'ready',refreshTasks:async()=>{fixtureCalls.push(['refresh']);RequirementsBoard.render()}};
 const SoduWorkAPI={taskStorageKey:()=>fixtureIdentity,getProjects:async()=>[{id:'project-a',name:'业务协作'},{id:'project-b',name:'产品迭代'}],
  getTask:async id=>structuredClone(tasks.find(row=>row.id===id)),listAttachments:async()=>[],
+ claimInboxTask:async id=>{fixtureCalls.push(['claim',id]);const task=tasks.find(row=>row.id===id);
+  if (!task?.canClaim) throw new Error('Issue cannot be claimed');
+  Object.assign(task,{canClaim:false,canEditRequirement:true,canViewExecution:true,readOnly:false,triageStage:'ready',
+    requirementStage:'ready',myRoles:['executor'],assigneeUserId:'user-a'});return structuredClone(task);},
  approvalDetail:async id=>{fixtureCalls.push(['approval-detail',id]);const item=fixtureApprovals.find(row=>row.id===id);return {ok:true,item:{...structuredClone(item),status:'pending',assignment:{reasons:[{label:'需求验收人'}]}}}},
  patchTask:async(id,patch)=>{fixtureCalls.push(['patch',id,patch]);const task=tasks.find(row=>row.id===id);Object.assign(task,patch,{requirementVersion:task.requirementVersion+1});return structuredClone(task)},
  submitTaskReview:async id=>{fixtureCalls.push(['submit-review',id]);const task=tasks.find(row=>row.id===id);task.requirementStage='reviewing';return {ok:true,task:structuredClone(task)}},
@@ -56,17 +67,22 @@ window.petSay=text=>fixtureCalls.push(['notice',text]);
 window.openDetailEntry=id=>fixtureCalls.push(['journey',id]);
 window.openTaskConversation=async (id,title,options)=>fixtureCalls.push(['chat',id,options]);
 </script>
-<script src="../../components/panels/task-priority.js"></script>
-<script src="../../core/requirements.js"></script>
-<script src="../../components/panels/chat-task-start.js"></script>
-<script src="../../components/panels/chat-task-controller.js"></script>
-<script src="../../components/gantt/gantt.js"></script>
-<script src="../../components/requirements/requirements-view.js"></script>
-<script src="../../components/requirements/requirements-board.js"></script>
-<script src="../../components/requirements/requirement-confirm.js"></script>
-<script src="../../components/panels/task-trace-approval.js"></script>
-<script src="../../components/requirements/requirements-detail.js"></script>
-<script src="../../components/requirements/requirement-dispatch-instructions.js"></script>
-<script src="../../components/requirements/requirement-fields.js"></script>
+<script src="components/panels/task-priority.js"></script>
+<script src="components/panels/agent-brand.js"></script>
+<script src="core/requirements.js"></script>
+<script src="components/panels/chat-task-start.js"></script>
+<script src="components/panels/chat-task-controller.js"></script>
+<script src="components/gantt/gantt.js"></script>
+<script src="components/requirements/requirements-view.js"></script>
+<script src="components/requirements/requirement-bot-execute.js"></script>
+<script src="components/requirements/requirement-bot-review.js"></script>
+<script src="components/requirements/requirement-bots.js"></script>
+<script src="components/requirements/requirement-bot-panel.js"></script>
+<script src="components/requirements/requirements-board.js"></script>
+<script src="components/requirements/requirement-confirm.js"></script>
+<script src="components/panels/task-trace-approval.js"></script>
+<script src="components/requirements/requirements-detail.js"></script>
+<script src="components/requirements/requirement-dispatch-instructions.js"></script>
+<script src="components/requirements/requirement-fields.js"></script>
 <script>openTaskCenter();</script>
 </body></html>

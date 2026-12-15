@@ -2,16 +2,30 @@
 import hashlib
 import io
 import json
-from pathlib import Path
 import shutil
 import stat
 import subprocess
 import tempfile
+import tracemalloc
 import unittest
-from unittest.mock import Mock, patch
 import zipfile
+from concurrent.futures import ProcessPoolExecutor
+from multiprocessing import get_context
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 from app.services import portable_workspace as workspace
+
+
+def _measure_restore(data, digest, folder):
+    # The worker may inherit -X tracemalloc. Trace only the restore, after the ZIP is loaded.
+    tracemalloc.stop()
+    tracemalloc.start()
+    try:
+        result = workspace.restore(data, digest, Path(folder), "large-file")
+        return result["path"], tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
 
 
 class PortableWorkspaceTests(unittest.TestCase):
@@ -36,16 +50,35 @@ class PortableWorkspaceTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.temporary.cleanup()
 
-    def mutation(self, change):
+    def mutation(self, change, compression=zipfile.ZIP_DEFLATED):
         with zipfile.ZipFile(io.BytesIO(self.data)) as source:
             files = {x.filename: source.read(x) for x in source.infolist()}
         change(files)
         result = io.BytesIO()
-        with zipfile.ZipFile(result, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        with zipfile.ZipFile(result, "w", compression=compression) as archive:
             for name, data in files.items():
                 archive.writestr(name, data)
         data = result.getvalue()
         return data, hashlib.sha256(data).hexdigest()
+
+    def test_large_files_restore_with_bounded_working_memory(self):
+        payload = bytes(range(256)) * (8 * 1024 * 1024 // 256) + b"final partial block"
+
+        def add_large_file(files):
+            manifest = json.loads(files["manifest.json"])
+            manifest["files"].append({"path": "large.bin", "size": len(payload),
+                                      "sha256": hashlib.sha256(payload).hexdigest()})
+            files["manifest.json"] = json.dumps(manifest).encode()
+            files["workspace/large.bin"] = payload
+
+        with ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn")) as worker:
+            for compression in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                with self.subTest(compression=compression), tempfile.TemporaryDirectory() as folder:
+                    data, digest = self.mutation(add_large_file, compression)
+                    path, peak = worker.submit(_measure_restore, data, digest, folder).result()
+                    self.assertEqual((Path(path) / "large.bin").read_bytes(), payload)
+                    self.assertLess(peak, 6 * 1024 * 1024,
+                                    "Restoring a large entry must not materialize its whole body")
 
     def test_real_desktop_archive_restores_files_and_context_and_retry_keeps_cloud_edits(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -92,6 +125,19 @@ class PortableWorkspaceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 workspace.validate(data, hashlib.sha256(data).hexdigest())
 
+    def test_crc_failure_is_rejected_before_publishing(self):
+        data, _ = self.mutation(lambda files: None, zipfile.ZIP_STORED)
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            info = archive.getinfo("workspace/report.md")
+        start = info.header_offset + 30 + len(info.filename.encode()) + len(info.extra)
+        corrupted = bytearray(data)
+        corrupted[start] ^= 1
+        data = bytes(corrupted)
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaisesRegex(ValueError, "损坏"):
+                workspace.restore(data, hashlib.sha256(data).hexdigest(), Path(folder), "crc-error")
+            self.assertEqual(list(Path(folder).iterdir()), [])
+
     def test_limits_and_private_source_metadata_are_enforced(self):
         with patch.object(workspace, "MAX_BYTES", 10):
             with self.assertRaises(ValueError):
@@ -112,7 +158,10 @@ class PortableWorkspaceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 workspace.restore(self.data, self.digest, Path(folder), "existing")
             self.assertEqual((target / "keep.txt").read_text(), "existing")
-            with patch.object(Path, "write_bytes", side_effect=OSError("disk full")):
+            def disk_full(source, output, _length):
+                output.write(source.read(1))
+                raise OSError("disk full")
+            with patch.object(workspace.shutil, "copyfileobj", side_effect=disk_full):
                 with self.assertRaises(OSError):
                     workspace.restore(self.data, self.digest, Path(folder), "new")
             self.assertFalse((Path(folder) / "handoff-new").exists())

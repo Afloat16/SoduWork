@@ -48,7 +48,8 @@
       if (node !== wanted) {
         if (node.classList.contains('ntool-batch') && wanted.classList.contains('ntool-batch')) {
           _syncBatch(node, wanted);
-        } else _syncTool(node, wanted);
+        } else if (node.classList.contains('nthink')) _syncThinking(node, wanted);
+        else _syncTool(node, wanted);
       }
       const at = current.children[index];
       if (at !== node) current.insertBefore(node, at || null);
@@ -57,7 +58,6 @@
     old.forEach((node) => node.remove());
   }
   function _messageChildKey(node, index) {
-    if (node?.dataset?.workflowMessageKey) return 'workflow:' + node.dataset.workflowMessageKey;
     if (node && node.classList && node.classList.contains('nthink')) {
       const head = node.querySelector('.nthink-head[data-think]');
       return 'thinking:' + String(head && head.getAttribute('data-think') || index);
@@ -114,8 +114,13 @@
        every reused row; with content-visibility rows that cost scales with the
        transcript length, so only write when the class actually changed. */
     if (current.className !== next.className) current.className = next.className;
-    if (next.hasAttribute('data-output-task')) current.dataset.outputTask = next.dataset.outputTask;
-    for (const name of ['deliveryFinal', 'deliveryCurrent', 'messageOwner']) {
+    const attributes = ['outputTask', 'deliveryFinal', 'deliveryCurrent', 'installOnly', 'messageOwner'];
+    // Raw streaming HTML can carry forward this reply's mounted cards and their
+    // scope. Decorated HTML and reused slots must use the incoming reply's scope.
+    if (!opts.preserveDeco || !sameOwner || next.dataset.deliveryFinal === 'false' || next.dataset.deliveryTurn !== undefined) {
+      attributes.push('deliveryTurn', 'deliverySubmission', 'deliveryArchiveIds', 'deliveryRestored');
+    }
+    for (const name of attributes) {
       if (next.dataset[name] !== undefined && current.dataset[name] !== next.dataset[name]) current.dataset[name] = next.dataset[name];
       else if (next.dataset[name] === undefined && current.dataset[name] !== undefined) {
         current.removeAttribute('data-' + name.replace(/[A-Z]/g, char => '-' + char.toLowerCase()));
@@ -128,9 +133,6 @@
       let node = old.get(key);
       if (!node) {
         node = wanted;
-      } else if (sameOwner && next.dataset.messageOwner !== undefined && key.startsWith('workflow:')) {
-        // Workflow decisions belong to this exact native message, including
-        // failed/waiting replies. Keep their live controls and keyboard focus.
       } else if (node.classList.contains('nthink') &&
           wanted.classList.contains('nthink')) {
         _syncThinking(node, wanted);
@@ -138,10 +140,12 @@
           wanted.classList.contains('ntext')) {
         patchContent(node, wanted);
       } else if (node.dataset.outputImage && node.dataset.outputImage === wanted.dataset.outputImage &&
-          node.dataset.outputVersion === wanted.dataset.outputVersion && node.dataset.outputScope === wanted.dataset.outputScope) {
+          node.dataset.outputVersion === wanted.dataset.outputVersion && node.dataset.outputScope === wanted.dataset.outputScope &&
+          node.dataset.outputSource === wanted.dataset.outputSource) {
         // Keep decoded image pixels and in-flight thumbnail requests during streaming.
       } else if (node.dataset.outputVideo && node.dataset.outputVideo === wanted.dataset.outputVideo &&
-          node.dataset.outputVersion === wanted.dataset.outputVersion && node.dataset.outputScope === wanted.dataset.outputScope) {
+          node.dataset.outputVersion === wanted.dataset.outputVersion && node.dataset.outputScope === wanted.dataset.outputScope &&
+          node.dataset.outputSource === wanted.dataset.outputSource) {
         // A text update must not restart an already playing video.
       } else if (node.outerHTML !== wanted.outerHTML) {
         node.replaceWith(wanted);
@@ -216,6 +220,7 @@
   function patchList(host, html, opts = {}) {
     if (!host || typeof document === 'undefined') return;
     const fragment = htmlFragment(html);
+    opts.prepareFragment?.(fragment);
     const old = new Map([...host.children].map((node) => [node.dataset.chatNode || '', node]));
     [...fragment.children].forEach((wanted, index) => {
       const key = wanted.dataset.chatNode || '';
@@ -224,11 +229,7 @@
         global.TaskTraceApproval.remember(node);
       }
       if (node !== wanted) {
-        if (key === 'workflow-history' && node.dataset.workflowRef === wanted.dataset.workflowRef) {
-          // The one active workflow owns this compact older-history entry.
-          // Reconciliation after the patch handles its run/ref and visibility.
-        }
-        else if (key.startsWith('work-card:') && node.dataset.workCardSlot === wanted.dataset.workCardSlot) {
+        if (key.startsWith('work-card:') && node.dataset.workCardSlot === wanted.dataset.workCardSlot) {
           // The card controller owns its form, receipt and focus inside this slot.
         }
         else if (key.startsWith('tools:')) _syncTools(node, wanted);
@@ -238,8 +239,7 @@
       }
       const at = host.children[index];
       if (at !== node) {
-        // Moving a message past a metrics row must not blur a focused workflow
-        // decision. Chromium's state-preserving move keeps the live subtree.
+        // Moving a row past metrics preserves focus in its live controls.
         if (typeof host.moveBefore === 'function' && host.isConnected && node.parentNode === host) host.moveBefore(node, at || null);
         else {
           const focused = host.ownerDocument?.activeElement;
@@ -252,7 +252,7 @@
     });
     old.forEach((node) => node.remove());
   }
-  const api = { patchContent, patchHtml, patchList, findDataNode, _syncMessage };
+  const api = { htmlFragment, patchContent, patchHtml, patchList, findDataNode, _syncMessage };
   global.ChatDomPatch = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

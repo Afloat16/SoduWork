@@ -42,7 +42,7 @@ module.exports = async function checkSettingsGroups({ win, js, click, type, unti
               singleLine:text.height <= parseFloat(getComputedStyle(button).lineHeight) + 1 };
           }) };
       })`);
-      assert.deepEqual(groups.map(group => group.rows.length), [6, 1, 3]);
+      assert.deepEqual(groups.map(group => group.rows.length), [2, 4, 4]);
       const first = groups[0].rows[0];
       for (const group of groups) {
         near(group.label - first.left, 12, 'section heading inset');
@@ -62,9 +62,10 @@ module.exports = async function checkSettingsGroups({ win, js, click, type, unti
     const node = {runnerId:'demo', label:'示例执行机', owned:true, online:true, scope:'current-instance', agents:[{key:'pi',name:'Pi',installed:true}]};
     fixtureData.runners.runners = [node]; fixtureData.localAgentSetup = {machines:[node], modelCount:0}; void 0`);
   await go('account');
+  await edges('#personalAccountSummary', '#personalAccountContent');
   for (const key of ['devices', 'privacy', 'security']) {
-    await click('#personalAccountPanel [data-tab="' + key + '"]');
-    await edges('.ac-center-tabs', '#account-tab-content');
+    const section = '[data-account-section="' + key + '"]';
+    await edges(section + ' .ac-section-head', section + ' .ac-section-body');
   }
   await click('[data-email-change]'); await click('.ac-email-change [data-ac-close]');
   await go('agents');
@@ -99,7 +100,7 @@ module.exports = async function checkSettingsGroups({ win, js, click, type, unti
     near((await rect('#mdPanel .cfg-nav-group header span')).left - model.left, 12, 'model group title');
     near(model.right - (await rect('#mdPanel .cfg-nav-group header em')).right, 12, 'model group count');
     const icon = await rect('#mdPanel .cfg-detail-icon');
-    await detailHeading('#mdPanel', '.md-settings-section', icon.width ? '.cfg-detail-icon' : '.cfg-detail-title');
+    await detailHeading('#mdPanel', '[role=tabpanel]:not([hidden])', icon.width ? '.cfg-detail-icon' : '.cfg-detail-title');
     if (width === 1440) await shot('nested-models');
 
     await go('codeacct');
@@ -125,9 +126,9 @@ module.exports = async function checkSettingsGroups({ win, js, click, type, unti
   }
   await shot('archive-groups');
   await go('usage');
-  await until('document.querySelector(".usage-overview")');
-  await edges('.usage-overview', '.usage-columns');
-  await edges('.usage-overview', '.usage-recent');
+  await until('document.querySelector(".usage-grid")');
+  await edges('.usage-grid', '.usage-analysis');
+  await edges('.usage-grid', '.usage-records');
   await go('skin');
   const skinTitleLeft = await js(`(() => {
     const range = document.createRange(); range.selectNodeContents(document.querySelector('.skin-section-title').firstChild);
@@ -150,7 +151,9 @@ module.exports = async function checkSettingsGroups({ win, js, click, type, unti
     const style = getComputedStyle(document.querySelector('.shortcut-group-title'));
     return { stripe: style.borderLeftWidth, background: style.backgroundColor };
   })()`);
-  assert.equal(shortcutBar.stripe, '3px');
+  assert.equal(shortcutBar.stripe, '0px');
+  const titleInset = await js('parseFloat(getComputedStyle(document.querySelector(".shortcut-group-title")).paddingLeft)');
+  near((await rect('.shortcut-group-title')).left + titleInset, (await rect('.shortcut-row-title')).left, 'shortcut heading and row text');
   assert.notEqual(shortcutBar.background, 'rgba(0, 0, 0, 0)');
   await settled();
   await shot('sidebar-and-shortcuts');
@@ -168,5 +171,5 @@ module.exports = async function checkSettingsGroups({ win, js, click, type, unti
   await click('[data-shortcut-reset-all]');
   await until(binding + ' === ' + JSON.stringify(original));
   await type('[data-shortcut-search]', '');
-  report.checks.push('Account tabs, Agent drawer, expanded Runner, setup form, model service, four Git sections, archive tabs and shortcut search/edit/save/reset');
+  report.checks.push('Account overview, Agent drawer, expanded Runner, setup form, model service, four Git sections, archive tabs and shortcut search/edit/save/reset');
 };

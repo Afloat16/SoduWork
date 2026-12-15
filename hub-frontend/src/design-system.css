@@ -58,6 +58,10 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .sidebar .logo-box{width:34px;height:34px}
 .brand-copy{display:flex;min-width:0;flex-direction:column}.brand-copy b{font-family:var(--display);font-size:15.5px;letter-spacing:.04em;color:var(--sidebar-ink)}.brand-copy small{margin-top:2px;font:700 14.5px/1.2 var(--mono);letter-spacing:1.45px;color:var(--sidebar-muted)}
 .brand-edition{margin-left:auto;border:1px solid var(--sidebar-line);border-radius:999px;background:var(--sidebar-2);padding:2px 6px;color:var(--sidebar-muted);font-size:max(var(--font-min-readable, 14.5px), 12px)}
+/* Brand as a real link to the public homepage: reset anchor defaults without
+   changing the box on hover so the console layout stays identical. */
+.brand-home{color:inherit;text-decoration:none}
+.brand-home:hover{background:var(--sidebar-2)}
 .side-context{display:flex;align-items:flex-start;gap:9px;margin:10px 11px 2px;padding:9px 10px;border:1px solid var(--sidebar-line);border-radius:10px;background:color-mix(in srgb,var(--accent-soft) 34%,var(--sidebar))}
 .side-context-dot{width:8px;height:8px;margin-top:4px;border-radius:50%;background:var(--online);box-shadow:0 0 0 4px rgba(28,173,131,.11)}
 .side-context div{min-width:0;overflow:hidden}.side-context b,.side-context small{display:block}.side-context b{font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--sidebar-ink)}.side-context small{max-width:100%;margin-top:3px;overflow:hidden;color:var(--sidebar-muted);font-size:max(var(--font-min-readable, 14.5px), 12px);text-overflow:ellipsis;white-space:nowrap}
@@ -106,6 +110,8 @@ details.env{position:relative;display:block;padding:0;max-width:min(360px,40vw)}
 .env .env-details{position:absolute;top:calc(100% + 8px);inset-inline-end:0;z-index:30;width:min(360px,calc(100vw - 32px));margin:0;padding:12px 14px;border:1px solid var(--line);border-radius:8px;background:var(--surface);box-shadow:var(--shadow);font-size:14.5px}
 .env-details>div+div{margin-top:9px}.env-details dt{color:var(--ink-3);font-weight:500}.env-details dd{margin:3px 0 0;color:var(--ink);overflow-wrap:anywhere;white-space:normal}
 .icon-btn{width:38px;height:38px;border-radius:11px;box-shadow:var(--shadow-sm)}
+.icon-btn.top-home{display:inline-flex;align-items:center;justify-content:center}
+.icon-btn.top-home:hover{color:var(--accent)}
 .content{max-width:1640px;padding:22px 28px 46px}
 
 /* Use consistent shapes for shared actions, containers, and states. */
@@ -183,6 +189,12 @@ select.f-in,select.f-sel{appearance:none;padding-right:36px;background-color:var
   .topbar{top:68px}.content{padding-inline:24px}.topbar-inner{padding-inline:24px}
   .login-shell{grid-template-columns:1fr 430px}.login-story{padding-inline:40px}
 }
+@media(max-width:480px){
+  /* Localized titles can shift the summary away from the edge. Anchor to the full bar. */
+  .topbar-inner{position:relative}
+  .topbar-inner details.env{position:static}
+  .env .env-details{inset-inline-end:12px;width:min(360px,calc(100% - 24px))}
+}
 @media(max-width:760px){
   .sidebar{height:112px;grid-template-columns:1fr;grid-template-rows:58px 54px}.brand{min-height:58px;padding:11px 14px}.brand .logo-box{width:31px;height:31px}.nav{padding:7px 10px}.nav-item{min-height:36px}
   .topbar{top:112px;min-height:76px}.topbar-inner{min-height:76px;padding:10px 16px}.page-mark{width:34px;height:34px}.page-title h1{font-size:18px}.page-title p,.page-route,.env{display:none}.content{padding:18px 16px 36px}
@@ -215,7 +227,7 @@ body{background:var(--bg);font-size:max(var(--font-min-readable, 14.5px), 13.5px
 .en-device>i,.device-auth-panel::before,.gov-metric::before,.gov-dept-table article.has-risk::before,.ops-ledger article::before,.app[data-screen="projects"] .pj-card::before,.pg-hero::before,.pg-task-node::before{display:none}
 .en-device{gap:10px}
 /* Keep page headings and actions while removing redundant summaries. */
-.en-panel-head>div>p,.at-head>div>p,.om-head>div>p,.idp-intro>div>p,.wc-intro-copy>p,.pg-hero>div>p,.rc-page>.pg-panel-head>div>p,.pg-detail-title>p{display:none}
+.en-panel-head>div>p,.at-head>div>p,.om-head>div>p,.idp-intro>div>p,.pg-hero>div>p,.rc-page>.pg-panel-head>div>p,.pg-detail-title>p{display:none}
 .en-panel-head,.at-head,.om-head,.idp-intro{min-height:54px}
 
 
@@ -244,21 +256,18 @@ body{background:var(--bg);font-size:max(var(--font-min-readable, 14.5px), 13.5px
 .plugin-catalog-status{padding:3px;border:1px solid var(--line);border-radius:9px;background:var(--surface)}
 .plugin-catalog-status button.on{border:1px solid color-mix(in srgb,var(--accent) 25%,var(--line));border-radius:7px;box-shadow:0 2px 7px -5px var(--accent)}
 .plugin-catalog-refine select{appearance:none;padding-right:32px;background-color:var(--surface);background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%237d899b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 10px center}
-.wc-tabs{background:var(--surface-1);border-color:var(--line)}.wc-tabs button.active{background:var(--surface);color:var(--accent-2);box-shadow:0 2px 7px -5px var(--accent)}
 .rb-card>.card-head>.muted{display:none}
 
 /* Use separate summary cards with prominent values and restrained status colors. */
 .gov-ledger,.oi-metrics,.ugc-metrics,.rb-summary{gap:10px!important;border:0!important;background:transparent!important;box-shadow:none!important;overflow:visible!important}
 .gov-metric,.oi-stat,.ugc-metric,.rb-summary>div{border:1px solid var(--line)!important;border-right:1px solid var(--line)!important;border-radius:12px;background:var(--surface);box-shadow:var(--shadow-sm)}
 .gov-metric.risk>b{color:var(--crit)}
-.at-summary,.om-summary,.idp-summary,.wc-intro-metrics{gap:10px!important;padding:0!important;border:0!important;background:transparent!important;box-shadow:none!important}
-.at-summary>span,.om-summary>span,.om-summary>label,.idp-summary>span,.idp-summary>em,.wc-intro-metrics>span{display:flex;align-items:baseline;min-height:58px;padding:11px 14px;border:1px solid var(--line);border-radius:11px;background:var(--surface);box-shadow:var(--shadow-sm)}
+.at-summary,.om-summary,.idp-summary{gap:10px!important;padding:0!important;border:0!important;background:transparent!important;box-shadow:none!important}
+.at-summary>span,.om-summary>span,.om-summary>label,.idp-summary>span,.idp-summary>em{display:flex;align-items:baseline;min-height:58px;padding:11px 14px;border:1px solid var(--line);border-radius:11px;background:var(--surface);box-shadow:var(--shadow-sm)}
 .idp-summary>i{display:none}
 .at-summary>span:last-child{flex:1;color:var(--ink-3)}
 .om-summary>label{margin-left:0;align-items:center}
-.wc-intro-metrics{display:grid;grid-template-columns:repeat(3,minmax(120px,1fr));flex:1}
-.wc-intro-metrics>span{justify-content:center;white-space:nowrap}
-@media(max-width:720px){.wc-intro-metrics{grid-template-columns:1fr}.at-summary>span:last-child{flex-basis:100%}}
+@media(max-width:720px){.at-summary>span:last-child{flex-basis:100%}}
 
 /* Keep metrics in distinct cards rather than a single uneven summary band. */
 .cap-summary,.ops-request-summary,.plugin-invocation-summary,.plugin-audit-summary{gap:10px!important;border:0!important;background:transparent!important;box-shadow:none!important}

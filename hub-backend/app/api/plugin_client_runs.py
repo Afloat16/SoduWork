@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import automation_models as am
 from ..db import get_session
 from ..deps import current_ai_client, current_client
+from ..log_safety import redact_log_text
 from ..models import Client, Task
 from ..services import plugin_service, task_access, workflow_control, workflow_engine
 
@@ -144,6 +145,8 @@ async def start_task_run(task_id: str, body: dict, client: Client,
             session, task, binding_id=str(body.get("bindingId") or ""),
             plugin_id=str(body.get("pluginId") or ""))
         source_id = str(body.get("resumeFromRunId") or "")
+        if source_id and body.get("conversationTurn") is not None:
+            raise ValueError("请从工作流历史续接已有证据，或在原会话启动本轮执行")
         source = await session.get(am.WorkflowRun, source_id) if source_id else None
         if source_id and source is None:
             raise ValueError("要续接的历史流程不存在")
@@ -183,35 +186,55 @@ async def client_recover_artifacts(
     run = await session.get(am.WorkflowRun, run_id)
     if run is None:
         raise HTTPException(status_code=404, detail="插件运行不存在")
-    task = await _owned_task(session, client, run.task_id)
-    nodes = list((await session.execute(select(am.NodeRun).where(
+    task_id = run.task_id
+    await _owned_task(session, client, task_id)
+    actor = str(client.user_ref or client.id)
+    nodes = (await session.execute(select(
+        am.NodeRun.id, am.NodeRun.node_key, am.NodeRun.attempt, am.NodeRun.executor,
+    ).where(
         am.NodeRun.run_id == run.id, am.NodeRun.node_type == "ai"
-    ).order_by(am.NodeRun.created_at.desc()))).scalars().all())
+    ).order_by(am.NodeRun.created_at.desc(), am.NodeRun.attempt.desc()))).all()
     ctx = await ai_exec.load(session)
     attempts = []
-    for node in nodes:
-        executor = dict(node.executor or {})
-        ref, runner_id = workflow_engine._restore_ai_route(executor)
+    for node_id, node_key, attempt, executor in nodes:
+        ref, runner_id = workflow_engine._restore_ai_route(executor or {})
         if not ref:
             continue
         status = await asyncio.to_thread(ai_exec.status_sync, ctx, ref)
-        item = {"nodeId": node.id, "node": node.node_key, "attempt": node.attempt,
+        item = {"nodeId": node_id, "node": node_key, "attempt": attempt,
                 "ref": ref, "runnerId": runner_id, "statusOk": bool(status.get("ok")),
                 "done": bool(status.get("done")), "error": str(status.get("error") or "")[:240]}
-        if status.get("ok") and status.get("done") and _has_recoverable_output(status):
+        attempts.append(item)
+        if not (status.get("ok") and status.get("done") and _has_recoverable_output(status)):
+            continue
+        task = await _owned_task(session, client, task_id)
+        node = await session.get(am.NodeRun, node_id)
+        if node is None:
+            continue
+        try:
             pulled = await ai_exec.pull_artifacts(
-                session, task.id, ctx, status, ref, settle=False)
+                session, task_id, ctx, status, ref, settle=False)
             item["pulled"] = pulled
-            attempts.append(item)
-            if not pulled.get("missing"):
-                recovered = await workflow_engine.recover_ai_output(
-                    session, run, task, node, status, pulled,
-                    actor=str(client.user_ref or client.id))
-                return {"ok": True, "recoveredFrom": item, "attempts": attempts,
-                        "resumed": True, "recoveredNode": workflow_engine.node_api(recovered),
-                        "run": await workflow_engine.run_api(session, run)}
-        else:
-            attempts.append(item)
+            if pulled.get("missing"):
+                continue
+            recovered = await workflow_engine.recover_ai_output(
+                session, run, task, node, status, pulled, actor=actor)
+        except ValueError as error:
+            item["recoveryError"] = redact_log_text(str(error))[:500]
+            # Leave a failed validation behind before evaluating older evidence.
+            # A recovery already committed before a scheduling error must not be repeated.
+            await session.rollback()
+            run = await session.get(am.WorkflowRun, run_id)
+            if run is None or run.state != "failed":
+                break
+            if client in session:
+                await session.refresh(client)
+            if str(client.user_ref or client.id) != actor:
+                raise HTTPException(status_code=404, detail="需求不存在") from None
+            continue
+        return {"ok": True, "recoveredFrom": item, "attempts": attempts,
+                "resumed": True, "recoveredNode": workflow_engine.node_api(recovered),
+                "run": await workflow_engine.run_api(session, run)}
     raise HTTPException(status_code=409, detail={
         "message": "历史 AI 会话里没有可完整取回的产出",
         "attempts": attempts,
@@ -255,13 +278,37 @@ async def client_retry_gate(
     run = await session.get(am.WorkflowRun, run_id)
     if run is None:
         raise HTTPException(status_code=404, detail="插件运行不存在")
-    await _owned_task(session, client, run.task_id)
+    task = await _owned_task(session, client, run.task_id)
+    raw_ref = body.get("sourceRef")
+    raw_note = body.get("instruction")
+    if raw_ref is not None and (not isinstance(raw_ref, str) or not 1 <= len(raw_ref) <= 200):
+        raise HTTPException(422, "原执行记录标识无效")
+    if raw_note is not None and (not isinstance(raw_note, str) or len(raw_note) > 5000 or not raw_ref):
+        raise HTTPException(422, "重试说明需要原执行记录，且不能超过 5000 字")
+    execution = body.get("execution")
+    source_node_id = ""
+    issue_attempt = None
     try:
+        if raw_ref:
+            from ..services import issue_execution_recovery
+            await task_access.reserve_task_write(session, task.id, client.id)
+            locked_task = await session.get(Task, task.id, with_for_update=True, populate_existing=True)
+            run = await session.get(am.WorkflowRun, run_id, with_for_update=True, populate_existing=True)
+            if locked_task is None or run is None:
+                raise ValueError("需求或流程已变化，请刷新后重试")
+            issue_attempt, source = await issue_execution_recovery.latest_attempt(
+                session, locked_task, client, run, raw_ref)
+            if issue_attempt is None or source is None or body.get("nodeKey") != source.node_key:
+                raise ValueError("此会话已没有可重试的失败实施阶段，请刷新需求")
+            execution = issue_execution_recovery.retry_route(issue_attempt, client, execution)
+            source_node_id = source.id
         node = await workflow_engine.retry_failed_gate(
             session, run, actor=str(client.user_ref or client.id),
             node_key=str(body.get("nodeKey") or ""),
-            execution=dict(body.get("execution") or {}) or None,
-            resume_rework=bool(body.get("resumeRework")))
+            execution=dict(execution or {}) or None,
+            resume_rework=bool(body.get("resumeRework")), source_node_id=source_node_id,
+            issue_retry_runner_id=issue_attempt.runner_id if issue_attempt else "",
+            issue_retry_instruction=str(raw_note or "").strip())
     except ValueError as e:
         raise _conflict(e) from e
     return {"ok": True, "node": workflow_engine.node_api(node),

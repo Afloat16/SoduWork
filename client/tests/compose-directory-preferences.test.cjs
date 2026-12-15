@@ -117,6 +117,18 @@ test('auth refresh cannot reactivate directory restoration after leaving the new
   assert.equal(f.pref.capture(), null);
 });
 
+test('a new draft can request a runtime without restoring a different directory runtime or overriding a later choice', async () => {
+  const f = fixture();
+  await f.use('qwen', 'old-model');
+  await f.pref.begin({newSession:true, adapterId:'pi'});
+  assert.deepEqual(f.state(), pair('pi', 'default'));
+  assert.equal(await f.pref.ready(), true);
+  f.choose('codex', 'next-model');
+  assert.deepEqual(f.state(), pair('codex', 'next-model'));
+  await f.pref.begin({newSession:true});
+  assert.deepEqual(f.state(), pair('qwen', 'old-model'));
+});
+
 test('directory preferences persist a complete successfully used pair across renderer restarts', async () => {
   const f = fixture();
   assert.equal(await f.use('qwen', 'chosen', 'high', 'medium'), true);
@@ -126,6 +138,15 @@ test('directory preferences persist a complete successfully used pair across ren
   restored.workspace({ direct: true, dir: '/project-b' }); await restored.pref.begin();
   assert.deepEqual(restored.state(), pair('codex', 'native-model'));
   assert.equal(restored.saved.size, 2);
+});
+
+test('an explicit Pi draft keeps the directory\'s preferred Pi model and thinking settings', async () => {
+  const original = fixture();
+  await original.use('pi', 'preferred-model', 'medium', 'high');
+  const reopened = fixture({saved:original.saved});
+  assert.equal(await reopened.pref.begin({newSession:true, adapterId:'pi'}), true);
+  assert.deepEqual(reopened.state(), pair('pi', 'preferred-model', 'medium', 'high'));
+  assert.equal(await reopened.pref.ready(), true);
 });
 
 test('changing controls without a successful-use commit never persists an unsent draft', async () => {

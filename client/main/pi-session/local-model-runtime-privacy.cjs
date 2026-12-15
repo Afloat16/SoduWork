@@ -84,9 +84,9 @@ function install(runtime) {
           const body = { ...(transformed === undefined ? payload : transformed), model: local.wireModelId };
           if (local.thinkingMode === 'none') {
             const requests = require('../model-capability-request.cjs');
-            Object.assign(body, requests.thinkingParams(requests.policy({ name: local.wireModelId,
-              config: { thinkingMode: 'none', thinkingFormat: local.thinkingFormat } })));
             delete body.reasoning_effort;
+            Object.assign(body, requests.thinkingParams(requests.policy({ name: local.wireModelId, provider: local.provider,
+              config: { thinkingMode: 'none', thinkingFormat: local.thinkingFormat, thinkingLevelMap: local.thinkingLevelMap } })));
           }
           return body;
         },
@@ -121,7 +121,8 @@ function configure(runtime, target, next) {
   const ref = reference(next);
   if (!String(next.wireModelId || '').trim()) throw new Error('Local model name is unavailable');
   install(runtime).set(ref, { wireModelId: next.wireModelId, baseUrl: next.baseUrl, key: String(next.key || ''),
-    thinkingMode: next.thinkingMode, thinkingFormat: next.thinkingFormat });
+    provider: next.provider || next.providerName || next.providerId,
+    thinkingMode: next.thinkingMode, thinkingFormat: next.thinkingFormat, thinkingLevelMap: next.thinkingLevelMap });
   const headers = { ...target.headers };
   if (!String(next.key || '').trim()) headers.Authorization = null;
   else delete headers.Authorization;

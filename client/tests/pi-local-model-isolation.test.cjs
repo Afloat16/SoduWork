@@ -17,7 +17,7 @@ test('local Pi sessions stay local through resume, expiration and managed model 
   const server = http.createServer((req, res) => {
     let raw = ''; req.on('data', value => { raw += value; });
     req.on('end', () => {
-      const body = JSON.parse(raw); requests.push({ model: body.model, authorization: req.headers.authorization });
+      const body = JSON.parse(raw); requests.push({ model: body.model, authorization: req.headers.authorization, effort: body.reasoning_effort });
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       res.write('data: ' + JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', model: body.model,
         choices: [{ index: 0, delta: { role: 'assistant', content: 'Finished.' }, finish_reason: null }] }) + '\n\n');
@@ -40,7 +40,8 @@ test('local Pi sessions stay local through resume, expiration and managed model 
   const makeModel = name => ({ id: 'shared-id', label: 'Fixture model', input: ['text'], contextWindow: 32000,
     baseUrl: 'http://127.0.0.1:' + server.address().port + '/v1',
     ...(name === localRef ? { id: localRef, wireModelId: 'shared-id', localOnly: true, modelRef: localRef, key: '', proxyExpiresAt: 0 }
-      : { key: 'fixture-managed', mcpKey: 'fixture-mcp', quotaProvider: 'fixture-provider', proxyExpiresAt: Date.now() + 3600000 }) });
+      : { selectionName: 'managed', reasoning: true, thinkingFormat: 'openai', key: 'fixture-managed', mcpKey: 'fixture-mcp',
+        quotaProvider: 'fixture-provider', proxyExpiresAt: Date.now() + 3600000 }) });
   config.prepare = async (_, _identity, name, options = {}) => {
     selections.push(name);
     if (missing && name === localRef && options.allowHistorical) {
@@ -94,8 +95,18 @@ test('local Pi sessions stay local through resume, expiration and managed model 
   await beforeRetry({ authExpired: true });
   assert.deepEqual(selections, [localRef, localRef], 'forced retries resolve the local reference rather than its raw runtime ID');
   assert.deepEqual(renewals, [], 'forced local credential reload never renews a Hub session');
-  assert.equal((await session.selectModel('managed')).ok, true);
-  assert.equal((await session.submit('Use the managed model.', []).completion).ok, true);
+  const switched = await session.selectModel('managed');
+  assert.equal(switched.ok, true);
+  assert.deepEqual(switched.thinking, session.snapshot().thinking);
+  assert.equal(switched.thinking.supported, true, 'a pending model exposes its own efforts before the first turn');
+  assert.equal(session.setThinkingLevel('high').ok, true);
+  const firstManaged = session.submit('Use the managed model.', []).completion;
+  assert.equal(session.setThinkingLevel('low').ok, true);
+  const secondManaged = session.submit('Use low effort.', []).completion;
+  assert.equal(session.setThinkingLevel('off').ok, true);
+  assert.equal((await firstManaged).ok, true);
+  assert.equal((await secondManaged).ok, true);
+  assert.deepEqual(requests.slice(1).map(row => row.effort), ['high', 'low']);
   assert.equal(process.env.SODUWORK_MCP_SERVERS, path.join(agentDir, 'mcp/servers.json'));
   assert.equal(process.env.SODUWORK_MCP_KEY, 'fixture-mcp');
   const renewed = renewals.length;
@@ -105,8 +116,8 @@ test('local Pi sessions stay local through resume, expiration and managed model 
   assert.equal(process.env.SODUWORK_MCP_SERVERS, undefined);
   assert.equal(process.env.SODUWORK_MCP_KEY, undefined);
   assert.equal(process.env.SODUWORK_PROXY_KEY, undefined);
-  assert.deepEqual(requests.map(row => row.authorization), [undefined, 'Bearer fixture-managed', undefined]);
-  assert.deepEqual(session.snapshot().usageReceipts.map(row => row.localOnly === true), [true, true, false, true]);
+  assert.deepEqual(requests.map(row => row.authorization), [undefined, 'Bearer fixture-managed', 'Bearer fixture-managed', undefined]);
+  assert.deepEqual(session.snapshot().usageReceipts.map(row => row.localOnly === true), [true, true, false, false, true]);
   await session.close(); session = null;
   missing = true;
   const unavailable = await sessions.open(options);
@@ -117,6 +128,12 @@ test('local Pi sessions stay local through resume, expiration and managed model 
   assert.match(blocked.reason, /原本地模型已删除或不可用/);
   assert.equal((await session.selectModel('managed')).ok, true);
   assert.equal((await session.submit('Continue with the managed model.', []).completion).ok, true);
+  assert.equal(session.setThinkingLevel('high').ok, true);
   await session.close(); session = null;
+  const reopened = await sessions.open(options);
+  assert.equal(reopened.ok, true, reopened.reason); session = reopened.session;
+  assert.equal(session.snapshot().thinking.level, 'high', 'reopening restores a choice made after the last turn');
+  assert.equal((await session.send('Use the restored effort.', [])).ok, true);
+  assert.equal(requests.at(-1).effort, 'high');
   assert.equal(selections.includes(localRef), true);
 });

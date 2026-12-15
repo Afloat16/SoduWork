@@ -36,21 +36,46 @@ function bytes(root, name) {
   if (!data.length) throw new Error('产出文件为空：' + name);
   return data;
 }
-function decision(data) {
+const decisionBlockReasons = ['missing_toolchain', 'missing_credentials', 'missing_input',
+  'no_reproducible_issue', 'unsafe_change', 'other'];
+function decisionPrompt(node) {
+  const filename = node.outputs.find(output => output.kind === 'decision')?.path ||
+    (node.type === 'ai_review' ? 'review-decision.json' : '');
+  if (!filename) return '';
+  return '在当前工作目录生成 ' + JSON.stringify(filename) + '。节点决策必须为单个 JSON 对象。' +
+    '固定字段：schemaVersion 为数字 1，outcome 只能是 proceed 或 blocked，summary 写真实结论，' +
+    'evidence 写依据数组，reasonCode 在 proceed 时为 ready，在 blocked 时从 ' +
+    decisionBlockReasons.join(' / ') + ' 中选择，nextAction 在 blocked 时填写实际修正步骤。' +
+    '只有本节点的检查实际通过才使用 proceed。字段名必须保持原样。';
+}
+function decision(data, { allowLegacy = false } = {}) {
   if (data.length > 256 * 1024) throw new Error('节点决策文件不能超过 256KB');
   let value;
-  try { value = JSON.parse(data.toString('utf8')); } catch (_) { throw new Error('审查决定必须是合法 JSON'); }
-  const outcome = String(value && value.outcome || '').trim().toLowerCase();
-  const reason = String(value && value.reasonCode || (outcome === 'proceed' ? 'ready' : '')).trim();
-  const reasons = ['ready', 'missing_toolchain', 'missing_credentials', 'missing_input', 'no_reproducible_issue', 'unsafe_change', 'other'];
-  if (!value || Array.isArray(value) || value.schemaVersion !== 1 ||
-      !['proceed', 'blocked'].includes(outcome) || !String(value.summary || '').trim() ||
-      !reasons.includes(reason) || value.evidence != null && !Array.isArray(value.evidence) ||
-      outcome === 'proceed' && reason !== 'ready' ||
-      outcome === 'blocked' && (reason === 'ready' || !String(value.nextAction || '').trim())) {
-    throw new Error('审查未通过：节点决策不符合企业工作流 JSON 协议');
+  try { value = JSON.parse(data.toString('utf8')); } catch (_) { throw new Error('节点决策必须是合法 JSON'); }
+  const legacy = allowLegacy && value?.schemaVersion === 1 && !Object.hasOwn(value, 'outcome') &&
+    !Object.hasOwn(value, 'summary') && value.decision === 'proceed' &&
+    typeof value.reasoning === 'string' && value.reasoning.trim() &&
+    Array.isArray(value.gate?.evidence) && value.gate.evidence.length > 0;
+  if (legacy) {
+    // A known ordinary-node format uses synonyms for these two fields. Keep
+    // the source file intact and use the canonical form for downstream inputs.
+    const { decision: outcome, reasoning: summary, ...fields } = value;
+    value = { ...fields, outcome, summary, evidence: value.evidence ?? value.gate.evidence };
   }
-  if (outcome === 'blocked') throw new Error('审查未通过，请检查决策文件中的修正建议');
+  const outcome = String(value?.outcome || '').trim().toLowerCase();
+  const reason = String(value?.reasonCode || (outcome === 'proceed' ? 'ready' : '')).trim();
+  const invalid = () => new Error('节点决策格式不符合工作流 JSON 协议');
+  if (!value || Array.isArray(value) || value.schemaVersion !== 1 ||
+      !String(value.summary || '').trim() || value.evidence != null && !Array.isArray(value.evidence)) throw invalid();
+  // A custom reason code cannot erase an explicit negative result. Preserve the
+  // rejection and direct the user to the corrective action in the source file.
+  if (outcome === 'blocked' && String(value.nextAction || '').trim()) {
+    throw Object.assign(new Error('审查未通过，请检查决策文件中的修正建议'), {
+      code: 'WORKFLOW_DECISION_BLOCKED', nextAction: String(value.nextAction).trim(),
+    });
+  }
+  if (outcome !== 'proceed' || reason !== 'ready' || value.decision === 'blocked') throw invalid();
+  return { value: legacy ? { ...value, reasonCode: reason } : value, legacy: Boolean(legacy) };
 }
 async function verify(node, cwd, conversationCwd, text) {
   const found = [];
@@ -59,8 +84,9 @@ async function verify(node, cwd, conversationCwd, text) {
       let value = { key: output.key, kind: output.kind, label: output.label };
       if (output.kind === 'file' || output.kind === 'decision') {
         const data = bytes(cwd, output.path);
-        if (output.kind === 'decision') decision(data);
-        value = { ...value, path: relative(conversationCwd, path.join(cwd, output.path)), sha256: hash(data), size: data.length };
+        const validated = output.kind === 'decision' ? decision(data, { allowLegacy: node.type === 'ai' }) : null;
+        value = { ...value, path: relative(conversationCwd, path.join(cwd, output.path)), sha256: hash(data),
+          size: data.length, ...(validated?.legacy ? { decisionFormat: 'legacy' } : {}) };
       } else if (output.kind === 'evidence') {
         if (!text.trim()) throw new Error('没有返回可交接的正文：' + output.label);
         value.text = text;
@@ -80,7 +106,8 @@ async function verify(node, cwd, conversationCwd, text) {
       }
       found.push(value);
     } catch (error) {
-      if (output.kind === 'decision' || output.required !== false) throw new Error(output.kind === 'git' ? '未验证到本次调试目录的 Git 提交' : error.message);
+      if (output.kind === 'decision') throw error;
+      if (output.required !== false) throw new Error(output.kind === 'git' ? '未验证到本次调试目录的 Git 提交' : error.message);
     }
   }
   if (node.type === 'ai_review' && !node.outputs.some(output => output.kind === 'decision')) {
@@ -194,8 +221,17 @@ function create({ app, handle, plugin, identityOf, skillDirs, deviceGrants, asse
       sourceAgent: { agentId: agent, nodeKey: node.key, nodeName: node.name, runId: record.id },
     }));
     const output = projections.get(node.dispatchId);
-    async function finishNode(text) {
-      const result = await verify(node, dir, cwd, text);
+    async function finishNode(text, redact) {
+      let result;
+      try {
+        result = await verify(node, dir, cwd, text);
+      } catch (error) {
+        if (error.code !== 'WORKFLOW_DECISION_BLOCKED') throw error;
+        const advice = context.redactToolText(redact(error.nextAction)).replace(/\s+/g, ' ').trim();
+        const preview = advice.length > 500 ? advice.slice(0, 500) + '…' : advice;
+        if (preview) throw Object.assign(new Error('审查未通过。修正建议：' + preview), { code: error.code });
+        throw error;
+      }
       node.handoffSummary = context.clip(text, 4000);
       const files = result.filter(item => item.path && !String(text).includes(item.path) &&
         !String(text).includes(path.join(cwd, item.path)));
@@ -246,9 +282,11 @@ function create({ app, handle, plugin, identityOf, skillDirs, deviceGrants, asse
         if (!input.path) return input;
         const data = bytes(cwd, input.path);
         if (hash(data) !== input.sha256) throw new Error('上游文件在交接前被修改，请重新调试');
-        const staged = stageInput(dir, 'upstream', index, input.path, data);
+        const payload = input.kind === 'decision' && input.decisionFormat === 'legacy'
+          ? Buffer.from(JSON.stringify(decision(data, { allowLegacy: true }).value, null, 2) + '\n') : data;
+        const staged = stageInput(dir, 'upstream', index, input.path, payload);
         upstreamFiles.push(staged);
-        return { ...input, path: relative(dir, staged.path), absolutePath: staged.path };
+        return { ...input, path: relative(dir, staged.path), absolutePath: staged.path, sha256: staged.sha256, size: staged.size };
       });
       const localFiles = [...inputFiles, ...upstreamFiles];
       if (localFiles.reduce((total, file) => total + file.size, 0) > 128 * 1024 * 1024) {
@@ -267,12 +305,12 @@ function create({ app, handle, plugin, identityOf, skillDirs, deviceGrants, asse
       const prompt = [record.prompt, materialUnderstanding.prompt, contextFile, context.handoff(record, node), '用户输入附件（仅输入，不是成果）：' + JSON.stringify(inputFiles), '当前节点：' + node.name, node.config.prompt,
         '上游已校验材料：\n' + JSON.stringify(upstream),
         '本节点必须交付：\n' + JSON.stringify(node.outputs),
-        node.type === 'ai_review' ? '审查决定必须使用企业协议 JSON：schemaVersion=1，outcome=proceed 或 blocked，summary=真实复核结论，reasonCode=ready 或 missing_input/unsafe_change/other，evidence=依据数组，nextAction=阻断时的修正建议。若未声明 decision 产出，写入 review-decision.json。' : '',
         '只执行当前节点。不要模拟人工确认，不要执行后续节点。产出文件写在当前工作目录。',
         '只汇报当前节点的真实结果并自然承接；下一节点由平台自动调度。普通 AI 节点完成后不要宣称等待用户确认、要求用户重复目标或自行执行后续节点；仅平台安排的人工验收节点才请求验收。真实权限请求、缺失材料和执行失败必须如实说明，不得假装已通过。',
         '上方输入附件和上游材料已复制到本节点 .soduwork-inputs 内，按清单的本节点路径读取；不要修改输入副本或访问其他节点的目录。',
         ...grants.items.map(item => item.context),
         grants.grant && grants.grant.guide || '',
+        decisionPrompt(node),
       ].filter(Boolean).join('\n\n');
       const redact = value => {
         let result = String(value || '');
@@ -290,7 +328,7 @@ function create({ app, handle, plugin, identityOf, skillDirs, deviceGrants, asse
               [def.skillName, ...(def.legacySkillNames || [])].includes(path.basename(source)))),
           ensureActive: () => ensureActive(record, token), checkOwner: () => requirements.identity(record) });
         await output.finish?.(node.ref);
-        return finishNode(text);
+        return finishNode(text, redact);
       }
       if (!node.dispatched) {
         await requirements.identity(record);
@@ -306,7 +344,7 @@ function create({ app, handle, plugin, identityOf, skillDirs, deviceGrants, asse
             pluginNodeName: node.name, expectedOutputs: node.outputs,
             skills: require('./agent-runtime/runner-adapter')._skillRows(capabilities.skillDirs.filter(source =>
               names.includes(path.basename(source)) || require('./conversation/capabilities').DEFINITIONS.some(def =>
-                requested.includes(def.id) && [def.skillName, ...(def.legacySkillNames || [])].includes(path.basename(source))))),
+                requested.includes(def.id) && [def.skillName, ...(def.legacySkillNames || [])].includes(path.basename(source)))), true),
             requiredAgentCapabilities: requested, conversationMode: 'adaptive',
             agentExecution: { kind: 'local:' + node.agent, model: modelName } } }).then(started => {
           if (started.ref !== node.ref) throw new Error('执行机返回了不匹配的运行标识');
@@ -375,7 +413,7 @@ function create({ app, handle, plugin, identityOf, skillDirs, deviceGrants, asse
         if (['done', 'completed'].includes(status) && since >= Number(page.seq || 0)) {
           if (page.error) throw new Error('执行机返回失败，请检查当前会话中的执行记录');
           await output.finish?.(node.ref);
-          return await finishNode(output.text(node.ref) || text);
+          return await finishNode(output.text(node.ref) || text, redact);
         }
         if (['failed', 'cancelled', 'interrupted', 'stopped', 'unknown'].includes(status)) throw new Error('节点未正常完成：' + status);
         await wait(interval);
@@ -417,4 +455,4 @@ function create({ app, handle, plugin, identityOf, skillDirs, deviceGrants, asse
   }
   return { executeNode, stopNode, answerPermission, preflight: requirements.preflight };
 }
-module.exports = { create, safeFile, verify, decision };
+module.exports = { create, safeFile, verify, decision, decisionPrompt };

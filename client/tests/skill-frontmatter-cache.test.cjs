@@ -163,6 +163,9 @@ test('duplicate manifest names cannot select one of two conflicting identities',
   for (const folder of ['one', 'two']) { fs.mkdirSync(path.join(dir, 'skills', folder), { recursive: true }); fs.writeFileSync(path.join(dir, 'skills', folder, 'SKILL.md'), GOOD); }
   fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(manifest)); fs.writeFileSync(path.join(dir, '.ready'), digest);
   assert.deepEqual(cache.installed(f.app), []);
+  const selected = cache._scan(f.app, new Set(['debug-radar@v1']));
+  assert.deepEqual(selected.contracts, []);
+  assert.match(selected.issues[0].reason, /重复/);
   assert.throws(() => cache.install(f.app, data, digest), /debug-radar.*重复/);
 });
 
@@ -320,4 +323,43 @@ test('an invalid explicitly selected Skill still blocks even when defaults are a
   ] }, selectedSkills: ['debug-radar'], skillDirs: [], deps: { exists: () => false },
     fetchImpl: async () => new Response(JSON.stringify({ detail: 'SKILL.md: YAML 格式无效' }), { status: 409 }),
   }), /debug-radar.*YAML/);
+});
+
+test('selected scan reads only matching published skill bodies and keeps damaged-copy diagnostics', async t => {
+  const f = fixture(t), exact = seedLegacy(f.root, BAD);
+  const healthy = bundle(GOOD), others = [bundle(GOOD, 'obsolete'), bundle(GOOD.replace('debug-radar', 'other'), 'v1', 'other')];
+  const [installed] = cache.install(f.app, healthy.data, cache._digest(healthy.data));
+  for (const other of others) cache.install(f.app, other.data, cache._digest(other.data));
+  const seen = [], original = fs.readFileSync;
+  let result;
+  try {
+    fs.readFileSync = function (file, ...rest) {
+      if (path.basename(String(file)) === 'SKILL.md') seen.push(String(file));
+      return original.call(this, file, ...rest);
+    };
+    result = cache._scan(f.app, new Set(['debug-radar@v1']));
+  } finally { fs.readFileSync = original; }
+  assert.deepEqual(seen.sort(), [path.join(installed.path, 'SKILL.md'), path.join(exact.dir, 'skills/00-debug-radar/SKILL.md')].sort());
+  assert.deepEqual(result.contracts.map(row => row.path), [installed.path]);
+  assert.match(result.issues[0].reason, /YAML/);
+  const ensured = await cache.ensure({ ...f, policy: { skills: [...policy().skills, { name: 'other', checksum: 'v1' }], enabled: ['other'] },
+    names: ['debug-radar'], selectedOnly: true, fetchImpl: () => assert.fail('healthy exact version exists') });
+  assert.deepEqual(ensured.contracts.map(item => item.path), [installed.path]);
+});
+
+test('local name lookup honors header aliases and root precedence while refreshing edited metadata', t => {
+  const f = fixture(t);
+  const dirs = ['alias-dir', 'second', 'untouched'].map(name => path.join(f.root, name));
+  for (const dir of dirs) {
+    fs.mkdirSync(dir); fs.writeFileSync(path.join(dir, 'SKILL.md'), GOOD);
+  }
+  const wanted = new Set(['debug-radar']), opens = [], open = fs.openSync;
+  try {
+    fs.openSync = function(file, ...args) { opens.push(String(file)); return open.call(this, file, ...args); };
+    assert.equal(cache._localMap(dirs, wanted).get('debug-radar'), dirs[0]);
+    assert.equal(cache._localMap(dirs, wanted).get('debug-radar'), dirs[0]);
+    assert.deepEqual(opens, [path.join(dirs[0], 'SKILL.md')], 'unchanged header reused, lower-priority folders untouched');
+    fs.writeFileSync(path.join(dirs[0], 'SKILL.md'), GOOD.replace('debug-radar', 'changed-debug-radar'));
+    assert.equal(cache._localMap(dirs, wanted).get('debug-radar'), dirs[1]);
+  } finally { fs.openSync = open; }
 });

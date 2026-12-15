@@ -12,11 +12,11 @@ const { identity } = require('./helpers/platform-session-fixture.cjs');
 const auth = require('../main/device-auth');
 const { scope } = require('../main/platform-connections/runtime.cjs');
 
-async function fixture(t, { synced = true } = {}) {
+async function fixture(t, { synced = true, legacyOnly = false, storageMode = 'legacy' } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'account-branch-'));
   const app = { getPath: () => root }, actor = identity();
   let current = actor, item = synced ? { id: 'acct-fixture', sourceSessionId: 'native',
-    sourceClientId: actor.clientId, title: 'Keep my work', state: 'completed', revision: 1,
+    storageMode, sourceClientId: actor.clientId, title: 'Keep my work', state: 'completed', revision: 1,
     lifecycleRevision: 0, archived: false, deleted: false } : null;
   let stale = false;
   const saved = {};
@@ -31,9 +31,10 @@ async function fixture(t, { synced = true } = {}) {
     { type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'Keep my work' }] } },
   ].map(value => JSON.stringify(value)).join('\n') + '\n');
   require('../main/conversation/session-memory').bind(app, 'native', actor, [], true);
-  const branches = [];
+  const branches = [], writes = [];
   const response = (ok, body, status = ok ? 200 : 503) => ({ ok, status, json: async () => body });
   const fetch = async (_identity, url, options = {}) => {
+    if (options.method && options.method !== 'GET') writes.push(url);
     if (options.method === 'POST' && url.includes('/account-conversations/branches/')) {
       const body = JSON.parse(options.body); branches.push({ url, body });
       if (stale || !item || body.accountConversationId !== item.id ||
@@ -44,14 +45,14 @@ async function fixture(t, { synced = true } = {}) {
     return response(true, { items: item ? [{ ...item }] : [], cursor: item?.revision || 0, hasMore: false });
   };
   const bridge = createPiSessionBridge({ app, sessionModule: sessions, runnerAdapters: [] });
-  const sync = createSync({ app, identityOf: async () => current,
+  const sync = createSync({ app, enabled: !legacyOnly, legacyOnly, identityOf: async () => current,
     store: createStore(path.join(root, 'outbox.json')), fetch,
     resolveNativeSource: (row, id) => nativeSource.resolve({ app, session: bridge, item: row, identity: id }) });
   bridge.setExternalHistory({ history: options => sync.history(options) });
   await sync.history();
   t.after(async () => { await sync.close(); await bridge.dispose(); Object.assign(auth, saved);
     fs.rmSync(root, { recursive: true, force: true }); });
-  return { branches, branch: (...args) => sync.branch(...args),
+  return { branches, writes, eligible: () => sync.canBranch?.('native', actor), branch: (...args) => sync.branch(...args),
     set stale(value) { stale = value; } };
 }
 
@@ -88,4 +89,15 @@ test('an unsynced local conversation cannot create a branch', async t => {
   assert.equal(result.ok, false);
   assert.ok(result.reason.includes('同步'), result.reason);
   assert.equal(f.branches.length, 0);
+});
+
+test('desktop legacy reader branches only from a saved Hub copy and never uploads native history', async t => {
+  for (const storageMode of ['legacy', 'endpoint']) {
+    const f = await fixture(t, { legacyOnly: true, storageMode });
+    assert.equal(f.eligible(), storageMode === 'legacy');
+    const result = await f.branch('native', { instruction: 'Continue' });
+    assert.equal(result.ok, storageMode === 'legacy', result.reason);
+    assert.equal(f.writes.length, storageMode === 'legacy' ? 1 : 0);
+    assert.equal(f.branches.length, f.writes.length);
+  }
 });

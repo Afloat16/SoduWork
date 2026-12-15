@@ -37,6 +37,15 @@
 .ntool-batch-body{display:none;flex-direction:column;gap:2px;padding:2px 7px 3px 0}
 .ntool-batch.open>.ntool-batch-body{display:flex}
 .ntool-batch-body>.ntool{border-radius:7px}
+.ntool-batch.has-reasoning>.ntool-batch-head {padding-inline:7px;border-radius:7px}
+.ntool-batch.has-reasoning>.ntool-batch-head:hover {background:var(--bg-2)}
+.ntool-batch.has-reasoning>.ntool-batch-body {
+  margin-inline-start:15px;
+  padding-inline:10px 7px;
+  border-inline-start:1px solid var(--line);
+}
+.ntool-batch.has-reasoning .nthink-head {min-height:28px;padding-block:1px}
+.ntool-batch.has-reasoning .nthink-caret {opacity:1}
 /* Expanded commands use conversation typography and wrapping; do not duplicate the payload in hover content. */
 .ntool-cmd-line{font-family:var(--mono,ui-monospace,Consolas,monospace);
   font-size:max(var(--font-min-readable,14.5px),12px);line-height:1.6;color:var(--ink-3);

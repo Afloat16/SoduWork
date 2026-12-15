@@ -6,12 +6,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-// Exercise the real dock event handlers. Geometry is fixed at scale 1; native
-// window regions and Chromium geometry have separate isolated Electron coverage.
-function boot(initial = {}) {
+// Exercise the real dock event handlers with synthetic primary work areas and visual sizes.
+// Chromium layout and native window regions have separate isolated Electron coverage.
+function boot(initial = {}, options = {}) {
   const dockListeners = new Map(), documentListeners = new Map(), windowListeners = new Map();
   const classes = new Set(), frames = new Map(), timers = new Map();
-  const calls = { begin: 0, end: 0, depth: 0, save: 0, disarm: 0, writes: 0 };
+  const calls = { begin: 0, end: 0, depth: 0, save: 0, disarm: 0, writes: 0, hiddenMeasures: 0 };
   let sequence = 0;
   const add = (listeners, type, callback) => {
     if (!listeners.has(type)) listeners.set(type, new Set());
@@ -26,7 +26,8 @@ function boot(initial = {}) {
     addEventListener: (type, callback) => add(dockListeners, type, callback),
     set innerHTML(value) { calls.writes++; this.firstElementChild = { value }; },
     getBoundingClientRect() {
-      const width = 36, height = 150;
+      if (!classes.has('show')) calls.hiddenMeasures++;
+      const width = 36 * (options.scale || 1), height = 150 * (options.scale || 1);
       const left = !this.style.left || this.style.left === 'auto' ? 1000 - width : parseInt(this.style.left);
       const top = parseInt(this.style.top) || 0;
       return { left, top, width, height, right: left + width, bottom: top + height };
@@ -52,6 +53,10 @@ function boot(initial = {}) {
   sandbox.window = sandbox;
   sandbox.addEventListener = (type, callback) => add(windowListeners, type, callback);
   sandbox.removeEventListener = (type, callback) => windowListeners.get(type)?.delete(callback);
+  if (options.area) sandbox.getOverlayWorkArea = (_x, _y, _width, _height, primary) => {
+    assert.equal(primary, true, 'the rail must always select the primary display');
+    return options.area;
+  };
   vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../components/pet/pet-dock.js'), 'utf8'), sandbox);
   sandbox._syncSidebar();
@@ -94,6 +99,137 @@ test('a missing dock preference stays hidden until explicitly enabled', () => {
   assert.equal(h.dock.classList.contains('show'), true);
   assert.ok(h.dock.firstElementChild);
   assert.equal(h.calls.save, 0, 'visibility refresh must not rewrite the explicit preference');
+});
+
+test('a saved dock outside the primary viewport is displayed without rewriting preferences', () => {
+  const initial = { dockX: 2500, dockY: 900, petVisible: true, theme: 'dark' };
+  const expected = { dockVisible: true, tasksOn: true, dockX: null, dockY: 120, ...initial };
+  const h = boot(initial);
+  assert.deepEqual(h.sandbox.cfg, expected);
+  assert.equal(h.calls.save, 0, 'primary-screen fallback must not publish the full configuration');
+  assert.equal(h.dock.getBoundingClientRect().left, 964);
+  assert.equal(h.dock.getBoundingClientRect().top, 325);
+  for (let i = 0; i < 3; i++) {
+    h.sandbox._syncSidebar();
+    for (const cb of h.windowListeners.get('overlay-displays-changed')) cb();
+  }
+  assert.deepEqual(h.sandbox.cfg, expected);
+  assert.equal(h.calls.save, 0);
+
+  h.sandbox.innerWidth = 3200;
+  h.sandbox.innerHeight = 1400;
+  h.sandbox._syncSidebar();
+  assert.equal(h.dock.getBoundingClientRect().left, 2500);
+  assert.equal(h.dock.getBoundingClientRect().top, 900);
+  assert.deepEqual(h.sandbox.cfg, expected, 'the original floating position remains available');
+  assert.equal(h.calls.save, 0);
+});
+
+test('a valid saved dock position near the current right edge snaps without publishing settings', () => {
+  const h = boot({ dockX: 950 });
+  assert.equal(h.sandbox.cfg.dockX, 950);
+  assert.equal(h.dock.getBoundingClientRect().left, 964);
+  assert.equal(h.calls.save, 0);
+  h.sandbox._syncSidebar();
+  assert.equal(h.calls.save, 0);
+});
+
+test('dragging a dock after primary-screen fallback saves the new user position', () => {
+  const h = boot({ dockX: 2500, dockY: 900, theme: 'dark' });
+  assert.equal(h.calls.save, 0);
+  const origin = h.start();
+  h.fire('pointermove', origin.x - 120, origin.y - 30);
+  h.frame();
+  assert.equal(h.sandbox.cfg.dockX, 2500, 'drawing the drag must not replace the saved position');
+  h.fire('pointerup', origin.x - 120, origin.y - 30);
+  assert.equal(h.sandbox.cfg.dockX, 844);
+  assert.equal(h.sandbox.cfg.dockY, 295);
+  assert.equal(h.sandbox.cfg.theme, 'dark');
+  assert.equal(h.calls.save, 1);
+  assert.equal(h.calls.depth, 0);
+});
+
+test('default rail centers on the primary work area clear of menu bars and taskbars at each UI scale', () => {
+  for (const scale of [0.8, 1, 1.25]) {
+    const area = { x: 48, y: 28, width: 852, height: 712 };
+    const h = boot({ dockX: null, dockY: null }, { area, scale });
+    const rect = h.dock.getBoundingClientRect();
+    assert.ok(rect.right <= area.x + area.width && area.x + area.width - rect.right < 1);
+    assert.ok(Math.abs((rect.top + rect.bottom) / 2 - (area.y + area.height / 2)) <= 0.5);
+    assert.ok(rect.left >= area.x && rect.top >= area.y && rect.bottom <= area.y + area.height);
+    assert.equal(h.dock.style.transformOrigin, 'top left');
+    assert.equal(h.calls.save, 0);
+  }
+});
+
+test('secondary-screen and taskbar-overlapping saved positions fall back without changing any preferences', () => {
+  const area = { x: 0, y: 30, width: 900, height: 700 };
+  for (const saved of [{ dockX: 2500, dockY: 400 }, { dockX: -20, dockY: 400 },
+    { dockX: 600, dockY: 650 }, { dockX: NaN, dockY: 400 }, { dockX: null, dockY: 4 }]) {
+    const h = boot({ ...saved, theme: 'dark', petVisible: true }, { area });
+    const before = { ...h.sandbox.cfg };
+    assert.equal(h.dock.getBoundingClientRect().left, 864);
+    assert.equal(h.dock.getBoundingClientRect().top, 305);
+    for (const cb of h.windowListeners.get('overlay-displays-changed')) cb();
+    assert.deepEqual(h.sandbox.cfg, before);
+    assert.equal(h.calls.save, 0);
+  }
+});
+
+test('the primary work area is intersected with the real native viewport', () => {
+  const h = boot({ dockX: null, dockY: null }, {
+    area: { x: -20, y: -30, width: 1800, height: 1500 }, scale: 1.25,
+  });
+  const rect = h.dock.getBoundingClientRect();
+  assert.equal(rect.right, 1000);
+  assert.ok(rect.left >= 0 && rect.top >= 0 && rect.bottom <= 800);
+  assert.ok(Math.abs((rect.top + rect.bottom) / 2 - 400) <= 0.5);
+  assert.equal(h.calls.save, 0);
+});
+
+test('a larger viewport never restores a saved secondary position while primary metadata remains unchanged', () => {
+  const h = boot({ dockX: 2500, dockY: 400 }, { area: { x: 0, y: 30, width: 1000, height: 700 } });
+  h.sandbox.innerWidth = 3200;
+  for (const cb of h.windowListeners.get('resize')) cb();
+  assert.equal(h.dock.getBoundingClientRect().left, 964);
+  assert.equal(h.sandbox.cfg.dockX, 2500);
+  assert.equal(h.calls.save, 0);
+});
+
+test('dragging is constrained to the primary work area and saves only the explicit release', () => {
+  const area = { x: 50, y: 30, width: 850, height: 700 };
+  const h = boot({ dockX: null, dockY: null }, { area, scale: 1.25 });
+  const point = h.start();
+  h.fire('pointermove', point.x + 3000, point.y + 3000); h.frame();
+  assert.equal(h.dock.getBoundingClientRect().right, 900);
+  assert.ok(h.dock.getBoundingClientRect().bottom <= 730);
+  assert.equal(h.calls.save, 0);
+  h.fire('pointerup', point.x + 3000, point.y + 3000);
+  assert.equal(h.sandbox.cfg.dockX, null);
+  assert.equal(h.sandbox.cfg.dockY, 542);
+  assert.equal(h.calls.save, 1);
+  const again = h.start();
+  h.fire('pointermove', again.x - 3000, again.y - 3000); h.frame();
+  assert.equal(h.dock.getBoundingClientRect().left, 50);
+  assert.equal(h.dock.getBoundingClientRect().top, 30);
+  h.fire('pointerup', again.x - 3000, again.y - 3000);
+  assert.equal(h.sandbox.cfg.dockX, 50);
+  assert.equal(h.sandbox.cfg.dockY, 30);
+  assert.equal(h.calls.save, 2);
+});
+
+test('hidden refreshes do not measure the rail and showing again retains a valid primary position', () => {
+  const h = boot({ dockX: 200, dockY: 300 }, { area: { x: 40, y: 30, width: 900, height: 700 } });
+  const before = h.snapshot();
+  h.sandbox.cfg.dockVisible = false; h.sandbox._syncSidebar();
+  for (const name of ['resize', 'overlay-displays-changed']) {
+    for (const cb of h.windowListeners.get(name)) cb();
+  }
+  assert.equal(h.calls.hiddenMeasures, 0);
+  assert.equal(h.calls.save, 0);
+  h.sandbox.cfg.dockVisible = true; h.sandbox._syncSidebar();
+  assert.deepEqual(h.snapshot(), before);
+  assert.equal(h.calls.hiddenMeasures, 0);
 });
 
 test('task/config sidebar refresh preserves the in-flight drag position and floating shape', () => {

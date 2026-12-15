@@ -7,7 +7,8 @@ function fixture(mode = 'chat') {
   const calls = [], input = { value: '', style: {}, addEventListener() {}, dispatchEvent() {} };
   const scope = { File, Blob, URL, Event, Intl, Uint8Array, setTimeout, clearTimeout,
     document: { getElementById: () => input }, _skillPicker: null, _menuSelectionSeq: 0,
-    _composeViewSeq: 1, _mode: 'standard', _pickedModel: '', _workspace: {}, _pluginMention: null,
+    _composeViewSeq: 1, _mode: 'standard', _accessExplicit: false, _accessConsent: null,
+    _pickedModel: '', _workspace: {}, _pluginMention: null,
     ComposeExecution: { value: () => mode === 'cloud' ? 'cloud' : 'local' },
     ComposeRuntime: { value: () => 'pi' }, SoduWorkAPI: { taskStorageKey: () => 'fixture' },
     ComposeWorkActions: { route: async options => { calls.push(['route', options.text]); return { handled: false }; } },
@@ -21,6 +22,8 @@ function fixture(mode = 'chat') {
   for (const name of ['conversation-attachments', 'panels-compose-skills', 'compose-directory-preferences']) vm.runInContext(read(name), scope);
   scope._attachments = scope.ConversationAttachments.create({ input });
   const source = read('panels-compose'), start = source.indexOf('  async function makeDraft()');
+  const accessStart = source.indexOf('  function allowDraftAccess(');
+  vm.runInContext(source.slice(accessStart, source.indexOf('  let _setupRevision', accessStart)), scope);
   const preferenceStart = source.indexOf('  async function _readyDirectoryPreferences()');
   vm.runInContext(source.slice(preferenceStart, source.indexOf('  /* Synchronize manual directory', preferenceStart)), scope);
   vm.runInContext(source.slice(start, source.indexOf('  function _openCreatedTask', start)), scope);
@@ -36,6 +39,49 @@ for (const mode of ['chat', 'goal', 'cloud', 'task', 'schedule']) {
     assert.ok(f.calls.length);
     for (const [route, text] of f.calls) assert.equal(text, raw + '追加约束  ', route);
     if (mode === 'task' || mode === 'schedule') assert.equal(f.scope._attachments.submissionText(f.input.value), '');
+  });
+}
+
+for (const mode of ['task', 'schedule']) test(mode + ' uses the confirmed model after a manual Agent switch', async () => {
+  const { scope, calls, input } = fixture(mode);
+  let finish, pending = new Promise(resolve => { finish = resolve; }), agent = 'pi', model = 'org-chosen', accepted;
+  scope.ComposeRuntime.pendingSelection = () => pending;
+  scope.ComposeRuntime.value = () => agent;
+  scope.ComposeModelPicker = { hasManualChoice: () => true, ready: async () => true, value: () => ({ modelName: model }) };
+  scope.ComposeDraft.open = (_text, bridge) => { accepted = bridge; };
+  scope._schmCreateAutomation = async (_text, _intent, options) => { accepted = options; return true; };
+  input.value = 'fixture';
+  const submit = scope.makeDraft();
+  assert.equal(calls.length, 0);
+  agent = 'qwen'; pending = null; finish(true); await submit;
+  model = 'another-model';
+  if (mode === 'task') assert.equal(accepted.model(), 'org-chosen');
+  else { assert.equal(accepted.modelName, 'org-chosen'); assert.equal(accepted.adapterId, 'qwen'); }
+});
+
+for (const mode of ['task', 'schedule']) test(mode + ' waits for a usable default after leaving Codex', async () => {
+  const { scope, calls, input } = fixture(mode);
+  scope.ComposeModelPicker = { usesSwitchDefault: () => true, ready: async () => false };
+  input.value = 'Keep my draft';
+  await scope.makeDraft();
+  assert.equal(input.value, 'Keep my draft');
+  assert.ok(!calls.some(([route]) => route === mode));
+});
+
+for (const mode of ['chat', 'goal', 'task', 'schedule']) {
+  test(mode + ' keeps the folded request if the selected Agent no longer supports read-only access', async () => {
+    const { scope, input, calls } = fixture(mode);
+    const raw = 'Keep this request until read-only access is available.\r\n'.repeat(60);
+    input.value = raw;
+    assert.equal(scope._attachments.foldInput(), true);
+    input.value = 'Additional requirement';
+    scope._mode = 'readonly';
+    scope._accessExplicit = true;
+    scope.ComposeRuntime.accessSupported = () => false;
+    await scope.makeDraft();
+    assert.deepEqual(calls, []);
+    assert.equal(scope._attachments.submissionText(input.value), raw + input.value);
+    assert.equal(input.value, 'Additional requirement');
   });
 }
 

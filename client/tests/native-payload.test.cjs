@@ -9,6 +9,12 @@ function renderProgress(files, root) {
   return renderNativePayload(sizes,new Map([...sizes.keys()].map(name=>[name,path.join(root,name)])));
 }
 const {getMakeNsisPath}=require('app-builder-lib/out/toolsets/windows');
+test('uninstaller embeds only the frozen packaged Node and fails closed without it', () => {
+  const file = 'resources/node/node.exe', source = 'C:\\frozen\\0001\\000067.bin';
+  const code = renderNativePayload(new Map([[file, 123]]), new Map([[file, source]]));
+  assert.ok(code.includes('!ifdef BUILD_UNINSTALLER\n!define SODUWORK_UNINSTALL_NODE "\\\\?\\' + source + '"\n!else'));
+  assert.match(renderNativePayload(new Map(), new Map()), /!ifdef BUILD_UNINSTALLER\n!error "Missing verified Windows Node runtime"/);
+});
 test('payload progress comes only after successful writes and handles totals beyond 32-bit NSIS arithmetic', async t=>{
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'soduwork-native-progress-source-'));
   t.after(()=>fs.rm(root,{recursive:true,force:true}));

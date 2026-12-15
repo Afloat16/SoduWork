@@ -134,13 +134,13 @@ class ScheduleRunReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(self.run.finished_at)
         self.assertEqual(self.run.error, "")
 
-    async def test_failed_ack_keeps_actual_error_and_cannot_be_rewritten_by_late_success(self):
+    async def test_failed_ack_keeps_public_summary_and_cannot_be_rewritten_by_late_success(self):
         await self.ack("failed", "真实执行失败")
         finished = self.run.finished_at
         await self.ack("succeeded")
         await self.reconcile()
         self.assertEqual(self.run.state, "failed")
-        self.assertEqual(self.run.error, "真实执行失败")
+        self.assertEqual(self.run.error, "自动化执行失败，请在执行电脑查看详情。")
         self.assertEqual(schedules._utc(self.run.finished_at), schedules._utc(finished))
 
     async def test_other_worker_cannot_change_receipt(self):

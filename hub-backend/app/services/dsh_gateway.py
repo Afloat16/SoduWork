@@ -60,8 +60,7 @@ def inject_env(env: dict, llm: dict) -> None:
                     "input": ["text", "image"] if runtime_images.transport_supported(llm) else ["text"],
                     "contextWindow": context_limit, "maxTokens": output_limit}],
     }
-    if secret:
-        profile["apiKeyEnv"] = KEY_ENV
+    profile["apiKeyEnv"] = KEY_ENV
     if protocol == "openai-completions":
         profile["compat"] = {"supportsStore": False, "supportsDeveloperRole": False,
                              "supportsReasoningEffort": False, "maxTokensField": "max_tokens"}
@@ -69,10 +68,9 @@ def inject_env(env: dict, llm: dict) -> None:
     # credential, whose separate endpoint remains api.deepseek.com.
     for name in ("DEEPSEEK_API_KEY", "DEEPSEEK_BASE_URL"):
         env.pop(name, None)
-    if secret:
-        env[KEY_ENV] = secret
-    else:
-        env.pop(KEY_ENV, None)
+    # DSH requires a nonempty provider credential before it opens the session.
+    # Only a keyless local model passes admission above without a real key.
+    env[KEY_ENV] = secret or "soduwork-anonymous-local"
     env.update({PROFILE_ENV: json.dumps({PROVIDER: profile}, ensure_ascii=False),
                 COMPACTION_ENV: json.dumps(compaction),
                 "DSH_PROVIDER": PROVIDER, "DSH_MODEL": model, "DSH_ACP_MODELS": model,

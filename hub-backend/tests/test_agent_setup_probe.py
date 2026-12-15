@@ -96,6 +96,16 @@ class AgentSetupProbeTests(unittest.TestCase):
             agent_setup._run_probe("fixture-job", key, {})
         return result
 
+    def test_openclaw_needs_a_live_gateway_and_a_real_reply_after_the_cli_install(self):
+        unavailable = self.run_probe(ndjson({"error": {"message": "connect ECONNREFUSED 127.0.0.1:18789"}}),
+                                     code=2, key="openclaw")
+        self.assertFalse(unavailable["ok"])
+        self.assertIn("Gateway", unavailable["detail"])
+        initialized = self.run_probe(ndjson({"type": "session", "sessionID": "fixture"}), key="openclaw")
+        self.assertFalse(initialized["ok"])
+        answered = self.run_probe(ndjson(text(agent_setup._TOKEN, done=True)), key="openclaw")
+        self.assertTrue(answered["ok"])
+
     def test_acp_chunks_form_one_assistant_answer_for_every_bridge_agent(self):
         output = ndjson(text(agent_setup._TOK_A.rstrip("_")), text("_" + agent_setup._TOK_B), text("", done=True))
         for key in ("qwen", "dsh", "codex-harness", "opencode"):

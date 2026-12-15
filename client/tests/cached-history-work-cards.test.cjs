@@ -27,9 +27,12 @@ async function fixture(t) {
   const shared = require('../main/conversation/shared-history.cjs').create({ app, session: bridge, identityOf: () => current });
   bridge.setReplicaHistory(shared);
   t.after(async () => { await shared.close(); await bridge.dispose(); fs.rmSync(root, { recursive: true, force: true }); });
-  await shared.capture({ historyRow: () => original, snapshot: () => ({ messages: [
+  const [imported] = await shared.register([{ id: 'explicitly-imported-transcript', title: original.title,
+    cached: true, importedHistory: true, source: { id: original.id, account: 'one', hub: actor.hub },
+    sourceSessionId: original.sourceSessionId }]);
+  await shared.store.cache(imported.id, [
     { role: 'user', text: 'Synthetic historical question' }, { role: 'assistant', text: 'Synthetic historical answer' },
-  ] }) }, actor);
+  ], { expectedRevision: imported.replicaRevision, complete: true });
   const copy = (await shared.list()).items.find(row => row.cached);
   await shared.register([{ ...copy, historyAliasIds: ['copy-native-alias'] }]);
   const cards = cardsModule.create({ app, session: bridge, sharedHistory: shared,
@@ -61,7 +64,7 @@ test('independent cached transcript restores without joining its remote source o
   assert.equal(fs.existsSync(cardsModule.location(f.app, selected.id)), false);
 });
 
-test('cached cloud preflight is passive for its owner and denied across accounts or sign-out', async t => {
+test('imported remote transcript preflight is passive for its owner and denied across accounts or sign-out', async t => {
   const f = await fixture(t);
   const card = { id: 'draft', actionId: 'work.requirement.create', prompt: 'Private synthetic draft', seed: {}, state: {}, files: [], closed: false };
   for (const actor of [f.actor, identity('two'), { ...f.actor, hub: 'https://other.invalid' }, null]) {
@@ -90,6 +93,23 @@ test('cached cloud preflight is passive for its owner and denied across accounts
   assert.equal(fs.existsSync(cardsModule.location(f.app, f.copy.id)), false);
 });
 
+test('work card preflight cannot disclose a retired automatic account cache through direct store lookup', async t => {
+  const f = await fixture(t);
+  const source = { id: f.original.id, hub: f.actor.hub, account: 'one' };
+  const id = require('../main/conversation/history-cache-policy.cjs').capturedCopyId(source.hub, source.account, source.id);
+  await f.shared.register([{ id, cached: true, adapterId: 'account-sync', locationMode: 'account',
+    source, sourceSessionId: f.native.id, title: 'Retired private title', historyAliasIds: ['retired-cache-alias'] }]);
+  for (const requested of [id, 'retired-cache-alias']) {
+    const result = await f.cards.read(requested);
+    assert.equal(result.ok, false);
+    assert.equal(result.presence, undefined);
+    assert.equal(result.cards, undefined);
+  }
+  assert.equal((await f.shared.store.get(id)).title, 'Retired private title');
+  assert.equal(fs.existsSync(cardsModule.location(f.app, id)), false);
+  assert.equal((await f.cards.read(f.native.id)).ok, true, 'A retired source locator cannot hide an owned native archive');
+});
+
 test('native form restore and its ownership checks are unchanged by cached transcript preflight', async t => {
   const f = await fixture(t);
   await f.bridge.history(f.app);
@@ -107,4 +127,48 @@ test('native form restore and its ownership checks are unchanged by cached trans
   assert.equal(fs.readFileSync(cardsModule.location(f.app, f.native.id), 'utf8'), before);
   f.setIdentity(null);
   assert.equal((await f.cards.read(f.native.id)).ok, false);
+});
+
+test('cold desktop opening admits an owned controlled-only requirement as passive history', async t => {
+  const f = await fixture(t);
+  const access = require('../main/conversation/history-access');
+  let actor = f.actor;
+  t.mock.method(require('../main/conversation/requirement-context'), 'cachedIdentity', () => actor);
+  const ref = 'chat-controlled-before-native';
+  const nativeDispatchId = 'chat:' + ref + ':codex';
+  const id = require('../main/agent-runtime/runner-adapter').runnerRefForDispatch(nativeDispatchId);
+  const taskId = 'isolated-controlled-requirement', cwd = f.app.getPath();
+  const bindings = require('../main/conversation/task-bindings').createBindings(f.app, id);
+  assert.equal(bindings.bind(taskId, 'Controlled requirement').ok, true);
+  const row = { id, ref, nativeDispatchId, adapterId: 'codex', cwd, count: 2, state: 'idle', nativeSessionStarted: false,
+    ...bindings.view(), historyProtection: 'account', creator: { account: 'one', hub: actor.hub } };
+  await f.shared.register([row]);
+  require('../main/conversation/session-memory').bind(f.app, id, actor, [], true);
+  const workspaces = require('../main/conversation/workspace-binding.cjs');
+  workspaces.write(f.app, id, workspaces.capture(cwd), null);
+  await require('../main/conversation/requirement-partitions.cjs').ensure({ app: f.app,
+    handle: { sessionId: id, historyRow: () => row }, identity: actor, assertCurrent() {} });
+  const open = () => f.cards.read(id, access.actor(f.app));
+  assert.equal((await open()).ok, false, 'An index entry without a local output journal does not prove a transcript');
+
+  const journal = await require('../main/conversation/task-output-journal').create(f.app, id);
+  journal.appendMany([
+    { after: 0, kind: 'message', role: 'user', taskId, text: 'Finish the requirement', sentAt: 1000 },
+    { after: 0, kind: 'message', role: 'assistant', taskId, text: 'Requirement delivered', completedAt: 2000 },
+  ]);
+  journal.close();
+  assert.equal(await f.bridge.archivedConversation(f.app, id), null);
+  assert.deepEqual(await open(), { ok: true, sessionId: id, cards: [], workOnly: false,
+    draftSelection: null, draftSelectionRevision: 0 });
+  assert.equal((await f.cards.save(id, { id: 'draft', actionId: 'work.requirement.create', prompt: 'New form',
+    seed: {}, state: {}, files: [], closed: false })).ok, false);
+  assert.equal((await f.cards.saveDraftSelection(id, { selection: { adapterId: 'pi' }, revision: 0 })).ok, false);
+  assert.equal(fs.existsSync(cardsModule.location(f.app, id)), false);
+  actor = identity('two'); f.setIdentity(actor);
+  const denied = await open();
+  assert.equal(denied.ok, false);
+  assert.equal(denied.cards, undefined);
+  actor = f.actor; f.setIdentity(actor);
+  await f.shared.store.lifecycle(id, 'delete');
+  assert.equal((await open()).ok, false);
 });

@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from .. import models
 from ..config import get_settings
 from ..schemas import attachment_to_api
-from . import storage, task_access
+from . import cloud_output_content, storage, task_access
 
 MAX_FILES = 20
 MAX_BYTES = 24 * 1024 * 1024
@@ -36,7 +36,7 @@ async def prepare(session, client, files):
             if original.size > cap or total + original.size > MAX_BYTES:
                 raise HTTPException(413, "成果过大：单文件最多 20 MB，合计最多 24 MB")
             try:
-                data = storage.get(original.storage_key, original.backend)
+                data = await cloud_output_content.read(original, session)
             except FileNotFoundError:
                 raise HTTPException(404, "成果文件已丢失，消息尚未发送")
             name, mime = original.filename, original.content_type

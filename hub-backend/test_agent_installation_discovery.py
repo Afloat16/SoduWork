@@ -7,9 +7,9 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from app.services import acp_agents, agent_npm_runtime as N, agent_setup as A, local_base as L
+from app.services import acp_agents, agent_installation, agent_npm_runtime as N, agent_setup as A, local_base as L
 
 
 class InstallationDiscoveryTests(unittest.TestCase):
@@ -17,6 +17,86 @@ class InstallationDiscoveryTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
+
+    def test_signed_desktop_codex_precedes_unowned_global_install_on_macos(self):
+        with patch.object(N, 'runtime_target', return_value=('darwin', 'arm64')), \
+                patch.object(L, '_WIN', False), patch.object(N, 'private_bin', return_value=''), \
+                patch.object(agent_installation, 'macos_codex_cli', return_value='/desktop/codex'):
+            self.assertEqual(L._codex_bin(), '/desktop/codex')
+            with patch.object(A, '_cached_version_probe', return_value='codex-cli desktop') as version:
+                self.assertEqual(A._version_of('codex'), ('codex-cli desktop', 'cli', ''))
+                self.assertEqual(version.call_args.args[0], '/desktop/codex')
+                with (patch.object(N, 'private_prefix', return_value=str(self.root / 'private')),
+                      patch.object(acp_agents, 'find_bin', return_value=None),
+                      patch.object(A, '_package_files', return_value=[]),
+                      patch.object(A, 'node_env', return_value={'why': ''})):
+                    self.assertEqual(A.detect('codex', probes={})['setupState'], 'missing')
+            with patch.object(N, 'private_bin', return_value='/managed/codex'):
+                self.assertEqual(L._codex_bin(), '/managed/codex')
+
+    def test_personal_codex_external_cli_is_missing_but_private_install_is_broken(self):
+        from app.services import codex_account_acp
+        external = str(self.root / 'external' / 'codex')
+        with (patch.object(N, 'private_prefix', return_value=str(self.root / 'private')),
+              patch.dict(A._PROFILES['codex'], bin=lambda: external),
+              patch.object(A, '_package_files', return_value=[]),
+              patch.object(A, '_cached_version_probe', return_value='codex-cli 1.2.3'),
+              patch.object(A, 'node_env', return_value={'why': ''}),
+              patch.object(codex_account_acp, 'adapter_bin', return_value='')):
+            def detect():
+                item = A.detect('codex', probes={})
+                self.assertFalse(item['installed'])
+                self.assertEqual(item['state'], 'missing')  # Legacy dispatch gate.
+                return item
+
+            first = detect()
+            self.assertEqual(first['setupState'], 'missing')
+            self.assertEqual(first['bin'], external)
+            self.assertIn('装上', first['why'])
+            self.assertNotIn('更新', first['warnNow'])
+
+            with patch.object(A, '_version_of', return_value=('1.2.3', 'pkg', '')):
+                self.assertEqual(detect()['setupState'], 'unknown')  # Unowned legacy npm record.
+            with patch.object(A, '_cached_version_probe', return_value=''):
+                self.assertEqual(detect()['setupState'], 'unknown')  # External self-check inconclusive.
+            package = Path(N.private_root(), '@openai', 'codex')
+            package.mkdir(parents=True)
+            self.assertEqual(detect()['setupState'], 'missing')  # Empty directory after uninstall.
+            (package / 'package.json').write_text('{"name":"@openai/codex","version":"1.2.3"}')
+            self.assertEqual(detect()['setupState'], 'broken')  # External fallback cannot hide it.
+            with patch('builtins.open', side_effect=PermissionError()):
+                self.assertEqual(detect()['setupState'], 'unknown')
+            with patch.dict(A._PROFILES['codex'], bin=lambda: ''):
+                damaged = detect()
+                self.assertEqual(damaged['setupState'], 'broken')
+                self.assertTrue(damaged['present'])
+
+    def test_personal_codex_failed_lookup_is_distinct_from_absence(self):
+        with (patch.object(N, 'private_prefix', return_value=str(self.root / 'private')),
+              patch.object(A, '_package_files', return_value=[]),
+              patch.dict(A._PROFILES['codex'], bin=lambda: '')):
+            self.assertEqual(A.detect('codex', probes={})['setupState'], 'missing')
+            with patch.dict(A._PROFILES['codex'], bin=Mock(side_effect=PermissionError())):
+                item = A.detect('codex', probes={})
+                self.assertEqual(item['setupState'], 'unknown')
+                self.assertFalse(item['installed'])
+                self.assertTrue(item['runtimeIssue'])
+
+    def test_desktop_codex_checks_signature_again_after_replacement(self):
+        candidate = self.root / 'codex'
+        candidate.write_bytes(b'original')
+        candidate.chmod(0o755)
+        with patch.object(agent_installation.sys, 'platform', 'darwin'), \
+                patch.object(agent_installation, '_MACOS_CODEX_CLI', (str(candidate),)), \
+                patch.object(agent_installation.subprocess, 'run', side_effect=[
+                    subprocess.CompletedProcess([], 0), subprocess.CompletedProcess([], 1)]) as verify:
+            self.assertEqual(agent_installation.macos_codex_cli(), str(candidate))
+            self.assertEqual(agent_installation.macos_codex_cli(), str(candidate))
+            candidate.write_bytes(b'replacement')
+            self.assertEqual(agent_installation.macos_codex_cli(), '')
+            self.assertEqual(verify.call_count, 2)
+            self.assertEqual(verify.call_args.args[0][0], '/usr/bin/codesign')
+            self.assertIn('anchor apple generic', verify.call_args.args[0][3])
 
     def package(self, root, version):
         directory = root / '@openma/deepseek-harness-acp'
@@ -102,8 +182,7 @@ class InstallationDiscoveryTests(unittest.TestCase):
                 self.assertTrue(personal['present'])
                 self.assertEqual(personal['bin'], str(executable))
                 # A CLI by itself cannot start policy-controlled sessions without the permission bridge.
-                self.assertEqual(personal['setupState'], 'broken')
-                self.assertIn('Codex 缺少安全权限适配器', personal['runtimeIssue'])
+                self.assertEqual(personal['setupState'], 'missing')
                 for other in ('dsh', 'codex-harness', 'qwen', 'kimi'):
                     self.assertEqual(A.detect(other, probes={})['setupState'], 'missing', other)
             self.assertEqual(A._version_of('codex')[:2], ('codex-cli 1.0.0', 'cli'))
@@ -423,6 +502,38 @@ class InstallationDiscoveryTests(unittest.TestCase):
         output = json.loads(result.stdout)
         self.assertEqual(output['status'], 0, output)
         self.assertTrue(output['sameNode'], output)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows native SDK process launch')
+    def test_claude_spawns_nested_native_sdk_with_long_path_and_preserves_operator_override(self):
+        node, utility = shutil.which('node'), shutil.which('where.exe')
+        if not node or not utility:
+            self.skipTest('requires Node and the Windows where utility')
+        arch = subprocess.check_output([node, '-p', 'process.arch'], text=True, timeout=5).strip()
+        release = self.root / ('managed-release-' + 'a' * 64)
+        adapter = release / 'node_modules/@agentclientprotocol/claude-agent-acp'
+        sdk = adapter / 'node_modules/@anthropic-ai/claude-agent-sdk'
+        native = sdk / f'node_modules/@anthropic-ai/claude-agent-sdk-win32-{arch}/claude.exe'
+        native.parent.mkdir(parents=True)
+        self.assertGreaterEqual(len(str(native)), 260)
+        shutil.copyfile(utility, native)
+        (sdk / 'index.js').touch()
+        (adapter / 'package.json').write_text(json.dumps({
+            'name': '@agentclientprotocol/claude-agent-acp', 'bin': {'claude-agent-acp': 'index.cjs'}}))
+        entry = adapter / 'index.cjs'
+        entry.write_text("const req = require('node:module').createRequire(require.resolve('@anthropic-ai/claude-agent-sdk'));"
+                         "const binary = process.env.CLAUDE_CODE_EXECUTABLE || "
+                         "req.resolve('@anthropic-ai/claude-agent-sdk-win32-' + process.arch + '/claude.exe');"
+                         "const child = require('node:child_process').spawnSync(binary, ['/q', 'cmd.exe']);"
+                         "console.log(JSON.stringify({status: child.status, binary}));")
+        with patch.object(N, 'node_env', return_value={'ok': True, 'nodePath': node}):
+            command = acp_agents.executable_command('claude-acp', str(entry))
+        env = {k: v for k, v in os.environ.items() if k.upper() != 'CLAUDE_CODE_EXECUTABLE'}
+        output = subprocess.check_output(command, env=env, text=True, timeout=10)
+        self.assertEqual(json.loads(output), {'status': 0, 'binary': '\\\\?\\' + str(native)})
+        native.unlink()
+        output = subprocess.check_output(command, env={**env, 'CLAUDE_CODE_EXECUTABLE': utility},
+                                         text=True, timeout=10)
+        self.assertEqual(json.loads(output), {'status': 0, 'binary': utility})
 
     def test_windows_external_discovery_ignores_extensionless_shell_shim(self):
         entry = self.package(self.root / 'external/node_modules', '0.4.41')

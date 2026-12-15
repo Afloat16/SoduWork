@@ -21,21 +21,25 @@ const CATEGORY = localeMap(() => ({
 }))
 const AGENT_NAME = { pi: 'Pi', opencode: 'OpenCode', codex: 'Codex', qwen: 'Qwen', dsh: 'DSH' }
 
+const localDayNumber = date => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000
+const daysAgo = date => localDayNumber(new Date()) - localDayNumber(date)
+
 const dayLabel = (iso) => {
-  if (!iso) return '—'
-  const diff = (Date.now() - new Date(iso).getTime()) / 86400000
-  if (diff < 1) return tx("今天")
-  if (diff < 2) return tx("昨天")
-  return tx("{0} 天前", [Math.floor(diff)])
+  const date = new Date(iso)
+  if (!iso || Number.isNaN(date.getTime())) return '—'
+  const diff = daysAgo(date)
+  if (diff === 0) return tx("今天")
+  if (diff === 1) return tx("昨天")
+  return diff > 1 ? tx("{0} 天前", [diff]) : date.toLocaleDateString(getLocale())
 }
 const timeLabel = (iso) => {
   if (!iso) return ''
   const t = new Date(iso)
   if (Number.isNaN(t.getTime())) return ''
   const hm = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`
-  const diff = (Date.now() - t.getTime()) / 86400000
-  if (diff < 1) return tx("今天 {0}", [hm])
-  if (diff < 2) return tx("昨天 {0}", [hm])
+  const diff = daysAgo(t)
+  if (diff === 0) return tx("今天 {0}", [hm])
+  if (diff === 1) return tx("昨天 {0}", [hm])
   return tx("{0}月{1}日", [t.getMonth() + 1, t.getDate()])
 }
 const fullTimeLabel = (iso) => {
@@ -122,7 +126,11 @@ function StackBars({ trend }) {
   return <div className="oi-chart">
     <div className="oi-chart-head">
       <span>{tx("每日触发")}<span className="oi-chart-unit">{tx(" · 次")}</span></span>
-      <span className="oi-legend"><i className="ok" />{tx("已完成")}<i className="bad" />{tx("失败")}<i className="pending" />{tx("进行中")}</span>
+      <span className="oi-legend">
+        <span><i className="ok" />{tx("已完成")}</span>
+        <span><i className="bad" />{tx("失败")}</span>
+        <span><i className="pending" />{tx("进行中")}</span>
+      </span>
     </div>
     <div className="oi-bars" onMouseLeave={() => setTip(null)} role="img" tabIndex="0"
       onFocus={() => trend.length && setTip({ i: trend.length - 1, d: trend[trend.length - 1] })}

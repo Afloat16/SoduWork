@@ -531,15 +531,12 @@ const Store={
       if(ev.serverMessageId&&window.MateNoticeSync){
         void MateNoticeSync.present(ev).then(notice=>{
           if(!notice?.isCurrent())return;
-          if(typeof petSay==='function')petSay(notice.text,5000,{taskId:notice.taskId});
+          showBusinessNotice(notice.text,5000,{eventId:notice.eventId});
           this._alertIncoming();
         }).catch(()=>{});
         return;
       }
-      if(ev.text&&typeof logNotice==='function'&&logNotice(ev.text,ev.taskId,ev.kind||'notice',ev)){
-        if(typeof petSay==='function')petSay(ev.text,5000,{taskId:ev.taskId});
-        this._alertIncoming();
-      }
+      if(ev.text)recordBusinessNotice(ev.text,ev.taskId,ev.kind||'notice',ev,5000);
       return;
     }
     if(/^mate_message_(accepted|delivered|read)$/.test(ev.type)){
@@ -616,13 +613,10 @@ const Store={
           const revision=(done(nextSt)||bad(nextSt)?rawTask.actualEnd:rawTask.actualStart)||rawTask.updatedAt||'';
           const noticeEventId='handoff:'+JSON.stringify([eventTaskId,handoffKind,nextSt,revision]);
           const hTitle=String(visible.title||'需求');
-          const hText=handoffKind==='handoff.done'?'你转出的「'+hTitle+'」已完成，点击查看结果'
-            :handoffKind==='handoff.failed'?'你转出的「'+hTitle+'」执行失败，点击查看详情'
+          const hText=handoffKind==='handoff.done'?'你转出的「'+hTitle+'」已完成，可在需求详情查看结果'
+            :handoffKind==='handoff.failed'?'你转出的「'+hTitle+'」执行失败，可在需求详情查看原因'
             :'「'+hTitle+'」已开始执行';
-          if(typeof logNotice==='function'&&logNotice(hText,eventTaskId,handoffKind,{noticeEventId,taskId:eventTaskId,status:nextSt})){
-            if(typeof petSay==='function')petSay(hText,6000,{taskId:eventTaskId});
-            this._alertIncoming();
-          }
+          recordBusinessNotice(hText,eventTaskId,handoffKind,{noticeEventId,taskId:eventTaskId,status:nextSt},6000);
         }
       }
       eventArrival=String(ev.arrival||'').trim().slice(0,24);
@@ -674,16 +668,15 @@ const Store={
     if(typeof _syncSidebar==='function')_syncSidebar();
     // When a persistent message exists, task events update requirement state only; the message owns the notification to avoid duplicate alerts.
     if(incomingDetail&&!ev.__fromWindow&&!ev.notificationId){
-      this._alertIncoming();
-      if(typeof petSay==='function'){
         const nm='\u300c'+(incomingDetail.task.title||'')+'\u300d';
         const who=incomingDetail.by||incomingDetail.task.createdByName||'';
         const msg=incomingDetail.arrival==='assign'
           ? (who?who+' \u5206\u7ed9\u4f60 ':'\u5206\u7ed9\u4f60 ')+nm
           : (who?who+' \u6d3e\u6765 ':'\u6536\u5230\u65b0\u4efb\u52a1')+nm;
-        if(typeof logNotice==='function')logNotice(msg,incomingDetail.taskId,'task');
-        petSay(msg,3600,{taskId:incomingDetail.taskId});
-      }
+        recordBusinessNotice(msg,incomingDetail.taskId,'task',{
+          noticeEventId:'incoming:'+JSON.stringify([incomingDetail.taskId,incomingDetail.arrival,
+            incomingDetail.task.ownerClientId||'',incomingDetail.task.updatedAt||incomingDetail.task.createdAt||'']),
+        },3600);
     }
   },
   _alertIncoming(){
@@ -839,6 +832,37 @@ function _readNotices(){
   }catch(e){return[]}
 }
 let notices=_readNotices();
+/* The account lock protects local records; presentation routing never controls inbox retention. */
+function showBusinessNotice(text,duration,options){
+  if(window.SoduWorkNotifications?.business){
+    void window.SoduWorkNotifications.business(text,duration,options);
+  }else if(typeof petSay==='function')petSay(text,duration);
+}
+function recordBusinessNotice(text,taskId,kind,extra,duration,alertIncoming=true){
+  const scope=LS_NOTICES();
+  const write=()=>{
+    if(scope!==LS_NOTICES())return false;
+    if(!logNotice(text,taskId,kind,extra))return false;
+    return notices[0]?.id||'';
+  };
+  const present=eventId=>{
+    if(!eventId||scope!==LS_NOTICES())return;
+    showBusinessNotice(text,duration,{eventId});
+    if(alertIncoming)Store._alertIncoming();
+  };
+  if(window.MateNoticeSync?.persistent&&window.MateNoticeSync.withLocalNoticeRecord){
+    void window.MateNoticeSync.withLocalNoticeRecord(write).then(present).catch(()=>{
+      console.warn('[notification-presentation] notice-storage-failed');
+    });
+    return;
+  }
+  const locks=window.navigator?.locks;
+  if(locks){
+    void locks.request('soduwork-notices:'+scope,write).then(present).catch(()=>{
+      console.warn('[notification-presentation] notice-storage-failed');
+    });
+  }else present(write());
+}
 /*
  * Persist notifications and broadcast invalidation so read state, badges, and open
  * notification lists stay synchronized across windows.
@@ -919,11 +943,12 @@ function _tickRecur(){
   const now=Date.now(); let changed=false;
   tasks.filter(t=>t&&!t.readOnly&&!t.archivedAt&&t.status!=='cancel'&&(!Array.isArray(t.myRoles)||t.myRoles.some(role=>role==='executor'||role==='assignee'))).forEach(t=>{
     if(t&&t.recur&&t.status==='done'&&t.recurAt&&now>=t.recurAt){
+      const occurrence=t.recurAt;
       t.status='todo';
       t.recurAt=_nextRecurAt(t.recur, now);
       changed=true;
-      if(typeof logNotice==='function')logNotice('↻ 循环任务「'+(t.title||'')+'」又到啦，已回到待办',t.id,'recur');
-      if(typeof petSay==='function')petSay('「'+(t.title||'')+'」又到啦，该处理咯~',4200);
+      recordBusinessNotice('↻ 循环任务「'+(t.title||'')+'」又到啦，已回到待办',t.id,'recur',
+        {noticeEventId:'recur:'+JSON.stringify([t.id,occurrence])},4200,false);
     }
     /* Alert when an unfinished task reaches its reminder time and has not already notified. */
     if(t&&t.remindAt&&!t.reminded&&t.status!=='done'&&now>=t.remindAt){
@@ -938,8 +963,8 @@ function _tickRecur(){
  * Schedule shaking after updatePet clears animation classes.
  */
 function _fireReminder(t){
-  if(typeof logNotice==='function')logNotice('⏰ 提醒：「'+(t.title||'')+'」到点了！',t.id,'remind');
-  if(typeof petSay==='function')petSay('⏰ 提醒：「'+(t.title||'')+'」到点了！',8000);
+  recordBusinessNotice('⏰ 提醒：「'+(t.title||'')+'」到点了！',t.id,'remind',
+    {noticeEventId:'remind:'+JSON.stringify([t.id,t.remindAt])},8000,false);
   if(typeof playRemindChime==='function')playRemindChime();
   setTimeout(()=>{
     const p=document.getElementById('pet');

@@ -106,7 +106,7 @@ function latestDeliveryAttachments(rows) {
   });
 }
 
-async function loadTaskAttachments(identity, route, selection) {
+async function loadTaskAttachments(identity, route, selection, observeList) {
   const options = Array.isArray(selection) ? {selectedIds: selection} : (selection || {});
   const confirmed = Object.hasOwn(options, 'inputManifest');
   const manifest = options.inputManifest;
@@ -121,6 +121,7 @@ async function loadTaskAttachments(identity, route, selection) {
   const selectedIds = Array.isArray(options.selectedIds) ? options.selectedIds : null;
   const listed = await request(identity, route + '/attachments');
   const available = Array.isArray(listed) ? listed : listed.attachments || [];
+  if (observeList && (Array.isArray(listed) || Array.isArray(listed?.attachments))) observeList(available);
   const scoped = options.latestDelivery ? latestDeliveryAttachments(available) : available;
   const files = confirmed ? manifest.map(entry => scoped.find(file => file.id === entry.id))
     : selectedIds ? scoped.filter(file => selectedIds.includes(file.id)) : scoped;
@@ -167,13 +168,61 @@ async function loadTaskAttachments(identity, route, selection) {
   }
   return attachments;
 }
+
+async function reworkFileRequirement(identity, route, task, receipt, requestId) {
+  if (typeof receipt.turn?.requiresReworkFiles === 'boolean') return receipt.turn.requiresReworkFiles;
+  if (!requestId) return false;
+  const pending = task.workRouting?.reworkPending;
+  const versionId = pending?.requestId === requestId ? pending.versionId : '';
+  const requiresFiles = (version, manifest) => version.kind === 'files' && !String(manifest?.url || version.url || '').trim() &&
+    Array.isArray(manifest?.primary) && manifest.primary.some(row => row?.name &&
+      !/(?:^|\/)\.soduwork\/evidence\/[^/.][^/]*\.(?:png|jpe?g|gif|webp)$/i.test(row.name));
+  // A current delivery projection is usable only when it identifies this rejected version.
+  for (const delivery of [receipt.task?.delivery, task.delivery]) {
+    if (versionId && delivery?.artifact?.id === versionId && delivery.manifest)
+      return requiresFiles(delivery.artifact, delivery.manifest);
+  }
+  // Older Hubs expose the immutable review target in the executor's task trace.
+  // A task attachment list can contain a different version, even in the same chat.
+  try {
+    const trace = await request(identity, route + '/trace');
+    const review = trace.approvals?.find(row => row.id === requestId && row.taskId === task.id &&
+      row.action === 'review' && row.status === 'rejected' && (!versionId || row.artifactVersionId === versionId));
+    if (!review?.artifactVersionId) return false;
+    if (trace.delivery?.artifact?.id === review.artifactVersionId && trace.delivery.manifest)
+      return requiresFiles(trace.delivery.artifact, trace.delivery.manifest);
+    const version = trace.artifacts?.find(row => row.id === review.artifactVersionId && row.taskId === task.id);
+    return Boolean(version && requiresFiles(version, version.manifest));
+  } catch { return false; }
+}
+
 async function prepare(identity, taskId, conversationId, turnId, instruction, requested = {}, runtime) {
   if (!identity || !identity.hub) throw new Error('请先连接 SoduWork 服务');
   const route = '/tasks/' + encodeURIComponent(taskId);
   const task = await request(identity, route);
+  const bot = requested.requirementBot;
+  if (bot && (requested.executionChoice !== 'native' || requested.agentId !== 'local:pi' ||
+      requested.submissionMode !== 'auto' || requested.followUp || requested.reuseConversation ||
+      task.repoId || bot.requirementVersion !== task.requirementVersion || bot.updatedAt !== task.updatedAt ||
+      bot.projectId !== (task.projectId || '')))
+    throw Error('自动处理范围已变化，请重新确认需求');
   require('../requirement-diagnostics.cjs').record('native.prepared', {
     ...require('../../core/requirement-diagnostics').task(task),taskId,conversationId,turnId,
     selectedMode:requested.submissionMode,hubKey:identity.hub});
+  // This list is already required for native execution/analysis input. Reuse
+  // the authenticated full response, including a legitimate empty input list.
+  let observeList;
+  if (runtime?.app && runtime.handle?.sessionId === conversationId) {
+    try {
+      const index = require('../conversation/requirement-delivery-index.cjs');
+      const owner = require('../platform-connections/runtime.cjs').scope(identity), hub = identity.hub;
+      const before = index.read(runtime.app, hub, owner, conversationId).tasks[taskId];
+      observeList = rows => {
+        try { index.save(runtime.app, hub, owner, conversationId, taskId, rows, true, before); }
+        catch (_) { /* History metadata is recoverable on the next authorized list. */ }
+      };
+    } catch (_) { /* Legacy execution credentials may not have a local display owner. */ }
+  }
   // Review analysis reads requirement context and attachments without execution or plugin-run receipts.
   // Allow reviewer follow-ups without accidentally starting the requirement.
   if (requested.acceptanceOnly === true) {
@@ -185,14 +234,16 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
       throw new Error('需求附件超过本轮可接收的数量，请先调整附件');
     const attachments = bundle
       ? [await require('./acceptance-bundle').load(identity, route, bundle)]
-      : await loadTaskAttachments(identity, route, acceptance.attachmentIds);
+      : await loadTaskAttachments(identity, route, acceptance.attachmentIds, observeList);
     if (bundle && extraIds.length)
-      attachments.push(...await loadTaskAttachments(identity, route, extraIds));
+      attachments.push(...await loadTaskAttachments(identity, route, extraIds, observeList));
     if (attachments.reduce((size, file) => size + file.data.byteLength, 0) > MAX_BYTES)
       throw new Error('需求附件总大小超过 256 MB');
     return { ...acceptance, attachments };
   }
   const controlled = require('./controlled-task-turn');
+  if (bot && controlled.executionSpec(task).mode !== 'native')
+    throw Error('需求已有指定执行方式，请手动安排');
   if (requested.followUp === true && ['done', 'cancel'].includes(task.status)) {
     const error = new Error('需求已经结束'); error.code = 'TASK_FINISHED'; throw error;
   }
@@ -307,8 +358,8 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
      '\n（验收人已退回上一版交付，本轮请按此意见返修现有交付并重新完整提交，不要从零重做。）') : '')) :
     taskPrompt(task, instruction);
   if (!followUp && text.length > 50000) throw new Error('需求文字超过 50000 字符，请把长材料作为附件后重试；内容没有被截断或执行');
-  const attachments = !confirmedRecovery && (followUp || runnerContinuation) ? [] : await loadTaskAttachments(identity, route,
-    confirmed ? {inputManifest: requested.inputManifest} : reworkSession ? {latestDelivery: true} : undefined);
+  let attachments = !confirmedRecovery && (followUp || runnerContinuation) ? [] : await loadTaskAttachments(identity, route,
+    confirmed ? {inputManifest: requested.inputManifest} : reworkSession ? {latestDelivery: true} : undefined, observeList);
   const scope = { conversationId, turnId };
   const nativeReceiptScope = () => capturedModel.source === 'device'
     ? { ...scope, modelSource: 'device', modelAgentId: capturedModel.agentId } : scope;
@@ -335,6 +386,7 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
   };
   const transition = action => freshIdentity()
     .then(id => request(id, route + '/conversation-turn', { action, ...scope, executor: spec.mode,
+      ...(bot && (action === 'prepare' || action === 'start') ? {requirementBot: bot} : {}),
       ...(capturedModel.source === 'device' ? { modelSource: 'device', agentId: capturedModel.agentId } : {}),
       ...(action === 'prepare' ? reworkScope : {}),
       ...(action === 'prepare' && dispatchInstructions ? {dispatchInstructions} : {}),
@@ -377,11 +429,9 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
       if (startReceipt && action === 'complete') await startReceipt.finish(nativeReceiptScope(),
         captureIssue('capture_pending'), {started:executionStarted && !startAcknowledged});
       const contract = (receipt.task?.workRouting || task.workRouting || {}).outputContract || {};
-      // A kind or prose requirement alone does not require local files. Only
-      // explicit file entries authorize treating an empty inventory as failure.
-      const localFileDelivery = !['repository-change', 'production-release'].includes(contract.kind) &&
+      const localFileDelivery = requiresReworkFiles || !['repository-change', 'production-release'].includes(contract.kind) &&
         !String(receipt.task?.artifactUrl || task.artifactUrl || '').trim();
-      const requiresFiles = localFileDelivery &&
+      const requiresFiles = requiresReworkFiles || localFileDelivery &&
         [contract.deliverables, contract.expectedArtifacts, contract.outputs].some(rows =>
           Array.isArray(rows) && rows.some(row => row && typeof row === 'object' &&
             (typeof row.path === 'string' && row.path.trim() || typeof row.entry === 'string' && row.entry.trim())));
@@ -396,10 +446,15 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
         {requiresFiles, paths, requestedFormat});
       require('../requirement-diagnostics.cjs').record('native.capture', {taskId,...scope,outcome,
         fileCount:delivery?.files?.length || 0});
+      // Recovery can reuse a business receipt or mint a new one for the same
+      // visible submission. Freeze that display anchor alongside the bytes.
+      if (delivery && turnId !== scope.turnId && /^[A-Za-z0-9_-]{1,64}$/.test(turnId)) {
+        delivery.submissionId = turnId;
+      }
       capturedSettlement = {body: {action, ...(submissionMode ? {submissionMode} : {})}, delivery};
       return startReceipt
         ? await persistCaptured()
-        : (delivery && await require('./task-delivery.cjs').send(await freshIdentity(), route, scope, delivery),
+        : (delivery && await require('./task-delivery.cjs').send(await freshIdentity(), route, scope, delivery, runtime?.app),
           await transition(action));
     } catch (error) {
       settlementFailed = true;
@@ -415,6 +470,10 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
   if (releaseRecovery) scope.turnId = previous.turnId;
   const receipt = releaseRecovery ? { turn: previous, task } : await transition('prepare');
   if (!releaseRecovery && receipt.turn.state !== 'queued') throw new Error('这项需求已经执行，请刷新后查看结果');
+  if (bot && receipt.turn.requirementBot?.requirementVersion !== bot.requirementVersion) {
+    await transition('cancel').catch(() => {});
+    throw Error('服务端未确认自动处理，请更新 Hub 后重试');
+  }
   const requireSubmissionAck = inferSubmission &&
     (Object.hasOwn(requested, 'submissionMode') || dispatchInstructions?.submissionMode === 'default');
   if (!releaseRecovery && requireSubmissionAck && receipt.task?.workRouting?.executionSubmissionChoice !== 'infer') {
@@ -425,6 +484,8 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
     try { assertNativeChoice(receipt.task); }
     catch (error) { await transition('cancel').catch(() => {}); throw error; }
   }
+  const requiresReworkFiles = spec.mode === 'native' && await reworkFileRequirement(identity, route, task, receipt,
+    expectedReworkRequestId || (reworkSession && task.workRouting?.reworkPending?.requestId));
   return {
     text, attachments, task: receipt.task || task,
     executor: spec.mode,

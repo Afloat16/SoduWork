@@ -28,7 +28,8 @@ test('production native launcher recovers previous payloads and interrupted flat
       'Unicode true', 'RequestExecutionLevel user', 'SilentInstall silent',
       `OutFile "${payload}"`, '!include "FileFunc.nsh"', 'Section',
       '${GetParameters} $1', `FileOpen $0 "${marker}" w`,
-      'FileWrite $0 "$EXEDIR|$1"', 'FileClose $0', 'SectionEnd',
+      'ReadEnvStr $2 "SODUWORK_LAUNCHER_RECOVERY_PAYLOAD"', 'ReadEnvStr $3 "SODUWORK_LAUNCHER_FAILED_ACTIVE"',
+      'FileWrite $0 "$EXEDIR|$1|$2|$3"', 'FileClose $0', 'SectionEnd',
     ].join('\n'));
     const stub = run(compiler.path, ['/V2', '/INPUTCHARSET', 'UTF8', script]);
     assert.equal(stub.status, 0, stub.stdout + stub.stderr);
@@ -39,7 +40,7 @@ test('production native launcher recovers previous payloads and interrupted flat
     await fs.writeFile(path.join(root, '.soduwork-previous'), 'previous');
     assert.equal(await fs.stat(path.join(root, '.soduwork-update.lock')).catch(() => null), null);
 
-    async function launches(expected) {
+    async function launches(expected, recoveryExe = '', failedActive = '') {
       await fs.rm(marker, { force: true });
       const launched = run(entry, ['--recovery-check'], 5000);
       assert.equal(launched.status, 0, 'Launcher must finish recovery instead of looping: ' + launched.error);
@@ -50,14 +51,22 @@ test('production native launcher recovers previous payloads and interrupted flat
         if (value) break;
         await new Promise(resolve => setTimeout(resolve, 20));
       }
-      assert.equal(value, expected + '|--recovery-check');
+      assert.equal(value, [expected, '--recovery-check', recoveryExe, failedActive].join('|'));
     }
     await fs.writeFile(path.join(root, '.soduwork-active'), 'previous');
     await t.test('healthy active payload launches', () => launches(previous));
+    const previousExe = path.join(previous, 'SoduWork.exe');
     await fs.rm(path.join(root, '.soduwork-active'));
-    await t.test('missing active pointer falls back to previous', () => launches(previous));
+    await t.test('missing active pointer falls back to previous', () => launches(previous, previousExe));
     await fs.writeFile(path.join(root, '.soduwork-active'), 'incomplete');
-    await t.test('incomplete active payload falls back to previous', () => launches(previous));
+    await t.test('incomplete active payload falls back to previous', () => launches(previous, previousExe));
+    const broken = path.join(root, '.soduwork-versions', 'incomplete');
+    const failedExe = path.join(broken, 'SoduWork.exe');
+    await fs.mkdir(broken);
+    await fs.writeFile(path.join(broken, '.soduwork-release'), '1.1.0');
+    await fs.writeFile(failedExe, 'invalid executable');
+    await t.test('native Exec failure identifies the failed active stage for the fallback scheduler',
+      () => launches(previous, previousExe, failedExe));
     await fs.rm(path.join(root, '.soduwork-previous'));
     await fs.copyFile(payload, path.join(root, 'SoduWork.previous.exe'));
     await t.test('interrupted first migration recovers the original executable', () => launches(root));

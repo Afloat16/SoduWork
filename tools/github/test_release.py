@@ -53,6 +53,171 @@ class ReleaseTests(unittest.TestCase):
                 self.assertEqual(ctx["version"], version)
                 self.assertEqual(ctx["tag"], "v" + version)
 
+    def test_slashless_maintenance_branch_verifies_its_own_head(self):
+        ctx = release.context({**self.env, "GITHUB_REF": "refs/heads/release1.2.x"})
+        gate = {"protection_rules": [{"type": "required_reviewers", "reviewers": [{"id": 1}]}]}
+        with patch.object(release, "api", side_effect=[{"private": False}, gate,
+                          {"object": {"sha": ctx["commit"]}}]) as api:
+            release.preflight(ctx)
+            api.assert_called_with("/git/ref/heads/release1.2.x")
+
+    def test_rolling_identity_uses_the_checked_out_version_and_protected_series(self):
+        env = {**self.env, "RELEASE_VERSION": "rolling", "RELEASE_COMPONENT": "all"}
+        release.write(self.root / "client/version.json", {"version": "1.2.7"})
+        with patch.object(release, "ROOT", self.root):
+            ctx = release.context(env)
+            self.assertEqual((ctx["version"], ctx["tag"]), ("1.2.7", "v1.2.7"))
+            for fields in [{"RELEASE_COMPONENT": "source"}, {"GITHUB_REF_PROTECTED": "false"},
+                           {"GITHUB_REF": "refs/heads/release/1.3.x"}, {"GITHUB_REF": "refs/heads/release1.2.x"}]:
+                with self.assertRaises(ValueError):
+                    release.context({**env, **fields})
+
+    def combined_draft(self):
+        ctx = {**self.ctx, "component": "all"}
+        names = {"release-notes.json"}
+        for shard in release.SHARDS["all"]:
+            names.update(release.expected(ctx, shard))
+            names.add(shard + "-receipt.json")
+        for name in names:
+            (self.root / name).write_text(name, encoding="utf-8")
+        records = [release.fingerprint(self.root / name) for name in sorted(names)]
+        manifest = {**ctx, "assets": records}
+        path = self.root / "release-manifest.json"
+        release.write(path, manifest)
+        assets = [dict(id=i, name=r["name"], size=r["size"], digest="sha256:" + r["sha256"], state="uploaded")
+                  for i, r in enumerate([*records, release.fingerprint(path)], 1)]
+        item = dict(id=321, name="SoduWork Client + Hub " + ctx["version"], tag_name=ctx["tag"],
+                    target_commitish=ctx["commit"], draft=True, assets=assets,
+                    author={"login": "github-actions[bot]"}, body=release.candidate_marker(ctx))
+        return ctx, item, path.read_bytes()
+
+    def test_version_check_reuses_manual_candidate_across_runs(self):
+        ctx, item, raw = self.combined_draft()
+        later_run = {**ctx, "runId": "456"}
+        with patch.object(release, "api", return_value=[item]), patch("subprocess.check_output", return_value=raw):
+            self.assertFalse(release.version_build_needed(later_run))
+            self.assertTrue(release.version_build_needed({**later_run, "commit": "b" * 40}))
+            item["assets"][0]["digest"] = "sha256:" + "0" * 64
+            self.assertTrue(release.version_build_needed(later_run))
+            item["draft"] = False
+            self.assertFalse(release.version_build_needed(later_run))
+
+    def test_recover_untagged_version_by_verified_manifest_and_id(self):
+        ctx, item, raw = self.combined_draft()
+        item["tag_name"] = "untagged-abc"
+        def api(route, method=None, payload=None, **kw):
+            if route.startswith("/releases?"):
+                return [item]
+            self.assertEqual(route, "/releases/321")
+            if method == "PATCH":
+                self.assertEqual(payload, dict(tag_name=ctx["tag"], target_commitish=ctx["commit"], draft=True))
+                item.update(payload)
+            return item
+        with patch.object(release, "api", side_effect=api), patch.object(release, "preflight"), \
+                patch.object(release, "verify_tag"), patch("subprocess.check_output", return_value=raw):
+            self.assertFalse(release.version_build_needed(ctx))
+            self.assertEqual(item["tag_name"], ctx["tag"])
+
+    def test_stage_failure_keeps_old_assets_and_promotion_can_resume(self):
+        ctx = self.ctx
+        name = "package.bin"
+        (self.root / name).write_bytes(b"new bytes")
+        record = release.fingerprint(self.root / name)
+        staged = release.stage_name(record)
+        old = dict(id=12, name=name, state="uploaded", size=2, digest="sha256:" + "1" * 64)
+        assets = [old]
+        def api(route, method=None, payload=None):
+            if route == "/releases/321":
+                return dict(tag_name=ctx["tag"], draft=True, assets=assets)
+            if method == "DELETE":
+                self.assertEqual(route, "/releases/assets/12")
+                assets.remove(old)
+            if method == "PATCH":
+                self.assertEqual(route, "/releases/assets/23")
+                self.assertEqual(payload, {"name": name})
+                assets[0].update(payload)
+        def upload(*args):
+            self.assertEqual(args[:3], ("release", "upload", ctx["tag"]))
+            self.assertEqual(Path(args[3]).name, staged)
+            assets.append(dict(id=23, name=staged, state="uploaded", size=record["size"],
+                               digest="sha256:" + record["sha256"]))
+        def download(command, stdout, check):
+            stdout.write(content)
+        with patch.object(release, "api", side_effect=api), patch.object(release, "gh", side_effect=upload) as gh, \
+                patch("subprocess.run", side_effect=download):
+            content = b"broken"
+            with self.assertRaisesRegex(ValueError, "Downloaded asset differs"):
+                release.stage_assets(ctx, 321, self.root, [record])
+            self.assertIn(old, assets)
+            content = b"new bytes"
+            release.stage_assets(ctx, 321, self.root, [record])
+            gh.assert_called_once()
+            release.promote_assets(ctx, 321, [record])
+            release.promote_assets(ctx, 321, [record])
+            self.assertEqual([(a["id"], a["name"]) for a in assets], [(23, name)])
+
+    def test_version_update_keeps_release_id_and_explicit_target_and_tag(self):
+        ctx, item, raw = self.combined_draft()
+        item["target_commitish"] = "b" * 40
+        release.write(self.root / "release-notes.json", {})
+        def api(route, method=None, payload=None, **kw):
+            if route.startswith("/releases?"):
+                return [item]
+            self.assertEqual(route, "/releases/321")
+            if method == "PATCH":
+                self.assertEqual((payload["tag_name"], payload["target_commitish"], payload["draft"]),
+                                 (ctx["tag"], ctx["commit"], True))
+                item.update(payload)
+            return item
+        with patch.object(release, "api", side_effect=api), patch.object(release, "preflight"), \
+                patch.object(release, "verify_tag"), patch("release_notes.markdown", return_value="notes"), \
+                patch.object(release, "stage_assets") as stage, patch.object(release, "promote_assets") as promote, \
+                patch("subprocess.check_output", return_value=raw):
+            release.update_version_draft(ctx, self.root, json.loads(raw))
+            self.assertEqual(stage.call_args.args[1], 321)
+            self.assertEqual(promote.call_args.args[1], 321)
+            self.assertEqual(item["target_commitish"], ctx["commit"])
+            item["draft"] = False
+            release.update_version_draft(ctx, self.root, json.loads(raw))
+            stage.assert_called_once()
+
+    def test_legacy_cleanup_only_recognizes_bot_drafts_for_this_series(self):
+        ctx, item, _ = self.combined_draft()
+        legacy = dict(item, tag_name="untagged-abc",
+                      name="SoduWork rolling draft · release/1.2.x · " + ctx["commit"][:12])
+        tag = f'rolling-1.2.x-{ctx["runId"]}'
+        self.assertEqual(release.legacy_run(legacy, "release/1.2.x", ctx["repository"]), tag)
+        for changes in [dict(tag_name="v1.2.3"), dict(draft=False), dict(author={"login": "user"})]:
+            self.assertIsNone(release.legacy_run({**legacy, **changes}, "release/1.2.x", ctx["repository"]))
+        with patch.object(release, "api", return_value={**legacy, "draft": False}) as api:
+            release.prune_legacy(ctx, [legacy, item])
+            api.assert_called_once_with("/releases/321", optional=True)
+
+    def test_schedule_dispatches_version_only_for_uncovered_protected_head(self):
+        ctx, item, raw = self.combined_draft()
+        branch = "release/1.2.x"
+        branches = [dict(name=b, commit={"sha": ctx["commit"]}) for b in
+                    [branch, "release/1.1.x", "main", "release1.2.x"]]
+        wanted = [{"branch": branch, "version": ctx["version"]}]
+        for rows, statuses, expected in [
+                ([], [], wanted), ([item], [], []), ([dict(item, draft=False)], [], []),
+                ([dict(item, target_commitish="b" * 40)], [], wanted),
+                ([dict(item, tag_name="v1.2.4")], [], wanted), ([dict(item, assets=[])], [], wanted),
+                ([], ["in_progress"], []), ([], ["queued"], []), ([], ["completed"], wanted)]:
+            def api(route):
+                if route.startswith("/releases?"):
+                    return rows
+                if route.startswith("/branches?protected=true&"):
+                    return branches
+                if route == "/contents/client/version.json?ref=" + ctx["commit"]:
+                    return {"content": release.base64.b64encode(b'{"version":"1.2.3"}').decode()}
+                self.assertIn("head_sha=" + ctx["commit"], route)
+                self.assertIn("branch=release%2F1.2.x", route)
+                return {"workflow_runs": [{"status": s} for s in statuses]}
+            with patch.object(release, "api", side_effect=api), patch("subprocess.check_output", return_value=raw):
+                for _ in range(2):
+                    self.assertEqual(release.scheduled_branches(ctx["repository"], ["release/1.1.x"]), expected)
+
     def test_context_rejects_other_series_and_version_specific_branches(self):
         for ref in ["refs/heads/release/1.2.3", "refs/heads/release/1.3.x",
                     "refs/heads/release/2.2.x", "refs/heads/release/1.20.x",

@@ -85,6 +85,34 @@ test('preparation stages never expose an execution conversation and assigned dev
   assert.equal(R.nextStep({...transferred,canClaimExecution:false}).text, '等待负责人安排执行');
 });
 
+test('managed Issue explains an automatic dispatch wait and keeps the claim action', () => {
+  const detail = '承办人的执行机未就绪，恢复后会继续派发。';
+  const task = {status:'todo', triageStage:'ready', canViewExecution:true,
+    workRouting:{issueDelivery:{state:'pending', reason:'DEVICE_UNAVAILABLE', detail}}};
+  assert.equal(R.nextStep(task).text, detail);
+  assert.equal(R.nextStep(task).action, '查看详情');
+  assert.doesNotMatch(R.nextStep({...task,canViewExecution:false}).text, /执行机/);
+  assert.equal(R.nextStep({...task,canClaim:true}).action, '查看并认领');
+});
+
+test('managed Issue conversation is shown only for an authorized session in the current run', () => {
+  const task = {status:'doing', requirementStage:'reviewing', canViewExecution:true, ownerClientId:'worker',
+    workRouting:{issueDelivery:{state:'started', runId:'this-run'}}};
+  assert.equal(R.canOpenConversation(task, 'reviewer'), false);
+  assert.equal(R.canOpenConversation({...task,ai:{workflowRunId:'old-run'}}, 'reviewer'), false);
+  const dispatched = {...task,ai:{workflowRunId:'this-run'}};
+  assert.equal(R.canOpenConversation(dispatched, 'reviewer'), true);
+  assert.equal(R.canOpenConversation({...dispatched,canViewExecution:false}, 'reviewer'), false);
+  assert.equal(R.canOpenConversation({...dispatched,archivedAt:1}, 'reviewer'), false);
+  assert.equal(R.executionConversationLabel(dispatched), '查看执行会话');
+  assert.equal(R.nextStep({...dispatched,issueDeliveryAwaitingMerge:true}).text, '已提交代码，等待确认合并');
+  assert.equal(R.stage({...dispatched,status:'done',issueDeliveryCompleted:true}), 'delivered');
+  const manual = {status:'doing', canViewExecution:true, ownerClientId:'worker'};
+  assert.equal(R.canOpenConversation(manual, 'reviewer'), false);
+  assert.equal(R.canOpenConversation(manual, 'worker'), true);
+  assert.equal(R.executionConversationLabel(manual), '打开执行会话（仅本机）');
+});
+
 test('only unexecuted requirements submit definition changes', () => {
   const task = { status:'doing', title:'Before', note:'Original', priority:'normal', kind:'requirement',
     acceptanceCriteria:['Complete'], canEditRequirement:true };

@@ -17,23 +17,28 @@
 .pdebug-file{display:flex;gap:12px;align-items:center;padding:12px 0;border-bottom:1px solid var(--pd-line)}.pdebug-file-copy{display:grid;gap:2px;flex:1;min-width:0}.pdebug-file-copy strong{font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px));font-weight:600;color:var(--pd-ink)}.pdebug-file-copy span{font-size:max(var(--font-min-readable, 14.5px), 12px);overflow-wrap:anywhere}.pdebug-file .pdebug-button{flex-shrink:0}.pdebug-file-preview{white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto;border:1px solid var(--pd-line);border-radius:10px;background:#f8fafd;padding:14px;font:var(--ui-font-14-5, 14.5px)/1.7 Consolas,"Microsoft YaHei",monospace;color:var(--pd-ink);margin:10px 0}.pdebug-file-content:empty{display:none}.pdebug-file-content>.pdebug-button{font-size:max(var(--font-min-readable, 14.5px), 12px);min-height:32px}
 @media(prefers-reduced-motion:reduce){.pdebug-button{transition:none}}
 
-/* Ordinary workflow invocation stays compact; details expand only on demand. */
-.pdebug.is-collaboration{--pd-ink:var(--text-primary,#243247);--pd-muted:var(--text-secondary,#66758a);--pd-line:var(--border-color,#e1e7ef);background:var(--bg-primary,#fff);font-size:var(--ui-font-13, 13px);box-shadow:none;border-radius:12px;margin:8px 0}
-.pdebug.is-collaboration .pdebug-head{padding:10px 12px;gap:8px;background:transparent}
-.pdebug.is-collaboration .pdebug-mark{width:28px;height:28px;border:0;background:transparent;color:var(--accent-color,#3578dc)}
-.pdebug.is-collaboration .pdebug-mark svg{width:20px;height:20px}
-.pdebug.is-collaboration .pdebug-body{padding:10px 12px}
-.pdebug.is-collaboration .pdebug-title strong{font-size:var(--ui-font-14, 14px);font-weight:500}
-.pdebug.is-collaboration .pdebug-title>span:not(.pdebug-status){width:auto;order:0;font-size:var(--ui-font-12, 12px)}
-.pdebug.is-collaboration .pdebug-step{padding:7px 0}
-.pdebug.is-collaboration .pdebug-progress>summary{cursor:pointer;color:var(--pd-muted);font-size:var(--ui-font-13, 13px)}
-.pdebug.is-collaboration .pdebug-actions{margin-top:8px}
-.pdebug.is-collaboration .pdebug-button.is-primary{background:var(--accent-color,#3578dc);border-color:var(--accent-color,#3578dc)}
-
 .pdebug-permission-detail { margin: 8px 0; padding: 10px 12px; max-height: 160px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--ui-font-12, 12px)/1.6 var(--font-mono, monospace); color: inherit; background: rgba(127,127,127,.05); border-radius: 8px; }
 
-/* Conversation workflows reuse the transcript; only required decisions appear here. */
 .pdebug[hidden],.pdebug-head[hidden]{display:none}
-.pdebug.is-collaboration{--pd-ink:var(--ink-1);--pd-muted:var(--ink-3);--pd-line:var(--line-2);background:transparent;border:0;box-shadow:none}
-.pdebug.is-collaboration .pdebug-body{padding:0}
-.pdebug.is-collaboration .pdebug-confirm{margin-top:0}
+.nchat-workflow-actions:empty{display:none}
+.nchat-workflow-actions{min-width:0;min-height:0;max-block-size:min(34vh,220px);overflow:auto;
+  flex:0 1 auto;margin-block-end:6px;border-radius:12px}
+.nchat-workflow-actions .pdebug.is-collaboration{
+  --pd-ink:var(--ink-1);--pd-muted:var(--ink-3);--pd-line:var(--line-2);
+  background:var(--bg-0);border:1px solid var(--pd-line);border-radius:12px;box-shadow:none;margin:0
+}
+.nchat-workflow-actions .pdebug-body{padding:10px 12px}
+.pdebug-dock-row{display:flex;gap:6px 12px;align-items:center;flex-wrap:wrap}
+.pdebug-dock-copy{flex:1 1 14rem;min-width:0}
+.pdebug-dock-title{font-size:var(--ui-font-14,14px);font-weight:600;overflow-wrap:anywhere}
+.pdebug-dock-copy .pdebug-note,.pdebug-review-copy p{margin:3px 0 0;color:var(--pd-muted);overflow-wrap:anywhere}
+.pdebug-dock-copy .pdebug-note.is-warning{color:var(--pd-ink)}
+.pdebug-review-copy{margin-top:3px}
+.pdebug-dock-row .pdebug-actions{margin:0 0 0 auto}
+.nchat-workflow-actions .pdebug-button{background:var(--bg-0);color:var(--ink-2);border-color:var(--pd-line)}
+.nchat-workflow-actions .pdebug-button:hover{background:var(--bg-1)}
+.nchat-workflow-actions .pdebug-button.is-primary{background:color-mix(in srgb,var(--accent) 10%,var(--bg-0));
+  color:var(--ink-1);border-color:color-mix(in srgb,var(--accent) 25%,var(--pd-line));box-shadow:none}
+.nchat-workflow-actions .pdebug-button.is-primary:hover{background:color-mix(in srgb,var(--accent) 17%,var(--bg-0))}
+.nchat-workflow-actions .pdebug-evidence{margin-top:8px}
+.nchat-workflow-actions .pdebug-error{margin:0 12px 10px}

@@ -62,6 +62,8 @@
 
 ### macOS
 
+For a manual upgrade, if SoduWork is running, switch to it and press **⌘Q** to quit. Follow the steps below to drag the new version into Applications and choose **Replace** when Finder prompts you.
+
 Locate the downloaded `.dmg` installer (for example, `SoduWork-<version>-mac-arm64.dmg`) in your **Downloads** folder and follow these 3 steps:
 
 1. **Mount the Disk Image**: Double-click the `.dmg` file and wait for macOS to verify it and open the installer window.

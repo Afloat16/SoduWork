@@ -51,6 +51,8 @@ if (typeof electron === 'string') {
       // the dialog separately reads the exact selected Runner.
       const unknown = query.panel === 'agents';
       await js(`window.fixtureCalls=[];window.fixtureSetupCalls=[];window.fixtureSetup={modelCount:0,models:[],machines:[{runnerId:'fixture-runner',scope:'current-instance',isCurrentDevice:true,label:'Fixture computer',env:{ok:true},agents:[{key:'codex',name:'Codex',state:'unauthed',auth:'unauthed',authStatus:${JSON.stringify(unknown ? 'unknown' : 'unauthed')},setupState:${JSON.stringify(unknown ? 'unknown' : 'unauthed')},installed:true,present:true,version:'0.164.0',loginAvailable:true,loginFlowVersion:1}]}]};SoduWorkAPI.localAgentSetup=async()=>{fixtureSetupCalls.push('local');return fixtureSetup};SoduWorkAPI.agentSetup=async runnerId=>{fixtureSetupCalls.push(runnerId);if(runnerId!=='fixture-runner')throw Error('Unexpected Runner');return fixtureSetup};SoduWorkAPI.agentInstall=async()=>{fixtureCalls.push('unexpected authorization');throw Error('No CLI authorization is allowed in this fixture')};SoduWorkAPI.agentProbe=async()=>{fixtureCalls.push('unexpected paid probe');throw Error('No paid probe is allowed in this fixture')};openAgentsPanel();void 0;`);
+      await until(`!!document.querySelector('[data-aconfigure="fixture-runner~codex"]')`);
+      await click('[data-atoggle="fixture-runner~codex"]');
       await until(`!!document.querySelector('[data-alogin="fixture-runner~codex"]')`);
       await click('[data-alogin="fixture-runner~codex"]');
       await pause(150);

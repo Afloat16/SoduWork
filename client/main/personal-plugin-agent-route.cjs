@@ -8,6 +8,8 @@ const spelling = value => String(value).normalize('NFKC').toLowerCase().replace(
 function normalize(value, runtimeCatalog = catalog) {
   const raw = String(value == null ? '' : value).trim().toLowerCase();
   if (!raw || raw === 'hosted') return raw;
+  // An overlength portable ID must not alias a different registered ID after punctuation folding.
+  if (/^local:[a-z0-9-]{41,}$/.test(raw)) return raw;
   const name = raw.replace(/^local:/, '');
   const exact = runtimeCatalog.runtime(name);
   if (exact) return 'local:' + exact.id;

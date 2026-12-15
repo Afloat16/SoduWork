@@ -29,7 +29,16 @@ if (!process.versions.electron) {
   const fixture = `let saved={enabled:false,host:'smtp.126.com',port:465,security:'ssl',username:'',senderAddress:'',senderName:'SoduWork',ready:false,passwordConfigured:false};
     let history=[]; window.mailCalls=[]; export const can=()=>true; export const api={
       mailSettings:async()=>saved,accountLegal:async()=>({operatorName:'',contactEmail:'',canEdit:!location.search.includes('readonly')}),mailDeliveries:async()=>({items:history}),accountPrivacyRequests:async()=>({items:[]}),
-      saveMailSettings:async body=>{window.mailCalls.push({action:'save',body});saved={...body,password:'',ready:body.enabled,passwordConfigured:!!body.password||saved.passwordConfigured};return saved},
+      saveMailSettings:async ({currentPassword,...body})=>{
+        const changed=body.host!==saved.host || (body.senderAddress||body.username)!==(saved.senderAddress||saved.username)
+        if(changed && currentPassword!=='fixture-admin-login'){
+          const code=currentPassword?'MAIL_REAUTH_FAILED':'MAIL_REAUTH_REQUIRED'
+          throw Object.assign(Error(code),{status:403,code})
+        }
+        window.mailCalls.push({action:'save',body:{...body,password:''}})
+        saved={...body,password:'',ready:body.enabled,passwordConfigured:!!body.password||saved.passwordConfigured}
+        return changed?{...saved,securityAlert:{status:'unconfigured'}}:saved
+      },
       testMailSettings:async recipient=>{window.mailCalls.push({action:'test',recipient});history=[{id:'test-1',purpose:'test',recipient:'r***@example.com',state:'sent',createdAt:new Date().toISOString()}];return {queued:true}},
       saveAccountLegal:async body=>{window.mailCalls.push({action:'legal',body});return body}
     }`
@@ -44,7 +53,10 @@ if (!process.versions.electron) {
     await js(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,${JSON.stringify(value)});e.dispatchEvent(new Event('input',{bubbles:true}))})()`)
   }
   async function shot(name) {
-    await sleep(150); fs.writeFileSync(path.join(output, name + '.png'), (await win.webContents.capturePage()).toPNG())
+    win.webContents.invalidate()
+    await sleep(150)
+    const frame = await win.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true })
+    fs.writeFileSync(path.join(output, name + '.png'), frame.toPNG())
   }
   app.whenReady().then(async () => {
     await require('esbuild').build({ stdin: { contents: `import React from 'react';import{createRoot}from'react-dom/client';import{setLocale}from'./src/i18n.js';import MailSettings from './src/screens/MailSettings.jsx';import './src/styles.css';import './src/design-system.css';import './src/console-theme.css';import './src/admin-controls.css';import './src/screens/client-access-policy.css';setLocale('zh-CN');createRoot(document.getElementById('root')).render(<MailSettings/>);`,
@@ -78,7 +90,19 @@ if (!process.versions.electron) {
     await input('input[type="password"]', 'fixture-authorization')
     await js('document.querySelector(".mail-enable input").click()')
     await click('填入 126 邮箱配置'); await click('保存配置')
+    await wait('document.activeElement?.name === "currentPassword"', 'administrator password focused')
+    await click('取消')
+    assert.equal(await js('window.mailCalls.length'), 0)
+    await click('保存配置')
+    await wait('!!document.querySelector("#mail-admin-password")', 'confirmation after cancellation')
+    await input('#mail-admin-password', 'incorrect-fixture'); await click('确认保存')
+    await wait('document.querySelector("#mail-reauth-error")?.textContent.includes("请重新输入")', 'incorrect administrator password')
+    assert.equal(await js('document.querySelector("#mail-admin-password").value'), '')
+    await input('#mail-admin-password', 'fixture-admin-login'); await click('确认保存')
     await wait('window.mailCalls.length === 1 && document.querySelector("input[type=password]").value === ""', 'saved settings')
+    assert.equal(await js('!!document.querySelector("#mail-reauth")'), false)
+    assert.ok(await js('document.querySelector(".mail-error")?.textContent.includes("告警通道")'))
+    checks.push('Administrator confirmation supports cancel and retry, clears the proof and reports alert setup')
     assert.equal((await js('window.mailCalls[0].body')).security, 'ssl')
     checks.push('126 preset saves SSL 465 and clears authorization from rendered input')
     await input('.mail-test-label input', 'receiver@example.com')
@@ -88,6 +112,8 @@ if (!process.versions.electron) {
     assert.ok(!(await js('document.querySelector(".mail-history").textContent')).includes('fixture-authorization'))
     checks.push('Explicit recipient test and masked delivery history render correctly')
     await click('填入阿里邮箱配置'); await click('保存配置')
+    await wait('!!document.querySelector("#mail-admin-password")', 'changed SMTP host requires confirmation again')
+    await input('#mail-admin-password', 'fixture-admin-login'); await click('确认保存')
     await wait('window.mailCalls.length === 3', 'saved Ali settings')
     const ali = await js('window.mailCalls[2].body')
     assert.equal(ali.host, 'smtp.qiye.aliyun.com')

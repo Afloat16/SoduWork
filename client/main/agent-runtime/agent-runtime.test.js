@@ -51,6 +51,45 @@ test('registration is unique and its disposer is reversible', () => {
   assert.equal(registry.get('unique'), null);
 });
 
+test('registry shutdown waits for a pending open and disposes its late session', async () => {
+  const registry = new AgentRuntimeRegistry();
+  const pending = Promise.withResolvers();
+  let closed = 0;
+  const adapter = { id: 'slow', displayName: 'Slow', capabilities: [],
+    detect() {}, createSession: () => pending.promise };
+  const unregisterOld = registry.register(adapter);
+  const opening = registry.createSession({ adapterId: 'slow', consumer: 'chat' });
+  const rejected = assert.rejects(opening, { code: 'ADAPTER_NOT_FOUND' });
+  let finished = false;
+  const shutdown = registry.dispose().then(() => { finished = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  pending.resolve({ ...fakeSession('late'), dispose() { closed++; } });
+  const finishedBeforeOpen = finished;
+  await Promise.all([shutdown, rejected]);
+  assert.equal(finishedBeforeOpen, false);
+  assert.equal(closed, 1);
+  assert.equal(registry.session('slow', 'late'), null);
+  registry.register(adapter);
+  assert.equal(unregisterOld(), false);
+  assert.equal(registry.get('slow'), adapter);
+});
+
+test('concurrent session close and registry shutdown share a single teardown', async () => {
+  const registry = new AgentRuntimeRegistry();
+  const closing = Promise.withResolvers();
+  let closes = 0;
+  registry.register({ id: 'shared', displayName: 'Shared', capabilities: [], detect() {},
+    createSession: () => ({ ...fakeSession('one'), dispose() { closes++; return closing.promise; } }) });
+  await registry.createSession({ adapterId: 'shared', consumer: 'chat' });
+  const first = registry.disposeSession('shared', 'one');
+  const second = registry.disposeSession('shared', 'one');
+  const shutdown = registry.dispose();
+  closing.resolve();
+  assert.deepEqual(await Promise.all([first, second]), [true, true]);
+  await shutdown;
+  assert.equal(closes, 1);
+});
+
 test('a claimed capability must have its normalized implementation', async () => {
   const registry = new AgentRuntimeRegistry();
   registry.register({
@@ -243,6 +282,25 @@ test('Cordis plugin owns only assembly and unwinds its service', () => {
   assert.equal(context.soduWorkAgentRuntime, registry);
   dispose();
   assert.equal('soduWorkAgentRuntime' in context, false);
+});
+
+test('Cordis scopes install and unload real runtime adapters without invalidating active sessions', async () => {
+  const host = await startCordisHost();
+  const adapter = { id: 'fixture-acp', displayName: 'Fixture ACP', capabilities: [], detect() {},
+    createSession: () => fakeSession('active') };
+  const remove = host.register(adapter);
+  assert.equal(host.registry.get(adapter.id), adapter);
+  assert.throws(() => host.register(adapter), { code: 'DUPLICATE_ADAPTER' });
+  await host.registry.createSession({ adapterId: adapter.id, consumer: 'task' });
+  assert.throws(remove, { code: 'ADAPTER_IN_USE' });
+  await host.registry.disposeSession(adapter.id, 'active');
+  assert.equal(remove(), true);
+  assert.equal(remove(), false);
+  assert.equal(host.registry.get(adapter.id), null);
+  host.register(adapter);
+  await host.dispose();
+  assert.equal(host.registry.get(adapter.id), null);
+  assert.throws(() => host.register(adapter), { code: 'RUNTIME_DISPOSED' });
 });
 
 test('Cordis host can be loaded behind the stable runtime contract', async () => {

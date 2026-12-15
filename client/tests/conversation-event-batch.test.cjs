@@ -23,6 +23,7 @@ test('NativeChat consumes ordered batches once for output/history/proposal work 
   };
   context.g.ChatWorkIntent.create = ctx => ({ ...work(ctx), _maybeProposal() { calls.proposals++; } });
   context.g.ChatOutputLinks = { shouldRefresh: event => ['task-message', 'settled'].includes(event.kind),
+    liveFilesChanged: require('../components/panels/chat-output-links').liveFilesChanged,
     load: async (...args) => (await args[0].outputs()).files };
   context.g.ChatDeliveries = { settled() { calls.settled++; } };
   for (const [key, value] of Object.entries(context.g)) {
@@ -46,5 +47,13 @@ test('NativeChat consumes ordered batches once for output/history/proposal work 
     assert.equal(statuses.at(-1), 'idle');
     subscriber({ ref: 'old-ref', snapshot, events: [{ kind: 'settled' }] });
     assert.deepEqual(calls, { outputs: 1, history: 1, proposals: 1, settled: 1 });
+    for (const key of Object.keys(calls)) calls[key] = 0;
+    const live = { status: 'streaming', messages: [{ role: 'user', text: 'Create a report' }],
+      tools: [{ id: 'writer', name: 'write_file', state: 'done' }] };
+    subscriber({ ref: 'active-ref', snapshot: live, events: [{ kind: 'block' }, { kind: 'tool' }] });
+    subscriber({ ref: 'active-ref', snapshot: live, kind: 'changed' });
+    await new Promise(resolve => setTimeout(resolve, 240));
+    assert.equal(calls.outputs, 1, 'a completed write refreshes the index while the turn is still running');
+    assert.equal(calls.history, 0);
   } finally { context.g.NativeChat.reset(); }
 });

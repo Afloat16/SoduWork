@@ -36,11 +36,13 @@ function fixture(t) {
   return { root, manifest, lock, saveLock, write };
 }
 
-test('four exact frontend packages have original notices without broadening global licenses', () => {
+test('exact frontend packages have original notices without broadening global licenses', () => {
   const manifest = readJson(path.join(ROOT, 'third-party/manifest.json'));
+  const lightning = readJson(path.join(ROOT, 'third-party/licenses/lightningcss-1.33.0-package.json'));
+  const packages = ['dompurify', 'duck', 'jszip', 'pako', lightning.name, ...Object.keys(lightning.optionalDependencies)];
   const result = check(ROOT, manifest);
   assert.deepEqual(result.errors, []);
-  assert.equal(result.accepted.size, 4);
+  assert.deepEqual(result.accepted, new Set(packages.map(name => key('hub-frontend/package-lock.json', 'node_modules/' + name))));
   for (const review of manifest.lockLicenseReviews) {
     assert.ok(result.accepted.has(key(review.lock, review.package)));
     assert.equal(manifest.reviewedLicenses.includes(review.declaredLicense), false);

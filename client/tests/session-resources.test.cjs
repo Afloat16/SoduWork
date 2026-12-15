@@ -23,6 +23,21 @@ function fixture(t) {
   return { root, cwd, agentDir, skill, load: async dirs => sessionResources(await sdkReady, cwd, agentDir, dirs, []) };
 }
 
+test('opening a Pi archive keeps new sessions in its original storage directory', async t => {
+  const f = fixture(t), sdk = await sdkReady;
+  const folder = path.join(f.agentDir, 'sessions', 'custom');
+  const saved = sdk.SessionManager.create(f.cwd, folder);
+  saved.appendMessage({ role: 'user', content: 'Original message', timestamp: 1000 });
+  saved.appendMessage({ role: 'assistant', content: [{ type: 'text', text: 'Saved' }], timestamp: 1001 });
+  const file = saved.getSessionFile(), original = fs.readFileSync(file);
+  const opened = require('../main/pi-session/session-helpers').openArchive(sdk, file);
+  assert.equal(opened.getSessionId(), saved.getSessionId());
+  opened.newSession();
+  assert.equal(path.dirname(opened.getSessionFile()), folder);
+  assert.notEqual(opened.getSessionFile(), file);
+  assert.deepEqual(fs.readFileSync(file), original);
+});
+
 test('SoduWork defaults avoid multiplying one model turn into provider replays', () => {
   const applied = [];
   configureSoduWorkRetryPolicy({

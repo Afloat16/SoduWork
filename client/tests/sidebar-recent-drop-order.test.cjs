@@ -1,5 +1,5 @@
 'use strict';
-// A conversation returned to recent without a neighbor must not sink below older history.
+// Menu moves default to recent first; explicit drops and pin returns retain their position.
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../components/workspace/workspace-sidebar-state.js'), 'utf8');
@@ -23,11 +23,17 @@ function setup() {
   return { s, project };
 }
 
-test('a recent drop without a neighbor puts the conversation first, not behind older history', () => {
+test('a menu move to recent without a drop position puts the conversation first', () => {
   const { s, project } = setup();
   assert.deepEqual(ids(s.view(rows).projects.find(p => p.id === project).items), ['c1', 'c4']);
-  s.move(row('c4'), 'recent', '', rows);
+  s.move(row('c4'), 'recent', undefined, rows);
   assert.deepEqual(ids(s.view(rows).recent), ['c4', 'c3', 'c0', 'c2', 'c5']);
+});
+
+test('a recent drop with an explicit empty position appends after older history', () => {
+  const { s } = setup();
+  s.move(row('c4'), 'recent', '', rows);
+  assert.deepEqual(ids(s.view(rows).recent), ['c3', 'c0', 'c2', 'c5', 'c4']);
 });
 
 test('a recent drop on a row keeps the row position', () => {
@@ -36,30 +42,32 @@ test('a recent drop on a row keeps the row position', () => {
   assert.deepEqual(ids(s.view(rows).recent), ['c3', 'c0', 'c4', 'c2', 'c5']);
 });
 
-test('the first position also goes above conversations created after the last reorder', () => {
+test('a menu move also goes above conversations created after the last reorder', () => {
   const { s, project } = setup();
   const fresh = [{ id: 'new', title: 'new', at: 5000 }, ...rows];
   assert.equal(ids(s.view(fresh).recent)[0], 'new', 'a newer conversation starts on top');
-  s.move(row('c1'), 'recent', '', fresh);
-  assert.deepEqual(ids(s.view(fresh).recent).slice(0, 2), ['c1', 'new']);
+  s.move(row('c1'), 'recent', undefined, fresh);
+  assert.deepEqual(ids(s.view(fresh).recent), ['c1', 'new', 'c3', 'c0', 'c2', 'c5']);
   assert.ok(!ids(s.view(fresh).projects.find(p => p.id === project).items).includes('c1'));
 });
 
-test('projects and pinned keep appending without a neighbor', () => {
+test('menu moves to projects and pinned keep appending without a drop position', () => {
   const { s, project } = setup();
-  s.move(row('c0'), project, '', rows);
+  s.move(row('c0'), project, undefined, rows);
   assert.deepEqual(ids(s.view(rows).projects.find(p => p.id === project).items), ['c1', 'c4', 'c0']);
-  s.move(row('c2'), 'pinned', '', rows);
-  s.move(row('c5'), 'pinned', '', rows);
+  s.move(row('c2'), 'pinned', undefined, rows);
+  s.move(row('c5'), 'pinned', undefined, rows);
   assert.deepEqual(ids(s.view(rows).pinned), ['c2', 'c5']);
 });
 
-test('unpinning returns the conversation to the top of a manually ordered recent list', () => {
+test('unpinning restores the prior relative position without reordering other recent chats', () => {
   const { s } = setup();
+  const before = ids(s.view(rows).recent);
   s.togglePin('c5', row('c5'));
   assert.deepEqual(ids(s.view(rows).pinned), ['c5']);
+  assert.deepEqual(ids(s.view(rows).recent), before.filter(id => id !== 'c5'));
   s.togglePin('c5', row('c5'));
-  assert.deepEqual(ids(s.view(rows).recent)[0], 'c5');
+  assert.deepEqual(ids(s.view(rows).recent), before);
 });
 
 test('dropping a conversation on itself changes nothing', () => {

@@ -11,19 +11,36 @@ import tempfile
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import (
+    APIRouter,
+    Body,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    UploadFile,
+)
 from fastapi.responses import Response, StreamingResponse
-from sqlalchemy import and_, func, or_, select, update
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import get_settings
-from ..pagination import PageQuery
 from ..db import get_session
 from ..deps import current_client
 from ..library_models import LibraryFolder, LibraryItem
 from ..models import Client
-from ..services import library_read_cache, library_archive, library_conversation_save, library_formats, library_names, library_preview, library_storage
+from ..pagination import PageQuery
+from ..services import (
+    library_archive,
+    library_conversation_save,
+    library_formats,
+    library_names,
+    library_preview,
+    library_read_cache,
+    library_storage,
+)
 
 router = APIRouter(prefix="/api/v1/library", tags=["library"])
 _KINDS = {"note", "image", "document", "spreadsheet", "presentation", "file"}
@@ -605,7 +622,8 @@ async def list_library(scope: str = Query("recommended"), query: str = Query("")
     # clients enter a folder by switching to the "all" scope.
     folder = await _owned_folder(session, owner, folder_id or None, backend=backend_filter) if scope in {"all", "folders"} else None
     text = str(query or "").strip()
-    pattern = "%" + text[:120] + "%" if text else None
+    literal = text[:120].replace("!", "!!").replace("%", "!%").replace("_", "!_")
+    pattern = "%" + literal + "%" if text else None
     folder_clauses = [LibraryFolder.owner_key == owner]
     if backend_filter:
         folder_clauses.append(LibraryFolder.backend == backend_filter)
@@ -614,7 +632,7 @@ async def list_library(scope: str = Query("recommended"), query: str = Query("")
     else:
         folder_clauses.append(LibraryFolder.parent_id == (folder.id if folder else None))
     if pattern:
-        folder_clauses.append(LibraryFolder.name.ilike(pattern))
+        folder_clauses.append(LibraryFolder.name.ilike(pattern, escape="!"))
     folders = []
     folder_api_rows = []
     folder_total = 0
@@ -668,7 +686,7 @@ async def list_library(scope: str = Query("recommended"), query: str = Query("")
         elif scope == "images":
             clauses.append(LibraryItem.kind == "image")
     if pattern:
-        clauses.append(or_(LibraryItem.title.ilike(pattern), LibraryItem.filename.ilike(pattern)))
+        clauses.append(or_(LibraryItem.title.ilike(pattern, escape="!"), LibraryItem.filename.ilike(pattern, escape="!")))
     if scope == "trash":
         order = (LibraryItem.deleted_at.desc(), LibraryItem.created_at.desc(), LibraryItem.id.desc())
     elif scope in {"recommended", "images"}:
@@ -1234,15 +1252,31 @@ async def delete_library_item(item_id: str, client: Client = Depends(current_cli
 
 @router.post("/items/{item_id}/restore")
 async def restore_library_item(item_id: str, client: Client = Depends(current_client), session: AsyncSession = Depends(get_session)):
-    async with library_conversation_save.save_lock(session, _owner_key(client), library_names.LOCK_KEY):
-        return await _restore_library_item(item_id, client, session)
-
-
-async def _restore_library_item(item_id, client, session):
     owner = _owner_key(client)
-    row = await _owned_item(session, owner, item_id, include_deleted=True)
-    if row.deleted_at is None:
-        raise HTTPException(409, "资料不在回收站中")
+    verified_failure = None
+    while True:
+        async with library_conversation_save.save_lock(session, owner, library_names.LOCK_KEY):
+            row = await _owned_item(session, owner, item_id, include_deleted=True)
+            if row.deleted_at is None:
+                raise HTTPException(409, "资料不在回收站中")
+            if row.purge_attempts:
+                raise HTTPException(404, "资料不存在")
+            if row.purge_failure_token is None or row.purge_failure_token == verified_failure:
+                return await _restore_library_item(row, owner, session)
+            # A failed delete may have lost its acknowledgement. Verify the
+            # object outside the transaction, then recheck this exact failure.
+            verified_failure = row.purge_failure_token
+            key, backend = row.storage_key, _item_backend(row)
+            await session.commit()
+        try:
+            await asyncio.to_thread(_check_stored_object, key, backend)
+        except FileNotFoundError as exc:
+            raise HTTPException(404, "资料对象不存在") from exc
+        except Exception as exc:
+            raise _storage_http_error(exc) from exc
+
+
+async def _restore_library_item(row, owner, session):
     # A folder can have been removed while an item was in trash.  In that case
     # restoring to the root is safer than reviving a dangling folder reference.
     if row.folder_id:
@@ -1256,24 +1290,61 @@ async def _restore_library_item(item_id, client, session):
     if not library_conversation_save.conversation_id(row):
         await library_names.ensure_available(session, owner, row.backend, row.folder_id, row.title, row.filename, row.id)
     row.deleted_at = None
+    row.purge_attempts = None
+    row.purge_failure_token = None
     await session.commit()
     await session.refresh(row)
     return {"ok": True, "item": _item_api(row), "restored": True}
 
 
+def _check_stored_object(key, backend):
+    stream = _storage_call("open_stream", key, backend=backend)
+    try:
+        stream.close()
+    finally:
+        if hasattr(stream, "release_conn"):
+            stream.release_conn()
+
+
 @router.delete("/items/{item_id}/purge")
 async def purge_library_item(item_id: str, client: Client = Depends(current_client), session: AsyncSession = Depends(get_session)):
-    row = await _owned_item(session, _owner_key(client), item_id, include_deleted=True)
-    if row.deleted_at is None:
-        raise HTTPException(409, "只能彻底删除回收站中的资料")
-    try:
-        await asyncio.to_thread(_storage_call, "delete", row.storage_key,
-                                backend=_item_backend(row))
-    except library_storage.LibraryStorageError as exc:
-        raise _storage_http_error(exc) from exc
-    await session.delete(row)
-    await session.commit()
+    purged = await _purge_library_item(item_id, _owner_key(client), session)
+    if not purged:
+        raise HTTPException(404, "资料不存在")
     return {"ok": True, "purged": True}
+
+
+async def _purge_library_item(item_id, owner, session, *, trashed_at=None):
+    # Commit the deletion intent before touching storage. A cancelled request
+    # leaves a retryable fence even if its storage thread finishes later.
+    scope = (LibraryItem.owner_key == owner, LibraryItem.id == item_id)
+    async with library_conversation_save.save_lock(session, owner, library_names.LOCK_KEY):
+        row = await session.scalar(select(LibraryItem).where(*scope).execution_options(populate_existing=True))
+        if row is None or (trashed_at is not None and row.deleted_at != trashed_at):
+            await session.commit()
+            return False
+        if row.deleted_at is None:
+            raise HTTPException(409, "只能彻底删除回收站中的资料")
+        key, backend = row.storage_key, _item_backend(row)
+        row.purge_attempts = (row.purge_attempts or 0) + 1
+        await session.commit()
+    try:
+        await asyncio.to_thread(_storage_call, "delete", key, backend=backend)
+    except Exception as exc:
+        async with library_conversation_save.save_lock(session, owner, library_names.LOCK_KEY):
+            failed = await session.scalar(update(LibraryItem).where(*scope, LibraryItem.purge_attempts > 0)
+                                          .values(purge_attempts=LibraryItem.purge_attempts - 1,
+                                                  purge_failure_token=str(uuid.uuid4()))
+                                          .returning(LibraryItem.id))
+            await session.commit()
+        if failed is None:
+            return False  # An overlapping purge already removed this item.
+        raise _storage_http_error(exc) from exc
+    async with library_conversation_save.save_lock(session, owner, library_names.LOCK_KEY):
+        removed = await session.scalar(delete(LibraryItem).where(*scope, LibraryItem.purge_attempts > 0)
+                                       .returning(LibraryItem.id))
+        await session.commit()
+    return removed is not None
 
 
 @router.delete("/trash")
@@ -1284,22 +1355,21 @@ async def empty_library_trash(storage: str = Query(""), client: Client = Depends
     clauses = [LibraryItem.owner_key == owner, LibraryItem.deleted_at.is_not(None)]
     if selected_backend:
         clauses.append(LibraryItem.backend == selected_backend)
-    rows = (await session.execute(select(LibraryItem).where(*clauses))).scalars().all()
-    purged = 0
-    last_error = None
-    for row in rows:
-        try:
-            await asyncio.to_thread(_storage_call, "delete", row.storage_key,
-                                    backend=_item_backend(row))
-        except Exception as exc:
-            # Keep metadata if the object backend is temporarily unavailable;
-            # the user can retry emptying trash without losing the record.
-            last_error = exc
-            continue
-        await session.delete(row)
-        purged += 1
-    if rows and not purged and last_error:
-        raise _storage_http_error(last_error) from last_error
+    rows = (await session.execute(select(LibraryItem.id, LibraryItem.deleted_at).where(*clauses))).all()
     await session.commit()
-    return {"ok": True, "purged": purged, "remaining": len(rows) - purged,
+    purged = 0
+    remaining = 0
+    last_error = None
+    for item_id, trashed_at in rows:
+        try:
+            if await _purge_library_item(item_id, owner, session, trashed_at=trashed_at):
+                purged += 1
+        except HTTPException as exc:
+            if exc.status_code != 503:
+                raise
+            last_error = exc
+            remaining += 1
+    if not purged and last_error:
+        raise last_error
+    return {"ok": True, "purged": purged, "remaining": remaining,
             "partial": bool(last_error)}

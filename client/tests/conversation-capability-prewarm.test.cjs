@@ -55,7 +55,7 @@ test('requirement picker publishes ready Pi while a cold Runner is still probing
   assert.equal(scans, 1);
 });
 
-test('local capability discovery fences the first send on Pi warmup', async () => {
+test('local capability discovery exposes policy while Pi is still warming', { timeout: 3000 }, async () => {
   const handlers = new Map();
   let releaseWarmup;
   let warmupStarted = false;
@@ -88,13 +88,10 @@ test('local capability discovery fences the first send on Pi warmup', async () =
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(warmupStarted, true);
   assert.equal(resourceWarmupStarted, true);
-  let settled = false;
-  request.finally(() => { settled = true; });
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(settled, false, 'capability IPC must not resolve while warmup is still running');
-  releaseWarmup();
-  const result = await request;
-  assert.equal(result.ok, true);
+  try {
+    const result = await request;
+    assert.equal(result.ok, true);
+  } finally { releaseWarmup(); }
 });
 
 test('cloud or non-Pi capability menus do not wait for local Pi warmup', async () => {
@@ -124,7 +121,7 @@ test('cloud or non-Pi capability menus do not wait for local Pi warmup', async (
 });
 
 const sessionSource = fs.readFileSync(path.resolve(__dirname, '../main/pi-session/session.js'), 'utf8');
-assert.match(sessionSource, /async function prewarm[\s\S]*?modelConfig\.prepare\(app, identity, modelName\)/,
+assert.match(sessionSource, /async function prewarm[\s\S]*?modelConfig\.prepare\(app, identity, modelName, \{providerId\}\)/,
   'Pi warmup must prepare the same model environment that session.open consumes');
 assert.match(sessionSource, /async function prewarmResources[\s\S]*?sessionResources\(/,
   'Pi warmup must prime extension/resource discovery before the first local send');

@@ -54,8 +54,17 @@ test('requirement cards keep one detail entry before and after this user has dec
 });
 
 test('conversation entries stay device-gated and labelled as device-local', () => {
-  assert.match(read('../components/requirements/requirements-view.js'), /打开执行会话（仅本机）/);
-  assert.match(read('../components/requirements/requirements-detail.js'), /打开执行会话（仅本机）/);
+  const window = { Requirements: require('../core/requirements.js'), SoduWorkAPI: { clientId: 'reviewer' } };
+  require('node:vm').runInNewContext(read('../components/requirements/requirements-view.js'), { window });
+  const actions = window.RequirementsView.actions;
+  const task = {id:'t', status:'doing', canViewExecution:true, ownerClientId:'reviewer'};
+  assert.match(actions(task), /打开执行会话（仅本机）/);
+  assert.doesNotMatch(actions({...task,ownerClientId:'another-device'}), /data-rq-chat/);
+  const issue = {...task, ownerClientId:'worker', requirementStage:'reviewing', ai:{workflowRunId:'remote'},
+    workRouting:{issueDelivery:{state:'started',runId:'remote'}}};
+  assert.match(actions(issue), /查看执行会话/);
+  assert.doesNotMatch(actions({...issue,canViewExecution:false}), /data-rq-chat/);
+  assert.match(read('../components/requirements/requirements-detail.js'), /R\.executionConversationLabel\(task\)/);
   // Remove stale Hub receipts so cross-device fallback can actually take effect.
   const nav = read('../core/task-conversation-navigation.js');
   assert.match(nav, /conversationTurn: null/);

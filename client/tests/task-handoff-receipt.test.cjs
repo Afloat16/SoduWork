@@ -61,6 +61,54 @@ test('task receipt forwards outcome to completion observers',()=>{
   window.ComposeDraftSubmit.done({box,id:'t',title:'T',gone:true,esc:String,onCreated:(id,title,value)=>outcome=value});
   assert.equal(outcome?.handedOff,true);
 });
+test('Agent chooser preserves option values and labels as DOM data', () => {
+  const element = tag => ({
+    tag, children: [], attributes: new Map(), events: new Map(),
+    classList: {add() {}, toggle() {}},
+    setAttribute(name, value) { this.attributes.set(name, value); },
+    append(...children) { this.children.push(...children); },
+    replaceChildren(...children) { this.children = children; },
+    addEventListener(name, fn) { this.events.set(name, fn); },
+    querySelector(selector) { return this.nodes?.[selector]; },
+    contains(node) { return Object.values(this.nodes || {}).includes(node); },
+    matches() { return false; },
+    focus() {},
+  });
+  const box = element('div'), picker = element('div'), pop = element('div');
+  const trigger = element('button'), candidate = element('input'), name = element('span');
+  const start = element('button');
+  box.nodes = { '.nts-agent-picker': picker, '[data-task-start-dispatch]': start };
+  picker.nodes = { '#nchatTaskAgent': candidate, '#nchatTaskAgentName': name, '#nchatTaskAgents': pop,
+    '.nts-agent-trigger': trigger, '.nts-agent-brand': element('span') };
+  const document = {
+    getElementById: id => id === 'nchatTaskSuggest' ? box : null,
+    createElement: element,
+  };
+  box.ownerDocument = document;
+  const window = {document}; window.window = window;
+  vm.createContext(window);
+  vm.runInContext(read('chat-task-start'), window);
+  const ctx = {_sessionOptions: {}, _taskStartPrompt: {kind: 'dispatch', agents: [
+    {id: 'runner:device:pi', name: 'Pi'},
+    {id: 'runner:Work computer:custom-review', label: 'Review & QA <East>'},
+    {id: 'local:codex'},
+  ]}};
+  const view = window.ChatTaskStart.create(ctx, {});
+  view._renderTaskStartPrompt();
+  assert.match(box.innerHTML, /role="listbox"/);
+  assert.match(box.innerHTML, /data-task-start-dispatch/);
+  assert.doesNotMatch(box.innerHTML, /<select\b/);
+  assert.doesNotMatch(box.innerHTML, /Work computer|Review & QA/);
+  assert.deepEqual(pop.children.map(row => row.children[0].textContent), ['Pi', 'Review & QA <East>', 'local:codex']);
+  assert.equal(candidate.value, 'runner:device:pi');
+  const chosen = pop.children[1];
+  chosen.events.get('click')();
+  view._renderTaskStartPrompt();
+  assert.equal(pop.children.length, 3, 'repainting the active prompt preserves its choice and DOM');
+  assert.equal(candidate.value, 'runner:Work computer:custom-review');
+  assert.equal(chosen.attributes.get('aria-selected'), 'true');
+  assert.equal(start.disabled, false);
+});
 test('read-only participant tasks cannot be added or started in the local queue',async()=>{
   const {window}=harness();
   window.SoduWorkAPI={};window.petSay=()=>{};

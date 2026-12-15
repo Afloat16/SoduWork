@@ -39,7 +39,13 @@ My submissions retains each submitted version and its review history when a newe
 
 ## Package and version format
 
-A `.soduwork-plugin` ZIP contains root `plugin.json`, at most 10 MB and 300 files. Legacy package extensions remain import-compatible. Optional `workflow.json` may hold the workflow.
+A `.soduwork-plugin` ZIP contains root `plugin.json` and up to 300 entries. Ordinary entries and ZIP overhead have a 10 MiB compressed budget. Inline resources have an 8 MiB aggregate budget. Legacy package extensions remain import-compatible. Optional `workflow.json` may hold the workflow.
+
+For large images, audio or video shared by everyone who installs an app version, place the files beside the draft under `shared-media/`. Reference the absolute package path in the page, for example `<video controls src="/shared-media/demo.mp4"></video>`. The full ZIP may occupy up to 512 MiB. Store the media entries without ZIP compression. Supported extensions are AVIF, JPG, JPEG, GIF, PNG, WebP, MP3, OGG, WAV, M4A, MP4 and WebM. The installed version determines the media available to each authorized viewer. Playback supports byte ranges. Personal cloud records remain scoped to the user.
+
+From the installed desktop app, open its settings and submit it for review. The desktop signs the complete archive locally and streams it to Hub with the selected audience. After approval, authorized users can install the version and view its shared media.
+
+To package from a source checkout with the Hub Python environment, run `python hub-backend/pack_plugin.py --app-draft project/soduwork-plugin-draft.json --output gallery.soduwork-plugin`, then import the archive in the Hub plugin center and publish the reviewed version. The command writes each file’s hash and size to `plugin.json.sharedMedia` and checks the resulting archive. Packages without this native manifest index keep their ordinary resource handling, even when a directory is named `shared-media/`. A loose draft used for desktop installation declares each media path under `sharedMedia` with its lowercase SHA-256 and byte size. The desktop native file picker can import the loose draft or the ZIP and export an installed version for offline use on another device. Browsers with only the legacy local file picker can use Hub administration for media ZIPs over 10 MiB. Hosts behind a reverse proxy need an upload body budget that includes the ZIP and multipart framing.
 
 ```json
 {
@@ -240,11 +246,13 @@ entrypoints.automation permits scheduling a version. Schedules retain approved i
 
 ## Packaging resources
 
-Drafts may declare real templates, examples, scripts, assets, references, and UI resources next to soduwork-plugin-draft.json using relative paths. At most 64 files and 8 MB total are allowed under templates/, examples/, assets/, scripts/, references/, or ui/. Reject traversal, symlinks/junctions, key files, and obvious credentials. Credential detection is not a complete audit.
+An installed package page can display public images, audio, video and WOFF fonts from a CDN. List each final HTTPS URL in the package contribution's `source.mediaUrls` and reference that exact URL in HTML or CSS. Use stable URLs with the correct media MIME type. The host streams only declared media and sends no account cookies or authorization headers. Redirects are rejected. Use packaged assets for offline access. Personal app records remain scoped to the signed-in account.
 
-Importing a JSON draft collects declared neighboring files within its selected directory. Missing or escaping resources fail instead of being omitted. ZIP/plugin imports have a 24 MB input limit while resources retain the 8 MB cap. Updated native file selection requires a main-process restart.
+Drafts may declare real templates, examples, scripts, assets, references, and UI resources next to soduwork-plugin-draft.json using relative paths. At most 300 inline files and 8 MiB total are allowed under templates/, examples/, assets/, scripts/, references/, or ui/. Reject traversal, symlinks/junctions, key files, and obvious credentials. Credential detection is not a complete audit.
 
-Installed resources retain contents and SHA-256 per version. Portable JSON includes Base64 data; import on another device does not depend on author paths. Changed resources require a version increment. Conversation resources are prepared at .soduwork/plugins/<key>/<resource-digest>/ in the session workspace; copy templates before editing. Modified caches are not silently overwritten.
+Importing a JSON draft collects declared neighboring files within its selected directory. Missing or escaping resources fail instead of being omitted. ZIP/plugin imports with shared media can reach 512 MiB, with an 8 MiB cap on inline resources. Updated native file selection requires a main-process restart.
+
+Installed resources retain contents and SHA-256 per version. Portable JSON includes Base64 data; import on another device does not depend on author paths. Changed resources require a version increment. Desktop conversations prepare resources under `userData/runner/data/plugin-resource-cache/<session-scope>/<key>/<resource-digest>/`. The active turn receives read access to the verified package directory. Copy templates into the workspace before editing. Older project caches and their local backups stay in place. Link the verified draft or skill package in the final reply using a workspace-relative Markdown link. Installing it requires preflight and user confirmation.
 
 Uploaded organization packages carry equivalent resources under skills/<key>/. Resource bytes round-trip; this does not promise full external package semantics or byte-identical whole archives. Installation saves files without running scripts. UI resources are not automatically mounted; existing UI contributions follow host permissions. Unsupported workflow nodes block editing rather than becoming AI nodes.
 

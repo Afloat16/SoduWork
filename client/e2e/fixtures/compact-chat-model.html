@@ -15,6 +15,7 @@ main{height:100vh;display:flex;flex-direction:column;padding:20px 12px;max-width
 <div id="nchatQueue"></div>
 <div id="old"><button id="nchatMeta" class="nmeta" title="上下文用量" aria-label="查看上下文用量"></button></div>
 </main>
+<script src="../../core/model-choice.js"></script>
 <script src="../../components/panels/work-composer.js"></script>
 <script src="../../components/panels/chat-session-controls.js"></script>
 <script src="../../components/panels/panels-compose-model-picker.js"></script>
@@ -34,7 +35,11 @@ window.SoduWorkAPI={myModels:async()=>({usable:models})};
 window.fixtureRuntimes=['pi','opencode','qwen','codex-harness','dsh','codex'].map(id=>({
   id,modelMode:['codex'].includes(id)?'account':'managed'
 }));
-window.soduWorkAPI={conversationSession:{runtimes:async()=>({ok:true,runtimes:fixtureRuntimes}),selectModel:async(ref,name)=>{selected.push({ref,name});return{ok:true,selection:{name,model:models.find(r=>r.name===name)}}}}};
+window.soduWorkAPI={conversationSession:{
+  runtimes:async()=>({ok:true,runtimes:fixtureRuntimes}),
+  onModelsChanged:fn=>{window.notifyModelsChanged=fn;return()=>{window.notifyModelsChanged=null}},
+  selectModel:async(ref,name)=>{selected.push({ref,name});return{ok:true,selection:{name,model:models.find(r=>r.name===name)}}}
+}};
 WorkComposer.upgradeChat(document.querySelector('#old'));
 window.contextState={_snap:{contextUsage:{input:28000}},_model:{label:'fixture-coding-large-model',contextWindow:100000,contextWindowKnown:true},esc:s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))};
 window.contextRenderer=ChatMessageRenderer.create(contextState);

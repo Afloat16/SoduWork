@@ -157,24 +157,28 @@ async def hub_side():
         run_row = await session.scalar(select(models.AiScheduleRun).where(
             models.AiScheduleRun.schedule_id == "s-pa"))
         receipt = run_row.receipt or {}
-        body = receipt.get("conversationInput") or {}
+        reference = receipt["conversationInput"]
+        chk("Hub 回执仅保留计划版本和领取元数据", bool(reference.get("planVersion"))
+            and "按方法写简报" not in str(receipt) and "合肥" not in str(receipt))
+        client = await session.get(models.Client, "c-pa")
+        claimed = await chats.claim(session, client, run_row.id, "worker-personal", structured=True)
+        body = claimed["input"]
+        text = "".join(body["instructionParts"])
         chk("会话保留个人插件标识", body.get("personalPlugin", {}).get("key") == "daily-report", body)
         chk("会话固化版本和校验值", body.get("personalPlugin") == {
             "key": "daily-report", "versionPolicy": "pinned", "version": "0.1.0",
             "checksum": CHECK_V1}, body)
-        chk("完整说明与参数进入会话", "按方法写简报" in body["text"] and "合肥" in body["text"])
+        chk("完整说明与参数进入会话", "按方法写简报" in text and "合肥" in text)
         chk("执行记录 mode=personal", receipt.get("mode") == "personal", receipt)
         chk("排队时不伪造实际执行机", not receipt.get("route", {}).get("resolved"), receipt)
         chk("保留请求路由", receipt.get("route", {}).get("requested", {}).get("assigneeId") == "local:pi")
         chk("不产生任务或工作流", not run_row.task_id and not run_row.workflow_run_id
             and await session.scalar(select(models.Task.id)) is None)
-        client = await session.get(models.Client, "c-pa")
-        claimed = await chats.claim(session, client, run_row.id, "worker-personal")
-        chk("归属设备领取不可变插件快照", claimed.get("input", {}).get("personalPlugin") == body["personalPlugin"])
+        plan.note, plan.plugin_inputs = "新说明", {"city": "西安"}
         plan.personal_plugin_version = "0.2.0"
         plan.personal_plugin_checksum = CHECK_V2
         await session.commit()
-        replay = await chats.claim(session, client, run_row.id, "worker-personal")
+        replay = await chats.claim(session, client, run_row.id, "worker-personal", structured=True)
         chk("编辑计划不会改变本次已领取的版本", replay["input"] == claimed["input"])
         await chats.acknowledge(session, client, run_row.id, {
             "instanceId": "worker-personal", "state": "running", "conversationId": "chat-personal"})

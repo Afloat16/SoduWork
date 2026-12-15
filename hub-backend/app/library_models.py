@@ -4,10 +4,10 @@ Library records deliberately do not reference tasks, projects, repositories or
 attachments.  The only scope boundary is ``owner_key`` which is resolved from
 the authenticated client by the library API.
 """
-from datetime import datetime
 import uuid
+from datetime import datetime
 
-from sqlalchemy import BigInteger, Boolean, DateTime, Index, JSON, String, func
+from sqlalchemy import JSON, BigInteger, Boolean, DateTime, Index, Integer, String, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .db import Base
@@ -68,3 +68,6 @@ class LibraryItem(Base):
     # until the user explicitly purges it, so restore never needs to upload a
     # second copy and delete remains reversible.
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None, index=True)
+    # Outstanding attempts fence restore across cancelled requests and restarts.
+    purge_attempts: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    purge_failure_token: Mapped[str | None] = mapped_column(String(36), nullable=True)

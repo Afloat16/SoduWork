@@ -66,7 +66,7 @@ function harness(t, { readyDuringLoad = false, synchronousBlur = false, translat
     constructor(options) {
       super();
       this.options = options;
-      this.bounds = { ...screen.display.bounds };
+      this.bounds = { x: options.x, y: options.y, width: options.width, height: options.height };
       this.visible = options.show !== false;
       this.destroyed = false;
       this.calls = [];
@@ -269,7 +269,7 @@ test('controller owns one overlay and preserves renderer/preload paths', (t) => 
   assert.equal(win.options.backgroundColor, '#00000000');
   assert.equal(win.options.thickFrame, false);
   assert.equal(win.visible, false, 'startup waits for paint and clipped geometry');
-  if (process.platform === 'win32') assert.equal(win.options.type, 'toolbar');
+  if (process.platform === 'win32' || process.platform === 'linux') assert.equal(win.options.type, 'toolbar');
   assert.equal(win.ignored, true, 'startup never intercepts the desktop');
   if (process.platform === 'win32' || process.platform === 'linux') {
     assert.equal(h.query('window-get-overlay-shape', win).applied[0].width, 1);
@@ -466,7 +466,7 @@ test('passive overlay avoids Windows cursor forwarding and recovers entry withou
   assert.equal(win.forwardMouse, process.platform !== 'win32');
 });
 
-test('a visible work window wins hit-testing when its bounds overlap a pet or dock', (t) => {
+test('a visible work window wins over widget bounds without exact overlap targets', (t) => {
   const h = harness(t), win = h.controller.createWindow();
   h.ready(win);
   h.workWindows.push({
@@ -477,34 +477,213 @@ test('a visible work window wins hit-testing when its bounds overlap a pet or do
   });
   h.screen.cursor = { x: 110, y: 110 };
   h.timers.tick(40);
-  assert.equal(win.ignored, true, 'a composer under the pet must receive the first click');
+  assert.equal(win.ignored, true, 'a composer under an unregistered widget target must receive the first click');
   assert.equal(win.focusable, false, 'the overlay must leave the keyboard focus chain over work content');
   h.workWindows.length = 0;
   h.timers.tick(40);
   assert.equal(win.ignored, false, 'the desktop widget remains available outside work windows');
 });
 
-test('work-window focus lowers the overlay and restores it after focus returns to the desktop', (t) => {
+test('only exact pet and ring targets take input above a work window, never their drawing padding or bubble', t => {
+  const h = harness(t), win = h.controller.createWindow();
+  h.ready(win);
+  h.workWindows.push({ isDestroyed: () => false, isVisible: () => true,
+    getBounds: () => ({ x: 0, y: 0, width: 800, height: 600 }) });
+  const input = [{ x: 100, y: 100, width: 80, height: 150 }, { x: 180, y: 60, width: 50, height: 40 }];
+  const bubble = { x: 80, y: 20, width: 100, height: 60 };
+  const targets = [{ x: 110.25, y: 120.5, width: 30.5, height: 60.5 }, { x: 190, y: 70, width: 20, height: 20 }];
+  const revision = h.query('window-get-overlay-shape', win).revision;
+  h.send('window-set-overlay-shape', win, input, revision, [...input, bubble], targets);
+  for (const [x, y, ignored] of [[120, 130, false], [195, 75, false],
+    [110.24, 130, true], [140.75, 130, true], [150, 200, true], [120, 40, true], [240, 120, true]]) {
+    h.screen.cursor = { x, y }; h.timers.tick(40);
+    assert.equal(win.ignored, ignored, JSON.stringify({ x, y, ignored }));
+    assert.equal(win.focusable, !ignored, 'transparent areas cannot retain keyboard focus');
+  }
+  assert.deepEqual(h.query('window-get-overlay-shape', win).petPriorityRects, targets);
+  assert.equal(win.focusCount, 0, 'hover and geometry reports never activate the overlay');
+  win.show(); h.timers.tick(1);
+  assert.deepEqual(h.query('window-get-overlay-shape', win).petPriorityRects, targets, 'show restores priority with its shape');
+});
+
+test('pet priority is bounded by input regions and stale, foreign or omitted reports cannot preserve an old exception', t => {
+  const h = harness(t), win = h.controller.createWindow();
+  h.ready(win);
+  const input = [{ x: 100, y: 100, width: 60, height: 180 }];
+  const revision = h.query('window-get-overlay-shape', win).revision;
+  h.send('window-set-overlay-shape', win, input, revision, input,
+    [{ x: 120, y: 120, width: 200, height: 200 }, { x: 400, y: 400, width: 50, height: 50 },
+      { x: NaN, y: 0, width: 100, height: 100 }]);
+  const bounded = [{ x: 120, y: 120, width: 40, height: 160 }];
+  assert.deepEqual(h.query('window-get-overlay-shape', win).petPriorityRects, bounded);
+  h.send('window-set-overlay-shape', { webContents: new EventEmitter() }, input, revision, input, input);
+  assert.deepEqual(h.query('window-get-overlay-shape', win).petPriorityRects, bounded);
+  win.emit('blur');
+  const pending = h.query('window-get-overlay-shape', win);
+  h.send('window-set-overlay-shape', win, input, revision, input, input);
+  assert.equal(win.ignored, true, 'a stale pet target cannot bypass blur parking');
+  assert.deepEqual(h.query('window-get-overlay-shape', win).petPriorityRects, bounded);
+  h.send('window-set-overlay-shape', win, input, pending.revision, input);
+  assert.deepEqual(h.query('window-get-overlay-shape', win).petPriorityRects, [], 'legacy/hidden pet reports clear priority');
+});
+
+test('pet capture survives moving over work controls and releases to exact hit-testing', t => {
+  const h = harness(t), win = h.controller.createWindow();
+  h.ready(win);
+  h.workWindows.push({ isDestroyed: () => false, isVisible: () => true,
+    getBounds: () => ({ x: 0, y: 0, width: 800, height: 600 }) });
+  const input = [{ x: 100, y: 100, width: 60, height: 180 }];
+  h.send('window-set-overlay-shape', win, input, h.query('window-get-overlay-shape', win).revision, input,
+    [{ x: 110, y: 120, width: 30, height: 60 }]);
+  h.screen.cursor = { x: 120, y: 130 }; h.timers.tick(40);
+  assert.equal(win.ignored, false);
+  h.send('window-set-overlay-dragging', win, true);
+  h.screen.cursor = { x: 650, y: 400 }; h.timers.tick(80);
+  assert.equal(win.ignored, false, 'a captured gesture cannot click the work controls it crosses');
+  h.send('window-set-overlay-dragging', win, false);
+  assert.equal(win.ignored, true);
+  assert.equal(win.focusable, false);
+});
+
+test('a rail dragged from outside a foreground workspace remains available for repeated drags above it', t => {
+  const h = harness(t), win = h.controller.createWindow();
+  h.ready(win);
+  h.workWindows.push({ isDestroyed: () => false, isVisible: () => true, isMinimized: () => false,
+    getBounds: () => ({ x: 300, y: 80, width: 640, height: 700 }) });
+  h.controller.setWorkWindowFocused(true);
+  const rail = (x, y) => ({ x, y,
+    input: [{ x: x - 6, y: y - 6, width: 48, height: 212 }],
+    targets: [{ x: x + 4, y: y + 4, width: 28, height: 12 },
+      ...Array.from({ length: 4 }, (_, index) => ({ x: x + 4, y: y + 28 + index * 40, width: 28, height: 32 }))],
+  });
+  const report = item => h.send('window-set-overlay-shape', win, item.input,
+    h.query('window-get-overlay-shape', win).revision, item.input, item.targets);
+  const hover = (x, y) => { h.screen.cursor = { x, y }; h.timers.tick(80); };
+  let current = rail(100, 100);
+  report(current); hover(current.x + 18, current.y + 10);
+  assert.equal(win.ignored, false, 'the first press can reach the rail outside the workspace');
+  for (const [x, y] of [[400, 120], [560, 220], [350, 300]]) {
+    assert.equal(win.ignored, false, 'the next press must reach the rail without hiding the workspace');
+    h.send('window-set-overlay-dragging', win, true);
+    hover(x + 18, y + 10);
+    assert.equal(win.ignored, false, 'capture protects the drag before its new geometry reaches the main process');
+    const previous = current;
+    current = rail(x, y); report(current);
+    h.send('window-set-overlay-dragging', win, false);
+    h.timers.tick(160);
+    assert.equal(win.ignored, false, 'release on the grip must preserve the next pointerdown');
+    assert.equal(win.focusable, true);
+    assert.equal(h.query('window-get-overlay-shape', win).awaitingShape, false);
+    assert.deepEqual(h.query('window-get-overlay-shape', win).petPriorityRects, current.targets);
+    const shapeCalls = win.calls.filter(call => call[0] === 'shape').length;
+    for (const point of [{ x: x - 2, y: y + 10 }, { x: x + 1, y: y + 35 },
+      { x: x + 18, y: y + 22 }, { x: previous.x + 18, y: previous.y + 10 }]) {
+      hover(point.x, point.y);
+      assert.equal(win.ignored, true, 'padding, rail gaps and its previous location stay pointer-transparent');
+      assert.equal(win.focusable, false);
+      h.send('window-set-ignore-mouse-events', win, false);
+      assert.equal(win.ignored, true, 'renderer hover requests cannot promote empty rail areas');
+    }
+    hover(x + 18, y + 35);
+    assert.equal(win.ignored, false, 'a visible rail button also remains interactive above the workspace');
+    hover(x + 18, y + 10);
+    assert.equal(win.ignored, false);
+    assert.equal(win.calls.filter(call => call[0] === 'shape').length, shapeCalls,
+      'guard polling and hover do not enlarge or repaint native regions');
+  }
+  assert.equal(win.focusCount, 0, 'restoring a hit target never activates the overlay');
+});
+
+test('rail priority clears on hiding and cannot return through stale or foreign blur acknowledgements', t => {
+  const h = harness(t), win = h.controller.createWindow();
+  h.ready(win);
+  h.workWindows.push({ isDestroyed: () => false, isVisible: () => true,
+    getBounds: () => ({ x: 0, y: 0, width: 800, height: 600 }) });
+  const input = [{ x: 394, y: 94, width: 48, height: 212 }];
+  const targets = [{ x: 404, y: 104, width: 28, height: 12 }, { x: 404, y: 128, width: 28, height: 32 }];
+  const oldRevision = h.query('window-get-overlay-shape', win).revision;
+  h.screen.cursor = { x: 418, y: 110 };
+  h.send('window-set-overlay-shape', win, input, oldRevision, input, targets);
+  assert.equal(win.ignored, false);
+  win.emit('blur');
+  const pending = h.query('window-get-overlay-shape', win);
+  assert.equal(pending.awaitingShape, true);
+  assert.equal(win.ignored, true);
+  h.send('window-set-overlay-shape', win, input, oldRevision, input, targets);
+  h.send('window-set-overlay-shape', { webContents: new EventEmitter() }, input, pending.revision, input, targets);
+  h.send('window-set-overlay-dragging', win, true);
+  h.timers.tick(80);
+  assert.equal(h.query('window-get-overlay-shape', win).awaitingShape, true);
+  assert.equal(win.ignored, true, 'old or foreign targets cannot bypass a pending blur revision');
+  h.send('window-set-overlay-shape', win, [], pending.revision, [], []);
+  assert.deepEqual(h.query('window-get-overlay-shape', win).petPriorityRects, []);
+  assert.equal(win.visible, false, 'hiding the last widget clears its native visual region');
+  h.send('window-set-overlay-shape', win, input, oldRevision, input, targets);
+  h.timers.tick(80);
+  assert.equal(win.visible, false);
+  assert.equal(win.ignored, true);
+  assert.equal(win.focusable, false);
+  assert.deepEqual(h.query('window-get-overlay-shape', win).petPriorityRects, []);
+  h.send('window-set-overlay-shape', win, input, pending.revision, input, targets);
+  h.timers.tick(80);
+  assert.equal(win.visible, true);
+  assert.equal(win.ignored, false, 'freshly showing the rail restores its exact controls');
+  h.send('window-set-overlay-shape', win, input, pending.revision, input);
+  assert.deepEqual(h.query('window-get-overlay-shape', win).petPriorityRects, []);
+  assert.equal(win.ignored, true, 'omitting exact targets cannot preserve a prior rail exception');
+});
+
+test('ordinary work-window focus keeps desktop widgets topmost while releasing input', (t) => {
   const h = harness(t), win = h.controller.createWindow();
   h.ready(win);
   win.calls.length = 0;
   h.controller.setWorkWindowFocused(true);
-  assert.deepEqual(win.calls.at(-1), ['top', false, process.platform === 'darwin' ? 'floating' : 'screen-saver']);
+  assert.deepEqual(win.calls.at(-1), ['top', true, process.platform === 'darwin' ? 'floating' : 'screen-saver']);
   assert.equal(win.ignored, true);
+  assert.equal(win.focusable, false);
+  assert.equal(win.visible, true);
+  assert.equal(win.focusCount, 0, 'displaying the pet must not activate the overlay');
   h.controller.setWorkWindowFocused(false);
   assert.deepEqual(win.calls.at(-1), ['top', true, process.platform === 'darwin' ? 'floating' : 'screen-saver']);
 });
 
-test('browser-window focus events apply the same stacking guard as direct work-window state', (t) => {
+test('browser-window focus preserves topmost visuals and the revision/input safety guard', (t) => {
   const h = harness(t), win = h.controller.createWindow();
   h.ready(win);
   h.controller.start();
-  const work = { isDestroyed: () => false };
+  const work = { isDestroyed: () => false, isVisible: () => true,
+    getBounds: () => ({ x: 80, y: 80, width: 640, height: 480 }) };
+  h.workWindows.push(work);
+  h.screen.cursor = { x: 110, y: 110 };
+  win.calls.length = 0;
   h.app.emit('browser-window-focus', {}, work);
   assert.equal(win.focusable, false);
-  assert.ok(win.calls.some(call => call[0] === 'top' && call[1] === false));
+  assert.ok(win.calls.some(call => call[0] === 'top' && call[1] === true));
+  assert.equal(win.calls.some(call => call[0] === 'top' && call[1] === false), false);
+  const pending = h.query('window-get-overlay-shape', win);
+  assert.equal(pending.awaitingShape, true);
+  h.send('window-set-overlay-shape', win, pending.requested, pending.revision);
+  h.timers.tick(80);
+  assert.equal(win.ignored, true, 'overlapping work controls retain mouse input after the fresh shape');
+  assert.equal(win.focusable, false, 'the overlay cannot retain keyboard input over the work window');
+  assert.equal(win.visible, true);
+  assert.equal(win.focusCount, 0);
   h.app.emit('browser-window-blur', {}, work);
   assert.deepEqual(win.calls.at(-1), ['top', true, process.platform === 'darwin' ? 'floating' : 'screen-saver']);
+});
+
+test('focused work windows do not override explicit overlay-panel stacking requests', (t) => {
+  const h = harness(t), win = h.controller.createWindow();
+  h.ready(win);
+  h.controller.setWorkWindowFocused(true);
+  h.send('window-set-always-on-top', win, false);
+  assert.equal(win.calls.at(-1)[1], false, 'overlay panels can retain their existing stacking policy');
+  h.send('window-set-always-on-top', win, true);
+  assert.equal(win.calls.at(-1)[1], true, 'restoring the pet layer works while the workspace remains focused');
+  const count = win.calls.length;
+  h.send('window-set-always-on-top', { webContents: new EventEmitter() }, false);
+  assert.equal(win.calls.length, count, 'a foreign renderer cannot change desktop layering');
+  assert.equal(win.focusCount, 0);
 });
 
 test('foreign windows cannot change overlay input before or after region registration', (t) => {
@@ -678,10 +857,12 @@ test('new navigation invalidates delayed shape checks and in-flight DPI correcti
   assert.equal(h.controller.emergency, false);
 });
 
-test('valid DPI correction uses the current renderer ratio and display scale', async (t) => {
+test('primary-host DPI correction uses its own display scale even with other monitors', async (t) => {
   const h = harness(t);
-  const win = h.controller.createWindow();
   h.screen.display.scaleFactor = 1.5;
+  h.screen.getAllDisplays = () => [h.screen.display,
+    { bounds: { x: -1280, y: 0, width: 1280, height: 1440 }, scaleFactor: 2 }];
+  const win = h.controller.createWindow();
   win.webContents.executeJavaScript = () => Promise.resolve(3);
   win.webContents.emit('dom-ready');
   await Promise.resolve();
@@ -729,12 +910,124 @@ test('display changes follow primary monitor bounds and dispose releases every r
   assert.throws(() => h.controller.createWindow(), /disposed/);
 });
 
+test('multi-display startup and delayed checks keep the desktop host on the primary display', t => {
+  const h = harness(t);
+  const primary = h.screen.display;
+  primary.id = 1;
+  const secondary = { id: 2, bounds: { x: -1280, y: -200, width: 1280, height: 1440 }, scaleFactor: 2 };
+  h.screen.getAllDisplays = () => [secondary, primary];
+  const win = h.controller.createWindow();
+  const expected = primary.bounds;
+  assert.deepEqual(win.bounds, expected);
+  h.ready(win);
+  h.timers.tick(3000);
+  assert.deepEqual(win.bounds, expected, 'startup verification must not restore a spanning desktop window');
+  const displays = h.query('window-get-overlay-shape', win).displays;
+  assert.equal(displays.length, 2, 'off-host displays remain available for saved-position recovery');
+  assert.equal(displays.find(display => display.primary).id, 1);
+  assert.equal(win.focusCount, 0);
+});
+
+test('display hotplug and primary changes keep the desktop host aligned without activating it', t => {
+  const h = harness(t), primary = h.screen.display;
+  primary.id = 1;
+  let displays = [primary];
+  h.screen.getAllDisplays = () => displays;
+  const win = h.controller.createWindow();
+  h.ready(win);
+  const secondary = { id: 2, bounds: { x: 1920, y: 0, width: 2560, height: 1440 }, scaleFactor: 2 };
+  displays = [primary, secondary];
+  h.screen.emit('display-added');
+  assert.deepEqual(win.bounds, primary.bounds);
+  h.screen.display = secondary;
+  h.screen.emit('display-metrics-changed');
+  assert.deepEqual(win.bounds, secondary.bounds);
+  assert.equal(h.query('window-get-overlay-shape', win).displays.find(display => display.primary).id, 2);
+  displays = [secondary];
+  h.screen.emit('display-removed');
+  assert.deepEqual(win.bounds, secondary.bounds);
+  assert.equal(h.query('window-get-overlay-shape', win).displays.length, 1);
+  assert.equal(win.focusCount, 0);
+});
+
+test('work-area changes reach the renderer even when desktop bounds stay unchanged', t => {
+  const h = harness(t), win = h.controller.createWindow();
+  h.ready(win);
+  const previous = h.query('window-get-overlay-shape', win);
+  assert.equal(h.query('window-get-overlay-shape', win).displayRevision, previous.displayRevision,
+    'queries alone do not invalidate display geometry');
+  win.calls.length = 0;
+  h.screen.display.workArea = { x: 0, y: 24, width: 1800, height: 1056 };
+  h.screen.emit('display-metrics-changed');
+  assert.equal(win.calls.some(call => call[0] === 'bounds'), false, 'work-area changes need no native resize');
+  const update = win.calls.find(call => call[0] === 'send' && call[1] === 'overlay-displays-changed');
+  assert.ok(update, 'the renderer cannot rely on a resize for Dock/taskbar changes');
+  assert.deepEqual(update[2].displays[0].workArea, h.screen.display.workArea);
+  assert.equal(update[2].displayRevision, previous.displayRevision + 1);
+  assert.equal(h.query('window-get-overlay-shape', win).displayRevision, update[2].displayRevision,
+    'push and query share the same ordering');
+  assert.equal(win.visible, true);
+  assert.equal(win.focusCount, 0);
+});
+
+test('a delayed native origin adjustment publishes actual display coordinates and parks stale input', t => {
+  const h = harness(t), win = h.controller.createWindow();
+  h.ready(win);
+  const before = h.query('window-get-overlay-shape', win);
+  h.screen.cursor = { x: 110, y: 110 };
+  h.timers.tick(40);
+  assert.equal(win.ignored, false);
+  // AppKit can move a shown multi-display window without emitting screen metrics.
+  win.bounds = { ...win.bounds, x: 1512, y: 30 };
+  win.calls.length = 0;
+  win.emit('move');
+  const after = h.query('window-get-overlay-shape', win);
+  assert.equal(after.displays[0].x, -1512);
+  assert.equal(after.displays[0].y, -30);
+  assert.equal(after.displayRevision, before.displayRevision + 1);
+  assert.equal(after.awaitingShape, true);
+  assert.equal(win.ignored, true);
+  assert.equal(win.focusable, false);
+  assert.equal(win.calls.some(call => call[0] === 'bounds'), false, 'native constraints must not cause a setBounds loop');
+  const pushed = win.calls.find(call => call[0] === 'send' && call[1] === 'overlay-displays-changed');
+  assert.deepEqual(pushed[2].displays, after.displays);
+  h.send('window-set-overlay-shape', win, before.requested, before.revision, before.visual,
+    [{ x: 0, y: 0, width: 1000, height: 1000 }]);
+  assert.equal(win.ignored, true, 'old geometry cannot regain input after a native move');
+  h.send('window-set-overlay-shape', win, [], after.revision, []);
+  assert.equal(h.query('window-get-overlay-shape', win).awaitingShape, false);
+  assert.equal(win.ignored, true);
+  win.calls.length = 0;
+  win.emit('move'); win.emit('resize');
+  const unchanged = h.query('window-get-overlay-shape', win);
+  assert.equal(unchanged.revision, after.revision, 'duplicate geometry events cannot invalidate a fresh acknowledgement');
+  assert.equal(unchanged.awaitingShape, false);
+  assert.equal(win.calls.length, 0);
+  assert.equal(win.focusCount, 0);
+});
+
+test('subframes and same-document navigation do not hide ready desktop content', t => {
+  const h = harness(t), win = h.controller.createWindow();
+  h.ready(win);
+  const before = h.query('window-get-overlay-shape', win);
+  for (const details of [{ isMainFrame: false, isSameDocument: false },
+    { isMainFrame: true, isSameDocument: true }]) {
+    win.webContents.emit('did-start-navigation', details);
+    win.webContents.emit('did-start-loading');
+    assert.equal(win.visible, true);
+    assert.deepEqual(h.query('window-get-overlay-shape', win), before);
+  }
+  h.timers.tick(15000);
+  assert.equal(h.controller.emergency, false, 'only replacing the main document requires readiness again');
+});
+
 test('workspace maximize hides overlay and restore brings it back without stealing focus', (t) => {
   const h = harness(t);
   h.controller.start();
   const win = h.controller.createWindow();
   h.ready(win);
   assert.equal(win.visible, true);
+  h.controller.setWorkWindowFocused(true);
 
   h.controller.setWorkspaceMaximized(true);
   assert.equal(win.visible, false);
@@ -744,6 +1037,7 @@ test('workspace maximize hides overlay and restore brings it back without steali
 
   h.controller.setWorkspaceMaximized(false);
   assert.equal(win.visible, true);
+  assert.equal(win.focusCount, 0);
   assert.ok(win.calls.some(([kind]) => kind === 'top'), '层级重钉');
 
   // Restoring an overlay not hidden by this mechanism is a no-op.
@@ -766,7 +1060,76 @@ test('emergency passthrough keeps overlay ownership over workspace sync', (t) =>
   assert.equal(win.visible, false);
 
   h.controller.recoverFromEmergency();
+  assert.equal(win.visible, false, 'recovery waits for the replacement renderer and content');
+  h.ready(win);
   assert.equal(win.visible, true);
+});
+
+test('empty content remains unmapped at startup and after widgets are disabled', t => {
+  const h = harness(t), win = h.controller.createWindow();
+  win.emit('ready-to-show');
+  h.send('renderer-ready', win);
+  const report = rects => h.send('window-set-overlay-shape', win, rects, h.query('window-get-overlay-shape', win).revision);
+  report([]);
+  assert.equal(win.visible, false, 'GNOME must not receive an empty mapped window');
+  h.controller.show();
+  h.timers.tick(3000);
+  assert.equal(win.visible, false, 'tray restore and display checks cannot expose an empty surface');
+  h.ready(win);
+  assert.equal(win.visible, true);
+  report([]);
+  assert.equal(win.visible, false);
+  assert.equal(win.ignored, true);
+  assert.equal(win.focusable, false);
+  assert.equal(win.focusCount, 0);
+  h.controller.setWorkspaceMaximized(true);
+  h.controller.setWorkspaceMaximized(false);
+  assert.equal(win.visible, false, 'restoring the workspace does not resurrect an empty preview');
+  h.ready(win);
+  assert.equal(win.visible, true, 'enabling a widget restores its surface');
+});
+
+test('content reports respect explicit hide and workspace suppression even when already empty', t => {
+  const h = harness(t), win = h.controller.createWindow();
+  win.emit('ready-to-show'); h.send('renderer-ready', win);
+  h.send('window-set-overlay-shape', win, []);
+  h.controller.setWorkspaceMaximized(true);
+  h.ready(win);
+  assert.equal(win.visible, false, 'new content must not appear above a maximized workspace');
+  h.controller.setWorkspaceMaximized(false);
+  assert.equal(win.visible, true);
+  h.controller.hide(); h.ready(win);
+  h.controller.setWorkspaceMaximized(true); h.controller.setWorkspaceMaximized(false);
+  assert.equal(win.visible, false, 'fresh reports and workspace restore preserve explicit hiding');
+  h.controller.show();
+  assert.equal(win.visible, true);
+  h.controller.reload();
+  assert.equal(win.visible, false, 'navigation hides the old native surface');
+  h.send('renderer-ready', win);
+  h.send('window-set-overlay-shape', win, [], h.query('window-get-overlay-shape', win).revision);
+  assert.equal(win.visible, false, 'reload with disabled widgets stays hidden');
+});
+
+test('visual feedback stays visible without becoming an input target', t => {
+  const h = harness(t), win = h.controller.createWindow();
+  win.emit('ready-to-show'); h.send('renderer-ready', win);
+  const bubble = [{ x: 100, y: 100, width: 180, height: 60 }];
+  const report = (input, visual) => h.send('window-set-overlay-shape', win, input,
+    h.query('window-get-overlay-shape', win).revision, visual);
+  report([], bubble);
+  assert.equal(win.visible, true);
+  h.screen.cursor = { x: 110, y: 110 }; h.timers.tick(40);
+  assert.equal(win.ignored, true, 'non-interactive feedback passes clicks through');
+  assert.equal(win.focusable, false);
+  h.controller.setWorkspaceMaximized(true); h.controller.setWorkspaceMaximized(false);
+  h.timers.tick(3000);
+  assert.deepEqual(h.query('window-get-overlay-shape', win).visual, bubble);
+  if (process.platform !== 'darwin') assert.deepEqual(h.query('window-get-overlay-shape', win).applied,
+    require('../main/overlay-shape').resolve(bubble, win.bounds));
+  report(bubble, bubble);
+  assert.equal(win.ignored, false, 'an undo action remains interactive');
+  report([], []);
+  assert.equal(win.visible, false);
 });
 
 // Pet + shortcut dock must be as passive as a single widget over the chat editor.
@@ -796,4 +1159,48 @@ test('multiple widgets release mouse and keyboard focus in every gap, including 
   h.screen.getCursorScreenPoint = () => { throw Error('display unavailable'); };
   report();
   assert.equal(win.ignored, true, 'missing cursor information fails open for underlying windows');
+});
+
+test('recreating the overlay preserves suppression by an unchanged maximized workspace', t => {
+  const h = harness(t), original = h.controller.createWindow();
+  h.ready(original);
+  h.controller.setWorkspaceMaximized(true);
+  assert.equal(original.visible, false);
+  original.close();
+  const replacement = h.controller.createWindow();
+  h.ready(replacement);
+  assert.equal(replacement.visible, false, 'Replacing the auxiliary window must not obscure the workspace');
+  h.controller.show();
+  assert.equal(replacement.visible, false, 'An explicit reveal still respects the maximized workspace');
+  h.controller.setWorkspaceMaximized(false);
+  assert.equal(replacement.visible, true);
+});
+
+for (const maximized of [true, false]) {
+  test(`workspace changes to maximized=${maximized} are retained while the overlay is absent`, t => {
+    const h = harness(t), original = h.controller.createWindow();
+    h.ready(original);
+    h.controller.setWorkspaceMaximized(!maximized);
+    original.close();
+    h.controller.setWorkspaceMaximized(maximized);
+    const replacement = h.controller.createWindow();
+    h.ready(replacement);
+    assert.equal(replacement.visible, !maximized, 'The latest workspace state governs the replacement');
+  });
+}
+
+test('recreating the overlay retains explicit hiding until the user requests a reveal', t => {
+  const h = harness(t), original = h.controller.createWindow();
+  h.ready(original);
+  h.controller.hide();
+  original.close();
+  const replacement = h.controller.createWindow();
+  h.ready(replacement);
+  assert.equal(replacement.visible, false);
+  h.controller.setWorkspaceMaximized(true);
+  h.controller.setWorkspaceMaximized(false);
+  assert.equal(replacement.visible, false, 'Workspace changes do not undo an explicit hide');
+  h.controller.show();
+  assert.equal(replacement.visible, true);
+  assert.equal(replacement.focusCount, 0);
 });

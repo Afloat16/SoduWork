@@ -51,6 +51,7 @@ test('workflow question card submits the selected choice and cancellation with t
     }
   }
   const host=new Element('div'),content=new Element('div'),root=new Element('section');root.append(content);
+  host.closest=()=>null;
   const replies=[],permission={requestId:'question-1',policyRevision:2,action:'native.question',detail:'Choose <one>',reviewable:true,
     options:[{optionId:'first',name:'First',kind:'allow_once'},{optionId:'second<>',name:'<Second>',kind:'allow_once'}]};
   const run={id:'run-1',revision:3,status:'running',mode:'debug',name:'Example',version:'1',

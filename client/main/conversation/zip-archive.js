@@ -54,7 +54,7 @@ function collect(root) {
   const result = []; let total = 0;
   const names = new Set(), directories = new Set();
   function walk(dir, rel, depth) {
-    if (result.length >= MAX_FILES) return;
+    if (result.length > MAX_FILES) return;
     const entries = fs.readdirSync(dir, { withFileTypes: true });
     if (depth > 12) {
       // Inspect only this boundary directory. Empty/excluded entries omit no
@@ -66,7 +66,7 @@ function collect(root) {
       return;
     }
     for (const ent of entries) {
-      if (result.length >= MAX_FILES) break;
+      if (result.length > MAX_FILES) break;
       if (!ent.name || ent.name === "." || ent.name === ".." || SKIP.has(ent.name)) continue;
       const full = path.join(dir, ent.name); const next = rel ? rel + "/" + ent.name : ent.name;
       if (SKIP_FILE.test(next)) continue;
@@ -87,7 +87,7 @@ function collect(root) {
   }
   walk(root, "", 0);
   if (!result.length) throw new Error("The selected folder has no shareable files");
-  if (result.length >= MAX_FILES) throw new Error("Too many files; remove node_modules and build output first");
+  if (result.length > MAX_FILES) throw new Error("Too many files; remove node_modules and build output first");
   return { result, total };
 }
 function encode(entries) {

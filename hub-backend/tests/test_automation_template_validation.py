@@ -24,9 +24,21 @@ INVALID = [
     ({"startDate": True}, "开始日期"), ({"endDate": ["2030-01-01"]}, "结束日期"),
     ({"startDate": "2030-2-01"}, "开始日期"), ({"endDate": "0000-01-01"}, "结束日期"),
     ({"startDate": "2030-12-31", "endDate": "2030-01-01"}, "开始日期不能晚于结束日期"),
+    ({"every": "weekly", "weekdays": []}, "至少一个星期"),
+    ({"every": "monthly", "monthDays": [32]}, "月度日期"),
+    ({"every": "monthly", "monthDays": [31], "monthDayPolicy": "roll"}, "处理方式"),
+    ({"every": "once", "runAt": "2030-10-01T09:00"}, "时区"),
+    ({"every": "custom", "customRule": "RRULE:FREQ=DAILY"}, "DTSTART"),
 ]
 
 class TemplateValidationTests(unittest.TestCase):
+    def test_legacy_weekday_and_expired_appointments_roundtrip(self):
+        weekly = templates.normalize({**VALID, "every": "weekly", "weekday": 5})
+        self.assertEqual(weekly["weekdays"], [5])
+        expired = templates.normalize({**VALID, "every": "once", "runAt": "2000-01-01T08:30:00+08:00"})
+        self.assertEqual(expired["runAt"], "2000-01-01T00:30:00+00:00")
+        self.assertEqual(templates.normalize(expired), expired)
+
     def test_optional_dates_accept_valid_calendar_boundaries(self):
         for dates in ({}, {"startDate": None, "endDate": ""}, {"startDate": "2032-02-29"},
                       {"endDate": "2030-12-31"}, {"startDate": "2030-12-31", "endDate": "2030-12-31"}):

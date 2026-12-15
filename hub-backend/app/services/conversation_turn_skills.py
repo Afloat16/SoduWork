@@ -48,6 +48,24 @@ async def validate(session, client, handoff, ref, names):
         raise HTTPException(403, str(exc)) from exc
 
 
+async def resolve_catalog(machine, message, cfg):
+    from . import execution_capabilities, local_base, runner_local_rpc, skill_read_scope
+    selected = []
+    if cfg["skillSelection"]:
+        await machine._refresh_skills()
+        selected = await runner_local_rpc.to_thread(skill_read_scope.localize,
+            cfg["skillSelection"], machine._skill_catalog, desktop=message.get("_localParent") is True)
+    if selected and cfg.get("automaticSkills"):
+        report = await runner_local_rpc.to_thread(execution_capabilities.runtime_report,
+            machine.work_root, grants=machine.capability_grants)
+        ref = str(message.get("ref") or "")
+        run = local_base._RUNS.get(ref) or await runner_local_rpc.to_thread(local_base.rehydrate, ref) or {}
+        policy = cfg.get("accessPolicy") or run.get("accessPolicy") or {}
+        readonly = policy.get("mode") == "readonly" or (not policy and run.get("mode") == "plan")
+        selected = skill_read_scope.automatic(selected, report, grants=machine.capability_grants, readonly=readonly)
+    return selected
+
+
 async def prepare(machine, message):
     """Use only locally scanned paths; never accept a caller-supplied skill body."""
     import asyncio

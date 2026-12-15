@@ -75,6 +75,15 @@ test('the old basename cache remains a verified offline .exe path in mirror-only
   assert.equal(fs.readFileSync(result, 'utf8'), 'verified executable fixture');
 });
 
+test('local-only preparation reports a cache miss before touching partial downloads', async t => {
+  const cache = directory(t), release = fixtureRelease();
+  const partial = path.join(cache, release.file + '.part');
+  fs.writeFileSync(partial, 'verified prefix');
+  assert.equal(await prepareArchive(release, { cache, environment: {}, localOnly: true, download: unexpected, log: quiet }), false);
+  assert.equal(fs.readFileSync(partial, 'utf8'), 'verified prefix');
+  assert.equal(fs.existsSync(partial + '.source'), false);
+});
+
 test('a verified explicit archive works offline without creating the managed cache', async t => {
   const root = directory(t), archive = path.join(root, 'offline archive.7z.exe'), cache = path.join(root, 'unused cache');
   fs.writeFileSync(archive, 'verified executable fixture');

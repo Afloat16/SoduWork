@@ -45,7 +45,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send(302, {}, {"Location": f.redirect})
             return
         if f.api_error or parsed.path in f.errors:
-            self.send(f.errors.get(parsed.path, f.api_error), {"message": "sensitive fixture response"})
+            self.send(f.errors.get(parsed.path, f.api_error), {"message": "sensitive fixture response"}, f.error_headers)
             return
         if f.invalid_json:
             self.send(200, "fixture-invalid-json-with-private-details")
@@ -80,7 +80,11 @@ class Handler(BaseHTTPRequestHandler):
                     next_query = {key: values[0] for key, values in query.items()}
                     next_query["page"] = page + 1
                     target = f.base + parsed.path + "?" + urllib.parse.urlencode(next_query)
-                    headers["Link"] = '<' + (f.next_link or target) + '>; rel="next"'
+                    if callable(f.next_link):
+                        target = f.next_link(page, next_query)
+                    elif f.next_link:
+                        target = f.next_link
+                    headers["Link"] = f'<{target}>; rel="next"'
             self.send(200, rows, headers)
             return
         if parsed.path == "/repos/acme/widget/issues/1/labels" and self.command == "POST":
@@ -95,6 +99,18 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, f.current["labels"])
             return
         if parsed.path == "/repos/acme/widget/issues/1":
+            if self.command == "PATCH" and not f.ignore_close:
+                f.current["state"] = body["state"]
+                f.current["state_reason"] = body["state_reason"]
+                if f.lose_close_reply:
+                    self.send(503, {})
+                    return
+                if f.truncate_close_reply:
+                    self.send_response(200)
+                    self.send_header("Content-Length", "40")
+                    self.end_headers()
+                    self.wfile.write(b'{"state":')
+                    return
             self.send(200, f.current)
             return
         self.send(404, {"message": "unknown fixture path"})
@@ -128,6 +144,7 @@ class GitHubRepositoryIssuesTests(unittest.TestCase):
         self.config = {"api_url": self.base, "pullAuth": {"user": "fixture-user", "secret": "fixture-token", "kind": "token"}}
         self.expected_token = "fixture-token"
         self.requests, self.posts, self.api_error, self.errors = [], 0, 0, {}
+        self.error_headers = {}
         self.redirect, self.next_link = "", ""
         self.no_page_headers = self.endless = self.omit_label = self.closed_race = self.invalid_json = False
         self.label_creates, self.label_creation_race, self.label_not_created = 0, False, False
@@ -135,6 +152,7 @@ class GitHubRepositoryIssuesTests(unittest.TestCase):
         self.since = datetime(2026, 10, 23, 0, tzinfo=timezone.utc)
         self.until = datetime(2026, 10, 24, 0, tzinfo=timezone.utc)
         self.current = self.issue()
+        self.ignore_close = self.lose_close_reply = self.truncate_close_reply = False
         self.repository = {"id": 149, "name": "widget", "full_name": "acme/widget",
             "clone_url": "https://github.com/acme/widget.git", "ssh_url": "git@github.com:acme/widget.git",
             "html_url": "https://github.com/acme/widget", "default_branch": "main", "private": True,
@@ -170,6 +188,44 @@ class GitHubRepositoryIssuesTests(unittest.TestCase):
         call = next(row for row in self.requests if row["path"].endswith("/issues"))
         self.assertEqual(call["query"]["since"], ["2026-10-22T23:59:59Z"])
         self.assertEqual(call["query"]["state"], ["all"])
+
+    def test_scan_follows_github_numeric_repository_cursor_with_original_filters(self):
+        canonical = "/repositories/149/issues"
+        self.pages[canonical] = self.pages["/repos/acme/widget/issues"] = [[self.issue(i)] for i in (1, 2, 3)]
+
+        def next_link(page, query):
+            return self.base + canonical + "?" + urllib.parse.urlencode({**query, "after": f"v2:{page}+/="})
+
+        self.next_link = next_link
+        issues = self.scan()["issues"]
+        self.assertEqual([row["iid"] for row in issues], [1, 2, 3])
+        continued = [r["query"] for r in self.requests if r["path"] == canonical]
+        self.assertEqual([q["after"] for q in continued], [["v2:1+/="], ["v2:2+/="]])
+        self.assertTrue(all(q["since"] == ["2026-10-22T23:59:59Z"] for q in continued))
+
+    def test_cursor_only_next_page_is_followed_once(self):
+        canonical = "/repositories/149/issues"
+
+        def next_link(page, query):
+            query.pop("page")
+            return self.base + canonical + "?" + urllib.parse.urlencode({**query, "after": "cursor-2"})
+
+        self.next_link = next_link
+        self.pages[canonical] = [[self.issue(2)]]
+        self.assertEqual([row["iid"] for row in self.scan()["issues"]], [1, 2])
+        self.assertNotIn("page", self.requests[-1]["query"])
+        self.pages[canonical].append([self.issue(3)])
+        with self.assertRaisesRegex(ValueError, "next-page"):
+            self.scan()
+
+    def test_canonical_pagination_requires_original_repository_and_filters(self):
+        for path, replacement in (("/repositories/27/issues", {}), ("/repositories/149/pulls", {}),
+                                  ("/repositories/149/issues", {"state": "closed"})):
+            with self.subTest(path=path, replacement=replacement):
+                self.next_link = lambda page, query: self.base + path + "?" + urllib.parse.urlencode({
+                    **query, **replacement, "after": "cursor2"})
+                with self.assertRaisesRegex(ValueError, "next-page"):
+                    self.scan()
 
     def test_deleted_author_and_null_body_are_supported(self):
         self.pages["/repos/acme/widget/issues"] = [[self.issue(user=None, body=None)]]
@@ -225,6 +281,56 @@ class GitHubRepositoryIssuesTests(unittest.TestCase):
                 self.assertTrue(all(row["method"] == "GET" for row in self.requests))
                 self.assertEqual({row["path"] for row in self.requests},
                     {"/repositories/149", "/repos/acme/widget/issues"})
+
+    def test_complete_reads_back_only_the_linked_issue_and_retries_without_another_write(self):
+        closed = adapter.complete(self.config, "149", 1, "1001")
+        self.assertEqual(closed, {"repositoryId": "149", "issueId": "1001", "number": 1, "state": "closed"})
+        self.assertEqual([r["method"] for r in self.requests], ["GET", "GET", "PATCH", "GET"])
+        self.assertEqual(self.requests[2]["body"], {"state": "closed", "state_reason": "completed"})
+        self.requests.clear()
+        self.assertEqual(adapter.complete(self.config, "149", 1, "1001"), closed)
+        self.assertEqual([r["method"] for r in self.requests], ["GET", "GET"])
+
+    def test_complete_rejects_an_unconfirmed_close_and_another_issue_id(self):
+        self.ignore_close = True
+        with self.assertRaisesRegex(ValueError, "confirm closure"):
+            adapter.complete(self.config, "149", 1, "1001")
+        for changed in ({"id": 1002}, {"pull_request": {}}, {"repository_url": self.base + "/repos/other/project"}):
+            self.current = self.issue(**changed)
+            self.requests.clear()
+            with self.assertRaises(ValueError):
+                adapter.complete(self.config, "149", 1, "1001")
+            self.assertEqual([r["method"] for r in self.requests], ["GET", "GET"])
+
+    def test_complete_reconciles_lost_patch_response_without_writing_twice(self):
+        self.lose_close_reply = True
+        with self.assertRaises(github.GitHubHTTPError):
+            adapter.complete(self.config, "149", 1, "1001")
+        self.assertEqual(adapter.complete(self.config, "149", 1, "1001")["state"], "closed")
+        self.assertEqual([r["method"] for r in self.requests].count("PATCH"), 1)
+
+    def test_truncated_close_response_is_retryable_and_reconciles_one_write(self):
+        self.truncate_close_reply = True
+        with self.assertRaises(github.GitHubConnectionError):
+            adapter.complete(self.config, "149", 1, "1001")
+        self.assertEqual(adapter.complete(self.config, "149", 1, "1001")["state"], "closed")
+        self.assertEqual([r["method"] for r in self.requests].count("PATCH"), 1)
+
+    def test_not_found_on_last_available_request_stays_a_missing_repository(self):
+        self.api_error = 404
+        self.error_headers = {"X-RateLimit-Remaining": "0"}
+        with self.assertRaises(github.GitHubHTTPError) as error:
+            adapter.complete(self.config, "149", 1, "1001")
+        self.assertEqual(error.exception.code, 404)
+        self.assertFalse(error.exception.rate_limited)
+
+    def test_manual_closure_without_completed_reason_is_preserved(self):
+        for reason in ("not_planned", "duplicate", None):
+            self.current = self.issue(state="closed", state_reason=reason)
+            self.requests.clear()
+            with self.assertRaisesRegex(ValueError, "人工核对"):
+                adapter.complete(self.config, "149", 1, "1001")
+            self.assertEqual([r["method"] for r in self.requests], ["GET", "GET"])
 
     def test_start_only_adds_label_and_verifies_without_replacing_existing(self):
         result = adapter.started(self.config, 149, 1, "soduwork::started")

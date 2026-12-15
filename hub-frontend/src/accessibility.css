@@ -53,7 +53,7 @@
 :is(.app, .modal) :is(.intcard.off, .model-provider.disabled, .model-chip.off, .at-card.off,
   .sch-card.off, .mcp-item.off, .rm-pend.off, .om-card.is-archived,
   .cap-mcp-import-row.duplicate, .gov-attention-row.quiet, .publisher-row.revoked,
-  .wc-row.disabled, .rb-cap.is-missing, .plugin-audience-people .is-inactive,
+  .rb-cap.is-missing, .plugin-audience-people .is-inactive,
   .typecard.dim, .cap-limit.disabled),
 .app .plugin-page .binding-row.disabled,
 .app .content .model-provider .model-chip.off,
@@ -83,7 +83,6 @@ small, sub, sup { font-size: max(var(--font-min-readable, 14.5px), 12px); }
 .nav-label b { height: auto; min-height: 20px; min-width: 20px; }
 .env small, .side-context small { line-height: 1.4; }
 :is(.app .content, .modal) :is(.tag, .chip, .plugin-card-state, .plugin-card-chip) { line-height: 1.5; }
-.wc-checks button i { width: 18px; height: 18px; line-height: 1; }
 .modal-head .mx { display: grid; place-items: center; min-width: 32px; min-height: 32px; }
 
 /* Keyboard focus is visible on the scrolling region itself, without moving it. */

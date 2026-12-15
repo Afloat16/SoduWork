@@ -67,7 +67,7 @@ def _projection(setup: dict | None) -> dict:
         "execution": {
             "clientSelected": bool(assignment.get("clientId")),
             "agentKinds": [str(value)[:100]
-                           for value in list(assignment.get("agentKinds") or [])[:20]],
+                           for value in assignment.get("agentKinds") or []],
         },
     }
 

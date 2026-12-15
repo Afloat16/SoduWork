@@ -74,11 +74,11 @@ export default function QuotaMembers({ config, onConfig, revision }) {
         </tbody>
       </table>
     </div>
-    <div className="qm-pagination"><span aria-live="polite">{loading ? tx('加载中…') : tx('共 {0} 位成员', [number(page.total)])}</span>
+    {!error && <div className="qm-pagination"><span aria-live="polite">{loading ? tx('加载中…') : tx('共 {0} 位成员', [number(page.total)])}</span>
       <div><button className="btn btn-ghost" aria-label={tx('上一页')} disabled={loading || offset === 0} onClick={() => setOffset(value => Math.max(0, value - PAGE_SIZE))}><Icon name="chevron-left" /></button>
         <span>{Math.floor(offset / PAGE_SIZE) + 1} / {Math.max(1, Math.ceil(page.total / PAGE_SIZE))}</span>
         <button className="btn btn-ghost" aria-label={tx('下一页')} disabled={loading || offset + PAGE_SIZE >= page.total} onClick={() => setOffset(value => value + PAGE_SIZE)}><Icon name="chevron-right" /></button></div>
-    </div>
+    </div>}
     {editing && <MemberEditor member={editing} config={config} onConfig={onConfig} onClose={() => setEditing(null)} onSaved={() => setRefresh(value => value + 1)} />}
   </div>
 }

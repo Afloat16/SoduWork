@@ -46,17 +46,18 @@
   display:flex;flex-direction:column;gap:1px}.nchat-head-title b{max-width:min(42vw,540px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink);
   font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13-5, 13.5px));line-height:1.25;font-weight:560}.nchat-head-title small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
   color:var(--ink-5);font-size:max(var(--font-min-readable, 14.5px), 10.5px);line-height:1.25;font-weight:400}.nchat-head-actions{position:relative;display:flex;align-items:center;gap:4px;flex:none}
-.nchat-head-action,.nchat-head-icon{appearance:none;border:0;background:transparent;color:var(--ink-4);font:inherit;cursor:pointer;
-  height:32px;border-radius:8px;display:flex;align-items:center;justify-content:center}.nchat-head-action{gap:7px;padding:0 10px;font-size:max(var(--font-min-readable, 14.5px), 12px)}
-.nchat-head-icon{width:32px;padding:0}.nchat-head-action:hover,.nchat-head-icon:hover:not(:disabled),.nchat-head-action.active,
-.nchat-head-icon.active{background:var(--bg-2);color:var(--ink-2)}.nchat-head-action svg,.nchat-head-icon svg{width:15px;height:15px;
-  fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}.nchat-head-action i{min-width:15px;height:15px;
-  box-sizing:border-box;padding:0 4px;border-radius:8px;background:var(--accent);color:#fff;font-size:max(var(--font-min-readable, 14.5px), 9px);font-style:normal;
-  line-height:15px}.nchat-head-action i:empty,.nchat-head-icon i:empty{display:none}.nchat-head-icon:disabled{opacity:.3;cursor:default}.nchat-stage{position:relative;
+.nchat-head-icon{position:relative;appearance:none;border:0;background:transparent;color:var(--ink-4);font:inherit;cursor:pointer;
+  width:32px;height:32px;padding:0;border-radius:8px;display:flex;align-items:center;justify-content:center}
+.nchat-head-icon:hover:not(:disabled),.nchat-head-icon.active{background:var(--bg-2);color:var(--ink-2)}
+.nchat-head-icon svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.nchat-head-actions>.nchat-head-icon:not(:hover,.active){color:var(--ink-3)}
+.nchat-head-actions>.nchat-head-icon>svg{width:20px;height:20px}
+/* The compact chat bar has only 40px of height, so keep its counter inline. */
+html[data-desk-panel="chatbar"] [data-chat-summary]{width:auto;min-width:32px;gap:4px;padding:0 6px}
+html[data-desk-panel="chatbar"] [data-chat-result-count]{position:static;transform:none}
+.nchat-head-icon[hidden]{display:none}
+.nchat-head-icon:disabled{opacity:.3;cursor:default}.nchat-stage{position:relative;
   display:flex;flex:1 1 auto;min-width:0;min-height:0;overflow:hidden}
-.nchat-head-icon{position:relative}.nchat-head-icon>i{position:absolute;right:1px;top:1px;min-width:14px;height:14px;
-  box-sizing:border-box;padding:0 3px;border-radius:7px;background:var(--accent);color:#fff;font-size:max(var(--font-min-readable, 14.5px), 8.5px);font-style:normal;
-  font-weight:600;line-height:14px;text-align:center}.nchat-head-icon[hidden]{display:none}
 .nchat-summary{position:absolute;z-index:20;top:62px;right:8px;display:flex;flex-direction:column;
   width:min(320px,calc(100% - 16px));max-height:calc(100% - 70px);min-height:0;box-sizing:border-box;overflow:hidden;
   border:1px solid var(--line);border-radius:14px;background:var(--bg-0);text-align:left;box-shadow:0 18px 48px -25px rgba(15,23,42,.38)}
@@ -121,9 +122,17 @@
 .nchat-rename-form button:disabled{opacity:.6;cursor:wait}
 
 .nmsg{min-width:0}
-.nchat-history-older{display:flex;justify-content:center;margin:2px 0}
-.nchat-history-older button{border:1px solid var(--line);border-radius:999px;padding:6px 12px;background:var(--bg-0);color:var(--ink-3);font:inherit;font-size:max(var(--font-min-readable, 14.5px), 12px);cursor:pointer}
-.nchat-history-older button:hover{border-color:var(--accent);color:var(--accent)}
+.nchat-history-status{position:absolute;inset-block-start:4px;left:50%;transform:translateX(-50%);z-index:1;background:var(--bg-0);color:var(--ink-3);pointer-events:none}
+.nchat-history-status:empty{display:none}
+.nchat-history-page{display:flex;flex-direction:column;gap:8px}
+/* Archived user messages have a block parent, so align them with an auto margin. */
+.nchat-history-page>[data-history-index]>.nmsg.user{margin-inline-start:auto}
+.nchat-history-gap{display:block;width:fit-content;max-width:100%;margin:8px auto;padding:6px 14px;border:1px solid var(--line);border-radius:8px;background:var(--bg-0);color:var(--ink-2);font:inherit;cursor:pointer}
+.nchat-history-gap:hover{background:var(--bg-2)}
+.nchat-history-gap:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.nchat-archive small,.nchat-archive details{display:block;color:var(--ink-3)}
+.nchat-archive pre{white-space:pre-wrap;overflow-wrap:anywhere}
+.nstatus .nstatus-history-reason{max-width:100%;overflow:visible;white-space:normal;text-overflow:clip}
 .nmd pre,.nmd table{max-width:100%}
 
 /* Message stream. */
@@ -216,6 +225,8 @@
 .nmsg:hover>.nmessage-footer>*,.nmessage-footer:focus-within>*{pointer-events:auto}
 .nmsg>.nmessage-footer{margin-top:0}
 .nmsg.user{row-gap:4px}
+.nmessage-footer:has(>[data-delivery-unconfirmed]){opacity:1}
+.nmessage-footer>[data-delivery-unconfirmed]{color:var(--ink-3);font-size:max(var(--font-min-readable, 14.5px), 12px);line-height:1.4}
 .nmessage-time{font-size:max(var(--font-min-readable, 14.5px), 12px);line-height:1.4;font-variant-numeric:tabular-nums;color:var(--ink-3);white-space:nowrap}
 .ntext-copy,.nmessage-copy,.nmessage-branch{position:static;flex:none;display:grid;place-items:center;width:28px;height:28px;padding:5px;
   border:1px solid transparent;border-radius:8px;background:transparent;color:var(--ink-3);cursor:pointer;
@@ -299,6 +310,9 @@
 .nstatus{display:none;position:relative;min-height:22px;
   font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13-5, 13.5px));line-height:1.55;color:var(--ink-3);padding:2px 0}
 .nstatus.show{display:block}
+.nstatus [data-new-chat-from-history],.nstatus [data-session-retry]{display:inline-block;margin-inline-start:8px;padding:2px 8px;
+  box-sizing:border-box;max-width:calc(100% - 8px);white-space:normal;overflow-wrap:anywhere;
+  font:inherit;color:var(--ink);background:transparent;border:1px solid var(--line);border-radius:6px;cursor:pointer}
 .nstatus .ndot{width:6px;height:6px;border-radius:50%;background:var(--s-doing);
   display:inline-block;margin:0 7px 1px 0;vertical-align:middle;animation:nchat-pulse 1.1s ease-in-out infinite}
 .nstatus-copy{display:inline-block;min-width:0;max-width:min(100%,680px);overflow:hidden;
@@ -335,6 +349,8 @@
   border-radius:8px;background:var(--bg-0);color:var(--ink-2);font:inherit;font-size:max(var(--font-min-readable, 14.5px), 11.5px);cursor:pointer}
 .nbad>button:hover{border-color:color-mix(in srgb,var(--accent) 36%,var(--line));background:var(--accent-soft);color:var(--accent)}
 .nbad>button:focus-visible{outline:2px solid color-mix(in srgb,var(--accent) 45%,transparent);outline-offset:2px}
+.nplan-starter{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin:10px 0;color:var(--muted);font-size:13px}
+.nplan-starter a{color:var(--accent);text-decoration:underline;text-underline-offset:3px}
 .nmessage-app-cards{display:flex;flex-direction:column;gap:8px;margin:10px 0 16px;min-width:0;container:chat-application / inline-size}
 /* The shared Mine row owns typography, icon, spacing and controls. Only its
    transcript placement, resting background and extra open pill differ. */
@@ -459,6 +475,15 @@
 .nbox{border:1px solid color-mix(in srgb,var(--line) 88%,transparent);border-radius:16px;
   background:var(--bg-0);box-shadow:0 1px 2px rgba(16,24,40,.035),0 0 24px -18px rgba(16,24,40,.24);
   transition:border-color .16s ease,box-shadow .16s ease}
+.nbox[hidden]{display:none}
+.nchat[data-empty-history-composer="true"] .nbox{display:none}
+.nchat[data-empty-history-composer="true"] .nchat-main{--task-dock-overlap:0px}
+.nchat[data-show-composer-placeholder="true"] .wc-placeholder-rail{display:none}
+.nchat[data-show-composer-placeholder="true"] .wc-input::placeholder{color:var(--ink-5)}
+.nchat:is([data-history-continuation="true"],[data-remote-workflow="true"]) :is(#nchatIntentRail,.wc-tools,.wc-context,.nbar-left),
+.nchat:is([data-history-continuation="true"],[data-remote-workflow="true"]) .nbox :is(#nchatAtts,.wc-actions>:not(.nsend)){
+  display:none
+}
 .nbox:focus-within{border-color:color-mix(in srgb,var(--accent) 45%,transparent);
   box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 12%,transparent),0 0 26px -19px rgba(16,24,40,.28)}
 .nbox textarea{display:block;width:100%;box-sizing:border-box;height:auto;min-height:56px;max-height:min(624px,40dvh);field-sizing:content;overflow-x:hidden;overflow-y:auto;
@@ -496,47 +521,9 @@
 .nmodel-button:disabled{opacity:.65;cursor:default;box-shadow:none}
 .nmodel-thinking-dot{width:6px;height:6px;flex:none;border-radius:50%;background:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 14%,transparent);opacity:.72}
 .nmodel-thinking-dot[hidden]{display:none}
-.nmodel-pop{position:fixed;right:auto;bottom:auto;margin:0;display:flex;flex-direction:column;gap:0;width:min(368px,calc(100vw - 28px));min-width:0;max-height:min(560px,calc(100vh - 24px));box-sizing:border-box;padding:0;overflow:hidden;border:1px solid var(--line);border-radius:16px;background:var(--bg-0);box-shadow:0 18px 48px -20px #1824354d,0 3px 12px #1824350d;z-index:40;color:var(--ink);text-align:left;font-size:max(var(--font-min-readable,13px),var(--ui-font-13, 13px));animation:nmodel-pop-in .16s ease-out}
-.nmodel-pop[hidden]{display:none}
-@keyframes nmodel-pop-in{from{opacity:0;transform:translateY(4px) scale(.985)}to{opacity:1;transform:none}}
-#nchatMeta[hidden]{display:none}
-.nmodel-pop header{display:flex;align-items:center;justify-content:space-between;flex:none;padding:16px 16px 12px}
-.nmodel-heading{display:flex;flex-direction:column;gap:4px;min-width:0}
-.nmodel-heading>span{font-size:max(var(--font-min-readable,12px),12px);color:var(--ink-3)}
-.nmodel-heading>b{order:-1;font-size:var(--ui-font-15, 15px);font-weight:650;line-height:1.4;color:var(--ink)}
-.nmodel-pop button{font:inherit;font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px));color:var(--ink-2);border:0;background:transparent;cursor:pointer;border-radius:9px}
-.nmodel-pop header button{flex:none;width:28px;height:28px;padding:0;font-size:var(--ui-font-24, 24px);line-height:1;color:var(--ink-3);transition:background-color .14s ease,color .14s ease}
-.nmodel-pop header button:hover{background:var(--bg-2);color:var(--ink-2)}
-.nmodel-search{display:flex;align-items:center;gap:8px;flex:none;height:38px;margin:0 12px 8px;padding:0 10px;border:1px solid var(--line);border-radius:9px;background:var(--bg-1)}
-.nmodel-search:focus-within{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-soft)}
-.nmodel-search svg{width:16px;height:16px;flex:none;stroke:var(--ink-4);stroke-width:1.6;fill:none;stroke-linecap:round}
-.nmodel-search input{appearance:none;box-sizing:border-box;width:100%;min-width:0;height:100%;padding:0;border:0;border-radius:0;background:transparent;color:var(--ink);font:inherit;font-size:max(var(--font-min-readable,13px),var(--ui-font-13, 13px));outline:none;box-shadow:none}
-.nmodel-search input::placeholder{color:var(--ink-3)}
-.nmodel-pop .nmodel-search input:focus-visible{outline:none;box-shadow:none}
-.nmodel-options{flex:1 1 auto;min-height:40px;max-height:288px;overflow:auto;margin:0;padding:0 8px 8px;overscroll-behavior:contain;scrollbar-width:thin}
-.nmodel-options>button{box-sizing:border-box;display:flex;align-items:center;gap:12px;width:100%;padding:8px 10px;min-height:48px;margin:2px 0;text-align:left;transition:background-color .13s ease,color .13s ease}
-.nmodel-symbol{display:grid;place-items:center;flex:none;width:30px;height:30px;border:1px solid var(--line);border-radius:9px;color:var(--ink-3);background:var(--bg-0)}
-.nmodel-symbol svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.3;stroke-linejoin:round}
-.nmodel-options>button[aria-selected="true"] .nmodel-symbol{color:var(--accent);border-color:transparent;background:var(--accent-soft)}
-.nmodel-row-copy{display:flex;flex:1;min-width:0;flex-direction:column;gap:3px;overflow-wrap:anywhere;line-height:1.4}
-.nmodel-row-copy b{font-size:max(var(--font-min-readable,13px),var(--ui-font-13, 13px));font-weight:550}
-.nmodel-row-copy small{font-size:max(var(--font-min-readable,12px),12px);font-weight:400;color:var(--ink-3)}
-.nmodel-tick{flex:none;width:18px;height:18px;color:var(--accent);opacity:0;transition:opacity .13s ease}
-.nmodel-tick svg{display:block;width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-.nmodel-options>button:hover{background:var(--bg-2)}
-.nmodel-options>button[aria-selected="true"]{background:var(--accent-soft);color:var(--ink);font-weight:550}
-.nmodel-options>button[aria-selected="true"] .nmodel-tick{opacity:1}
-.nmodel-thinking{display:grid;grid-template-columns:30px minmax(0,1fr) auto;align-items:center;gap:8px;flex:none;margin:0;padding:12px 16px;border:0;border-top:1px solid var(--line);border-radius:0;background:var(--bg-1)}
-.nmodel-thinking-icon{display:grid;place-items:center;width:30px;height:30px;border-radius:9px;color:var(--accent);background:color-mix(in srgb,var(--accent) 11%,transparent)}
-.nmodel-thinking-icon svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.35;stroke-linecap:round}
-.nmodel-thinking-copy{display:flex;flex-direction:column;gap:3px;min-width:0}
-.nmodel-thinking-copy b{font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px));font-weight:600;color:var(--ink-2)}
-.nmodel-thinking-copy small{font-size:max(var(--font-min-readable,12px),12px);color:var(--ink-3);overflow-wrap:anywhere;line-height:1.45}
-.nmodel-switch{position:relative;width:38px;height:22px;padding:2px!important;border-radius:999px!important;background:var(--line)!important;transition:background-color .16s ease,opacity .16s ease!important}
-.nmodel-switch i{display:block;width:18px;height:18px;border-radius:50%;background:var(--bg-0);box-shadow:0 1px 3px #1824352b;transition:transform .16s ease}
-.nmodel-switch.is-on{background:var(--accent)!important}
-.nmodel-switch.is-on i{transform:translateX(16px)}
-.nmodel-switch:disabled{opacity:.38;cursor:not-allowed}
+.nmodel-pop{position:fixed;right:auto;bottom:auto;margin:0;display:flex;flex-direction:column;width:min(368px,calc(100vw - 28px));min-width:0;max-height:min(560px,calc(100vh - 24px));z-index:40;font-size:var(--ui-font-13,13px)}
+.nmodel-pop[hidden],#nchatMeta[hidden]{display:none}
+.nmodel-pop button{font:inherit;color:var(--ink-2);border:0;background:transparent;cursor:pointer;border-radius:7px}
 .nmodel-thinking-hint{display:none}
 .nmodel-message{font-size:max(var(--font-min-readable, 14.5px), 12px);line-height:1.6;padding:11px;color:var(--ink-4);margin:0;text-align:center}
 .nmodel-pop[aria-busy="true"] .nmodel-options{opacity:.58;pointer-events:none}
@@ -581,6 +568,37 @@
   transition:background-color .14s ease,border-color .14s ease,box-shadow .14s ease}
 .nts-plugin-picker:hover{background:color-mix(in srgb,var(--accent) 9%,var(--bg-0));border-color:color-mix(in srgb,var(--accent) 45%,var(--line));box-shadow:0 2px 8px color-mix(in srgb,var(--accent) 10%,transparent)}
 .nts-plugin-picker:focus-visible{outline:2px solid color-mix(in srgb,var(--accent) 48%,transparent);outline-offset:2px}
+
+.nchat-task-suggest.is-agent-dispatch{container:task-agent-dispatch/inline-size;padding:10px 12px;background:var(--bg-0)}
+.nts-dispatch-layout{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;align-items:center;gap:10px;width:100%}
+.nts-dispatch-layout .nts-copy{min-width:0}
+.nts-dispatch-layout .nts-copy i{color:var(--ink-4);white-space:normal;overflow-wrap:anywhere}
+.nts-dispatch-actions{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:7px;width:min(42cqi,330px);min-width:0}
+.nts-agent-picker{min-width:0}
+.nts-agent-trigger,.nts-dispatch-start{appearance:none;box-sizing:border-box;min-height:34px;padding:5px 10px;
+  border:1px solid var(--line);border-radius:9px;font:500 max(var(--font-min-readable,14.5px),var(--ui-font-13,13px))/1.35 var(--font-ui);
+  cursor:pointer}
+.nts-agent-trigger{display:flex;align-items:center;gap:7px;width:100%;min-width:0;background:var(--bg-0);color:var(--ink-2);text-align:start}
+.nts-agent-trigger:hover:not(:disabled),.nts-agent-trigger[aria-expanded=true]{border-color:color-mix(in srgb,var(--accent) 36%,var(--line));background:var(--bg-1)}
+.nts-agent-trigger #nchatTaskAgentName{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nts-agent-trigger>svg{width:14px;height:14px;flex:none;fill:none;stroke:var(--ink-4);stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.nts-agent-brand:empty{display:none}
+.nts-agent-picker .agent-brand{width:18px;height:18px;flex:0 0 18px}
+.nts-agent-picker .agent-brand>img{width:14px;height:14px}
+.nts-dispatch-start{border-color:transparent;background:var(--accent);color:var(--accent-ink,#fff);white-space:nowrap}
+.nts-dispatch-start:hover:not(:disabled){background:color-mix(in srgb,var(--accent) 88%,var(--ink))}
+.nts-agent-trigger:disabled,.nts-dispatch-start:disabled{opacity:.55;cursor:default}
+.nts-agent-trigger:focus-visible,.nts-dispatch-start:focus-visible,.nts-agent-option:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.nchat-access-pop.nts-agent-list{inset:auto;margin:0;padding:5px;border-radius:12px;overscroll-behavior:contain}
+.nts-agent-option{min-height:36px;padding:6px 8px}
+.nts-agent-option>span[data-user-content]{flex:1;min-width:0;overflow-wrap:anywhere}
+.nts-agent-option .wc-check{visibility:hidden}
+.nts-agent-option.on .wc-check{visibility:visible}
+@container task-agent-dispatch (max-width: 570px){
+  .nts-dispatch-layout{grid-template-columns:auto minmax(0,1fr) auto}
+  .nts-dispatch-layout .nts-close{grid-area:1/3}
+  .nts-dispatch-actions{grid-column:1/-1;width:100%}
+}
 
 /* After explicit task creation, start with quick confirmation and expand complex fields on demand. */
 .nchat-draft .cp-card-quick{padding:12px 14px;border-color:color-mix(in srgb,var(--line) 88%,transparent);
@@ -797,6 +815,9 @@
 .ncw-files>header div{min-width:0;display:flex;flex-direction:column;gap:4px}.ncw-files>header b{font-size:var(--ui-font-15, 15px);color:var(--ink)}
 .ncw-files>header span{font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-4)}.ncw-files>header button{appearance:none;border:1px solid var(--line);
   border-radius:8px;background:var(--bg-0);color:var(--ink-3);padding:6px 10px;font:inherit;font-size:max(var(--font-min-readable, 14.5px), 12px);cursor:pointer}
+.ncw-file-group>summary{cursor:pointer;padding:10px 16px;color:var(--ink-2);font-weight:550}
+.ncw-file-group .ncw-file-row>button[data-wb-export]{width:auto;padding:0 6px;white-space:nowrap}
+.ncw-file-group .ncw-file-row small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ncw-file-list{display:flex;flex-direction:column;padding:8px}.ncw-file-row{display:flex;align-items:center;gap:4px;min-height:52px;border-radius:10px}
 .ncw-file-row:hover{background:var(--bg-1)}.ncw-file-row>button:first-child{appearance:none;border:0;background:transparent;display:flex;align-items:center;gap:10px;
   flex:1;min-width:0;padding:9px 10px;text-align:left;color:var(--ink-2);font:inherit;cursor:pointer}.ncw-file-row>button:first-child svg{width:17px;height:17px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
@@ -832,7 +853,7 @@
     width:calc(100% - 54px);box-shadow:-18px 0 44px -32px rgba(15,23,42,.48)}.ncw-resize{display:none}
 }
 @media(max-width:640px){
-  .nchat-head{padding-left:13px;padding-right:8px}.nchat-head-title small,.nchat-head-action span{display:none}.nchat-head-action{width:32px;padding:0}
+  .nchat-head{padding-left:13px;padding-right:12px}.nchat-head-title small{display:none}
   .nchat.ncw-open .ncw{width:100%}.ncw-mark{display:none}.ncw-top{padding-left:5px}.ncw-tabwrap{min-width:86px}
   .nqueue-copy{display:block}
   .nqueue-copy i{display:block;line-height:1.2}.nqueue-copy b{display:block;margin-top:2px}
@@ -856,7 +877,18 @@
 @container chat-column (max-width:380px){.nchat-inner,.nchat-foot{--nchat-column-gutter:10px}}
 .nchat-footin{width:min(var(--nchat-column-max),100%);margin:0 auto;display:flex;flex-direction:column;min-height:0}
 .nchat-entry-dock{position:relative;isolation:isolate;min-width:0;min-height:0;display:flex;flex-direction:column;pointer-events:auto;cursor:default}
-.nchat-entry-dock>.ai-disclaimer{margin-block-start:var(--composer-disclaimer-gap)}
+.nchat-entry-dock:has(#nchatInput:disabled)>:is(.nchat-queue,.wi-rail),
+.nbox:has(#nchatInput:disabled)>:not(textarea,.wc-toolbar,.nbar),
+.nbox:has(#nchatInput:disabled) :is(.wc-tools,.wc-context,.nbar-left),
+.nbox:has(#nchatInput:disabled) .wc-actions>:not(.nsend){display:none}
+.nbox #nchatInput:disabled::placeholder{color:var(--ink-4)}
+.nbox:has(#nchatInput:disabled) .nsend{opacity:.45;cursor:not-allowed}
+/* Center the lettering as well as the line box, including at fractional display scales. */
+.nchat-entry-dock>.ai-disclaimer{
+  display:grid;place-items:center;min-height:20px;line-height:1.5;
+  margin-block-start:var(--composer-disclaimer-gap);
+}
+.nchat-entry-dock>.ai-disclaimer>span{text-box:trim-both cap alphabetic}
 /* When context fills a short window, the queue yields its list height first. */
 .nchat-entry-dock>.nchat-queue{flex:0 1 auto;min-height:30px}
 .nchat-entry-dock .nqueue-stack{display:flex;flex-direction:column;height:100%;min-height:0}
@@ -873,7 +905,7 @@
 /* Let the transcript continue behind the transparent shoulders, not end in a
    blank footer band. Equal scroll padding keeps the final line above controls.
    Only the transparent cap overlaps; goal and task rows keep their full space. */
-.nchat-main:has(>.nchat-foot .nchat-entry-dock){--task-dock-overlap:calc(var(--task-dock-rise,30px) + 10px)}
+.nchat:not([data-empty-history-composer="true"]) .nchat-main:has(>.nchat-foot .nchat-entry-dock){--task-dock-overlap:calc(var(--task-dock-rise,30px) + 10px)}
 .nchat-main>.nchat-content-area{margin-bottom:calc(0px - var(--task-dock-overlap,0px))}
 .nchat-main>.nchat-content-area>.nchat-scroll{box-sizing:border-box;padding-bottom:var(--task-dock-overlap,0px);scroll-padding-bottom:var(--task-dock-overlap,0px)}
 .nchat-main>.nchat-content-area>.nchat-collab-slot{bottom:var(--task-dock-overlap,0px)}
@@ -889,6 +921,8 @@
 .nbox.work-composer .wc-actions{margin-left:auto}
 .nchat-task-confirmation { width:100%; min-width:0; margin:16px 0; font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-14, 14px)); line-height:1.6; }
 .nchat-task-confirmation :is(small, em, label, input, textarea, button) { font-size:max(var(--font-min-readable, 14.5px), max(12px, 0.875rem)); }
+.nchat-task-confirmation[data-task-confirmation] > .nreview-placeholder { display:none; }
+.nchat-task-confirmation > [data-approval-access="loading"][hidden] + .nreview-placeholder { display:block; }
 .nchat-task-confirmation .tfd-inline-approval { margin:12px 0; padding:0; }
 .nchat-task-confirmation :is(textarea, .tfd-inline-actions) { max-width:100%; box-sizing:border-box; }
 .nchat-task-confirmation .tfd-inline-actions { display:flex; flex-wrap:wrap; gap:8px; }

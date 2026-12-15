@@ -80,7 +80,10 @@ import runner_main
 local_base._PROFILES['codex']['bin'] = lambda: sys.executable
 local_base._codex_bin = lambda: sys.executable
 codex_account_acp.adapter_bin = lambda: sys.executable
-codex_account_acp.runtime_issue = lambda: ''
+def fixture_adapter_issue(selected=None):
+    assert selected is None or selected == sys.executable, 'Unexpected ACP adapter selected'
+    return ''
+codex_account_acp.runtime_issue = fixture_adapter_issue
 original_argv = local_process._command_argv
 def argv(exe, args, ws, cfg, prof):
     actual = original_argv(exe, args, ws, cfg, prof)
@@ -237,6 +240,15 @@ for (const transport of ['native', 'acp']) test('Codex ' + transport + ' launche
   const restored = f.launches().at(-1);
   assert.equal(restored.model, 'native-b'); assert.equal(restored.effort, 'high');
   if (transport === 'acp') assert.equal(restored.config.disable_response_storage, true);
+  assert.equal((await f.selectModel('')).ok, true);
+  assert.equal((await f.session.send({ text: 'USE_FIRST_ACCOUNT_MODEL' }).completion).ok, true);
+  const firstAccountModel = f.launches().at(-1);
+  assert.equal(firstAccountModel.model, 'native-a');
+  assert.equal(firstAccountModel.effort, 'high');
+  if (transport === 'acp') {
+    assert.equal(firstAccountModel.config.model, 'native-a');
+    assert.equal(firstAccountModel.config.model_reasoning_effort, 'high');
+  }
 });
 
 test('an explicit task model and effort reach the native process together without changing the conversation preference', { timeout: 60000 }, async t => {

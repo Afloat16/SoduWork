@@ -183,6 +183,9 @@ async def main():
     # durable outbox pending instead of turning the workflow into a failed/rework run.
     async with SessionLocal() as capacity:
         capacity.add_all([
+            am.WorkflowRun(
+                id="run-capacity", task_id="task-capacity", plugin_id="plugin-capacity",
+                plugin_version_id="version-capacity", state="running"),
             am.NodeRun(
                 id="node-capacity", run_id="run-capacity", node_key="develop",
                 node_type="ai", attempt=3, state="dispatching",

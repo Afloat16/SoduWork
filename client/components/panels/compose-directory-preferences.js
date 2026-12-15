@@ -21,7 +21,11 @@
   function pair(value) {
     if (!value || typeof value !== 'object' || !/^[a-z][a-z0-9._-]{0,47}$/.test(value.adapterId || '')) return null;
     if (typeof value.modelName !== 'string' || value.modelName.length > 2048) return null;
+    // The provider identity is part of the pair: identical model names across
+    // providers are distinct rows, so the saved selection must keep it.
     return { adapterId: value.adapterId, modelName: value.modelName,
+      providerId: String(value.providerId || '').slice(0, 128),
+      providerName: String(value.providerName || '').slice(0, 128),
       reasoningEffort: String(value.reasoningEffort || '').slice(0, 24), thinkingLevel: String(value.thinkingLevel || '').slice(0, 24) };
   }
   function read(storageKey) {
@@ -36,12 +40,14 @@
   function announce() {
     options.say?.('此目录上次使用的 Agent 或模型暂不可用，请重新选择可用的 Agent 和模型');
   }
-  function begin({ newSession = false } = {}) {
+  function begin({ newSession = false, adapterId = '' } = {}) {
     active = true; blocked = false;
     const ticket = ++generation, context = scope(), storageKey = key(context);
     activeKey = identity(context);
     const current = () => active && ticket === generation && identity(scope()) === identity(context);
-    const saved = read(storageKey);
+    const previous = read(storageKey);
+    const requested = newSession && typeof adapterId === 'string' ? adapterId : '';
+    const saved = !requested || previous?.adapterId === requested ? previous : null;
     expected = saved;
     const job = Promise.resolve().then(async () => {
       if (!current()) return false;
@@ -56,15 +62,17 @@
       await global.ComposeRuntime?.resetNewDraft?.();
       if (!current()) return false;
       await (newSession ? global.ComposeModelPicker?.ready?.() : global.ComposeModelPicker?.resetDirectory?.());
-      if (!current() || !saved) return current();
-      const runtimeReady = await global.ComposeRuntime?.restoreSelection?.(saved.adapterId, current);
+      if (!current() || (!saved && !requested)) return current();
+      const target = requested || saved.adapterId;
+      const runtimeReady = (!saved && global.ComposeRuntime?.value?.() === target) ||
+        await global.ComposeRuntime?.restoreSelection?.(target, current);
       if (!current()) return false;
-      const modelReady = runtimeReady && await global.ComposeModelPicker?.restoreSelection?.(saved, current);
+      const modelReady = runtimeReady && (!saved || await global.ComposeModelPicker?.restoreSelection?.(saved, current));
       if (!current()) return false;
       blocked = !modelReady;
       if (blocked) announce();
       return !blocked;
-    }).catch(() => { if (current()) { blocked = Boolean(saved); if (blocked) announce(); } return false; })
+    }).catch(() => { if (current()) { blocked = Boolean(saved || requested); if (blocked) announce(); } return false; })
       .finally(() => { if (pending === job) pending = null; });
     pending = job;
     return job;
@@ -81,7 +89,12 @@
     if (blocked) announce();
     return active && !blocked;
   }
-  function selectionStarted() { explicitRevision++; if (active) { if (pending) blocked = true; generation++; pending = null; } }
+  function selectionStarted() {
+    explicitRevision++;
+    if (active) { if (pending) blocked = true; generation++; pending = null; }
+    const ticket = generation, revision = explicitRevision;
+    return () => ticket === generation && revision === explicitRevision;
+  }
   function selectionCommitted() {
     selectionStarted();
     if (!active) return;
@@ -90,7 +103,8 @@
   }
   function matchesExpected() {
     return !expected || (global.ComposeRuntime?.value?.() === expected.adapterId &&
-      global.ComposeModelPicker?.value?.().modelName === expected.modelName);
+      global.ComposeModelPicker?.value?.().modelName === expected.modelName &&
+      (!expected.providerId || global.ComposeModelPicker?.value?.().providerId === expected.providerId));
   }
   function capture() {
     if (!active || pending || blocked || !matchesExpected()) return null;

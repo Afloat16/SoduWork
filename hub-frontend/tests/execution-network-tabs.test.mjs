@@ -122,6 +122,13 @@ test('employee device sort and export use the same filtered inventory across pag
   await exportButton.props.onClick()
   assert.deepEqual(downloads, [filters])
 
+  assert.ok(page.nodes(node => node.type === 'option' && node.props.value === 'history').length)
+  page.act(() => stateFilter.props.onChange({ target: { value: 'history' } }))
+  await page.flush()
+  assert.deepEqual(requests.at(-1), { ...filters, state: 'history', page: 1, pageSize: 25 })
+  await page.nodes(node => node.type === 'button' && /en-export-btn/.test(node.props.className))[0].props.onClick()
+  assert.deepEqual(downloads.at(-1), { ...filters, state: 'history' })
+
   page.act(() => headers()[5].props.onClick())
   await page.flush()
   assert.equal(columns()[5].props['aria-sort'], 'ascending')

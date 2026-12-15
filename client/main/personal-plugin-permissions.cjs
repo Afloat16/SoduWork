@@ -45,7 +45,7 @@ function project(item, { cwd = '', redact = value => value } = {}) {
   else detail = [item.tool || item.title, item.target].filter(Boolean).join(' · ');
   detail = clean(detail, redact);
   const reviewable = Boolean(detail.trim()) && detail.length <= 12000;
-  return { requestId: item.requestId, policyRevision: item.policyRevision, summary,
+  return { requestId: item.requestId, policyRevision: item.policyRevision, action: editing ? 'file.write' : item.action, summary,
     detail: detail.slice(0, 12000), reviewable };
 }
 module.exports = { project, clean };

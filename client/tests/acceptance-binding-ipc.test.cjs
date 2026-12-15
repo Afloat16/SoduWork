@@ -18,6 +18,7 @@ function fixture(t) {
     requirementVersion: 1, criteria: [{ id: 'c1', label: 'Meets the requirement' }], attachmentIds: [] };
   const app = { getPath: () => root }, calls = [], prompts = [], handlers = new Map();
   const handle = { sessionId: 'conversation', ref: 'native', cwd: root, taskIds: [],
+    attachedWindow: { webContents: { id: 1 } },
     async bindTask(id) { this.taskIds = [id]; calls.push('bound'); return { ok: true }; },
     async submit(text, files, options) {
       await options.beforeTurn();
@@ -31,6 +32,7 @@ function fixture(t) {
       return { accepted: true, completion: Promise.resolve({ ok: true }) };
     } };
   const modules = {
+    '../conversation/device-local-continuation.cjs': require('../main/conversation/device-local-continuation.cjs'),
     '../requirement-diagnostics.cjs': require('../main/requirement-diagnostics.cjs'),
     '../device-auth-request': require('../main/device-auth-request'),
     './skill-turn': require('../main/pi-session/skill-turn'),
@@ -42,7 +44,7 @@ function fixture(t) {
   const main = vm.createContext({ require: name => { assert.ok(modules[name], name); return modules[name]; },
     ipcMain: { handle: (name, fn) => handlers.set(name, fn) }, app, path,
     session: { get: ref => ref === handle.ref ? handle : null },
-    sendIdentityOf: async () => identity, identityOf: async () => identity,
+    sendIdentityOf: async () => identity, identityOf: async () => identity, prepareRequirementPartition: async () => {},
     memories: { assertOwner() {} }, updateWorkloads: { guard: () => ({ ok: true }) },
     _cloudHandoff: { guard: () => false }, workDir: () => root, startReceipts: {},
     firstTurnTitle: { prepare: () => null, accepted() {} },
@@ -69,7 +71,8 @@ function fixture(t) {
     _render() {}, _mount: () => ({ querySelector: () => input }),
     _api: () => ({ bindTask: (...args) => handlers.get('pi-session-bind-task')({}, ...args) }) };
   const controller = window.ChatTaskController.create(ctx);
-  const send = (taskId = task.id, extra = {}) => handlers.get('pi-session-send')({}, handle.ref, input.value, [], {
+  const send = (taskId = task.id, extra = {}) => handlers.get('pi-session-send')({ sender: handle.attachedWindow.webContents },
+    handle.ref, input.value, [], {
     taskId, taskExecution: { acceptanceOnly: true, acceptanceExecutionSession: true, approvalId: 'approval', ...extra },
   });
   return { task, context, calls, prompts, input, handle, ctx, send,

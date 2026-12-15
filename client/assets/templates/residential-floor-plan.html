@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>住宅概念平面图 · SoduWork</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: "DM Sans", "PingFang SC", "Microsoft YaHei", sans-serif;
+      color: #21372e;
+      background: #efefe7;
+      --ink: #344c41;
+      --paper: #fffef8;
+    }
+    * { box-sizing: border-box; }
+    body { max-width: 960px; margin: auto; padding: clamp(14px, 4vw, 46px); }
+    h1 { font-size: clamp(26px, 4vw, 40px); margin: 0; letter-spacing: -.035em; }
+    header, footer, .toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+    [hidden] { display: none !important; }
+    header { justify-content: space-between; }
+    .note, footer { color: #526357; font-size: 14px; line-height: 1.6; }
+    select, button { font: inherit; color: inherit; background: var(--paper); border: 1px solid #9aa79a; border-radius: 6px; padding: 7px 10px; }
+    select:focus-visible, button:focus-visible, input:focus-visible { outline: 3px solid #207b74; outline-offset: 1px; }
+    .sheet { margin: 23px 0 12px; border: 1px solid #bec6bb; background-color: var(--paper); }
+    .drawing {
+      padding: clamp(14px, 5vw, 48px);
+      background-image: linear-gradient(#5e796513 1px, transparent 1px), linear-gradient(90deg, #5e796513 1px, transparent 1px);
+      background-size: 18px 18px;
+    }
+    .plan {
+      display: grid; grid-template-columns: repeat(12, minmax(0, 1fr));
+      grid-template-rows: 2fr .65fr 1.65fr; gap: 3px; aspect-ratio: 1.5; min-height: 212px;
+      border: 4px solid var(--ink); background: var(--ink);
+      grid-template-areas:
+        "living living living living living living living main main main main main"
+        "hall hall hall hall hall hall hall hall hall hall hall hall"
+        "kitchen kitchen kitchen kitchen bath bath bath second second second second second";
+    }
+    .plan[data-bedrooms="1"] {
+      grid-template-areas:
+        "living living living living living living living main main main main main"
+        "hall hall hall hall hall hall hall hall hall hall hall hall"
+        "kitchen kitchen kitchen kitchen dining dining dining dining dining bath bath bath";
+    }
+    .plan[data-bedrooms="3"] {
+      grid-template-areas:
+        "living living living living living living living main main main main main"
+        "hall hall hall hall hall hall hall hall hall hall hall hall"
+        "kitchen kitchen kitchen bath bath second second second second third third third";
+    }
+    .room { position: relative; display: grid; place-items: center; min-width: 0; background: #e9eee1; }
+    .room::after { content: ""; position: absolute; left: 15%; top: -3px; width: min(24%, 35px); border-top: 3px solid var(--paper); }
+    .upper::after { top: auto; bottom: -3px; }
+    .room::before {
+      content: ""; position: absolute; pointer-events: none; right: 9%; bottom: 9%;
+      width: min(40%, 90px); height: 14%; border: 1px solid #94a596; border-radius: 2px;
+    }
+    .main::before, .second::before, .third::before {
+      width: min(42%, 76px); height: 22%; background: linear-gradient(to right, #c8d3c3 23%, transparent 23%);
+    }
+    .living::before { width: min(60%, 120px); border-bottom: 4px double #94a596; }
+    .kitchen::before { right: 0; bottom: 0; width: 65%; height: 16%; border-color: #ab9d7b; }
+    .bath::before { border-radius: 10px; border-color: #8da9a4; }
+    .dining::before { border-radius: 50%; }
+    .hall::before { display: none; }
+    .room input {
+      width: 94%; min-width: 0; padding: 5px 0; border: 0; border-radius: 2px; background: transparent;
+      text-align: center; color: #21372e; font-family: inherit; font-size: clamp(12px, 2vw, 19px); font-weight: 600; line-height: 1.5;
+    }
+    .room input:hover, .room input:focus { background: #fff9; }
+    .living { grid-area: living; background: #e7e9cf; }
+    .main { grid-area: main; }
+    .second { grid-area: second; }
+    .third { grid-area: third; }
+    .dining { grid-area: dining; background: #eee9db; }
+    .kitchen { grid-area: kitchen; background: #e9dfc9; }
+    .bath { grid-area: bath; background: #d7e9e7; }
+    .hall { grid-area: hall; background: var(--paper); color: #526357; font-size: clamp(12px, 1.8vw, 15px); letter-spacing: .15em; }
+    .hall::after { inset: 20% auto 20% -4px; border: 0; width: 4px; background: var(--paper); }
+    .entrance { position: absolute; left: 4%; letter-spacing: 0; }
+    .plan:not([data-bedrooms="1"]) .dining, .plan[data-bedrooms="1"] .second, .plan:not([data-bedrooms="3"]) .third { display: none; }
+    figcaption { display: flex; flex-wrap: wrap; gap: 4px 12px; justify-content: space-between; padding: 12px 16px; border-top: 1px solid #bec6bb; font-size: 14px; }
+    footer { justify-content: space-between; }
+    @media print {
+      @page { size: landscape; margin: 14mm; }
+      :root { background: white; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+      body { max-width: 240mm; padding: 0; }
+      .toolbar, .editing { display: none; }
+      .sheet { break-inside: avoid; }
+      .drawing { padding: 6mm 10mm; }
+      .plan { aspect-ratio: 2; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>住宅概念平面图</h1>
+    <div class="toolbar" hidden>
+      <label>户型 <select id="preset"><option value="1">一居室</option><option value="2" selected>两居室</option><option value="3">三居室</option></select></label>
+      <button type="button" id="print">打印 / 存为 PDF</button>
+    </div>
+  </header>
+  <p class="note">此布局采用假设的矩形户型。现场尺寸、结构和门窗位置需另行核实。</p>
+  <figure class="sheet">
+    <div class="drawing">
+      <div class="plan" data-bedrooms="2" role="group" aria-label="房间布局，名称可以编辑">
+        <div class="room living upper"><input aria-label="起居区名称" value="客厅 / 餐厅" maxlength="24"></div>
+        <div class="room main upper"><input aria-label="主卧区名称" value="主卧" maxlength="24"></div>
+        <div class="room hall"><span class="entrance">入户 →</span>走廊</div>
+        <div class="room kitchen"><input aria-label="厨房区名称" value="厨房" maxlength="24"></div>
+        <div class="room bath"><input aria-label="卫浴区名称" value="卫浴" maxlength="24"></div>
+        <div class="room second"><input aria-label="第二卧室名称" value="次卧" maxlength="24"></div>
+        <div class="room third"><input aria-label="第三卧室名称" value="卧室三" maxlength="24"></div>
+        <div class="room dining"><input aria-label="弹性空间名称" value="多功能区" maxlength="24"></div>
+      </div>
+    </div>
+    <figcaption><strong id="caption">两居室</strong><span>概念示意 · 不按比例 · 仅供讨论</span></figcaption>
+  </figure>
+  <footer><span>SoduWork 本地模板</span><span class="editing">点击房间名称可修改。打印可保留本次修改。</span></footer>
+  <script>
+    const preset = document.getElementById('preset');
+    const plan = document.querySelector('.plan');
+    function showPreset() {
+      plan.dataset.bedrooms = preset.value;
+      document.getElementById('caption').textContent = preset.selectedOptions[0].textContent;
+    }
+    const requested = new URLSearchParams(location.search).get('bedrooms');
+    if (['1', '2', '3'].includes(requested)) preset.value = requested;
+    showPreset();
+    preset.addEventListener('change', showPreset);
+    document.getElementById('print').addEventListener('click', () => window.print());
+    document.querySelector('.toolbar').hidden = false;
+  </script>
+</body>
+</html>

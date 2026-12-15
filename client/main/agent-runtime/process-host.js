@@ -7,17 +7,20 @@ const { createHostAuth } = require('./process-auth');
 const { createProcessHandle } = require('./process-handle');
 const { createProcessTreeGuard } = require('./process-tree');
 const { REDACTIONS } = require('./process-grants');
+const sourceProfile = require('../source-windows-profile.cjs');
+const runtimeServiceName = 'SoduWork Agent Runtime';
 
 const PATHS = ['userData', 'appData', 'sessionData', 'temp', 'home', 'exe', 'documents', 'downloads', 'desktop', 'logs'];
 function appData(app) {
   const paths = {};
   for (const key of PATHS) { try { paths[key] = app.getPath(key); } catch (_) {} }
+  Object.assign(paths, sourceProfile.applicationPaths(app));
   return { paths, isPackaged: Boolean(app.isPackaged), resourcesPath: process.resourcesPath || '',
     appPath: app.getAppPath?.() || path.resolve(__dirname, '../..'),
     version: app.getVersion?.() || require('../../package.json').version,
     locale: require('../native-locale.cjs').getLocale() };
 }
-function environment() {
+function environment(app) {
   const result = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (/^(?:PATH|PATHEXT|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES(?:\(X86\))?|SYSTEMROOT|WINDIR|COMSPEC|SHELL|TMP|TEMP|TMPDIR|LANG|LC_.*|TZ|USER|USERNAME|LOGNAME|XDG_.*|DISPLAY|WAYLAND_DISPLAY|DBUS_SESSION_BUS_ADDRESS|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY|SODUWORK_DESKTOP_CONTROL_ENDPOINT|SODUWORK_OPEN_TIMING)$/i.test(key)) result[key] = value;
@@ -29,7 +32,7 @@ function environment() {
       if (process.env[key]) result[key] = process.env[key];
     }
   }
-  return result;
+  return sourceProfile.childEnvironment(app, process.env, result);
 }
 function toFormBody(body) {
   if (!body || body.kind !== 'soduwork.multipart') return body;
@@ -45,6 +48,7 @@ function createProcessHost(app, options = {}) {
   const generation = crypto.randomUUID();
   const handles = new Map(), native = new WeakMap(), identities = new WeakMap(), auths = new Map(), leases = new Map();
   const authKeys = new Map(), capabilities = new Set(), sessionCapabilities = new Map(), propertyCapabilities = new Map();
+  const agentSetups = new Map();
   const runningCallbacks = new Set();
   const now = typeof options.now === 'function' ? options.now : Date.now;
   const stallTimeoutMs = Math.max(1, Number(options.stallTimeoutMs) || 45000);
@@ -59,7 +63,7 @@ function createProcessHost(app, options = {}) {
   let child = null, peer = null, ready = null, dead = false, stopping = null, guard = null, heartbeat = null;
   let watchdogProbe = null, powerSuspended = false, powerEpoch = 0, powerListenersInstalled = false;
   let cleanupPromise = null, cleanupPending = false, cleanupError = null;
-  let startupSettled = null, processJob = null;
+  let startupSettled = null, processJob = null, windowsOwner = null;
   let localPrivacyQueue = Promise.resolve();
   let lastHeartbeat = now(), lastWatchdogTick = now(), initialized = false;
   const fail = message => Object.assign(Error(message), { code: 'RUNTIME_PROCESS_GONE' });
@@ -98,6 +102,7 @@ function createProcessHost(app, options = {}) {
         setProperty: (id, property, value) => call('property', [id, property, value]),
         onClose: () => {
           handles.delete(ref);
+          agentSetups.delete(ref);
           for (const value of sessionCapabilities.get(ref) || []) releaseCapabilities(value);
           sessionCapabilities.delete(ref);
           for (const [key, value] of propertyCapabilities) if (key.startsWith(ref + ':')) {
@@ -112,15 +117,19 @@ function createProcessHost(app, options = {}) {
     let id = identities.get(identity);
     if (!id) {
       const key = crypto.createHash('sha256').update(String(identity.hub) + '\n' + String(identity.clientId) + '\n' +
-        String(identity.secret || identity.session || '')).digest('hex');
+        String(identity.secret || identity.session || '') + '\n' + require('../device-auth-request').accountScopeKey(identity)).digest('hex');
       id = authKeys.get(key);
-      if (id) { identities.set(identity, id); return { id, ...auths.get(id).publicIdentity() }; }
+      if (id) {
+        const saved = auths.get(id).publicIdentity(identity);
+        if (!saved.grantsRevoked) { identities.set(identity, id); return { id, ...saved }; }
+      }
       id = crypto.randomUUID();
       const auth = (options.authFactory || createHostAuth)({ app, identity,
+        onGrantRevoked: () => { if (!dead) peer?.notify('revokeGrantOwner', [id]); },
         ...(options.identityOf ? { identityOf: options.identityOf } : {}) });
       auths.set(id, auth); identities.set(identity, id); authKeys.set(key, id);
     }
-    return { id, ...auths.get(id).publicIdentity() };
+    return { id, ...auths.get(id).publicIdentity(identity) };
   }
   function encodeSpecial(value) {
     if (value === app) return { tag: 'soduwork.app', data: appData(app) };
@@ -199,8 +208,11 @@ function createProcessHost(app, options = {}) {
       // not certify an empty cleanup while either may still produce a child.
       if (startupSettled) await startupSettled;
       try {
+        // A diagnostic guard may wrap or replace the default guard. Native
+        // ownership must be released even if that guard never delegates.
+        if (windowsOwner && guard !== windowsOwner) await windowsOwner.stop();
         if (guard) await guard.stop();
-        else if (child?.pid) child.kill();
+        else if (!windowsOwner && child?.pid) child.kill();
       } finally {
         if (processJob) await processJob.stop();
       }
@@ -235,14 +247,23 @@ function createProcessHost(app, options = {}) {
     const assertLive = () => { if (dead || stopping) throw fail('执行服务已退出，请重新打开会话'); };
     ready = (async () => {
       const entry = path.join(__dirname, 'process-worker.js');
-      if (options.spawn) child = await options.spawn(entry, { env: environment() });
+      if (options.spawn) child = await options.spawn(entry, { env: environment(app) });
       else if (process.versions.electron) {
         const { app: electronApp, utilityProcess } = require('electron');
         await electronApp.whenReady();
         assertLive();
-        child = utilityProcess.fork(entry, [], { env: environment(), stdio: 'pipe', serviceName: 'SoduWork Agent Runtime' });
+        child = utilityProcess.fork(entry, [], { env: environment(app), stdio: 'pipe', serviceName: runtimeServiceName });
+        if (process.platform === 'win32') {
+          windowsOwner = require('./windows-runtime-owner.cjs').createWindowsRuntimeOwner({
+            child,
+            getCreationTime: pid => electronApp.getAppMetrics().find(metric =>
+              metric.pid === pid && metric.type === 'Utility' && metric.name === runtimeServiceName)?.creationTime,
+            attachJob: options.jobFactory || require('./windows-process-job.cjs').attach,
+          });
+          guard = windowsOwner;
+        }
       } else {
-        child = require('node:child_process').fork(entry, [], { env: environment(), serialization: 'advanced', execArgv: [],
+        child = require('node:child_process').fork(entry, [], { env: environment(app), serialization: 'advanced', execArgv: [],
           stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
       }
       child.stdout?.on('data', () => {}); child.stderr?.on('data', () => {});
@@ -255,14 +276,17 @@ function createProcessHost(app, options = {}) {
       // A late child still needs its actual identity recorded and reclaimed.
       // Check closure after ownership registration, before creating any RPC
       // channel or importing/initializing execution code in that child.
-      guard = (options.treeFactory || createProcessTreeGuard)({ pid: child.pid, intervalMs: process.platform === 'win32' ? 1500 : 500 });
+      const treeOptions = { pid: child.pid, intervalMs: process.platform === 'win32' ? 1500 : 500 };
+      if (!guard) guard = createProcessTreeGuard(treeOptions);
+      if (options.treeFactory) guard = options.treeFactory(treeOptions, guard);
+      if (windowsOwner && guard !== windowsOwner) await windowsOwner.start();
       const ownership = await guard.start();
       if (!ownership?.rootFound) throw Object.assign(fail('执行服务的进程身份尚未确认，请重新打开会话'),
         { code: 'RUNTIME_PROCESS_IDENTITY_UNAVAILABLE' });
       assertLive();
       // Attach before initialize can run any tools. Windows parent snapshots
       // cannot recover Git Bash descendants whose intermediate parent exited.
-      processJob = await (options.jobFactory || require('./windows-process-job.cjs').attach)(child.pid);
+      if (!windowsOwner) processJob = await (options.jobFactory || require('./windows-process-job.cjs').attach)(child.pid);
       assertLive();
       const handlers = {
         projection(packet) { if (!dead) { try { row(packet.ref).update(packet); } catch (error) { gone(error); void stop(error); } } },
@@ -278,6 +302,21 @@ function createProcessHost(app, options = {}) {
           await auth.ensureSession();
           const store = require('../local-agent-model-store.cjs');
           return store.configured() ? store.fromIdentity(auth.publicIdentity(), String(agentId || '')) : null;
+        },
+        async agentSetup(ref, input, revision) {
+          const service = agentSetups.get(ref);
+          const session = handles.get(ref);
+          const turnId = session?.state.data?.state?.execution?.turnQueue?.activeQueueId;
+          const check = () => {
+            const view = session?.state.data?.state;
+            if (dead || stopping || !service || agentSetups.get(ref) !== service || !view || view.nextAccessPolicy ||
+                view.taskId || view.taskIds?.length || view.execution?.turnQueue?.activeTaskId ||
+                !['standard', 'full'].includes(view.accessPolicy?.mode) ||
+                view.accessPolicy.revision !== revision || !turnId || view.execution?.turnQueue?.activeQueueId !== turnId)
+              throw Error('底座管理的会话权限已变化。');
+          };
+          check();
+          return service.run(input, this.signal, check, turnId);
         },
         async prepareLocalModels(resumePath) {
           // Session opens can arrive concurrently. Serialize privacy migration so
@@ -347,11 +386,19 @@ function createProcessHost(app, options = {}) {
   async function call(method, args = [], config) {
     const channel = await start();
     if (dead || stopping) throw fail('会话执行已中断，请重新打开会话');
+    if (method === 'session' && args[1] === 'close') agentSetups.delete(args[0]);
     const prepared = prepareCapabilities(args);
     try {
       const result = await channel.call(method, prepared.args, config);
       if (method === 'open' && result?.ok && result.session?.ref) {
         const ref = result.session.ref;
+        const identity = args[0]?.identity;
+        if (identity?.hub && identity.clientId && (identity.session || identity.secret)) {
+          const auth = auths.get(authFor(identity).id);
+          const owner = auth.publicIdentity();
+          if (owner.session && !owner.grantsRevoked) agentSetups.set(ref, require('./agent-setup-service.cjs').create({ identity: owner,
+            current: async () => { await auth.ensureSession(); return auth.publicIdentity(); } }));
+        }
         if (!sessionCapabilities.has(ref)) sessionCapabilities.set(ref, new Set());
         sessionCapabilities.get(ref).add(prepared.owned);
       } else if (method === 'property') {

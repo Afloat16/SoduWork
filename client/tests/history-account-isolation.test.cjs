@@ -17,14 +17,14 @@ function collidingOwnerTimes(t, file) {
     return stat;
   });
 }
-async function fixture(t) {
+async function fixture(t, options = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-account-isolation-'));
   const app = { getPath: () => root }, a = identity(), b = identity('two'); let current = a;
   const store = require('../main/conversation/replica-store.cjs').createWorker(path.join(root, 'replicas.sqlite'));
   const session = { findBySessionId: () => null, history: async () => ({ ok: true, chats: [] }),
     archivedHistory: async () => ({ ok: true, chats: [] }), archivedConversation: async (_app, id) => store.get(id),
     historyEntry: async (_app, id) => ({ ok: true, entry: await store.get(id) }) };
-  const history = require('../main/conversation/shared-history.cjs').create({ app, session, store, identityOf: () => current });
+  const history = require('../main/conversation/shared-history.cjs').create({ app, session, store, identityOf: () => current, ...options });
   const row = (id, owner = a, extra = {}) => ({ id, count: 2, adapterId: 'pi', at: 100,
     workOwner: scope(owner), creator: { account: owner === b ? 'two' : 'one', hub: owner.hub }, ...extra });
   const cached = async (id, owner = a, extra = {}) => {
@@ -40,8 +40,8 @@ test('A to B to A scopes pages, catalog aliases/origins, archives and direct cac
   await f.cached('a', f.a, { historyAliasIds: ['alias-a'], source: { id: 'source-a', account: 'one', hub: f.a.hub } });
   await f.cached('b', f.b, { historyAliasIds: ['alias-b'], source: { id: 'source-b', account: 'two', hub: f.b.hub } });
   await f.cached('a-archived', f.a); await f.store.lifecycle('a-archived', 'archive');
-  await f.history.register([{ id: 'unknown', count: 1, path: path.join(f.root, 'unknown.jsonl') },
-    f.row('conflict', f.a, { workOwner: scope(f.b) })]);
+  await f.history.register([{ id: 'unknown', count: 1, importedHistory: true, path: path.join(f.root, 'unknown.jsonl') },
+    f.row('conflict', f.a, { workOwner: scope(f.b), historyProtection: 'account' })]);
   const before = await f.store.catalog(); let aWorkspace;
   for (const [owner, expected] of [[f.a, 'a'], [f.b, 'b'], [f.a, 'a']]) {
     f.current = owner;
@@ -67,7 +67,8 @@ test('A to B to A scopes pages, catalog aliases/origins, archives and direct cac
 });
 test('authorized pagination crosses foreign and unknown entries; metadata directory and cursor validation agree', async t => {
   const f = await fixture(t);
-  await f.history.register(Array.from({ length: 80 }, (_, i) => f.row('item-' + i, i % 3 ? f.b : f.a, { at: i })));
+  await f.history.register(Array.from({ length: 80 }, (_, i) => f.row('item-' + i, i % 3 ? f.b : f.a,
+    { at: i, historyProtection: 'account' })));
   const rows = []; let after, catalog;
   do {
     const page = await f.history.page({ limit: 5, after, workspace: catalog?.workspace, catalogRevision: catalog?.revision });
@@ -83,11 +84,13 @@ test('authorized pagination crosses foreign and unknown entries; metadata direct
     await assert.rejects(f.history.page(options), /Invalid|workspace/);
   for (const args of [[-1, 5], [0, 0], [0, 201], [NaN, 1]]) await assert.rejects(f.history.directory(...args), /Invalid/);
 });
-test('unknown native ownership is never claimed and sidecar conflicts invalidate cached catalogs immediately', async t => {
+test('unknown imported ownership is never claimed and protected sidecar conflicts invalidate catalogs immediately', async t => {
   const f = await fixture(t), file = path.join(f.root, 'pi-agent', 'sessions', 'native.jsonl');
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify({ type: 'message', message: { role: 'user', content: 'native text' } }) + '\n');
-  await f.history.register([{ id: 'unknown', path: file, count: 1, adapterId: 'pi' }, f.row('owned', f.a, { path: file })]);
+  fs.writeFileSync(file, [ { type: 'session', id: 'owned' },
+    { type: 'message', message: { role: 'user', content: 'native text' } } ].map(value => JSON.stringify(value)).join('\n') + '\n');
+  await f.history.register([{ id: 'unknown', path: file, count: 1, adapterId: 'pi', importedHistory: true },
+    f.row('owned', f.a, { path: file, historyProtection: 'account' })]);
   assert.throws(() => access.assertOwner(f.app, 'unknown', access.actor(f.app, f.a), { id: 'unknown', path: file, count: 1 }, { allowLegacy: true }), /当前账号/);
   assert.equal(fs.existsSync(path.join(f.root, 'conversation-history-owners')), false);
   assert.equal(await f.history.open('unknown'), null);
@@ -124,6 +127,223 @@ test('a late A read and an already loaded view cannot return content after accou
   f.current = f.a; await f.history.page(); release();
   await assert.rejects(pending, /切换/);
   assert.throws(() => view.snapshot(), /切换/, 'Returning to A does not revive an old view epoch');
+  await view.close();
+});
+
+test('opening an empty task copy restores its authorized original exactly once and preserves concurrent capture', async t => {
+  const { capturedCopyId } = require('../main/conversation/history-cache-policy.cjs');
+  const requests = [];
+  const f = await fixture(t, { replayTaskCopy: async (sourceId, identity, verify) => {
+    assert.equal(identity, f.a);
+    verify(); requests.push(sourceId);
+    if (sourceId.endsWith('race')) await f.store.cache(rows[1].id,
+      [{ role: 'user', text: 'Already captured' }], { complete: true, expectedRevision: rows[1].replicaRevision });
+    return { messages: [{ role: 'user', text: 'Previous request' }, { role: 'assistant', text: 'Result' }], tools: [] };
+  } });
+  const rows = await f.history.register(['req', 'race'].map(taskId => {
+    const source = { id: 'task-execution:' + taskId, account: 'one', hub: f.a.hub };
+    return f.row(capturedCopyId(source.hub, source.account, source.id), f.a,
+      { source, taskId, cached: true, readOnly: true, canSend: false, historyProtection: 'account', adapterId: 'codex', locationMode: 'remote' });
+  }));
+  f.current = f.b;
+  assert.equal(await f.history.open(rows[0].id), null);
+  f.current = f.a;
+  for (const [row, expected] of [[rows[0], ['Previous request', 'Result']], [rows[0], ['Previous request', 'Result']], [rows[1], ['Already captured']]]) {
+    const view = await f.history.open(row.id);
+    assert.deepEqual(view.snapshot().messages.map(item => item.text), expected);
+    await view.close();
+  }
+  assert.deepEqual(requests, ['task-execution:req', 'task-execution:race']);
+});
+test('saved Codex capture reopens with only its portable public model and provider', async t => {
+  const f = await fixture(t);
+  const row = { id: 'task-execution:picker', taskId: 'picker', adapterId: 'codex', ref: 'verified-run',
+    cloud: true, readOnly: true, canSend: false, locationMode: 'remote' };
+  const publicSelection = { name: 'catalog-name', providerId: 'nondefault-provider', model: {
+    id: 'private-wire-model', label: 'Public label', apiKey: 'fixture-secret', baseUrl: 'fixture-endpoint' } };
+  const capture = async (fields, source = row) => {
+    const receipt = await f.history.capture({ historyRow: () => source, snapshot: () => ({ adapterId: 'codex',
+      messages: [{ role: 'assistant', text: 'Saved reply' }], ...fields }) }, f.a);
+    const view = await f.history.open(receipt.id, { historyPreview: true, allowContinuation: true });
+    const snapshot = view.snapshot();
+    await view.close();
+    return { saved: await f.store.get(receipt.id), snapshot };
+  };
+  const { saved, snapshot } = await capture({ modelSelection: publicSelection,
+    execution: { continuationAccess: { mode: 'full' } } });
+  assert.equal(snapshot.modelSelection.name, 'catalog-name');
+  assert.equal(snapshot.modelSelection.providerId, 'nondefault-provider');
+  assert.equal(snapshot.modelSelection.model.label, 'Public label');
+  assert.equal(snapshot.execution.continuationAccess.mode, 'standard');
+  assert.doesNotMatch(JSON.stringify(saved), /private-wire-model|fixture-secret|fixture-endpoint/);
+  for (const fields of [
+    { modelSelection: { model: { id: 'only-wire' } } },
+    { modelSelection: { ...publicSelection, name: 'local:private-model' } },
+    { modelSelection: { ...publicSelection, model: { localOnly: true } } },
+    { modelSelection: publicSelection, executionSelectionPending: true },
+    { modelSelection: publicSelection, adapterId: 'pi' },
+  ]) assert.ok(!(await capture(fields)).snapshot.modelSelection?.name);
+  const fallback = await capture({}, { ...row, modelName: 'row-model', modelProviderId: 'row-provider' });
+  assert.equal(fallback.snapshot.modelSelection.name, 'row-model');
+  assert.equal(fallback.snapshot.modelSelection.providerId, 'row-provider');
+});
+test('only the verified original connection can continue a retired ordinary cloud conversation', async t => {
+  const f = await fixture(t);
+  const { connectionScope } = require('../main/platform-connections/runtime.cjs');
+  const { capturedCopyId } = require('../main/conversation/history-cache-policy.cjs');
+  for (const [name, adapterId, changed, eligible] of [
+    ['codex', 'codex', {}, true], ['pi', 'pi', {}, true],
+    ['shared', 'codex', { ownerClientId: 'another-device' }, false],
+    ['reader', 'pi', { owner: connectionScope(f.b) }, false],
+    ['legacy', 'codex', { workflowKnown: false }, false],
+    ['workflow', 'codex', { workflow: true }, false],
+    ['import', 'codex', { importedHistory: true }, false],
+  ]) {
+    const source = { hub: f.a.hub, account: 'one', id: 'ordinary-cloud-' + name };
+    const id = capturedCopyId(source.hub, source.account, source.id);
+    const [row] = await f.history.register([f.row(id, f.a, { adapterId, taskId: 'task-' + name, source,
+      owner: connectionScope(f.a), ownerClientId: f.a.clientId, historyProtection: 'account',
+      workflowKnown: true, workflow: false, cached: true, canSend: false, readOnly: true, locationMode: 'remote', ...changed })]);
+    await f.store.cache(id, [{ role: 'user', text: 'Saved original ordinary question' }],
+      { complete: true, expectedRevision: row.replicaRevision });
+    const view = await f.history.open(id);
+    assert.equal(typeof view.verifyIndependentDraft === 'function', eligible, name);
+    if (eligible) {
+      const continuation = await view.verifyIndependentDraft();
+      assert.equal(continuation.adapterId, adapterId);
+      assert.match(continuation.contextPrompt, /Saved original ordinary question/);
+    }
+    await view.close();
+  }
+});
+
+test('a saved execution recovers a committed local segment after interruption before catalog promotion', async t => {
+  const f = await fixture(t);
+  const source = { hub: f.a.hub, account: 'one', id: 'task-execution:previous' };
+  const id = require('../main/conversation/history-cache-policy.cjs').capturedCopyId(source.hub, source.account, source.id);
+  const segments = require('../main/conversation/runtime-segments');
+  await f.cached(id, f.a, { historyProtection: 'account', source, taskId: 'previous', adapterId: 'codex',
+    locationMode: 'remote', readOnly: true, canSend: false, workOnly: true });
+  const recovery = await f.history.prepareSavedContinuation(id);
+  await segments.save(f.app, { version: 1, id, owner: scope(f.a), hub: source.hub, savedCopy: source, segments: [],
+    originAdapter: 'codex', active: { sessionId: 'new-local-segment', adapterId: 'codex', path: 'new-local-segment' },
+    cwd: f.root, at: Date.now(), prefix: recovery.prefix });
+  f.current = f.b;
+  assert.equal(await f.history.resolve(id), null);
+  assert.equal((await f.store.get(id)).cached, true);
+  f.current = f.a;
+  const native = await f.history.resolve(id);
+  assert.equal(native.id, id);
+  assert.equal(native.runtimeConversationId, id);
+  assert.equal(native.continuedSavedCopy, true);
+  assert.equal(native.cached, false);
+  assert.equal(native.taskId, undefined);
+  assert.equal(native.workOnly, undefined);
+  assert.equal((await f.history.resolve('new-local-segment')).id, id);
+});
+
+test('saved requirement execution can authorize only a fresh chat for its current account', async t => {
+  const f = await fixture(t);
+  t.mock.method(require('../main/conversation/requirement-context'), 'cachedIdentity', () => f.current);
+  const { capturedCopyId } = require('../main/conversation/history-cache-policy.cjs');
+  const makeCopy = (taskId, owner = f.a, extra = {}) => {
+    const account = owner === f.b ? 'two' : 'one';
+    const source = { id: 'task-execution:' + taskId, account, hub: owner.hub };
+    return f.row(capturedCopyId(source.hub, source.account, source.id), owner, {
+      cwd: f.root, cached: true, historyProtection: 'account', source, taskId,
+      adapterId: 'codex', locationMode: 'remote', state: 'done', readOnly: true, canSend: false,
+      ...extra,
+    });
+  };
+  const task = makeCopy('issue-execution');
+  const piTask = makeCopy('pi-execution', f.a, { adapterId: 'pi' });
+  const foreign = makeCopy('foreign', f.b);
+  const missing = makeCopy('missing');
+  const imported = makeCopy('imported', f.a, { importedHistory: true });
+  const ordinary = { ...makeCopy('normal'), adapterId: 'account-sync',
+    source: { id: 'acct-example', account: 'one', hub: f.a.hub } };
+  ordinary.id = capturedCopyId(ordinary.source.hub, ordinary.source.account, ordinary.source.id);
+  const rows = await f.history.register([task, piTask, foreign, missing, imported, ordinary]);
+  for (const row of rows.filter(row => row.id !== missing.id)) {
+    const messages = row.id === piTask.id ? [{ role: 'user', text: 'Original question before paging' },
+      ...Array.from({ length: 175 }, (_, index) => ({ role: 'assistant', text: 'Intermediate reply ' + index }))] : [];
+    messages.push({ role: 'assistant', text: 'Earlier remote result' });
+    assert.equal((await f.store.cache(row.id, messages, { complete: true, expectedRevision: row.replicaRevision })).ok, true);
+  }
+  assert.equal(await f.history.open(foreign.id), null);
+  for (const row of [missing, imported, ordinary]) {
+    const passive = await f.history.open(row.id);
+    assert.notEqual(passive?.snapshot().historyRecovery?.reasonCode, 'HISTORY_CACHED_TASK_COPY');
+    if (row === missing) {
+      assert.deepEqual(passive.snapshot().messages, []);
+      assert.equal(passive.snapshot().historyRecovery?.bodyMissing, true);
+      assert.equal(passive.snapshot().historyRecovery?.reason, '这条历史副本没有保存正文。');
+    }
+    await passive?.close();
+  }
+
+  let view;
+  const sender = { mainFrame: {} }, event = { sender, senderFrame: sender.mainFrame };
+  const broker = require('../main/pi-session/open-session-workdir.cjs').create({
+    app: f.app, session: { get: ref => ref === view.ref ? view : null },
+    shell: { openPath: () => assert.fail('Cached execution cannot authorize opening a workspace') },
+  });
+  const draft = () => broker(event, view.ref, 'new-chat');
+  for (const row of [piTask, task]) {
+    view = await f.history.open(row.id);
+    view.attachedWindow = { webContents: sender };
+    const snapshot = view.snapshot();
+    assert.equal(view.historyPreview, false);
+    assert.equal(snapshot.adapterId, row.adapterId);
+    assert.equal(snapshot.historyRecovery?.reasonCode, 'HISTORY_CACHED_TASK_COPY');
+    assert.equal(snapshot.messages.at(-1).text, 'Earlier remote result');
+    assert.equal(snapshot.execution.readOnly, true);
+    assert.notEqual(snapshot.execution.canContinueOnDevice, true);
+    const page = await view.loadHistory({ messageLimit: 160 });
+    assert.equal((page || view.uiSnapshot()).historyRecovery?.reasonCode, 'HISTORY_CACHED_TASK_COPY');
+    assert.equal((await view.send('Try previous task')).accepted, false);
+    const result = await draft();
+    assert.equal(result.ok, true);
+    assert.equal(result.continuation.adapterId, row.adapterId);
+    assert.match(result.continuation.contextPrompt, /Earlier remote result/);
+    if (row === piTask) {
+      assert.doesNotMatch(snapshot.messages.map(message => message.text).join(' '), /Original question before paging/);
+      assert.match(result.continuation.contextPrompt, /Original question before paging/);
+    }
+    assert.equal(result.cwd, undefined);
+    if (row === piTask) await view.close();
+  }
+  assert.equal((await broker(event, view.ref, 'open')).ok, false);
+  assert.equal((await broker({ ...event, senderFrame: {} }, view.ref, 'new-chat')).ok, false);
+
+  const openMessages = f.store.messages;
+  let started, unblock;
+  const reading = new Promise(resolve => { started = resolve; });
+  const blocked = new Promise(resolve => { unblock = resolve; });
+  f.store.messages = async (...args) => {
+    const page = await openMessages(...args);
+    started();
+    await blocked;
+    return page;
+  };
+  const checked = draft();
+  await Promise.race([reading, checked]);
+  f.current = f.b;
+  unblock();
+  assert.equal((await checked).ok, false, 'Account changes during verification revoke the draft');
+  assert.equal((await draft()).ok, false);
+  await view.close();
+  f.current = f.a;
+  f.store.messages = openMessages;
+  view = await f.history.open(task.id);
+  view.attachedWindow = { webContents: sender };
+  const indexed = await f.store.get(task.id);
+  await f.store.cache(task.id, [], { complete: true, expectedRevision: indexed.replicaRevision });
+  assert.equal((await draft()).ok, false, 'A cached title alone cannot authorize the affordance');
+  await f.store.cache(task.id, [{ role: 'assistant', text: 'Earlier remote result' }],
+    { complete: true, expectedRevision: indexed.replicaRevision });
+  await f.store.lifecycle(task.id, 'delete');
+  assert.equal((await draft()).ok, false, 'Deleted history cannot authorize a fresh chat from a stale view');
   await view.close();
 });
 
@@ -277,6 +497,25 @@ test('linked owner metadata fails closed without granting the target owner or ch
   assert.equal(fs.readFileSync(target, 'utf8'), bytes);
 });
 
+test('one local mutation checks the runtime parent index once and the next mutation checks it again', async t => {
+  const f = await fixture(t);
+  const access = require('../main/conversation/history-access');
+  const segments = require('../main/conversation/runtime-segments');
+  const lookup = t.mock.method(segments, 'identities');
+  const row = f.row('local-draft', f.a, { localReplica: true, workOwner: undefined, historyProtection: undefined });
+  const actor = access.actor(f.app, f.a);
+  access.assertLocalMutation(f.app, row.id, actor, row);
+  assert.equal(lookup.mock.callCount(), 1);
+  await segments.save(f.app, { version: 1, id: 'foreign-parent', owner: scope(f.b), segments: [],
+    active: { adapterId: 'pi', sessionId: row.id } });
+  const contexts = path.join(f.root, 'requirement-session-context');
+  fs.mkdirSync(contexts);
+  fs.writeFileSync(path.join(contexts, crypto.createHash('sha256').update('foreign-parent').digest('hex') + '.json'),
+    JSON.stringify({ version: 1, owner: scope(f.b) }));
+  assert.throws(() => access.assertLocalMutation(f.app, row.id, actor, row));
+  assert.equal(lookup.mock.callCount(), 2);
+});
+
 test('an invalid runtime parent index cannot authorize later catalog rows after its first failure', async t => {
   const f = await fixture(t);
   await f.history.register(['one', 'two', 'three'].map(id => f.row(id, f.a, { historyAliasIds: [id + '-alias'] })));
@@ -325,7 +564,7 @@ test('native body reads reject a fresh transcript owner that conflicts with the 
     { type: 'custom', customType: 'soduwork.work-entry', data: { version: 1, owner: scope(owner) } },
     { type: 'message', message: { role: 'user', content: 'account-private-body' } },
   ].map(row => JSON.stringify(row)).join('\n'));
-  write(f.a); await f.history.register([f.row('native', f.a, { path: file })]);
+  write(f.a); await f.history.register([f.row('native', f.a, { path: file, historyProtection: 'account' })]);
   f.session.historyEntry = require('../main/pi-session/session').historyEntry;
   assert.equal((await f.history.read('native')).items[0].text, 'account-private-body');
   write(f.b);
@@ -346,7 +585,8 @@ test('ten thousand mixed-account rows keep authorized paging bounded and reuse o
   const f = await fixture(t), { performance } = require('node:perf_hooks');
   for (let from = 0; from < 10000; from += 200) await f.history.register(Array.from({ length: 200 }, (_, offset) => {
     const index = from + offset;
-    return f.row('large-' + index, index % 2 ? f.b : f.a, { at: index, historyAliasIds: ['segment-' + index] });
+    return f.row('large-' + index, index % 2 ? f.b : f.a,
+      { at: index, historyAliasIds: ['segment-' + index], historyProtection: 'account' });
   }));
   let heartbeat = 0;
   const timer = setInterval(() => heartbeat++, 1), start = performance.now();

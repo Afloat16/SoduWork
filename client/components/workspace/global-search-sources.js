@@ -150,7 +150,8 @@
   async function open(result) {
     const owner = scope(), route = (...args) => global.WorkspaceHost.open(...args);
     if (result.type === 'chats') {
-      await route('create', { tab: 'chat', chatId: result.id, chatTitle: result.title });
+      await route('create', { tab: 'chat', chatId: result.id, chatTitle: result.title,
+        ...(Number.isSafeInteger(result.messageIndex) ? { restoreReadingPosition: false } : {}) });
       if (Number.isSafeInteger(result.messageIndex) && owner === scope()) {
         await global.NativeChat?.revealSearchMatch?.(result.searchQuery,
           () => owner === scope() && global.WorkspaceShell?.activeChatId === result.id);

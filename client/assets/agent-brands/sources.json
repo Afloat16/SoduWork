@@ -7,8 +7,9 @@
     "collectionLicenseFile": "LICENSE.simple-icons.md",
     "collectionLicenseSource": "https://github.com/simple-icons/simple-icons/blob/develop/LICENSE.md",
     "simpleIconsDisclaimer": "https://github.com/simple-icons/simple-icons/blob/develop/DISCLAIMER.md",
-    "fallbacks": "Unknown runtimes retain the generic shield. Codex and Codex Harness use the local reference-based knot mark recorded below; it is not presented as an official OpenAI asset.",
-    "reviewEvidence": "Sources were checked against the recorded official source or brand-guideline URL before inclusion. SHA-256 values pin the exact local files."
+    "fallbacks": "Unknown runtimes retain the generic shield.",
+    "reviewEvidence": "Sources were checked against the recorded official source or brand-guideline URL before inclusion. SHA-256 values pin the exact local files.",
+    "runtimeLicenseFile": "LICENSE.runtime-brands.txt"
   },
   "pi": {
     "file": "pi.svg",
@@ -19,9 +20,9 @@
     "collectionLicense": "CC0-1.0",
     "artworkOrigin": "simple-icons-official-source",
     "rightsNote": "The artwork is distributed through Simple Icons under CC0. The Pi name and mark remain trademarks of their respective owner; no endorsement is implied.",
-    "sha256": "d38eb6b9daebe9708fcc60ae17d51eedb9f1e65661c95cad5c2e1e273b77bf21",
-    "displayColor": "#000000",
-    "colorNote": "Simple Icons brand color applied to the unchanged path geometry."
+    "sha256": "e70959e7430fec56083618cd92737660ffe2916901289ba80b9a59a4c6852afb",
+    "displayColors": ["#F09082", "#4D9ABF", "#F1BE58"],
+    "colorNote": "The three fills match the supplied color reference. The silhouette is unchanged."
   },
   "opencode": {
     "file": "opencode.svg",
@@ -51,50 +52,310 @@
   },
   "qwen": {
     "file": "qwen.svg",
-    "product": "Qwen",
-    "source": "https://qwen.ai",
-    "guidelines": "https://qwen.ai",
-    "collection": "simple-icons@16.37.0",
-    "collectionLicense": "CC0-1.0",
-    "artworkOrigin": "simple-icons-official-source",
-    "rightsNote": "The artwork is distributed through Simple Icons under CC0. Qwen branding remains owned by its owner; no endorsement is implied.",
-    "sha256": "189f77fb476f0a399e22ec968b05f6d24ceb9cad258c5cb3355b114f443757d2",
-    "displayColor": "#6950EF",
-    "colorNote": "Simple Icons brand color applied to the unchanged path geometry."
+    "product": "Qwen Code",
+    "source": "https://github.com/QwenLM/qwen-code/blob/14a536447bdc4fc4832b8da9b50a021c2e589006/packages/desktop/bootstrap/qwen-code-logo.svg",
+    "collection": "Qwen Code",
+    "collectionLicense": "Apache-2.0",
+    "licenseSource": "https://github.com/QwenLM/qwen-code/blob/14a536447bdc4fc4832b8da9b50a021c2e589006/LICENSE",
+    "artworkOrigin": "upstream-product-mark",
+    "sha256": "24156c849c9124505e13b38c6583a9d5d85a1f57d996c324d967f480a4d88696"
   },
   "kimi": {
     "file": "kimi.svg",
-    "product": "Kimi",
-    "source": "https://moonshotai.github.io/Branding-Guide",
-    "guidelines": "https://moonshotai.github.io/Branding-Guide",
-    "collection": "simple-icons@16.37.0",
-    "collectionLicense": "CC0-1.0",
-    "artworkOrigin": "simple-icons-official-source",
-    "rightsNote": "The artwork is distributed through Simple Icons under CC0. Kimi and Moonshot AI branding remain owned by their owner; no endorsement is implied.",
-    "sha256": "e050b0cd0c29cdd91c049d1fe77d0296ee80b316f781d50a0323e2eb1b7c09a1",
-    "displayColor": "#000000",
-    "colorNote": "Simple Icons brand color applied to the unchanged path geometry."
+    "product": "Kimi Code",
+    "source": "https://github.com/MoonshotAI/kimi-code/blob/2c23a7cce15492b98874c4aa4d1d850dec0cfee1/scripts/icon-tools/brand/Original%20Logo.svg",
+    "collection": "Kimi Code",
+    "collectionLicense": "MIT",
+    "licenseSource": "https://github.com/MoonshotAI/kimi-code/blob/2c23a7cce15492b98874c4aa4d1d850dec0cfee1/LICENSE",
+    "artworkOrigin": "upstream-product-mark",
+    "sha256": "065fcf81c1920fe9c20edc847392d6b6bb419804975e97076d0e3524fe72930c"
   },
   "codex": {
     "file": "codex.svg",
-    "product": "Codex / Codex Harness",
-    "source": "user-provided-reference",
-    "collection": "SoduWork local artwork",
-    "artworkOrigin": "soduwork-designed-reference",
-    "displayColor": "#202123",
-    "colorNote": "Reference-based black knot mark designed for SoduWork; it is not presented as an OpenAI logo or endorsement.",
-    "rightsNote": "This local mark is used to distinguish Codex entries in SoduWork. It is intentionally separate from any third-party brand asset.",
-    "sha256": "bf9112e027c16a552f3d4473beaf296a08fd9458b0c31d0a241b1c1c047a43ef"
+    "product": "Codex",
+    "source": "https://github.com/agentclientprotocol/registry/blob/1f3a1d816f7290fedc0320615d65dd657589f1c0/codex-acp/icon.svg",
+    "collection": "ACP Registry",
+    "collectionLicense": "Apache-2.0",
+    "licenseSource": "https://github.com/agentclientprotocol/registry/blob/1f3a1d816f7290fedc0320615d65dd657589f1c0/LICENSE",
+    "artworkOrigin": "collection-product-mark",
+    "sha256": "3304f6c5797ebce8f5c3d0e0af28e1eb970e81697deaae986466970523e46b96"
   },
   "codex-harness": {
     "file": "codex.svg",
     "product": "Codex Harness",
-    "source": "user-provided-reference",
-    "collection": "SoduWork local artwork",
-    "artworkOrigin": "soduwork-designed-reference",
-    "displayColor": "#202123",
-    "colorNote": "Reference-based black knot mark designed for SoduWork; it is not presented as an OpenAI logo or endorsement.",
-    "rightsNote": "This local mark is used to distinguish Codex entries in SoduWork. It is intentionally separate from any third-party brand asset.",
-    "sha256": "bf9112e027c16a552f3d4473beaf296a08fd9458b0c31d0a241b1c1c047a43ef"
+    "source": "https://github.com/agentclientprotocol/registry/blob/1f3a1d816f7290fedc0320615d65dd657589f1c0/codex-acp/icon.svg",
+    "collection": "ACP Registry",
+    "collectionLicense": "Apache-2.0",
+    "licenseSource": "https://github.com/agentclientprotocol/registry/blob/1f3a1d816f7290fedc0320615d65dd657589f1c0/LICENSE",
+    "artworkOrigin": "collection-product-mark",
+    "sha256": "3304f6c5797ebce8f5c3d0e0af28e1eb970e81697deaae986466970523e46b96"
+  },
+  "amp": {
+    "file": "amp.svg",
+    "product": "Amp",
+    "source": "https://github.com/agentclientprotocol/registry/blob/1f3a1d816f7290fedc0320615d65dd657589f1c0/amp-acp/icon.svg",
+    "collection": "ACP Registry",
+    "collectionLicense": "Apache-2.0",
+    "licenseSource": "https://github.com/agentclientprotocol/registry/blob/1f3a1d816f7290fedc0320615d65dd657589f1c0/LICENSE",
+    "artworkOrigin": "collection-product-mark",
+    "sha256": "8d89c414bec3aa422ea481996bbc7699b7dc2930a49bbd619643f2c4ad26aeb2"
+  },
+  "antigravity": {
+    "file": "antigravity.svg",
+    "product": "Google Antigravity",
+    "source": "https://github.com/agentclientprotocol/registry/blob/1f3a1d816f7290fedc0320615d65dd657589f1c0/antigravity-acp/icon.svg",
+    "collection": "ACP Registry",
+    "collectionLicense": "Apache-2.0",
+    "licenseSource": "https://github.com/agentclientprotocol/registry/blob/1f3a1d816f7290fedc0320615d65dd657589f1c0/LICENSE",
+    "artworkOrigin": "collection-product-mark",
+    "sha256": "ef068db27db956dbf947b59a3e6d21e8aa170656c55ff04d0b66fa673ea852c1"
+  },
+  "claude-acp": {
+    "file": "claude-acp.svg",
+    "product": "Claude Code ACP",
+    "source": "https://github.com/agentclientprotocol/registry/blob/1f3a1d816f7290fedc0320615d65dd657589f1c0/claude-acp/icon.svg",
+    "collection": "ACP Registry",
+    "collectionLicense": "Apache-2.0",
+    "licenseSource": "https://github.com/agentclientprotocol/registry/blob/1f3a1d816f7290fedc0320615d65dd657589f1c0/LICENSE",
+    "artworkOrigin": "collection-product-mark",
+    "sha256": "30c1a5c5e597b030d17bd7ff55ad62fd38975a7ba560d32589bd96de99b5fe8d"
+  },
+  "codearts": {
+    "file": "codearts.svg",
+    "product": "CodeArts Agent",
+    "source": "https://github.com/lobehub/lobe-icons/blob/c71762f85b4eb965f369de91a1063cd5cebbd623/packages/static-svg/icons/huaweicloud.svg",
+    "collection": "Lobe Icons",
+    "collectionLicense": "MIT",
+    "licenseSource": "https://github.com/lobehub/lobe-icons/blob/c71762f85b4eb965f369de91a1063cd5cebbd623/LICENSE",
+    "artworkOrigin": "publisher-mark",
+    "sha256": "6b091e0e2ec49e68499e77e4e2fcb7c855c26be4303f8e1ac92a5a04c942db80"
+  },
+  "codebuddy": {
+    "file": "codebuddy.svg",
+    "product": "CodeBuddy Code",
+    "source": "https://github.com/agentclientprotocol/registry/blob/1f3a1d816f7290fedc0320615d65dd657589f1c0/codebuddy-code/icon.svg",
+    "collection": "ACP Registry",
+    "collectionLicense": "Apache-2.0",
+    "licenseSource": "https://github.com/agentclientprotocol/registry/blob/1f3a1d816f7290fedc0320615d65dd657589f1c0/LICENSE",
+    "artworkOrigin": "collection-product-mark",
+    "sha256": "28b73467b7c439956a1fcafaf5b0f997a552bb2428a0e9ed93b44c1e53565368"
+  },
+  "copilot": {
+    "file": "copilot.svg",
+    "product": "GitHub Copilot CLI",
+    "source": "https://github.com/agentclientprotocol/registry/blob/1f3a1d816f7290fedc0320615d65dd657589f1c0/github-copilot-cli/icon.svg",
+    "collection": "ACP Registry",
+    "collectionLicense": "Apache-2.0",
+    "licenseSource": "https://github.com/agentclientprotocol/registry/blob/1f3a1d816f7290fedc0320615d65dd657589f1c0/LICENSE",
+    "artworkOrigin": "collection-product-mark",
+    "sha256": "730116f6a71597622cf7efa027fe82f1dd597016f8d12c2394577757a1ab73b0"
+  },
+  "cursor": {
+    "file": "cursor.svg",
+    "product": "Cursor Agent",
+    "source": "https://github.com/agentclientprotocol/registry/blob/1f3a1d816f7290fedc0320615d65dd657589f1c0/cursor/icon.svg",
+    "collection": "ACP Registry",
+    "collectionLicense": "Apache-2.0",
+    "licenseSource": "https://github.com/agentclientprotocol/registry/blob/1f3a1d816f7290fedc0320615d65dd657589f1c0/LICENSE",
+    "artworkOrigin": "collection-product-mark",
+    "sha256": "a77e8aafedef55dd0b4b9ad17b921f31bdf46996f109ec67e8d93a21ab52437f"
+  },
+  "deveco": {
+    "file": "deveco.svg",
+    "product": "DevEco Code",
+    "source": "https://github.com/lobehub/lobe-icons/blob/c71762f85b4eb965f369de91a1063cd5cebbd623/packages/static-svg/icons/huawei.svg",
+    "collection": "Lobe Icons",
+    "collectionLicense": "MIT",
+    "licenseSource": "https://github.com/lobehub/lobe-icons/blob/c71762f85b4eb965f369de91a1063cd5cebbd623/LICENSE",
+    "artworkOrigin": "publisher-mark",
+    "sha256": "edc88427effc3f4459f15f2f134a95d90609d630fef68b67639288bfc3dbc34d"
+  },
+  "devin": {
+    "file": "devin.svg",
+    "product": "Devin CLI",
+    "source": "https://github.com/agentclientprotocol/registry/blob/1f3a1d816f7290fedc0320615d65dd657589f1c0/devin/icon.svg",
+    "collection": "ACP Registry",
+    "collectionLicense": "Apache-2.0",
+    "licenseSource": "https://github.com/agentclientprotocol/registry/blob/1f3a1d816f7290fedc0320615d65dd657589f1c0/LICENSE",
+    "artworkOrigin": "collection-product-mark",
+    "sha256": "ab2f979144f0ad4613c8ded9e0562726d6e29e2f5ad95bab64acd0cd526e13d3"
+  },
+  "dim": {
+    "file": "dim.svg",
+    "product": "DimCode",
+    "source": "https://github.com/agentclientprotocol/registry/blob/1f3a1d816f7290fedc0320615d65dd657589f1c0/dimcode/icon.svg",
+    "collection": "ACP Registry",
+    "collectionLicense": "Apache-2.0",
+    "licenseSource": "https://github.com/agentclientprotocol/registry/blob/1f3a1d816f7290fedc0320615d65dd657589f1c0/LICENSE",
+    "artworkOrigin": "collection-product-mark",
+    "sha256": "0c8a5019f004e420871e9550e55420edaa5ecbf3e5559176338ef0053f966082"
+  },
+  "droid": {
+    "file": "droid.svg",
+    "product": "Factory Droid",
+    "source": "https://github.com/agentclientprotocol/registry/blob/1f3a1d816f7290fedc0320615d65dd657589f1c0/factory-droid/icon.svg",
+    "collection": "ACP Registry",
+    "collectionLicense": "Apache-2.0",
+    "licenseSource": "https://github.com/agentclientprotocol/registry/blob/1f3a1d816f7290fedc0320615d65dd657589f1c0/LICENSE",
+    "artworkOrigin": "collection-product-mark",
+    "sha256": "931960821fbafd095221a922ca017676d41fbc67f61b708d325413ad6e0bbec7"
+  },
+  "grok": {
+    "file": "grok.svg",
+    "product": "Grok Build",
+    "source": "https://github.com/agentclientprotocol/registry/blob/1f3a1d816f7290fedc0320615d65dd657589f1c0/grok-build/icon.svg",
+    "collection": "ACP Registry",
+    "collectionLicense": "Apache-2.0",
+    "licenseSource": "https://github.com/agentclientprotocol/registry/blob/1f3a1d816f7290fedc0320615d65dd657589f1c0/LICENSE",
+    "artworkOrigin": "collection-product-mark",
+    "sha256": "b8fe2866adbbfb6352af9a3138916e79c90086566cede68e724c3e19e663b51e"
+  },
+  "hermes": {
+    "file": "hermes.png",
+    "product": "Hermes Agent",
+    "source": "https://github.com/NousResearch/hermes-agent/blob/bebda65f463ba881ae09d5a7445a2ef803ad9cc9/apps/desktop/assets/appx/Square44x44Logo.png",
+    "collection": "Hermes Agent",
+    "collectionLicense": "MIT",
+    "licenseSource": "https://github.com/NousResearch/hermes-agent/blob/bebda65f463ba881ae09d5a7445a2ef803ad9cc9/LICENSE",
+    "artworkOrigin": "upstream-product-mark",
+    "sha256": "0414cd4569abcfd79ff9fa26080f9246bc7057294ea260936e08fab05385b2bb"
+  },
+  "kiro": {
+    "file": "kiro.svg",
+    "product": "Kiro CLI",
+    "source": "https://github.com/agentclientprotocol/registry/blob/1f3a1d816f7290fedc0320615d65dd657589f1c0/kiro/icon.svg",
+    "collection": "ACP Registry",
+    "collectionLicense": "Apache-2.0",
+    "licenseSource": "https://github.com/agentclientprotocol/registry/blob/1f3a1d816f7290fedc0320615d65dd657589f1c0/LICENSE",
+    "artworkOrigin": "collection-product-mark",
+    "sha256": "a47a577bbffd7b44af19826af82ba113218435c675208ddcc8e1c9d4550f4f32"
+  },
+  "mcode": {
+    "file": "mcode.svg",
+    "product": "MiniMax Code",
+    "source": "https://github.com/agentclientprotocol/registry/blob/1f3a1d816f7290fedc0320615d65dd657589f1c0/minimax-code/icon.svg",
+    "collection": "ACP Registry",
+    "collectionLicense": "Apache-2.0",
+    "licenseSource": "https://github.com/agentclientprotocol/registry/blob/1f3a1d816f7290fedc0320615d65dd657589f1c0/LICENSE",
+    "artworkOrigin": "collection-product-mark",
+    "sha256": "ea4d671eb04a1e87a51fbc0b9e708c5d5a6e0440fa8a7f3ffcd9034ccdcbebd2"
+  },
+  "muse": {
+    "file": "muse.svg",
+    "product": "Muse Code",
+    "source": "https://github.com/agentclientprotocol/registry/blob/1f3a1d816f7290fedc0320615d65dd657589f1c0/muse-code/icon.svg",
+    "collection": "ACP Registry",
+    "collectionLicense": "Apache-2.0",
+    "licenseSource": "https://github.com/agentclientprotocol/registry/blob/1f3a1d816f7290fedc0320615d65dd657589f1c0/LICENSE",
+    "artworkOrigin": "collection-product-mark",
+    "sha256": "19f2103e0ece26f4f0e82bb6c36964e2b537cfd5a085ffd1364fca772056fb49"
+  },
+  "museapp": {
+    "file": "museapp.svg",
+    "product": "MuseApp",
+    "source": "https://github.com/lobehub/lobe-icons/blob/c71762f85b4eb965f369de91a1063cd5cebbd623/packages/static-svg/icons/meta.svg",
+    "collection": "Lobe Icons",
+    "collectionLicense": "MIT",
+    "licenseSource": "https://github.com/lobehub/lobe-icons/blob/c71762f85b4eb965f369de91a1063cd5cebbd623/LICENSE",
+    "artworkOrigin": "publisher-mark",
+    "sha256": "805ef9a35305393eb5a89be46b0708c9b119b3308ca44aaedd1457ff04857060"
+  },
+  "omp": {
+    "file": "omp.svg",
+    "product": "Oh My Pi",
+    "source": "https://github.com/can1357/oh-my-pi/blob/ec6b512c2264c21be4fa91f95eac7f8f9b2253c5/site/public/favicon.svg",
+    "collection": "Oh My Pi",
+    "collectionLicense": "MIT",
+    "licenseSource": "https://github.com/can1357/oh-my-pi/blob/ec6b512c2264c21be4fa91f95eac7f8f9b2253c5/LICENSE",
+    "artworkOrigin": "upstream-product-mark",
+    "sha256": "d66cd359fe20f0fe8768082dfa741ee85fadd1d28145b5d2cf9d2243625265e9"
+  },
+  "openclaw": {
+    "file": "openclaw.png",
+    "product": "OpenClaw",
+    "source": "https://github.com/openclaw/openclaw/blob/0f68edcaed4adacaf1ce2df4d887bf603949b664/ui/public/apple-touch-icon.png",
+    "collection": "OpenClaw",
+    "collectionLicense": "MIT",
+    "licenseSource": "https://github.com/openclaw/openclaw/blob/0f68edcaed4adacaf1ce2df4d887bf603949b664/LICENSE",
+    "artworkOrigin": "upstream-product-mark",
+    "sha256": "e8c7ce0a3a6c52bd904cc55e31a5b3a8b6392dcd70ba9e220ecf0ef1d6bd8c16"
+  },
+  "qoder": {
+    "file": "qoder.svg",
+    "product": "Qoder CLI",
+    "source": "https://github.com/agentclientprotocol/registry/blob/1f3a1d816f7290fedc0320615d65dd657589f1c0/qoder/icon.svg",
+    "collection": "ACP Registry",
+    "collectionLicense": "Apache-2.0",
+    "licenseSource": "https://github.com/agentclientprotocol/registry/blob/1f3a1d816f7290fedc0320615d65dd657589f1c0/LICENSE",
+    "artworkOrigin": "collection-product-mark",
+    "sha256": "67681f8fe0ff89170f89dc4ddad5671d22aef3b8415e44e9f0f2b40710483bee"
+  },
+  "qoderclicn": {
+    "file": "qoder.svg",
+    "product": "Qoder CLI CN",
+    "source": "https://github.com/agentclientprotocol/registry/blob/1f3a1d816f7290fedc0320615d65dd657589f1c0/qoder/icon.svg",
+    "collection": "ACP Registry",
+    "collectionLicense": "Apache-2.0",
+    "licenseSource": "https://github.com/agentclientprotocol/registry/blob/1f3a1d816f7290fedc0320615d65dd657589f1c0/LICENSE",
+    "artworkOrigin": "collection-product-mark",
+    "sha256": "67681f8fe0ff89170f89dc4ddad5671d22aef3b8415e44e9f0f2b40710483bee"
+  },
+  "qwenpaw": {
+    "file": "qwenpaw.png",
+    "product": "QwenPaw",
+    "source": "https://github.com/agentscope-ai/QwenPaw/blob/daf4fbcc6ebaf3936bdf51ccac465cd2aa51932d/website/public/evaluation/logos/qwenpaw.png",
+    "collection": "QwenPaw",
+    "collectionLicense": "Apache-2.0",
+    "licenseSource": "https://github.com/agentscope-ai/QwenPaw/blob/daf4fbcc6ebaf3936bdf51ccac465cd2aa51932d/LICENSE",
+    "artworkOrigin": "upstream-product-mark",
+    "sha256": "b8291b1559087859e92f621857fb6f06e1e11cd56eff337a39afe76520cf4973"
+  },
+  "reasonix": {
+    "file": "reasonix.svg",
+    "product": "Reasonix",
+    "source": "https://github.com/esengine/DeepSeek-Reasonix/blob/cd20bb50be3b1eac5fad0648373a158c35767ae4/docs/favicon.svg",
+    "collection": "Reasonix",
+    "collectionLicense": "MIT",
+    "licenseSource": "https://github.com/esengine/DeepSeek-Reasonix/blob/cd20bb50be3b1eac5fad0648373a158c35767ae4/LICENSE",
+    "artworkOrigin": "upstream-product-mark",
+    "sha256": "af5f1f416a3723313b233c1982c8385d0d2b426f9e19dc3856323a6c980fb501"
+  },
+  "traecli": {
+    "file": "traecli.svg",
+    "product": "TRAE CLI",
+    "source": "https://github.com/lobehub/lobe-icons/blob/c71762f85b4eb965f369de91a1063cd5cebbd623/packages/static-svg/icons/trae.svg",
+    "collection": "Lobe Icons",
+    "collectionLicense": "MIT",
+    "licenseSource": "https://github.com/lobehub/lobe-icons/blob/c71762f85b4eb965f369de91a1063cd5cebbd623/LICENSE",
+    "artworkOrigin": "collection-product-mark",
+    "sha256": "59ef6255dfce52d4b1e77aff4e1b4ee3cda71cda735b4fb45575e9874a1c11f6"
+  },
+  "zcode": {
+    "file": "zcode.png",
+    "product": "ZCode",
+    "source": "https://github.com/zai-org/ZCode/blob/82a618d43999f50b22115cfba5d602ec2c6b9e8b/public/logo/icons/64x64.png",
+    "collection": "ZCode",
+    "collectionLicense": "Apache-2.0",
+    "licenseSource": "https://github.com/zai-org/ZCode/blob/82a618d43999f50b22115cfba5d602ec2c6b9e8b/LICENSE",
+    "artworkOrigin": "upstream-product-mark",
+    "sha256": "769f896dfa661599edafe46e41a560edde5d9c05f773bcf8709758a62bb35aab"
+  },
+  "freehand": {
+    "file": "freehand.svg",
+    "product": "FreeHand",
+    "source": "https://github.com/microsoft/FreeHand",
+    "artworkOrigin": "soduwork-original",
+    "rightsNote": "Original SoduWork pencil monogram. No endorsement by Microsoft is implied.",
+    "sha256": "34d53ee03ba40af269490053af9fb530c2642363e14f2863dd2269d9c68aa839"
+  },
+  "zeroclaw": {
+    "file": "zeroclaw.png",
+    "product": "ZeroClaw",
+    "source": "https://github.com/zeroclaw-labs/zeroclaw/blob/df0243849a40ebf479281244927eee74549d4c1e/apps/tauri/icons/Square44x44Logo.png",
+    "collection": "ZeroClaw",
+    "collectionLicense": "Apache-2.0",
+    "licenseSource": "https://github.com/zeroclaw-labs/zeroclaw/blob/df0243849a40ebf479281244927eee74549d4c1e/LICENSE-APACHE",
+    "artworkOrigin": "upstream-product-mark",
+    "sha256": "ee96bef3da016efeeab263a4c2ecf97b4f5fe2f10772571da63d5b28bf639935"
   }
 }

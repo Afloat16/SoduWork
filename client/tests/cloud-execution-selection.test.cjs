@@ -6,7 +6,7 @@ const models = require('../main/pi-session/model-config');
 const account = uid => ({ hub: 'http://localhost:18989', clientId: 'test', session:
   Buffer.from(JSON.stringify({ typ: 'device', uid, cid: 'test', iat: Math.floor(Date.now()/1000)-1, exp: Math.floor(Date.now()/1000)+3600 })).toString('base64url') + '.' + 'a'.repeat(64) });
 
-async function fixture(t) {
+async function fixture(t, targetAgents = ['pi', 'opencode', 'qwen']) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'soduwork-cloud-selection-')), app = { getPath: () => root };
   let identity = account('alice'), selection = { agentId: 'pi', modelName: 'a' }, lose = false, resolveGate = null;
   const requests = [], controllers = [], handles = [];
@@ -14,7 +14,7 @@ async function fixture(t) {
   models.fetchModel = async (_identity, name) => { if (resolveGate) await resolveGate;
     return name === 'denied' ? { ok: false, reason: 'Model denied' } : { ok: true, model: { id: 'provider-' + name } }; };
   const request = async (_identity, route, options = {}) => {
-    if (route.endsWith('/targets')) return { ok: true, targets: ['pi', 'opencode', 'qwen'].map(agentId => ({ agentId, runnerId: 'runner-a' })) };
+    if (route.endsWith('/targets')) return { ok: true, targets: targetAgents.map(agentId => ({ agentId, runnerId: 'runner-a' })) };
     if (route.startsWith('/cloud-conversations/')) {
       const input = JSON.parse(options.body.get('options'));
       return { phase: 'committed', transferId: route.split('/').at(-1), taskId: 'task', ref: 'run', status: 'done',
@@ -54,6 +54,48 @@ test('cloud selection is committed with its message and survives reopen in the s
   assert.equal((await f.cloud.send(f.handle, 'Use b', [])).ok, true);
   const restored = await f.open(f.controller());
   assert.equal(restored.snapshot().adapterId, 'pi'); assert.equal(restored.snapshot().modelSelection.name, 'b');
+});
+
+test('cloud model selection keeps its provider in the view, wire request and reopened conversation', async t => {
+  const f = await fixture(t);
+  const resolved = [];
+  t.mock.method(models, 'fetchModel', async (_identity, name, _timeout, _fetch, _force, _agent, options) => {
+    resolved.push(options.providerId);
+    return { ok: true, model: { id: name, label: 'Second account' } };
+  });
+  const selected = await f.cloud.selectExecution(f.handle, { modelName: 'shared', providerId: 'second' });
+  assert.equal(selected.ok, true, selected.reason);
+  assert.deepEqual(resolved, ['second']);
+  assert.equal(selected.selection.providerId, 'second');
+  assert.equal(selected.selection.model.label, 'Second account');
+  const sent = await f.cloud.send(f.handle, 'Continue on the second account', []);
+  assert.equal(sent.ok, true);
+  assert.equal(f.requests.at(-1).executionSelection.providerId, 'second');
+  const reopened = await f.open(f.controller());
+  assert.equal(reopened.snapshot().modelSelection.providerId, 'second');
+  assert.equal(reopened.snapshot().modelSelection.model.label, 'Second account');
+});
+
+test('legacy cloud targets inherit the starting provider only for the original selection', () => {
+  const { active } = require('../main/conversation/cloud-execution-selection').create({});
+  const row = { adapterId: 'pi', options: { model: 'shared', providerId: 'first' } };
+  assert.equal(active(row).providerId, 'first');
+  assert.equal(active({ ...row, target: { agentId: 'pi', model: 'other' } }).providerId, '');
+  assert.equal(active({ ...row, target: { agentId: 'codex', model: '' } }).modelName, '');
+  assert.equal(active({ ...row, target: { agentId: 'pi', model: 'shared', providerId: '' } }).providerId, '');
+});
+
+test('changing to an account runtime clears the previous managed provider', async t => {
+  const f = await fixture(t, ['pi', 'codex']);
+  assert.equal((await f.cloud.selectExecution(f.handle, { modelName: 'shared', providerId: 'second' })).ok, true);
+  const account = await f.cloud.selectExecution(f.handle, { agentId: 'codex' });
+  assert.equal(account.ok, true);
+  assert.equal(account.selection.providerId, '');
+  assert.equal((await f.cloud.send(f.handle, 'Use the account runtime', [])).ok, true);
+  assert.equal(Object.hasOwn(f.requests.at(-1).executionSelection, 'providerId'), false);
+  const managed = await f.cloud.selectExecution(f.handle, { agentId: 'pi' });
+  assert.equal(managed.ok, true);
+  assert.equal(managed.selection.providerId, '');
 });
 
 test('cloud selection serializes against sends and immutable retry retains its original choice', async t => {

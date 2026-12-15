@@ -28,7 +28,8 @@ const row = (id, cli, extra = {}) => ({ ref: id, cli, taskId: 'chat-' + id,
 
 test('retired history providers cannot create, resume, detect, or enable an arbitrary runtime', () => {
   const f = fixture();
-  for (const id of ['claude', 'harness2']) {
+  for (const id of Object.keys(require('./retired-runtimes.cjs'))) {
+    assert.equal(catalog.runtime(id), null);
     const provider = f.provider(id);
     assert.equal(provider.id, id);
     assert.deepEqual(Object.keys(provider).sort(), ['forgetSession', 'history', 'historyEntry', 'id']);

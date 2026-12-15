@@ -26,13 +26,28 @@ function normalize(row) {
       !['native', 'none'].includes(row.goalMode)) invalid('Invalid runtime modes: ' + row.id);
   if (row.transport === 'direct' && row.id !== 'pi') invalid('Direct runtimes require a dedicated adapter: ' + row.id);
   const policy = row.accessControl;
+  const fullOnly = row.id === 'freehand';
+  if (fullOnly && (row.transport !== 'runner' || row.goalMode !== 'none' || row.modelMode !== 'managed' ||
+      policy?.supported !== true || policy.approval !== 'native-acp' || policy.sandbox !== false))
+    invalid('Invalid FreeHand declaration');
   if (!policy || policy.schema !== 'soduwork.access-policy/v1' || typeof policy.supported !== 'boolean' ||
-      JSON.stringify(policy.modes) !== JSON.stringify(policy.supported ? ['standard', 'readonly', 'full'] : [])) {
+      JSON.stringify(policy.modes) !== JSON.stringify(fullOnly ? ['full'] : policy.supported ? ['standard', 'readonly', 'full'] : [])) {
     invalid('Invalid access declaration: ' + row.id);
   }
   return freeze({
     id: row.id, displayName: row.displayName.trim(), summary: String(row.summary || ''),
     transport: row.transport, modelMode: row.modelMode, goalMode: row.goalMode,
+    ...(row.cliModelConfig === true ? { cliModelConfig: true } : {}),
+    ...(row.runner?.managedProvider || row.managedProvider ?
+      { managedProvider: row.runner?.managedProvider || row.managedProvider } : {}),
+    ...((row.runner?.vendorModels || row.vendorModels) === true ? { vendorModels: true } : {}),
+    ...(row.install?.setupCommandKind === 'cli' || row.setupCommandKind === 'cli' ? { setupCommandKind: 'cli' } : {}),
+    ...(Array.isArray(row.runner?.managedReasoning || row.managedReasoning)
+      ? { managedReasoning: [...(row.runner?.managedReasoning || row.managedReasoning)] } : {}),
+    ...(row.runner?.managedReasoningModels || row.managedReasoningModels ? {
+      managedReasoningModels: Object.fromEntries(Object.entries(row.runner?.managedReasoningModels || row.managedReasoningModels)
+        .filter(([, levels]) => Array.isArray(levels)).map(([id, levels]) => [id, [...levels]])),
+    } : {}),
     group: row.group === 'recommended' ? 'recommended' : 'more',
     order: Number.isFinite(row.order) ? row.order : 999,
     accessControl: { schema: policy.schema, supported: policy.supported,

@@ -19,7 +19,7 @@ assert.ok(descriptor.capabilities.some((item) => item.id === CAPABILITIES.SESSIO
 assert.ok(descriptor.capabilities.some((item) => item.id === CAPABILITIES.TURN_QUEUE));
 assert.ok(descriptor.capabilities.some((item) => item.id === CAPABILITIES.MODEL_SELECT));
 assert.ok(descriptor.capabilities.some((item) => item.id === CAPABILITIES.GOAL_CONTROL));
-assert.deepEqual(RUNTIMES.map((item) => item.id), [
+assert.deepEqual(RUNTIMES.slice(0, 7).map((item) => item.id), [
   'pi', 'codex-harness', 'opencode', 'codex', 'qwen', 'dsh', 'kimi',
 ]);
 RUNTIMES.filter((item) => item.transport === 'runner').forEach((runtimeSpec) => {
@@ -37,8 +37,7 @@ const compose = fs.readFileSync(path.join(__dirname,
   '../components/panels/panels-compose.js'), 'utf8');
 const runtime = fs.readFileSync(path.join(__dirname,
   '../components/panels/panels-compose-runtime.js'), 'utf8');
-const brand = fs.readFileSync(path.join(__dirname,
-  '../components/panels/agent-brand.js'), 'utf8');
+const brand = require('../components/panels/agent-brand');
 const composerCss = fs.readFileSync(path.join(__dirname,
   '../components/panels/work-composer.css'), 'utf8');
 const sessionControlsCss = fs.readFileSync(path.join(__dirname,
@@ -61,12 +60,9 @@ assert.match(runtime, /api\.runtimes/,
   'new conversation must load the authoritative runtime catalog over IPC');
 assert.match(runtime, /data-runtime=.*runtime\.id/,
   'runtime rows must be generated from the catalog rather than hard-coded');
-[
-  "pi: 'PI'",
-  "opencode: 'OC'",
-  "qwen: 'QW'",
-  "dsh: 'DS'",
-].forEach((entry) => assert.ok(brand.includes(entry), 'missing Agent monogram: ' + entry));
+for (const [id, mark] of Object.entries({ pi: 'PI', opencode: 'OC', qwen: 'QW', dsh: 'DS' })) {
+  assert.equal(brand.MONOGRAMS[id], mark, 'missing Agent monogram: ' + id);
+}
 assert.match(runtime, /iconHtml:\s*brandIcon\(current, 'cpRuntimeIcon'\)/,
   'selected runtime must use the same identity badge as the picker');
 assert.match(runtime, /AgentBrand\.html\(id, \{ className: 'runtime-brand'/,
@@ -89,7 +85,11 @@ assert.match(runtime, /class='wc-pop-row cp-runtime-row'/,
   'runtime rows must keep explicit icon, copy and status columns');
 assert.match(runtime, /data-state='unknown'/,
   'runtime availability must use a stable state contract');
-assert.match(composerCss, /\.cp-runtime-row\{[^}]*grid-template-columns:28px minmax\(0,1fr\) auto/,
+assert.match(composerCss, /\.cp-runtime-rows\{[^}]*grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/,
+  'wide pickers show two equal columns');
+assert.match(composerCss, /@container[^{]*max-width:[^{]+\{\s*\.cp-runtime-rows\{grid-template-columns:minmax\(0,1fr\)/,
+  'narrow pickers collapse to one column');
+assert.match(composerCss, /\.cp-runtime-row\{[^}]*grid-template-columns:20px minmax\(0,1fr\) auto/,
   'compact runtime picker must reserve the intrinsic width of its status column');
 assert.doesNotMatch(composerCss, /\.cp-runtime-pop \.wc-pop-row>span\{flex:1 1 auto\}/,
   'the generic text column must never stretch the brand icon container');
@@ -145,7 +145,10 @@ assert.match(localeChat, /'打开 Agent 管理': 'Open Agent management'/,
   'runtime management action must have an English locale entry');
 assert.match(composerCss, /cp-runtimewrap:has\(> \.wc-runtime-availability:not\(\[hidden\]\)\)/,
   'missing runtime stack must remain visible in the compact composer');
-assert.match(composerCss, /cp-runtime-availability-footer[^}]*border-top/,
+for (const source of [runtime, picker]) {
+  assert.match(source, /syncRuntimePicker/, 'both composers share filtering and detail rendering');
+}
+assert.match(composerCss, /\.cp-runtime-footer\{[^}]*border-top/,
   'runtime management must be visually separated as the picker footer');
 assert.match(bridge, /legacyOptions\.adapterId\s*\|\|\s*'pi'/,
   'Pi remains the explicit default rather than an implicit fallback');

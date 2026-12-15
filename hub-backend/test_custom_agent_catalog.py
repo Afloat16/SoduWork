@@ -73,10 +73,10 @@ class CustomCatalogTests(unittest.TestCase):
         specs = {"first": {}, "second": {}}
         def discover(key, **kwargs):
             specs["added-during-probe"] = {}
-            return key
+            return {"key": key, "installer": "npm", "installSupported": True}
         with patch.object(agent_setup, "_SPECS", specs), patch.object(agent_setup, "_load_probes", return_value={}), \
                 patch.object(agent_setup, "detect", side_effect=discover):
-            self.assertEqual(agent_setup.detect_all(), ["first", "second"])
+            self.assertEqual([row["key"] for row in agent_setup.detect_all()], ["first", "second"])
 
     def test_registration_and_real_create_file_resume_cancel(self):
         with tempfile.TemporaryDirectory(prefix="soduwork-custom-acp-") as directory:
@@ -134,6 +134,10 @@ async def run_fixture(directory):
     work = Path(directory)
     workspace = work / "workspace"; workspace.mkdir()
     machine = runner_main.Runner("http://127.0.0.1:1", "fixture", "fixture", "custom-fixture", str(workspace))
+    # This fixture exercises registration and actual ACP I/O. Keep admission
+    # deterministic when another CI process puts the host under memory pressure.
+    machine._resource_budget.sampler = lambda: {
+        "cpuCount": 8, "cpuPercent": 20, "memoryTotalBytes": 16 << 30, "memoryAvailableBytes": 8 << 30}
     before = dict(local_base._PROFILES)
     before_ids = set(agent_catalog.AGENTS)
     bad = entry(); bad["id"] = "pi"
@@ -188,7 +192,8 @@ async def run_fixture(directory):
     try:
         opened = await machine._local_rpc_dispatch({"op": "job.dispatch", "cli": agent,
             "dispatchId": "custom-first", "task": {"id": "custom-test", "title": "Write a report"},
-            "ctx": {"workDir": str(workspace), "conversationMode": "adaptive", "conversationUserText": "Write a report"},
+            "ctx": {"workDir": str(workspace), "conversationMode": "adaptive", "conversationUserText": "Write a report",
+                    "conversationSubmissionId": "first-runner-test"},
             "cfg": cfg})
         assert opened["ok"], opened
         ref = opened["data"]["ref"]; refs.add(ref)
@@ -198,6 +203,8 @@ async def run_fixture(directory):
                 raise AssertionError(data)
             return data if data.get("status") == "done" else None
         initial = await until(done)
+        users = [item for item in initial["items"] if item["kind"] == "user"]
+        assert [item.get("submissionId") for item in users] == ["first-runner-test"], users
         assert initial["cliSid"] == "custom-fixture-session", initial
         assert "First turn delivered" in (workspace / "custom-result.md").read_text(encoding="utf-8")
         assert "custom-result.md" in json.dumps(initial, ensure_ascii=False)

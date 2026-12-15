@@ -78,9 +78,9 @@ function inferredDeliverables(kinds) {
   const add = (id, kind, title, role, proof) => rows.push({ id, kind, title, role, proof });
   if (kinds.includes('interactive')) add('interactive-product', 'website', '\u53ef\u73a9\u4ea4\u4e92\u6210\u54c1', 'primary', '\u53ef\u6253\u5f00\u7684\u5165\u53e3\u548c\u771f\u5b9e\u64cd\u4f5c\u9a8c\u8bc1');
   if (kinds.includes('website') && !kinds.includes('interactive')) add('web-product', 'website', '\u53ef\u9884\u89c8\u7684\u7f51\u7ad9\u6216\u754c\u9762', 'primary', '\u53ef\u6253\u5f00\u5165\u53e3\u3001\u5b8c\u6574\u8d44\u6e90\u4e0e\u5173\u952e\u7528\u6237\u8def\u5f84');
-  if (kinds.includes('presentation')) add('presentation', 'presentation', '\u53ef\u6f14\u793a\u7684\u5e7b\u706f\u7247', 'primary', '\u771f\u5b9e PPTX/PDF \u53ca\u89c6\u89c9\u5b9e\u67e5');
+  if (kinds.includes('presentation')) add('presentation', 'presentation', '\u53ef\u6f14\u793a\u7684\u5e7b\u706f\u7247', 'primary', '打开所需格式的演示文稿并逐页检查');
   if (kinds.includes('spreadsheet')) add('workbook', 'spreadsheet', '\u53ef\u7f16\u8f91\u7684\u8868\u683c\u6210\u679c', 'primary', '\u771f\u5b9e XLSX \u3001\u516c\u5f0f\u4e0e\u6570\u636e\u68c0\u67e5');
-  if (kinds.includes('document')) add('document', 'document', '\u53ef\u9605\u8bfb\u4e0e\u4fee\u8ba2\u7684\u6587\u6863', 'primary', '\u771f\u5b9e Markdown/DOCX/PDF \u53ca\u5185\u5bb9\u68c0\u67e5');
+  if (kinds.includes('document')) add('document', 'document', '\u53ef\u9605\u8bfb\u4e0e\u4fee\u8ba2\u7684\u6587\u6863', 'primary', '打开所需格式的文档并核对内容，未指定格式时仅交付一份 Markdown 文档');
   if (kinds.includes('research') && !rows.length) add('research-result', 'document', '\u53ef\u6eaf\u6e90\u7684\u7814\u7a76\u7ed3\u679c', 'primary', '\u7ed3\u8bba\u3001\u6765\u6e90\u3001\u9650\u5236\u4e0e\u53ef\u6267\u884c\u5efa\u8bae');
   if (kinds.includes('engineering')) add('repository-change', 'repository', '\u53ef\u5408\u5e76\u7684\u5de5\u7a0b\u53d8\u66f4', rows.length ? 'supporting' : 'primary', '\u4ee3\u7801\u53d8\u66f4\u3001\u6d4b\u8bd5\u3001\u6784\u5efa\u6216\u8fd0\u884c\u8bc1\u636e');
   if (!rows.length) add('usable-result', 'result', '\u53ef\u76f4\u63a5\u4f7f\u7528\u7684\u7ed3\u679c', 'primary', '\u4e0e\u76ee\u6807\u76f4\u63a5\u5bf9\u5e94\u7684\u771f\u5b9e\u6210\u679c');
@@ -186,7 +186,7 @@ function executionPrompt(raw) {
     '- Inspect the real workspace first, state a concise plan, then continue straight into implementation in this same turn.',
     '- Run one continuous delivery loop using your native tool loop. Build the smallest end-to-end usable slice first, then close applicable quality gaps.',
     '- Do not stop after a plan, code snippet, backend-only layer, or unverified claim. Mark a coverage layer not applicable only from workspace facts.',
-    '- Run real build/test/start/user-journey checks. When the product has a UI, inspect it and save up to 6 representative final screenshots under .soduwork/evidence/.',
+    '- Run real build/test/start/user-journey checks. When the product has a UI, inspect it using the browser and retain the tool receipts. Save screenshot files in the project only when requested as deliverables.',
     '- Keep narration short and business-facing: one sentence at phase changes, never a transcript of commands, file reads, or internal implementation detail.',
     '- Finish only after the deliverables and evidence are real. SoduWork will independently score the result and may return one focused gap.',
   ].join('\n\n');

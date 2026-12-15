@@ -44,6 +44,39 @@ for (const source of ['local', 'task', 'cloud']) test(source + ': non-preview fi
     assert.ok(f.calls.length > 0, name + ' remains manually accessible');
   }
 });
+test('delimited spreadsheets open in the text pane', async () => {
+  for (const name of ['budget.csv', 'inventory.tsv']) {
+    const f = fixture(), file = artifact(name, { kind: 'spreadsheet', path: '/project/' + name });
+    f.render([file]);
+    assert.equal(f.wb.openOutput(file.artifactId), true);
+    await tick();
+    assert.equal(f.wb.state().open, true);
+    assert.ok(f.calls.some(call => call.at(-1) === 'read'));
+    assert.ok(!f.calls.some(call => call.at(-1) === 'open'));
+  }
+});
+
+test('a retained task link opens its own frozen revision ahead of a mutable file with the same ID or path', async () => {
+  const key = 'task-report';
+  const live = artifact('report.md', { artifactId: key, path: '/project/report.md', cloudTaskId: 'task', primary: false, changedInTurn: false });
+  const version = turn => ({ ...live, artifactId: 'version:' + turn, originalArtifactId: key,
+    versionId: turn, turnId: turn, archivedReadOnly: true, path: '/archive/' + turn + '/report.md' });
+  for (const target of [key, live.path]) {
+    const f = fixture();
+    f.render([live, version('first'), version('second')]);
+    const owner = { dataset: { outputTask: 'task', deliveryTurn: 'first', deliveryCurrent: 'false' } };
+    const source = { closest: selector => selector === '[data-output-task]' ? owner : null };
+    assert.equal(f.wb.openOutput(target, { source }), true);
+    await tick();
+    assert.deepEqual(f.calls.at(-1), ['artifact', 'chat', 'version:first', 'read']);
+    assert.equal(f.wb.state().open, true);
+    owner.dataset.deliveryTurn = 'next';
+    f.wb.openOutput(key, { source });
+    await tick();
+    assert.deepEqual(f.calls.at(-1), ['artifact', 'chat', key, 'read']);
+  }
+});
+
 test('supported local previews still open automatically when mixed with Office files', () => {
   for (const name of ['index.html', 'report.md', 'image.png', 'movie.mp4', 'report.pdf']) {
     const f = fixture();

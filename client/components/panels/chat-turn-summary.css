@@ -10,6 +10,6 @@
 .nturn-summary svg{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 .nturn-summary [aria-expanded=true] svg{transform:rotate(90deg)}
 #nchatList [data-turn-hidden]{display:none!important}
-/* Empty workflow anchors stay mounted for late actions without creating flex gaps. */
-#nchatList [data-turn-process]:not(:has(.ndelivery,.noutput-library,[data-output-image],[data-output-video],[data-install-plugin-draft],.nworkflow-message-slot>:not([hidden]))){display:none!important}
+/* Collapsed process still exposes deliverables attached to its messages. */
+#nchatList [data-turn-process]:not(:has(.ndelivery,.noutput-library,[data-output-image],[data-output-video],[data-install-plugin-draft])){display:none!important}
 @media(max-width:480px){.nturn-summary>button{font-size:var(--ui-font-13, 13px)}.nturn-summary-values{gap:5px}}

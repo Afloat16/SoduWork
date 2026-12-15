@@ -7,6 +7,95 @@ const output=process.argv[2];
 if(!output||!path.isAbsolute(output))throw Error('Absolute evidence directory required');
 fs.mkdirSync(output,{recursive:true});app.setPath('userData',path.join(output,'profile'));
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+// Sample actual sRGB values in Chromium, including color-mix() and inherited CSS variables.
+function sampleColors(selectors) {
+ const ctx=document.createElement('canvas').getContext('2d',{willReadFrequently:true});
+ const token=document.createElement('span');
+ document.querySelector('#historyBoard').append(token);
+ try {
+  return Object.fromEntries(Object.entries(selectors).map(([name,selector])=>{
+   const [query,property='color']=selector.split('|');
+   const isToken=query.startsWith('--');
+   if(isToken) token.style.color='var('+query+')';
+   const node=isToken?token:document.querySelector(query);
+   if(!node||(!isToken&&!node.getClientRects().length)) throw Error('No visible color target: '+query);
+   ctx.clearRect(0,0,1,1);
+   ctx.fillStyle=getComputedStyle(node)[property];
+   ctx.fillRect(0,0,1,1);
+   return [name,Array.from(ctx.getImageData(0,0,1,1).data)];
+  }));
+ } finally { token.remove(); }
+}
+
+function contrast(a,b) {
+ const light=rgba=>rgba.slice(0,3).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4)
+  .reduce((sum,v,i)=>sum+v*[.2126,.7152,.0722][i],0);
+ const x=light(a),y=light(b);
+ return (Math.max(x,y)+.05)/(Math.min(x,y)+.05);
+}
+
+async function checkSkins({js,click,key,filter}) {
+ const sample=selectors=>js(`(${sampleColors})(${JSON.stringify(selectors)})`);
+ const capture=async name=>fs.writeFileSync(path.join(output,'skin-'+name+'.png'),(await win.webContents.capturePage()).toPNG());
+ const skins=report.skins={};
+ await filter('priority','normal');
+ for(const id of ['soduwork-logo','box-ruby','flat-azure','soduwork-enlarged','bear-vivid']) {
+  // Match applyTheme's root attributes without connecting the mock store to a user profile.
+  await js(`(()=>{const s=SkinRegistry.getSkin(${JSON.stringify(id)});
+   Object.assign(document.documentElement.dataset,{theme:s.palette,skin:s.material,character:s.character,tube:s.tube})})()`);
+  // Clear the previous drawer's return focus before comparing idle controls.
+  await click('#hbTitleText');
+  const palette=skins[id]=await sample({
+   accent:'--accent',primary:'#hbAdd|backgroundColor',text:'#hbAdd',split:'#hbAddMenuToggle|backgroundColor',
+   scope:'.rq-scopes button.on',filter:'#rqFilterToggle.on',view:'.rq-view-switch button.on',
+   requirement:'.rq-kind[data-kind=requirement]',bug:'.rq-kind[data-kind=bug]',
+   todoToken:'--s-todo',doingToken:'--s-doing',doneToken:'--s-done',
+   ready:'.is-ready .rq-lane-title>svg',reviewing:'.is-reviewing .rq-lane-title>svg',
+   doing:'.is-delivering .rq-lane-title>svg',done:'.is-delivered .rq-lane-title>svg'
+  });
+  await capture(id);
+  await click('[data-rq-view=list]');
+  Object.assign(palette,await sample({list:'[data-rq-view=list].on'}));
+  await click('[data-rq-view=kanban]');
+  await click('#hbAddMenuToggle');
+  Object.assign(palette,await sample({
+   menu:'#rqCreateMenu button:focus|backgroundColor',menuIcon:'#rqCreateMenu button:focus svg|stroke',
+   expanded:'#hbAddMenuToggle|backgroundColor'
+  }));
+  await capture(id+'-menu');
+  await key('Escape');
+  await click('[data-rq-open="ready-0"]');
+  Object.assign(palette,await sample({drawer:'.rq-detail-footer [data-rq-assign]|backgroundColor'}));
+  await capture(id+'-drawer');
+  await js('void RequirementConfirm.delivery({title:"官网内容验收",requirementVersion:1,items:[{id:"fixture",category:"primary",name:"index.html"}]})');
+  Object.assign(palette,await sample({confirm:'.rq-action-confirm .rq-action-submit|backgroundColor'}));
+  await capture(id+'-confirm');
+  await key('Escape');
+  await click('[data-rq-dismiss]');
+ }
+ await js('document.documentElement.dataset.theme="vivid";for(const key of ["skin","character","tube"])delete document.documentElement.dataset[key]');
+ await click('[data-rq-remove-filter="priority"]');
+ for(const [id,p] of Object.entries(skins)) {
+  if(['soduwork-logo','soduwork-enlarged','box-ruby'].includes(id))assert.deepEqual(p.primary,p.accent,id+' primary uses the module accent');
+  p.primaryTextContrast=contrast(p.primary,p.text);
+  assert.ok(p.primaryTextContrast>=4.5,id+' primary action text contrast: '+p.primaryTextContrast);
+  assert.deepEqual(p.split,p.primary,id+' split action matches primary');
+  assert.deepEqual(p.menuIcon,p.accent,id+' focused creation menu icon follows the accent');
+  assert.notDeepEqual(p.expanded,p.split,id+' expanded split action is visible');
+  assert.deepEqual(p.drawer,p.primary,id+' drawer uses the same primary action');
+  assert.deepEqual(p.confirm,p.primary,id+' delivery confirmation matches board action');
+  assert.deepEqual(p.scope,p.filter,id+' active filter matches scope');
+  assert.deepEqual(p.scope,p.view,id+' active view matches scope');
+  assert.deepEqual(p.scope,p.list,id+' active list matches scope');
+  assert.notDeepEqual(p.requirement,p.bug,id+' requirement and bug labels stay distinct');
+  assert.deepEqual(p.ready,p.todoToken,id+' ready keeps its status color');
+  assert.deepEqual(p.reviewing,p.todoToken,id+' review keeps its status color');
+  assert.deepEqual(p.doing,p.doingToken,id+' work in progress keeps its status color');
+  assert.deepEqual(p.done,p.doneToken,id+' done keeps its status color');
+ }
+ for(const part of ['primary','scope','menu','expanded'])assert.notDeepEqual(skins['box-ruby'][part],skins['flat-azure'][part],part+' updates when switching skins');
+ report.checks.push('live built-in skin changes update split actions, filters, views, menu and drawer while retaining lane status colors');
+}
 let win;const report={ok:false,scope:'isolated renderer with fixture APIs',layouts:[],checks:[]};
 app.whenReady().then(async()=>{
  try{
@@ -58,6 +147,28 @@ app.whenReady().then(async()=>{
   const archive=async value=>{if(await js('document.querySelector("#rqArchive").value')!==value)await click('#rqArchiveEntry');assert.equal(await js('document.querySelector("#rqArchive").value'),value);};
   await win.loadFile(path.join(__dirname,'fixtures/requirements-board.html'));await wait(150);
   await js('for(const key of Object.keys(localStorage))if(key.startsWith("fixture:"))localStorage.removeItem(key)');await reload();await wait(180);
+  await js(`Object.assign(tasks.find(t=>t.id==='ready-2'), {ownerClientId:'fixture',projectId:'project-a'});
+    SoduWorkAPI.clientId='fixture';SoduWorkAPI.clientAuthSnapshot=()=>({user:{id:'alice'},clientId:'fixture',online:true,requestsAllowed:true});
+    void 0`);
+  for(const mode of ['execute','review']){
+   await click('[data-rq-bot="'+mode+'"]');
+   const pop='.rq-bot-pop';
+   const result=await js(`(()=>{const n=document.querySelector('.rq-bot-pop:popover-open');
+     const r=n.getBoundingClientRect();return {visible:r.x>=0&&r.right<=innerWidth&&r.bottom<=innerHeight,
+       off:n.querySelector('[role=switch]').getAttribute('aria-checked'), label:n.getAttribute('aria-label')}})()`);
+   assert.deepEqual(result,{visible:true,off:'false',label:mode==='review'?'自动验收':'自动处理'});
+   if(mode==='execute'){
+    await click(pop+' [role=switch]');
+    assert.equal(await js("RequirementBots.read().execute"),'project-a');
+    assert.equal(await js("RequirementBots.read().jobs.length"),0);
+   }
+   fs.writeFileSync(path.join(output,'robot-'+mode+'.png'),(await win.webContents.capturePage()).toPNG());
+   if(mode==='execute')await click(pop+' [role=switch]');
+   await click(pop+' [data-close]');
+   assert.equal(await js("RequirementBots.read().execute"),null);
+  }
+  report.checks.push('both opt-in robot panels open on-screen, execution switch does not process existing claims');
+  await reload();await wait(180);
   await drag('ready-2','intake');
   assert.equal(await js('tasks.find(t=>t.id==="ready-2").triageStage'),'intake');
   await drag('ready-2','ready');
@@ -69,6 +180,7 @@ app.whenReady().then(async()=>{
   report.checks.push('browser-generated drag starts on a real card and drops across preparation columns in both directions');
   assert.equal(await js('document.querySelector("[data-rq-scope=actionable]").getAttribute("aria-pressed")'),'true','需要我处理 is the default scope');
   await click('[data-rq-scope="related"]');
+  await checkSkins({js,click,key,filter});
   assert.equal(await js('document.querySelector("[data-hbid=clarifying-0]").closest(".rq-lane").dataset.rqLane'),'intake','clarification belongs to the collection inbox');
   assert.equal(await js('document.querySelector("[data-hbid=approval-only]").closest(".rq-lane").dataset.rqLane'),'reviewing','review stage comes from Hub projection');
   assert.equal(await js('document.querySelector("[data-hbid=ai-returned]").closest(".rq-lane").dataset.rqLane'),'delivering','AI done is not human acceptance');
@@ -102,15 +214,21 @@ app.whenReady().then(async()=>{
   await js('RequirementsDetail.open("approval-only")');
   assert.equal(await js('document.querySelector("[data-tfd-acceptance-mode]:checked").value'),'auto','刷新保留同一验收版本选择');
   fs.writeFileSync(path.join(output,'acceptance-auto.png'),(await win.webContents.capturePage()).toPNG());
-  await js('window.fixtureOriginalOpenTaskConversation=window.openTaskConversation;window.openTaskConversation=async()=>false;true');
+  // Auto acceptance validates the frozen review version before attempting navigation.
+  await js(`SoduWorkAPI.getAcceptanceContext=async id=>{
+    fixtureCalls.push(['acceptance-context',id]);
+    return id==='approval-only'?{approvalId:'review-1',artifactVersionId:'artifact-1',criteria:['文件可打开']}:null;
+  };
+  window.fixtureOriginalOpenTaskConversation=window.openTaskConversation;window.openTaskConversation=async()=>false;true`);
   await click('[data-tfd-acceptance-session=auto]');
+  assert.deepEqual(await js('fixtureCalls.find(c=>c[0]==="acceptance-context")'),['acceptance-context','approval-only']);
   assert.ok(await js('!!document.querySelector(".rq-detail")'));
   assert.ok(await js('document.querySelector("[data-tfd-approval-error]").textContent.includes("未能打开")'));
   await js('window.openTaskConversation=async(id,title,options)=>{fixtureCalls.push(["acceptance-chat",id,options]);return true};true');
   await click('[data-tfd-acceptance-session=auto]');
   assert.equal(await js('!!document.querySelector(".rq-detail")'),false);
   assert.deepEqual(await js('fixtureCalls.find(c=>c[0]==="acceptance-chat")[2]'),{
-    source:'acceptance',forceNew:false,acceptanceSession:true,acceptanceMode:'auto',approvalId:'review-1'});
+    source:'acceptance',forceNew:false,acceptanceSession:true,acceptanceMode:'auto',approvalId:'review-1',acceptanceInstruction:''});
   // Board and detail share one acceptance entry: reopen the requirement, then
   // choose the mode inside its acceptance card instead of creating a second
   // direct SoduWork button/session from the board.
@@ -191,12 +309,16 @@ app.whenReady().then(async()=>{
   await click('[data-rq-view="kanban"]');
   report.checks.push('seven filter types combine correctly, chips remove one condition, clear preserves scope, and blocked/clarification/approval are independent');
   const assignmentPatches=await js('fixtureCalls.filter(c=>c[0]==="patch").length');
-  await click('.rq-card [data-rq-assign="ready-0"]');assert.deepEqual(await js('fixtureCalls.at(-1)'),['assign','ready-0']);
+  await click('.rq-card [data-rq-actions="ready-0"]');
+  await click('#rqCardActions [data-rq-assign="ready-0"]');assert.deepEqual(await js('fixtureCalls.at(-1)'),['assign','ready-0']);
   await drag('ready-2','delivering');assert.deepEqual(await js('fixtureCalls.at(-1)'),['assign','ready-2']);
   assert.equal(await js('tasks.find(t=>t.id==="ready-2").status'),'todo','dragging to execution only opens assignment confirmation');
   assert.equal(await js('fixtureCalls.filter(c=>c[0]==="patch").length'),assignmentPatches);
   for(const id of ['intake-0','clarifying-0','approval-only','delivering-0','ai-returned','paused-work','delivered-0']){
-   assert.equal(await js(`!!document.querySelector('.rq-card [data-rq-assign="'+${JSON.stringify(id)}+'"]')`),false,'no invalid direct dispatch '+id);
+   await click(`.rq-card [data-rq-actions="${id}"]`);
+   assert.equal(await js('document.querySelector("#rqCardActions [data-rq-open]").dataset.rqOpen'),id);
+   assert.equal(await js('!!document.querySelector("#rqCardActions [data-rq-assign], .rq-card [data-rq-assign]")'),false,'no invalid dispatch '+id);
+   await key('Escape');
   }
   await click('[data-rq-actions="ready-2"]');await click('[data-rq-move="ready-2"][data-rq-target="clarifying"]');
   assert.equal(await js('tasks.find(t=>t.id==="ready-2").triageStage'),'clarifying');
@@ -220,6 +342,13 @@ app.whenReady().then(async()=>{
    if(width<=1024)assert.ok(result.canvasOverflow>100,'narrow canvas scrolls horizontally '+width);
    fs.writeFileSync(path.join(output,'width-'+width+'.png'),(await win.webContents.capturePage()).toPNG());
   }
+  const laneBars=await js(`[...document.querySelectorAll('.rq-kanban .rq-lane-cards')].map(lane=>({
+    color:getComputedStyle(lane).scrollbarColor,
+    width:getComputedStyle(lane,'::-webkit-scrollbar').width,
+    arrows:getComputedStyle(lane,'::-webkit-scrollbar-button').display
+  }))`);
+  assert.equal(laneBars.length,5);
+  for(const bar of laneBars)assert.deepEqual(bar,{color:'auto',width:'6px',arrows:'none'},'vertical scrollbars match recent chats without inheriting the canvas scrollbar color');
   await js('document.querySelector(".rq-kanban").scrollLeft=350;document.querySelector("#rqLane-ready").scrollTop=160;RequirementsBoard.render(true)');
   const restored=await js('({left:document.querySelector(".rq-kanban").scrollLeft,top:document.querySelector("#rqLane-ready").scrollTop})');
   assert.ok(restored.left>=349,'refresh preserves horizontal canvas position');assert.ok(restored.top>=159,'refresh preserves vertical position within a column');
@@ -307,24 +436,36 @@ app.whenReady().then(async()=>{
   assert.equal(await js('[...document.querySelectorAll(".gv-bar[data-rq-open]")].every(node=>node.tabIndex===0)'),true);
   await click('[data-rq-view="kanban"]');
   report.checks.push('Gantt navigation and overdue filtering work with one shared search and keyboard-accessible tasks');
+  const patchesBefore=await js('fixtureCalls.filter(row=>row[0]==="patch").length');
   await js(`window.automationOpens=[];window.WorkAutomationSheet={open:async options=>automationOpens.push(options)};
-   window.originalPatch=SoduWorkAPI.patchTask;window.failLink=true;
-   SoduWorkAPI.patchTask=async(id,patch)=>{if(patch.automationScheduleId&&failLink){failLink=false;throw Error('暂时离线')}return originalPatch(id,patch)};void 0;`);
+   window.scheduleRoutes=[];window.openSchedulesEntry=options=>scheduleRoutes.push(options);void 0;`);
   await click('[data-rq-open="ready-0"]');await click('.rq-detail-more summary');await click('[data-rq-automation]');
   assert.deepEqual(await js('automationOpens[0].proposal.acceptance'),['内容完整','文件可打开']);
-  await js('automationOpens[0].onCreated({id:"created-schedule"})');await wait(150);
-  await click('[data-rq-open="ready-0"]');
-  assert.equal(await js('document.querySelector("[data-rq-automation]").textContent'),'重试关联自动化');
-  await click('.rq-detail-more summary');await click('[data-rq-automation]');await wait(150);
-  assert.equal(await js('tasks.find(row=>row.id==="ready-0").automationScheduleId'),'created-schedule');
-  assert.equal(await js('automationOpens.length'),1);
+  assert.equal(await js('automationOpens[0].proposal.enabled'),false);
+  const source=await js('SoduWorkAPI.getTask("ready-0")');
+  assert.deepEqual(await js('automationOpens[0].sourceRequirement'),{
+   id:source.id,title:source.title,requirementVersion:source.requirementVersion});
+  assert.equal(await js('typeof automationOpens[0].onCreated'),'undefined');
+  // New drafts are independent. A previously linked requirement opens its own schedule.
+  await js('tasks.find(row=>row.id==="ready-3").automationScheduleId="existing-schedule";RequirementsBoard.render(true)');
+  await click('[data-rq-open="ready-3"]');
   assert.equal(await js('document.querySelector("[data-rq-automation]").textContent'),'查看自动化');
-  report.checks.push('automation keeps criteria and retries association without creating a second schedule');
-  const patchesBefore=await js('fixtureCalls.filter(row=>row[0]==="patch").length');
-  await js('window.dispatchEvent(new CustomEvent("soduwork-data-scope-changed"));automationOpens[0].onCreated({id:"late-schedule"})');await wait(120);
-  assert.equal(await js('!!document.querySelector(".rq-detail")'),false);
+  await click('.rq-detail-more summary');await click('[data-rq-automation]');
+  assert.deepEqual(await js('scheduleRoutes'),[{scheduleId:'existing-schedule'}]);
+  assert.equal(await js('automationOpens.length'),1);
   assert.equal(await js('fixtureCalls.filter(row=>row[0]==="patch").length'),patchesBefore);
-  report.checks.push('identity change closes private detail and ignores delayed automation callbacks');
+  report.checks.push('automation keeps criteria and the source version, and opens the linked schedule without a second draft or patch');
+  await click('[data-rq-open="ready-1"]');await click('.rq-detail-more summary');
+  await js(`window.readTask=SoduWorkAPI.getTask;SoduWorkAPI.getTask=id=>new Promise(resolve=>{
+    window.finishAutomationRead=()=>resolve(readTask(id));
+  });void 0;`);
+  await click('[data-rq-automation]');
+  await js(`SoduWorkAPI.getTask=readTask;window.dispatchEvent(new CustomEvent("soduwork-data-scope-changed"));finishAutomationRead()`);await wait(120);
+  assert.equal(await js('!!document.querySelector(".rq-detail")'),false);
+  assert.equal(await js('automationOpens.length'),1);
+  assert.equal(await js('scheduleRoutes.length'),1);
+  assert.equal(await js('fixtureCalls.filter(row=>row[0]==="patch").length'),patchesBefore);
+  report.checks.push('identity change closes private detail and ignores a delayed automation authorization response');
   await js('tasks[0].canViewExecution=false;tasks[0].canEditRequirement=false;tasks[0].myRoles=[];tasks[0].readOnly=true;RequirementsBoard.render(true)');
   await click('[data-rq-scope="all"]');
   await click('[data-rq-open="intake-0"]');assert.equal(await js('!!document.querySelector(".rq-detail [data-rq-chat],.rq-detail [data-rq-journey],#rqEditForm")'),false);

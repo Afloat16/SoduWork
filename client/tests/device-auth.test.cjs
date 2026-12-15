@@ -79,6 +79,33 @@ function accountTransitionFixture(t, options = {}) {
     session: token => response({ session: token, expiresIn: 300, user: { id: 'fixture-owner' } }) };
 }
 
+test('inventory labels span accounts and profiles only within one OS user and Hub', async t => {
+  const first = accountTransitionFixture(t);
+  const second = accountTransitionFixture(t);
+  const other = accountTransitionFixture(t);
+  second.app.getPath = name => name === 'appData' ? first.root : second.root;
+  const labels = [];
+  t.mock.method(global, 'fetch', async (url, options) => {
+    const body = JSON.parse(options.body);
+    labels.push(body.inventoryKey);
+    return url.endsWith('/clients/enroll') ? first.enrolled() : first.session('fixture-session');
+  });
+  const a = await first.login({ inventoryKey: 'fake' });
+  const b = await second.login({ account: 'second' });
+  assert.ok(a.ok && b.ok);
+  assert.notEqual(a.clientId, b.clientId);
+  assert.match(labels[0], /^[0-9a-f]{64}$/);
+  assert.deepEqual(labels, Array(4).fill(labels[0]));
+  assert.equal(JSON.stringify(a).includes(labels[0]), false);
+  assert.ok((await other.login()).ok);
+  assert.notEqual(labels.at(-1), labels[0]);
+  assert.ok((await second.login({ hub: 'https://other.fixture.invalid' })).ok);
+  assert.notEqual(labels.at(-1), labels[0]);
+  first.app.getPath = name => name === 'appData' ? '' : first.root;
+  assert.ok((await first.login()).ok);
+  assert.equal(labels.at(-1), undefined);
+});
+
 test('explicit device pairing copies only to the clipboard for the current desktop identity', async t => {
   const copied = [];
   const f = accountTransitionFixture(t, { copyText: value => copied.push(value) });
@@ -239,6 +266,30 @@ test('a preference write failure after Hub login cannot enable automatic sign-in
   assert.equal((await f.invoke('bootstrap', { recheckAuth: true })).activationRequired, true);
 });
 
+test('a Windows source device with no saved library root retains its isolated home', { skip: process.platform !== 'win32' }, async t => {
+  const f = accountTransitionFixture(t);
+  const home = path.join(f.root, 'home'), profile = path.join(f.root, 'desktop-profile');
+  fs.mkdirSync(profile);
+  Object.assign(f.app, { isPackaged: false, getPath: () => profile,
+    getAppPath: () => path.join(f.root, 'application/client') });
+  const before = process.env;
+  t.after(() => { process.env = before; });
+  process.env = { ...before, HOME: home, SODUWORK_SOURCE_SESSION: '1', SODUWORK_USER_DATA: profile,
+    SODUWORK_SOURCE_WINDOWS_PATHS: '{}',
+    SODUWORK_SOURCE_RUNNER_PYTHON: path.join(f.root, 'venv/Scripts/python.exe') };
+  t.mock.method(global, 'fetch', async (url, options) => {
+    if (url.endsWith('/clients/enroll')) return f.enrolled();
+    assert.ok(url.endsWith('/client-auth/login'));
+    const now = Math.floor(Date.now() / 1000);
+    const token = Buffer.from(JSON.stringify({ typ: 'device', cid: JSON.parse(options.body).device,
+      uid: 'fixture-owner', iat: now, exp: now + 300 })).toString('base64url') + '.' + 'a'.repeat(64);
+    return f.session(token);
+  });
+  assert.ok((await f.login()).ok);
+  assert.equal(f.deviceAuth.libraryWorkRoot(f.app),
+    path.join(home, require('../main/distribution.cjs').current().workspaceName));
+});
+
 test('late session clears cannot cancel a newer login or remove its token', async t => {
   const f = accountTransitionFixture(t);
   let finishLogin, beginLogin;
@@ -273,6 +324,29 @@ test('late session clears cannot cancel a newer login or remove its token', asyn
   assert.equal(f.deviceAuth.session(f.app), 'new-session');
   assert.equal((await f.invoke('clear-session', { clientId, expectedSession: signedIn.session })).cleared, true);
   assert.equal(f.deviceAuth.session(f.app), '');
+});
+
+test('signing back into the same account cannot revive its previous local artifact writer', async t => {
+  const f = accountTransitionFixture(t);
+  t.mock.method(global, 'fetch', async (url, options) => {
+    if (url.endsWith('/clients/enroll')) return f.enrolled();
+    if (url.endsWith('/client-auth/logout')) return f.response({ ok: true });
+    assert.ok(url.endsWith('/client-auth/login'));
+    const { device: clientId } = JSON.parse(options.body), now = Math.floor(Date.now() / 1000);
+    const token = Buffer.from(JSON.stringify({ typ: 'device', cid: clientId, uid: 'fixture-owner', iat: now, exp: now + 300 }))
+      .toString('base64url') + '.' + 'a'.repeat(64);
+    return f.session(token);
+  });
+  const first = await f.login();
+  assert.ok(first.ok);
+  const scope = require('../main/conversation/history-scope.cjs').create({ app: f.app,
+    identityOf: () => require('../main/conversation/requirement-context').cachedIdentity(f.app) });
+  const opening = scope.actor();
+  assert.ok(opening.readScope);
+  await f.invoke('logout', { clientId: first.clientId });
+  assert.ok((await f.login()).ok);
+  assert.equal(scope.actor().readScope, opening.readScope);
+  assert.throws(() => scope.captureActor(opening, () => true), /切换/);
 });
 
 test('same-device bootstrap and login can retry after logout, including a Hub round trip', async t => {
@@ -430,7 +504,9 @@ test('trusted local ownership survives token expiry without network and clears o
   assert.equal(requests, firstCount, 'local owner must never renew API authentication');
   let finishLogout;
   global.fetch = () => new Promise(resolve => { finishLogout = resolve; });
+  const previewLifetime = localAuth.lifetimeSignal(enrolled);
   const loggingOut = localAuth.logout(f.app);
+  assert.equal(previewLifetime.aborted, true, 'An offline native document closes as soon as sign-out starts');
   assert.equal(localAuth.localOwner(f.app), '', 'logout invalidates before network acknowledgement');
   finishLogout({ ok: true, text: async () => '{}' }); await loggingOut;
   assert.equal(localAuth.localOwner(f.app), '');
@@ -627,6 +703,23 @@ test('all renderer windows share one active device session', async (t) => {
   assert.equal(b.session, a.session);
   assert.equal(third.session, a.session);
   assert.ok(third.expiresIn <= 1800 && third.expiresIn > 1700);
+});
+
+test('device rename follows a pending enrollment and only bypasses reuse for the explicit save', async t => {
+  const f = accountTransitionFixture(t);
+  const names = [];
+  t.mock.method(global, 'fetch', async (_, options) => {
+    names.push(JSON.parse(options.body).name);
+    return f.session('session-' + names.length);
+  });
+  const first = f.invoke('bootstrap', { name: 'old' });
+  const rename = () => f.invoke('bootstrap', { name: 'new', updateName: true });
+  const next = rename();
+  assert.equal((await first).session, 'session-1');
+  assert.equal((await next).session, 'session-2');
+  assert.equal((await f.invoke('bootstrap')).session, 'session-2');
+  assert.equal((await rename()).session, 'session-3');
+  assert.deepEqual(names, ['old', 'new', 'new']);
 });
 
 test('a rejected session is renewed once and late windows reuse the replacement', async (t) => {
@@ -1012,4 +1105,33 @@ test('Windows unreadable device rows without a usable backup re-enroll a fresh i
   assert.equal(persisted.profiles[slot(HUB)].clientId, fresh.device,
     'the fresh identity must be persisted for future launches');
   assert.equal(auth.identity(f.app).secret, fresh.key);
+});
+
+test('first-device personalization is reported once on a fresh authenticated profile', async t => {
+  const f = accountTransitionFixture(t);
+  const file = path.join(f.root, 'device-auth.json');
+  let allow = false;
+  t.mock.method(global, 'fetch', async url => {
+    if (!url.endsWith('/client-auth/login')) return f.enrolled();
+    if (allow) return f.session('fixture-session');
+    return { ok: false, status: 401, text: async () => '{}' };
+  });
+  await f.invoke('bootstrap');
+  assert.equal(Object.values(JSON.parse(fs.readFileSync(file)).profiles)[0].firstDeviceLoginPending, true);
+  assert.equal((await f.login()).ok, false);
+  allow = true;
+  assert.equal((await f.login()).firstDeviceLogin, true);
+  assert.equal((await f.login()).firstDeviceLogin, undefined);
+  assert.equal(Object.values(JSON.parse(fs.readFileSync(file)).profiles)[0].firstDeviceLoginPending, undefined);
+});
+
+test('an existing device profile without a first-device marker does not request onboarding', async t => {
+  const f = accountTransitionFixture(t);
+  t.mock.method(global, 'fetch', async url => url.endsWith('/client-auth/login') ? f.session('fixture-session') : f.enrolled());
+  await f.invoke('bootstrap');
+  const file = path.join(f.root, 'device-auth.json');
+  const existing = JSON.parse(fs.readFileSync(file));
+  delete Object.values(existing.profiles)[0].firstDeviceLoginPending;
+  fs.writeFileSync(file, JSON.stringify(existing));
+  assert.equal((await f.login()).firstDeviceLogin, undefined);
 });

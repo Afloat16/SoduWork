@@ -69,6 +69,7 @@ async def manual_state(task_id: str):
     return {"registered": len(registered), "socketAttempts": len(attempts),
             "approvalIds": [row.id for row in approvals],
             "approvalStates": [row.status for row in approvals],
+            "files": [item["name"] for row in artifacts for item in row.manifest.get("files", [])],
             "artifactIds": [row.id for row in artifacts]}
 
 

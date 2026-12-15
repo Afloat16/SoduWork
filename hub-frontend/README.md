@@ -10,7 +10,7 @@ Manage organizations, accounts, clients, execution networks, models, capabilitie
 
 Copy a management page's address to share it or open it in another tab. For example, `/#/identity` opens Identity for accounts with access. Use the browser's Back and Forward buttons to revisit pages. On the Users page, reloading restores the current administrator's search and department filters in that tab. Copied links open the page with fresh filters.
 
-Projects, registered repositories, departments and professional profiles open in the business view. New records inherit a test designation from the creating account or parent record. After an upgrade, review unclassified records by keyword, select up to 200 matching entries and confirm their names before changing the source or archiving them. Archived entries can be restored from the archived view. The user editor offers active business and unclassified profiles available to the selected department.
+Projects, registered repositories and departments open in the business view. New records inherit a test designation from the creating account or parent record. After an upgrade, review unclassified records by keyword, select up to 200 matching entries and confirm their names before changing the source or archiving them. Archived entries can be restored from the archived view. The user editor offers active business and unclassified profiles available to the selected department.
 
 The model catalog starts with a compact service/model and live-load summary. Expand the overview for configuration, hourly metrics and request distribution; service and concurrency actions stay available while it is collapsed. Enabled services stay ahead of disabled ones, with custom services first within each group. A newly created service is temporarily brought into view; reopening restores that stable group order.
 
@@ -54,9 +54,23 @@ On **Usage and Cost**, open the anomaly count to see the original record IDs and
 
 Open the unpriced records to check the affected models. Enter the highest applicable provider rate in USD per million tokens to estimate the cost of that usage. With a budget for the selected period, the calculator shows the share that priced USD usage and the estimated amount would consume together. The calculation is local to the page.
 
+## Upload client installers
+
+In **Client releases**, choose one original installer and a release channel, or
+keep the current environment's default. Hub reads its version/platform, signs and
+registers it automatically; no manifest or private key is supplied by the publisher.
+Each upload finishes independently and new records stay disabled until enabled.
+A failed upload keeps the selected file for retry. An identical upload returns the
+existing record and preserves its enabled state. Beta selects a channel; it does
+not turn a plain package version into a `-beta.N` build. Such packages require manual
+installation. Environment administrators configure signing once as described in
+the [backend guide](../hub-backend/README.md#register-client-installers).
+
 ## Automation template dates
 
-Templates default to **No date limits**. Clear this option to set a start date, an end date, or both. Dates are inclusive and use the template's time zone (Asia/Shanghai by default); the existing hourly, daily or weekly rhythm determines execution times within that range. Invalid dates and reversed ranges are rejected before saving.
+Hourly, daily, weekly and monthly templates default to **No date limits**. Clear this option to set a start date, an end date, or both. Dates are inclusive and use the template's time zone (Asia/Shanghai by default). Weekly templates accept multiple weekdays. Monthly templates accept multiple calendar days and can skip a missing date or run on the last day of a shorter month.
+
+For a one-time template, enter the execution date and time in UTC. The desktop displays that instant in the automation's time zone. For a custom template, enter an iCalendar `DTSTART` and `RRULE`. You can bound the rule with `UNTIL` or `COUNT`.
 
 The desktop copies these defaults into a new automation, where the user can adjust them before creation. Updating a template does not change existing automations. After the end date, no further recurring occurrences or retries are scheduled; the final eligible occurrence retains the scheduler's existing one-poll grace period. Existing tasks and records are retained. Extend an automation's own date range to resume future runs; extend the template separately for future users. Templates remain available until explicitly disabled.
 

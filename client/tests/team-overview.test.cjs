@@ -85,6 +85,33 @@ test('the root panel still owns asynchronous refresh invalidation and supplies f
   assert.match(body.innerHTML, /&lt;Ada&gt;/);
 });
 
+test('the team inbox and task board render only supported priority badges', async () => {
+  const panel = element(), body = element();
+  const rows = [
+    { id: 'valid', title: 'Known priority', status: 'todo', priority: 'critical' },
+    { id: 'legacy', title: 'Legacy priority', status: 'todo', priority: 'legacy' },
+    { id: 'default', title: 'Normal priority', status: 'todo', priority: 'normal' },
+    { id: 'nonstring', title: 'Non-string priority', status: 'todo', priority: ['high'] },
+  ];
+  const context = vm.createContext({ console,
+    document: { readyState: 'loading', body: element(), documentElement: { dataset: {} }, addEventListener() {},
+      getElementById: id => id === 'teamPanel' ? panel : id === 'teamBody' ? body : null,
+      querySelector: () => null, querySelectorAll: () => [] },
+    SoduWorkAPI: { getTeam: async () => ({ members: [], week, canManage: true }),
+      getTeamTasks: async () => ({ tasks: rows, members: [] }),
+      getTeamInbox: async () => ({ items: rows }) },
+  });
+  context.window = context;
+  vm.runInContext(overviewSource, context);
+  vm.runInContext(read('components/team/team.js'), context);
+  for (const tab of [4, 0]) {
+    context.openTeamPanel({ tab });
+    await new Promise(resolve => setImmediate(resolve));
+    for (const { title } of rows) assert.ok(body.innerHTML.includes(title));
+    assert.deepEqual(body.innerHTML.match(/tt-prio-[a-z]+/g), ['tt-prio-critical']);
+  }
+});
+
 test('the workspace loads the overview before its root panel without adding it to the overlay window', () => {
   const desk = read('desk.html'), overlay = read('index.html');
   assert.ok(desk.indexOf('components/team/team-overview.js') < desk.indexOf('components/team/team.js'));

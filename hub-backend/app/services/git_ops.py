@@ -8,15 +8,24 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import signal
 import subprocess
+import tempfile
+
+from .repo_urls import remote_fingerprint
+from .repo_urls import valid_commit_oid as valid_commit_oid
 
 _TIMEOUT = 180
 # Project preflight only answers whether this Runner can read the target branch.
 # Keep it well inside one Runner RPC; clone and merge retain the full timeout above.
 _PROBE_TIMEOUT = 45
 _SAFE_BRANCH = re.compile(r"^[A-Za-z0-9._\-/]{1,120}$")
+
+
+_TRANSIENT_NETWORK_ERRORS = (
+    "connection was aborted", "connection reset by peer",
+    "remote end hung up unexpectedly", "http/2 stream",
+)
 _INHERITED_GIT_ENV = {
     "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
     "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
@@ -83,6 +92,20 @@ def _env(git_creds: dict | None = None, ref: str = "") -> dict:
 def _git(cwd: str, *args: str, git_creds: dict | None = None,
          ref: str = "", timeout: float | None = None,
          raw_output: bool = False) -> tuple[int, str]:
+    result = _git_once(cwd, *args, git_creds=git_creds, ref=ref,
+                       timeout=timeout, raw_output=raw_output)
+    code, output = result
+    if (code not in (0, 124, 127) and args and args[0] in {"fetch", "ls-remote"}
+            and any(error in output.lower() for error in _TRANSIENT_NETWORK_ERRORS)):
+        # Refreshing the mirror is safe to retry after a network interruption.
+        return _git_once(cwd, *args, git_creds=git_creds, ref=ref,
+                         timeout=timeout, raw_output=raw_output)
+    return result
+
+
+def _git_once(cwd: str, *args: str, git_creds: dict | None = None,
+              ref: str = "", timeout: float | None = None,
+              raw_output: bool = False) -> tuple[int, str]:
     """Run Git without HTTP proxies; raw output preserves machine-readable stdout."""
     # Supply commit identity explicitly for merge operations.
     # Server processes may have no global Git identity configured.
@@ -141,6 +164,14 @@ def _git(cwd: str, *args: str, git_creds: dict | None = None,
         if key_prepared:
             from .code_creds import forget_key
             forget_key(ref)
+
+
+def checked_out_commit(cwd: str) -> str:
+    """Capture the starting commit from a prepared worktree before the Agent can write."""
+    if not os.path.exists(os.path.join(cwd, ".git")):
+        return ""
+    code, head = _git(cwd, "rev-parse", "--verify", "HEAD^{commit}", timeout=10)
+    return head if code == 0 and valid_commit_oid(head) else ""
 
 
 def worktree_identity(cwd: str) -> dict:
@@ -209,6 +240,13 @@ def ensure_server_repo(server_dir: str, git_url: str, git_creds: dict | None = N
         return {"ok": False, "error": "服务端合并目录不是绝对路径"}
     path = os.path.abspath(raw_path)
     if os.path.isdir(os.path.join(path, ".git")):
+        code, origin = _git(path, "config", "--get", "remote.origin.url")
+        if code or not url or remote_fingerprint(origin) != remote_fingerprint(url):
+            return {"ok": False, "error": "合并镜像的 origin 与所选仓库不一致"}
+        code, destinations = _git(path, "config", "--get-all", "remote.origin.pushurl")
+        if code not in (0, 1) or any(remote_fingerprint(item) != remote_fingerprint(url)
+                                     for item in destinations.splitlines()):
+            return {"ok": False, "error": "合并镜像的推送地址与所选仓库不一致"}
         return {"ok": True, "created": False}
     if not url:
         return {"ok": False, "error": "工程没有配置仓库地址"}
@@ -216,18 +254,23 @@ def ensure_server_repo(server_dir: str, git_url: str, git_creds: dict | None = N
         return {"ok": False, "error": f"服务端合并目录已存在但不是 Git 仓库：{path}"}
     parent = os.path.dirname(path)
     os.makedirs(parent, exist_ok=True)
-    code, output = _git(
-        parent, "clone", url, path,
-        git_creds=git_creds, ref=ref, timeout=_TIMEOUT)
-    if code == 0:
-        return {"ok": True, "created": True}
-
-    # git clone creates the destination before network/authentication has
-    # completed. A timeout or interrupted Runner must not leave that partial
-    # directory behind, otherwise every retry fails before Git is attempted.
-    # Only remove the exact fresh mirror target under its validated parent.
-    if os.path.dirname(path) == os.path.abspath(parent):
-        shutil.rmtree(path, ignore_errors=True)
+    # Publish only a complete clone. Concurrent probes may race to create it,
+    # and a losing/failed clone may only clean up its own temporary directory.
+    with tempfile.TemporaryDirectory(dir=parent, prefix=".scm-clone-") as temp:
+        staging = os.path.join(temp, "repo")
+        code, output = _git(
+            parent, "clone", url, staging,
+            git_creds=git_creds, ref=ref, timeout=_TIMEOUT)
+        if code == 0:
+            try:
+                if os.path.isdir(path) and not os.listdir(path):
+                    os.rmdir(path)  # Never removes a directory another clone has populated.
+                os.rename(staging, path)
+                return {"ok": True, "created": True}
+            except OSError:
+                if os.path.isdir(os.path.join(path, ".git")):
+                    return ensure_server_repo(path, url, git_creds, ref)
+                return {"ok": False, "error": "发布合并镜像时目录已被占用，请重试"}
     if code == 124:
         return {"ok": False, "error": f"克隆服务端仓库超时（>{_TIMEOUT}s）"}
     return {"ok": False, "error": output[-500:] or "服务端仓库克隆失败"}
@@ -282,7 +325,7 @@ def probe_remote_branch(server_dir: str, target: str,
 
 def branch_commits(server_dir: str, branch: str, target: str,
                    limit: int = 20, fetch: bool = True,
-                   git_creds: dict | None = None, ref: str = "") -> dict:
+                   git_creds: dict | None = None, ref: str = "", *, work_base: str = "") -> dict:
     """Compare pushed remote branch commits and changed files against the remote target.
     fetch=False reuses a recent fetch; unpushed local commits do not establish delivery.
     """
@@ -296,12 +339,14 @@ def branch_commits(server_dir: str, branch: str, target: str,
                 "ok": False, "error": "刷新远端失败：" + fetch_out[-400:],
                 "commits": [], "files": [], "head": "",
             }
-    head_code, head = _git(server_dir, "rev-parse", f"origin/{branch}",
+    head_code, head = _git(server_dir, "rev-parse", "--verify", f"refs/remotes/origin/{branch}^{{commit}}",
                            git_creds=git_creds, ref=ref)
     if head_code != 0:
-        return {"ok": False, "error": head[:200], "commits": [], "files": [], "head": ""}
-    code, out = _git(server_dir, "log", "--no-merges", f"--max-count={max(1, int(limit))}",
-                     "--pretty=%h\t%s", f"origin/{target}..origin/{branch}",
+        message = ("远端任务分支不存在或不可读取，请确认已推送本需求的专属分支"
+                   if work_base else head[:200])
+        return {"ok": False, "error": message, "commits": [], "files": [], "head": ""}
+    code, out = _git(server_dir, "log", f"--max-count={max(1, int(limit))}",
+                     "--pretty=%H\t%s", f"origin/{target}..{head.strip()}",
                      git_creds=git_creds, ref=ref)
     if code != 0:
         return {"ok": False, "error": out[:200], "commits": [], "files": [], "head": head.strip()}
@@ -312,7 +357,7 @@ def branch_commits(server_dir: str, branch: str, target: str,
             commits.append({"sha": sha.strip(), "subject": subject.strip()[:200]})
     # Use a three-dot diff to show only the branch's changes for review.
     code2, out2 = _git(server_dir, "diff", "--no-ext-diff", "--name-only", "-z",
-                       f"origin/{target}...origin/{branch}",
+                       f"origin/{target}...{head.strip()}",
                        git_creds=git_creds, ref=ref, raw_output=True)
     if code2 != 0:
         return {
@@ -320,7 +365,18 @@ def branch_commits(server_dir: str, branch: str, target: str,
             "commits": [], "files": [], "head": head.strip(),
         }
     files = [x for x in out2.split("\0") if x][:40]
+    baseline_diff = {}
+    if work_base:
+        if not valid_commit_oid(work_base):
+            return {"ok": False, "error": "工作区基线提交不合法"}
+        code, paths = _git(server_dir, "diff", "--no-ext-diff", "--name-only", "-z",
+                           work_base, head.strip(), "--",
+                           git_creds=git_creds, ref=ref, raw_output=True)
+        if code != 0:
+            return {"ok": False, "error": "读取工作区基线差异失败：" + paths[-400:]}
+        baseline_diff["changesFromWorkBase"] = bool(paths)
     return {
+        **baseline_diff,
         "ok": True,
         "commits": commits,
         "files": files,
@@ -336,7 +392,8 @@ def branch_commits(server_dir: str, branch: str, target: str,
 
 
 def branch_merged(server_dir: str, branch: str, target: str,
-                  fetch: bool = False, git_creds: dict | None = None, ref: str = "") -> bool:
+                  fetch: bool = False, git_creds: dict | None = None, ref: str = "",
+                  *, expected_commit: str = "") -> bool:
     """Determine whether the target branch already contains this branch by checking ancestry,
     regardless of who merged it. A branch can have zero commits ahead because conflict
     resolution already completed the merge; lack of remaining commits alone must not be treated
@@ -344,9 +401,13 @@ def branch_merged(server_dir: str, branch: str, target: str,
     if not (_SAFE_BRANCH.match(branch or "") and _SAFE_BRANCH.match(target or "")):
         return False
     if fetch:
-        _git(server_dir, "fetch", "--prune", "origin", git_creds=git_creds, ref=ref)
+        code, _ = _git(server_dir, "fetch", "--prune", "origin", git_creds=git_creds, ref=ref)
+        if code:
+            return False
+    if expected_commit and not valid_commit_oid(expected_commit):
+        return False
     code, _out = _git(server_dir, "merge-base", "--is-ancestor",
-                      f"origin/{branch}", f"origin/{target}", git_creds=git_creds, ref=ref)
+                      expected_commit or f"origin/{branch}", f"origin/{target}", git_creds=git_creds, ref=ref)
     return code == 0
 
 
@@ -377,45 +438,54 @@ def branch_contains_target(server_dir: str, branch: str, target: str,
 
 
 def merge_to(server_dir: str, branch: str, target: str,
-             git_creds: dict | None = None, ref: str = "") -> dict:
-    """Merge the branch into a freshly reset remote target and push it, returning command evidence
-    and the resulting commit. Abort failed merges so no partial merge remains in the mirror.
-    """
+             git_creds: dict | None = None, ref: str = "", *, expected_commit: str) -> dict:
+    """Merge a freshly verified candidate in its own checkout and push its exact result."""
     steps: list[tuple[str, str]] = []
 
-    def run(*args: str) -> tuple[int, str]:
-        c, o = _git(server_dir, *args, git_creds=git_creds, ref=ref)
+    def run(*args: str, cwd: str = server_dir) -> tuple[int, str]:
+        c, o = _git(cwd, *args, git_creds=git_creds, ref=ref)
         steps.append(("git " + " ".join(args), o[:800]))
         return c, o
 
     if not os.path.isdir(os.path.join(server_dir, ".git")):
         return {"ok": False, "error": f"{server_dir} 不是一个 git 仓库", "steps": steps}
-    if not (_SAFE_BRANCH.match(branch or "") and _SAFE_BRANCH.match(target or "")):
+    if not (_SAFE_BRANCH.fullmatch(branch or "") and _SAFE_BRANCH.fullmatch(target or "")):
         return {"ok": False, "error": "分支名不合法", "steps": steps}
+    if not valid_commit_oid(expected_commit):
+        return {"ok": False, "error": "缺少已审批的完整提交指纹", "steps": steps}
 
-    c, o = run("fetch", "--prune", "origin")
+    candidate_ref = f"refs/remotes/origin/{branch}"
+    target_ref = f"refs/remotes/origin/{target}"
+    refspecs = dict.fromkeys(f"+refs/heads/{b}:refs/remotes/origin/{b}" for b in (branch, target))
+    c, o = run("fetch", "--no-tags", "origin", *refspecs)
     if c != 0:
         return {"ok": False, "error": "拉取远端失败：" + o[:200], "steps": steps}
-    # Require the target branch to exist remotely; do not create an inferred target.
-    c, o = run("rev-parse", "--verify", f"origin/{target}")
-    if c != 0:
+    c, candidate = run("rev-parse", "--verify", candidate_ref + "^{commit}")
+    if c or candidate.lower() != expected_commit.lower():
+        return {"ok": False, "stage": "approval", "error": "远端分支提交已变化，请重新审阅", "steps": steps}
+    c, target_head = run("rev-parse", "--verify", target_ref + "^{commit}")
+    if c or not valid_commit_oid(target_head):
         return {"ok": False, "error": f"远端没有 {target} 分支", "steps": steps}
-    c, o = run("checkout", "-B", target, f"origin/{target}")
-    if c != 0:
-        return {"ok": False, "error": "切到目标分支失败：" + o[:200], "steps": steps}
-    c, o = run("merge", "--no-ff", f"origin/{branch}", "-m", f"自动合并 {branch} → {target}（SoduWork）")
-    if c != 0:
-        run("merge", "--abort")           # Abort a failed merge and restore a clean state.
-        # Distinguish conflicts from identity, hook, and other Git failures.
-        conflict = "CONFLICT" in o or "Automatic merge failed" in o
-        # Return explanatory errors separately from raw Git output.
-        # The frontend can then display diagnostics without mixing them into the user-facing summary.
-        return {"ok": False,
-                "error": "合并有冲突，已回退，等人处理完再合" if conflict else "合并失败，已回退",
-                "output": o[:400], "conflict": conflict, "steps": steps}
-    c, o = run("push", "origin", target)
-    if c != 0:
-        return {"ok": False, "error": "推送失败：" + o[:200], "steps": steps}
-    c, sha = _git(server_dir, "rev-parse", "--short", "HEAD")
-    return {"ok": True, "steps": steps, "commit": sha.strip() if c == 0 else "", "branch": branch,
-            "target": target}
+    # Separate checkouts also protect the shared mirror if different targets or Hub
+    # instances merge concurrently. A non-fast-forward remote update rejects the push.
+    with tempfile.TemporaryDirectory(prefix="soduwork-merge-") as temp:
+        checkout = os.path.join(temp, "checkout")
+        c, o = run("worktree", "add", "--detach", checkout, target_head)
+        if c:
+            return {"ok": False, "error": "创建合并工作区失败：" + o[:200], "steps": steps}
+        try:
+            c, o = run("merge", "--no-ff", candidate, "-m", f"自动合并 {branch} → {target}（SoduWork）",
+                       cwd=checkout)
+            if c:
+                conflict = "CONFLICT" in o or "Automatic merge failed" in o
+                return {"ok": False, "conflict": conflict, "steps": steps, "output": o[:400],
+                        "error": "合并有冲突，等人处理完再合" if conflict else "合并失败"}
+            c, sha = run("rev-parse", "--verify", "HEAD^{commit}", cwd=checkout)
+            if c or not valid_commit_oid(sha):
+                return {"ok": False, "error": "无法确认合并提交", "steps": steps}
+            c, o = run("push", "origin", f"{sha}:refs/heads/{target}", cwd=checkout)
+            if c:
+                return {"ok": False, "error": "推送失败：" + o[:200], "steps": steps}
+            return {"ok": True, "steps": steps, "commit": sha, "branch": branch, "target": target}
+        finally:
+            run("worktree", "remove", "--force", checkout)

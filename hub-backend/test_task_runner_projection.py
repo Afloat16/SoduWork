@@ -68,3 +68,19 @@ class RunnerProjectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('runnerKind', row)
         self.assertNotIn('executionState', row)
         self.assertEqual(row['state'], 'running')
+
+    async def test_workflow_execution_marker_requires_an_authoritative_remote_runner_session(self):
+        keys = ['workflow', 'direct', 'local', 'wrong-runner', 'no-session']
+        events = [Row(task_id=key, kind=ai_exec.EV_DISPATCHED, detail={'ref': key}) for key in keys]
+        sessions = []
+        for key in keys[:-1]:
+            context = {'strategy': 'direct' if key == 'direct' else 'workflow',
+                       'location': {'mode': 'local' if key == 'local' else 'remote'},
+                       'runner': {'runnerId': 'other' if key == 'wrong-runner' else 'runner'}}
+            sessions.append(Row(task_id=key, ref=key, state='done', runner_id='runner',
+                                workflow_run_id='current-run', metadata_={'executionContext': context}))
+        session = Row(execute=AsyncMock(side_effect=[result(events), result(sessions)]))
+        actual = await tasks.ai_states(session, keys)
+        self.assertEqual(actual['workflow']['workflowRunId'], 'current-run')
+        for key in keys[1:]:
+            self.assertNotIn('workflowRunId', actual[key], key)

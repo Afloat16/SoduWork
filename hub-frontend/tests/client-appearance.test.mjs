@@ -40,6 +40,16 @@ test('admin presets match the desktop registry and selection includes palette an
   assert.throws(() => appearance.skinConfig('unknown'))
 })
 
+test('reading reminder levels sends nothing until an administrator changes the setting', async t => {
+  const h = await fixture(t)
+  const help = h.page.nodes(n => n.type === 'p' && n.props.children?.includes?.('到点提醒仍会触发'))
+  assert.equal(help.length, 1)
+  for (const level of ['关闭闪动', '轻柔', '明显']) assert.ok(h.button(level))
+  assert.deepEqual(h.calls, [])
+  await h.button('明显').props.onClick()
+  assert.deepEqual(h.calls, [[client.id, { type: 'config.patch', patch: { remind: 'strong' } }]])
+})
+
 test('remote skin clicks persist the complete setting, serialize requests and reflect only successful writes', async t => {
   const request = deferred(), calls = []
   const h = await fixture(t, { pushClient: async (...args) => { calls.push(args); return request.promise } })

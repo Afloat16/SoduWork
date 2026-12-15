@@ -26,11 +26,24 @@ test('logout confirmation is an AccountUI modal with cancel and confirm outcomes
   assert.doesNotMatch(source, /global\.confirm\(/);
 });
 
-test('account center management navigation renders security, devices and privacy tabs', () => {
+test('the standalone account dialog retains security, devices and privacy tabs', () => {
   const source = read('components/client-auth/account-center.js');
   assert.match(source, /const tabs = \['security', 'devices', 'privacy'\]/);
   assert.match(source, /tabs\.map\(.*data-tab/);
+  assert.match(source, /modal\(document\.body, [^,]+, navigation\(\), 'ac-center'\)/);
   assert.doesNotMatch(source, /data-tab=\\\"profile\\\"/);
+});
+
+test('the embedded account overview contains all sections without tab navigation', () => {
+  const source = read('components/client-auth/account-center.js');
+  assert.match(source, /host\.innerHTML\s*=\s*overview\(\)/);
+  const overview = source.match(/function overview\(\)\s*\{([\s\S]*?)\n  \}/)?.[1];
+  assert.ok(overview);
+  assert.match(overview, /data-account-section/);
+  for (const key of ['security', 'devices', 'privacy']) {
+    assert.ok(overview.includes(`section('${key}',`), 'missing account section ' + key);
+  }
+  assert.doesNotMatch(overview, /navigation\(|data-tab|role="tab(list|panel)?"/);
 });
 
 test('workspace and account avatars use circular clipping surfaces', () => {
@@ -42,7 +55,7 @@ test('workspace and account avatars use circular clipping surfaces', () => {
   assert.match(accountCss, /#personalAccountPanel \.soduwork-account-avatar\s*\{[\s\S]*?border-radius:\s*50%/);
 });
 
-test('personal account header shares workspace dimensions and wraps readable supporting text', () => {
+test('personal account header shares workspace dimensions and centers the page title without helper text', () => {
   const css = read('components/client-auth/personal-account.css');
   const header = css.match(/#personalAccountPanel > \.personal-account-head\s*\{([^}]*)\}/)?.[1];
   assert.ok(header, 'account header rule should exist');
@@ -50,8 +63,8 @@ test('personal account header shares workspace dimensions and wraps readable sup
   assert.match(header, /padding:\s*12px\s+var\(--ws-head-gutter,\s*28px\)/);
   assert.match(header, /flex-wrap:\s*wrap/);
   assert.match(css, /--account-text:\s*max\(var\(--font-min-readable,\s*14\.5px\),\s*calc\(14\.5px\s*\*\s*var\(--font-scale,\s*1\)\)\)/);
-  assert.match(css, /#personalAccountPanel \.personal-account-head p\s*\{[^}]*font-size:\s*var\(--account-text\)/);
-  assert.match(css, /@media\s*\(max-width:\s*900px\)\s*\{\s*#personalAccountPanel \.personal-account-head p\s*\{\s*flex-basis:\s*100%/);
+  assert.match(css, /#personalAccountPanel \.personal-account-head h1\s*\{[^}]*var\(--account-max-width\)[^}]*margin:\s*0 auto/);
+  assert.match(read('desk.html'), /id="personalAccountTitle">个人信息<\/h1>\s*<\/header>/);
 });
 
 test('personal account uses the shared workspace frame below the optional window titlebar', () => {

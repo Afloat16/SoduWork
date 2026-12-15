@@ -29,7 +29,9 @@ async function until(fn, label, timeout = 30000) {
   };
   for (const agent of catalog.runtimes()) {
     const cloud = create({ app, identityOf: async () => identity, interval: 100 });
-    const input = { requestId: crypto.randomUUID(), agentId: agent.id, text: 'CLOUD_NEW_TEST Create delivery.md in the cloud and verify the result.',
+    const remoteText = agent.id === 'museapp';
+    const input = { requestId: crypto.randomUUID(), agentId: agent.id,
+      text: remoteText ? 'CLOUD_NEW_TEST Reply with a text greeting.' : 'CLOUD_NEW_TEST Create delivery.md in the cloud and verify the result.',
       attachments: [{ name: 'input.txt', data: Buffer.from('cloud start input') }] };
     const first = await cloud.start(input);
     assert.equal(first.ok, true, JSON.stringify(first));
@@ -38,22 +40,31 @@ async function until(fn, label, timeout = 30000) {
     const restarted = create({ app, identityOf: async () => identity, interval: 100 });
     view = await restarted.reopen(first.sessionId, 'view-' + agent.id);
     await until(() => view.snapshot().messages.some(row => row.role === 'assistant'), agent.id + ' cloud output');
+    const receipts = () => view.snapshot().messages.filter(row =>
+      row.role === 'assistant' && row.blocks?.some(block =>
+        block.kind === 'text' && block.done && block.text === 'Hello world')).length;
     let files;
     await until(async () => { files = await api('/tasks/' + first.handoff.taskId + '/attachments');
-      return files.some(row => row.role === 'output' && row.filename === 'delivery.md'); }, agent.id + ' output collected');
+      return remoteText ? receipts() === 1 : files.some(row => row.role === 'output' && row.filename === 'delivery.md');
+    }, agent.id + ' output collected');
     assert.equal(files.some(row => row.role === 'handoff'), false, 'no migrated workspace archive');
     assert.equal(view.snapshot().messages.filter(row => row.role === 'user').length, 1);
     assert.equal(view.snapshot().messages[0].attachments[0].name, 'input.txt');
-    const file = files.find(row => row.filename === 'delivery.md');
-    const downloaded = await fetch(identity.hub + file.url, { headers: { Authorization: 'Device ' + identity.session } });
-    assert.equal(downloaded.ok, true); const text = await downloaded.text();
-    assert.match(text, /Delivered from independent cloud workspace/);
-    await fs.writeFile(path.join(output, agent.id + '-delivery.md'), text);
+    if (remoteText) {
+      assert.equal(files.some(row => row.role === 'output'), false);
+    } else {
+      const file = files.find(row => row.filename === 'delivery.md');
+      const downloaded = await fetch(identity.hub + file.url, { headers: { Authorization: 'Device ' + identity.session } });
+      assert.equal(downloaded.ok, true); const text = await downloaded.text();
+      assert.match(text, /Delivered from independent cloud workspace/);
+      await fs.writeFile(path.join(output, agent.id + '-delivery.md'), text);
+    }
     const continued = await restarted.send(view, 'Verify delivery again.', [], { submissionId: 'followup-' + agent.id });
     assert.equal(continued.ok, true);
     await until(() => view.snapshot().messages.some(row => row.role === 'user' && row.text?.includes('Verify delivery again.')), 'followup');
+    if (remoteText) await until(() => receipts() === 2, 'receptionist completed the follow-up');
     report.checks.push({ agent: agent.id, directCloudStart: true, duplicateSafe: true, restart: true,
-      userAttachment: true, outputDownloaded: true, followup: true, noWorkspaceTransfer: true });
+      userAttachment: true, outputDownloaded: !remoteText, remoteText, followup: true, noWorkspaceTransfer: true });
     view.close(); view = null;
   }
   report.ok = true;

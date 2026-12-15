@@ -3,10 +3,10 @@ import test from 'node:test'
 import { createComponentHarness } from './helpers/react-harness.mjs'
 
 test('reloading a conflicted draft preserves edits to the same template before retrying', async t => {
-  const original = { id: 'report', name: 'Report', note: 'Summarize', enabled: true, every: 'daily',
+  const original = { id: 'report', name: 'Report', note: 'Summarize', enabled: true, every: 'weekly', weekdays: [1, 3],
     updatedAt: '2030-01-01', requiredCapabilities: ['office'], startDate: '2030-12-01', endDate: '2030-12-31',
     nameLocales: { 'en-US': 'Report', 'ja-JP': '日報' } }
-  const remote = { ...original, enabled: false, note: 'Revised instructions', startDate: '2030-12-08', endDate: '2031-02-01',
+  const remote = { ...original, enabled: false, note: 'Revised instructions', weekdays: [1, 3, 5], startDate: '2030-12-08', endDate: '2031-02-01',
     requiredCapabilities: ['office', 'computer'], nameLocales: { ...original.nameLocales, 'en-US': 'Daily report' } }
   const other = { ...original, id: 'other', name: 'Updated by another administrator' }
   let reads = 0
@@ -30,7 +30,7 @@ test('reloading a conflicted draft preserves edits to the same template before r
   page.act(() => page.nodes(n => n.props.className === 'admin-card-action is-primary')[0].props.onClick())
   const editor = () => page.nodes(n => typeof n.props.onReload === 'function')[0]
   page.act(() => editor().props.onChange({ ...editor().props.value, name: 'Renamed', endDate: '2031-01-31',
-    requiredCapabilities: ['browser'], nameLocales: { 'en-US': 'Report' } }))
+    requiredCapabilities: ['browser'], weekdays: [1, 2], nameLocales: { 'en-US': 'Report' } }))
   await editor().props.onSave(); page.render()
   assert.equal(editor().props.conflict, true)
   assert.equal(editor().props.value.endDate, '2031-01-31')
@@ -43,7 +43,7 @@ test('reloading a conflicted draft preserves edits to the same template before r
   assert.equal(reads, 2, 'repeated clicks share the same catalog reload')
   assert.equal(editor().props.conflict, false)
   const expected = { ...remote, name: 'Renamed', endDate: '2031-01-31', description: 'Edited during reload',
-    requiredCapabilities: ['computer', 'browser'], nameLocales: { 'en-US': 'Daily report' } }
+    requiredCapabilities: ['computer', 'browser'], weekdays: [1, 2, 5], nameLocales: { 'en-US': 'Daily report' } }
   assert.deepEqual(editor().props.value, expected, 'show the current publication state and the merged draft before saving')
   await editor().props.onSave(); page.render()
   assert.equal(writes[1].revision, 'v2')

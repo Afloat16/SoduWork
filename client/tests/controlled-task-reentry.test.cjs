@@ -36,7 +36,15 @@ for (const { id } of catalog.runtimes()) test(id + ': delegated turn survives vi
       const adapter = createRunnerRuntimeAdapter({ runtimeSpec: catalog.runtime(id),
         app: { getPath: () => root },
         modelConfig: { fetchModel: async () => ({ ok: true, model: { id: 'fixture', key: 'fixture' } }) },
-        runnerRuntime: { async rpc() { return { ok: true, data: {} }; } } });
+        runnerRuntime: { async rpc(op, payload) {
+          if (op === 'runtime.detect') return require('./fixture/runner-access.cjs').runnerDetected(payload.key);
+          return { ok: true, data: {} };
+        } } });
+      if (id === 'freehand') {
+        await assert.rejects(adapter.createSession({ native: { runner: { openOptions: { cwd: root, taskRef: 'isolated-task',
+          ...require('./fixture/runner-access.cjs').interactiveGrant(id, root) } } } }), /仅支持已确认完全访问/);
+        return;
+      }
       nativeSession = await adapter.createSession({ native: { runner: { openOptions: { cwd: root } } } });
       handle = getRunnerSessionDetails(nativeSession).handle;
     }
@@ -45,11 +53,12 @@ for (const { id } of catalog.runtimes()) test(id + ': delegated turn survives vi
       spec: { mode: 'dispatch', context: {}, agentId: 'runner:fixture:' + id },
       wait: () => new Promise(resolve => { release = resolve; }),
       request: async (url, body) => {
-        if (body) { dispatches++; return { ref: 'fixture-execution' }; }
+        if (body) { dispatches++; return { ref: 'fixture-execution-' + dispatches }; }
         reads++;
         if (phase === 'offline') throw Error('Isolated network failure');
-        return { ref: 'fixture-execution', engine: id, status: phase === 'done' ? 'done' : 'running',
-          seq: 0, items: [] };
+        const done = phase === 'done';
+        return { ref: 'fixture-execution-' + dispatches, engine: id, status: done ? 'done' : 'running',
+          seq: done ? 1 : 0, items: done ? [{ seq: 1, kind: 'say', text: 'The delegated report is complete.' }] : [] };
       } });
     const sent = handle.submit('Isolated delegated requirement', [], { taskId: 'isolated-task', controlled: controller });
     assert.equal(sent.accepted, true); completed = sent.completion;
@@ -93,8 +102,27 @@ for (const { id } of catalog.runtimes()) test(id + ': delegated turn survives vi
     assert.equal(elapsed(), '23s');
     phase = 'done'; release(); await completed;
     assert.equal(handle.inFlight(), false); assert.equal(dispatches, 1);
-    assert.equal(handle.snapshot().messages.filter(row => row.role === 'user' && row.taskId === 'isolated-task').length, 1);
+    render();
+    assert.equal(current.snap.status, 'idle', 'The idle queue must not reveal a stale host stream');
+    assert.equal(status.runtimeBusy(current.snap), false);
+    assert.doesNotMatch(view.statusHtml(false), /nstatus show/);
+    assert.ok(['completed', 'idle'].includes(handle.historyRow().state));
+    assert.equal(current.snap.messages.filter(row => row.role === 'user' && row.taskId === 'isolated-task').length, 1);
+    assert.ok(current.snap.messages.some(row => row.blocks?.some(block => block.text === 'The delegated report is complete.')));
     if (fixture) assert.equal(fixture.requests.length, 0, 'the native Pi model never executes a delegated turn');
+    let releasePreflight;
+    const next = handle.submit('Repeat the delegated task', [], { taskId: 'isolated-task',
+      controlled: controller, beforeTurn: () => new Promise(resolve => { releasePreflight = resolve; }) });
+    assert.equal(next.accepted, true);
+    completed = next.completion;
+    try {
+      await until(() => releasePreflight);
+      const execution = handle.snapshot().execution;
+      assert.notEqual(execution.turnQueue.activeQueueId, queueId);
+      assert.equal(execution.controlled, undefined, 'The earlier result must not appear to finish the new turn');
+    } finally { releasePreflight?.(); }
+    await completed;
+    assert.equal(handle.snapshot().status, 'idle');
   });
 
 test('actual user approval overrides an occupied queue and never displays a thinking indicator', () => {

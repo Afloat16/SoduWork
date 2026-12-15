@@ -141,19 +141,18 @@ function _caRender() {
 
   box.innerHTML = '<div class="cfg-master-detail ca-master-detail">' +
     '<aside class="cfg-master ca-master" aria-label="代码账号设置">' +
-      '<div class="cfg-master-head"><span id="caSectionListLabel" data-i18n="eyebrow.source_control">SOURCE CONTROL</span>' +
-        '<strong>' + esc(name || '代码提交身份') + '</strong>' +
+      '<div class="cfg-master-head">' +
+        '<strong id="caSectionListLabel">' + esc(name || '代码提交身份') + '</strong>' +
         '<small>' + esc(email || '设置提交署名和仓库推送凭据') + '</small>' +
         '<span class="cfg-state ca-master-state ' + (okAll ? 'is-ready' : (_caDirty() ? 'is-dirty' : 'is-warn')) + '">' +
           (okAll ? '可以提交' : (_caDirty() ? '有未保存改动' : '待完善')) + '</span></div>' +
       '<nav class="cfg-master-scroll ca-nav">' +
         _caNavItem('identity', '提交身份', name && email ? name : '姓名与邮箱', identityReady ? '已填写' : '待填写', identityReady ? 'ready' : 'warn') +
-        _caNavItem('token', 'HTTPS 令牌', 'GitLab、GitHub 与兼容仓库', tokenSet ? '已配置' : '未配置', tokenSet ? 'ready' : 'neutral') +
+        _caNavItem('token', 'HTTPS 令牌', 'GitLab / GitHub', tokenSet ? '已配置' : '未配置', tokenSet ? 'ready' : 'neutral') +
         _caNavItem('ssh', 'SSH 私钥', '仅开放 SSH 的仓库', keySet ? '已配置' : '未配置', keySet ? 'ready' : 'neutral') +
         _caNavItem('test', '连通测试', _caUrl ? _caRepoName(repos, _caUrl) : '选择仓库验证',
           _caTest && _caTest.state === 'ok' ? '已通过' : '待验证', _caTest ? _caTest.state : 'neutral') +
       '</nav>' +
-      '<div class="cfg-master-foot">凭据跟随任务归属人使用，不受执行机器位置影响。</div>' +
     '</aside>' +
     '<main class="cfg-detail ca-detail" aria-live="polite">' + _caDetailHtml(selected, {
       g, repos, name, email, tokenSet, keySet, identityReady, credentialReady
@@ -164,27 +163,36 @@ function _caRender() {
   _caMark();
 }
 
+function _caSectionIcon(key) {
+  const paths = {
+    identity: 'M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1',
+    token: 'M3 7a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3ZM7 12h.2m4.7 0h.2m4.7 0h.2',
+    ssh: 'M10.4 10.6a5.7 5.7 0 1 1 3 3L11 16H9v2H7v3H3v-3l7.4-7.4ZM16.5 7.5h.1',
+    test: 'M2 12h5l3-8 4 16 3-8h5',
+  };
+  return '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="' + paths[key] + '"/></svg>';
+}
+
 function _caNavItem(key, title, summary, stateText, state) {
   const selected = _caOpen === key;
-  const icon = { identity: 'ID', token: 'TK', ssh: 'SH', test: '✓' }[key] || '·';
   return '<button type="button" class="cfg-nav-item ca-nav-item' + (selected ? ' is-selected' : '') +
     '" data-caopen="' + key + '" aria-pressed="' + (selected ? 'true' : 'false') + '">' +
-      '<span class="ca-nav-icon">' + icon + '</span><span class="cfg-nav-copy"><b>' + title + '</b><small>' +
+      '<span class="ca-nav-icon">' + _caSectionIcon(key) + '</span><span class="cfg-nav-copy"><b>' + title + '</b><small>' +
         esc(summary) + '</small></span><span class="cfg-state is-' + state + '">' + stateText + '</span></button>';
 }
 
-function _caDetailHead(kicker, title, note, stateText, state) {
-  return '<header class="cfg-detail-head"><span class="cfg-detail-icon">' + _CA_ICON + '</span>' +
-    '<div class="cfg-detail-title"><span>' + kicker + '</span><h2>' + title + '</h2><p>' + note + '</p></div>' +
+function _caDetailHead(key, title, note, stateText, state) {
+  return '<header class="cfg-detail-head"><span class="cfg-detail-icon">' + _caSectionIcon(key) + '</span>' +
+    '<div class="cfg-detail-title"><h2>' + title + '</h2><p>' + note + '</p></div>' +
     '<span class="cfg-state is-' + state + '">' + stateText + '</span></header>';
 }
 
 function _caDetailHtml(selected, ctx) {
   const { g, repos, name, email, tokenSet, keySet, identityReady } = ctx;
   if (selected === 'identity') {
-    return _caDetailHead('COMMIT IDENTITY', '提交身份', '每条 AI 代码提交都会使用这里的作者姓名与邮箱。',
+    return _caDetailHead('identity', '提交身份', '姓名与邮箱',
       identityReady ? '已填写' : '待填写', identityReady ? 'ready' : 'warn') +
-      '<div class="cfg-detail-scroll"><section class="cfg-detail-section"><header><b>作者信息</b><span>会写入 Git author 与 committer</span></header>' +
+      '<div class="cfg-detail-scroll"><section class="cfg-detail-section">' +
         '<div class="ca-grid"><label class="ca-f"><span>姓名</span><input class="sch-in" data-cf="name" value="' +
           esc(name) + '" placeholder="张三" maxlength="60"></label>' +
         '<label class="ca-f"><span>邮箱</span><input class="sch-in" data-cf="email" value="' +
@@ -194,22 +202,22 @@ function _caDetailHtml(selected, ctx) {
       '</section><div class="cfg-detail-callout"><b>按任务归属人署名</b><span>任务转交给谁，提交就使用谁保存的身份，而不是执行机器上的默认 Git 配置。</span></div></div>';
   }
   if (selected === 'token') {
-    return _caDetailHead('HTTPS ACCESS', 'HTTPS 令牌', '适用于 GitLab、GitHub 和支持个人访问令牌的仓库。',
+    return _caDetailHead('token', 'HTTPS 令牌', '适用于 GitLab、GitHub 和支持个人访问令牌的仓库。',
       tokenSet ? '已配置' : '未配置', tokenSet ? 'ready' : 'neutral') +
       '<div class="cfg-detail-scroll"><section class="cfg-detail-section"><header><b>访问凭据</b><span>保存后只显示长度，不回显明文</span></header>' +
         _caTokenHtml(g) + '</section>' + _caSecretNote() + '</div>';
   }
   if (selected === 'ssh') {
-    return _caDetailHead('SSH ACCESS', 'SSH 私钥', '适用于仅开放 SSH 或使用部署密钥的仓库。',
+    return _caDetailHead('ssh', 'SSH 私钥', '适用于仅开放 SSH 或使用部署密钥的仓库。',
       keySet ? '已配置' : '未配置', keySet ? 'ready' : 'neutral') +
       '<div class="cfg-detail-scroll"><section class="cfg-detail-section"><header><b>私钥内容</b><span>需要完整、无口令的 OpenSSH 私钥</span></header>' +
         _caSshHtml(g) + '</section>' + _caSecretNote() + '</div>';
   }
   const custom = _caUrlIsCustom(repos);
   const testState = _caTest ? _caTest.state : 'neutral';
-  return _caDetailHead('CONNECTION CHECK', '连通测试', '对选定仓库执行只读探测，确认身份与凭据可以真实工作。',
+  return _caDetailHead('test', '连通测试', '不会修改远端内容',
     _caTest && _caTest.state === 'ok' ? '已通过' : '待验证', testState) +
-    '<div class="cfg-detail-scroll"><section class="cfg-detail-section"><header><b>测试仓库</b><span>不会修改远端内容</span></header>' +
+    '<div class="cfg-detail-scroll"><section class="cfg-detail-section"><header><b>测试仓库</b></header>' +
       '<div class="ca-testrow">' +
         (repos.length ? '<select class="sch-in ca-sel" id="caRepo">' + repos.map((r) => '<option value="' +
           esc(r.url) + '"' + (!custom && r.url === _caUrl ? ' selected' : '') + '>' + esc(r.name) + '</option>').join('') +

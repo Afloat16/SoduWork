@@ -52,7 +52,7 @@ async function run(conf, requested = CHECKS, options = {}) {
       if (continuation) delete body.tool_choice;
       try {
         const data = await client.chat.completions.create(body, { signal: operationSignal }).asResponse();
-        const response = await collect(data, stream, withTools, operationSignal, retryReasoningBudget && !stream);
+        const response = await collect(data, stream, withTools, operationSignal, retryReasoningBudget && !stream, options.onUsage);
         operationSignal.throwIfAborted();
         if (TRUNCATED_REASONS.includes(response.finish)) {
           const current = body[state.compatibility.maxTokensField];

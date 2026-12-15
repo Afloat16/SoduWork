@@ -109,3 +109,56 @@ test('Runner detection preserves authoritative permission capability metadata', 
   assert.equal(result.accessControl.supported, true);
   assert.equal(result.accessControl.schema, policy.SCHEMA);
 });
+
+test('reopened Runner grants reuse only the approved digest on the same account and directory', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-runner-grant-'));
+  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+  const cwd = path.join(profile, 'workspace');
+  fs.mkdirSync(cwd);
+  const ref = 'native-run', agent = 'codex-harness', fingerprint = 'a'.repeat(64);
+  const accessPolicy = policy.create('standard', cwd);
+  async function open(uid, digest, allowSession = true) {
+    const now = Math.floor(Date.now() / 1000);
+    const identity = { clientId: 'test-pc', hub: 'https://test.invalid',
+      session: Buffer.from(JSON.stringify({ typ: 'device', uid, cid: 'test-pc', iat: now, exp: now + 600 }))
+        .toString('base64url') + '.' + '0'.repeat(64) };
+    const row = { requestId: 'waiting', ref, agent, grantDigest: digest, action: 'command.execute',
+      allowSession, policyRevision: 1, expiresAt: now + 60, target: cwd };
+    const decisions = [];
+    const adapter = createRunnerRuntimeAdapter({
+      app: { getPath: () => profile }, modelConfig: { fetchModel: async () => ({ ok: true, model: { id: 'fixture' } }) },
+      runnerRuntime: { async rpc(op, body) {
+        if (op === 'job.session') return { ok: true, data: { ref, status: decisions.length ? 'done' : 'waiting-permission',
+          items: [], accessPolicy, pendingPermissions: decisions.length ? [] : [row] } };
+        if (op === 'runtime.detect') return { ok: true, data: { accessControl: { schema: policy.SCHEMA,
+          supported: true, modes: ['standard'] } } };
+        if (op === 'job.permission') decisions.push(body.decision);
+        return { ok: true, data: { ok: true } };
+      } },
+    });
+    const session = await adapter.resumeSession({ identity, native: { runner: { openOptions: {
+      ref: 'logical-chat', resumePath: ref, accessConversationId: 'logical-chat', cwd,
+    } } } });
+    const handle = getRunnerSessionDetails(session).handle;
+    await until(() => decisions.length || handle.snapshot().pendingPermissions?.length);
+    return { session, handle, decisions, row };
+  }
+  const first = await open('owner', fingerprint);
+  assert.deepEqual(first.decisions, []);
+  assert.equal((await first.handle.answerUi({ ...first.row, decision: 'session' })).ok, true);
+  await first.session.dispose();
+  const same = await open('owner', fingerprint);
+  assert.deepEqual(same.decisions, ['session']);
+  await same.session.dispose();
+  for (const [owner, digest, allowed] of [['owner', 'b'.repeat(64), true],
+    ['other', fingerprint, true], ['owner', fingerprint, false]]) {
+    const next = await open(owner, digest, allowed);
+    assert.deepEqual(next.decisions, []);
+    await next.session.dispose();
+  }
+  fs.renameSync(cwd, cwd + '-old');
+  fs.mkdirSync(cwd);
+  const replacement = await open('owner', fingerprint);
+  assert.deepEqual(replacement.decisions, []);
+  await replacement.session.dispose();
+});

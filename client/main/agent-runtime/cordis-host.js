@@ -3,9 +3,7 @@
 const { RuntimeContractError } = require('./contract');
 const { AgentRuntimeRegistry } = require('./registry');
 
-/* Cordis is an assembly kernel, not SoduWork's public runtime contract. Keeping the
-   plugin behind this file prevents Cordis preview APIs from leaking into the UI,
-   Runner transport, adapters or persisted event schema. */
+// Cordis assembles desktop adapters. The registry owns the session contract.
 function createCordisRuntimePlugin(registry) {
   if (!(registry instanceof AgentRuntimeRegistry)) {
     throw new RuntimeContractError('INVALID_RUNTIME_REGISTRY',
@@ -15,6 +13,11 @@ function createCordisRuntimePlugin(registry) {
     name: 'soduwork-agent-runtime',
     provide: ['soduWorkAgentRuntime'],
     apply(ctx) {
+      if (typeof ctx.provide === 'function') {
+        ctx.provide('soduWorkAgentRuntime');
+        ctx.set('soduWorkAgentRuntime', registry);
+        return;
+      }
       const previous = ctx.soduWorkAgentRuntime;
       if (previous && previous !== registry) {
         throw new RuntimeContractError('RUNTIME_SERVICE_CONFLICT',
@@ -30,10 +33,50 @@ function createCordisRuntimePlugin(registry) {
   };
 }
 
+function createCordisHost(registry, context = new (require('@cordisjs/core').Context)()) {
+  const service = context.plugin(createCordisRuntimePlugin(registry));
+  let disposed = false;
+  return {
+    context, registry,
+    register(adapter) {
+      if (disposed) throw new RuntimeContractError('RUNTIME_DISPOSED', 'Runtime host is closed');
+      let unregister, failure;
+      const scope = context.plugin({
+        name: 'soduwork-adapter-' + adapter.id,
+        inject: ['soduWorkAgentRuntime'],
+        apply(ctx) {
+          try {
+            unregister = ctx.soduWorkAgentRuntime.register(adapter);
+            ctx.on('dispose', unregister);
+          } catch (error) { failure = error; }
+        },
+      });
+      if (!unregister) {
+        scope.dispose();
+        throw failure || new RuntimeContractError('ADAPTER_UNAVAILABLE', 'Adapter registration did not complete');
+      }
+      return () => {
+        // A live session retains its adapter and plugin scope until it closes.
+        if (!unregister()) return false;
+        scope.dispose();
+        return true;
+      };
+    },
+    async dispose() {
+      if (disposed) return false;
+      disposed = true;
+      await registry.dispose();
+      if (typeof context.stop === 'function') await context.stop();
+      else await service.dispose();
+      return true;
+    },
+  };
+}
+
 async function startCordisHost(options) {
   const opts = options || {};
   const registry = opts.registry || new AgentRuntimeRegistry();
-  const loadCordis = opts.loadCordis || (() => import('cordis'));
+  const loadCordis = opts.loadCordis || (() => import('@cordisjs/core'));
   let cordis;
   try {
     cordis = await loadCordis();
@@ -46,21 +89,7 @@ async function startCordisHost(options) {
   if (!cordis || typeof cordis.Context !== 'function') {
     throw new RuntimeContractError('CORDIS_INVALID', 'Cordis module does not export Context');
   }
-  const context = new cordis.Context();
-  const fiber = context.plugin(createCordisRuntimePlugin(registry));
-  await fiber;
-  let disposed = false;
-  return {
-    context,
-    registry,
-    async dispose() {
-      if (disposed) return false;
-      disposed = true;
-      await registry.dispose();
-      await fiber.dispose();
-      return true;
-    },
-  };
+  return createCordisHost(registry, new cordis.Context());
 }
 
-module.exports = { createCordisRuntimePlugin, startCordisHost };
+module.exports = { createCordisRuntimePlugin, createCordisHost, startCordisHost };

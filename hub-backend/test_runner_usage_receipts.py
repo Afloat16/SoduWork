@@ -13,6 +13,98 @@ from runner_main import Runner
 
 
 class RunnerUsageReceiptTests(unittest.TestCase):
+    def test_pi_receipts_keep_nested_subsets_and_higher_explicit_totals(self):
+        from app.services import runtime_messages
+        from app.services.usage_values import normalize_usage
+
+        samples = [
+            ({"input_tokens": 100, "output_tokens": 9, "input_tokens_details": {"cached_tokens": 12},
+              "output_tokens_details": {"reasoning_tokens": 4}}, (100, 9, 12, 4, 109)),
+            ({"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15,
+              "prompt_tokens_details": {"cached_tokens": 3},
+              "completion_tokens_details": {"reasoning_tokens": 2}}, (10, 5, 3, 2, 15)),
+            ({"input": 100, "output": 5, "totalTokens": 108}, (100, 5, 0, 0, 108)),
+            ({"input": 100, "output": 5, "total": 2}, (100, 5, 0, 0, 105)),
+        ]
+        for key in ("totalTokens", "total", "total_tokens"):
+            samples.append(({"input": 100, "output": 5, "reasoning": 2, key: 107}, (100, 5, 0, 2, 107)))
+        fields = ("input", "output", "cacheRead", "reasoning", "total")
+        public_fields = ("input_tokens", "output_tokens", "cache_read_tokens", "reasoning_tokens", "total_tokens")
+        for raw, expected in samples:
+            with self.subTest(usage=raw):
+                run = {"cli": "pi", "cfg": {}, "state": "running", "lines": []}
+                event = {"type": "message_end", "message": {"role": "assistant", "usage": raw}}
+                with patch.dict(local_stream._RUNS, {"fixture": run}), patch.object(local_stream, "_append_raw"), \
+                        patch.object(local_stream, "_append_events"), patch.object(local_stream, "_save_meta"):
+                    local_stream._on_line("fixture", json.dumps(event), {})
+                self.assertEqual(len(run["usageReceipts"]), 1)
+                normalized = runtime_messages.usage(raw)
+                self.assertEqual(normalized["totalTokens"], expected[-1])
+                for row in (normalized, run["usage"], run["usageReceipts"][0]["usage"]):
+                    self.assertEqual(tuple(row[k] for k in fields), expected)
+                for row in (normalize_usage(raw), runner_usage_receipts.public_usage(run)):
+                    self.assertEqual(tuple(row[k] for k in public_fields), expected)
+
+    def test_deadline_stop_public_copy_requires_current_host_outcome_and_matching_snapshot(self):
+        from app.services import local_turn_outcome
+        code = local_turn_outcome.TOOL_CLEANUP_DEADLINE
+        run = {'cli': 'kimi', 'state': 'stopped', 'round': 3, 'admissionKey': 'comment:current',
+               'failureKind': code, 'modelLocalOnly': True}
+        run['terminal'] = {'controlledStop': code, 'controlledStopScope': local_turn_outcome.deadline_stop_scope(run)}
+        value = {'status': 'stopped', 'failureKind': code, 'error': 'PRIVATE_PROVIDER_BODY'}
+        self.assertEqual(runner_usage_receipts.public_snapshot(value, run)['error'],
+                         local_turn_outcome.TOOL_CLEANUP_DEADLINE_MESSAGE)
+        self.assertEqual(runner_usage_receipts.public_snapshot({'data': value}, run)['data']['error'],
+                         local_turn_outcome.TOOL_CLEANUP_DEADLINE_MESSAGE)
+        for changes in ({'cli': 'dsh'}, {'state': 'failed'}, {'round': 4},
+                        {'admissionKey': 'comment:new'}, {'terminal': {}},
+                        {'terminal': {**run['terminal'], 'isError': True}}):
+            with self.subTest(changes=changes):
+                public = runner_usage_receipts.public_snapshot(value, {**run, **changes})
+                self.assertIn('device model settings', public['error'])
+                self.assertNotIn('PRIVATE', json.dumps(public))
+        for value in ({'error': local_turn_outcome.TOOL_CLEANUP_DEADLINE_MESSAGE},
+                      {'status': 'failed', 'failureKind': code, 'error': 'PRIVATE_PROVIDER_BODY'}):
+            self.assertIn('device model settings', runner_usage_receipts.public_snapshot(value, run)['error'])
+        diagnostic = {'kind': 'out', 'tool': '错误', 'text': local_turn_outcome.TOOL_CLEANUP_DEADLINE_MESSAGE}
+        self.assertIn('Local model request failed', runner_usage_receipts.sanitize_event(run, diagnostic)['text'])
+
+    def test_unreconciled_or_partial_acp_counts_create_no_charge(self):
+        from app.services import acp_bridge
+        valid = {"inputTokens": 10, "outputTokens": 5, "totalTokens": 15}
+        with patch.object(acp_bridge, "_emit") as emitted:
+            for usage in (None, {"used": 1234}, {"totalTokens": 15}, {**valid, "inputTokens": True},
+                          {**valid, "totalTokens": 16}, {**valid, "thoughtTokens": -1},
+                          {**valid, "cachedReadTokens": 11}, {**valid, "totalTokens": 2**63}):
+                acp_bridge._emit_usage(usage)
+            emitted.assert_not_called()
+
+    def test_acp_prompt_reply_becomes_one_owned_receipt(self):
+        from app.services import acp_bridge
+        usage = {"inputTokens": 12, "outputTokens": 5, "cachedReadTokens": 7,
+                 "cachedWriteTokens": 2, "thoughtTokens": 3, "totalTokens": 26}
+        for local in (False, True):
+            with self.subTest(local=local), tempfile.TemporaryDirectory() as root:
+                run = {"cli": "dsh", "cfg": {"llm": {"model": "fixture", "localOnly": local}},
+                       "state": "running", "ws": root, "seq": 0, "lines": []}
+                acp = acp_bridge.AcpBridge([], root, "dsh", "workspace", session_id="saved")
+                replies = [{"protocolVersion": 1, "agentCapabilities": {"loadSession": True}},
+                           {"usage": usage}, {"stopReason": "end_turn", "usage": usage}]
+                with patch.object(local_base, "_STORE", root), patch.dict(local_base._RUNS, {"fixture": run}), \
+                        patch.object(acp, "start"), patch.object(acp.access, "apply"), \
+                        patch.object(acp, "request", side_effect=replies), patch.object(acp_bridge, "_emit",
+                            side_effect=lambda row: local_stream._on_line("fixture", json.dumps(row), {})):
+                    self.assertEqual(acp.run("fixture"), 0)
+                self.assertEqual(len(run.get("usageReceipts", [])), 1)
+                totals = runner_usage_receipts.public_usage(run)
+                if local:
+                    self.assertEqual(totals, {})
+                else:
+                    self.assertEqual((totals["input_tokens"], totals["output_tokens"], totals["total_tokens"]),
+                                     (21, 5, 26))
+                    self.assertEqual(totals["reasoning_tokens"], 3)
+                    self.assertFalse(totals["cost_known"])
+
     def test_unknown_legacy_model_identity_requires_positive_public_ownership(self):
         legacy = {"cli": "qwen", "model": "private-wire", "usage": {"total": 99}}
         raw = {"model": "private-wire", "error": "old private-wire diagnostic", "usage": {"total": 99}}
@@ -57,12 +149,15 @@ class RunnerUsageReceiptTests(unittest.TestCase):
         self.assertEqual(runner_usage_receipts.public_usage(run)["total_tokens"], 3)
 
     def test_queued_model_cannot_reassign_active_or_recovered_usage(self):
-        run = {"cli": "qwen", "cfg": {"llm": {"model": "private-wire", "localOnly": True}}}
+        ref = "usage-" + "a" * 64
+        run = {"cli": "qwen", "cfg": {"llm": {"model": "private-wire", "localOnly": True, "usageModelKey": ref}}}
         runner_usage_receipts.capture(run, run["cfg"])
         run["cfg"] = {"llm": {"model": "future-managed", "quotaVersion": 2,
                                 "quotaUsageToken": "future-token"}}
         local_stream._accumulate_usage(run, {"input": 8, "output": 1})
         self.assertFalse(run["usageReceipts"][-1]["reportable"])
+        self.assertEqual(run["usageReceipts"][-1]["model"], ref)
+        self.assertNotIn(ref, json.dumps(runner_usage_receipts.public_snapshot(run["usageReceipts"][-1], run)))
         self.assertNotIn("quotaUsageToken", run["usageReceipts"][-1])
         recovered = json.loads(json.dumps({key: run.get(key) for key in local_base._PERSIST_KEYS}))
         local_stream._accumulate_usage(recovered, {"input": 2, "output": 1})
@@ -111,6 +206,43 @@ class RunnerUsageReceiptTests(unittest.TestCase):
         warning = {"kind": "out", "tool": "", "text": "Warning: private-wire metadata is unavailable"}
         self.assertEqual(runner_usage_receipts.sanitize_event(run, warning)["text"],
                          "Warning: [local model] metadata is unavailable")
+
+    def test_zeroclaw_only_publishes_exact_known_bridge_failures(self):
+        run = {"cli": "zeroclaw", "seq": 0, "modelLocalOnly": True}
+        overflow = "本次请求超过所选模型的上下文容量。请减少请求内容或启用的工具，或选择上下文容量更大的模型。"
+        with tempfile.TemporaryDirectory() as root, patch.object(local_base, "_STORE", root), \
+                patch.dict(local_base._RUNS, {"fixture": run}):
+            for message, expected in [(overflow, "上下文容量"), ("模型提供商返回了无效的语义完成结果。", "有效结果"),
+                                      (overflow + " secret", "Local model request failed")]:
+                terminal = {}
+                event = {"error": {"name": "AcpBridgeError", "message": message}}
+                local_stream._on_line("fixture", json.dumps(event), terminal)
+                text = run["lines"][-1]["text"]
+                self.assertIn(expected, text)
+                self.assertEqual(terminal["result"], text)
+                self.assertTrue(terminal["isError"])
+                self.assertFalse(terminal.get("overflow"), "a previous tool execution must not be replayed")
+                remote = runner_usage_receipts.public_snapshot({"error": text}, run)
+                if "secret" not in message:
+                    self.assertEqual(remote["error"], text)
+                self.assertNotIn("secret", str(run["lines"]) + str(remote))
+
+    def test_missing_delivery_has_a_fixed_public_reason_but_later_errors_are_sanitized(self):
+        from app.services.dialogue_delivery import MISSING
+        run = {"cli": "opencode", "seq": 0, "modelLocalOnly": True}
+        terminal = {}
+        with tempfile.TemporaryDirectory() as root, patch.object(local_base, "_STORE", root), \
+                patch.dict(local_base._RUNS, {"fixture": run}):
+            for name, expected in [("AcpDeliveryMissing", MISSING),
+                                    ("AcpCleanupError", "Local model request failed; check the device model settings.")]:
+                local_stream._on_line("fixture", json.dumps({"error": {"name": name, "message": "private fixture"}}), terminal)
+                self.assertEqual(run["lines"][-1]["text"], expected)
+                self.assertEqual(terminal["result"], expected)
+                self.assertTrue(terminal["isError"])
+                self.assertNotIn("private fixture", json.dumps(run["lines"]))
+                remote = runner_usage_receipts.public_snapshot({"error": terminal["result"]}, run)
+                self.assertEqual(remote["error"], MISSING if name == "AcpDeliveryMissing" else
+                                 "Local model execution failed; inspect the device model settings.")
 
     def test_remote_projection_removes_local_model_and_per_event_usage(self):
         run = {"modelLocalOnly": True, "usageReceipts": [

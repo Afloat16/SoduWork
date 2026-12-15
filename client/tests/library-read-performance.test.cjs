@@ -72,6 +72,30 @@ test('folder counts scan metadata linearly and exclude trashed files', async () 
   assert(visits <= 15000, `unexpected repeated scans: ${visits}`);
 });
 
+test('filtered lists reuse filename diagnostics only for an immutable index', async t => {
+  const cache = require('../main/library-index-cache.cjs');
+  let diagnosticReads = 0;
+  const index = { folders: [], items: Array.from({ length: 5000 }, (_, i) => ({
+    id: 'i' + i, folderId: null, title: 'file-' + i, filename: 'file-' + i + '.txt',
+    get sourceType() { diagnosticReads++; return 'library'; },
+    deletedAt: null,
+  })) };
+  cache.set('immutable-list-diagnostics', { size: 1 }, index);
+  t.after(() => cache.remove('immutable-list-diagnostics'));
+  const first = await execute({}, index, 'list', { scope: 'all', query: 'file-4999' });
+  assert.deepEqual(first.items.map(row => row.id), ['i4999']);
+  diagnosticReads = 0;
+  assert.deepEqual(await execute({}, index, 'list', { scope: 'all', query: 'file-4999' }), first);
+  assert.ok(diagnosticReads <= 2, `unchanged index diagnostics were rescanned: ${diagnosticReads}`);
+
+  const mutable = JSON.parse(JSON.stringify(index));
+  await execute({}, mutable, 'list', { scope: 'all', query: 'file-4999' });
+  mutable.items[0].title = 'file-4999';
+  mutable.items[0].filename = 'file-4999.txt';
+  const changed = await execute({}, mutable, 'list', { scope: 'all', query: 'file-4999' });
+  assert.deepEqual(changed.items.map(row => row.filenameIssue), ['duplicate', 'duplicate']);
+});
+
 test('index cache avoids rereads, isolates mutable copies, and notices external replacement', async t => {
   const root = await io.mkdtemp(path.join(os.tmpdir(), 'soduwork-library-cache-'));
   t.after(() => io.rm(root, { recursive: true, force: true }));

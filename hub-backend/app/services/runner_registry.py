@@ -134,7 +134,9 @@ def _clean_agents(value) -> list[dict]:
         if str(item.get("auth") or "") in ("authed", "unauthed"):
             row["auth"] = str(item.get("auth"))
         out.append(row)
-    return out[:20]
+        if len(out) == 64:
+            break  # Persist the built-ins plus up to 16 locally registered ACP Agents.
+    return out
 
 
 def _clean_tags(value) -> list[str]:

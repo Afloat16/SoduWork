@@ -2,10 +2,34 @@
 from __future__ import annotations
 
 import copy
+import re
 import time
 from urllib.parse import urlsplit
 
 PRIVACY_MARKER = "_modelMetadataPrivate"
+
+# ZeroClaw rejects these requests locally even after a tool has run. Emit
+# fixed explanations only. Never copy a provider's error body into history.
+_ZEROCLAW_REASONS = {
+    "本次请求超过所选模型的上下文容量。请减少请求内容或启用的工具，或选择上下文容量更大的模型。":
+        "本轮内容超过模型的上下文容量。请缩短输入、减少工具输出，或换用上下文更长的模型。",
+    "模型提供商返回了无效的语义完成结果。":
+        "模型未返回有效结果。请检查已执行的操作，再决定是否重试。",
+}
+
+
+def zeroclaw_reason(error: dict) -> str:
+    if error.get("name") != "AcpBridgeError" or len(error) != 2:
+        return ""
+    message = error.get("message")
+    return _ZEROCLAW_REASONS.get(message, "") if isinstance(message, str) else ""
+
+
+def _public_reason(value) -> str:
+    from .dialogue_delivery import MISSING
+    if value == MISSING:
+        return MISSING
+    return next((text for text in _ZEROCLAW_REASONS.values() if text == value), "")
 
 
 def capture(run: dict, cfg: dict) -> None:
@@ -14,11 +38,16 @@ def capture(run: dict, cfg: dict) -> None:
     run["_activeModelConfig"] = llm
     run["activeUsageOwner"] = {
         "agent": str(run.get("cli") or ""), "localOnly": local,
-        "model": "" if local else str(llm.get("model") or run.get("model") or ""),
+        "model": _model_ref(llm) if local else str(llm.get("model") or run.get("model") or ""),
         "provider": "" if local else str(llm.get("quotaProvider") or ""),
         **({"quotaUsageToken": str(llm["quotaUsageToken"])}
            if not local and llm.get("quotaVersion") == 2 and llm.get("quotaUsageToken") else {}),
     }
+
+
+def _model_ref(llm: dict) -> str:
+    value = llm.get("usageModelKey")
+    return value if isinstance(value, str) and re.fullmatch(r"usage-[a-f0-9]{64}", value) else ""
 
 
 def _local(run: dict) -> bool:
@@ -63,7 +92,7 @@ def sanitize_event(run: dict, event: dict, *, diagnostic: bool = False) -> dict:
     if diagnostic and row.get("kind") in {"out", "say", "text"}:
         # Provider failures can contain arbitrary echoed request bodies. Keep
         # their details on the provider side rather than in Hub-visible events.
-        row["text"] = "Local model request failed; check the device model settings."
+        row["text"] = _public_reason(event.get("text")) or "Local model request failed; check the device model settings."
         row.pop("full", None)
     return row
 
@@ -73,7 +102,7 @@ def append(run: dict, usage: dict) -> None:
     local = _local(run)
     receipt = {"usage": dict(usage), "at": int(time.time() * 1000),
                "agent": str(run.get("cli") or ""),
-               "model": "" if local else str(llm.get("model") or run.get("model") or ""),
+               "model": _model_ref(llm) if local else str(llm.get("model") or run.get("model") or ""),
                "provider": "" if local else str(llm.get("quotaProvider") or ""),
                "localOnly": local, "reportable": not local}
     if not local and llm.get("quotaVersion") == 2 and llm.get("quotaUsageToken"):
@@ -154,7 +183,7 @@ def public_snapshot(value: dict, run: dict) -> dict:
             runtime_event = (len(path) in {2, 3} and path[-2] == "items" and
                              isinstance(path[-1], int) and path[0] in {"items", "data"})
             local_event = item.get("localModelMetadata") is True or private and runtime_event
-            excluded = {"usageReceipts", "quotaUsageToken", "localModelMetadata", "_terminal", PRIVACY_MARKER}
+            excluded = {"usageReceipts", "usageModelKey", "quotaUsageToken", "localModelMetadata", "_terminal", PRIVACY_MARKER}
             if local_event:
                 excluded.update({"usage", "tokens", "cost", "ctxPct", "ctxWindow", "ctxWindowKnown"})
             result = {}
@@ -166,7 +195,12 @@ def public_snapshot(value: dict, run: dict) -> dict:
                 elif private and key in model_keys:
                     result[key] = ""
                 elif key == "error" and field and private and (run or source_private):
-                    result[key] = "Local model execution failed; inspect the device model settings."
+                    from . import local_turn_outcome
+                    controlled = (local_turn_outcome.public_deadline_stop(run)
+                                  if path in {(), ("data",)} and item.get("failureKind") == local_turn_outcome.TOOL_CLEANUP_DEADLINE
+                                  and item.get("status", item.get("state")) == "stopped" else "")
+                    result[key] = controlled or _public_reason(field) or (
+                        "Local model execution failed; inspect the device model settings.")
                 else:
                     result[key] = clean(field, path + (key,), private, source_private)
             if path in {(), ("data",)}:

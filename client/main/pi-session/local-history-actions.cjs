@@ -2,7 +2,7 @@
 
 // Native history and cached copies retain their account and Hub authority.
 // Local lifecycle management does not require a Hub mutation.
-function create({ app, session, history, BrowserWindow, shell, trash, resolveAlias,
+function create({ app, session, history, BrowserWindow, shell, trash, resolveAlias, retireFirstSends,
   identityOf = () => require('../conversation/requirement-context').cachedIdentity(app) }) {
   const queues = new Map();
   function publish(row) {
@@ -70,6 +70,9 @@ function create({ app, session, history, BrowserWindow, shell, trash, resolveAli
           session.setArchived?.(app, row.id, true);
           const result = await session.permanentlyDeleteHistory(app, row.id, { localOnly: true });
           if (!result?.ok && !result?.notFound) throw Error(result?.reason || '清理会话记录失败，请重试');
+        } else if (row.adapterId && row.adapterId !== 'pi') {
+          const result = await session.forgetRunner(app, row.id, { localOnly: true, adapterId: row.adapterId });
+          if (!result?.ok && !result?.notFound) throw Error(result?.reason || '清理会话记录失败，请重试');
         } else {
           const found = await session.historyEntry?.(app, row.id, { strict: true });
           await options.assertCurrent?.(true);
@@ -77,13 +80,18 @@ function create({ app, session, history, BrowserWindow, shell, trash, resolveAli
             require('../conversation/history-access').actor(app), { ...row, workOwner: found.entry.workOwner });
           if (found?.ok && found.entry?.path) await trash(shell, found.entry.path);
           else if (found?.ok === false && !found.notFound) throw Error(found.reason);
-          else {
+          else if (row.adapterId !== 'pi' || typeof row.path !== 'string' || !require('node:path').isAbsolute(row.path) ||
+              row.historyAliasIds?.length || row.runtimeConversationId || row.deviceTransferId ||
+              row.usedHarnesses && (!Array.isArray(row.usedHarnesses) || row.usedHarnesses.some(adapter => adapter !== 'pi'))) {
+            // Only an indexed plain Pi source with no cross-runtime identity
+            // can be classified without consulting other native providers.
             const result = await session.forgetRunner(app, row.id, { localOnly: true });
             if (!result?.ok && !result?.notFound) throw Error(result?.reason || '清理会话记录失败，请重试');
           }
         }
       }
       await options.assertCurrent?.(true);
+      if (!row.cached) require('../conversation/workspace-binding.cjs').forget(app, row.id);
       const deleted = await history.lifecycle(row.id, 'delete', identity);
       await assertResponseCurrent(row, captured, options);
       require('./skill-failure-context.cjs').remove(app, captured.readScope, [row.id, ...(row.historyAliasIds || [])]);
@@ -121,6 +129,11 @@ function create({ app, session, history, BrowserWindow, shell, trash, resolveAli
         if (!current || current.id !== row.id) throw Error('会话已在其他窗口更新，请刷新后重试');
       } } : settings;
       const result = await run(action, row.id, guarded, captured);
+      if (retireFirstSends && action === 'delete' && result?.ok) {
+        await guarded.assertCurrent(true);
+        require('../conversation/history-access').assertLocalCurrent(app, captured, row, identityOf());
+        retireFirstSends(captured, row.id);
+      }
       // The directory ID is only a display alias for this response. Persisting
       // it as a native identity would incorrectly outlive a later migration.
       return accountAlias && result ? { ...result, aliasIds: [...new Set([id, ...(result.aliasIds || [])])] } : result;

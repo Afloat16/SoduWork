@@ -35,7 +35,7 @@ def runner_environment(task: str, ref: str, cli: str, work_root: str = "", mode:
         # Electron-as-Node flag and Codex home). ACP model injection requires
         # managed credentials, so leave its shell/login environment untouched.
         native = prof if prof and not prof.get("acp_key") else {}
-        env = local_base._env_for(native, {"local_workspace_root": work_root},
+        env = local_base._env_for(native, {"local_workspace_root": work_root, "local_cli":actual_cli},
                                   runtime_ref=ref, require_model=False)
     else:
         if prof is None:

@@ -11,14 +11,14 @@ const vm = require('node:vm');
  * send queue.
  */
 
-function loadComponent(library) {
+function loadComponent(library, overrides = {}) {
   const source = fs.readFileSync(path.join(__dirname, '..', 'components', 'panels',
     'conversation-attachments.js'), 'utf8');
   const window = { URL: { createObjectURL: () => 'blob:stub', revokeObjectURL: () => {} } };
   if (library) window.LibraryTransfer = library;
   const context = {
     window,
-    Blob, File, setTimeout, clearTimeout,
+    Blob, File, TextDecoder, setTimeout, clearTimeout, ...overrides,
   };
   vm.runInNewContext(source, context);
   return context.window.ConversationAttachments;
@@ -50,6 +50,39 @@ function createPicker(api, options = {}) {
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
 
+test('starter checks large path-backed files without buffering them and keeps unreadable selections editable', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-starter-input-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const original = path.join(root, 'original.txt'), moved = path.join(root, 'moved.txt');
+  const size = 33 * 1024 * 1024, reads = [];
+  fs.writeFileSync(original, 'input'); fs.truncateSync(original, size);
+  const large = { name: 'original.txt', type: 'text/plain', size,
+    slice(start, end) {
+      reads.push(end - start);
+      return { async arrayBuffer() {
+        const descriptor = fs.openSync(original, 'r'), bytes = Buffer.alloc(end - start);
+        try { fs.readSync(descriptor, bytes, 0, bytes.length, start); return bytes; }
+        finally { fs.closeSync(descriptor); }
+      } };
+    },
+    arrayBuffer() { throw new Error('whole file read'); } };
+  const picker = createPicker(loadComponent()), bridge = { pathForFile: file => file === large ? original : '' };
+  picker.add([large]); await tick();
+  assert.equal((await picker.refs(bridge, { unreadable: [] }))[0].path, original);
+  fs.renameSync(original, moved);
+  const missing = [];
+  assert.equal((await picker.refs(bridge, { unreadable: missing })).length, 0);
+  assert.deepEqual(missing, ['original.txt']); assert.equal(picker.files()[0], large);
+  picker.add([new File(['keep me'], 'valid.txt')]); await tick();
+  const partial = [], files = await picker.refs(bridge, { unreadable: partial });
+  assert.deepEqual(partial, ['original.txt']); assert.equal(files.length, 1);
+  assert.equal(files[0].name, 'valid.txt'); assert.equal(Buffer.from(files[0].data).toString(), 'keep me');
+  assert.deepEqual(reads, [512, 1, 1, 1]);
+  const virtual = [];
+  assert.equal((await picker.refs({ pathForFile: () => '' }, { unreadable: virtual })).length, 1);
+  assert.deepEqual(virtual, ['original.txt']);
+});
+
 test('draft identity survives hydration and native cloning but never merges distinct same-name files', async () => {
   const api = loadComponent(), picker = createPicker(api);
   const file = new File(['one'], 'same.txt', { lastModified: 1 });
@@ -68,6 +101,9 @@ test('draft identity survives hydration and native cloning but never merges dist
   assert.equal(api.fileIdentity(cloned), native);
   picker.clear(); picker.addReferences([cloned]);
   assert.equal(api.fileIdentity(picker.files()[0]), native);
+  const unreadable = [];
+  const refs = await picker.refs({}, { unreadable });
+  assert.equal(refs[0].path, native.path); assert.deepEqual(unreadable, []);
 });
 
 test('a dropped directory retains its original File and path without reading file bytes', async t => {
@@ -86,7 +122,9 @@ test('a dropped directory retains its original File and path without reading fil
   assert.equal(reads, 0);
   assert.deepEqual(warnings, []);
   assert.match(picker.tray.innerHTML, /文件夹/);
-  const refs = await picker.refs({ pathForFile: file => file === folder ? folderPath : '' });
+  const unreadable = [];
+  const refs = await picker.refs({ pathForFile: file => file === folder ? folderPath : '' }, { unreadable });
+  assert.deepEqual(unreadable, []); assert.equal(reads, 0);
   assert.equal(refs[0].path, folderPath);
   const staged = await require('../main/pi-session/attachments').stage(cwd, refs);
   assert.equal(staged.files[0].kind, 'dir');
@@ -213,6 +251,86 @@ test('normally named files keep their names and also get cached against cache ev
   assert.equal(picker.names()[0], '粘贴图片-20261012-071818.png');
   assert.equal(picker.files()[0].type, 'image/png');
   assert.equal(new Uint8Array(await picker.files()[0].arrayBuffer()).length, bytes.length);
+});
+
+test('SVG drops and clipboard files keep the original bytes and use an image-only URL and XML analysis', async () => {
+  const api = loadComponent(), picker = createPicker(api);
+  const xml = '<svg xmlns="http://www.w3.org/2000/svg"><text>图解</text><script>unused()</script></svg>';
+  const file = new File([xml], '图解.SVG', { type: 'application/octet-stream' });
+  picker.drop({ files: [file] });
+  picker.add([new File([xml], 'image.png', { type: 'image/svg+xml; charset=utf-8' })], 'paste');
+  picker.add([new File([xml], '无后缀', { type: 'application/svg+xml' })]);
+  await tick();
+  assert.equal(api.fileIdentity(picker.files()[0]), file);
+  assert.equal(picker.names()[0], '图解.SVG');
+  assert.match(picker.names()[1], /^粘贴图片-.*\.svg$/);
+  assert.equal(picker.names()[2], '无后缀.svg');
+  assert.equal(picker.tray.innerHTML.match(/<img src="blob:stub"/g)?.length, 3);
+  assert.doesNotMatch(picker.tray.innerHTML, /<svg |<script|<iframe|<object|<embed|unused/);
+  const refs = await picker.refs({}), analysis = await picker.analysis();
+  assert.equal(refs.length, 3);
+  assert.equal(analysis.length, 3);
+  for (const [index, item] of analysis.entries()) {
+    assert.equal(refs[index].type, 'image/svg+xml');
+    assert.equal(Buffer.from(refs[index].data).toString(), xml);
+    assert.equal(item.mode, 'text');
+    assert.equal(item.text, xml);
+    assert.equal(item.truncated, false);
+    assert.equal(item.data, undefined);
+  }
+});
+
+test('SVG analysis decodes a Unicode BOM and rejects unreadable binary input', async () => {
+  const picker = createPicker(loadComponent());
+  const xml = '<svg><text>流程图</text></svg>';
+  const le = Buffer.from('\ufeff' + xml, 'utf16le');
+  picker.add([new File([le], 'little.svg'), new File([Buffer.from(le).swap16()], 'big.svg'),
+    new File([new Uint8Array([0xff, 0x80, 0x01])], 'bad.svg')]);
+  const [little, big, bad] = await picker.analysis();
+  assert.equal(little.text, xml);
+  assert.equal(big.text, xml);
+  assert.equal(bad.readError, true);
+  assert.equal(bad.data, undefined);
+});
+
+test('large SVG analysis reads a bounded text prefix and reports truncation without altering the upload', async () => {
+  const picker = createPicker(loadComponent());
+  const xml = '<svg>' + '文'.repeat(350000) + '</svg>';
+  picker.add([new File([xml], 'large.svg')]);
+  await tick();
+  const [file] = picker.files();
+  file.text = () => assert.fail('do not read the entire file');
+  const [item] = await picker.analysis();
+  assert.equal(item.mode, 'text');
+  assert.equal(item.text, xml.slice(0, 240000));
+  assert.equal(item.truncated, true);
+  assert.equal(Buffer.from((await picker.refs({}))[0].data).toString(), xml);
+});
+
+test('a draft SVG opens as a passive image and copies only a bounded PNG from the decoded preview', async () => {
+  let copied, decoded, drawn, open, click;
+  const image = { naturalWidth: 10000, naturalHeight: 5000, decode: async () => { decoded = true; } };
+  const body = { querySelector: () => image };
+  const canvas = {
+    getContext: () => ({ drawImage(...args) { drawn = args; } }),
+    toBlob: (resolve, type) => resolve(new Blob([type])),
+  };
+  const dialog = { isConnected: true, addEventListener: (_, listener) => { click = listener; },
+    querySelector: key => key === '.catt-preview-body' ? body : { focus() {} } };
+  const document = { createElement: tag => tag === 'canvas' ? canvas : dialog,
+    body: { appendChild() {} }, addEventListener() {} };
+  const api = loadComponent(null, { document, setTimeout() {} });
+  const tray = { ...fakeTray(), addEventListener: (_, listener) => { open = listener; } };
+  const picker = api.create({ tray, api: { copyImage: bytes => { copied = Buffer.from(bytes); } } });
+  picker.add([new File(['<svg onload="unused()"></svg>'], 'diagram.svg', { type: 'text/xml' })]);
+  open({ target: { closest: key => key.startsWith('.catt-openable') ? { dataset: { cattOpen: '0' } } : null } });
+  assert.match(body.innerHTML, /^<img src='blob:stub'/);
+  assert.doesNotMatch(body.innerHTML, /unused|<svg|<iframe|<object/);
+  const copy = { classList: { add() {} }, querySelector: () => ({}) };
+  await click({ target: { closest: key => key === '[data-catt-preview-copy]' ? copy : null } });
+  assert.equal(decoded, true);
+  assert.deepEqual(drawn, [image, 0, 0, 4000, 2000]);
+  assert.equal(copied.toString(), 'image/png');
 });
 
 test('refs skip an attachment that dies mid-flight and say which one and why', async () => {

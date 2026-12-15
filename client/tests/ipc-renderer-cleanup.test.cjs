@@ -11,7 +11,7 @@ const source = fs.readFileSync(path.join(__dirname, '../main/pi-session/ipc.js')
 
 test('failed renderer finalization cancels pending frames, unwires, and releases ownership without scheduling a retry', () => {
   const scheduled = [], timers = new Map(), frames = [], listeners = new Set();
-  let cleared = 0, reset = 0, artifacts = 0;
+  let cleared = 0, reset = 0, artifacts = 0, previewOwner;
   const owner = new EventEmitter();
   const handle = { ref: 'failed-ref', sessionId: 'failed-id', attachedWindow: owner,
     detached: false, ownerClosed() {},
@@ -28,7 +28,11 @@ test('failed renderer finalization cancels pending frames, unwires, and releases
     _streamTransport: stream, _releaseTimers: release,
     _uiWindow: { reset() { reset++; } }, artifactRuntime: { closeRef() { artifacts++; } },
     clearTimeout() { cleared++; }, _push() {}, _scheduleRelease() { throw Error('must not schedule release'); },
-    require(name) { assert.equal(name, './app-mcp-grant.cjs'); return grants; } });
+    require(name) {
+      if (name === '../attachment-files') return { closeLocalPreview: owner => { previewOwner = owner; } };
+      if (name === '../conversation/send-timing.cjs') return { enabled: false };
+      assert.equal(name, './app-mcp-grant.cjs'); return grants;
+    } });
   for (const [start, end] of [
     ['function _clearRelease(', 'function _scheduleRelease('],
     ['function _wire(', 'function _bindUsage('],
@@ -52,6 +56,7 @@ test('failed renderer finalization cancels pending frames, unwires, and releases
   assert.equal(cleared, 1);
   assert.equal(reset, 1);
   assert.equal(artifacts, 1);
+  assert.equal(previewOwner, handle);
   assert.equal(grants.nativePluginId(handle), '');
   context._wire({}, handle);
   assert.equal(listeners.size, 1, 'a retained live runtime can be wired again after an authorized reopen');

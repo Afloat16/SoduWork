@@ -36,6 +36,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="soduwork-ci-backup-") as temporary:
         env["SODUWORK_DATA_ROOT"] = str(Path(temporary) / "runtime")
         run("db_admin.py", "migrate")
+        run("-m", "unittest", "-v", "tests.attachment_order_postgres")
         run("-m", "alembic", "check")
         run("db_admin.py", "migrate", extra={"DB_MIGRATION_MODE": "check"})
         run("db_admin.py", "backup", "--output-dir", temporary)

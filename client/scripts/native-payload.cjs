@@ -54,7 +54,13 @@ function renderNativePayload(sizes, sources) {
   if (!Number.isSafeInteger(totalBytes)) throw Error('Payload size exceeds supported range');
   // Package self-check and installation share one function. Expanding File
   // instructions twice makes NSIS reread/recompress the complete runtime.
-  const lines = ['; Generated from the exact verified Windows payload; do not edit.', '!include "LogicLib.nsh"',
+  // The uninstaller runs the same frozen Node binary from its private temp
+  // directory. Never load an executable or a DLL from a damaged installation.
+  const node = sources.get('resources/node/node.exe');
+  const lines = ['; Generated from the exact verified Windows payload; do not edit.',
+    '!ifdef BUILD_UNINSTALLER',
+    node ? '!define SODUWORK_UNINSTALL_NODE "\\\\?\\' + literal(node) + '"' : '!error "Missing verified Windows Node runtime"',
+    '!else', '!include "LogicLib.nsh"',
     '!macro soduWorkExtractPayload ROOT', 'Push "${ROOT}"', 'Call soduWorkExtractPayload', '!macroend',
     'Function soduWorkExtractPayload', 'Exch $R8', 'Push $0'];
   let previous, completedBytes = 0, previousPercent = -1, previousCompleted = 0;
@@ -90,7 +96,7 @@ function renderNativePayload(sizes, sources) {
     const completed = index + 1;
     progress(totalBytes ? Math.floor(completedBytes / totalBytes * 70) : Math.floor(completed / files.length * 70), completed);
   }
-  lines.push('SetOutPath "$R8"', 'soduWorkNativeDone:', 'Pop $0', 'Pop $R8', 'FunctionEnd', '');
+  lines.push('SetOutPath "$R8"', 'soduWorkNativeDone:', 'Pop $0', 'Pop $R8', 'FunctionEnd', '!endif', '');
   return lines.join('\n');
 }
 module.exports = { writeNativePayload, renderNativePayload, stagedSourcePath };

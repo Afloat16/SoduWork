@@ -10,7 +10,7 @@ const source = new URL('../src/screens/Integrations.jsx', import.meta.url)
 function host(exportName, props, api = {}) {
   return createComponentHarness(source, {
     exportName, privateExports: [exportName], props,
-    dependencies: { '../api.js': { api }, '../ui.jsx': ui, '../viewport-height.js': viewport },
+    dependencies: { '../api.js': { api, can: () => true }, '../ui.jsx': ui, '../viewport-height.js': viewport },
   })
 }
 
@@ -42,6 +42,7 @@ test('new integration form offers GitLab and omits Gerrit', async (t) => {
   const labels = page.nodes(node => node.type === 'b').map(node => node.props.children).flat()
   assert.ok(labels.includes('GitLab'))
   assert.ok(!labels.includes('Gerrit'))
+  assert.ok(!labels.includes('工单系统'))
 })
 
 test('historical Gerrit cards stay visible with reenable, edit and token rotation disabled', async (t) => {
@@ -85,4 +86,9 @@ test('GitHub creation configures the API base and routes Issue imports through r
   assert.equal(card.nodes(node => node.type === 'button' && node.props.children === '立即拉取').length, 0);
   assert.match(JSON.stringify(card.render()), /在「仓库目录」配置固定拉取账号，再按仓库开启 Issue 同步/);
   assert.doesNotMatch(JSON.stringify(card.render()), /\/api\/v4/);
+  card.render({ i: { id: 'github', type: 'github', enabled: true, pullAccountSet: true,
+    repositorySyncOk: false, repositorySyncError: 'Sync failed' } });
+  assert.doesNotMatch(JSON.stringify(card.render()), /在「仓库目录」配置固定拉取账号/);
+  assert.match(JSON.stringify(card.render()), /Sync failed/);
+  assert.equal(card.nodes(n => n.type === 'button' && n.props.children === '配置 Issue 同步').length, 1);
 });

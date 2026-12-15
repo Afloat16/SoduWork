@@ -67,7 +67,31 @@ function stapleArtifact(artifactPath, run, sleep = ms => Atomics.wait(new Int32A
   }
 }
 
-function notarizeArtifact({ artifactPath, env, run, staple = true }) {
+function resumeTimedOutSubmission(error, credentials, run, sleep) {
+  const output = [error.stdout, error.stderr, error.message].join('\n');
+  const id = /(?:^\s*id:\s*|https:\/\/appstoreconnect\.apple\.com\/notary\/v2\/submissions\/)([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\b/im.exec(output)?.[1];
+  const timeout = /NSURLErrorDomain Code=-1001|request timed out/i;
+  if (!id || !timeout.test(output)) throw error;
+  console.warn('Apple request timed out; checking the existing submission ' + id);
+  for (let attempt = 0; attempt < 40; attempt++) {
+    if (attempt) sleep(30000);
+    let result;
+    try {
+      result = JSON.parse(run('xcrun', ['notarytool', 'info', id, ...credentials, '--output-format', 'json'],
+        { encoding: 'utf8', stdio: 'pipe', timeout: 60000 }));
+    } catch (lookupError) {
+      if (lookupError.code === 'ETIMEDOUT' || timeout.test(String(lookupError.stderr) + lookupError.message)) continue;
+      throw lookupError;
+    }
+    if (result.id !== id) throw new Error('Unexpected Apple submission identity');
+    if (result.status === 'Accepted') return;
+    if (result.status !== 'In Progress') throw new Error('Apple notarization status: ' + result.status);
+  }
+  throw new Error('Apple notarization still unresolved for ' + id);
+}
+
+function notarizeArtifact({ artifactPath, env, run, staple = true,
+  sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms) }) {
   assertPublicNotaryOptions(env);
   unlockSigningKeychain(env, run);
   const args = ['notarytool', 'submit', artifactPath, '--keychain-profile', notaryProfile(env)];
@@ -77,7 +101,15 @@ function notarizeArtifact({ artifactPath, env, run, staple = true }) {
   // lets notarytool resolve the profile through the user search list.
   if (keychain && env.SODUWORK_MAC_NOTARY_KEYCHAIN_SEARCH !== '1') args.push('--keychain', keychain);
   args.push('--wait');
-  run('xcrun', args);
+  const label = staple ? 'DMG notarization' : 'App notarization';
+  console.time(label);
+  try {
+    run('xcrun', args, { encoding: 'utf8', stdio: 'pipe' });
+  } catch (error) {
+    resumeTimedOutSubmission(error, args.slice(3, -1), run, sleep);
+  } finally {
+    console.timeEnd(label);
+  }
   if (staple) stapleArtifact(artifactPath, run);
 }
 

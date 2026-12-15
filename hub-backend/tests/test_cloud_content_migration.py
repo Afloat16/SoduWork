@@ -28,7 +28,8 @@ class CloudContentMigrationTests(unittest.IsolatedAsyncioTestCase):
                 ConversationHandoff.__table__, ConversationMessageReceipt.__table__]))
         async with self.sessions() as session:
             session.add(RunnerNode(id="cloud", owner_user_id=self.client.user_ref, management_state="disabled", auth_state="active"))
-            session.add(Task(id="task", title="directory", origin="cloud-conversation", note="legacy task copy", owner_user_id=self.client.user_ref))
+            session.add(Task(id="task", title="directory", origin="cloud-conversation", note="legacy task copy",
+                             owner_client_id=self.client.id, owner_user_id=self.client.user_ref))
             session.add(ConversationHandoff(id="handoff", owner_client_id=self.client.id, owner_user_id=self.client.user_ref,
                 transfer_id="transfer", task_id="task", sha256="", request_hash="hash", storage_key="", backend="",
                 options={"assigneeId": "runner:cloud:codex", "instruction": "original instruction"}, source={"goal": "original goal"}, phase="committed"))
@@ -80,6 +81,84 @@ class CloudContentMigrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue((await migration.handoff(session, self.client, handoff))["ok"])
                 self.assertEqual(handoff.storage_key, "")
                 self.assertEqual(storage.get(remaining.storage_key, remaining.backend), archive)
+
+    async def test_cloud_pages_restore_private_display_fields_from_runner_only(self):
+        from app.services import endpoint_events
+        execution = SimpleNamespace(id="stream", task_id="task", runner_id="cloud")
+        item = {"seq": 1, "kind": "custom-private-kind", "tool": "private-tool",
+                "text": "private-user-body", "at": None,
+                "detail": {"round": 1, "full": "private-full", "callId": "private-id",
+                           "arguments": {"file": "private-path"}}}
+        async with self.sessions() as session:
+            # Legacy tasks can lack a frozen owner, while the handoff and its
+            # active original device prove exactly one authorized account.
+            from sqlalchemy import update
+            await session.execute(update(Task).where(Task.id == "task").values(owner_user_id=None))
+            stored, = await endpoint_events.externalize(session, execution, [item])
+            self.assertNotIn("private", str(stored))
+            self.assertEqual(stored["detail"]["round"], 1)
+            projected, = await endpoint_events.hydrate([SimpleNamespace(**stored)], session=session)
+            self.assertEqual((projected.kind, projected.tool, projected.text, projected.detail),
+                             (item["kind"], item["tool"], item["text"], item["detail"]))
+            self.runner.caps = []
+            with self.assertRaises(HTTPException) as denied:
+                await endpoint_events.externalize(session, execution, [item])
+            self.assertEqual(denied.exception.status_code, 409)
+            ordinary = SimpleNamespace(origin="requirement", owner_user_id=self.client.user_ref)
+            with patch.object(conversation_content, "metadata_only", return_value=False):
+                self.assertEqual(await endpoint_events.externalize(session, execution, [item], task=ordinary), [item])
+
+    async def test_title_only_candidate_keeps_both_titles_until_endpoint_seals(self):
+        from app.services import conversation_content_inventory as inventory
+        from unittest.mock import AsyncMock
+        async with self.sessions() as session:
+            row = await session.get(ConversationHandoff, "handoff")
+            task = await session.get(Task, "task")
+            row.options = {"assigneeId": "runner:cloud:codex"}
+            row.source = {"title": "private first question"}
+            task.title, task.note = "private renamed title", ""
+            await session.delete(await session.get(TaskEvent, "brief"))
+            await session.commit()
+            _, candidates = inventory.query("handoff", self.client.user_ref)
+            self.assertEqual(list(await session.scalars(candidates)), [row.id])
+            with patch.object(self.runner, "call", AsyncMock(return_value={"ok": False})):
+                with self.assertRaises(HTTPException):
+                    await migration.handoff(session, self.client, row)
+            self.assertEqual((row.source["title"], task.title), ("private first question", "private renamed title"))
+            await migration.handoff(session, self.client, row)
+            self.assertEqual((row.source["title"], task.title), (conversation_content.CLOUD_TITLE,) * 2)
+            self.assertNotIn("private", str(row.options))
+            self.assertEqual(list(await session.scalars(candidates)), [])
+            body = await conversation_content.load_options(row.owner_user_id, "handoff:handoff", row.options, session=session)
+            self.assertEqual((body["sourceTitle"], body["legacyTaskTitle"]), ("private first question", "private renamed title"))
+
+    async def test_repeating_an_explicit_migration_keeps_new_private_fields_on_endpoint(self):
+        async with self.sessions() as session:
+            row = await session.get(ConversationHandoff, "handoff")
+            row.options = await conversation_content.save_options("cloud", self.client.user_ref, "handoff:handoff",
+                {**row.options, "inputs": [{"name": "private-input.txt"}], "sourceTitle": "private-title"}, session=session)
+            await session.commit()
+            await migration.handoff(session, self.client, row)
+            self.assertNotIn("private", str(row.options))
+            restored = await conversation_content.load_options(row.owner_user_id, "handoff:handoff", row.options, session=session)
+            self.assertEqual(restored["sourceTitle"], "private-title")
+            self.assertEqual(restored["inputs"][0]["name"], "private-input.txt")
+
+    def test_statistics_and_receipts_exclude_free_text(self):
+        snap = conversation_content.cloud_snapshot({"usage": {"input": 10, "costUsd": "0.0137", "private counter": 5,
+            "reply": "private reply"}, "tokens": {"input": 9, "path": "private tokens"},
+            "error": "private tool failure", "failurePath": "/private/history", "workDir": "/private/work"})
+        self.assertEqual(snap["usage"], {"input": 10, "costUsd": "0.0137"})
+        self.assertEqual(snap["tokens"], {"input": 9})
+        receipt = conversation_content.admission_receipt({"ok": False, "note": "private response",
+            "error": "private tool error", "round": 2, "data": {"text": "private ask"}})
+        self.assertEqual(receipt["round"], 2)
+        busy = conversation_content.admission_receipt({"ok": False, "code": "EXECUTION_SWITCH_BUSY",
+            "error": "private active command"})
+        self.assertEqual(busy["code"], "EXECUTION_SWITCH_BUSY")
+        unknown = conversation_content.admission_receipt({"ok": False, "code": "private diagnostic", "error": "private"})
+        self.assertNotIn("code", unknown)
+        self.assertNotIn("private", str([snap, receipt, busy, unknown]))
 
     async def test_changed_endpoint_owner_never_receives_legacy_content(self):
         async with self.sessions() as session:

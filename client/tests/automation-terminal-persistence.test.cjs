@@ -14,17 +14,21 @@ function fixture(t) {
   const journal = diskJournal(directory), key = keyOf(identity, 'run');
   const input = { runId: 'run', adapterId: 'pi', text: 'Create a short report.' };
   const acknowledgements = [], calls = [], warnings = [], workers = [];
-  let finish, current = identity, claimResult, claimWait, offline = false, switchDuringInbox = false, claims = 0;
+  let finish, current = identity, claimResult, inboxWait, offline = false, switchBeforeReceipt = false, claims = 0;
   const completion = new Promise(resolve => { finish = resolve; });
   const deps = {
-    identityOf: async () => current, journal, catalog: async () => [], instanceId: 'original',
+    identityOf: async () => {
+      const captured = current;
+      if (switchBeforeReceipt) { switchBeforeReceipt = false; current = otherIdentity; }
+      return captured;
+    }, journal, catalog: async () => [], instanceId: 'original',
     onError: value => warnings.push(value),
     request: async (owner, route, body) => {
       if (route.endsWith('/inbox')) {
-        if (switchDuringInbox) { switchDuringInbox = false; current = otherIdentity; }
+        if (inboxWait) await inboxWait;
         return { items: [{ id: 'run' }] };
       }
-      if (route.endsWith('/claim')) { claims++; if (claimWait) await claimWait; return claimResult || { ok: true, input }; }
+      if (route.endsWith('/claim')) { claims++; return claimResult || { ok: true, input }; }
       if (route.endsWith('/state')) {
         if (['succeeded', 'failed'].includes(body.state)) {
           assert.equal(diskJournal(directory).read(key).state, body.state, 'terminal acknowledgements require the durable outcome');
@@ -60,9 +64,9 @@ function fixture(t) {
   return { directory, journal, key, identity, otherIdentity, acknowledgements, calls, warnings,
     finish, worker, failTerminalWrites, get record() { return diskJournal(directory).read(key); },
     get claims() { return claims; }, setClaim: value => { claimResult = value; },
-    blockClaim: value => { claimWait = value; },
+    blockInbox: value => { inboxWait = value; },
     setOffline: value => { offline = value; }, setCurrent: value => { current = value; },
-    switchDuringInbox: () => { switchDuringInbox = true; } };
+    switchBeforeReceipt: () => { switchBeforeReceipt = true; } };
 }
 
 for (const [result, state] of [[{ ok: true }, 'succeeded'], [{ ok: false }, 'failed']]) {
@@ -100,12 +104,12 @@ test('consecutive persistence failures retain the same outcome without heartbeat
   assert.deepEqual(f.calls, ['open', 'send']);
 });
 
-test('completion while a claim is in flight cannot become a new running acknowledgement', async t => {
+test('completion while the inbox poll is in flight cannot become a new running acknowledgement', async t => {
   const f = fixture(t), worker = f.worker();
   await worker.tick();
   f.failTerminalWrites(1);
   let release;
-  f.blockClaim(new Promise(resolve => { release = resolve; }));
+  f.blockInbox(new Promise(resolve => { release = resolve; }));
   const polling = worker.tick();
   await turn();
   f.finish({ ok: true }); await turn();
@@ -160,12 +164,12 @@ test('pending completion does not overwrite a journal now owned by another worke
   assert.deepEqual(f.calls, ['open', 'send']);
 });
 
-test('a worker replacement during claim retains its journal after the old completion write fails', async t => {
+test('a worker replacement during the inbox poll retains its journal after the old completion write fails', async t => {
   const f = fixture(t), worker = f.worker();
   await worker.tick();
   f.failTerminalWrites(1);
   let release;
-  f.blockClaim(new Promise(resolve => { release = resolve; }));
+  f.blockInbox(new Promise(resolve => { release = resolve; }));
   const polling = worker.tick();
   await turn();
   f.finish({ ok: true }); await turn();
@@ -182,7 +186,7 @@ test('persisting a pending completion retains the original account check before 
   await worker.tick();
   f.failTerminalWrites(1);
   f.finish({ ok: true }); await turn();
-  f.switchDuringInbox();
+  f.switchBeforeReceipt();
   await worker.tick();
   assert.equal(f.record.state, 'succeeded');
   assert.deepEqual(f.acknowledgements.map(row => row.state), ['starting', 'running']);

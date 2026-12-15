@@ -57,8 +57,11 @@ app.whenReady().then(async()=>{
     assert.match(await title('.rq-scopes [data-rq-scope=all]'),/有权查看/);
     assert.match(await title('#hbApprovalInbox'),/交付验收/);assert.match(await title('#rqArchiveEntry'),/已归档或已取消/);
     await shot('all-visible-wide');
-    await click('#hbApprovalInbox');assert.equal(await js("fixtureCalls.filter(row=>row[0]==='approval').length"),1);
-    report.checks.push('Every current scope retains its exact rows and badge counts; company-shared content appears only in All visible, active work stays related, and approval navigation is unchanged');
+    assert.equal(await js("document.querySelector('#hbApprovalInbox').checkVisibility()"),false,
+      'The retired confirmation inbox entry is hidden');
+    assert.equal(await js("fixtureCalls.filter(row=>row[0]==='approval').length"),0,
+      'Scope navigation never opens the hidden confirmation inbox');
+    report.checks.push('Every current scope retains its exact rows and badge counts; company-shared content appears only in All visible, active work stays related, and the confirmation inbox entry stays hidden');
     await click('#rqArchiveEntry');assert.deepEqual(await ids(),['archived','cancelled']);assert.equal(await count(),'· 已归档 · 2 条');
     assert.match(await title('#rqArchiveEntry'),/返回/);
     await click('.rq-scopes [data-rq-scope=related]');assert.deepEqual(await ids(),['archived']);assert.equal(await count(),'· 已归档 · 1 条');
@@ -76,6 +79,8 @@ app.whenReady().then(async()=>{
       }
       assert.equal(await js("document.querySelector('.rq-scopes [data-rq-scope=all]').firstChild.textContent"),await js("SoduWorkI18n.translateText('全部可见')"));
       assert.equal(await title('#hbApprovalInbox'),await js("SoduWorkI18n.translateText('查看当前需要我确认的需求、交付验收、合并、环境验收或发布事项。')"));
+      assert.equal(await js("document.querySelector('#hbApprovalInbox').checkVisibility()"),false,
+        'Changing locale never restores the hidden confirmation inbox entry');
       assert.equal(await title('#rqArchiveEntry'),await js("SoduWorkI18n.translateText('查看已归档或已取消的需求；它们不再显示在当前需求池中。')"));
       await click('#rqArchiveEntry');assert.deepEqual(await ids(),['archived','cancelled']);
       assert.equal(await title('#rqArchiveEntry'),await js("SoduWorkI18n.translateText('返回未归档且未取消的当前需求。')"));
@@ -85,6 +90,8 @@ app.whenReady().then(async()=>{
     await click('.rq-scopes [data-rq-scope=related]');win.setContentSize(480,1000);await wait(150);
     assert.equal(await js('document.documentElement.scrollWidth<=innerWidth+1'),true);
     assert.equal(await js("document.querySelector('#rqScope').getClientRects().length>0"),true);
+    assert.equal(await js("document.querySelector('#hbApprovalInbox').checkVisibility()"),false,
+      'The confirmation inbox entry remains hidden at narrow widths');
     assert.match(await title('#rqScope'),/仓库成员/);assert.equal(await js("document.querySelector('#rqScopeHint')"),null);
     await shot('related-narrow');
     assert.deepEqual(await js('fixtureErrors'),[]);assert.equal(await js("fixtureCalls.some(row=>['patch','submit-review','review'].includes(row[0]))"),false);

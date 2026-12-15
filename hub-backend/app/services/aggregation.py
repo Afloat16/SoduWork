@@ -325,18 +325,34 @@ async def _ingest_one_legacy(session: AsyncSession, integration: models.Integrat
 
 
 async def ingest_many(session: AsyncSession, integration: models.Integration, items: list[dict]) -> dict:
-    results = [await ingest_one(session, integration, e) for e in items]
-    assigned = sum(1 for r in results if r.get("assigned"))
-    # Return unresolved repositories directly to the sender.
-    # A successful HTTP response must not conceal tasks left unassigned.
-    unmapped = sorted({r.get("extRepo") for r in results
-                       if r.get("ok") and r.get("extRepo") and not r.get("repoMapped")})
+    assigned = unassigned = skipped = 0
+    rejected = []
+    unmapped = set()
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            rejected.append({"index": index, "reason": "expected an object"})
+            continue
+        result = await ingest_one(session, integration, item)
+        if not result["ok"]:
+            rejected.append({"index": index, "reason": result["reason"]})
+            continue
+        if result.get("skipped"):
+            skipped += 1
+            continue
+        if result["assigned"]:
+            assigned += 1
+        else:
+            unassigned += 1
+        if result.get("extRepo") and not result["repoMapped"]:
+            unmapped.add(result["extRepo"])
     return {
-        "ok": True,
-        "count": len(results),
+        "ok": not rejected,
+        "count": len(items),
         "assigned": assigned,
-        "unassigned": len(results) - assigned,
-        "unmappedRepos": unmapped,
+        "unassigned": unassigned,
+        "skipped": skipped,
+        "rejected": rejected,
+        "unmappedRepos": sorted(unmapped),
     }
 
 

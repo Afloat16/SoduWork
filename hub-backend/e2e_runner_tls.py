@@ -210,6 +210,7 @@ def main() -> int:
                      {"darwin": "truststore._macos", "win32": "truststore._windows"}.get(
                          sys.platform, "truststore._openssl"),
                      "--add-data", str(backend / "app/agent_catalog.json") + os.pathsep + "app",
+                     "--add-data", str(backend / "app/agent_toolchains.json") + os.pathsep + "app",
                      "--distpath", str(root / "dist"), "--workpath", str(root / "build"),
                      "--specpath", str(root), str(worker)]
             with (output / "build.log").open("wb") as log:

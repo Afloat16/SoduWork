@@ -114,9 +114,11 @@ test('协作会话索引只保存非敏感元数据', () => {
   vm.runInNewContext(source, { window }, { filename: 'chat-collaboration-store.js' });
   window.ChatCollaborationStore.bind('conversation-1', {
     taskId: 'task-1', title: '演示任务', prompt: '不要保存我', credentials: 'secret',
+    agentKind: 'local:' + 'a'.repeat(40),
   });
   const saved = JSON.parse(values.soduwork_work_collaboration_sessions_v1)['conversation-1'];
   assert.equal(saved.taskId, 'task-1');
+  assert.equal(window.ChatCollaborationStore.get('conversation-1').tasks[0].agentKind, 'local:' + 'a'.repeat(40));
   assert.equal(Object.prototype.hasOwnProperty.call(saved, 'prompt'), false);
   assert.equal(Object.prototype.hasOwnProperty.call(saved, 'credentials'), false);
 });

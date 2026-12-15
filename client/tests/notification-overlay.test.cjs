@@ -17,7 +17,7 @@ function zIndex(source, selector) {
 
 test('feedback bubbles stay above plugin and application modal overlays', () => {
   const petZ = zIndex(read('components/pet/pet.css'), 'pet-bubble');
-  const deskZ = zIndex(read('desk.html'), 'desk-toast');
+  const deskZ = zIndex(read('components/panels/feedback-toast.css'), 'desk-toast');
   const pluginZ = zIndex(read('components/panels/plugin-ui-host.css'), 'pui-layer');
   const appZ = zIndex(read('components/panels/panels-apps.css'), 'apps-modal-layer');
 

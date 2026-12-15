@@ -81,6 +81,8 @@ class RemoteRunner(runner_hub._Runner):
         return bus.healthy and self.node in bus.peers and super().alive()
 
     async def call(self, op, data, timeout=60, *, _rerouted=False):
+        if error := runner_hub.enterprise_route_error(self.caps, op, data):
+            return error
         from .session_read_budget import deadline_active, remaining
         try:
             packet_timeout = remaining(timeout + 5)

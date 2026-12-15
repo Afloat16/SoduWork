@@ -259,7 +259,7 @@ async def packet(session: AsyncSession, task: models.Task,
     rows = attachment_rows if attachment_rows is not None else \
         list((await session.execute(select(models.Attachment).where(
             models.Attachment.task_id == task.id
-        ).order_by(models.Attachment.created_at))).scalars().all())
+        ).order_by(*models.Attachment.chronological_order()))).scalars().all())
     evidence = _artifact_evidence(artifact)
     for row in rows:
         meta = dict(getattr(row, "evidence_meta", None) or {})

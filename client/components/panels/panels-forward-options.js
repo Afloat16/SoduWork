@@ -377,7 +377,7 @@ function _fwdChoiceIsCurrent(choice) {
   const id = _fwdId(choice.id);
   if (!id) return false;
   if (choice.type === 'mate') {
-    return _fwdMateRows.some(row => _fwdSameId(row.id, id) && row.hasBox);
+    return _fwdMateVisible().some(row => _fwdSameId(row.id, id) && row.hasBox);
   }
   if (choice.type === 'workflow') {
     const flow = _fwdWorkflowOf(id);
@@ -497,6 +497,13 @@ function _fwdSyncConfirm(tid) {
     return;
   }
   const title = choice.name || '';
+  // Selecting a colleague must not reset the model on the AI tab.
+  if (choice.type === 'mate') {
+    decision.innerHTML = '';
+    button.disabled = busy;
+    button.textContent = '确认转给 ' + title;
+    return;
+  }
   const agent = choice.type === 'direct' ? _fwdSubstrateOf(choice.id) : null;
   const localAllowed = _fwdLocalModelAllowed(agent);
   const canPickModel = _fwdCanPickModel(agent);
@@ -534,8 +541,7 @@ function _fwdSyncConfirm(tid) {
   if (modelState.stale) _fwdSetStatus(modelState.catalogError
     ? '本地模型配置暂时无法读取，请刷新后重试' : '原模型已不可用，请重新选择', true);
   button.textContent = choice.type === 'workflow' ? '按这套方法开始' :
-    choice.type === 'native' ? '确认在对话执行' :
-    choice.type === 'direct' ? '确认交给 ' + title : '确认转给 ' + title;
+    choice.type === 'native' ? '确认在对话执行' : '确认交给 ' + title;
 }
 
 function _fwdSetStatus(message, error) {

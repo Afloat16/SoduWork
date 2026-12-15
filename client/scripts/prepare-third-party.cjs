@@ -101,7 +101,9 @@ async function prepare(context) {
   fs.rmSync(output, { recursive: true, force: true });
   const staged = require('./prepare-pi-runtime.cjs').preparePiRuntime(client);
   const dirs = packages(path.join(staged.output, 'node_modules'));
-  for (const name of ['openai', 'ssh2', 'asn1', 'bcrypt-pbkdf', 'safer-buffer', 'tweetnacl']) dirs.push(path.join(client, 'node_modules', name));
+  for (const name of ['@cordisjs/core', 'cosmokit', 'openai', 'ssh2', 'asn1', 'bcrypt-pbkdf', 'safer-buffer', 'tweetnacl']) {
+    dirs.push(path.join(client, 'node_modules', name));
+  }
   const rows = collect(dirs, ROOT, output, manifest);
   const shell = path.join(client, '.runtime/git');
   if (context?.electronPlatformName === 'win32') {

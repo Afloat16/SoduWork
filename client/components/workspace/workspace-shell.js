@@ -34,7 +34,6 @@
     get _empty() { return _empty; },
     get chatsLoading() { return chatsLoading; }, set chatsLoading(value) { chatsLoading = value; },
   };
-  const { setChats, upsertChat, removeChat, setActiveChat, pinStorageKey, legacyPinnedIds, pinnedIds, togglePinned, forgetPinned, deleteHistoryChat, archiveHistoryChat, rememberChatName, updateChatState, renameChat, closeChatMenu, openChatRename, chatMenuItem, _newChatRow, _paintChatLocale, _paintChatRow, _syncChatList, renderChats, subscribeConversationPresence, refreshConversationHistory } = global.WorkspaceChatList.create(chatContext);
 
   /* One 24-unit optical grid for the rail and its menus. Both states reuse
      the same outlines: selection adds ink without shrinking or changing the
@@ -122,22 +121,26 @@
   const wsT = (key, fallback) => global.SoduWorkI18n && typeof global.SoduWorkI18n.t === 'function'
     ? global.SoduWorkI18n.t(key, fallback) : fallback;
   const navLabel = (key) => wsT('nav.' + key, META[key] ? (META[key][2] || META[key][0]) : key);
-  const navLabelHtml = (key) => global.SoduWorkI18n?.html
-    ? global.SoduWorkI18n.html('nav.' + key, META[key] ? (META[key][2] || META[key][0]) : key)
-    : '<span>' + navLabel(key) + '</span>';
-  const groupLabel = (label) => label === '协作' ? wsT('group.collaboration', label) :
-    label === 'AI 与账号' ? wsT('group.ai', label) : label === '偏好' ? wsT('group.preferences', label) : label;
+  const settingsLabels = { agents: '引擎管理', cloud: '云端环境' };
+  const navLabelHtml = (key) => {
+    const settingsLabel = settingsLabels[key];
+    const labelKey = (settingsLabel ? 'nav.settings.' : 'nav.') + key;
+    const fallback = settingsLabel || META[key]?.[2] || META[key]?.[0] || key;
+    return global.SoduWorkI18n?.html
+      ? global.SoduWorkI18n.html(labelKey, fallback)
+      : '<span>' + wsT(labelKey, fallback) + '</span>';
+  };
+  const groupLabel = (key, fallback) => key ? wsT('group.' + key, fallback) : fallback;
 
   /* Main navigation lists frequent actions in priority order. */
   const HOME_GROUPS = [
     ['', ['schedules', 'skills', 'library', 'notices']],
     ['协作', ['history'], 'collaboration'],
   ];
-  /* Account navigation groups personal work, security and preferences. */
   const SETTINGS_GROUPS = [
-    ['AI 与账号', ['account', 'usage', 'agents', 'models', 'cloud', 'codeacct']],
-    ['工作内容', ['archive']],
-    ['偏好', ['shortcuts', 'skin', 'settings']],
+    ['账号与用量', ['account', 'usage'], 'accountUsage'],
+    ['AI 与执行', ['agents', 'models', 'cloud', 'codeacct'], 'aiExecution'],
+    ['工作区', ['archive', 'settings', 'skin', 'shortcuts'], 'workspace'],
   ];
   const SETTINGS_KEYS = new Set(SETTINGS_GROUPS.reduce((a, g) => a.concat(g[1]), []));
   /* Primary destinations stay in one predictable order. Keep the rail flat so
@@ -169,15 +172,15 @@
      Inherit its ink from the menu so themes and selection keep the same geometry. */
   const SETTINGS_MENU_ICONS = {
     account: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="9" r="2.75"/><path d="M6 18.5V18a6 6 0 0 1 12 0v.5"/>',
-    usage: '<path d="M5.5 18.5a9 9 0 1 1 13 0M12 3v2M3 12h2M19 12h2M13.25 10.75 17 7"/><circle cx="12" cy="12" r="1.75"/>',
-    agents: '<rect x="4" y="7" width="16" height="13" rx="4"/><path d="M12 3v4M2 11v4M22 11v4M9 16h6M8.5 11.5v1M15.5 11.5v1"/>',
+    usage: '<path d="M5.3 18.5a9 9 0 1 1 13.4 0M12 5.5v2M5.5 12h2M16.5 12h2M12 13l4-4"/><circle cx="12" cy="13" r="1.2"/>',
+    agents: '<rect x="6.25" y="6.25" width="11.5" height="11.5" rx="2.5"/><rect x="10" y="10" width="4" height="4" rx="0.7"/><path d="M9.5 3.5v2.75m5-2.75v2.75M9.5 17.75v2.75m5-2.75v2.75M3.5 9.5h2.75m-2.75 5h2.75m11.5-5h2.75m-2.75 5h2.75"/>',
     models: '<path d="m12 3 9 4.5-9 4.5-9-4.5ZM3 12l9 4.5 9-4.5M3 16.5l9 4.5 9-4.5"/>',
     cloud: '<path d="M7.25 18.5H6.5a4 4 0 1 1 .2-8 5.75 5.75 0 0 1 11.2-1.75A4.9 4.9 0 0 1 17 18.5Z"/>',
-    codeacct: '<circle cx="8" cy="16" r="4.5"/><path d="m11.25 12.75 9-9M17.5 6.5 20 9M14.5 9.5 17 12"/>',
+    codeacct: '<rect x="5" y="10" width="14" height="10.5" rx="2.5"/><path d="M8.25 10V7.25a3.75 3.75 0 0 1 7.5 0V10M12 14.25v2.5"/>',
     archive: '<rect x="3.5" y="3.5" width="17" height="4.5" rx="1.5"/><path d="M5 8v10.5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8M9.5 12h5"/>',
     shortcuts: '<rect x="2.5" y="5" width="19" height="14" rx="3"/><path d="M6.5 9h1M11.5 9h1M16.5 9h1M6.5 12h1M11.5 12h1M16.5 12h1M7.5 15.5h9"/>',
     skin: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.25 5.25l1.5 1.5M17.25 17.25l1.5 1.5M5.25 18.75l1.5-1.5M17.25 6.75l1.5-1.5"/>',
-    settings: '<path d="M10 3h4l.6 2.2 1.7 1 2.2-.6 2 3.4-1.6 1.6v2.8l1.6 1.6-2 3.4-2.2-.6-1.7 1L14 21h-4l-.6-2.2-1.7-1-2.2.6-2-3.4 1.6-1.6v-2.8L3.5 9l2-3.4 2.2.6 1.7-1Z"/><circle cx="12" cy="12" r="3"/>',
+    settings: SETTINGS_TRACKS + SETTINGS_KNOBS,
   };
   const menuIcon = (key) => SETTINGS_MENU_ICONS[key]
     ? '<svg class="ws-settings-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">' + SETTINGS_MENU_ICONS[key] + '</svg>'
@@ -242,6 +245,8 @@
   }
 
   let root = null, active = '', nav = null, rail = null, railMoreMenu = null, recent = null, chats = null, pinnedChats = null, chatItems = [];
+  // The chat list subscribes to account changes and needs the workspace state above.
+  const { mountFirstSend, setChats, upsertChat, removeChat, setActiveChat, pinStorageKey, legacyPinnedIds, pinnedIds, togglePinned, forgetPinned, deleteHistoryChat, archiveHistoryChat, rememberChatName, updateChatState, renameChat, closeChatMenu, openChatRename, chatMenuItem, _newChatRow, _paintChatLocale, _paintChatRow, _syncChatList, renderChats, subscribeConversationPresence, refreshConversationHistory } = global.WorkspaceChatList.create(chatContext);
   /* The main process persists the last manually selected directory. It is a fallback
      for new chats, not project membership; choosing the default workspace clears it. */
   let recentWorkspace = { dir: '', name: '' }, recentWorkspaceLoaded = false;
@@ -333,9 +338,9 @@
       if (group === 'collaboration') return '<div class="ws-nav-group">' +
         '<button class="ws-section-toggle" id="wsCollaborationToggle" type="button" aria-expanded="' + !collaborationCollapsed +
           '" aria-controls="wsCollaborationItems" title="' + (collaborationCollapsed ? '展开' : '收起') + label + '">' +
-          '<span>' + groupLabel(label) + '</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 9 5 5 5-5"/></svg></button>' +
+          '<span>' + groupLabel(group, label) + '</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 9 5 5 5-5"/></svg></button>' +
         '<div class="ws-nav-children" id="wsCollaborationItems"' + (collaborationCollapsed ? ' hidden' : '') + '>' + children + '</div></div>';
-      return '<div class="ws-nav-group">' + (label ? '<div class="ws-section-label">' + groupLabel(label) + '</div>' : '') + children + '</div>';
+      return '<div class="ws-nav-group">' + (label ? '<div class="ws-section-label">' + groupLabel(group, label) + '</div>' : '') + children + '</div>';
     }).join('');
   }
 
@@ -362,7 +367,7 @@
         '<button class="ws-update ws-rail-update" id="wsUpdate" hidden title="有新版本已就绪，点一下重启更新" aria-label="重启并更新">' +
           '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v9"/><path d="m8.5 9.5 3.5 3.5 3.5-3.5"/><path d="M5 15a7 7 0 0 0 14 0"/></svg><i></i></button>' +
         '<button class="ws-rail-button ws-rail-notices" type="button" data-rail-view="notices" aria-label="' + noticeText + '" title="' + noticeText + '" aria-describedby="wsRailNoticeBadge">' +
-          railIcon('notices') + '<em id="wsRailNoticeBadge"></em></button>' +
+          railIcon('notices') + '<em class="ui-count-badge" id="wsRailNoticeBadge"></em></button>' +
         '<button class="ws-rail-account" id="wsRailMine" type="button" title="打开个人信息" aria-label="打开个人信息">' +
           '<span class="ws-rail-avatar" aria-hidden="true"><span data-soduwork-user-initial>我</span></span></button>' +
       '</div>';
@@ -852,7 +857,7 @@
     if (btn) global.ClientUpdateView?.present(status, btn);
   }
 
-  global.WorkspaceShell = { mount, setActive, setTasks, setChats, upsertChat, removeChat, setActiveChat, renameChat,
+  global.WorkspaceShell = { mount, mountFirstSend, setActive, setTasks, setChats, upsertChat, removeChat, setActiveChat, renameChat,
                             searchChats: () => chatItems.filter(row => !row.pending).map(row => ({ ...row })),
                             searchProjects: () => sidebarProjects?.searchProjects() || [],
                             openSearchProject: id => sidebarProjects?.openSearchProject(id),

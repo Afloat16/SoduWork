@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     soduwork_env: str = "development"
     # auto: upgrade/adopt at startup (single-instance/dev); check: release job migrates first.
     db_migration_mode: str = "auto"
+    proxy_usage_shadow_enabled: bool = False
     # Enable before transcript migration; old peers then cannot refill Hub bodies.
     # Rolling upgrades keep legacy reads until every endpoint has acknowledged.
     soduwork_conversation_metadata_only: bool = False
@@ -147,6 +148,7 @@ class Settings(BaseSettings):
     # Task attachment storage: MinIO or S3-compatible storage.
     # Use MinIO when minio_endpoint is set; otherwise use ignored local uploads/ storage for development.
     # Keep AK/SK credentials in .env, outside the database and repository.
+    artifact_staging_dir: str = ""
     minio_endpoint: str = ""          # For example, minio.example.com, without a URL scheme.
     minio_access_key: str = ""
     minio_secret_key: str = ""
@@ -155,7 +157,6 @@ class Settings(BaseSettings):
     attach_max_mb: int = 20           # Maximum size per file in MB.
     attach_owner_quota_bytes: int | None = Field(default=None, ge=0)
     attach_org_quota_bytes: int | None = Field(default=None, ge=0)
-    artifact_staging_dir: str = ""
     # Independent document-library storage.
     # local is the default; remote selects the first fully configured protocol; auto falls back to local when none is configured.
     # Existing files retain their recorded backend; all backends isolate object keys by user hash.

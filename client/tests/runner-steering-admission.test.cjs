@@ -35,7 +35,8 @@ async function fixture(t, spec, { delayedDispatch = false, delayedPlugin = false
     error: status === 'stopped' ? '你把它叫停了' : '' });
   const runtime = { async rpc(op, value) {
     calls.push({ op, value });
-    if (op === 'runtime.detect') return { ok: true, data: {} };
+    if (op === 'runtime.models') return { ok: true, data: { ok: true, catalogAvailable: true, models: [{ id: 'account-model' }] } };
+    if (op === 'runtime.detect') return require('./fixture/runner-access.cjs').runnerDetected(value.key);
     if (op === 'job.dispatch') {
       const receipt = { ok: true, data: { ok: true,
         ref: _uuidV5('9af442c8-cd1d-4b91-a668-22da2b2635bf', value.dispatchId) } };
@@ -59,6 +60,7 @@ async function fixture(t, spec, { delayedDispatch = false, delayedPlugin = false
     modelConfig: { fetchModel: async () => model, fetchSelection: async () => model } });
   const session = await adapter.createSession({ identity: {}, native: { runner: { openOptions: {
     app, cwd: root, ref: 'admission-' + spec.id,
+    ...require('./fixture/runner-access.cjs').interactiveGrant(spec.id, root),
     resolvePlugins: async ids => {
       if (delayedPlugin) await plugin.promise;
       return { items: ids.map(pluginId => ({ pluginId, name: 'Fixture', version: '1', context: 'Selected plugin context', capabilities: {} })), grant: { cleanup() {} } };
@@ -115,13 +117,14 @@ async function fixture(t, spec, { delayedDispatch = false, delayedPlugin = false
 
 for (const spec of catalog.runnerRuntimes()) {
   test(spec.id + ': stale stop timer cannot settle guidance while its admission reply is pending', async t => {
-    const f = await fixture(t, spec), { guide, later } = await f.beginSteering();
+    const f = await fixture(t, spec), { guide, later } = await f.beginSteering({ inputPreparation: { userText: 'old guidance' } });
     let settled = false; guide.completion.then(() => { settled = true; });
     await until(() => f.comments.length === 1); await delay(35);
     assert.equal(settled, false);
     assert.equal(f.handle.snapshot().status, 'streaming');
     assert.equal(f.comments[0].value.text, 'edited guidance');
     assert.match(f.comments[0].value.promptText, /edited guidance/);
+    assert.doesNotMatch(f.comments[0].value.promptText, /old guidance/);
     assert.equal(f.polls, 1, 'old timer is cleared before native admission');
     assert.deepEqual(f.handle.snapshot().execution.queue.map(row => row.id), [later.queueId]);
     f.admit(); f.complete();

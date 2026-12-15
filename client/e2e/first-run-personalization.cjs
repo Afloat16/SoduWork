@@ -1,0 +1,180 @@
+'use strict';
+
+// Exercise production sign-in events and onboarding controls in an isolated Chromium profile.
+const electron = require('electron');
+if (typeof electron === 'string') {
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  delete env.NODE_OPTIONS;
+  const child = require('node:child_process').spawn(electron, [__filename], { env, windowsHide: true, stdio: 'inherit' });
+  const timer = setTimeout(() => child.kill(), 30000);
+  child.on('exit', code => { clearTimeout(timer); process.exitCode = code ?? 1; });
+} else {
+  const assert = require('node:assert/strict');
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { pathToFileURL } = require('node:url');
+  const { app, BrowserWindow } = electron;
+  const client = path.resolve(__dirname, '..');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-first-use-'));
+  app.setPath('userData', path.join(root, 'profile'));
+  app.disableHardwareAcceleration();
+  const fixture = path.join(root, 'first-run.html');
+  const preview = process.env.SODUWORK_FIRST_RUN_PREVIEW_DIR;
+  if (preview) { assert.ok(path.isAbsolute(preview)); fs.mkdirSync(preview, { recursive: true }); }
+  const source = pathToFileURL(client + path.sep).href;
+  const styles = ['components/client-auth/client-auth.css', 'components/client-auth/first-run.css'];
+  const scripts = ['core/api-work-plugins.js', 'api.js', 'components/client-auth/account-ui.js', 'components/client-auth/email-auth.js',
+    'components/client-auth/first-run-copy.js', 'components/client-auth/first-run.js', 'components/client-auth/client-auth.js'];
+
+  function setupFixture() {
+    window.fixtureLocale = 'en-US';
+    window.SoduWorkI18n = { getLocale: () => fixtureLocale, translateText: text => text };
+    window.user = JSON.parse(sessionStorage.getItem('fixture.user') || 'null');
+    window.savedFolders = [];
+    window.cfg = { remind: 'light' };
+    window.saveCfg = () => sessionStorage.setItem('fixture.remind', cfg.remind);
+    window.authReply = () => user ? {
+      ok: true, stored: true, user, session: 'synthetic-test-session',
+      clientId: 'fixture-first-run-device', expiresIn: 1000,
+    } : { ok: true, stored: true, activationRequired: true, clientId: 'fixture-first-run-device' };
+    window.soduWorkAPI = {
+      configureRunner: async () => ({ ok: true }),
+      getAppVersion: async () => 'fixture',
+      getHubConnection: async () => ({ hub: sessionStorage.getItem('fixture.hub') || 'https://service.soduwork.ai', editable: true }),
+      deviceAuthBootstrap: async () => authReply(),
+      deviceAccountAction: async payload => {
+        const id = payload.email.split('@')[0];
+        window.user = { id, username: id, email: payload.email, displayName: 'Fixture user' };
+        sessionStorage.setItem('fixture.user', JSON.stringify(user));
+        return { ...authReply(), created: payload.action === 'register', firstDeviceLogin: id === 'fresh-device' };
+      },
+      conversationSession: {
+        pickWorkdir: async options => {
+          if (options.persist !== false) throw Error('Folder choice must wait for Done');
+          return { ok: true, dir: 'C:/fixture/work' };
+        },
+        saveWorkdir: async dir => { savedFolders.push(dir); return { ok: true }; },
+      },
+    };
+    window.fetch = async (url, options) => {
+      if (String(url).includes('policy')) return Response.json({ mailReady: false });
+      if (String(url).endsWith('/client-auth/me') && options?.method === 'PATCH') {
+        user.displayName = JSON.parse(options.body).displayName;
+        sessionStorage.setItem('fixture.user', JSON.stringify(user));
+      }
+      return Response.json({ user });
+    };
+  }
+
+  fs.writeFileSync(fixture, '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; script-src &#39;unsafe-inline&#39; file:; style-src file:; img-src file:;"><base href="' + source + '">' +
+    styles.map(file => '<link rel="stylesheet" href="' + file + '">').join('') +
+    '</head><body><button id="firstRunEdit">Personalization</button><p id="introAnchor"></p><textarea id="draft"></textarea>' +
+    '<script>(' + setupFixture.toString() + ')()</script>' +
+    scripts.map(file => '<script src="' + file + '"></script>').join('') +
+    '<script>addEventListener("DOMContentLoaded",()=>{SoduWorkFirstRun.mountStarter(document.getElementById("introAnchor"),document.getElementById("draft"));dispatchEvent(new Event("soduwork-workspace-ready"));});</script>' +
+    '</body></html>');
+
+  let win;
+  const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const js = code => win.webContents.executeJavaScript(code, true).catch(error => { throw Error(code + ': ' + error.message); });
+  async function until(expression) {
+    for (let i = 0; i < 100; i++) {
+      try { if (await js(expression)) return; } catch (_) { /* Reload is in progress. */ }
+      await pause(30);
+    }
+    throw Error('Not observed: ' + expression);
+  }
+  const opened = '!!document.querySelector("#soduworkFirstRun[open]")';
+  const active = 'SoduWorkAPI.clientAuthSnapshot().state === "active"';
+  async function action(name, account) {
+    const reloaded = new Promise(resolve => win.webContents.once('did-finish-load', resolve));
+    const response = await js('Promise.resolve().then(() => SoduWorkAPI.clientAccountAction(' + JSON.stringify(name) + ', {email:' +
+      JSON.stringify(account + '@example.test') + '})).catch(error => ({error:String(error.stack)}))');
+    assert.ok(response.ok, response.error);
+    await reloaded;
+    await until(active);
+  }
+  async function reload() {
+    const loaded = new Promise(resolve => win.webContents.once('did-finish-load', resolve));
+    win.webContents.reload();
+    await loaded;
+    await until(active);
+  }
+  async function capture(name) {
+    if (!preview) return;
+    await js('fixtureLocale="zh-CN";dispatchEvent(new Event("soduwork-locale-change"));void 0');
+    await js('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+    await pause(40);
+    fs.writeFileSync(path.join(preview, name + '.png'), (await win.capturePage()).toPNG());
+    await js('fixtureLocale="en-US";dispatchEvent(new Event("soduwork-locale-change"));void 0');
+  }
+  async function click(text) {
+    await js('[...document.querySelectorAll(".sw-intro button")].find(b=>b.textContent===' +
+      JSON.stringify(text) + ').click();void 0');
+  }
+
+  app.whenReady().then(async () => {
+    win = new BrowserWindow({ show: false, width: 1000, height: 760,
+      webPreferences: { contextIsolation: true, nodeIntegration: false, offscreen: true, backgroundThrottling: false } });
+    win.webContents.session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] },
+      (_request, done) => done({ cancel: true }));
+
+    await win.loadFile(fixture);
+    await until('!!document.querySelector("#soduWorkClientAuthGate")');
+    assert.equal(await js(opened), false);
+
+    await action('emailCode', 'returning-user');
+    assert.equal(await js(opened), false, 'A returning user bypasses onboarding');
+    await action('emailCode', 'fresh-device');
+    await until(opened);
+    await click('Skip');
+    assert.equal(await js(opened), false);
+    await reload();
+    assert.equal(await js(opened), false, 'Skip persists across reload');
+
+    await action('register', 'new-account');
+    await until(opened);
+    await capture('profile');
+    await js('document.querySelector(".sw-intro input").value="New nickname";document.querySelector(".sw-intro input").dispatchEvent(new Event("input"));void 0');
+    await click('Continue');
+    await click('Office documents');
+    await capture('purposes');
+    await click('Back');
+    assert.equal(await js('document.querySelector(".sw-intro input").value'), 'New nickname');
+    await click('Continue');
+    assert.equal(await js('[...document.querySelectorAll(".sw-intro button")].find(b=>b.textContent==="Office documents").getAttribute("aria-pressed")'), 'true');
+    await click('Continue');
+    await click('Choose folder');
+    await until('document.querySelector(".sw-intro-folder").innerText.includes("C:/fixture/work")');
+    assert.deepEqual(await js('savedFolders'), []);
+    await click('Prominent');
+    await capture('device');
+    await click('Finish setup');
+    await until('!' + opened);
+    assert.equal(await js('SoduWorkAPI.clientAuthSnapshot().user.displayName'), 'New nickname');
+    assert.deepEqual(await js('savedFolders'), ['C:/fixture/work']);
+    assert.equal(await js('sessionStorage.getItem("fixture.remind")'), 'strong');
+    assert.equal(await js('localStorage.getItem("soduwork_work_root")'), 'C:/fixture/work');
+    await js('document.querySelector(".sw-intro-starters button").click();void 0');
+    assert.match(await js('document.getElementById("draft").value'), /work document/);
+
+    await reload();
+    assert.equal(await js(opened), false, 'Completed onboarding does not reopen after reload');
+    assert.equal(await js('document.querySelector(".sw-intro-starters").hidden'), false);
+    await js('sessionStorage.setItem("fixture.hub", "https://other-hub.invalid");void 0');
+    await reload();
+    assert.equal(await js('document.querySelector(".sw-intro-starters").hidden'), true, 'Suggestions cannot cross Hubs even for the same account');
+    await js('sessionStorage.removeItem("fixture.hub");void 0');
+    await reload();
+    await action('emailCode', 'returning-user');
+    assert.equal(await js('document.querySelector(".sw-intro-starters").hidden'), true, 'Suggestions cannot cross accounts');
+    await js('document.getElementById("firstRunEdit").click();void 0');
+    assert.equal(await js(opened), true, 'Settings can reopen onboarding for any authenticated user');
+    const checks = ['verified-email registration', 'first login on a new device', 'returning email-code login', 'back', 'skip', 'persistent completion', 'nickname request', 'workspace folder', 'requirement reminders', 'draft-only suggestions', 'account and Hub isolation', 'reopen from settings'];
+    if (preview) fs.writeFileSync(path.join(preview, 'report.json'), JSON.stringify({ ok: true, electron: process.versions.electron, platform: process.platform, checks }, null, 2));
+    console.log('First-use Chromium checks passed: ' + checks.join(', '));
+    app.exit(0);
+  }).catch(error => { console.error(error); app.exit(1); });
+}

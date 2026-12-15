@@ -39,6 +39,12 @@ async function open(identity){
   if(attachment&&network.failUploadOnce){network.failUploadOnce=false;cb({cancel:true});return;}
   cb({cancel:!details.url.startsWith(hub+'/')});
  });
+ win.webContents.session.webRequest.onHeadersReceived({urls:[hub+'/api/v1/tasks/*/attachments']},(details,cb)=>{
+  if(network.dropUploadResponse && details.method==='POST' && details.statusCode===200){
+   network.dropUploadResponse=false;cb({cancel:true});return;
+  }
+  cb({});
+ });
  const js=async source=>{
   const result=await win.webContents.executeJavaScript(`(async()=>{try{return {ok:true,value:await (0,eval)(${JSON.stringify(source)})};}catch(error){return {ok:false,error:String(error.stack||error)};}})()`,true);
   if(!result.ok)throw Error(result.error+'; expression: '+source.slice(0,180));
@@ -54,7 +60,11 @@ async function open(identity){
   if(!p)throw Error('No stable visible pointer target: '+selector);
   win.webContents.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,...p});win.webContents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...p});await wait(120);
  };
- const fill=async(selector,text)=>{await click(selector);for(const [key,mods] of [['Home',['control']],['End',['control','shift']]]){win.webContents.sendInputEvent({type:'keyDown',keyCode:key,modifiers:mods});win.webContents.sendInputEvent({type:'keyUp',keyCode:key,modifiers:mods});}await win.webContents.insertText(text);};
+ const fill=async(selector,text)=>{
+  await click(selector);win.webContents.selectAll();
+  await until(`(()=>{const input=document.querySelector(${JSON.stringify(selector)});return input===document.activeElement&&input.selectionStart===0&&input.selectionEnd===input.value.length})()`);
+  await win.webContents.insertText(text);
+ };
  await win.loadFile(path.join(__dirname,'fixtures/requirements-integration.html'),{query:{hub,identity,workRoot:libraryWorkRoot}});
  assert.equal(await js('fixtureReady'),'ready');
  const file=async(selector,files)=>{
@@ -167,6 +177,11 @@ app.whenReady().then(async()=>{
   assert.equal(await reopened.js('document.querySelector(".wes-attach-zone").inert'),true);
   const beforeRetry=await call('/e2e/stored');assert.equal(beforeRetry.length,2);
   const directId=beforeRetry.find(row=>row.id!==id).id;
+  assert.equal((await reopened.js(`SoduWorkAPI.listAttachments(${JSON.stringify(directId)})`)).length,0);
+  reopened.network.dropUploadResponse=true;await reopened.click('#cpCreate');
+  await reopened.until('document.querySelector("#cpCreate")?.textContent==="重试上传并继续"');
+  const original=await reopened.js(`SoduWorkAPI.listAttachments(${JSON.stringify(directId)})`);
+  assert.equal(original.length,1,'the first upload committed before retry');
   assert.equal((await call('/e2e/observations')).dispatches.length,1);
   await reopened.click('#cpCreate');await reopened.until('!!document.querySelector(".cp-ok")');
   const afterRetry=await call('/e2e/stored');assert.equal(afterRetry.length,2);assert.equal(afterRetry.find(row=>row.id===directId).status,'todo');
@@ -175,20 +190,26 @@ app.whenReady().then(async()=>{
   assert.equal((await reopened.js(`SoduWorkAPI.getTask(${JSON.stringify(directId)})`)).status,'doing');
   const directCalls=(await call('/e2e/observations')).dispatches.filter(row=>row.id===directId);
   assert.equal(directCalls.length,1);assert.deepEqual(directCalls[0].files,['requirement-input.txt']);
-  assert.equal(reopened.network.uploadAttempts,2);
+  assert.equal(reopened.network.uploadAttempts,3);
+  const afterUpload=await reopened.js(`SoduWorkAPI.listAttachments(${JSON.stringify(directId)})`);
+  assert.deepEqual(afterUpload.map(row=>row.id),original.map(row=>row.id));
   report.checks.push('real upload failure retries on the same Task without implicit execution; explicit dispatch after materials are saved runs once');
   await reopened.click('[data-cp-receipt-close]');await reopened.js('RequirementsBoard.refresh()');
   await reopened.click(`[data-rq-open="${directId}"]`);await reopened.until('!!document.querySelector("#rqFileInput")');
   const supplement=path.join(output,'supplement.txt');fs.writeFileSync(supplement,'执行中追加的资料。');
-  reopened.network.failUploadOnce=true;await reopened.file('#rqFileInput',[supplement]);
+  reopened.network.dropUploadResponse=true;await reopened.file('#rqFileInput',[supplement]);
   await reopened.until('!!document.querySelector("[data-rq-retry-files]")&&!document.querySelector("[data-rq-retry-files]").hidden');
   assert.equal(await reopened.js('!!document.querySelector("#rqEditForm")'),false,
     'upload failure must not replace the detail with an editing form');
   assert.equal(await reopened.js('document.querySelector("[data-rq-retry-files]").hidden'),false);
+  const committed=await reopened.js(`SoduWorkAPI.listAttachments(${JSON.stringify(directId)})`);
+  assert.equal(committed.length,2,'Hub committed the supplement before the response was dropped');
   await reopened.click('[data-rq-retry-files]');await reopened.until('document.querySelectorAll("[data-rq-file]").length===2');
-  assert.equal((await reopened.js(`SoduWorkAPI.listAttachments(${JSON.stringify(directId)})`)).length,2);
+  await reopened.until('document.querySelector("[data-rq-retry-files]").hidden');
+  const retried=await reopened.js(`SoduWorkAPI.listAttachments(${JSON.stringify(directId)})`);
+  assert.deepEqual(retried.map(row=>row.id),committed.map(row=>row.id));
   assert.equal((await call('/e2e/observations')).dispatches.filter(row=>row.id===directId).length,1);
-  report.checks.push('detail material upload can retry independently without duplicating Task or dispatch');
+  report.checks.push('retry after a lost successful response preserves the original attachment ID and dispatch');
   await call('/e2e/finish/'+encodeURIComponent(directId),'POST');
   await reopened.js(`SoduWorkAPI.reviewTask(${JSON.stringify(directId)},'Fixture delivery verified')`);
   await reopened.js(`RequirementsDetail.open(${JSON.stringify(directId)})`);

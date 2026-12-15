@@ -3,40 +3,51 @@
 (function (global) {
   'use strict';
 
-  const MONOGRAMS = Object.freeze({
-    pi: 'PI',
-    'codex-harness': '',
-    opencode: 'OC',
-    codex: '',
-    qwen: 'QW',
-    kimi: 'KM',
-    dsh: 'DS',
-  });
-  // Brand artwork is local and pinned by client/assets/agent-brands/sources.json.
-  const ICONS = Object.freeze({
-    pi: 'assets/agent-brands/pi.svg',
-    'codex-harness': 'assets/agent-brands/codex.svg',
-    opencode: 'assets/agent-brands/opencode.svg',
-    codex: 'assets/agent-brands/codex.svg',
-    qwen: 'assets/agent-brands/qwen.svg',
-    kimi: 'assets/agent-brands/kimi.svg',
-    dsh: 'assets/agent-brands/deepseek.svg',
-  });
+  // Each renderer entry uses the same local file as the pinned provenance record.
+  const brands = [
+    ['pi', 'Pi', 'pi.svg', 'PI'],
+    ['codex-harness', 'Codex Harness', 'codex.svg'],
+    ['opencode', 'OpenCode', 'opencode.svg', 'OC'],
+    ['codex', 'Codex', 'codex.svg'],
+    ['qwen', 'Qwen Code', 'qwen.svg', 'QW'],
+    ['kimi', 'Kimi Code', 'kimi.svg', 'KM'],
+    ['dsh', 'DeepSeek Harness', 'deepseek.svg', 'DS'],
+    ['amp', 'Amp', 'amp.svg'],
+    ['antigravity', 'Google Antigravity', 'antigravity.svg'],
+    ['claude-acp', 'Claude Code ACP', 'claude-acp.svg'],
+    ['codearts', 'CodeArts Agent', 'codearts.svg'],
+    ['codebuddy', 'CodeBuddy Code', 'codebuddy.svg'],
+    ['copilot', 'GitHub Copilot CLI', 'copilot.svg'],
+    ['cursor', 'Cursor Agent', 'cursor.svg'],
+    ['deveco', 'DevEco Code', 'deveco.svg'],
+    ['devin', 'Devin CLI', 'devin.svg'],
+    ['dim', 'DimCode', 'dim.svg'],
+    ['droid', 'Factory Droid', 'droid.svg'],
+    ['grok', 'Grok Build', 'grok.svg'],
+    ['hermes', 'Hermes Agent', 'hermes.png'],
+    ['kiro', 'Kiro CLI', 'kiro.svg'],
+    ['mcode', 'MiniMax Code', 'mcode.svg'],
+    ['muse', 'Muse Code', 'muse.svg'],
+    ['museapp', 'MuseApp', 'museapp.svg'],
+    ['omp', 'Oh My Pi', 'omp.svg'],
+    ['openclaw', 'OpenClaw', 'openclaw.png'],
+    ['qoder', 'Qoder CLI', 'qoder.svg'],
+    ['qoderclicn', 'Qoder CLI CN', 'qoder.svg'],
+    ['qwenpaw', 'QwenPaw', 'qwenpaw.png'],
+    ['reasonix', 'Reasonix', 'reasonix.svg'],
+    ['traecli', 'TRAE CLI', 'traecli.svg'],
+    ['zcode', 'ZCode', 'zcode.png'],
+    ['freehand', 'FreeHand', 'freehand.svg'],
+    ['zeroclaw', 'ZeroClaw', 'zeroclaw.png'],
+  ];
+  const MONOGRAMS = Object.freeze(Object.fromEntries(brands.map(([id, , , mark]) => [id, mark || ''])));
+  const ICONS = Object.freeze(Object.fromEntries(brands.map(([id, , file]) => [id, 'assets/agent-brands/' + file])));
+  const LABELS = Object.freeze({ ...Object.fromEntries(brands.map(([id, label]) => [id, label])), custom: '自定义 Agent' });
+  const byName = new Map(brands.map(([id, label]) => [_text(label).replace(/[ _]+/g, '-'), id]));
   const CUSTOM_PATHS = Object.freeze([
     'M7.4 5.8 12 3l4.6 2.8v5.5c0 3.7-1.9 6.6-4.6 8.7-2.7-2.1-4.6-5-4.6-8.7V5.8Z',
     'M9.3 10.1h5.4M9.3 13.5h3.5',
   ]);
-
-  const LABELS = Object.freeze({
-    pi: 'Pi',
-    'codex-harness': 'Codex Harness',
-    opencode: 'OpenCode',
-    codex: 'Codex',
-    qwen: 'Qwen Code',
-    kimi: 'Kimi Code',
-    dsh: 'DeepSeek Harness',
-    custom: '自定义 Agent',
-  });
 
   function _text(value) {
     return String(value == null ? '' : value).normalize('NFKC').trim().toLowerCase();
@@ -53,6 +64,9 @@
     }
     const text = _text(value).replace(/[ _]+/g, '-');
     if (!text) return 'custom';
+    const key = text.split(':').at(-1);
+    if (Object.hasOwn(ICONS, key)) return key;
+    if (byName.has(text)) return byName.get(text);
     if (/codex[-:./]*harness|harness[-:./]*codex/.test(text)) return 'codex-harness';
     if (/deepseek|(^|[-:./])dsh($|[-:./])/.test(text)) return 'dsh';
     if (/open[-:./]*code/.test(text)) return 'opencode';

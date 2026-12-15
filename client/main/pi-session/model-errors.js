@@ -12,6 +12,7 @@ const LEGACY_CAPACITY_STATUS = new Map([
   ['模型等待队列已满，请稍后重试', 429],
   ['等待模型服务超时，请稍后重试', 429],
   ['模型服务当前繁忙，请稍后重试', 429],
+  ['模型服务当前繁忙或额度受限，请稍后重试', 429],
 ]);
 const TRANSIENT_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
 const TRANSIENT_RE = /time[ -]?out|timed\s*out|upstream\s+connect|disconnect\s*\/\s*reset|connection\s+reset|connection\s+refused|(?:network|connection)\s+error|fetch\s+failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|socket\s+hang\s+up|temporarily\s+unavailable|(?:bad\s+gateway|gateway\s+error)|didn'?t\s+respond\s+in\s+time/i;
@@ -31,6 +32,7 @@ const STREAM_INTERRUPTION_RE = /^(?:TypeError:\s*)?terminated$|\bother side clos
 // not strip HTML and retain its internal addresses, request tokens or headers.
 const PRIVATE_RESPONSE_RE = /<\/?[a-z][^>]*>|<!doctype\b|&lt;\/?[a-z]|\b(?:https?|wss?):\/\/|\b(?:\d{1,3}\.){3}\d{1,3}\b|\b(?:authorization|api[-_ ]?key|access[-_ ]?token|password|secret)\s*[:=]|\bbearer\s+\S+/i;
 const IMAGE_REJECTION_RE = /image[_ -]?input[_ -]?(?:rejected|unsupported)|(?:image|vision|multimodal).{0,50}(?:not supported|unsupported|rejected|maximum|limit)/i;
+const CONNECTION_FAILURE = '无法连接模型服务，请检查服务状态和地址';
 const OUTPUT_LIMIT_MESSAGE = '请求的最大输出 Token 超过模型服务限制；请在模型配置中调整“最大输出 Token”，并核对“上下文窗口”';
 const OUTPUT_LIMIT_RE = /\b(?:max_(?:completion_|output_)?tokens|maxOutputTokens)\b.{0,160}(?:cannot be greater than|must be (?:less than|<=|at most)|exceeds?\b|too (?:large|high)|maximum (?:allowed|value)|is (?:greater|higher) than)/i;
 
@@ -65,7 +67,10 @@ function statusOf(source, payload, error) {
     .find(value => value >= 400 && value < 600);
   if (explicit >= 400 && explicit < 600) return explicit;
   const match = source.match(/\bHTTP(?:\/\d(?:\.\d)?)?\s+([45]\d{2})\b|^([45]\d{2})(?=$|[\s:<({])|(?:^|\s)([45]\d{2})(?=\s*(?:[:{<]|status\s+code|\(no body\)))|<(?:title|h1)\b[^>]*>\s*([45]\d{2})\b|rejected this request\s*\(([45]\d{2})\)/i);
-  return Number(match && match.slice(1).find(Boolean) || LEGACY_CAPACITY_STATUS.get(source.replace(HUB_SUFFIX, '')) || 0);
+  if (match) return Number(match.slice(1).find(Boolean));
+  // A message-only SDK retains the optional Hub trace and Retry-After suffix.
+  const legacy = source.replace(HUB_SUFFIX, '');
+  return LEGACY_CAPACITY_STATUS.get(legacy.replace(HUB_SUFFIX, '')) || 0;
 }
 
 const NEUTRAL_403 = /^(?:(?:http\s+)?403|(?:(?:http\s+)?403\b\s*[:：-]?\s*)?(?:forbidden|request[ _-]rejected|request[ _-]denied|upstream_error|status code \(no body\)|模型请求被拒绝)[.!。]?)$/i;
@@ -181,13 +186,21 @@ function describe(value, afterToolResult = false, localOnly = false) {
         upstream: '模型供应商拒绝了 Hub 配置的凭据，请检查该模型的配置或联系管理员',
         binding: '设备授权或归属已变更，请重新连接 Hub',
         local: '本地模型凭据已失效，请检查本地模型配置',
+      })[auth] || ({
+        ticket: 'Hub 对话凭证已失效，可恢复这一轮以刷新凭证',
+        upstream: '模型供应商拒绝了 Hub 配置的凭据，请检查该模型的配置或联系管理员',
+        binding: '设备授权或归属已变更，请重新连接 Hub',
+        local: '本地模型凭据已失效，请检查本地模型配置',
       })[auth] || '模型服务拒绝了当前凭据或模型权限。个人服务请在「我的模型」检查个人 Key，企业服务请联系管理员核对模型授权';
     } else if (status === 404) {
       publicText = '模型服务地址或模型不存在';
     } else if (status === 429) {
       publicText = '模型服务当前繁忙或额度受限';
     } else if (transient) {
-      publicText = '模型服务暂时不可用';
+      // SDKs may keep only the message or wrap the proxy JSON in an Error.
+      const connectionFailed = status === 502 && String(payloadOf(source)?.error?.message || error?.message || source)
+        .replace(/^(?:HTTP\s+)?502\b\s*[:：]?\s*/i, '').replace(HUB_SUFFIX, '') === CONNECTION_FAILURE + '（HTTP 502）';
+      publicText = connectionFailed ? CONNECTION_FAILURE : '模型服务暂时不可用';
     } else {
       publicText = '模型服务返回了暂时无法处理的错误';
     }

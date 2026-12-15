@@ -26,14 +26,32 @@ def validate(ref, raw, cfg):
     cfg = dict(cfg or {})
     if cfg.get("local_cli") and cfg["local_cli"] != wanted["agentId"]:
         raise selection.SelectionError("本轮模型授权与所选 Agent 不匹配")
-    if prof.get("needs_llm"):
+    if (cfg.get("agentModelSource") == "vendor") != (wanted.get("agentModelSource") == "vendor"):
+        raise selection.SelectionError("本轮模型来源不匹配。")
+    if wanted.get("agentModelSource") == "vendor":
+        from .agent_execution_options import vendor_options
+        native = vendor_options(wanted["agentId"], cfg)
+        if native["model"] != wanted["modelName"] or native["reasoningEffort"] != wanted["reasoningEffort"]:
+            raise selection.SelectionError("本轮厂商模型或思考强度与所选配置不匹配。")
+    elif prof.get("needs_llm"):
         llm = dict(cfg.get("llm") or {})
+        from .agent_execution_options import managed_effort
+        if (managed_effort(wanted["agentId"], llm) or wanted["reasoningEffort"]) and wanted["reasoningEffort"] != llm.get("thinkingLevel"):
+            raise selection.SelectionError("本轮企业模型的思考强度不匹配。")
         local_only = llm.get("localOnly") is True
         if not (llm.get("base") and llm.get("model") and (llm.get("key") or local_only)):
             raise selection.SelectionError("请先选择并授权可用模型")
-        if wanted["modelName"] and wanted["modelName"] != llm["model"]:
+        choice_name = llm.get("selectionName") or llm["model"]
+        if wanted["modelName"] and wanted["modelName"] != choice_name:
             raise selection.SelectionError("本轮模型授权与所选模型不匹配")
-        wanted["modelName"] = str(llm["model"])
+        wanted["modelName"] = str(choice_name)
+        provider = str(llm.get("quotaProvider") or "")
+        if wanted.get("providerId") and wanted["providerId"] != provider:
+            raise selection.SelectionError("本轮模型授权与所选服务不匹配")
+        if provider:
+            wanted["providerId"] = provider
+    elif wanted.get("providerId"):
+        raise selection.SelectionError("账号型底座不使用企业模型服务")
     elif wanted["agentId"] == "codex":
         if wanted["modelName"] != str(cfg.get("codex_model") or ""):
             raise selection.SelectionError("本轮 Codex 模型配置不匹配")
@@ -74,15 +92,21 @@ def resume(ref, text, cfg):
             segments = list(run.get("contextSegments") or [])
             segments.append({**selection.current(run), "sid": run.get("cliSid") or "",
                              "segment": run.get("segment", 1)})
+            if run.get("agentModelSource") == "vendor" and wanted.get("agentModelSource") != "vendor":
+                fresh["agentModelSource"] = "managed"
             merged = _merge_runtime_cfg(run.get("cfg"), fresh)
             merged.pop("_executionSelection", None)
             if wanted["agentId"] != "codex":
                 merged.pop("codex_model", None)
                 merged.pop("codex_reasoning_effort", None)
-            if not _PROFILES[wanted["agentId"]].get("needs_llm"):
+            if wanted.get("agentModelSource") == "vendor" or not _PROFILES[wanted["agentId"]].get("needs_llm"):
                 merged.pop("llm", None)
+            if wanted.get("agentModelSource") != "vendor":
+                merged.pop("agentModelSource", None)
+                merged.pop("agentExecution", None)
             merged["local_cli"] = wanted["agentId"]
-            run.update(cli=wanted["agentId"], model=wanted["modelName"],
+            run.update(cli=wanted["agentId"], model=(merged.get("llm") or {}).get("model") or wanted["modelName"],
+                       agentModelSource=wanted.get("agentModelSource", ""), modelSelectionName=wanted["modelName"], providerId=wanted.get("providerId", ""),
                        modelLocalOnly=(merged.get("llm") or {}).get("localOnly") is True,
                        reasoningEffort=wanted["reasoningEffort"], cfg=merged,
                        contextSegments=segments, segment=int(run.get("segment") or 1) + 1,

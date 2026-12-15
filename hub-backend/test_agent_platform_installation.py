@@ -56,6 +56,10 @@ class AgentPlatformInstallationTests(unittest.TestCase):
                         patch.object(local_base, "_npm_root", return_value=""), \
                         patch.object(npm, "private_bin", side_effect=AssertionError("Native account cannot launch .cmd")):
                     self.assertEqual(local_base._codex_bin(), str(binary))
+                    legacy = self.root / f"@openai/codex/vendor/{triple}-pc-windows-msvc/codex/codex.exe"
+                    legacy.parent.mkdir(parents=True)
+                    binary.rename(legacy)
+                    self.assertEqual(local_base._codex_bin(), str(legacy))
 
     def test_native_packages_follow_node_architecture_under_rosetta(self):
         from app.services import agent_setup_runtime
@@ -69,6 +73,23 @@ class AgentPlatformInstallationTests(unittest.TestCase):
                 env = npm.environment(pair, install=True)
                 self.assertEqual(env["npm_config_cpu"], node_arch)
                 self.assertEqual(env["npm_config_os"], "darwin")
+
+    def test_isolated_codex_platform_follows_pinned_node_without_global_discovery(self):
+        from app.services import agent_environments, agent_setup_runtime
+        with patch.object(agent_environments, 'target', return_value='win32-arm64'), \
+                patch.object(agent_environments, 'owns_npm', return_value=True), \
+                patch.object(npm, 'resolve', side_effect=AssertionError('Unrelated system Node selected')):
+            self.assertEqual(npm.runtime_target(key='codex'), ('win32', 'arm64'))
+            self.assertEqual(agent_setup_runtime._codex_native_name(), '@openai/codex-win32-arm64')
+
+    def test_pi_with_a_partial_desktop_bundle_uses_its_installed_runtime(self):
+        entry = str(self.root / 'cli.js')
+        with patch.object(local_base, '_bundled_pi_node', return_value='desktop-electron'), \
+                patch.object(local_base, '_bundled_pi_cli_js', return_value=None), \
+                patch.object(local_base, '_pi_cli_js', return_value=entry), \
+                patch.object(npm, 'node_env', return_value={'ok':True, 'nodePath':'isolated-node'}) as pair:
+            self.assertEqual(local_base._pi_bin(), 'isolated-node')
+            self.assertEqual(pair.call_args.kwargs['executable'], entry)
 
     def test_pi_cannot_be_removed_with_missing_or_external_payload(self):
         for bundled in (True, False):

@@ -4,6 +4,7 @@ const path = require('node:path');
 let worker, sequence = 0, idle;
 let pendingBytes = 0;
 const pending = new Map();
+const streamingActions = new Set(['restore-edit-media', 'prime-local-media', 'read-loose-media-draft', 'history-package-cards', 'read-history-package', 'stage-edit-media', 'copy-candidate-media', 'import-file', 'verify-local-media', 'read-media-draft', 'draft-check', 'draft-candidates']);
 function inputSize(input) {
   let bytes = 0, nodes = 0;
   const stack = [input];
@@ -47,7 +48,7 @@ function request(input) {
   clearTimeout(idle); worker.ref();
   return new Promise((resolve, reject) => {
     const id = ++sequence;
-    const timer = setTimeout(() => { void stop(Error('应用资源读取超时，请重试')); }, 15000);
+    const timer = setTimeout(() => { void stop(Error('应用资源读取超时，请重试')); }, streamingActions.has(input.action) ? 120000 : 15000);
     pendingBytes += size;
     pending.set(id, { resolve, reject, timer, size });
     try { worker.postMessage({ ...input, id }); } catch (error) { void stop(error); }

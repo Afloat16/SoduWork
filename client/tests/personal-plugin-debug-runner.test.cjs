@@ -70,6 +70,80 @@ test('Runner adapter dispatches a node locally, validates real files and preserv
   await f.executor.executeNode(f.node, [], f.record, f.persist);
   assert.equal(f.calls.filter(row => row.op === 'job.dispatch').length, 1);
 });
+for (const makesProgress of [true, false]) test('native GLM collaboration preserves verified outputs and ' +
+  (makesProgress ? 'completes the next steps' : 'pauses when further thinking produces no work'), { timeout: 60000 }, async t => {
+  const f = setup(t), endpoint = await require('../e2e/fixtures/resumed-pi.cjs').create(f.root, { signal: t.signal,
+    modelOptions: { id: 'glm-5.3', thinkingFormat: 'zai', reasoning: true, supportsReasoningEffort: true, maxOutputTokens: 8192 } });
+  t.after(endpoint.close);
+  const { record } = f;
+  record.mode = 'conversation';
+  record.prompt = '写一个悬疑网剧。';
+  record.nodes = ['premise', 'bible', 'outline'].map((key, index, keys) => ({
+    ...f.node, key, name: key, status: 'pending', attempt: 0, outputsFound: [],
+    config: { ...f.node.config, agentKind: 'local:pi', prompt: 'Write ' + key + '.md from the available material.' },
+    dependsOn: index ? [keys[index - 1]] : [], inputs: index ? [{ key: 'source', fromNode: keys[index - 1], outputKey: 'doc', required: true }] : [],
+    outputs: [{ key: 'doc', kind: 'file', path: key + '.md', label: key, required: true }], retry: { maxAttempts: 1 },
+  }));
+  const children = [], executor = runner.create({ app: f.app, handle: f.handle, plugin: f.plugin, skillDirs: [], deviceGrants: [],
+    identityOf: async () => ({}), piSession: { open(options) {
+      children.push(options.ref);
+      return require('../main/pi-session/session').open(options);
+    } } });
+  const write = key => ({ tool: 'write', args: { path: key + '.md', content: '# ' + key + '\nVerified screenplay material.\n' } });
+  const exhausted = { respond(response) {
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    for (const [delta, finish_reason] of [[{ role: 'assistant', reasoning_content: 'Developing the story.' }, null], [{}, 'length']])
+      response.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] }) + '\n\n');
+    response.end('data: [DONE]\n\n');
+  } };
+  endpoint.reply((_body, count) => {
+    if (count === 1) return write('premise');
+    if (count === 3) {
+      const upstream = path.join(f.cwd, record.nodes[1].workDir, '.soduwork-inputs', 'upstream');
+      return { tool: 'read', args: { path: '.soduwork-inputs/upstream/' + fs.readdirSync(upstream)[0] } };
+    }
+    if (count === 4 || count === 6 || (!makesProgress && count === 5)) return exhausted;
+    if (count === 5) return write('bible');
+    if (count === 8) return write('outline');
+    return { text: 'The current step is complete.' };
+  });
+  let stopped;
+  const failure = new Promise(resolve => { stopped = resolve; });
+  const controller = core.create({ record, save() {}, executeNode: executor.executeNode, stopNode: executor.stopNode,
+    changed(state) { if (state.status === 'failed') stopped(state); } });
+  const run = controller.execute();
+  const settled = await Promise.race([run, failure]);
+  try {
+    assert.equal(record.status, makesProgress ? 'completed' : 'failed', record.reason);
+    assert.deepEqual(record.nodes.map(node => node.attempt), makesProgress ? [1, 1, 1] : [1, 1, 0]);
+    assert.equal(children.length, makesProgress ? 3 : 2);
+    assert.equal(new Set(children).size, children.length);
+    assert.equal(endpoint.requests.length, makesProgress ? 9 : 5);
+    for (const index of (makesProgress ? [4, 6] : [4])) {
+      assert.match(JSON.stringify(endpoint.requests[index].messages.at(-1).content), /当前节点约定的文件路径.{0,12}bible\.md/);
+    }
+    for (const node of record.nodes.filter(item => item.status === 'completed')) {
+      const [file] = node.outputsFound;
+      const bytes = fs.readFileSync(path.join(f.cwd, file.path));
+      assert.equal(file.sha256, require('node:crypto').createHash('sha256').update(bytes).digest('hex'));
+      assert.match(bytes.toString(), new RegExp('# ' + node.key));
+    }
+    if (makesProgress) {
+      assert.equal(settled.ok, true);
+      assert.equal(endpoint.requests[6].messages.filter(row => row.role === 'tool').length, 2);
+    } else {
+      assert.match(settled.reason, /输出上限/);
+      assert.equal(settled.nodes[1].canReconnect, false);
+      await assert.rejects(controller.action('reconnect', record.revision, 'bible'), /不支持/);
+      assert.deepEqual(record.nodes[1].outputsFound, []);
+      assert.equal(fs.existsSync(path.join(f.cwd, record.nodes[1].workDir, 'bible.md')), false);
+      await assert.rejects(controller.action('retry', record.revision, 'bible'), /重试上限/);
+    }
+  } finally {
+    if (record.status === 'failed') await controller.cancel();
+    await run;
+  }
+});
 test('missing terminal evidence is not success, even when the model wrote a result file', async t => {
   const f = setup(t); f.setStatus('unknown');
   await assert.rejects(f.executor.executeNode(f.node, [], f.record, f.persist), /未正常完成/);

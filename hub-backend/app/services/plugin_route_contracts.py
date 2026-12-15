@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import re
 
+from ..agent_catalog import LOCAL_DIALOGUE_ONLY, valid_runtime_id
 
-_LOCAL_AGENT_KIND = re.compile(r"local:[a-z0-9][a-z0-9-]{0,31}")
+_LEGACY_NUMERIC_ID = re.compile(r"[0-9][a-z0-9-]{0,31}")
 _FALLBACK_MODES = {"", "strict", "best-effort"}
 _CONCRETE_FIELDS = {"runnerId", "hostId", "clientId", "machineId", "endpoint"}
 _TAG = re.compile(r"[a-z0-9][a-z0-9._-]{0,39}")
@@ -13,11 +14,16 @@ _TAG = re.compile(r"[a-z0-9][a-z0-9._-]{0,39}")
 def _text(value, limit: int) -> str:
     return str(value or "").strip()[:limit]
 
+
 def valid_agent_kind(value) -> bool:
     """Accept portable agent types; concrete machines remain forbidden."""
-    kind = _text(value, 40).lower()
-    return kind in {"", "hosted"} or bool(_LOCAL_AGENT_KIND.fullmatch(kind))
-
+    kind = str(value or "").strip().lower()
+    if not kind.startswith("local:"):
+        return kind in {"", "hosted"}
+    runtime_id = kind.removeprefix("local:")
+    if runtime_id in LOCAL_DIALOGUE_ONLY:
+        return False
+    return valid_runtime_id(runtime_id) or bool(_LEGACY_NUMERIC_ID.fullmatch(runtime_id))
 
 
 def normalize(config: dict | None, node_key: str) -> dict:
@@ -29,10 +35,10 @@ def normalize(config: dict | None, node_key: str) -> dict:
     if concrete:
         raise ValueError(f"节点 {node_key} 不能绑定具体机器：{'、'.join(concrete)}")
 
-    agent = _text(nested.get("agentKind") or clean.get("agentKind"), 40).lower()
+    agent = nested.get("agentKind") or clean.get("agentKind")
     fallback = _text(nested.get("fallbackMode") or clean.get("fallbackMode"), 20).lower()
     if not valid_agent_kind(agent):
-        raise ValueError(f"节点 {node_key} 的 Agent 不受支持：{agent}")
+        raise ValueError(f"节点 {node_key} 的 Agent 不受支持：{_text(agent, 64)}")
     if fallback not in _FALLBACK_MODES:
         raise ValueError(f"节点 {node_key} 的降级策略不受支持：{fallback}")
     if clean.get("model") is not None:

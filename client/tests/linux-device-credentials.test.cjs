@@ -10,10 +10,12 @@ const hub = 'http://127.0.0.1:18989';
 const slot = crypto.createHash('sha256').update(hub).digest('hex').slice(0, 24);
 
 function fixture(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-linux-credentials-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const appData = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-linux-credentials-'));
+  t.after(() => fs.rmSync(appData, { recursive: true, force: true }));
+  const root = path.join(appData, 'profile');
+  fs.mkdirSync(root);
   const file = path.join(root, 'device-auth.json'), handlers = new Map();
-  const app = { getPath: () => root, isReady: () => true };
+  const app = { getPath: name => name === 'appData' ? appData : root, isReady: () => true };
   const state = { available: true, backend: 'gnome_libsecret', login: true, requests: [] };
   const key = crypto.randomBytes(32);
   // Test-only cipher models a fixed-password v10 and protected-key v11. The

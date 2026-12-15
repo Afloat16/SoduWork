@@ -7,7 +7,7 @@
 })(typeof window !== 'undefined' ? window : null, function () {
   'use strict';
 
-  const LOCAL_KIND = /^local:[a-z0-9][a-z0-9-]{0,31}$/;
+  const LOCAL_KIND = /^local:(?:[a-z][a-z0-9-]{0,39}|[0-9][a-z0-9-]{0,31})$/;
   const DEFAULTS = [
     { key: '', name: '跟随企业默认', modelPick: true },
     { key: 'local:pi', name: 'Pi', modelPick: true },

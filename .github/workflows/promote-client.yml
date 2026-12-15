@@ -1,0 +1,58 @@
+name: Promote accepted desktop packages
+
+on:
+  workflow_call:
+    inputs:
+      target: {type: string, required: true}
+      version: {type: string, required: true}
+      source_commit: {type: string}
+      build_run_id: {type: string}
+      previous: {type: string, required: true}
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  promote:
+    concurrency:
+      group: stable-desktop-promotion-${{ inputs.target }}
+      cancel-in-progress: false
+    environment: client-release-${{ inputs.target }}
+    runs-on: ${{ vars[format('CLIENT_{0}_PROMOTION_RUNNER', inputs.target)] || 'ubuntu-22.04' }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          run-id: ${{ inputs.build_run_id || github.run_id }}
+          github-token: ${{ github.token }}
+          pattern: client-${{ inputs.version }}-${{ inputs.target }}-*-${{ inputs.build_run_id || github.run_id }}
+          path: accepted
+      - name: Verify, activate and probe the six accepted installers
+        env:
+          PACKAGE_SOURCE_COMMIT: ${{ inputs.source_commit || github.sha }}
+          ACCEPTED_RUN_ID: ${{ inputs.build_run_id || github.run_id }}
+          TARGET: ${{ inputs.target }}
+          VERSION: ${{ inputs.version }}
+          PREVIOUS: ${{ inputs.previous }}
+          CI_COMMIT_REF_PROTECTED: ${{ github.ref_protected }}
+          SODUWORK_RELEASE_HUB_URL: ${{ vars[format('SODUWORK_{0}_HUB_URL', inputs.target)] }}
+          SODUWORK_CLIENT_RELEASE_UPLOAD_TOKEN: ${{ secrets.CLIENT_RELEASE_UPLOAD_TOKEN }}
+          SODUWORK_RELEASE_USER: ${{ secrets.CLIENT_RELEASE_USER }}
+          SODUWORK_RELEASE_PASSWORD: ${{ secrets.CLIENT_RELEASE_PASSWORD }}
+          SODUWORK_UPDATE_PROBES: ${{ secrets.CLIENT_UPDATE_PROBES }}
+          SITE_PUBLISHER: ${{ vars.CLIENT_SITE_PUBLISHER }}
+        run: node tools/github/promote-client.cjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: publication-${{ inputs.target }}-${{ github.run_id }}
+          path: release-evidence/publication.json
+          overwrite: true
+          if-no-files-found: error

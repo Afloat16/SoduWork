@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import automation_models as am
+from ..agent_catalog import LOCAL_DIALOGUE_ONLY
 from . import ai_local as _ai_local
 from . import agent_naming, context_window, execution_capabilities
 from . import execution_host_policy
@@ -31,7 +32,7 @@ _DEFAULT = "local"
 # Plugin simulation, release evaluation, and workflow execution must share this capability catalog.
 def _declared_local_agent_kinds() -> tuple[str, ...]:
     from .local_base import _PROFILES
-    return tuple("local:" + key for key in _PROFILES)
+    return tuple("local:" + key for key in _PROFILES if key not in LOCAL_DIALOGUE_ONLY)
 
 
 LOCAL_AGENT_KINDS = _declared_local_agent_kinds()
@@ -201,6 +202,8 @@ def agent_kinds() -> list[dict]:
     try:
         from .local_base import _PROFILES
         for key, prof in list(_PROFILES.items()):
+            if key in LOCAL_DIALOGUE_ONLY:
+                continue
             out.append({"key": "local:" + key, "name": "本机 " + prof["name"],
                         "modelPick": bool(prof.get("needs_llm")),
                         "note": ("走共享模型服务，模型可以在这儿指定"
@@ -220,7 +223,7 @@ def _selected(item: dict | None, source: str, reason: str) -> dict | None:
 
 
 
-def with_client_runner_scope(ctx: dict, client_id: str) -> dict:
+def with_client_runner_scope(ctx: dict, client_id: str, *, runner_id: str = "") -> dict:
     """Employee AI dispatch is restricted to the current device's Runner, without cross-machine or
     Hub fallback.
     """
@@ -230,10 +233,12 @@ def with_client_runner_scope(ctx: dict, client_id: str) -> dict:
     out["_runnerAllowedOrgs"] = []
     out["_clientRunnerOnly"] = True
     out["_dispatchClientId"] = cid
+    if runner_id:
+        out["_pinnedClientRunnerId"] = runner_id
     try:
         from . import runner_hub
-        runner = runner_hub.for_client(cid)
-        out["_runnerAllowedRunners"] = [runner.id] if runner is not None else []
+        runner = runner_hub.get(runner_id) if runner_id else runner_hub.for_client(cid)
+        out["_runnerAllowedRunners"] = [runner.id] if runner is not None and runner.client_id == cid else []
     except Exception:
         out["_runnerAllowedRunners"] = []
     return out
@@ -251,14 +256,17 @@ def resolve_kind(ctx: dict, kind: str, client_id: str = "",
         return None
     if kind.startswith(LOCAL_PREFIX):
         cli = kind[len(LOCAL_PREFIX):]
+        if cli in LOCAL_DIALOGUE_ONLY:
+            return None
         if (ctx or {}).get("_clientRunnerOnly"):
             try:
                 from . import ai_remote, runner_hub
                 scoped_client = str((ctx or {}).get("_dispatchClientId") or client_id or "")
                 if not scoped_client or (client_id and str(client_id) != scoped_client):
                     return None
-                runner = runner_hub.for_client(scoped_client)
-                if runner is None or not runner_hub.can_dispatch(runner):
+                pinned_id = ctx.get("_pinnedClientRunnerId")
+                runner = runner_hub.get(pinned_id) if pinned_id else runner_hub.for_client(scoped_client)
+                if runner is None or runner.client_id != scoped_client or not runner_hub.can_dispatch(runner):
                     return None
                 if cli and not any(str(a.get("key") or "") == cli for a in runner.agents or []):
                     return None
@@ -321,7 +329,7 @@ def resolve_kind(ctx: dict, kind: str, client_id: str = "",
                     return _selected(hit, "scheduler", reason)
         except Exception as e:  # noqa: BLE001 - Preserve the permitted fallback when Runner selection fails.
             log.warning("按归属人挑执行机失败: %s", type(e).__name__)
-        if tags or not execution_host_policy.hub_local_allowed():
+        if tags or ctx.get("_desktopConversation") or not execution_host_policy.hub_local_allowed():
             return None
         # A backend process is not a magical all-capable Runner. In production the
         # Hub and employee desktop are commonly on different machines, so a plugin
@@ -654,6 +662,11 @@ def dispatch_sync(ctx: dict, t, files: list | None = None,
         if not permitted and not personal_grant:
             return {"ok": False, "error": "这台执行机不属于需求所在组织，不能把资料派过去"}
     p = routed or _p(ctx)
+    if ctx.get("_desktopConversation"):
+        from . import conversation_content
+        rid = str((assignee or {}).get("id") or "")[len(REMOTE_PREFIX):].partition(":")[0]
+        if getattr(p, "PREFIX", "") != REMOTE_PREFIX or not conversation_content.supported(rid):
+            return execution_host_policy.desktop_runner_required()
     if p is _ai_local and not execution_host_policy.hub_local_allowed():
         return execution_host_policy.local_disabled_result()
     if ctx.get("_cloudExecution"):
@@ -841,11 +854,15 @@ def say_sync(ctx: dict, ref: str, text: str, *, record_user: bool = True, messag
         p = ai_remote
     else:
         p = _by_ref(ref) or _p(ctx)
+    if ctx.get("_desktopConversation") and getattr(p, "PREFIX", "") != REMOTE_PREFIX:
+        return execution_host_policy.desktop_runner_required()
     if p is _ai_local and not execution_host_policy.hub_local_allowed():
         return execution_host_policy.local_disabled_result()
     if not hasattr(p, "comment_sync"):
         return {"ok": False, "error": "\u5f53\u524d\u6267\u884c\u5e95\u5ea7\u4e0d\u652f\u6301\u7ed9 AI \u7559\u8a00"}
     cfg = dict(_cfg_of(ctx, p) or {})
+    if ctx.get("_desktopConversation"):
+        cfg["_desktopConversation"] = True
     if ctx.get("_turnFiles"):
         if getattr(p, "PREFIX", "") != REMOTE_PREFIX:
             return {"ok": False, "error": "追加文件只能发送到原远程执行机"}
@@ -855,9 +872,12 @@ def say_sync(ctx: dict, ref: str, text: str, *, record_user: bool = True, messag
     if record_user and p is _ai_local:
         try:
             from . import local_stream
-            local_stream.record_user_sync(ref, text)
+            recorded = local_stream.record_user_sync(ref, text)
+            if not recorded.get("ok"):
+                return {"ok": False, "error": recorded.get("error") or "无法保存本轮消息"}
         except Exception as error:  # noqa: BLE001
             log.warning("persist local user turn failed: %s", type(error).__name__)
+            return {"ok": False, "error": "无法保存本轮消息"}
     elif record_user and getattr(p, "PREFIX", "") == REMOTE_PREFIX:
         cfg["_recordUser"] = True
     try:
@@ -932,7 +952,7 @@ async def _select_task_files(session, task_id: str):
 
     attachment = models.Attachment
     rows = await session.scalars(select(attachment).where(attachment.task_id == task_id)
-                                 .order_by(attachment.created_at, attachment.id)
+                                 .order_by(*attachment.chronological_order())
                                  .execution_options(populate_existing=True))
     selected, omitted = [], []
     for row in rows:
@@ -995,7 +1015,19 @@ def check_task_file_manifest(expected, actual):
             and all(isinstance(entry, dict) and type(entry.get("size")) is int
                     and entry == observed for entry, observed in zip(expected, actual))):
         return
-    raise TaskAttachmentError("需求附件自预览后已变化，请重新预览后再派发")
+    name = ""
+    if isinstance(expected, list) and len(expected) <= 5:
+        for index in range(max(len(expected), len(actual))):
+            previous = expected[index] if index < len(expected) else None
+            current = actual[index] if index < len(actual) else None
+            if previous != current:
+                entry = previous if isinstance(previous, dict) else current
+                value = entry.get("name") if isinstance(entry, dict) else None
+                if isinstance(value, str):
+                    name = " ".join(value[:200].split())
+                break
+    label = f"「{name}」" if name else ""
+    raise TaskAttachmentError(f"需求附件{label}自预览后已变化，请重新预览后再派发")
 
 
 def _task_file_sources(rows):

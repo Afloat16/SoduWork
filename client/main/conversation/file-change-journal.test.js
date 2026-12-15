@@ -11,6 +11,40 @@ async function tempDir() {
   return fs.mkdtemp(path.join(os.tmpdir(), 'soduwork-change-journal-'));
 }
 
+test('workspace receipts accept both native path spellings and reject links and foreign roots', async t => {
+  const root = await fs.realpath(await tempDir());
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const long = path.join(root, 'Conversation Workspace'), short = path.join(root, 'ALTXYZ~9');
+  const other = path.join(root, 'other'), linked = path.join(root, 'junction');
+  await Promise.all([long, short, other].map(directory => fs.mkdir(directory)));
+  await fs.symlink(long, linked, process.platform === 'win32' ? 'junction' : 'dir');
+
+  // Model a Windows 8.3 spelling without requiring the test volume to enable short names.
+  const { realpathSync } = require('node:fs'), native = realpathSync.native;
+  t.mock.method(realpathSync, 'native', value => native(value === short ? long : value));
+  for (const [left, right, expected] of [[short, long, true], [short, other, false], [linked, long, false]]) {
+    assert.equal(journal.matchesRoot(left, right), expected);
+    assert.equal(journal.matchesRoot(right, left), expected);
+  }
+});
+
+test('macOS journal roots accept system aliases in both directions and reject links below them', {
+  skip: process.platform !== 'darwin',
+}, async t => {
+  for (const parent of ['/var/tmp', '/tmp']) {
+    const root = await fs.mkdtemp(path.join(parent, 'soduwork-journal-alias-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const real = await fs.realpath(root);
+    assert.notEqual(root, real);
+    assert.equal(journal.matchesRoot(root, real), true);
+    assert.equal(journal.matchesRoot(real, root), true);
+    const workspace = path.join(root, 'workspace'), alias = path.join(root, 'alias');
+    await fs.mkdir(workspace);
+    await fs.symlink(workspace, alias);
+    assert.equal(journal.matchesRoot(alias, await fs.realpath(workspace)), false);
+  }
+});
+
 test('compare reports created, modified and deleted files with bounded content', async () => {
   const cwd = await tempDir();
   await fs.writeFile(path.join(cwd, 'changed.md'), 'before\n', 'utf8');
@@ -46,6 +80,23 @@ test('snapshot excludes runtime directories and does not follow symlinks', async
   assert.equal(snap.files['linked/secret.js'], undefined);
   await fs.rm(cwd, { recursive: true, force: true });
   await fs.rm(outside, { recursive: true, force: true });
+});
+
+test('a capped scan does not report unchanged displaced paths as deleted or created', async t => {
+  const cwd = await tempDir();
+  t.after(() => fs.rm(cwd, { recursive: true, force: true }));
+  await fs.writeFile(path.join(cwd, 'b.txt'), 'unchanged');
+  await fs.writeFile(path.join(cwd, 'c.txt'), 'old');
+  const before = await journal.snapshot(cwd);
+  await fs.writeFile(path.join(cwd, 'a.txt'), 'new');
+  await fs.writeFile(path.join(cwd, 'b.txt'), 'modified');
+  const after = await journal.snapshot(cwd, { maxFiles: 2 });
+  assert.equal(after.truncated, true);
+  const changes = journal.compare(before, after);
+  assert.deepEqual(changes.files.map(row => [row.path, row.action]), [['a.txt', 'created'], ['b.txt', 'modified']]);
+  assert.equal(changes.truncated, true);
+  const reverse = journal.compare(after, before);
+  assert.deepEqual(reverse.files.map(row => [row.path, row.action]), [['a.txt', 'deleted'], ['b.txt', 'modified']]);
 });
 
 test('snapshot without a workspace never scans the process cwd', async () => {
@@ -91,4 +142,17 @@ test('capture attaches file changes when the wrapped operation fails', async () 
     error => error.message === 'failed' && error.fileChanges?.stats.created === 1,
   );
   await fs.rm(cwd, { recursive: true, force: true });
+});
+
+test('ambiguous content does not reuse a rename target or discard unrelated changes', () => {
+  const file = (path, hash) => ({ path, hash, exists: true, text: hash });
+  const before = { files: { 'a.txt': file('a.txt', 'same'), 'b.txt': file('b.txt', 'same'), 'z.txt': file('z.txt', 'old') } };
+  const after = { files: { 'c.txt': file('c.txt', 'same'), 'z.txt': file('z.txt', 'new') } };
+  const result = journal.compare(before, after);
+  assert.deepEqual(result.stats, { created: 1, modified: 1, deleted: 2, renamed: 0, total: 4 });
+  assert.deepEqual(result.files.map(row => [row.path, row.action]), [
+    ['a.txt', 'deleted'], ['b.txt', 'deleted'], ['c.txt', 'created'], ['z.txt', 'modified'],
+  ]);
+  assert.deepEqual(journal.compare(after, before).stats,
+    { created: 2, modified: 1, deleted: 1, renamed: 0, total: 4 });
 });

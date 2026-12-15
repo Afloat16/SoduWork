@@ -15,13 +15,13 @@ const deferred = () => {
   return { promise, resolve }
 }
 
-async function fixture(t, detailGate) {
+async function fixture(t, detailGate, pluginRuns = async () => ({ items: [] })) {
   const items = ['a', 'b'].map(id => ({ id, name: id, orgId: 'fixture-org', catalogPolicy: { ...policy },
     versions: [{ id: id + '-v1', manifest: {}, enabled: true, trustState: 'approved' }] }))
   const api = {
     pluginGovernance: async () => ({ items: structuredClone(items), queues: {} }),
     pluginCategories: async () => ({ items: [] }),
-    pluginRuns: async () => ({ items: [] }),
+    pluginRuns,
     pluginDetail: async id => {
       if (id === 'b' && detailGate) await detailGate.promise
       return structuredClone(items.find(item => item.id === id))
@@ -55,6 +55,21 @@ async function fixture(t, detailGate) {
   }
   return { page, index, workspace, open, close }
 }
+
+test('a late run history response cannot replace the newly selected plugin history', async t => {
+  const first = deferred()
+  const requests = []
+  const f = await fixture(t, null, async (taskId, pluginId) => {
+    requests.push([taskId, pluginId])
+    return pluginId === 'a' ? first.promise : { items: [{ id: 'run-b', pluginId }] }
+  })
+  await f.open('a')
+  await f.open('b')
+  first.resolve({ items: [{ id: 'run-a', pluginId: 'a' }] })
+  await f.page.flush()
+  assert.deepEqual(requests, [['', 'a'], ['', 'b']])
+  assert.deepEqual(f.workspace().props.runs, [{ id: 'run-b', pluginId: 'b' }])
+})
 
 test('a late catalog save updates its original list entry without replacing another open plugin policy', async t => {
   const f = await fixture(t)

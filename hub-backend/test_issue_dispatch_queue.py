@@ -1,0 +1,109 @@
+"""Exercise GitHub Issue dispatch as an owner's device capacity and login change."""
+import json
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app import automation_models as am, models
+from app.db import Base
+from app.repository_issue_models import RepositoryIssueLink, RepositoryIssueSync
+from app.services import issue_auto_dispatch, plugin_packages, project_issue_delivery, runner_hub
+
+
+class IssueDispatchQueueTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        self.addAsyncCleanup(engine.dispose)
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        self.session = async_sessionmaker(engine, expire_on_commit=False)()
+        self.addAsyncCleanup(self.session.close)
+        workflow_file = Path(__file__).parent / "plugins" / "issue-code-delivery.json"
+        manifest, workflow, report = plugin_packages.normalize(json.loads(workflow_file.read_text("utf-8")))
+        settings = {"catalogId": "source", "repoId": "repo", "bindingId": "binding",
+                    "agentKind": "local:codex", "autoRun": True, "fallbackToOwner": True}
+        self.project = models.Project(id="project", org_id="org", name="Test project", owner_user_id="owner")
+        self.task = models.Task(id="task", title="Test Issue", origin="github_issue", status="todo",
+                                project_id="project", repo_id="repo", assignee_user_id="owner", triage_stage="intake")
+        self.session.add_all([
+            models.OrgUnit(id="org", name="Test organization"),
+            models.User(id="owner", org_id="org", username="owner"),
+            self.project, self.task,
+            models.Integration(id="github", name="Test GitHub", type="github", enabled=True),
+            am.ScmRepository(id="source", org_id="org", integration_id="github", provider="github",
+                             external_id="1", full_name="example/test", active=True),
+            models.Repo(id="repo", org_id="org", project_id="project", source_repository_id="source",
+                        git_url="https://github.com/example/test.git", default_branch="main", merge_branch="main"),
+            am.ProjectAutomationProfile(project_id="project", config={"issueDelivery": settings}),
+            am.Plugin(id="plugin", org_id="org", key=manifest["key"], name="Issue workflow", enabled=True),
+            am.PluginVersion(id="v1", plugin_id="plugin", version=manifest["version"], checksum="fixture",
+                             trust_state="approved", enabled=True, manifest=manifest, workflow=workflow,
+                             capability_report=report),
+            am.PluginBinding(id="binding", org_id="org", project_id="project", plugin_id="plugin", version_id="v1"),
+            RepositoryIssueLink(catalog_id="source", issue_id="101", issue_iid=1, task_id="task"),
+            RepositoryIssueSync(catalog_id="source", enabled=True),
+        ])
+        issue_auto_dispatch.enroll(self.session, self.task, "source", "owner")
+        now = datetime.now(timezone.utc)
+        self.runners = {}
+        for age, device in enumerate(("recent", "other")):
+            self.session.add(models.Client(id=device, user_ref="owner", name=device, auth_state="active",
+                                           last_seen_at=now - timedelta(minutes=age)))
+            node = runner_hub._Runner(None, {
+                "runnerId": device, "clientId": device, "tags": [runner_hub.CLIENT_TAG], "inventoryReady": True,
+                "dispatchMode": "accepting", "maxConcurrent": 1, "agents": [{"key": "codex", "auth": "authed"}],
+                "capabilities": {"schemaVersion": 3, "available": ["repository", "files", "terminal"]},
+            })
+            node.ready = True
+            node.dispatch_mode = "accepting"
+            self.runners[device] = node
+        await self.session.commit()
+        self.enterContext(patch.object(runner_hub, "_RUNNERS", self.runners))
+        self.enterContext(patch.object(runner_hub, "call_sync", return_value={"ok": True, "data": {"ok": True}}))
+
+    async def test_unpinned_issue_uses_other_device_when_preferred_runner_is_full(self):
+        for node in self.runners.values():
+            node.busy = 1
+        status = await project_issue_delivery.status(self.session, self.project)
+        self.assertEqual(status["checks"]["execution"]["state"], "pending")
+        self.assertEqual(await issue_auto_dispatch.dispatch_for_catalog(self.session, "source"),
+                         {"started": 0, "pending": 1})
+        self.assertIsNone(self.task.owner_client_id)
+        self.runners["other"].busy = 0
+        result = await issue_auto_dispatch.dispatch_for_catalog(self.session, "source")
+        self.assertEqual(result["started"], 1)
+        self.assertEqual(self.task.owner_client_id, "other")
+        self.assertEqual(await issue_auto_dispatch.dispatch_for_catalog(self.session, "source"),
+                         {"started": 0, "pending": 0})
+        self.assertEqual(await self.session.scalar(select(func.count()).select_from(am.WorkflowRun)), 1)
+
+    async def test_logged_out_codex_is_pending_until_it_signs_in(self):
+        for node in self.runners.values():
+            node.agents[0]["auth"] = "unauthed"
+        status = await project_issue_delivery.status(self.session, self.project)
+        self.assertEqual(status["checks"]["execution"]["state"], "pending")
+        self.runners["other"].agents[0]["auth"] = "authed"
+        status = await project_issue_delivery.status(self.session, self.project)
+        self.assertEqual(status["checks"]["execution"]["state"], "ready")
+
+    async def test_pinned_full_runner_waits_then_starts_once_when_capacity_returns(self):
+        self.task.owner_client_id = "recent"
+        await self.session.commit()
+        self.runners["recent"].busy = 1
+        self.assertEqual(await issue_auto_dispatch.dispatch_for_catalog(self.session, "source"),
+                         {"started": 0, "pending": 1})
+        self.assertEqual(self.task.owner_client_id, "recent")
+        self.runners["recent"].busy = 0
+        self.assertEqual(await issue_auto_dispatch.dispatch_for_catalog(self.session, "source"),
+                         {"started": 1, "pending": 0})
+        self.assertEqual(self.task.owner_client_id, "recent")
+        self.assertEqual(await issue_auto_dispatch.dispatch_for_catalog(self.session, "source"),
+                         {"started": 0, "pending": 0})
+
+
+if __name__ == "__main__":
+    unittest.main()

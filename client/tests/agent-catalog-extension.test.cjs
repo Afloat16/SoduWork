@@ -89,3 +89,42 @@ test('declared ACP extension reaches real desktop registration, detect, dispatch
     assert.doesNotMatch(JSON.stringify(handle.snapshot()), /fixture-secret/);
   } finally { if (handle) await handle.close(); fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test('catalog account adapters dispatch through the Runner without requesting enterprise credentials', async t => {
+  const ids = source.agents.filter(row => row.install.probe === 'acp' && row.modelMode === 'account').map(row => row.id);
+  assert.ok(ids.includes('cursor'));
+  const catalog = createRuntimeCatalog(source);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-acp-accounts-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dispatched = [];
+  const runtime = { async rpc(op, payload) {
+    if (op === 'runtime.detect') return require('./fixture/runner-access.cjs').runnerDetected(payload.key, catalog);
+    if (op === 'job.dispatch') {
+      dispatched.push(payload.cfg.local_cli);
+      assert.equal(payload.cfg.llm, undefined);
+      return { ok: true, data: { ref: _uuidV5('9af442c8-cd1d-4b91-a668-22da2b2635bf', payload.dispatchId) } };
+    }
+    if (op === 'job.session') return { ok: true, data: { ok: true, status: 'done', round: 1,
+      items: [{ seq: 1, kind: 'say', text: 'Delivered' }] } };
+    if (op === 'job.stop') return { ok: true, data: { ok: true } };
+    assert.fail('Unexpected RPC ' + op);
+  } };
+  const runnerAdapters = ids.map(id => {
+    const spec = catalog.runtime(id);
+    assert.equal(spec?.modelMode, 'account', id);
+    return createRunnerRuntimeAdapter({ runtimeSpec: spec, runnerRuntime: runtime,
+      modelConfig: { fetchModel() { assert.fail('Account adapter requested Hub model credentials'); } } });
+  });
+  const bridge = createPiSessionBridge({ catalog, runnerAdapters,
+    sessionModule: { open() { assert.fail('Unexpected Pi fallback'); }, probe: async () => ({ ok: true }) } });
+  t.after(() => bridge.dispose());
+  for (const id of ids) {
+    const opened = await bridge.open({ adapterId: id, cwd: root, ref: 'account-' + id, identity: { clientId: 'fixture' } });
+    assert.equal(opened.ok, true, id + ': ' + opened.reason);
+    try {
+      const result = await opened.session.submit('Identify the active adapter').completion;
+      assert.equal(result.ok, true, id + ': ' + JSON.stringify(result));
+    } finally { await opened.session.close(); }
+  }
+  assert.deepEqual(dispatched, ids);
+});

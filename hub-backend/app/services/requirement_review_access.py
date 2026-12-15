@@ -14,6 +14,12 @@ async def pending_task_ids(session, user_id, task_ids):
 
 async def pending_assignments(session, task_ids, user_id=None, *, artifact_id=None):
     """Look up current assigned reviewers in bulk, keeping creator-only legacy gates restricted."""
+    rows = await pending_review_assignments(session, task_ids, user_id, artifact_id=artifact_id)
+    return {(task_id, recipient) for task_id, _, recipient in rows}
+
+
+async def pending_review_assignments(session, task_ids, user_id=None, *, artifact_id=None, request_id=None):
+    """Include the current request identity without separating it from its recipient checks."""
     task, artifact, request = models.Task, am.ArtifactVersion, am.ApprovalRequest
     assignment, decision = am.ApprovalAssignment, am.ApprovalDecision
     latest_artifact = select(artifact.id).where(
@@ -25,7 +31,7 @@ async def pending_assignments(session, task_ids, user_id=None, *, artifact_id=No
     ).order_by(request.created_at.desc(), request.id.desc()).limit(1).correlate(task, artifact).scalar_subquery()
     legacy = request.policy_snapshot["reviewRoutingVersion"].as_integer().is_distinct_from(2)
     recipient = case((legacy, task.created_by), else_=assignment.user_id)
-    query = select(task.id, recipient).select_from(task).join(artifact, artifact.id == latest_artifact).join(
+    query = select(task.id, request.id, recipient).select_from(task).join(artifact, artifact.id == latest_artifact).join(
         request, request.id == latest_review,
     ).join(assignment, assignment.request_id == request.id).join(
         models.User, models.User.id == recipient,
@@ -45,6 +51,8 @@ async def pending_assignments(session, task_ids, user_id=None, *, artifact_id=No
         query = query.where(recipient == user_id)
     if artifact_id is not None:
         query = query.where(artifact.id == artifact_id)
+    if request_id is not None:
+        query = query.where(request.id == request_id)
     ids = list(dict.fromkeys(task_ids))
     found = set()
     for offset in range(0, len(ids), 500):

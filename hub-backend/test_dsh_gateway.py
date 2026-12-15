@@ -32,6 +32,17 @@ class DshGatewayTests(unittest.TestCase):
         self.assertNotIn("DEEPSEEK_API_KEY", env)
         self.assertNotIn("DEEPSEEK_BASE_URL", env)
 
+    def test_anonymous_local_route_satisfies_native_auth_without_using_personal_credentials(self):
+        env = {dsh_gateway.KEY_ENV: "old-key", "DEEPSEEK_API_KEY": "personal-key"}
+        dsh_gateway.inject_env(env, {**self.llm, "localOnly": True, "key": ""})
+        profile = json.loads(env[dsh_gateway.PROFILE_ENV])[dsh_gateway.PROVIDER]
+        self.assertEqual(env.get(profile.get("apiKeyEnv")), "soduwork-anonymous-local")
+        self.assertNotIn("personal-key", str(env))
+        self.assertNotIn("old-key", str(env))
+        for local in (False, None, "true", 1):
+            with self.assertRaises(ValueError):
+                dsh_gateway.inject_env({}, {**self.llm, "localOnly": local, "key": ""})
+
     def test_anthropic_route_and_output_limit_are_explicit(self):
         env = {}
         dsh_gateway.inject_env(env, {**self.llm, "kind": "anthropic", "contextWindow": 4096})

@@ -148,7 +148,7 @@ function selectRelease(arch, environment = process.env) {
 }
 
 async function prepareArchive(release, { cache = cacheRoot, environment = process.env,
-  download = downloadFile, log = console.log } = {}) {
+  download = downloadFile, log = console.log, localOnly = false } = {}) {
   const explicit = environment.SODUWORK_PORTABLE_GIT_ARCHIVE;
   if (explicit) {
     if (!fs.existsSync(explicit) || !fs.statSync(explicit).isFile() || hash(explicit) !== release.sha256) {
@@ -163,6 +163,7 @@ async function prepareArchive(release, { cache = cacheRoot, environment = proces
     fs.rmSync(archive, { force: true });
   }
   if (!release.urls.length) fail('Mirror-only PortableGit download requires SODUWORK_PORTABLE_GIT_MIRROR or a verified local archive');
+  if (localOnly) return false;
   let lastError = '';
   for (let index = 0; index < release.urls.length; index++) {
     const url = release.urls[index];
@@ -173,7 +174,7 @@ async function prepareArchive(release, { cache = cacheRoot, environment = proces
     fs.writeFileSync(marker, source);
     log('[SoduWork shell runtime] downloading ' + downloadLabel(url));
     try {
-      await download(url, archive, { environment, expectedBytes: release.size, resume: true, log });
+      await download(url, archive, { environment, expectedBytes: release.size, resume: true, retryTransient: true, log });
       if (hash(archive) !== release.sha256) {
         fs.rmSync(archive, { force: true });
         fs.rmSync(partial, { force: true });
@@ -224,7 +225,8 @@ function selfTest(root, environment = process.env, run = spawnSync) {
 
 async function prepare({ platform = process.platform, environment = process.env,
   arch = String(environment.npm_config_arch || process.arch).toLowerCase(), root = clientRoot,
-  download = downloadFile, run = spawnSync, test = selfTest, archiveOf = prepareArchive, log = console.log } = {}) {
+  download = downloadFile, run = spawnSync, test = selfTest, archiveOf = prepareArchive, log = console.log,
+  localOnly = false } = {}) {
   if (platform !== 'win32') {
     // Git for Windows only ships bash.exe; on macOS/Linux the Runner resolves
     // the system bash/git itself (_bundledShell stays null) and jobs rely on
@@ -253,7 +255,8 @@ async function prepare({ platform = process.platform, environment = process.env,
     console.log('[SoduWork shell runtime] ready: Git for Windows ' + item.version + ' (' + arch + ')');
     return;
   }
-  const archive = await archiveOf(selectRelease(arch, environment), { cache, environment, download, log });
+  const archive = await archiveOf(selectRelease(arch, environment), { cache, environment, download, log, localOnly });
+  if (archive === false) return false;
 
   ensureInside(runtimeRoot, root);
   try {
@@ -306,7 +309,10 @@ async function prepare({ platform = process.platform, environment = process.env,
   console.log('[SoduWork shell runtime] prepared: Git for Windows ' + item.version + ' (' + arch + ')');
 }
 
-if (require.main === module) prepare().catch((error) => {
+if (require.main === module) prepare({ localOnly: process.argv.includes('--local-only') }).then(result => {
+  // The source launcher installs the npm transport only if a download is necessary.
+  if (result === false) process.exitCode = 75;
+}).catch((error) => {
   console.error(String((error && error.stack) || error));
   process.exitCode = 1;
 });

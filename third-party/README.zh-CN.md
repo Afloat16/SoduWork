@@ -13,6 +13,12 @@
 - Runner 保留 Python 依赖元数据和 wheel 内许可；Hub 保留本目录与项目 LICENSE。随附技能包含 `tools/distribution/PUBLIC-SOURCE.json` 声明的项目自有指南和已核对来源的上游开发技能。每个引入的技能保留原始许可、固定版本来源和适配记录，见[技能许可说明](../skills/THIRD-PARTY.zh-CN.md)。
 - 这些检查不是完整 SBOM、漏洞扫描或法律许可认证。
 
+## Hub 前端构建使用的 Lightning CSS
+
+Vite 使用 Lightning CSS 1.33.0 构建管理界面。Hub 镜像仅从前端构建阶段复制生成的 `dist/`。npm 主包和 11 个可选平台原生包均声明 MPL-2.0，且包含同一份[许可原文](licenses/lightningcss-1.33.0-LICENSE.txt)。锁文件审核记录保留了每个包的元数据和发布归档的完整性摘要。
+
+如果发行物包含主包或原生二进制，需要保留上游声明，并告知接收者如何获取与该发行物对应的 MPL 源码，包括所做的修改。当前构建使用未经修改的 [Lightning CSS 1.33.0 源码](https://github.com/parcel-bundler/lightningcss/tree/v1.33.0)。相关要求见 [MPL 2.0 第 3.1 至 3.4 节](https://www.mozilla.org/en-US/MPL/2.0/#responsibilities)。
+
 ## Runner 证书包
 
 独立 Runner 携带 [`certifi` 2026.10.23](https://pypi.org/project/certifi/2026.10.23/)

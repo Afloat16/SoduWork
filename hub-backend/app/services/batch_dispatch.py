@@ -3,7 +3,7 @@ import hashlib
 import json
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from ..models import Milestone, Task, TaskEvent
 from . import (
@@ -15,6 +15,9 @@ from . import (
     task_status,
 )
 from .requirement_edit_policy import STARTED_EVENT
+
+_ADMISSION_KINDS = ("ai.batch_requested", "ai.batched")
+_MEMBER_STATE_EVENTS = (*_ADMISSION_KINDS, STARTED_EVENT, *ai_exec.KINDS_DISPATCH_STATE)
 
 
 async def lock_members(session, ids, client):
@@ -68,6 +71,14 @@ async def _members_reopened(session, batch, rows):
     ).limit(1)))
 
 
+async def _confirmed_nonstart(session, batch_id):
+    return await session.scalar(select(TaskEvent.id).where(
+        TaskEvent.task_id == batch_id, TaskEvent.kind == ai_exec.EV_DISPATCH_FAILED,
+        TaskEvent.detail["attemptId"].as_string() == batch_id,
+        TaskEvent.detail["confirmedNotStarted"].as_boolean().is_(True),
+    ).limit(1))
+
+
 async def receipt(session, client, rows, key):
     # All callers hold the source locks before this lookup and through the
     # admission commit. Concurrent requests therefore observe the same intent.
@@ -82,6 +93,10 @@ async def receipt(session, client, rows, key):
     if batch is None or not task_access.is_owner(batch, client):
         raise HTTPException(409, "原批次已无法访问，请核对原派发记录")
     if await _members_reopened(session, batch, rows):
+        return None
+    if batch.status == "cancel" and await _confirmed_nonstart(session, batch.id):
+        # A recorded rejection closes this batch's only attempt even when
+        # its timestamp ties with the intent that opened it.
         return None
     event = await session.scalar(select(TaskEvent).where(
         TaskEvent.task_id == batch.id, TaskEvent.kind.in_(ai_exec.KINDS_DISPATCH_STATE),
@@ -104,15 +119,24 @@ async def current_receipt(session, batch):
             "identifier": (dispatched.detail or {}).get("identifier", "") if dispatched else ""}
 
 
+async def _member_state_count(session, task_id):
+    return await session.scalar(select(func.count()).select_from(TaskEvent).where(
+        TaskEvent.task_id == task_id, TaskEvent.kind.in_(_MEMBER_STATE_EVENTS)))
+
+
 async def reserve(session, batch, rows, key, who, aid, atype, model, picked):
     attempt_id = batch.id
     for task in rows:
         task_events.record(session, task.id, "ai.batch_requested", {
             "requestKey": key, "batchId": batch.id, "attemptId": attempt_id}, actor=who)
+        release_event_count = None
+        if task.status == "todo" and await task_status.mark(session, task, "doing", why="并入合并批次"):
+            # Count the append-only state facts under the member lock. Another
+            # transition or dispatch invalidates this receipt even if clocks tie.
+            release_event_count = await _member_state_count(session, task.id) + 1
         task_events.record(session, task.id, "ai.batched", {
-            "batchId": batch.id, "batchTitle": batch.title, "n": len(rows)}, actor=who)
-        if task.status == "todo":
-            await task_status.mark(session, task, "doing", why="并入合并批次")
+            "batchId": batch.id, "batchTitle": batch.title, "n": len(rows),
+            "releaseEventCount": release_event_count}, actor=who)
     runner_route = picked if str((picked or {}).get("id") or "").startswith(ai_exec.REMOTE_PREFIX) else None
     return await dispatch_attempts.start(session, batch.id, who, aid, atype, model,
                                          stable_id=attempt_id, runner_route=runner_route)
@@ -125,6 +149,26 @@ def member_admissions(batch_id, attempt_id):
         TaskEvent.detail["batchId"].as_string() == batch_id,
         TaskEvent.detail["attemptId"].as_string() == attempt_id,
     )
+
+
+async def _legacy_member_transition(session, tid, batch_id, membership):
+    admitted_at = await session.scalar(select(func.min(TaskEvent.at)).where(
+        TaskEvent.task_id == tid, TaskEvent.kind == "ai.batch_requested",
+        TaskEvent.detail["batchId"].as_string() == batch_id,
+        TaskEvent.detail["attemptId"].as_string() == batch_id,
+    ))
+    if admitted_at is None:
+        return False
+    # A legacy start must follow its request. If they tie, a member already
+    # started just before admission is indistinguishable from one we started.
+    events = list(await session.scalars(select(TaskEvent).where(
+        TaskEvent.task_id == tid, TaskEvent.kind.in_(_MEMBER_STATE_EVENTS),
+        TaskEvent.at >= admitted_at,
+        ~TaskEvent.kind.in_(_ADMISSION_KINDS) | TaskEvent.detail["batchId"].as_string().is_distinct_from(batch_id),
+    ).limit(2)))
+    return (len(events) == 1 and events[0].kind == STARTED_EVENT
+            and events[0].detail == {"from": "todo", "to": "doing"}
+            and events[0].at > admitted_at and events[0].at >= membership.at)
 
 
 async def release_unstarted(session, batch, attempt_id):
@@ -140,15 +184,18 @@ async def release_unstarted(session, batch, attempt_id):
                 or task.owner_user_id != batch.owner_user_id or task.status != "doing"
                 or task.archived_at):
             continue
-        # Historical admissions wrote ai.batched immediately before the
-        # todo -> doing transition. A later transition or admission supersedes it.
-        relevant = ("ai.batched", "ai.batch_requested", STARTED_EVENT, *ai_exec.KINDS_DISPATCH_STATE)
-        events = list(await session.scalars(select(TaskEvent).where(
-            TaskEvent.task_id == tid, TaskEvent.kind.in_(relevant)
-        ).order_by(TaskEvent.at.desc(), TaskEvent.id.desc()).limit(2)))
-        if (len(events) == 2 and events[0].kind == STARTED_EVENT
-                and events[0].detail == {"from": "todo", "to": "doing"}
-                and events[1].kind == "ai.batched" and events[1].detail.get("batchId") == batch.id):
+        membership = await session.scalar(select(TaskEvent).where(
+            TaskEvent.task_id == tid, TaskEvent.kind == "ai.batched",
+            TaskEvent.detail["batchId"].as_string() == batch.id,
+        ).limit(1))
+        if membership is None:
+            continue
+        if "releaseEventCount" in membership.detail:
+            expected = membership.detail["releaseEventCount"]
+            owns_transition = expected is not None and expected == await _member_state_count(session, tid)
+        else:
+            owns_transition = await _legacy_member_transition(session, tid, batch.id, membership)
+        if owns_transition:
             await task_status.mark(session, task, "todo", why="合并批次确认未启动")
     return bool(members)
 
@@ -156,12 +203,8 @@ async def release_unstarted(session, batch, attempt_id):
 async def settle(session, batch, count, who, aid, picked, result):
     """Record the transport outcome under the batch row lock and return any definite rejection."""
     attempt_id = batch.id
-    if batch.status == "cancel":
-        rejected = await session.scalar(select(TaskEvent.id).where(
-            TaskEvent.task_id == batch.id, TaskEvent.kind == ai_exec.EV_DISPATCH_FAILED,
-            TaskEvent.detail["confirmedNotStarted"].as_boolean().is_(True)).limit(1))
-        if rejected:
-            raise HTTPException(409, "执行机已确认本批次未启动，请重新派发")
+    if batch.status == "cancel" and await _confirmed_nonstart(session, batch.id):
+        raise HTTPException(409, "执行机已确认本批次未启动，请重新派发")
     previous = await ai_exec.last_dispatch_event(session, batch.id)
     if previous is not None:
         # A heartbeat or reconciliation probe already confirmed this delivery.

@@ -87,6 +87,22 @@ function profile(model) {
 }
 
 
+// Preview a future selection without changing the SDK session running the active turn.
+function choice(model, requested, api) {
+  const config = profile(model);
+  const supported = config.reasoning && model?.modality !== 'image';
+  const available = supported ? api.getSupportedThinkingLevels(config) : ['off'];
+  let level = supported ? api.clampThinkingLevel(config, requested) : 'off';
+  const adjustable = supported && config.supportsReasoningEffort;
+  let levels = available;
+  if (supported && !adjustable) {
+    const on = available.includes('medium') ? 'medium' : available.find(value => value !== 'off');
+    levels = available.filter(value => value === 'off' || value === on);
+    if (level !== 'off') level = on || 'off';
+  }
+  return { supported, adjustable, level, levels, canDisable: supported && levels.includes('off'), enabled: level !== 'off' };
+}
+
 function view(session) {
   const supported = typeof session.supportsThinking === 'function' && session.supportsThinking();
   const level = String(session.thinkingLevel || 'off');
@@ -105,8 +121,16 @@ function set(session, enabled) {
     return { ok: false, reason: '\u5f53\u524d\u6a21\u578b\u59cb\u7ec8\u4f1a\u6267\u884c\u601d\u8003\uff0c\u4e0d\u652f\u6301\u5173\u95ed', thinking };
   }
   const next = Boolean(enabled) ? thinking.levels.find(level => level === 'medium') || thinking.levels.find(level => level !== 'off') || 'medium' : 'off';
-  try { session.setThinkingLevel(next); } catch (_) { return { ok: false, reason: '\u601d\u8003\u6a21\u5f0f\u66f4\u65b0\u5931\u8d25\uff0c\u8bf7\u91cd\u8bd5', thinking: view(session) }; }
+  return setLevel(session, next);
+}
+
+function setLevel(session, level) {
+  const thinking = view(session);
+  if (!thinking.supported || !thinking.levels.includes(level))
+    return { ok: false, reason: '当前模型不支持此思考强度', thinking };
+  try { session.setThinkingLevel(level); }
+  catch (_) { return { ok: false, reason: '思考强度更新失败，请重试', thinking: view(session) }; }
   return { ok: true, thinking: view(session) };
 }
 
-module.exports = { LEVELS, profile, view, set, conflict };
+module.exports = { LEVELS, profile, view, choice, set, setLevel, conflict };

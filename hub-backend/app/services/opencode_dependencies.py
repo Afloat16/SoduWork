@@ -2,24 +2,25 @@
 from __future__ import annotations
 
 import hashlib
-from contextlib import contextmanager
 import json
 import os
-from pathlib import Path, PurePosixPath
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 import uuid
+from contextlib import contextmanager
+from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
 from . import managed_agent_network
 from .acp_process import OwnedProcessGroup, close_process
 
-
-TIMEOUT = 120
+# Cold native npm extraction can take several minutes on Windows.
+TIMEOUT = 600 if os.name == "nt" else 120
 _NAMES = ("package.json", "package-lock.json", "node_modules")
 _RECEIPT = ".soduwork-dependencies.json"
 _MISSING = "OpenCode 执行依赖尚未准备完整，请点「装上」或「重装/更新」修复。"
@@ -143,6 +144,40 @@ def issue(data_root, version: str) -> str:
         return "" if receipt == _validate(config, version) else _MISSING
     except (OSError, ValueError, TypeError, AttributeError, RuntimeError, KeyError):
         return _MISSING
+
+
+def copy_for_probe(data_root, probe_root, version: str) -> None:
+    """Populate a fresh private config with the installed SDK, excluding runtime state."""
+    source = _config(data_root)
+    target = _config(probe_root)
+    receipt = _json(_path(source, "node_modules/" + _RECEIPT))
+    if receipt != _validate(source, version):
+        raise RuntimeError(_MISSING)
+    target.mkdir(parents=True, exist_ok=False)
+    for name in ("package.json", "package-lock.json"):
+        shutil.copyfile(_path(source, name), target / name)
+
+    def skip_links_and_nested_packages(directory, names):
+        # Copy nested packages separately from their lock entries. Command
+        # links are unnecessary for the SDK and may point outside its tree.
+        ignored = []
+        for name in names:
+            info = (Path(directory) / name).lstat()
+            if (name == "node_modules" or stat.S_ISLNK(info.st_mode)
+                    or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                ignored.append(name)
+        return ignored
+
+    for relative, row in _json(target / "package-lock.json")["packages"].items():
+        if not relative:
+            continue
+        package = _path(source, relative)
+        if row.get("optional") and not package.exists():
+            continue
+        shutil.copytree(package, _path(target, relative), dirs_exist_ok=True,
+                        ignore=skip_links_and_nested_packages)
+    if receipt != _validate(target, version):
+        raise RuntimeError(_MISSING)
 
 
 def _environment(stage: Path) -> dict:

@@ -270,6 +270,7 @@ class RunnerEnvironmentTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory(prefix="soduwork-pi-terminal-") as directory, \
              patch.dict(local_base._RUNS, {"ref": {"taskId": "task", "cli": "pi", "cfg": {}}}, clear=True), \
              patch.object(local_base, "_bundled_pi_node", return_value="bundled-electron"), \
+             patch.object(local_base, "_bundled_pi_cli_js", return_value="bundled-cli.js"), \
              patch.dict(os.environ, {"PATH": "runner-bin", "SODUWORK_DATA_ROOT": directory}, clear=True):
             env = runner_environment("task", "ref", "pi")
         self.assertEqual(env["ELECTRON_RUN_AS_NODE"], "1")

@@ -138,6 +138,78 @@ class AcpProcessLifecycleTests(unittest.TestCase):
         self.assertLess(time.monotonic() - start, 12, "cancellation must remain bounded")
         self.assert_closed(bridge)
 
+    def test_flushed_terminal_output_is_visible_while_process_is_running(self):
+        terminal = _Terminal(sys.executable, ["-u", "-c",
+                             "import time; print('progress', flush=True); time.sleep(30)"],
+                             self.directory.name, os.environ.copy(), 8192)
+        self.addCleanup(terminal.kill)
+        deadline = time.monotonic() + 3
+        while not terminal.output()[0] and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertEqual(terminal.output()[0].strip(), "progress")
+        self.assertIsNone(terminal.status())
+
+    def test_terminal_byte_limit_retains_only_complete_characters(self):
+        bridge = AcpBridge([], self.directory.name, "fixture", "workspace", allow_terminal=True)
+        self.bridges.append(bridge)
+        for limit, expected in ((4, "中a"), (3, "a"), (0, "")):
+            with self.subTest(limit=limit):
+                params = bridge._terminal_create({
+                    "command": sys.executable,
+                    "args": ["-c", r"import os; os.write(1,'x\u4e2da'.encode())"],
+                    "outputByteLimit": limit,
+                })
+                self.assertEqual(bridge._terminal(params).wait()["exitCode"], 0)
+                result = bridge._client_request("terminal/output", params)
+                self.assertEqual((result["output"], result["truncated"]), (expected, True))
+                bridge._client_request("terminal/release", params)
+
+    def test_streaming_snapshot_waits_for_a_complete_utf8_character(self):
+        program = """
+import os, pathlib, time
+os.write(1, b"start\\xe4")
+while not pathlib.Path("continue").exists():
+    time.sleep(.01)
+os.write(1, b"\\xb8\\xad")
+"""
+        terminal = _Terminal(sys.executable, ["-c", program], self.directory.name, os.environ.copy(), 128)
+        self.addCleanup(terminal.kill)
+        deadline = time.monotonic() + 3
+        while not terminal.output()[0] and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertEqual(terminal.output(), ("start", False))
+        Path(self.directory.name, "continue").touch()
+        terminal.wait()
+        self.assertEqual(terminal.output(), ("start中", False))
+
+    def test_agent_can_kill_terminal_while_wait_requests_are_outstanding(self):
+        bridge = self.bridge("""
+import json, sys
+request = json.loads(input())
+for i, method in enumerate(("wait_for_exit", "wait_for_exit", "kill", "output"), 20):
+    print(json.dumps({"jsonrpc": "2.0", "method": "terminal/" + method, "id": i,
+                      "params": request["params"]}), flush=True)
+responses = [json.loads(input()) for _ in range(4)]
+for i, method in ((24, "wait_for_exit"), (25, "release")):
+    print(json.dumps({"jsonrpc": "2.0", "method": "terminal/" + method, "id": i,
+                      "params": request["params"]}), flush=True)
+    responses.append(json.loads(input()))
+print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": {
+    "byId": {row["id"]: row["result"] for row in responses}}}), flush=True)
+""")
+        terminal = _Terminal(sys.executable, ["-c", "import time; time.sleep(5)"],
+                             self.directory.name, os.environ.copy(), 8192)
+        bridge.terminals[terminal.id] = terminal
+        result = bridge.request("session/prompt", {"terminalId": terminal.id})["byId"]
+        self.assertNotEqual(result["20"]["exitCode"], 0, "kill must run before natural exit")
+        self.assertEqual(result["20"], result["21"])
+        self.assertEqual(result["23"]["exitStatus"], result["20"])
+        self.assertEqual(result["22"], {})
+        self.assertEqual(result["24"], result["20"])
+        self.assertEqual(result["25"], {})
+        self.assertFalse(terminal.exit_notifier.is_alive())
+        self.assertFalse(bridge.terminals)
+
     def test_terminal_release_reaps_process_and_closes_its_pipe(self):
         terminal = _Terminal(sys.executable, ["-u", "-c", "import time; print('ready',flush=True); time.sleep(60)"],
                              self.directory.name, os.environ.copy(), 8192)

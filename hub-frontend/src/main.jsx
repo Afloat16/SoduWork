@@ -1,6 +1,6 @@
 import React from 'react'
 import { createRoot } from 'react-dom/client'
-import App from './App.jsx'
+import App, { PublicHome } from './App.jsx'
 import './styles.css'
 import './styles-bugloop.css'   // Issue-resolution page styles.
 import './styles-devflow.css'   // Development-flow defaults, repository overrides, and prompt preview.
@@ -28,6 +28,7 @@ try {
 } catch (_e) {}
 initScale() // Apply the saved display-scale preference before first paint.
 
-createRoot(document.getElementById('root')).render(<App />)
+const Page = new URLSearchParams(window.location.search).get('view') === 'public' ? PublicHome : App
+createRoot(document.getElementById('root')).render(<Page />)
 
 import './admin-polish.css'

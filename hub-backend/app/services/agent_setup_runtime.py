@@ -91,14 +91,14 @@ def _short(exe: str | None, args: list[str], timeout: int = 12) -> str:
 
 def _codex_native_name() -> str:
     """Official platform package used by the Codex App Server binary."""
-    system, arch = agent_npm_runtime.runtime_target()
+    system, arch = agent_npm_runtime.runtime_target(key="codex-harness")
     system = system if system in {"win32", "linux", "darwin"} else ""
     return f"@openai/codex-{system}-{arch}" if system and arch else ""
 
 
 def _codex_package_dir() -> str:
     """Locate the adapter's resolved Codex package, before a personal copy."""
-    candidates = [path for root in agent_npm_runtime.package_roots(_npm_root()) for path in (
+    candidates = [path for root in agent_npm_runtime.package_roots(_npm_root(), key="codex-harness") for path in (
         # Prefer the adapter's private dependency when npm could not hoist it
         # beside an older, explicitly installed personal Codex package.
         os.path.join(root, "@agentclientprotocol", "codex-acp", "node_modules",

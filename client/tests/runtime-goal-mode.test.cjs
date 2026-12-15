@@ -5,6 +5,7 @@ const fs = require('node:fs'), os = require('node:os'), path = require('node:pat
 const catalog = require('../main/agent-runtime/runtime-catalog');
 const { createRunnerRuntimeAdapter, _uuidV5 } = require('../main/agent-runtime/runner-adapter');
 const { createPiSessionBridge } = require('../main/agent-runtime/pi-session-bridge');
+const runnerTaskGoal = require('../main/agent-runtime/runner-task-goal');
 const goalActions = require('../main/pi-session/goal-actions');
 
 function fixture(t) {
@@ -72,11 +73,20 @@ test('ordinary chat stays usable and cannot enable goal controls through the act
   assert.equal(f.calls.filter(op => op === 'job.dispatch').length, 1);
 });
 
-test('all existing Runner substrates keep their declared goal capability', () => {
+test('the catalog and Runner expose goal control only on supported runtimes', async () => {
+  const native = catalog.runnerRuntimes().filter(spec => spec.goalMode === 'native').map(spec => spec.id);
+  assert.deepEqual(native.sort(), ['codex', 'codex-harness', 'dsh', 'kimi', 'opencode', 'qwen']);
   for (const spec of catalog.runnerRuntimes()) {
-    assert.equal(spec.goalMode, 'native');
+    const supportsGoal = spec.goalMode === 'native';
+    assert.equal(runnerTaskGoal.supported(spec.id), supportsGoal, spec.id);
     const adapter = createRunnerRuntimeAdapter({ runtimeSpec: spec });
-    assert.equal(adapter.capabilities.some(row => row.id === 'goal.control'), true, spec.id);
+    assert.equal(adapter.capabilities.some(row => row.id === 'goal.control'), supportsGoal, spec.id);
+    if (!supportsGoal) {
+      for (const method of ['createSession', 'resumeSession']) {
+        await assert.rejects(() => adapter[method]({ consumer: 'goal' }),
+          error => error.code === 'GOAL_MODE_UNSUPPORTED', spec.id);
+      }
+    }
   }
 });
 

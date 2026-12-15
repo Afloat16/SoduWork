@@ -108,6 +108,7 @@ async def init_db() -> None:
 # Compatibility columns used only during adoption of pre-Alembic databases.
 # Existing columns are unchanged; normal versioned upgrades use Alembic.
 _WANT_COLUMNS = {
+    "library_item": [("purge_attempts", "INTEGER"), ("purge_failure_token", "VARCHAR(36)")],
     "model_def": [("advertised_ctx_window", "INTEGER")],
     "ai_usage_event": [("reported_chat_session_id", "VARCHAR(180)")],
     "attachment": [
@@ -182,10 +183,13 @@ _WANT_COLUMNS = {
         ("work_routing", "{json}"),
     ],
     "ai_schedule": [
+        ("activation_at", "{ts}"),
         # Legacy adoption stamps head without replaying the source-provenance revision.
         ("source_requirement", "{json} NOT NULL DEFAULT '{{}}'"),
         ("model_name", "VARCHAR(300) NOT NULL DEFAULT ''"),
         ("model_source", "VARCHAR(16) NOT NULL DEFAULT 'managed'"),
+        ("device_bound_runner", "BOOLEAN NOT NULL DEFAULT FALSE"),
+        ("target_desktop_id", "VARCHAR(64) NOT NULL DEFAULT ''"),
         ("created_by", "VARCHAR(36)"),
         ("time_zone", "VARCHAR(64) NOT NULL DEFAULT 'Asia/Shanghai'"),
         ("required_capabilities", "{json} NOT NULL DEFAULT '[]'"),
@@ -199,6 +203,7 @@ _WANT_COLUMNS = {
         ("personal_plugin_checksum", "VARCHAR(64) NOT NULL DEFAULT ''"),
     ],
     "ai_schedule_run": [
+        ("plan_activation_at", "{ts}"),
         ("idempotency_key", "VARCHAR(180) DEFAULT ''"),
     ],
     "daily_report": [
@@ -235,6 +240,7 @@ _WANT_COLUMNS = {
         ("model", "VARCHAR(120) DEFAULT ''"),
     ],
     "client": [
+        ("inventory_key", "VARCHAR(64)"),
         ("secret", "VARCHAR(64)"),
         ("secret_hash", "VARCHAR(64) DEFAULT ''"),
         ("auth_state", "VARCHAR(16) DEFAULT 'pending'"),
@@ -318,6 +324,7 @@ def _ensure_columns(conn) -> None:
     # Legacy adoption stamps the latest head instead of replaying its revisions.
     # create_all leaves existing VARCHAR columns unchanged on PostgreSQL.
     import_module("migrations.versions.0092_task_text_storage").migrate_schema(conn)
+    import_module("migrations.versions.0101_attachment_write_order").migrate_schema(conn)
     for table, cols in _WANT_COLUMNS.items():
         try:
             existing = {c["name"] for c in insp.get_columns(table)}

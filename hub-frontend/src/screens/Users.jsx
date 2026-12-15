@@ -1,10 +1,10 @@
-import { getLocale, translateText as tx, localeMap, useLocale } from '../i18n.js'
+import { getLocale, translateText as tx, useLocale } from '../i18n.js'
 import React, { useState, useEffect, useId, useRef } from 'react'
 import { orgOptions } from '../org-options.js'
 import { api, getUser } from '../api.js'
 import { FilterInput, FilterSelect } from '../FilterControls.jsx'
 import { useViewportHeight } from '../viewport-height.js'
-import { useAsync, Loading, Icon, Modal, Confirm, toast, SelectMenu } from '../ui.jsx'
+import { useAsync, ErrorState, Loading, Icon, Modal, Confirm, toast, SelectMenu } from '../ui.jsx'
 import './admin-access-pages.css'
 
 const AVA = ['#245cb9', '#087052', '#855209', '#b02c43', '#6246a8']
@@ -43,11 +43,6 @@ export default function Users() {
     setSelected([])
     setTargetOrg('')
   }
-  function selectUsers(ids) {
-    setFeedback(null)
-    if (ids.length) setSelected(ids)
-    else clearSelection()
-  }
   function changeFilters(changes) {
     const next = { ...filters, ...changes }
     setFilters(next)
@@ -60,6 +55,8 @@ export default function Users() {
     }
   }
   if (users.loading || orgs.loading || roles.loading) return <Loading />
+  const failed = [users, orgs, roles].find(request => request.error && !request.data)
+  if (failed) return <ErrorState msg={failed.error.message} onRetry={failed.reload} />
   const ul = users.data || [], ol = orgs.data || [], rl = roles.data || []
   const orgName = (id) => { const o = ol.find((x) => x.id === id); return o ? o.name : '—' }
   const roleName = (id) => { const r = rl.find((x) => x.id === id); return r ? r.name : '—' }
@@ -78,8 +75,18 @@ export default function Users() {
   const stateHints = { inactive: tx("停用且无登录记录"), disabled: tx("停用且有登录记录") }
   const selectedIds = new Set(selected)
   const selectedRows = filtered.filter(u => selectedIds.has(u.id))
-  const moveChoices = orgOptions(ol.filter(o => !o.isArchived &&
-    (o.dataSource !== 'test' || selectedRows.every(u => u.isTestAccount === true))))
+  const canMoveTo = (org, rows) => !org.isArchived &&
+    (org.dataSource !== 'test' || rows.every(u => u.isTestAccount === true))
+  const moveChoices = orgOptions(ol.filter(o => canMoveTo(o, selectedRows)))
+  function selectUsers(ids) {
+    setFeedback(null)
+    if (!ids.length) return clearSelection()
+    setSelected(ids)
+    if (!targetOrg) return
+    const next = new Set(ids)
+    const target = ol.find(o => o.id === targetOrg)
+    if (!target || !canMoveTo(target, filtered.filter(u => next.has(u.id)))) setTargetOrg('')
+  }
   const count = selectedRows.length
   const tooMany = count > 200
   const protectedSelection = selectedRows.some(u => u.isSuper || u.id === user?.id || u.username === user?.username)
@@ -147,8 +154,8 @@ export default function Users() {
         {protectedSelection && <span className="admin-access-note">{tx("无法停用当前账号或超级管理员。")}</span>}
       </div>}
       {feedback && <div className="admin-access-note" role={feedback.error ? 'alert' : 'status'}>{feedback.message}</div>}
-      {users.error && <div className="admin-access-note" role="alert">{users.data ? tx("刷新失败，以下显示上次成功读取的数据。") : users.error.message}</div>}
-      <div className="tablewrap"><div ref={listRef} className="tscroll" tabIndex={0} role="region" aria-label={tx("用户列表")}><table>
+      {(users.error || orgs.error || roles.error) && <div className="admin-access-note" role="alert">{tx("刷新失败，以下显示上次成功读取的数据。")}</div>}
+      <div className="tablewrap user-directory"><div ref={listRef} className="tscroll" tabIndex={0} role="region" aria-label={tx("用户列表")}><table>
         <thead><tr><th scope="col"><input type="checkbox" aria-label={tx("全选筛选结果")} checked={count > 0 && count === filtered.length}
           ref={el => { if (el) el.indeterminate = count > 0 && count < filtered.length }} disabled={!filtered.length}
           onChange={e => selectUsers(e.target.checked ? filtered.map(u => u.id) : [])} /></th><th scope="col">{tx("用户")}</th><th scope="col">{tx("账号")}</th><th scope="col">{tx("部门")}</th><th scope="col">{tx("角色")}</th><th scope="col">{tx("状态")}</th><th scope="col">{tx("最后登录")}</th><th scope="col" className="admin-access-actions-col">{tx("操作")}</th></tr></thead>
@@ -163,11 +170,11 @@ export default function Users() {
                 <td><input type="checkbox" aria-label={tx("选择账号 {0}", [u.username])} checked={selectedIds.has(u.id)}
                   onChange={e => selectUsers(e.target.checked ? [...selected, u.id] : selected.filter(id => id !== u.id))} /></td>
                 <td><span className="cli"><span className="ava" style={{ background: avaColor(nm) }}>{nm.slice(0, 1)}</span><span className="nm">{nm}{u.isSuper && <span className="chip src-ext" style={{ marginLeft: 6, fontSize: 14.5 }}>{tx("超级")}</span>}</span></span></td>
-                <td className="mono">{u.username}{testLabel && <span className="chip src-ext" style={{ marginLeft: 6 }} title={u.isTestAccount == null ? tx("根据账号名称推测，请核对后操作。") : undefined}>{testLabel}</span>}</td>
-                <td>{orgName(u.orgId)}</td>
-                <td>{u.isSuper ? <span className="chip src-ext">{tx("全部权限")}</span> : roleName(u.roleId)}</td>
-                <td><span className={'status-dot ' + (u.isActive ? 'on' : 'off')} title={stateHints[state]}><i />{stateLabels[state]}</span></td>
-                <td className="muted nowrap">{u.lastLogin ? new Date(u.lastLogin).toLocaleString(getLocale()) : '—'}</td>
+                <td className="mono" data-label={tx("账号")}><span>{u.username}{testLabel && <span className="chip src-ext" style={{ marginLeft: 6 }} title={u.isTestAccount == null ? tx("根据账号名称推测，请核对后操作。") : undefined}>{testLabel}</span>}</span></td>
+                <td data-label={tx("部门")}>{orgName(u.orgId)}</td>
+                <td data-label={tx("角色")}>{u.isSuper ? <span className="chip src-ext">{tx("全部权限")}</span> : roleName(u.roleId)}</td>
+                <td data-label={tx("状态")}><span className={'status-dot ' + (u.isActive ? 'on' : 'off')} title={stateHints[state]}><i />{stateLabels[state]}</span></td>
+                <td className="muted nowrap" data-label={tx("最后登录")}>{u.lastLogin ? new Date(u.lastLogin).toLocaleString(getLocale()) : '—'}</td>
                 <td><div className="admin-row-actions"><button className="admin-text-action" onClick={() => setEdit({ user: u })}>{tx("编辑")}</button></div></td>
               </tr>
             )
@@ -179,7 +186,7 @@ export default function Users() {
           <ul className="user-batch-preview">{pending.rows.map(u => <li key={u.id}>{u.username}</li>)}</ul>
           {pending.change.isActive === false && <p>{tx("停用后，所选账号将无法登录，现有设备会话将断开。")}</p>}</>}
         onClose={() => { if (!submitting) setPending(null) }} onConfirm={applyBatch} />}
-      {edit && <UserEditor user={edit.user} orgs={ol} roles={rl} onClose={() => setEdit(null)} onDone={() => { setEdit(null); users.reload() }} />}
+      {edit && <UserEditor user={edit.user} orgs={ol} roles={rl} onClose={() => setEdit(null)} onDone={() => { setEdit(null); clearSelection(); users.reload() }} />}
     </section>
   )
 }
@@ -292,10 +299,10 @@ function UserEditor({ user, orgs, roles, onClose, onDone }) {
         <button className="btn btn-ghost" disabled={busy} onClick={dismiss}>{tx("取消")}</button>
         <button className="btn btn-primary" disabled={busy || (orgId !== user?.orgId && posSel.length > 0 && !positionsReady)} onClick={save}>{busy ? tx("保存中…") : tx("保存")}</button>
       </>}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 2 }}>
+      <div className="user-editor-heading">
         {isNew
           ? <span className="ava ava-placeholder" aria-hidden="true"><Icon name="users" style={{ width: 22, height: 22 }} /></span>
-          : <span className="ava" style={{ width: 46, height: 46, borderRadius: '50%', fontSize: 19, background: 'linear-gradient(135deg, var(--c-blue), var(--c-green))' }}>{nm.slice(0, 1)}</span>}
+          : <span className="ava" aria-hidden="true">{nm.slice(0, 1)}</span>}
         <div>
           <div style={{ fontWeight: 700, fontSize: 15 }}>{isNew ? tx("新用户") : nm}</div>
           {!isNew && <div className="muted" style={{ fontSize: 14.5 }}>{user && user.isSuper && nm !== tx("超级管理员") ? tx("超级管理员") : '@' + username}</div>}

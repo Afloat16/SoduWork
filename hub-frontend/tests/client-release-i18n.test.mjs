@@ -30,6 +30,27 @@ test('upgrade status labels change with locale while filter values, rows and pro
   assert.equal(JSON.stringify(attempts), before)
 })
 
+test('release activity shows the filtered range and navigates to the remaining attempts', async t => {
+  setLocale('zh-CN')
+  const moves = []
+  const rows = Array.from({ length: 60 }, (_, i) => ({ id: String(i), state: 'failed' }))
+  const props = { releases: [], attempts: rows.slice(0, 50), counts: { failed: 60 }, total: 60,
+    page: 1, limit: 50, onPage: page => moves.push(page), releaseFilter: 'rel', stateFilter: 'failed' }
+  const host = await createComponentHarness(new URL('../src/screens/ClientReleases.jsx', import.meta.url), {
+    exportName: 'AttemptsPanel', privateExports: ['AttemptsPanel'], props,
+    dependencies: { '../api.js': {}, '../ui.jsx': {}, './client-releases.css': {} },
+  })
+  t.after(() => host.unmount())
+  const button = name => host.nodes(n => n.type === 'button' && n.props.children === name)[0]
+  assert.equal(host.nodes(n => n.props.children === '第 1–50 条，共 60 条').length, 1)
+  assert.equal(button('上一页').props.disabled, true)
+  button('下一页').props.onClick()
+  assert.deepEqual(moves, [2])
+  host.render({ ...props, page: moves[0], attempts: rows.slice(50) })
+  assert.equal(host.nodes(n => n.props.children === '第 51–60 条，共 60 条').length, 1)
+  assert.equal(button('下一页').props.disabled, true)
+})
+
 test('activity failures retain only the current filter and tiny artifacts keep a nonzero size', async (t) => {
   const pending = []
   const sizes = [[1, '1 B'], [1023, '1023 B'], [1024, '1.0 KB'], [10240, '10.0 KB'],

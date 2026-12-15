@@ -561,15 +561,10 @@ async def _ingest_delivery(r, message: dict) -> None:
     from ..services import runner_event_delivery
     try:
         async with SessionLocal() as session:
-            ack, updates = await runner_event_delivery.ingest(session, r, message)
+            ack, _ = await runner_event_delivery.ingest(session, r, message)
             await session.commit()
-        # Replays only acknowledge the receipt. Publish its committed updates
-        # on the first delivery even when the ACK cannot reach the Runner.
-        try:
-            await r.send(ack)
-        except Exception as exc:
-            log.warning("Runner event ACK send failed runner=%s error=%s", r.id, type(exc).__name__)
-        await _publish_session_updates(updates)
+        # Receipt and publication work are durable before the ACK is attempted.
+        await r.send(ack)
     except runner_event_delivery.DeliveryRejected as exc:
         await r.send({"op": "session.nack", "version": 1, "runnerId": r.id,
                       "bootId": r.boot_id, "ref": message.get("ref"),

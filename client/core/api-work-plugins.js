@@ -143,7 +143,12 @@
         finally { if (catalogFlight === flight) catalogFlight = null; }
       },
       async enterprisePluginDraft(pluginId) {
-        const result = await jfetch('/plugins/' + encodeURIComponent(pluginId) + '/draft', { cache: 'no-store' });
+        let result = await jfetch('/plugins/' + encodeURIComponent(pluginId) + '/draft', { cache: 'no-store' });
+        if (Object.keys(result.draft?.sharedMedia || {}).length) {
+          const bridge = global.soduWorkAPI?.personalPlugins;
+          if (!bridge?.editMedia) throw Error('编辑含共享媒体的即用需要最新版桌面客户端');
+          result = await bridge.editMedia(pluginId, result.versionId);
+        }
         mark(true); return result;
       },
       async enterprisePluginPermissions(pluginId) {
@@ -330,6 +335,8 @@
         if (nodeKey) body.nodeKey = nodeKey;
         if (execution && (execution.agentKind || execution.model)) body.execution = execution;
         if (options && options.resumeRework) body.resumeRework = true;
+        if (options && options.sourceRef) body.sourceRef = options.sourceRef;
+        if (options && options.instruction) body.instruction = options.instruction;
         var r = await jfetch('/plugin-runs/' + encodeURIComponent(runId) + '/retry-gate', {
           method: 'POST', body: JSON.stringify(body)
         });

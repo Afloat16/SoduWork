@@ -1,8 +1,8 @@
 'use strict';
 
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
+const sourceProfile = require('../source-windows-profile.cjs');
 
 const MAX_DEPTH = 4;
 const MAX_SKILLS = 200;
@@ -10,7 +10,7 @@ const MAX_SKILLS = 200;
 function roots(app, options) {
   const opts = options || {};
   const env = opts.env || process.env;
-  const home = opts.home || os.homedir();
+  const home = opts.home || sourceProfile.home(app);
   const userData = app && typeof app.getPath === 'function' ? app.getPath('userData') : '';
   const repoSkills = path.resolve(path.dirname(path.dirname(__dirname)), '..', 'skills');
   const out = [];

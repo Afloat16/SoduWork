@@ -75,6 +75,19 @@ function fixture({ fresh = false, attachments, send, files: initialFiles } = {})
   return { ctx, input, bridge, requests, notices, added, plugins, switchTo, paints: () => paints };
 }
 
+for (const updated of ['Newer draft', 'First prompt']) test('edits during preflight stay unsent: ' + updated, async () => {
+  const f = fixture(), check = deferred();
+  f.ctx._composerControls = { waitForAccess: () => check.promise };
+  f.input.value = 'First prompt'; f.input.dataset = { editRevision: '1' };
+  const pending = f.ctx._sendCore();
+  f.input.value = updated; f.input.dataset.editRevision = '2';
+  check.resolve(true);
+  assert.equal(await pending, false);
+  assert.equal(f.input.value, updated);
+  assert.equal(f.requests.length, 0);
+  assert.equal(f.ctx._sendPreflight, null);
+});
+
 test('automation timing uses the send click before asynchronous access checks', async () => {
   const f = fixture(), check = deferred(); let clock = Date.parse('2099-11-16T12:13:00Z'), routed;
   f.ctx.Date = class extends Date { static now() { return clock; } };
@@ -91,6 +104,94 @@ test('automation timing uses the send click before asynchronous access checks', 
   assert.equal(routed.text, '修改为10分钟之后');
   assert.equal(f.requests.length, 0);
 });
+
+test('activating a desktop preview keeps the draft until a writable handle exists and sends the new turn once', async () => {
+  const attachment = { name: 'only-a.txt', sourceRef: 'new-staged-file', size: 12 };
+  const f = fixture({ attachments: [attachment] }), activating = deferred(), attempts = [];
+  vm.runInContext(require('./renderer-source.cjs').factoryFunction('chat-session-controller.js', 'ChatSessionController', '_send'), f.ctx);
+  f.ctx.global.ChatStatus = require('../components/panels/panels-chat-status.js');
+  f.input.value = 'Only this new message';
+  f.ctx._snap = { ...f.ctx._snap, localReplica: true, adapterId: 'codex',
+    messages: [{ role: 'user', text: 'Historical tool request' }], historyRecovery: { reasonCode: 'HISTORY_CACHED_TASK_COPY' },
+    execution: { readOnly: true, canContinueOnDevice: true } };
+  f.ctx._ensure = async (id, previewRef) => {
+    attempts.push([id, previewRef]);
+    await activating.promise;
+    f.ctx._ref = 'new-runtime';
+    f.ctx._snap = { status: 'idle', messages: f.ctx._snap.messages };
+    return true;
+  };
+  const sending = f.ctx._send();
+  await flush();
+  assert.equal(await f.ctx._sendCore(), false);
+  assert.equal(f.ctx._sendPreflight.historyMessage.text, 'Only this new message');
+  assert.deepEqual([...f.ctx._sendPreflight.historyMessage.attachments], ['only-a.txt']);
+  assert.equal(f.ctx._snap.messages.length, 1);
+  assert.equal(f.input.value, 'Only this new message');
+  assert.equal(f.requests.length, 0);
+  activating.resolve();
+  assert.equal(await sending, true);
+  assert.deepEqual(attempts, [['archive-a', 'ref-a']]);
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.requests[0][0], 'new-runtime');
+  assert.equal(f.requests[0][1], 'Only this new message');
+  assert.deepEqual(f.requests[0][2], [attachment]);
+  assert.equal(f.ctx._sendPreflight, null);
+});
+
+test('normal send from a saved task execution copy carries verified dialogue to the original harness', async () => {
+  const f = fixture(), submitted = [];
+  const { factoryFunction } = require('./renderer-source.cjs');
+  const sessionMethod = name => factoryFunction('chat-session-controller.js', 'ChatSessionController', name);
+  vm.runInContext(sessionMethod('_send') + sessionMethod('_openHistoryDraft'), f.ctx);
+  f.ctx.global.ChatStatus = require('../components/panels/panels-chat-status.js');
+  f.ctx.global.submitHistoryContinuation = (draft, current) => {
+    assert.equal(current(), true);
+    submitted.push(structuredClone(draft));
+    return true;
+  };
+  f.ctx._sessionOptions = { adapterId: 'codex', cwd: 'old-workspace', taskRef: 'retired-task' };
+  f.ctx._snap = { localReplica: true, execution: { readOnly: true },
+    historyRecovery: { reasonCode: 'HISTORY_CACHED_TASK_COPY' },
+    messages: [{ role: 'assistant', text: 'Saved work output' }] };
+  f.bridge.newChatWorkdir = async ref => {
+    assert.equal(ref, 'ref-a');
+    return { ok: true, cwd: 'old-workspace', reference: { title: 'Old task' },
+      continuation: { adapterId: 'codex', contextPrompt: 'Verified source dialogue' } };
+  };
+  f.input.value = 'New question';
+  assert.equal(await f.ctx._send(), true);
+  assert.deepEqual(submitted, [{ newSession: true, tab: 'chat', historyDraftText: 'New question',
+    historyAdapterId: 'codex', contextPrompts: ['Verified source dialogue'] }]);
+  assert.equal(f.requests.length, 0);
+  assert.equal(f.ctx._snap.messages.length, 1);
+});
+
+for (const action of ['refused', 'navigate', 'edit', 'replace-file', 'account']) {
+  test('a pending history follow-up stays out of the transcript on ' + action, async () => {
+    const files = [{ name: 'original.txt' }], f = fixture({ files });
+    const checking = deferred();
+    f.ctx._snap = { localReplica: true, messages: [], execution: { canContinueOnDevice: true } };
+    const archived = f.ctx._snap;
+    f.ctx._ensure = async () => {
+      if (!await checking.promise) return false;
+      f.ctx._ref = 'authorized-ref'; f.ctx._snap = { messages: [] }; return true;
+    };
+    f.input.value = 'Retain the original draft';
+    const pending = f.ctx._sendCore(); await flush();
+    assert.equal(f.ctx._sendPreflight.historyMessage.text, f.input.value);
+    if (action === 'navigate') f.switchTo('b', 'Other draft');
+    if (action === 'account') f.ctx._draftScopeEpoch++;
+    if (action === 'edit') f.input.value = 'Revised draft';
+    if (action === 'replace-file') files.splice(0, 1, { name: 'original.txt' });
+    checking.resolve(action === 'edit' || action === 'replace-file');
+    assert.equal(await pending, false);
+    assert.equal(f.ctx._sendPreflight, null);
+    assert.equal(f.requests.length, 0);
+    assert.equal(archived.messages.length, 0);
+    assert.equal(f.input.value, action === 'navigate' ? 'Other draft' : action === 'edit' ? 'Revised draft' : 'Retain the original draft');
+  });
+}
 
 test('model preflight shows pending state, preserves an acceptance draft on failure, and allows retry', async () => {
   const f = fixture(), check = deferred(), states = [];
@@ -149,6 +250,29 @@ test('a late preflight error cannot overwrite a different conversation or accoun
     assert.equal(f.ctx._snap, snapshot); assert.equal(f.input.value, draft);
     assert.equal(f.requests.length, 0);
   }
+});
+
+test('a receipt change immediately before dispatch retires only that handle and restores the edited draft and files', async () => {
+  const refused = deferred(), f = fixture({ send: () => refused.promise });
+  const source = fs.readFileSync(path.join(__dirname, '../components/panels/chat-session-controller.js'), 'utf8');
+  vm.runInContext(source, f.ctx);
+  const controller = f.ctx.window.ChatSessionController.create(f.ctx);
+  const released = [];
+  f.ctx._api().release = ref => { released.push(ref); };
+  f.input.value = 'edited pending draft';
+  const sending = controller._sendCore();
+  await flush();
+  assert.equal(f.requests.length, 1); assert.equal(f.input.value, '');
+  refused.resolve({ ok: false, notSent: true, accepted: false, code: 'HISTORY_PENDING_USER_TAIL_CHANGED',
+    reason: 'check the updated history' });
+  assert.equal(await sending, false); await flush();
+  assert.deepEqual(released, ['ref-a']); assert.equal(f.ctx._ref, '');
+  assert.equal(f.ctx._sessionId, 'archive-a'); assert.equal(f.ctx._snap.openBlocked, true);
+  assert.equal(f.ctx._snap.sessionOpenCode, 'HISTORY_PENDING_USER_TAIL_CHANGED');
+  assert.equal(f.input.value, 'edited pending draft');
+  assert.equal(f.added.at(-1)[0][0].name, 'only-a.txt');
+  assert.equal(await controller._sendCore(), false);
+  assert.equal(f.requests.length, 1);
 });
 
 test('failed preflight for a queued message does not mark the active execution as failed', async () => {
@@ -392,12 +516,13 @@ test('annotation-only submissions retain an empty composer draft instead of the 
   assert.equal([...f.ctx._submissionDrafts.values()][0].text, '');
 });
 
-test('收到的未发送需求使用完整任务准备，不误标为后续追问', async () => {
+test('在含待执行需求的会话中普通讨论不触发首次执行', async () => {
   const f=fixture(); f.ctx._activeCollabTaskId='todo';
   f.ctx._collabTasks=new Map([['todo',{task:{id:'todo',status:'todo',note:'完整需求'},nativeTurn:false}]]);
-  f.input.value='请开始';
+  f.input.value='请开始讨论';
   assert.equal(await f.ctx._sendCore(),true);
-  assert.equal(f.requests[0][3].taskExecution.followUp,false);
+  assert.equal(f.requests[0][3].taskId,'');
+  assert.equal(f.requests[0][3].taskExecution,undefined);
 });
 
 test('从会话释放的需求不再被普通消息隐式执行', async () => {
@@ -425,12 +550,12 @@ test('会话打开被拒绝后保留输入与附件，禁止误建新会话或�
   }
 });
 
-test('首次通过输入框发送需求失败后仍保留任务归属和完整准备语义', async () => {
+test('首次显式执行需求失败后仍保留任务归属和完整准备语义', async () => {
   const f=fixture({send:async()=>({ok:false,reason:'隔离失败'})});
   f.ctx._activeCollabTaskId='todo';
   f.ctx._collabTasks=new Map([['todo',{task:{id:'todo',status:'todo',note:'完整需求'}}]]);
   f.input.value='请开始';
-  assert.equal(await f.ctx._sendCore(),false);
+  assert.equal(await f.ctx._sendCore(undefined,{taskId:'todo'}),false);
   const draft=f.ctx._failedConversationDrafts.get('archive-a').draft;
   assert.equal(draft.requirement.taskId,'todo');
   assert.equal(draft.requirement.taskExecution.followUp,false);
@@ -444,11 +569,11 @@ test('从新会话切换到底座后，首条消息仍携带创建页选择的�
   assert.deepEqual(f.requests[0][2], refs);
 });
 
-test('发送需求按钮失败后从输入框重发仍准备完整需求材料', async () => {
+test('显式重试失败的需求仍准备完整需求材料', async () => {
   const f=fixture(); f.ctx._activeCollabTaskId='todo';
   f.ctx._collabTasks=new Map([['todo',{task:{id:'todo',status:'todo',note:'完整需求'},nativeTurn:true,queueState:'failed'}]]);
   f.input.value='重新开始';
-  assert.equal(await f.ctx._sendCore(),true);
+  assert.equal(await f.ctx._sendCore(undefined,{taskId:'todo'}),true);
   assert.equal(f.requests[0][3].taskExecution.followUp,false);
 });
 
@@ -516,13 +641,25 @@ test('a known background session keeps its original ref and project while attach
   assert.equal(f.requests[0][0], 'ref-a'); assert.equal(f.requests[0][3].projectId, 'project-a');
   assert.equal(f.ctx._snap, snapshot); assert.equal(f.ctx._retryDraft.text, 'B retry'); assert.equal(f.input.value, 'B draft');
 });
+test('a refused late A open cannot clear the optimistic send and attachment names in B', async () => {
+  const open = deferred(), accepted = deferred(), f = fixture({ fresh: true, send: () => accepted.promise });
+  f.ctx._ensure = () => open.promise;
+  f.input.value = 'opening A'; const a = f.ctx._sendCore(); await flush();
+  f.switchTo('b', 'sending B'); const b = f.ctx._sendCore(); await flush();
+  const attachments = f.ctx._pendingAttachmentNames.slice();
+  assert.equal(f.ctx._pending, 'sending B'); assert.ok(attachments.length);
+  open.resolve(false); await a; await flush();
+  assert.equal(f.ctx._pending, 'sending B'); assert.deepEqual(f.ctx._pendingAttachmentNames, attachments);
+  assert.deepEqual(f.requests[0].slice(0, 2), ['ref-b','sending B']);
+  accepted.resolve({ ok: true }); await b;
+});
 for (const waiting of ['attachments', 'prior-send']) {
   for (const taskId of ['', 'task-a']) {
     test(`a ${taskId ? 'task follow-up' : 'plain message'} retains its original task ownership while ${waiting} finish`, async () => {
       const gate = deferred(), f = fixture({ attachments: waiting === 'attachments' ? gate.promise : undefined });
       if (waiting === 'prior-send') f.ctx._submitTail = gate.promise;
       f.ctx._activeCollabTaskId = taskId;
-      f.input.value = 'A original message'; const pending = f.ctx._sendCore(); await flush();
+      f.input.value = 'A original message'; const pending = f.ctx._sendCore(undefined, {taskId}); await flush();
       assert.equal(f.requests.length, 0);
       const snapshot = f.switchTo('b', 'B unsent message'); f.ctx._activeCollabTaskId = 'task-b';
       gate.resolve([{ id: 'attachment-a' }]);
@@ -611,14 +748,14 @@ test('explicitly clearing a conversation draft also dismisses its retained failu
 });
 
 for (const timedOut of [false, true]) {
-  test(`obsolete conversation open ${timedOut ? 'timeout' : 'rejection'} cannot replace the active conversation`, async () => {
+  test(`obsolete new conversation open ${timedOut ? 'timeout' : 'rejection'} cannot replace the active conversation`, async () => {
     const opened = deferred(), deadline = deferred(), released = [], failures = [];
     const ctx = { _viewEpoch: 1, _sessionOptions: {}, _api: () => ({ open: () => opened.promise, release: ref => released.push(ref) }),
       _awaitBounded: promise => timedOut ? deadline.promise : promise, OPEN_TIMEOUT_MS: 30000,
       _fail: (...args) => failures.push(args), Promise, global: {} };
     ctx.ctx = ctx;
     vm.createContext(ctx); vm.runInContext(section('  async function _ensureOnce(', '  async function _send('), ctx);
-    const pending = ctx._ensureOnce('archive-a', 1); await flush(); ctx._viewEpoch++;
+    const pending = ctx._ensureOnce(undefined, 1); await flush(); ctx._viewEpoch++;
     if (timedOut) deadline.reject(Object.assign(Error('open timed out'), { code: 'SODUWORK_OPEN_TIMEOUT' }));
     else opened.reject(Error('open failed'));
     assert.equal(await pending, false); assert.deepEqual(failures, []);
@@ -1059,11 +1196,11 @@ test('an accepted task send releases the optimistic bubble even when the echo te
   const f = fixture({ send: () => gate.promise });
   f.ctx._activeCollabTaskId = 'task-a';
   f.input.value = '调整';
-  const pending = f.ctx._sendCore(null, {});
+  const pending = f.ctx._sendCore(null, {taskId: 'task-a'});
   await flush();
   assert.equal(f.ctx._pending, '调整', 'while the send is in flight the optimistic bubble is up');
   const options = f.requests[0][3];
-  assert.equal(options.taskId, 'task-a', 'composer follow-up binds the active collaboration task');
+  assert.equal(options.taskId, 'task-a', 'an explicitly requested follow-up binds the selected collaboration task');
   assert.equal(options.taskExecution && options.taskExecution.followUp, true);
   assert.equal(options.taskExecution && options.taskExecution.reuseConversation, true);
   gate.resolve({ ok: true });
@@ -1108,4 +1245,159 @@ test('an app turn forwards its explicit attachment references without consuming 
   assert.deepEqual(f.requests[0][2],refs);
   assert.equal(f.input.value,'Keep native composer text');
   assert.equal(f.added.length,0);
+});
+
+test('a rework draft in the execution chat submits one task turn even from a removed queue row', async () => {
+  const receipt = deferred(), f = fixture({send: () => receipt.promise});
+  const task = { id:'revision', canContinueExecution:true, status:'doing', reviewRejected:true };
+  f.ctx.global.SoduWorkAPI = {taskStorageKey: () => 'owner', getTask:async () => task};
+  f.ctx._collabTasks = new Map([[task.id, {task, nativeTurn:true, queueRemoved:true}]]);
+  f.ctx._activeCollabTaskId = task.id;
+  f.ctx._sessionOptions = { reworkSession:true, reworkTaskId:task.id };
+  f.input.value = 'Revise the essay to 300 words';
+  const submitted = f.ctx._sendCore(); await flush();
+  f.input.value = 'Explain the metaphor';
+  f.ctx._rememberConversationDraft();
+  receipt.resolve({ok:true});
+  assert.equal(await submitted, true);
+  const options = f.requests[0][3];
+  assert.equal(options.taskId, task.id);
+  assert.equal(options.taskExecution.reworkSession, true);
+  assert.equal(options.taskExecution.followUp, false);
+  assert.equal(f.ctx._sessionOptions.reworkSession, false);
+  assert.equal(f.input.value, 'Explain the metaphor');
+  assert.equal(await f.ctx._sendCore(), true);
+  assert.equal(f.requests[1][3].taskId, '');
+});
+
+test('restoring another active task does not silently send a saved revision as ordinary chat', async () => {
+  const f = fixture();
+  const task = {id:'revision', canContinueExecution:true, workRouting:{reworkPending:{requestId:'approval-a'}}};
+  f.ctx.global.SoduWorkAPI = {taskStorageKey: () => 'owner', getTask: async () => task};
+  f.ctx.global.petSay = message => f.notices.push(message);
+  const text = 'Publish the current essay as HTML';
+  f.ctx._activeCollabTaskId = task.id;
+  f.ctx._sessionOptions = {reworkSession:true, reworkTaskId:task.id, reworkRequestId:'approval-a'};
+  f.input.value = text;
+  f.ctx._rememberConversationDraft();
+  f.switchTo('b'); f.switchTo('a');
+  f.ctx._restoreConversationDraft();
+  f.ctx._activeCollabTaskId = 'different';
+  assert.equal(await f.ctx._sendCore(), false);
+  assert.equal(f.requests.length, 0);
+  assert.equal(f.input.value, text);
+  assert.match(f.notices[0], /草稿已保留/);
+  assert.equal(f.ctx._composerRework().taskId, task.id);
+  f.ctx._activeCollabTaskId = task.id;
+  assert.equal(await f.ctx._sendCore(), true);
+  assert.equal(f.requests[0][3].taskId, task.id);
+  assert.equal(f.requests[0][3].taskExecution.expectedReworkRequestId, 'approval-a');
+});
+
+test('explicitly exiting a conflicting restored rework keeps the text for ordinary chat', async () => {
+  const f = fixture();
+  f.ctx._activeCollabTaskId = 'different';
+  f.ctx._sessionOptions = {reworkSession:true, reworkTaskId:'revision'};
+  f.input.value = 'Publish the current essay as HTML';
+  f.ctx._discardComposerRework();
+  assert.equal(await f.ctx._sendCore(), true);
+  assert.equal(f.requests[0][1], 'Publish the current essay as HTML');
+  assert.equal(f.requests[0][3].taskId, '');
+  assert.equal(f.requests[0][3].taskExecution, undefined);
+});
+
+test('a fully rewritten rework draft survives switching chats and keeps its rejection on send', async () => {
+  const f = fixture();
+  const task = {id:'revision', canContinueExecution:true, status:'doing', workRouting:{reworkPending:{requestId:'approval-a'}}};
+  f.ctx.global.SoduWorkAPI = {taskStorageKey: () => 'signed-in-owner', getTask: async () => task};
+  const stored = new Map();
+  f.ctx._draftStorageKey = 'conversation-drafts';
+  f.ctx.global.localStorage = { getItem: key => stored.get(key), setItem: (key, value) => stored.set(key, value), removeItem: key => stored.delete(key) };
+  f.ctx._collabTasks = new Map([[task.id, {task, nativeTurn:true}]]);
+  f.ctx._activeCollabTaskId = task.id;
+  f.ctx._sessionOptions = {reworkSession:true, reworkTaskId:task.id, reworkRequestId:'approval-a'};
+  f.input.value = '请继续修复需求：Example\nRevise the second paragraph';
+  f.ctx._rememberConversationDraft();
+  f.input.value = '';
+  f.ctx._rememberConversationDraft();
+  f.ctx._flushConversationDrafts();
+  f.ctx._conversationDrafts.clear(); f.ctx._draftStorageLoaded = false;
+  f.switchTo('b');
+  f.input.value = 'Ordinary chat';
+  assert.equal(await f.ctx._sendCore(), true);
+  assert.equal(f.requests[0][3].taskId, '');
+  f.switchTo('a');
+  f.ctx._activeCollabTaskId = task.id;
+  f.ctx._restoreConversationDraft();
+  assert.equal(f.input.value, '');
+  f.input.value = 'Completely different wording, including the first line';
+  f.ctx._rememberConversationDraft();
+  f.switchTo('b'); f.switchTo('a');
+  f.ctx._restoreConversationDraft();
+  assert.equal(f.input.value, 'Completely different wording, including the first line');
+  assert.equal(await f.ctx._sendCore('Open an unrelated app', {useComposer:false}), true);
+  assert.equal(f.requests[1][3].taskId, '');
+  assert.equal(await f.ctx._sendCore(), true);
+  assert.equal(f.requests[2][1], 'Completely different wording, including the first line');
+  assert.equal(f.requests[2][3].taskId, task.id);
+  assert.equal(f.requests[2][3].taskExecution.reworkSession, true);
+  assert.equal(f.requests[2][3].taskExecution.expectedReworkRequestId, 'approval-a');
+  f.ctx._sessionOptions = {reworkSession:true, reworkTaskId:task.id, reworkRequestId:'approval-a'};
+  f.input.value = 'Explain this phrase';
+  f.ctx._rememberConversationDraft();
+  f.ctx._discardComposerRework();
+  assert.equal(await f.ctx._sendCore(), true);
+  assert.equal(f.requests[3][3].taskId, '');
+});
+
+
+test('a saved revision can only be sent for its original rejection', async () => {
+  const f = fixture(), task = {id:'req-a', canContinueExecution:true, status:'doing', workRouting:{reworkPending:{requestId:'second'}}};
+  f.ctx.global.SoduWorkAPI = {taskStorageKey: () => 'owner', getTask: async () => task};
+  f.ctx._activeCollabTaskId = task.id;
+  f.ctx._sessionOptions = {reworkSession:true, reworkTaskId:task.id, reworkRequestId:'first'};
+  f.input.value = 'Private first-round edits'; f.ctx._rememberConversationDraft();
+  f.ctx._sessionOptions = {};
+  assert.equal(await f.ctx._sendCore(), false);
+  assert.equal(f.requests.length, 0);
+  assert.equal(f.input.value, 'Private first-round edits');
+  assert.equal(f.ctx._conversationDrafts.get('archive-a').rework.requestId, 'first');
+});
+
+test('failed revision recovery can retry the matching rejection despite its old completed receipt', async () => {
+  const f = fixture({send: async () => ({ok:false, reason:'not sent'})});
+  const task = {id:'req-a', canContinueExecution:true, status:'doing', workRouting:{reworkPending:{requestId:'first'},
+    conversationTurn:{conversationId:'archive-a', turnId:'prior', state:'completed'}}};
+  f.ctx.global.SoduWorkAPI = {getTask:async () => task};
+  f.ctx._activeCollabTaskId = task.id;
+  f.ctx._sessionOptions = {reworkSession:true, reworkTaskId:task.id, reworkRequestId:'first'};
+  f.input.value = 'Make the requested revision';
+  assert.equal(await f.ctx._sendCore(), false);
+  assert.equal(f.requests[0][3].taskExecution.expectedReworkRequestId, 'first');
+  const starts = requirementRecovery(f, {task});
+  task.workRouting.reworkPending.requestId = 'second';
+  assert.equal(await f.ctx._restoreRetryDraft(), false);
+  assert.equal(starts.length, 0);
+  task.workRouting.reworkPending.requestId = 'first';
+  assert.equal(await f.ctx._restoreRetryDraft(), true);
+  assert.equal(starts.length, 1);
+  assert.equal(starts[0].options.taskExecution.reworkSession, true);
+  assert.equal(starts[0].options.taskExecution.expectedReworkRequestId, 'first');
+});
+
+test('a local admission failure retries only its cancelled rework receipt after Hub consumed the rejection', async () => {
+  const f = fixture({send: async () => ({ok:false, reason:'queue admission failed'})});
+  const options = {taskId:'req-a', taskExecution:{reuseConversation:true, reworkSession:true, expectedReworkRequestId:'review-a'}};
+  assert.equal(await f.ctx._sendCore('Revise', options), false);
+  const submitted = f.requests[0][3].submissionId;
+  const receipt = {conversationId:'archive-a', executor:'native', state:'cancelled', reworkRequestId:'another', turnId:submitted};
+  const task = {id:'req-a', canContinueExecution:true, status:'doing', workRouting:{conversationTurn:receipt}};
+  const starts = requirementRecovery(f, {task});
+  assert.equal(await f.ctx._restoreRetryDraft(), false);
+  assert.equal(starts.length, 0);
+  receipt.reworkRequestId = 'review-a';
+  assert.equal(await f.ctx._restoreRetryDraft(), true);
+  assert.equal(starts[0].options.submissionId, '');
+  assert.equal(starts[0].options.taskExecution.expectedReworkRequestId, 'review-a');
+  assert.equal(starts[0].options.taskExecution.retryOfTurnId, submitted);
 });

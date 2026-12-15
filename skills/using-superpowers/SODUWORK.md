@@ -12,5 +12,6 @@ This package retains the pinned upstream workflow and maps it to SoduWork's deli
 ## Local changes
 
 - Added this runtime note and its entry-point link; upstream workflow content otherwise remains intact except for the adjustments listed below.
+- Updated the skill-routing examples to distinguish collaborative design exploration from a directly requested visual draft.
 - Retained the original MIT license and expanded the provenance record to the full upstream commit.
 - In SoduWork, this runtime note takes precedence over upstream platform setup examples. Platform references describe standalone executors; they do not require editing `~/.codex`, `~/.claude`, or any other personal configuration. Use the runtime's supplied tool list.

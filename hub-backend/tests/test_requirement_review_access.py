@@ -1,12 +1,13 @@
 """The task list carries personally actionable review rights with its stage."""
 import unittest
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
 
 from sqlalchemy import event, select
 
 from app import automation_models as am, models
 from app.api import approvals
-from app.services import requirement_review_access, task_requirements
+from app.services import code_delivery, requirement_review_access, task_requirements
 from test_unified_requirements import UnifiedRequirementTests
 
 
@@ -105,6 +106,82 @@ class RequirementReviewAccessTests(unittest.IsolatedAsyncioTestCase):
             session.add(device)
             await session.commit()
 
+    async def test_notice_keeps_the_assigned_reviewer_public_title_and_valid_devices(self):
+        await self.seed()
+        publish = AsyncMock()
+        async with self.sessions() as session:
+            task = await session.get(models.Task, "shared")
+            task.owner_user_id = task.assignee_user_id = "owner"
+            task.title = "Private execution title"
+            task.requirement_content = {"title": "Public requirement", "note": "Original brief"}
+            request = await session.get(am.ApprovalRequest, "review")
+            request.policy_snapshot = {"reviewRoutingVersion": 2}
+            assignment = await session.scalar(select(am.ApprovalAssignment).where(
+                am.ApprovalAssignment.request_id == request.id))
+            assignment.user_id = "peer"
+            assignment.sources = [{"type": "designated"}]
+            session.add_all([
+                models.Client(id="reviewer-device", user_ref="peer", auth_state="active"),
+                models.Client(id="revoked-reviewer", user_ref="peer", auth_state="active",
+                              revoked_at=datetime.now(timezone.utc)),
+                models.Client(id="pending-reviewer", user_ref="peer", auth_state="pending"),
+            ])
+            await session.commit()
+            self.assertEqual(await requirement_review_access.pending_assignments(session, [task.id]),
+                             {(task.id, "peer")})
+            await code_delivery.notify_reviewer(session, task, "output", "交付成果", publish=publish,
+                                                review_request_id=request.id)
+        self.assertEqual({(call.args[0], call.kwargs["user_id"]) for call in publish.await_args_list},
+                         {("peer", "peer"), ("reviewer-device", "peer")})
+        for call in publish.await_args_list:
+            self.assertEqual(call.args[1]["noticeEventId"], "review:review")
+            self.assertIn("Public requirement", call.args[1]["text"])
+            self.assertNotIn("Private execution title", call.args[1]["text"])
+
+    async def test_notice_uses_only_the_current_request_even_when_an_older_one_is_pending(self):
+        await self.seed()
+        publish = AsyncMock()
+        async with self.sessions() as session:
+            task = await session.get(models.Task, "shared")
+            older = await session.get(am.ApprovalRequest, "review")
+            older.created_at = datetime.now(timezone.utc) - timedelta(seconds=10)
+            current = am.ApprovalRequest(id="reopened", task_id=task.id, artifact_version_id="output",
+                action="review", status="pending", created_at=datetime.now(timezone.utc))
+            session.add_all([current, am.ApprovalAssignment(request_id=current.id, user_id="owner")])
+            await session.commit()
+            await code_delivery.notify_reviewer(session, task, "output", "交付成果", publish=publish,
+                                                review_request_id=older.id)
+            await code_delivery.notify_reviewer(session, task, "other-version", "交付成果", publish=publish,
+                                                review_request_id=current.id)
+            publish.assert_not_awaited()
+            # Direct delivery and a delayed outbox job identify the same current gate.
+            await code_delivery.notify_reviewer(session, task, "output", "交付成果", publish=publish)
+            await code_delivery.notify_reviewer(session, task, "output", "交付成果", publish=publish,
+                                                review_request_id=current.id)
+            self.assertEqual(publish.await_count, 4)
+            self.assertEqual({call.args[1]["noticeEventId"] for call in publish.await_args_list},
+                             {"review:reopened"})
+            publish.reset_mock()
+            current.status = "cancelled"
+            await session.commit()
+            await code_delivery.notify_reviewer(session, task, "output", "交付成果", publish=publish)
+            await code_delivery.notify_reviewer(session, task, "output", "交付成果", publish=publish,
+                                                review_request_id=older.id)
+            publish.assert_not_awaited()
+
+    async def test_notice_does_not_replay_an_older_version_after_redelivery(self):
+        await self.seed()
+        publish = AsyncMock()
+        async with self.sessions() as session:
+            task = await session.get(models.Task, "shared")
+            session.add(am.ArtifactVersion(id="replacement", task_id=task.id, kind="files", seq=2,
+                                           state="candidate", checksum="new-output"))
+            await session.commit()
+            await code_delivery.notify_reviewer(session, task, "output", "交付成果", publish=publish,
+                                                review_request_id="review")
+            await code_delivery.notify_reviewer(session, task, "replacement", "交付成果", publish=publish)
+        publish.assert_not_awaited()
+
     async def test_creator_can_review_running_status_on_both_devices_and_list(self):
         await self.seed()
         for who in ("owner", "second-device"):
@@ -113,11 +190,17 @@ class RequirementReviewAccessTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(detail.json()["status"], "doing")
             self.assertEqual(detail.json()["requirementStage"], "reviewing")
             self.assertTrue(detail.json()["canReview"])
+            self.assertEqual(detail.json()["reviewRequestId"], "review")
+            self.assertTrue(detail.json()["reviewArtifactId"])
             listing = await self.call("GET", "tasks", who)
             item = next(row for row in listing.json() if row["id"] == "shared")
             self.assertTrue(item["canReview"])
+            self.assertEqual(item["reviewRequestId"], detail.json()["reviewRequestId"])
+            self.assertEqual(item["reviewArtifactId"], detail.json()["reviewArtifactId"])
         peer = await self.call("GET", "tasks/shared", "peer")
         self.assertFalse(peer.json()["canReview"])
+        self.assertNotIn("reviewRequestId", peer.json())
+        self.assertNotIn("reviewArtifactId", peer.json())
         async with self.sessions() as session:
             task = await session.get(models.Task, "shared")
             prepared = await task_requirements.prepare_notifications(session, task, list(self.clients.values()))

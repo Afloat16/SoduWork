@@ -107,6 +107,8 @@ test('answer actions belong only to the final completed reply of each user turn'
     assert.deepEqual(select(messages, [], true), [2, 4]);
     assert.deepEqual(select([user, answer('Still working')], [{ after: 1, state: 'done' }]), []);
     assert.deepEqual(select([user, answer('Result'), { role: 'assistant', done: true, blocks: [], usage: { output: 4 } }]), [1]);
+    assert.deepEqual(select([user, answer('Result'), { role: 'assistant', done: true, nativeStatusOnly: true,
+      blocks: [{ kind: 'status', text: 'Latest plan' }] }]), [1]);
     assert.deepEqual(select([user, answer('Plan'), { role: 'assistant', done: true, blocks: [{ kind: 'thinking', text: 'More work' }] }]), []);
     for (const stopReason of ['toolUse', 'error', 'aborted', 'length', 'max_tokens']) {
       assert.deepEqual(select([user, answer('Partial response', { stopReason }), user]), []);
