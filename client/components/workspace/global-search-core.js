@@ -54,7 +54,14 @@
       if (existing) entries.delete(key);
       const actor = owner, ticket = revision, entry = {};
       entries.set(key, entry);
-      while (entries.size > maxEntries) entries.delete(entries.keys().next().value);
+      while (entries.size > Math.max(0, maxEntries)) {
+        // Prefer a completed entry over evicting a request another caller can join.
+        let victim = entries.keys().next().value;
+        for (const [candidate, value] of entries) {
+          if (value !== entry && !value.pending) { victim = candidate; break; }
+        }
+        entries.delete(victim);
+      }
       entry.pending = Promise.resolve().then(loader).then(value => {
         if (actor !== scope() || ticket !== revision) throw Error('STALE_SEARCH_SCOPE');
         entry.value = value; entry.expires = clock() + ttl; entry.pending = null; return value;

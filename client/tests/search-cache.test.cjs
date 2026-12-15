@@ -24,3 +24,14 @@ test('give refreshed entries a new eviction position', async () => {
   await c.load('c', () => 4);
   assert.equal(c.peek('a'), 3);
 });
+
+test('retain shared in-flight reads under cache pressure', async () => {
+  const c = core.createCache({ scope: () => 1, maxEntries: 2 });
+  let resolve;
+  const first = c.load('a', () => new Promise(done => { resolve = done; }));
+  await c.load('b', () => 1);
+  await c.load('c', () => 2);
+  const second = c.load('a', () => 3);
+  resolve(4);
+  assert.equal(await first, await second);
+});
