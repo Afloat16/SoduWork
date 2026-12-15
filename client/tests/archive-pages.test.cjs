@@ -21,3 +21,9 @@ test('keep valid archive messages around null records and blocks', async t => {
   assert.equal(page.items[0].text, 'kept');
   assert.equal(page.items[0].hasNonTextContent, true);
 });
+
+test('preserve the first message in UTF-8 BOM archives', async t => {
+  const read = fixture(t, ['\ufeff' + row('first'), row('second')]);
+  assert.equal((await read({ limit: 1 })).items[0].text, 'first');
+  assert.equal((await read({ offset: 1 })).items[0].text, 'second');
+});

@@ -22,7 +22,10 @@ function create() {
     const items = [], input = fs.createReadStream(file, { start, highWaterMark: 64 * 1024 });
     function line(raw, nextByte) {
       let event;
-      try { event = JSON.parse(raw.toString('utf8')); } catch (_) { return true; }
+      try {
+        const bom = nextByte - raw.length <= 1 && raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf;
+        event = JSON.parse(raw.toString('utf8', bom ? 3 : 0));
+      } catch (_) { return true; }
       const message = event?.type === 'message' ? event.message : null;
       if (!message || !['user', 'assistant'].includes(message.role)) return true;
       if (index < offset) { index++; return true; }
