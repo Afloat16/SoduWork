@@ -71,7 +71,7 @@
       }).then(value => {
         checkScope();
         entry.value = value; entry.expires = clock() + ttl; entry.pending = null; return value;
-      }, error => { if (entries.get(key) === entry) entries.delete(key); throw error; });
+      }).catch(error => { if (entries.get(key) === entry) entries.delete(key); throw error; });
       return entry.pending;
     }
     return { peek, load, clear };

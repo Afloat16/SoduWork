@@ -44,3 +44,15 @@ test('skip queued reads invalidated before dispatch', async () => {
   await assert.rejects(pending, /STALE_SEARCH_SCOPE/);
   assert.equal(calls, 0);
 });
+
+test('release rejected completions after a scope change', async () => {
+  let owner = 1, resolve;
+  const c = core.createCache({ scope: () => owner });
+  const pending = c.load('a', () => new Promise(done => { resolve = done; }));
+  await Promise.resolve();
+  owner = 2;
+  resolve('stale');
+  await assert.rejects(pending, /STALE_SEARCH_SCOPE/);
+  owner = 1;
+  assert.equal(await c.load('a', () => 'fresh'), 'fresh');
+});
