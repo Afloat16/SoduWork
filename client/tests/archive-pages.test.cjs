@@ -32,3 +32,15 @@ test('enforce the archive line limit before joining the last fragment', async t 
   const read = fixture(t, [' '.repeat(8 * 1024 * 1024) + row('oversize'), row('next')]);
   await assert.rejects(read(), /单行过大/);
 });
+
+test('checkpoint skipped messages during direct page jumps', async t => {
+  const read = fixture(t, Array.from({ length: 600 }, (_, i) => row(String(i))));
+  await read({ offset: 500, limit: 1 });
+  const starts = [], open = fs.createReadStream;
+  t.mock.method(fs, 'createReadStream', (file, options) => {
+    starts.push(options.start);
+    return open(file, options);
+  });
+  assert.equal((await read({ offset: 260, limit: 1 })).items[0].text, '260');
+  assert.ok(starts[0] > 0);
+});

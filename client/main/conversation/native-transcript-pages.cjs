@@ -28,7 +28,11 @@ function create() {
       } catch (_) { return true; }
       const message = event?.type === 'message' ? event.message : null;
       if (!message || !['user', 'assistant'].includes(message.role)) return true;
-      if (index < offset) { index++; return true; }
+      if (index < offset) {
+        index++;
+        if (index % 128 === 0) checkpoint(index, nextByte);
+        return true;
+      }
       if (items.length >= limit) { more = true; return false; }
       const rawText = typeof message.content === 'string' ? message.content :
         (Array.isArray(message.content) ? message.content : []).filter(block => block?.type === 'text').map(block => String(block.text || '')).join('\n');
@@ -46,13 +50,16 @@ function create() {
       items.push({ id: String(event.id || index), role: message.role, text,
         timestamp: timestamp ? new Date(timestamp).toISOString() : '',
         hasNonTextContent: Array.isArray(message.content) && message.content.some(block => block?.type !== 'text') });
-      cached.points.set(index, nextByte);
+      checkpoint(index, nextByte);
+      return true;
+    }
+    function checkpoint(position, nextByte) {
+      cached.points.set(position, nextByte);
       if (cached.points.size > 2048) {
         const keys = cached.points.keys(); let oldest = keys.next().value;
         if (oldest === 0) oldest = keys.next().value;
         cached.points.delete(oldest);
       }
-      return true;
     }
     try {
       outer: for await (const chunk of input) {
