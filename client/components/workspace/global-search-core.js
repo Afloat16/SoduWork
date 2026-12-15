@@ -10,10 +10,11 @@
     return score(row, tokens(query));
   }
   function score(row, words) {
+    if (!words.length) return 0;
     const title = String(row.title || '').toLocaleLowerCase();
     const haystack = [row.title, row.text, row.source].join(' ').toLocaleLowerCase();
     if (!words.every(word => haystack.includes(word))) return row.serverMatched ? 1 : -1;
-    return words.length ? words.reduce((n, word) => n + (title === word ? 80 : title.startsWith(word) ? 40 : title.includes(word) ? 20 : 1), 0) : 0;
+    return words.reduce((n, word) => n + (title === word ? 80 : title.startsWith(word) ? 40 : title.includes(word) ? 20 : 1), 0);
   }
   function snippet(text, query, limit = 150) {
     text = String(text || '').replace(/\s+/gu, ' ').trim();

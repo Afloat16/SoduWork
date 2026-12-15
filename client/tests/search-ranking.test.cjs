@@ -9,3 +9,8 @@ test('tokenize once per ranked result set', () => {
   assert.equal(core.rank(Array(100).fill({ title: 'Hello' }), query).length, 100);
   assert.equal(calls, 1);
 });
+
+test('skip body normalization for recent items', () => {
+  const body = { toString() { throw Error('body read'); } };
+  assert.equal(core.rank([{ title: 'A', text: body }], ' ')[0].score, 0);
+});
