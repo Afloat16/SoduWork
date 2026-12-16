@@ -24,13 +24,16 @@ app.whenReady().then(async()=>{
     assert.ok(g.button.width<=max&&g.model.width<=max,JSON.stringify(g));assert.equal(g.button.height,width<=390?30:32);assert.equal(g.font,13);
     if(width<=390)assert.equal(await js('getComputedStyle(document.querySelector(".nmodel-button>span")).display'),'none');
     else assert.ok(g.labelTruncated);
-    assert.ok(!g.overflow);assert.ok(g.ring.right<=g.model.x&&g.model.right<=g.voice.x&&g.voice.right<=g.send.x);
+    assert.ok(!g.overflow);assert.equal(g.ring.width,0);assert.equal(g.voice.width,0);
+    assert.ok(g.model.width>0&&g.model.right<=g.send.x);
     assert.ok(g.send.right<=g.box.right);assert.equal(await js('document.querySelector(".nmodel-button>span").textContent'),'fixture-coding-large-model');
     assert.match(await js('document.querySelector(".nmodel-button").title'),/fixture-coding-large-model/);
     if(width===1160||width===390)await shot('compact-'+width);
   }
-  report.checks.push('Long names truncate with full tooltip; narrow composers use icons; controls do not overlap at 1160–320px');
+  report.checks.push('The usage control takes no toolbar space and model selection stays visible at 1160–320px');
   win.setSize(1160,720);await delay(100);
+  // Exercise the retained meter independently from the chat toolbar.
+  await js('const meter=document.querySelector("#nchatMeta");meter.style.alignSelf="center";document.querySelector(".nbox").before(meter)');
   const ringStyle=await js(`(()=>{const ring=document.querySelector('.nctx-ring'),arc=ring.querySelector('.nctx-value');return{width:ring.getBoundingClientRect().width,height:ring.getBoundingClientRect().height,fill:getComputedStyle(arc).fill,cap:getComputedStyle(arc).strokeLinecap,stroke:parseFloat(getComputedStyle(arc).strokeWidth),animation:getComputedStyle(ring).animationName}})()`);
   assert.deepEqual(ringStyle,{width:16,height:16,fill:'none',cap:'round',stroke:1.8,animation:'none'});
   for(const [used,known,level] of [[0,true,''],[28000,true,''],[70000,true,'warm'],[92000,true,'hot'],[28000,false,'']]){
@@ -64,7 +67,7 @@ app.whenReady().then(async()=>{
   }
   assert.equal(await js('document.querySelector(".nctx-percent").textContent'),'85% 已用');
   assert.equal(await js('document.querySelector(".nctx-total").textContent'),'已用 220,000 标记，共 258,000');
-  const hintCrop=await js(`(()=>{const b=document.querySelector('.nctx-pop').getBoundingClientRect(),a=document.querySelector('#nchatMeta').getBoundingClientRect(),m=document.querySelector('#nchatModel').getBoundingClientRect();return{x:Math.floor(b.left-12),y:Math.floor(b.top-12),width:Math.ceil(Math.max(b.right,m.right)-b.left+24),height:Math.ceil(a.bottom-b.top+24)}})()`);
+  const hintCrop=await js(`(()=>{const b=document.querySelector('.nctx-pop').getBoundingClientRect(),a=document.querySelector('#nchatMeta').getBoundingClientRect();return{x:Math.floor(b.left-12),y:Math.floor(b.top-12),width:Math.ceil(b.width+24),height:Math.ceil(a.bottom-b.top+24)}})()`);
   fs.writeFileSync(path.join(root,'context-hover-detail.png'),(await win.webContents.capturePage(hintCrop)).toPNG());
   await hover('.fixture-copy');
   await click('#nchatMeta');assert.equal(await js('getComputedStyle(document.querySelector(".nctx-pop")).display'),'grid');
@@ -78,7 +81,9 @@ app.whenReady().then(async()=>{
     ringColors.push(await js('getComputedStyle(document.querySelector(".nctx-value")).stroke'));
   }
   assert.equal(new Set(ringColors).size,4);await js('document.documentElement.dataset.theme="azure"');
-  report.checks.push('16px transparent SVG ring, rounded arc; zero/unknown have no false arc; threshold colors follow theme; usage detail opens and closes');
+  report.checks.push('The standalone meter still tracks context usage, thresholds and theme changes');
+  await js('meter.style.removeProperty("align-self");document.querySelector("#nchatModel").before(meter)');
+  assert.equal((await geometry()).ring.width,0);
   const crop=await js('(()=>{const r=document.querySelector(".nbox").getBoundingClientRect();return{x:Math.floor(r.x-8),y:Math.floor(r.y-8),width:Math.ceil(r.width+16),height:Math.ceil(r.height+16)}})()');
   fs.writeFileSync(path.join(root,'composer-detail.png'),(await win.webContents.capturePage(crop)).toPNG());
   await click('.nmodel-button');await until('document.querySelectorAll("[data-model-name]").length===3');
@@ -109,7 +114,7 @@ app.whenReady().then(async()=>{
   await click('.nmodel-button');await until('document.querySelector(".nmodel-options").textContent.includes("Team model")');
   assert.deepEqual(await js('modelRequests'),['sample-account','company']);key('ESC');await delay(80);
   report.checks.push('New account and managed Agent declarations select their own model source without desktop ID allowlists');
-  await js('state.ref="";controls.render()');assert.equal(await js('document.querySelector(".nmodel-button").disabled'),false);
+  await js('state.ref="";state.draftOnly=true;controls.render()');assert.equal(await js('document.querySelector(".nmodel-button").disabled'),false);
   await js('state.runtimeSwitching=true;controls.render()');assert.ok(await js('document.querySelector(".nmodel-button").disabled'));
   await js('state.runtimeSwitching=false;state.cloudHandoff={phase:"preparing"};controls.render()');assert.ok(await js('document.querySelector(".nmodel-button").disabled'));
   await js('state.cloudHandoff.phase="committed";controls.render()');assert.equal(await js('document.querySelector(".nmodel-button").disabled'),false);

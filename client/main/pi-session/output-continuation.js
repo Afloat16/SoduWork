@@ -108,6 +108,15 @@ function looksLikeOutputLoop(accumulator, messageFrom, toolFrom, previousText) {
     _normalizedText(previousText) === _normalizedText(text));
 }
 function continuationPrompt(attempt, reason, workflowOutputFiles) {
+  if (reason === 'draft-file' || reason === 'start-file') return [
+    MARKER,
+    reason === 'draft-file'
+      ? '上次输出额度耗在思考上。先用一次工具调用交付最小可用初稿，只实现一个核心功能。其他细节留到下一步，避免一次生成整个文件的所有细节。'
+      : '本轮还没有执行任何工具。只选择下一次文件操作：需要确认路径时只读检查目标目录，否则用 write 写入一小段可验证的核心内容。',
+    '遵守用户要求、技能指引、原有权限和审批，先完成必要检查，不覆盖已有文件。',
+    '收到结果后再分步补全并验证原请求。只报告已确认的成果，缺少权限或必要信息时说明阻碍。',
+    '</soduwork-internal-output-continue>',
+  ].join('\n');
   const semantic = reason === 'semantic';
   return [
     MARKER,
@@ -159,6 +168,9 @@ async function complete(session, accumulator, initialPrompt, initialOptions, hoo
   else await runInitial();
   let continuations = 0, previousReceipts = explicitRecovery ? new Set(explicitRecovery.receipts) : null;
   let why = reason();
+  const mayDraft = cfg.fileCreation && !explicitRecovery && !cfg.drawingRequest && !cfg.workflowOutputFiles?.length &&
+    why === 'reasoning-limit' && accumulator.state.tools.length === toolFrom && session.getActiveToolNames?.()?.includes('write');
+  let startFile = false;
   let loopDetected = looksLikeOutputLoop(accumulator, messageFrom, toolFrom, '');
   const reasoningOnly = value => value === 'reasoning-limit' || value === 'missing-answer';
   // The SDK can assign a fresh call ID to the same action. Reuse the native
@@ -166,12 +178,13 @@ async function complete(session, accumulator, initialPrompt, initialOptions, hoo
   const reasoningReady = () => {
     if (!reasoningOnly(why)) return true;
     const tools = accumulator.state.tools || [];
-    return !tools.some(tool => tool.state === 'running') &&
-      !tools.slice(toolFrom).some(tool => tool.state === 'cancelled' || denied(tool)) &&
-      (previousReceipts === null || tools.slice(toolFrom).some(tool => {
-        const receipt = receipts.get(tool);
-        return tool.state === 'done' && receipt && !previousReceipts.has(receipt);
-      }));
+    if (tools.some(tool => tool.state === 'running') ||
+        tools.slice(toolFrom).some(tool => tool.state === 'cancelled' || denied(tool))) return false;
+    if (startFile) return tools.length === toolFrom && session.getActiveToolNames?.()?.includes('write');
+    return previousReceipts === null || tools.slice(toolFrom).some(tool => {
+      const receipt = receipts.get(tool);
+      return tool.state === 'done' && receipt && !previousReceipts.has(receipt);
+    });
   };
   while (!stopped() && why && why !== 'context-full' && !loopDetected && continuations < max && reasoningReady()) {
     continuations += 1;
@@ -181,17 +194,24 @@ async function complete(session, accumulator, initialPrompt, initialOptions, hoo
     const previousText = lastAssistantText(accumulator, messageFrom);
     const previousWhy = why;
     if (stopped() || !reasoningReady()) break;
-    const nextPrompt = continuationPrompt(continuations, why, cfg.workflowOutputFiles);
+    const strategy = startFile ? 'start-file' : mayDraft && continuations === 1 ? 'draft-file' : why;
+    const nextPrompt = continuationPrompt(continuations, strategy, cfg.workflowOutputFiles);
     const run = () => contextRecovery.prompt(session, accumulator, nextPrompt, { images: [] }, cfg);
     if (reasoningOnly(why)) {
       previousReceipts ||= new Set();
       for (const tool of (accumulator.state.tools || []).slice(toolFrom)) previousReceipts.add(receipts.get(tool));
       recoveryPrompts.push(nextPrompt);
-      const unanswered = !explicitRecovery && continuations === 1 && turnToolFrom === toolFrom;
-      await withReasoningRecovery(session, recoveryPrompts, run, unanswered ? initialPrompt : undefined);
+      const unanswered = !explicitRecovery && (continuations === 1 || startFile) && turnToolFrom === toolFrom;
+      await withReasoningRecovery(session, recoveryPrompts, run, {
+        unansweredPrompt: unanswered ? initialPrompt : undefined, startFile,
+      });
     } else await run();
     loopDetected = looksLikeOutputLoop(accumulator, messageFrom, turnToolFrom, previousText);
     why = reason();
+    // Spend the remaining slot on a smaller first action only after two
+    // reasoning cutoffs with zero tool attempts. Never replay a side effect.
+    startFile = mayDraft && continuations === 1 && why === 'reasoning-limit' &&
+      accumulator.state.tools.length === toolFrom;
     // A second promise with no actual tool progress is enough. Rephrasing
     // "I'll do it now" must not earn another autonomous retry.
     if (['semantic', 'missing-answer'].includes(previousWhy) && why === 'semantic' &&
@@ -214,6 +234,7 @@ function bind(session, accumulator, shouldStop, emit) {
   return (prompt, options) => complete(session, accumulator, prompt, options, {
     shouldStop,
     drawingRequest: options?.drawingRequest,
+    fileCreation: options?.fileCreation,
     reasoningRecovery: options?.reasoningRecovery,
     workflowOutputFiles: options?.workflowOutputFiles,
     ...(options?.drawingCorrection ? { maxContinuations: 0 } : {}),

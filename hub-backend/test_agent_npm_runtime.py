@@ -42,6 +42,16 @@ class NodeResolutionTests(unittest.TestCase):
         self.assertEqual(pair['npmPath'], str(npm))
         self.assertTrue(any(call.args[0] == (str(new), str(npm), '--version') for call in called.call_args_list))
 
+    def test_adjacent_npm_skips_path_scan_but_removal_falls_back(self):
+        node, npm = self.runtime("chosen")
+        other, alternative = self.runtime("alternate")
+        with patch.object(shutil, "which", return_value=str(other.parent / "npm")) as which:
+            self.assertEqual(N._npm_cli(str(node), "test-path"), str(npm))
+            which.assert_not_called()
+            npm.unlink()
+            self.assertEqual(N._npm_cli(str(node), "test-path"), str(alternative))
+            self.assertTrue(which.called)
+
     def test_electron_binary_and_script_shim_are_not_npm_node(self):
         native, _ = self.runtime('electron')
         shim, _ = self.runtime('shim', script=True)

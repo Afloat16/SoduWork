@@ -52,7 +52,9 @@ if (typeof electron === 'string') {
     session.defaultSession.protocol.handle('file', request => {
       if (path.basename(fileURLToPath(request.url.split('?')[0])) !== 'desk.html') return net.fetch(request.url, {bypassCustomProtocolHandlers: true});
       const early = '<script>' + fs.readFileSync(path.join(__dirname, 'fixtures/page-audit-api.js'), 'utf8') +
-        ';soduWorkAPI.onBroadcast=callback=>{window.fixtureBroadcast=callback;};</script>';
+        `;const subscribers=[];
+        soduWorkAPI.onBroadcast=callback=>subscribers.push(callback);
+        window.fixtureBroadcast=kind=>Promise.all(subscribers.map(callback=>callback(kind)));</script>`;
       const html = fs.readFileSync(path.join(client, 'desk.html'), 'utf8').replace('<head>', '<head>' + early)
         .replace('<script src="desk-boot.js"></script>', '<script>fixtureInstallApi();SoduWorkAPI.taskStorageKey=kind=>fixtureOwner+":"+kind;</script><script src="desk-boot.js"></script>');
       return new Response(html, {headers: {'content-type': 'text/html;charset=utf-8'}});
@@ -113,13 +115,13 @@ if (typeof electron === 'string') {
           localStorage.setItem(SoduWorkAPI.taskStorageKey('notices'),JSON.stringify([
             {id:'foreign',at:2,text:'其他用户的私信正文',kind:'mate_message',recipientId:'someone-else',read:false},
             {id:'related',at:1,text:'指定给本人的协作消息',kind:'mate_message',recipientId:'notice-reader',read:false}
-          ]));fixtureBroadcast('notices');_renderNoticePanel();`);
+          ]));fixtureBroadcast('notices').then(()=>_renderNoticePanel());`);
         await badge(1);
         assert.equal(await js('document.querySelectorAll("#npBody .np-row").length'), 1);
         assert.equal(await js('document.querySelector("#npBody .np-row").checkVisibility()'), true);
         assert.equal(await js('document.querySelector("#npBody").textContent.includes("其他用户的私信正文")'), false);
         await shot('audience-private-cache');
-        await js('clearNotices();SoduWorkAPI.clientAuthSnapshot=fixturePriorAuth;void 0;');
+        await js('clearNotices()'); await js('SoduWorkAPI.clientAuthSnapshot=fixturePriorAuth;void 0;');
       });
       await check('current-task-roles-hide-old-false-handoff-but-keep-direct-collaboration', async () => {
         await click('[data-rail-view="notices"]');
@@ -134,8 +136,19 @@ if (typeof electron === 'string') {
         assert.equal(await js('document.querySelector("#npBody .np-row").checkVisibility()'), true);
         await shot('audience-team-history'); await js('clearNotices();');
       });
-      await check('large-count-is-capped-and-clears', async () => {
-        await js('for(let i=0;i<100;i++)logNotice("提醒 "+i,null,"remind");'); await badge(100);
+      await check('badge-fits-single-double-and-capped-counts', async () => {
+        for (const count of [1, 41, 100]) {
+          await js(`for(let i=noticeUnread();i<${count};i++)logNotice("提醒 "+i,null,"remind");`);
+          await badge(count);
+          const bounds = await js(`(() => {
+            const node = document.querySelector('#wsRailNoticeBadge'), box = node.getBoundingClientRect();
+            const rail = node.closest('.ws-rail').getBoundingClientRect();
+            const icon = [...node.parentNode.querySelectorAll('svg')].find(el => el.checkVisibility()).getBoundingClientRect();
+            return {width: box.width, height: box.height, inside: box.right <= rail.right, clear: box.bottom <= icon.top + 2};
+          })()`);
+          assert.ok(bounds.inside && bounds.clear, JSON.stringify(bounds));
+          assert.ok(count === 1 ? bounds.width === bounds.height : bounds.width > bounds.height, JSON.stringify(bounds));
+        }
         await shot('many'); await js('clearNotices();'); await badge(0);
       });
       await check('all-themes-hide-empty-and-display-positive-badge', async () => {

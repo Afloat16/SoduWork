@@ -883,7 +883,7 @@ async function action(session, ref, artifactId, rawAction, deps) {
   const actionName = String(rawAction || '');
   if (session?.historyArtifacts) {
     await session.historyArtifacts.authorize();
-    if (!['preview', 'status', 'stop', 'read', 'image', 'image-full', 'open', 'location'].includes(actionName))
+    if (!['preview', 'status', 'stop', 'read', 'image', 'image-full', 'svg-source', 'open', 'location'].includes(actionName))
       return { ok: false, reason: '历史成果仅支持查看已核验的文件' };
   }
   if (actionName === 'preview') return preview(session, ref, artifactId);
@@ -899,7 +899,9 @@ async function action(session, ref, artifactId, rawAction, deps) {
     stopRecord(RECORDS.get(key));
     return { ok: true, artifactId, status: 'stopped' };
   }
-  const found = await resolveView(session, artifactId, actionName);
+  // Referencing a vector uses the same indexed revision as the image preview.
+  const svgSource = actionName === 'svg-source';
+  const found = await resolveView(session, artifactId, svgSource ? 'image-full' : actionName);
   if (!found.ok) return found;
   if (actionName === 'open' && found.historyArtifacts && !MIME[path.extname(found.path).toLowerCase()]) {
     if (needsArchiveDownload(found)) {
@@ -924,7 +926,7 @@ async function action(session, ref, artifactId, rawAction, deps) {
   }
   if (archiveReaders.has(found.item)) {
     if (actionName === 'open') return preview(session, ref, artifactId);
-    if (!['read', 'image', 'image-full'].includes(actionName))
+    if (!['read', 'image', 'image-full', 'svg-source'].includes(actionName))
       return { ok: false, reason: '历史成果仅支持查看已核验的文件' };
   }
   if (actionName === 'location') return { ok: true, path: found.path };
@@ -970,9 +972,10 @@ async function action(session, ref, artifactId, rawAction, deps) {
     return { ok: true, path: found.path, size: found.stat.size, tooBig: found.stat.size > READ_CAP,
       text };
   }
-  if (actionName === 'image' || actionName === 'image-full') {
+  if (svgSource || actionName === 'image' || actionName === 'image-full') {
     const mimeType = MIME[path.extname(found.path).toLowerCase()];
-    if (!/^image\/(?:png|jpeg|gif|webp|x-icon)$/.test(mimeType || ''))
+    if (svgSource && mimeType !== 'image/svg+xml') return { ok: false, reason: '这份成果不是 SVG 图片' };
+    if (!/^image\/(?:png|jpeg|gif|webp|x-icon|svg\+xml)$/.test(mimeType || ''))
       return { ok: false, reason: '这份成果不是支持内嵌预览的图片' };
     if (found.stat.size > 20 * 1024 * 1024) return { ok: false, reason: '图片超过 20 MB，请在原生应用中打开' };
     let data;
@@ -991,6 +994,18 @@ async function action(session, ref, artifactId, rawAction, deps) {
       } finally { fs.closeSync(fd); }
     } else data = fs.readFileSync(found.path);
     if (data.length > 20 * 1024 * 1024) return { ok: false, reason: '图片超过 20 MB' };
+    if (svgSource) {
+      if (found.historyArtifacts) await found.historyArtifacts.authorize();
+      return { ok: true, name: path.basename(found.path), mimeType, size: data.length, data: data.toString('base64') };
+    }
+    if (mimeType === 'image/svg+xml') {
+      const png = await require('../svg-preview.cjs').renderSvg(data, actionName === 'image' ? 960 : 4096);
+      if (found.historyArtifacts) {
+        await found.historyArtifacts.authorize();
+        if (!found.historyArtifacts.verify(found.path)) throw Error('成果文件已改变或无法读取');
+      }
+      return { ok: true, path: found.path, ...png };
+    }
     if (actionName === 'image' && deps.nativeImage) {
       const image = deps.nativeImage.createFromBuffer(data);
       if (!image.isEmpty()) {

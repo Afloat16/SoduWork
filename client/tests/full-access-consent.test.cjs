@@ -120,6 +120,25 @@ test('Windows and macOS keep the native confirmation and its original placement 
   }
 });
 
+test('chat consent keeps the visible permission menu corner through zoom and disclosure', () => {
+  const { create } = require('../main/access-control/consent-position.cjs');
+  const f = fixture();
+  const source = f.parent.webContents;
+  source.getZoomFactor = () => 1.25;
+  const screen = { getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }) };
+  const anchor = { left: 200, top: 400, height: 28, width: 84, menuEdge: 392 };
+  const above = create(f.parent, { source, anchor }, screen);
+  for (const height of [260, 360, 430]) {
+    const card = above(height);
+    assert.equal(card.x + 6, 200 + 200 * 1.25);
+    assert.equal(card.y + card.height - 6, 100 + 392 * 1.25);
+  }
+  const below = create(f.parent, { source, anchor: { ...anchor, top: 50, menuEdge: 88 } }, screen);
+  assert.equal(below(330).y + 6, 100 + 88 * 1.25);
+  const edge = create(f.parent, { source, anchor: { ...anchor, left: 695 } }, screen);
+  assert.ok(edge(330).x + edge(330).width <= 1200);
+});
+
 test('Wayland anchors the isolated confirmation inside the owner and cancels when the view loses focus', async () => {
   const f = fixture({ platform: 'linux', withViews: true });
   f.parent.getBounds = () => { throw Error('Desktop coordinates unavailable'); };
@@ -264,4 +283,11 @@ test('confirmation content is localized through the native source dictionary', t
   locale.setLocale('zh-CN'); const chinese = content(); assert.equal(chinese.title, '允许完全访问？'); assert.equal(chinese.lang, 'zh-CN');
   locale.setLocale('en-US'); const english = content(); assert.equal(english.lang, 'en-US'); assert.equal(english.cancel, 'Cancel');
   for (const [key, value] of Object.entries(english)) assert.ok(!/[\u3400-\u9fff]/.test(value), 'English translation missing: ' + key);
+  for (const mode of ['execute', 'review']) {
+    const bot = content('requirement-bot', { mode, adapterId: 'pi', pluginId: 'local:notes' });
+    assert.notEqual(bot.title, english.title);
+    assert.notEqual(bot.adjustment, english.adjustment);
+    assert.equal(bot.scopeValue, 'pi · local:notes');
+    for (const [key, value] of Object.entries(bot)) assert.ok(!/[\u3400-\u9fff]/.test(value), 'English translation missing: ' + key);
+  }
 });

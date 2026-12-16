@@ -271,7 +271,8 @@
 }
 .og-member-list article>div{display:flex;min-width:0;flex-direction:column}
 .og-member-list article b{overflow:hidden;font-size:max(var(--font-min-readable, 14.5px), 12px);font-weight:610;white-space:nowrap;text-overflow:ellipsis}
-.og-member-list article small{margin-top:2px;color:var(--ink-4);font:14.5px var(--mono)}
+.og-member-list article small{margin-top:2px;color:var(--ink-4);font:14.5px var(--mono);overflow-wrap:anywhere}
+.og-load-error{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;color:var(--crit);overflow-wrap:anywhere}
 .og-role{padding:2px 6px;border-radius:6px;background:var(--accent-soft);color:var(--accent);font-size:max(var(--font-min-readable, 14.5px), 12px)}
 .og-user-state{display:flex;align-items:center;gap:5px;color:var(--ink-3);font-size:max(var(--font-min-readable, 14.5px), 12px)}
 .og-user-state i{width:5px;height:5px;border-radius:50%;background:var(--offline)}

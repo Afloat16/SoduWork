@@ -547,7 +547,7 @@ def attachment_to_api(a) -> dict[str, Any]:
         "contentType": ct,
         "size": a.size,
         "sha256": (getattr(a, "evidence_meta", None) or {}).get("sha256", ""),
-        "isImage": resource_access.is_inline_image(ct),
+        "isImage": resource_access.is_inline_image(ct, a.filename),
         "url": resource_access.attachment_url(a.id),
         "createdAt": _ms(a.created_at),
         # Uploader identity: device ID, agent:SoduWork, or agent:multica.

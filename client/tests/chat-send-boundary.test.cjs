@@ -75,6 +75,19 @@ function fixture({ fresh = false, attachments, send, files: initialFiles } = {})
   return { ctx, input, bridge, requests, notices, added, plugins, switchTo, paints: () => paints };
 }
 
+for (const updated of ['Newer draft', 'First prompt']) test('edits during preflight stay unsent: ' + updated, async () => {
+  const f = fixture(), check = deferred();
+  f.ctx._composerControls = { waitForAccess: () => check.promise };
+  f.input.value = 'First prompt'; f.input.dataset = { editRevision: '1' };
+  const pending = f.ctx._sendCore();
+  f.input.value = updated; f.input.dataset.editRevision = '2';
+  check.resolve(true);
+  assert.equal(await pending, false);
+  assert.equal(f.input.value, updated);
+  assert.equal(f.requests.length, 0);
+  assert.equal(f.ctx._sendPreflight, null);
+});
+
 test('automation timing uses the send click before asynchronous access checks', async () => {
   const f = fixture(), check = deferred(); let clock = Date.parse('2099-11-16T12:13:00Z'), routed;
   f.ctx.Date = class extends Date { static now() { return clock; } };

@@ -1,4 +1,5 @@
 const rows = [
+  ['最近同步', 'Last sync', '最終同期', '최근 동기화'],
   ['自动化交付', 'Automated delivery', '自動納品', '자동화된 납품'],
   ['搜索仓库', 'Search repositories', 'リポジトリを検索', '저장소 검색'],
   ['仓库名称或路径', 'Repository name or path', 'リポジトリ名またはパス', '저장소 이름 또는 경로'],

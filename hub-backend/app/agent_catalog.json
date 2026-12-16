@@ -300,7 +300,7 @@
         "schema": "soduwork.access-policy/v1",
         "supported": false,
         "modes": [],
-        "approval": "",
+        "approval": "acp-request",
         "sandbox": false
       },
       "runner": {
@@ -340,7 +340,7 @@
         "schema": "soduwork.access-policy/v1",
         "supported": false,
         "modes": [],
-        "approval": "",
+        "approval": "acp-request",
         "sandbox": false
       },
       "runner": {
@@ -381,9 +381,13 @@
       "summary": "GitHub Copilot CLI 通过 ACP 使用所选企业模型",
       "accessControl": {
         "schema": "soduwork.access-policy/v1",
-        "supported": false,
-        "modes": [],
-        "approval": "",
+        "supported": true,
+        "modes": [
+          "standard",
+          "readonly",
+          "full"
+        ],
+        "approval": "native-acp",
         "sandbox": false
       },
       "runner": {
@@ -446,7 +450,7 @@
         "schema": "soduwork.access-policy/v1",
         "supported": false,
         "modes": [],
-        "approval": "",
+        "approval": "acp-request",
         "sandbox": false
       },
       "runner": {
@@ -502,7 +506,7 @@
         "schema": "soduwork.access-policy/v1",
         "supported": false,
         "modes": [],
-        "approval": "",
+        "approval": "acp-request",
         "sandbox": false
       },
       "runner": {
@@ -558,7 +562,7 @@
         "schema": "soduwork.access-policy/v1",
         "supported": false,
         "modes": [],
-        "approval": "",
+        "approval": "acp-request",
         "sandbox": false
       },
       "runner": {
@@ -608,7 +612,7 @@
         "schema": "soduwork.access-policy/v1",
         "supported": false,
         "modes": [],
-        "approval": "",
+        "approval": "acp-request",
         "sandbox": false
       },
       "runner": {
@@ -662,7 +666,7 @@
         "schema": "soduwork.access-policy/v1",
         "supported": false,
         "modes": [],
-        "approval": "",
+        "approval": "acp-request",
         "sandbox": false
       },
       "runner": {
@@ -711,7 +715,7 @@
         "schema": "soduwork.access-policy/v1",
         "supported": false,
         "modes": [],
-        "approval": "",
+        "approval": "acp-request",
         "sandbox": false
       },
       "runner": {
@@ -793,7 +797,7 @@
         "schema": "soduwork.access-policy/v1",
         "supported": false,
         "modes": [],
-        "approval": "",
+        "approval": "acp-request",
         "sandbox": false
       },
       "runner": {
@@ -833,7 +837,7 @@
         "schema": "soduwork.access-policy/v1",
         "supported": false,
         "modes": [],
-        "approval": "",
+        "approval": "acp-request",
         "sandbox": false
       },
       "runner": {
@@ -895,7 +899,7 @@
         "schema": "soduwork.access-policy/v1",
         "supported": false,
         "modes": [],
-        "approval": "",
+        "approval": "acp-request",
         "sandbox": false
       },
       "runner": {
@@ -940,7 +944,7 @@
         "schema": "soduwork.access-policy/v1",
         "supported": false,
         "modes": [],
-        "approval": "",
+        "approval": "acp-request",
         "sandbox": false
       },
       "runner": {
@@ -984,7 +988,7 @@
         "schema": "soduwork.access-policy/v1",
         "supported": false,
         "modes": [],
-        "approval": "",
+        "approval": "acp-request",
         "sandbox": false
       },
       "runner": {
@@ -1038,7 +1042,7 @@
         "schema": "soduwork.access-policy/v1",
         "supported": false,
         "modes": [],
-        "approval": "",
+        "approval": "acp-request",
         "sandbox": false
       },
       "runner": {
@@ -1089,7 +1093,7 @@
         "schema": "soduwork.access-policy/v1",
         "supported": false,
         "modes": [],
-        "approval": "",
+        "approval": "acp-request",
         "sandbox": false
       },
       "runner": {
@@ -1129,7 +1133,7 @@
         "schema": "soduwork.access-policy/v1",
         "supported": false,
         "modes": [],
-        "approval": "",
+        "approval": "acp-request",
         "sandbox": false
       },
       "runner": {
@@ -1199,9 +1203,13 @@
       "summary": "ZeroClaw 通过 ACP 使用所选企业模型",
       "accessControl": {
         "schema": "soduwork.access-policy/v1",
-        "supported": false,
-        "modes": [],
-        "approval": "",
+        "supported": true,
+        "modes": [
+          "standard",
+          "readonly",
+          "full"
+        ],
+        "approval": "native-acp",
         "sandbox": false
       },
       "runner": {
@@ -1246,9 +1254,13 @@
       "summary": "Oh My Pi 通过 ACP 使用所选企业模型",
       "accessControl": {
         "schema": "soduwork.access-policy/v1",
-        "supported": false,
-        "modes": [],
-        "approval": "",
+        "supported": true,
+        "modes": [
+          "standard",
+          "readonly",
+          "full"
+        ],
+        "approval": "native-acp",
         "sandbox": false
       },
       "runner": {
@@ -1325,7 +1337,7 @@
         "schema": "soduwork.access-policy/v1",
         "supported": false,
         "modes": [],
-        "approval": "",
+        "approval": "acp-request",
         "sandbox": false
       },
       "runner": {
@@ -1356,6 +1368,58 @@
         "probe": "acp"
       },
       "cliModelConfig": true
+    },
+    {
+      "id": "freehand",
+      "displayName": "FreeHand",
+      "transport": "runner",
+      "modelMode": "managed",
+      "goalMode": "none",
+      "group": "more",
+      "order": 350,
+      "summary": "微软开源底座，仅支持已授权完全访问的本机对话",
+      "accessControl": {
+        "schema": "soduwork.access-policy/v1",
+        "supported": true,
+        "modes": [
+          "full"
+        ],
+        "approval": "native-acp",
+        "sandbox": false
+      },
+      "runner": {
+        "adapter": "acp",
+        "bins": [
+          "freehand"
+        ],
+        "args": [
+          "acp"
+        ],
+        "managedProvider": "freehand-openai"
+      },
+      "install": {
+        "installer": "managed",
+        "pythonVersion": "3.12.15",
+        "pythonPackage": {
+          "name": "freehand-ai",
+          "version": "0.1.5",
+          "command": "freehand",
+          "url": "https://files.pythonhosted.org/packages/af/ef/b74253794f3bf2f53669781fa1a58f9163f712dc0c68f12b74ae65b4e984/freehand_ai-0.1.5-py3-none-any.whl",
+          "sha256": "11a1023f73d8fad74734b9d394146d7d37f535961f4dca448632d537637ca06a"
+        },
+        "platforms": [
+          "linux-x64",
+          "linux-arm64",
+          "darwin-x64",
+          "darwin-arm64"
+        ],
+        "source": "https://github.com/microsoft/FreeHand",
+        "blurb": "微软 FreeHand · ACP，支持 OpenAI 兼容模型。",
+        "install_how": "在 macOS 或 Linux 安装独立 Python 环境和 FreeHand，检查 ACP 连接。",
+        "config_how": "选择企业模型或自配模型。仅在可信的本机对话中授权完全访问，命令执行前不会再次询问。",
+        "config_path": "",
+        "probe": "acp"
+      }
     }
   ]
 }

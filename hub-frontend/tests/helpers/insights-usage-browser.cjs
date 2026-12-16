@@ -70,7 +70,14 @@ async function checkInsightsUsage({ win, js, waitFor, sleep, screenshot, changeL
     await search('No such model')
     await waitFor('!!document.querySelector(".ugc-details .ugc-empty")', 'empty search results')
     await js("document.querySelector('#ugc-tab-members').click()")
+    // aria-pressed changes before the agent request returns. Its new data resets
+    // the page, so wait for the refreshed member list before paginating it.
+    await waitFor(`document.querySelector('.usage-governance[aria-busy="false"] #ugc-tab-members[aria-selected="true"]') &&
+      !document.querySelector('.usage-governance [role="alert"]') &&
+      document.querySelectorAll('.ugc-detail-table tbody tr').length === 12`, 'filtered member list ready')
     await setSize(10)
+    await waitFor(`document.querySelectorAll('.ugc-detail-table tbody tr').length === 10 &&
+      !!document.querySelector('.ugc-details .ugc-pager button:last-child:enabled')`, 'first ten members ready to paginate')
     await js("document.querySelector('.ugc-details .ugc-pager button:last-child').click()")
     await waitFor('document.querySelectorAll(".ugc-detail-table tbody tr").length === 2', 'remaining two members')
     await search('Member 11')

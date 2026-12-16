@@ -205,6 +205,14 @@ def _hint_in(text: str, *, allow_codes: bool) -> str:
     return ""
 
 
+def vendor_login_required(key: str, detail: str) -> bool:
+    """Recognize explicit login failures from the current execution probe."""
+    message = str(detail or "").removeprefix("它自己报的是：").strip()
+    return (message.startswith(f"{key} 需要厂商账号授权。") or
+            (key == "devin" and message.startswith("Please log in to use Devin.")) or
+            (key == "muse" and message.lower().rstrip(".") == "log in to muse before opening a session"))
+
+
 def _why_failed(out: str, code: int, *, enterprise: bool = False) -> str:
     """Only inspect HTTP codes inside a real error, never random event IDs."""
     answers, failure = _responses(out)

@@ -173,6 +173,21 @@ test('assignment picker renders untrusted catalog names, identifiers and diagnos
   assert.doesNotMatch(markup, /<(?:img|script)\b/i);
 });
 
+test('assignment runtime display keeps device names out of labels and distinguishes same-name runners', () => {
+  const h = fixture();
+  const choice = (name, runnerId, locationLabel = '远程 Runner · 工作站') => ({
+    label: name + ' · ' + locationLabel, target: {cli: name.toLowerCase(), runnerId, remote: !!runnerId, locationLabel},
+  });
+  const rows = [{value: '', label: '自动选择'}, choice('Pi', '', '本机 · 测试电脑'),
+    choice('Pi', 'a'), choice('Codex', 'b'), choice('Pi', 'b')];
+  const display = h.ctx._fwdRuntimeDisplay(rows);
+  assert.equal(display[0], null);
+  assert.deepEqual(Array.from(display.slice(1), r => [r.name, r.device, r.ordinal, r.remote]), [
+    ['Pi', '本机', 1, false], ['Pi', '工作站', 1, true], ['Codex', '工作站', 2, true], ['Pi', '工作站', 2, true],
+  ]);
+  assert.equal(rows[1].label, 'Pi · 本机 · 测试电脑');
+});
+
 test('English assignment choices translate UI labels and preserve plugin and agent names', () => {
   const h = fixture({
     substrates: [agent('agent-id', {name: '团队 Agent', locationLabel: '本机'})],

@@ -326,7 +326,7 @@ function SourceCard({ source: s, syncing, anySyncing, stage, syncError, onSync, 
       <span className={'rc-mark lg rc-pv-' + String(s.type).toLowerCase()}>{meta.mark}</span>
       <div className="rc-source-id">
         <b>{s.name}</b>
-        <small>{base || meta.label}</small>
+        <small title={base || meta.label}>{base || meta.label}</small>
       </div>
       <div className="rc-source-nums">
         {showLastSync && !bad && s.repositorySyncCount > 0 && <div><b>{s.repositorySyncCount}</b><span>{tx('仓库')}</span></div>}

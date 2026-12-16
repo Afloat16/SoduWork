@@ -28,6 +28,7 @@ _TIMEOUT_S = 15 * 60
 class Channel:
     def __init__(self, ref: str, policy: dict, agent: str):
         self.ref, self.policy, self.agent = ref, dict(policy), agent
+        self.request_only = self.policy.get("mode") == "request"
         self.token = secrets.token_urlsafe(48)
         self.condition = threading.Condition(threading.RLock())
         self.pending: dict[str, dict] = {}
@@ -36,8 +37,11 @@ class Channel:
         self.denials: set[str] = set()
         from .local_base import _RUNS
         run = _RUNS.get(ref) or {}
-        self.grants.update(run.get("_accessSessionGrants") or [])
-        self.denials.update(run.get("_accessSessionDenials") or [])
+        self.launch_round = run.get("round")
+        self.permission_requested = False
+        if not self.request_only:
+            self.grants.update(run.get("_accessSessionGrants") or [])
+            self.denials.update(run.get("_accessSessionDenials") or [])
         self.closed = False
         channel = self
 
@@ -95,17 +99,27 @@ class Channel:
                 # Resume normal idle timing after a human has answered.
                 run["lastOut"] = time.time()
 
+    def _current(self, run: dict) -> bool:
+        if self.request_only:
+            return bool(not run.get("accessPolicy") and run.get("cli") == self.agent
+                        and run.get("_acpRequestLaunch") == self.policy["policyHash"])
+        return (run.get("accessPolicy") or {}).get("policyHash") == self.policy.get("policyHash")
+
     def applied(self, value: dict) -> dict:
         if value.get("mode") != self.policy["mode"]:
             return {"ok": False, "error": "Applied mode mismatch"}
         from .local_base import _LOCK, _RUNS, _save_meta
         with _LOCK:
             run = _RUNS.get(self.ref)
-            if not run or self.closed or (run.get("accessPolicy") or {}).get("policyHash") != self.policy.get("policyHash"):
+            if not run or self.closed or not self._current(run):
                 return {"ok": False}
+            if self.request_only:
+                run["_acpRequestsApplied"] = True
+                return {"ok": True}
             run["appliedAccessPolicy"] = {
                 **self.policy, "agent": self.agent,
-                "enforcement": "native-permissions-and-host-tools", "sandbox": False,
+                "enforcement": "full-access-only" if self.agent == "freehand" else "native-permissions-and-host-tools",
+                "sandbox": False,
                 "nativeMode": str(value.get("nativeMode") or ""),
                 "state": "applied", "appliedAt": time.time()}
         _save_meta(self.ref)
@@ -114,8 +128,12 @@ class Channel:
     def control(self, payload: dict) -> dict:
         from . import access_transition
         with self.condition:
-            if self.closed:
+            if self.closed or self.request_only:
                 return {"requested": False}
+            if self.agent == "zeroclaw" and payload.get("stage") == "answer-continuation":
+                if self.permission_requested:
+                    return {"continue": False}
+                return access_transition.control(self.ref, self.policy, payload, request_round=self.launch_round)
             result = access_transition.control(self.ref, self.policy, payload)
             policy = result.get("policy")
             if result.get("requested") and payload.get("stage") == "in-process-ready" and policy:
@@ -151,6 +169,9 @@ class Channel:
     def request(self, operation: dict) -> str | dict:
         if not operation.get("action"):
             return "deny"
+        if self.request_only:
+            # No session grants, even if a peer supplies a plausible scope.
+            operation = {**operation, "allowSession": False}
         question = operation["action"] == "native.question"
         options = operation.get("options")
         if question:
@@ -186,7 +207,11 @@ class Channel:
         with self.condition:
             from . import access_transition
             from .local_base import _RUNS
-            if access_transition.active(_RUNS.get(self.ref) or {}):
+            run = _RUNS.get(self.ref) or {}
+            if self.request_only and (not self._current(run) or not run.get("_acpRequestsApplied")
+                                      or run.get("state") != "running" or run.get("stopping")):
+                return "deny"
+            if access_transition.active(run):
                 return {"decision": "deny"} if question else "deny"
             if self.closed and question:
                 return {"decision": "deny"}
@@ -219,6 +244,7 @@ class Channel:
                    "allowSession": not question and bool(operation.get("allowSession", True))}
             if question:
                 row["options"] = options
+            self.permission_requested = True
             self.pending[request_id] = row
             self._publish()
             self._audit(row, "requested")
@@ -233,7 +259,7 @@ class Channel:
                         break
                     self.condition.wait(min(1, remaining))
                 answer = self.decisions.pop(request_id, "deny")
-                if self.closed:
+                if self.closed or (self.request_only and not self._current(_RUNS.get(self.ref) or {})):
                     answer = "deny"
                 if question:
                     answer = answer if isinstance(answer, dict) else {"decision": "deny"}
@@ -262,7 +288,7 @@ class Channel:
             if type(revision) is not int or revision != self.policy["revision"]:
                 return {"ok": False, "code": "PERMISSION_POLICY_CHANGED",
                         "error": "The access policy has changed"}
-            if (run.get("accessPolicy") or {}).get("policyHash") != self.policy.get("policyHash"):
+            if not self._current(run):
                 return {"ok": False, "code": "PERMISSION_POLICY_CHANGED",
                         "error": "The access policy has changed"}
             if row["action"] == "native.question":
@@ -310,15 +336,36 @@ class Channel:
 
 def attach(ref: str, cfg: dict, env: dict) -> Channel | None:
     policy = cfg.get("accessPolicy")
-    if not policy:
-        return None
+    env.pop("SODUWORK_APPROVAL_CHANNEL", None)
     close(ref)
     from .local_base import _LOCK, _RUNS
     with _LOCK:
         # Turn completion scrubs cfg, while the trusted run retains identity.
         # Follow-ups must keep grants scoped to that same Agent, not an empty
         # cfg field or a caller-supplied replacement identity.
-        agent = str((_RUNS.get(ref) or {}).get("cli") or cfg.get("local_cli") or "")
+        run = _RUNS.get(ref) or {}
+        agent = str(run.get("cli") or cfg.get("local_cli") or "")
+        run.pop("_acpRequestsApplied", None)
+        run.pop("_acpRequestLaunch", None)
+        if agent == "freehand":
+            # Recheck the trusted ingress on every launch, including restored
+            # sessions and executor switches that bypass the first dispatch.
+            verified = access_policy.prepare_turn(agent, policy, run.get("ws", ""), mode=run.get("mode"),
+                local_dialogue=run.get("eventDestination") == "local" and run.get("conversationMode") == "adaptive")
+            if verified != run.get("accessPolicy"):
+                raise access_policy.UnsupportedPolicyError(access_policy.FREEHAND_PERMISSION)
+            policy = verified
+        if not policy:
+            from .runner_event_scope import is_local
+            if (agent not in access_policy.REQUEST_AGENTS or not is_local(run, ref)
+                    or run.get("conversationMode") != "adaptive" or run.get("accessPolicy")
+                    or run.get("mode") == "plan"):
+                return None
+            # This private launch identity cannot be supplied via cfg or
+            # restored as a user-selected, versioned access policy.
+            run["_acpRequestLaunch"] = secrets.token_hex(32)
+            policy = {"mode": "request", "revision": 1, "workspaceRoot": run["ws"],
+                      "policyHash": run["_acpRequestLaunch"]}
     with _CHANNEL_LOCK:
         channel = Channel(ref, policy, agent)
         _CHANNELS[ref] = channel

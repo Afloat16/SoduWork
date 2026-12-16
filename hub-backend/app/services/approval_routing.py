@@ -221,6 +221,15 @@ async def can_designate_reviewer(session, task, user):
     return user.id not in _review_excluded(task, artifact) and await _in_review_scope(session, user, org)
 
 
+async def _agent_issue_owner(session, task, artifact):
+    from .requirement_review_access import agent_issue_owner
+    if not artifact or not task.owner_user_id or task.origin not in {"github_issue", "gitlab_issue"}:
+        return None
+    return await session.scalar(select(models.Task.owner_user_id).join(
+        am.ArtifactVersion, am.ArtifactVersion.task_id == models.Task.id
+    ).where(models.Task.id == task.id, am.ArtifactVersion.id == artifact.id, agent_issue_owner()))
+
+
 async def _review_candidates(session, task, rules, artifact):
     excluded = _review_excluded(task, artifact)
     designated = task.review_recipient_user_id
@@ -250,6 +259,18 @@ async def _review_candidates(session, task, rules, artifact):
             candidates.setdefault(uid, item)
         if len(candidates) >= required:
             break
+    # Imported Issues have no local creator. For the default single-reviewer
+    # policy, the project owner may accept an agent's pinned commit in the
+    # same way a local creator can. Never change a merge or deployment gate.
+    if (not candidates and not creator and not task.requester_user_id and required == 1
+            and effective_selectors("review", rules) == _DEFAULT_SELECTORS["review"]
+            and rules.get("mode", "any") == "any"):
+        owner = await _agent_issue_owner(session, task, artifact)
+        user = await session.get(models.User, owner) if owner else None
+        if user and user.is_active and await _in_review_scope(session, user, org):
+            candidates[owner] = {"user": user, "sources": [
+                {"type": "agent_issue_owner", "label": "项目负责人验收 Agent 交付"}]}
+            excluded.discard(owner)
     return candidates, excluded
 
 
@@ -373,7 +394,10 @@ async def _eligible_snapshot(session, task, artifact, existing):
             continue
         creator = row.user_id == task.created_by and any(
             source.get("type") == "task_creator" for source in row.sources or [])
-        if creator or row.user_id not in excluded:
+        if any(source.get("type") == "agent_issue_owner" for source in row.sources or []):
+            if row.user_id == await _agent_issue_owner(session, task, artifact):
+                eligible.append(row)
+        elif creator or row.user_id not in excluded:
             eligible.append(row)
     return eligible
 
@@ -449,6 +473,12 @@ async def _record_unassigned(session: AsyncSession, task: models.Task,
                              request: am.ApprovalRequest, excluded: set[str]) -> None:
     """Record an unassignable gate without turning routing failures into approvals."""
     from . import task_events
+    previous = await session.scalar(select(models.TaskEvent.detail).where(
+        models.TaskEvent.task_id == task.id, models.TaskEvent.kind == "approval.unassigned",
+        models.TaskEvent.detail["requestId"].as_string() == request.id,
+    ).order_by(models.TaskEvent.at.desc(), models.TaskEvent.id.desc()).limit(1))
+    if previous and previous.get("excluded") == sorted(excluded)[:8]:
+        return
     task_events.record(session, task.id, "approval.unassigned", {
         "requestId": request.id, "action": request.action,
         "excluded": sorted(excluded)[:8],

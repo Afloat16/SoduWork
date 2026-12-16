@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Offline visual pre-routing contracts without real models or credentials."""
 import asyncio
+import base64
 import os
 import json
 from types import SimpleNamespace
@@ -64,6 +65,17 @@ async def main():
 
         arbitrary = await vr.analyze(None, None, [{"mimeType": "image/svg+xml", "data": "eA=="}], "")
         chk("arbitrary image mime enters vision analysis", arbitrary.get("ok") and arbitrary.get("imageCount") == 1, arbitrary)
+        svg_xml = '<svg xmlns="http://www.w3.org/2000/svg"><text>示意图</text></svg>'
+        svg = {"mimeType": "image/svg+xml", "data": base64.b64encode(svg_xml.encode()).decode()}
+        mixed = await vr.analyze(None, None, [svg, image], "")
+        blocks = captured["payload"]["messages"][1]["content"]
+        chk("SVG XML is supplied as reference text while raster pixels stay intact",
+            mixed.get("ok") and mixed.get("imageCount") == 2 and blocks[1]["type"] == "text"
+            and svg_xml in blocks[1]["text"] and blocks[2]["image_url"]["url"] == "data:image/png;base64,eA==")
+        for variant in ({"mimeType": "application/svg+xml"}, {"mimeType": "application/octet-stream", "filename": "sample.SVG"}):
+            source = await vr.analyze(None, None, [{**svg, **variant}], "")
+            block = captured["payload"]["messages"][1]["content"][1]
+            chk("SVG aliases provide source text", source.get("ok") and block["type"] == "text" and svg_xml in block["text"])
         vr.get_settings = lambda: SimpleNamespace(
             vl_model="qwen-vision-fixture", vl_base_url="https://vision.example/v1",
             vl_api_key="", vl_timeout_seconds=30)

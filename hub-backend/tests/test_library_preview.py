@@ -21,6 +21,24 @@ class LibraryPreviewTests(LibraryHttpTestCase):
     async def preview(self, item):
         return await self.request("GET", f"/items/{item['id']}/content", params={"preview": "true"})
 
+    async def test_svg_source_is_inert_and_original_download_stays_authenticated(self):
+        text = '<svg xmlns="http://www.w3.org/2000/svg" onload="bad()"><text>图形</text></svg>'
+        for filename, mime in (("vector.SVG", "application/octet-stream"),
+                               ("graphic", "image/svg+xml; charset=utf-8"),
+                               ("mislabeled.svg", "text/html")):
+            with self.subTest(filename=filename):
+                item = await self.upload(filename, text.encode(), mime)
+                preview = await self.preview(item)
+                self.assertEqual(preview.status_code, 200, preview.text)
+                self.assertEqual(preview.json()["preview"]["kind"], "code")
+                self.assertEqual(preview.json()["content"], text)
+                path = f"/items/{item['id']}/download"
+                self.assertEqual((await self.request("GET", path, owner="bob")).status_code, 404)
+                response = await self.request("GET", path)
+                self.assertEqual(response.content, text.encode())
+                self.assertTrue(response.headers["content-disposition"].startswith("attachment;"))
+                self.assertEqual(response.headers["x-content-type-options"], "nosniff")
+
     async def test_upload_sources_preview_without_enabling_destructive_editor(self):
         samples = [
             ("data.json", '{"name":"报告"}', "application/json"),

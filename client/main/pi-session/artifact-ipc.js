@@ -271,10 +271,15 @@ function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession
       if (mode === 'thumbnail') {
         const source = nativeImage.createFromBuffer(image.data);
         if (source.isEmpty()) return { ok: false, reason: '图片内容无法识别' };
-        const thumb = source.resize({ width: 192, quality: 'good' }).toPNG();
+        const { width, height } = source.getSize();
+        const scale = Math.min(1, 192 / Math.max(width, height));
+        const thumb = (scale === 1 ? source : source.resize({
+          width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)), quality: 'good',
+        })).toPNG();
         return { ok: true, mimeType: 'image/png', size: image.size, data: thumb.toString('base64') };
       }
-      return { ok: true, mimeType: image.mimeType, size: image.size, data: image.data.toString('base64') };
+      return { ok: true, mimeType: image.mimeType, size: image.size, data: image.data.toString('base64'),
+        ...(image.sourceSha256 ? { sourceSha256: image.sourceSha256 } : {}) };
     } catch (error) {
       return { ok: false, reason: inputError(error) };
     }

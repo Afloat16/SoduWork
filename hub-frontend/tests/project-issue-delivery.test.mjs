@@ -15,6 +15,65 @@ const settings = {
 
 const button = (page, text) => page.nodes((node) => node.type === 'button' && node.props.children === text)[0]
 
+test('repository search hides obsolete choices during loading and after failure, preserving the selected branch', async t => {
+  setLocale('zh-CN')
+  const changes = []
+  const page = await createComponentHarness(source, {
+    exportName: 'RepositoryPicker', privateExports: ['RepositoryPicker'],
+    props: { draft: settings, settings, onChange: next => changes.push(next) },
+    dependencies: {
+      '../api.js': { api: { async repositoryCatalog(_, keyword) {
+        if (keyword === 'error') throw new Error('Catalog offline')
+        return { items: [{ id: settings.catalogId, name: 'Current' }, { id: 'other', name: 'Other' }] }
+      } } },
+      '../ui.jsx': { SelectMenu: 'select' }, './project-issue-delivery.css': {},
+    },
+  })
+  t.after(page.unmount)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const select = () => page.nodes(node => node.type === 'select')[0].props
+  const options = () => page.nodes(node => node.type === 'option').map(node => node.props.value)
+  page.render()
+  t.mock.timers.tick(1)
+  await page.flush()
+  assert.deepEqual(options(), ['', settings.catalogId, 'other'])
+  page.act(() => page.nodes(node => node.type === 'input')[0].props.onChange({ target: { value: 'error' } }))
+  assert.equal(select().disabled, true)
+  assert.deepEqual(options(), ['', settings.catalogId])
+  t.mock.timers.tick(250)
+  await page.flush()
+  assert.ok(page.nodes(node => node.props.role === 'alert').length)
+  assert.deepEqual(options(), ['', settings.catalogId])
+  select().onChange({ target: { value: 'other' } })
+  select().onChange({ target: { value: settings.catalogId } })
+  assert.deepEqual(changes, [], 'neither the stale entry nor the current one may reset the branch or enable sync')
+})
+
+test('external project mapping keeps the unsaved choice and surfaces a failed write for retry', async t => {
+  setLocale('zh-CN')
+  const calls = []
+  const page = await createComponentHarness(new URL('../src/screens/Projects.jsx', import.meta.url), {
+    exportName: 'AiProjectLink', privateExports: ['AiProjectLink'],
+    props: { onSaved: async value => { calls.push(value); if (calls.length === 1) throw new Error('Save unavailable') } },
+    dependencies: {
+      '../api.js': { can: () => true }, '../BusinessRecords.jsx': {}, '../FilterControls.jsx': {},
+      '../ui.jsx': { Icon: 'svg', SelectMenu: 'select', toast() {}, useAsync: () => ({ data: { projects: [{ id: 'ext', name: 'External' }] } }) },
+      './DevFlowCfg.jsx': {}, './Skills.jsx': {}, './ProjectIssueDelivery.jsx': {}, './repository-catalog-search.js': {},
+      './requirement-governance.js': { REQUIREMENT_LABELS: {} }, './project-governance.css': {}, './project-detail.css': {},
+    },
+  })
+  t.after(page.unmount)
+  const select = () => page.nodes(node => node.type === 'select')[0].props
+  assert.equal(button(page, '保存').props.disabled, true)
+  page.act(() => select().onChange({ target: { value: 'ext' } }))
+  await button(page, '保存').props.onClick()
+  assert.equal(select().value, 'ext')
+  assert.equal(page.nodes(node => node.props.role === 'alert')[0].props.children, 'Save unavailable')
+  await button(page, '保存').props.onClick()
+  assert.deepEqual(calls, ['ext', 'ext'])
+  assert.equal(page.nodes(node => node.props.role === 'alert').length, 0)
+})
+
 test('project delivery serializes settings and manual synchronization through the same form', async (t) => {
   setLocale('zh-CN')
   const calls = []

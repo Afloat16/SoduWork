@@ -15,7 +15,8 @@ from .agent_account_command import profile_variables
 # Imported by catalog validation before the Agent inventory has been initialized.
 # Keep these IDs independent of executable discovery and machine state.
 _MODULES = (npm_enterprise_acp, omp_enterprise, zeroclaw_enterprise)
-PROVIDERS = {"hermes": "hermes-openai", **{key: value for module in _MODULES for key, value in module.PROVIDERS.items()}}
+PROVIDERS = {"hermes": "hermes-openai", "freehand": "freehand-openai",
+             **{key: value for module in _MODULES for key, value in module.PROVIDERS.items()}}
 UPDATE_REQUIRED = "所选执行机尚未支持这个底座的企业模型接入，请先更新并重启该 Runner。"
 
 
@@ -124,6 +125,28 @@ def configure(agent: str, env: dict, llm: dict, root: str, ref: str, *, handshak
         omp_enterprise.configure_native_cache(env, root)
     if agent == "hermes":
         env["HERMES_HOME"] = str(home)
+    if agent == "freehand":
+        # No personal profile, ambient login, repository config or inherited
+        # endpoint. FreeHand accepts the *name* of a key variable in config.
+        for name in tuple(env):
+            if name.upper().startswith("FREEHAND_") or name.upper() in {"OPENAI_API_KEY", "SODUWORK_LLM_KEY"}:
+                del env[name]
+        env["FREEHAND_HOME"] = str(home)
+        if not handshake:
+            from . import context_window, runtime_images
+            if llm["key"]:
+                env["SODUWORK_LLM_KEY"] = llm["key"]
+            settings = {
+                "provider": "openai-chat", "model": llm["model"], "api_base": llm["base"].rstrip("/"),
+                "api_key_env": "SODUWORK_LLM_KEY", "context_window": context_window.resolve(llm)["contextWindow"],
+                "shell_environment_policy": {"inherit": "core"},
+                # SoduWork owns titles. Avoid an extra inference after the first turn.
+                "session_titles": "off", "next_question": False, "progress_updates": False,
+            }
+            if output := runtime_images.model_fields(llm).get("maxOutputTokens"):
+                settings["max_output_tokens"] = output
+            write_config(home, "config.json", settings)
+        return
     if handshake:
         return
     if agent == "hermes":

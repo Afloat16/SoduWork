@@ -76,14 +76,15 @@ export default function Audit() {
   const items = (data && data.items) || []
   const total = (data && data.total) || 0
   const pages = Math.max(1, Math.ceil(total / pageSize))
-  const environment = auditEnvironmentLabel(data?.environment)
+  const unavailable = loading || error || dateError
+  const environment = !unavailable && auditEnvironmentLabel(data?.environment)
 
   return (
     <section className="admin-access-page admin-audit-page">
       <div className="statrow admin-access-summary">
-        <div className="stat"><div className="sv">{loading || error ? '—' : total}</div><div className="sl"><span className="sd" style={{ background: 'var(--c-blue)' }} />{tx("符合条件记录")}</div></div>
-        <div className="stat"><div className="sv">{loading || error ? '—' : items.length}</div><div className="sl"><span className="sd" style={{ background: 'var(--accent)' }} />{tx("本页记录")}</div></div>
-        <div className="stat"><div className="sv">{loading || error ? '—' : `${page} / ${pages}`}</div><div className="sl"><span className="sd" style={{ background: 'var(--offline)' }} />{tx("当前页 / 总页数")}</div></div>
+        <div className="stat"><div className="sv">{unavailable ? '—' : total}</div><div className="sl"><span className="sd" style={{ background: 'var(--c-blue)' }} />{tx("符合条件记录")}</div></div>
+        <div className="stat"><div className="sv">{unavailable ? '—' : items.length}</div><div className="sl"><span className="sd" style={{ background: 'var(--accent)' }} />{tx("本页记录")}</div></div>
+        <div className="stat"><div className="sv">{unavailable ? '—' : `${page} / ${pages}`}</div><div className="sl"><span className="sd" style={{ background: 'var(--offline)' }} />{tx("当前页 / 总页数")}</div></div>
       </div>
       <div className="admin-filterbar">
         <div className="admin-audit-filter"><span className="admin-audit-filter-label">{tx("操作类型")}</span>

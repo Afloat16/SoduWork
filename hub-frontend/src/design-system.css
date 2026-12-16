@@ -227,7 +227,7 @@ body{background:var(--bg);font-size:max(var(--font-min-readable, 14.5px), 13.5px
 .en-device>i,.device-auth-panel::before,.gov-metric::before,.gov-dept-table article.has-risk::before,.ops-ledger article::before,.app[data-screen="projects"] .pj-card::before,.pg-hero::before,.pg-task-node::before{display:none}
 .en-device{gap:10px}
 /* Keep page headings and actions while removing redundant summaries. */
-.en-panel-head>div>p,.at-head>div>p,.om-head>div>p,.idp-intro>div>p,.wc-intro-copy>p,.pg-hero>div>p,.rc-page>.pg-panel-head>div>p,.pg-detail-title>p{display:none}
+.en-panel-head>div>p,.at-head>div>p,.om-head>div>p,.idp-intro>div>p,.pg-hero>div>p,.rc-page>.pg-panel-head>div>p,.pg-detail-title>p{display:none}
 .en-panel-head,.at-head,.om-head,.idp-intro{min-height:54px}
 
 
@@ -256,21 +256,18 @@ body{background:var(--bg);font-size:max(var(--font-min-readable, 14.5px), 13.5px
 .plugin-catalog-status{padding:3px;border:1px solid var(--line);border-radius:9px;background:var(--surface)}
 .plugin-catalog-status button.on{border:1px solid color-mix(in srgb,var(--accent) 25%,var(--line));border-radius:7px;box-shadow:0 2px 7px -5px var(--accent)}
 .plugin-catalog-refine select{appearance:none;padding-right:32px;background-color:var(--surface);background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%237d899b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 10px center}
-.wc-tabs{background:var(--surface-1);border-color:var(--line)}.wc-tabs button.active{background:var(--surface);color:var(--accent-2);box-shadow:0 2px 7px -5px var(--accent)}
 .rb-card>.card-head>.muted{display:none}
 
 /* Use separate summary cards with prominent values and restrained status colors. */
 .gov-ledger,.oi-metrics,.ugc-metrics,.rb-summary{gap:10px!important;border:0!important;background:transparent!important;box-shadow:none!important;overflow:visible!important}
 .gov-metric,.oi-stat,.ugc-metric,.rb-summary>div{border:1px solid var(--line)!important;border-right:1px solid var(--line)!important;border-radius:12px;background:var(--surface);box-shadow:var(--shadow-sm)}
 .gov-metric.risk>b{color:var(--crit)}
-.at-summary,.om-summary,.idp-summary,.wc-intro-metrics{gap:10px!important;padding:0!important;border:0!important;background:transparent!important;box-shadow:none!important}
-.at-summary>span,.om-summary>span,.om-summary>label,.idp-summary>span,.idp-summary>em,.wc-intro-metrics>span{display:flex;align-items:baseline;min-height:58px;padding:11px 14px;border:1px solid var(--line);border-radius:11px;background:var(--surface);box-shadow:var(--shadow-sm)}
+.at-summary,.om-summary,.idp-summary{gap:10px!important;padding:0!important;border:0!important;background:transparent!important;box-shadow:none!important}
+.at-summary>span,.om-summary>span,.om-summary>label,.idp-summary>span,.idp-summary>em{display:flex;align-items:baseline;min-height:58px;padding:11px 14px;border:1px solid var(--line);border-radius:11px;background:var(--surface);box-shadow:var(--shadow-sm)}
 .idp-summary>i{display:none}
 .at-summary>span:last-child{flex:1;color:var(--ink-3)}
 .om-summary>label{margin-left:0;align-items:center}
-.wc-intro-metrics{display:grid;grid-template-columns:repeat(3,minmax(120px,1fr));flex:1}
-.wc-intro-metrics>span{justify-content:center;white-space:nowrap}
-@media(max-width:720px){.wc-intro-metrics{grid-template-columns:1fr}.at-summary>span:last-child{flex-basis:100%}}
+@media(max-width:720px){.at-summary>span:last-child{flex-basis:100%}}
 
 /* Keep metrics in distinct cards rather than a single uneven summary band. */
 .cap-summary,.ops-request-summary,.plugin-invocation-summary,.plugin-audit-summary{gap:10px!important;border:0!important;background:transparent!important;box-shadow:none!important}

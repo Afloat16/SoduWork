@@ -42,7 +42,7 @@ function harness(t, opts={}) {
     }
     if(op==='job.stop')return {ok:true,data:{ok:true}};
     if (op === 'runtime.models') return { ok: true, data: { ok: true, catalogAvailable: true, models: [{ id: 'account-model' }] } };
-    if(op==='runtime.detect')return {ok:true,data:{accessControl:{schema:'soduwork.access-policy/v1',supported:true,modes:['standard','readonly','full']}}};
+    if (op === 'runtime.detect') return require('./fixture/runner-access.cjs').runnerDetected(payload.key);
     throw Error(op);
   }};
   const adapter=createRunnerRuntimeAdapter({app, runtimeSpec:spec, runnerRuntime:runtime,
@@ -51,7 +51,7 @@ function harness(t, opts={}) {
   t.after(async()=>{released=true;hold?.();for(const s of sessions)await s.dispose();fs.rmSync(root,{recursive:true,force:true});});
   async function open(extra={}){
     const session=await adapter.createSession({identity:{},native:{runner:{openOptions:{
-      app,ref,cwd:root,identity:{},capabilityIds:[],...opts.open,...extra}}}});
+      app,ref,cwd:root,identity:{},capabilityIds:[],...require('./fixture/runner-access.cjs').interactiveGrant(spec.id, root),...opts.open,...extra}}}});
     sessions.push(session);return session;
   }
   return {root,app,open,calls,events,id,
@@ -536,6 +536,28 @@ test('Runner dispatch failure redacts its error and releases the plugin grant',a
 });
 
 for (const spec of catalog.runnerRuntimes()) {
+  test(spec.displayName + ' receives SVG source and the original attachment on ordinary and plugin turns', async t => {
+    const h = harness(t, { spec, open: {
+      resolvePlugins: async ids => ({ items: ids.map(id => plugin(id)), grant: { servers: [] } }),
+    } });
+    const s = await h.open(), handle = getRunnerSessionDetails(s).handle;
+    for (const initial of [true, false]) {
+      const text = initial ? 'Inspect the SVG' : 'Inspect this one too';
+      const xml = '<svg xmlns="http://www.w3.org/2000/svg"><text>' + (initial ? 'first-vector' : 'second-vector') + '</text></svg>';
+      const attachments = [{ name: 'source.svg', type: 'image/svg+xml', data: Buffer.from(xml) }];
+      const result = await s.send({ text, attachments, options: initial ? {} : { pluginIds: ['p'] } }).completion;
+      assert.equal(result.ok, true, result.reason);
+      await until(() => !handle.inFlight());
+      const payload = h.calls.find(row => row.op === (initial ? 'job.dispatch' : 'job.comment')).payload;
+      const prompt = initial ? payload.task.note : payload.promptText;
+      assert.equal(initial ? payload.ctx.conversationUserText : payload.text, text);
+      assert.equal(prompt.split(xml).length, 2);
+      assert.doesNotMatch(prompt, /data:image\/svg/);
+      assert.equal(payload.localFiles[0].contentType, 'image/svg+xml');
+      assert.equal(fs.readFileSync(payload.localFiles[0].path, 'utf8'), xml);
+      assert.doesNotMatch(JSON.stringify(s.snapshot()), /first-vector|second-vector/);
+    }
+  });
   test(spec.displayName + ' ordinary conversation connectors refresh per turn without plugin badges', async t => {
     let turns = 0, cleaned = 0;
     const h = harness(t, { spec, reply: 'connector-private-ticket', open: {

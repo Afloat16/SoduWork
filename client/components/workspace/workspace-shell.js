@@ -34,7 +34,6 @@
     get _empty() { return _empty; },
     get chatsLoading() { return chatsLoading; }, set chatsLoading(value) { chatsLoading = value; },
   };
-  const { mountFirstSend, setChats, upsertChat, removeChat, setActiveChat, pinStorageKey, legacyPinnedIds, pinnedIds, togglePinned, forgetPinned, deleteHistoryChat, archiveHistoryChat, rememberChatName, updateChatState, renameChat, closeChatMenu, openChatRename, chatMenuItem, _newChatRow, _paintChatLocale, _paintChatRow, _syncChatList, renderChats, subscribeConversationPresence, refreshConversationHistory } = global.WorkspaceChatList.create(chatContext);
 
   /* One 24-unit optical grid for the rail and its menus. Both states reuse
      the same outlines: selection adds ink without shrinking or changing the
@@ -246,6 +245,8 @@
   }
 
   let root = null, active = '', nav = null, rail = null, railMoreMenu = null, recent = null, chats = null, pinnedChats = null, chatItems = [];
+  // The chat list subscribes to account changes and needs the workspace state above.
+  const { mountFirstSend, setChats, upsertChat, removeChat, setActiveChat, pinStorageKey, legacyPinnedIds, pinnedIds, togglePinned, forgetPinned, deleteHistoryChat, archiveHistoryChat, rememberChatName, updateChatState, renameChat, closeChatMenu, openChatRename, chatMenuItem, _newChatRow, _paintChatLocale, _paintChatRow, _syncChatList, renderChats, subscribeConversationPresence, refreshConversationHistory } = global.WorkspaceChatList.create(chatContext);
   /* The main process persists the last manually selected directory. It is a fallback
      for new chats, not project membership; choosing the default workspace clears it. */
   let recentWorkspace = { dir: '', name: '' }, recentWorkspaceLoaded = false;
@@ -366,7 +367,7 @@
         '<button class="ws-update ws-rail-update" id="wsUpdate" hidden title="有新版本已就绪，点一下重启更新" aria-label="重启并更新">' +
           '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v9"/><path d="m8.5 9.5 3.5 3.5 3.5-3.5"/><path d="M5 15a7 7 0 0 0 14 0"/></svg><i></i></button>' +
         '<button class="ws-rail-button ws-rail-notices" type="button" data-rail-view="notices" aria-label="' + noticeText + '" title="' + noticeText + '" aria-describedby="wsRailNoticeBadge">' +
-          railIcon('notices') + '<em id="wsRailNoticeBadge"></em></button>' +
+          railIcon('notices') + '<em class="ui-count-badge" id="wsRailNoticeBadge"></em></button>' +
         '<button class="ws-rail-account" id="wsRailMine" type="button" title="打开个人信息" aria-label="打开个人信息">' +
           '<span class="ws-rail-avatar" aria-hidden="true"><span data-soduwork-user-initial>我</span></span></button>' +
       '</div>';

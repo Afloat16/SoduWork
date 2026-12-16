@@ -19,7 +19,7 @@ def _storage_error(exc):
 
 
 def _download(data, filename, content_type, preview=False):
-    disposition = "inline" if preview and resource_access.is_inline_preview(content_type) else "attachment"
+    disposition = "inline" if preview and resource_access.is_inline_preview(content_type, filename) else "attachment"
     return StreamingResponse(io.BytesIO(data), media_type=content_type, headers={
         "Content-Disposition": f"{disposition}; filename*=UTF-8''{quote(filename, safe='')}",
         "Content-Length": str(len(data)), "Cache-Control": "private, no-store",

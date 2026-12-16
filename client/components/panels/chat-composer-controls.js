@@ -145,7 +145,9 @@
       // Use the viewport when a tall composer leaves too little room above its toolbar.
       pop.style.maxHeight = Math.max(160, Math.min(560, above >= 260 ? above : global.innerHeight - 24)) + 'px';
       const width = pop.offsetWidth, height = pop.offsetHeight;
-      pop.style.left = Math.max(12, Math.min((anchor.left + anchor.right - width) / 2, global.innerWidth - 12 - width)) + 'px';
+      const left = Math.max(12, Math.min((anchor.left + anchor.right - width) / 2, global.innerWidth - 12 - width));
+      pop.style.left = left + 'px';
+      pop.style.setProperty?.('--model-anchor-x', Math.max(16, Math.min(width - 16, (anchor.left + anchor.right) / 2 - left)) + 'px');
       pop.style.top = Math.max(12, Math.min(anchor.top - 9 - height, global.innerHeight - 12 - height)) + 'px';
     }
     on(global, 'resize', positionModels);
@@ -168,9 +170,8 @@
         toggle.classList.toggle('is-on', enabled);
       }
       if (label) label.textContent = !supported
-        ? '当前模型不提供可控思考'
-        : (!canDisable ? '已开启 · 模型固定思考'
-          : (enabled ? tx('已开启') : '已关闭 · 更快响应'));
+        ? tx(state.adapterId && state.adapterId !== 'pi' ? '由底座自身管理' : '当前模型不提供可控思考')
+        : tx(!canDisable ? '已开启 · 模型固定思考' : (enabled ? '已开启' : '已关闭'));
       if (hint) hint.textContent = !supported
         ? '切换到支持推理的模型后可使用'
         : (!canDisable ? '当前模型始终开启思考，不支持关闭'
@@ -253,12 +254,18 @@
       const selected = nativeSelection(state);
       effortView()?.paint(pop, selected, activeEffortModel(state));
     }
+    function modelHeader(back = false) {
+      return '<header class="nmodel-header">' +
+        (back ? '<button type="button" data-native-back aria-label="' + esc(tx('返回推理设置')) + '"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12 4-6 6 6 6"/></svg></button>' : '') +
+        '<label class="nmodel-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>' +
+        '<input type="search" data-model-search aria-label="' + esc(tx('搜索模型')) + '" placeholder="' + esc(tx('搜索模型')) + '"></label>' +
+        '<span class="model-count"></span><button type="button" data-model-close aria-label="' + esc(tx('关闭模型选择')) + '"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button></header>';
+    }
     function renderNativeEffort() {
       const state = options.state();
       pop.classList.add('cp-modelpop', 'show'); pop.dataset.modelView = nativeView;
       if (nativeView === 'models') {
-        pop.innerHTML = '<header class="nmodel-header"><button type="button" data-native-back aria-label="返回推理设置">‹</button><div class="nmodel-heading"><b>选择模型</b><span>' + esc(tx(nativeMode(state) ? 'Codex · 使用本机账号' : '用于本次会话')) + '</span></div><button type="button" data-model-close aria-label="关闭模型选择">×</button></header>' +
-          '<label class="nmodel-search"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></svg><input type="search" aria-label="搜索模型" placeholder="搜索可用模型"></label>' +
+        pop.innerHTML = modelHeader(true) +
           '<div class="nmodel-options" role="listbox" aria-label="可用模型"></div>';
         list();
         if (nativeReason && !nativeMode(state)) pop.querySelector('.nmodel-options')?.insertAdjacentHTML?.('afterend',
@@ -305,13 +312,18 @@
       // 不会出现两个条目同时打钩，按钮标签与浮窗勾选也不会指向不同的行。
       const pickedRow = pickedModelRow(selection, state.model);
       const isPicked = row => row === pickedRow;
-      const visible = rows.filter(row => (row.label + ' ' + row.name + ' ' + (row.subtitle || '')).toLowerCase().includes(filter.trim().toLowerCase()));
+      const query = filter.trim().toLowerCase();
+      const visible = rows.filter(row => [row.label, row.name, row.subtitle, row.details].join(' ').toLowerCase().includes(query));
+      const badge = pop.querySelector('.model-count');
+      if (badge) badge.textContent = visible.length + ' ' + tx('个模型');
       const listNode = pop.querySelector('.nmodel-options');
       if (!listNode) return;
       listNode.setAttribute('aria-busy', 'false');
       listNode.innerHTML = visible.length ? visible.map(row =>
         '<button type="button" role="option" aria-selected="' + isPicked(row) +
-        '" data-model-name="' + esc(row.name) + '"' + (row.providerId ? ' data-model-provider="' + esc(row.providerId) + '"' : '') + '><span class="nmodel-symbol" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="m10 3 2 5 5 2-5 2-2 5-2-5-5-2 5-2Z"/></svg></span>' +
+        '" data-model-name="' + esc(row.name) + '"' + (row.providerId ? ' data-model-provider="' + esc(row.providerId) + '"' : '') +
+        ' title="' + esc([row.label, row.details].filter(Boolean).join(' · ')) + '" data-user-attributes="title">' +
+        '<span class="nmodel-symbol" aria-hidden="true">' + (global.WorkComposer?.icons?.model || '') + '</span>' +
         '<span class="nmodel-row-copy"><b data-user-content>' + esc(row.label) + '</b>' +
         (row.subtitle ? '<small class="nmodel-row-subtitle" data-user-content>' + esc(row.subtitle) + '</small>' : '') + '</span>' +
         '<i class="nmodel-tick" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></i></button>').join('') :
@@ -319,7 +331,7 @@
     }
     function thinkingMarkup() {
       return '<section class="nmodel-thinking" aria-label="思考模式">' +
-        '<span class="nmodel-thinking-icon" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M10 2.5v3m0 9v3M2.5 10h3m9 0h3M4.7 4.7l2.1 2.1m6.4 6.4 2.1 2.1m0-10.6-2.1 2.1m-6.4 6.4-2.1 2.1"/><circle cx="10" cy="10" r="3.2"/></svg></span>' +
+        '<span class="nmodel-thinking-icon" aria-hidden="true">' + (global.WorkComposer?.icons?.thinking || '') + '</span>' +
         '<span class="nmodel-thinking-copy"><b>思考模式</b><small data-thinking-label>正在加载</small></span>' +
         '<button type="button" class="nmodel-switch" role="switch" aria-checked="false" data-thinking-toggle><i aria-hidden="true"></i><span class="sr-only">开关思考模式</span></button>' +
         '<small class="nmodel-thinking-hint" data-thinking-hint></small></section>';
@@ -329,8 +341,7 @@
       const current = options.state();
       nativeView = 'effort'; pop.classList.remove('cp-modelpop', 'show'); delete pop.dataset.modelView;
       pop.hidden = false; button.setAttribute('aria-expanded', 'true');
-      pop.innerHTML = '<header class="nmodel-header"><div class="nmodel-heading"><b>选择模型</b><span title="只对后续发送的消息生效，不会中断当前轮次">用于本次会话</span></div><button type="button" data-model-close aria-label="关闭模型选择">×</button></header>' +
-        '<label class="nmodel-search"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></svg><input type="search" aria-label="搜索模型" placeholder="搜索可用模型"></label>' +
+      pop.innerHTML = modelHeader() +
         '<div class="nmodel-options" role="listbox" aria-label="可用模型"><p class="nmodel-message">正在加载…</p></div>' +
         thinkingMarkup();
       pop.showPopover?.();
@@ -440,8 +451,7 @@
           if (response?.ok === false || !Array.isArray(response?.usable)) throw new Error('Model catalog unavailable');
           nativeReason = response.vendorCatalogUnavailable && !response.usable.some(row => row.modelSource === 'vendor') ?
             tx('无法读取厂商账号模型，请检查 CLI 安装、登录状态和执行机版本。') : '';
-          const subtitle = row => [...new Set([global.ComposeModelPicker?.sourceLabel?.(modelRuntime, row, current.cloudHandoff),
-            row.providerName, row.keyFrom === 'mine' ? '自己的额度' : ''].filter(Boolean))].join(' · ');
+          const presentation = row => global.ComposeModelPicker?.modelPresentation?.(modelRuntime, row, current.cloudHandoff);
           const deviceLocal = row => row.localOnly === true || String(row.name || '').startsWith('local:');
           const allowed = row => row && (row.modelSource === 'vendor' || global.ComposeModelPicker?.eligibleManagedRow?.(modelRuntime, row) !== false) &&
             row.available !== false && row.unavailable !== true &&
@@ -453,10 +463,10 @@
             .map(row => ({
               ...(!current.cloudHandoff && (modelRuntime.vendorModels || modelRuntime.managedProvider || modelRuntime.managedReasoning || current.draftOnly && adapter === 'pi') ? global.ComposeModelPicker?.effortModel?.(modelRuntime, row) : {}),
               name: row.selectionName || row.name, rawName: row.name, providerId: row.providerId || '',
-              label: row.label || row.name, subtitle: subtitle(row), localOnly: deviceLocal(row),
+              label: row.label || row.name, ...presentation(row), localOnly: deviceLocal(row),
             }));
           if (adapter === 'pi' && global.SoduWorkModelChoice) rows.push(...(response.mediaUsable?.image || []).filter(allowed).map(row => ({
-            name: SoduWorkModelChoice.imageKey(row), label: '生成图片 · ' + (row.label || row.name), subtitle: subtitle(row), localOnly: deviceLocal(row),
+            name: SoduWorkModelChoice.imageKey(row), label: '生成图片 · ' + (row.label || row.name), ...presentation(row), localOnly: deviceLocal(row),
           })));
         }
         if (!native || adapter === 'codex' && !current.cloudHandoff && !selectedAtStart && rows.length) {
@@ -610,7 +620,7 @@
         const model = activeEffortModel();
         chooseNativeEffort(effortView().levels(model)[Number(event.target.value)]); return;
       }
-      if (event.target.matches('input[type=search]')) list(event.target.value);
+      if (event.target.matches('input[type=search]')) { list(event.target.value); positionModels(); }
     });
     on(pop, 'click', async event => {
       event.stopPropagation();

@@ -1078,7 +1078,7 @@ function createPiSessionBridge(options) {
       return availabilityCache.flight;
     }
     if (!force && availabilityCache.value && availabilityCache.app === owner &&
-        Date.now() - availabilityCache.at < AVAILABILITY_TTL_MS) {
+        Date.now() >= availabilityCache.at && Date.now() - availabilityCache.at < AVAILABILITY_TTL_MS) {
       return availabilityCache.value;
     }
     const generation = ++availabilityCache.generation;
@@ -1099,21 +1099,25 @@ function createPiSessionBridge(options) {
     // Runner accepts two discovery requests, including probes still finishing
     // for an invalidated catalog. Pi checks run locally.
     const results = new Array(catalogRows.length);
-    const queue = catalogRows.entries();
+    const queued = [], local = [];
+    for (const [index, row] of catalogRows.entries()) {
+      if (row.transport === 'runner') queued.push([index, row]);
+      else local.push(check(row).then(item => { results[index] = item; }));
+    }
+    const queue = queued.values();
     async function worker() {
       for (const [index, row] of queue) {
-        const runner = row.transport === 'runner';
-        while (runner && generation === availabilityCache.generation && activeRunnerProbes.size >= 2) {
+        while (generation === availabilityCache.generation && activeRunnerProbes.size >= 2) {
           await Promise.race(activeRunnerProbes);
         }
         if (generation !== availabilityCache.generation) return;
         const pending = check(row);
-        if (runner) activeRunnerProbes.add(pending);
+        activeRunnerProbes.add(pending);
         try { results[index] = await pending; }
-        finally { if (runner) activeRunnerProbes.delete(pending); }
+        finally { activeRunnerProbes.delete(pending); }
       }
     }
-    const job = Promise.all([worker(), worker()]).then(() => {
+    const job = Promise.all([...local, worker(), worker()]).then(() => {
       if (generation !== availabilityCache.generation) {
         return { ok: false, reason: 'Agent catalog changed during discovery', runtimes: [], availableRuntimes: [], missing: [] };
       }
@@ -1125,7 +1129,13 @@ function createPiSessionBridge(options) {
       }));
       const value = { ok: true, runtimes: catalogRows, availableRuntimes: ready, missing,
         checkedAt: Date.now() };
-      availabilityCache.app = owner; availabilityCache.at = Date.now(); availabilityCache.value = value;
+      // A warmup may reach the Runner before its process is ready. Retry on the
+      // next user read instead of caching 30 seconds of false unavailability.
+      if (queued.length && queued.every(([index]) => results[index].health.state === 'error')) {
+        availabilityCache.value = null;
+        return { ...value, retryable: true };
+      }
+      availabilityCache.app = owner; availabilityCache.at = value.checkedAt; availabilityCache.value = value;
       return value;
     }).catch(error => ({ ok: false, reason: _reason(error), runtimes: [], availableRuntimes: [], missing: catalogRows }));
     availabilityCache.app = owner; availabilityCache.flight = job;

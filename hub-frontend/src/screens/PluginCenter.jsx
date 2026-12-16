@@ -1,5 +1,5 @@
 import { serverMessage } from '../i18n.js'
-import { getLocale, translateText as tx, localeMap, useLocale } from '../i18n.js'
+import { getLocale, translateText as tx, useLocale } from '../i18n.js'
 import { catalogPlugin } from '../plugin-locales.js'
 import React, { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { api, can } from '../api.js'

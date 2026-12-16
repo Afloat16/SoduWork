@@ -112,7 +112,16 @@
 .execution-network>.en-tabs button{display:inline-flex;align-items:center;justify-content:flex-start;min-height:36px;padding:6px 11px;gap:7px;border-radius:8px}
 .execution-network>.en-tabs button>span{flex:0 0 24px;width:24px;height:24px;border-radius:7px}.execution-network>.en-tabs button small{display:none}.execution-network>.en-tabs button b{font-size:max(var(--font-min-readable, 14.5px), 12px);line-height:1.25}
 .execution-network>.en-tabs button.on{background:var(--surface);box-shadow:var(--shadow-sm)}
-@media(max-width:620px){.execution-network>.en-tabs{width:100%;overflow-x:auto}.execution-network>.en-tabs button{flex:0 0 auto}.execution-network>.en-tabs button small{display:none}}
+@media (max-width: 620px) {
+  .app .content .execution-network > .en-tabs { width: 100%; align-items: stretch; }
+  .app .content .execution-network > .en-tabs button {
+    min-width: 0; flex: 1 1 0; justify-content: center; padding: 8px 3px;
+  }
+  .app .content .execution-network > .en-tabs button > span { display: none; }
+  .app .content .execution-network > .en-tabs button b {
+    white-space: normal; overflow-wrap: anywhere; text-align: center;
+  }
+}
 
 /* Place tools and summaries directly beneath identifying tabs. */
 .app .content .execution-network .en-panel > .en-filters { padding-top: 16px; }

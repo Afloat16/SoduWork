@@ -355,9 +355,6 @@ html[data-desk-panel="workspace"] #schPanel .sch-body>*{width:100%;max-width:148
   html[data-desk-panel="workspace"] #aiDeskPanel .dk-work-grid>.dk-work:only-child{
     grid-column:auto;max-width:760px
   }
-  html[data-desk-panel="workspace"] #agPanel .rn-grid{
-    grid-template-columns:repeat(auto-fill,minmax(420px,1fr))
-  }
   html[data-desk-panel="workspace"] #agPanel .ag-rows,
   html[data-desk-panel="workspace"] #mdPanel .md-rows{
     grid-template-columns:repeat(auto-fill,minmax(390px,1fr))

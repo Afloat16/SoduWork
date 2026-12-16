@@ -417,6 +417,50 @@ test('an ordinary first send attaches the exact admitted handle when its view re
   assert.equal(admitted.turn.plugins[0].pluginId, oldPlugin.pluginId);
 });
 
+for (const switchChat of [false, true]) test('a pending capability read allows typing but never early first admission, switch=' + switchChat, async t => {
+  const reading = deferred(), refreshed = deferred(), requests = [];
+  let probes = 0;
+  const f = fixture(t, { firstSendApi: {
+    capabilities: () => (++probes === 1 ? reading : refreshed).promise,
+    async startFirstSend(req) { requests.push(req); return { ok: true, row: { title: req.text } }; },
+    async waitFirstSend() { return { ok: true, row: { status: 'accepted', sessionId: 'native-a' } }; },
+    async attachFirstSend() { return { ok: true, ref: 'ref-a', sessionId: 'native-a', snapshot: { messages: [] } }; },
+  } });
+  const previous = globalThis.ComposeCapabilities;
+  globalThis.ComposeCapabilities = { render() {} };
+  t.after(() => { globalThis.ComposeCapabilities = previous; });
+  const probe = f.compose._loadCapabilities();
+  f.type('first prompt'); const pending = f.submit();
+  await until(() => f.panel.dataset.stage === 'chat');
+  const next = f.document.getElementById('nchatInput');
+  assert.ok(next);
+  assert.equal(requests.length, 0);
+  if (switchChat) { f.newSession(); f.type('different conversation'); }
+  else { next.value = 'next prompt'; next.dispatchEvent(new Event('input')); }
+  if (!switchChat) void f.compose._loadCapabilities(true);
+  reading.resolve({ ok: true, items: [{ id: 'stale', selectable: true, deviceGranted: true, selected: true }] });
+  await probe;
+  if (!switchChat) {
+    await until(() => probes === 2);
+    await tick();
+    assert.equal(requests.length, 0, 'the superseded capability request cannot release the send');
+  }
+  refreshed.resolve({ ok: true, items: [
+    { id: 'allowed', selectable: true, deviceGranted: true, selected: true },
+    { id: 'denied', selectable: true, deviceGranted: false, selected: true },
+  ] });
+  await pending;
+  if (switchChat) {
+    assert.equal(requests.length, 0);
+    assert.equal(f.input.value, 'different conversation');
+  } else {
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].text, 'first prompt');
+    assert.deepEqual(requests[0].open.capabilities, ['allowed']);
+    assert.equal(f.draft('native-a'), 'next prompt');
+  }
+});
+
 for (const switchChat of [false, true]) test('next-turn edits before native admission follow the first chat, switch=' + switchChat, async t => {
   const saved = deferred(), finished = deferred();
   let intentId;

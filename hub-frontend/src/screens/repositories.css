@@ -61,8 +61,8 @@
 
 .rc-source-cfg { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 13px 15px;
   border-top: 1px solid var(--line-2); background: var(--surface-1); }
-.rc-cfg-actions { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; }
-.rc-cfg-actions small { color: var(--ink-4); font-size: max(var(--font-min-readable, 14.5px), 12px); line-height: 1.5; }
+.rc-cfg-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.rc-cfg-actions small { flex: 1 1 240px; overflow-wrap: anywhere; color: var(--ink-4); font-size: max(var(--font-min-readable, 14.5px), 12px); line-height: 1.5; }
 .rc-probe { grid-column: 1 / -1; display: flex; align-items: center; gap: 7px; padding: 8px 11px;
   border-radius: 9px; font-size: max(var(--font-min-readable, 14.5px), 12px); }
 .rc-probe svg { width: 13px; height: 13px; flex: 0 0 auto; }
@@ -108,6 +108,9 @@
 @media (max-width: 860px) {
   .rc-sources { grid-template-columns: 1fr; }
   .rc-source-cfg { grid-template-columns: 1fr; }
+}
+@container repository-source (max-width: 500px) {
+  .rc-source-cfg { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* Use consistent lightweight surfaces for sources, filters, and catalog rows. */
@@ -165,6 +168,9 @@
 }
 .rc-sources:has(> .pg-empty) .pg-empty {
   display: grid;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   grid-template-columns: 38px minmax(0, auto);
   grid-template-rows: auto auto;
   align-items: center;
@@ -182,10 +188,32 @@
   max-width: 620px;
   margin: 3px 0 0;
 }
+.app .content .rc-page .pg-empty .admin-text-action {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.rc-page :is(.rc-source-err, .rc-sync-scope, .rc-probe) { overflow-wrap: anywhere; }
+.rc-page .rc-source-err ul { padding-inline-start: 18px; }
+@container repository-source (max-width: 390px) {
+  .rc-source-nums { flex: 1 1 100%; flex-wrap: wrap; gap: 6px 14px; }
+  .rc-source-nums > div { flex-direction: row; align-items: baseline; flex-wrap: wrap; gap: 2px 6px; }
+}
 .rc-page > .rc-toolbar .admin-filter-options { margin-left: 0; }
 @media (max-width: 760px) {
   .rc-sources:has(> .pg-empty) { justify-content: flex-start; }
   .rc-sources:has(> .pg-empty) .pg-empty { grid-template-columns: 34px minmax(0, 1fr); }
+}
+@media (max-width: 500px) {
+  .rc-page .rc-row { grid-template-columns: 26px minmax(0, 1fr); }
+  .rc-page .rc-row > :is(.rc-branch, .rc-row-state, .rc-row-actions) {
+    grid-area: auto / 2 / auto / -1;
+    justify-self: start;
+    max-width: 100%;
+  }
+  .rc-page .rc-row .rc-row-state { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+  .rc-page .rc-row-state .rc-issue-status { text-align: start; }
+  .rc-page .rc-row .rc-branch { text-align: start; white-space: normal; overflow-wrap: anywhere; }
 }
 
 /* Share search width and scroll boundaries across mapping and catalog pages. */

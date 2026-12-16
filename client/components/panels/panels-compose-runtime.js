@@ -43,6 +43,7 @@
   let runtimeIcon = '';
   let loadPromise = null;
   let catalogLoaded = false;
+  let catalogCheckedAt = 0;
   let catalogGeneration = 0;
   let unbindCatalog = null;
   let accessProbePromise = null;
@@ -57,9 +58,11 @@
     if (owner === activeOwner) return false;
     activeOwner = owner; probeGeneration++; selectionGeneration++;
     current = 'pi'; selectedByLocation.local = 'pi'; selectedByLocation.cloud = 'pi';
+    catalog = [FALLBACK[0]]; missingCatalog = []; catalogCheckedAt = 0;
     catalogGeneration++; catalogLoaded = false; loadPromise = null;
     for (const key of Object.keys(probes)) delete probes[key];
     pendingProbes.clear(); accessProbePromise = null; cloudSelectionPromise = null;
+    if (boundOptions) { renderRows(boundOptions.root); paint(boundOptions.root); }
     changed();
     return true;
   }
@@ -126,7 +129,8 @@
   }
 
   function rowHtml(runtime) {
-    const mode = runtime.vendorModels && runtime.modelMode === 'managed' && location !== 'cloud' ? _rtText('个人账号') + ' / SoduWork' : _rtText(runtime.modelMode === 'account' ? '个人账号' : '企业模型');
+    const mode = runtime.id === 'freehand' ? _rtText('仅完全访问') :
+      runtime.vendorModels && runtime.modelMode === 'managed' && location !== 'cloud' ? _rtText('个人账号') + ' / SoduWork' : _rtText(runtime.modelMode === 'account' ? '个人账号' : '企业模型');
     return "<button type='button' class='wc-pop-row cp-runtime-row' data-runtime='" + runtime.id +
       "' aria-selected='false'>" + brandIcon(runtime.id) +
       "<span class='cp-runtime-copy'><span class='cp-runtime-head'><b data-user-content title=\"" + escapeText(runtime.displayName) + "\">" +
@@ -146,7 +150,7 @@
       ? "<div class='cp-runtime-group is-first'>" + _rtText('推荐') + "</div>" + recommended.map(rowHtml).join('')
       : '';
     if (more.length) {
-      html += "<div class='cp-runtime-group'>" + _rtText('更多底座') + "</div>" +
+      html += "<div class='cp-runtime-group'>" + _rtText('其他底座') + "</div>" +
         more.map(rowHtml).join('');
     }
     return html || "<div class='cp-runtime-empty'>" + _rtText('暂时没有可用执行底座') + "</div>";
@@ -175,14 +179,14 @@
       label: _rtText('执行底座'), value: 'Pi',
       title: _rtText('选择本次会话的 Agent 底座'), popup: true, chevron: false,
     }) +
-      "<div class='wc-popover cp-runtime-pop' id='cpRuntimePop'>" +
+      "<div class='wc-popover cp-runtime-pop' id='cpRuntimePop' role='dialog' aria-label='" + escapeText(_rtText('选择执行底座')) + "'>" +
       "<div class='cp-runtime-heading'><span><b>" + _rtText('选择执行底座') + "</b>" +
       "<small>" + _rtText('选择一个底座完成本次会话') + "</small></span>" +
       "<em id='cpRuntimeCount'>" + catalog.length + " " + _rtText('个底座') + "</em></div>" +
       "<div class='cp-runtime-rows' id='cpRuntimeRows'>" + rowsHtml() + '</div>' +
       "<span class='wc-runtime-availability cp-runtime-availability-footer' id='cpRuntimeAvailability' hidden>" +
         "<span class='wc-runtime-missing' id='cpRuntimeMissing' role='img' aria-label='" + escapeText(_rtText('缺失的执行底座')) + "'></span>" +
-        "<button type='button' class='wc-runtime-more' id='cpRuntimeMore' data-runtime-more hidden>" + escapeText(_rtText('更多')) + "</button>" +
+        "<button type='button' class='wc-runtime-more' id='cpRuntimeMore' data-runtime-more hidden>" + escapeText(_rtText('管理底座')) + "</button>" +
       "</span></div>";
   }
 
@@ -202,6 +206,8 @@
         const item = document.createElement('span');
         item.className = 'wc-runtime-missing-icon'; item.dataset.runtimeMissing = row.id;
         item.title = _rtText(row.displayName);
+        if (row.availability?.state === 'unauthed') item.title += ' · ' + _rtText('需登录');
+        if (row.availability?.state === 'unknown') item.title += ' · ' + _rtText('待检测');
         item.setAttribute('aria-hidden', 'true');
         const brand = global.AgentBrand?.element?.(row.id, { document });
         if (brand) item.append(brand); else item.textContent = '•';
@@ -216,7 +222,7 @@
         missingWrap.parentElement === runtimeWrap);
       const names = rows.map(row => _rtText(row.displayName)).join('、');
       missingHost.setAttribute('aria-label', _rtText('缺失的执行底座') + (names ? '：' + names : ''));
-      missingMore.textContent = _rtText('更多'); missingMore.title = _rtText(location === 'cloud'
+      missingMore.textContent = _rtText(location === 'cloud' ? '云端电脑' : '管理底座'); missingMore.title = _rtText(location === 'cloud'
         ? '打开云端电脑，安装或修复云端底座' : '打开 Agent 管理，安装或修复执行底座');
       missingMore.setAttribute('aria-label', _rtText(location === 'cloud' ? '打开云端电脑' : '打开 Agent 管理'));
     }
@@ -256,7 +262,8 @@
       row.classList.toggle('on', on);
       row.setAttribute('aria-selected', String(on));
       const check = row.querySelector('.wc-check');
-      const result = probes[probeKey(adapterId)];
+      // Inventory can label a row, but cannot authorize a selection or a send.
+      const result = probes[probeKey(adapterId)] || (location === 'local' ? item(adapterId).availability : null);
       const versionBadge = row.querySelector('.cp-runtime-version');
       if (versionBadge) {
         const runtime = item(adapterId);
@@ -281,10 +288,10 @@
         // without guessing which one is installed on their remote machine.
         status.hidden = location !== 'cloud' && on && !checking && !(result && !result.ok);
         status.dataset.state = checking ? 'checking'
-          : result == null ? 'unknown' : result.ok ? 'ready'
+          : result == null || result.ok && result.authStatus === 'unknown' ? 'unknown' : result.ok ? 'ready'
             : ['auth', 'unauthed', 'nollm'].includes(result.state) ? 'warning' : 'error';
         status.textContent = loadingModels ? _rtText('正在加载模型…') : checking ? _rtText('检测中')
-          : result == null ? _rtText('待检测')
+          : result == null || result.ok && result.authStatus === 'unknown' ? _rtText('待检测')
             : result.ok ? _rtText('可用')
               : (['auth', 'unauthed'].includes(result.state) ? _rtText('需登录')
                 : result.state === 'nollm' ? _rtText('缺少模型') : _rtText('不可用'));
@@ -292,6 +299,7 @@
       }
     });
     if (popup?.classList.contains('show')) {
+      global.WorkComposer.syncRuntimePicker?.(popup);
       global.WorkComposer.placeRuntime(button, popup);
       // Model/access labels can change the centered toolbar after this paint.
       global.requestAnimationFrame?.(() => {
@@ -315,7 +323,6 @@
     const api = options.api();
     if (!api || typeof api.runtimes !== 'function') return catalog;
     const generation = ++catalogGeneration;
-    const observedProbes = new Map(Object.entries(probes));
     // The UI deadline releases waiting controls, but the main process may
     // still return healthy runtimes after one adapter reaches its own timeout.
     // Apply that reply unless a newer read or account has superseded it.
@@ -344,13 +351,7 @@
         ? reply.missing
         : declared.filter((row) => row.id !== 'pi');
       catalog = loaded; missingCatalog = normalize(declaredMissing.filter((row) => row.id !== 'pi')); catalogLoaded = true;
-      if (location === 'local') for (const row of loaded) {
-        const key = probeKey(row.id);
-        // A late inventory must not undo a newer individual health/policy check.
-        if (row.availability && probes[key] === observedProbes.get(key) && !pendingProbes.has(key)) {
-          probes[key] = row.availability;
-        }
-      }
+      catalogCheckedAt = !reply.retryable && Number.isFinite(reply.checkedAt) ? reply.checkedAt : 0;
       const preferred = selectedByLocation[location];
       const fallback = catalog.find((row) => row.id === 'pi') || catalog[0];
       if (!selectCurrent(preferred)) {
@@ -464,6 +465,11 @@
     const api = options.api();
     const cloud = location === 'cloud';
     if (cloud) {
+      if (adapterId === 'freehand') {
+        probes[key] = { ok: false, state: 'unsupported', reason: 'FreeHand 仅支持本机普通对话' };
+        if (announce) options.say(probes[key].reason);
+        return false;
+      }
       try {
         if (typeof api?.cloud?.targets !== 'function') throw Error('请重启客户端加载云端会话功能后重试');
         const reply = await bounded(api.cloud.targets(adapterId));
@@ -539,7 +545,17 @@
       else if (typeof global.openAgentsPanel === 'function') global.openAgentsPanel();
       else if (global.WorkspaceHost && typeof global.WorkspaceHost.open === 'function') global.WorkspaceHost.open('agents');
     });
-    button.addEventListener('click', () => { void loadCatalog(opts, true).then(() => refreshAccess()); });
+    button.addEventListener('click', () => {
+      syncOwner();
+      // Honor the host's original 30s window without extending it on each open.
+      // A fresh list still needs a separate check of the current access policy.
+      const age = Date.now() - catalogCheckedAt;
+      if (location === 'local' && catalogLoaded && catalogCheckedAt > 0 && age >= 0 && age < 30000) {
+        void refreshAccess();
+      } else {
+        void loadCatalog(opts, true).then(() => refreshAccess());
+      }
+    });
     popup.addEventListener('click', (event) => {
       const row = event.target.closest('[data-runtime]');
       if (!row || row.classList.contains('checking')) return;
@@ -556,7 +572,7 @@
       const job = (async () => {
         if (!await probe(adapterId, opts, true) || !valid()) return false;
         const target = catalog.find(item => item.id === adapterId);
-        if (!target) return false;
+        if (!target || opts.allowAccess?.(adapterId) === false) return false;
         if (target.id === 'codex' && location === 'local' && current !== target.id &&
             global.ComposeModelPicker?.hasManualChoice?.()) {
           manualSelection.loadingModels = true;
@@ -564,7 +580,7 @@
         }
         const model = await global.ComposeModelPicker?.prepareRuntimeSwitch?.(target, valid, opts.say);
         if (model === false || !valid() || catalog.find(item => item.id === adapterId)?.modelMode !== target.modelMode) return false;
-        if (!selectCurrent(adapterId)) return false;
+        if (opts.allowAccess?.(adapterId) === false || !selectCurrent(adapterId)) return false;
         model?.apply();
         global.ComposeDirectoryPreferences?.selectionCommitted?.();
         changed();
@@ -612,7 +628,7 @@
     await catalogForSelection(boundOptions, adapterId);
     if (!valid() || !catalog.some(row => row.id === adapterId)) return false;
     const available = await probe(adapterId, boundOptions, false);
-    if (!valid() || !available) return false;
+    if (!valid() || !available || boundOptions.allowAccess?.(adapterId) === false) return false;
     selectCurrent(adapterId); changed();
     boundOptions.refresh(); paint(boundOptions.root);
     return true;
@@ -628,8 +644,12 @@
   }
 
   function accessState() {
-    if (pendingProbes.has(probeKey(current)) || !probes[probeKey(current)]) return 'checking';
-    if (!probes[probeKey(current)].ok) return 'unavailable';
+    if (location === 'cloud') return 'cloud';
+    const key = probeKey(current);
+    if (pendingProbes.has(key) || !probes[key]) return 'checking';
+    if (!probes[key].ok) return 'unavailable';
+    const control = probes[key].accessControl;
+    if (control?.schema !== 'soduwork.access-policy/v1' || typeof control.supported !== 'boolean') return 'unverified';
     return accessSupported() ? 'supported' : 'unsupported';
   }
 
@@ -642,14 +662,15 @@
     return accessProbePromise;
   }
 
-  function accessSupported() {
-    if (location === 'cloud' || pendingProbes.has(probeKey(current))) return false;
-    const result = probes[probeKey(current)];
+  function accessSupported(mode, adapterId = current) {
+    if (location === 'cloud' || pendingProbes.has(probeKey(adapterId))) return false;
+    const result = probes[probeKey(adapterId)];
     if (!result?.ok) return false;
     const capability = result.accessControl;
     // A Runner must report support itself. Catalog metadata alone cannot
     // authorize sending a policy to an old worker that would ignore it.
-    return Boolean(capability?.supported && capability.schema === 'soduwork.access-policy/v1');
+    return capability?.supported === true && capability.schema === 'soduwork.access-policy/v1' &&
+      (!mode || Array.isArray(capability.modes) && capability.modes.includes(mode));
   }
 
   function goalSupported() {

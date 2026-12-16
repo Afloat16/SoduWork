@@ -10,12 +10,34 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const electron = require('electron');
 
+const interruptedPi = 'interrupted-pi';
+const priorJournal = profile => path.join(profile, 'pi-agent', 'sessions', 'prior-launch', interruptedPi + '.jsonl');
+const priorProject = profile => path.join(profile, 'configured-root', 'prior-project');
+function recordInterruptedPi(profile) {
+  // A real process boundary matters here. A freshly written file in the running
+  // Electron process must not qualify for same-chat recovery.
+  const cwd = priorProject(profile), journal = priorJournal(profile);
+  fs.mkdirSync(cwd, { recursive: true });
+  fs.mkdirSync(path.dirname(journal), { recursive: true });
+  fs.writeFileSync(path.join(cwd, 'notes.md'), 'Saved notes');
+  const entries = [{ type: 'session', version: 3, id: interruptedPi, cwd },
+    { type: 'custom', id: 'model', parentId: null, customType: 'soduwork.model.selection', data: { name: 'fixture-pi' } },
+    { type: 'custom', id: 'access', parentId: 'model', customType: 'soduwork.access.policy',
+      data: require('../main/access-control/policy').create('standard', cwd) },
+    { type: 'message', id: 'question', parentId: 'access', message: { role: 'user', content: '检查已保存的笔记' } },
+    { type: 'message', id: 'operation', parentId: 'question', message: { role: 'assistant', stopReason: 'toolUse',
+      content: [{ type: 'text', text: '先检查文件。' }, { type: 'toolCall', id: 'pending-bash', name: 'bash',
+        arguments: { command: 'cat notes.md' } }] } }];
+  fs.writeFileSync(journal, entries.map(entry => JSON.stringify(entry)).join('\n') + '\n');
+}
+
 if (typeof electron === 'string') {
   const profile = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-history-location-')));
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.NODE_OPTIONS;
   try {
+    recordInterruptedPi(profile);
     const child = require('node:child_process').spawnSync(electron, [__filename, profile], {
       env, stdio: 'inherit', timeout: 45000, killSignal: 'SIGKILL',
     });
@@ -32,6 +54,7 @@ if (typeof electron === 'string') {
   app.setPath('userData', profile);
   app.setPath('documents', profile);
   app.setPath('temp', profile);
+  assert.ok(app.requestSingleInstanceLock(), 'The isolated history fixture must own its temporary profile');
   const root = path.join(profile, 'configured-root');
   const incomplete = 'partial-pi-history';
   const unresolvedPi = 'unresolved-pi-history';
@@ -78,6 +101,34 @@ if (typeof electron === 'string') {
     assert.deepEqual(opened, [expected], 'Open location must target the selected conversation directory');
     assert.deepEqual(await js('notices'), []);
   }
+  async function verifyHeaderIcons() {
+    const header = await js(`(() => {
+      const folder = document.querySelector('[data-chat-open-location]');
+      const summary = document.querySelector('[data-chat-summary]');
+      const icons = [folder, summary].map(button => button.querySelector('svg').getBoundingClientRect());
+      return {text: folder.textContent, label: folder.getAttribute('aria-label'), tooltip: folder.title,
+        aligned: icons[0].top === icons[1].top && icons[0].height === icons[1].height && icons[0].height >= 18};
+    })()`);
+    assert.equal(header.text, '');
+    assert.equal(header.label, '打开位置');
+    assert.ok(header.tooltip && header.aligned, JSON.stringify(header));
+    for (const count of [1, 41, 100, 0]) {
+      const badge = await js(`(() => {
+        ChatChrome.workbenchState({count: ${count}});
+        const node = document.querySelector('[data-chat-result-count]'), box = node.getBoundingClientRect();
+        const icon = node.parentNode.querySelector('svg').getBoundingClientRect();
+        const head = node.closest('.nchat-head').getBoundingClientRect();
+        return {text: node.textContent, visible: node.checkVisibility(), width: box.width, height: box.height,
+          clear: box.top >= head.top && box.right <= head.right && box.bottom <= icon.top + 2};
+      })()`);
+      assert.equal(badge.text, count > 99 ? '99+' : String(count || ''));
+      assert.equal(badge.visible, count > 0);
+      if (count) {
+        assert.ok(badge.clear, JSON.stringify(badge));
+        assert.ok(count === 1 ? badge.width === badge.height : badge.width > badge.height, JSON.stringify(badge));
+      }
+    }
+  }
   async function main() {
     const { identity } = require('../tests/helpers/platform-session-fixture.cjs');
     let currentIdentity = identity();
@@ -89,7 +140,10 @@ if (typeof electron === 'string') {
       adapterId: 'codex', title: '已保存的需求执行', readOnly: true, canSend: false }, '任务执行报告');
     ordinaryCopy = await history.cachedHistory({ id: 'cloud-fixture', adapterId: 'codex', title: '云端历史副本' }, '云端历史正文');
     const binding = require('../main/conversation/workspace-binding.cjs');
-    const runtimes = ['pi', 'codex'].map(id => require('../main/agent-runtime/runtime-catalog').runtime(id));
+    const runtimes = ['pi', 'codex'].map(id => {
+      const runtime = require('../main/agent-runtime/runtime-catalog').runtime(id);
+      return { ...runtime, availability: { ok: true, accessControl: runtime.accessControl } };
+    });
     require('../main/pi-session/environment-ipc').install({
       app, ipcMain, workDir: () => root, _conf: () => ({}),
       session: {
@@ -108,13 +162,24 @@ if (typeof electron === 'string') {
       requested.push(opts.chatId);
       if (opts.chatId === 'oversized-open-error') return { ok: false, code: 'HISTORY_TOO_LARGE', reason: '历史超过本机完整保存上限' };
       if (opts.chatId === 'delayed') await new Promise(resolve => { releaseOpen = resolve; });
-      const nativeHistory = [history.id, incomplete, unresolvedPi].includes(opts.chatId);
+      const nativeHistory = [history.id, incomplete, unresolvedPi, interruptedPi].includes(opts.chatId);
       const copy = [taskCopy, ordinaryCopy].includes(opts.chatId);
       const activating = opts.chatId === taskCopy && opts.historyIntent === 'continue';
       if (activating) assert.equal(opts.adapterId, 'codex');
-      const handle = activating ? {
-        ref: 'continued-task-copy', sessionId: taskCopy, cwd: liveCwd, adapterId: opts.adapterId,
-        snapshot: () => ({ status: 'idle', tools: [], messages: [] }),
+      const resumingPi = opts.chatId === interruptedPi && opts.historyIntent === 'continue';
+      const recovered = resumingPi ? await history.prepareContinuation(interruptedPi,
+        { refresh: true, allowRetiredTools: true }) : null;
+      if (resumingPi) {
+        assert.equal(opts.adapterId, 'pi');
+        assert.equal(opts.modelName, 'fixture-pi');
+        assert.equal(opts.accessMode, 'standard');
+        assert.equal(recovered.prefix.tools.find(tool => tool.callId === 'pending-bash')?.state, 'unknown');
+      }
+      const modelSelection = { name: opts.modelName, model: { id: opts.modelName, label: opts.modelName } };
+      const handle = activating || resumingPi ? {
+        ref: resumingPi ? 'resumed-pi' : 'continued-task-copy', sessionId: opts.chatId,
+        cwd: resumingPi ? priorProject(profile) : liveCwd, adapterId: opts.adapterId,
+        snapshot: () => ({ tools: [], messages: [], ...recovered?.prefix, status: 'idle', adapterId: opts.adapterId, modelSelection }),
       } : copy || nativeHistory ? await history.preview(opts.chatId) : {
         ref: 'ref-' + opts.chatId, sessionId: opts.chatId, adapterId: 'pi', cwd: liveCwd,
         snapshot: () => ({ status: 'idle', tools: [], messages: [] }),
@@ -122,7 +187,7 @@ if (typeof electron === 'string') {
       handle.attachedWindow = win;
       handle.detached = false;
       handles.set(handle.ref, handle);
-      if (nativeHistory) {
+      if (nativeHistory && !resumingPi) {
         assert.equal(handle.localReplica, true);
         assert.equal(handle.cwd, undefined, 'Fixture must reopen the passive local archive');
       }
@@ -140,7 +205,7 @@ if (typeof electron === 'string') {
     });
     ipcMain.handle('pi-session-snapshot', (_event, ref) => ({ ok: true, snapshot: handles.get(ref)?.snapshot() }));
     ipcMain.handle('pi-session-outputs', () => ({ ok: true, items: [] }));
-    ipcMain.handle('pi-session-runtime-models', () => ({ ok: true, items: [] }));
+    ipcMain.handle('pi-session-runtime-models', () => ({ ok: true, models: [{ id: 'fixture-codex' }] }));
     ipcMain.handle('access-preferences-get', () => ({ ok: true, mode: 'standard' }));
     ipcMain.handle('work-preview-reset-embedded', () => ({ ok: true }));
     const html = fs.readFileSync(path.join(fixtureDir, 'workbench-annotations.html'), 'utf8')
@@ -159,6 +224,7 @@ if (typeof electron === 'string') {
       : electron.net.fetch(request.url, { bypassCustomProtocolHandlers: true }));
     await win.loadURL(origin);
     await js('NativeChat.prepare();void 0');
+    await verifyHeaderIcons();
     await verifyOpening(root);
     await enter('live');
     await checkComposer();
@@ -359,7 +425,7 @@ if (typeof electron === 'string') {
       fs.writeFileSync(process.env.SODUWORK_E2E_COMPOSER_SCREENSHOT, shot.toPNG());
     }
     await click('#nchatMore');
-    assert.equal(await js('document.querySelector("#nchatFilePick").checkVisibility()'), true);
+    await until(() => js('document.querySelector("#nchatFilePick").checkVisibility()'), 'file menu is open');
     await click('#nchatMore');
     await js('document.querySelector("#nchatInput").focus()');
     await win.webContents.insertText('继续讨论已交付的内容');
@@ -370,11 +436,39 @@ if (typeof electron === 'string') {
     assert.deepEqual(sends, [{ ref: 'continued-task-copy', text: '继续讨论已交付的内容', sessionId: taskCopy }]);
     assert.equal(await js('drafts.length'), 7);
     assert.equal(await js('NativeChat.sessionInfo().sessionId'), taskCopy);
+
+    const file = priorJournal(profile), cwd = priorProject(profile), original = fs.readFileSync(file);
+    await history.register([{ id: interruptedPi, path: file, cwd, count: 2, adapterId: 'pi',
+      workOwner: segments.scope(currentIdentity), creator: (await history.indexedRow(history.id)).creator }]);
+    binding.write(app, interruptedPi, binding.capture(cwd), null);
+    await js('SoduWorkAPI.myModels = async () => ({ usable: [{ name: "fixture-pi", label: "Fixture Pi" }] });void 0');
+    await enter(interruptedPi);
+    const resumed = [...handles.values()].find(handle => handle.sessionId === interruptedPi);
+    assert.equal(resumed.snapshot().execution.canContinueOnDevice, true);
+    assert.equal(resumed.snapshot().historyRecovery.reasonCode, 'HISTORY_RETIRED_TOOL_RECEIPT');
+    assert.equal(resumed.snapshot().modelSelection.name, 'fixture-pi');
+    assert.equal(resumed.snapshot().execution.continuationAccess.mode, 'standard');
+    await checkComposer();
+    assert.match(await js('document.querySelector("#nchatRuntimeName").textContent'), /^pi$/i);
+    assert.equal(await js('document.querySelector("#nchatInput").placeholder'), '接着说…');
+    await until(() => js('document.querySelector("#nchatList").innerText.includes("检查已保存的笔记")'), 'prior Pi message');
+    await until(() => js('document.querySelector("#nchatModel").innerText.includes("Fixture Pi")'), 'saved Pi model');
+    await js('document.querySelector("#nchatInput").focus()');
+    await win.webContents.insertText('请先总结当前进度');
+    await until(() => js('!document.querySelector("#nchatSend").disabled'), 'Pi continuation is ready');
+    await click('#nchatSend');
+    await until(() => sends.length === 2, 'send in the original interrupted Pi conversation');
+    assert.deepEqual(sends.slice(1), [{ ref: 'resumed-pi', text: '请先总结当前进度', sessionId: interruptedPi }]);
+    assert.equal(await js('drafts.length'), 7);
+    assert.equal(await js('NativeChat.sessionInfo().sessionId'), interruptedPi);
+    assert.match(await js('document.querySelector("#nchatList").innerText'), /检查已保存的笔记/);
+    assert.deepEqual(fs.readFileSync(file), original);
+    assert.equal(fs.readFileSync(path.join(cwd, 'notes.md'), 'utf8'), 'Saved notes');
   }
   app.whenReady().then(async () => {
     try { await main(); }
     finally { await history?.close(); win?.destroy(); }
-    console.log('Verified live and archived directories, history drafts, saved cloud and task copies, and navigation safeguards.');
+    console.log('Verified live and archived directories, interrupted Pi restart, history drafts, saved cloud and task copies, and navigation safeguards.');
     app.exit(0);
   }).catch(error => { console.error(error.stack); app.exit(1); });
 }

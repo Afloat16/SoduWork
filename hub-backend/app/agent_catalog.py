@@ -59,6 +59,10 @@ def validate_catalog(data: dict) -> dict[str, dict]:
         if access.get('schema') != 'soduwork.access-policy/v1':
             raise ValueError(f'{key}: unsupported access policy schema')
         expected_modes = ['standard', 'readonly', 'full'] if access['supported'] else []
+        if key == 'freehand':
+            if not access['supported'] or access.get('approval') != 'native-acp' or access.get('sandbox') is not False:
+                raise ValueError('freehand: explicit full access required')
+            expected_modes = ['full']
         if access.get('modes') != expected_modes:
             raise ValueError(f'{key}: access modes must match declared support')
         runner = row.get('runner')
@@ -169,6 +173,16 @@ def validate_catalog(data: dict) -> dict[str, dict]:
 
 
 AGENTS = load_catalog()
+# These adapters require an interactive grant from the local desktop. They
+# remain visible in installation and model settings, never in dispatch routes.
+LOCAL_DIALOGUE_ONLY = frozenset({"freehand"})
+DISPATCH_AGENTS = {key: row for key, row in AGENTS.items() if key not in LOCAL_DIALOGUE_ONLY}
+
+
+def supports_standard_dispatch(key: str) -> bool:
+    """Requirement bots only use dispatchable adapters that support standard permissions."""
+    access = DISPATCH_AGENTS.get(key, {}).get("accessControl", {})
+    return bool(access.get("supported") and "standard" in access.get("modes", []))
 
 
 def managed_provider(key: str) -> str:

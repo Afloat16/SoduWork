@@ -10,6 +10,7 @@
     devin:'Devin CLI', dim:'DimCode', droid:'Factory Droid', grok:'Grok Build', hermes:'Hermes Agent',
     kiro:'Kiro CLI', mcode:'MiniMax Code', muse:'Muse Code', museapp:'MuseApp', omp:'Oh My Pi',
     openclaw:'OpenClaw', qoder:'Qoder CLI', qoderclicn:'Qoder CLI CN', qwenpaw:'QwenPaw',
+    freehand:'FreeHand',
     reasonix:'Reasonix', traecli:'TRAE CLI', zcode:'ZCode', zeroclaw:'ZeroClaw',
   });
   const historicalNames = new Map(Object.entries(FALLBACK_HARNESS_NAMES).map(([id, name]) => [name.toLowerCase(), id]));

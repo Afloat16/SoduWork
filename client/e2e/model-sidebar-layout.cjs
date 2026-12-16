@@ -114,9 +114,10 @@ async function run() {
           modelNameWidth:modelBounds.width,modelNameLines:modelBounds.height/parseFloat(getComputedStyle(modelName).lineHeight),
           modelActionsFit:[...document.querySelectorAll('.md-model-actions button')].every(e=>{const r=e.getBoundingClientRect();return r.left>=modelRow.left-1&&r.right<=modelRow.right+1}),
           capabilityGroupAligned:cards.length===3&&cardsAligned&&Math.max(...cardWidths)-Math.min(...cardWidths)<=1&&Math.max(...cardHeights)-Math.min(...cardHeights)<=1,
-          actionsBelowCapabilities:actions.top>=Math.max(...cards.map(r=>r.bottom)),
-          statusBesideOrAboveActions:status.right<=actions.left+1||status.bottom<=actions.top+1,
-          statusInFooter:!!document.querySelector('.md-model-footer .md-model-status')&&!document.querySelector('.md-model-report'),
+          headingFitsActions:actions.bottom<=Math.min(...cards.map(r=>r.top)) &&
+            (actions.top>=modelBounds.bottom||actions.left>=modelBounds.right),
+          statusBelowCapabilities:status.top>=Math.max(...cards.map(r=>r.bottom)) && status.height>0,
+          statusInRow:!!document.querySelector('.md-model-row .md-model-status')&&!document.querySelector('.md-model-report'),
           focus:focused&&document.activeElement===button,listHeight:list.clientHeight,
           listScrollable:list.scrollHeight<=list.clientHeight||list.scrollTop>0,
           draft:document.querySelector('[data-pkey]')?.value};})()`);
@@ -126,8 +127,8 @@ async function run() {
       assert.ok(metrics.available >= metrics.placeholder, `${name}: search placeholder clipped: ${JSON.stringify(metrics)}`);
       assert.ok(metrics.separate && metrics.sidebarOverflow <= 1, `${name}: overlapping controls or sidebar overflow`);
       assert.ok(metrics.overflow <= 1 && metrics.modelNameWidth >= 140 && metrics.modelNameLines <= 3 && metrics.modelActionsFit, `${name}: model label/actions or detail overflow`);
-      assert.ok(metrics.toolbarAddFits&&metrics.capabilityGroupAligned&&metrics.actionsBelowCapabilities, `${name}: irregular control grouping`);
-      assert.ok(metrics.statusInFooter&&metrics.statusBesideOrAboveActions, `${name}: unchecked status overlaps or is detached from actions`);
+      assert.ok(metrics.toolbarAddFits&&metrics.capabilityGroupAligned&&metrics.headingFitsActions, `${name}: irregular control grouping`);
+      assert.ok(metrics.statusInRow&&metrics.statusBelowCapabilities, `${name}: unchecked status overlaps or is detached from capabilities`);
       assert.ok(metrics.headingFits && metrics.focus && metrics.listHeight >= 72 && metrics.listScrollable, `${name}: heading/focus/list usability`);
       assert.equal(metrics.draft, 'synthetic-unsaved-input', `${name}: layout change lost draft`);
       await shot(name);
@@ -159,7 +160,7 @@ async function run() {
       document.querySelector('.md-model-report').scrollIntoView({block:'center'});`);
     await wait(100);
     const details=await js(`(()=>{const row=document.querySelector('.md-model-row'),r=row.querySelector('.md-model-report'),a=row.querySelector('.md-model-actions');return {
-      detached:!r.closest('.md-model-footer')&&!row.querySelector('.md-model-status'),
+      detached:!r.closest('.md-model-heading')&&!row.querySelector('.md-model-status'),
       below:r.getBoundingClientRect().top>=a.getBoundingClientRect().bottom,
       overflow:document.querySelector('#mdBody').scrollWidth-document.querySelector('#mdBody').clientWidth,
       pendingDisabled:row.querySelector('[data-mdcheck]').disabled,

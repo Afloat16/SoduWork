@@ -195,6 +195,26 @@ html:has(.model-catalog) { scrollbar-gutter: stable; }
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .model-catalog .model-provider-facts b { min-width: 0; overflow-wrap: anywhere; }
+/* Touch users need the full name without hovering over the desktop tooltip. */
+@container model-catalog (max-width: 540px) {
+  .app .content .model-catalog .model-provider-head {
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 3px;
+  }
+  .model-catalog .model-provider-glyph { grid-row: 1 / 3; }
+  .model-catalog .model-provider-title { display: contents; }
+  .model-catalog .model-provider-title > div { grid-column: 2 / -1; }
+  .model-catalog .model-provider-title h3,
+  .model-catalog .model-provider-title > code,
+  .app .content .model-catalog .model-provider-facts b {
+    white-space: normal; overflow-wrap: anywhere;
+  }
+  .model-catalog .model-state { max-width: 165px; }
+  .model-catalog .model-cloud-label { margin-bottom: 0; }
+}
+@container model-catalog (max-width: 335px) {
+  .app .content .model-catalog .model-provider-head { grid-template-columns: auto minmax(0, 1fr); }
+  .model-catalog .model-state { grid-column: 2; justify-self: start; max-width: 100%; }
+}
 .app .content .model-catalog .model-provider-note {
   margin: 0 14px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }

@@ -1,7 +1,6 @@
-import { translateText as tx, localeMap, useLocale } from './i18n.js'
+import { translateText as tx, useLocale } from './i18n.js'
 import React, { useState, useEffect, useLayoutEffect, useCallback, useRef, useId } from 'react'
 import { createPortal } from 'react-dom'
-import { api } from './api.js'
 import { registerSelectPopover } from './select-popover.js'
 import { matchesOption } from './org-options.js'
 import { registerDialogLayer } from './dialog-focus.js'
@@ -431,10 +430,6 @@ export function LiveDot() {
 export const AUTO = { interval: REFRESH_MS }
 
 /* Presentation helpers. */
-export function Avatar({ name }) {
-  const uiLocale = useLocale();
-  return <span className="ava">{(name || '?').slice(0, 1)}</span>
-}
 export function ClientCell({ id, clients }) {
   const uiLocale = useLocale();
   if (!id) return <span className="muted" style={{ fontStyle: 'italic' }}>{tx("未分配")}</span>
@@ -454,80 +449,8 @@ export function SourceChip({ task }) {
   if (o === 'dispatch') return <span className="chip src-dispatch"><span className="dot" />{tx("平台下发")}</span>
   return <span className="chip src-ext"><span className="dot" />{task.source || o}</span>
 }
-const ST = localeMap(() => ({ todo: '待办', doing: '进行中', done: '已完成', cancel: '搁置' }))
-export function StatusPill({ status }) {
-  const uiLocale = useLocale();
-  return <span className={'pill st-' + status}><span className="dot" />{ST[status] || status}</span>
-}
-export function Flags({ task }) {
-  const uiLocale = useLocale();
-  // Render nothing when no marker exists.
-  if (!task.urgent && !task.important) return null
-  return <>{task.urgent && <span className="flag flag-u">{tx("紧急")}</span>}{task.important && <span className="flag flag-i">{tx("重要")}</span>}</>
-}
-const PRIO_LABEL = localeMap(() => ({ low: '低', normal: '普通', high: '高', critical: '紧急' }))
-export function Priority({ task }) {
-  const uiLocale = useLocale();
-  const p = task.priority || 'normal'
-  if (p === 'normal') return <span className="muted">{tx("普通")}</span>
-  return <span className={'prio prio-' + p}>{PRIO_LABEL[p]}</span>
-}
-export function fmtDue(ms) {
-  if (!ms) return ''
-  const d = new Date(ms)
-  return (d.getMonth() + 1) + '/' + d.getDate()
-}
-export function Tags({ task }) {
-  const uiLocale = useLocale();
-  const tags = task.tags || []
-  if (!tags.length) return null
-  return <span className="tags">{tags.map((t, i) => <span key={i} className="tag">{t}</span>)}</span>
-}
-// Load responsibility domains for assignment and omit the selector when none exist.
-export function DomainSelect({ value, onChange, label = tx("负责领域 / 模块（可选，派给负责这块的人）") }) {
-  const uiLocale = useLocale();
-  const [doms, setDoms] = useState(null)
-  useEffect(() => { api.domains().then((d) => setDoms(d || [])).catch(() => setDoms([])) }, [])
-  if (doms !== null && doms.length === 0) return null
-  return (
-    <div><label className="f-lbl">{label}</label>
-      <SelectMenu className="f-in" value={value || ''} onChange={(e) => onChange(e.target.value)}>
-        <option value="">{tx("— 不指定领域 —")}</option>
-        {(doms || []).map((d) => <option key={d.id} value={d.id}>{tx(d.name)}</option>)}
-      </SelectMenu>
-    </div>
-  )
-}
 export function Loading() {
   const uiLocale = useLocale(); return <div className="center"><span className="spin" />{tx("加载中…")}</div> }
-/* Searchable, scrollable device multiselect prioritizes online devices and provides selected counts, select-online, and clear actions. */
-export function BoxPick({ clients, selected, onToggle, onSet }) {
-  const uiLocale = useLocale();
-  const [q, setQ] = useState('')
-  const searchRef = useRef(null)
-  const kw = q.trim().toLowerCase()
-  const sorted = [...(clients || [])].sort((a, b) => (b.online ? 1 : 0) - (a.online ? 1 : 0))
-  const shown = sorted.filter((c) => !kw || (c.name || '').toLowerCase().includes(kw) || (c.id || '').toLowerCase().includes(kw))
-  const onlineIds = (clients || []).filter((c) => c.online).map((c) => c.id)
-  return (
-    <div>
-      <div className="bp-bar">
-        <div className="searchbox sm filter-input"><Icon name="search" /><input ref={searchRef} aria-label={tx("搜索 SoduWork")} value={q} onChange={(e) => setQ(e.target.value)} placeholder={tx("搜索 SoduWork…")} />{q && <button type="button" className="filter-clear" aria-label={tx("清空搜索 SoduWork")} title={tx("清空")} onClick={() => { setQ(''); searchRef.current?.focus() }}>×</button>}</div>
-        <span className="muted xsm">{tx("已选 ")}{selected.length}</span>
-        {onSet && <button type="button" className="bp-act" onClick={() => onSet(onlineIds)}>{tx("全选在线")}</button>}
-        {onSet && selected.length > 0 && <button type="button" className="bp-act" onClick={() => onSet([])}>{tx("清空")}</button>}
-      </div>
-      <div className="box-pick scroll">
-        {shown.length === 0 && <span className="muted">{tx("无匹配 SoduWork")}</span>}
-        {shown.map((c) => (
-          <span key={c.id} className={'bp' + (selected.includes(c.id) ? ' on' : '')} onClick={() => onToggle(c.id)} title={c.name || c.id}>
-            <span className="av">{(c.name || c.id).slice(0, 1)}</span><span className="bp-name">{c.name || c.id}</span>{!c.online && <span className="muted" style={{ fontSize: 14.5 }}>{tx("·离线")}</span>}
-          </span>
-        ))}
-      </div>
-    </div>
-  )
-}
 /* Distinguish load failure from empty data and offer retry. */
 export function ErrorState({ onRetry, msg }) {
   const uiLocale = useLocale();

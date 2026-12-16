@@ -137,7 +137,7 @@ if (typeof electron === 'string') {
     const restored = await js(`(async()=>{await ctx._workCards.restore('isolated-work-draft');
       const shape=clone(ctx._snap.modelSelection);const info=NativeChat.sessionInfo();
       await RequirementAssignment.open(taskFixture.id);return {shape,model:info.model};})()`);
-    assert.deepEqual(restored,{shape:{name:'',model:null},model:''});
+    assert.deepEqual(restored,{shape:{name:'',providerId:'',model:null},model:''});
     await waitDOM(`Boolean(document.querySelector('#fwdAgentSelect'))&&!document.querySelector('#fwdList .fwd-loading')`);
     assert.equal(await js(`Boolean(document.querySelector('[data-fwd-choice="native"]'))`),false);
     assert.equal(await js(`Boolean(document.querySelector('.rq-session-unavailable'))`),false);

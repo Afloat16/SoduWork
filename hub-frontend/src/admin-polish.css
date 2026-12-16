@@ -1,7 +1,7 @@
 /* Preserve the continuous blue summary, adding quiet boundaries between metrics. */
 .app .content :is(.gov-metric, .oi-stat, .ugc-metric, .rb-summary > div,
   .admin-access-summary > .stat, .at-summary > span, .cap-summary > article,
-  .cap-admin-metric, .wc-intro-metrics > span, .ops-ledger > article,
+  .cap-admin-metric, .ops-ledger > article,
   .ops-metrics > article, .og-summary > div) {
   position: relative;
   padding: 18px 22px;
@@ -9,7 +9,7 @@
 }
 .app .content :is(.gov-metric, .oi-stat, .ugc-metric, .rb-summary > div,
   .admin-access-summary > .stat, .at-summary > span, .cap-summary > article,
-  .cap-admin-metric, .wc-intro-metrics > span, .ops-ledger > article,
+  .cap-admin-metric, .ops-ledger > article,
   .ops-metrics > article, .og-summary > div):not(:last-child)::after {
   content: '';
   position: absolute;
@@ -56,19 +56,47 @@
 @media (max-width: 560px) {
   .app .content :is(.gov-metric, .oi-stat, .ugc-metric, .rb-summary > div,
     .admin-access-summary > .stat, .at-summary > span, .cap-summary > article,
-    .cap-admin-metric, .wc-intro-metrics > span, .ops-ledger > article,
+    .cap-admin-metric, .ops-ledger > article,
     .ops-metrics > article, .og-summary > div) { padding: 14px; }
 }
 
 .app > .public-skip { background: var(--surface); color: var(--ink); }
+.app > .landing { grid-column: 1 / -1; overflow-wrap: anywhere; }
+/* Fixed-height native fields center their text. Extra vertical padding clips descenders. */
+:is(.app, .modal) :is(select.f-in, select.f-sel, input.f-in:not([type="checkbox"], [type="radio"], [type="file"])) {
+  padding-block: 0;
+}
+.app .sidebar .nav { padding-top: 0; scroll-padding-block: 56px 8px; overscroll-behavior: contain; }
+.app .nav-search {
+  position: sticky; top: 0; z-index: 1; flex: none;
+  padding-block: 6px; background: var(--sidebar);
+}
+.app .nav-search > svg {
+  position: absolute; left: 10px; top: 50%; transform: translateY(-50%);
+  width: 16px; height: 16px; color: var(--ink-3); pointer-events: none;
+}
+.app .nav-search input.f-in { width: 100%; padding-inline-start: 32px; }
+.app .nav .nav-label::after {
+  content: ''; width: 6px; height: 6px; margin-inline: auto 4px;
+  border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+}
+.app .nav .nav-label[aria-expanded="true"]::after { transform: rotate(45deg); }
+.app .nav .nav-label:disabled { cursor: default; }
+.app .nav .nav-label:disabled::after { display: none; }
+.app .nav > [role="status"] { padding: 10px; color: var(--ink-3); }
 .app .admin-menu-toggle { display: none; }
 @media (max-width: 1100px) {
   .app .sidebar { display: flex; flex-direction: row; align-items: center; height: 58px; padding-right: 64px; overflow: visible; }
   .app .sidebar > .brand { min-height: 0; }
-  .app .admin-menu-toggle { display: inline-flex; margin-left: auto; }
+  .app .admin-menu-toggle {
+    display: inline-flex; margin-left: auto; color: var(--ink); background: var(--surface);
+    border: 1px solid var(--line); font: inherit; font-weight: 500;
+  }
+  .app .admin-menu-toggle[aria-expanded="true"] { background: var(--accent-soft); color: var(--accent); }
   .app .sidebar .nav { display: none; }
   .app .sidebar .nav.is-open {
-    position: absolute; inset: 100% 0 auto; display: block; padding: 12px;
+    position: absolute; inset: 100% 0 auto; display: block; padding: 0 12px 12px;
     max-height: calc(100dvh - 58px); overflow-y: auto; background: var(--sidebar);
     box-shadow: 0 8px 16px rgb(0 0 0 / 12%);
   }
@@ -76,4 +104,36 @@
   .app .nav .nav-label { display: flex; }
   .app .nav .nav-item { width: 100%; min-width: 0; white-space: normal; }
   .app .topbar { top: 58px; }
+}
+
+@media (max-width: 680px) {
+  .app .topbar, .app .topbar-inner { min-height: 60px; }
+  .app .topbar-inner { gap: 9px; padding-block: 8px; }
+  .app .topbar .page-title { overflow-wrap: anywhere; }
+  .app .topbar .top-actions { flex: none; flex-wrap: nowrap; }
+  .app .topbar .env > summary { min-height: 36px; padding: 6px 10px; gap: 5px; }
+  .app .topbar .env .env-product, .app .topbar .env:not(.is-ok) small { display: none; }
+  .app .topbar .env .dot { flex: none; }
+  .app .topbar .env-details { max-height: calc(100dvh - 150px); overflow: auto; }
+  .app .topbar .env-details::before {
+    content: attr(data-status); display: block; margin-bottom: 10px;
+    padding-bottom: 10px; border-bottom: 1px solid var(--line); font-weight: 600;
+  }
+}
+@media (max-width: 500px) {
+  .app .topbar .env.is-ok .env-copy b { display: none; }
+  .app .topbar .env > summary { padding-inline: 8px; }
+  .app .topbar .env .dot { width: 9px; height: 9px; }
+}
+@media (max-width: 360px) {
+  .app .topbar .page-mark { display: none; }
+}
+
+/* Keep the four indicators together above the first chart on phones. */
+@media (min-width: 360px) and (max-width: 600px) {
+  .app .content :is(.gov-ledger, .oi-metrics, .ops-ledger) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .app .content :is(.gov-metric, .oi-stat, .ops-ledger > article) { min-width: 0; overflow-wrap: anywhere; }
+  .app .content .ops-ledger small { white-space: normal; }
+  .app .content :is(.gov-metric, .oi-stat, .ops-ledger > article):nth-child(even)::after { display: none; }
+  .app .content :is(.gov-metric, .oi-stat, .ops-ledger > article):nth-child(-n+2) { border-bottom: 1px solid var(--summary-line); }
 }

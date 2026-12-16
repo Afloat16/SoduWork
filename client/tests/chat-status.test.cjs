@@ -73,6 +73,34 @@ test('passive history reports the reason a new turn is blocked while eligible hi
   assert.doesNotMatch(view.statusHtml(false), /当前仅可查看|nstatus show/);
 });
 
+test('partial history offers one reopen action only on its attached read-only preview', () => {
+  const current = { ref: 'preview', sessionId: 'one', snap: { status: 'idle', localReplica: true,
+    historyRecovery: { reasonCode: 'HISTORY_INCOMPLETE', reason: 'Partial history', incomplete: true },
+    execution: { readOnly: true, canContinueOnDevice: false } } };
+  const view = status.createThinking(() => current);
+  assert.equal(status.canSendHistoryDraft(current.snap), false);
+  const html = view.statusHtml(false);
+  assert.match(html, /nstatus-history-reason[^>]*>Partial history/);
+  assert.equal(html.match(/data-session-retry/g)?.length, 1);
+  assert.match(html, /data-session-retry>重新打开会话/);
+  assert.doesNotMatch(html, /data-new-chat-from-history/);
+  assert.equal(status.canReopenHistory({ ...current.snap, cloudHandoff: {} }), false);
+  assert.equal(status.canReopenHistory({ ...current.snap, execution: { readOnly: true, canContinueOnDevice: true } }), false);
+  current.snap.historyRecovery.reasonCode = 'NATIVE_SEGMENT_UNAVAILABLE';
+  assert.match(view.statusHtml(false), /data-new-chat-from-history/);
+  assert.doesNotMatch(view.statusHtml(false), /data-session-retry/);
+  current.snap.historyRecovery.reasonCode = 'HISTORY_INCOMPLETE';
+  current.ref = '';
+  current.snap.status = 'unreachable';
+  current.snap.openBlocked = true;
+  current.snap.sessionOpenCode = 'HISTORY_INCOMPLETE';
+  // The runtime error now owns both the text and the retry button.
+  assert.doesNotMatch(view.statusHtml(false), /Partial history|data-session-retry|nstatus show/);
+  current.snap.artifactCaptureWarning = 'Keep the original files';
+  assert.match(view.statusHtml(false), /Keep the original files/);
+  assert.doesNotMatch(view.statusHtml(false), /Partial history|data-session-retry/);
+});
+
 test('Runner queue waiting is visible without claiming model work or carrying wait into execution', () => {
   const originalNow = Date.now;
   let now = 1792810800000;

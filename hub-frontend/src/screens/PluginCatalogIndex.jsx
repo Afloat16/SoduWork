@@ -1,4 +1,4 @@
-import { translateText as tx, localeMap, useLocale, t } from '../i18n.js'
+import { translateText as tx, useLocale, t } from '../i18n.js'
 import React, { useMemo, useState } from 'react'
 import { Icon } from '../ui.jsx'
 import { FilterInput, FilterSelect } from '../FilterControls.jsx'

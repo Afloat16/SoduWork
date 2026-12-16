@@ -635,6 +635,162 @@ test('a verified prefix enriches the displayed dialogue without discarding a new
   assert.deepEqual(restored.prefix.messages.map(m => m.text), live.map(m => m.text));
 });
 
+async function delayedReply(t, { settle = false, conflict = false, userOnly = false, extraTurn, afterRead } = {}) {
+  const f = setup(t);
+  f.row.workOwner = require('../main/platform-connections/runtime.cjs').scope(f.identityOf());
+  await f.history.register([f.row]);
+  const messages = [{ role: 'user', text: 'saved by Alice' },
+    { role: 'assistant', text: conflict ? 'different answer' : 'local answer' },
+    { role: 'user', text: 'prepare a report' }];
+  if (!userOnly) messages.push({ role: 'assistant', text: 'The report is ready.' });
+  await f.history.capture({ snapshot: () => ({ messages }), historyRow: () => f.row }, f.identityOf());
+  const native = require('../main/conversation/device-history-native.cjs'), read = native.read;
+  let reads = 0;
+  // Append only when a second independent probe actually starts, without
+  // relying on wall clock timing or writing from the renderer.
+  t.mock.method(native, 'read', async options => {
+    if (++reads === 2 && settle) {
+      const late = messages.slice(2);
+      if (extraTurn) late.push(extraTurn);
+      fs.appendFileSync(f.file, '\n' + late.map((message, index) => JSON.stringify({
+        type: 'message', id: 'late-' + index,
+        message: { role: message.role, content: [{ type: 'text', text: message.text }] },
+      })).join('\n') + '\n');
+    }
+    const data = await read(options);
+    if (reads === 2) await afterRead?.(f);
+    return data;
+  });
+  return { ...f, messages, reads: () => reads };
+}
+
+for (const phase of ['preview', 'continuation']) {
+  test('a delayed native reply catches up once during ' + phase, async t => {
+    const f = await delayedReply(t, { settle: true });
+    if (phase === 'preview') {
+      const view = await f.history.open('one', { historyPreview: true, allowContinuation: true });
+      try {
+        assert.equal(view.snapshot().execution.canContinueOnDevice, true);
+        assert.deepEqual(view.snapshot().messages.map(m => m.text), f.messages.map(m => m.text));
+      } finally { await view.close(); }
+    } else {
+      const result = await f.history.prepareContinuation('one', { refresh: true, expectedPendingUserDigest: null });
+      assert.deepEqual(result.prefix.messages.map(m => m.text), f.messages.map(m => m.text));
+      assert.equal(result.historyRecovery.nativeArchiveMissing, false);
+    }
+    assert.equal(f.reads(), 2);
+  });
+}
+
+test('a new native turn during a recheck must be reviewed before continuing', async t => {
+  const extraTurn = { role: 'user', text: 'Another window submitted this turn.' };
+  const f = await delayedReply(t, { settle: true, extraTurn });
+  await assert.rejects(f.history.prepareContinuation('one', { refresh: true, expectedPendingUserDigest: null }),
+    { code: 'HISTORY_CONCURRENT_UPDATE' });
+  assert.equal(f.reads(), 2);
+  const view = await f.history.open('one', { historyPreview: true, allowContinuation: true });
+  try { assert.equal(view.snapshot().messages.at(-1).text, extraTurn.text); }
+  finally { await view.close(); }
+});
+
+test('a recheck cannot continue after the execution source changes during the second native read', async t => {
+  const f = await delayedReply(t, { settle: true, async afterRead({ history, store }) {
+    await history.register([{ ...await store.get('one'), adapterId: 'qwen' }]);
+  } });
+  await assert.rejects(f.history.prepareContinuation('one', { refresh: true, expectedPendingUserDigest: null }),
+    { code: 'HISTORY_CONCURRENT_UPDATE' });
+  assert.equal(f.reads(), 2);
+  assert.equal((await f.store.get('one')).adapterId, 'qwen');
+});
+
+test('a diverging native history keeps its explanation on a read-only reopen', async t => {
+  const f = await delayedReply(t);
+  await assert.rejects(f.history.prepareContinuation('one', { refresh: true }), { code: 'HISTORY_INCOMPLETE' });
+  fs.writeFileSync(f.file, fs.readFileSync(f.file, 'utf8').replace('local answer', 'changed answer'));
+  const view = await f.history.open('one', { historyPreview: true, allowContinuation: true });
+  try {
+    assert.equal(view.snapshot().execution.canContinueOnDevice, false);
+    assert.equal(view.snapshot().historyRecovery.reasonCode, 'HISTORY_INCOMPLETE');
+    assert.match(view.snapshot().historyRecovery.reason, /执行记录不一致/);
+  } finally { await view.close(); }
+});
+
+test('an incomplete native prefix stays read-only after one recheck', async t => {
+  const f = await delayedReply(t);
+  await assert.rejects(f.history.prepareContinuation('one', { refresh: true }),
+    { code: 'HISTORY_INCOMPLETE', message: /本机执行记录尚不完整/ });
+  assert.equal(f.reads(), 2);
+  const view = await f.history.open('one', { historyPreview: true, allowContinuation: true });
+  try {
+    assert.equal(view.snapshot().execution.canContinueOnDevice, false);
+    assert.equal(view.snapshot().historyRecovery.reasonCode, 'HISTORY_INCOMPLETE');
+    assert.match(view.snapshot().historyRecovery.reason, /本机执行记录尚不完整/);
+    assert.deepEqual(view.snapshot().messages.map(m => m.text), f.messages.map(m => m.text));
+  } finally { await view.close(); }
+  assert.equal(f.reads(), 4);
+});
+
+test('a conflicting answer or an unconfirmed user turn never triggers a continuation retry', async t => {
+  for (const [options, message] of [[{ conflict: true }, /执行记录不一致/], [{ userOnly: true }, /避免重复发送/]]) {
+    await t.test(message.source, async sub => {
+      const f = await delayedReply(sub, { ...options, settle: true });
+      await assert.rejects(f.history.prepareContinuation('one', { refresh: true }), { code: 'HISTORY_INCOMPLETE', message });
+      assert.equal(f.reads(), 1);
+    });
+  }
+});
+
+test('a second Runner probe reads a late reply without dispatching a job', async t => {
+  const f = setup(t);
+  Object.assign(f.row, { adapterId: 'qwen', path: '', cwd: f.root,
+    workOwner: require('../main/platform-connections/runtime.cjs').scope(f.identityOf()) });
+  await f.history.register([f.row]);
+  const messages = [{ role: 'user', text: 'Write a report' }, { role: 'assistant', text: 'Report ready' }];
+  await f.history.capture({ snapshot: () => ({ messages }), historyRow: () => f.row }, f.identityOf());
+  const calls = [];
+  t.mock.method(require('../main/runner-runtime'), 'rpc', async (method, { ref, since }) => {
+    calls.push(method);
+    assert.equal(method, 'job.session');
+    const items = [{ seq: 1, kind: 'user', text: messages[0].text }];
+    if (calls.length > 1) items.push({ seq: 2, kind: 'say', done: true, text: messages[1].text });
+    return { ok: true, data: { ref, seq: items.length, status: 'done', items: items.filter(item => item.seq > since) } };
+  });
+  const result = await f.history.prepareContinuation('one', { refresh: true });
+  assert.deepEqual(calls, ['job.session', 'job.session']);
+  assert.deepEqual(result.prefix.messages.map(m => m.text), messages.map(m => m.text));
+});
+
+test('switching accounts while waiting for the archive cancels the recheck', async t => {
+  const f = await delayedReply(t, { settle: true });
+  const read = f.store.conversationTranscript.bind(f.store);
+  t.mock.method(f.store, 'conversationTranscript', async (...args) => {
+    const saved = await read(...args);
+    setImmediate(() => f.switch(identity('two')));
+    return saved;
+  });
+  await assert.rejects(f.history.prepareContinuation('one', { refresh: true }), /已切换/);
+  assert.equal(f.reads(), 1);
+});
+
+test('a changed transcript cannot authorize an older continuation during recheck', async t => {
+  const f = await delayedReply(t, { settle: true });
+  const read = f.store.conversationTranscript.bind(f.store);
+  let first = true;
+  t.mock.method(f.store, 'conversationTranscript', async (...args) => {
+    const saved = await read(...args);
+    if (first) {
+      first = false;
+      const row = await f.store.get('one');
+      const changed = await f.store.saveConversationTranscript('one', [...f.messages, { role: 'user', text: 'Another turn' }],
+        { expectedRevision: row.replicaRevision, expectedCatalogRevision: row.revision, expectedTransferId: '' });
+      assert.equal(changed.ok, true);
+    }
+    return saved;
+  });
+  await assert.rejects(f.history.prepareContinuation('one', { refresh: true }), { code: 'HISTORY_CONCURRENT_UPDATE' });
+  assert.equal((await read('one')).at(-1).text, 'Another turn');
+});
+
 async function pendingTailFixture(t) {
   const f = setup(t), segments = require('../main/conversation/runtime-segments');
   const key = 'chat:recovery:qwen', ref = require('../main/agent-runtime/runner-adapter').runnerRefForDispatch(key);
@@ -946,7 +1102,7 @@ test('corruption of independent text leaves verified native history readable and
   const page = await f.history.read('one');
   assert.deepEqual(page.items.map(m => m.text), live.map(m => m.text));
   assert.equal(page.nativeReadError.code, 'TRANSCRIPT_CHECKSUM_MISMATCH');
-  await assert.rejects(f.history.prepareContinuation('one'), { code: 'HISTORY_INCOMPLETE' });
+  await assert.rejects(f.history.prepareContinuation('one'), { code: 'HISTORY_INCOMPLETE', message: /校验失败/ });
 });
 
 test('different stream boundaries for identical assistant text preserve native messages and execution evidence', async t => {

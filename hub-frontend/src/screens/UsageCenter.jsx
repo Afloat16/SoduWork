@@ -1,4 +1,4 @@
-import { getLocale, translateText as tx, localeMap, useLocale } from '../i18n.js'
+import { getLocale, translateText as tx, useLocale } from '../i18n.js'
 import React, { useEffect, useRef, useState } from 'react'
 import { api } from '../api.js'
 import { Icon } from '../ui.jsx'
@@ -113,7 +113,7 @@ function Metric({ icon, label, value, unit, note, detail }) {
 function Pager({ page, pages, total, onChange, label = tx("记录"), pageSize, onPageSize }) {
   const uiLocale = useLocale();
   if (pages <= 1 && !onPageSize) return null
-  return <footer className="ugc-pager"><span>{tx("共 ")}{total}{tx(" 条")}{label}{tx(" · 第 ")}{page} / {pages}{tx(" 页")}</span><div>
+  return <footer className="ugc-pager"><span>{tx("共 {0} 条{1} · 第 {2} / {3} 页", [precise(total), label, page, pages])}</span><div>
     {onPageSize && <select aria-label={tx("每页条数")} value={pageSize} onChange={e => onPageSize(Number(e.target.value))}>
       {[10, 25, 50].map(size => <option key={size} value={size}>{tx("每页 {0} 条", [size])}</option>)}
     </select>}

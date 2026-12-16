@@ -4,7 +4,7 @@ from __future__ import annotations
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from app.agent_catalog import AGENTS
+from app.agent_catalog import AGENTS, DISPATCH_AGENTS
 from app.services import task_execution_options, work_catalog
 
 
@@ -45,7 +45,7 @@ class ScenarioAgentTests(unittest.IsolatedAsyncioTestCase):
                   "capabilities": {"available": ["files"]}} for key in reversed(AGENTS)]
         result = task_execution_options.substrate_options(seats, ["files"])
         self.assertEqual([row["cli"] for row in result],
-                         sorted(AGENTS, key=lambda key: AGENTS[key].get("order", 999)))
+                         sorted(DISPATCH_AGENTS, key=lambda key: AGENTS[key].get("order", 999)))
         for row in result:
             self.assertEqual(row["name"], AGENTS[row["cli"]]["displayName"])
             self.assertTrue(row["available"])

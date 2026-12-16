@@ -59,7 +59,7 @@ if (typeof electron === 'string') {
     assert.equal(await js(`document.querySelector('.nchat').classList.contains('ncw-resizing')`), false);
   }
   async function geometry() {
-    return js(`(()=>{const selectors=['#nchatMore','[data-execution-menu]','#nchatRuntime','#nchatWd','#nchatMode','#nchatMeta','.nmodel-button','#nchatSend'];const box=document.querySelector('.nbox').getBoundingClientRect(),main=document.querySelector('.nchat-main').getBoundingClientRect();
+    return js(`(()=>{const selectors=['#nchatMore','[data-execution-menu]','#nchatRuntime','#nchatWd','#nchatMode','.nmodel-button','#nchatSend'];const box=document.querySelector('.nbox').getBoundingClientRect(),main=document.querySelector('.nchat-main').getBoundingClientRect();
       const controls=selectors.map(selector=>{const e=document.querySelector(selector),r=e.getBoundingClientRect();return{selector,left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),visible:e.checkVisibility(),inside:r.left>=box.left-1&&r.right<=box.right+1&&r.top>=box.top-1&&r.bottom<=box.bottom+1}});
       const overlaps=[];for(let a=0;a<controls.length;a++)for(let b=a+1;b<controls.length;b++){const x=controls[a],y=controls[b];if(Math.min(x.right,y.right)-Math.max(x.left,y.left)>1&&Math.min(x.bottom,y.bottom)-Math.max(x.top,y.top)>1)overlaps.push([x.selector,y.selector]);}
       const permission=document.querySelector('#nchatMode'),label=permission.querySelector('b'),s=getComputedStyle(document.querySelector('.nbox'));return{viewport:innerWidth,mainWidth:main.width,composerWidth:box.width,queryWidth:box.width-parseFloat(s.borderLeftWidth)-parseFloat(s.borderRightWidth),toolbarHeight:document.querySelector('.wc-toolbar').getBoundingClientRect().height,controls,overlaps,overflow:document.documentElement.scrollWidth>innerWidth+1,risk:permission.classList.contains('wc-permission-risk'),permissionClipped:label.scrollWidth>label.clientWidth+1,pendingVisible:document.querySelector('.nchat-access-pending').checkVisibility(),input:document.querySelector('#nchatInput').value};})()`);
@@ -126,6 +126,7 @@ if (typeof electron === 'string') {
     ipcMain.handle('pi-session-open', () => ({ ok: true, ref: 'resize-fixture', sessionId: 'resize-fixture', adapterId: state.adapterId, displayName: state.displayName,
       cwd: path.join(root, 'workspace'), workspaceName: 'Enterprise-Workspace-Very-Long-Project-Name', model, snapshot: state }));
     ipcMain.handle('pi-session-snapshot', () => ({ ok: true, snapshot: state }));
+    ipcMain.handle('pi-session-open-application', () => ({ ok: true, handled: false }));
     ipcMain.handle('work-preview-show', (_e, options) => ({ ok: true, state: { tabId: options.tabId, url: options.url, loading: false } }));
     for (const [channel, value] of Object.entries({ 'pi-session-history': { ok: true, chats: [] }, 'pi-session-outputs': { ok: true, files: [], artifacts: [] },
       'pi-session-runtimes': { ok: true, runtimes: [{ id: state.adapterId, modelMode: 'managed' }] },
@@ -149,6 +150,7 @@ if (typeof electron === 'string') {
     }
     await stylesheet('theme/variables.css');
     for (const file of ['components/panels/panels-chat.css', 'components/panels/chat-collaboration.css',
+      'components/panels/panels-compose-model-picker.css',
       'components/panels/conversation-attachments.css', 'components/panels/agent-brand.css']) await stylesheet(file);
     // Preserve desk.html's stylesheet order, with work-composer after the chat
     // files; replace only its imported controls file when replaying the baseline.
@@ -229,8 +231,8 @@ if (typeof electron === 'string') {
       { tag: 'SPAN', tabIndex: -1, cursor: 'default' });
     await click('#nchatWd'); assert.equal(openedWorkdirs, 0, 'the existing workspace label is display-only');
     await click('[data-chat-open-location]'); assert.equal(openedWorkdirs, 1, 'the header retains explicit folder access');
-    await click('#nchatMeta'); await popup('.nctx-pop'); await click('#nchatMeta');
-    report.cases.push('Narrow-column permission, model, add and context controls remain clickable; workspace is a static non-focusable label with no open/change action, while the independent header still opens its original location.');
+    assert.equal(await js("document.querySelector('#nchatMeta').checkVisibility()"), false);
+    report.cases.push('Narrow columns hide the usage meter and keep permission, model and add controls clickable. The workspace label is static and the header opens its original location.');
     await drag(.7); check(await geometry()); await drag(.3); check(await geometry());
     // A real Markdown document gives us a persistent scrollable preview. Only
     // the artifact read boundary is stubbed; rendering and resizing are production.

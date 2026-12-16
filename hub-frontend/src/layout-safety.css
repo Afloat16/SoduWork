@@ -192,11 +192,6 @@
   white-space: nowrap;
 }
 
-/* Work catalog keeps its dense table inside the local horizontal scroller. */
-.app[data-screen="work-catalog"] .wc-scenario-grid {
-  min-width: 980px;
-}
-
 /* Transforming a full-size pseudo element inflates scroll geometry in Chromium. */
 .app[data-screen="insights"] :where(.oi-sk-head, .oi-sk-card, .oi-sk-panel)::after {
   transform: none;

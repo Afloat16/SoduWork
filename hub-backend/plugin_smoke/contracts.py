@@ -10,6 +10,8 @@ from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
 from types import SimpleNamespace
+from unittest.mock import patch
+from app.agent_catalog import DISPATCH_AGENTS, LOCAL_DIALOGUE_ONLY
 from app import automation_models as am
 from app.services import agent_route_selection
 from app.services import ai_exec
@@ -30,13 +32,21 @@ from .support import BASE, FLOW, package, external_package
 
 async def catalog(chk):
     'Public authoring, routing and typed manifest contracts.'
-    chk("工作流自动降级覆盖平台登记的全部本地执行底座",
-        set(ai_exec.LOCAL_AGENT_KINDS) == {
-            "local:" + key for key in local_base._PROFILES}
+    chk("工作流自动降级覆盖平台登记的全部可派发本地底座",
+        set(local_base._PROFILES) == set(DISPATCH_AGENTS) | LOCAL_DIALOGUE_ONLY
+        and set(ai_exec.LOCAL_AGENT_KINDS) == {"local:" + key for key in DISPATCH_AGENTS}
         and "ai_exec.LOCAL_AGENT_KINDS" in inspect.getsource(
             agent_route_selection.resolve_sync)
         and "_PROFILES" in inspect.getsource(ai_exec._declared_local_agent_kinds),
         ai_exec.LOCAL_AGENT_KINDS)
+    chk("FreeHand 仅支持本机对话", "freehand" in LOCAL_DIALOGUE_ONLY, LOCAL_DIALOGUE_ONLY)
+    for key in LOCAL_DIALOGUE_ONLY:
+        kind = "local:" + key
+        with patch.object(ai_exec, "resolve_kind") as resolve:
+            route = agent_route_selection.resolve_sync({}, kind, fallback_mode="best-effort")
+        chk(f"仅限本机对话的 {kind} 不参与工作流派发或自动降级",
+            kind not in ai_exec.LOCAL_AGENT_KINDS and not resolve.called
+            and not route["ok"] and not route["resolvedKind"] and not route["fallbackKind"], route)
     chk("模拟、发布评测与真实执行共用同一个 Agent/模型路由器",
         all("agent_route_selection.resolve_sync" in inspect.getsource(fn) for fn in (
             plugin_route_readiness.check, plugin_evaluations.start,

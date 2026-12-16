@@ -223,15 +223,6 @@ export const api = {
   batchUpdateUsers: (b) => call('POST', '/admin/users/batch', b),
   createUser: (b) => call('POST', '/admin/users', b),
   updateUser: (id, b) => call('PATCH', '/admin/users/' + id, b),
-  // Occupational profiles describe work without granting permissions; scenarios link intent, capabilities, workflows, and delivery criteria.
-  workCatalog: (orgId = '') => call('GET', '/admin/work-catalog' +
-    (orgId ? '?orgId=' + encodeURIComponent(orgId) : '')),
-  createProfession: (b) => call('POST', '/admin/work-catalog/professions', b),
-  updateProfession: (id, b) => call('PATCH', '/admin/work-catalog/professions/' + encodeURIComponent(id), b),
-  deleteProfession: (id) => call('DELETE', '/admin/work-catalog/professions/' + encodeURIComponent(id)),
-  createWorkScenario: (b) => call('POST', '/admin/work-catalog/scenarios', b),
-  updateWorkScenario: (id, b) => call('PATCH', '/admin/work-catalog/scenarios/' + encodeURIComponent(id), b),
-  deleteWorkScenario: (id) => call('DELETE', '/admin/work-catalog/scenarios/' + encodeURIComponent(id)),
   // Compatibility occupation list for the user editor.
   positions: (orgId = '') => call('GET', '/admin/positions' + (orgId ? '?orgId=' + encodeURIComponent(orgId) : '')),
   manageRecords: (kind, body) => call('POST', '/admin/business-records/' + kind, body),

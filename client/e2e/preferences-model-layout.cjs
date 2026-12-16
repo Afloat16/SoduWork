@@ -63,7 +63,8 @@ module.exports = async ({ workspace, openPreferences, close, js, click, until, o
   assert.deepEqual(win.getSize(), win.fixtureInitialSize.native, 'Opening Models should preserve the native window size');
   await click('[data-mdselect="aliyun"]');
   await checkText();
-  assert.match(await js('document.querySelector(".cfg-detail-title").innerText'), /阿里云百炼（通义）[\s\S]*dashscope\.aliyuncs\.com[\s\S]*凭据由管理员维护/);
+  assert.match(await js('document.querySelector(".cfg-detail-title").innerText'), /阿里云百炼（通义）[\s\S]*dashscope\.aliyuncs\.com/);
+  assert.match(await js('document.querySelector("#md-connection-panel").textContent'), /凭据由管理员维护/);
   assert.equal(await js('document.querySelector(".md-row-b").firstElementChild.querySelectorAll("[data-md-model]").length'), 2);
   assert.ok(await js('document.querySelector(".md-model-name").getBoundingClientRect().top < document.querySelector(".cfg-detail-scroll").getBoundingClientRect().bottom'));
   assert.ok(await js('document.querySelector(".md-field input").readOnly'));
@@ -103,7 +104,8 @@ module.exports = async ({ workspace, openPreferences, close, js, click, until, o
   await js('const q=document.querySelector("#mdQ");q.value="";q.dispatchEvent(new Event("input",{bubbles:true}));void 0');
   await click('[data-mdselect="personal"]');
   assert.equal(await js('document.querySelector("[data-pname]").readOnly'), false);
-  assert.equal(await js('document.querySelector(".md-row-b").firstElementChild.querySelector("b").textContent'), '连接设置');
+  assert.equal(await js('document.querySelector(".md-detail-tabs [aria-selected=true]").textContent'), '连接设置');
+  assert.ok(await js('document.querySelector("[data-pname]").getClientRects().length'));
   await click('#wsSettingsDialog [data-view="settings"]');
   await click('#fontSeg [data-font="large"]');
   await click('#wsSettingsDialog [data-view="models"]');

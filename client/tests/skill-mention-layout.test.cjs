@@ -49,6 +49,30 @@ function fixture() {
     flush() { const tasks = [...frames.values()]; frames.clear(); tasks.forEach(callback => callback()); } };
 }
 
+test('skill rows keep validated artwork, use an outline fallback and show only meaningful state', () => {
+  const f = fixture();
+  f.context.SoduWorkPluginIcon = require('../core/plugin-icon.js');
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jxqkAAAAASUVORK5CYII=';
+  f.picker.setItems([
+    { name: 'daily', icon: png, installed: true, selectable: true },
+    { name: 'notes', description: 'Notes <team>', icon: 'https://example.invalid/bad.png', installed: true, selectable: false },
+    { name: 'weekly', installState: 'remote', selectable: true },
+  ]);
+  f.picker.restore(['daily']);
+  f.open();
+  const [daily, notes, weekly] = f.host.children[1].innerHTML.split('</button>');
+  assert.match(daily, /aria-selected="true"/);
+  assert.match(daily, /cp-skill-check/);
+  assert.ok(daily.includes(png));
+  assert.doesNotMatch(daily, /wc-candidate-status|已安装|企业工作方法/);
+  assert.match(notes, /aria-disabled="true"/);
+  assert.match(notes, /不可用/);
+  assert.match(notes, /Notes &lt;team&gt;/);
+  assert.doesNotMatch(notes, /example\.invalid|<team>/);
+  assert.match(weekly, /选择后同步/);
+  for (const row of [weekly, notes]) assert.match(row, /wc-candidate-icon"[^>]*><svg/);
+});
+
 test('open skill menus coalesce viewport events and release all positioning observers on close', () => {
   const f = fixture();
   for (let round = 0; round < 100; round++) {
@@ -101,12 +125,17 @@ test('late catalog, loading and error updates cannot reopen a detached skill pic
 
 test('visual viewport changes bound the popup when an on-screen keyboard reduces available space', () => {
   const f = fixture(); f.open();
+  const style = f.host.children[1].style;
+  assert.equal(style.left, '16px');
+  assert.equal(style.width, '700px');
+  assert.equal(style.top, 'auto');
+  assert.ok(f.context.innerHeight - parseFloat(style.bottom) < 480);
   Object.assign(f.context.visualViewport, { offsetTop: 240, offsetLeft: 30, height: 160, width: 390 });
   f.context.visualViewport.dispatchEvent({ type: 'resize', target: f.context.visualViewport }); f.flush();
-  const style = f.host.children[1].style;
   assert.ok(parseFloat(style.left) >= 38);
   assert.ok(parseFloat(style.left) + parseFloat(style.width) <= 412);
-  assert.ok(parseFloat(style.top) >= 248);
-  assert.ok(parseFloat(style.top) + parseFloat(style.maxHeight) <= 392);
+  const bottom = f.context.innerHeight - parseFloat(style.bottom);
+  assert.ok(bottom - parseFloat(style.maxHeight) >= 248);
+  assert.ok(bottom <= 392);
   f.picker.close();
 });

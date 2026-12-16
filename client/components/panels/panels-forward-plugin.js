@@ -48,6 +48,7 @@ function _fwpSubstrates(options, plugin) {
     item && item.key && _fwpSeatCanRun(item, requirements)).map(item => ({
       value: item.key,
       label: item.name || item.key,
+      target: item,
       note: item.note || '',
       onlineSeats: Number(item.onlineSeats || 0),
       modelPick: item.modelPick !== false,

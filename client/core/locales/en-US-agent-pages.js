@@ -3,6 +3,14 @@
  * cli_account_auth.py, codex_runtime_home.py) and the client panel compose. */
 (function (global) {
   const messages = {
+    "节点健康与接单状态": "Node health and availability",
+    "定位执行机": "Find machine",
+    "检测连接": "Test connection",
+    "暂不接单": "Not accepting work",
+    "重命名执行机": "Rename machine",
+    "执行机名称": "Machine name",
+    "同步用于本机及其 Agent，留空恢复默认名称。": "Used for this machine and its Agents. Leave blank to restore the default name.",
+    "排队": "Queued",
     "已检测到 DeepSeek Harness App。安装 dsh-acp 适配器后即可配置执行。": "DeepSeek Harness App detected. Install the dsh-acp adapter to configure it for tasks.",
     "缺少适配器": "Adapter missing",
     "安装适配器": "Install adapter",

@@ -2,6 +2,16 @@
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
 const tick = () => new Promise(resolve => setImmediate(resolve));
+test('draft picker keeps the original probe age and retries temporary Runner failures', async () => {
+  const f = fixture();
+  const checkedAt = Date.now() - 20000;
+  f.api.runtimes = async () => ({ ok:true, availableRuntimes:[], checkedAt, retryable:true });
+  const result = await f.controls.runtimes();
+  assert.equal(result.checkedAt, checkedAt);
+  assert.equal(result.retryable, true);
+  f.api.runtimes = async () => ({ ok:true, availableRuntimes:[{ id:'pi' }] });
+  assert.equal((await f.controls.runtimes()).retryable, undefined);
+});
 test('ordinary send waits for work selection persistence and rejects failed or stale saves', async()=>{
   const f=fixture(); let done;
   f.ctx._workCards={ensureDraftSelectionSaved:()=>new Promise(resolve=>{done=resolve;})};
@@ -35,7 +45,7 @@ test('a passive ordinary chat chooses available local execution options without 
   assert.equal(f.controls.state().devicePreview, true);
   assert.equal(f.controls.state().accessControl.modes.includes('full'), false);
   assert.equal(await f.controls.chooseAccess('full', 'pi', {}), false);
-  assert.equal(f.controls.selectRuntime('pi').snapshot.messages[0].text, 'Saved reply');
+  assert.equal((await f.controls.selectRuntime('pi')).snapshot.messages[0].text, 'Saved reply');
   const next = f.controls.selectModel('local:replacement', 'Replacement');
   f.ctx._sessionOptions.modelName = next.selection.name;
   assert.equal(f.controls.state().selection.name, 'local:replacement', 'Passive snapshots have no runtime model selection');
@@ -125,7 +135,7 @@ test('仅表单会话的控件继承系统权限，无需打开执行底座', as
 });
 test('草稿 Agent/模型选择只返回同一会话的选项，完全访问沿用一次性确认', async()=>{
   const f=fixture();await f.controls.runtimes();f.controls.state();await tick();
-  const agent=f.controls.selectRuntime('pi');assert.equal(agent.ok,true);assert.equal(agent.snapshot.workOnly,true);
+  const agent=await f.controls.selectRuntime('pi');assert.equal(agent.ok,true);assert.equal(agent.snapshot.workOnly,true);
   assert.equal(agent.adapterId,'pi');assert.equal(f.ctx._sessionId,'work-a');
   const model=f.controls.selectModel('chosen','所选模型','provider-b');assert.equal(model.selection.name,'chosen');
   assert.equal(model.selection.providerId,'provider-b');
@@ -155,7 +165,7 @@ test('空白页已绑定控件后进入表单历史，复用 DOM 仍能选择执
   assert.notEqual(f.controls.state().draftId,initialDraftId,'new blank views cannot reuse an old picker identity');
   f.ctx._viewEpoch++;f.ctx._sessionId='history-work';f.ctx._snap={workOnly:true};
   assert.equal(f.controls.state().draftOnly,true);await tick();
-  assert.equal(f.controls.selectRuntime('pi').ok,true);
+  assert.equal((await f.controls.selectRuntime('pi')).ok,true);
   assert.equal(f.controls.state().accessPolicy.mode,'readonly');
 });
 

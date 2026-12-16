@@ -1,7 +1,7 @@
 """Remote-start choices reuse the Runner inventory and the owner's model catalog."""
 from fastapi import HTTPException
 
-from ..agent_catalog import AGENTS
+from ..agent_catalog import DISPATCH_AGENTS as AGENTS
 from . import model_catalog, runner_hub
 
 

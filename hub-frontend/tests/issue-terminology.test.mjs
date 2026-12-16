@@ -18,7 +18,7 @@ const background = new Set([
 ])
 const specification = new Set([
   '需求与标准', '需求定版', '需求确认、风险判断与最终验收由人决定，其余交给持续执行。',
-  '从需求文档到可上线版本', '需求澄清\n方案设计\n结构化表达',
+  '从需求文档到可上线版本',
   '职业画像（可多选，用于理解需求与推荐工作场景，不授予系统权限）',
 ])
 function assertBusinessTerm(source, translated, context) {
@@ -53,7 +53,7 @@ test('effective navigation, assignment, detail, acceptance and notification copy
       ['组织内所有需求', 'All issues in the organization'],
     ]) assert.equal(tx(source), expected, source)
     assert.match(tx('暂无审计记录，需求下发、用户或权限变更等管理操作会记录在此。'), /Issue dispatches/)
-    assert.equal(tx('让一句需求，稳定走到可验收的结果'), 'From an issue to a consistently acceptable result')
+    assert.equal(tx('累计新增需求'), 'Total Issues imported')
     assert.equal(tx('需求列表加载失败：'), 'Issues could not be loaded: ')
   } finally { setLocale('zh-CN') }
 })

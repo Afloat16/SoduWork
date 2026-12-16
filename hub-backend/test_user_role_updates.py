@@ -457,6 +457,9 @@ class OrgDeleteGuardTests(AdminUserTestCase):
             self.assertEqual(r.status_code, 400, r.text)
             self.assertEqual(r.headers["X-Error-Code"], "org.delete." + reason, r.text)
             self.assertIn("1", r.json()["detail"])
+            if reason in ("has_positions", "has_scenarios"):
+                self.assertIn("转移或删除", r.json()["detail"])
+                self.assertNotIn("工作目录", r.json()["detail"])
             async with self.sessions() as session:
                 await session.delete(await session.get(model, row_id))
                 await session.commit()

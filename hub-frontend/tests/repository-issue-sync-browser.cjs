@@ -40,6 +40,10 @@ if (!process.versions.electron) {
         {issueIid:13,issueUrl:'https://gitlab.example.invalid/engineering/repository-a/-/issues/13',state:'manual',lastError:'无法确认标签是否写入，请人工核对。',attempts:3,nextRetryAt:null}
       ]};return {ok:true,created:3,skippedConfidential:0,issueSync:{...saved}}},
       mapRepositoryIssueMember:async(id,externalUserId,body)=>{window.issueCalls.push({action:'map',id,externalUserId,body});member.userId=body.userId||'';member.userName=body.userId?'SoduWork 张三':'';member.mappingSource=body.userId?'manual':'';saved={...saved,mappedMembers:body.userId?1:0};return {...saved}},
+    }
+    if (location.search === '?empty') {
+      api.integrations = async () => []
+      api.repositoryCatalog = async () => ({ items: [] })
     }`
   async function wait(code, description) {
     for (let i = 0; i < 100; i++) { if (await js(code)) return; await sleep(50) }
@@ -66,7 +70,7 @@ if (!process.versions.electron) {
       } }] })
     const html = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><link rel="stylesheet" href="/fixture.css"><style>.app{display:block!important}.content{margin:0!important;padding:24px!important}body{margin:0}</style></head><body><div id="root"></div><script src="/fixture.js"></script></body></html>'
     server = http.createServer((req, res) => {
-      if (req.url === '/') { res.setHeader('Content-Type', 'text/html;charset=utf-8'); res.end(html); return }
+      if (req.url === '/' || req.url === '/?empty') { res.setHeader('Content-Type', 'text/html;charset=utf-8'); res.end(html); return }
       const name = req.url.slice(1)
       if (!['fixture.js', 'fixture.css'].includes(name)) { res.writeHead(404); res.end(); return }
       res.setHeader('Content-Type', name.endsWith('.css') ? 'text/css' : 'text/javascript'); res.end(fs.readFileSync(path.join(output, name)))
@@ -100,12 +104,16 @@ if (!process.versions.electron) {
     assert.equal(await js('document.querySelector(".rc-issue-toggle input").checked'), false)
     assert.equal(await js('[...document.querySelectorAll("button")].find(b=>b.textContent.trim()==="立即同步 Issue").disabled'), true)
     await js('document.querySelector(".rc-issue-toggle input").click()')
+    await js('document.querySelector(".rc-issue-member").scrollIntoView({block:"end"})')
     await click('保存设置')
     await wait('!!document.querySelector("[role=alert]")', 'permission error')
+    assert.ok(await js('(()=>{const r=document.querySelector(".modal-foot [role=alert]").getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight})()'),
+      'save failure remains visible after scrolling to the last repository member')
     assert.equal(await js('document.querySelector(".rc-issue-health .rc-issue-status").textContent.includes("未开启")'), true)
     checks.push('Failed permission check keeps server state disabled and preserves editable draft')
     await click('保存设置')
     await wait('document.querySelector(".rc-issue-health .rc-issue-status").textContent.includes("已开启")', 'enabled receipt')
+    assert.ok(await js('!!document.querySelector(".modal-foot [role=status]")'))
     await click('立即同步 Issue')
     await wait('document.querySelector("[role=status]").textContent.includes("3 条")', 'sync receipt')
     assert.deepEqual((await js('window.issueCalls')).map((call) => call.action), ['save', 'save', 'run'])
@@ -158,6 +166,15 @@ if (!process.versions.electron) {
     await noOverflow(); await shot('github-settings-desktop-light')
     win.setSize(390, 844); await sleep(150); await noOverflow(); await shot('github-settings-mobile-light')
     checks.push('GitHub catalog uses PAT-only setup and provider-correct links, explains automatic assignment, and preserves manual team claiming')
+    await click('关闭')
+    await wait('!document.querySelector(".modal")', 'GitHub dialog closed')
+    win.setSize(320, 700); await sleep(150); await noOverflow()
+    assert.ok(await js('[...document.querySelectorAll(".rc-branch")].every(e=>e.scrollWidth<=e.clientWidth+1)'), 'branch names wrap at 320px')
+    await win.loadURL(origin + '/?empty')
+    await wait('!!document.querySelector(".pg-empty .admin-text-action")', 'empty catalog guidance')
+    await noOverflow()
+    assert.ok(await js('(()=>{const e=document.querySelector(".pg-empty .admin-text-action");return e.getBoundingClientRect().right<=e.closest(".rc-sources").getBoundingClientRect().right})()'))
+    checks.push('320px catalog contains long branch names and the empty-catalog setup action')
     assert.deepEqual(errors, [])
     fs.writeFileSync(path.join(output, 'result.json'), JSON.stringify({ ok: true, checks, errors,
       boundary: 'Actual React page and Chromium controls with isolated API responses; no live GitHub, GitLab or production backend' }, null, 2))

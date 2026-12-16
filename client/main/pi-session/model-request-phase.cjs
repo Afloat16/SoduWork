@@ -6,9 +6,9 @@ const editRecovery = require('./edit-recovery.cjs');
 // Scope recovery settings to this foreground prompt and its tool-result requests.
 const recoveries = new WeakMap();
 
-async function withReasoningRecovery(session, prompts, run, unansweredPrompt) {
+async function withReasoningRecovery(session, prompts, run, { unansweredPrompt, startFile } = {}) {
   const owner = session.sessionManager || session;
-  recoveries.set(owner, { prompts, unansweredPrompt });
+  recoveries.set(owner, { prompts, unansweredPrompt, startFile });
   try { return await run(); }
   finally { recoveries.delete(owner); }
 }
@@ -94,14 +94,17 @@ function subscribe(session, listener, getFailureTarget) {
         if (omitted.size) context = { ...context, messages: context.messages.filter((_, i) => !omitted.has(i)) };
         const source = context.messages[original];
         if (recoveryState.unansweredPrompt && matches(source, recoveryState.unansweredPrompt) &&
-            context.messages[original + 1] === control) {
-          // With no intervening tool or answer, two adjacent user messages
-          // leave the newest request containing only internal retry directions.
-          // Project one user message containing the actual task and its media,
-          // keeping the original SDK transcript and the declared tools intact.
+            recovery.every((prompt, i) => editRecovery.exactControl(context.messages[original + 1 + i], prompt)) &&
+            context.messages[original + recovery.length] === control) {
+          // Replace only contiguous controls for this unanswered turn. Keep
+          // the original task and media once, plus the latest instruction.
           const blocks = row => typeof row.content === 'string' ? [{ type: 'text', text: row.content }] : row.content;
           context = { ...context, messages: [...context.messages.slice(0, original),
-            { ...control, content: [...blocks(control), ...blocks(source)] }, ...context.messages.slice(original + 2)] };
+            { ...control, content: [...blocks(control), ...blocks(source)] },
+            ...context.messages.slice(original + recovery.length + 1)] };
+          if (recoveryState.startFile && last === control) {
+            context = editRecovery.forNewFile(context, session.getActiveToolNames?.());
+          }
         } else if (last.role === 'user') context = editRecovery.forReadFile(context, original, session.getActiveToolNames?.());
       }
     } else {

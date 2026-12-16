@@ -18,6 +18,17 @@
 
   const MAX_SELECTED = 3;
 
+  const actionPaths = new Map([
+    ['work.requirement.create', 'M9 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3M9 3h6v4H9zM8 13l3 3 5-5'],
+    ['work.automation.create', 'M3.5 10a8.5 8.5 0 1 1 1 6.5M3.5 5v5h5M12 7.5V12l3 2'],
+    ['work.plugin.debug', 'M8 6 3 11l5 5M16 6l5 5-5 5M14 3 10 20'],
+    ['work.plugin.create', 'M4 20l4-1L20 7a2.12 2.12 0 0 0-3-3L5 16zM14 7l3 3M4 4v6M1 7h6M15 20h6'],
+  ]);
+  function actionIcon(id) {
+    const path = actionPaths.get(id) || 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 17h6M17 14v6';
+    return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + path + '"/></svg>';
+  }
+
   function appendPluginIcon(target, markup) {
     if (!target || !markup) return false;
     const doc = target.ownerDocument;
@@ -64,7 +75,7 @@
     host.insertBefore(strip, input);
 
     const menu = document.createElement('div');
-    menu.className = 'nplugin-menu';
+    menu.className = 'nplugin-menu wc-candidate-menu';
     menu.setAttribute('role', 'listbox');
     menu.setAttribute('aria-label', '选择工作动作或企业插件');
     menu.hidden = true;
@@ -77,6 +88,7 @@
     let query = null;
     let active = 0;
     let menuItems = [];
+    let stopPositioning;
     let loading = false;
     let loadTask = null;
     let loaded = false;
@@ -194,6 +206,8 @@
     }
 
     function close() {
+      stopPositioning?.();
+      stopPositioning = null;
       menu.hidden = true;
       menu.replaceChildren();
       menuItems = [];
@@ -202,27 +216,8 @@
     }
 
     function positionMenu() {
-      if (menu.hidden) return;
-      const rect = host.getBoundingClientRect?.();
-      if (!rect || !Number.isFinite(rect.left)) return;
-      const gap = 8, viewportWidth = eventRoot?.innerWidth || window.innerWidth || 1024;
-      const viewportHeight = eventRoot?.innerHeight || window.innerHeight || 768;
-      const width = Math.min(410, Math.max(180, viewportWidth - 32), Math.max(180, rect.width - 32));
-      const left = Math.max(8, Math.min(rect.left + 16, viewportWidth - width - 8));
-      const below = viewportHeight - rect.bottom - gap;
-      const above = rect.top - gap;
-      const useAbove = above >= 150 && below < 220;
-      const available = Math.max(120, Math.min(330, useAbove ? above : below));
-      menu.style.setProperty('--nplugin-left', left + 'px');
-      menu.style.width = width + 'px';
-      menu.style.maxHeight = available + 'px';
-      if (useAbove) {
-        menu.style.setProperty('--nplugin-top', 'auto');
-        menu.style.setProperty('--nplugin-bottom', Math.max(8, viewportHeight - rect.top + gap) + 'px');
-      } else {
-        menu.style.setProperty('--nplugin-bottom', 'auto');
-        menu.style.setProperty('--nplugin-top', Math.min(viewportHeight - 120, rect.bottom + gap) + 'px');
-      }
+      if (host.isConnected === false) return close();
+      if (!menu.hidden) navigation.place(menu, host, eventRoot);
     }
 
     function renderStrip() {
@@ -297,7 +292,7 @@
       const button = document.createElement('button');
       button.type = 'button';
       const installable = canInstall(item);
-      button.className = 'nplugin-option' + (isAction(item) ? ' is-action' : '') +
+      button.className = 'nplugin-option wc-candidate' + (isAction(item) ? ' is-action' : '') +
         (index === active ? ' is-active' : '');
       button.id = 'nplugin-option-' + index;
       button.setAttribute('role', 'option');
@@ -305,46 +300,57 @@
       button.dataset.installable = installable ? 'true' : 'false';
       button.disabled = !usable(item);
       const icon = document.createElement('i');
-      icon.className = 'nplugin-option-icon';
-      if (isAction(item)) icon.textContent = item.icon;
-      else {
-        const custom = pluginIcon(item);
-        if (!appendPluginIcon(icon, custom)) icon.textContent = item.name.slice(0, 1) || '✦';
-      }
+      icon.className = 'wc-candidate-icon';
+      icon.setAttribute('aria-hidden', 'true');
+      const action = isAction(item);
+      const custom = action ? actionIcon(item.actionId) : pluginIcon(item) || actionIcon();
+      appendPluginIcon(icon, custom);
       const copy = document.createElement('span');
-      copy.className = 'nplugin-option-copy';
+      copy.className = 'wc-candidate-copy';
       const title = document.createElement('b');
-      if (!isAction(item)) title.setAttribute('data-user-content', '');
-      title.textContent = isAction(item) ? _uiText('/' + item.command) + ' · ' + _uiText(item.name) :
-        (item.process && item.process.enterprise
+      if (!action) title.setAttribute('data-user-content', '');
+      title.textContent = action ? _uiText(item.name) : (item.process && item.process.enterprise
         ? '【' + (item.process.label || _uiText('企业流程')) + '】' : '') + model.displayText(item, 'name', _uiText);
-      const description = document.createElement('span');
-      if (item.description) description.setAttribute('data-user-content', '');
-      description.textContent = (isAction(item) ? _uiText(item.description) : model.displayText(item, 'description', _uiText)) || (!isAction(item) &&
-        item.workflow.length ? item.workflow.map((step) => step.name).filter(Boolean).slice(0, 3).join(' · ')
-          : '企业已发布的工作方法');
-      copy.append(title, description);
-      const meta = document.createElement('em');
-      const state = isAction(item) ? { available: true, label: item.badge } :
-        availability(item, currentProjectId());
-      meta.textContent = isAction(item) ? item.badge : installable ? '\u5b89\u88c5\u5e76\u4f7f\u7528' :
-        item.updateAvailable ? '\u8bf7\u5148\u5347\u7ea7' : item.enabled === false ? '\u5df2\u505c\u7528' :
-          state.label || (usable(item) ? scope(item) : '\u8bf7\u5728\u9879\u76ee\u4efb\u52a1\u4e2d\u4f7f\u7528');
-      button.title = installable ? '\u70b9\u51fb\u5b89\u88c5\u5e76\u4f7f\u7528' : state.available ? item.name : state.label;
-      button.append(icon, copy, meta);
+      copy.appendChild(title);
+      const summary = action ? _uiText(item.description) : model.displayText(item, 'description', _uiText) ||
+        item.workflow.map(step => step.name).filter(Boolean).slice(0, 3).join(' · ');
+      if (summary) {
+        const description = document.createElement('span');
+        if (!action) description.setAttribute('data-user-content', '');
+        description.textContent = summary;
+        copy.appendChild(description);
+      }
+      button.append(icon, copy);
+      const state = action ? null : availability(item, currentProjectId());
+      const status = installable ? '安装并使用' : item.updateAvailable ? '请先升级' :
+        item.enabled === false ? '已停用' : state && !state.available ? state.label : '';
+      if (status) {
+        const meta = document.createElement('em');
+        meta.className = 'wc-candidate-status';
+        meta.textContent = _uiText(status);
+        button.appendChild(meta);
+      }
+      button.title = [action && _uiText('/' + item.command), title.textContent, summary, status && _uiText(status)]
+        .filter(Boolean).join(' · ');
+      button.addEventListener('pointermove', event => {
+        if (event.pointerType === 'touch' || button.disabled || active === index || !(event.movementX || event.movementY)) return;
+        active = index;
+        navigation.highlight(menu, input, '.nplugin-option', 'is-active', active, false);
+      });
       button.addEventListener('mousedown', (event) => event.preventDefault());
       button.addEventListener('click', () => choose(item));
       return button;
     }
 
     function renderMenu() {
-      if (!query) return close();
+      if (!query || host.isConnected === false) return close();
       const scrollTop = menu.scrollTop;
       menu.replaceChildren();
       menuItems = [];
       input.removeAttribute('aria-activedescendant');
       menu.hidden = false;
       positionMenu();
+      stopPositioning ??= navigation.watch(menu, host, eventRoot, positionMenu);
       if (loading && !catalog.length && !actions.length) {
         const state = document.createElement('div');
         state.className = 'nplugin-state';
@@ -629,7 +635,6 @@
     input.addEventListener('input', update);
     input.addEventListener('click', update);
     input.addEventListener('keydown', onKeydown, true);
-    eventRoot?.addEventListener('resize', positionMenu);
     document.addEventListener('mousedown', onDocumentMouseDown);
     if (eventRoot) eventRoot.addEventListener('soduwork:plugins-changed', onCatalogChanged);
     eventRoot?.addEventListener('soduwork-locale-change', onLocaleChanged);
@@ -806,7 +811,6 @@
         document.removeEventListener('mousedown', onDocumentMouseDown);
         if (eventRoot) eventRoot.removeEventListener('soduwork:plugins-changed', onCatalogChanged);
         eventRoot?.removeEventListener('soduwork-locale-change', onLocaleChanged);
-        eventRoot?.removeEventListener('resize', positionMenu);
         if (eventRoot && eventRoot.PluginInputSheet) eventRoot.PluginInputSheet.close();
         close();
         strip.remove();

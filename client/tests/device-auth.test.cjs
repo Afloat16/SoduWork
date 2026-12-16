@@ -705,6 +705,23 @@ test('all renderer windows share one active device session', async (t) => {
   assert.ok(third.expiresIn <= 1800 && third.expiresIn > 1700);
 });
 
+test('device rename follows a pending enrollment and only bypasses reuse for the explicit save', async t => {
+  const f = accountTransitionFixture(t);
+  const names = [];
+  t.mock.method(global, 'fetch', async (_, options) => {
+    names.push(JSON.parse(options.body).name);
+    return f.session('session-' + names.length);
+  });
+  const first = f.invoke('bootstrap', { name: 'old' });
+  const rename = () => f.invoke('bootstrap', { name: 'new', updateName: true });
+  const next = rename();
+  assert.equal((await first).session, 'session-1');
+  assert.equal((await next).session, 'session-2');
+  assert.equal((await f.invoke('bootstrap')).session, 'session-2');
+  assert.equal((await rename()).session, 'session-3');
+  assert.deepEqual(names, ['old', 'new', 'new']);
+});
+
 test('a rejected session is renewed once and late windows reuse the replacement', async (t) => {
   const f = fixture();
   t.after(() => fs.rmSync(f.root, { recursive: true, force: true }));

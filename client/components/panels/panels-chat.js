@@ -482,7 +482,8 @@
       el.setAttribute('aria-label', workspace.name || '工作位置');
     }
     const md = document.getElementById('nchatModeName');
-    if (md) md.textContent = _snap?.accessPolicy ? WorkComposer.permissionLabel(_snap.accessPolicy.mode) : (_mode === 'readonly' ? '只读' : '兼容权限');
+    if (md && !_composerControls) md.textContent = _snap?.accessPolicy?.mode ? WorkComposer.permissionLabel(_snap.accessPolicy.mode)
+      : global.WorkComposer?.permissionInfo?.(_snap?.accessControl, remote ? 'cloud' : '')?.label || '权限未确认';
     const ability = document.getElementById('nchatAbilityName');
     if (ability) {
       ability.textContent = _sessionCaps.length ? (_sessionCaps.length + ' 项能力') : '基础对话';
@@ -864,8 +865,7 @@
     if (chatRoot?.dataset?.firstSendDraftId) delete chatRoot.dataset.firstSendDraftId;
     if (!first) _restoreConversationDraft(_draftKey);
     if (inputFiles.length) _messageAttachments?.addReferences(inputFiles);
-    if (global.WorkIntent) WorkIntent.showGoal(_mount(), _sessionOptions, 'nchat');
-    _mount();
+    if (global.WorkIntent) WorkIntent.showGoal(chatRoot, _sessionOptions, 'nchat');
     if (cachedSnapshot) {
       if (launchOptions.chatTitle && global.ChatChrome) ChatChrome.resume(launchOptions.chatTitle);
       _render();
@@ -886,6 +886,9 @@
       // chat composer has a different attachment controller and is empty on
       // first mount, so relying on it drops files when switching to a Runner
       // runtime (Qwen/DeepSeek/Codex) before sending.
+      // Focus while the catalog and native receipt are pending, so the next
+      // draft can be typed immediately. Do not steal focus when the send settles.
+      focusLater();
       const accepted = await _send(first, {
         requestedAt, homeDraft,
         inputPreparation: initialInputPreparation,
@@ -893,7 +896,6 @@
         skills: initialSkills,
         attachments: Array.isArray(_sessionOptions.attachments) ? _sessionOptions.attachments : [],
       });
-      focusLater();
       return accepted;
     }
     const cardEpoch = _viewEpoch;

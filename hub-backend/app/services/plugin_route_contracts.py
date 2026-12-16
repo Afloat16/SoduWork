@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from ..agent_catalog import valid_runtime_id
+from ..agent_catalog import LOCAL_DIALOGUE_ONLY, valid_runtime_id
 
 _LEGACY_NUMERIC_ID = re.compile(r"[0-9][a-z0-9-]{0,31}")
 _FALLBACK_MODES = {"", "strict", "best-effort"}
@@ -21,6 +21,8 @@ def valid_agent_kind(value) -> bool:
     if not kind.startswith("local:"):
         return kind in {"", "hosted"}
     runtime_id = kind.removeprefix("local:")
+    if runtime_id in LOCAL_DIALOGUE_ONLY:
+        return False
     return valid_runtime_id(runtime_id) or bool(_LEGACY_NUMERIC_ID.fullmatch(runtime_id))
 
 

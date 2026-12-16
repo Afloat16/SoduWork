@@ -52,9 +52,54 @@
 }
 .admin-filterbar > .admin-access-note { flex: 1 1 300px; }
 .app .content .admin-access-actions-col { width: 88px; text-align: left; }
+.user-directory .cli { max-width: 100%; }
+.user-directory .cli .nm { min-width: 0; white-space: normal; }
+.user-directory td { overflow-wrap: anywhere; }
+@media (min-width: 761px) {
+  .user-directory td:nth-child(n+2):nth-child(-n+5) { min-width: 9em; max-width: 19em; white-space: normal; }
+}
+@media (max-width: 760px) {
+  .admin-access-page .user-directory .tscroll { max-height: max(55vh, var(--viewport-list-height, 55vh)); }
+  .user-directory :is(table, thead, tbody) { display: block; min-width: 0; }
+  .user-directory thead { position: sticky; top: 0; z-index: 2; background: var(--surface-1); }
+  .app[data-screen="users"] .user-directory tr {
+    display: grid;
+    grid-template-columns: 24px minmax(0, 1fr) auto;
+    align-items: center;
+    height: auto;
+    gap: 6px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  .user-directory tbody tr:last-child { border-bottom: 0; }
+  .admin-access-page .user-directory tr > :is(td, th) {
+    min-width: 0; height: auto; width: auto; padding: 0; border: 0; white-space: normal;
+  }
+  .admin-access-page .user-directory thead th:nth-child(n+3):not(:last-child) {
+    position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden;
+  }
+  .admin-access-page .user-directory thead th:last-child { text-align: right; }
+  .user-directory td:last-child:not([colspan]) { grid-column: 3; grid-row: 1; }
+  .user-directory td[colspan], .user-directory td[data-label] { grid-column: 1/-1; }
+  .user-directory td[data-label] { display: grid; grid-template-columns: max(6em, 27%) minmax(0, 1fr); gap: 8px; }
+  .user-directory td[data-label] > span { min-width: 0; justify-self: start; }
+  .user-directory td[data-label]::before {
+    content: attr(data-label);
+    color: var(--ink-3);
+    font-family: var(--sans);
+  }
+}
+.admin-access-page .admin-access-note[role="alert"] { color: var(--crit); overflow-wrap: anywhere; }
+.admin-access-page .admin-access-note[role="alert"] button { margin-left: 8px; }
 .admin-audit-filter { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .admin-audit-filter-label { flex: 0 0 auto; color: var(--ink-2); font-size: max(var(--font-min-readable, 14.5px), 12px); }
 .app .content .admin-audit-table { min-width: 840px; table-layout: fixed; }
+/* A loading, retry or empty message must not inherit the five-column width. */
+@media (max-width: 900px) {
+  .app .content .admin-audit-table:has(td[colspan]) { min-width: 0; width: 100%; }
+  .admin-audit-table:has(td[colspan]) :is(colgroup, thead) { display: none; }
+  .admin-audit-table td[colspan] .empty { padding: 24px 12px; white-space: normal; }
+}
 .admin-audit-table .audit-col-time { width: 22ch; }
 .admin-audit-table .audit-col-actor { width: 14%; }
 .admin-audit-table .audit-col-action { width: 20%; }
@@ -79,6 +124,20 @@
 /* Use a neutral avatar placeholder in the new-user dialog. */
 .ava-placeholder{width:46px;height:46px;border-radius:50%;flex:0 0 46px;background:var(--surface-2,#f2f5f9);color:var(--ink-3,#98a2b3);display:flex;align-items:center;justify-content:center;border:1px solid var(--line,#e3e8ef)}
 .ava-placeholder svg{width:22px;height:22px}
+.user-editor-heading { display: flex; align-items: center; gap: 12px; margin-bottom: 2px; }
+.user-editor-heading > div { min-width: 0; overflow-wrap: anywhere; }
+.user-editor-heading .ava:not(.ava-placeholder) {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--c-blue), var(--c-green));
+  color: #fff;
+  font-size: 19px;
+}
+.user-editor-heading ~ div .poschip { max-width: 100%; overflow-wrap: anywhere; }
 
 .managed-password-hint {
   margin: 4px 0 0;

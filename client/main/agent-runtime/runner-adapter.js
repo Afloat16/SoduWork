@@ -96,6 +96,12 @@ function _legacyOptions(request) {
     native.pi && native.pi.openOptions || {};
 }
 
+function freeHandAccess(capability) {
+  return capability?.schema === 'soduwork.access-policy/v1' && capability.supported === true &&
+    capability.approval === 'native-acp' && capability.sandbox === false &&
+    Array.isArray(capability.modes) && capability.modes.length === 1 && capability.modes[0] === 'full';
+}
+
 function _text(value, limit = 20000) {
   return String(value == null ? '' : value).trim().slice(0, limit);
 }
@@ -511,6 +517,12 @@ async function createRunnerHandle(request, defaults, initialSession) {
   const resumedRef = String(opts.resumePath || '');
   const runnerRef = resumedRef || predictedRef;
   const resumeNative = Boolean(resumedRef && opts.nativeSessionStarted !== false);
+  const fullOnly = adapterId === 'freehand';
+  if (fullOnly && (opts.readOnly || opts.taskSession || opts.taskRef || opts.automationId ||
+      opts.nativeRelay || opts.appContext || request.consumer === 'automation' ||
+      (!resumeNative || opts.accessPolicy) && opts.accessPolicy?.mode !== 'full')) {
+    throw new RuntimeContractError('ACCESS_POLICY_UNSUPPORTED', 'FreeHand 仅支持已确认完全访问的本机普通对话');
+  }
   if (opts.nativeDispatchId && predictedRef !== runnerRef)
     throw new RuntimeContractError('RUNNER_SEGMENT_IDENTITY_INVALID', '原会话执行状态尚未确认，请稍后再次核实');
   // File discovery is scoped to the conversation, while startedAt tracks the
@@ -600,18 +612,32 @@ async function createRunnerHandle(request, defaults, initialSession) {
   const journalOptions = { scratchWorkRoot: opts.scratchWorkRoot, workspaceBinding: opts.workspaceBinding };
   const outputRoot = () => deliveryWorkspaces.root(cwd, deliveryWorkspace);
   const outputChanges = () => (deliveryWorkspace ? state.deliveryFileChanges : state.fileChanges) || null;
-  let accessControl = { schema: 'soduwork.access-policy/v1', supported: false, modes: [], canChangeDuringSession: false };
-  if (opts.accessPolicy) {
+  let accessControl = null;
+  const requestOnly = runtimeSpec.accessControl?.approval === 'acp-request';
+  const nativeConfig = ['copilot', 'omp', 'zeroclaw'].includes(adapterId);
+  const accessRules = require('../access-control/policy');
+  const initialPolicy = opts.accessPolicy || (nativeConfig && !resumeNative
+    ? accessRules.create(opts.readOnly ? 'readonly' : 'standard', cwd) : null);
+  async function checkAccess(policy) {
     const probe = await detectAccessControl(runtime, adapterId, defaults.waitForDiscovery);
     if (!probe?.ok)
       throw new RuntimeContractError(probe?.code || 'RUNNER_PROBE_FAILED', (probe?.code ? '' : '执行机探测失败：') + String(probe?.error || probe?.reason || '请检查执行机状态后重试'));
     const capability = probe?.data?.accessControl;
-    if (capability?.supported !== true || capability.schema !== 'soduwork.access-policy/v1' ||
-        !Array.isArray(capability.modes) || !capability.modes.includes(opts.accessPolicy.mode)) {
+    if (fullOnly && (!freeHandAccess(capability) || policy?.mode !== 'full' || policy.schema !== accessRules.SCHEMA))
+      throw new RuntimeContractError('ACCESS_POLICY_UNSUPPORTED', 'FreeHand 需要本次会话的完全访问授权及兼容的执行机');
+    if (requestOnly) {
+      if (policy || opts.readOnly || capability?.schema !== accessRules.SCHEMA || capability.supported !== false ||
+          capability.approval !== 'acp-request' || !Array.isArray(capability.modes) || capability.modes.length) {
+        throw new RuntimeContractError('ACCESS_POLICY_UNSUPPORTED', '此底座仅支持按次确认，请检查执行机版本或选择支持所选权限的底座');
+      }
+    } else if (capability?.supported !== true || capability.schema !== accessRules.SCHEMA ||
+        !Array.isArray(capability.modes) || !capability.modes.includes(policy?.mode) ||
+        nativeConfig && capability.nativePermissionConfig !== true) {
       throw new RuntimeContractError('ACCESS_POLICY_UNSUPPORTED', '执行机尚未支持此权限模式，请更新执行机或选择兼容底座');
     }
-    accessControl = capability;
+    return capability;
   }
+  if (initialPolicy || requestOnly && !resumeNative) accessControl = await checkAccess(initialPolicy);
   const allowHistoricalModel = !opts.startDeviceSegment && Boolean(resumedRef || opts.resumedConversation);
   // A bare wire id in an account-only archive belongs to the same CLI account.
   // An empty legacy choice stays unselected until the catalog confirms a model.
@@ -713,7 +739,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
   const selectedSkillRows = dirs => _skillRows(dirs, false, skillReadScope);
   const state = {
     alias, runnerRef, dispatchId, cwd, deliveryWorkspace, adapterId, displayName, taskBindings,
-    accessPolicy: require('../access-control/policy').normalize(opts.accessPolicy, cwd),
+    accessPolicy: accessRules.normalize(initialPolicy, cwd),
     accessControl,
     pendingPermissions: [],
     accessRestorePending: Boolean(resumeNative && !opts.accessPolicy),
@@ -2006,7 +2032,23 @@ async function createRunnerHandle(request, defaults, initialSession) {
     // Failed preflight must not poison an ordinary follow-up's selection.
     next.options = { ...next.options, pluginIds: next.options.clearPluginSelection === true
       ? [] : requested.length ? requested.slice() : state.activePluginIds.slice() };
-    const completion = turnQueue.run(next, () => {
+    // Keep historical sessions readable. Recheck the live channel before
+    // submitting a new turn, including the first turn after a resume.
+    const checkedTurn = async () => {
+      state.accessCheckPending = true;
+      try {
+        const fallback = nativeConfig && !state.accessPolicy && !state.nextAccessPolicy
+          ? accessRules.create(opts.readOnly ? 'readonly' : 'standard', cwd) : null;
+        const confirmed = await checkAccess(state.nextAccessPolicy || state.accessPolicy || fallback);
+        if (state.disposed || state.cancelRequested || next.stopRequested) return { ok: true, cancelled: true };
+        if (fallback && !state.accessPolicy && !state.nextAccessPolicy) state.accessPolicy = fallback;
+        state.accessControl = confirmed;
+      } finally {
+        state.accessCheckPending = false;
+      }
+      return startTurn();
+    };
+    const startTurn = () => {
       if (next.options.controlled) return next.options.controlled.execute(handle, next.text, next.attachments);
       const send = () => {
         if (state.disposed || state.cancelRequested || state.goalPaused || next.stopRequested) return { ok: true, cancelled: true };
@@ -2109,7 +2151,8 @@ async function createRunnerHandle(request, defaults, initialSession) {
         emit('changed');
         return skillSelectionFailure;
       });
-    });
+    };
+    const completion = turnQueue.run(next, requestOnly || nativeConfig || fullOnly ? checkedTurn : startTurn);
     // beforeTurn and model selection can wait without producing a native
     // event. Publish the cancellable preparation to the original sender too.
     if (turnQueue.active() === next && !next.options.controlled && !next.nativeSubmissionStarted)
@@ -2208,7 +2251,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     async setAccessPolicy(value, expectedRevision) {
       const rules = require('../access-control/policy');
       if (state.disposed || state.accessRestorePending || !state.accessControl?.supported || !state.accessControl?.canChangeDuringSession) return { ok: false, reason: '执行机尚未支持会话权限切换，请更新执行机' };
-      if (state.accessChangePending) return { ok: false, reason: '正在保存权限，请稍候' };
+      if (state.accessChangePending || state.accessCheckPending) return { ok: false, reason: '正在核对权限，请稍候' };
       const policy = rules.next(value.mode, cwd, state.nextAccessPolicy || state.accessPolicy, expectedRevision);
       if (policy.revision !== value.revision) return { ok: false, reason: '权限状态已变化，请重新选择' };
       state.accessChangeGeneration = (state.accessChangeGeneration || 0) + 1;
@@ -2373,6 +2416,9 @@ async function createRunnerHandle(request, defaults, initialSession) {
       return { ok: true, thinking: { ...next, levels: next.levels.slice() } };
     },
     submit(text, attachments, options) {
+      if (fullOnly && (options?.source === 'automation' || options?.taskId || options?.controlled ||
+          options?.goalMode || state.intent === 'goal' || handle.taskRef || handle.taskIds?.length))
+        return { accepted: false, result: { ok: false, reason: 'FreeHand 仅支持本机普通对话' } };
       const value = String(text ?? '');
       if (!value.trim()) return { accepted: false, result: { ok: false, reason: '请输入内容' } };
       if (value.length > 50000) return { accepted: false, result: { ok: false,
@@ -2451,7 +2497,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
       const question = request?.action === 'native.question';
       const validDecision = question ? value.decision === 'deny' || value.decision === 'answer' &&
         typeof value.optionId === 'string' && Array.isArray(request.options) && request.options.some(item => item?.optionId === value.optionId)
-        : ['once', 'session', 'deny'].includes(value.decision);
+        : ['once', 'deny'].includes(value.decision) || value.decision === 'session' && request?.allowSession !== false && !requestOnly;
       if (state.disposed || state.cancelRequested || state.stopSent || !request || request.policyRevision !== value.policyRevision || !validDecision) {
         return { ok: false, reason: '这条权限请求已失效，请使用当前请求' };
       }
@@ -2627,12 +2673,17 @@ async function createRunnerHandle(request, defaults, initialSession) {
     state.status = 'streaming';
     setTimeout(poll, 0);
   }
-  // Old sessions remain usable while capability discovery runs. An old Runner
-  // never gets a versioned change unless it explicitly advertises this protocol.
-  if (!opts.accessPolicy) Promise.resolve().then(() => detectAccessControl(runtime, adapterId, defaults.waitForDiscovery))
-    .then(reply => { if (!state.disposed && reply?.ok && reply.data?.accessControl?.schema === 'soduwork.access-policy/v1') {
-      state.accessControl = reply.data.accessControl; emit('access-capability');
-    } }).catch(() => {});
+  // Discovery can fill a missing legacy capability, but cannot override a
+  // session receipt. A request-only archive needs proof of its own channel.
+  if (!accessControl && !requestOnly) {
+    Promise.resolve().then(() => detectAccessControl(runtime, adapterId, defaults.waitForDiscovery))
+      .then(reply => {
+        if (!state.disposed && !state.accessControl && reply?.ok && reply.data?.accessControl?.schema === accessRules.SCHEMA) {
+          state.accessControl = reply.data.accessControl;
+          emit('access-capability');
+        }
+      }).catch(() => {});
+  }
   return handle;
 }
 
@@ -2770,20 +2821,40 @@ function createRunnerRuntimeAdapter(options) {
     capabilities: runnerCapabilities(runtimeSpec),
     async detect() {
       try {
+        if (adapterId === 'freehand' && process.platform === 'win32')
+          return { ok: false, state: 'unsupported', reason: 'FreeHand 仅支持 macOS 和 Linux' };
         const item = await detectRuntime().catch(async error => {
           if (adapterId !== 'codex' || error.code) throw error;
           await new Promise(resolve => setTimeout(resolve, 500));
           return detectRuntime();
         });
-        if (adapterId === 'codex' && item.setupState === 'bad' && item.probe?.historical === false && item.probe.ok === false) {
+        if (adapterId === 'freehand' && item.installed && !freeHandAccess(item.accessControl))
+          return { ok: false, state: 'unsupported', reason: '请更新执行机以使用 FreeHand' };
+        const requiresAccount = runtimeSpec.modelMode === 'account' && !runtimeSpec.cliModelConfig;
+        const loginState = item.authStatus || item.auth || item.setupState || item.state;
+        const testedAccountFailure = runtimeSpec.modelMode === 'account' && loginState !== 'authed' && item.probe?.historical === false &&
+          item.probe.ok === false && item.probe.failureKind === 'account_auth_required';
+        if (item.installed && (requiresAccount && loginState === 'unauthed' || testedAccountFailure)) {
+          return { ok: false, state: 'unauthed', reason: item.why || '请先登录此底座的厂商账号' };
+        }
+        if (item.installed && runtimeSpec.modelMode === 'account' && loginState !== 'authed' && item.probe?.requiresAccountVerification === true) {
+          return { ok: false, state: 'unknown', reason: item.why || '请在 Agent 管理中重新测试底座' };
+        }
+        if (requiresAccount && item.installed && loginState === 'unknown') {
+          return { ok: false, state: 'unknown', reason: item.why || '暂时无法确认底座登录状态，请重新检测' };
+        }
+        if (requiresAccount && item.setupState === 'bad' && item.probe?.historical === false && item.probe.ok === false &&
+            !(loginState === 'authed' && item.probe.failureKind === 'account_auth_required')) {
           return { ok: false, state: 'probeFailed', reason: item.why || item.probe.detail };
         }
         // nollm describes the managed route. An updated Runner can still open the
         // installed CLI with its account. Verify that account when choosing a model.
-        const vendorAccountOnly = item.state === 'nollm' && runtimeSpec.vendorModels === true && item.vendorModels === true;
-        return item.installed && (vendorAccountOnly || !['unauthed', 'nollm', 'missing'].includes(item.state))
-          ? { ok: true, version: item.version || '', path: item.bin || '', state: vendorAccountOnly ? 'ready' : item.state || 'ready',
+        const vendorAccountOnly = item.state === 'nollm' && loginState !== 'unauthed' && runtimeSpec.vendorModels === true && item.vendorModels === true;
+        return item.installed && (vendorAccountOnly || !['nollm', 'missing'].includes(item.state))
+          ? { ok: true, version: item.version || '', path: item.bin || '', state: vendorAccountOnly || item.state === 'unauthed' ? 'ready' : item.state || 'ready',
             ...(vendorAccountOnly ? { vendorAccountOnly: true } : {}),
+            ...(runtimeSpec.modelMode === 'account' && adapterId !== 'codex' && loginState !== 'authed' && !(item.probe?.ok === true && item.probe.historical === false)
+              ? { authStatus: 'unknown' } : {}),
             ...(item.accessControl ? { accessControl: item.accessControl } : {}) }
           : { ok: false, reason: item.why || '这台电脑还没安装 ' + displayName,
             state: item.state || 'missing',

@@ -13,6 +13,8 @@ import time
 import uuid
 from types import SimpleNamespace
 
+from ..agent_catalog import LOCAL_DIALOGUE_ONLY
+
 from . import (
     access_policy,
     agent_naming,
@@ -230,14 +232,15 @@ _HUB_CLUSTER_MODE = False  # Set only by Hub lifespan, never by standalone Runne
 
 def configured(cfg: dict | None = None) -> bool:
     """A real installed CLI is sufficient for local-provider availability."""
-    if _HUB_CLUSTER_MODE:
+    if _HUB_CLUSTER_MODE or _cfg_profile(cfg or {}) in LOCAL_DIALOGUE_ONLY:
         return False
     prof = _PROFILES.get(_cfg_profile(cfg or {}))
     return bool(prof and prof["bin"]() and not _profile_runtime_issue(prof))
 
 
 def default_assignee(cfg: dict | None = None) -> dict:
-    return {"id": "local:" + _cfg_profile(cfg or {}), "type": "agent"}
+    key = _cfg_profile(cfg or {})
+    return {} if key in LOCAL_DIALOGUE_ONLY else {"id": "local:" + key, "type": "agent"}
 
 
 def assignee_type(cfg: dict | None = None) -> str:
@@ -256,6 +259,8 @@ def list_assignees_sync(cfg: dict) -> dict:
     capability_report = execution_capabilities.runtime_report(_workspace_root(cfg or {}))
     agents = []
     for key, prof in list(_PROFILES.items()):
+        if key in LOCAL_DIALOGUE_ONLY:
+            continue
         exe = prof["bin"]()
         if not exe or _profile_runtime_issue(prof):
             continue
@@ -285,6 +290,8 @@ def _busy(cli: str) -> bool:
 
 def resolve_assignee_sync(cfg: dict, aid: str, atype: str = "") -> dict | None:
     key = (aid or "").split(":", 1)[-1]
+    if key in LOCAL_DIALOGUE_ONLY:
+        return None
     prof = _PROFILES.get(key)
     if not prof or not prof["bin"]() or _profile_runtime_issue(prof):
         return None
@@ -561,7 +568,7 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
                         assignee: dict | None = None, ctx: dict | None = None, *,
                         capability_grants: list[str] | None = None) -> dict:
     ctx = dict(ctx or {})
-    key = ((assignee or {}).get("id") or default_assignee(cfg)["id"]).split(":", 1)[-1]
+    key = ((assignee or {}).get("id") or default_assignee(cfg).get("id", "")).split(":", 1)[-1]
     prof = _PROFILES.get(key)
     if not prof:
         return {"ok": False, "code": "AGENT_UNAVAILABLE",
@@ -690,7 +697,9 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
         return {"ok": False, "error": str(exc)}
     cfg.pop("accessPolicy", None)  # dispatch policy comes from the validated context
     try:
-        policy = access_policy.prepare(key, ctx.get("accessPolicy"), ws)
+        policy = access_policy.prepare_turn(
+            key, ctx.get("accessPolicy"), ws, mode=ctx.get("mode"),
+            local_dialogue=cfg.get("_eventDestination") == "local" and ctx.get("conversationMode") == "adaptive")
     except access_policy.PolicyError as exc:
         return {"ok": False, "code": exc.code, "error": str(exc)}
     if policy:
@@ -754,11 +763,6 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
                 "error": "项目上下文准备失败：" + type(exc).__name__,
             }
     staged = _stage_inputs(sid, files)
-    from . import runtime_images
-    try:
-        cfg = runtime_images.prepare(cfg, staged, os.path.join(_store_dir(sid), "inputs"))
-    except (runtime_images.ImageInputError, OSError) as exc:
-        return {"ok": False, "error": str(exc)}
     if staged:
         ctx["inputFiles"] = staged
     from . import local_task_goal
@@ -770,6 +774,11 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
         return {"ok": False, "error": "当前底座尚未验证任务级自动续跑，请使用受支持的底座"}
     # Runner attaches its current, bounded skill catalog at each process launch.
     prompt = _compose(t, {**ctx, "skills": []})
+    from . import runtime_images
+    try:
+        cfg, prompt = runtime_images.prepare_turn(cfg, staged, os.path.join(_store_dir(sid), "inputs"), prompt)
+    except (runtime_images.ImageInputError, OSError) as exc:
+        return {"ok": False, "error": str(exc)}
     mode = "plan" if ctx.get("mode") == "plan" or (policy or {}).get("mode") == "readonly" else "work"
     artifact_mode = str(ctx.get("deliveryMode") or "").strip().lower()
     if artifact_mode not in ("files", "git", "mixed"):

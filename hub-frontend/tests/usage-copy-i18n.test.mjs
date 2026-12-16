@@ -85,6 +85,24 @@ test('the rendered Chinese usage copy uses 用量 consistently for records, tool
   assert.doesNotMatch(textOf(tooltip), /用药|代币/)
 })
 
+test('usage pagination uses a complete phrase for each locale and separates the action from the ledger name', async t => {
+  t.after(() => setLocale('zh-CN'))
+  for (const [locale, summary, next] of [
+    ['zh-CN', '共 25 条模型组合 · 第 1 / 3 页', '模型组合下一页'],
+    ['en-US', 'Model combinations · 25 total · Page 1 / 3', 'Model combinations – Next page'],
+    ['ja-JP', 'モデルの組み合わせ 全25件 · 1 / 3 ページ', 'モデルの組み合わせの次のページ'],
+    ['ko-KR', '모델 조합 총 25건 · 1 / 3페이지', '모델 조합 다음 페이지'],
+  ]) {
+    setLocale(locale)
+    const pager = await mount(t, screen, {
+      privateExports: ['Pager'], exportName: 'Pager', dependencies: dependencies({}),
+      props: { page: 1, pages: 3, total: 25, label: tx('模型组合') },
+    })
+    assert.equal(textOf(pager.nodes(node => node.type === 'span')[0]), summary)
+    assert.equal(pager.nodes(node => node.type === 'button')[1].props['aria-label'], next)
+  }
+})
+
 for (const locale of ['zh-CN', 'en-US', 'ja-JP', 'ko-KR']) {
   test(locale + ': system scenes localize in filters, chart and recent records without translating business names', async t => {
     setLocale(locale); t.after(() => setLocale('zh-CN'))

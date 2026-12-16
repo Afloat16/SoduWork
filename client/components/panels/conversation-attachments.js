@@ -13,6 +13,8 @@
   const ANALYSIS_MAX_BYTES = 24 * 1024 * 1024;
   const ANALYSIS_FILE_BYTES = 12 * 1024 * 1024;
   const ANALYSIS_TEXT_CHARS = 240000;
+  const SVG_MIME = 'image/svg+xml';
+  const RASTER_MIME = /^image\/(?:png|jpeg|gif|webp|bmp|avif|x-icon)$/;
   const THUMB_CACHE_LIMIT = 48;
   const thumbCache = new Map();
   const thumbPending = new Map();
@@ -54,6 +56,25 @@
     return hit ? hit[1] : '';
   }
 
+  function mime(type) {
+    const value = String(type || '').split(';', 1)[0].trim().toLowerCase();
+    return value === 'image/svg' || value === 'application/svg+xml' ? SVG_MIME : value;
+  }
+
+  function isSvg(name, type) {
+    return extension(name) === 'svg' || mime(type) === SVG_MIME;
+  }
+
+  async function svgText(file) {
+    const cap = (ANALYSIS_TEXT_CHARS + 1) * 4;
+    const bytes = new Uint8Array(await file.slice(0, cap).arrayBuffer());
+    const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le'
+      : bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : 'utf-8';
+    const value = new TextDecoder(encoding, { fatal: true }).decode(bytes, { stream: file.size > cap });
+    if (!value.trim() || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value)) throw Error('无法读取 SVG 内容');
+    return value;
+  }
+
   function understandingHint(count, userText) {
     // Attachment chips already provide the necessary context. Keep the
     // compatibility helper empty so legacy callers cannot reintroduce a
@@ -79,7 +100,7 @@
   }
   const MIME_EXT = {
     'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif',
-    'image/webp': 'webp', 'image/bmp': 'bmp', 'application/pdf': 'pdf',
+    'image/webp': 'webp', 'image/bmp': 'bmp', [SVG_MIME]: 'svg', 'application/pdf': 'pdf',
   };
 
   /*
@@ -116,8 +137,8 @@
 
   function pastedName(file, index) {
     if (file && file.name && file.name !== 'image.png') return file.name;
-    const type = String((file && file.type) || 'image/png').split('/')[1] || 'png';
-    const ext = type === 'jpeg' ? 'jpg' : type.replace(/[^a-z0-9]+/gi, '') || 'png';
+    const type = mime(file?.type);
+    const ext = MIME_EXT[type] || type.split('/')[1]?.replace(/[^a-z0-9]+/gi, '') || 'png';
     const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
     return '粘贴图片-' + stamp + (index ? '-' + (index + 1) : '') + '.' + ext;
   }
@@ -133,8 +154,8 @@
   }
 
   function isImage(row) {
-    return /^image\/(?:png|jpeg|webp|gif)$/i.test(String((row && row.type) || '')) ||
-      /\.(?:png|jpe?g|webp|gif)$/i.test(String((row && row.name) || ''));
+    return isSvg(row.name, row.type) || /^image\/(?:png|jpeg|webp|gif)$/i.test(row.type) ||
+      /\.(?:png|jpe?g|webp|gif)$/i.test(row.name);
   }
 
   function messageAttachment(row) {
@@ -158,7 +179,7 @@
   function messageHtml(files) {
     const rows = (files || []).map((file) => ({
       name: String((file && (file.name || file.filename)) || file || '').trim(),
-      type: String((file && (file.type || file.contentType)) || ''),
+      type: String((file && (file.type || file.contentType || file.mimeType)) || ''),
       size: Number((file && file.size) || 0),
       previewRef: file?.kind === 'dir' ? '' : String(file?.previewRef || ''),
     })).filter((row) => row.name);
@@ -168,8 +189,9 @@
   }
 
   function dataUrl(reply) {
-    return reply && reply.ok && reply.data
-      ? 'data:' + (reply.mimeType || 'image/png') + ';base64,' + reply.data : '';
+    // The main process rasterizes SVG before returning either thumbnail or full bytes.
+    return reply?.ok && reply.data && RASTER_MIME.test(reply.mimeType)
+      ? 'data:' + reply.mimeType + ';base64,' + reply.data : '';
   }
 
   function rememberThumb(key, value) {
@@ -256,7 +278,7 @@
       if (!copy || typeof o.copy !== 'function' || copy.disabled) return;
       copy.disabled = true;
       try {
-        const result = await o.copy();
+        const result = await o.copy(body.querySelector?.('img'));
         if (!overlay.isConnected) return;
         if (result === false || (result && result.ok === false)) {
           throw new Error((result && result.reason) || '复制失败');
@@ -297,22 +319,34 @@
   }
   global.addEventListener?.('soduwork-data-scope-changed', closeMessagePreview);
 
-  async function copyImageFile(row, nativeCopy) {
+  async function copyImageFile(row, nativeCopy, preview) {
     if (!nativeCopy && (!navigator.clipboard || typeof navigator.clipboard.write !== 'function' || !global.ClipboardItem)) {
       throw new Error('当前系统不支持直接复制图片');
     }
     let blob = row.file;
     let mimeType = String(row.type || (blob && blob.type) || '').toLowerCase();
     if (mimeType !== 'image/png') {
-      if (typeof global.createImageBitmap !== 'function') throw new Error('当前图片格式暂时不能直接复制');
-      const bitmap = await global.createImageBitmap(blob);
+      // Chromium cannot reliably createImageBitmap from SVG blobs. Draw the
+      // existing passive img at a bounded size, including viewBox-only SVGs.
+      const svg = mimeType === SVG_MIME;
+      let bitmap;
+      if (svg) {
+        await preview.decode();
+        bitmap = preview;
+      } else {
+        if (typeof global.createImageBitmap !== 'function') throw new Error('当前图片格式暂时不能直接复制');
+        bitmap = await global.createImageBitmap(blob);
+      }
       try {
         const canvas = document.createElement('canvas');
-        canvas.width = bitmap.width;
-        canvas.height = bitmap.height;
+        const width = svg ? bitmap.naturalWidth : bitmap.width;
+        const height = svg ? bitmap.naturalHeight : bitmap.height;
+        const scale = svg ? Math.min(1, 4096 / Math.max(width, height), Math.sqrt(8000000 / (width * height))) : 1;
+        canvas.width = Math.max(1, Math.round(width * scale));
+        canvas.height = Math.max(1, Math.round(height * scale));
         const context = canvas.getContext('2d');
         if (!context) throw new Error('图片复制组件不可用');
-        context.drawImage(bitmap, 0, 0);
+        context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
         blob = await new Promise((resolve, reject) => canvas.toBlob(
           (value) => value ? resolve(value) : reject(new Error('图片转换失败')), 'image/png'));
         mimeType = 'image/png';
@@ -404,15 +438,18 @@
     const current = () => typeof o.isCurrent !== 'function' || o.isCurrent();
     if (!current()) return { ok: false, canceled: true };
     if (!api || typeof api.previewAttachment !== 'function') throw new Error('当前客户端版本不支持附件预览');
-    const type = String(attachment.contentType || '').split(';', 1)[0].trim().toLowerCase();
-    const image = /^image\/(png|jpeg|gif|webp|bmp|avif|x-icon)$/.test(type) ||
-      ((!type || type === 'application/octet-stream') && /^(png|jpe?g|gif|webp|bmp|avif|ico)$/.test(extension(attachment.filename)));
+    const type = mime(attachment.contentType || attachment.mimeType);
+    const ext = extension(attachment.filename);
+    const svg = (!ext && type === SVG_MIME) || (ext === 'svg' &&
+      ['', SVG_MIME, 'application/octet-stream', 'application/xml', 'text/xml', 'text/plain'].includes(type));
+    const image = svg || RASTER_MIME.test(type) ||
+      ((!type || type === 'application/octet-stream') && /^(png|jpe?g|gif|webp|bmp|avif|ico)$/.test(ext));
     const reply = await api.previewAttachment(Object.assign({}, attachment, { inlineImage: image }));
     // Discard image results after the host closes or the account changes; do not insert stale previews.
     if (!current()) return { ok: false, canceled: true };
     if (!reply || reply.ok === false) throw new Error(reply && reply.reason || '附件没有打开成功');
     if (!reply.data) return reply; // Documents still use the isolated native viewer.
-    if (!/^image\/(png|jpeg|gif|webp|bmp|avif|x-icon)$/.test(reply.mimeType || '')) throw new Error('附件不是受支持的图片');
+    if (!RASTER_MIME.test(reply.mimeType)) throw new Error('附件不是受支持的图片');
     const data = Uint8Array.from(atob(reply.data), c => c.charCodeAt(0));
     const file = new Blob([data], { type: reply.mimeType });
     const session = api.conversationSession;
@@ -518,10 +555,14 @@
         const key = [file.name, fileSize, file.lastModified].join(':');
         // Clear the draft before full restoration; preserve separate entries for repeated pastes of the same image.
         if (source !== 'paste' && source !== 'draft' && rows.some((row) => row.key === key)) continue;
-        const name = source === 'paste' && /^image\//i.test(file.type || '')
+        const name = source === 'paste' && mime(file.type).startsWith('image/')
           ? pastedName(file, rows.length) : (file.name || '附件');
-        const type = kind === 'dir' ? '' : file.type || '';
-        const url = /^image\//i.test(type) ? global.URL.createObjectURL(file) : '';
+        const svg = kind !== 'dir' && isSvg(name, file.type);
+        const type = kind === 'dir' ? '' : svg ? SVG_MIME : file.type || '';
+        // A picker may report SVG as XML or octet-stream. Use a typed Blob only
+        // as the source of an img, preserving the original file and its identity.
+        const preview = svg && file.type !== type ? new Blob([file], { type }) : file;
+        const url = /^image\//i.test(type) ? global.URL.createObjectURL(preview) : '';
         const row = { file, name, size: fileSize, type, key, url, kind };
         rows.push(row);
         // Folding a typed prompt is only a display change. Do not upload it to
@@ -655,7 +696,7 @@
         ? (png) => api.copyImage(png) : null;
       const view = previewShell({
         name: row.name, detail: size(row.size), say: notify,
-        copy: image ? () => copyImageFile(row, nativeCopy) : null,
+        copy: image && row.url ? preview => copyImageFile(row, nativeCopy, preview) : null,
       });
       if (image && row.url) { view.image(row.url, row.name); return; }
       let text = '';
@@ -727,14 +768,16 @@
         if (row.kind === 'dir' || !row.file) {
           item.mode = 'metadata'; out.push(item); continue;
         }
-        const textLike = /^text\//i.test(row.type || '') || TEXT_EXT.has(ext);
+        // SVG is XML reference material. Image-model APIs may reject raw SVG.
+        const svg = isSvg(row.name, row.type);
+        const textLike = svg || /^text\//i.test(row.type || '') || TEXT_EXT.has(ext);
         const image = /^image\//i.test(row.type || '');
         const document = DOCUMENT_EXT.has(ext);
         try {
           if (textLike) {
-            const value = await row.file.text();
+            const value = svg ? await svgText(row.file) : await row.file.text();
             item.mode = 'text';
-            item.text = String(value || '').slice(0, ANALYSIS_TEXT_CHARS);
+            item.text = String(value || '').slice(0, ANALYSIS_TEXT_CHARS).replace(/[\uD800-\uDBFF]$/, '');
             item.truncated = String(value || '').length > ANALYSIS_TEXT_CHARS;
           } else if ((image || document) && row.size <= ANALYSIS_FILE_BYTES &&
               row.size <= budget && (!image || imageCount < 6)) {

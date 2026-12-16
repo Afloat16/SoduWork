@@ -52,6 +52,16 @@ Managed OpenClaw uses [Node.js 24.24.0](https://nodejs.org/en/blog/release/v24.2
 
 The managed installer provisions the catalog's Node.js or Python version. Each Agent has its own package directory or virtual environment. Native recipes verify the platform-specific release digest. Oh My Pi includes Bun in its executable. Cursor reuses the execution user's sign-in when the CLI advertises its ACP login method. [ACP authentication](https://agentclientprotocol.com/protocol/v1/authentication)
 
+## Local chat permissions
+
+The runtime and the connected Runner determine permission support. The same rules apply to enterprise and personal models.
+
+- Pi, Codex Harness, Codex, OpenCode, Qwen Code, DeepSeek Harness, Kimi Code, GitHub Copilot CLI and Oh My Pi support **default**, **read-only** and **full access**. The Runner reapplies permissions when starting or resuming a session and stops the turn if the required settings cannot be confirmed.
+- With **per-request approval**, SoduWork asks about permission requests forwarded by the CLI and about writes and commands delegated to host tools. A one-time approval covers only that operation. The CLI may perform internal actions without asking SoduWork. For read-only work, choose a runtime with all three modes.
+- With **runtime-managed permissions**, the session has no confirmed SoduWork approval channel. Check the Runner version and connection if permissions are unconfirmed or the check fails.
+
+Plan mode alone does not establish read-only behavior. Before enabling all three modes, test direct writes, writes through commands, operations outside the workspace and reopening a session after switching from full access to read-only. Use an isolated workspace for these tests. These permissions do not provide operating system isolation.
+
 ## Add a provider
 
 1. Confirm the provider's stdio ACP executable and argument vector. Verify the protocol version with `initialize`, then test session creation, prompt updates, completion and cancellation. Advertise resume and tool capabilities only when the provider implements them. [ACP protocol](https://agentclientprotocol.com/protocol/v1/initialization)

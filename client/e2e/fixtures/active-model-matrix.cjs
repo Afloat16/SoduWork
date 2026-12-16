@@ -5,7 +5,7 @@ const { vendorModelRef } = require('../../core/model-choice');
 
 // Use production declarations and renderer controls. Replace the account and enterprise
 // directories at the preload boundary so no installations, logins or model calls occur.
-async function verify({ js, click, until, key }) {
+async function verify({ js, click, until, key, search }) {
   const specs = runtimes();
   await js(`
     window.fixtureRuntimes = ${JSON.stringify(specs)};
@@ -13,8 +13,10 @@ async function verify({ js, click, until, key }) {
     models = [
       {name:'gpt-5.4',label:'Shared model',providerId:'org-a',providerName:'SoduWork',providerKind:'openai-compat',reasoning:true},
       {name:'gpt-5.4',label:'Shared model',providerId:'org-b',providerName:'Org B',providerKind:'openai-compat',reasoning:true},
-      {name:'personal-alias',label:'Shared model',providerId:'mine',providerName:'My account',own:true},
-      {name:'local:model-77777777777777777777777777777777',label:'Shared model',providerId:'device:mine',providerName:'My endpoint',localOnly:true},
+      {name:'personal-alias',label:'Shared model',providerId:'mine',providerName:'My account',
+        providerKind:'openai-compat',keyFrom:'mine',own:true},
+      {name:'local:model-77777777777777777777777777777777',label:'Shared model',providerId:'device:mine',
+        providerName:'My endpoint',providerKind:'openai-compat',keyFrom:'mine',localOnly:true},
       {name:'anthropic-only',label:'Messages model',providerId:'test',providerKind:'anthropic'},
       {name:'binary',label:'Binary model',providerId:'org-a',providerKind:'openai-compat',reasoning:true,supportsReasoningEffort:false},
     ];
@@ -68,11 +70,15 @@ async function verify({ js, click, until, key }) {
       thinking:${spec.id === 'pi' ? "matrixThinking('low')" : '{}'}});
       matrixCalls.length=0;controls.render();void 0`);
     await openList();
+    if (spec.id === 'codex-harness') {
+      assert.equal(await js('document.querySelector("[data-thinking-label]").innerText'), '由底座自身管理');
+      assert.equal(await js('document.querySelector("[data-thinking-toggle]:enabled")'), null);
+    }
     assert.equal(await js('Boolean(document.querySelector("[data-model-provider]"))'), isManaged, spec.id + ' managed source');
     assert.equal(await js('Boolean(document.querySelector("[data-model-provider=\\"device:mine\\"]"))'), isManaged, spec.id + ' device model availability');
     if (isManaged) {
       const source = await js('document.querySelector("[data-model-provider=\\"device:mine\\"] small").textContent');
-      assert.match(source, /本机添加的模型/);
+      assert.equal(source, '本机 · My endpoint');
     }
     if (spec.vendorModels && isManaged)
       assert.equal(await js('document.querySelector("[data-model-provider=org-a] small").textContent'), 'SoduWork', spec.id + ' enterprise source label');
@@ -109,11 +115,19 @@ async function verify({ js, click, until, key }) {
       spec.vendorModels && isManaged ? 'org-b' : provider, spec.id + ' checked provider');
     if (isManaged) {
       const personal = '[data-model-name="personal-alias"]';
-      assert.match(await js(`document.querySelector('${personal} small').textContent`), /账号添加的模型/);
+      assert.equal(await js(`document.querySelector('${personal} small').innerText`), '账号 · My account');
+      if (spec.id === 'codex-harness') {
+        assert.match(await js(`document.querySelector('${personal}').title`), /账号添加的模型 · My account · OpenAI 兼容 · 自己的额度/);
+        await search('本机添加的模型');
+        assert.deepEqual(await js('Array.from(document.querySelectorAll("[data-model-name]"),row=>row.dataset.modelProvider)'), ['device:mine']);
+        await search('My account');
+        assert.deepEqual(await js('Array.from(document.querySelectorAll("[data-model-name]"),row=>row.dataset.modelProvider)'), ['mine']);
+      }
       await click(personal);
       assert.deepEqual(await js('matrixCalls.at(-1)'), {ref,name:'personal-alias',providerId:'mine'});
       if (await js('!document.querySelector(".nmodel-pop").hidden')) await key('Escape');
       await openList();
+      assert.equal(await js(`document.querySelector('${personal}').getAttribute('aria-selected')`), 'true');
       await click('[data-model-name="local:model-77777777777777777777777777777777"]');
       assert.deepEqual(await js('matrixCalls.at(-1)'), {ref,name:'local:model-77777777777777777777777777777777',providerId:'device:mine'});
       if (await js('!document.querySelector(".nmodel-pop").hidden')) await key('Escape');

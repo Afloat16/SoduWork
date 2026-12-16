@@ -41,9 +41,7 @@ async function fixture(t, spec, overrides = {}) {
   const runtime = { async rpc(op, payload) {
     calls.push({ op, payload });
     if (op === 'runtime.models') return { ok: true, data: { ok: true, catalogAvailable: true, models: [{ id: 'account-model' }] } };
-    if (op === 'runtime.detect') return { ok: true, data: { accessControl: {
-      schema: 'soduwork.access-policy/v1', supported: true, modes: ['standard', 'full', 'readonly'], canChangeDuringSession: true,
-    } } };
+    if (op === 'runtime.detect') return require('./fixture/runner-access.cjs').runnerDetected(payload.key);
     if (op === 'job.dispatch' || op === 'job.comment') {
       round++; events.push({ seq: events.length + 1, kind: 'user', text: op === 'job.dispatch' ? payload.ctx.conversationUserText : payload.text });
       return { ok: true, data: { ok: true, ref: id } };
@@ -60,7 +58,8 @@ async function fixture(t, spec, overrides = {}) {
   const adapter = createRunnerRuntimeAdapter({ app, runtimeSpec: spec, runnerRuntime: runtime,
     modelConfig: { fetchModel: async () => ({ ok: true, model }) } });
   const session = await adapter.createSession({ identity: {}, native: { runner: { openOptions: {
-    app, cwd, ref, skillDirs: [base.path], capabilityIds: [], accessPolicy: rules.create('standard', cwd),
+    app, cwd, ref, skillDirs: [base.path], capabilityIds: [],
+    accessPolicy: spec.accessControl.supported ? rules.create(spec.accessControl.modes[0], cwd) : null,
     resolveSkills: async names => { resolutions.push(names.slice());
       if (overrides.holdPrepare) await new Promise(resolve => { preparing = resolve; });
       if (deny) throw Error('技能已撤回');
@@ -101,7 +100,11 @@ for (const spec of specs) {
     assert.deepEqual(next.cfg.skillSelection.map(row => row.name), ['base']);
     assert.equal(next.cfg.skillSelection[0].path, f.refreshed.path, 'same-name selection replaces rather than duplicates metadata');
     assert.equal(next.cfg.automaticSkills, false);
-    assert.equal(next.cfg.accessPolicy.mode, 'standard');
+    if (spec.accessControl.supported) assert.equal(next.cfg.accessPolicy.mode, spec.accessControl.modes[0]);
+    else {
+      assert.equal(next.cfg.accessPolicy, undefined);
+      assert.equal(f.handle.snapshot().accessControl.approval, 'acp-request');
+    }
     assert.equal((await f.handle.submit('plain follow-up', []).completion).ok, true);
     const final = f.calls.filter(row => row.op === 'job.comment').at(-1).payload;
     assert.equal(final.cfg.automaticSkills, true);

@@ -783,6 +783,10 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       }
       const selectNativeSource = async native => {
         await assertHistoryCurrent();
+        // An account alias may reattach a running FreeHand session, but only a
+        // local open can start one. Keep the passive view intact on refusal.
+        if (native.adapterId === 'freehand' && session.findBySessionId(native.id)?.adapterId !== 'freehand')
+          throw Error('FreeHand 仅支持本机普通对话');
         // A previously attached account projection may have hidden an archive
         // while local history was unavailable. Retire only that passive view;
         // an existing execution runtime must be reattached below, never closed.
@@ -1116,8 +1120,17 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
           resume = { ...resume, path: '', runtimeConversationId: '' };
         }
       }
+      let requirementBot;
+      if (raw?.requirementBotMode !== undefined) {
+        if (!desktopContinuation || resume || appRequest || work.first || accessConsent)
+          throw Error('请从需求池新建机器人会话');
+        requirementBot = await require('../access-control/requirement-bot').prepare({
+          app, event, options: raw, identity, currentIdentity: () => assertHistoryCurrent(),
+          request: taskInput.request, confirm: confirmFullAccess,
+        });
+      }
       const permitted = await workOpening.applyPolicy({ app, event, options: opts, resume: startSavedCopy ? null : resume, work, cwd,
-        automationContext, accessConsent, BrowserWindow, confirmFullAccess });
+        automationContext, accessConsent, BrowserWindow, confirmFullAccess: requirementBot?.confirmFullAccess || confirmFullAccess });
       if (!permitted.ok) { await capabilityPromise.catch(() => {}); return permitted; }
       const replacedWorkspace = workspaceBinding.replaced && !continuationGrant && resume &&
         workspaceBinding.unverifiedAliases.some(old => workspaces.samePath(old, resume.cwd));
@@ -1337,6 +1350,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         if (staged.files.length) await require('./paired-history-inputs.cjs').remember(app, opened.session.sessionId, ref);
         await require('../conversation/acceptance-session').attach(app, opened.session,
           resume ? { resumed: true } : { ...opts, resumed: false }, identity);
+        requirementBot?.bind(opened.session);
         accessConsent?.assertValid();
         opened.session.ui = {
           mode: spec.readOnly ? 'readonly' : 'full',
@@ -1381,7 +1395,10 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         throw error;
       }
     } catch (e) {
-      if (['HISTORY_PENDING_USER_TAIL_CHANGED', 'WORKSPACE_RELOCATION_REQUIRED', 'WORKSPACE_RELOCATION_CANCELLED', 'WORKSPACE_RECORD_UNAVAILABLE', 'HISTORY_TOO_LARGE'].includes(e?.code)) return { ok: false, code: e.code, reason: e.message };
+      if (e?.code === 'HISTORY_CONCURRENT_UPDATE') return { ok: false, code: e.code, reason: '会话已变化，请重新打开' };
+      if (['HISTORY_INCOMPLETE', 'HISTORY_PENDING_USER_TAIL_CHANGED', 'WORKSPACE_RELOCATION_REQUIRED',
+        'WORKSPACE_RELOCATION_CANCELLED', 'WORKSPACE_RECORD_UNAVAILABLE', 'HISTORY_TOO_LARGE'].includes(e?.code))
+        return { ok: false, code: e.code, reason: e.message };
       return { ok: false, reason: '起会话失败：' + String((e && e.message) || e) };
     } finally {
       accessConsent?.finish();
@@ -1459,6 +1476,10 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
   async function sendConversation(ref, text, rawAttachments, rawOptions, observe, appRequest, guardFirstSend, desktopEvent) {
     let release;
     const handle = session.get(ref), recovery = handle?.verifyRecoverySend;
+    if (handle?.adapterId === 'freehand' && (!require('../access-control/preferences').isTrusted(desktopEvent) ||
+        appRequest || guardFirstSend || rawOptions?.source === 'automation' || rawOptions?.taskId ||
+        rawOptions?.taskExecution || rawOptions?.goalMode || handle.taskRef || _cloudHandoff.guard(handle)))
+      return { ok: false, accepted: false, notSent: true, reason: 'FreeHand 仅支持本机普通对话' };
     let verifyRecovery;
     if (recovery) {
       const allowed = () => desktopEvent && !appRequest && !guardFirstSend && rawOptions?.source !== 'automation' &&
@@ -1540,6 +1561,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       require('../conversation/requirement-context').assertOwner(app, s, current);
       await require('../conversation/acceptance-session').attach(app, s, { resumed: true }, current);
       const acceptance = require('../conversation/acceptance-session').assertTask(s, rawOptions?.taskId);
+      s.requirementBotStart?.(current, rawOptions, rawAttachments);
       // A device relay has no dedicated review action or authenticated delivery selection.
       if (acceptance && rawOptions?.nativeRelayGuard)
         throw Error('请在来源电脑的验收入口继续这次验收');
@@ -1746,7 +1768,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       if (typeof rawOptions?.nativeRelayGuard === 'function') await rawOptions.nativeRelayGuard();
       if (guardFirstSend) await guardFirstSend();
       if (recovery) await recovery();
-      workflowTurn = automationTurn ? null :
+      workflowTurn = automationTurn || s.requirementBotStart ? null :
         await pluginDebug.submitConversation?.(s, text, staged.files, sendOptions, rawPluginObjects, guardFirstSend?.beforeDispatch);
     }
     catch (error) {
@@ -1779,6 +1801,8 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       return { ...(!submitted.result?.uncertain && guardFirstSend ? { notSent: true } : {}),
         ...(submitted.result || { ok: false, reason: '这条消息没有被接收' }) };
     }
+    // Switchable handles keep assignments in a proxy overlay, including clears.
+    if (s.requirementBotStart) s.requirementBotStart = null;
     if (!submitted.queued) void firstTurnTitle.accepted(s, titleRequest);
     if (observe) observe(Promise.resolve(submitted.completion));
     Promise.resolve(submitted.completion).then((r) => {
@@ -1828,7 +1852,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     return s.updateQueue(String(id || ''), action, String(value || '').slice(0, 50000));
   });
 
-  require('./runtime-selection-ipc').install({ app, ipcMain, session,
+  require('./runtime-selection-ipc').install({ app, ipcMain, session, BrowserWindow, confirmFullAccess,
     identityOf: sendIdentityOf || identityOf, memories, cloud: _cloudHandoff,
     publish: (handle, event, snap) => _publish(BrowserWindow, handle, event, snap) });
   ipcMain.handle('pi-session-snapshot', (event, ref, options) => {

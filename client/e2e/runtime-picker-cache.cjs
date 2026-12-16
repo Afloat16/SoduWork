@@ -28,7 +28,7 @@ if (typeof electron === 'string') {
   if (!root) throw Error('Launch this test through Node to own its isolated profile');
   app.disableHardwareAcceleration();
   app.setPath('userData', root);
-  const output = path.resolve(__dirname, '../../outputs/runtime-picker-cache');
+  const output = process.env.SODUWORK_PICKER_OUTPUT || path.resolve(__dirname, '../../outputs/runtime-picker-cache');
   fs.mkdirSync(output, { recursive: true });
   const report = { ok: false, boundary: 'Actual Electron input, DOM, CSS and paint with production composer controls. Runtime inventory is a deferred fixture; no native runtime health probes, live accounts or model execution.' };
   let win;
@@ -99,13 +99,13 @@ if (typeof electron === 'string') {
     await js('locale="en-US";window.dispatchEvent(new Event("soduwork-locale-change"));void 0');
     await settle();
     await click('#nchatRuntime');
-    report.narrowLayout = await js(`(()=>{const pop=document.querySelector('.nchat-runtime-pop'),r=pop.getBoundingClientRect(),rows=pop.querySelector('.cp-runtime-rows');return{left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height,vw:innerWidth,vh:innerHeight,horizontalOverflow:rows.scrollWidth>rows.clientWidth,rows:pop.querySelectorAll('[data-runtime]').length,heading:pop.querySelector('.cp-runtime-heading').textContent}})()`);
+    report.narrowLayout = await js(`(()=>{const pop=document.querySelector('.nchat-runtime-pop'),r=pop.getBoundingClientRect(),rows=pop.querySelector('.cp-runtime-rows');return{left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height,vw:innerWidth,vh:innerHeight,horizontalOverflow:rows.scrollWidth>rows.clientWidth,rows:pop.querySelectorAll('[data-runtime]').length,search:pop.querySelector('.cp-runtime-search input').placeholder}})()`);
     const g = report.narrowLayout;
     assert.ok(g.left >= 15 && g.right <= g.vw - 15 && g.top >= 15 && g.bottom <= g.vh - 15, JSON.stringify(g));
-    assert.ok(g.width <= 320.5 && g.height <= 400.5, JSON.stringify(g));
+    assert.ok(Math.abs(g.width - Math.min(g.vw - 32,432)) <= 1 && g.height <= g.vh - 30, JSON.stringify(g));
     assert.equal(g.horizontalOverflow, false);
     assert.equal(g.rows, 7);
-    assert.doesNotMatch(g.heading, /选择执行底座/);
+    assert.match(g.search, /search/i);
     assert.equal(await js('inventoryRequests.length'), 1, 'locale and viewport changes reuse the same inventory');
     await capture('cached-picker-en-narrow');
     await click('#nchatRuntime');

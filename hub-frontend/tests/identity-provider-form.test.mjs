@@ -1,6 +1,31 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createComponentHarness } from './helpers/react-harness.mjs'
+import { translateText as tx } from '../src/i18n.js'
+
+test('a rejected post-save probe reports a saved provider and closes the create form', async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { location: { origin: 'https://hub.example' } } })
+  t.after(() => previous ? Object.defineProperty(globalThis, 'window', previous) : delete globalThis.window)
+  const events = []
+  const api = {
+    async createIdentityProvider() { events.push('create'); return { id: 'created' } },
+    async probeIdentityProvider(id) { events.push(id); throw Error('probe unavailable') },
+  }
+  const page = await createComponentHarness(new URL('../src/screens/IdentityCenter.jsx', import.meta.url), {
+    privateExports: ['ProviderEditor'], exportName: 'ProviderEditor',
+    dependencies: { '../api.js': { api }, '../ui.jsx': { Modal: 'modal', Icon: 'icon', SelectMenu: 'select-menu', toast: msg => events.push(msg) },
+      './admin-access-pages.css': {}, './identity-center.css': {} },
+    props: { value: {}, roles: [], orgs: [], onDone() { events.push('close') } },
+  })
+  t.after(() => page.unmount())
+  const field = value => ({ value, setCustomValidity() {} })
+  const elements = { issuer: field('https://issuer.example'), clientId: field('fixture'), scopes: field('openid') }
+  await page.nodes(n => n.type === 'form')[0].props.onSubmit({
+    preventDefault() {}, currentTarget: { elements, reportValidity: () => true },
+  })
+  assert.deepEqual(events, ['create', 'created', tx('已保存，但测试没有通过：') + 'probe unavailable', 'close'])
+})
 
 test('provider editor validates before calling the API and can clear optional lists', async t => {
   const calls = []

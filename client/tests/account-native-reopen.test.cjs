@@ -126,6 +126,8 @@ function fixture(t, options = {}) {
       require: name => {
         if (name.startsWith('node:')) return require(name);
         const actual = require(path.join(__dirname, '../main/pi-session', name));
+        if (name === '../conversation/work-conversation-opening' && options.platform)
+          return { ...actual, applyPolicy: args => actual.applyPolicy({ ...args, platform: options.platform }) };
         if (name === '../conversation/history-access') return { ...actual,
           actor: (app, selected) => actual.actor(app, selected === undefined ? currentActor : selected) };
         return actual;
@@ -200,6 +202,12 @@ for (const { id: adapterId } of require('../main/agent-runtime/runtime-catalog')
     const f = fixture(t, { adapterId });
     const result = await f.open({ chatId: f.item.id, adapterId: 'account-sync',
       accountConversation: true, accountProjection: true });
+    if (adapterId === 'freehand') {
+      assert.equal(result.ok, false, 'account alias cannot authorize a new unsandboxed local execution');
+      assert.match(result.reason, /FreeHand/);
+      assert.equal(f.opens.length, 0);
+      return;
+    }
     assert.equal(result.ok, true, result.reason);
     assert.equal(result.snapshot.adapterId, adapterId);
     assert.equal(f.views.length, 0, 'authenticated native history must not attach a readonly account view');
@@ -209,6 +217,26 @@ for (const { id: adapterId } of require('../main/agent-runtime/runtime-catalog')
     assert.equal(f.opens[0].resumedConversation, true);
   });
 }
+
+test('an account alias keeps the passive FreeHand view when the runtime is supported but closed', async t => {
+  const f = fixture(t, { adapterId: 'freehand', platform: 'linux', passiveLive: true });
+  const before = f.handle();
+  const result = await f.open({ chatId: f.item.id, accountConversation: true });
+  assert.equal(result.ok, false);
+  assert.match(result.reason, /FreeHand/);
+  assert.equal(f.opens.length, 0);
+  assert.equal(f.handle(), before);
+  assert.deepEqual(f.retired, []);
+});
+
+test('an account alias reattaches a running FreeHand session without a new open', async t => {
+  const f = fixture(t, { adapterId: 'freehand', platform: 'linux', live: true });
+  const before = f.handle();
+  const result = await f.open({ chatId: f.item.id, accountConversation: true });
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(f.handle(), before);
+  assert.equal(f.opens.length, 0);
+});
 
 test('a native source ID from a cold directory resumes even when account metadata resolves to the same ID', async t => {
   const f = fixture(t, { coldDirectory: true });

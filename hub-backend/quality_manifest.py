@@ -27,6 +27,7 @@ RELEASE_SMOKES = tuple(sorted((
     "test_npm_enterprise_acp.py",
     "test_omp_enterprise_acp.py",
     "test_zeroclaw_enterprise_acp.py",
+    "test_freehand_enterprise_acp.py",
     "test_agent_python_packages.py",
     "test_local_event_archive_bounds.py",
     "test_local_history_storage.py",

@@ -46,7 +46,7 @@
     get restoreReadImageSnapshot() { return restoreReadImageSnapshot; },
   };
   const controls = global.ChatWorkspaceControls || (typeof require === 'function' ? require('./chat-workspace-controls') : null);
-  const { loadText, normalizedPath, inputPath, matchesInput, fileChangeFor, fileKey, fileLocation, promoteFileTab, restoreFileView, canEditFile, isCodeFile, isEditorFile, codeMode, destroyEditor, editorSource, mountEditor, diffTexts, codeModeToolbar, codeEditorBody, diffBody, tabBody, copyText, closeTab, cycleTab, focusAddress, bindWorkbench, hydrateRemoteMedia } = controls.create(controlsContext);
+  const { loadText, normalizedPath, inputPath, matchesInput, fileChangeFor, fileKey, fileLocation, referenceSvg, promoteFileTab, restoreFileView, canEditFile, isCodeFile, isEditorFile, codeMode, destroyEditor, editorSource, mountEditor, diffTexts, codeModeToolbar, codeEditorBody, diffBody, tabBody, copyText, closeTab, cycleTab, focusAddress, bindWorkbench, hydrateRemoteMedia } = controls.create(controlsContext);
   const links = global.ChatOutputLinks || (typeof require === 'function' ? require('./chat-output-links') : null);
   const split = global.ChatWorkspaceSplit || (typeof require === 'function' ? require('./chat-workspace-split') : null);
   const tools = global.ChatTools;
@@ -719,9 +719,11 @@
   function dispatchReference(tab) {
     const reference = referenceFor(tab);
     if (!reference || !WB.root || typeof global.CustomEvent !== 'function') return false;
-    WB.root.dispatchEvent(new global.CustomEvent('soduwork-workbench-reference', {
-      bubbles: true, detail: reference,
+    const dispatch = attachment => WB.root.dispatchEvent(new global.CustomEvent('soduwork-workbench-reference', {
+      bubbles: true, detail: attachment ? { ...reference, attachment } : reference,
     }));
+    if (reference.kind === 'file' && /\.svg$/i.test(tab.file?.name || '')) void referenceSvg(tab, dispatch);
+    else dispatch();
     return true;
   }
   function dispatchElementReference(tab, payload) {
@@ -1241,7 +1243,8 @@
       tab.autoPreview = false;
       // Keep the user-opened source preview independent from later output IDs
       // and source/deliverable classification while accepting content versions.
-      tab.inputFile = { path: file.path, kind: file.kind, primary: file.primary, artifactId: file.artifactId };
+      tab.inputFile = { path: file.path, kind: file.kind, primary: file.primary, artifactId: file.artifactId,
+        ...(file.nativeReference && file.previewRef ? { nativeReference: true, previewRef: file.previewRef } : {}) };
     }
     paint();
     return true;

@@ -42,7 +42,8 @@ function configure(data) {
   window.validation = { opened: [], sends: [] };
   window.fixtureData.myModels = { usable: [{name:'GLM-5',label:'GLM-5',providerName:'本地模型'}], defaultModel:'GLM-5' };
   const support = { supported:true, modes:['standard','readonly','full'], schema:'soduwork.access-policy/v1' };
-  const runtimes = [{id:'kimi',displayName:'Kimi Code',modelMode:'managed',accessControl:support}];
+  const runtimes = [{id:'kimi',displayName:'Kimi Code',modelMode:'managed',accessControl:support,
+    availability:{ok:true,accessControl:support}}];
   api.runtimes = async () => ({ ok:true, runtimes, availableRuntimes:runtimes, missing:[] });
   api.probe = async () => ({ ok:true, accessControl:support });
   window.validation.discarded = [];

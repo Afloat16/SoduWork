@@ -7,7 +7,8 @@ function fixture(mode = 'chat') {
   const calls = [], input = { value: '', style: {}, addEventListener() {}, dispatchEvent() {} };
   const scope = { File, Blob, URL, Event, Intl, Uint8Array, setTimeout, clearTimeout,
     document: { getElementById: () => input }, _skillPicker: null, _menuSelectionSeq: 0,
-    _composeViewSeq: 1, _mode: 'standard', _pickedModel: '', _workspace: {}, _pluginMention: null,
+    _composeViewSeq: 1, _mode: 'standard', _accessExplicit: false, _accessConsent: null,
+    _pickedModel: '', _workspace: {}, _pluginMention: null,
     ComposeExecution: { value: () => mode === 'cloud' ? 'cloud' : 'local' },
     ComposeRuntime: { value: () => 'pi' }, SoduWorkAPI: { taskStorageKey: () => 'fixture' },
     ComposeWorkActions: { route: async options => { calls.push(['route', options.text]); return { handled: false }; } },
@@ -21,6 +22,8 @@ function fixture(mode = 'chat') {
   for (const name of ['conversation-attachments', 'panels-compose-skills', 'compose-directory-preferences']) vm.runInContext(read(name), scope);
   scope._attachments = scope.ConversationAttachments.create({ input });
   const source = read('panels-compose'), start = source.indexOf('  async function makeDraft()');
+  const accessStart = source.indexOf('  function allowDraftAccess(');
+  vm.runInContext(source.slice(accessStart, source.indexOf('  let _setupRevision', accessStart)), scope);
   const preferenceStart = source.indexOf('  async function _readyDirectoryPreferences()');
   vm.runInContext(source.slice(preferenceStart, source.indexOf('  /* Synchronize manual directory', preferenceStart)), scope);
   vm.runInContext(source.slice(start, source.indexOf('  function _openCreatedTask', start)), scope);
@@ -64,6 +67,23 @@ for (const mode of ['task', 'schedule']) test(mode + ' waits for a usable defaul
   assert.equal(input.value, 'Keep my draft');
   assert.ok(!calls.some(([route]) => route === mode));
 });
+
+for (const mode of ['chat', 'goal', 'task', 'schedule']) {
+  test(mode + ' keeps the folded request if the selected Agent no longer supports read-only access', async () => {
+    const { scope, input, calls } = fixture(mode);
+    const raw = 'Keep this request until read-only access is available.\r\n'.repeat(60);
+    input.value = raw;
+    assert.equal(scope._attachments.foldInput(), true);
+    input.value = 'Additional requirement';
+    scope._mode = 'readonly';
+    scope._accessExplicit = true;
+    scope.ComposeRuntime.accessSupported = () => false;
+    await scope.makeDraft();
+    assert.deepEqual(calls, []);
+    assert.equal(scope._attachments.submissionText(input.value), raw + input.value);
+    assert.equal(input.value, 'Additional requirement');
+  });
+}
 
 test('ordinary uploaded TXT remains reference material and cannot replace the user request', async () => {
   const f = fixture();

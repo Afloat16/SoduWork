@@ -154,6 +154,39 @@ class LocalRequirementDeliveryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(response.json()["ok"])
                 await self.assert_pending_creator_review(tid)
 
+    async def test_artifact_bot_no_project_dispatch_stops_at_pending_review(self):
+        for agent in ("local:pi", "local:qwen"):
+            with self.subTest(agent=agent):
+                await self.assert_artifact_bot_delivery(agent)
+
+    async def assert_artifact_bot_delivery(self, agent):
+        created = await self.call("POST", "tasks", json={"title": "Standalone report",
+            "note": "Prepare a report", "acceptanceCriteria": ["A complete report"], "triageStage": "ready"})
+        self.assertEqual(created.status_code, 200, created.text)
+        tid = created.json()["id"]
+        task = (await self.call("GET", f"tasks/{tid}")).json()
+        self.assertTrue({"executor", "assignee"}.issubset(task["myRoles"]))
+        self.assertTrue(task["canViewExecution"] and not task["readOnly"])
+        self.assertFalse(task.get("workflow") or task.get("repoId") or task.get("projectId"))
+        self.assertFalse((task.get("ai") or {}).get("state"))
+        guard = {"requirementVersion": task["requirementVersion"], "updatedAt": task["updatedAt"],
+                 "projectId": "", "artifactOnly": False}
+        scope = {"conversationId": "chat", "turnId": "turn", "executor": "native", "submissionMode": "auto",
+                 "requirementBot": guard}
+        route = f"tasks/{tid}/conversation-turn"
+        prepare = {**scope, "action": "prepare", "executionChoice": "native", "agentId": agent}
+        stale = await self.call("POST", route, json={**prepare, "requirementBot": {**guard, "updatedAt": 1}})
+        self.assertEqual(stale.status_code, 409, stale.text)
+        queued = await self.call("POST", route, json=prepare)
+        self.assertEqual(queued.status_code, 200, queued.text)
+        self.assertEqual(queued.json()["turn"]["requirementBot"], guard)
+        self.assertEqual(queued.json()["task"]["workRouting"]["executionContext"]["agent"]["id"], agent)
+        started = await self.call("POST", route, json={**scope, "action": "start"})
+        self.assertEqual(started.status_code, 200, started.text)
+        delivered = await self.deliver(tid)
+        self.assertEqual(delivered.status_code, 200, delivered.text)
+        await self.assert_pending_creator_review(tid)
+
     async def test_new_default_html_requirement_without_declared_criteria_reaches_review(self):
         created = await self.call("POST", "tasks", json={"title": "HTML greeting",
             "note": "Create an HTML file displaying hello", "triageStage": "ready"})

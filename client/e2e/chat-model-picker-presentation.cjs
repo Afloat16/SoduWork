@@ -105,22 +105,29 @@ if (typeof electron === 'string') {
       controls.render();void 0;
     `);
     await open();
-    assert.equal(await js('document.querySelector(".nmodel-heading>span").textContent'), '用于本次会话');
-    assert.equal(await js('document.querySelector(".nmodel-heading>b").textContent'), '选择模型');
-    assert.equal(await js('document.querySelector("[data-model-name=qwen-max] .nmodel-row-subtitle").textContent'), '阿里云百炼（通义） · 自己的额度');
+    assert.equal(await js('document.querySelector(".nmodel-pop").getAttribute("aria-label")'), '切换模型');
+    assert.equal(await js('document.querySelector(".nmodel-search input").getAttribute("aria-label")'), '搜索模型');
+    assert.equal(await js('document.querySelector(".nmodel-header .model-count").innerText'), '12 个模型');
+    assert.equal(await js('document.querySelector("[data-model-name=qwen-max] .nmodel-row-subtitle").innerText'), '阿里云百炼（通义）');
+    assert.match(await js('document.querySelector("[data-model-name=qwen-max]").title'), /阿里云百炼（通义） · 自己的额度/);
     assert.equal(await js('document.querySelector("[data-model-name=qwen-plus] .nmodel-row-subtitle").textContent'), '阿里云百炼（通义）');
-    assert.equal(await js('document.querySelectorAll(".nmodel-symbol").length'), 12);
+    assert.equal(await js('document.querySelectorAll(".nmodel-symbol .model-mark").length'), 12);
     assert.equal(await js('document.querySelector(".nmodel-pop>footer")'), null);
     await geometry('managed-1160');
-    report.checks.push('Chat picker matches homepage header, icon rows, public provider/quota metadata, selected check and one thinking footer');
+    report.checks.push('Chat picker uses a searchable header, result count, provider labels, model icons and quota details on hover');
     for (const [width, height] of [[600, 700], [390, 600], [320, 480], [900, 400]]) {
       win.setContentSize(width, height); await delay(180);
       await geometry('managed-' + width + 'x' + height);
     }
     report.checks.push('Only model list scrolls; search, close and thinking switch stay reachable at narrow and short viewports');
     win.setContentSize(1160, 820); await delay(100);
+    await search('无匹配的模型');
+    assert.equal(await js('document.querySelector(".nmodel-header .model-count").innerText'), '0 个模型');
+    assert.equal(await js('document.querySelector(".nmodel-options .nmodel-message").innerText'), '没有匹配的可用模型');
     await search('自己的额度');
     assert.equal(await js('document.querySelectorAll("[data-model-name]").length'), 1);
+    assert.equal(await js('document.querySelector(".nmodel-header .model-count").innerText'), '1 个模型');
+    assert.equal(await js('document.querySelector("[data-model-name]").dataset.modelName'), 'qwen-max');
     await search('qwen-plus');
     await js(`const searchInput=document.querySelector('.nmodel-search input');searchInput.focus();
       searchInput.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',isComposing:true,bubbles:true,cancelable:true}))`);
@@ -278,7 +285,7 @@ if (typeof electron === 'string') {
     assert.deepEqual(await js('errors'), []); assert.deepEqual(await js('notices'), []);
     await win.loadFile(path.join(__dirname, 'fixtures/compact-chat-model.html'));
     await until('window.fixtureReady');
-    report.runtimeMatrix = await require('./fixtures/active-model-matrix.cjs').verify({ js, click, until, key });
+    report.runtimeMatrix = await require('./fixtures/active-model-matrix.cjs').verify({ js, click, until, key, search });
     if (process.argv.includes('--benchmark')) await benchmarkCachedMenu();
     report.ok = true;
   }).catch(async error => { report.error = error.stack; if (win) fs.writeFileSync(path.join(out, 'failure.png'), (await win.webContents.capturePage()).toPNG()); })

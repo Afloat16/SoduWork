@@ -1051,7 +1051,7 @@
       card.append(error); target.appendChild(card);
     }
   }
-  const isImage = file => /\.(?:png|jpe?g|gif|webp|ico)$/i.test(String(file?.name || file?.relative || file?.path || ''));
+  const isImage = file => /\.(?:png|jpe?g|gif|webp|ico|svg)$/i.test(String(file?.name || file?.relative || file?.path || ''));
   const isVideo = file => /\.(?:mp4|m4v|webm|mov|ogv)$/i.test(String(file?.name || file?.relative || file?.path || ''));
   function claimInlineMedia(file, shown) {
     const id = key(file);
@@ -1420,6 +1420,9 @@
         return api.artifactAction(ref,file.artifactId,mode);
       return reply;
     }
+    if ((mode === 'image-full' || mode === 'image') && file.nativeReference && file.previewRef &&
+        /\.svg$/i.test(file.name) && api?.attachmentImage)
+      return api.attachmentImage(ref, file.previewRef, mode === 'image' ? 'thumbnail' : 'full');
     if (mode==='read' && file.path && api?.readOutput) return api.readOutput(ref,file.path);
     return {ok:false,reason:'当前成果暂时不能预览，请刷新后重试'};
   }

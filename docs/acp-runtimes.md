@@ -52,6 +52,16 @@ OpenClaw 的受管副本使用 [Node.js 24.24.0](https://nodejs.org/en/blog/rele
 
 安装工具按目录准备所需 Node.js 或 Python 版本，各底座使用独立包目录或虚拟环境。原生安装包校验对应平台的文件摘要。Oh My Pi 的原生程序内置 Bun。Cursor 在声明 ACP 登录方法时可以复用执行机上已有的 Cursor 登录。[ACP 认证](https://agentclientprotocol.com/protocol/v1/authentication)
 
+## 本机对话权限
+
+权限选择取决于底座和当前执行机，与模型来自企业还是个人账号无关。
+
+- **默认权限、只读、完全访问**适用于 Pi、Codex Harness、Codex、OpenCode、Qwen Code、DeepSeek Harness、Kimi Code、GitHub Copilot CLI 和 Oh My Pi。执行机会在启动或恢复时重新应用当前权限。底座未确认所需设置时，本轮停止。
+- **按次确认**表示 SoduWork 会处理底座发来的授权请求，并在底座调用受管写文件或执行命令工具时询问。允许一次仅对本次操作有效。底座自行执行的操作可能不会发来请求。需要只读时，请选择支持三档权限的底座。
+- **底座管理**表示当前会话没有确认接入 SoduWork 审批。若显示**权限未确认**或**检查失败**，请检查执行机版本和连接。
+
+底座的计划模式本身不能证明只读。接入三档权限前，应在隔离工作区分别验证直接写文件、命令写入、工作区外操作，以及从完全访问切回只读并重新打开会话后的行为。上述权限不提供操作系统级隔离。
+
 ## 新增底座
 
 1. 从厂商文档核对 stdio ACP 程序及每一个启动参数。用 `initialize` 核对协议版本，再验证建立会话、发送提示、接收流式更新、完成和取消。恢复会话和工具能力应按厂商实际支持情况声明。[ACP 协议](https://agentclientprotocol.com/protocol/v1/initialization)

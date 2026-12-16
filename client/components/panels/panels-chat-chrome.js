@@ -7,8 +7,8 @@
 
   const ICONS = {
     request: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="3.5" width="15" height="17" rx="3"/><path d="m8 9 1.5 1.5L12 8m-4 7 1.5 1.5L12 14m2-4h2m-2 6h2"/></svg>',
-    folder: '<svg viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg>',
-    summary: '<svg viewBox="0 0 24 24"><path d="M5 7h7M16 7h3M5 12h3M12 12h7M5 17h8M17 17h2"/><circle cx="14" cy="7" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="15" cy="17" r="2"/></svg>',
+    folder: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg>',
+    summary: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7H12m4 0h4.5M3.5 12H7m4 0h9.5M3.5 17H13m4 0h3.5"/><circle cx="14" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="15" cy="17" r="2"/></svg>',
     pane: '<svg viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="16" rx="3"/><path d="M13.5 4v16"/></svg>',
     more: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>',
     edit: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15z"/></svg>',
@@ -49,10 +49,10 @@
             '<button type="button" role="menuitem" data-chat-cloud hidden>' + (global.ChatCloudHandoff?.ICON || ICONS.pane) + '<span>云端会话</span></button>' +
           '</div></div>') + '</div>' +
       '<div class="nchat-head-actions">' +
-        '<button type="button" class="nchat-head-action" data-chat-open-location title="打开当前工作位置">' +
-          ICONS.folder + '<span>打开位置</span></button>' +
-        '<button type="button" class="nchat-head-icon" data-chat-summary aria-expanded="false" aria-controls="nchatSummary" aria-label="切换成果摘要面板" title="切换成果摘要面板">' +
-          ICONS.summary + '<i data-chat-result-count></i></button>' +
+        '<button type="button" class="nchat-head-icon" data-chat-open-location aria-label="打开位置" title="打开当前工作位置">' +
+          ICONS.folder + '</button>' +
+        '<button type="button" class="nchat-head-icon" data-chat-summary aria-expanded="false" aria-controls="nchatSummary" aria-describedby="nchatResultCount" aria-label="切换成果摘要面板" title="切换成果摘要面板">' +
+          ICONS.summary + '<i class="ui-count-badge" id="nchatResultCount" data-chat-result-count></i></button>' +
         '<button type="button" class="nchat-head-icon" data-chat-pane aria-pressed="false" title="显示成果承载区">' +
           ICONS.pane + '</button>' +
         (appChat ? '<button type="button" class="nchat-head-icon" data-app-chat-new title="新建对话" aria-label="新建对话"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>' : '') +
@@ -189,7 +189,10 @@
       summary.classList.toggle('active', summaryOpen);
       summary.setAttribute('aria-expanded', String(summaryOpen));
       const count = summary.querySelector('[data-chat-result-count]');
-      if (count) { const next = workbench.count ? String(workbench.count) : ''; if (count.textContent !== next) count.textContent = next; }
+      if (count) {
+        const next = workbench.count > 99 ? '99+' : String(workbench.count || '');
+        if (count.textContent !== next) count.textContent = next;
+      }
     }
     if (pane) {
       pane.hidden = !workbench.has && !workbench.canOpenFiles;

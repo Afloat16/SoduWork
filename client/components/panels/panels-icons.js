@@ -9,6 +9,12 @@ function _fmtSize(b) {
 /* Choose document icons by extension or type; images use thumbnails instead. */
 /* Shared 24x24 monochrome outline icons use currentColor for consistent cross-platform rendering. */
 const _ICO = {
+  close: '<path d="m6 6 12 12M18 6 6 18"/>',
+  search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/>',
+  tune: '<path d="M4 7h4m5 0h7M4 17h7m5 0h4"/><circle cx="10.5" cy="7" r="2.5"/><circle cx="13.5" cy="17" r="2.5"/>',
+  attach: '<path d="m20 11-8.5 8.5a5.3 5.3 0 0 1-7.5-7.5l9-9a3.5 3.5 0 0 1 5 5l-9 9a1.75 1.75 0 0 1-2.5-2.5L15 6"/>',
+  preview: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
+  refresh: '<path d="M20 10a8 8 0 1 0-1.3 6.4M20 5.5V10h-4.5"/>',
   ai: '<rect x="4" y="7.5" width="16" height="12" rx="3.5"/><path d="M12 3v4.5M2.5 12.5v3M21.5 12.5v3"/>' +
       '<path d="M9 13.2v1.2M15 13.2v1.2"/>',
   user: '<circle cx="12" cy="8" r="3.4"/><path d="M4.8 20a7.2 7.2 0 0 1 14.4 0"/>',

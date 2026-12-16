@@ -655,6 +655,12 @@ async function enroll(app, raw = {}) {
 
   const slot = _sessionSlot(id.hub, id.clientId);
   if (_authChanges.has(slot) || _logouts.has(slot)) return _transitionPending(id);
+  // A rename must follow any in-flight enrollment carrying the old name.
+  while (raw.updateName === true && _enrollments.has(slot)) {
+    const generation = _generation(id);
+    await _enrollments.get(slot);
+    if (!_current(generation)) return _changed(id);
+  }
   const profile = _readDoc(app).profiles[_slot(id.hub)];
   const pairingRetry = raw.recheckAuth === true && _pairingRetries.has(slot);
   if (!profile || profile.signedOut || (_needsLogin(profile) && !pairingRetry)) return _pending(id);
@@ -663,7 +669,7 @@ async function enroll(app, raw = {}) {
   const current = _validSessionRow(app, id.hub, id.clientId);
   const staleSession = String(raw.staleSession || '');
   const requestedRoot = _workRoot(raw);
-  if (current && (!staleSession || current.row.token !== staleSession) &&
+  if (current && raw.updateName !== true && (!staleSession || current.row.token !== staleSession) &&
       (!requestedRoot || requestedRoot === String(current.row.workRoot || ''))) {
     return _sessionResult(id, current.row);
   }

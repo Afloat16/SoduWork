@@ -283,9 +283,8 @@ async send(text, turnAttachments, sendOptions) {
           let modelPrompt = pluginContext.augment(
             attachmentContract.augment(promptText, files), turnPlugins,
             [resolvedPlugins.applicationGuide, pluginGrant?.guide].filter(Boolean).join('\n\n'), turn.pluginInputs);
-          const visualFiles = files.filter((file) => /^image\//i.test(String(file.mimeType || '')) ||
-            /\.(?:png|jpe?g|webp|gif|avif|bmp|svg|tiff?|heic|heif|ico|jxl|jp2|j2k|raw|cr2|nef|arw|dng|psd)$/i.test(String(file.path || file.name || '')));
-          const visualInputs = await attachments.images(files);
+          const visualFiles = files.filter(attachments.analysisImageMime);
+          const visualInputs = await attachments.images(visualFiles);
           if (visualFiles.length !== visualInputs.length) {
             throw new Error('有图片无法读取或超过 20 MB，原图已保留，请检查文件后重试');
           }
@@ -367,6 +366,8 @@ async send(text, turnAttachments, sendOptions) {
           const drawingRequest = ordinaryChat && drawingDelivery.requested(inputPrepText);
           try {
             completion = await ctx._promptComplete(modelPrompt, { images: nativeImages ? visualInputs : [], drawingRequest,
+                fileCreation: ordinaryChat && !drawingRequest && !ctx.opts.readOnly && !selectedSkills.names.length &&
+                  !turn.modelRecovery && require('./edit-recovery.cjs').newFileRequest(inputPrepText),
                 reasoningRecovery: turn.reasoningRecovery,
                 workflowOutputFiles: ctx.opts.workflowOutputFiles });
             verifyDrawing = !completion?.incomplete && drawingRequest &&

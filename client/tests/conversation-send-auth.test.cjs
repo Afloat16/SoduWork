@@ -950,6 +950,13 @@ for (const [adapter, encoding] of [['pi', 'utf8'], ['qwen', 'utf16le']]) {
 for (const spec of catalog.runtimes()) {
   test(spec.id + ': cached authenticated IPC first-send, expired renewal, history resume and uid isolation', async t => {
     const f = await fixture(t, spec);
+    if (spec.id === 'freehand') {
+      const reply = await f.installed.open({ adapterId: spec.id, cwd: f.root, capabilities: [] });
+      assert.equal(reply.ok, false, 'headless open has no desktop confirmation');
+      assert.match(reply.reason, /FreeHand/);
+      assert.equal(f.turns.length, 0);
+      return;
+    }
     const handle = await f.open();
     assert.equal(Object.hasOwn(f.localIdentity(), 'session'), false, 'keep the production device-only identity shape');
     assert.equal(f.sessionReady(), true);

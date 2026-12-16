@@ -152,10 +152,6 @@ def _utc(value: datetime) -> datetime:
     return value.astimezone(timezone.utc)
 
 
-def _now_local(s=None) -> datetime:
-    return datetime.now(timezone.utc).astimezone(schedule_zone(s))
-
-
 def format_trigger_time(s, instant: datetime) -> str:
     """Readable run time in the schedule's zone, independent of the Hub's clock zone."""
     local = _utc(instant).astimezone(schedule_zone(s))

@@ -139,7 +139,7 @@ async function fixture(t, spec, legacySendIdentity = false, confirmFullAccess, h
         ref: options.ref, sessionId, cwd: options.cwd, ui: {},
         on: callback => { listeners.add(callback); return () => listeners.delete(callback); },
         status: () => 'idle', inFlight: () => false,
-        snapshot: () => ({ status: 'idle', messages: messages.slice(), tools: [] }),
+        snapshot: () => ({ status: 'idle', messages: messages.slice(), tools: [], accessPolicy: options.accessPolicy }),
         historyRow: () => ({ id: sessionId, adapterId: 'pi', cwd: options.cwd }),
         cancel() { controls.push('cancel'); },
         cancelQueued() { controls.push('cancelQueued'); return { ok: true }; },
@@ -165,8 +165,7 @@ async function fixture(t, spec, legacySendIdentity = false, confirmFullAccess, h
   };
   const runtime = { async rpc(op, input) {
     if (op === 'runtime.models') return { ok: true, data: { ok: true, catalogAvailable: true, models: [{ id: 'account-model' }] } };
-    if (op === 'runtime.detect') return { ok: true, data: { installed: true, state: 'ready',
-      accessControl: catalog.runtime(input.key)?.accessControl } };
+    if (op === 'runtime.detect') return require('./runner-access.cjs').runnerDetected(input.key, fixtureCatalog);
     if (op === 'job.dispatch') {
       runnerDispatches.push(input);
       const ref = _uuidV5('9af442c8-cd1d-4b91-a668-22da2b2635bf', 'chat:' + input.task.id + ':' + input.cli);

@@ -673,6 +673,8 @@ async def conversation_task_turn(
 ):
     from sqlalchemy import select
     from ..services import conversation_turns, task_access
+    if "requirementBot" in body:
+        await task_access.reserve_task_write(session, tid, client.id)
     task = (await session.execute(select(Task).where(
         Task.id == tid, _task_access.owner_clause(client)
     ).with_for_update())).scalar_one_or_none()

@@ -44,7 +44,6 @@ export const dictionary = {
     "nav.integrations": "系统集成",
     "nav.orgs": "组织架构",
     "nav.org-memory": "组织记忆",
-    "nav.work-catalog": "工作目录",
     "nav.users": "用户管理",
     "nav.roles": "角色权限",
     "nav.account-security": "邮件与协议设置",
@@ -65,7 +64,6 @@ export const dictionary = {
     "sub.integrations": "外部业务系统、代码平台与消息通道",
     "sub.orgs": "部门层级与管理作用域",
     "sub.org-memory": "维护企业共享的规则、方法与交付经验摘要",
-    "sub.work-catalog": "职业画像、工作类型与默认交付标准",
     "sub.users": "成员、部门与角色归属",
     "sub.roles": "角色和最小权限策略",
     "sub.account-security": "注册邮件、协议与个人数据处理",
@@ -119,7 +117,6 @@ export const dictionary = {
     "nav.integrations": "System integrations",
     "nav.orgs": "Organization",
     "nav.org-memory": "Organization memory",
-    "nav.work-catalog": "Work catalog",
     "nav.users": "User management",
     "nav.roles": "Roles and permissions",
     "nav.account-security": "Email and policies",
@@ -140,7 +137,6 @@ export const dictionary = {
     "sub.integrations": "External business systems, code platforms and messaging",
     "sub.orgs": "Department hierarchy and management scope",
     "sub.org-memory": "Shared rules, methods and delivery knowledge",
-    "sub.work-catalog": "Role profiles, work types and default delivery standards",
     "sub.users": "Members, departments and role ownership",
     "sub.roles": "Roles and least-privilege policies",
     "sub.account-security": "Registration email, policies and personal data requests",
@@ -194,7 +190,6 @@ export const dictionary = {
     "nav.integrations": "システム連携",
     "nav.orgs": "組織構成",
     "nav.org-memory": "組織メモリ",
-    "nav.work-catalog": "業務カタログ",
     "nav.users": "ユーザー管理",
     "nav.roles": "ロールと権限",
     "nav.account-security": "メールと規約",
@@ -215,7 +210,6 @@ export const dictionary = {
     "sub.integrations": "外部業務システム、コードプラットフォームとメッセージ経路",
     "sub.orgs": "部門階層と管理範囲",
     "sub.org-memory": "組織で共有するルール、手法と成果の知識を管理",
-    "sub.work-catalog": "職種、業務分類と既定の納品基準",
     "sub.users": "メンバー、部門とロールの所属",
     "sub.roles": "ロールと最小権限の方針",
     "sub.account-security": "登録メール、規約と個人データの処理",
@@ -269,7 +263,6 @@ export const dictionary = {
     "nav.integrations": "시스템 통합",
     "nav.orgs": "조직 구조",
     "nav.org-memory": "조직 메모리",
-    "nav.work-catalog": "업무 카탈로그",
     "nav.users": "사용자 관리",
     "nav.roles": "역할 및 권한",
     "nav.account-security": "이메일 및 약관",
@@ -290,7 +283,6 @@ export const dictionary = {
     "sub.integrations": "외부 업무 시스템, 코드 플랫폼 및 메시지 채널",
     "sub.orgs": "부서 계층 및 관리 범위",
     "sub.org-memory": "조직이 공유하는 규칙, 방법 및 결과 지식 관리",
-    "sub.work-catalog": "직무, 업무 유형 및 기본 납품 기준",
     "sub.users": "구성원, 부서 및 역할 소속",
     "sub.roles": "역할 및 최소 권한 정책",
     "sub.account-security": "가입 메일, 약관 및 개인 데이터 처리",
@@ -300,3 +292,6 @@ export const dictionary = {
     "sub.client-releases": "설치 파일을 업로드하여 자동 서명하고 플랫폼별 배포 관리"
   }
 }
+
+export const shellMessages = locale => Object.fromEntries(
+  Object.entries(dictionary['zh-CN']).map(([key, source]) => [source, dictionary[locale][key]]))

@@ -93,6 +93,7 @@ class _ListRead:
     grants: dict[str, list]
     repository_issues: dict
     reviewable: set[str] | None = None
+    claimed: set[str] | None = None
 
 
 async def source_access(session, client, task, *, prepared=None):
@@ -255,6 +256,7 @@ async def can_read_attachment(session, client, task, attachment):
 
 async def decorate(session, client, task, api, *, context=None, prepared=None, edit_facts=None):
     from . import task_access
+    review_ids = {key: api.pop(key) for key in ("reviewRequestId", "reviewArtifactId") if key in api}
     execution = await task_access.can_view(session, client, task)
     authority = await can_manage(session, client, task, context, prepared=prepared)
     if "requirementEditBlocked" not in api:
@@ -322,10 +324,21 @@ async def decorate(session, client, task, api, *, context=None, prepared=None, e
         and client.user_ref and str(getattr(task, "created_by", "") or "") == str(client.user_ref)
         )
     )
+    if pending_review:
+        api.update(review_ids)
     from . import repository_issue_access, task_execution_claim
     api["canClaimExecution"] = execution and task_execution_claim.available(task, client, api)
-    return await repository_issue_access.decorate(session, client, task, api,
-        prepared=prepared.repository_issues if prepared is not None else None)
+    issues = prepared.repository_issues if prepared is not None else await repository_issue_access.projection(
+        session, client, [task])
+    claimed = prepared.claimed if prepared is not None else None
+    if claimed is None:
+        claimed = await task_execution_claim.claimed_ids(session, client, [(task, api)])
+    api["claimedByMe"] = task.id in claimed
+    if task.origin in repository_issue_access.ISSUE_ORIGINS:
+        issue = issues.get(task.id)
+        api["claimedByMe"] = bool(api["claimedByMe"] and issue and issue["member"]
+                                  and issue["source"]["startedAt"] is None)
+    return await repository_issue_access.decorate(session, client, task, api, prepared=issues)
 
 
 async def apply(session, client, task, data, *, creating=False, preserve_title=False):
@@ -513,7 +526,9 @@ async def decorate_many(session, client, rows, apis):
     from . import requirement_review_access
     reviewable = await requirement_review_access.pending_task_ids(session, client.user_ref,
         [task.id for task, api in pairs if api.get("requirementStage") == "reviewing"])
-    prepared = _ListRead(context[0], scope, grants, repository_issues, reviewable)
+    from . import task_execution_claim
+    claimed = await task_execution_claim.claimed_ids(session, client, pairs, user=context[0])
+    prepared = _ListRead(context[0], scope, grants, repository_issues, reviewable, claimed)
     return [await decorate(session, client, task, api, context=context, prepared=prepared)
             for task, api in pairs]
 

@@ -25,12 +25,12 @@ const accounts = page => page.nodes(node => node.type === 'td' && node.props.cla
 
 const statusDot = page => page.nodes(node => node.type === 'span' && node.props.className?.startsWith('status-dot'))
 
-async function mount(t, { list = fixture, batchUpdateUsers = async () => ({ updated: 0 }) } = {}) {
+async function mount(t, { list = fixture, teams = orgs, batchUpdateUsers = async () => ({ updated: 0 }) } = {}) {
   const history = { state: {}, replaceState(next) { this.state = next } }
   const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
   Object.defineProperty(globalThis, 'window', { configurable: true, value: { history } })
   t.after(() => previousWindow ? Object.defineProperty(globalThis, 'window', previousWindow) : delete globalThis.window)
-  const api = { users: () => list, orgs: () => orgs, roleOptions: () => roles, batchUpdateUsers }
+  const api = { users: () => list, orgs: () => teams, roleOptions: () => roles, batchUpdateUsers }
   const page = await createComponentHarness(source, {
     dependencies: {
       '../api.js': { api, getUser: () => ({ id: 'actor', username: 'admin' }) },
@@ -131,6 +131,21 @@ test('selection, cancellation, confirmation and failure preserve the exact batch
   assert.deepEqual(calls[1], { ids: ['u-inactive', 'u-disabled'], orgId: 'team' })
   assert.equal(button(page, '批量启用'), undefined)
   assert.equal(textOf(page.nodes(node => node.props.role === 'status')[0]), tx('已更新 {0} 个账号', [1]))
+})
+
+test('a test-only destination is cleared when a regular account joins the selection', async t => {
+  const page = await mount(t, {
+    list: [{ ...fixture[0], isTestAccount: true }, fixture[2]],
+    teams: [...orgs, { id: 'sandbox', name: 'Sandbox', dataSource: 'test' }],
+  })
+  check(page, tx('选择账号 {0}', ['alice']), true)
+  setValue(page, '目标部门', 'sandbox')
+  assert.equal(button(page, '批量更改部门').props.disabled, false)
+  check(page, tx('选择账号 {0}', ['bob']), true)
+  assert.equal(byLabel(page, tx('目标部门')).props.value, '')
+  assert.equal(button(page, '批量更改部门').props.disabled, true)
+  check(page, tx('选择账号 {0}', ['bob']), false)
+  assert.equal(byLabel(page, tx('目标部门')).props.value, '')
 })
 
 test('the current account and a super administrator cannot be bulk-disabled', async t => {

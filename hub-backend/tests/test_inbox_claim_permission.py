@@ -1,16 +1,18 @@
 """Real HTTP/SQLite checks for the inbox claim permission boundary (Refs #931)."""
 import os
 import unittest
+from datetime import datetime, timedelta, timezone
 
 os.environ.setdefault("AUTH_SECRET", "isolated-inbox-claim-permission-test-key")
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 
 from fastapi import Request
+from sqlalchemy import event, select
 
 from app.api import admin, clients
-from app.automation_models import ScmRepository
+from app.automation_models import ScmRepository, WorkflowRun
 from app.deps import current_user
-from app.models import Task, User
+from app.models import Client, Task, TaskEvent, User
 from app.repository_issue_models import RepositoryIssueLink, RepositoryIssueMember, RepositoryIssueSync
 import test_unified_requirements as fixtures
 
@@ -61,6 +63,74 @@ class InboxClaimPermissionTests(unittest.IsolatedAsyncioTestCase):
         response = await self.call("POST", "team/inbox/pool-task/claim", "peer", json={})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["task"]["ownerClientId"], "peer")
+        await self.assert_claim("pool-task", "peer", True)
+        async with self.sessions.begin() as session:
+            (await session.get(User, "peer")).display_name = "Renamed after claiming"
+            self.clients["another"] = Client(id="another", user_ref="peer", auth_state="active")
+            session.add(self.clients["another"])
+        await self.assert_claim("pool-task", "peer", True)
+        await self.assert_claim("pool-task", "another", False)
+
+    async def assert_claim(self, tid, who, expected):
+        listing = await self.call("GET", "tasks", who)
+        detail = await self.call("GET", f"tasks/{tid}", who)
+        self.assertEqual(listing.status_code, 200, listing.text)
+        self.assertEqual(detail.status_code, 200, detail.text)
+        row = next(item for item in listing.json() if item["id"] == tid)
+        self.assertIs(row.get("claimedByMe"), expected)
+        self.assertIs(detail.json().get("claimedByMe"), expected)
+
+    async def test_owner_clearing_then_self_assigning_does_not_revive_the_claim(self):
+        response = await self.call("POST", "team/inbox/pool-task/claim", "peer", json={})
+        self.assertEqual(response.status_code, 200, response.text)
+        for assignee in (None, "peer"):
+            response = await self.call("PATCH", "tasks/pool-task", "peer", json={"assigneeUserId": assignee})
+            self.assertEqual(response.status_code, 200, response.text)
+        await self.assert_claim("pool-task", "peer", False)
+
+    async def test_claim_projection_uses_latest_ownership_event_in_one_batch(self):
+        at = datetime.now(timezone.utc)
+        cases = {
+            "assigned-only": [],
+            "legacy-pool": ["claim", "comment"],
+            "returned": ["claim", "release"],
+            "assigned-back": ["claim", "assign"],
+            "transferred-back": ["claim", "reassign"],
+            "reclaimed": ["claim", "release", "claim"],
+            "handoff": ["claim", "task.handoff"],
+            "wrong-actor": ["claim"],
+            "prepare-only": ["claim"],
+            "other-device": ["claim"],
+            "other-account": ["claim"],
+            "workflow": ["claim"],
+        }
+        async with self.sessions.begin() as session:
+            for tid, kinds in cases.items():
+                session.add(Task(id=tid, title=tid, owner_client_id="owner", owner_user_id="owner",
+                                 assignee_user_id="owner", status="todo", triage_stage="ready"))
+                for index, kind in enumerate(kinds):
+                    detail = {
+                        "prepare-only": {"source": "requirement-assignee", "to": "owner"},
+                        "other-device": {"userId": "owner", "clientId": "another"},
+                        "other-account": {"userId": "another", "clientId": "owner"},
+                    }.get(tid, {})
+                    session.add(TaskEvent(task_id=tid, kind=kind, detail=detail,
+                        actor="peer" if tid == "wrong-actor" else "owner", at=at + timedelta(seconds=index)))
+            session.add(WorkflowRun(task_id="workflow", plugin_id="test", plugin_version_id="v1", state="failed"))
+        queries = []
+        def record_query(conn, cursor, statement, parameters, context, executemany):
+            if "task_event" in statement and "claim" in parameters:
+                queries.append(statement)
+        event.listen(self.engine.sync_engine, "before_cursor_execute", record_query)
+        try:
+            response = await self.call("GET", "tasks", "owner")
+        finally:
+            event.remove(self.engine.sync_engine, "before_cursor_execute", record_query)
+        self.assertEqual(response.status_code, 200, response.text)
+        rows = {item["id"]: item for item in response.json()}
+        for tid in cases:
+            self.assertIs(rows[tid].get("claimedByMe"), tid in {"legacy-pool", "reclaimed"}, tid)
+        self.assertEqual(len(queries), 1)
 
     async def test_repository_member_can_claim_without_admin_permissions_or_department(self):
         async with self.sessions.begin() as session:
@@ -80,6 +150,20 @@ class InboxClaimPermissionTests(unittest.IsolatedAsyncioTestCase):
         response = await self.call("POST", "admin/me/inbox/repo-task/claim", "owner", json={})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["task"]["ownerClientId"], "owner")
+        await self.assert_claim("repo-task", "owner", True)
+        async with self.sessions.begin() as session:
+            # Self-claims made before the bot shipped carried just the source and actor.
+            claim = await session.scalar(select(TaskEvent).where(TaskEvent.task_id == "repo-task",
+                                                                TaskEvent.kind == "claim"))
+            claim.detail = {"source": "repository_issue"}
+        await self.assert_claim("repo-task", "owner", True)
+        async with self.sessions.begin() as session:
+            (await session.get(RepositoryIssueLink, "link")).started_at = datetime.now(timezone.utc)
+        await self.assert_claim("repo-task", "owner", False)
+        async with self.sessions.begin() as session:
+            (await session.get(RepositoryIssueLink, "link")).started_at = None
+            session.add(WorkflowRun(task_id="repo-task", plugin_id="test", plugin_version_id="v1", state="failed"))
+        await self.assert_claim("repo-task", "owner", False)
 
 
 if __name__ == "__main__":

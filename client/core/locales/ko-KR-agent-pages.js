@@ -1,6 +1,14 @@
 /* Agent Management surfaces (Korean). See en-US-agent-pages.js for key provenance. */
 (function (global) {
   const messages = {
+    "节点健康与接单状态": "노드 상태 및 작업 수신",
+    "定位执行机": "머신 찾기",
+    "检测连接": "연결 테스트",
+    "暂不接单": "작업 수신 중지",
+    "重命名执行机": "머신 이름 변경",
+    "执行机名称": "머신 이름",
+    "同步用于本机及其 Agent，留空恢复默认名称。": "이 머신과 Agent에 적용됩니다. 비워 두면 기본 이름으로 돌아갑니다.",
+    "排队": "대기 중",
     "已检测到 DeepSeek Harness App。安装 dsh-acp 适配器后即可配置执行。": "DeepSeek Harness App을 찾았습니다. 작업을 구성하려면 dsh-acp 어댑터를 설치하세요.",
     "缺少适配器": "어댑터 없음",
     "安装适配器": "어댑터 설치",

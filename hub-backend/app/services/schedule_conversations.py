@@ -9,7 +9,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, select, update
 
 from .. import models
-from ..agent_catalog import AGENTS
+from ..agent_catalog import DISPATCH_AGENTS as AGENTS
 from . import schedule_access
 from .schedule_execution import required_skill_names
 from .schedule_run_contracts import (

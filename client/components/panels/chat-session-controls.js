@@ -86,8 +86,9 @@
     function close(focus = false) { pop.hidden = true; button.setAttribute('aria-expanded', 'false'); if (focus) button.focus(); }
     function message(value = '') { capabilityNotice = false; status.hidden = !value; status.textContent = value; }
     function supported(state) {
-      if (state.draftOnly) return !!(options.draft && state.accessControl?.supported && state.accessControl.schema === 'soduwork.access-policy/v1');
-      return !!(state.ref && typeof api()?.setAccessMode === 'function' && state.accessControl?.supported && state.accessControl.canChangeDuringSession === true && state.accessControl.schema === 'soduwork.access-policy/v1');
+      if (state.cloudHandoff || state.accessControl?.supported !== true || state.accessControl.schema !== 'soduwork.access-policy/v1') return false;
+      if (state.draftOnly) return !!options.draft;
+      return !!(state.ref && typeof api()?.setAccessMode === 'function' && state.accessControl.canChangeDuringSession === true);
     }
     function render() {
       const state = options.state();
@@ -102,9 +103,12 @@
         if (name && name.textContent !== title) name.textContent = title;
         if (brand && lastAgent !== id) { lastAgent = id; brand.innerHTML = global.AgentBrand?.html(taskRuntime && !global.AgentBrand?.LABELS[id] ? 'custom' : id, { className: 'runtime-brand' }) || ''; }
       }
-      const mode = state.accessPolicy?.mode || (state.mode === 'readonly' ? 'readonly' : 'legacy');
+      const mode = state.accessPolicy?.mode;
       const selectedMode = state.nextAccessPolicy?.mode || mode;
-      const titleText = global.WorkComposer.permissionLabel(mode);
+      const canSelect = supported(state);
+      const info = !mode && global.WorkComposer.permissionInfo?.(state.accessControl,
+        !state.ref && !state.draftOnly ? 'checking' : '');
+      const titleText = info?.label || global.WorkComposer.permissionLabel(mode);
       if (label.textContent !== titleText) label.textContent = titleText;
       button.title = '本次会话权限：' + titleText;
       button.setAttribute('aria-label', '本次会话权限：' + titleText);
@@ -112,8 +116,10 @@
       const immediate = state.accessControl?.changeTakesEffect === 'current-turn';
       pendingMark.innerHTML = text(immediate ? '切换中' : '下一轮');
       const note = pop.querySelector('.nchat-access-note');
-      note.hidden = state.draftOnly && !state.devicePreview;
-      note.innerHTML = note.hidden ? '' : text(!state.devicePreview && immediate ? '本轮完成后按新权限继续。' : '新权限将在下一轮生效。');
+      const detail = info?.detail || (canSelect && (!state.draftOnly || state.devicePreview) &&
+        (!state.devicePreview && immediate ? '本轮完成后按新权限继续。' : '新权限将在下一轮生效。'));
+      note.hidden = !detail;
+      note.innerHTML = detail ? text(detail) : '';
       pendingMark.hidden = !state.nextAccessPolicy;
       if (state.nextAccessPolicy) {
         const notice = immediate ? '切换中' : '下一轮生效';
@@ -133,14 +139,16 @@
       if (grantScope !== grantOwner || (grantDialog && !canManageGrants(state))) { closeGrants(); grantScope = grantOwner; }
       if (grantsButton) grantsButton.hidden = !canManageGrants(state);
       const current = pop.querySelector('[data-access-current]');
-      current.textContent = '当前权限：' + global.WorkComposer.permissionLabel(state.accessPolicy?.mode || (state.mode === 'readonly' ? 'readonly' : 'legacy'));
+      current.textContent = '当前权限：' + titleText;
+      const choices = pop.querySelector('.nchat-access-options');
+      if (choices) choices.hidden = !canSelect;
       pop.querySelectorAll('[data-access-mode]').forEach(row => {
-        row.disabled = saving || !supported(state) || !state.accessControl.modes?.includes(row.dataset.accessMode);
+        row.disabled = saving || !canSelect || !state.accessControl.modes?.includes(row.dataset.accessMode);
         row.setAttribute('aria-pressed', String(row.dataset.accessMode === selectedMode));
       });
-      if (!saving && !supported(state)) {
-        message(state.draftOnly ? state.draftAccessHint || '当前 Agent 不支持统一权限模式' : !state.ref ? '正在连接会话，请稍候' :
-          typeof api()?.setAccessMode !== 'function' ? '请重启客户端后切换会话权限' : '当前 Agent 暂不支持会话内切换权限');
+      if (!saving && !canSelect) {
+        message(state.draftAccessHint || (info ? '' : state.draftOnly ? '当前 Agent 不支持统一权限模式' : !state.ref ? '正在连接会话，请稍候' :
+          typeof api()?.setAccessMode !== 'function' ? '请重启客户端后切换会话权限' : '当前 Agent 暂不支持会话内切换权限'));
         capabilityNotice = true;
       } else if (capabilityNotice) message();
       position();
@@ -149,14 +157,11 @@
     on(pop, 'click', event => {
       event.stopPropagation();
       const row = event.target.closest('[data-access-mode]'), state = options.state();
-      if (!row || row.disabled || saving || !supported(state)) return;
+      if (!row || row.disabled || saving || !supported(state) || !state.accessControl.modes?.includes(row.dataset.accessMode)) return;
       const selected = state.nextAccessPolicy || state.accessPolicy;
       if (row.dataset.accessMode === selected?.mode) { close(true); return; }
       const token = ++generation, activeRef = ref;
-      const anchorRect = button.getBoundingClientRect();
-      const anchor = { left: anchorRect.left, top: anchorRect.top, width: anchorRect.width,
-        height: anchorRect.height, screenX: Number(global.screenX) + anchorRect.left,
-        screenY: Number(global.screenY) + anchorRect.top };
+      const anchor = global.WorkComposer.permissionAnchor(button, pop);
       // Hide the picker before waiting for native confirmation. Leaving it
       // open and disabled makes the UI look frozen behind the second dialog.
       close(false);

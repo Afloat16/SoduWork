@@ -43,6 +43,83 @@ function messageText(value, onAttachment) {
   }).filter(Boolean).join('\n');
 }
 
+// Only response items may carry the image wrapper. Keep it in the evidence.
+function withoutImages(text) {
+  return text.replace(/<image\b[^>]*>\s*\[附件引用：未导入文件内容\]\s*<\/image>/gi, '')
+    .replaceAll('[附件引用：未导入文件内容]', '').trim();
+}
+
+function requestText(text) {
+  const request = withoutImages(text)
+    .replace(/^# AGENTS\.md instructions(?: for [^\n]*)?\s*<INSTRUCTIONS>[\s\S]*?<\/INSTRUCTIONS>\s*/i, '')
+    .replace(/^<environment_context>[\s\S]*?<\/environment_context>\s*/i, '');
+  if (/^#* *(?:Files mentioned by (?:the )?user:|Context from my IDE setup:)/i.test(request)) {
+    const heading = /^#{1,3} My request(?: for Codex)?[：:]\s*/im.exec(request);
+    if (heading) return request.slice(heading.index + heading[0].length).trim();
+  }
+  return request;
+}
+
+// A rollout may record one message in three forms. Pair copies one-to-one,
+// preferring response items, then legacy events, without reordering evidence.
+function reconcileRollout(rows, warnings) {
+  const responses = [], legacy = [], completed = [], calls = new Set();
+  let turn = '', group;
+  for (const [index, row] of rows.entries()) {
+    const p = row?.payload;
+    if (!p) continue;
+    if (row.type === 'turn_context' || (row.type === 'event_msg' && ['task_started', 'turn_started'].includes(p.type))) {
+      turn = p.turn_id || '';
+      group = null;
+    }
+    if (row.type === 'response_item' && p.call_id) calls.add(p.call_id);
+    let source, role, content, item = p;
+    if (row.type === 'response_item' && p.type === 'message') {
+      source = responses; role = p.role; content = p.content;
+    } else if (row.type === 'event_msg' && ['user_message', 'agent_message'].includes(p.type)) {
+      source = legacy; role = p.type === 'user_message' ? 'user' : 'assistant'; content = p.message;
+    } else if (row.type === 'event_msg' && p.type === 'item_completed') {
+      item = p.item;
+      // Tool notifications can also be serialized as AgentMessage with the call ID.
+      if (!['UserMessage', 'AgentMessage'].includes(item?.type) || calls.has(item.id)) continue;
+      source = completed; role = item.type === 'UserMessage' ? 'user' : 'assistant';
+      content = Array.isArray(item.content) ? item.content.map(block =>
+        block?.type === 'Text' ? { type: 'text', text: block.text } : block) : item.content;
+    } else continue;
+    if (!['user', 'assistant'].includes(role)) continue;
+    if ([p.phase, p.channel, item.phase, item.channel].some(v => v === 'analysis' || v === 'reasoning')) {
+      rows[index] = null;
+      continue;
+    }
+    const text = messageText(content).trim();
+    if (!text) {
+      warnings.add('部分消息无法读取，摘要可能不完整或未包含最新回复，请核对后再保存。');
+      continue;
+    }
+    // Without a turn marker only match neighboring messages of the same role.
+    const tid = p.turn_id || row.turn_id || turn;
+    if (group?.role !== role || (tid && group.turn && group.turn !== tid)) group = { role, index };
+    if (tid) group.turn = tid;
+    const body = role === 'user' ? withoutImages(text) : text;
+    source.push({ index, group, body: body || text, id: item.id });
+    if (source === completed) rows[index] = { type: 'response_item', timestamp: row.timestamp,
+      payload: { type: 'message', role, content } };
+  }
+  const ids = new Set(), retained = new Map();
+  for (const source of [responses, legacy, completed]) {
+    const counts = new Map();
+    for (const { index, group, body, id } of source) {
+      const key = JSON.stringify([group.turn || group.index, group.role, body]);
+      const identity = id && JSON.stringify([group.turn, group.role, id]);
+      const count = (counts.get(key) || 0) + 1;
+      counts.set(key, count);
+      if (ids.has(identity) || count <= (retained.get(key) || 0)) rows[index] = null;
+      else retained.set(key, count);
+      if (identity) ids.add(identity);
+    }
+  }
+}
+
 function parse(input, filename = '') {
   const bytes = Buffer.isBuffer(input) ? input : Buffer.from(String(input || ''), 'utf8');
   if (!bytes.length || bytes.length > MAX_BYTES) throw Error('请选择非空且不超过 20 MB 的会话文件');
@@ -51,7 +128,7 @@ function parse(input, filename = '') {
   catch (_) { throw Error('文件不是 UTF-8 文本，请先导出为 UTF-8 会话文件'); }
   const warnings = new Set(), events = [];
   let sourceId = '', total = 0, rawCount = 0, trimmed = 0, attachmentCount = 0;
-  let scannedCount = 0;
+  let scannedCount = 0, nativeRollout = false;
   function add(role, raw, at = '', extra = {}) {
     if (!['user', 'assistant', 'tool'].includes(role)) return;
     const content = String(raw || '').trim();
@@ -131,10 +208,14 @@ function parse(input, filename = '') {
         }
       }
     }
+    nativeRollout = !jsonDocument && rows.some(r => ['session_meta', 'response_item', 'event_msg'].includes(r?.type));
+    if (nativeRollout) reconcileRollout(rows, warnings);
     const mirrored = new Map();
-    for (const r of rows) if (r?.type === 'response_item' && r.payload?.type === 'message') {
-      const key = r.payload.role + '\n' + messageText(r.payload.content).trim();
-      mirrored.set(key, (mirrored.get(key) || 0) + 1);
+    if (!nativeRollout) {
+      for (const r of rows) if (r?.type === 'response_item' && r.payload?.type === 'message') {
+        const key = r.payload.role + '\n' + messageText(r.payload.content).trim();
+        mirrored.set(key, (mirrored.get(key) || 0) + 1);
+      }
     }
     scannedCount = rows.length;
     for (const row of rows) {
@@ -160,11 +241,12 @@ function parse(input, filename = '') {
   if (!events.some(e => e.role === 'user' || e.role === 'assistant')) throw Error('文件中没有可导入的用户或助手消息');
   if (trimmed) warnings.add('长会话仅保留最近 ' + events.length + ' 条记录，共省略 ' + trimmed + ' 条。');
   const normalized = events.map((event, i) => ({ ...event, id: 'e' + (i + 1) }));
-  const users = normalized.filter(e => e.role === 'user');
+  const users = normalized.filter(e => e.role === 'user')
+    .map(e => nativeRollout ? requestText(e.text) : e.text).filter(Boolean);
   const assistants = normalized.filter(e => e.role === 'assistant');
   const last = assistants.at(-1);
-  const fields = { goal: users.at(-1)?.text.slice(0, 3000) || '',
-    summary: last?.text.slice(0, 6000) || users.at(-1)?.text.slice(0, 6000) || '',
+  const fields = { goal: users.at(-1)?.slice(0, 3000) || '',
+    summary: last?.text.slice(0, 6000) || users.at(-1)?.slice(0, 6000) || '',
     decisions: '', constraints: '', pending: '', outcomes: '' };
   // Only explicit labels become draft structured fields; users review before saving.
   for (const event of assistants.slice(-5)) {
@@ -181,7 +263,7 @@ function parse(input, filename = '') {
   const ignored = Math.max(0, scannedCount - rawCount);
   return { schema: 'soduwork.session-import.v1', source: 'codex', sourceSessionId: sourceId,
     sourceHash: crypto.createHash('sha256').update(bytes).digest('hex'),
-    title: (users[0]?.text || 'Codex 导入会话').replace(/\s+/g, ' ').slice(0, 120),
+    title: (users[0] || 'Codex 导入会话').replace(/\s+/g, ' ').slice(0, 120),
     fields, events: normalized, warnings: [...warnings],
     stats: { retained: events.length, total: rawCount, scanned: scannedCount, ignored,
       omitted: trimmed, attachmentCount, bytes: bytes.byteLength },

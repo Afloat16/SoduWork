@@ -219,6 +219,37 @@ test('an incomplete health projection cannot remove the resident Pi entry', asyn
   assert.equal(Array.from(f.runtime.catalog(), row => row.id).join(','), 'pi,opencode');
 });
 
+test('a fresh local catalog reopens without full discovery and never grants permission to a selected runtime', async () => {
+  const accessControl = { schema: 'soduwork.access-policy/v1', supported: true, modes: ['full'] };
+  const rows = fullCatalog.map(row => ({ ...row, availability: { ok: true, accessControl } }));
+  const f = fixture(() => ({ ok: true, checkedAt: Date.now(), runtimes: rows, availableRuntimes: rows }));
+  await f.runtime.ready(); await flush();
+  assert.equal(f.runtime.accessSupported('full', 'opencode'), false, 'the display projection cannot grant access');
+  const probes = [];
+  f.api.probe = async id => { probes.push(id); return { ok: false, reason: 'authorization changed' }; };
+  f.click(); await flush();
+  assert.equal(f.calls(), 1);
+  assert.deepEqual(probes, ['pi']);
+  assert.equal(await f.runtime.ready(), false);
+  await f.select('opencode');
+  assert.equal(probes.at(-1), 'opencode');
+  assert.equal(f.runtime.value(), 'pi');
+});
+
+test('an expired host projection is refreshed and account changes remove old choices synchronously', async () => {
+  const f = fixture(() => ({ ok: true, runtimes: fullCatalog, checkedAt: Date.now() - 31000 }));
+  await f.runtime.ready(); await flush();
+  f.click(); await flush();
+  assert.equal(f.calls(), 2);
+  assert.equal(f.runtime.catalog().length, fullCatalog.length);
+  const next = deferred();
+  f.api.runtimes = () => next.promise;
+  f.owner('other-account');
+  assert.deepEqual(Array.from(f.runtime.catalog(), row => row.id), ['pi']);
+  assert.doesNotMatch(f.runtime.controls(''), /data-runtime='opencode'/);
+  next.resolve({ ok: true, runtimes: [fullCatalog[0]] }); await flush();
+});
+
 for (const failed of ['rejection', 'invalid', 'empty']) {
   test(`failed ${failed} catalog is retried on reopen, coalesces concurrent loads and rediscovers on later opens`, async () => {
     const f = fixture(() => { if (failed === 'rejection') throw Error('startup IPC failed');
@@ -548,6 +579,38 @@ for (const [label, latest, ready, state] of [
     if (latest.reason) assert.equal(f.runtime.availability().reason, latest.reason);
   });
 }
+
+test('permission labels follow the execution receipt, including missing replies and remote execution', async () => {
+  const request = { schema: 'soduwork.access-policy/v1', supported: false, modes: [], approval: 'acp-request' };
+  const f = fixture(() => ({ ok: true, runtimes: [{ id: 'pi', accessControl: request }] }));
+  const ctx = f.context;
+  ctx.document.getElementById = id => ctx.document.querySelector('#' + id);
+  ctx.document.addEventListener = () => {};
+  ctx.ComposeCapabilities = { summary: () => '' };
+  for (const file of ['work-composer', 'compose-surface']) {
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/' + file + '.js'), 'utf8'), ctx);
+  }
+  const panel = ctx.ComposeSurface.create({ _workspace: {}, _mode: 'full' });
+  await f.runtime.ready();
+  for (const [reply, label] of [
+    [{ ok: false }, '检查失败'],
+    [{ ok: true }, '权限未确认'],
+    [{ ok: true, accessControl: { ...request, schema: 'future' } }, '权限未确认'],
+    [{ ok: true, accessControl: { ...request, approval: 'unsupported' } }, '底座管理'],
+    [{ ok: true, accessControl: request }, '按次确认'],
+  ]) {
+    f.api.probe = async () => reply;
+    await f.runtime.refreshAccess();
+    panel._paintSetup();
+    assert.equal(ctx.document.getElementById('cpPermissionName').textContent, label);
+    assert.equal(f.runtime.accessSupported(), false);
+  }
+  assert.match(ctx.document.getElementById('cpPermissionStatus').textContent, /SoduWork.*只读/);
+  f.api.cloud = { targets: async () => ({ ok: true, targets: [{ runnerId: 'fixture' }] }) };
+  f.runtime.setLocation('cloud'); await f.runtime.ready(); panel._paintSetup();
+  assert.equal(ctx.document.getElementById('cpPermissionName').textContent, '云端权限');
+  assert.equal(ctx.document.getElementById('cpPermissionRetry').hidden, true);
+});
 
 test('directory runtime restoration requires an installed available Agent and never substitutes Pi', async () => {
   const f = fixture(() => ({ ok: true, runtimes: fullCatalog })); await f.runtime.ready();
