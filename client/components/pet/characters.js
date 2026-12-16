@@ -435,7 +435,12 @@ function renderPetSVG(gender) {
   };
   let html;
   try {
-    html = ch.render(gender || cfg.gender || 'boy', cv);
+    const selected = typeof currentSkinId === 'function' && currentSkinId();
+    const cutout = selected && typeof SkinArt !== 'undefined' && !SkinRegistry.isRemote(selected)
+      ? SkinArt.source(selected, 'pet') : '';
+    html = cutout
+      ? `<image x="8" y="8" width="104" height="104" href="${cutout}"/>`
+      : ch.render(gender || cfg.gender || 'boy', cv);
   } catch (e) {
     console.error('[renderPetSVG] render failed, fallback bear', e);
     html = PET_CHARACTERS.bear.render(gender || cfg.gender || 'boy', cv);

@@ -288,6 +288,7 @@ for(const mode of ['manual','auto'])test(`${mode} review carries authoritative t
   f.window.openTaskConversation=async(...args)=>{calls.push(args);return true;};
   assert.equal(await f.api.openAcceptance({id:'task-1'},{acceptanceMode:mode,acceptanceInstruction:'New reviewer instruction'}),true);
   assert.equal(calls.length,1);assert.equal(calls[0][2].requirementTimeline,timeline);
+  assert.equal(calls[0][2].acceptanceArtifactVersionId,'fixed-v1');
   assert.equal(calls[0][2].acceptanceInstruction,'New reviewer instruction');
 });
 
@@ -391,6 +392,45 @@ test('identical review choices share the pending and recent open, then refresh a
   f.window.openTaskConversation = async (...args) => { calls.push(args); return true; };
   assert.equal(await f.api.openAcceptance(task, {acceptanceMode: 'auto', approvalId: 'gate-1'}), true);
   assert.equal(calls.length, 2);
+});
+
+test('reopening a draft cannot follow a replacement version, approval or revoked permission', async () => {
+  for (const changed of [{artifactVersionId:'other'}, {approvalId:'replacement'}, {canDecide:false}]) {
+    const f = fixture({action:'review'}), opened = [];
+    f.window.openTaskConversation = async (...args) => { opened.push(args); return true; };
+    const read = f.window.SoduWorkAPI.getAcceptanceContext;
+    f.window.SoduWorkAPI.getAcceptanceContext = async () => ({...await read(), ...changed});
+    await assert.rejects(f.api.openAcceptance({id:'task'}, {acceptanceMode:'auto', approvalId:'gate-1',
+      expectedArtifactVersionId:'fixed-v1', reopenDraft:true}), /变化|处理/);
+    assert.deepEqual(opened, []);
+  }
+});
+
+test('an abandoned reopen cannot steal focus or absorb a new request after navigation', async () => {
+  for (const boundary of ['getTask','getAcceptanceContext','approvalDetail','preferredConversation']) {
+    const f = fixture({action:'review'}), opens = [];
+    let active = true, release;
+    const task = {id:'task',createdBy:'me',assigneeUserId:'me'};
+    f.window.__teamCap = {meId:'me'};
+    f.window.openTaskConversation = async (...args) => {opens.push(args);return true;};
+    f.window.SoduWorkAPI.getTask = async () => task;
+    f.window.SoduWorkAPI.approvalDetail = async () => ({item:{...f.item, assignment:{userId:'me'}}});
+    f.window.TaskConversationNavigation = {preferredConversation:async ()=>'original'};
+    const api = boundary === 'preferredConversation' ? f.window.TaskConversationNavigation : f.window.SoduWorkAPI;
+    const read = api[boundary];
+    api[boundary] = () => new Promise(resolve => {release = () => resolve(read());});
+    const opts = {acceptanceMode:'auto', approvalId:'gate-1', reopenDraft:true, isCurrent:()=>active};
+    const old = f.api.openAcceptance(task, opts);
+    await settle();
+    assert.equal(typeof release,'function',boundary);
+    active = false;
+    api[boundary] = read;
+    const next = f.api.openAcceptance(task, {...opts, isCurrent:()=>true});
+    release();
+    await assert.rejects(old, /变化/, boundary);
+    assert.equal(await next, true);
+    assert.equal(opens.length,1,boundary);
+  }
 });
 
 const changedReviewChoices=[

@@ -49,6 +49,7 @@
   function render() {
     if (!root) return;
     const notes = rows();
+    const countChanged = root.dataset.annotationCount !== String(notes.length);
     root.dataset.annotationCount = String(notes.length);
     let tray = root.querySelector('.nannotation-tray');
     const input = root.querySelector('#nchatInput');
@@ -70,7 +71,9 @@
     }
     const send = root.querySelector('[data-annotation-send]');
     if (send) { send.hidden = !notes.length; send.textContent = '发送 ' + notes.length; send.disabled = sending.has(scope()); }
-    if (input) input.dispatchEvent(new Event('input', { bubbles: true }));
+    // Attaching the new session repaints this tray. A repaint alone is not
+    // a draft edit and must not invalidate a queued second prompt.
+    if (input && countChanged) input.dispatchEvent(new Event('input', { bubbles: true }));
   }
   function bind(host, config) {
     root = host; options = config;

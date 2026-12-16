@@ -7,8 +7,10 @@
       ? window.SoduWorkI18n.translateText(value) : value;
   }
   function create(ctx) {
+  const starterKey = () => global.SoduWorkCreation?.draftKey(ctx) || 'new';
   function _composeDraftControls() {
     return { input: document.getElementById('cpInput'), attachments: ctx._attachments,
+      creating: Boolean(global.SoduWorkCreation?.current(ctx)?.kind),
       plugins: ctx._pluginMention, skills: ctx._skillPicker };
   }
   function _rememberComposeDraft() {
@@ -16,20 +18,20 @@
     if (document.getElementById('composePanel')?.dataset?.stage === 'chat') return;
     const controls = _composeDraftControls(), chat = global.NativeChat;
     if (!controls.input || !chat) return;
-    if (chat.rememberComposerDraft) chat.rememberComposerDraft('new', controls);
-    else chat.rememberDraft?.('new', controls.input.value, controls.skills?.selected() || []);
+    if (chat.rememberComposerDraft) chat.rememberComposerDraft(starterKey(), controls);
+    else chat.rememberDraft?.(starterKey(), controls.input.value, controls.skills?.selected() || []);
   }
   function _restoreComposeDraft() {
     const controls = _composeDraftControls(), chat = global.NativeChat;
     if (!controls.input || !chat) return;
-    if (chat.restoreComposerDraft) chat.restoreComposerDraft('new', controls);
+    if (chat.restoreComposerDraft) chat.restoreComposerDraft(starterKey(), controls);
     else {
-      controls.input.value = chat.getDraft?.('new') || '';
-      controls.skills?.restore?.(chat.getDraftSkills?.('new') || []);
+      controls.input.value = chat.getDraft?.(starterKey()) || '';
+      controls.skills?.restore?.(chat.getDraftSkills?.(starterKey()) || []);
       controls.input.dispatchEvent(new Event('input', { bubbles: true }));
     }
   }
-  function _clearComposeDraft() { global.NativeChat?.clearDraft?.('new'); }
+  function _clearComposeDraft() { global.NativeChat?.clearDraft?.(starterKey()); }
   /* UI strings go through the shared translate-text bridge; Chinese source text is the
      catalog key and falls back verbatim when the bridge or locale pack is missing. */
 
@@ -238,7 +240,8 @@
         inputContext: () => ({ attachmentNames: ctx._attachments ? ctx._attachments.names() : [] }),
         catalog: ({ fresh } = {}) => global.WorkComposer?.loadMenuPlugins?.(fresh, 5000) || SoduWorkAPI.pluginCatalog(),
         actions: () => global.PluginUIHost ? PluginUIHost.actions() : [],
-        createPlugin: (seed, context) => PluginBuilderEntry.open(seed, context),
+        createPlugin: (seed, context) => global.SoduWorkCreation?.enabled('plugin')
+          ? global.SoduWorkCreation.start(ctx, 'plugin', { brief: seed }) : PluginBuilderEntry.open(seed, context),
         onChange: () => ctx._rememberComposeDraft(),
         say: (message) => { if (typeof petSay === 'function') petSay(message); },
       });
@@ -307,13 +310,19 @@
       pop.hidden = !show;
       pop.classList.toggle('show', show);
       button.setAttribute('aria-expanded', String(show));
-      if (show) { ctx._loadMorePlugins(); WorkComposer.placeMore(button, pop); }
+      if (show) {
+        pop.scrollTop = 0;
+        ctx._loadMorePlugins();
+        WorkComposer.placeMore(button, pop);
+      }
     });
     p.querySelector('#cpMorePop').addEventListener('click', (e) => e.stopPropagation());
     p.querySelector('#cpMoreFile').addEventListener('click', () => {
       ctx._closeMore(); p.querySelector('#cpFile').click();
     });
     WorkComposer.bindScreenshot(p.querySelector('#cpScreenshot'), ctx._closeMore);
+    WorkComposer.bindCreation?.(p.querySelector('#cpMore'), p.querySelector('#cpMorePop'), ctx._closeMore,
+      { onCreate: kind => global.SoduWorkCreation.start(ctx, kind) });
     p.querySelector('#cpIntentMenu')?.addEventListener('click', ctx._closeMore);
     p.querySelector('#cpMoreAllPlugins').addEventListener('click', () => {
       ctx._closeMore();

@@ -78,11 +78,12 @@ module.exports = async function checkSettingsGroups({ win, js, click, type, unti
   await click('[data-rn-card-toggle="demo"]');
   await until('document.querySelector(".rn-card.is-expanded")');
   await edges('.rn-route', '.rn-workspace');
-  const machine = await rect('.rn-dir-machine');
-  near((await rect('.rn-directory > header b')).left - machine.left, 12, 'Runner directory title');
-  near(machine.right - (await rect('.rn-directory > header em')).right, 12, 'Runner machine count');
+  await edges('.rn-workspace', '.rn-card');
+  await edges('.rn-card-head', '.rn-card-scan');
+  await edges('.rn-card-scan', '.rn-agents');
+  assert.equal(await js("document.querySelectorAll('.rn-directory, [data-rn-card-jump]').length"), 0);
   await until('!document.querySelector("#deskToast.show")');
-  await shot('runner-directory');
+  await shot('runner-details');
   await go('cloud');
   await click('.ce-empty [data-ce-add]');
   await until('document.querySelector(".ce-dialog[open]")');
@@ -134,7 +135,7 @@ module.exports = async function checkSettingsGroups({ win, js, click, type, unti
     const range = document.createRange(); range.selectNodeContents(document.querySelector('.skin-section-title').firstChild);
     return range.getBoundingClientRect().left;
   })()`);
-  near(skinTitleLeft - (await rect('.skin-grid')).left, 8, 'appearance section title');
+  near(skinTitleLeft - (await rect('.skin-grid')).left, 14, 'appearance section title');
   await shot('appearance-groups');
   await go('shortcuts');
   for (const width of [560, 960]) {

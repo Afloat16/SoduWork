@@ -273,7 +273,7 @@ if (typeof electron === 'string') {
       await js(`document.querySelector('.pis-form [name="region"]').value='华东';void 0;`);
       await click('.pis-form [type="submit"]');
       await until(`calls.some(c=>c.kind==='direct')`);
-      row.dispatched=await js(`calls.find(c=>c.kind==='direct').args.at(-1)`);
+      row.dispatched=await js(`calls.find(c=>c.kind==='direct').args[8]`);
       assert.deepEqual(row.dispatched.inputValues,{region:'华东'});
       assert.equal(row.dispatched.pluginId,'enterprise-method');
       assert.equal(await js(`calls.filter(c=>['plugin','direct','native'].includes(c.kind)).length`),1);
@@ -457,6 +457,38 @@ if (typeof electron === 'string') {
       row.state=await state();assert.equal(row.state.agent,'local:pi');assert.equal(row.state.disabled,false);
       assert.equal(await js(`document.querySelector('#fwdModel').value`),'隔离模型');
     });
+    for (const switchToPi of [false, true]) {
+      await run('Recheck while Qwen is pending ' + (switchToPi ? 'allows choosing Pi immediately' : 'retains Qwen'), async row => {
+        await open('local-many');
+        await until('!_fwdLocalLoading');
+        await choosePopup('fwdAgentSelect', 'local:qwen');
+        await js('fixture.holdLocalProbe=true;void 0;');
+        await click('[data-fwd-recheck]');
+        await until('Boolean(fixture.localPending.pi) && Boolean(fixture.localPending.qwen)');
+        await js('fixture.localPending.pi({ok:true,state:"ready"});void 0;');
+        await until(`Boolean(document.querySelector('#fwdAgentSelect option[value="local:pi"]:not(:disabled)'))`);
+        row.pending = await state();
+        assert.equal(row.pending.choice.id, 'local:qwen');
+        assert.equal(row.pending.disabled, true);
+        assert.equal(row.pending.agent, '__unselected__');
+        assert.match(row.pending.agents.find(o => o.value === row.pending.agent).text, /Qwen Code/);
+        if (switchToPi) {
+          await choosePopup('fwdAgentSelect', 'local:pi');
+          assert.equal((await state()).choice.id, 'local:pi');
+          assert.equal((await state()).disabled, false);
+        }
+        await js('fixture.localPending.qwen({ok:true,state:"ready"});void 0;');
+        await until(`Boolean(document.querySelector('#fwdAgentSelect option[value="local:qwen"]:not(:disabled)'))`);
+        row.ready = await state();
+        assert.equal(row.ready.agent, switchToPi ? 'local:pi' : 'local:qwen');
+        assert.equal(row.ready.choice.id, row.ready.agent);
+        assert.equal(row.ready.disabled, false);
+        assert.equal(await js('_fwdLocalLoading'), true);
+        await js('Object.values(fixture.localPending).forEach(resolve=>resolve({ok:false,state:"missing"}));void 0;');
+        await until('!_fwdLocalLoading');
+        assert.equal((await state()).agent, row.ready.agent);
+      });
+    }
     await run('注册目录存在但本机探测失败不能伪造可用 Agent',async row=>{
       await open('local-failed');await until(`calls.some(c=>c.kind==='probe'&&c.adapter==='pi')`);await key('Shift');
       row.state=await state();assert.equal(row.state.disabled,true);

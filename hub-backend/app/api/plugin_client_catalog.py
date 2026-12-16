@@ -417,12 +417,23 @@ async def client_plugin_conversation_grant(
             else:
                 await plugin_mcp_gateway.validate_versions(session, client, version_ids)
         personal_real_names = _external_mcp_names(personal_names)
+        selection = body.get("connectorSelection")
+        pinned = None
+        if "connectorSelection" in body:
+            if (not isinstance(selection, dict) or set(selection) not in ({"id", "name"}, {"id", "name", "kind"})
+                    or ("kind" in selection and selection["kind"] not in ("personal", "company"))
+                    or remote_ids or personal_names != [selection["name"]] or personal_real_names != personal_names
+                    or not isinstance(selection["id"], str) or not 1 <= len(selection["id"]) <= 36):
+                raise ValueError("请选择一个已启用的连接")
         if personal_real_names:
             # This validates the requested names against the client's selected
             # company connections and its approved personal connections. It
             # deliberately returns no materialized file or credential.
-            await mcp_servers.runtime_for_dispatch(
-                session, personal_real_names, client=client, materialize=False)
+            _, payload = await mcp_servers.runtime_for_dispatch(
+                session, personal_real_names, client=client, materialize=False,
+                **({"connector_selection": selection} if selection else {}))
+            if selection:
+                pinned = payload["connectorSelection"]
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -433,12 +444,14 @@ async def client_plugin_conversation_grant(
             client, binding_ids, personal_names,
             str(body.get("conversationId") or "")[:120],
             plugin_version_ids=version_ids,
+            **({"connector_selection": pinned} if pinned else {}),
             **({"application_mcp": application_mcp} if application_mcp else {}))
         claims = verify_claims(ticket, token_type="plugin-mcp") or {}
         grant = {
             "ticket": ticket,
             "expiresIn": expires_in,
             "servers": all_names,
+            **({"connectorSelection": selection} if pinned else {}),
             "limits": plugin_mcp_limits.public_policy(claims),
         }
     await audit.log(

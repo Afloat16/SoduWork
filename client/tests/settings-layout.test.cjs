@@ -22,7 +22,7 @@ test('settings cards use explicit spans, independent of account-card insertion',
 });
 test('settings primary controls and checkboxes share the theme token', () => {
   assert.match(css, /--settings-accent:\s*var\(--accent/);
-  assert.match(css, /\.hub-save\s*\{[^}]*background:\s*var\(--settings-accent\)/);
+  assert.match(css, /\.hub-save\s*\{[^}]*background:\s*var\(--action-primary,\s*var\(--settings-accent\)\);\s*color:\s*var\(--action-on-primary,\s*#fff\)/);
   assert.match(css, /accent-color:\s*var\(--settings-accent\)/);
   assert.match(css, /--settings-small:\s*max\(var\(--font-min-readable,\s*14\.5px\),/);
   assert.match(css, /prefers-reduced-motion/);

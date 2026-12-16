@@ -328,7 +328,7 @@ async function finishTurnJournal(result, verifyDelivery) {
     if (completed) {
       // Carry the Pi run boundary with the journal sent to the history writer.
       // The renderer snapshot describes the session, not this completed turn.
-      const captureJournal = changes && { ...changes, startedAt: journal.startedAt };
+      const captureJournal = changes && { ...changes, startedAt: journal.startedAt, ...(journal.mcpStudio ? { mcpStudio: true } : {}) };
       await deliveryWorkspaces.freezeTurn(ctx.handle, captureJournal, ctx.acc.state.messages,
         reason => {
           ctx.handle.artifactCaptureWarning = reason;

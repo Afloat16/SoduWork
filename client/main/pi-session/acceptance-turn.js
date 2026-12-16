@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { accountScopeKey } = require('../device-auth-request');
 const { translate } = require('../native-locale.cjs');
 const reviewContext = require('../../core/requirement-review-context');
 const evidenceRefs = require('./acceptance-evidence-refs.cjs');
@@ -30,6 +31,21 @@ function attachmentKey(files) {
 function evidenceRefKey(value) {
   return JSON.stringify((Array.isArray(value) ? value : [])
     .map(item => JSON.stringify([item?.kind, item?.ref, item?.fingerprint])).sort());
+}
+
+function reviewResult(reply) {
+  if (reply.closed) return '验收通过，任务状态已更新。';
+  if (reply.verdict === 'pending') return '本人的验收已通过，等待其余验收人确认。';
+  // A review vote can be final while merge or delivery still needs a separate approval.
+  const blocked = reply.taskBlocked;
+  const title = blocked?.blockers?.find(item => item?.title)?.title;
+  if (title && !blocked.awaitingWorkflow) return '验收已通过，' + title + '。';
+  return blocked?.reason || (reply.verdict === 'approved' ? '验收已通过。' : '已提交验收意见。');
+}
+
+function assertReviewRuntime(selected, handle) {
+  if (selected?.acceptanceArtifactId && !require('./task-access').supportsBotSession(handle, selected.acceptanceAdapterId))
+    throw Error('验收底座或权限已变化，请重新发起验收');
 }
 
 function assertAutomaticReview(context, auto, selected) {
@@ -175,6 +191,13 @@ function analysisReply(result, turnId) {
 
 async function prepare({ identity, taskId, turnId = '', instruction = '', requested = {}, runtime, request }) {
   const route = '/tasks/' + encodeURIComponent(taskId);
+  const ownerKey = value => JSON.stringify([value?.hub, value?.clientId, accountScopeKey(value)]);
+  const owner = ownerKey(identity);
+  const reviewIdentity = async () => {
+    const current = runtime?.identityOf ? await runtime.identityOf() : identity;
+    if (ownerKey(current) !== owner) throw Error('账号或服务已变化，请重新打开需求后重试');
+    return current;
+  };
   const context = await request(identity, route + '/acceptance-context');
   const auto = requested.acceptanceMode === 'auto';
   const task = context.task || {};
@@ -192,6 +215,8 @@ async function prepare({ identity, taskId, turnId = '', instruction = '', reques
   const reviewerInstruction = reviewContext.instruction(instruction, requested);
   if (requested.approvalId && requested.approvalId !== snapshot.approvalId)
     throw Error('本次验收单已变化，请回到需求详情重新选择验收方式');
+  if (auto && requested.acceptanceArtifactVersionId && requested.acceptanceArtifactVersionId !== snapshot.artifactVersionId)
+    throw Error('验收版本已变化（含补充说明或退回意见），请回到需求详情重新发起分析');
   const criteria = context.criteria || [];
   /*
    * Require current Hub approval authorization for both manual analysis and automatic
@@ -199,6 +224,7 @@ async function prepare({ identity, taskId, turnId = '', instruction = '', reques
    */
   if (context.canDecide !== true) throw Error('当前账号不是本次指定验收人');
   const selected = runtime?.handle?.acceptanceSession;
+  assertReviewRuntime(selected, runtime?.handle);
   assertAutomaticReview(context, auto, selected);
   if (auto && (!criteria.length || !snapshot.artifactVersionId))
     throw Error('自动验收需要明确的验收标准和固定交付版本，请先补齐或选择手动验收');
@@ -264,7 +290,7 @@ async function prepare({ identity, taskId, turnId = '', instruction = '', reques
     deliveryBundle: bundle || null, referenceAttachmentIds: referenceIds,
     optionalAttachmentIds: requestedOptional.filter(id => !referenceIds.includes(id)),
     beforeTurn: async () => {
-      const currentIdentity = runtime?.identityOf ? await runtime.identityOf() : identity;
+      const currentIdentity = await reviewIdentity();
       const current = await request(currentIdentity, route + '/acceptance-context');
       if (requested.acceptanceExecutionSession === true)
         /*
@@ -277,6 +303,7 @@ async function prepare({ identity, taskId, turnId = '', instruction = '', reques
           JSON.stringify(current.requirementTimeline || null) !== preparedTimeline)
         throw Error('验收版本已变化（含补充说明或退回意见），请回到需求详情重新发起分析');
       if (current.canDecide !== true) throw Error('本次验收权限已变化，请刷新需求');
+      assertReviewRuntime(selected, runtime?.handle);
       assertAutomaticReview(current, auto, selected);
       if (auto && evidenceRefKey(current.evidenceRefOptions) !== preparedRefOptions)
         throw Error('验收版本已变化（含补充说明或退回意见），请回到需求详情重新发起分析');
@@ -297,15 +324,23 @@ async function prepare({ identity, taskId, turnId = '', instruction = '', reques
       '完成后将下列结构的 UTF-8 JSON 写入 ' + JSON.stringify(reportPath) + '，每条标准恰好一项：\n' + render(example),
       '会话完成后 SoduWork 将重新校验权限与版本，并依报告提交验收。当前回复只能说明核验建议，不得声称验收已提交或需求已完成；最终状态以随后返回的验收确认卡为准。');
     result.reportPath = reportPath;
-    let submitted = false;
-    result.afterTurn = async status => {
-      if (status !== 'completed' || submitted) return;
-      const report = reportOf(reportPath, criteria, refOptions, deliveryIds, fixedAttachmentIds);
-      const currentIdentity = runtime.identityOf ? await runtime.identityOf() : identity;
-      const reply = await request(currentIdentity, route + '/auto-review', { ...snapshot, report,
-        execution: { conversationId: runtime.handle.sessionId, agent: runtime.handle.adapterId || 'pi',
-          pluginId: (runtime.handle.pluginIds || []).join(',') } });
-      submitted = true;
+    let submitted = false, pending, acknowledged;
+    const publish = async () => {
+      const report = acknowledged?.report || reportOf(reportPath, criteria, refOptions, deliveryIds, fixedAttachmentIds);
+      const currentIdentity = await reviewIdentity();
+      assertReviewRuntime(selected, runtime.handle);
+      if (!acknowledged) {
+        const receipt = await request(currentIdentity, route + '/auto-review', { ...snapshot, report,
+          execution: { conversationId: runtime.handle.sessionId, agent: runtime.handle.adapterId || 'pi',
+            pluginId: (runtime.handle.pluginIds || []).join(',') } });
+        const allowed = report.verdict === 'reject' ? ['rejected'] : ['approved', 'pending'];
+        if (receipt?.ok !== true || !allowed.includes(receipt.verdict) || (receipt.closed && receipt.verdict === 'pending'))
+          throw Error('无法读取会话确认回执');
+        acknowledged = {report, reply:receipt};
+      }
+      // A local archive failure can retry the append without resubmitting the decision.
+      await reviewIdentity();
+      const { reply } = acknowledged;
       const lines = report.checks.map(item => {
         const index = criteria.findIndex(c => c.id === item.criterion || c.label === item.criterion);
         const criterion = criteria[index];
@@ -325,12 +360,17 @@ async function prepare({ identity, taskId, turnId = '', instruction = '', reques
         ? ['【验收退回卡】', '需求：' + (task.title || ''), '结果：未通过，已记录验收证据。',
           destination, rework.error ? '说明：' + rework.error : '',
           '验收结论：' + report.summary, '逐项依据：', ...lines].filter(Boolean).join('\n')
-        : ['【验收确认卡】', '需求：' + (task.title || ''), '结果：' +
-          (reply.closed ? '验收通过，任务状态已更新。' : '本人的验收已通过，等待其余验收人确认。'),
+        : ['【验收确认卡】', '需求：' + (task.title || ''), '结果：' + reviewResult(reply),
           '验收结论：' + report.summary, '逐项依据：', ...lines].join('\n');
       await runtime.handle.appendTaskMessage?.('assistant', message, [], taskId,
         'acceptance-result:' + snapshot.artifactVersionId + ':' + report.verdict);
+      submitted = true;
       return reply;
+    };
+    result.afterTurn = async status => {
+      if (status !== 'completed' || submitted) return;
+      if (!pending) pending = publish().finally(() => { pending = undefined; });
+      return pending;
     };
   } else {
     lines.push('本轮只分析并提供结论，不提交验收、不改变需求状态；最终由验收人在需求详情中确认或退回。',

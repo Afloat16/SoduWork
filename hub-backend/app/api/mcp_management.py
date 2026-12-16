@@ -288,4 +288,5 @@ async def probe_company(server_id: str, client: Client = Depends(current_client)
     result = await mcp_servers.probe_managed(spec, preferred_runner=runner)
     # No raw response or credential-bearing target is returned.
     return {k: v for k, v in result.items() if k in (
-        "ok", "error", "tools", "blockedTools", "discoveredTools", "missingEnabledTools", "runOn", "runnerHost", "authenticationTested", "connectionState", "checkedAt", "message", "verificationScope")}
+        "ok", "error", "tools", "blockedTools", "discoveredTools", "missingEnabledTools", "runOn", "runnerHost",
+        "authenticationTested", "connectivityTested", "connectionState", "checkedAt", "message", "verificationScope")}

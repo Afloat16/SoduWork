@@ -54,7 +54,8 @@
     get _mateMention() { return _mateMention; }, set _mateMention(value) { _mateMention = value; },
     get _cancel() { return _cancel; },
     get _stopState() { return _stopState; },
-    get _sendState() { return _sendState; },
+    get _sendState() { return _sendPreflight?.followUp?.state() || _sendState; },
+    get _paintActionState() { return _paintActionState; },
     get _sendPreflight() { return _sendPreflight; }, set _sendPreflight(value) { _sendPreflight = value; },
     get _beginSendState() { return _beginSendState; },
     get _finishSendState() { return _finishSendState; },
@@ -508,7 +509,7 @@
   }
   function _workStatus() {
     const status = global.ChatStatus;
-    if (status && typeof status.work === 'function') return status.work(_snap, _pending, _ref);
+    if (status && typeof status.work === 'function') return status.work(_snap, _pending, _ref, _sendPreflight?.firstStage);
     if (_pending) return '正在发送…';
     return _runtimeBusy() ? '正在处理…' : '正在想…';
   }
@@ -589,9 +590,10 @@
     // stop action instead of keeping the primary button disabled as "sending".
     if (_sendState === 'sending' && _stopCapable()) _sendState = 'idle';
     root.dataset.stopState = _stopState;
-    root.dataset.sendState = _sendState;
+    const sendState = context._sendState;
+    root.dataset.sendState = sendState;
     if (global.ChatTools && typeof ChatTools.paintSendButton === 'function') {
-      ChatTools.paintSendButton(root, _runtimeBusy(), _messageAttachments, _stopState, _stopCapable(), _sendState);
+      ChatTools.paintSendButton(root, _runtimeBusy(), _messageAttachments, _stopState, _stopCapable(), sendState);
     }
     if ((_snap?.modelSelection?.model || _model)?.unavailable && !_stopCapable() && !global.PluginDebugCard?.canContinue?.(_ref)) {
       const send = root.querySelector('#nchatSend');
@@ -673,6 +675,7 @@
   function _cancel() {
     const api = _api();
     if (!api || !_ref || _stopState === 'requested') return;
+    if (_sendPreflight?.followUpGuard) _sendPreflight.followUpGuard.cancelled = true;
     const ref = _ref;
     const beforeStop = _snap;
     const token = ++_stopRequestToken;
@@ -837,7 +840,7 @@
       ? String(_sessionId || _draftKey || _ref).trim()
       : '';
     const nextDraftKey = inputFiles.length ? 'file-input' : String(chatId || launchOptions.sessionId || launchOptions.conversationId ||
-      activeDraftKey || 'new').trim() || 'new';
+      homeDraft?.key || activeDraftKey || 'new').trim() || 'new';
     if (chatId && (_ref || _sessionId || _busy) && (String(chatId) !== _sessionId || (_busy && !_ref))) reset();
     else if (chatId && String(chatId) !== _sessionId) {
       // New navigation invalidates earlier asynchronous history restoration, even from an empty page.
@@ -864,6 +867,7 @@
     const chatRoot = _mount();
     if (chatRoot?.dataset?.firstSendDraftId) delete chatRoot.dataset.firstSendDraftId;
     if (!first) _restoreConversationDraft(_draftKey);
+    if (first && homeDraft?.creation) global.SoduWorkCreation?.resume(context, { ...homeDraft.creation, key: undefined });
     if (inputFiles.length) _messageAttachments?.addReferences(inputFiles);
     if (global.WorkIntent) WorkIntent.showGoal(chatRoot, _sessionOptions, 'nchat');
     if (cachedSnapshot) {
@@ -976,6 +980,7 @@
     _workCards?.detach();
     _resetMessageRenderer();
     global.AccessControls?.destroy(document.querySelector('#cpChat .nchat'));
+    _sendPreflight?.restoreHistoryDraft?.();
     _rememberConversationDraft();
     _sendPreflight?.releaseStarterDraft?.();
     _flushConversationDrafts();
@@ -1058,6 +1063,7 @@
     if (global.ChatWorkbenchAnnotations) ChatWorkbenchAnnotations.detach();
     if (_pluginMention) _pluginMention.destroy();
     _pluginMention = null;
+    global.SoduWorkCreation?.reset(context);
     if (global.ChatChrome) ChatChrome.reset();
     const host = document.getElementById('cpChat');
     if (host) host.innerHTML = '';
@@ -1175,6 +1181,14 @@
     }
   }
   global.NativeChat = {
+    creationReceipt(ref, kind) {
+      const creator = global.SoduWorkCreation;
+      const state = creator?.current(context);
+      if (ref !== _ref || state?.kind !== kind) return;
+      return () => {
+        if (ref === _ref && state === creator.current(context)) creator.exit(context, state);
+      };
+    },
     async focusApproval(taskId, approvalId) {
       const id = String(taskId || '');
       await _loadCollabTask(id);

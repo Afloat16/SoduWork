@@ -3,10 +3,10 @@
 .notice-panel .np-toolbar{flex:none;padding:16px 24px 6px;background:var(--bg-0)}
 .notice-panel .np-tabs{display:flex;align-self:auto;width:max-content;max-width:100%;margin:0 auto;padding:4px;gap:3px;border:1px solid var(--line-2);border-radius:12px;background:var(--bg-1);box-shadow:none}
 .notice-panel .np-tabs button{min-height:34px;padding:0 17px;font:500 var(--ui-font-14-5, 14.5px) var(--font-ui);border-radius:8px;color:var(--ink-3)}
-.notice-panel .np-tabs button.is-active{color:var(--ink);background:var(--bg-0);border-color:var(--line-2);box-shadow:0 1px 3px color-mix(in srgb,var(--ink) 5%,transparent)}
+.notice-panel .np-tabs button.is-active{color:var(--accent);background:var(--action-subtle,var(--accent-soft));border-color:var(--line-2);box-shadow:0 1px 3px color-mix(in srgb,var(--ink) 5%,transparent)}
 .notice-panel .np-tabs button:hover{color:var(--ink)}
 .notice-panel .np-tabs button:focus-visible,.notice-panel .np-row:focus-visible,.notice-panel .np-expand:focus-visible,.notice-panel .np-preview:focus-visible,.notice-panel .np-chat-clip:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
-.notice-panel .np-body{padding:6px 24px 28px;scrollbar-gutter:stable}
+.notice-panel .np-body{background:var(--ws-main-bg,var(--bg-0));padding:6px 24px 28px;scrollbar-gutter:stable}
 .notice-panel .np-stream{width:100%;max-width:1080px;margin:0 auto}
 .notice-panel .np-day-group{margin:0 0 14px}
 .notice-panel .np-stream .np-day{display:flex;align-items:center;gap:9px;position:static;max-width:none;margin:0;padding:15px 1px 10px;background:transparent;color:var(--ink-3);font:500 var(--ui-font-14-5, 14.5px)/1.5 var(--font-ui);letter-spacing:0}

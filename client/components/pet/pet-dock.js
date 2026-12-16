@@ -55,15 +55,17 @@
   function renderDockSkin() {
     const el = document.getElementById('dockSkin');
     if (!el) return;
-    const skins = (typeof SkinRegistry !== 'undefined') ? SkinRegistry.getSkins() : [];
+    const skins = (typeof SkinRegistry !== 'undefined') ? SkinRegistry.getSelectableSkins() : [];
     const cur = (typeof currentSkinId === 'function') ? currentSkinId() : '';
     const esc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
       .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     const rows = skins.map((s) => {
       const on = s.id === cur;
-      return '<button class="dsk-item' + (on ? ' on' : '') + '" data-skin-id="' + esc(s.id) + '" title="' + esc(s.desc || s.name) + '">' +
+      const name = !s._remote && typeof SoduWorkI18n !== 'undefined' && SoduWorkI18n.translateText
+        ? SoduWorkI18n.translateText(s.name) : s.name;
+      return '<button class="dsk-item' + (on ? ' on' : '') + '" data-skin-id="' + esc(s.id) + '" title="' + esc(s.desc || name) + '">' +
         '<i class="dsk-dot" style="background:' + esc(s.bg || '#eef4ff') + '"><b style="background:' + esc(s.bearColor || '#8fbdf0') + '"></b></i>' +
-        "<span class=\"dsk-name\" data-user-content>" + esc(s.name) + '</span>' +
+        "<span class=\"dsk-name\" data-user-content>" + esc(name) + '</span>' +
         (on ? '<svg class="dsk-check" viewBox="0 0 24 24"><path d="M5 12.5l4.2 4.2L19 7.5"/></svg>' : '') +
         '</button>';
     }).join('');

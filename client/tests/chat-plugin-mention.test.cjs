@@ -156,7 +156,7 @@ test('desktop chat sends a display-safe selection and leaves trusted resolution 
   assert.match(chat, /ComposeSkills\.create/);
   assert.match(chat, /(?:ctx\.)?_loadChatSkills/);
   assert.match(read('components', 'panels', 'chat-plugin-mention.js'), /SoduWorkPluginIcon/);
-  assert.match(read('components', 'panels', 'panels-compose-skills.js'), /SoduWorkPluginIcon\.image/);
+  assert.match(read('components', 'panels', 'panels-compose-skills.js'), /SoduWorkPluginIcon\?\.image\?\.\(item\.icon\)/);
   assert.match(chat, /(?:ctx\.)?_pluginResolveBusy/);
   assert.match(chat, /sendEpoch !== (?:ctx\.)?_viewEpoch/);
   assert.match(read('components', 'panels', 'chat-plugin-mention.js'), /event\.isComposing/);
@@ -255,10 +255,10 @@ test('new composer routes picked work action capsules while preserving literal s
 
 test('conversation picker keeps the full catalog available for scrolling and search', () => {
   const picker = read('components', 'panels', 'chat-plugin-mention.js');
-  const css = read('components', 'panels', 'chat-plugin-mention.css');
+  const css = read('components', 'panels', 'work-composer.css');
   assert.doesNotMatch(picker, /\.slice\(0, 8\)/);
-  assert.match(css, /\.nplugin-menu[\s\S]*overflow:auto/);
-  assert.match(css, /\.nplugin-menu\{position:fixed/,
+  assert.match(picker, /navigation\.place\(menu, host, eventRoot\)/);
+  assert.match(css, /\.wc-candidate-menu[^{]*\{[^}]*position:fixed[^}]*overflow:auto/,
     'the picker must escape clipped composer containers');
   assert.match(picker, /function positionMenu\(\)/,
     'the picker must position itself against the viewport before opening');

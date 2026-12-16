@@ -121,7 +121,9 @@ test('Runner plugin preprocessing preserves the full original request for dispat
 });
 
 for (const spec of catalog.runnerRuntimes()) test(spec.id + ' separates selected plugin authoring from future business inputs', async t => {
-  const h = harness(t, { spec, open: { resolvePlugins: async ids => ({
+  let grants = 0;
+  const h = harness(t, { spec, open: { resolveConnectors: async () => { grants++; return null; },
+    resolvePlugins: async ids => ({
     items: ids.map(id => plugin(id)), grant: { servers: [] },
   }) } });
   const session = await h.open(), handle = getRunnerSessionDetails(session).handle;
@@ -139,9 +141,40 @@ for (const spec of catalog.runnerRuntimes()) test(spec.id + ' separates selected
   }
   assert.equal(turns[0].payload.ctx.conversationUserText, original);
   assert.equal(turns[1].payload.text, '再支持随机推荐');
+  assert.equal(grants, 0, 'explicit and inherited creation must not acquire ordinary connector grants');
   assert.equal((await session.send({ text: '现在聊旅行', options: { clearPluginSelection: true } }).completion).ok, true);
+  assert.equal(grants, 1);
   assert.doesNotMatch(h.calls.filter(row => row.op === 'job.comment').at(-1).payload.promptText, /"authoring":/);
   assert.doesNotMatch(JSON.stringify(session.snapshot().messages), /"authoring":|changing values/);
+});
+
+test('Runner switches creators, rejects mixed selection and keeps credentials out of history', async t => {
+  const resolutions = [];
+  let grants = 0;
+  const h = harness(t, { open: {
+    resolveConnectors: async () => { grants++; return null; },
+    resolvePlugins: async ids => { resolutions.push(ids); return { items: ids.map(id => plugin(id)) }; },
+  } });
+  const session = await h.open(), handle = getRunnerSessionDetails(session).handle;
+  const send = async (text, options = {}) => {
+    const result = await session.send({ text, options }).completion;
+    await until(() => !handle.inFlight());
+    return result;
+  };
+  const skill = 'local:skill-studio', connector = 'local:mcp-studio';
+  for (const id of [skill, connector]) {
+    assert.equal((await send('Create a draft', { pluginIds: [id] })).ok, true);
+    assert.equal((await send('Revise it')).ok, true);
+    assert.deepEqual(session.snapshot().activePlugins, [id]);
+  }
+  assert.equal((await send('Both', { pluginIds: [skill, 'p1'] })).ok, false);
+  assert.equal((await send('password=private-value-for-test')).ok, false);
+  assert.deepEqual(resolutions, [[skill], [skill], [connector], [connector]]);
+  assert.equal(grants, 0);
+  assert.doesNotMatch(JSON.stringify(session.snapshot().messages), /private-value-for-test/);
+  assert.equal((await send('Try plugin', { pluginIds: ['local:ordinary'] })).ok, true);
+  assert.equal(grants, 1);
+  assert.deepEqual(session.snapshot().activePlugins, ['local:ordinary']);
 });
 
 test('Runner reconciles each multiline submission with its own persisted user event', async t => {
@@ -560,13 +593,19 @@ for (const spec of catalog.runnerRuntimes()) {
   });
   test(spec.displayName + ' ordinary conversation connectors refresh per turn without plugin badges', async t => {
     let turns = 0, cleaned = 0;
+    const queries = [];
     const h = harness(t, { spec, reply: 'connector-private-ticket', open: {
-      resolveConnectors: async () => ({ guide: 'CONNECTOR-GUIDE-' + (++turns), servers: ['fixture'],
-        cleanup() { cleaned++; }, redact: text => text.replaceAll('connector-private-ticket', '[hidden]') }) } });
+      resolveConnectors: async turn => {
+        queries.push(turn.text);
+        return { guide: 'CONNECTOR-GUIDE-' + (++turns), servers: ['fixture'],
+          cleanup() { cleaned++; }, redact: text => text.replaceAll('connector-private-ticket', '[hidden]') };
+      } } });
     const s = await h.open(), handle = getRunnerSessionDetails(s).handle;
     assert.equal((await s.send({ text: 'ordinary first' }).completion).ok, true);
     await until(() => !handle.inFlight());
-    assert.equal((await s.send({ text: 'ordinary followup' }).completion).ok, true);
+    assert.equal((await s.send({ text: 'ordinary followup #embedded',
+      options: { inputPreparation: { userText: '#orders #test' } } }).completion).ok, true);
+    assert.deepEqual(queries, ['ordinary first', '#orders #test']);
     assert.equal(turns, 2); assert.equal(cleaned, 2);
     assert.match(h.calls.find(row => row.op === 'job.dispatch').payload.task.note, /CONNECTOR-GUIDE-1/);
     assert.match(h.calls.find(row => row.op === 'job.comment').payload.promptText, /CONNECTOR-GUIDE-2/);
@@ -622,4 +661,25 @@ test('an exhausted native reasoning-only turn retains its typed terminal cause i
   assert.equal(snapshot.status, 'unreachable');
   assert.equal(snapshot.completion.incompleteReason, 'execution_incomplete');
   assert.equal(snapshot.messages.at(-1).blocks[0].kind, 'thinking');
+});
+
+test('Runner freezes MCP Studio receipts only for actual selected and inherited Studio turns', async t => {
+  const captured = [];
+  let changes = 0;
+  const h = harness(t, {
+    open: { resolvePlugins: async ids => ({ items: ids.map(id => plugin(id)) }) },
+    userEvents(echo) {
+      const row = { enabled: false, url: 'https://example.org/mcp/' + ++changes, headers: {} };
+      fs.writeFileSync(path.join(h.root, 'mcp-config.json'), JSON.stringify({ mcpServers: { Orders: row } }));
+      return [echo];
+    },
+  });
+  const session = await h.open(), handle = getRunnerSessionDetails(session).handle;
+  handle.captureArtifactTurn = async journal => { captured.push(journal); };
+  for (const options of [{ pluginIds: ['local:mcp-studio'] }, {}, { clearPluginSelection: true }]) {
+    const result = await session.send({ text: 'Create a draft', options }).completion;
+    assert.equal(result.ok, true);
+    await until(() => !handle.inFlight());
+  }
+  assert.deepEqual(captured.map(item => Boolean(item.mcpStudio)), [true, true, false]);
 });

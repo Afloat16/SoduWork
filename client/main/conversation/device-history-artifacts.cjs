@@ -303,6 +303,12 @@ async function capture({ row, workRoot, workspace, previous, retained, journal, 
             /\.(?:md|markdown|html?)$/i.test(relative))
           entry.source.workingNote = true;
         if (verifiedTurn) entry.source.completedTurn = true;
+        // Only the host's completed Studio turn can issue a connector receipt.
+        if (verifiedTurn && !verifiedTransfer && !requirement && !journal.failedTurn && journal.mcpStudio === true &&
+            path.basename(relative) === 'mcp-config.json') {
+          const change = journal.files.find(file => file.path === relative);
+          if (['created', 'modified'].includes(change?.action)) entry.source.connectorDigest = change.after?.hash;
+        }
         if (verifiedTurn && row.deliveryWorkspaceKey && path.basename(root) === row.deliveryWorkspaceKey &&
             path.basename(path.dirname(root)) === '.soduwork-drafts')
           entry.source.deliveryWorkspaceKey = row.deliveryWorkspaceKey;

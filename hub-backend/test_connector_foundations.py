@@ -86,8 +86,8 @@ class ConnectorFoundations(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reply.status_code, 200, reply.text)
         result = reply.json(); result["query"] = parse_qs(urlsplit(result["authorizationUrl"]).query)
         return result
-    async def connected(self, provider="google-drive"):
-        started = await self.started(provider=provider)
+    async def connected(self, provider="google-drive", connector_id="connection-a"):
+        started = await self.started(provider=provider, connector_id=connector_id)
         callback = await self.req("GET", "/mcp-servers/oauth/callback", params={"state": started["query"]["state"][0], "code": "fixture-code"})
         self.assertEqual(callback.status_code, 200)
         status = (await self.req("GET", "/mcp-servers/oauth/status/" + started["attemptId"], who="alice")).json()
@@ -175,6 +175,36 @@ class ConnectorFoundations(unittest.IsolatedAsyncioTestCase):
         self.assertIn("offline_access",started["query"]["scope"][0]); self.assertIn("Mail.Read",started["query"]["scope"][0])
         self.assertNotIn("Mail.Send",started["query"]["scope"][0])
         self.assertEqual(binding["provider"],"outlook")
+    async def test_multiple_oauth_connections_are_isolated_during_tag_edits_and_deletion(self):
+        specs = []
+        for key in ("connection-a", "connection-b"):
+            _, binding = await self.connected(connector_id=key)
+            spec = {**self.personal(binding), "id": key, "name": key, "tags": [key]}
+            saved = await self.req("POST", "/mcp-servers/upsert", who="alice", json={"server": spec})
+            self.assertEqual(saved.status_code, 200, saved.text)
+            specs.append(spec)
+        self.assertNotEqual(specs[0]["oauth"], specs[1]["oauth"])
+        async with self.sessions() as session:
+            encrypted = [(await oauth.row_for(session, "token", s["oauth"]["connectionId"])).value for s in specs]
+        tagged = await self.req("PATCH", "/mcp-servers/connection-a/tags", who="alice", json={"tags": ["team"]})
+        self.assertEqual(tagged.status_code, 200, tagged.text)
+        first, second = tagged.json()["personal"]
+        self.assertEqual([first["tags"], second["tags"]], [["team"], ["connection-b"]])
+        self.assertEqual([first["oauth"], second["oauth"]], [s["oauth"] for s in specs])
+        self.assertNotIn("fixture-access-token", tagged.text)
+        async with self.sessions() as session:
+            self.assertEqual(encrypted, [(await oauth.row_for(session, "token", s["oauth"]["connectionId"])).value
+                                         for s in specs])
+        swapped = await self.req("POST", "/mcp-servers/upsert", who="alice",
+            json={"server": {**first, "oauth": second["oauth"]}, "original": first})
+        self.assertEqual(swapped.status_code, 400, swapped.text)
+        deleted = await self.req("DELETE", "/mcp-servers/connection-a", who="alice")
+        self.assertEqual(deleted.status_code, 200, deleted.text)
+        async with self.sessions() as session:
+            alice = await session.get(models.Client, "device-alice")
+            self.assertEqual((await oauth.resolve(session, alice, second))["env"]["GOOGLE_ACCESS_TOKEN"],
+                             "fixture-access-token")
+
     async def test_oauth_personal_save_probe_and_dispatch_share_owned_binding(self):
         _, binding = await self.connected()
         spec = self.personal(binding)

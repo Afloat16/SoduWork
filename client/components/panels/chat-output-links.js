@@ -895,6 +895,7 @@
       inlineVideos(root,files,ref,snapshot);
       pluginDrafts(root,files,ref,snapshot);
     }
+    connectorDrafts(root,files,ref);
     // The unified decorator owns both local and cloud file cards. A second
     // fallback must not revive a result it intentionally withheld/deduplicated.
     if (global.ChatDeliveries) {
@@ -936,6 +937,47 @@
     return decorated;
   }
   // A frozen manifest is an exportable copy, not a second installation target.
+  function connectorDrafts(root, files, ref) {
+    // Never carry an old action over a refresh that revoked its receipt.
+    for (const old of root.querySelectorAll('[data-connector-draft-card]')) old.remove();
+    const file = files.find(row => row.connectorDraft && row.archivedReadOnly && row.turnId && !row.failedTurn &&
+      !row.requirementTurn && !row.taskId && row.artifactId === 'version:' + row.versionId && row.versionHash);
+    if (!file || !ref) return;
+    const owner = [...root.querySelectorAll('.nmsg.ai')].findLast(message =>
+      message.dataset.deliveryTurn === file.turnId && message.dataset.deliveryFinal === 'true');
+    if (!owner) return;
+    const draft = file.connectorDraft;
+    const el = (tag, cls) => { const node = root.ownerDocument.createElement(tag); node.className = cls; return node; };
+    const translate = text => global.SoduWorkI18n?.translateText?.(text) || text;
+    const card = el('div', 'nplugin-draft');
+    card.dataset.connectorDraftCard = file.artifactId;
+    card.dataset.chatNode = 'connector-draft:' + file.artifactId;
+    const mark = el('span', 'nplugin-draft-icon'); mark.setAttribute('aria-hidden', 'true');
+    mark.innerHTML = '<svg viewBox="0 0 24 24"><path d="M8 3v5m8-5v5M6 8h12v4a6 6 0 0 1-6 6v3m-6-9V8m6 10a6 6 0 0 1-6-6"/></svg>';
+    const copy = el('div', 'nplugin-draft-copy'), label = el('b', ''), hint = el('span', '');
+    label.setAttribute('data-user-content', '');
+    label.textContent = [...new Set([draft.name, draft.target])].join(' · ');
+    const summary = [translate(draft.type === 'template' ? '内置连接器' : draft.type === 'api' ? '接口连接器' : '远程 MCP')];
+    if (draft.type !== 'http') summary.push('Runner');
+    if (draft.authentication === 'oauth') summary.push('OAuth');
+    if (draft.requiredFields) summary.push(translate(draft.authentication === 'headers' ? '鉴权头' : '待补字段') + ' ' + draft.requiredFields);
+    if (draft.reads) summary.push(translate('只读工具') + ' ' + draft.reads);
+    if (draft.writes) summary.push(translate('写入默认关闭'));
+    hint.textContent = summary.join(' · ');
+    copy.append(label, hint);
+    const action = el('button', 'btn-mini primary'); action.type = 'button';
+    action.dataset.openConnectorDraft = file.artifactId; action.dataset.connectorDraftRef = ref;
+    action.dataset.connectorDraftRevision = file.versionHash;
+    action.textContent = translate(global.SoduWorkCreationDialogue ? '在对话中继续连接' :
+      draft.type === 'template' ? '核对并连接' : '提交 Hub 预检');
+    const note = el('p', 'nplugin-verification-note'); note.setAttribute('role', 'status');
+    note.textContent = translate(global.SoduWorkCreationDialogue ? '核对权限后可在对话中测试并启用。' :
+      draft.type === 'template' ? '静态检查通过，连接和授权待核对。' :
+      '仅将无凭据配置提交给 Hub 预检。确认导入后保持停用。');
+    card.append(mark, copy, action, note);
+    owner.appendChild(card);
+  }
+
   const isPluginDraft = file => !file?.taskId && !file?.versionId && (file?.pluginDraft === true ||
     !file?.matePlugin && basename(file?.relative || file?.name || file?.path).toLowerCase() === 'soduwork-plugin-draft.json');
   // One install entry per plugin; revisions belong to their own turn's final reply.
@@ -1025,14 +1067,14 @@
       const copy = root.ownerDocument.createElement('div'); copy.className = 'nplugin-draft-copy';
       const label = root.ownerDocument.createElement('b'); label.textContent = file.pluginName || (file.skillPackage ? '技能已生成' : '插件已生成');
       if (file.pluginName) label.setAttribute('data-user-content', '');
-      const hint = root.ownerDocument.createElement('span'); hint.textContent = file.skillPackage ? '检查内容后，安装到我的技能库'
+      const hint = root.ownerDocument.createElement('span'); hint.textContent = file.skillPackage ? '将完整技能包提交至当前 Hub 预检，确认后安装并启用'
         : owned === null ? '会话中已生成的插件，可检查并安装' : '检查内容后，安装到我的 SoduWork';
       if (!installable) hint.textContent = validation.state === 'invalid' ? '\u63d2\u4ef6\u8349\u7a3f\u672a\u901a\u8fc7\u68c0\u67e5\uff0c\u8bf7\u4fee\u590d\u540e\u518d\u5b89\u88c5'
         : validation.state === 'repairing' ? '\u6b63\u5728\u4fee\u590d\u63d2\u4ef6\u8349\u7a3f' : '\u6b63\u5728\u68c0\u67e5\u63d2\u4ef6\u8349\u7a3f';
       copy.append(label, hint);
       const install = root.ownerDocument.createElement('button'); install.type = 'button';
       install.className = 'btn-mini primary'; install.dataset.installPluginDraft = key(file);
-      install.dataset.pluginDraftRef = ref; install.textContent = '检查并安装';
+      install.dataset.pluginDraftRef = ref; install.textContent = file.skillPackage ? '提交 Hub 预检' : '检查并安装';
       const error = root.ownerDocument.createElement('p'); error.className = 'nplugin-draft-error'; error.setAttribute('role', 'alert'); error.hidden = true;
       if (validation.diagnostic) {
         const issue = validation.diagnostic;
@@ -1893,7 +1935,7 @@
   }
   const api={presentDeliveryPaths,filesForTurn,deliveryTurns,scoped,taskOutputId,fileTarget,workspaceFileTarget,markdownPath,packageLink,mergeFileChanges,archivedJournalWebsite,mentions,linkify,decorate,sanitize,load,taskAttachment,openTaskFile,materialize,materializeTask,shouldRefresh,liveFilesChanged,
     isImage,isVideo,readPreview,imageUrl,videoUrl,hydrateImages,hydrateVideos,recoverMediaLines,restorePreviousImages,
-    isPluginDraft,pluginDrafts,failedPluginDrafts,mediaCarryCheck,_supersededDraftCard:supersededDraftCard,_claimInlineMedia:claimInlineMedia,
+    isPluginDraft,pluginDrafts,connectorDrafts,failedPluginDrafts,mediaCarryCheck,_supersededDraftCard:supersededDraftCard,_claimInlineMedia:claimInlineMedia,
     _buildLinkIndex:buildLinkIndex,_decorateStateSignature:decorateStateSignature,resetDecorateCache};
   global.ChatOutputLinks=api;
   if(typeof module!=='undefined'&&module.exports)module.exports=api;

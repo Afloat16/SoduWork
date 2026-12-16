@@ -541,7 +541,7 @@
         else global.openCloudEnvironmentsPanel?.();
         return;
       }
-      if (typeof global.openAgentsEntry === 'function') global.openAgentsEntry();
+      if (typeof global.openAgentsEntry === 'function') global.openAgentsEntry({ tab: 'agents' });
       else if (typeof global.openAgentsPanel === 'function') global.openAgentsPanel();
       else if (global.WorkspaceHost && typeof global.WorkspaceHost.open === 'function') global.WorkspaceHost.open('agents');
     });

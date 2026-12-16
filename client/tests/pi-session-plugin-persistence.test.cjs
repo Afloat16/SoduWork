@@ -308,7 +308,8 @@ test('Pi executes inherited plugins with fresh grants, restores selections, cons
     // Real Pi requests must carry authoring intent even when the visible text
     // only describes the future plugin's business behavior.
     generation = false; executions.length = 0; priorResults.length = 0;
-    const featureAuthor = await open({ ref: 'feature-authoring' });
+    let connectorGrants = 0;
+    const featureAuthor = await open({ ref: 'feature-authoring', resolveConnectors: async () => { connectorGrants++; } });
     const latestUserText = () => {
       const content = requests.at(-1).messages.findLast(message => message.role === 'user').content;
       return typeof content === 'string' ? content : content.filter(item => item.type === 'text').map(item => item.text).join('\n');
@@ -320,7 +321,25 @@ test('Pi executes inherited plugins with fresh grants, restores selections, cons
       assert.match(latestUserText(), /changing values.*plugin inputs/);
       assert.equal(require('../main/pi-session/plugin-context').parse(latestUserText()).text, text);
     }
+    const receipts = [];
+    featureAuthor.captureArtifactTurn = async journal => { receipts.push(journal); };
+    for (const pluginId of ['local:skill-studio', 'local:mcp-studio']) {
+      await send(featureAuthor, '做一个新草稿', { pluginIds: [pluginId] });
+      holdNext = true;
+      const pending = send(featureAuthor, '再修改', {});
+      await until(() => held);
+      fs.writeFileSync(path.join(cwd, 'mcp-config.json'), JSON.stringify({ mcpServers: {
+        Orders: { enabled: false, url: 'https://example.org/' + receipts.length },
+      } }));
+      held(); held = null;
+      await pending;
+      assert.deepEqual(featureAuthor.snapshot().activePlugins, [pluginId]);
+      assert.doesNotMatch(latestUserText(), /"authoring":/);
+    }
+    assert.deepEqual(receipts.map(journal => Boolean(journal.mcpStudio)), [false, true]);
+    assert.equal(connectorGrants, 0);
     await send(featureAuthor, '改为普通旅行讨论', { clearPluginSelection: true });
+    assert.equal(connectorGrants, 1);
     assert.doesNotMatch(latestUserText(), /"authoring":/);
     assert.doesNotMatch(JSON.stringify(featureAuthor.snapshot().messages), /"authoring":|changing values/);
     await require('../main/app-resource-cache.cjs').close();

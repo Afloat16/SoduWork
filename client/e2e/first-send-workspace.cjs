@@ -67,7 +67,11 @@ function configure(data) {
         await changed?.();
         return { ok: true, row: structuredClone(row) };
       };
-      api.waitFirstSend = () => new Promise(resolve => { releaseSend = resolve; });
+      api.waitFirstSend = id => {
+        const row = data.find(item => item.intentId === id);
+        if (row?.status === 'accepted') return Promise.resolve({ ok: true, row: structuredClone(row) });
+        return new Promise(resolve => { releaseSend = resolve; });
+      };
       api.attachFirstSend = id => api.open({ chatId: data.find(row => row.intentId === id).sessionId });
       api.firstSendAssociations = async () => ({ ok: true,
         rows: data.filter(row => row.confirmed && row.sidebarProjectId).map(row => structuredClone(row)) });
@@ -89,7 +93,10 @@ function configure(data) {
   };
   api.history = async () => ({ok:true,chats:data.filter(row=>row.sessionId).map(row => ({id:row.sessionId,title:row.title,adapterId:'kimi',at:row.at,count:1}))});
   api.openApplication = async () => ({ok:true,handled:false});
-  const snapshot = row => ({ status: 'unreachable', statusText: row.reason, messages: [{role:'user',text:row.text,sentAt:row.at}],
+  const snapshot = row => row.status === 'accepted' ? {
+    status:'streaming', messages:[{role:'user',text:row.text,sentAt:row.at}], tools:[], accessPolicy:{mode:'standard'},
+    accessControl:support, execution:{location:'local', turnQueue:{pending:[],paused:false}},
+  } : ({ status: 'unreachable', statusText: row.reason, messages: [{role:'user',text:row.text,sentAt:row.at}],
     tools:[], activePlugins:[], accessPolicy:{mode:'standard'}, accessControl:support, modelSelection:{name:'GLM-5',label:'GLM-5'},
     execution: {location:'local',recoveryRequired:row.status==='uncertain',terminalConfirmed:row.status==='failed',
       turnQueue:{pending:[],paused:row.status==='uncertain',reason:row.reason}},
@@ -205,6 +212,17 @@ async function projectFirstSend() {
   await click('#cpInput'); await win.webContents.insertText('普通新会话'); await click('#cpGo');
   await until('projectJournal.row.title === "普通新会话" && document.querySelector("#wsChats").textContent.includes("普通新会话")');
   assert.equal(await js('projectJournal.row.sidebarProjectId'), '');
+  await js(`validation.followUps = [];
+    soduWorkAPI.conversationSession.send = async (ref, text) => {
+      validation.followUps.push({ ref, text }); return { ok: true, queued: true };
+    }; void 0;`);
+  await click('#nchatInput'); await win.webContents.insertText(laterDraft);
+  await click('#nchatSend');
+  await until('document.querySelector("#nchatSend").disabled');
+  assert.deepEqual(await js('validation.followUps'), []);
+  await journal('sending', 'native-ordinary'); await journal('accepted');
+  await until('validation.followUps.length && !document.querySelector("#nchatInput").value');
+  assert.deepEqual(await js('validation.followUps'), [{ ref: 'native-ordinary', text: laterDraft }]);
   report.projectPlacement = 'Opening, sending and accepted in the clicked directory; no Recent flash; a manual move survives confirmation; ordinary chat in Recent.';
 }
 app.whenReady().then(async () => {

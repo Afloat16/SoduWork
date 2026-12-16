@@ -767,6 +767,11 @@ async def update_task(session: AsyncSession, owner_id: str, tid: str, patch: dic
             assignment_notice = await task_assignment_notifications.transition(
                 session, t, owner_uid, "assign",
                 {"fromUserId": prev_assignee, "toUserId": t.assignee_user_id}, actor_name)
+    elif prev_assignee and not t.assignee_user_id:
+        # Clearing the assignee ends a self-claim, even if the owner later
+        # assigns it back to themselves (which sends no assignment notice).
+        from . import task_events
+        task_events.record(session, t.id, "unassign", {"fromUserId": prev_assignee})
     from . import task_notifications
     task_notifications.enqueue(session, t, "task.updated", arrival=event_arrival,
         by=event_by, assignee=t.assignee_user_id, previous_org=previous_org,

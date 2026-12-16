@@ -265,7 +265,7 @@
           footer.appendChild(remove);
         }
         const cancel = button('ws-project-cancel', '取消'); cancel.textContent = '取消'; cancel.onclick = finish;
-        const save = button('ws-project-save', project ? '保存' : '创建项目');
+        const save = button('ws-project-save sw-btn sw-btn-primary', project ? '保存' : '创建项目');
         save.textContent = project ? '保存' : '创建项目'; save.type = 'submit'; footer.append(cancel, save);
         form.onsubmit = event => {
           event.preventDefault();

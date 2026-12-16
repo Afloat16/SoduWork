@@ -1,19 +1,21 @@
 """Per-device configuration stored in client.config, matching the client configuration API."""
+from typing import Annotated, Literal
+
 from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import Field, TypeAdapter, ValidationError
-from typing import Annotated, Literal
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import get_session
 from ..deps import current_client
 from ..models import Client
+from ..services.mcp_tags import COMPANY_KEY as MCP_COMPANY_TAGS
 
 router = APIRouter(prefix="/api/v1", tags=["config"])
 
 # Model and skill settings are server-owned and saved through dedicated APIs.
 # Never include them in generic configuration downloads or apply them from generic uploads.
 # Ignore echoed legacy fields instead of rejecting otherwise valid configuration updates.
-_CFG_SERVER_OWNED = ("modelProviders", "skillPreferences", "personalConversationRelay", "_configKeys")
+_CFG_SERVER_OWNED = ("modelProviders", "skillPreferences", "personalConversationRelay", MCP_COMPANY_TAGS, "_configKeys")
 
 
 _label = TypeAdapter(Annotated[str, Field(strict=True, max_length=160)])

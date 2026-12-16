@@ -721,6 +721,176 @@ test('legacy local model selection survives pending, failed and recovered runtim
 });
 
 
+const flushDiscovery = () => new Promise(resolve => setImmediate(resolve));
+const deviceModel = {name: 'local:model-device', localOnly: true};
+
+function discoveryFixture(t) {
+  const h = directModelFixture();
+  const {ctx, nodes} = h;
+  const box = {querySelectorAll: () => [], querySelector: () => ({addEventListener() {}})};
+  nodes.set('fwdList', box);
+  const attempts = [], calls = [], completed = [];
+  Object.assign(ctx, {setTimeout, clearTimeout, tasks: [{id: 'task'}]});
+  ctx.SoduWorkAPI = ctx.window.SoduWorkAPI = {
+    taskExecutionOptions: async () => ({substrates: [], models: ['company']}),
+    dispatchToAI: async (...args) => { calls.push(args); return {ok: true, conversationId: 'chat'}; },
+  };
+  Object.assign(ctx.window.RequirementAssignment, {
+    inScope: scope => scope === 1, close: () => nodes.delete('fwdList'),
+    completed: (...args) => completed.push(args),
+  });
+  ctx.window.NativeChat = {enqueueTask() { assert.fail('No implicit dispatch'); }};
+  for (const file of ['requirements/requirement-session-choice', 'panels/panels-forward']) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../components/' + file + '.js'), 'utf8'), ctx);
+  }
+  ctx._fwdReset('task', true);
+  const start = async () => {
+    const gates = Object.fromEntries(['models', 'pi', 'qwen', 'codex', 'opencode'].map(id => [id, Promise.withResolvers()]));
+    attempts.push(gates);
+    ctx.window.soduWorkAPI = {
+      localModels: {get: () => gates.models.promise},
+      conversationSession: {
+        runtimes: async () => ({ok: true, runtimes: ['pi', 'qwen', 'codex', 'opencode'].map(id => ({
+          id, transport: id === 'pi' ? 'direct' : 'runner', modelMode: id === 'codex' ? 'account' : 'managed',
+        }))}),
+        probe: id => gates[id].promise,
+      },
+    };
+    await ctx._loadAIPickList('task');
+    await flushDiscovery();
+    return gates;
+  };
+  t.after(async () => {
+    for (const attempt of attempts) for (const gate of Object.values(attempt)) gate.resolve(null);
+    await flushDiscovery();
+  });
+  return {...h, start, box, calls, completed};
+}
+
+for (const providers of [['company'], ['first','second'], ['first',undefined], []]) {
+  test('direct dispatch only pins a uniquely identified Hub provider: ' + providers.join('/'), async t => {
+    const h = discoveryFixture(t);
+    h.ctx.SoduWorkAPI.taskExecutionOptions = async () => ({substrates:[], models:[], defaultModel:'glm-5.3-flash',
+      modelOptions:[...providers.map(providerId => ({name:'glm-5.3-flash', providerId})),
+        {name:'glm-5.3-flash', providerId:'retired', available:false},
+        {name:'glm-5.3-flash', providerId:'disabled', unavailable:true}]});
+    const gates = await h.start();
+    gates.pi.resolve({ok:true});
+    gates.models.resolve({usable:[]});
+    await flushDiscovery();
+    await h.ctx._fwdConfirm('task');
+    assert.equal(h.calls.length, 1);
+    assert.equal(h.calls[0][4], 'glm-5.3-flash');
+    assert.equal(h.calls[0][9] || '', providers.length === 1 ? 'company' : '');
+  });
+}
+
+for (const first of ['models', 'pi']) {
+  test('assignment can submit a verified managed Agent before other probes finish, first result: ' + first, async t => {
+    const h = discoveryFixture(t);
+    const gates = await h.start();
+    const models = {usable: [deviceModel]};
+    gates[first].resolve(first === 'pi' ? {ok: true} : models);
+    await flushDiscovery();
+    assert.equal(h.button.disabled, true);
+    await h.ctx._fwdConfirm('task');
+    assert.equal(h.calls.length, 0);
+    assert.doesNotMatch(h.nodes.get('fwdDecision').innerHTML, /原模型已不可用/);
+    assert.ok(!h.notices.some(([text]) => /本地模型配置暂时无法读取/.test(text)));
+    gates.pi.resolve({ok: true});
+    gates.models.resolve(models);
+    await flushDiscovery();
+    assert.equal(h.run('_fwdLocalLoading'), true);
+    assert.equal(h.button.disabled, false);
+    assert.equal(h.nodes.get('fwdModel').value, deviceModel.name);
+    assert.equal(h.ctx._fwdSubstrateOf('local:qwen'), null);
+    gates.qwen.resolve({ok: true});
+    await flushDiscovery();
+    h.ctx._fwdChoose('task', {type: 'direct', id: 'local:qwen', name: 'Qwen', cli: 'qwen'});
+    h.nodes.get('fwdModel').change('company');
+    assert.equal(h.button.disabled, false);
+    const receipt = Promise.withResolvers();
+    h.ctx.SoduWorkAPI.dispatchToAI = (...args) => { h.calls.push(args); return receipt.promise; };
+    const submit = h.ctx._fwdConfirm('task');
+    const markup = h.box.innerHTML;
+    gates.codex.resolve({ok: true});
+    gates.opencode.resolve({ok: false, state: 'unauthed'});
+    await flushDiscovery();
+    assert.equal(h.box.innerHTML, markup, 'late probes must not rebuild busy controls');
+    assert.equal(h.button.disabled, true);
+    await h.ctx._fwdConfirm('task');
+    receipt.resolve({ok: true, conversationId: 'chat'});
+    await submit;
+    assert.equal(h.calls.length, 1);
+    assert.equal(h.calls[0][1].id, 'local:qwen');
+    assert.equal(h.calls[0][4], 'company');
+    assert.deepEqual(h.completed, [['task', 1, 'chat']]);
+  });
+}
+
+test('failed model reads block managed Agents only and a fresh read recovers without waiting for all probes', async t => {
+  const h = discoveryFixture(t);
+  for (const failure of [null, {ok: false, usable: []}, new Error('IPC disconnected')]) {
+    const gates = await h.start();
+    gates.pi.resolve({ok: true});
+    if (failure instanceof Error) gates.models.reject(failure);
+    else gates.models.resolve(failure);
+    await flushDiscovery();
+    assert.equal(h.button.disabled, true);
+    await h.ctx._fwdConfirm('task');
+    assert.equal(h.calls.length, 0);
+    assert.match(h.notices.at(-1)[0], /本地模型配置暂时无法读取/);
+    gates.codex.resolve({ok: true});
+    await flushDiscovery();
+    h.ctx._fwdChoose('task', {type: 'direct', id: 'local:codex', name: 'Codex', cli: 'codex'});
+    assert.equal(h.button.disabled, false);
+    h.ctx._fwdChoose('task', {type: 'direct', id: 'local:pi', name: 'Pi', cli: 'pi'});
+    assert.equal(h.button.disabled, true);
+    gates.qwen.resolve({ok: false, state: 'missing'});
+    gates.opencode.resolve(null);
+    await flushDiscovery();
+  }
+  const retry = await h.start();
+  retry.models.resolve({ok: true, usable: []});
+  retry.pi.resolve({ok: true});
+  await flushDiscovery();
+  assert.equal(h.button.disabled, false);
+  assert.equal(h.nodes.get('fwdModel').value, 'company');
+  assert.equal(h.calls.length, 0);
+});
+
+test('finished probes allow rechecking a pending model read and ignore out-of-order results', async t => {
+  const h = discoveryFixture(t);
+  const old = await h.start();
+  old.pi.resolve({ok: true});
+  old.qwen.resolve({ok: false, state: 'missing'});
+  old.codex.resolve({ok: false, state: 'unauthed'});
+  old.opencode.reject(new Error('disconnected'));
+  await flushDiscovery();
+  assert.match(h.box.innerHTML, /2 个 Agent 连接未就绪/);
+  assert.doesNotMatch(h.box.innerHTML, /data-fwd-recheck disabled/);
+  assert.match(h.nodes.get('fwdDecision').innerHTML, /正在加载模型/);
+  assert.equal(h.button.disabled, true);
+  await h.ctx._dispatchAITo('task', {id: 'local:pi'}, 'Pi');
+  assert.equal(h.calls.length, 0);
+
+  const superseded = await h.start();
+  const current = await h.start();
+  current.models.resolve({usable: [deviceModel]});
+  current.pi.resolve({ok: true});
+  await flushDiscovery();
+  assert.equal(h.button.disabled, false);
+  old.models.resolve({ok: false});
+  superseded.models.resolve({usable: []});
+  superseded.qwen.resolve({ok: true});
+  await flushDiscovery();
+  assert.equal(h.ctx._fwdSubstrateOf('local:qwen'), null);
+  assert.equal(h.nodes.get('fwdModel').value, deviceModel.name);
+  assert.equal(h.button.disabled, false);
+  assert.equal(h.run('_fwdLocalLoading'), true);
+  assert.equal(h.calls.length, 0);
+});
+
 test('a delayed local catalog cannot overwrite a newer task, loading state or closed assignment', async () => {
   for (const closed of [false,true]) {
     const h = fixture({modelOptions:[]}), box = {}, painted=[];
@@ -732,6 +902,8 @@ test('a delayed local catalog cannot overwrite a newer task, loading state or cl
     h.ctx._fwdRenderAIPickers=tid=>painted.push(tid);
     const request=h.ctx._fwdLoadLocalAgents('old-task',{},box,1);
     await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(painted, ['old-task'], 'the Agent scan finishes independently of the catalog');
+    painted.length = 0;
     h.run('_fwdLoadSeq=2;_fwdLocalLoading=true');
     h.update({modelOptions:[{name:'new-scope-hub-model'}]});
     if (closed) h.nodes.delete('fwdList');

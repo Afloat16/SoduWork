@@ -99,16 +99,16 @@ async function prepareRunner(options, turn, runtime) {
 // Implement the public ResourceLoader interface for one idle-to-settled turn.
 // Refreshing the existing tool names rebuilds Pi's prompt without loading
 // extensions or replacing its session/history/model/access policy.
-function installPi(session, currentResources, prepared) {
-  if (!prepared.skills.length) return () => {};
+function installPi(session, currentResources, prepared, isolated = false) {
+  if (!prepared.skills.length && !isolated) return () => {};
   const loader = currentResources.resourceLoader, original = loader.getSkills;
   const originalAppend = loader.getAppendSystemPrompt;
   const previousNames = currentResources.skills;
-  const base = original.call(loader), byName = new Map(base.skills.map(row => [row.name, row]));
+  const base = original.call(loader), byName = new Map((isolated ? [] : base.skills).map(row => [row.name, row]));
   prepared.skills.forEach(row => byName.set(row.name, row));
   const skills = [...byName.values()];
   loader.getSkills = () => ({ ...base, skills });
-  loader.getAppendSystemPrompt = () => [...originalAppend.call(loader), prepared.prompt];
+  if (prepared.prompt) loader.getAppendSystemPrompt = () => [...originalAppend.call(loader), prepared.prompt];
   currentResources.skills = Object.freeze(skills.map(row => row.name));
   let released = false;
   const restore = () => {

@@ -45,7 +45,8 @@ if (typeof electron === 'string') {
     await load(JSON.parse(read('core/locales/manifest.json')).map(file => 'core/locales/' + file));
     await load(['core/i18n-dom.js', 'core/i18n.js', 'core/localized-text.js']);
     const css = ['theme/variables.css', 'components/panels/panels-base.css', 'components/panels/panels-schedules.css',
-      'components/panels/panels-apps.css', 'components/panels/chat-plugin-mention.css', 'components/requirements/requirements-board.css'];
+      'components/panels/panels-apps.css', 'components/panels/chat-plugin-mention.css',
+      'components/panels/work-composer.css', 'components/requirements/requirements-board.css'];
     await js(`document.head.insertAdjacentHTML('beforeend', '<style>'+${JSON.stringify(css.map(read).join('\n'))}+'</style>');
       window.esc=value=>String(value??'').replace(/[&<>\"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;'}[c]));
       window.expandForOverlay=window.shrinkFromOverlay=window.makeDraggable=()=>{};
@@ -76,7 +77,8 @@ if (typeof electron === 'string') {
       window.filterState={...Requirements.defaults,phase:'reviewing'};
       document.querySelector('#filters').innerHTML=RequirementsView.chips(filterState,[],{});
       window.picker=ChatPluginMention.create({host:document.querySelector('#composer'),input:document.querySelector('textarea'),
-        actions:()=>PluginUIHost.actions(),catalog:async()=>({items:[]})});picker.open();`); await tick();
+        actions:()=>PluginUIHost.actions(),catalog:async()=>({items:[]}),
+        createPlugin:seed=>{window.pluginSeed=seed}});picker.open();`); await tick();
     await check('English active issue filter label', async () => {
       assert.doesNotMatch(await js('document.querySelector("#filters").innerText'), /[\u4e00-\u9fff]/);
     });
@@ -95,10 +97,11 @@ if (typeof electron === 'string') {
       await check('Native input and selection: /' + command, async () => {
         await js(`picker.clearAction();document.querySelector('textarea').value='';document.querySelector('textarea').focus();`);
         await win.webContents.insertText('/' + command); await tick();
-        const index = await js(`Array.from(document.querySelectorAll('.nplugin-option')).findIndex(e=>e.querySelector('b').textContent.startsWith(${JSON.stringify('/' + command + ' · ')}))`);
+        const index = await js(`Array.from(document.querySelectorAll('.nplugin-option')).findIndex(e=>e.title.startsWith(${JSON.stringify('/' + command + ' · ')}))`);
         assert.ok(index >= 0, 'the displayed command can be searched');
         await click('.nplugin-option:nth-child(' + (index + 1) + ')');
         assert.deepEqual(await js('({id:picker.action()?.actionId,command:picker.action()?.command})'), { id, command: canonical });
+        if (id === 'work.plugin.create') assert.equal(await js('window.pluginSeed'), '');
         assert.equal(await js(`picker.commandText('保留原文 /login')`), '/' + canonical + ' 保留原文 /login');
         if (id !== 'work.plugin.create') assert.equal(await js(`PluginUIHost.commandFromText(${JSON.stringify('/' + command + ' sample')}).actionId`), id);
       });
@@ -111,10 +114,10 @@ if (typeof electron === 'string') {
       for (const value of ['zh-CN', 'ja-JP', 'ko-KR', 'en-US', 'zh-CN', 'en-US']) {
         await locale(value);
         assert.equal(await js('document.querySelector("textarea").value'), '用户 draft /需求');
-        assert.deepEqual(await js(`Array.from(document.querySelector('.nplugin-option:not(.is-action) .nplugin-option-copy').children,e=>e.textContent)`),
+        assert.deepEqual(await js(`Array.from(document.querySelectorAll('.nplugin-option:not(.is-action) [data-user-content]'),e=>e.textContent)`),
           ['新建需求', '记录目标与完成标准，保存到需求池或交办给同事']);
         if (value === 'en-US') assert.doesNotMatch(await js(`Array.from(document.querySelectorAll('.nplugin-option.is-action'),e=>e.innerText).join('\\n')`), /[\u4e00-\u9fff]/);
-        if (value === 'zh-CN') assert.match(await js('document.querySelector(".nplugin-option.is-action b").textContent'), /\/需求 · 新建需求/);
+        if (value === 'zh-CN') assert.match(await js('document.querySelector(".nplugin-option.is-action").title'), /\/需求 · 新建需求/);
       }
     });
     await check('All active filter labels translate without changing user values', async () => {

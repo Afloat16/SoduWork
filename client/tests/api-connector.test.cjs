@@ -117,3 +117,31 @@ test('malformed authentication containers never become an empty catalog',()=>{
   d.components={securitySchemes:value};assert.throws(()=>compile(d),/securitySchemes/);
  }
 });
+
+test('chat-authored API probes never call a denied operation or require its private credential', async () => {
+  const requests = [];
+  await fixture((request, response) => {
+    requests.push(request.url);
+    json(response, { ok: true });
+  }, async base => {
+    const source = doc(base, { account: { type: 'apiKey', in: 'header', name: 'X-Account-Key' } });
+    source.paths['/me'].get.security = [{ account: [] }];
+    for (const policy of [{ enabledTools: ['get_project'] }, { disabledTools: ['identity'] },
+      { allowedTools: ['get_project'] }]) {
+      const scoped = { ...spec(source), ...policy };
+      const health = await runtime.probe(scoped);
+      assert.equal(health.ok, true);
+      assert.equal(health.authenticationTested, false);
+      const withKey = { ...scoped, env: { AUTH_ACCOUNT_KEY: 'fixture' } };
+      assert.equal((await bridge(withKey, 'health')).authenticationTested, false);
+      await assert.rejects(runtime.session(withKey, rpc => rpc('tools/call', { name: 'identity' })));
+      assert.deepEqual(requests, []);
+    }
+    const missing = await runtime.probe({ ...spec(source), enabledTools: ['identity'] });
+    assert.equal(missing.ok, false);
+    assert.deepEqual(requests, []);
+    const permitted = await runtime.probe({ ...spec(source, { AUTH_ACCOUNT_KEY: 'fixture' }), enabledTools: ['identity'] });
+    assert.equal(permitted.authenticationTested, true);
+    assert.deepEqual(requests, ['/me']);
+  });
+});

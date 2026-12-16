@@ -25,6 +25,7 @@ const chatEvents = require('../pi-session/event-stream');
 const pluginTurn = require('../pi-session/plugin-turn');
 const skillTurn = require('../pi-session/skill-turn');
 const TURN_SKILLS = Symbol('trusted-turn-skills');
+const creation = require('../pi-session/creation-turn.cjs');
 const taskOutputJournal = require('../conversation/task-output-journal');
 const conversationInputPreparation = require('../conversation/conversation-input-preparation.cjs');
 const fileChangeJournal = require('../conversation/file-change-journal');
@@ -1990,7 +1991,11 @@ async function createRunnerHandle(request, defaults, initialSession) {
         // settled journal for this turn and delivery root can prove that write.
         if (changes && !changes.truncated && fileChangeJournal.matchesRoot(outputRoot(), changes.cwd))
           completedOutputJournal = { startedAt: state.startedAt, changes };
-        await deliveryWorkspaces.freezeTurn(handle, !result.ok && changes ? { ...changes, failedTurn: true } : changes, state.messages,
+        let captureJournal = changes;
+        if (changes && !result.ok) captureJournal = { ...changes, failedTurn: true };
+        else if (changes && pluginTurn.requestedIds(options).includes(creation.MCP_STUDIO_ID))
+          captureJournal = { ...changes, mcpStudio: true };
+        await deliveryWorkspaces.freezeTurn(handle, captureJournal, state.messages,
           reason => {
             state.artifactCaptureWarning = reason;
             emit('artifact-capture-error', { reason });
@@ -2025,6 +2030,8 @@ async function createRunnerHandle(request, defaults, initialSession) {
     const capturedInheritance = next.options.inheritedPluginSelection === true;
     const inheritedPlugins = (!requested.length || capturedInheritance) && next.options.clearPluginSelection !== true;
     if (next.options.clearPluginSelection === true) {
+      if (creation.selected(state.activePluginIds))
+        taskJournal.append(state.seq, { kind: 'plugin-selection', pluginIds: [] });
       state.activePluginIds = [];
     }
     // A requested replacement becomes persistent only when authorization
@@ -2049,6 +2056,8 @@ async function createRunnerHandle(request, defaults, initialSession) {
       return startTurn();
     };
     const startTurn = () => {
+      const rejected = creation.check(next.options.pluginIds, next.options, next.text);
+      if (rejected) return rejected;
       if (next.options.controlled) return next.options.controlled.execute(handle, next.text, next.attachments);
       const send = () => {
         if (state.disposed || state.cancelRequested || state.goalPaused || next.stopRequested) return { ok: true, cancelled: true };
@@ -2096,7 +2105,8 @@ async function createRunnerHandle(request, defaults, initialSession) {
         const preparedOptions = materialUnderstanding.eligible && materialUnderstanding.prompt
           ? { ...next.options, materialUnderstandingPrompt: materialUnderstanding.prompt }
           : next.options;
-        const selectedImage = require('./image-generation-grant.cjs').selected(state, opts, next);
+        const selectedImage = creation.selected(next.options.pluginIds) ? null
+          : require('./image-generation-grant.cjs').selected(state, opts, next);
         // Preserve the synchronous start/cancel contract of ordinary turns.
         if (!selectedImage && !pluginTurn.requestedIds(preparedOptions).length && !preparedOptions.skills?.length && typeof opts.resolveConnectors !== 'function') {
           appendUser(next.text, next.attachments, [], preparedOptions.sentAt, preparedOptions.submissionId);

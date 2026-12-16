@@ -27,28 +27,23 @@
 .nplugin-chip>button:hover{background:color-mix(in srgb,var(--ink) 6%,transparent);color:var(--ink-2)}
 .nplugin-chip.is-action{border-color:color-mix(in srgb,var(--accent) 24%,var(--line));background:color-mix(in srgb,var(--accent) 5%,var(--bg-0))}
 .nplugin-chip.is-action>i{background:color-mix(in srgb,var(--accent) 14%,var(--bg-0));color:var(--accent)}
-.nplugin-menu{position:fixed;z-index:1800;left:var(--nplugin-left,16px);top:var(--nplugin-top,auto);bottom:var(--nplugin-bottom,auto);width:min(410px,calc(100vw - 32px));
+.nmate-menu{position:fixed;z-index:1800;left:var(--nplugin-left,16px);top:var(--nplugin-top,auto);bottom:var(--nplugin-bottom,auto);width:min(410px,calc(100vw - 32px));
   max-height:330px;padding:6px;border:1px solid color-mix(in srgb,var(--line) 88%,transparent);border-radius:13px;
   background:color-mix(in srgb,var(--bg-0) 97%,transparent);box-shadow:0 18px 48px rgba(26,39,67,.15),0 2px 8px rgba(26,39,67,.06);
   overflow:auto;overscroll-behavior:contain}
-.compose-panel[data-stage='compose'] .nplugin-menu{top:var(--nplugin-top,auto);bottom:var(--nplugin-bottom,auto)}
+.compose-panel[data-stage='compose'] .nmate-menu{top:var(--nplugin-top,auto);bottom:var(--nplugin-bottom,auto)}
 .nplugin-menu[hidden]{display:none}
-.nplugin-option{appearance:none;display:grid;grid-template-columns:34px minmax(0,1fr) auto;align-items:center;gap:10px;width:100%;
+:where(.nmate-menu) .nplugin-option{appearance:none;display:grid;grid-template-columns:34px minmax(0,1fr) auto;align-items:center;gap:10px;width:100%;
   min-height:54px;padding:7px 9px;border:0;border-radius:9px;background:transparent;color:var(--ink-2);text-align:left}
-.nplugin-option:hover,.nplugin-option.is-active{background:color-mix(in srgb,var(--accent) 7%,var(--bg-1))}
-.nplugin-option:focus-visible{outline:2px solid color-mix(in srgb,var(--accent) 55%,transparent);outline-offset:-2px}
-.nplugin-option:disabled{opacity:.5}
-.nplugin-option-icon{display:grid;place-items:center;width:32px;height:32px;border-radius:10px;overflow:hidden;border:1px solid color-mix(in srgb,var(--accent) 12%,var(--line));background:color-mix(in srgb,var(--accent) 10%,var(--bg-0));
+:where(.nmate-menu) .nplugin-option:hover,:where(.nmate-menu) .nplugin-option.is-active{background:color-mix(in srgb,var(--accent) 7%,var(--bg-1))}
+:where(.nmate-menu) .nplugin-option:focus-visible{outline:2px solid color-mix(in srgb,var(--accent) 55%,transparent);outline-offset:-2px}
+:where(.nmate-menu) .nplugin-option:disabled{opacity:.5}
+:where(.nmate-menu) .nplugin-option-icon{display:grid;place-items:center;width:32px;height:32px;border-radius:10px;overflow:hidden;border:1px solid color-mix(in srgb,var(--accent) 12%,var(--line));background:color-mix(in srgb,var(--accent) 10%,var(--bg-0));
   color:var(--accent);font-style:normal;font-size:var(--ui-font-15, 15px);font-weight:650}
-.nplugin-option.is-action{position:relative}
-.nplugin-option.is-action .nplugin-option-icon{background:var(--accent-soft);font-size:max(var(--font-min-readable, 14.5px), 12px);font-weight:650}
-.nplugin-option.is-action>em{background:color-mix(in srgb,var(--accent) 7%,var(--bg-1));color:var(--accent)}
-.nplugin-option-copy{display:flex;min-width:0;flex-direction:column;gap:3px}
-.nplugin-option-copy>b{overflow:hidden;color:var(--ink-1);font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px));font-weight:550;line-height:1.25;text-overflow:ellipsis;white-space:nowrap}
-.nplugin-option-copy>span{overflow:hidden;color:var(--ink-4);font-size:max(var(--font-min-readable, 14.5px), 11px);font-weight:400;line-height:1.25;text-overflow:ellipsis;white-space:nowrap}
-.nplugin-option>em{padding:4px 6px;border-radius:6px;background:var(--bg-2);color:var(--ink-4);font-size:max(var(--font-min-readable, 14.5px), 10px);font-style:normal;white-space:nowrap}
-.nplugin-option.is-installable{border:1px solid color-mix(in srgb,var(--accent) 13%,transparent);background:color-mix(in srgb,var(--accent) 2%,transparent)}
-.nplugin-option.is-installable>em{background:var(--accent-soft);color:var(--accent);font-weight:580}
+:where(.nmate-menu) .nplugin-option-copy{display:flex;min-width:0;flex-direction:column;gap:3px}
+:where(.nmate-menu) .nplugin-option-copy>b{overflow:hidden;color:var(--ink-1);font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px));font-weight:550;line-height:1.25;text-overflow:ellipsis;white-space:nowrap}
+:where(.nmate-menu) .nplugin-option-copy>span{overflow:hidden;color:var(--ink-4);font-size:max(var(--font-min-readable, 14.5px), 11px);font-weight:400;line-height:1.25;text-overflow:ellipsis;white-space:nowrap}
+:where(.nmate-menu) .nplugin-option>em{padding:4px 6px;border-radius:6px;background:var(--bg-2);color:var(--ink-4);font-size:max(var(--font-min-readable, 14.5px), 10px);font-style:normal;white-space:nowrap}
 .nplugin-state{padding:18px 14px;color:var(--ink-4);font-size:max(var(--font-min-readable, 14.5px), 12px);text-align:center}
 .nplugin-state.retry{appearance:none;width:100%;border:0;border-radius:9px;background:transparent}
 .nplugin-state.retry:hover{background:var(--bg-1);color:var(--accent)}
@@ -93,9 +88,9 @@
 .nmate-card-send:hover{filter:brightness(1.05)}
 .nmate-card-send:disabled{opacity:.6}
 @media(max-width:700px){
-  .nplugin-menu{left:8px;width:calc(100% - 16px)}
-  .nplugin-option{grid-template-columns:32px minmax(0,1fr)}
-  .nplugin-option>em{display:none}
+  .nmate-menu{left:8px;width:calc(100% - 16px)}
+  .nmate-menu .nplugin-option{grid-template-columns:32px minmax(0,1fr)}
+  .nmate-menu .nplugin-option>em{display:none}
 }
 @media(prefers-reduced-motion:reduce){.nplugin-chip,.nplugin-option{transition:none}}
 

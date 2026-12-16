@@ -547,6 +547,7 @@
       let total = rows.reduce((sum, row) => sum + row.size, 0);
       for (let i = 0; i < incoming.length; i++) {
         const file = incoming[i];
+        if (global.ConnectorSecretFile?.named(file.name)) { notify(global.ConnectorSecretFile.warning); continue; }
         if (rows.length >= MAX_FILES) { notify('一次最多添加 ' + MAX_FILES + ' 个文件'); break; }
         const kind = inputTexts.has(file) ? 'text' : (kinds && kinds[i]) || fileKinds.get(file) || '';
         if (kind === 'dir') fileKinds.set(file, kind);
@@ -583,6 +584,9 @@
       let total = rows.reduce((sum, row) => sum + row.size, 0);
       for (const file of files || []) {
         if (!file?.path || !file.name || rows.length >= MAX_FILES) continue;
+        if (global.ConnectorSecretFile?.named(file.name) || global.ConnectorSecretFile?.named(file.path)) {
+          notify(global.ConnectorSecretFile.warning); continue;
+        }
         const bytes = Number(file.size) || 0;
         if (total + bytes > MAX_BYTES) { notify('本次附件总大小不能超过 256 MB'); break; }
         const key = 'native:' + file.path;
@@ -607,6 +611,7 @@
       if (row.kind === 'dir') return;
       try {
         const head = new Uint8Array(await row.file.slice(0, 512).arrayBuffer());
+        if (global.ConnectorSecretFile?.marked(head)) { dropRow(row, global.ConnectorSecretFile.warning); return; }
         if (!head.length) throw new Error('empty');
         if (encryptedHead(head)) {
           dropRow(row, '「' + row.name + '」被企业文档透明加密，客户端读不出内容。' +
@@ -760,6 +765,7 @@
       let imageCount = 0;
       for (const row of rows.slice(0, ANALYSIS_MAX_FILES)) {
         if (inputTexts.has(row.file)) continue; // Already supplied as the exact user request.
+        if (row.kind !== 'dir' && row.file) await global.ConnectorSecretFile?.assertUpload(row.file);
         const ext = extension(row.name);
         const item = {
           name: row.name, size: row.size, type: row.type || '',

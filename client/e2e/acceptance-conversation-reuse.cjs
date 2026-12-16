@@ -110,7 +110,13 @@ app.whenReady().then(async () => {
         liveId=options.chatId||'replacement-'+task.id;liveRef='ref-'+liveId;
         liveMessages=options.chatId===originalId?[{role:'user',text:'Original execution instruction'},
           {role:'assistant',blocks:[{kind:'text',text:'Original delivery evidence for '+task.id}],done:true}]:[];
-        return {ok:true,ref:liveRef,sessionId:liveId,adapterId:runtimeId,model,snapshot:idle(),taskIds:[task.id],
+        const snapshot=idle();
+        if(window.previewReview && options.historyIntent==='view' && liveId===originalId){
+          liveRef='preview-'+liveId;
+          Object.assign(snapshot.execution,{canContinueOnDevice:true,requirementPreview:true});
+          snapshot.localReplica=true;
+        }
+        return {ok:true,ref:liveRef,sessionId:liveId,adapterId:runtimeId,model,snapshot,taskIds:liveId==='other-chat'?[]:[task.id],
           ...(options.acceptanceSession?{acceptanceSession:{taskRef:task.id,approvalId:options.approvalId,acceptanceMode:options.acceptanceMode}}:{})};};
       low.send=async(ref,text,attachments,options)=>{calls.push({kind:'send',ref,sessionId:liveId,text,
           options:structuredClone(options),adapterId:runtimeId,model:model.id,history:structuredClone(liveMessages)});
@@ -126,8 +132,7 @@ app.whenReady().then(async () => {
         acceptanceInstruction:'Explicit reviewer note'})
         .then(()=>true,error=>{window.navigationError=String(error.message);return false;});
       window.__teamCap={meId:'fixture-owner'};void 0;`);
-    for (const runtime of runtimes) for (const mode of ['manual', 'auto']) for (const route of ['pool', 'chat']) for (const availability of (route === 'chat' ? ['exists'] : ['exists', 'missing', 'unreadable'])) {
-      const id = runtime + '-' + mode + '-' + route + '-' + availability;
+    async function setupTask(id, runtime, mode, availability) {
       const model = ['codex'].includes(runtime)
         ? { id: runtime + '-account-model', label: runtime + ' account model' }
         : { id: 'local:model-' + 'd'.repeat(32), label: 'Private review model', localOnly: true };
@@ -141,6 +146,62 @@ app.whenReady().then(async () => {
           acceptanceExecutionSession:true,acceptanceMode:${JSON.stringify(mode)},approvalId:'approval-'+task.id,
           sessionOptions:{adapterId:runtimeId,modelName:model.id}};void 0;`);
       await js('fixtureContext._sessionOptions={adapterId:runtimeId,modelName:model.id};void 0;');
+      return model;
+    }
+    await js(read('components/requirements/requirement-fields.js') + '\nvoid 0;');
+    await js(read('components/requirements/requirements-detail.js') + '\nvoid 0;');
+    await js('window.RequirementsBoard={context:()=>({approvals:new Map([[task.id,pendingReview()]])})};void 0;');
+    async function openDetails() {
+      await js('RequirementsDetail.open(task.id)');
+      await until('document.querySelector("[data-rq-approval-card] [data-tfd-approval-id]")?.getBoundingClientRect().height>0');
+    }
+    for (const route of ['pool', 'chat']) for (const scenario of ['empty', 'note', 'switch-chats']) {
+      const note = scenario === 'empty' ? '' : 'Check the length';
+      const id = 'switch-' + route + '-' + scenario;
+      await setupTask(id, 'pi', 'manual', 'exists');
+      if (route === 'chat') {
+        assert.equal(await js('openTaskConversation(task.id,task.title,{chatId:originalId})'), true);
+        await until('document.querySelector("[data-tfd-approval-id]")?.getBoundingClientRect().height>0');
+      } else await openDetails();
+      if (note) { await click('[data-tfd-approval-note]'); await win.webContents.insertText(note); }
+      await click('[data-tfd-acceptance-session="1"]');
+      await until('fixtureContext._sessionOptions.acceptanceExecutionSession && !document.querySelector("[data-rq-approval-card]")');
+      assert.match((await state()).input, /^【验收分析】/);
+      if (scenario === 'switch-chats') await js('openComposePanel({tab:"chat",chatId:"other-chat"})');
+      await openDetails();
+      await click('[data-rq-approval-card] [data-tfd-acceptance-mode][value="auto"]');
+      if (note) { await click('[data-rq-approval-card] [data-tfd-approval-note]'); await win.webContents.insertText(note); }
+      await click('[data-rq-approval-card] [data-tfd-acceptance-session="auto"]');
+      await until('fixtureContext._sessionOptions.acceptanceMode==="auto" && !document.querySelector("[data-rq-approval-card]")');
+      const switched = await state();
+      assert.equal(switched.calls.filter(row => row.kind === 'send').length, 0);
+      assert.match(switched.input, /^【自动验收】/);
+      assert.doesNotMatch(switched.input, /最终由我确认/);
+      assert.equal(switched.input.match(/本次验收补充说明/g)?.length || 0, note ? 1 : 0);
+      if (note) assert.equal(switched.input.split(note).length, 2);
+      if (scenario === 'switch-chats') {
+        await js('openComposePanel({tab:"chat",chatId:"other-chat"})');
+        await js('openComposePanel({tab:"chat",chatId:originalId})');
+        await until('!!document.querySelector("[data-acceptance-reopen]")');
+        await click('[data-acceptance-reopen]');
+        await until('fixtureContext._sessionOptions.acceptanceMode==="auto" && !fixtureContext._reviewReopen');
+        assert.equal((await state()).input, switched.input);
+        assert.equal(await js('calls.filter(row=>row.kind==="send").length'), 0);
+      }
+      await click('#nchatSend');
+      await until('calls.some(row=>row.kind==="send") && fixtureContext._sendState==="idle"');
+      const sends = (await state()).calls.filter(row => row.kind === 'send');
+      assert.equal(sends.length, 1);
+      assert.equal(sends[0].sessionId, 'original-' + id);
+      assert.equal(sends[0].text, switched.input);
+      assert.equal(sends[0].options.taskExecution.acceptanceMode, 'auto');
+      assert.equal(sends[0].options.taskExecution.acceptanceArtifactVersionId, 'frozen-artifact-' + id);
+      assert.deepEqual(await js('errors'), []);
+      report.checks.push({ id, ok: true });
+    }
+    for (const runtime of runtimes) for (const mode of ['manual', 'auto']) for (const route of ['pool', 'chat']) for (const availability of (route === 'chat' ? ['exists'] : ['exists', 'missing', 'unreadable'])) {
+      const id = runtime + '-' + mode + '-' + route + '-' + availability;
+      const model = await setupTask(id, runtime, mode, availability);
       let opened;
       if (route === 'chat') {
         assert.equal(await js('openTaskConversation(task.id,task.title,{chatId:originalId})'), true);
@@ -200,26 +261,88 @@ app.whenReady().then(async () => {
         // A delayed task refresh must not restore the old decision controls during analysis.
         await js('fixtureContext._loadCollabTask(task.id).then(()=>true)');
         assert.equal(await js('document.querySelectorAll("[data-tfd-approval-id]").length'), 0);
+        if (mode === 'auto') assert.equal(await js('document.querySelectorAll("[data-acceptance-operation],[data-acceptance-reopen]").length'), 0,
+          'The active auto draft must not leave a second operation card above the composer');
         if (runtime === 'pi' && availability === 'exists') await screenshot(route + '-' + mode + '-analysis-open');
         assert.ok(actual.input.startsWith(mode === 'auto' ? '【自动验收】' : '【验收分析】'));
         assert.match(actual.input,/Explicit reviewer note/);
         assert.match(actual.input,/Recorded review supplement/);
         if (availability === 'exists') assert.match(actual.body, /Original delivery evidence/);
-        await click('#nchatSend');
+        const reopenDraft = ['pi','qwen','opencode'].includes(runtime) && mode === 'auto' && route === 'chat';
+        const preview = reopenDraft && runtime !== 'qwen';
+        const editDuringOpen = preview && runtime === 'opencode';
+        if (reopenDraft) {
+          await js(`const input=document.querySelector('#nchatInput');input.value+=' edited by reviewer';
+            input.dispatchEvent(new Event('input',{bubbles:true}));void 0;`);
+          if (preview) {
+            await js('openComposePanel({tab:"chat",chatId:"other-chat"})');
+            await js('window.previewReview=true;void 0;');
+          } else await js('NativeChat.reset();void 0;');
+          await js('openComposePanel({tab:"chat",chatId:originalId})');
+          await js('window.previewReview=false;void 0;');
+          await until('!!document.querySelector("[data-acceptance-reopen]")');
+          assert.equal(await js('document.querySelectorAll("[data-acceptance-operation],[data-tfd-approval-id]").length'), 0);
+          assert.match(await js('document.querySelector("#nchatInput").value'), /edited by reviewer/);
+          if (preview) {
+            assert.equal(await js('fixtureContext._snap.execution.requirementPreview'),true);
+            await js(`window.deferReview=()=>{window.resumeReview=null;const read=SoduWorkAPI.getAcceptanceContext;
+              SoduWorkAPI.getAcceptanceContext=async id=>{SoduWorkAPI.getAcceptanceContext=read;
+                await new Promise(resolve=>window.resumeReview=resolve);return read(id)}};deferReview();`);
+            await click('[data-acceptance-reopen]');
+            await until('!!window.resumeReview');
+            await click('#nchatSend');
+            await until('!!fixtureContext._sendPreflight');
+            await js('window.oldReview=fixtureContext._reviewReopen;openComposePanel({tab:"chat",chatId:"other-chat"})');
+            await js('resumeReview();oldReview');
+            assert.equal(await js('NativeChat.sessionInfo().sessionId'),'other-chat');
+            assert.equal(await js('calls.filter(row=>row.kind==="send").length'),0);
+            await js('window.previewReview=true;openComposePanel({tab:"chat",chatId:originalId})');
+            await js('window.previewReview=false;deferReview()');
+            await until('!!document.querySelector("[data-acceptance-reopen]")');
+          } else {
+            await click('#nchatSend');
+            await until('toasts.some(text=>String(text).includes("重新打开验收草稿")) || calls.some(row=>row.kind==="send")');
+            assert.equal(await js('calls.filter(row=>row.kind==="send").length'), 0, 'An unbound draft must not send as ordinary chat');
+            await until('!!document.querySelector("[data-acceptance-reopen]")');
+          }
+          await click('[data-acceptance-reopen]');
+          if (preview) {
+            await until('!!window.resumeReview');
+            await js('fixtureContext._bindCollaborationTask(task.id,task.title,{passive:true,preview:true,persist:false,taskMeta:task});void 0;');
+            await click('#nchatSend');
+            await until('!!fixtureContext._sendPreflight');
+            if (editDuringOpen) await js(`const field=document.querySelector('#nchatInput');field.value+=' later edit';
+              field.dispatchEvent(new Event('input',{bubbles:true}));void 0;`);
+            assert.equal(await js('calls.filter(row=>row.kind==="send").length'),0);
+            await js('resumeReview();void 0;');
+          }
+          await until('fixtureContext._sessionOptions.acceptanceExecutionSession===true');
+          if (editDuringOpen) {
+            await until('!fixtureContext._sendPreflight');
+            assert.equal(await js('calls.filter(row=>row.kind==="send").length'),0);
+            assert.match(await js('document.querySelector("#nchatInput").value'),/later edit/);
+          }
+          if (!preview) assert.equal(await js('calls.filter(row=>row.kind==="send").length'), 0);
+          else assert.equal(await js('toasts.some(text=>String(text).includes("重新打开验收草稿"))'),false);
+          assert.equal(await js('document.querySelectorAll("[data-acceptance-reopen]").length'), 0);
+        }
+        if (!preview || editDuringOpen) await click('#nchatSend');
         await until(`calls.filter(row=>row.kind==='send').length===1&&fixtureContext._sendState==='idle'`);
         const sent = await js('calls.find(row=>row.kind==="send")');
         assert.equal(sent.sessionId, expectedId); assert.equal(sent.ref, 'ref-' + expectedId);
         assert.equal(sent.adapterId, runtime); assert.equal(sent.model, model.id);
         assert.equal(sent.options.taskId, id); assert.equal(sent.options.taskExecution.acceptanceOnly, true);
+        if (mode === 'auto') assert.equal(sent.options.taskExecution.acceptanceArtifactVersionId, 'frozen-artifact-' + id);
+        if (reopenDraft) assert.match(sent.text, /edited by reviewer/);
         assert.equal(sent.options.taskExecution.acceptanceMode, mode); assert.equal(sent.options.taskExecution.approvalId, 'approval-' + id);
         assert.equal(sent.options.taskExecution.acceptanceExecutionSession === true, availability === 'exists');
         assert.equal(sent.history.length, availability === 'exists' ? 2 : 0);
         assert.equal(await js('modelCalls>0'), !['codex'].includes(runtime));
         assert.equal(await js('openTaskConversation(task.id,task.title,reviewOptions)'), true);
         assert.equal(await js('NativeChat.sessionInfo().sessionId'), expectedId, 'Repeated review opens must keep the confirmed archive');
-        assert.equal(await js('calls.filter(row=>row.kind==="open").length'), opens.length);
+        assert.equal(await js('calls.filter(row=>row.kind==="open").length'), opens.length + (preview ? 5 : Number(reopenDraft)));
         assert.equal(await js('calls.filter(row=>row.kind==="send").length'), 1, 'Reopening review never sends another turn automatically');
-        if (runtime === 'pi' && mode === 'auto' && route === 'chat') {
+        if (reopenDraft) {
           await js(`NativeChat.reset();void 0;`);
           assert.equal(await js('openTaskConversation(task.id,task.title,{chatId:originalId})'), true);
           await js('fixtureContext._loadCollabTask(task.id).then(()=>true)');
@@ -230,9 +353,12 @@ app.whenReady().then(async () => {
           await js('NativeChat.reset();void 0;');
           await js('openComposePanel({tab:"chat",chatId:originalId})');
           await until('!!document.querySelector("[data-acceptance-reopen]")');
+          await js("fixtureContext._snap={...fixtureContext._snap,status:'streaming'};fixtureContext._render();void 0;");
+          assert.equal(await js('document.querySelectorAll("[data-acceptance-operation],[data-tfd-approval-id],[data-acceptance-reopen]").length'), 0);
+          await js("fixtureContext._snap={...fixtureContext._snap,status:'idle'};fixtureContext._render();void 0;");
           assert.equal(await js('fixtureContext._collabTasks.get(task.id)?.passive'), true);
           assert.equal(await js('document.querySelectorAll("[data-tfd-approval-id]").length'), 0);
-          assert.match(await js('document.querySelector("[data-acceptance-reopen]").closest(".nacceptance-result").textContent'), /验收结果尚未提交/);
+          assert.equal(await js('document.querySelectorAll("[data-acceptance-operation]").length'), 0);
           await js(`fixtureContext._snap={...fixtureContext._snap,status:'failed',statusText:'Synthetic review submission failed'};
             fixtureContext._render();void 0;`);
           assert.match(await js('document.querySelector("[data-acceptance-reopen]").closest(".nacceptance-result").textContent'), /本轮验收未完成/);
@@ -247,6 +373,29 @@ app.whenReady().then(async () => {
           assert.equal(await js('calls.filter(row=>row.kind==="send").length'), 1,
             'Retry navigation prepares a draft without resubmitting the review');
           assert.match(await js('document.querySelector("#nchatInput").value'), /^【自动验收】/);
+          assert.equal(await js('document.querySelectorAll("[data-acceptance-operation],[data-acceptance-reopen]").length'), 0);
+          // A replacement can arrive while an edited retry is parked in another chat.
+          await js(`const input=document.querySelector('#nchatInput');input.value+=' old version note';
+            input.dispatchEvent(new Event('input',{bubbles:true}));NativeChat.reset();
+            window.previousReview=pendingReview;window.previousContext=SoduWorkAPI.getAcceptanceContext;
+            window.pendingReview=()=>({...previousReview(),artifactVersionId:'replacement'});
+            SoduWorkAPI.getAcceptanceContext=async id=>({...await previousContext(id),artifactVersionId:'replacement'});
+            toasts=[];void 0;`);
+          await js('openComposePanel({tab:"chat",chatId:originalId})');
+          await until('!!document.querySelector("[data-tfd-approval-id]:not([hidden])")');
+          await click('[data-tfd-acceptance-mode][value="auto"]');
+          await click('[data-tfd-acceptance-session="auto"]');
+          await until('toasts.some(text=>String(text).includes("清空输入框"))');
+          assert.equal(await js('toasts.length'), 1, 'The draft remedy must not be replaced by a generic failure');
+          assert.match(await js('document.querySelector("#nchatInput").value'), /old version note/);
+          await js(`const input=document.querySelector('#nchatInput');input.value='';
+            input.dispatchEvent(new Event('input',{bubbles:true}));void 0;`);
+          await until(`document.querySelector('[data-tfd-acceptance-session="auto"]')?.disabled===false`);
+          await click('[data-tfd-acceptance-session="auto"]');
+          await until('fixtureContext._sessionOptions.acceptanceArtifactVersionId==="replacement"');
+          assert.doesNotMatch(await js('document.querySelector("#nchatInput").value'), /old version note/);
+          assert.equal(await js('calls.filter(row=>row.kind==="send").length'), 1);
+          await js('window.pendingReview=previousReview;SoduWorkAPI.getAcceptanceContext=previousContext;void 0;');
         }
       }
       assert.deepEqual(await js('errors'), []);

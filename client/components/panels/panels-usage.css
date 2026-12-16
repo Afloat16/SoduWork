@@ -24,7 +24,7 @@
 .usage-panel button {border:0;background:transparent}
 .usage-panel :is(button,select,[tabindex]):focus-visible {outline:2px solid var(--usage-hub);outline-offset:2px}
 .usage-panel small,.usage-panel p,.usage-axis,.usage-xaxis,.usage-readout {color:var(--usage-muted);font-size:var(--ui-font-13,13px);line-height:1.5}
-.usage-body {background:var(--usage-wash);overflow:auto;min-height:0;flex:1 1 auto;scrollbar-gutter:stable;padding:20px clamp(14px,2.5cqw,32px) 32px}
+.usage-body {background:var(--ws-main-bg,var(--usage-wash));overflow:auto;min-height:0;flex:1 1 auto;scrollbar-gutter:stable;padding:20px clamp(14px,2.5cqw,32px) 32px}
 .usage-body > * {max-width:1480px;margin-inline:auto}
 .usage-range {display:inline-flex;flex-wrap:wrap;gap:2px;padding:3px;border:1px solid var(--usage-rule);border-radius:9px;background:var(--bg-0)}
 .usage-range button {border-radius:6px;padding:5px 11px;font-size:var(--ui-font-13,13px);color:var(--ink-2);white-space:nowrap}

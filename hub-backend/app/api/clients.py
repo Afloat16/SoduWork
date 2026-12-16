@@ -279,14 +279,22 @@ async def dispatch_claimed_issue(
     session: AsyncSession = Depends(get_session),
 ):
     """Dispatch this device's existing claim through its project's approved Issue workflow."""
+    from ..agent_catalog import supports_standard_dispatch
     from ..models import Task
     from ..services import issue_auto_dispatch
 
     required = {"projectId", "repoId", "catalogId", "requirementVersion"}
-    if (set(body) != required or type(body["requirementVersion"]) is not int or body["requirementVersion"] < 1
+    if (set(body) - {"agentId", "requireClaim", "accessMode"} != required
+            or type(body.get("requireClaim", False)) is not bool
+            or type(body["requirementVersion"]) is not int or body["requirementVersion"] < 1
             or any(not isinstance(body[key], str) or not body[key].strip() or len(body[key]) > 128
                    for key in ("projectId", "repoId", "catalogId"))):
         raise HTTPException(422, "请选择已绑定项目和仓库的 Issue")
+    agent_id = body.get("agentId", "")
+    if "agentId" in body and (not isinstance(agent_id, str) or not supports_standard_dispatch(agent_id)):
+        raise HTTPException(422, "请选择支持自动执行的底座")
+    if "accessMode" in body and (not agent_id or body["accessMode"] not in ("standard", "full")):
+        raise HTTPException(422, "请指定接单底座和有效的执行权限")
     task = await session.get(Task, tid)
     if (not client.user_ref or task is None or task.owner_client_id != client.id
             or task.assignee_user_id != client.user_ref):
@@ -294,7 +302,8 @@ async def dispatch_claimed_issue(
     # The service repeats ownership, source and version checks under the workflow lock.
     return await issue_auto_dispatch.dispatch_claimed(
         session, tid, client.user_ref, client.id, project_id=body["projectId"], repo_id=body["repoId"],
-        catalog_id=body["catalogId"], requirement_version=body["requirementVersion"])
+        catalog_id=body["catalogId"], requirement_version=body["requirementVersion"], agent_id=agent_id,
+        require_claim=body.get("requireClaim", False), access_mode=body.get("accessMode", ""))
 
 
 @router.post("/team/inbox/{tid}/assign")

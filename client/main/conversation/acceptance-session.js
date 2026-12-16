@@ -46,7 +46,7 @@ function location(app, sessionId) {
   assertNoLinks(root, file);
   return file;
 }
-const targetFields = ['acceptanceArtifactId', 'acceptanceRequirementVersion', 'acceptanceTimelineRevision'];
+const targetFields = ['acceptanceArtifactId', 'acceptanceRequirementVersion', 'acceptanceTimelineRevision', 'acceptanceAdapterId'];
 function selection(value) {
   const mode = value.acceptanceMode === undefined ? 'manual' : value.acceptanceMode;
   if (!['manual', 'auto'].includes(mode)) throw Error('验收方式无效，请重新选择');
@@ -61,6 +61,8 @@ function selection(value) {
     target.acceptanceArtifactId = identifier(value.acceptanceArtifactId, '交付版本');
     target.acceptanceRequirementVersion = value.acceptanceRequirementVersion;
     target.acceptanceTimelineRevision = value.acceptanceTimelineRevision;
+    // Older unattended grants were issued exclusively for Pi.
+    target.acceptanceAdapterId = identifier(value.acceptanceAdapterId ?? value.adapterId ?? 'pi', '验收底座');
   }
   const attachmentIds = Array.isArray(value.acceptanceAttachmentIds)
     ? [...new Set(value.acceptanceAttachmentIds.map(id => identifier(String(id), '验收附件编号')))].slice(0, 60)
@@ -141,6 +143,9 @@ async function attach(app, handle, rawOptions = {}, identity) {
   if (cached || rawOptions.resumed === true || rawOptions.chatId)
     throw Error('已有普通会话不能改为验收会话，请从需求的验收入口新建会话');
   const selected = selection(rawOptions);
+  if (selected.acceptanceArtifactId &&
+      (selected.acceptanceAdapterId !== handle.adapterId || rawOptions.adapterId !== handle.adapterId))
+    throw Error('验收底座已变化，请重新发起验收');
   checkTask(handle, selected);
   const next = { version: 1, sessionId: handle.sessionId, owner: scope(identity), hub: hubOf(identity), ...selected };
   save(app, next);

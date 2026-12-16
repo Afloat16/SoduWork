@@ -246,6 +246,7 @@ async function _loadAIPickList(tid, repoId) {
   }
   const task = tasks.find(item => _fwdSameId(item.id, tid));
   _fwdLocalLoading = Boolean(window.RequirementSessionChoice?.canUseLocalAgents?.(task, _fwdOptions));
+  _fwdOptions.localModelCatalogLoading = _fwdLocalLoading;
   _fwdRestoreAIChoice();
   _fwdRenderAIPickers(tid, box);
   _fwdSyncConfirm(tid);
@@ -271,7 +272,7 @@ function _fwdRepaintAI(tid, box) {
   _fwdRenderAIPickers(tid, box);
   _fwdSyncConfirm(tid);
   if (menu) { window.ForwardSelect?.restore(menu, pop); return; }
-  if (focused === 'fwdAgentSelect' || focused === 'fwdPluginSelect') {
+  if (focused === 'fwdAgentSelect' || focused === 'fwdPluginSelect' || focused === 'fwdModel') {
     const select = document.getElementById(focused);
     if (window.ForwardSelect?.focus) window.ForwardSelect.focus(select); else select?.focus();
   }
@@ -279,7 +280,17 @@ function _fwdRepaintAI(tid, box) {
 
 async function _fwdLoadLocalAgents(tid, task, box, seq) {
   const current = () => seq === _fwdLoadSeq && document.getElementById('fwdList') === box && _fwdTab === 'ai';
-  const localModels = _fwdLocalModelChoices();
+  // Publish the catalog independently. A verified Agent needs its own models,
+  // not the final diagnostics from every other runtime in the directory.
+  const localModels = _fwdLocalModelChoices().then(rows => {
+    if (!current()) return;
+    _fwdMergeLocalModelChoices(rows);
+    _fwdOptions.localModelCatalogLoading = false;
+    const choice = _fwdSelection.ai;
+    if (choice?.type === 'direct' && _fwdLocalModelAllowed(_fwdSubstrateOf(choice.id))) {
+      _fwdRepaintAI(tid, box);
+    }
+  });
   try {
     const result = await window.RequirementSessionChoice.localAgents(task, _fwdOptions, agent => {
       if (!current()) return;
@@ -289,12 +300,11 @@ async function _fwdLoadLocalAgents(tid, task, box, seq) {
     });
     if (current()) _fwdLocalFailures = result?.failures || [];
   } catch (_) { /* The Hub directory remains usable when local detection fails. */ }
-  if (!current()) return;
-  const modelRows = await localModels;
-  if (!current()) return;
-  _fwdMergeLocalModelChoices(modelRows);
-  _fwdLocalLoading = false;
-  _fwdRepaintAI(tid, box);
+  if (current()) {
+    _fwdLocalLoading = false;
+    _fwdRepaintAI(tid, box);
+  }
+  return localModels;
 }
 
 async function _loadMateList(tid) {
@@ -446,17 +456,30 @@ function _fwdDirectModelState(agent, selected) {
   }
   if (!_fwdCanPickModel(agent)) return { models: [], labels: {}, value: '', stale: false };
   const localAllowed = _fwdLocalModelAllowed(agent);
+  if (localAllowed && _fwdOptions?.localModelCatalogLoading) {
+    return { models: [], labels: {}, value: selected, loading: true, stale: false };
+  }
   const allowed = name => localAllowed || !String(name || '').startsWith('local:');
-  const rows = (_fwdOptions?.modelOptions || []).filter(row => localAllowed ||
-    row?.localOnly !== true && allowed(row?.name));
+  const rows = (_fwdOptions?.modelOptions || []).filter(row =>
+    row?.available !== false && row?.unavailable !== true &&
+    (localAllowed || row?.localOnly !== true && allowed(row?.name)));
   const state = _fwpModelState({ ...(_fwdOptions || {}), modelOptions: rows,
     models: (_fwdOptions?.models || []).filter(allowed),
     defaultModel: allowed(_fwdOptions?.defaultModel) ? _fwdOptions?.defaultModel : '' }, selected);
-  if (localAllowed && (_fwdLocalLoading || _fwdOptions?.localModelCatalogError)) {
+  if (localAllowed && _fwdOptions?.localModelCatalogError) {
     return { ...state, stale: true, catalogError: true };
   }
   if ((!state.value || state.stale) && state.models.length) {
-    return { ...state, value: state.models[0], stale: false };
+    state.value = state.models[0];
+    state.stale = false;
+  }
+  // The picker groups rows by name. Never guess a provider for an ambiguous
+  // name, an older catalog or an opaque reference to a device-owned model.
+  const matches = rows.filter(row => row?.name === state.value);
+  const providerId = matches[0]?.providerId;
+  if (state.value && !state.value.startsWith('local:') && typeof providerId === 'string' && providerId &&
+      matches.every(row => !row.localOnly && row.source !== 'local' && row.providerId === providerId)) {
+    state.providerId = providerId;
   }
   return state;
 }
@@ -505,15 +528,18 @@ function _fwdSyncConfirm(tid) {
     return;
   }
   const agent = choice.type === 'direct' ? _fwdSubstrateOf(choice.id) : null;
-  const localAllowed = _fwdLocalModelAllowed(agent);
   const canPickModel = _fwdCanPickModel(agent);
   if (!canPickModel && (choice.type !== 'direct' || !String(_fwdModel).startsWith('local:'))) _fwdModel = '';
   const modelState = _fwdDirectModelState(agent, _fwdModel);
   if (!busy) _fwdModel = modelState.value;
-  const modelHtml = (canPickModel || modelState.stale) && (modelState.models.length || modelState.stale)
-    ? '<label class="fwd-model"><span>本次模型</span><select id="fwdModel"' + (busy ? ' disabled' : '') + '>' +
+  let modelHtml = '';
+  if (modelState.loading) {
+    modelHtml = '<small role="status">正在加载模型…</small>';
+  } else if (modelState.stale || (canPickModel && modelState.models.length)) {
+    modelHtml = '<label class="fwd-model"><span>本次模型</span><select id="fwdModel"' + (busy ? ' disabled' : '') + '>' +
       _fwpModelOptions(modelState, _fwpDefaultModelLabel(_fwdOptions, agent), _fwpDefaultModelTitle(_fwdOptions, agent)) +
-      '</select></label>' : '';
+      '</select></label>';
+  }
   let directoryHint = '';
   if (choice.type === 'direct' || choice.type === 'native') {
     if (_fwdOptions?.selection?.repoId) {
@@ -536,7 +562,7 @@ function _fwdSyncConfirm(tid) {
   });
   const validAgent = choice.type !== 'workflow' || !document.getElementById('fwdAgentSelect') ||
     _fwpPayload(document.getElementById('fwdList'), choice.id, false).ok;
-  button.disabled = busy || !_fwdChoiceIsCurrent(choice) || !validAgent || modelState.stale ||
+  button.disabled = busy || !_fwdChoiceIsCurrent(choice) || !validAgent || modelState.loading || modelState.stale ||
     Boolean(_fwdConversationPluginId && _fwdOptions?.conversationPluginsLoading);
   if (modelState.stale) _fwdSetStatus(modelState.catalogError
     ? '本地模型配置暂时无法读取，请刷新后重试' : '原模型已不可用，请重新选择', true);
@@ -844,6 +870,7 @@ async function _fwdConfirm(tid) {
   if (choice.type === 'native') return _dispatchNativeTo(tid);
   if (choice.type === 'direct') {
     const modelState = _fwdDirectModelState(_fwdSubstrateOf(choice.id), _fwdModel);
+    if (modelState.loading) return;
     if (modelState.stale) {
       _fwdSyncConfirm(tid);
       _fwdSetStatus(modelState.catalogError ? '本地模型配置暂时无法读取，请刷新后重试' : '原模型已不可用，请重新选择', true);

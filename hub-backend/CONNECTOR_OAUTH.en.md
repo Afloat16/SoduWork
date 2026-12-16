@@ -27,23 +27,36 @@ The five built-in providers use read-only scopes and force `ALLOW_WRITES=false`.
 
 Authorization references never propagate through export, import, or sharing. The target user must sign in again. Deleting/replacing a binding removes its local token in the same transaction. Cancelling an unsaved grant cleans up; a late close cannot revoke a successfully saved connection. Removing local grants does not revoke provider-wide application authorization; use provider account settings for that.
 
+## Multiple personal connections
+
+Use a distinct ID and name for each instance of a provider. Each OAuth login belongs to its own connection. Personal connections accept up to ten `tags` of 1–24 Unicode characters each. Use descriptive labels such as `finance` and `staging`, and keep credentials out of labels. To edit just the labels, send `PATCH /api/v1/mcp-servers/{id}/tags` with `{"tags":["finance"],"originalTags":[]}`. The optional `originalTags` prevents conflicting edits. An empty list clears the labels. Omitting `tags` when updating the connection preserves them. Sharing and export omit personal labels.
+
+For a company connection you have enabled, use `PATCH /api/v1/mcp-servers/company/{id}/tags` with the same request body. Labels are private to the current account and device, separate from the company configuration and from personal connections with the same ID. Changing labels on a built-in personal connection leaves its protected settings intact.
+
+A request such as `MySQL #finance #[East Region]` requires both labels on a single permitted connection. Missing, disabled or ambiguous matches require clarification. The Hub uses the admitted turn’s explicit user text and ignores generated task context. A tagged conversation ticket pins the selected ID and configuration. Changing the target invalidates that ticket. Plugins retain their declared connection names and tool restrictions.
+
 ## Probe states
 
 | State | Meaning |
 | --- | --- |
 | configured | Configuration/tool catalog is available; business identity is unverified |
-| verified | A reviewed read-only identity API or constant database query passed |
+| verified | A reviewed identity check or read-only database verification passed |
 | needs_auth | The provider explicitly rejected authorization |
 | offline | The required execution worker is offline |
 | error | Network or runtime error; not proof that the account is invalid |
 
-Fixed connectors call reviewed identity endpoints only. Unknown connectors do not guess the first business tool. Databases run only `SELECT 1` in a read-only transaction, without reading business tables. Old Runners without an identity-probe indicator show configured only. Automation preflight retains the distinction between worker availability and authorization.
+Fixed connectors call reviewed identity endpoints only. Unknown connectors do not guess the first business tool. Old Runners without an identity-probe indicator show configured only. Automation preflight retains the distinction between worker availability and authorization.
+
+A database probe sets `connectivityTested: true` only after a successful read-only check on the Runner. PostgreSQL, MySQL and ClickHouse execute a constant query in read-only mode. SQLite opens an existing file read-only and checks its page count and schema. This confirms file access without validating an account or scanning all records for corruption. Redis and MongoDB use a ping. Elasticsearch checks the authenticated identity or, for anonymous access, the service version. Anonymous Redis, MongoDB and Elasticsearch probes retain `configured` and `authenticationTested: false`. A successful probe does not establish permissions on specific resources or authorize writes.
+
+Gmail connections with message reading enabled use the supplied Google access token to call `users.getProfile` with `fields=emailAddress`. The worker checks the returned address in memory and returns only the verification status. It neither reads nor sends messages. This check requires a scope such as `gmail.readonly`. Connections restricted to sending or managing labels skip it. A legacy write-enabled connection without an explicit tool list stays `configured` if the profile request returns HTTP 403, since a send-only token may still work. Identity verification never confirms permission to send.
 
 ## Validation and references
 
 Automated backend tests cover concurrency, encryption, account/Hub isolation, PKCE/state, cancellation, expiry, refresh, actual dispatch injection, export limits, and probe states using controlled provider fixtures. Real Google/Microsoft application login and refresh require separate acceptance by authorized users after deployment.
 
 - [Google authorization and refresh](https://developers.google.com/identity/protocols/oauth2/web-server)
+- [Gmail profile and accepted authorization scopes](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users/getProfile)
 - [Google Drive identity](https://developers.google.com/workspace/drive/api/reference/rest/v3/about/get)
 - [Microsoft authorization code and PKCE](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow)
 - [Microsoft permissions](https://learn.microsoft.com/en-us/graph/permissions-reference)

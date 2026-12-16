@@ -115,14 +115,14 @@
   padding: 9px 16px;
   border: 1px solid transparent;
   border-radius: 7px;
-  background: var(--settings-accent);
-  color: #fff;
+  background: var(--action-primary,var(--settings-accent));
+  color: var(--action-on-primary,#fff);
   font-weight: 600;
   line-height: 1.5;
   white-space: nowrap;
   box-shadow: none;
 }
-#settingsPanel .hub-save:hover:not(:disabled) { filter: none; background: color-mix(in srgb, var(--settings-accent) 88%, #172235); }
+#settingsPanel .hub-save:hover:not(:disabled) { filter: none; background: var(--action-primary,color-mix(in srgb, var(--settings-accent) 88%, #172235)); }
 #settingsPanel :is(#skinOpenBtn, .soduwork-account-logout, .client-update-action) {
   border-color: var(--settings-line);
   background: var(--settings-paper);
@@ -151,7 +151,7 @@
 #settingsPanel .chk-inline input { width: 17px; height: 17px; margin: 0 2px 0 0; accent-color: var(--settings-accent); }
 #settingsPanel .seg { flex-wrap: wrap; min-height: 40px; padding: 3px; gap: 3px; border: 1px solid var(--settings-line); border-radius: 9px; background: var(--settings-paper); }
 #settingsPanel .seg button { flex: 1 0 auto; min-width: 0; min-height: 32px; padding: 5px 8px; border: 1px solid transparent; border-radius: 6px; color: var(--ink-2); font-size: var(--settings-text); }
-#settingsPanel .seg button.active { background: var(--accent-soft); color: var(--settings-accent); box-shadow: none; }
+#settingsPanel .seg button.active { background: var(--action-subtle,var(--accent-soft)); color: var(--settings-accent); box-shadow: none; }
 #settingsPanel .seg button:hover:not(.active) { background: color-mix(in srgb, var(--settings-accent) 5%, var(--settings-paper)); color: var(--ink); }
 #settingsPanel .settings-select-wrap { position: relative; display: block; min-width: 0; }
 #settingsPanel .settings-select {
@@ -216,7 +216,7 @@ html[data-desk-panel="workspace"] #settingsPanel {
   padding: 0 var(--settings-gutter) 32px !important;
   min-height: 0 !important;
   border: 1px solid var(--settings-line) !important;
-  background: var(--settings-canvas) !important;
+  background: var(--ws-main-bg,var(--settings-canvas)) !important;
   box-shadow: none !important;
   overflow-y: auto !important;
 }

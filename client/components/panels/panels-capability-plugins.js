@@ -4,6 +4,7 @@
   let catalog = { items: [], submissions: [], categories: [] };
   let completeCatalog = false;
   let loadRevision = 0;
+  let listView = false;
   let libraryFilters = { source: 'all', category: '', status: 'all' };
   const systemCopy = source => global.SoduWorkI18n?.html?.(source, source) || h(source);
   function displayCopy(item, field) {
@@ -44,6 +45,10 @@
     return catalog;
   }
   function invalidateCatalog(event) {
+    if (event?.type === 'soduwork-data-scope-changed') {
+      libraryFilters = { source: 'all', category: '', status: 'all' };
+      listView = false;
+    }
     if (event?.type === 'soduwork:plugins-changed' && event.detail?.platformStatusOnly) return;
     ++loadRevision;
     completeCatalog = false;
@@ -137,12 +142,77 @@
     if (readiness.runtimeBlocked || (global.SoduWorkPlatformConnections && !global.SoduWorkPlatformConnections.ready(item))) return 'attention';
     return ['ready', 'taskOnly'].includes(life.code) ? 'ready' : 'attention';
   }
+  function launchState(item) {
+    const readiness = global.SoduWorkPluginDependencies.state(item);
+    const life = global.SoduWorkPluginLifecycle.resolve(item, readiness);
+    const platformReady = !global.SoduWorkPlatformConnections || global.SoduWorkPlatformConnections.ready(item);
+    const canUse = platformReady && life.code === 'ready' && !readiness.runtimeBlocked &&
+      item.marketPolicy?.installation !== 'not_available' && item.enabled !== false &&
+      item.entrypoints?.conversation !== false && (item.personal || (item.installed &&
+        item.permissions?.canUse !== false && item.conversationUse?.available !== false &&
+        (item.organizationWide || item.projectCount === 1))) &&
+      (item.pluginId !== 'local:plugin-builder' || (item.builtIn && global.SoduWorkCreation?.enabled('plugin')));
+    return { canUse, life, platformReady, readiness };
+  }
+  const pinLimit = 3;
+  function pinKey(ctx) {
+    const scope = ctx.api?.taskStorageKey?.('plugins');
+    return scope && 'soduwork.plugin-pins.' + scope;
+  }
+  function libraryPins(eligible, key) {
+    let saved;
+    try { saved = JSON.parse(global.localStorage.getItem(key)); } catch { /* Use bundled suggestions. */ }
+    if (!Array.isArray(saved)) {
+      return eligible.filter(row => row.marketPolicy?.featured || row.builtIn).slice(0, pinLimit);
+    }
+    const byId = new Map(eligible.map(row => [row.pluginId, row]));
+    return Array.from(new Set(saved)).map(id => byId.get(id)).filter(Boolean).slice(0, pinLimit);
+  }
+  function managePins(eligible, pins, key, ctx, refresh) {
+    const selected = new Set(pins.map(row => row.pluginId));
+    const layer = ctx.openModal('管理常用', '最多可选 3 个常用插件',
+      '<div class="cap-pin-options">' + eligible.map(item =>
+        '<label><input type="checkbox" data-plugin-pin="' + h(item.pluginId) + '"' +
+        (selected.has(item.pluginId) ? ' checked' : '') + '><span>' + displayCopy(item, 'name') +
+        '</span><small>' + (item.builtIn ? 'SoduWork 内置' : item.personal ? '个人插件' : '企业插件') +
+        '</small></label>').join('') + '</div>',
+      '<button class="btn-mini primary" type="button" id="capPinSave">完成</button>');
+    const choices = layer.querySelectorAll('[data-plugin-pin]');
+    function limitChoices() {
+      choices.forEach(input => { input.disabled = !input.checked && selected.size >= pinLimit; });
+    }
+    choices.forEach(input => input.addEventListener('change', () => {
+      if (input.checked) selected.add(input.dataset.pluginPin);
+      else selected.delete(input.dataset.pluginPin);
+      limitChoices();
+    }));
+    limitChoices();
+    layer.querySelector('#capPinSave').addEventListener('click', () => {
+      if (key !== pinKey(ctx)) return;
+      try { global.localStorage.setItem(key, JSON.stringify([...selected])); }
+      catch { ctx.say('无法保存常用插件'); return; }
+      ctx.closeModal();
+      refresh();
+    });
+  }
+  const useArrow = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6 M6 6h12v12"/></svg>';
+  function pinnedCards(pins) {
+    return '<header class="cap-pin-heading"><h3><svg viewBox="0 0 24 24" aria-hidden="true">' +
+      '<path d="m15 3 6 6-3 1-4 5-1 5-9-9 5-1 5-4z M8 16l-5 5"/></svg>常用</h3>' +
+      '<button type="button" id="capPluginPins">管理常用</button></header>' +
+      (pins.length ? '<div class="cap-library-pins">' + pins.map((item, index) =>
+        '<article class="cap-plugin-card cap-library-pick">' +
+        '<span class="cap-pin-art" aria-hidden="true">' + (global.SoduWorkCapabilityArt?.image(index) || '') + '</span>' +
+        '<button class="cap-plugin-open" type="button" title="' + h(item.name) + '" data-plugin="' +
+        h(item.pluginId) + '">' + displayCopy(item, 'name') + '</button>' +
+        '<button class="cap-pin-use" type="button" data-plugin-use="' + h(item.pluginId) +
+        '" aria-label="使用 ' + h(item.name) + '">使用' + useArrow + '</button></article>').join('') + '</div>' : '');
+  }
   function card(item) {
     const cap = item.capabilities || {};
     const policy = item.marketPolicy || {};
     const taskOnly = policy.installation === 'not_available';
-    const readiness = global.SoduWorkPluginDependencies.state(item);
-    const life = global.SoduWorkPluginLifecycle.resolve(item, readiness);
+    const { canUse, life, platformReady, readiness } = launchState(item);
     const workflow = item.workflow || [];
     const hasWorkflow = cap.hasWorkflow !== false &&
       (cap.executionMode === 'workflow' || workflow.length > 0);
@@ -153,15 +223,10 @@
     const receipt = publication?.submission, company = publication?.company;
     const publicationLabel = receipt && (global.SoduWorkPluginPublication?.submissionLabel?.(receipt) ||
       trustName(receipt.trustState, receipt.enabled, receipt.reviewDecision)[0]);
-    const platformReady = !global.SoduWorkPlatformConnections || global.SoduWorkPlatformConnections.ready(item);
-    const canUse = platformReady && life.code === 'ready' && !readiness.runtimeBlocked && !taskOnly &&
-      (item.personal || item.installed) && (item.entrypoints || {}).conversation !== false &&
-      (item.personal || item.organizationWide || item.projectCount === 1) &&
-      item.pluginId !== 'local:plugin-builder';
     return '<article class="cap-plugin-card' + (item.personal ? ' is-personal' : '') +
       (!item.personal && !item.installed ? ' is-available' :
         !item.personal && item.updateAvailable ? ' needs-update' : '') +
-      (taskOnly ? ' is-task-only' : '') +
+      (taskOnly ? ' is-task-only' : '') + (canUse ? ' is-ready' : '') +
       (item.enabled === false ? ' is-disabled' : '') + '"><button type="button" class="cap-plugin-open" data-plugin="' + h(item.pluginId) +
       '" aria-label="打开插件 ' + h(item.name) + '">' +
       '<span class="cap-plugin-brand ' + sourceClass(item) + ' ' + toneClass(item, hasWorkflow) + ' icon-' + iconKind(item, hasWorkflow) + '" aria-hidden="true">' + brandIcon(item, hasWorkflow) + '</span>' +
@@ -178,8 +243,9 @@
           systemCopy('企业插件') + ' · <span data-user-content>v' + h(company.version) + '</span></button>' : '') + '</div>' : '') +
       '<div class="cap-plugin-side"><span class="cap-plugin-card-status is-' + h(!platformReady || readiness.runtimeBlocked ? 'warning' : life.tone) + '">' +
         h(!platformReady ? '待连接账号' : readiness.runtimeBlocked ? '暂不可用' : life.label) + '</span>' +
-      '<span class="cap-plugin-card-actions"><button type="button" class="btn-mini" data-plugin="' + h(item.pluginId) + '">详情</button>' +
-      (canUse ? '<button type="button" class="btn-mini cap-plugin-use" data-plugin-use="' + h(item.pluginId) + '">立即使用</button>' :
+      '<span class="cap-plugin-card-actions">' +
+      (canUse ? '<button type="button" class="btn-mini cap-plugin-use" data-plugin-use="' + h(item.pluginId) +
+        '" title="立即使用" aria-label="使用 ' + h(item.name) + '">' + useArrow + '</button>' :
         '<button type="button" class="btn-mini" data-plugin="' + h(item.pluginId) + '">' + h(!platformReady ? '连接账号' : life.nextLabel) + '</button>') +
       '</span></div></article>';
   }
@@ -197,24 +263,32 @@
     libraryFilters = { source: view.source, category: view.category, status: view.status };
     const focused = content.contains(document.activeElement) ? document.activeElement : null;
     const focusId = focused && focused.id;
-    const focusSource = focused && focused.dataset.pluginSource;
     const focusPlugin = focused && (focused.dataset.plugin || focused.dataset.pluginUse);
     const focusSubmission = focused && focused.dataset.pluginSubmission;
     const focusAction = focused && (focused.dataset.pluginUse ? 'data-plugin-use' : 'data-plugin');
     const focusClass = focused && focused.className;
     const scroll = content.scrollTop;
+    const key = pinKey(ctx);
+    // Filtered results always include pinned items in their natural catalog order.
+    const eligible = key && !view.filtered ? view.items.filter(item =>
+      !item.creatorPublication && launchState(item).canUse) : [];
+    const pins = eligible.length ? libraryPins(eligible, key) : [];
+    const remaining = view.items.filter(item => !pins.includes(item));
     content.innerHTML = '<section class="cap-plugin-library" aria-label="我的插件">' + catalogWarning() +
-      presentation.libraryToolbar(view, catalog.submissions || []) +
-      '<div class="cap-library-summary"><span role="status" aria-live="polite">' +
-      (view.filtered ? '找到 ' : '共 ') + view.items.length + ' 个插件</span>' +
-      (view.filtered && view.items.length ? '<button type="button" id="capPluginClear">清除筛选</button>' :
-        '<span class="cap-library-tip">在对话中输入 / 快速调用</span>') + '</div>' +
-      (view.items.length ? '<div class="cap-plugin-grid">' + view.items.map(card).join('') + '</div>' :
-        presentation.libraryEmpty(view, ICON.plugin)) + '</section>';
-    content.querySelectorAll('[data-plugin-source]').forEach(button => button.addEventListener('click', () => {
-      libraryFilters.source = button.dataset.pluginSource; render(content, query, ctx);
-    }));
-    [['capPluginCategory', 'category'], ['capPluginStatus', 'status']].forEach(([id, key]) => {
+      (eligible.length ? pinnedCards(pins) : '') +
+      presentation.libraryToolbar(view, catalog.submissions || [], { list: listView, hasPins: !!pins.length }) +
+      (view.filtered && view.items.length ? '<div class="cap-library-summary"><span role="status" aria-live="polite">' +
+        '找到 ' + view.items.length + ' 个插件</span><button type="button" id="capPluginClear">清除筛选</button></div>' : '') +
+      (remaining.length ? '<div class="cap-plugin-grid' + (listView ? ' is-list' : '') + '">' +
+        remaining.map(card).join('') + '</div>' : view.items.length ? '' : presentation.libraryEmpty(view, ICON.plugin)) +
+      '</section>';
+    content.querySelector('#capPluginPins')?.addEventListener('click', () =>
+      managePins(eligible, pins, key, ctx, () => render(content, query, ctx)));
+    content.querySelector('#capPluginLayout')?.addEventListener('click', () => {
+      listView = !listView;
+      render(content, query, ctx);
+    });
+    [['capPluginSource', 'source'], ['capPluginCategory', 'category'], ['capPluginStatus', 'status']].forEach(([id, key]) => {
       content.querySelector('#' + id)?.addEventListener('change', event => {
         libraryFilters[key] = event.target.value; render(content, query, ctx);
       });
@@ -227,7 +301,6 @@
       presentation.records(catalog.submissions || [], ctx, trustName, openSubmission));
     content.scrollTop = scroll;
     if (focusId) content.querySelector('#' + focusId)?.focus({ preventScroll: true });
-    else if (focusSource) content.querySelector('[data-plugin-source="' + focusSource + '"]')?.focus({ preventScroll: true });
     else if (focusPlugin) Array.from(content.querySelectorAll('[' + focusAction + ']')).find(button =>
       button.getAttribute(focusAction) === focusPlugin && button.className === focusClass)?.focus({ preventScroll: true });
     else if (focusSubmission) Array.from(content.querySelectorAll('[data-plugin-submission]')).find(button =>
@@ -256,7 +329,7 @@
     content.querySelectorAll('[data-plugin-use]').forEach(function (button) {
       button.addEventListener('click', function () {
         const item = (catalog.items || []).find(x => x.pluginId === button.dataset.pluginUse);
-        if (item && typeof ctx.tryPlugin === 'function') ctx.tryPlugin(item);
+        if (item && launchState(item).canUse && typeof ctx.tryPlugin === 'function') ctx.tryPlugin(item);
       });
     });
   }
@@ -683,6 +756,7 @@
       const label = button.textContent; button.textContent = '正在安装…';
       let result;
       try {
+        if (ctx.receipt) await ctx.receipt.verify();
         result = await SoduWorkAPI.createPluginDraft(body);
         if (!result || result.ok === false || !result.plugin) throw Error(result?.reason || result?.error || '个人插件没有安装成功');
       } catch (error) {
@@ -693,6 +767,7 @@
       }
       // Installation is already committed. Catalog or trial failures must not
       // turn success into "install failed" or trigger another installation.
+      ctx.receipt?.installed?.();
       void load().then(() => ctx.refresh()).catch(() => {});
       ctx.say(result.message || '个人插件已安装');
       if (layer.querySelector('#capLocalInstall') !== installButton) return;

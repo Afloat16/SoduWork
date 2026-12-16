@@ -433,6 +433,111 @@ test('a private model at off recovers a reasoning-only 16384-token stop by writi
   assert.deepEqual(f.handle.snapshot().tools.map(tool => [tool.name, tool.state]), [['write','done']]);
 });
 
+test('Pi can start a new file after two reasoning-only cutoffs and restores its tools for the result', { timeout: 30000 }, async t => {
+  const f = await nativeFixture(t, { reasoning: false, thinkingMode: 'none', thinkingFormat: '',
+    supportsReasoningEffort: false, maxOutputTokens: 16384 }, 'off');
+  const request = '创建一个 HTML，内容是 SVG 绘制的时钟。';
+  const html = '<!doctype html><title>Clock</title><svg><circle r="20" cx="22" cy="22"/></svg>';
+  f.reply((body, count) => {
+    if (count <= 2) return { respond: reasoningLength };
+    if (count === 3) return { tool: 'write', args: { path: 'clock.html', content: html } };
+    return { text: '[clock.html](clock.html)' };
+  });
+  const result = await f.handle.submit(request).completion;
+  assert.equal(resultState(result), 'completed', result.reason);
+  assert.equal(f.requests.length, 4);
+  const [initial, retry, focused, afterWrite] = f.requests;
+  assert.deepEqual(retry.tools, initial.tools);
+  assert.match(JSON.stringify(retry.messages.at(-1).content), /最小可用初稿/);
+  const names = body => body.tools.map(tool => tool.function.name);
+  assert.ok(names(focused).includes('write') && names(focused).includes('read'));
+  assert.ok(names(focused).length < names(initial).length);
+  assert.ok(names(focused).every(name => names(initial).includes(name)));
+  assert.deepEqual(afterWrite.tools, initial.tools);
+  assert.equal(afterWrite.messages.at(-1).role, 'tool');
+  for (const body of [focused, afterWrite]) {
+    assert.equal(body.max_tokens ?? body.max_completion_tokens, 16384);
+    assert.equal(body.reasoning_effort, undefined);
+    assert.equal(body.thinking, undefined);
+    const wire = JSON.stringify(body.messages);
+    assert.equal(wire.split(request).length, 2);
+    assert.equal(wire.split(continuation.MARKER).length, 2);
+    assert.doesNotMatch(wire, /Preserved reasoning checkpoint/);
+    assert.match(wire, /Previous report is preserved/);
+  }
+  assert.ok(JSON.stringify(focused.messages.at(-1).content).includes(request));
+  assert.equal(fs.readFileSync(path.join(f.cwd, 'clock.html'), 'utf8'), html);
+  assert.deepEqual(f.handle.snapshot().tools.map(tool => [tool.name, tool.state]), [['write', 'done']]);
+  f.handle.close();
+  await f.open();
+  const snapshot = f.handle.snapshot();
+  assert.equal(snapshot.messages.filter(row => row.role === 'user').length, 2);
+  assert.match(JSON.stringify(snapshot.messages.at(-1)), /clock\.html/);
+  assert.ok(!snapshot.completion.incompleteReason);
+});
+
+test('new-file recovery uses one remaining slot, then waits for an explicit continuation even across reopen', { timeout: 30000 }, async t => {
+  const f = await nativeFixture(t);
+  const request = 'Create a clock.html file.';
+  f.reply(() => ({ respond: reasoningLength }));
+  assert.equal((await f.handle.submit(request).completion).failureKind, 'output-incomplete');
+  assert.equal(f.requests.length, 3);
+  assert.equal(f.handle.snapshot().completion.incompleteReason, 'reasoning-limit');
+  assert.equal(f.handle.snapshot().tools.length, 0);
+  f.handle.close();
+  await f.open();
+  f.reply((_body, count) => count === 4
+    ? { tool: 'write', args: { path: 'clock.html', content: '<title>Clock</title>' } }
+    : { text: 'Saved clock.html.' });
+  assert.equal(resultState(await f.handle.submit('继续').completion), 'completed');
+  const resumed = f.requests[3];
+  assert.ok(JSON.stringify(resumed.messages.at(-1).content).includes(request));
+  assert.doesNotMatch(JSON.stringify(resumed.messages), /Preserved reasoning checkpoint/);
+  assert.deepEqual(resumed.tools, f.requests[2].tools);
+  assert.deepEqual(f.requests[4].tools, f.requests[0].tools);
+  assert.equal(fs.readFileSync(path.join(f.cwd, 'clock.html'), 'utf8'), '<title>Clock</title>');
+  assert.equal(f.handle.snapshot().tools.length, 1);
+});
+
+test('an explicit continue can recover an older file request but cannot skip another user message', () => {
+  const { resume } = require('../main/pi-session/edit-recovery.cjs');
+  const user = (content, timestamp) => ({ role: 'user', content, timestamp });
+  const cutoff = { role: 'assistant', stopReason: 'length', content: [{ type: 'thinking', thinking: 'Unfinished' }] };
+  const original = user('创建一个 HTML，内容是 SVG 绘制的时钟。', 1);
+  const retry = user(continuation.continuationPrompt(1, 'reasoning-limit'), 2);
+  const followup = user('继续', 3);
+  const session = {
+    sessionManager: { getBranch: () => [original, cutoff, retry, cutoff, followup].map(message => ({ type: 'message', message })) },
+    getActiveToolNames: () => ['read', 'write', 'bash'],
+  };
+  const projected = resume({ messages: [original, retry, followup] }, session);
+  assert.ok(JSON.stringify(projected.messages.at(-1).content).includes(original.content));
+  assert.deepEqual(projected.messages.at(-2).toolsRemoved, [{ name: 'bash' }]);
+  for (const extra of [user('仅说明思路', 4), { role: 'toolResult' }, { role: 'assistant', content: 'Done.' }]) {
+    const context = { messages: [original, retry, extra, followup] };
+    assert.equal(resume(context, session), context);
+  }
+});
+
+test('file recovery requires a creation request and a clean tool boundary', async () => {
+  const { newFileRequest } = require('../main/pi-session/edit-recovery.cjs');
+  for (const text of ['如何创建 HTML 文件？', '创建一个 HTML 示例，只输出代码', 'Write an explanation of HTML.',
+    '创建文档前先给我确认', 'Create a webpage without writing files', '设计标题\n<soduwork-input-attachments>创建网页</soduwork-input-attachments>']) {
+    assert.equal(newFileRequest(text), false, text);
+  }
+  for (const [second, writable, cancel] of [
+    [{}, false, false], [{}, true, true], [{ pendingUi: true }, true, false],
+    [{ tool: true, error: 'Write failed.' }, true, false], [{ stop: 'stop' }, true, false],
+  ]) {
+    const f = fixture([{}, second]);
+    f.session.getActiveToolNames = () => writable ? ['write'] : ['read'];
+    await continuation.complete(f.session, f.acc, '创建一个 HTML 文件', {}, {
+      fileCreation: true, shouldStop: () => cancel && f.calls.length === 2,
+    });
+    assert.equal(f.calls.length, 2);
+  }
+});
+
 test('read-only Pi keeps the same tool boundary after the same HTML request hits its thinking limit', { timeout: 30000 }, async t => {
   const f = await nativeFixture(t, { reasoning: false, thinkingMode: 'none', maxOutputTokens: 16384 }, 'off');
   f.handle.close();

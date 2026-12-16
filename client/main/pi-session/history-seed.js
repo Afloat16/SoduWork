@@ -331,6 +331,13 @@ function _seed(acc, piSession, options) {
       const result = reader.uiSnapshot({ ...options, ...limits, toolBefore: cursorInRecent ? undefined : options?.toolBefore, messageEnd: before - start });
       if (until > before) {
         const recent = live({ ...options, ...limits, messageEnd: until - before, messageLimit: until - before });
+        // A continuation can cross the archive boundary. Only a page reaching
+        // the latest message should inherit the live turn's outcome.
+        if (until === total) {
+          result.status = recent.status;
+          result.statusText = recent.statusText;
+          result.completion = recent.completion;
+        }
         const firstRaw = recent.history.messageIndices[0] - earlierMessages;
         const merged = recent.messages[0] && require('./event-snapshot').mergeContinuation(result.messages.at(-1),
           recent.messages[0], acc.state.messages[firstRaw]?.continuation);

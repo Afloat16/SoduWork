@@ -485,6 +485,117 @@ for (const switchChat of [false, true]) test('next-turn edits before native admi
   else assert.equal(next.value, 'same words');
 });
 
+for (const phase of ['capabilities', 'save', 'admit', 'attach', 'receipt']) {
+  test('an explicit second prompt waits for the same starter through ' + phase, async t => {
+    const gate = deferred(), entered = deferred();
+    let attempt, reads = 0;
+    const hold = step => { if (phase === step) { entered.resolve(); return gate.promise; } };
+    const f = fixture(t, { firstSendApi: {
+      async capabilities() { await hold('capabilities'); return { ok: true, items: [] }; },
+      async startFirstSend(req) {
+        assert.equal(attempt, undefined); attempt = req.intentId;
+        await hold('save'); return { ok: true, row: { title: req.text } };
+      },
+      async waitFirstSend(id) {
+        assert.equal(id, attempt); await hold(++reads === 1 ? 'admit' : 'receipt');
+        return { ok: true, row: { status: 'accepted', sessionId: 'chat-A', attemptId: attempt } };
+      },
+      async attachFirstSend(id) {
+        assert.equal(id, attempt); await hold('attach');
+        return { ok: true, ref: 'handle-A', sessionId: 'chat-A', snapshot: { messages: [] } };
+      },
+    } });
+    // Exercise the real annotation tray refresh that runs when a ref attaches.
+    El.prototype.before = function (tray) { this.parent.appendChild(tray); };
+    t.after(() => { delete El.prototype.before; });
+    new Function('window', fs.readFileSync(path.join(ROOT, 'components/panels/chat-workbench-annotations.js'), 'utf8'))(f.g);
+    globalThis.ChatWorkbenchAnnotations = f.g.ChatWorkbenchAnnotations;
+    if (phase === 'capabilities') {
+      const previous = globalThis.ComposeCapabilities;
+      globalThis.ComposeCapabilities = { render() {} };
+      t.after(() => { globalThis.ComposeCapabilities = previous; });
+      void f.compose._loadCapabilities();
+    }
+    const query = f.document.querySelector;
+    f.document.querySelector = sel => query(sel === '#cpChat .nbox' ? '.nbox' : sel);
+    f.g.ChatTools = globalThis.ChatTools = require('../components/panels/panels-chat-tools.js');
+    f.type('first'); const pending = f.submit();
+    await entered.promise;
+    await until(() => f.panel.dataset.stage === 'chat');
+    const next = f.document.getElementById('nchatInput'), button = f.document.getElementById('nchatSend');
+    next.value = 'second'; next.dispatchEvent(new Event('input'));
+    assert.equal(button.disabled, false);
+    assert.equal(button.title, '排队发送');
+    const enter = () => next.dispatchEvent({ type: 'keydown', key: 'Enter', preventDefault() {} });
+    if (phase === 'save') button.dispatchEvent(new Event('click')); else enter();
+    assert.equal(button.disabled, true);
+    assert.match(button.title, /等待首条/);
+    enter();
+    assert.equal(f.calls.length, 0);
+    assert.equal(next.value, 'second');
+    gate.resolve(); await pending; await until(() => f.calls.length > 0);
+    assert.deepEqual(f.calls.map(([ref, text]) => [ref, text]), [['handle-A', 'second']]);
+    assert.equal(next.value, '');
+    assert.equal(f.opens.length, 0);
+  });
+}
+
+for (const change of ['edit', 'retype', 'navigate', 'owner', 'refused', 'uncertain', 'failed', 'attach failed',
+  'permission denied', 'first turn error during permission check', 'stop during permission check']) {
+  test('a delayed second prompt is not replayed after ' + change, async t => {
+    const saved = deferred(), access = deferred();
+    let attempt, reads = 0, cancels = 0;
+    const stopping = change.startsWith('stop');
+    const snapshot = stopping ? { status: 'streaming', messages: [] } : { messages: [] };
+    const f = fixture(t, { firstSendApi: {
+      async cancel() { cancels++; return { ok: false }; },
+      async startFirstSend(req) { attempt = req.intentId; await saved.promise; return { ok: true, row: { title: req.text } }; },
+      async waitFirstSend() {
+        const status = change === 'refused' || ++reads > 1 && change === 'failed' ? 'failed' :
+          change === 'uncertain' ? 'uncertain' : 'accepted';
+        return { ok: true, row: { status, sessionId: 'chat-A', attemptId: attempt, canAttachFailed: status === 'failed' } };
+      },
+      async attachFirstSend() {
+        if (change === 'attach failed') return { ok: false, reason: 'refused' };
+        return { ok: true, ref: 'handle-A', sessionId: 'chat-A', snapshot };
+      },
+    } });
+    if (stopping) f.g.soduWorkAPI.piSession.snapshot = async () => ({ ok: true, snapshot });
+    let checks = 0;
+    if (change.includes('permission')) {
+      f.g.ChatComposerControls = globalThis.ChatComposerControls = { create: () => ({
+        render() {}, destroy() {},
+        async waitForAccess() {
+          if (++checks === 1) return true;
+          if (change === 'permission denied') return false;
+          if (stopping) return access.promise;
+          f.receive({ ref: 'handle-A', kind: 'error', submissionId: attempt, reason: 'refused', snapshot: { messages: [] } });
+          return true;
+        },
+      }) };
+    }
+    f.type('first'); const pending = f.submit(); await until(() => Boolean(attempt));
+    const next = f.document.getElementById('nchatInput');
+    next.value = 'second'; next.dispatchEvent(new Event('input'));
+    assert.equal(await f.g.NativeChat.send(), true);
+    if (change === 'edit' || change === 'retype') {
+      next.value = change === 'edit' ? 'edited' : 'second'; next.dispatchEvent(new Event('input'));
+    }
+    if (change === 'navigate') { f.newSession(); f.type('draft B'); }
+    if (change === 'owner') f.owner('account-b');
+    saved.resolve(); await pending; await tick();
+    if (change.includes('permission')) assert.equal(checks, 2);
+    if (stopping) {
+      f.document.getElementById('nchatSend').dispatchEvent(new Event('click'));
+      await tick(); access.resolve(true); await tick();
+      assert.equal(cancels, 1);
+    }
+    assert.equal(f.calls.length, 0);
+    if (change === 'navigate') assert.equal(f.input.value, 'draft B');
+    else assert.equal(next.value, change === 'edit' ? 'edited' : 'second');
+  });
+}
+
 test('editing the starter during model preparation leaves the newer draft unsent', async t => {
   const ready = deferred(), f = fixture(t, { modelReady: ready.promise });
   f.type('submitted before the model check'); const pending = f.submit(); await until(() => f.readyCalls());

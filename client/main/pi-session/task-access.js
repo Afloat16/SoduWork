@@ -12,4 +12,18 @@ function withTaskAccessDefault(options) {
     ? { ...opts, accessMode: 'standard' } : opts;
 }
 
-module.exports = { withTaskAccessDefault };
+// Changes between already authorized writable modes do not invalidate a
+// delivery. A pending readonly policy or a different runtime still does.
+function supportsBotSession(handle, adapterId) {
+  const access = catalog.runtime(adapterId)?.accessControl;
+  if (!access?.supported || !access.modes.includes('standard') || handle?.adapterId !== adapterId) return false;
+  const snapshot = handle.snapshot?.();
+  const live = snapshot?.accessControl;
+  const writable = mode => (mode === 'standard' || mode === 'full') &&
+    access.modes.includes(mode) && live.modes.includes(mode);
+  return live?.supported === true && Array.isArray(live.modes) &&
+    (!snapshot.adapterId || snapshot.adapterId === adapterId) && writable(snapshot.accessPolicy?.mode) &&
+    (!snapshot.nextAccessPolicy || writable(snapshot.nextAccessPolicy.mode));
+}
+
+module.exports = { withTaskAccessDefault, supportsBotSession };

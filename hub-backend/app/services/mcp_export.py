@@ -213,6 +213,8 @@ def shared_spec(raw: dict, name: str) -> dict:
         normal = mcp_servers.personal_spec(raw)
     except (ValueError, TypeError):
         raise ValueError("连接配置无效，请重新编辑后再共享") from None
+    # Personal routing labels must not become organization-wide metadata.
+    normal.pop("tags", None)
     if str(normal.get("id") or "").startswith("soduwork-feishu-"):
         raise ValueError("平台扫码账号不能共享，请由其他用户在本机连接")
     if normal.get("command") == "soduwork-api":

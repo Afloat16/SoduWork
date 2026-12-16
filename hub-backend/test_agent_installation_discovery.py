@@ -175,6 +175,7 @@ class InstallationDiscoveryTests(unittest.TestCase):
                 patch.object(N, 'private_bin', return_value=''), patch.object(N, 'private_root', return_value=''), \
                 patch.object(L, '_npm_root', return_value=''), patch.object(L, '_npm_roots', return_value=[]), \
                 patch.dict(os.environ, {'PATH': ''}, clear=True), patch.object(L.shutil, 'which', return_value=None) as which, \
+                patch.object(agent_installation, 'macos_codex_cli', return_value=''), \
                 patch.object(agent_installation, 'known_bin_dirs', return_value=list(map(str, directories))), \
                 patch.object(os, 'access', side_effect=access), patch.object(A, '_short', return_value='codex-cli 1.0.0') as probe:
             with patch.object(A, '_npm_root', return_value=''), patch.object(A, 'node_env', return_value={'ok': True}):
@@ -201,6 +202,7 @@ class InstallationDiscoveryTests(unittest.TestCase):
                 patch.object(L, '_WIN', False), patch.object(N, 'runtime_target', return_value=('darwin', 'arm64')), \
                 patch.object(N, 'private_bin', return_value=''), patch.object(L, '_npm_root', return_value=''), \
                 patch.object(L, '_npm_roots', return_value=[]), patch.object(L, '_real_bin', return_value=None), \
+                patch.object(agent_installation, 'macos_codex_cli', return_value=''), \
                 patch.object(agent_installation, 'known_bin_dirs', return_value=[]), \
                 patch.dict(os.environ, {}, clear=True):
             for directory in (self.root / 'Library/pnpm', self.root / 'Library/pnpm/bin', self.root / '.bun/bin'):

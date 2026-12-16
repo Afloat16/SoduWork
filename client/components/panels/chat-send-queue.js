@@ -8,6 +8,24 @@
       '<button type="button" data-queue-action="add" aria-label="添加需求" title="添加需求">' +
       '<span class="nqueue-add-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span></button></div>';
   }
+  // A completed executor turn does not imply that Hub assigned a reviewer.
+  function receiptLabel(task) {
+    const phase = global.Requirements?.stage?.(task) || task.requirementStage;
+    if (task.issueDeliveryCompleted && phase === 'delivered') return '代码已合并';
+    if (task.reviewedAt) {
+      if (/^(done|completed|delivered)$/.test(task.status)) return '已验收 · 已办结';
+      const engineering = task.projectId || task.repoId || task.workRouting?.outputContract?.kind === 'repository-change';
+      return engineering ? '已验收 · 等待合并' : '已验收 · 办结中';
+    }
+    if (task.reviewRejected) return '已打回 · 等待返修';
+    if (phase === 'closed') return '已归档';
+    if (phase === 'reviewing') return task.issueDeliveryAwaitingMerge
+      ? '已提交代码，等待确认合并' : '已返回结果 · 待需求验收';
+    const delivery = global.Requirements?.deliveryProgress?.(task);
+    if (delivery?.blocked) return delivery.text;
+    if (task.reviewSubmission?.ok === false) return '请先确定验收人';
+    return delivery?.text || (task.canSubmitReview ? '待提交验收' : '交付待处理');
+  }
   function create(ctx) {
   let sendingNow = null, verifying = null;
   const currentSend = () => sendingNow && sendingNow.ref === ctx._ref && sendingNow.epoch === ctx._viewEpoch;
@@ -217,16 +235,13 @@
         '</span>' + (recoveryRequired ? action('resume', checking ? '核实中…' : '核实执行状态') :
           recovery ? action('retry-model', recoveryLabel, { id: recovery.id }) : action('resume', '继续队列')) + '</div>' : '') +
       (ctx._queueHistoryOpen && completed.length ? '<div class="nqueue-history">' + completed.map(entry => {
-        const rt = entry && entry.task || {};
-        // Derive receipt wording from current state so rejected approvals do not remain labeled pending acceptance.
-        // Awaiting merge after project acceptance is a valid intermediate state, distinct from blocked completion.
-        const rtEng = Boolean(rt.projectId || rt.repoId)
-          || String(rt.workRouting?.outputContract?.kind || '') === 'repository-change';
-        const receipt = (rt.reviewedAt && /^(done|completed|delivered)$/.test(String(rt.status || '')))
-          ? '已验收 · 已办结'
-          : rt.reviewedAt ? (rtEng ? '已验收 · 等待合并' : '已验收 · 办结中')
-          : rt.reviewRejected ? '已打回 · 等待返修'
-          : '已返回结果 · 待需求验收';
+        const detail = entry.task || {};
+        const confirmed = typeof Store !== 'undefined' && Store.confirmedTask?.(entry.taskId);
+        // Assignment repair can change the review stage without touching Task.updated_at.
+        const delta = Number(confirmed?.updatedAt) - Number(detail.updatedAt || 0);
+        const rt = confirmed && (delta > 0 || delta === 0 && confirmed.requirementStage &&
+          confirmed.requirementStage !== detail.requirementStage) ? confirmed : detail;
+        const receipt = receiptLabel(rt);
         const reworkAction = rt.reviewRejected && rt.canContinueExecution === true
           ? '<button type="button" class="nqueue-rework-action" data-task-rework="' + ctx.esc(entry.taskId) + '">继续修正</button>'
           : '';

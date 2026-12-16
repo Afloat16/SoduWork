@@ -780,6 +780,24 @@ async def _push_failed(session: AsyncSession, run: am.WorkflowRun, node: dict) -
         log.warning("推送流程失败通知失败：%s", type(e).__name__)
 
 
+async def _claimed_issue_access(session, run, task, node_type, kind):
+    """A personal grant cannot follow reassignment, executor changes or review nodes."""
+    context = run.context or {}
+    access = context.get("issueExecutionAccess")
+    if node_type != "ai" or not access:
+        return {}
+    owner = context.get("issueDeliveryOwner") or {}
+    device = await session.get(models.Client, task.owner_client_id, populate_existing=True)
+    if (not _is_issue_delivery(run) or run.task_id != task.id or not run.initiated_by
+            or not device or device.auth_state != "active" or device.revoked_at
+            or device.id != owner.get("clientId") or device.id != access.get("clientId")
+            or device.user_ref != run.initiated_by or task.owner_user_id != run.initiated_by
+            or task.assignee_user_id != run.initiated_by or owner.get("userId") != run.initiated_by
+            or kind != "local:" + access["agentId"]):
+        raise workflow_contracts.WorkflowConfigurationError("接单人、设备或执行底座已变化，请重新安排执行")
+    return access
+
+
 async def _execute_ai(session: AsyncSession, run: am.WorkflowRun, nr: am.NodeRun,
                       node: dict, task: models.Task, version: am.PluginVersion, *, instruction: str) -> None:
     cfg = dict(node.get("config") or {})
@@ -975,6 +993,9 @@ async def _execute_ai(session: AsyncSession, run: am.WorkflowRun, nr: am.NodeRun
     extra = await ai_exec.with_project_context(session, extra, task, repo)
     dispatch_files = await _all_files(
         session, task.id, exclude_names=input_exclusions)
+    access = await _claimed_issue_access(session, run, task, nr.node_type, kind)
+    if access:
+        extra["issueExecutionAccess"] = access
     try:
         result = await asyncio.to_thread(
             ai_exec.dispatch_sync, ctx, task, dispatch_files, picked, extra)
@@ -1005,6 +1026,8 @@ async def _execute_ai(session: AsyncSession, run: am.WorkflowRun, nr: am.NodeRun
     requested = {"agentKind": kind, "model": route.get("model") or "",
                  "reasoningEffort": route.get("reasoningEffort") or "",
                  "runnerTags": runner_tags, "fallbackMode": route.get("fallbackMode")}
+    if access:
+        requested["accessMode"] = access["mode"]
     resolved = {"agentKind": resolved_kind,
                 "model": result.get("model") or route.get("model") or "",
                 "assigneeId": result.get("assigneeId") or "",

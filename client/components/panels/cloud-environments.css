@@ -73,8 +73,8 @@ html[data-desk-panel="workspace"] #cloudEnvironmentPanel.ce-panel .sch-body{padd
 .ce-server-details dd{margin:0;overflow-wrap:anywhere;color:var(--ink-2);font:var(--ui-font-12, 12px)/1.6 var(--font-mono)}
 .ce-footer-note{font-size:var(--ui-font-12, 12px);color:var(--ink-3);margin:16px 0 0;text-align:right}
 .ce-agent-empty{color:var(--ink-3);font-size:var(--ui-font-13, 13px);padding:24px 0}
-.ce-empty button.ce-primary,.ce-dialog button.ce-primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink,#fff)}
-.ce-empty button.ce-primary:hover,.ce-dialog button.ce-primary:hover{background:var(--accent);filter:brightness(.96)}
+.ce-empty button.ce-primary,.ce-dialog button.ce-primary{background:var(--action-primary,var(--accent));border-color:var(--accent);color:var(--action-on-primary,var(--accent-ink,#fff))}
+.ce-empty button.ce-primary:hover,.ce-dialog button.ce-primary:hover{background:var(--action-primary,var(--accent));filter:brightness(.96)}
 .ce-empty{min-height:360px;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:56px 24px;text-align:center;border:1px solid var(--line);border-radius:12px;background:var(--bg-0)}
 .ce-empty>svg{width:34px;height:34px;margin-bottom:14px;color:var(--ink-3)}
 .ce-empty>.ws-settings-icon,.ce-dialog-icon>.ws-settings-icon{stroke-width:1.65}

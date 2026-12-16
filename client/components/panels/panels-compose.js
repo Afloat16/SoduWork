@@ -1,6 +1,7 @@
 (function (global) {
   'use strict';
   const context = {
+    creationStarter: true,
     get _rememberComposeDraft() { return _rememberComposeDraft; },
     get makeDraft() { return submitStarter; },
     get _openRequirementPicker() { return _openRequirementPicker; },
@@ -234,7 +235,7 @@
     if (cached) {
       _plugins = ChatPluginMention.normalizeCatalog(cached).filter(item => item.installed || item.personal);
       _renderMorePlugins();
-    } else if (list) list.innerHTML = '<span>正在加载插件…</span>';
+    } else if (list) list.innerHTML = '<span class="wc-more-loading">正在加载插件…</span>';
     try {
       const result = await WorkComposer.loadMenuPlugins(force);
       if (!current()) return;
@@ -569,7 +570,12 @@
     const resolveSeq = ++_pluginResolveSeq;
     let initialPlugins = [];
     try {
-      if (selectedPlugins.length) {
+      if (homeDraft?.creation?.kind) {
+        _pluginResolveBusy = true;
+        const item = await global.SoduWorkCreation.resolve(context, homeDraft.creation, text, _attachments?.names() || []);
+        if (!item || !current()) return false;
+        initialPlugins = [item];
+      } else if (selectedPlugins.length) {
         _pluginResolveBusy = true;
         const prepared = await _pluginMention.resolve(
           chatId || '', (intentOptions && intentOptions.projectId) || '', text, {
@@ -777,9 +783,18 @@
     const fileIdentity = file => global.ConversationAttachments?.fileIdentity?.(file) ?? file;
     const submittedIdentities = submittedFiles.map(fileIdentity);
     const submittedSkills = _skillPicker?.selected() || [];
+    const creators = global.SoduWorkCreation;
+    const chatMode = !creators || (_intent?.current?.(originalText)?.mode || 'chat') === 'chat';
+    const creation = creators?.prepare(context, originalText, submittedFiles,
+      !_entryContextPrompts.length && chatMode && originalText === submittedInput);
+    if (creation === false) return;
+    if (creation?.kind && !chatMode) {
+      global.petSay?.('请先退出创建再切换对话模式');
+      return;
+    }
     const sameHomeDraft = () => {
       const files = _attachments?.files?.() || [];
-      return input?.value === submittedInput &&
+      return (!creators || creators.current(context) === creation) && input?.value === submittedInput &&
         files.length === submittedIdentities.length && files.every((file, i) => fileIdentity(file) === submittedIdentities[i]) &&
         JSON.stringify(_skillPicker?.selected() || []) === JSON.stringify(submittedSkills);
     };
@@ -885,7 +900,8 @@
         ...(intent.mode === 'goal' ? {
         intent: 'goal', goal: intent.goal, acceptance: intent.acceptance,
         } : {}),
-      }, { text: originalText, files: submittedFiles, isCurrent: sameHomeDraft });
+      }, { text: originalText, files: submittedFiles, isCurrent: sameHomeDraft,
+        ...(creation ? { creation: creation.kind ? creation : undefined, key: creators.draftKey(context) } : {}) });
       if (accepted && _intent) _intent.reset();
     }
     if (!accepted || !currentWorkEntry()) return;
@@ -976,6 +992,7 @@
        * project context. Never infer ownership from the previous conversation.
        */
       const sessionOptions = { ...q };
+      if (global.SoduWorkCreation?.starter(context, q) === false) return false;
       if (global.SessionMemoryEntry) SessionMemoryEntry.set(q);
       advanceStarterView();
       _pluginResolveSeq += 1;
@@ -1002,7 +1019,16 @@
       _loadSetup();
       if (global.NativeChat) NativeChat.reset();
       const input = p.querySelector('#cpInput');
-      if (input && (historyDraft || q.prefill)) {
+      const trial = global.SoduWorkCreation?.current?.(context)?.skillTrial;
+      if ((q.creation || q.pluginTrial || trial) && global.SoduWorkCreation) {
+        _intent?.reset();
+        _restoreComposeDraft();
+        if (trial && _skillPicker) _skillPicker.restore([trial, ..._skillPicker.selected()]);
+        if (input && !input.value && q.prefill) {
+          input.value = String(q.prefill).slice(0, 50000);
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      } else if (input && (historyDraft || q.prefill)) {
         _clearComposeDraft();
         _restoreComposeDraft();
         input.value = historyDraft ? q.historyDraftText : String(q.prefill).slice(0, 50000);
@@ -1072,6 +1098,7 @@
           acceptanceExecutionSession: q.acceptanceExecutionSession === true,
           acceptanceAttachmentIds: Array.isArray(q.acceptanceAttachmentIds) ? q.acceptanceAttachmentIds.slice() : [],
           acceptanceInstruction: q.acceptanceInstruction || '', requirementTimeline: q.requirementTimeline,
+          acceptanceArtifactVersionId: q.acceptanceArtifactVersionId,
           acceptanceMode: q.acceptanceMode, approvalId: q.approvalId || '', reworkSession: q.reworkSession === true,
             projectId: q.projectId || '', repoId: q.repoId || '',
             queueMode: q.queueMode || '', task: q.task || null },
@@ -1103,15 +1130,17 @@
         if (typeof petSay === 'function') petSay('\u4efb\u52a1\u4f1a\u8bdd\u6a21\u5757\u8fd8\u6ca1\u6709\u52a0\u8f7d\u5b8c\u6210');
         return false;
       }
+      let reviewError = '';
       return Promise.resolve(NativeChat.openTask(
         q.taskId, q.taskTitle || "当前协作需求",
-        { source: q.source || 'task-open', chatId: q.chatId || '',
+        { ...(acceptanceTask ? {onDraftConflict: reason => { reviewError = reason; }} : {}), source: q.source || 'task-open', chatId: q.chatId || '',
           navigation: q.navigation === true, forceNew: Boolean(q.forceNew), reuseCurrent: Boolean(q.reuseCurrent),
           reuseExecutionSession: q.reuseExecutionSession === true,
           acceptanceSession: q.acceptanceSession === true,
           acceptanceExecutionSession: q.acceptanceExecutionSession === true,
           acceptanceAttachmentIds: Array.isArray(q.acceptanceAttachmentIds) ? q.acceptanceAttachmentIds.slice() : [],
           acceptanceInstruction: q.acceptanceInstruction || '', requirementTimeline: q.requirementTimeline,
+          acceptanceArtifactVersionId: q.acceptanceArtifactVersionId,
           acceptanceMode: q.acceptanceMode, approvalId: q.approvalId || '', reworkSession: q.reworkSession === true,
             projectId: q.projectId || '', repoId: q.repoId || '',
             queueMode: q.queueMode || '', task: q.task || null },
@@ -1121,7 +1150,7 @@
           const focused = await NativeChat.focusApproval(q.taskId, q.approvalId);
           if (!focused && typeof petSay === 'function') petSay('该确认已处理或状态已变化，请查看当前需求记录');
         }
-        if (!ok && typeof petSay === 'function') petSay("这项需求的协作会话暂时不可用，请重试");
+        if (!ok && typeof petSay === 'function') petSay(reviewError || "这项需求的协作会话暂时不可用，请重试");
         return Boolean(ok);
       }).catch((error) => {
         if (chatOpenSeq !== _chatOpenSeq) return false;
@@ -1197,6 +1226,7 @@
     return openComposePanel(payload);
   }
   global.addEventListener?.('soduwork-data-scope-changed', () => {
+    global.SoduWorkCreation?.reset(context);
     _capabilityEpoch++; _skillIconSeq++;
     _capabilities = []; _skills = [];
     _skillPicker?.setItems([]);

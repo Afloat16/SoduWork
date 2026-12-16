@@ -61,7 +61,7 @@
       history = !history; dialog.replaceChildren(); render();
       dialog.querySelector('[data-rn-focus="history"]').focus({ preventScroll: true });
     }).className = 'ws-project-cancel';
-    button(t('dismiss'), 'dismiss', footer, dismiss).className = 'ws-project-save';
+    button(t('dismiss'), 'dismiss', footer, dismiss).className = 'ws-project-save sw-btn sw-btn-primary';
     if (focus) [...dialog.querySelectorAll('[data-rn-focus]')].find(el => el.dataset.rnFocus === focus)?.focus({ preventScroll: true });
     body.scrollTop = scroll;
   }

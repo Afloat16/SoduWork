@@ -283,4 +283,11 @@ test('confirmation content is localized through the native source dictionary', t
   locale.setLocale('zh-CN'); const chinese = content(); assert.equal(chinese.title, '允许完全访问？'); assert.equal(chinese.lang, 'zh-CN');
   locale.setLocale('en-US'); const english = content(); assert.equal(english.lang, 'en-US'); assert.equal(english.cancel, 'Cancel');
   for (const [key, value] of Object.entries(english)) assert.ok(!/[\u3400-\u9fff]/.test(value), 'English translation missing: ' + key);
+  for (const mode of ['execute', 'review']) {
+    const bot = content('requirement-bot', { mode, adapterId: 'pi', pluginId: 'local:notes' });
+    assert.notEqual(bot.title, english.title);
+    assert.notEqual(bot.adjustment, english.adjustment);
+    assert.equal(bot.scopeValue, 'pi · local:notes');
+    for (const [key, value] of Object.entries(bot)) assert.ok(!/[\u3400-\u9fff]/.test(value), 'English translation missing: ' + key);
+  }
 });

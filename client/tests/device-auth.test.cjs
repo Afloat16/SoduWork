@@ -290,6 +290,30 @@ test('a Windows source device with no saved library root retains its isolated ho
     path.join(home, require('../main/distribution.cjs').current().workspaceName));
 });
 
+test('cached authentication reads the profile once per synchronous step and rechecks it after await', async t => {
+  const f = accountTransitionFixture(t);
+  t.mock.method(global, 'fetch', async url => url.endsWith('/clients/enroll') ? f.enrolled() : f.session('fixture-token'));
+  assert.ok((await f.login()).ok);
+  const file = path.join(f.root, 'device-auth.json');
+  const read = fs.readFileSync;
+  let reads = 0;
+  t.mock.method(fs, 'readFileSync', (name, ...args) => {
+    if (name === file) reads++;
+    return read(name, ...args);
+  });
+
+  const id = await f.deviceAuth.authenticatedIdentity(f.app);
+  assert.equal(id.session, 'fixture-token');
+  const identityReads = reads;
+  reads = 0;
+  assert.equal(await f.deviceAuth.ensureSession(f.app, id), id.session);
+  assert.deepEqual({ identityReads, sessionReads: reads }, { identityReads: 2, sessionReads: 1 });
+
+  const pending = f.deviceAuth.authenticatedIdentity(f.app);
+  fs.writeFileSync(file, JSON.stringify({ v: 1, profiles: {} }));
+  await assert.rejects(pending, /账号或服务已变化/);
+});
+
 test('late session clears cannot cancel a newer login or remove its token', async t => {
   const f = accountTransitionFixture(t);
   let finishLogin, beginLogin;

@@ -395,3 +395,61 @@ body.dragging-window,body.dragging-window *{
 .ws-chat-more::after,.cp-more-button::after,.cp-tool::after,.cp-modelbtn::after,.wc-send::after,
 .wc-context-button::after,.nqueue-add-dock button::after,.nchat-jump-latest::after,
 .ncollab-dossier-action::after{content:'';position:absolute;inset:-7px;border-radius:inherit}
+
+/* Workspace palettes. A material can belong to several different characters.
+   Keep gradients out of color-only tokens and leave task/status colors alone. */
+html[data-theme="vivid"][data-character="soduwork"]{
+  --box-ui-blue:var(--accent);
+  --accent:#245dcc;--accent-hover:#1e4eab;--accent-soft:#e8f0ff;--accent-soft-2:#dce5f7;
+  --ink:#192338;--ink-3:#53617a;--line:#dde3ee;--bg-1:#fbfbfd;
+  --ws-main-bg:var(--workspace-surface,var(--bg-1));
+}
+html[data-theme="vivid"][data-character="bear"]{
+  --accent:#116894;--accent-hover:#0e577c;--accent-soft:#daf1fd;--accent-soft-2:#d9e7ee;
+  --ink:#172f40;--ink-3:#486174;--line:#cde4f0;--bg-1:#f9fbfd;
+  --workspace-surface:radial-gradient(ellipse at 5% 10%,#f1f9fd,transparent 44%),var(--bg-1);
+  --ws-main-bg:var(--workspace-surface,var(--bg-1));
+}
+html[data-theme="vivid"][data-character="box"]{
+  --box-ui-blue:var(--accent);
+  --accent:#365778;--accent-hover:#2d4965;--accent-soft:#eaf3fc;--accent-soft-2:#dfe4e9;
+  --ink:#302b35;--ink-3:#59697d;--line:#e7e2dc;--bg-1:#fcfcfd;
+  --workspace-surface:linear-gradient(180deg,transparent 60px,var(--bg-1) 345px),
+    linear-gradient(105deg,#fef9f4 1%,#f6faff 34%,#f5fcf9 65%,#fef8fb 98%);
+  --action-primary:linear-gradient(108deg,#ffd5a7 3%,#afd6ff 34%,#a0e7d1 65%,#ffbbd4 97%);
+  --action-on-primary:#354766;
+  /* Thin strokes need more contrast than the filled button's pastel gradient. */
+  --action-outline:linear-gradient(108deg,#e99844 4%,#579ce1 34%,#32ac91 65%,#e978a4 96%);
+  --conversation-surface:linear-gradient(165deg,#fffaf5,#f6faff 34%,#f5fcf9 66%,#fef8fb);
+  --control-track:linear-gradient(110deg,#578ad1,#32998e);
+  --action-subtle:linear-gradient(108deg,#fff1e2,#deedff 34%,#dcf7ee 66%,#ffeaf4);
+  --ws-main-bg:var(--workspace-surface,var(--bg-1));
+}
+html[data-theme="vivid"][data-character="diamond"]{
+  --accent:#6944b5;--accent-hover:#583998;--accent-soft:#eee8fc;--accent-soft-2:#e7e1f3;
+  --ink:#29233d;--ink-3:#605675;--line:#e2ddf0;--bg-1:#fbfafd;
+  --workspace-surface:linear-gradient(129deg,#f5f4fd,transparent 36%),var(--bg-1);
+  --ws-main-bg:var(--workspace-surface,var(--bg-1));
+}
+html[data-theme="ruby"]:is([data-character="bear"],[data-character="box"]){
+  --accent:#b43f2d;--accent-hover:#973526;--accent-soft:#fbe8e0;--accent-soft-2:#f3e0dd;
+  --ink:#362724;--ink-3:#72584f;--line:#eeddd5;--bg-1:#fdfbfb;
+  --ws-main-bg:var(--workspace-surface,var(--bg-1));
+}
+/* Jade shares the flat geometry, with its own dock, lid and pet colors. */
+html[data-theme="jade"]{
+  --c-light:#d0efdb;--c-body:#78c3a2;--c-dark:#276955;--c-accent:#a9d8c0;--c-ds:rgba(34,102,80,.3);
+  --box-panel-hi:#e1eee8;--box-panel-lo:#e1eee8;--box-edge:#c7ded4;--box-hair:#d7e6dd;
+  --box-groove-hi:#ecf5ef;--box-groove-lo:#ecf5ef;--box-ink:#20362d;
+  --boxlid-1:#8fcbb1;--boxlid-2:#65b198;--boxlid-3:#438771;--boxlid-4:#306a54;
+  --glass-wrap:#eff8f4;--glass-fill:linear-gradient(#eff8f4,#eff8f4);--glass-border:#c9e1d5;
+  --brand-grad:linear-gradient(115deg,#306a54,#39836e);
+  --accent:#306a54;--accent-hover:#285947;--accent-soft:#e1f1e8;--accent-soft-2:#dee7e4;
+  --ink:#20362d;--ink-3:#4d655b;--line:#d7e6dd;--bg-1:#fafcfc;
+  --ws-main-bg:var(--workspace-surface,var(--bg-1));
+}
+html[data-theme="signature"][data-character="soduwork"]{
+  --accent:#343c50;--accent-hover:#2c3243;--accent-soft:#e7ebf4;--accent-soft-2:#dfe0e3;
+  --ink:#202736;--ink-3:#545f75;--line:#dce1ed;--bg-1:#fbfcfd;
+  --ws-main-bg:var(--workspace-surface,var(--bg-1));
+}

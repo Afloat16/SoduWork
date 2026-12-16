@@ -16,7 +16,7 @@
   min-height: 0;
   overflow: hidden;
   color: var(--ink, #1e293b);
-  background: var(--shortcut-paper);
+  background: var(--ws-main-bg,var(--shortcut-paper));
   border: 1px solid var(--shortcut-line);
   border-radius: 18px;
   font-size: var(--shortcut-text);
@@ -48,8 +48,8 @@ html[data-desk-panel="workspace"] #shortcutsPanel { overflow: hidden !important;
   transition: border-color .15s, background-color .15s, color .15s;
 }
 #shortcutsPanel .shortcut-btn:hover { border-color: color-mix(in srgb, var(--shortcut-accent) 38%, var(--shortcut-line)); background: color-mix(in srgb, var(--shortcut-accent) 5%, var(--shortcut-paper)); color: var(--shortcut-accent); }
-#shortcutsPanel .shortcut-btn-primary { border-color: var(--shortcut-accent); background: var(--shortcut-accent); color: #fff; }
-#shortcutsPanel .shortcut-btn-primary:hover { background: color-mix(in srgb, var(--shortcut-accent) 86%, #111827); color: #fff; }
+#shortcutsPanel .shortcut-btn-primary { border-color: transparent; background: var(--action-primary,var(--shortcut-accent)); color: var(--action-on-primary,#fff); }
+#shortcutsPanel .shortcut-btn-primary:hover { background: var(--action-primary,color-mix(in srgb, var(--shortcut-accent) 86%, #111827)); color: var(--action-on-primary,#fff); }
 #shortcutsPanel .shortcut-btn-quiet { border-color: transparent; background: transparent; color: var(--shortcut-muted); }
 #shortcutsPanel .shortcut-btn-quiet:hover { border-color: transparent; color: var(--shortcut-accent); }
 #shortcutsPanel .shortcut-btn-danger { color: var(--s-critical, #c64151); }

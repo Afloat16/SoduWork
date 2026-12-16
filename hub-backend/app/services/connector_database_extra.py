@@ -178,7 +178,9 @@ def _sqlite_connection(values, timeout, *, writable=False):
 def _sqlite(values, name, args, timeout):
     with _sqlite_connection(values, timeout) as conn:
         if name == "ping":
-            # Validate database headers and schema; an existing arbitrary text file is not a valid database.
+            # SQLite opens zero-byte files as uninitialized databases even in read-only mode.
+            if conn.execute("PRAGMA page_count").fetchone()[0] < 1:
+                raise InputError("SQLite 文件没有有效的数据库页")
             conn.execute("SELECT name FROM sqlite_schema LIMIT 0").fetchone()
             return {"ok": True}
         limit = args.get("limit", 50 if name == "list_tables" else 20)
@@ -342,7 +344,8 @@ def _mongo(values, name, args, timeout):
             from .connector_document_insert import insert_document
             return insert_document(db, args["collection"], args["document"])
         if name == "ping":
-            if client.admin.command("ping").get("ok") != 1:
+            reply = db.command("ping")
+            if type(reply.get("ok")) not in (int, float) or reply["ok"] != 1 or reply.get("errmsg"):
                 raise InputError("MongoDB 未返回有效连接状态")
             return {"ok": True}
         limit = args.get("limit", 50 if name == "list_collections" else 20)
@@ -397,8 +400,11 @@ def _http(values, url_key, method, path, body, headers, timeout, allow_not_found
     try:
         conn.request(method, path, body=body, headers={**headers, "Accept-Encoding": "identity"})
         response = conn.getresponse()
-        if response.status in {401, 403} or response.getheader("X-ClickHouse-Exception-Code") in {"497", "516"}:
+        exception_code = response.getheader("X-ClickHouse-Exception-Code") if url_key == "CH_URL" else None
+        if response.status in {401, 403} or exception_code in {"497", "516"}:
             raise AuthenticationError()
+        if exception_code and exception_code != "0":
+            raise InputError("ClickHouse 返回了无效或未完成的查询结果")
         if not 200 <= response.status < 300 and not (allow_not_found and response.status == 404):
             raise InputError("数据库服务返回异常状态，请检查连接与资源权限")
         if response.getheader("Content-Encoding", "identity").lower() not in {"", "identity"}:
@@ -449,7 +455,7 @@ def _clickhouse(values, name, args, timeout):
     rows = payload.get("data")
     if not isinstance(rows, list) or payload.get("exception"):
         raise InputError("ClickHouse 返回了无效或未完成的查询结果")
-    if name == "ping" and rows != [{"connected": 1}]:
+    if name == "ping" and (payload.get("error") or rows != [{"connected": 1}] or type(rows[0]["connected"]) is not int):
         raise InputError("ClickHouse 未返回有效连接状态")
     return {"columns": [c["name"] for c in payload.get("meta", [])], "rows": rows[:limit], "limit": limit, "offset": offset,
             "notice": "有界读取，非快照；分页需使用唯一排序字段，数据变动仍可能影响分页。"}
@@ -464,8 +470,16 @@ def _es(values, name, args, timeout):
     if name == "ping":
         path = "/_security/_authenticate" if headers else "/"
         data = _http(values, "ES_URL", "GET", path, None, headers, timeout)
-        if (headers and not data.get("username")) or (not headers and not data.get("version", {}).get("number")):
+        identity = data.get("username") if headers else data.get("version", {}).get("number")
+        if ("error" in data or not isinstance(identity, str) or not identity.strip()
+                or (not headers and not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?", identity))):
             raise InputError("Elasticsearch 未返回有效身份或服务信息")
+        if headers:
+            expected_type = "api_key" if values["ES_API_KEY"] else "realm"
+            if ((values["ES_USERNAME"] and identity != values["ES_USERNAME"])
+                    or data.get("authentication_type", expected_type) != expected_type
+                    or data.get("enabled") is False):
+                raise AuthenticationError()
         return {"ok": True}
     if name == "list_indices":
         data = _http(values, "ES_URL", "GET", "/_cat/indices?format=json&h=health,status,index,docs.count&s=index", None, headers, timeout)
@@ -519,7 +533,7 @@ def execute(kind, values, action, name="", args=None, timeout=30):
             authenticated = (kind not in {"redis", "mongodb", "elasticsearch"}
                 or bool(values.get("REDIS_PASSWORD") or values.get("MONGO_USER")
                         or values.get("ES_API_KEY") or values.get("ES_USERNAME")))
-            return _json(result("verified" if authenticated else "configured", authenticated))
+            return _json(result("verified" if authenticated else "configured", authenticated, connectivity_tested=True))
         return _json({"content": [{"type": "text", "text": _bounded(data)}], "isError": False})
     except Exception as exc:
         if health:

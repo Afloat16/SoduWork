@@ -406,6 +406,12 @@ def dispatch_sync(cfg: dict, t, files: list | None = None,
     expected_ref = dispatch_identity.execution_ref(dispatch_id)
     if r is None:
         return {"ok": False, "error": "那台执行机不在线了（%s）" % (rid or "没指定")}
+    access = (ctx or {}).get("issueExecutionAccess")
+    if access:
+        from .access_policy import ISSUE_CAP
+        if (ISSUE_CAP not in r.caps or not r.client_id or r.client_id != access.get("clientId")
+                or cli != access.get("agentId")):
+            return {"ok": False, "error": "接单设备或底座已变化，请检查本机 Runner 版本与接单设置"}
     if (assignee or {}).get("dispatchIntentAt") and (
             str(assignee.get("runnerBootId") or "") != str(getattr(r, "boot_id", "") or "")
             or str(assignee.get("clientId") or "") != str(r.client_id or "")

@@ -209,7 +209,7 @@ function _agSyncHeader() {
   if (kicker) kicker.textContent = runners ? 'EXECUTION CONTROL' : 'AGENT RUNTIME';
   if (title) title.textContent = runners ? 'Runner 管理' : 'Agent 管理';
   if (subtitle) subtitle.textContent = runners
-    ? '查看任务在哪台机器执行，并管理节点健康与接单状态'
+    ? '节点健康与接单状态'
     : '管理本机的 Agent、模型与可用状态';
   if (refresh) {
     refresh.hidden = !runners;

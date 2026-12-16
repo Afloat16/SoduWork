@@ -199,6 +199,13 @@
     const table = body.querySelector('.rq-table-wrap'); if (table) table.scrollLeft = tableLeft;
     const gantt = body.querySelector('.gv-body'); if (gantt) { gantt.scrollLeft = ganttPosition.left; gantt.scrollTop = ganttPosition.top; }
     scrolls.forEach(([id,position]) => { const lane = document.getElementById(id); if (lane) lane.scrollTop = position; });
+    // Only views without stage headers need a toolbar shortcut.
+    const shortcuts = root.querySelector('.rq-bot-shortcuts');
+    const showShortcuts = state.archive !== 'archived' && !body.querySelector('.rq-lane-head [data-rq-bot]');
+    if (showShortcuts !== !!shortcuts.childElementCount) {
+      shortcuts.innerHTML = showShortcuts && global.RequirementBotPanel
+        ? ['execute', 'review'].map(global.RequirementBotPanel.button).join('') : '';
+    }
     if (focusAttribute) [...body.querySelectorAll('[' + focusAttribute + ']')].find(node => node.getAttribute(focusAttribute) === focusId)?.focus({preventScroll:true});
     global.RequirementBotPanel?.sync();
   }
@@ -307,8 +314,7 @@
   function mount() {
     const root = document.createElement('section'); root.id = 'historyBoard'; root.className = 'history-board requirements-board';
     root.innerHTML = '<header class="hb-head ws-page-head"><div class="hb-title"><span id="hbTitleText">需求池</span><span class="hb-count" id="hbCount"></span></div>' +
-      '<div class="hb-head-actions">' + (global.RequirementBotPanel?.button('execute') || '') +
-      (global.RequirementBotPanel?.button('review') || '') +
+      '<div class="hb-head-actions"><span class="rq-bot-shortcuts"></span>' +
       '<button type="button" id="rqArchiveEntry" data-rq-archive="archived" aria-label="查看归档需求">归档</button><button type="button" id="hbApprovalInbox" title="查看当前需要我确认的需求、交付验收、合并、环境验收或发布事项。" aria-label="待我确认" aria-expanded="false" aria-controls="taskApprovalInbox">待我确认<em data-task-approval-count></em></button>' +
       '<div class="rq-create-group"><button type="button" id="hbAdd" class="rq-primary" data-rq-create>＋ 新建需求</button>' +
       '<button type="button" id="hbAddMenuToggle" class="rq-create-toggle" aria-haspopup="menu" aria-expanded="false" aria-controls="rqCreateMenu" aria-label="选择需求创建方式" title="选择需求创建方式"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg></button>' +
@@ -445,6 +451,12 @@
   function onClick(event) {
     const button = event.target.closest('button,[data-rq-open]'); if (!button) return;
     if (button.dataset.rqBot) { global.RequirementBotPanel?.open(button); return; }
+    if (button.dataset.rqBotTask) {
+      const task = rows().find(row => String(row.id) === button.dataset.rqBotTask);
+      hideMenu();
+      if (!task || !global.RequirementBotPanel?.act(task, button)) notify('需求状态已变化，请重新确认');
+      return;
+    }
     if (button.id === 'hbAddMenuToggle') {
       const expanded = button.getAttribute('aria-expanded') === 'true';
       if (expanded) closeCreateMenu(true); else openCreateMenu(0);

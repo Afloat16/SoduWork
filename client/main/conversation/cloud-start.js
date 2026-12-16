@@ -8,6 +8,7 @@ const crypto = require('node:crypto');
 const durableFiles = require('../verified-file-replace.cjs');
 const { connectionScope: scope } = require('../platform-connections/runtime.cjs');
 const attachmentContract = require('../pi-session/attachment-contract');
+const secretFile = require('../../core/connector-secret-file');
 const digest = data => crypto.createHash('sha256').update(data).digest('hex');
 const MAX_BYTES = 96 * 1024 * 1024;
 function assertCloudModel(value) {
@@ -26,6 +27,7 @@ function create({ app, root, read, save, identity, request, publicRecord }) {
     if (!/^[a-z][a-z0-9._-]{0,47}$/.test(input.agentId || '')) throw Error('请选择执行底座');
     assertCloudModel(input.model);
     const text = String(input.text || '').trim();
+    if (secretFile.marked(text) || secretFile.marked(input.inputPreparation?.userText)) throw Error(secretFile.warning);
     if ((!text && !input.attachments?.length) || text.length > 50000) throw Error('请输入消息或添加附件');
     if (input.skills?.length || input.plugins?.length || input.intent === 'goal') {
       throw Error('云端会话使用服务器已配置的能力；本机技能、插件和目标模式请在本地使用');
@@ -45,6 +47,7 @@ function create({ app, root, read, save, identity, request, publicRecord }) {
     const names = new Set(), result = [];
     for (const item of items) {
       const name = String(item.name || path.basename(item.path || '')).normalize('NFC');
+      if (secretFile.named(name) || secretFile.named(item.path)) throw Error(secretFile.warning);
       if (!name || name.length > 200 || name !== name.trim() || name.endsWith('.') || /[\\/:*?"<>|\x00-\x1f\x7f]/.test(name) ||
           /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$/i.test(name) || names.has(name.toLowerCase())) throw Error('请使用不同名称的普通文件附件');
       names.add(name.toLowerCase());
@@ -57,6 +60,7 @@ function create({ app, root, read, save, identity, request, publicRecord }) {
       } else if (item.data instanceof ArrayBuffer || ArrayBuffer.isView(item.data)) bytes = Buffer.from(item.data instanceof ArrayBuffer ? new Uint8Array(item.data) : item.data);
       else throw Error('附件无法读取，请重新选择');
       total += bytes.length;
+      if (secretFile.marked(bytes)) throw Error(secretFile.warning);
       if (!bytes.length) throw Error('不能上传空文件');
       if (total > limit) throw tooLarge();
       result.push({ name, bytes, sha256: digest(bytes), type: String(item.type || item.mimeType || '') });

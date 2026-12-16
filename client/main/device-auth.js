@@ -451,11 +451,10 @@ function selectHub(app, rawHub) {
   }
 }
 
-function _validSessionRow(app, hub = '', clientId = '') {
-  const id = identity(app, hub, clientId);
+function _validSessionRow(id) {
   if (!id) return null;
   const row = _sessions.get(_sessionSlot(id.hub, id.clientId));
-  return row && row.expiresAt > Date.now() + 15000 ? { id, row } : null;
+  return row && row.expiresAt > Date.now() + 15000 ? row : null;
 }
 
 function profiles(app) {
@@ -486,8 +485,7 @@ function _advanceOwner(app, previous, id, token) {
 }
 
 function session(app, hub = '', clientId = '') {
-  const current = _validSessionRow(app, hub, clientId);
-  return current ? current.row.token : '';
+  return _validSessionRow(identity(app, hub, clientId))?.token || '';
 }
 
 function _localOwner(id, token) {
@@ -666,12 +664,12 @@ async function enroll(app, raw = {}) {
   if (!profile || profile.signedOut || (_needsLogin(profile) && !pairingRetry)) return _pending(id);
   if (raw.recheckAuth === true) _anonymous.delete(slot);
   if (_anonymous.has(slot)) return _anonymous.get(slot);
-  const current = _validSessionRow(app, id.hub, id.clientId);
+  const current = _validSessionRow(identity(app, id.hub, id.clientId));
   const staleSession = String(raw.staleSession || '');
   const requestedRoot = _workRoot(raw);
-  if (current && raw.updateName !== true && (!staleSession || current.row.token !== staleSession) &&
-      (!requestedRoot || requestedRoot === String(current.row.workRoot || ''))) {
-    return _sessionResult(id, current.row);
+  if (current && raw.updateName !== true && (!staleSession || current.token !== staleSession) &&
+      (!requestedRoot || requestedRoot === String(current.workRoot || ''))) {
+    return _sessionResult(id, current);
   }
 
   /* Every renderer owns isolated memory, but enrollment is a device-level action.
@@ -864,8 +862,13 @@ async function logout(app, raw = {}) {
 
 async function ensureSession(app, raw = {}) {
   const id = identity(app, raw.hub || '', raw.clientId || '');
+  return _ensureSessionForIdentity(app, id, raw);
+}
+
+// Only reuse a profile read by this module in the same synchronous step.
+async function _ensureSessionForIdentity(app, id, raw = id) {
   if (id && _authChanges.has(_sessionSlot(id.hub, id.clientId))) throw new Error(TEXT.changed);
-  const current = session(app, raw.hub || '', raw.clientId || '');
+  const current = _validSessionRow(id)?.token;
   if (current && (!raw.staleSession || current !== raw.staleSession)) return current;
   const result = await enroll(app, raw);
   if (!result.ok) throw new Error(result.error || TEXT.sessionFailed);
@@ -880,10 +883,10 @@ async function authenticatedIdentity(app, hub = '', clientId = '') {
   // ensureSession reuses the in-memory token and coalesces expired-token renewal.
   // Keep renewal failures intact so offline/quota errors aren't called a logout.
   const generation = _generation(id);
-  const token = await ensureSession(app, id);
+  const token = await _ensureSessionForIdentity(app, id);
   const current = identity(app, hub, clientId);
   if (!_current(generation) || !current || current.hub !== id.hub || current.clientId !== id.clientId ||
-      _authChanges.has(generation.slot) || session(app, id.hub, id.clientId) !== token) {
+      _authChanges.has(generation.slot) || _validSessionRow(current)?.token !== token) {
     throw new Error(TEXT.changed);
   }
   return { ...id, session: token };

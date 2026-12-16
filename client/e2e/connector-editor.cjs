@@ -13,7 +13,7 @@ app.whenReady().then(async()=>{try{
  await click('#capMcpSave');await wait('document.querySelector("#capMcpProbe").textContent.includes("请填写")');assert.equal(await js('document.activeElement.dataset.connectorField'),'FIGMA_TOKEN');results.push('required focus');
  await fill('[data-connector-field="FIGMA_TOKEN"]','fixture-secret');await js('failProbe=true');await click('#capMcpSave');await wait('document.querySelector("#capMcpProbe").textContent.includes("授权已失效")');assert.equal(await js('saved.length'),0);assert.equal(await js('document.querySelector("[data-connector-field=FIGMA_TOKEN]").value'),'fixture-secret');results.push('auth failure preserved');
  await js('failProbe=false');await click('#capMcpSave');await wait('saved.length===1');assert.equal(await js('saved[0].enabled'),true);assert.equal(await js('saved[0].env.ALLOW_WRITES'),'false');results.push('checked and enabled without extra steps');
- await js('openConnector()');await click('#capAddButton');await click('[data-connector-custom]');await wait('document.querySelector("#capMcpQuickConfig")');
+ await js('openConnector()');await click('.connector-toolbar-menu summary');await click('[data-connector-custom]');await wait('document.querySelector("#capMcpQuickConfig")');
  await fill('#capMcpQuickConfig',JSON.stringify({mcpServers:{a:{url:'https://a.example/mcp',headers:{Authorization:'old'},enabled_tools:['read'],disabled_tools:['send'],startup_timeout_sec:33,tool_timeout_sec:99},b:{url:'https://b.example/mcp'}}}));
  await click('#capMcpSave');assert.equal(await js('saved.length'),1);assert.equal(await js('document.querySelector("#capMcpQuickChoice").hidden'),false);
  await fill('#capMcpQuickChoice','0');assert.equal(await js('document.querySelector("#capMcpEnabledTools").value'),'read');assert.equal(await js('document.querySelector("#capMcpToolTimeout").value'),'99');results.push('multi configuration selection retains policies');
@@ -65,16 +65,21 @@ app.whenReady().then(async()=>{try{
  }
  await js(`window.conflictingRow={id:'other-personal',name:'feishu',type:'http',url:'https://fixture.invalid/mcp',enabled:true,canEdit:true};
  SoduWorkAPI.myMcpServers=async()=>({personal:[conflictingRow],company:[],enabledCompany:[]});
- const platformState=async key=>({ok:true,provider:key,state:key==='feishu'?'error':'needs_setup',
+ const platformState=async key=>({ok:true,provider:key,connectionId:'default',state:key==='feishu'?'error':'needs_setup',
    installed:true,added:key==='feishu',conflictId:key==='feishu'?conflictingRow.id:''});
- soduWorkAPI.platformConnections={status:platformState,refresh:platformState};
+ soduWorkAPI.platformConnections={status:platformState,refresh:(key,target)=>{
+   window.refreshedAccount=target?.connectionId;
+   return platformState(key);
+ }};
  SoduWorkPlatformDirectory.reset();openConnector();void 0`);
  await wait('!!document.querySelector(\'[data-connection-manage="native:feishu"]\')');
  await click('[data-connection-manage="native:feishu"]');
  await wait('document.querySelector("#capPlatformNote + button")?.hidden===false');
+ assert.equal(await js('refreshedAccount'),'default');
  await click('#capPlatformNote + button');
  await wait('document.activeElement.id==="capMcpName"');assert.equal(await js('document.activeElement.value'),'feishu');
  assert.equal(await js('saved.length'),5);
+ assert.deepEqual(await js('errors'),[]);
  results.push('foreign Feishu registration opens its existing editor with the name focused and no implicit write');
  fs.writeFileSync(path.join(out,'results.json'),JSON.stringify({ok:true,results},null,2));console.log(JSON.stringify({ok:true,results}));app.exit(0);
 }catch(e){console.error(e.stack);if(win)console.error(await js('({errors:window.errors,body:document.body.innerText.slice(0,700)})'));if(win)await shot('failure');app.exit(1)}});

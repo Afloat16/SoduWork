@@ -6,6 +6,30 @@ Command examples use `sh start.sh` on macOS/Linux. On Windows, use `.\start.cmd`
 
 The desktop uses Electron and native HTML/CSS/JavaScript. The React management UI is a separate application.
 
+## Create in chat
+
+Choose **Build a plugin**, **Create a skill** or **Add connection** in the capability center to open a regular new chat with the corresponding built-in plugin selected. The welcome message and recommendations stay the same. Creation drafts are saved separately. Use **+** in an existing chat to keep the current conversation and attachments. Use the × on the plugin chip to leave creation mode.
+
+Review a generated plugin in the conversation before installing it locally. For a skill, the client asks permission to send the full archive to the current Hub for validation. Installation and replacement require separate confirmation.
+
+For a connector, type a request such as “Connect to Gmail”. Choose the permissions and answer the setup questions in the same chat. Feishu and WeCom keep their QR sign-in flows. Other services use the available provider login or a temporary local credentials file. Fill in the values after the equals signs, save and close the file, then tell the client you are done. Never paste credentials or attach this file. The client removes the temporary file after a successful read, cancellation or 15 minutes. Local setup replies stay out of the model transcript. Testing submits the configuration and credentials to the current Hub and execution environment. Check the reported level of verification before confirming that the client should save and enable the connection. Some services can only verify the configuration.
+
+For example, type “Connect to PostgreSQL”, supply the host, port, database and username when prompted, then enter the password in the temporary file. The Runner must pass a read-only check before you can create or reuse a database connection. Retry in chat if the Runner only checked the configuration, authentication failed or the Runner was offline. Anonymous checks confirm service availability only. SQLite checks file readability. These checks do not read business records or guarantee permission to read or write specific tables.
+
+To add another account for the same service, choose **Connect another account** from the menu on a connection card or request the service again in chat and choose **New connection**. The client suggests tags from your description. You can specify tags directly, as in “Connect to PostgreSQL #production #orders”. Each account requires separate authorization. The client never copies credentials into a new connection.
+
+Edit the suggested tags before confirming, or use **Edit tags** on an existing personal connection to change or clear them. Search the directory by tag. Each connection supports up to 10 tags of 24 characters each. “Use PostgreSQL #production #orders” requires a single connection matching both tags. Write tags containing spaces as `#[East Region]`. If the match is ambiguous, provide another tag or the full connection name. Tags cannot grant access or change a plugin's fixed binding. Keep credentials out of tags.
+
+Matching uses the current message. Include the account name or tags when choosing between accounts on the same service. You can also tag selected company connections and system tools. Personal tags on company connections apply only to your account on the current device. They leave the published settings unchanged and are excluded from shares and exports.
+
+The first personal connection for each built-in system tool is protected. You can disable it or delete extra copies from the connection menu. In a request such as “Check GitHub PR #1911 with #work”, the client treats `#1911` as a PR number. Use brackets such as `#[1911]` to select a numeric tag explicitly.
+
+Run `node e2e/conversation-creation.cjs` from `client/` for the isolated desktop flow with the built-in catalog and synthetic runtime responses. An optional output directory retains the screenshots.
+
+## Before your first message
+
+While the first message in a new local chat is starting, you can queue one more plain-text message. Type it in the chat and press Enter. Editing it cancels the pending send. If startup fails or you leave the chat before it connects, the second message stays in the draft.
+
 Before your first message, the composer checks the selected runtime and chat model. Use the action beside a missing setting, then return to your draft. The Hub overview can open runtime and model settings in the installed desktop app. While the composer is open, it reports whether those selections are ready for the signed-in account.
 
 The chat model picker retries a timed-out catalog read once and shows a reload action if loading fails or no models are available. A send timeout preserves your input; a later catalog response can update the picker but never sends the message automatically. Reload the list, select an available model, and send again.
@@ -205,6 +229,34 @@ If the workspace exceeds the inventory limits or its contents cannot be safely l
 
 Signing in or enrolling issues a 30-minute device certificate. Local sign-out or an account switch invalidates direct requests immediately. Offline peers can continue to accept an issued certificate until expiry. Direct operations use the current certificate and require signing in again after expiry. The signed role identifies a registered application device. A paired mobile client can read and continue conversations on the selected desktop. The desktop deduplicates message IDs and routes ordinary follow-ups to the local runtime. Claiming, reading, refreshing or submitting a requirement checks the current account and requirement version with the Hub. This repository supplies the desktop service and protocol for a future mobile client. Run `node --test tests/device-peer-transport.test.cjs` with the isolated backend Python for real loopback TLS checks. The regular `npm test` suite covers large history reads, Runner handoff and transfers with persisted history. The Electron fixture `e2e/device-direct-ui.cjs` accepts an absolute evidence directory and exercises the UI with synthetic callbacks.
 
+## Desktop themes
+
+Both desktop entries load [theme tokens](theme/variables.css) and [shared buttons](theme/buttons.css). Use these for new modules and style updates. Existing `.btn-mini.primary` controls can stay. Keep layout local and avoid overriding global tokens or branching on skin IDs.
+
+```html
+<button type="button" class="sw-btn">Cancel</button>
+<button type="button" class="sw-btn sw-btn-subtle">Import</button>
+<button type="submit" class="sw-btn sw-btn-primary">Save</button>
+```
+
+```css
+.report-page { background:var(--ws-main-bg,var(--bg-1)); color:var(--ink) }
+.report-card { background:var(--bg-0); border:1px solid var(--line) }
+.report-note { color:var(--ink-3) }
+.report-tab[aria-selected="true"] {
+  background:var(--action-subtle,var(--accent-soft));
+  color:var(--accent);
+}
+```
+
+For custom primary controls pair `background:var(--action-primary,var(--accent))` with `color:var(--action-on-primary,#fff)`. Use `background` because Multicolor Box supplies gradients. Use native `disabled` and keep keyboard focus visible.
+
+Keep the default SoduWork title bar plain and static. Sent messages and the original prompts in work cards share a light gray rounded background across skins. Independent windows need an initial palette and subsequent changes through their existing bridge. Clear stale values on switch as in [window chrome](app-window-chrome.html).
+
+Run `npm run check:theme` in `client/` to compare local changes, including new files, with HEAD. Append `-- --staged` for the index or `-- --base origin/main` for a branch comparison. Pull request CI compares the merge result with its first parent. The check flags common new fixed UI colors and global token overrides in renderer CSS and HTML. The palette sources `theme/variables.css` and `theme/box-theme.css` are exempt. For deliberate status, chart or brand colors, put a reason such as `/* theme-allow: overdue status */` immediately before the declaration or a single dedicated rule.
+
+Review generated JavaScript styles, artwork and embedded pages manually. Switch through all seven themes and back to default. Check hover, press, keyboard focus, disabled controls, dialogs and open secondary windows. Confirm readable labels on gradients and unchanged status meanings.
+
 ## Run and verify
 
 Reopening the desktop targets the workspace even when the pet and shortcut dock are hidden.
@@ -349,7 +401,16 @@ Exit the desktop app, then set a fresh local directory in PowerShell.
 $env:SODUWORK_CONVERSATION_TIMINGS_DIR = Join-Path $env:TEMP ('soduwork-chat-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 ```
 
-Launch the desktop app from that shell. Send new ordinary chats on Pi and on the Runner you are measuring. Keep the selected model, network, and attachment sizes consistent. `click_to_durable` measures the first send until the local draft and its inputs are durably written. `dispatch_to_first_output` starts when the native turn leaves its queue after preflight and stops on its first nonempty assistant text or thinking output. Runs without model output contribute no output sample. Logs contain timings, the runtime family, and a per-process hashed attempt ID. Each process writes up to 5 MiB.
+Launch the desktop app from that shell. Send new ordinary chats on Pi and on the Runner you are measuring. Keep the selected model, network, and attachment sizes consistent.
+
+| Metric | Interval |
+| --- | --- |
+| `click_to_durable` | First send until the local draft and attachments are saved |
+| `click_to_dispatch` | Send until dispatch after preflight, including any session setup and queue wait |
+| `submission_to_dispatch` | Submission to the runtime until dispatch, including queue wait and authorization |
+| `dispatch_to_first_output` | Dispatch until the first nonempty assistant text or thinking fragment, if any |
+
+The first three intervals overlap. Add only `click_to_dispatch` and `dispatch_to_first_output` for the same attempt to estimate time to first output. Logs contain timings, the runtime family, and a per-process hashed attempt ID. Each process writes up to 5 MiB.
 
 ```powershell
 Get-ChildItem $env:SODUWORK_CONVERSATION_TIMINGS_DIR -Filter 'conversation-timing-*.jsonl' |

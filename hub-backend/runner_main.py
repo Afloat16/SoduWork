@@ -1062,7 +1062,7 @@ class Runner:
 
     async def _hello(self) -> list[dict]:
         from app.agent_catalog import AGENTS
-        from app.services import ws_frames
+        from app.services import access_policy, ws_frames
         admission = self._admission_report(force=True)
         payload = {
             "op": "hello", "runnerId": self.id, "clientId": self.client_id,
@@ -1076,7 +1076,9 @@ class Runner:
             **admission,
             "skills": self._skill_inventory,
             "skillCatalog": _skill_report(self._skill_catalog),
-            "tags": self.tags, "caps": [ws_frames.CAP_BIN1, "handoff1", "executionSelection1", "sessionAck1", "turnFiles1", "turnSkills1", "turnSkillCatalog1", "conversationContent1", "outputSnapshot1"],
+            "tags": self.tags, "caps": [ws_frames.CAP_BIN1, "handoff1", "executionSelection1", "sessionAck1",
+                                       "turnFiles1", "turnSkills1", "turnSkillCatalog1", "conversationContent1",
+                                       "outputSnapshot1", access_policy.ISSUE_CAP],
         }
         payload["caps"].extend("managedProvider:" + provider for row in AGENTS.values()
                                if (provider := row.get("runner", {}).get("managedProvider")))
@@ -1811,6 +1813,12 @@ class Runner:
                         ctx["repo"] = repo_ctx
                     if root:
                         cfg["local_workspace_root"] = root
+                if "issueExecutionAccess" in ctx:
+                    from app.services import access_policy
+                    try:
+                        access_policy.bind_issue_access(ctx, self.client_id, cfg["local_cli"])
+                    except access_policy.PolicyError as exc:
+                        return {"ok": False, "code": exc.code, "error": str(exc)}
                 personal_resources = ctx.pop('_personalPluginResources', [])
                 if personal_resources:
                     from app.services import plugin_resources

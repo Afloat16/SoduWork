@@ -67,17 +67,28 @@ function load(entry) {
         // keep the final SDK's normal ESM binding and evaluation semantics.
         const paths = [...source.matchAll(/^export\s+\*\s+from\s+['"](\.\/[^'"]+\.m?js)['"];?\s*$/gm)]
           .map(match => path.resolve(path.dirname(file), match[1]));
-        for (const child of paths) await warm(child, depth - 1);
+        // Limit parallelism to leaf modules so nested barrels cannot fan
+        // out into an unbounded import burst in a shared runtime worker.
+        const width = depth === 1 ? 8 : 1;
+        for (let i = 0; i < paths.length; i += width)
+          await Promise.all(paths.slice(i, i + width).map(child => warm(child, depth - 1)));
       }
       await background.run(() => import(pathToFileURL(file).href));
       await yieldFrame();
     }
-    for (const stage of [...packages, ...stages]) {
-      const file = packages.includes(stage) ? await resolveStage(entry, stage) : path.join(path.dirname(entry), stage);
+    const targets = packages.map(stage => resolveStage(entry, stage).catch(() => ''));
+    for (const [index, stage] of [...packages, ...stages].entries()) {
+      const file = index < packages.length ? await targets[index] : path.join(path.dirname(entry), stage);
       if (file) {
         // Optional warmup paths may move on an SDK upgrade. The authoritative
         // public import below still diagnoses any real missing dependency.
-        try { await warm(file, stage.startsWith('typebox') ? 2 : 0); } catch { /* final import owns errors */ }
+        try {
+          await warm(file, stage.startsWith('typebox') ? 2 : 0);
+          // Pi loads this transport lazily on the first prompt. Stage its
+          // code separately from session creation without issuing a request.
+          if (stage === '@earendil-works/pi-ai')
+            await warm(path.join(path.dirname(file), 'api', 'openai-completions.js'));
+        } catch { /* final import owns errors */ }
       }
       await yieldFrame();
     }

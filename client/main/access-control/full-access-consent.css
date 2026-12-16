@@ -63,7 +63,7 @@ h1 {
 }
 .scope-boundary { column-gap: 7px; }
 .scope-label, .consent-adjustment { color: var(--ink-3); }
-.scope-boundary strong { font-weight: 600; }
+.scope-boundary strong { font-weight: 600; overflow-wrap: anywhere; }
 .scope-access { gap: 4px; color: var(--risk); font-weight: 600; }
 .scope-access svg { width: 14px; height: 14px; }
 .permission-details summary {

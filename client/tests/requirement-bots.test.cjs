@@ -4,56 +4,310 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
+const enabled = agentId => ({enabled:true,agentId});
+const health = {ok:true, accessControl:{supported:true,modes:['standard','full']}};
 
-function fixture() {
+function fixture(records = new Map()) {
   const task = {id:'one', status:'todo', projectId:'p', ownerClientId:'client', assigneeUserId:'alice',
     requirementVersion:1, requirementStage:'ready', repoId:'repo', repositoryIssue:{catalogId:'catalog'}};
-  const events = {}, timers = [], records = new Map(), calls = [];
+  const events = {}, timers = [], intervals = [], calls = [];
+  let now = Date.now();
   const api = {clientId:'client', taskStorageKey:()=>'fixture@client@alice',
     clientAuthSnapshot:()=>({online:true,user:{id:'alice'},clientId:'client',requestsAllowed:true}),
-    getTask:async()=>({...task}),
-    dispatchClaimedIssue:async t=>{ calls.push(['issue', t.id]); return {state:'started'}; }};
+    getTask:async id=>({...ctx.tasks.find(t=>t.id===id)}),
+    dispatchClaimedIssue:async (t,id)=>{ calls.push(['issue', t.id,id]); return {state:'started'}; }};
   const ctx = {tasks:[task], SoduWorkAPI:api, Store:{taskState:'ready'}, URL,
+    soduWorkAPI:{conversationSession:{probe:async()=>health}},
     Requirements:{isRequirement:()=>true,stage:t=>t.requirementStage},
     addEventListener:(name,fn)=>(events[name]??=[]).push(fn),
-    setTimeout:fn=>timers.push(fn),
+    Date:{now:()=>now}, setTimeout:fn=>timers.push(fn),
+    setInterval:(fn,ms)=>intervals.push({fn,ms}),
     localStorage:{getItem:k=>records.get(k),setItem:(k,v)=>records.set(k,v)},
-    RequirementBotExecute:{eligible:()=>true,run:async(t,opt)=>{calls.push(['file',opt.artifactOnly]);return {ok:true};}}};
+    RequirementBotExecute:{eligible:()=>true,run:async(t,opt)=>{calls.push(['file',opt.artifactOnly,opt.adapterId]);return {ok:true};}}};
   ctx.window = ctx;
   vm.createContext(ctx);
   for (const file of ['requirements-view','requirement-bot-review','requirement-bots']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname,'../components/requirements',file+'.js'),'utf8'),ctx);
   }
-  ctx.RequirementBotReview.run = async t=>{ calls.push(['review', t.reviewArtifactId]); return {ok:true}; };
+  ctx.RequirementBotReview.run = async (t,opt)=>{ calls.push(['review', t.reviewArtifactId,opt.adapterId]); return {ok:true}; };
   const drain = async () => {
     for (let i = 0; i < 20 && timers.length; i++) {
       timers.shift()(); await new Promise(resolve=>setImmediate(resolve));
     }
     assert.equal(timers.length,0,'bot must settle without polling itself');
   };
-  return {task, ctx, api, calls, bot:ctx.RequirementBots, records, drain,
+  return {task, ctx, api, calls, bot:ctx.RequirementBots, records, drain, advance:ms=>{now+=ms;},
+    tick:async()=>{
+      for (const {fn,ms} of intervals) {
+        assert.ok(ms>=30000,'only a low-frequency refresh is needed');
+        now+=ms; await fn();
+      }
+      await drain();
+    },
     fire:name=>events[name].forEach(fn=>fn({}))};
 }
 
-test('only new successful claims in the enabled project run once, never incoming assignments', async () => {
+test('the two bots persist independent permissions and plugins and pin them to new work', async()=>{
+  const {bot,task,ctx,api,records,drain,calls}=fixture();
+  for(const mode of ['execute','review']){
+    assert.deepEqual({...bot.read()[mode]}, {enabled:false,agentId:'pi',accessMode:'full',pluginId:''});
+  }
+  assert.equal(bot.configure('review',{accessMode:'invalid'}),false);
+  assert.equal(bot.configure('execute',{pluginId:3}),false);
+  task.claimedByMe=true;
+  ctx.tasks.push({...task,id:'local',repoId:null,repositoryIssue:null},
+    {...task,id:'review',status:'doing',requirementStage:'reviewing',canReview:true,reviewArtifactId:'artifact',reviewRequestId:'review'});
+  api.dispatchClaimedIssue=async(t,id,opt)=>{calls.push(['issue',id,opt.accessMode,opt.requireClaim,opt.pluginId]);return {state:'started'};};
+  for(const [mode,runner] of [['execute',ctx.RequirementBotExecute],['review',ctx.RequirementBotReview]]){
+    runner.run=async(t,opt)=>{calls.push([mode,opt.adapterId,opt.accessMode,opt.pluginId]);return {ok:true};};
+  }
+  bot.configure('execute',{...enabled('pi'),pluginId:'writer'});
+  bot.configure('review',{...enabled('qwen'),accessMode:'standard',pluginId:'checker'});
+  await drain();
+  assert.deepEqual(calls,[['issue','pi','full',true,undefined],['execute','pi','full','writer'],['review','qwen','standard','checker']]);
+  const again=fixture(records).bot;
+  assert.equal(again.read().review.accessMode,'standard');
+  assert.equal(again.read().execute.pluginId,'writer');
+  again.configure('execute',{pluginId:''});
+  assert.equal(again.read().review.pluginId,'checker');
+});
+
+test('the bot catalog excludes disabled, missing, interactive and workflow-only plugins',async()=>{
+  const {bot,api,ctx}=fixture();
+  ctx.ChatPluginMentionModel=require('../components/panels/chat-plugin-mention-model');
+  api.pluginCatalog=async()=>({items:[
+    {pluginId:'ok',name:'Checker',personal:true},
+    {pluginId:'uninstalled'},
+    {pluginId:'missing',personal:true,dependencyReadiness:{missingMcp:['server']}},
+    {pluginId:'disabled',personal:true,enabled:false},
+    {pluginId:'task',installed:true,entrypoints:{conversation:false}},
+    {pluginId:'flow',installed:true,template:'workflow'},
+    {pluginId:'form',installed:true,inputs:[{key:'count',type:'number',required:true}]},
+  ]});
+  assert.deepEqual(structuredClone(await bot.plugins()),[{id:'ok',name:'Checker'}]);
+  await assert.rejects(bot.selectedPlugins('form'));
+});
+
+test('changing the bot permission or plugin during a probe invalidates the pending send',async()=>{
+  for (const change of [{accessMode:'standard'},{pluginId:'other'}]){
+    const {bot,task,ctx,drain,calls}=fixture();
+    ctx.soduWorkAPI.conversationSession.probe=async()=>{bot.configure('execute',change);return health;};
+    bot.configure('execute',enabled('pi'));
+    await bot.claimed(task); await drain();
+    assert.deepEqual(calls,[]);
+  }
+});
+
+test('legacy Hub needs a direct successful claim, never an incoming assignment', async () => {
   const {task,bot,calls,fire,drain} = fixture();
   await bot.claimed(task);
-  bot.configure('execute','other'); await bot.claimed(task);
-  bot.configure('execute','p'); fire('soduwork-work-task-change'); await drain();
+  bot.configure('execute',enabled('codex-harness')); fire('soduwork-work-task-change'); await drain();
   assert.deepEqual(calls,[]);
   await Promise.all([bot.claimed(task),bot.claimed(task)]); await drain();
   await bot.claimed(task); await drain();
-  assert.deepEqual(calls,[['issue','one']]);
+  bot.configure('execute',enabled('qwen')); await bot.claimed(task); await drain();
+  task.projectId='other'; task.id='two'; await bot.claimed(task); await drain();
+  assert.deepEqual(calls,[['issue','one','codex-harness'],['issue','two','qwen']]);
   assert.equal(bot.read().jobs[0].status,'started');
 });
 
+test('enable, reload and task refresh recover explicit claims only, across projects and local work',async()=>{
+  const {bot,task,ctx,records,calls,drain}=fixture();
+  task.claimedByMe=true;
+  ctx.tasks.push({...task,id:'assigned',claimedByMe:false}, {...task,id:'legacy',claimedByMe:undefined},
+    {...task,id:'external',repoId:null}, {...task,id:'local',projectId:'p2',repoId:null,repositoryIssue:null},
+    {...task,id:'other-user',assigneeUserId:'bob',repoId:null,repositoryIssue:null},
+    {...task,id:'other-device',ownerClientId:'other'});
+  bot.configure('execute',enabled('qwen')); await drain();
+  assert.deepEqual(calls,[['issue','one','qwen'],['file',false,'qwen']]);
+  assert.equal(bot.tasksNow().length,ctx.tasks.length);
+  const restarted=fixture(records);
+  restarted.task.claimedByMe=true;
+  restarted.ctx.tasks.push({...restarted.task,id:'two'});
+  restarted.fire('DOMContentLoaded'); await restarted.drain();
+  restarted.ctx.tasks.push({...restarted.task,id:'three'});
+  restarted.fire('soduwork-task-source'); await restarted.drain();
+  assert.deepEqual(restarted.calls,[['issue','two','qwen'],['issue','three','qwen']]);
+});
+
+test('fresh details must confirm the same explicit claim, identity, version and destination',async()=>{
+  for (const patch of [{claimedByMe:false},{claimedByMe:undefined},{claimedByMe:'true'},{id:'different'},
+    {ownerClientId:'other'},{assigneeUserId:'bob'},{requirementVersion:2},{projectId:'p2'},
+    {repoId:'different'},{repositoryIssue:{catalogId:'changed'}},{status:'doing'}]) {
+    const {bot,task,calls,api,drain}=fixture();
+    task.claimedByMe=true;
+    let reads=0;
+    api.getTask=async()=>{reads++; return {...task,...patch};};
+    bot.configure('execute',enabled('pi')); await drain();
+    assert.equal(reads,1); assert.deepEqual(calls,[]);
+  }
+  const {bot,task,calls,api,drain}=fixture();
+  api.getTask=async()=>({...task,claimedByMe:false});
+  bot.configure('execute',enabled('pi')); await bot.claimed(task); await drain();
+  assert.deepEqual(calls,[],'direct event cannot override an explicit denial');
+});
+
+test('a missed notification recovers from the latest Store snapshot and stops polling when disabled',async()=>{
+  const {bot,ctx,task,calls,drain,tick}=fixture();
+  let refreshes=0;
+  ctx.Store.refreshTasks=async()=>{
+    refreshes++; task.claimedByMe=true;
+    return {online:true};
+  };
+  await tick(); assert.equal(refreshes,0);
+  bot.configure('execute',enabled('pi')); await drain(); await tick();
+  assert.deepEqual(calls,[['issue','one','pi']]);
+  bot.configure('execute',{enabled:false,agentId:'pi'});
+  const stopped=refreshes;
+  await tick(); assert.equal(refreshes,stopped);
+});
+
+test('reconnect waits for a verified snapshot and respects account authorization',async()=>{
+  const {bot,ctx,task,api,calls,drain,tick}=fixture();
+  const auth=api.clientAuthSnapshot();
+  api.clientAuthSnapshot=()=>auth;
+  bot.configure('execute',enabled('pi'));
+  auth.online=false; auth.requestsAllowed=false;
+  ctx.Store.taskState='stale'; task.claimedByMe=true;
+  let refreshes=0;
+  ctx.Store.refreshTasks=async options=>{
+    if(++refreshes===1) {
+      assert.equal(options.reconnect,true);
+      task.id='restored';ctx.Store.taskState='ready';auth.online=true;
+    }
+    return {online:true};
+  };
+  await drain(); await tick(); assert.equal(refreshes,0);
+  auth.requestsAllowed=true; await tick();
+  assert.deepEqual(calls,[['issue','restored','pi']]);
+});
+
+test('a long queue rechecks each current claim and review without expiring later items',async()=>{
+  const {bot,ctx,task,api,calls,advance,drain}=fixture();
+  task.claimedByMe=true;
+  const review={...task,status:'done',requirementStage:'reviewing',reviewRequestId:'r',canReview:true};
+  ctx.tasks.push({...task,id:'next'},{...review,id:'a',reviewArtifactId:'a'},{...review,id:'b',reviewArtifactId:'b'});
+  const read=api.getTask;
+  api.getTask=async id=>{advance(16*60*1000); return read(id);};
+  bot.configure('execute',enabled('pi')); bot.configure('review',enabled('qwen')); await drain();
+  assert.deepEqual(calls.map(x=>x[1]).sort(),['a','b','next','one']);
+});
+
+test('an expired manual request still requires confirmation and canceled claims stay canceled',async()=>{
+  const {bot,task,calls,advance,drain,fire}=fixture();
+  assert.equal(bot.enqueue(task,true),true); advance(16*60*1000); await drain();
+  assert.equal(bot.read().jobs[0].status,'blocked');
+  task.id='new'; task.claimedByMe=true; bot.configure('execute',enabled('pi'));
+  await bot.claimed(task); assert.equal(bot.cancel(bot.keyFor('execute',task)),true);
+  fire('soduwork-task-source'); await drain(); assert.deepEqual(calls,[]);
+});
+
+test('bounded retry is limited to temporary detail reads, never ambiguous dispatch or review calls',async()=>{
+  const {bot,ctx,task,api,calls,drain,tick,fire}=fixture();
+  task.claimedByMe=true;
+  ctx.tasks.push({...task,id:'temporary'},{...task,id:'denied'},{...task,id:'unknown'},
+    {...task,id:'review',status:'done',requirementStage:'reviewing',reviewRequestId:'r',reviewArtifactId:'v',canReview:true},
+    {...task,id:'good'});
+  const reads={}, read=api.getTask;
+  api.getTask=async id=>{
+    reads[id]=(reads[id]||0)+1;
+    if (id==='one' && reads[id]===1 || id==='temporary') throw Object.assign(Error('busy'),{status:503});
+    if (id==='denied') throw Object.assign(Error('forbidden'),{status:403});
+    return read(id);
+  };
+  api.dispatchClaimedIssue=async t=>{
+    calls.push(t.id);
+    if(t.id==='unknown')throw Object.assign(Error('lost'),{status:503});
+    return {state:'started'};
+  };
+  ctx.RequirementBotReview.run=async()=>{calls.push('review');throw Object.assign(Error('lost'),{status:503});};
+  bot.configure('execute',enabled('pi'));bot.configure('review',enabled('pi'));
+  await drain();fire('focus');await drain();
+  assert.deepEqual(calls.slice().sort(),['good','review','unknown']);
+  assert.equal(reads.one,1,'no tight retry loop');
+  for(let i=0;i<6;i++)await tick();
+  assert.deepEqual(calls.slice().sort(),['good','one','review','unknown']);
+  assert.equal(reads.denied,1);
+  assert.ok(reads.temporary>=2 && reads.temporary<=3);
+  assert.equal(bot.read().jobs.find(j=>j.id==='temporary').status,'blocked');
+});
+
+test('confirmed preflight waits retry only with a fresh claim, without starving other jobs',async()=>{
+  const {bot,task,ctx,api,calls,drain,tick}=fixture();
+  task.claimedByMe=true;
+  ctx.tasks.push({...task,id:'next'});
+  api.dispatchClaimedIssue=async (t,id,options)=>{
+    calls.push([t.id,options?.requireClaim]);
+    if (t.id==='next') return {state:'started'};
+    return {state:'pending',reason:'DEVICE_UNAVAILABLE'};
+  };
+  bot.configure('execute',enabled('pi')); await drain();
+  assert.deepEqual(calls,[['one',true],['next',true]]);
+  await tick();
+  assert.equal(calls.length,3);
+  task.claimedByMe=false;
+  await tick();
+  assert.equal(calls.length,3);
+});
+
+test('a native response cannot opt into retry after submission',async()=>{
+  const {bot,ctx,task,calls,drain,tick}=fixture();
+  Object.assign(task,{status:'done',requirementStage:'reviewing',reviewRequestId:'r',reviewArtifactId:'v',canReview:true});
+  ctx.RequirementBotReview.run=async t=>{calls.push(t.id);return {ok:false,retry:true};};
+  bot.configure('review',enabled('pi')); await drain(); await tick(); await tick();
+  assert.deepEqual(calls,['one']);
+  assert.equal(bot.read().jobs[0].status,'blocked');
+});
+
+test('concurrent windows share one decision and the waiting list can be canceled between starts',async()=>{
+  const first=fixture(), second=fixture(first.records);
+  let lock=Promise.resolve();
+  const locks={request(name,run){
+    assert.match(name,/alice/);
+    return lock=lock.then(run);
+  }};
+  for(const f of [first,second]){
+    f.ctx.navigator={locks};
+    f.task.claimedByMe=true;
+    const later={...f.task,id:'later'};
+    f.ctx.tasks.push(later);
+    f.api.dispatchClaimedIssue=async t=>{
+      f.calls.push(t.id);
+      f.bot.cancel(f.bot.keyFor('execute',later));
+      return {state:'started'};
+    };
+  }
+  first.bot.configure('execute',enabled('pi')); second.fire('DOMContentLoaded');
+  await Promise.all([first.drain(),second.drain()]);
+  assert.deepEqual([...first.calls,...second.calls],['one']);
+  assert.equal(first.bot.read().jobs.find(j=>j.id==='later').status,'canceled');
+});
+
+test('waiting for a cross-window lock cannot dispatch work from a different signed-in scope',async()=>{
+  const {bot,ctx,task,api,calls,drain,records}=fixture();
+  task.claimedByMe=true;
+  bot.configure('execute',enabled('pi')); await bot.claimed(task);
+  ctx.navigator={locks:{request:async(name,run)=>{
+    assert.match(name,/alice/);
+    const queue=records.get(api.taskStorageKey()+':requirement-bots-v1');
+    const auth=api.clientAuthSnapshot();
+    task.assigneeUserId='bob';
+    api.clientAuthSnapshot=()=>({...auth,user:{id:'bob'}});
+    api.taskStorageKey=()=> 'fixture@client@bob';
+    records.set(api.taskStorageKey()+':requirement-bots-v1',queue);
+    await run();
+  }}};
+  await drain(); assert.deepEqual(calls,[]);
+});
+
 test('stop, cancel, reassignment, revision, lost authorization and source changes invalidate a queued run', async () => {
-  for (const change of ['stop','cancel','owner','revision','auth','project','repo','catalog','merge']) {
+  for (const change of ['stop','switch','cancel','owner','revision','auth','project','repo','catalog','merge']) {
     const {bot,task,api,calls,drain} = fixture();
-    bot.configure('execute','p'); await bot.claimed(task);
+    bot.configure('execute',enabled('pi')); await bot.claimed(task);
     assert.equal(bot.read().jobs.length,1);
     switch(change){
-      case 'stop': bot.configure('execute',null); break;
+      case 'stop': bot.configure('execute',{enabled:false,agentId:'pi'}); break;
+      case 'switch': bot.configure('execute',enabled('qwen')); break;
       case 'cancel': bot.cancel(bot.read().jobs[0].key); break;
       case 'owner': task.assigneeUserId='bob'; break;
       case 'revision': task.requirementVersion++; break;
@@ -69,47 +323,162 @@ test('stop, cancel, reassignment, revision, lost authorization and source change
 
 test('an in-flight verification cannot cross logout, even after signing into the same account', async () => {
   const {bot,task,api,calls,drain,fire} = fixture();
-  bot.configure('execute','p'); await bot.claimed(task);
+  bot.configure('execute',enabled('pi')); await bot.claimed(task);
   api.getTask=async()=>{fire('soduwork-data-scope-changed');return task;};
   await drain();
   assert.deepEqual(calls,[]);
   assert.equal(bot.read().jobs[0].status,'starting');
   assert.equal(bot.enqueue(task,true),false);
   api.taskStorageKey=()=> 'fixture@client@bob';
-  assert.equal(bot.read().execute,null);
+  assert.equal(bot.read().execute.enabled,false);
 });
 
-test('unbound issues need per-item file delivery opt-in, regular claims use Pi, no repo fallback',async()=>{
+test('unbound issues need per-item file delivery opt-in, regular claims use the chosen agent, no repo fallback',async()=>{
   const {bot,task,calls,drain}=fixture();
-  bot.configure('execute','p'); delete task.repoId;
+  bot.configure('execute',enabled('opencode')); delete task.repoId;
   await bot.claimed(task); await drain(); assert.deepEqual(calls,[]);
   assert.ok(bot.enqueue(task,true)); await drain();
   delete task.repositoryIssue; task.id='two'; await bot.claimed(task); await drain();
   task.id='three';task.repoId='repo'; assert.equal(bot.enqueue(task,true),false);
-  assert.deepEqual(calls,[['file',true],['file',false]]);
+  assert.deepEqual(calls,[['file',true,'opencode'],['file',false,'opencode']]);
 });
 
 test('review bot deduplicates assigned evidence and leaves manual merge to the reviewer',async()=>{
   const {task,bot,calls,fire,drain}=fixture();
   Object.assign(task,{status:'done',requirementStage:'reviewing',reviewRequestId:'approval',reviewArtifactId:'v1'});
-  bot.configure('review','p');await drain();assert.deepEqual(calls,[]);
+  bot.configure('execute',enabled('pi'));
+  bot.configure('review',enabled('qwen'));await drain();assert.deepEqual(calls,[]);
   task.canReview=true;
   fire('soduwork-approvals-changed');await drain();
   fire('soduwork-work-task-change');await drain();
   task.reviewArtifactId='v2';fire('focus');await drain();
   task.issueDeliveryAwaitingMerge=true;task.reviewArtifactId='v3';fire('focus');await drain();
-  assert.deepEqual(calls,[['review','v1'],['review','v2']]);
+  assert.deepEqual(calls,[['review','v1','qwen'],['review','v2','qwen']]);
 });
 
 test('unknown outcomes stay blocked until an explicit retry, without persisting task text or errors',async()=>{
   const {bot,task,calls,fire,api,records,drain}=fixture();
   task.title='private task title';
   api.dispatchClaimedIssue=async()=>{calls.push('pending'); return {state:'pending',detail:'private message'};};
-  bot.configure('execute','p');await bot.claimed(task);await drain();
+  bot.configure('execute',enabled('pi'));await bot.claimed(task);await drain();
   fire('focus');await bot.claimed(task);await drain();
   assert.deepEqual(calls,['pending']);assert.equal(bot.read().jobs[0].status,'blocked');
   assert.doesNotMatch([...records.values()].join(''),/private/);
   assert.ok(bot.enqueue(task,true));await drain();assert.equal(calls.length,2);
+});
+
+test('an idle, reconfirmed Issue claim supersedes a blocked project-era receipt just once',async()=>{
+  const {task,bot,api,records,drain,fire,calls,ctx}=fixture();
+  Object.assign(task,{claimedByMe:true,hasExecutionHistory:false});
+  const key=api.taskStorageKey()+':requirement-bots-v1';
+  const receipt=(t,patch={})=>({mode:'execute',key:bot.keyFor('execute',t),id:t.id,project:t.projectId,
+    version:t.requirementVersion,status:'blocked',manual:false,at:1,...patch});
+  const jobs=[receipt(task)];
+  for(const [id,patch,prior] of [
+    ['manual',{},{manual:true}],['canceled',{},{status:'canceled'}],['started',{},{status:'started'}],
+    ['uncertain',{},{status:'starting'}],['modern',{},{agentId:'pi'}],['assigned',{claimedByMe:false}],
+    ['history',{hasExecutionHistory:true}],['unknown',{hasExecutionHistory:undefined}],
+    ['local',{repoId:null,repositoryIssue:null}],['changed',{}],['old-project',{},{project:'other'}],
+  ]){
+    const t={...task,id,...patch};
+    ctx.tasks.push(t); jobs.push(receipt(t,prior));
+  }
+  records.set(key,JSON.stringify({execute:'p',review:'',jobs}));
+  fire('focus'); await drain();
+  assert.deepEqual(calls,[]);
+  const get=api.getTask;
+  api.getTask=async id=>id==='changed'?{...await get(id),hasExecutionHistory:true}:get(id);
+  api.dispatchClaimedIssue=async(t,id,options)=>{
+    calls.push([t.id,id,options.requireClaim]); return {state:'started'};
+  };
+  bot.configure('execute',enabled('pi')); await drain();
+  assert.deepEqual(calls,[['one','pi',true],['manual','pi',true]]);
+  assert.equal(bot.read().jobs.length,jobs.length);
+  const restarted=fixture(records);
+  Object.assign(restarted.task,task);
+  restarted.fire('focus'); await restarted.drain();
+  assert.deepEqual(restarted.calls,[]);
+});
+
+test('a cold-start recovery rechecks only an idle Issue with unchanged bot settings and has a bounded retry budget',async()=>{
+  const {task,bot,api,ctx,records,drain,fire,calls,tick}=fixture();
+  Object.assign(task,{claimedByMe:true,hasExecutionHistory:false});
+  const config={enabled:true,agentId:'pi',accessMode:'full',pluginId:''};
+  const jobs=[];
+  for(const [id,patch,receipt] of [
+    ['one'],['still-offline'],['history',{hasExecutionHistory:true}],['reassigned',{claimedByMe:false}],
+    ['canceled',{},{status:'canceled'}],['in-flight',{},{status:'starting'}],['manual',{},{manual:true}],
+    ['newer',{},{retries:0}],['exhausted',{},{retries:2}],['plugin',{},{pluginId:'other'}],
+    ['standard',{},{accessMode:'standard'}],['other',{},{agentId:'codex'}],['changed'],
+  ]){
+    const t={...task,id,...patch};
+    if(id!=='one') ctx.tasks.push(t);
+    jobs.push({mode:'execute',key:bot.keyFor('execute',t),id,agentId:'pi',accessMode:'full',pluginId:'',
+      recheckIdleClaim:true,version:1,status:'blocked',manual:false,at:1,...receipt});
+  }
+  records.set(api.taskStorageKey()+':requirement-bots-v1',JSON.stringify({execute:config,jobs}));
+  const get=api.getTask;
+  api.getTask=async id=>id==='changed'?{...await get(id),hasExecutionHistory:true}:get(id);
+  api.dispatchClaimedIssue=async(t,id,options)=>{
+    assert.equal(options.requireClaim,true);
+    calls.push(t.id);
+    return t.id==='one' && calls.length>2 ? {state:'started'} : {state:'pending',reason:'DEVICE_UNAVAILABLE'};
+  };
+  fire('focus');await drain();
+  assert.deepEqual(calls,['one','still-offline']);
+  await tick();await tick();await tick();
+  assert.deepEqual(calls,['one','still-offline','one','still-offline','still-offline']);
+  assert.equal(bot.read().jobs.find(j=>j.id==='one').status,'started');
+  const restarted=fixture(records);
+  Object.assign(restarted.task,task);
+  restarted.ctx.tasks.push({...task,id:'still-offline'});
+  restarted.fire('focus');await restarted.drain();
+  assert.deepEqual(restarted.calls,[]);
+});
+
+test('a pending review started by an older client requires an explicit retry and never starts twice',async()=>{
+  const {task,bot,api,records,drain,fire,calls}=fixture();
+  Object.assign(task,{status:'doing',requirementStage:'reviewing',canReview:true,reviewArtifactId:'a',reviewRequestId:'r'});
+  const key=bot.keyFor('review',task);
+  records.set(api.taskStorageKey()+':requirement-bots-v1',JSON.stringify({review:enabled('pi'),
+    jobs:[{mode:'review',key,id:task.id,agentId:'pi',version:1,status:'started'}]}));
+  fire('focus'); await drain();
+  assert.deepEqual(calls,[]);
+  assert.ok(bot.previousReview(bot.read().jobs[0]));
+  assert.equal(bot.enqueue(task,true,'review'),true);
+  await drain();
+  assert.deepEqual(calls,[['review','a','pi']]);
+  assert.equal(bot.enqueue(task,true,'review'),false);
+});
+
+test('a previous project switch cannot opt the user into all projects or replay a previous queue',async()=>{
+  const {bot,api,task,records,calls,drain}=fixture();
+  records.set(api.taskStorageKey()+':requirement-bots-v1', JSON.stringify({
+    execute:'p',review:'',jobs:[{mode:'execute',status:'waiting',id:task.id},
+      {mode:'execute',status:'started',key:bot.keyFor('execute',task)}]}));
+  bot.schedule(); await drain();
+  assert.equal(bot.read().execute.enabled,false);
+  assert.equal(bot.read().review.enabled,false);
+  assert.equal(bot.read().jobs.length,1);
+  bot.configure('execute',enabled('pi')); await bot.claimed(task); await drain();
+  assert.deepEqual(calls,[]);
+});
+
+test('never substitute another runtime after a failed probe or dispatch after switch-off during a probe',async()=>{
+  for(const reply of [{ok:false},{...health,authStatus:'unauthed'},{...health,authStatus:'unknown'},
+    {ok:true,accessControl:{supported:true,modes:['full']}},health]){
+    const {bot,ctx,task,drain,calls}=fixture();
+    assert.equal(bot.configure('execute',enabled('freehand')),false);
+    bot.configure('execute',enabled('codex'));
+    ctx.soduWorkAPI.conversationSession.probe=async id=>{
+      calls.push(id);
+      if(reply===health)bot.configure('execute',{enabled:false,agentId:'codex'});
+      return reply;
+    };
+    await bot.claimed(task); await drain();
+    assert.deepEqual(calls,['codex']);
+    assert.equal(bot.read().jobs[0].status,'blocked');
+  }
 });
 
 test('issue and PR/MR links use only the synchronized repository and verified numeric id',()=>{

@@ -58,9 +58,11 @@
       return read.promise;
     }
     async function load(force = false) {
-      if (loading && !force) return loading;
-      if (force) { loaded = false; error = ''; loadGeneration++; }
-      const generation = loadGeneration;
+      // A blank view can acquire a draft id during discovery. A new picker
+      // must not cache the empty result of an obsolete view's request.
+      if (loading && !force && matches(loading.scope)) return loading.promise;
+      if (force) { loaded = false; error = ''; }
+      const generation = ++loadGeneration;
       const requested = scope();
       const job = Promise.all([api()?.runtimes?.(force ? { force: true } : undefined), loadPreference(requested, force)]).then(([runtimes]) => {
         if (generation !== loadGeneration || !matches(requested)) return;
@@ -79,8 +81,8 @@
         retryable = runtimes.retryable;
         loaded = true; error = '';
       }).catch(reason => { if (generation === loadGeneration && matches(requested)) { error = String(reason.message || reason); loaded = true; } })
-        .finally(() => { if (loading === job) loading = null; paint(); });
-      loading = job;
+        .finally(() => { if (loading?.promise === job) { loading = null; paint(); } });
+      loading = {scope:requested, promise:job};
       return job;
     }
     const offRuntimes = api()?.onRuntimesChanged?.(() => { void load(true); });
@@ -124,8 +126,12 @@
           ? {thinking:{level:(adapterId === 'codex' || global.SoduWorkModelChoice?.parseVendorModelRef?.(ctx._sessionOptions.modelName)
             ? ctx._sessionOptions.reasoningEffort : ctx._sessionOptions.thinkingLevel) || ''}} : {})};
     }
-    return {active, state, async runtimes(force = false) { await load(force === true); return {ok:!error, reason:error, runtimes:catalog,
-        availableRuntimes:catalog, missing, checkedAt, retryable}; },
+    return {active, state, async runtimes(force = false) {
+        const requested = scope();
+        await load(force === true);
+        if (!matches(requested)) return {ok:false, reason:'会话已切换，请重新选择 Agent'};
+        return {ok:!error, reason:error, runtimes:catalog, availableRuntimes:catalog, missing, checkedAt, retryable};
+      },
       async selectRuntime(id) {
         const unavailable = {ok:false, reason:'请选择当前可用的 Agent'};
         if (!active() || !loaded || error || !catalog.some(item => item.id === id)) return unavailable;
@@ -293,6 +299,8 @@ function _mount() {
     if (global.WorkComposer) {
       WorkComposer.upgradeChat(host.querySelector('.nbox'), {
         picker: () => ctx._pluginMention,
+        onCreate: (kind, brief) => global.SoduWorkCreation.start(ctx, kind, { brief }),
+        isConnecting: () => global.SoduWorkCreation.current(ctx)?.kind === 'connector',
         scope: () => JSON.stringify([ctx._viewEpoch, ctx._ref, ctx._draftScopeEpoch,
           ctx._draftOwnerScope(), ctx._pluginResolveSeq]),
         state: () => ({ cloudHandoff: ctx._snap?.cloudHandoff,
@@ -322,6 +330,9 @@ function _mount() {
   }
 
 function _openPluginBuilder(seed, context) {
+    if (global.SoduWorkCreation?.enabled('plugin')) {
+      return global.SoduWorkCreation.start(ctx, 'plugin', { brief: seed });
+    }
     /*
      * Within an existing conversation, treat the plugin-development helper as this turn's
      * personal plugin. Do not create another WorkspaceHost session and lose context.
@@ -1043,8 +1054,16 @@ function _bind(el) {
       if (handleDeliveryAction(e.target)) return;
       if (handleLibraryAction(e.target)) return;
       const preview = outputPreviewButton(e.target);
+      const connectorDraft = e.target.closest('[data-open-connector-draft]');
+      if (connectorDraft) {
+        if (global.SoduWorkCreationDialogue?.open(ctx, connectorDraft)) return;
+        void global.openConversationConnectorDraft?.(connectorDraft.dataset.connectorDraftRef,
+          connectorDraft.dataset.openConnectorDraft, connectorDraft);
+        return;
+      }
       const pluginDraft = e.target.closest('[data-install-plugin-draft]');
       if (pluginDraft) {
+        if (global.SoduWorkCreationDialogue?.open(ctx, pluginDraft)) return;
         if (typeof global.openConversationPluginDraft === 'function') {
           void global.openConversationPluginDraft(pluginDraft.dataset.pluginDraftRef,
             pluginDraft.dataset.installPluginDraft, pluginDraft);

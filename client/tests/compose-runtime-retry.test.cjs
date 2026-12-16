@@ -191,7 +191,7 @@ test('a pending manual switch fences submissions and a superseded selection cann
 
 test('runtime maintenance follows the selected location and never falls back from cloud to local', () => {
   const f = fixture(() => ({ok:true,runtimes:fullCatalog})), calls = [];
-  f.context.openAgentsEntry = () => calls.push('agents');
+  f.context.openAgentsEntry = options => calls.push(options.tab);
   f.context.WorkspaceHost = {open: page => calls.push(page)};
   f.more();
   f.runtime.setLocation('cloud'); f.more();

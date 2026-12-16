@@ -123,7 +123,7 @@ module.exports = async function ({js, click, type, navigate, until, report, win,
     await click('[data-archive-sort=alpha]'); assert.equal(await js('document.querySelector("#archiveHistoryList").textContent.includes("No archived match")'), false);
   });
   await scenario('skin', 'local skin switches and theme tokens', async () => {
-    await click('.skin-card[data-id=flat-azure]'); assert.equal(await js('document.documentElement.dataset.theme'), 'azure');
+    await click('.skin-card[data-id=jade-orb]'); assert.equal(await js('document.documentElement.dataset.theme'), 'jade');
     await click('.skin-card[data-id=bear-ruby]'); assert.equal(await js('document.documentElement.dataset.theme'), 'ruby');
   });
   await scenario('settings', 'display flags, reminder/font, work root and locale', async () => {

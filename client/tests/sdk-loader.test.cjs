@@ -32,6 +32,24 @@ test('optional warmup files do not mask authoritative SDK import failures', asyn
   await assert.rejects(loader.load(entry), /SDK installation damaged/);
 });
 
+test('Pi prewarm loads the lazy chat transport once without opening a conversation or calling the model', async t => {
+  const root = fixture(t), entry = path.join(root, 'index.js');
+  const ai = path.join(root, 'node_modules', '@earendil-works', 'pi-ai');
+  fs.mkdirSync(path.join(ai, 'api'), { recursive: true });
+  fs.writeFileSync(entry, 'export function createAgentSession() { throw Error("unexpected conversation"); }');
+  fs.writeFileSync(path.join(ai, 'package.json'), JSON.stringify({ type: 'module', exports: './index.js' }));
+  fs.writeFileSync(path.join(ai, 'index.js'), 'export const calls = [];');
+  fs.writeFileSync(path.join(ai, 'api', 'openai-completions.js'),
+    'import { calls } from "../index.js"; calls.push("import"); export function stream() { calls.push("request"); }');
+  const session = require('../main/pi-session/session');
+  const entries = t.mock.method(require('../main/pi-session/session-helpers'), 'entryCandidates', () => [entry]);
+  t.mock.method(require('../main/pi-session/model-config'), 'prepare', async () => ({ ok: true }));
+  const results = await Promise.all([session.prewarm({}, null), session.prewarm({}, null)]);
+  assert.ok(results.every(r => r.ok));
+  assert.deepEqual(results[0].sdk.thinkingApi.calls, ['import']);
+  assert.equal(entries.mock.callCount(), 1);
+});
+
 test('warmup follows nested import exports and respects missing subpaths', async t => {
   const root = fixture(t), entry = path.join(root, 'index.js');
   const pkg = path.join(root, 'node_modules', 'example'); fs.mkdirSync(pkg, { recursive: true });

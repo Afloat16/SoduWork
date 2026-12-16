@@ -163,7 +163,8 @@
           '<header class="rq-lane-head"><div class="rq-lane-heading"><h2 class="rq-lane-title" id="' + domId + '-title" title="' + esc(hint || title) + '">' +
           (stage ? icon(id) : icon(state.group === 'owner' ? 'person' : 'project')) + '<span' + (stage || id === '__none' ? '' : ' data-user-content') + '>' + esc(title) +
           '</span><em>' + items.length + '</em></h2>' + (stage && hint ? '<p class="rq-lane-hint" title="' + esc(hint) + '">' + esc(compactHints[id] || hint) + '</p>' : '') + '</div>' +
-          (!archived && stage && id === 'reviewing' ? global.RequirementBotPanel?.button('review') || '' : '') +
+          (!archived && stage && (id === 'ready' || id === 'reviewing')
+            ? global.RequirementBotPanel?.button(id === 'ready' ? 'execute' : 'review') || '' : '') +
           (!archived && stage && ['intake', 'ready'].includes(id) ? '<button type="button" class="rq-column-add" data-rq-create="' + id +
             '" aria-label="在' + esc(title) + '新建需求">' + icon('plus') + '</button>' : '') + '</header>' +
           '<div class="rq-lane-cards" id="' + domId + '" tabindex="0" role="region" aria-labelledby="' + domId + '-title">' +
@@ -220,6 +221,7 @@
     };
     return '<button type="button" role="menuitem" data-rq-open="' + id + '">打开详情</button>' +
       (assignable(task) ? '<button type="button" role="menuitem" data-rq-assign="' + id + '">安排执行</button>' : '') +
+      (global.RequirementBotPanel?.cardAction(task) || '') +
       (R.canTriage(task) ? ['intake', 'clarifying', 'ready'].filter(key => key !== R.stage(task)).map(key =>
         '<button type="button" role="menuitem" data-rq-move="' + id + '" data-rq-target="' + key + '">' +
         ({intake:'放回收集箱', clarifying:'标记待补充', ready:'准备好，移到待开始'})[key] + '</button>').join('') : '') +

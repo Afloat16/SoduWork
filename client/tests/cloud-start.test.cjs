@@ -156,6 +156,9 @@ test('attachments and unsupported local selections cannot be silently dropped', 
   await assert.rejects(cloud.start({ ...base, attachments: [{ name: '../secret', data: Buffer.from('x') }] }), /普通文件/);
   await assert.rejects(cloud.start({ ...base, attachments: [{ name: 'dir', path: f.root }] }), /文件夹/);
   await assert.rejects(cloud.start({ ...base, attachments: [{ name: 'missing', path: path.join(f.root, 'absent') }] }));
+  const { marker } = require('../core/connector-secret-file');
+  await assert.rejects(cloud.start({ ...base, text: marker + ' synthetic' }), /凭据文件/);
+  await assert.rejects(cloud.start({ ...base, attachments: [{ name: 'copy.txt', data: Buffer.from(marker) }] }), /凭据文件/);
   assert.equal(f.starts(), 0);
 });
 test('cloud history and recovered requests remain scoped to the logged in account', async t => {

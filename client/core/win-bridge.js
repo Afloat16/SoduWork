@@ -57,7 +57,7 @@
     const prevSkinId = Store._cfg._lastSkinId;
     const prevShortcuts = JSON.stringify(Store._cfg.shortcutBindings);
     const prevShortcutVersion = Store._cfg.shortcutBindingsVersion;
-    Object.assign(Store._cfg, incoming);
+    (global.SoduWorkStoreLifecycle?.mergeCfg || Object.assign)(Store._cfg, incoming);
     const c = Store._cfg;
     if (prevShortcuts !== JSON.stringify(c.shortcutBindings) || prevShortcutVersion !== c.shortcutBindingsVersion) {
       global.ShortcutSettings?.reloadBindings?.();
@@ -288,9 +288,10 @@
     if (!routeToWorkWindow('models') && typeof openModelsPanel === 'function') openModelsPanel();
   };
   /* Manage installed CLI runtimes, configuration, and connection tests. */
-  global.openAgentsEntry = function () {
-    if (routeToWorkWindow('agents', { tab: 'runners' })) return true;
-    if (typeof openAgentsPanel === 'function') { openAgentsPanel({ tab: 'runners' }); return true; }
+  global.openAgentsEntry = function (options) {
+    const target = { tab: options?.tab === 'agents' ? 'agents' : 'runners' };
+    if (routeToWorkWindow('agents', target)) return true;
+    if (typeof openAgentsPanel === 'function') { openAgentsPanel(target); return true; }
     return false;
   };
   /* Manage commit identity and push credentials. */

@@ -31,16 +31,7 @@ const SKINS = new Proxy({}, {
 
 /* Current skin ID. */
 function currentSkinId() {
-  const ch = cfg.character || 'soduwork';
-  const pal = cfg.theme || 'vivid';
-  const tube = cfg.tube || 'glass';
-  const skins = _getSkins();
-  const exact = skins.find(s => s.character === ch && s.palette === pal && s.tube === tube);
-  if (exact) return exact.id;
-  const partial = skins.find(s => s.character === ch && s.palette === pal);
-  if (partial) return partial.id;
-  const any = skins.find(s => s.character === ch);
-  return any ? any.id : 'bear-vivid';
+  return typeof SkinRegistry !== 'undefined' ? SkinRegistry.resolveSkin(cfg).id : 'soduwork-logo';
 }
 
 /*
@@ -49,7 +40,7 @@ function currentSkinId() {
  */
 function applySkin(skinId) {
   const s = SkinRegistry ? SkinRegistry.getSkin(skinId) : _getSkins().find(x => x.id === skinId);
-  if (!s) return;
+  if (!s || s.legacy) return;
   const previousSkinId = cfg._lastSkinId;
   cfg.character = s.character;
   cfg.theme = s.palette;
@@ -58,9 +49,6 @@ function applySkin(skinId) {
   cfg._defaultLogoVersion = 1;
   saveCfg();
   refreshSkinAppearance(previousSkinId);
-  /* Translate the name before inserting it into the localized bubble template. */
-  const shownName = (typeof SoduWorkI18n !== 'undefined' && SoduWorkI18n.translateText) ? SoduWorkI18n.translateText(s.name) : s.name;
-  if (typeof petSay === 'function') petSay('换上「' + shownName + '」~');
 }
 
 // Local choices and remote config patches share the same visual effects without saving twice.

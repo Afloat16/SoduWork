@@ -67,6 +67,37 @@ test('FreeHand needs explicit consent even with a saved full preference and neve
   assert.throws(() => consent.reserve(f.event, { ...opts, accessDraftId: 'other', accessConsentId: pi.consentId }), /失效/);
 });
 
+test('FreeHand can restore history without authorizing a new turn', async t => {
+  const { app, cwd } = desktop(t);
+  const history = [
+    { kind: 'user', text: 'Old question', seq: 1, round: 1, seg: 1, at: 1700000000, done: true },
+    { kind: 'say', text: 'Old answer', seq: 2, round: 1, seg: 1, at: 1700000001, done: true },
+  ];
+  const calls = [];
+  const runnerRuntime = { async rpc(op, input) {
+    calls.push(op);
+    if (op === 'runtime.detect') return require('./fixture/runner-access.cjs').runnerDetected('freehand');
+    if (op === 'job.session') return { ok: true, data: { ref: input.ref, cli: 'freehand', workDir: cwd,
+      state: 'done', status: 'done', taskId: 'chat-fixture', started: 1700000000, ended: 1700000001,
+      ok: true, seq: history.length, items: history.filter(i => i.seq > (input.since || 0)).slice(0, input.limit || 100) } };
+    if (op === 'runtime.sessions') return { ok: true, data: { runs: [] } };
+    throw Error('unexpected ' + op);
+  } };
+  const adapter = createRunnerRuntimeAdapter({ app, runnerRuntime, runtimeSpec,
+    modelConfig: { fetchModel: async () => ({ ok: true, model: { id: 'synthetic', key: 'fixture' } }) } });
+  const session = await adapter.resumeSession({ identity: {}, native: { runner: { openOptions: {
+    cwd, modelName: 'synthetic', resumePath: 'chat-fixture', resumedConversation: true } } } });
+  t.after(() => session.dispose());
+  for (let n = 0; n < 100 && (session.snapshot().messages.length !== 2 || session.snapshot().status !== 'idle'); n++)
+    await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(session.snapshot().messages.map(x => x.text || x.blocks?.[0]?.text), ['Old question', 'Old answer']);
+  assert.equal(session.snapshot().accessPolicy, null);
+  const result = await session.send({ text: 'Follow up' }).completion;
+  assert.equal(result.ok, false);
+  assert.match(result.reason, /FreeHand/);
+  assert.equal(calls.some(op => ['job.dispatch', 'job.comment'].includes(op)), false);
+});
+
 test('FreeHand rechecks the live local Runner before dispatch and refuses background and bound work', async t => {
   const { app, cwd } = desktop(t);
   const accessPolicy = rules.create('full', cwd);

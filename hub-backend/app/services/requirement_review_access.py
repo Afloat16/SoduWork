@@ -2,8 +2,46 @@
 from datetime import datetime, timezone
 
 from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy.orm import aliased
 
 from .. import automation_models as am, models
+from ..repository_issue_models import RepositoryIssueLink
+
+
+def agent_issue_owner():
+    """Only a verified agent delivery on a linked, creatorless Issue can use this fallback.
+
+    Recheck the live repository mapping, owner and execution receipts both when
+    assigning and when reading a persisted assignment. A task owner alone is
+    never evidence of an AI delivery.
+    """
+    task, artifact, event = models.Task, am.ArtifactVersion, models.TaskEvent
+    dispatch = aliased(event)
+    repo, project, link = models.Repo, models.Project, RepositoryIssueLink
+    turn = task.work_routing["conversationTurn"]
+    return and_(
+        task.origin.in_(("github_issue", "gitlab_issue")), task.created_by.is_(None),
+        task.requester_user_id.is_(None), task.review_recipient_user_id.is_(None),
+        task.owner_user_id == task.assignee_user_id,
+        artifact.task_id == task.id, artifact.kind == "code", artifact.created_by_kind == "system",
+        func.length(artifact.commit_sha).in_((40, 64)), artifact.branch != "",
+        turn["state"].as_string() == "completed", turn["executor"].as_string() == "dispatch",
+        turn["executionRef"].as_string() != "",
+        select(link.id).join(repo, repo.source_repository_id == link.catalog_id).join(
+            project, project.id == repo.project_id).where(
+            link.task_id == task.id, repo.id == task.repo_id, project.id == task.project_id,
+            project.owner_user_id == task.owner_user_id, project.is_archived.is_(False),
+            repo.is_archived.is_(False),
+        ).correlate(task).exists(),
+        select(event.id).join(dispatch, dispatch.task_id == event.task_id).where(
+            event.task_id == task.id, event.kind == "ai.committed",
+            event.detail["head"].as_string() == artifact.commit_sha,
+            event.detail["branch"].as_string() == artifact.branch,
+            dispatch.kind == "ai.dispatched", dispatch.at <= event.at,
+            dispatch.detail["assigneeType"].as_string() == "agent",
+            dispatch.detail["ref"].as_string() == turn["executionRef"].as_string(),
+        ).correlate(task, artifact).exists(),
+    )
 
 
 async def pending_task_ids(session, user_id, task_ids):
@@ -37,8 +75,11 @@ async def pending_review_assignments(session, task_ids, user_id=None, *, artifac
         models.User, models.User.id == recipient,
     ).where(
         or_(artifact.created_by_kind != "user", artifact.created_by_id.is_distinct_from(recipient)),
-        or_(legacy, func.coalesce(task.assignee_user_id, task.owner_user_id).is_distinct_from(recipient),
-            and_(task.created_by == recipient, assignment.sources[0]["type"].as_string() == "task_creator")),
+        or_(legacy, and_(assignment.sources[0]["type"].as_string().is_distinct_from("agent_issue_owner"),
+                         func.coalesce(task.assignee_user_id, task.owner_user_id).is_distinct_from(recipient)),
+            and_(task.created_by == recipient, assignment.sources[0]["type"].as_string() == "task_creator"),
+            and_(assignment.sources[0]["type"].as_string() == "agent_issue_owner",
+                 task.owner_user_id == recipient, agent_issue_owner())),
         models.User.is_active.is_(True), task.archived_at.is_(None),
         task.status != "cancel", request.status == "pending",
         artifact.state.not_in({"rejected", "superseded"}),

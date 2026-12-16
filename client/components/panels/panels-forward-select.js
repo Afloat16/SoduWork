@@ -142,7 +142,8 @@
     const bottomEdge = topEdge + height, rightEdge = leftEdge + width;
     if (rect.bottom < topEdge || rect.top > bottomEdge || rect.right < leftEdge || rect.left > rightEdge) { close(false); return; }
     const compactTime = record.select.dataset.forwardSelect === 'compact-time';
-    const menuWidth = Math.min(Math.max(rect.width, compactTime ? 96 : 240), width - margin * 2);
+    const minWidth = compactTime ? 96 : popup.parentElement === document.body ? 240 : 180;
+    const menuWidth = Math.min(Math.max(rect.width, minWidth), width - margin * 2);
     popup.style.width = menuWidth + 'px';
     const confirm = opened.runtime && opened.dialog?.querySelector('#fwdConfirm')?.getBoundingClientRect();
     const lowerEdge = confirm?.height ? Math.min(bottomEdge, confirm.top) : bottomEdge;
@@ -271,7 +272,7 @@
     const id = 'fwd-select-menu-' + (++nextId);
     const compactTime = record.select.dataset.forwardSelect === 'compact-time';
     popup.className = 'fwd-select-popup' + (compactTime ? ' fwd-select-compact-time' : ''); popup.id = id;
-    // The menu is portaled to body, outside its module's skin and font scope.
+    // Portaled menus may be outside their module's skin and font scope.
     function syncTheme() {
       const style = getComputedStyle(record.trigger);
       for (const key of themeKeys) popup.style.setProperty(key, style.getPropertyValue(key));
@@ -289,7 +290,8 @@
       const field = document.createElement('label'); field.className = 'fwd-runtime-search';
       field.append(runtimeIcon('search'), search); popup.append(field, list);
     } else popup.append(search, list);
-    document.body.appendChild(popup);
+    // Keep a nested picker in its invoker's top layer for native light dismissal.
+    (record.trigger.closest('[popover]') || document.body).appendChild(popup);
     const dialog = record.trigger.closest('[role="dialog"]'), owns = dialog?.getAttribute('aria-owns');
     if (dialog) setAttr(dialog, 'aria-owns', [owns, id].filter(Boolean).join(' '));
     const themeObserver = new MutationObserver(() => { syncTheme(); position(); });

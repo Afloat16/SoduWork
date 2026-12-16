@@ -284,7 +284,8 @@ if (typeof electron === 'string') {
     await wait(visible(devices + ' [data-retry]'));
     await wait(visible(privacy + ' [data-delete]'));
     assert.equal(await js("document.querySelector('#personalAccountContent #boxNameInput')===window.deviceNameInput"), true);
-    assert.equal(await js("document.querySelectorAll('.personal-account-device h2 svg').length"), 1);
+    assert.equal(await js("document.querySelectorAll('#personalAccountContent h2 svg').length"), 0);
+    assert.equal(await js("document.querySelector('.personal-account-device h2').textContent"), '当前设备');
     await click(security + ' [data-email-change]');
     await click('.ac-email-change [data-ac-close]');
     await click(privacy + ' [data-legal=privacy]');

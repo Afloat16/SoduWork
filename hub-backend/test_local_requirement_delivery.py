@@ -155,6 +155,11 @@ class LocalRequirementDeliveryTests(unittest.IsolatedAsyncioTestCase):
                 await self.assert_pending_creator_review(tid)
 
     async def test_artifact_bot_no_project_dispatch_stops_at_pending_review(self):
+        for agent in ("local:pi", "local:qwen"):
+            with self.subTest(agent=agent):
+                await self.assert_artifact_bot_delivery(agent)
+
+    async def assert_artifact_bot_delivery(self, agent):
         created = await self.call("POST", "tasks", json={"title": "Standalone report",
             "note": "Prepare a report", "acceptanceCriteria": ["A complete report"], "triageStage": "ready"})
         self.assertEqual(created.status_code, 200, created.text)
@@ -169,12 +174,13 @@ class LocalRequirementDeliveryTests(unittest.IsolatedAsyncioTestCase):
         scope = {"conversationId": "chat", "turnId": "turn", "executor": "native", "submissionMode": "auto",
                  "requirementBot": guard}
         route = f"tasks/{tid}/conversation-turn"
-        prepare = {**scope, "action": "prepare", "executionChoice": "native", "agentId": "local:pi"}
+        prepare = {**scope, "action": "prepare", "executionChoice": "native", "agentId": agent}
         stale = await self.call("POST", route, json={**prepare, "requirementBot": {**guard, "updatedAt": 1}})
         self.assertEqual(stale.status_code, 409, stale.text)
         queued = await self.call("POST", route, json=prepare)
         self.assertEqual(queued.status_code, 200, queued.text)
         self.assertEqual(queued.json()["turn"]["requirementBot"], guard)
+        self.assertEqual(queued.json()["task"]["workRouting"]["executionContext"]["agent"]["id"], agent)
         started = await self.call("POST", route, json={**scope, "action": "start"})
         self.assertEqual(started.status_code, 200, started.text)
         delivered = await self.deliver(tid)

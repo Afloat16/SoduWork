@@ -170,11 +170,11 @@ if (typeof electron === 'string') {
         }
         for (const row of report.pages) {
           const pageGutter = byWidth.get(row.width);
-          const gutter = row.view === 'account' ? Math.max(pageGutter, (row.panelWidth - 920) / 2) : pageGutter;
+          const gutter = row.view === 'account' ? Math.max(pageGutter, (row.panelWidth - 800) / 2) : pageGutter;
           const near = (value, expected) => assert.ok(Math.abs(value - expected) <= 1,
             `${row.view} at ${row.width}: expected ${expected}, got ${value}`);
           if (workspaceSettings) {
-            if (row.width >= 1920) near(row.panelWidth - 2 * gutter, row.view === 'account' ? 920 : 1420);
+            if (row.width >= 1920) near(row.panelWidth - 2 * gutter, row.view === 'account' ? 800 : 1420);
             else assert.ok(pageGutter <= 35, row.view + ' should use available space');
           }
           // Settings groups share a multi-column grid. Compare its two outside edges.
@@ -186,15 +186,21 @@ if (typeof electron === 'string') {
           near(row.title, gutter + headerInset);
           if (row.actions !== null) near(row.actions, gutter + headerInset);
         }
-        if (workspaceSettings) report.checks.push('Settings headings and actions follow page edges, with a centered 920px account column');
+        if (workspaceSettings) report.checks.push('Settings headings and actions follow page edges, with a centered 800px account column');
         else await require('./page-audit-settings-groups.cjs')({ win, js, click, type, until, shot, report, resize });
         report.ok = true;
       } else if (settingsLayout) {
         await until('window.WorkspaceHost?.view === "account"');
         await js(`setFixtureAuth("active");
           fixtureData.myModels.providers = [{id:'demo-models', name:'示例模型服务', modelNames:[]}];
-          fixtureData.runners.runners = [{runnerId:'demo', label:'示例用户的执行机', owned:true,
-            online:true, manageable:true, scope:'current-instance', agents:[{name:'Pi',version:'1.4.0'}]}];`);
+          fixtureData.runners.runners = [{runnerId:'demo', label:'设计工作站', owned:true, version:'1.7.0',
+            online:true, manageable:true, scope:'current-instance', embedded:true, os:'Windows 11',
+            busy:1, maxConcurrent:4, queueDepth:2, cpuPercent:28, memoryPercent:62,
+            workRoot:'fixture/workspace', capabilities:{reportedAt:1,available:['files','terminal']},
+            agents:['Pi','Codex Harness','OpenCode','Qwen Code','Kimi Code','DeepSeek Harness','Claude Code ACP']
+              .map(name => ({name, version:'1.4.0'}))},
+            {runnerId:'remote',label:'云端构建机',owned:true,online:true,mode:'draining',scope:'personal-cloud',
+            os:'Linux', version:'1.7.0', maxConcurrent:2, cpuPercent:7, memoryPercent:43, agents:[{name:'Pi'}]}];`);
         await click('#wsSettingsDialog [data-view="agents"]');
         await click('[data-agtab="runners"]');
         await until('document.querySelector(".rn-card")');
@@ -202,19 +208,25 @@ if (typeof electron === 'string') {
           win.setContentSize(width, 700);
           await js('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
           const geometry = await js(`(() => {
-            const card = document.querySelector('.rn-card');
-            const box = card.getBoundingClientRect(), dir = document.querySelector('.rn-directory').getBoundingClientRect();
+            const [card, next] = document.querySelectorAll('.rn-card');
+            const box = card.getBoundingClientRect(), other = next.getBoundingClientRect();
             const actions = Array.from(card.querySelectorAll('.rn-actions button'));
-            return { fits: card.scrollWidth <= card.clientWidth && actions.every(b => b.offsetHeight < 40),
-              stacked: dir.top >= box.bottom, aligned: Math.abs(dir.left - box.left) < 1 };
+            const list = card.querySelector('[data-rn-preview]');
+            const hidden = list.querySelectorAll(':scope > span[hidden]').length;
+            const marker = list.querySelector('em');
+            return { fits: card.scrollWidth <= card.clientWidth && actions.every(b => b.offsetHeight < 40)
+                && list.scrollWidth <= list.clientWidth && (hidden ? marker.textContent === '+' + hidden : marker.hidden),
+              stacked: other.top >= box.bottom, aligned: Math.abs(other.left - box.left) < 1 && other.width === box.width };
           })()`);
           assert.ok(geometry.fits, 'Runner card content fits at ' + width);
-          if (width <= 960) assert.ok(geometry.stacked && geometry.aligned, 'Runner cards align at ' + width);
+          assert.ok(geometry.stacked && geometry.aligned, 'Runner cards align at ' + width);
           await delay(100);
           await shot('runner-' + width);
         }
         await click('[data-rn-card-toggle="demo"]');
         await until('document.querySelector(".rn-card.is-expanded")');
+        assert.equal(await js("document.querySelectorAll('.is-expanded .rn-agent-tag-list > span:not([hidden])').length"), 7);
+        await shot('runner-expanded');
         report.pages.push({view:'runners', loaded:true});
         win.setContentSize(960, 700);
         for (const key of ['models', 'codeacct']) {

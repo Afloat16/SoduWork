@@ -271,7 +271,7 @@ if (typeof electron === 'string') {
     assert.equal(await js(`document.querySelector('#rn-card-fixture-local .rn-state').textContent`),'可接任务');
     const preview = await js(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
       const list = document.querySelector('#rn-card-fixture-local .rn-agent-tag-list');
-      const tags = [...list.querySelectorAll('span')], marker = list.querySelector('em');
+      const tags = [...list.querySelectorAll(':scope > span')], marker = list.querySelector('em');
       resolve({ total: tags.length, hidden: tags.filter(tag => tag.hidden).length,
         marker: marker.hidden ? '' : marker.textContent });
     })))`);

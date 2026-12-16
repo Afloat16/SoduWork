@@ -2,6 +2,7 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const source=fs.readFileSync(path.join(__dirname,'../components/panels/chat-session-controller.js'),'utf8');
+const recovery=fs.readFileSync(path.join(__dirname,'../components/panels/chat-draft-recovery.js'),'utf8');
 const deferred=()=>{let resolve,reject;const promise=new Promise((done,fail)=>{resolve=done;reject=fail;});return{promise,resolve,reject};};
 const tick=()=>new Promise(setImmediate);
 const opened=id=>({ok:true,ref:'ref-'+id,sessionId:id,adapterId:'qwen',model:{id:'review-model'},
@@ -24,6 +25,14 @@ function fixture(open,options={}){
   vm.runInNewContext(source,{window,setTimeout:options.setTimeout || setTimeout,clearTimeout});
   const controller=window.ChatSessionController.create(ctx);Object.assign(ctx,controller);
   return{ctx,controller,window,native,opens,sends,released,failures,input,owner:value=>{owner=value;}};
+}
+
+function attachDrafts({ ctx, window, input }) {
+  ctx._conversationDrafts = new Map();
+  ctx._failedConversationDrafts = new Map();
+  const document = { getElementById: id => id === 'nchatInput' ? input : null };
+  vm.runInNewContext(recovery, { window, document, setTimeout, clearTimeout });
+  Object.assign(ctx, window.ChatDraftRecovery.create(ctx));
 }
 
 for(const code of ['ACCOUNT_HISTORY_UNAVAILABLE','SESSION_FORBIDDEN','OWNER_MISMATCH','TASK_BINDING_MISMATCH']){
@@ -190,6 +199,7 @@ for (const recovered of [true, false]) test('an incomplete preview keeps the uns
     snapshot: { localReplica: true, messages, execution: { readOnly: true, canContinueOnDevice: n !== 3 || recovered },
       ...(n === 3 && !recovered ? { historyRecovery: { reasonCode: 'HISTORY_INCOMPLETE', incomplete: true } } : {}) } });
   const f = fixture((options, n) => options.historyIntent === 'continue' ? activation.promise : preview(n));
+  attachDrafts(f);
   f.window.ChatStatus = require('../components/panels/panels-chat-status.js');
   f.ctx._runtimeBusy = () => false;
   const files = [{ name: 'draft.txt' }];
@@ -197,9 +207,14 @@ for (const recovered of [true, false]) test('an incomplete preview keeps the uns
   assert.equal(await f.controller._ensure('original'), true);
   const send = f.controller._sendCore();
   await tick();
+  assert.equal(f.ctx._sendPreflight.historyMessage.text, 'Retained review draft');
+  assert.equal(f.input.value, '');
   f.input.value = 'Updated while checking the archive';
+  f.ctx._rememberConversationDraft();
   activation.resolve({ ok: false, code: 'HISTORY_INCOMPLETE', reason: 'History is incomplete' });
   assert.equal(await send, false);
+  assert.equal(f.ctx._failedConversationDrafts.get('original').draft.text, 'Retained review draft');
+  assert.equal(f.ctx._conversationDraftText('original'), 'Updated while checking the archive');
   await tick();
   assert.deepEqual(f.released, ['preview-1']);
   assert.equal(f.ctx._ref, '');
@@ -489,13 +504,16 @@ test('cancelling workspace selection during send preserves the completed preview
   const preview = { status:'idle', localReplica:true, messages:[{role:'assistant', text:'Saved reply'}],
     execution:{readOnly:true, canContinueOnDevice:true} };
   const files = [{ name:'report.txt' }];
-  Object.assign(f.ctx, { _sessionId:'original', _ref:'reader', _snap:preview, _runtimeBusy:() => false,
+  attachDrafts(f);
+  Object.assign(f.ctx, { _sessionId:'original', _draftKey:'original', _ref:'reader', _snap:preview, _runtimeBusy:() => false,
     _messageAttachments:{names:() => files.map(file => file.name), files:() => files, clear:assert.fail} });
   assert.equal(await f.controller._sendCore(), false);
   assert.equal(f.ctx._snap, preview);
   assert.equal(f.ctx._ref, 'reader');
   assert.equal(f.ctx._sendPreflight, null);
   assert.equal(f.input.value, 'Retained review draft');
+  assert.equal(f.ctx._conversationDraftText('original'), f.input.value);
+  assert.equal(f.ctx._messageAttachments.files(), files);
   assert.deepEqual(f.failures, []);
   assert.deepEqual(f.released, []);
   assert.deepEqual(f.sends, []);

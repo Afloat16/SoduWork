@@ -393,6 +393,9 @@ def _compose(t, ctx: dict) -> str:
         if blk:
             parts.append(blk.strip())
     mcp_specs = dict(dict(ctx.get("mcpConfig") or {}).get("servers") or {})
+    if ctx.get("mcpSelectionRequired"):
+        parts.append("本轮未能确定唯一可用的连接。请先让用户确认目标连接的标签或平台，"
+                     "确认前不要执行查询或写入，不要索取凭据或改用默认账号、其他授权或历史配置。")
     if mcp_specs:
         from . import skills as _skills
         bridge = os.path.join(_skills.bundled_root(), "mcp-tools", "scripts", "mcp.mjs")

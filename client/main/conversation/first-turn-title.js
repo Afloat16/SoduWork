@@ -3,6 +3,7 @@
 const crypto = require('node:crypto');
 const titles = require('./titles');
 const { visibleTitleText } = require('../pi-session/session-helpers');
+const { resultState } = require('../pi-session/task-turn');
 const { fetchModel } = require('../pi-session/model-config');
 const { runtime } = require('../agent-runtime/runtime-catalog');
 const { create: createGenerator } = require('../app-ai-generate.cjs');
@@ -73,12 +74,12 @@ function create({ app, identityOf, authorizeAI, isCurrent,
     } catch (_) { return null; } // Optional naming must never prevent sending the message.
   }
 
-  async function accepted(handle, request) {
+  async function accepted(handle, request, completion) {
     if (!drafts.delete(handle) || !request) return;
     const id = handle.sessionId;
     let revision;
     function assertCurrent() {
-      if (!isCurrent(handle) || handle.taskRef || handle.taskIds?.length ||
+      if (!isCurrent(handle) || handle.sessionId !== id || handle.taskRef || handle.taskIds?.length ||
           titles.read(app, id)?.titleUpdatedAt !== revision)
         throw Error('Conversation title is no longer pending');
     }
@@ -88,7 +89,14 @@ function create({ app, identityOf, authorizeAI, isCurrent,
       if (!initial) return;
       revision = initial.titleUpdatedAt;
       handle.applyGeneratedTitle(initial.title);
-      if (!request.model) return;
+      // Keep the local preview if a follow-up is waiting or the user has left.
+      // The optional model call must never compete with the first turn.
+      const assertIdle = () => {
+        if (handle.detached || handle.inFlight?.()) throw Error('Conversation is no longer idle');
+      };
+      if (!request.model || resultState(await completion) !== 'completed') return;
+      assertIdle();
+      assertCurrent();
 
       const result = await generator(request.agent)({ appBridge: { appId: 'conversation-title' } }, {
         requestId: crypto.randomUUID(), model: request.model, input: request.input,
@@ -96,7 +104,7 @@ function create({ app, identityOf, authorizeAI, isCurrent,
         // Some gateways charge hidden reasoning against the completion limit,
         // even when the catalog reports a non-reasoning model.
         maxOutputTokens: 512, timeoutMs: 30000,
-      }, assertCurrent);
+      }, assertCurrent, assertIdle);
       const description = modelDescription(result, request.input);
       if (!description || description === request.fallback) return;
       assertCurrent();

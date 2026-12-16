@@ -7,7 +7,7 @@ function _getSections() {
   /*
    * Combine built-in skins into one grid group to avoid sparse per-character sections.
    */
-  const builtin = [{ key: '__builtin__', title: '内置皮肤', hint: '点击切换', builtin: true }];
+  const builtin = [{ key: '__builtin__', title: '精选皮肤', hint: '点击切换', builtin: true }];
   /* Create separate groups for new remote characters. */
   if (typeof SkinRegistry !== 'undefined') {
     const remoteSkins = SkinRegistry.getSkins().filter(s => s._remote);
@@ -40,7 +40,9 @@ function renderSkinGrid() {
   if (!body) return;
   const curId = currentSkinId();
   const sections = _getSections();
-  let html = '';
+  const current = SkinRegistry.getSkin(curId);
+  const focused = body.contains(document.activeElement) && document.activeElement.closest('.skin-card');
+  let html = current ? skinHero(current) : '';
   sections.forEach(sec => {
     let list;
     if (sec.mine) {
@@ -52,7 +54,7 @@ function renderSkinGrid() {
     } else if (sec.remote) {
       list = _getSkins().filter(s => s.character === sec.key && s._remote);
     } else if (sec.builtin) {
-      list = _getSkins().filter(s => !s._remote);
+      list = SkinRegistry.getSelectableSkins().filter(s => !s._remote);
     } else {
       list = _getSkins().filter(s => s.character === sec.key && !s._remote);
     }
@@ -63,7 +65,8 @@ function renderSkinGrid() {
      * the hint.
      */
     html += '<div class="skin-section-title">' + esc(sec.title) +
-      '<span class="hint">· <span>' + esc(sec.hint) + '</span></span></div>';
+      (sec.builtin ? '<span class="hint skin-count">' + list.length + '</span>' :
+        '<span class="hint">· <span>' + esc(sec.hint) + '</span></span>') + '</div>';
     html += '<div class="skin-grid">';
     list.forEach(s => { html += renderSkinCard(s, curId); });
     html += '</div></div>';
@@ -71,10 +74,33 @@ function renderSkinGrid() {
   body.innerHTML = html;
   /* Bind selection handlers. */
   body.querySelectorAll('.skin-card').forEach(card => {
+    if (focused && focused.dataset.id === card.dataset.id) card.focus({preventScroll:true});
     card.addEventListener('click', () => {
       applySkin(card.getAttribute('data-id'));
     });
   });
+}
+
+/* Each built-in has two compositions. Keep all labels and controls in the DOM. */
+function skinScene(s, kind = 'card') {
+  const src = SkinArt.source(s.id, kind);
+  return src ? '<img class="skin-scene" src="' + src + '" alt="" draggable="false">' : '';
+}
+
+function skinSwatches() {
+  return '<span class="skin-colors" aria-hidden="true"><i></i><i></i><i></i><i></i></span>';
+}
+
+function skinHero(s) {
+  const featured = !s._remote && !s.legacy;
+  const scene = featured ? skinScene(s, 'hero') : !s._remote && s.shotFile
+    ? '<img class="skin-legacy" alt="" src="components/skin-manager/previews/' + esc(s.shotFile) + '.png">'
+    : '';
+  const prefix = featured && s.id === 'soduwork-signature' ? '<span class="skin-brand">SoduWork · </span>' : '';
+  return '<div class="skin-hero" aria-live="polite" data-id="' + esc(s.id) + '">' + scene +
+    '<div class="skin-copy"><span class="skin-in-use"><span>正在使用</span></span><strong' +
+    (s._remote ? ' data-user-content' : '') + '>' + prefix + esc(s.name) + '</strong>' +
+    (featured ? skinSwatches() : '') + '</div></div>';
 }
 
 /* Map palette IDs to display labels; show unknown values unchanged. */
@@ -83,6 +109,11 @@ const _PALETTE_LABEL = { vivid: '活力', steady: '稳重', warm: '暖调', mini
 /* Render one skin card. */
 function renderSkinCard(s, curId) {
   const active = s.id === curId;
+  if (!s._remote && !s.legacy) {
+    return '<button type="button" class="skin-card skin-choice' + (active ? ' active' : '') +
+      '" aria-pressed="' + active + '" data-id="' + esc(s.id) + '">' + skinScene(s) +
+      '<span class="skin-caption"><span class="skin-label">' + esc(s.name) + '</span>' + skinSwatches() + '</span></button>';
+  }
   const tubeStyles = (typeof SkinRegistry !== 'undefined') ? SkinRegistry.getTubeStyles() : TUBE_STYLES;
   const ts = tubeStyles[s.tube] || tubeStyles.glass;
   const dark = s.bg && (s.bg.indexOf('#1a') >= 0 || s.bg.indexOf('#2a') >= 0);
@@ -150,7 +181,7 @@ function renderSkinCard(s, curId) {
     tags +
   '</div>';
 
-  return '<div class="skin-card' + (active ? ' active' : '') + remoteCls + mineCls + '" data-id="' + s.id + '">' +
+  return '<div class="skin-card' + (active ? ' active' : '') + remoteCls + mineCls + '" data-id="' + esc(s.id) + '">' +
   preview + info + '</div>';
 }
 

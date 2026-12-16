@@ -66,7 +66,11 @@
     const act = (name, id) => api.action(name, id).catch(() => {});
     function render(state) {
       if (!state || !Array.isArray(state.tabs)) return;
-      document.documentElement.style.setProperty('--font-scale', state.fontScale || '1');
+      const style = document.documentElement.style;
+      style.setProperty('--font-scale', state.fontScale || '1');
+      for (const key of ['bg', 'text', 'hover', 'active', 'focus']) {
+        style.setProperty('--' + key, state.colors?.[key] || '');
+      }
       document.documentElement.dataset.embedded = String(!!state.embedded);
       const startup = document.getElementById('startup');
       startup.hidden = state.startup === 'ready';

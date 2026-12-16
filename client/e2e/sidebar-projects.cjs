@@ -23,6 +23,7 @@ ipcMain.handle('pi-session-history', require('./fixtures/history-ipc.cjs').creat
       ...(options.catalogRevision === localRevision ? {} : { items: localRows.map(row => ({ id: row.id,
         historyAliasIds: row.historyAliasIds || [], originIds: row.source?.id ? [row.source.id] : [] })) }) } }),
 }));
+ipcMain.handle('recent-workspace-get', () => ({ ok: true, dir: '' }));
 ipcMain.handle('pi-session-pick-cwd', () => { picks++; return { ok: true, dir: 'C:\\Work\\paperclip', name: 'paperclip' }; });
 ipcMain.handle('pi-session-history-delete', (_, id) => {
   const i = rows.findIndex(r => r.id === id); if (i >= 0) rows.splice(i, 1); return { ok: true };
@@ -81,6 +82,32 @@ async function run() {
   assert.notEqual(await js('getComputedStyle(document.querySelector(".ws-project-name")).boxShadow'), 'none');
   assert.ok(await js('Math.abs(document.querySelector(".ws-project-name>span").getBoundingClientRect().height-document.querySelector("#wsProjectName").getBoundingClientRect().height)<1'));
   await shot('01-create-project');
+  // Change skins without recreating the dialog. A returned single-color skin
+  // must clear the Box gradient as well as restore light button text.
+  const actions = await js(`(() => {
+    const root = document.documentElement, previous = {...root.dataset};
+    const style = selector => getComputedStyle(document.querySelector(selector));
+    const themes = [['diamond','vivid','diamond'],['box','vivid','box'],['bear','ruby','ruby']];
+    const samples = themes.map(([character,theme,skin]) => {
+      Object.assign(root.dataset,{character,theme,skin});
+      const save=style('.ws-project-save');
+      return {gradient:save.backgroundImage !== 'none', color:save.color, fill:save.backgroundColor,
+        ring:style('.ws-project-name').borderColor, option:style('#wsBusinessProject option:checked').backgroundImage};
+    });
+    for (const key of ['character','theme','skin']) {
+      if (previous[key] === undefined) delete root.dataset[key];
+      else root.dataset[key] = previous[key];
+    }
+    return samples;
+  })()`);
+  assert.deepEqual(actions.map(s => s.gradient), [false, true, false]);
+  assert.notEqual(actions[1].color, actions[0].color);
+  assert.equal(actions[2].color, actions[0].color);
+  for (const index of [0,2]) assert.equal(actions[index].fill, actions[index].ring);
+  if (await js("CSS.supports('appearance:base-select') && matchMedia('(forced-colors:none)').matches")) {
+    assert.match(actions[1].option, /linear-gradient/);
+  }
+  report.cases.push('open project dialog follows the current primary, focus and selected option colors');
   await js('document.querySelector(".ws-project-form").requestSubmit()');
   assert.equal(await js('document.querySelector(".ws-project-error").hidden'), false);
   await js('document.querySelector(".ws-project-folder-add").click()');

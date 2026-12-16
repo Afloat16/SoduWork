@@ -50,7 +50,7 @@
             if (global.WorkspaceHost?.open) return global.WorkspaceHost.open('cloud');
             return global.openCloudEnvironmentsPanel?.() || false;
           }
-          if (typeof global.openAgentsEntry === 'function') return global.openAgentsEntry();
+          if (typeof global.openAgentsEntry === 'function') return global.openAgentsEntry({ tab: 'agents' });
           if (typeof global.openAgentsPanel === 'function') return global.openAgentsPanel();
           if (global.WorkspaceHost && typeof global.WorkspaceHost.open === 'function') return global.WorkspaceHost.open('agents');
         } catch (_) { /* The workspace bridge may still be mounting on first open. */ }

@@ -76,6 +76,16 @@ function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession
       throw Error('会话已变化，请重新打开附件');
   }
 
+  ipcMain.handle('pi-session-connector-draft', async (event, ref, target, revision) => {
+    try {
+      const request = inputRequest(event, ref);
+      const result = await require('../conversation/connector-draft.cjs').read(session, ref, target, revision);
+      request.assertActive();
+      if (result) return result;
+    } catch { /* Do not expose file paths, credentials or parser errors. */ }
+    return { ok: false };
+  });
+
   function inputRequest(event, ref) {
     const handle = session.get(ref);
     if (!handle) throw Error('会话不在了');

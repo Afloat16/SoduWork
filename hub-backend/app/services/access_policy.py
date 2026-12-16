@@ -9,9 +9,10 @@ import hashlib
 import json
 import os
 
-from ..agent_catalog import AGENTS
+from ..agent_catalog import AGENTS, supports_standard_dispatch
 
 SCHEMA = "soduwork.access-policy/v1"
+ISSUE_CAP = "issueAccess1"
 MODES = {"standard", "full", "readonly"}
 ACP_AGENTS = {key for key, row in AGENTS.items()
               if row["accessControl"]["supported"]
@@ -29,6 +30,31 @@ class PolicyError(ValueError):
 
 class UnsupportedPolicyError(PolicyError):
     code = "ACCESS_POLICY_UNSUPPORTED"
+
+
+def validate_issue_mode(agent: str, mode: str) -> None:
+    # Desktop Pi uses a tool hook. Repository workflows use the unattended
+    # Runner CLI, which cannot provide that hook for a standard-access turn.
+    if agent == "pi" and mode == "standard":
+        raise UnsupportedPolicyError("仓库 Issue 的 Pi 命令行不支持标准权限，请选择支持标准权限的其他底座")
+    if (mode not in ("standard", "full") or not supports_standard_dispatch(agent)
+            or mode not in AGENTS[agent]["accessControl"]["modes"]):
+        raise UnsupportedPolicyError("所选底座不支持此 Issue 执行权限")
+
+
+def bind_issue_access(ctx: dict, client_id: str, agent: str) -> None:
+    """Bind only a claimed implementation node to its freshly resolved Runner worktree."""
+    access = ctx.pop("issueExecutionAccess")
+    root = ctx.get("workDir")
+    if (not isinstance(access, dict) or not client_id or client_id != access.get("clientId")
+            or agent != access.get("agentId") or not ctx.get("pluginRunId") or not ctx.get("pluginNode")
+            or not ctx.get("workspaceManaged") or not ctx.get("workspacePrepared") or not root
+            or (ctx.get("repo") or {}).get("path") != root or "accessPolicy" in ctx):
+        raise PolicyError("接单设备、执行底座或隔离工作目录已变化")
+    validate_issue_mode(agent, access.get("mode"))
+    if agent != "pi":
+        ctx["accessPolicy"] = {"schema": SCHEMA, "workspaceRoot": root, "revision": 1,
+                               "mode": access["mode"]}
 
 
 def normalize(value, workspace: str = "") -> dict | None:

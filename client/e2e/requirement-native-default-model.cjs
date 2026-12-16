@@ -13,7 +13,7 @@ if (typeof electron === 'string') {
   const timer = setTimeout(() => child.kill(), 90000);
   child.on('exit', code => { clearTimeout(timer); process.exitCode = code ?? 1; });
 } else {
-  const { app, BrowserWindow } = electron;
+  const { app, BrowserWindow, ipcMain } = electron;
   const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
   const assert = require('node:assert/strict'), { pathToFileURL } = require('node:url');
   const client = path.resolve(__dirname, '..');
@@ -25,7 +25,7 @@ if (typeof electron === 'string') {
   app.disableHardwareAcceleration();
   const report = { ok: false, cases: [], errors: [], networkRequests: [], realModel: false, businessDatabase: false,
     taskStartSource: taskStartSource || '',
-    boundary: 'Real WorkCards.restore, WorkIntent, TaskController/TaskStart, SessionController, verbatim NativeChat.sessionInfo, assignment UI and API dispatchToAI. The default-only case uses a labelled controller button; the model matrix submits through the real assignment UI. Hub, model catalogs, runtime probes, conversation IPC and reset/view/draft effects are fixtures; no model inference, native archive or SDK execution.',
+    boundary: 'Real WorkCards.restore, WorkIntent, TaskController/TaskStart, SessionController, verbatim NativeChat.sessionInfo, assignment UI and API dispatchToAI. The restored-provider case uses real IPC to prepare the Pi model against a loopback Hub. Hub, model catalogs, runtime probes, conversation handles and reset/view/draft effects are fixtures. No model inference, native archive or SDK execution.',
     timing: 'No business-readiness sleeps. Restore immediately opens assignment. Rendering waits use animation frames; completion waits observe actual callbacks/DOM.' };
   let win;
   const js = code => win.webContents.executeJavaScript(code, true);
@@ -37,6 +37,24 @@ if (typeof electron === 'string') {
       const p={x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};
       if(!e.contains(document.elementFromPoint(p.x,p.y)))throw Error('Control obscured: '+${JSON.stringify(selector)});return p;})()`);
     for (const type of ['mouseDown', 'mouseUp']) win.webContents.sendInputEvent({type,...point,button:'left',clickCount:1});
+  }
+  async function choose(id, value) {
+    await click('.fwd-select-trigger[data-select-id="' + id + '"]');
+    const option = '.fwd-select-popup [role="option"][aria-disabled="false"][data-value="' + value + '"]';
+    await waitDOM(`document.querySelector(${JSON.stringify(option)})`);
+    await click(option);
+    await waitDOM(`!document.querySelector('.fwd-select-popup') && document.getElementById('${id}').value===${JSON.stringify(value)}`);
+  }
+  async function clickDisabledConfirm() {
+    // sendInputEvent queues input. Keep the probe or receipt held until the
+    // renderer actually observes the release over the disabled button.
+    await js(`window.confirmRelease = new Promise(resolve => {
+      const button = document.querySelector('#fwdConfirm');
+      button.addEventListener('pointerup', () => resolve(button.disabled), {once:true});
+    });void 0;`);
+    await click('#fwdConfirm');
+    assert.equal(await js('confirmRelease'), true);
+    await frames();
   }
   async function screenshot(name) {
     await frames(); const file = path.join(out, name + '.png');
@@ -51,6 +69,32 @@ if (typeof electron === 'string') {
       observer.observe(document.body,{childList:true,subtree:true,attributes:true,characterData:true});
       timer=setTimeout(()=>{observer.disconnect();reject(Error('DOM wait timed out: '+${JSON.stringify(expression)}));},5000);check();})`);
   }
+  // Use the real Pi model resolver and its isolated models.json. The loopback
+  // Hub accepts this model only from the company provider or by unpinned name.
+  const configRequests = [];
+  report.configRequests = configRequests;
+  let replyProvider = 'hub-provider';
+  async function preparePiModel(event, name, providerId) {
+    assert.equal(event.sender, win.webContents);
+    const hub = require('node:http').createServer((request, response) => {
+      if (request.headers.authorization !== 'Device fixture-session') { response.writeHead(401); response.end(); return; }
+      const {pathname, searchParams} = new URL(request.url, 'http://localhost');
+      const {agent, model, provider} = Object.fromEntries(searchParams);
+      configRequests.push({pathname, agent, model, provider});
+      const allowed = pathname === '/api/v1/ai-proxy/config' && agent === 'pi' &&
+        model === 'glm-5.3-flash' && (!provider || provider === 'hub-provider');
+      response.end(JSON.stringify(allowed ? {ok:true, model, provider:replyProvider, key:'fixture-ticket'} :
+        {ok:false, providerPinned:!!provider, reason:'你选择的模型「' + model + '」现在不可用，请重新选择'}));
+    });
+    await new Promise((resolve, reject) => hub.once('error', reject).listen(0, '127.0.0.1', resolve));
+    try {
+      const identity = {hub:'http://127.0.0.1:' + hub.address().port, clientId:'fixture', session:'fixture-session'};
+      const result = await require('../main/pi-session/model-config').prepare(app, identity, name, {providerId});
+      return result.ok ? {ok:true, name:result.model.id, providerId:result.model.quotaProvider} : result;
+    } finally {
+      hub.close();
+    }
+  }
   app.whenReady().then(async () => {
     const desk = fs.readFileSync(path.join(client, 'desk.html'), 'utf8');
     const css = [...desk.matchAll(/<link\b[^>]*href=["']([^"']+\.css)["'][^>]*>/g)].map(m=>m[1]);
@@ -61,8 +105,12 @@ if (typeof electron === 'string') {
       '<p>隔离夹具：不访问真实 Hub，不调用模型。</p><div id="chat"><div class="nchat-draft"></div>' +
       '<div id="nchatList"></div><textarea id="nchatInput"></textarea></div>' +
       '<button id="nativeControllerRegression">运行底层 native 会话回归（测试入口）</button><pre id="receipt"></pre></main></body></html>');
+    const preload = path.join(temporary, 'preload.cjs');
+    fs.writeFileSync(preload, `const {contextBridge,ipcRenderer}=require('electron');
+      contextBridge.exposeInMainWorld('preparePiModel',(name,provider)=>ipcRenderer.invoke('fixture:prepare-pi',name,provider));`);
+    ipcMain.handle('fixture:prepare-pi', preparePiModel);
     win = new BrowserWindow({show:false,width:1280,height:960,useContentSize:true,
-      webPreferences:{contextIsolation:true,nodeIntegration:false,offscreen:true,backgroundThrottling:false}});
+      webPreferences:{preload,contextIsolation:true,nodeIntegration:false,offscreen:true,backgroundThrottling:false}});
     win.webContents.debugger.attach('1.3');
     win.webContents.session.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']}, (request, cb)=>{
       report.networkRequests.push(request.url); cb({cancel:true});
@@ -117,7 +165,7 @@ if (typeof electron === 'string') {
       'components/panels/chat-work-cards.js','components/panels/chat-work-intent.js','components/panels/chat-task-start.js',
       'components/panels/chat-task-controller.js','components/panels/chat-session-controller.js',
       'components/panels/task-execution-context.js','components/panels/task-execution-client.js',
-      'components/panels/panels-forward-plugin.js','components/panels/panels-forward-picker.js',
+      'components/panels/panels-forward-select.js','components/panels/panels-forward-plugin.js','components/panels/panels-forward-picker.js',
       'components/panels/panels-forward-options.js','components/panels/panels-forward.js',
       'components/requirements/requirement-session-choice.js','components/requirements/requirement-assignment.js'];
     for (const file of scripts) await js(fs.readFileSync(file==='components/panels/chat-task-start.js'&&taskStartSource
@@ -218,6 +266,7 @@ if (typeof electron === 'string') {
     const opened=evidence.calls.filter(row=>row.kind==='open'), bound=evidence.calls.filter(row=>row.kind==='bind'), sent=evidence.calls.filter(row=>row.kind==='send');
     assert.equal(opened.length,1);assert.equal(opened[0].options.chatId,undefined);
     assert.equal(opened[0].options.adapterId,'pi');assert.equal(opened[0].options.modelName,'');
+    assert.equal(opened[0].options.modelProviderId || '', '');
     assert.equal(opened[0].options.taskRef,'isolated-default-task');assert(bound.length>=1);
     assert(bound.every(row=>row.ref==='isolated-ref'&&row.id==='isolated-default-task'));
     assert.equal(sent.length,1);assert.equal(sent[0].options.taskId,'isolated-default-task');
@@ -246,40 +295,80 @@ if (typeof electron === 'string') {
       SoduWorkAPI.dispatchToAI=async(...args)=>{calls.push({kind:'dispatch',args:clone(args)});return productionDispatch(...args);};
       low.runtimes=async()=>({ok:true,runtimes:[...matrixManaged,'codex'].map(id=>({id,displayName:id,
         transport:id==='pi'?'direct':'runner',modelMode:matrixManaged.includes(id)?'managed':'account'}))});
-      low.probe=async()=>({ok:true,state:'ready'});low.history=async()=>({ok:true,chats:[]});
+      low.probe=async id=>window.heldProbes ? new Promise(resolve=>heldProbes[id]=resolve) : {ok:true,state:'ready'};
+      low.history=async()=>({ok:true,chats:[]});
       soduWorkAPI.localModels={get:async()=>({usable:[{id:matrixLocal,name:matrixLocal,label:'Private model',
         providerId:'device:private',localProviderId:'private',localOnly:true,modality:'text'}]})};
       SoduWorkAPI.taskExecutionOptions=async()=>({...await originalOptions(),substrates:[],models:['managed-model'],
         modelOptions:[{name:'managed-model',providerId:'hub-provider',localOnly:false}],defaultModel:'managed-model'});
       low.open=async options=>{calls.push({kind:'open',options:clone(options)});
-        const name=options.modelName||'',model=name?{id:name,name,localOnly:name.startsWith('local:')}:null;
+        if(window.heldProbes) {
+          document.querySelector('#receipt').dataset.opening='true';
+          await new Promise(resolve=>window.acceptOpen=resolve);
+          delete document.querySelector('#receipt').dataset.opening;
+        }
+        const prepared=options.modelName==='glm-5.3-flash' ? await preparePiModel(options.modelName, options.modelProviderId) : null;
+        if(prepared&&!prepared.ok)return prepared;
+        const name=prepared?.name||options.modelName||'',model=name?{id:name,name,localOnly:name.startsWith('local:')}:null;
         return {ok:true,ref:'ref-'+taskFixture.id,sessionId:'chat-'+taskFixture.id,adapterId:options.adapterId,model,
-          snapshot:{status:'idle',messages:[],tools:[],adapterId:options.adapterId,modelSelection:{name,model}}};};void 0;`);
+          snapshot:{status:'idle',messages:[],tools:[],adapterId:options.adapterId,modelSelection:{name,model,providerId:prepared?.providerId || options.modelProviderId}}};};void 0;`);
     let matrixIndex = 0;
-    for (const runtime of [...managed, 'codex']) {
-      const choices = managed.includes(runtime) ? [privateRef, 'managed-model'] : [''];
+    for (const [runtime, choices, pending] of [
+      ...managed.map(id => [id, [privateRef, 'managed-model']]), ['codex', ['']],
+      ['pi', ['managed-model'], true], ['qwen', [privateRef], true],
+    ]) {
       for (const model of choices) {
         const taskId = 'isolated-model-matrix-' + (++matrixIndex);
         await js(`RequirementAssignment.close();ctx.reset();calls.length=0;
+          window.heldProbes=${pending ? '{}' : 'null'};window.acceptOpen=null;
           taskFixture.id=${JSON.stringify(taskId)};taskFixture.note='Matrix task instruction';
           window.completed=new Promise(resolve=>window.resolveCompleted=resolve);
           RequirementAssignment.open(taskFixture.id);void 0;`);
-        await waitDOM(`!_fwdLocalLoading&&document.querySelector('#fwdAgentSelect option[value="local:${runtime}"]')`);
-        await js(`{const select=document.querySelector('#fwdAgentSelect');select.value=${JSON.stringify('local:' + runtime)};
-          select.dispatchEvent(new Event('change',{bubbles:true}));}void 0;`);
+        if (pending) {
+          await waitDOM(`document.querySelector('#fwdAgentSelect')`);
+          assert.equal(await js(`document.querySelector('#fwdConfirm').disabled`), true);
+          await clickDisabledConfirm();
+          assert.equal(await js(`calls.some(row=>row.kind==='dispatch')`), false);
+          await js(`heldProbes.pi({ok:true,state:'ready'});void 0;`);
+          await waitDOM(`document.querySelector('#fwdAgentSelect').value==='local:pi'`);
+          assert.equal(await js(`Boolean(document.querySelector('#fwdAgentSelect option[value="local:qwen"]:not(:disabled)'))`), false);
+          if (runtime === 'qwen') await js(`heldProbes.qwen({ok:true,state:'ready'});void 0;`);
+        }
+        await waitDOM(`${pending ? '' : '!_fwdLocalLoading&&'}document.querySelector('#fwdAgentSelect option[value="local:${runtime}"]')`);
+        if (!pending || runtime !== 'pi') await choose('fwdAgentSelect', 'local:' + runtime);
+        if (pending) {
+          assert.equal(await js(`document.querySelector('#fwdConfirm').disabled`), false, runtime + ' must not wait for unrelated probes');
+          assert.doesNotMatch(await js(`document.querySelector('#fwdPop').textContent`), /本地模型配置暂时无法读取|原模型已不可用/);
+        }
         await waitDOM(`document.querySelector('#fwdAgentSelect').value===${JSON.stringify('local:' + runtime)}&&!document.querySelector('#fwdConfirm').disabled`);
         if (model) {
           assert.equal(await js(`Boolean(document.querySelector('#fwdModel option[value="${privateRef}"]:not(:disabled)'))`), true);
           assert.equal(await js(`Boolean(document.querySelector('#fwdModel option[value="managed-model"]:not(:disabled)'))`), true);
-          await js(`{const select=document.querySelector('#fwdModel');select.value=${JSON.stringify(model)};
-            select.dispatchEvent(new Event('change',{bubbles:true}));}void 0;`);
+          await choose('fwdModel', model);
           assert.equal(await js(`document.querySelector('#fwdModel').value`), model);
         } else {
           assert.equal(await js(`Boolean(document.querySelector('#fwdModel option[value="${privateRef}"]:not(:disabled)'))`), false);
           assert.equal(await js(`Boolean(document.querySelector('#fwdModel option[value="managed-model"]:not(:disabled)'))`), false);
         }
+        if (pending) {
+          await js(`heldProbes.opencode({ok:true,state:'ready'});void 0;`);
+          await waitDOM(`document.querySelector('#fwdAgentSelect option[value="local:opencode"]')`);
+          assert.equal(await js(`document.querySelector('#fwdAgentSelect').value`), 'local:' + runtime);
+          assert.equal(await js(`document.querySelector('#fwdModel').value`), model);
+          assert.equal(await js('document.activeElement.dataset.selectId'), 'fwdModel');
+          assert.equal(await js('_fwdLocalLoading'), true);
+        }
         assert.equal(await js(`calls.some(row=>['open','bind','send','dispatch'].includes(row.kind))`), false);
         await click('#fwdConfirm');
+        if (pending) {
+          await waitDOM(`document.querySelector('#receipt').dataset.opening && document.querySelector('#fwdConfirm').disabled`);
+          await js(`Object.values(heldProbes).forEach(resolve=>resolve({ok:false,state:'unauthed'}));void 0;`);
+          await frames();
+          assert.equal(await js('_fwdLocalLoading'), false);
+          assert.equal(await js(`document.querySelector('#fwdConfirm').disabled`), true);
+          await clickDisabledConfirm();
+          await js(`window.heldProbes=null;acceptOpen();void 0;`);
+        }
         const outcome = await js(`Promise.race([completed,new Promise((_,reject)=>setTimeout(()=>reject(Error('No matrix enqueue completion')),5000))])`);
         const actual = await js(`({calls:clone(calls),adapterId:ctx._sessionOptions.adapterId,
           model:NativeChat.sessionInfo().model,errors:clone(errors)})`);
@@ -291,6 +380,7 @@ if (typeof electron === 'string') {
         assert.equal(opens.length, 1);assert.equal(opens[0].options.adapterId, runtime);
         assert.equal(opens[0].options.modelName, model);assert.equal(opens[0].options.taskRef, taskId);
         assert.equal(opens[0].options.chatId, undefined);
+        if (!model || model === privateRef) assert.equal(opens[0].options.modelProviderId || '', '');
         assert(bindings.length >= 1);assert(bindings.every(row=>row.id===taskId&&row.ref==='ref-'+taskId));
         assert.equal(sends.length, 1);assert.equal(sends[0].options.taskId, taskId);
         assert.equal(sends[0].options.taskExecution.agentId, 'local:' + runtime);
@@ -299,10 +389,92 @@ if (typeof electron === 'string') {
         assert.equal(actual.adapterId, runtime);assert.equal(actual.model, model);assert.deepEqual(actual.errors, []);
         assert.equal(outcome.conversationId, 'chat-' + taskId);
         report.cases.push({name:runtime+' assignment submits '+(model===privateRef?'opaque local':model?'Hub':'account-default')+
-          ' model through the native controller',ok:true,runtime,model,conversationId:outcome.conversationId});
+          ' model through the native controller'+(pending?' while unrelated probes remain pending':''),ok:true,runtime,model,conversationId:outcome.conversationId});
         await waitDOM(`!document.querySelector('#fwdConfirm')`);
       }
     }
+    // Restore an unrelated draft before each dispatch. Old Hub catalogs can
+    // name the model without a provider. A named provider must match exactly.
+    await js(`window.readMatrixCards=low.workCards;
+      low.workCards=async()=>{
+        const draft=await readMatrixCards();
+        draft.cards[0].state.receipt.id='prior-device-task';
+        Object.assign(draft.draftSelection,{modelName:matrixLocal,modelProviderId:'device:private'});
+        return draft;
+      };void 0;`);
+    const providerModel = 'glm-5.3-flash';
+    const modelFile = path.join(app.getPath('userData'), 'pi-agent', 'models.json');
+    for (const scenario of ['company', 'legacy', 'retry']) {
+      const taskId = 'isolated-provider-' + scenario, previousId = 'prior-device-draft-' + scenario;
+      const provider = scenario === 'legacy' ? '' : 'hub-provider';
+      const requestStart = configRequests.length;
+      const previous = await js(`(async()=>{
+        RequirementAssignment.close();ctx.reset();calls.length=0;
+        taskFixture.id=${JSON.stringify(taskId)};taskFixture.note='Selected company model';
+        window.completed=new Promise(resolve=>window.resolveCompleted=resolve);
+        const model=${JSON.stringify(providerModel)},providerId=${JSON.stringify(provider)};
+        SoduWorkAPI.taskExecutionOptions=async()=>({...await originalOptions(),substrates:[],models:[model],
+          modelOptions:[{name:model,localOnly:false,...(providerId?{providerId}:{})}]});
+        await ctx._workCards.restore(${JSON.stringify(previousId)});
+        await RequirementAssignment.open(taskFixture.id);
+        return [ctx._sessionId,ctx._sessionOptions.modelName,ctx._sessionOptions.modelProviderId];
+      })()`);
+      assert.deepEqual(previous, [previousId,privateRef,'device:private']);
+      await waitDOM(`document.querySelector('#fwdAgentSelect option[value="local:pi"]')&&!_fwdLocalLoading`);
+      await choose('fwdAgentSelect', 'local:pi');
+      await choose('fwdModel', providerModel);
+      assert.equal(await js(`document.querySelector('#fwdConfirm').disabled`), false);
+      const submit = async () => {
+        await click('#fwdConfirm');
+        return js(`Promise.race([completed,new Promise((_,reject)=>setTimeout(()=>reject(Error('No assignment receipt')),5000))])`);
+      };
+      if (scenario === 'retry') {
+        const before = fs.readFileSync(modelFile);
+        replyProvider = 'replacement';
+        const refused = await submit();
+        assert.equal(refused.ok, false);
+        assert.match(refused.reason, /后台未确认所选模型服务/);
+        await waitDOM(`!document.querySelector('#fwdConfirm').disabled&&document.querySelector('#fwdStatus').textContent.includes('后台未确认所选模型服务')`);
+        assert.equal(await js(`document.querySelector('#fwdModel').value`), providerModel);
+        assert.equal(await js(`calls.some(row=>row.kind==='bind'||row.kind==='send')`), false);
+        assert.deepEqual(fs.readFileSync(modelFile), before);
+        assert.deepEqual(await js('errors'), [refused.reason]);
+        await js('errors.length=0;window.completed=new Promise(resolve=>window.resolveCompleted=resolve);void 0;');
+        replyProvider = 'hub-provider';
+      }
+      const outcome = await submit();
+      assert.equal(outcome.ok, true, outcome.reason);
+      assert.equal(outcome.conversationId, 'chat-' + taskId);
+      await waitDOM(`!document.querySelector('#fwdConfirm')`);
+      const log = await js('clone(calls)');
+      const opens = log.filter(row=>row.kind==='open'), sends = log.filter(row=>row.kind==='send');
+      const attempts = scenario === 'retry' ? 2 : 1;
+      assert.equal(log.filter(row=>row.kind==='dispatch').length, attempts);
+      assert.equal(opens.length, attempts);
+      for (const {options} of opens) {
+        assert.equal(options.chatId, undefined);assert.equal(options.taskRef, taskId);
+        assert.equal(options.adapterId, 'pi');assert.equal(options.modelName, providerModel);
+        assert.equal(options.modelProviderId || '', provider);
+      }
+      assert.deepEqual(configRequests.slice(requestStart), Array(attempts).fill({
+        pathname:'/api/v1/ai-proxy/config',agent:'pi',model:providerModel,provider:provider || undefined,
+      }));
+      const saved = fs.readFileSync(modelFile,'utf8');
+      assert.deepEqual(JSON.parse(saved).providers.soduwork.models.map(row=>row.id), [providerModel]);
+      assert.doesNotMatch(saved, /device:private|fixture-ticket/);
+      assert.equal(await js('ctx._snap.modelSelection.providerId'), 'hub-provider');
+      assert.equal(await js('ctx._collabTasks.get(taskFixture.id).queueState'), 'queued');
+      // TaskController binds the new session and TaskStart verifies it again before enqueue.
+      const bindings = log.filter(row=>row.kind==='bind');
+      assert.equal(bindings.length, 2);
+      assert(bindings.every(row=>row.id===taskId&&row.ref==='ref-'+taskId));
+      assert.equal(sends.length, 1);assert.equal(sends[0].options.taskId, taskId);
+      assert.equal(sends[0].options.taskExecution.model, providerModel);
+      if (provider) assert.equal(sends[0].options.taskExecution.modelProviderId, provider);
+      assert.doesNotMatch(JSON.stringify(sends[0].options), /device:private/);
+      report.cases.push({name:'Restored device provider stays out of a new Pi assignment: '+scenario,ok:true,attempts});
+    }
+    await js('low.workCards=readMatrixCards;void 0;');
     for (const scenario of ['hub-only', 'local-only', 'local-no-default', 'local-multiple']) {
       const taskId = 'isolated-single-model-' + scenario, local = scenario !== 'hub-only';
       const expected = local ? privateRef : 'managed-model';

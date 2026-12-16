@@ -1,10 +1,64 @@
-/* Shared, stateless navigation over the exact rows displayed in a chooser. */
+/* Shared positioning and navigation for the composer choosers. */
 (function (root, factory) {
   const api = factory();
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) root.ComposeCandidateNavigation = api;
 })(typeof window !== 'undefined' ? window : null, function () {
   'use strict';
+
+  // Anchor to the whole composer. A bottom anchor keeps short results and
+  // asynchronously loaded lists against the input without measuring rows.
+  function place(menu, host, view) {
+    const rect = host?.getBoundingClientRect?.();
+    if (!rect || !Number.isFinite(rect.left) || !view) return;
+    const viewport = view.visualViewport;
+    const panel = host.closest?.('.desk-panel')?.getBoundingClientRect();
+    const x = viewport?.offsetLeft || 0, y = viewport?.offsetTop || 0;
+    const margin = 8, gap = 5;
+    const left = Math.max(x, panel?.left ?? x) + margin;
+    const top = Math.max(y, panel?.top ?? y) + margin;
+    const right = Math.min(x + (viewport?.width || view.innerWidth), panel?.right ?? Infinity) - margin;
+    const bottom = Math.min(y + (viewport?.height || view.innerHeight), panel?.bottom ?? Infinity) - margin;
+    const width = Math.max(0, Math.min(rect.width, right - left));
+    const above = Math.min(rect.top - gap, bottom) - top;
+    const below = bottom - Math.max(rect.bottom + gap, top);
+    const upward = above >= 210 || above >= below;
+    const limit = menu.classList?.contains('cp-more-pop') ? 320 : 334;
+    const height = Math.max(0, Math.min(limit, bottom - top, Math.max(100, upward ? above : below)));
+    menu.classList?.toggle('wc-above', upward);
+    Object.assign(menu.style, {
+      width: width + 'px',
+      maxHeight: height + 'px',
+      left: Math.max(left, Math.min(rect.left, right - width)) + 'px',
+      top: upward ? 'auto' : Math.min(bottom - height, bottom - below) + 'px',
+      bottom: upward ? view.innerHeight - top - Math.max(height, above) + 'px' : 'auto',
+    });
+  }
+
+  // Track changes to the surrounding workspace only while suggestions are open.
+  function watch(menu, host, view, position) {
+    if (!view) return;
+    let frame = null;
+    const schedule = event => {
+      if (frame !== null || (event?.target?.nodeType && menu.contains?.(event.target))) return;
+      if (!view.requestAnimationFrame) return position();
+      frame = view.requestAnimationFrame(() => { frame = null; position(); });
+    };
+    view.addEventListener?.('resize', schedule);
+    view.addEventListener?.('scroll', schedule, true);
+    view.visualViewport?.addEventListener('resize', schedule);
+    view.visualViewport?.addEventListener('scroll', schedule);
+    const observer = view.ResizeObserver && new view.ResizeObserver(schedule);
+    observer?.observe(host);
+    return () => {
+      view.removeEventListener?.('resize', schedule);
+      view.removeEventListener?.('scroll', schedule, true);
+      view.visualViewport?.removeEventListener('resize', schedule);
+      view.visualViewport?.removeEventListener('scroll', schedule);
+      observer?.disconnect();
+      if (frame !== null) view.cancelAnimationFrame?.(frame);
+    };
+  }
 
   function move(rows, index, direction, selectable) {
     const count = rows.length;
@@ -50,5 +104,5 @@
     if (revealActive) reveal(menu, option);
   }
 
-  return { move, normalize, reveal, highlight };
+  return { place, watch, move, normalize, reveal, highlight };
 });

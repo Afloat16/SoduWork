@@ -33,6 +33,39 @@ function fixture() {
   for(const name of ['compose-surface','chat-composer-bindings']) vm.runInContext(fs.readFileSync(path.join(__dirname,'../components/panels/'+name+'.js'),'utf8'),g);
   return {ctx,api,calls,g,support,change:value=>changed(value),controls:g.ChatComposerBindings.createDraftControls(ctx)};
 }
+test('a newly reserved draft shares its own runtime read without waiting for the blank composer', async () => {
+  const f = fixture(), reads = [], probes = [];
+  f.api.runtimes = () => new Promise(resolve => reads.push(resolve));
+  f.api.probe = async id => {
+    probes.push(id);
+    return {ok:true, accessControl:f.support};
+  };
+  f.ctx._sessionId = ''; f.ctx._snap = null;
+  f.controls.state();
+  const blank = f.controls.runtimes();
+  assert.equal(reads.length, 1);
+  f.ctx._sessionId = 'draft-1'; f.ctx._snap = {workOnly:true};
+  assert.equal(f.controls.state().draftId, 'draft-1');
+  const current = Promise.all([f.controls.runtimes(), f.controls.runtimes()]);
+  await tick();
+  assert.equal(reads.length, 2, 'one discovery per draft even with concurrent callers');
+  const available = [{id:'pi'}, {id:'qwen'}];
+  reads[1]({ok:true, runtimes:available, availableRuntimes:available});
+  const results = await Promise.race([current, tick().then(() => null)]);
+  assert.ok(results, 'current callers must finish while the previous discovery is pending');
+  for (const result of results) {
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.availableRuntimes, available);
+  }
+  reads[0]({ok:true, runtimes:[{id:'pi'}]});
+  const stale = await blank;
+  assert.equal(stale.ok, false);
+  assert.equal(stale.availableRuntimes, undefined);
+  assert.equal((await f.controls.selectRuntime('qwen')).ok, true);
+  assert.deepEqual(probes, ['qwen']);
+  assert.equal(reads.length, 2);
+  f.controls.destroy();
+});
 test('a passive ordinary chat chooses available local execution options without saving private work defaults', async () => {
   const f = fixture();
   await f.controls.runtimes();

@@ -69,8 +69,8 @@ html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{d
 [data-skin="flat"] .ws-rail-button:hover{background:color-mix(in srgb,var(--accent) 6%,var(--ws-rail-face-hi))}
 [data-skin="flat"] .ws-rail-button.active{background:color-mix(in srgb,var(--accent) 12%,var(--ws-rail-face-hi))}
 .ws-rail-button:focus-visible{outline:2px solid color-mix(in srgb,var(--accent) 68%,transparent);outline-offset:2px}
-.ws-rail-update{width:36px;height:36px;border:0;border-radius:50%;background:#3b82f6;color:#fff;box-shadow:0 5px 14px -8px rgba(37,99,235,.58);transition:background-color .16s ease,box-shadow .16s ease}
-.ws-rail-update:hover{background:#2563eb;box-shadow:0 7px 16px -8px rgba(37,99,235,.68)}
+.ws-rail-update{width:36px;height:36px;border:0;border-radius:50%;background:var(--action-primary,var(--accent));color:var(--action-on-primary,#fff);box-shadow:0 5px 14px -8px color-mix(in srgb,var(--accent) 58%,transparent);transition:background-color .16s ease,box-shadow .16s ease}
+.ws-rail-update:hover{background:var(--action-primary,var(--accent-hover));box-shadow:0 7px 16px -8px color-mix(in srgb,var(--accent) 68%,transparent)}
 .ws-rail-update:focus-visible{outline:2px solid color-mix(in srgb,#3b82f6 62%,transparent);outline-offset:3px}
 .ws-rail-update svg{width:18px;height:18px;stroke-width:2;}
 .ws-rail-update i{background:#ef4444;box-shadow:0 0 0 2px color-mix(in srgb,var(--bg-2) 72%,var(--bg-0))}
@@ -126,9 +126,10 @@ html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{d
   transition:background-color .14s ease,color .14s ease;position:relative}
 .ws-nav-item svg{width:15px;height:15px;flex:0 0 15px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round}
 .ws-nav-item .ws-settings-icon{width:20px;height:20px;flex:0 0 20px}
-.ws-nav-item:hover{background:color-mix(in srgb,var(--bg-3) 72%,transparent);color:var(--ink-2)}
+.ws-nav-item:hover{background:var(--ws-row-hover,color-mix(in srgb,var(--bg-3) 72%,transparent));color:var(--ink-2)}
 .ws-nav-item.active{background:var(--ws-active);color:color-mix(in srgb,var(--accent) 68%,var(--ink-3));font-weight:470}
 .ws-nav-item.active:before{content:"";position:absolute;left:0;width:2px;height:16px;border-radius:0 3px 3px 0;background:var(--accent)}
+.ws-new-chat .ws-nav-item.active::before{display:none}
 .ws-nav-item em{margin-left:auto;min-width:17px;height:17px;padding:0 4px;border-radius:9px;background:var(--accent);color:#fff;
   font-size:max(var(--font-min-readable, 14.5px), 10px);font-style:normal;display:none;align-items:center;justify-content:center}.ws-nav-item em.show{display:flex}
 /* Lists grow naturally inside the shared scrollport; no competing scrollbars. */
@@ -155,7 +156,7 @@ html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{d
 :is(.ws-side-scroll,#wsRecent)::-webkit-scrollbar-thumb:hover{background:color-mix(in srgb,var(--ink-5) 48%,transparent)}
 .ws-chats{flex:0 0 auto;margin-top:2px}
 .ws-task{width:100%;height:32px;min-height:32px;max-height:32px;flex:0 0 32px;display:flex;align-items:center;gap:9px;padding:0 11px;border-radius:8px;color:color-mix(in srgb,var(--ink-3) 94%,var(--ink-4));font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px));font-weight:400}
-.ws-task:hover{background:color-mix(in srgb,var(--bg-3) 72%,transparent);color:var(--ink-2)}.ws-task span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ws-task:hover{background:var(--ws-row-hover,color-mix(in srgb,var(--bg-3) 72%,transparent));color:var(--ink-2)}.ws-task span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ws-task i{width:7px;height:7px;border-radius:50%;flex:none;background:var(--s-todo)}
 .ws-task i.st-doing{background:var(--s-doing);box-shadow:0 0 0 3px rgba(245,165,36,.13)}
 .ws-task i.st-done{background:var(--s-done)}.ws-task i.st-cancel{background:var(--s-cancel)}
@@ -191,11 +192,12 @@ html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{d
 .ws-chat-runtime .agent-brand+.agent-brand{margin-left:-10px}
 .ws-chat-runtime .agent-brand>img{width:14px;height:14px;max-width:none;opacity:1;object-fit:contain}
 .ws-chat-runtime .agent-brand>svg{width:13px!important;height:13px!important}
-.ws-chat-actions{--chat-actions-bg:color-mix(in srgb,var(--bg-3) 72%,var(--ws-side));
+.ws-chat-row:is(:hover,:focus-within,.has-chat-menu) .ws-chat:not(.is-active){background:var(--ws-row-hover)}
+.ws-chat-actions{--chat-actions-bg:var(--ws-row-hover);
   position:absolute;z-index:2;right:5px;top:50%;transform:translateY(-50%);display:flex;align-items:center;gap:2px;
   padding:2px;border-radius:9px;background:var(--chat-actions-bg);box-shadow:-6px 0 6px var(--chat-actions-bg);
   opacity:0;pointer-events:none;transition:opacity .12s ease}
-.ws-chat-row:has(.ws-chat.is-active) .ws-chat-actions{--chat-actions-bg:color-mix(in srgb,var(--accent) 8%,var(--bg-0))}
+.ws-chat-row:has(.ws-chat.is-active) .ws-chat-actions{--chat-actions-bg:var(--ws-active)}
 .ws-chat-row:is(:hover,:focus-within) .ws-chat-actions{opacity:1;pointer-events:auto}
 .ws-chat-row:is(:hover,:focus-within) .ws-chat-runtime{opacity:0}
 .ws-chat-pin,.ws-chat-more,.ws-chat-archive,.ws-chat-delete{appearance:none;width:26px;height:26px;padding:0;border:0;
@@ -203,8 +205,7 @@ html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{d
   transition:background-color .12s ease,color .12s ease}
 .ws-chat-archive[hidden],.ws-chat-delete[hidden]{display:none}
 @media(prefers-reduced-motion:reduce){.ws-chat-actions{transition:none}}
-.ws-chat-pin:hover{background:var(--bg-2);color:var(--ink-2)}
-.ws-chat-more:hover{background:var(--bg-2);color:var(--ink-2)}
+.ws-chat-pin:hover,.ws-chat-more:hover{background:color-mix(in srgb,var(--accent) 8%,transparent);color:var(--accent)}
 .ws-chat-archive:hover{background:color-mix(in srgb,var(--accent) 12%,transparent);color:var(--accent)}
 .ws-chat-delete:hover{background:color-mix(in srgb,var(--s-urgent) 10%,transparent);color:var(--s-urgent)}
 .ws-chat-menu .ws-chat-delete{width:100%;height:auto;min-height:34px;display:flex;place-items:initial;justify-content:flex-start}
@@ -226,7 +227,7 @@ html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{d
 .ws-chat-menu-item:disabled{opacity:.45;cursor:default}
 .ws-chat-row.has-chat-menu{z-index:20}
 .ws-chat-row.has-chat-menu .ws-chat-actions{opacity:1;pointer-events:auto}
-.ws-chat-row.has-chat-menu .ws-chat-more{background:var(--bg-2);color:var(--ink-2)}
+.ws-chat-row.has-chat-menu .ws-chat-more{background:var(--ws-active);color:var(--accent)}
 .ws-chat-rename-dialog{box-sizing:border-box;width:min(400px,calc(100vw - 32px));margin:auto;padding:22px;border:1px solid var(--line);
   border-radius:18px;background:var(--bg-0);color:var(--ink);box-shadow:var(--shadow-lg);font:var(--ui-font-14-5, 14.5px)/1.5 var(--font-ui)}
 .ws-chat-rename-dialog::backdrop{background:color-mix(in srgb,var(--ink) 20%,transparent)}
@@ -235,11 +236,9 @@ html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{d
 .ws-chat-rename-input{width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:var(--bg-1);color:var(--ink);font:inherit;outline:none}
 .ws-chat-rename-input:focus{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 12%,transparent)}
 .ws-chat-rename-error{margin:8px 0 0;color:var(--s-urgent,#d74b4b);font-size:max(var(--font-min-readable, 14.5px), 12px)}.ws-chat-rename-form footer{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
-.ws-chat-rename-form footer button{appearance:none;border:0;border-radius:8px;padding:8px 14px;font:inherit;cursor:pointer}.ws-chat-rename-form footer button[type="button"]{background:var(--bg-2);color:var(--ink-2)}
-.ws-chat-rename-save{background:var(--accent);color:#fff}.ws-chat-rename-form button:disabled{opacity:.5;cursor:default}
 .ws-pinned{flex:0 0 auto;margin-top:2px;padding-bottom:2px}.ws-pinned[hidden]{display:none}
 .ws-pinned .ws-list-body{flex:0 0 auto;min-height:32px}
-.ws-chat.is-active{background:color-mix(in srgb,var(--accent) 8%,var(--bg-0));
+.ws-chat.is-active{background:var(--ws-active);
   border-color:transparent;color:var(--ink-2)}
 .ws-chat.is-active::before{display:none}
 .ws-chat.is-active .ws-chat-title{font-weight:500}
@@ -359,8 +358,22 @@ html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .workspa
   display:none
 }
 html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .ws-side{
+  --ws-row-hover:color-mix(in srgb,var(--accent) 5%,var(--bg-0));
+  --ws-active:color-mix(in srgb,var(--accent) 8%,var(--bg-0));
   margin-block:var(--ws-frame-top) var(--ws-frame-bottom);
   border-radius:var(--ws-frame-radius) 0 0 var(--ws-frame-radius);
+}
+/* Paint the tint once across the joined frame. In particular, the box gradient
+   must not start over at the sidebar divider, title or composer. */
+html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .workspace-shell{
+  --ws-joined-bg:var(--conversation-surface,color-mix(in srgb,var(--accent) 2.5%,var(--bg-0)));
+}
+html[data-desk-panel="workspace"][data-workspace-layout="conversation"] #composePanel{
+  background:transparent!important;
+  box-shadow:none!important;
+}
+html[data-desk-panel="workspace"][data-workspace-layout="conversation"] #cpChat :is(.nchat,.nchat-main,.nchat-head,.nchat-content-area){
+  background:transparent
 }
 html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .ws-side,
 html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .ws-side .ws-recent{

@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const root = path.resolve(__dirname, '..');
 const output = process.argv[2] || fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-enlarged-theme-'));
 fs.mkdirSync(output, { recursive: true });
-app.setPath('userData', path.join(output, 'profile'));
+app.setPath('userData', fs.mkdtempSync(path.join(output, 'profile-')));
 app.disableHardwareAcceleration();
 let win, overlay, server;
 const results = [], errors = [];
@@ -19,7 +19,7 @@ async function appearance() {
   await js(`document.querySelector('[data-rail-view="settings"]').click()`);
   await until(`!!document.querySelector('[data-view="skin"]')`, 'appearance navigation');
   await js(`document.querySelector('[data-view="skin"]').click()`);
-  await until(`!!document.querySelector('.skin-card[data-id="soduwork-enlarged"]')`, 'enlarged theme card');
+  await until(`document.querySelectorAll('.skin-card').length===7`, 'seven appearance choices');
 }
 async function select(id) {
   await js(`document.querySelector('.skin-card[data-id="${id}"]').click()`);
@@ -27,7 +27,7 @@ async function select(id) {
 }
 async function sample() {
   return js(`(()=>{
-    const css = getComputedStyle(document.documentElement), label = document.querySelector('.si-desc');
+    const css = getComputedStyle(document.documentElement), label = document.querySelector('.skin-label');
     const scopes = ['#cpChat','#composePanel','.requirements-board','.ncollab-picker','.tfd-shell','.wi-tools','.wi-brief','.wi-rail'];
     const values = Object.fromEntries(scopes.map(selector=>{let el=document.querySelector(selector),added=false;if(!el&&!selector.startsWith('#')){el=document.createElement('div');el.className=selector.slice(1);document.body.append(el);added=true}const value=el&&getComputedStyle(el).getPropertyValue('--font-min-readable').trim();if(added)el.remove();return[selector,value]}));
     return { theme:document.documentElement.dataset.theme, minimum:css.getPropertyValue('--font-min-readable').trim(), label:parseFloat(getComputedStyle(label).fontSize), values, cfg:JSON.parse(localStorage.getItem('soduwork_work_cfg_v5')), width:innerWidth, pageWidth:document.documentElement.scrollWidth };
@@ -49,27 +49,34 @@ app.whenReady().then(async () => {
   win.webContents.on('console-message', event => { if (/Uncaught|SyntaxError/.test(event.message)) errors.push(event.message); });
   await win.loadURL(origin + '/desk.html?panel=workspace');
   await until(`!!document.querySelector('[data-rail-view="settings"]')`, 'workspace');
-  await js(`dispatchEvent(new CustomEvent('soduwork-device-auth',{detail:{state:'active',user:{id:'fixture-user',displayName:'Fixture'}}})); cfg.fontScale='large';cfg.uiScale='medium';saveCfg();applyFontScale();`);
+  await js(`dispatchEvent(new CustomEvent('soduwork-device-auth',{detail:{state:'active',user:{id:'fixture-user',displayName:'Fixture'}}})); cfg.fontScale='medium';cfg.uiScale='medium';saveCfg();applyFontScale();`);
   await appearance();
   const before = await sample();
-  assert.equal(before.minimum, '12px');
-  await select('soduwork-enlarged');
-  const enlarged = await sample();
-  assert.equal(enlarged.minimum, '15px');
-  assert.ok(enlarged.label >= 15 && enlarged.label > before.label);
-  assert.ok(Object.values(enlarged.values).every(v => v === null || v === '15px'), JSON.stringify(enlarged.values));
-  assert.equal(enlarged.cfg.fontScale, 'large');
-  assert.equal(enlarged.cfg.uiScale, 'medium');
-  results.push({ name:'select enlarged theme without overwriting scale preferences', before, enlarged });
+  assert.ok(before.label >= 12, 'standard label remains readable');
+  assert.equal(await js("document.querySelector('.skin-card[data-id=soduwork-enlarged]') === null"),true);
+  await js("cfg.fontScale='large';saveCfg();applyFontScale()");
+  for (const id of await js("SkinRegistry.getSelectableSkins().map(s=>s.id)")) {
+    await select(id);
+    const enlarged = await sample();
+    assert.ok(enlarged.label > before.label, id + ' scales text');
+    assert.equal(enlarged.cfg.fontScale, 'large');
+    assert.equal(enlarged.cfg.uiScale, 'medium');
+    assert.equal(await js("document.querySelector('.skin-hero').dataset.id"),id);
+    await js("document.querySelector('#skinBody').scrollTop=0;document.activeElement.blur()");
+    await sleep(200);
+    fs.writeFileSync(path.join(output, id + '.png'), (await win.webContents.capturePage()).toPNG());
+  }
+  results.push({ name:'all skins respect font and view preferences', ok:true });
+  await select('jade-orb');
   // The desktop overlay reads the same persisted choice in its own renderer.
   overlay = new BrowserWindow({show:false,width:500,height:600,webPreferences:{session:isolated,offscreen:true,contextIsolation:true,nodeIntegration:false}});
   await overlay.loadURL(origin + '/index.html');
   for (let i=0;i<100;i++) {
-    if (await overlay.webContents.executeJavaScript(`document.documentElement.dataset.theme==='enlarged'`)) break;
+    if (await overlay.webContents.executeJavaScript(`document.documentElement.dataset.theme==='jade'`)) break;
     await sleep(50);
   }
-  assert.deepEqual(await overlay.webContents.executeJavaScript(`({theme:document.documentElement.dataset.theme,minimum:getComputedStyle(document.documentElement).getPropertyValue('--font-min-readable').trim()})`),{theme:'enlarged',minimum:'15px'});
-  results.push({name:'desktop overlay restores persisted enlarged theme',ok:true});
+  assert.deepEqual(await overlay.webContents.executeJavaScript(`({theme:document.documentElement.dataset.theme,fontScale:cfg.fontScale})`),{theme:'jade',fontScale:'large'});
+  results.push({name:'desktop overlay restores persisted jade and text size',ok:true});
   overlay.destroy();overlay=null;
   for (const [width,height] of [[1280,900],[1000,650],[800,600]]) {
     win.setSize(width,height);await sleep(150);
@@ -77,22 +84,22 @@ app.whenReady().then(async () => {
     assert.ok(geometry.pageWidth <= geometry.width + 1, JSON.stringify(geometry));
     assert.deepEqual(geometry.bad, []);
     await js(`document.querySelector('.skin-card:last-child').scrollIntoView({block:'end'})`);
-    assert.ok(await js(`(()=>{const e=document.querySelector('.skin-card:last-child .si-name'),r=e.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight})()`), 'last theme remains reachable');
+    assert.ok(await js(`(()=>{const e=document.querySelector('.skin-card:last-child .skin-label'),r=e.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight})()`), 'last theme remains reachable');
     results.push({ name:'theme grid fits and scrolls', width, height, geometry });
     fs.writeFileSync(path.join(output, 'enlarged-' + width + '.png'), (await win.webContents.capturePage()).toPNG());
   }
   await win.reload();
-  await until(`document.documentElement.dataset.theme==='enlarged'`, 'persisted enlarged theme');
+  await until(`document.documentElement.dataset.theme==='jade'`, 'persisted jade and text size');
   await js(`dispatchEvent(new CustomEvent('soduwork-device-auth',{detail:{state:'active',user:{id:'fixture-user',displayName:'Fixture'}}}))`);
   await appearance();
-  assert.equal((await sample()).minimum, '15px');
-  for (const [locale, label] of [['en-US','Enlarged'],['ja-JP','拡大'],['ko-KR','확대']]) {
+  assert.equal((await sample()).cfg.fontScale, 'large');
+  for (const [locale, label] of [['en-US','Jade'],['ja-JP','翡翠'],['ko-KR','청옥']]) {
     await js(`SoduWorkI18n.setLocale('${locale}');renderSkinGrid()`);
-    await until(`document.querySelector('[data-id="soduwork-enlarged"] .si-name').textContent===${JSON.stringify(label)}`, 'translated theme name');
+    await until(`document.querySelector('.skin-card[data-id="jade-orb"] .skin-label').textContent===${JSON.stringify(label)}`, 'translated theme name');
   }
   await select('soduwork-logo');
   const restored = await sample();
-  assert.equal(restored.minimum, '12px');
+  assert.ok(restored.label > before.label);
   assert.equal(restored.cfg.fontScale, 'large');
   const saved = await js('localStorage.getItem("soduwork_work_cfg_v5")');
   await js('applySkin("unknown-theme-fixture")');

@@ -55,6 +55,12 @@ async function matchesBar(label) {
   assert.equal(themes.at(-1).height, 34);
   return color;
 }
+// Captured macOS colors can differ by a channel step after color conversion.
+function assertColor(actual, expected, label) {
+  if (!mac) return assert.equal(actual, expected, label);
+  const rgb = hex => Buffer.from(hex.slice(1), 'hex');
+  assert.ok(rgb(expected).every((v,i) => Math.abs(rgb(actual)[i]-v) <= 2), label + ': ' + actual + ' vs ' + expected);
+}
 function luminance(rgb) {
   const [r, g, b] = rgb.map(value => value / 255)
     .map(value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4);
@@ -69,7 +75,7 @@ async function verifyPalettes() {
     // This fixture keeps the flat material while switching palettes.
     const token = theme === 'azure' ? '--accent-hover' : '--accent';
     const expected = await js(`getComputedStyle(document.querySelector('.window-menu')).getPropertyValue(${JSON.stringify(token)}).trim()`);
-    assert.equal(sample.color, expected.toLowerCase(), theme + ' titlebar color');
+    assertColor(sample.color, expected.toLowerCase(), theme + ' titlebar color');
     if (!mac) {
       const foreground = await js(`getComputedStyle(document.querySelector('[data-window-menu="file"]')).color`);
       const fg = luminance(foreground.match(/\d+/g).map(Number)), bg = luminance(sample.pixel);
@@ -89,12 +95,12 @@ async function verifySkinPicker() {
     WorkspaceHost.open('skin');renderSkinGrid();void 0;`);
   await until(() => js(`document.querySelector('.skin-card.active')?.checkVisibility() &&
     document.documentElement.dataset.windowTitlebar === ${JSON.stringify(mac ? 'hidden-inset' : 'overlay')}`), 'appearance and titlebar ready');
-  const skins = await js('SkinRegistry.BUILTIN_SKINS.map(({id,character,palette,material}) => ({id,character,palette,material}))');
+  const skins = await js('SkinRegistry.getSelectableSkins().map(({id,character,palette,material}) => ({id,character,palette,material}))');
   const captionColors = {
-    'soduwork-logo':'#ffffff', 'soduwork-enlarged':'#ffffff',
+    'soduwork-logo':'#ffffff',
     'bear-vivid':'#e1edfd', 'box-biz':'#fef4f7', 'diamond-ice':'#deeefd',
-    'bear-ruby':'#e60012', 'box-ruby':'#c8101c',
-    'flat-azure':'#2563cf', 'flat-azure-glass':'#2563cf', 'soduwork-signature':'#e3edfd'
+    'bear-ruby':'#fbe9e4',
+    'jade-orb':'#e4f2ea', 'soduwork-signature':'#e3edfd'
   };
   assert.deepEqual(skins.map(s => s.id).sort(), Object.keys(captionColors).sort());
   for (const skin of [...skins, skins[0]]) {
@@ -110,6 +116,8 @@ async function verifySkinPicker() {
     assert.deepEqual([state.active,state.saved,state.character,state.theme,state.skin],
       [skin.id,skin.id,skin.character,skin.palette,skin.material]);
     await js('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+    // The native compositor may still hold the previous frame after a renderer paint.
+    await delay(180);
     const image = await win.webContents.capturePage(), size = image.getSize(), bitmap = image.toBitmap();
     const scale = size.width / state.width;
     const pixel = (fraction, y) => {
@@ -118,34 +126,38 @@ async function verifySkinPicker() {
     };
     const samples = [.24,.4,.52,.87].map(fraction => pixel(fraction, 24));
     const edge = pixel(.998, 24);
-    assert.equal(edge, captionColors[skin.id], skin.id + ' native edge');
-    if (['soduwork-logo','soduwork-enlarged','flat-azure'].includes(skin.id)) {
-      assert.deepEqual(samples, Array(4).fill(edge), skin.id + ' menu surface');
+    assertColor(edge, captionColors[skin.id], skin.id + ' native edge');
+    const wave = await js(`(() => {
+      const layer = getComputedStyle(document.querySelector('.window-menu'),'::before');
+      return { background:layer.backgroundImage, animation:layer.animationName,
+        reduced:matchMedia('(prefers-reduced-motion:reduce)').matches };
+    })()`);
+    if (skin.id === 'soduwork-logo') {
+      assert.match(wave.background, /^none(, none)*$/);
+      assert.equal(wave.animation, 'none');
+      for (const color of [...samples, pixel(.64, 3), pixel(.64, 26)]) {
+        assertColor(color, captionColors[skin.id], 'plain SoduWork titlebar');
+      }
     } else {
-      assert.ok(new Set([...samples, pixel(.64, 3)]).size > 1, skin.id + ' material');
+      assert.ok(wave.background.includes(skin.id + '-hero.png'), skin.id + ' shares the appearance artwork');
+      assert.equal(wave.animation, wave.reduced ? 'none' : 'wm-tide');
+      assert.ok(new Set([...samples, pixel(.64, 3)]).size > 2, skin.id + ' material');
+      assert.ok([.32,.43,.61,.82].some(x => pixel(x,3) !== pixel(x,26)), skin.id + ' vertical relief');
     }
     if (skin.id === 'box-biz') {
       const lid = ['#ff9f2e','#4f8ff5','#1ec79b','#ef5f92'];
-      assert.deepEqual([.20,.40,.64,.87].map(x => pixel(x,32)), lid);
+      [.20,.40,.64,.87].forEach((x,i) => assertColor(pixel(x,32), lid[i], 'box lid '+i));
       assert.ok([.25,.50,.75].every(x => !lid.includes(pixel(x,32))), 'neighboring lid colors blend');
       assert.ok(samples.every(hex => luminance([...Buffer.from(hex.slice(1),'hex')]) > .75), 'light menu surface');
     }
-    if (['bear-vivid','bear-ruby','flat-azure-glass','diamond-ice'].includes(skin.id)) {
+    {
       const fullSurface = await js(`(() => {
         const bar = document.querySelector('.window-menu'), layer = getComputedStyle(bar,'::before');
         return Math.abs(parseFloat(layer.width)-bar.getBoundingClientRect().width)<1 &&
           layer.clipPath==='none' && layer.borderRadius==='0px' && layer.pointerEvents==='none';
       })()`);
       assert.ok(fullSurface, skin.id + ' material covers the menu without a separate ornament');
-      if (skin.id === 'diamond-ice') {
-        assert.ok(new Set([.32,.43,.61,.82].map(x => pixel(x,20))).size >= 3, 'distinct crystal facets');
-        // The last face needs a visible edge before the native caption area.
-        const rightBand = Array.from({length:51}, (_, i) => Buffer.from(pixel(.85+i*.002,16).slice(1),'hex'));
-        assert.ok(rightBand.some((rgb,i) => i && rgb.reduce((d,v,k) => d+Math.abs(v-rightBand[i-1][k]),0)>15),
-          'right end contains a facet edge');
-      } else assert.notEqual(pixel(.55, 3), pixel(.55, 28), skin.id + ' vertical glass reflection');
     }
-    if (skin.id === 'soduwork-enlarged') assert.ok(state.font >= 15);
     if (!mac) {
       assert.equal(themes.at(-1).color, edge, skin.id + ' native caption');
       const topRight = (size.width + size.width - 12) * 4;
@@ -161,7 +173,7 @@ async function verifySkinPicker() {
     report.colors.push({label:skin.id,samples,edge});
   }
   if (!mac) {
-    await js(`document.querySelector('.skin-card[data-id="soduwork-enlarged"]').click();
+    await js(`applyFontScale('large');
       SoduWorkI18n.setLocale('ja-JP');void 0`);
     win.setContentSize(360, 760);
     await until(() => js('innerWidth <= 361'), 'compact window');

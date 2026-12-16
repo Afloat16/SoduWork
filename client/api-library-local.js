@@ -296,6 +296,7 @@
       var requestScope = scope(); storage = storage || 'local'; checkFolder(folderId, storage);
       if (!isLocalStorage(storage)) return remote.uploadLibraryFile(file, folderId, requireRemote(storage), source);
       if (!file) throw new Error('请选择文件');
+      if (global.ConnectorSecretFile) await global.ConnectorSecretFile.assertUpload(file);
       if (Number(file.size) > BINARY_LIMIT) throw failure('LOCAL_LIBRARY_FILE_TOO_LARGE', '文件超过 64MB，暂时无法保存到本机资料库');
       var context = await localContext(requestScope);
       var encoded = await dependencies.blobToBase64(file);

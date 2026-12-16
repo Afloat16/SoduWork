@@ -37,7 +37,10 @@ app.whenReady().then(async () => {
   const server = net.createServer(); await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const port = server.address().port; await new Promise(resolve => server.close(resolve)); base = 'http://127.0.0.1:' + port;
   log = fs.openSync(path.join(evidence, 'backend.log'), 'w');
-  backend = spawn(path.join(repo, 'hub-backend/.venv/Scripts/python.exe'), ['-u', 'e2e_mcp_management_server.py', String(port), root],
+  const python = process.env.SODUWORK_TEST_PYTHON || path.join(repo, 'hub-backend/.venv',
+    process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
+  if (!fs.existsSync(python)) throw Error('Set SODUWORK_TEST_PYTHON to a Python interpreter with Hub dependencies');
+  backend = spawn(python, ['-u', 'e2e_mcp_management_server.py', String(port), root],
     { cwd: path.join(repo, 'hub-backend'), windowsHide: true, stdio: ['ignore', log, log] });
   await until(async () => { try { tokens = await (await fetch(base + '/fixture/auth')).json(); return Boolean(tokens.alice); } catch { return false; } }, 30000);
   const plugin = personal.create(store, source).plugin;
@@ -100,7 +103,9 @@ contextBridge.exposeInMainWorld('soduWorkAPI',{getHubConnection:async()=>({hub:$
   if (win && !win.isDestroyed()) report.ui = await js('({messages:window.testMessages,preview:document.querySelector("[data-mcp-preview]")?.textContent,modalHidden:document.querySelector("#templateModal")?.hidden,bridge:Boolean(window.soduWorkAPI?.personalPlugins)})').catch(() => null);
 }).finally(() => {
   if (win && !win.isDestroyed()) win.destroy();
-  if (backend && backend.exitCode === null) {
+  if (backend && backend.exitCode === null && process.platform !== 'win32') {
+    backend.kill();
+  } else if (backend && backend.exitCode === null) {
     const killed = spawnSync('taskkill.exe', ['/PID', String(backend.pid), '/T', '/F'], { windowsHide: true, timeout: 10000, encoding: 'utf8' });
     if (killed.error || killed.status !== 0) { report.ok=false; report.cleanupError = String(killed.error || 'taskkill exit '+killed.status); }
   }

@@ -310,3 +310,104 @@
 .skin-tags .si-tag.t-mine{
   background:rgba(245,158,11,.12);color:#d97706;
 }
+
+/* The illustration and the color samples describe the skin being previewed.
+   The selection, focus ring and current status use the actual active theme. */
+#skinBody{container:skin-picker / inline-size}
+#skinBody .skin-grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:clamp(12px,1.2cqi,20px)}
+#skinBody .skin-section-title{
+  padding:0;margin:0 0 clamp(12px,1.55cqi,22px);gap:10px;
+  font-size:max(13px,calc(clamp(16px,1.8cqi,23px) * var(--font-scale,1)));font-weight:700;
+}
+#skinBody .skin-section-title::before{content:"";height:1.25em;width:.32em;border-radius:4px;background:var(--accent)}
+#skinBody .skin-section-title .hint{font-size:max(var(--font-min-readable,12px),.85em)}
+#skinBody .skin-count:lang(zh)::after{content:" 款"}
+
+/* theme-allow: SoduWork illustration swatches */
+.skin-hero,.skin-choice{--a:#73c0ff;--b:#8fe4cf;--c:#c9a6ff;--d:#ffb65b}
+/* theme-allow: Glass illustration swatches */
+:is(.skin-hero,.skin-choice)[data-id="bear-vivid"]{--a:#50a1ff;--b:#56eafa;--c:#8bd1f6;--d:#e6f3ff}
+/* theme-allow: Multicolor illustration swatches */
+:is(.skin-hero,.skin-choice)[data-id="box-biz"]{--a:#ff9e34;--b:#58b6ff;--c:#70dea5;--d:#ff78a6}
+/* theme-allow: Ice illustration swatches */
+:is(.skin-hero,.skin-choice)[data-id="diamond-ice"]{--a:#aa7af6;--b:#bd9afa;--c:#d1c1fc;--d:#efeaff}
+/* theme-allow: Cinnabar illustration swatches */
+:is(.skin-hero,.skin-choice)[data-id="bear-ruby"]{--a:#c7442e;--b:#fa725f;--c:#f1947d;--d:#fff2e9}
+/* theme-allow: Jade illustration swatches */
+:is(.skin-hero,.skin-choice)[data-id="jade-orb"]{--a:#7d9284;--b:#a4b3a6;--c:#c5c9bb;--d:#d7d8ce}
+/* theme-allow: Companion illustration swatches */
+:is(.skin-hero,.skin-choice)[data-id="soduwork-signature"]{--a:#619fff;--b:#56eaf9;--c:#bf92ff;--d:#ffc2a9}
+
+.skin-hero{
+  position:relative;display:flex;align-items:center;box-sizing:border-box;
+  min-height:max(142px,23.48cqi);padding:14px 4.8% calc(14px + 2.9cqi);
+  overflow:hidden;background:var(--accent-soft);border-radius:clamp(16px,2.3cqi,36px);
+  margin-bottom:clamp(14px,1.4cqi,24px);
+}
+.skin-scene{display:block;width:100%;object-fit:cover;pointer-events:none}
+.skin-hero .skin-scene{position:absolute;inset:0;height:100%;object-position:right center}
+.skin-legacy{position:absolute;right:5%;width:40%;height:76%;border-radius:12px;object-fit:cover;object-position:center top}
+.skin-copy{position:relative;max-width:49%;display:grid;justify-items:start;gap:clamp(9px,1.35cqi,22px);color:var(--ink)}
+.skin-in-use{
+  display:flex;align-items:center;gap:.8em;padding:.49em 1.3em;border-radius:999px;
+  background:var(--action-primary,var(--accent));color:var(--action-on-primary,#fff);
+  font:600 max(12px,calc(clamp(12px,1.22cqi,16px) * var(--font-scale,1)))/1.3 var(--font-ui);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 12%,transparent),0 3px 8px color-mix(in srgb,var(--accent) 10%,transparent);
+}
+.skin-in-use::before{content:"";width:.82em;height:.45em;border:solid currentColor;border-width:0 0 .16em .16em;transform:translateY(-14%) rotate(-45deg)}
+.skin-copy strong{
+  font:750 max(17px,calc(clamp(21px,3.95cqi,64px) * var(--font-scale,1)))/1.17 var(--font-ui);
+  letter-spacing:0;overflow-wrap:anywhere;
+}
+.skin-hero[data-id="soduwork-logo"] strong{font-size:max(18px,calc(clamp(21px,4.25cqi,68px) * var(--font-scale,1)))}
+.skin-colors{display:flex;gap:clamp(4px,.45cqi,7px);flex:none}
+.skin-colors i{width:clamp(8px,1.05cqi,15px);aspect-ratio:1;border-radius:50%;background:var(--a)}
+.skin-colors i:nth-child(2){background:var(--b)}
+.skin-colors i:nth-child(3){background:var(--c)}
+.skin-colors i:nth-child(4){background:var(--d)}
+.skin-hero .skin-colors{gap:clamp(6px,1.55cqi,24px)}
+/* theme-allow: Light catching the rim of the sample tiles */
+.skin-hero .skin-colors i{
+  width:clamp(15px,2.46cqi,40px);border-radius:26%;
+  box-shadow:inset 0 1px 2px #fff8,0 3px 9px color-mix(in srgb,var(--a) 15%,transparent);
+}
+
+.skin-choice{
+  display:flex;flex-direction:column;text-align:left;padding:0;color:var(--ink);
+  cursor:pointer;border-radius:14px;box-shadow:0 3px 12px color-mix(in srgb,var(--ink) 2%,transparent);
+}
+.skin-choice .skin-scene{aspect-ratio:1.94;object-position:center bottom}
+.skin-choice:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.skin-choice:hover{box-shadow:0 5px 18px color-mix(in srgb,var(--ink) 7%,transparent)}
+.skin-choice.active{box-shadow:0 0 0 .5px var(--accent)}
+.skin-choice.active::after{
+  width:clamp(23px,2.2cqi,30px);height:auto;aspect-ratio:1;top:6px;right:7px;
+  font-size:clamp(14px,1.4cqi,19px);box-shadow:0 2px 7px color-mix(in srgb,var(--accent) 26%,transparent);
+}
+.skin-choice.active:not([data-id="soduwork-logo"],[data-id="jade-orb"])::after{background:var(--bg-0);color:var(--accent)}
+.skin-caption{
+  display:flex;align-items:center;justify-content:space-between;width:100%;box-sizing:border-box;
+  padding:6px clamp(10px,1.65cqi,24px);gap:6px;font:650 max(12px,calc(clamp(14px,1.45cqi,19px) * var(--font-scale,1)))/1.28 var(--font-ui);
+}
+.skin-label{overflow-wrap:anywhere}
+.skin-choice:not([data-id="box-biz"],[data-id="jade-orb"]) .skin-colors i:last-child{display:none}
+
+@container skin-picker (max-width:920px){#skinBody .skin-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@container skin-picker (max-width:675px){
+  #skinBody .skin-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .skin-caption .skin-colors,.skin-brand{display:none}
+  .skin-in-use{padding:5px 10px;gap:6px}
+  .skin-hero{padding-block:14px;background:color-mix(in srgb,var(--a) 13%,var(--bg-0))}
+  .skin-hero .skin-scene{
+    left:auto;width:62%;object-position:92% center;
+    mask-image:linear-gradient(to right,transparent,black 28%);
+  }
+}
+@container skin-picker (max-width:415px){
+  .skin-hero .skin-scene{object-position:85% center}
+  .skin-hero[data-id="jade-orb"] .skin-scene{object-position:77% center}
+  .skin-hero[data-id="soduwork-signature"] .skin-scene{object-position:94% center}
+  .skin-hero{min-height:116px;padding:12px 4%}
+  .skin-caption{padding:9px}
+}
+@container skin-picker (max-width:290px){#skinBody .skin-grid{grid-template-columns:1fr}}

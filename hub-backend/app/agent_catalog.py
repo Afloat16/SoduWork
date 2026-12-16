@@ -179,6 +179,12 @@ LOCAL_DIALOGUE_ONLY = frozenset({"freehand"})
 DISPATCH_AGENTS = {key: row for key, row in AGENTS.items() if key not in LOCAL_DIALOGUE_ONLY}
 
 
+def supports_standard_dispatch(key: str) -> bool:
+    """Requirement bots only use dispatchable adapters that support standard permissions."""
+    access = DISPATCH_AGENTS.get(key, {}).get("accessControl", {})
+    return bool(access.get("supported") and "standard" in access.get("modes", []))
+
+
 def managed_provider(key: str) -> str:
     return (AGENTS.get(key) or {}).get("runner", {}).get("managedProvider", "")
 

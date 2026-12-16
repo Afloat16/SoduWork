@@ -8,6 +8,7 @@
 const fs = require('fs/promises');
 const path = require('path');
 const os = require('node:os');
+const secretFile = require('../../core/connector-secret-file');
 const { isSvgAttachment } = require('../conversation/svg-source.cjs');
 
 const MAX_FILES = 20;
@@ -97,9 +98,41 @@ async function writeInput(dir, name, write) {
   throw new Error('附件重名过多');
 }
 
+// A renamed template must not become a conversation input. Check a bounded
+// prefix before staging, including for native picker paths and clipboard bytes.
+async function hasCredentialFile(items) {
+  if (!Array.isArray(items)) return false;
+  for (const item of items.slice(0, MAX_FILES)) {
+    if ([item?.name, item?.filename, item?.path].some(secretFile.named)) return true;
+    const data = item?.data;
+    if (data != null) {
+      // Typed arrays may be hundreds of megabytes. Inspect their view without
+      // duplicating the entire payload during both admission and staging.
+      const bytes = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+        : data instanceof ArrayBuffer ? data : bytesFromTransport(data);
+      if (secretFile.marked(bytes)) return true;
+    }
+    const source = String(item?.path || '').trim();
+    if (!source) continue;
+    let file;
+    try {
+      const actual = await fs.realpath(source);
+      if (secretFile.named(actual)) return true;
+      if (!(await fs.stat(actual)).isFile()) continue;
+      file = await fs.open(actual, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0));
+      const head = Buffer.alloc(1024);
+      const { bytesRead } = await file.read(head, 0, head.length, 0);
+      if (secretFile.marked(head.subarray(0, bytesRead))) return true;
+    } catch { /* The existing attachment pipeline reports inaccessible files. */ }
+    finally { await file?.close(); }
+  }
+  return false;
+}
+
 async function stage(cwd, rawItems, options) {
   const release = require('../work-preview-app-attachments.cjs').protect(rawItems);
   try {
+    if (rawItems?.length && await hasCredentialFile(rawItems)) throw Error(secretFile.warning);
     const result = await stageFiles(cwd, rawItems, options);
     if (Array.isArray(rawItems) && rawItems.some(item => String(item?.sourceRef || '').startsWith('app-input:')) && result.files.length !== rawItems.length)
       throw Error('应用附件未完整复制，请重新选择后发送');
@@ -193,13 +226,17 @@ async function stageFiles(cwd, rawItems, options) {
   return { files, warnings, bytes };
 }
 
-function prompt(files) {
+function prompt(files, { turnScoped = false } = {}) {
   if (!files || !files.length) return '';
+  // Pi includes the accepted paths in each user turn. A rejected image can
+  // be removed before retry, so do not pin its path in the system prompt.
+  const useTurnPaths = turnScoped && files.some(analysisImageMime) && !files.some(file => file.attachmentId);
   const rows = files.map((file) => `- ${file.name}${file.kind === 'dir' ? '（文件夹）' : ''}` +
     (file.attachmentId ? `（附件 ID: ${file.attachmentId}）` : '') + `：${file.relative}`).join('\n');
   const hasDir = files.some((file) => file.kind === 'dir');
   return [
-    '用户在开始本次会话时提供了以下输入附件，后面是可直接读取的路径：', rows,
+    ...(useTurnPaths ? ['以用户消息中实际提交的附件清单和路径为准。']
+      : ['用户在开始本次会话时提供了以下输入附件，后面是可直接读取的路径：', rows]),
     '需要时直接读取这些路径。普通文件已复制为本轮上传输入的工作副本，只能读取；不要覆盖、重命名或删除输入文件。',
     '如需编辑、转换或生成结果，请在当前会话工作目录创建新的输出文件，并保留输入副本。',
     hasDir ? '标注为文件夹的条目是只读路径引用，可以直接列目录、读取其中的文件；不要在原目录中创建或修改文件。' : '',
@@ -259,5 +296,5 @@ async function readImage(target, acceptsSize) {
   } finally { await input.file.close(); }
 }
 
-module.exports = { stage, prompt, images, analysisImageMime, readImage, openInput, safeName, inside, bytesFromTransport,
+module.exports = { stage, prompt, images, analysisImageMime, readImage, openInput, safeName, inside, bytesFromTransport, hasCredentialFile,
   MAX_FILES, MAX_BYTES, IMAGE_BYTES };

@@ -134,7 +134,10 @@
     return tx(LONG_WORK_COPY[(stable + phase) % LONG_WORK_COPY.length]);
   }
 
-  function work(snapshot, pending, ref) {
+  function work(snapshot, pending, ref, firstStage) {
+    if (!ref && firstStage === 'checking') return tx('正在读取执行选项…');
+    if (!ref && pending && firstStage === 'saving') return tx('正在保存…');
+    if (!ref && pending && firstStage === 'opening') return tx('正在准备对话');
     const snap = snapshot || {};
     const execution = snap.execution || {};
     if (!pending && waiting(snap)) return notice(snap.statusText || execution.controlled?.reason || '等待输入');

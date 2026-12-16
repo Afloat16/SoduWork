@@ -4,6 +4,13 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const status = require('../components/panels/panels-chat-status.js');
 
+test('ordinary first send shows preparation until the native execution status takes over', () => {
+  assert.equal(status.work({}, '', '', 'checking'), '正在读取执行选项…');
+  assert.equal(status.work({}, 'first', '', 'saving'), '正在保存…');
+  assert.equal(status.work({}, 'first', '', 'opening'), '正在准备对话');
+  assert.equal(status.work({ status: 'queued' }, 'first', 'ref', 'opening'), '排队中');
+});
+
 test('a finished requirement does not keep showing generation while the queue saves its results', async () => {
   const { createTurnQueue } = require('../main/pi-session/turn-queue');
   const queue = createTurnQueue();

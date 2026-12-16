@@ -11,19 +11,43 @@ from .. import automation_models as am
 from .. import models
 
 
+async def _manual_issue_merges(session, ids, now):
+    """A reviewed dispatch still needs a separate human decision on the exact commit."""
+    version, request = am.ArtifactVersion, am.ApprovalRequest
+    newer, review = aliased(version), aliased(request)
+    latest_merge = select(request.id).where(
+        request.task_id == version.task_id, request.artifact_version_id == version.id,
+        request.action == "merge",
+    ).order_by(request.created_at.desc(), request.id.desc()).limit(1).correlate(version).scalar_subquery()
+    query = select(version.task_id).join(request, request.id == latest_merge).where(
+        version.task_id.in_(ids), version.kind == "code", version.commit_sha != "", version.state == "reviewed",
+        request.status == "pending", request.context["workflowRunId"].as_string().is_(None),
+        or_(request.expires_at.is_(None), request.expires_at > now),
+        ~select(newer.id).where(newer.task_id == version.task_id, newer.kind != "requirement",
+                                 newer.seq > version.seq).exists(),
+        select(review.id).where(review.task_id == version.task_id, review.artifact_version_id == version.id,
+                                review.action == "review", review.status == "approved").exists(),
+    )
+    return {tid: "reviewing" for tid in await session.scalars(query)}
+
+
 async def _issue_delivery_stages(session, pairs, now):
     from .task_requirements import stage
 
-    runs = {}
+    runs, reviewed = {}, []
     for task, _ in pairs:
         issue = (task.work_routing or {}).get("issueDelivery")
+        if (not issue and task.origin in {"github_issue", "gitlab_issue"}
+                and task.reviewed_at and stage(task) == "delivering"):
+            reviewed.append(task.id)
         if not isinstance(issue, dict) or issue.get("state") != "started":
             continue
         run_id = issue.get("runId")
         if isinstance(run_id, str) and run_id and stage(task) in {"delivering", "delivered"}:
             runs[task.id] = run_id
+    stages = await _manual_issue_merges(session, reviewed, now) if reviewed else {}
     if not runs:
-        return {}
+        return stages
 
     run, node, artifact, request = am.WorkflowRun, am.NodeRun, am.ArtifactVersion, am.ApprovalRequest
     version = aliased(artifact)
@@ -45,7 +69,6 @@ async def _issue_delivery_stages(session, pairs, now):
     query = select(run.task_id, run.id, run.state, artifact.state, waiting.label("awaiting_merge")).join(
         artifact, artifact.id == latest,
     ).where(run.id.in_(runs.values()), artifact.kind == "code", artifact.commit_sha != "")
-    stages = {}
     for task_id, run_id, run_state, artifact_state, awaiting_merge in await session.execute(query):
         if runs.get(task_id) != run_id:
             continue

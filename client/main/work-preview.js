@@ -434,17 +434,27 @@ function ownerFor(event) {
       pendingShows: new Map(), pendingAppRequests: new Map(), liveContents: new Set(),
       closed: false, lease: null, pendingLease: null, showOrder: 0, resumeActive: '' };
     OWNERS.set(sender.id, owner);
-    owner.fontScale = nativeAppearance.snapshot(host).tokens['--font-scale'] || '1';
-    owner.stopAppearance = nativeAppearance.subscribe(host, appearance => {
-      const scale = appearance.tokens['--font-scale'] || '1';
-      if (scale === owner.fontScale) return;
+    // Mirror only the native window colors used by our chrome, never page content.
+    const chromeColors = tokens => ({
+      bg: tokens['--bg-1'], text: tokens['--ink-2'], hover: tokens['--bg-2'],
+      active: tokens['--bg-0'], focus: tokens['--accent'],
+    });
+    const initial = nativeAppearance.snapshot(host).tokens;
+    owner.fontScale = initial['--font-scale'] || '1';
+    owner.chromeColors = chromeColors(initial);
+    owner.stopAppearance = nativeAppearance.subscribe(host, ({ tokens }) => {
+      const scale = tokens['--font-scale'] || '1';
+      const resized = scale !== owner.fontScale;
+      const colors = chromeColors(tokens);
+      if (!resized && Object.keys(colors).every(key => colors[key] === owner.chromeColors[key])) return;
+      owner.chromeColors = colors;
       owner.fontScale = scale;
       for (const item of owner.views.values()) {
         item.appTabs?.publish();
         if (item.composer && !item.composer.loaded && !item.composer.view.webContents.isDestroyed()) {
-          item.composer.view.webContents.send('app-composer-mode', {fontScale: scale});
+          item.composer.view.webContents.send('app-composer-mode', {fontScale: scale, focusColor: colors.focus});
         }
-        if (item.inspectEnabled || item.annotations?.length) {
+        if (resized && (item.inspectEnabled || item.annotations?.length)) {
           injectInspector(owner, item, item.inspectEnabled, {fontScaleOnly: true}).catch(() => {});
         }
       }

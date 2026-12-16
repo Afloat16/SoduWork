@@ -31,6 +31,10 @@ async def save_one(session, client, body):
         if old is None or original.get("id") != server_id:
             raise HTTPException(409, "连接已删除或发生变化，请重新打开编辑窗口")
         try:
+            # Older editors do not know about tags. They may update other fields
+            # without erasing or conflicting with a newer label-only change.
+            if "tags" not in original and "tags" not in raw:
+                original = {**original, "tags": old.get("tags", [])}
             unchanged = _view(original) == _view(old)
         except (ValueError, TypeError):
             raise HTTPException(400, "原连接快照无效，请重新打开编辑窗口") from None
@@ -64,6 +68,10 @@ async def save_one(session, client, body):
     if old is None:
         rows.append(clean)
     else:
+        # In-place conversion could insert a new system instance before the
+        # protected one. System templates are always added as new connections.
+        if mcp_servers.is_builtin(clean):
+            raise HTTPException(403, "请从可信目录添加新的内置连接器")
         rows[matches[0][0]] = clean
     # Preserve legacy or hidden entries; this endpoint does not change the organization-enabled list.
     await connector_oauth.release_removed(session, list(client.mcp_servers or []), rows)

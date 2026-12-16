@@ -7,10 +7,6 @@
   const ui = () => global.AccountUI;
   const normalizeTab = value => value === 'profile' ? 'security' : (tabs.includes(value) ? value : 'security');
   const icons = {
-    security: 'M12 3 4 6v5c0 5 3 8 8 10 5-2 8-5 8-10V6ZM8.5 12l2.5 2.5 4.5-5',
-    devices: 'M5 15H3V5a1 1 0 0 1 1-1h13a1 1 0 0 1 1 1v2M2 18h9M4 15h7M15 10h6v10h-6z',
-    privacy: 'M6 10h12a1 1 0 0 1 1 1v9H5v-9a1 1 0 0 1 1-1ZM8 10V7a4 4 0 1 1 8 0v3m-4 4v2',
-    screen: 'M4 4h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1ZM12 16v4m-4 0h8',
     copy: 'M9 9h11v12H9zM15 6V3H4v12h2',
     logout: 'M10 4H4v16h6m-1-8h12m-5-5 5 5-5 5',
     transfer: 'M3 8h17l-4-4m5 12H4l4 4',
@@ -21,7 +17,7 @@
     '<button type="button" class="ac-secondary" data-logout>' + (embedded ? icon('logout') : '') + '退出登录</button>';
   function overview() {
     const section = (key, title) => '<section class="ac-page-section" data-account-section="' + key +
-      '" aria-labelledby="ac-heading-' + key + '"><div class="ac-section-head"><h2 tabindex="-1" id="ac-heading-' + key + '">' + icon(key) + title +
+      '" aria-labelledby="ac-heading-' + key + '"><div class="ac-section-head"><h2 tabindex="-1" id="ac-heading-' + key + '">' + title +
       '</h2>' + (key === 'devices' ? '<div class="ac-device-tools"></div>' : '') + '</div><div class="ac-section-body"></div></section>';
     return section('security', '账号安全') +
       '<section class="ac-page-section ac-local-device" data-account-section="current" aria-labelledby="personalAccountDeviceTitle">' +
@@ -185,10 +181,13 @@
     function security() {
       const content = sectionBody('security');
       const emailPassword = !!user.email && user.emailVerified === true;
+      const emailAction = dialog.embedded && user.email
+        ? '<button class="ac-secondary ac-edit-email" data-email-change aria-label="更换邮箱" title="更换邮箱"></button>'
+        : '<button class="ac-secondary" data-email-change>' + (user.email ? '更换邮箱' : '绑定邮箱') + '</button>';
       content.innerHTML = (dialog.embedded ? '' : '<h3>账号安全</h3><p class="ac-muted">邮箱用于登录、找回密码与重要的安全通知。</p>') +
-        '<div class="ac-setting-row"><div><b>登录邮箱</b><span>' + text(user.email || '尚未绑定邮箱') + '</span></div><button class="ac-secondary" data-email-change>' + (user.email ? '更换邮箱' : '绑定邮箱') + '</button></div>' +
+        '<div class="ac-setting-row ac-email-row"><div><b>登录邮箱</b><span>' + text(user.email || '尚未绑定邮箱') + '</span></div>' + emailAction + '</div>' +
         '<div class="ac-setting-row"><div><b>登录密码</b><span>' + (emailPassword && !dialog.embedded ? '通过邮箱验证码设置新密码，所有已登录设备需要重新登录' : '修改后，所有已登录设备需要重新登录') + '</span></div><button class="ac-secondary" data-password-change>' + (emailPassword ? '设置新密码' : '修改密码') + '</button></div>' +
-        '<div class="ac-setting-row"><div><b>账号 ID</b><span><code class="ac-account-id-value">' + text(user.id) + '</code></span></div></div>' +
+        '<div class="ac-setting-row ac-id-row"><div><b>账号 ID</b><span><code class="ac-account-id-value">' + text(user.id) + '</code></span></div></div>' +
         (dialog.embedded ? '' : '<div class="ac-setting-row"><div><b>当前设备</b><span>退出后需重新验证身份</span></div>' + sessionActions(false) + '</div><p class="ac-status" role="status"></p>');
       if (!dialog.embedded) bindSessionActions(content);
       content.querySelector('[data-email-change]').onclick = changeEmail;
@@ -385,7 +384,6 @@
     });
     if (dialog.embedded) {
       const local = dialog.mask.querySelector('.ac-local-device');
-      local.querySelector('h2:not(:has(.ac-line-icon))')?.insertAdjacentHTML('afterbegin', icon('screen'));
       bindSessionActions(local);
       dialog.locate = key => {
         tab = key;

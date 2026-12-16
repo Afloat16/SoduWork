@@ -40,7 +40,7 @@ const repChar=t=>{if(!t)return'？';return[...t].find(c=>/[\u4e00-\u9fa5a-zA-Z0-
 const Store={
   _tasks:[],
   /* Preserve existing settings, tolerate malformed startup data, and remove server-owned fields. */
-  _cfg:stripServerOwned(Object.assign({dockVisible:false,petVisible:false,mode:'quad',shape:'ball',remind:'light',gender:'boy',theme:'vivid',character:'soduwork',locale:'zh-CN',_lastSkinId:'soduwork-logo',hubX:null,hubY:null,tubeCols:1},safeParseCfg(localStorage.getItem(LS_CFG)))),
+  _cfg:stripServerOwned(SoduWorkStoreLifecycle.mergeCfg({dockVisible:false,petVisible:false,mode:'quad',shape:'ball',remind:'light',gender:'boy',theme:'vivid',character:'soduwork',locale:'zh-CN',_lastSkinId:'soduwork-logo',hubX:null,hubY:null,tubeCols:1},safeParseCfg(localStorage.getItem(LS_CFG)))),
   _syncT:null,_syncC:null,_wsOff:null,_taskRetryT:null,_taskFlushPromise:null,
   _taskInFlight:Object.create(null),
   _taskPriorityFlushPromise:null,
@@ -978,19 +978,11 @@ function _fireReminder(t){
  */
 const applyTheme=()=>{
   const el=document.documentElement;
-  if(typeof SkinRegistry!=='undefined' && SkinRegistry.migrateDefaultLogo?.(cfg)){
+  const previousFontScale=cfg.fontScale;
+  if(typeof SkinRegistry!=='undefined' && SkinRegistry.migrateSkin?.(cfg)){
+    if(cfg.fontScale!==previousFontScale && typeof applyFontScale==='function') applyFontScale(cfg.fontScale);
     saveCfg();
   }
-  /* Retire the removed bunny skin without leaving existing installations in a dead state. */
-  if(cfg._lastSkinId==='bunny-cream' || (cfg.character==='bunny' && !cfg._lastSkinId)){
-    cfg.character='bear'; cfg.theme='vivid'; cfg.tube='glass'; cfg._lastSkinId='bear-vivid';
-    if(typeof saveCfg==='function'){ try{ saveCfg(); }catch(e){} }
-  }
-  /*
-   * Migrate retired flatcube configurations to the matching glass orb while preserving other
-   * settings.
-   */
-  if(cfg.character==='flatcube'){ cfg.character='bear'; if(typeof saveCfg==='function'){ try{ saveCfg(); }catch(e){} } }
   el.setAttribute('data-theme',cfg.theme||'vivid');
   el.setAttribute('data-tube',cfg.tube||'glass');
   /*

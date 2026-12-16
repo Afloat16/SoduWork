@@ -81,6 +81,38 @@ class ConversationTurnsTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(409, raised.exception.status_code)
         task_events.record.assert_not_called()
 
+    async def test_local_artifact_bot_pins_selected_runtime_at_prepare_and_start(self):
+        self.artifact_task()
+        self.body["agentId"] = "local:qwen"
+        first = await self.apply("prepare")
+        self.assertEqual(first["botAgentId"], "local:qwen")
+        context = self.task.work_routing["executionContext"]
+        self.assertEqual(context["agent"], {"id": "local:qwen", "cli": "qwen"})
+        self.assertEqual(first, await self.apply("prepare"))
+        self.body["agentId"] = "local:pi"
+        for action in ("prepare", "start"):
+            with self.assertRaises(HTTPException):
+                await self.apply(action)
+        self.body.pop("agentId")
+        context["agent"]["id"] = "local:pi"
+        with self.assertRaises(HTTPException):
+            await self.apply("start")
+        context["agent"]["id"] = "local:qwen"
+        self.assertEqual("running", (await self.apply("start"))["state"])
+
+    async def test_local_artifact_bot_requires_matching_supported_local_agent(self):
+        self.artifact_task()
+        for agent in ("local:freehand", "local:cursor", "local:missing", "qwen", "runner:r1:qwen", None, {}):
+            with self.subTest(agent=agent):
+                self.body["agentId"] = agent
+                with self.assertRaises(HTTPException):
+                    await self.apply("prepare")
+        self.task.work_routing["executionContext"] = {"agent": {"id": "local:pi"}}
+        self.body["agentId"] = "local:qwen"
+        with self.assertRaises(HTTPException):
+            await self.apply("prepare")
+        task_events.record.assert_not_called()
+
     async def test_local_artifact_bot_requires_explicit_file_delivery_for_issue_or_self_created(self):
         for changes in (dict(origin="github_issue"), dict(origin="gitlab_issue"),
                         dict(assignee_user_id=None, created_by="me")):

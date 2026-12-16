@@ -62,7 +62,8 @@ if (typeof electron === 'string') {
   const liveCwd = path.join(root, 'live-project');
   fs.mkdirSync(liveCwd, { recursive: true });
   const opened = [], requested = [], sends = [], handles = new Map();
-  let win, history, shellError = '', releaseOpen, pauseDirectory = false, releaseDirectory;
+  let win, history, shellError = '', releaseOpen, pauseDirectory = false, releaseDirectory, releasePi;
+  let releaseTask, abandonedTaskClosed = false;
   const js = expression => win.webContents.executeJavaScript(expression, true);
   const delay = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
   async function until(check, label) {
@@ -166,7 +167,9 @@ if (typeof electron === 'string') {
       const copy = [taskCopy, ordinaryCopy].includes(opts.chatId);
       const activating = opts.chatId === taskCopy && opts.historyIntent === 'continue';
       if (activating) assert.equal(opts.adapterId, 'codex');
+      if (activating && !releaseTask) await new Promise(resolve => { releaseTask = resolve; });
       const resumingPi = opts.chatId === interruptedPi && opts.historyIntent === 'continue';
+      if (resumingPi) await new Promise(resolve => { releasePi = resolve; });
       const recovered = resumingPi ? await history.prepareContinuation(interruptedPi,
         { refresh: true, allowRetiredTools: true }) : null;
       if (resumingPi) {
@@ -197,6 +200,7 @@ if (typeof electron === 'string') {
     ipcMain.handle('pi-session-release', async (_event, ref) => {
       const handle = handles.get(ref);
       if (handle) { handle.detached = true; await handle.close?.(); handles.delete(ref); }
+      if (ref === 'continued-task-copy') abandonedTaskClosed = true;
       return { ok: true };
     });
     ipcMain.handle('pi-session-send', (_event, ref, text) => {
@@ -432,6 +436,17 @@ if (typeof electron === 'string') {
     assert.equal(await js('document.querySelector("#nchatInput").value'), '继续讨论已交付的内容');
     assert.equal(await js('document.querySelector("#nchatSend").disabled'), false);
     await click('#nchatSend');
+    await until(() => releaseTask, 'pending task continuation');
+    assert.equal(await js('document.querySelector("#nchatInput").value'), '');
+    await enter(ordinaryCopy);
+    releaseTask();
+    await until(() => abandonedTaskClosed, 'release the late continuation after switching away');
+    assert.equal(sends.length, 0);
+    assert.equal(await js('document.querySelector("#nchatInput").value'), '');
+    await enter(taskCopy);
+    assert.equal(await js('document.querySelector("#nchatInput").value'), '继续讨论已交付的内容');
+    await until(() => js('!document.querySelector("#nchatSend").disabled'), 'restored task draft ready');
+    await click('#nchatSend');
     await until(() => sends.length, 'standard send in the existing task history');
     assert.deepEqual(sends, [{ ref: 'continued-task-copy', text: '继续讨论已交付的内容', sessionId: taskCopy }]);
     assert.equal(await js('drafts.length'), 7);
@@ -456,8 +471,15 @@ if (typeof electron === 'string') {
     await js('document.querySelector("#nchatInput").focus()');
     await win.webContents.insertText('请先总结当前进度');
     await until(() => js('!document.querySelector("#nchatSend").disabled'), 'Pi continuation is ready');
-    await click('#nchatSend');
+    for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({ type, keyCode: 'Enter' });
+    await until(() => releasePi, 'Pi continuation requested');
+    assert.equal(sends.length, 1, 'nothing sent to a preview');
+    await until(() => js('document.querySelector("#nchatList").innerText.includes("请先总结当前进度")'), 'temporary follow-up');
+    assert.equal(await js('document.querySelector("#nchatInput").value'), '');
+    await win.webContents.insertText('下一句还没发送');
+    releasePi();
     await until(() => sends.length === 2, 'send in the original interrupted Pi conversation');
+    assert.equal(await js('document.querySelector("#nchatInput").value'), '下一句还没发送');
     assert.deepEqual(sends.slice(1), [{ ref: 'resumed-pi', text: '请先总结当前进度', sessionId: interruptedPi }]);
     assert.equal(await js('drafts.length'), 7);
     assert.equal(await js('NativeChat.sessionInfo().sessionId'), interruptedPi);

@@ -9,7 +9,7 @@
 .ca-form textarea{resize:vertical;min-height:65px;max-height:160px}.ca-command{display:flex;gap:8px}.ca-command input{flex:1}.ca-command button{flex:none}
 .ca-model-env{margin:0;padding:14px;border:1px solid var(--line);border-radius:10px;display:grid;gap:10px}.ca-model-env legend{font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px));color:var(--ink-2)}
 .ca-dialog button{font:inherit;cursor:default}.ca-command button,.ca-dialog footer button{border:1px solid var(--line);border-radius:8px;background:var(--bg-0);color:var(--ink);padding:9px 15px}
-.ca-dialog footer{display:flex;justify-content:flex-end;gap:10px;border-top:1px solid var(--line);padding:16px 24px;flex:none}.ca-dialog .ca-primary{color:var(--on-accent,#fff);background:var(--accent);border-color:var(--accent)}
+.ca-dialog footer{display:flex;justify-content:flex-end;gap:10px;border-top:1px solid var(--line);padding:16px 24px;flex:none}.ca-dialog .ca-primary{color:var(--action-on-primary,var(--on-accent,#fff));background:var(--action-primary,var(--accent));border-color:var(--accent)}
 .ca-dialog [hidden]{display:none!important}.ca-dialog button:disabled{opacity:.5;cursor:default}.ca-dialog :is(input,select,textarea,button):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .ca-dialog .ca-error,.ca-error{color:var(--s-urgent,#b42318)}.ca-dialog .ca-success{color:var(--ink-2);background:var(--accent-soft);padding:12px;border-radius:8px}
 .ca-section{margin:0 0 24px}.ca-section header{margin-bottom:12px}.ca-section h3{font-size:var(--ui-font-16, 16px);margin:0 0 5px}.ca-section p{margin:0;color:var(--ink-3);font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px));line-height:1.6}

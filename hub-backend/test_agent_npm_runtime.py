@@ -267,7 +267,8 @@ class InstallerEnvironmentTests(unittest.TestCase):
         import sys
         script = Path(__file__).with_name('installers').joinpath('runner-install.sh').read_text(encoding='utf8')
         block = script.split('# systemd does not load interactive profiles', 1)[1].split('START_CMD=', 1)[0]
-        block = '# systemd does not load interactive profiles' + block
+        # Provide the installer's logging function so macOS never invokes /usr/bin/say.
+        block = 'say() { :; }\n# systemd does not load interactive profiles' + block
         env = dict(os.environ, ROOT='/tmp/runner with space%value', PY=sys.executable,
                    SODUWORK_FIXTURE_SECRET='must-not-be-in-unit')
         result = subprocess.run(['bash', '-c', block + '\nprintf "%s" "$UNIT_PATH"'],

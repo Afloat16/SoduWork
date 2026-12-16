@@ -45,6 +45,7 @@
 })();
 </script>
 <link rel="stylesheet" href="theme/variables.css">
+<link rel="stylesheet" href="theme/buttons.css">
 <link rel="stylesheet" href="components/client-auth/client-auth.css">
 <link rel="stylesheet" href="components/client-auth/first-run.css">
 <link rel="stylesheet" href="components/client-auth/quota-notice.css">
@@ -81,6 +82,9 @@
 <link rel="stylesheet" href="components/panels/panels-plugin-maker.css">
 <link rel="stylesheet" href="components/panels/capability-type-scale.css">
 <link rel="stylesheet" href="components/panels/plugin-presentation.css">
+<link rel="stylesheet" href="components/panels/capability-hub.css">
+<link rel="stylesheet" href="components/panels/capability-library.css">
+<link rel="stylesheet" href="components/panels/capability-skills.css">
 <link rel="stylesheet" href="components/panels/panels-agents.css">
 <link rel="stylesheet" href="components/panels/codex-auth-dialog.css">
 <link rel="stylesheet" href="components/panels/cloud-environments.css">
@@ -454,6 +458,7 @@
 <script src="core/token-quota.js"></script>
 <script src="components/client-auth/quota-notice.js"></script>
 <script src="core/requirement-diagnostics.js"></script>
+<script src="core/connector-secret-file.js"></script>
 <script src="api.js"></script>
 <script src="components/client-auth/legal-html.js"></script>
 <script src="components/client-auth/account-ui.js"></script>
@@ -580,6 +585,7 @@
 <script src="components/panels/panels-plugin-maker-skills.js"></script>
 <script src="core/plugin-icon.js"></script>
 <script src="core/connector-brand.js"></script>
+<script src="core/connector-tags.js"></script>
 <script src="components/panels/plugin-presentation.js"></script>
 <script src="components/panels/panels-plugin-maker-fields.js"></script>
 <script src="components/panels/panels-plugin-maker.js"></script>
@@ -594,6 +600,7 @@
 <script src="components/panels/plugin-mcp-gate.js"></script>
 <script src="components/panels/plugin-lifecycle.js"></script>
 <script src="components/panels/plugin-access.js"></script>
+<script src="components/panels/capability-art.js"></script>
 <script src="components/panels/panels-capability-plugins.js"></script>
 <script src="components/panels/panels-capability-directory.js"></script>
 <script src="components/panels/connector-export.js"></script>
@@ -706,6 +713,13 @@
 <script src="components/panels/chat-task-session.js"></script>
 <script src="components/panels/chat-collaboration.js"></script>
 <script src="components/panels/chat-plugin-mention-model.js"></script>
+<script src="core/creation-credentials.js"></script>
+<script src="components/panels/conversation-creation.js"></script>
+<script src="components/panels/connector-chat-service.js"></script>
+<script src="components/panels/connector-chat-guide.js"></script>
+<script src="components/panels/platform-chat-guide.js"></script>
+<script src="components/panels/package-chat-guide.js"></script>
+<script src="components/panels/creation-dialogue.js"></script>
 <script src="components/panels/chat-plugin-mention.js"></script>
 <script src="components/panels/chat-mate-mention.js"></script>
 <script src="components/panels/chat-session-controls.js"></script>
@@ -757,6 +771,7 @@
 <!-- The multiplexed console monitors several tasks and depends on console.js state, kind, gauge and openConsole helpers. -->
 <script src="components/panels/console-multi.js"></script>
 <!-- Skins separate the shared model layer from the skin-grid UI, which is loaded only in this window. -->
+<script src="components/skin-manager/skin-art.js"></script>
 <script src="components/skin-manager/skin-model.js"></script>
 <script src="components/skin-manager/skin-manager.js"></script>
 <script src="components/settings/client-update-view.js"></script>

@@ -165,10 +165,11 @@ def execute(spec: dict, action: str, name: str = "", args: dict | None = None, t
             cursor.execute("START TRANSACTION READ ONLY")
         cursor.execute(sql, params)
         if action == "health":
-            if list(cursor.fetchone() or []) != [1]:
+            row = cursor.fetchone()
+            if not isinstance(row, (tuple, list)) or len(row) != 1 or type(row[0]) is not int or row[0] != 1:
                 raise ValueError("数据库未返回有效连接状态")
             from .connector_health import result
-            return json.dumps(result("verified", True), ensure_ascii=False)
+            return json.dumps(result("verified", True, connectivity_tested=True), ensure_ascii=False)
         columns = [str(c[0]) for c in cursor.description]
         rows = cursor.fetchmany(limit)
         data = {"columns": columns, "rows": rows, "limit": limit,
@@ -177,15 +178,17 @@ def execute(spec: dict, action: str, name: str = "", args: dict | None = None, t
         from .connector_database_extra import _bounded
         text = _bounded(data)
         return json.dumps({"content": [{"type": "text", "text": text}], "isError": False}, ensure_ascii=False)
-    except ImportError:
-        raise ValueError("此 Runner 缺少数据库驱动，请升级 Runner 后重试") from None
     except Exception as exc:
         if action == "health":
             from .connector_health import result
             first = exc.args[0] if exc.args else None
             code = first.get("C") if isinstance(first, dict) else first
-            state = "needs_auth" if str(code) in {"28000", "28P01", "1044", "1045"} else "error"
+            state = "needs_auth" if str(code) in {
+                "28000", "28P01", "42501", "1044", "1045", "1142", "1143", "1227", "1370", "1698"
+            } else "error"
             return json.dumps(result(state), ensure_ascii=False)
+        if isinstance(exc, ImportError):
+            raise ValueError("此 Runner 缺少数据库驱动，请升级 Runner 后重试") from None
         from .connector_database_extra import InputError
         if isinstance(exc, InputError):
             raise

@@ -26,11 +26,24 @@ function create({ app, identity, identityOf, skillDirs, deviceGrants, openingGra
   let previous = opening, key = fingerprint(opening.catalog.policy, openingGrants);
   let lastPolicy = opening.catalog.policy?.ok ? opening.catalog.policy : null;
   let checkedAt = Date.now();
+  const timeoutMs = 4000;
+  let pending;
+  const read = current => fetchPolicy(current, timeoutMs, undefined, true, app);
   return {
     allowsConnectors: () => (previous.skills || []).some(row => row.name === 'mcp-tools'),
-    async refresh() {
+    // Only the read can overlap admission. Keep the policy in the main process
+    // and bind it to one dequeue. A stopped or refused turn cannot donate it.
+    prefetch(queueId) {
+      const request = currentIdentity().then(read);
+      request.catch(() => {}); // Admission may reject before refresh runs.
+      pending = { queueId, request, started: performance.now() };
+    },
+    async refresh(queueId) {
+      const lookup = pending;
+      pending = undefined;
       const current = await currentIdentity();
-      let policy = await fetchPolicy(current, 4000, undefined, true, app);
+      let policy = await (queueId && lookup?.queueId === queueId && performance.now() - lookup.started < timeoutMs
+        ? lookup.request : read(current));
       if (policy.ok) lastPolicy = policy;
       else if (lastPolicy && !Array.isArray(policy.revoked)) {
         // An outage can drop optional packages, but cannot undo a known opt-out

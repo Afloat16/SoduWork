@@ -194,9 +194,9 @@ test('automation and UI really call the same chat open/send pipeline; internal c
   }
 });
 
-test('automation turns bypass the interactive plugin-debug bridge', () => {
+test('scheduled automation and the first execution or review bot turn bypass interactive plugin debugging', () => {
   const source = fs.readFileSync(path.resolve(__dirname, '../main/pi-session/ipc.js'), 'utf8');
   assert.match(source, /const automationTurn = rawOptions\?\.source === 'automation'/);
   assert.match(source, /const debugBlocked = automationTurn \? '' : pluginDebug\.guard\(s\)/);
-  assert.match(source, /workflowTurn = automationTurn \? null/);
+  assert.match(source, /workflowTurn = automationTurn \|\| s\.requirementBotStart \? null/);
 });

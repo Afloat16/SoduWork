@@ -431,6 +431,7 @@ RELEASE_SMOKES = tuple(sorted((
     "test_task_parse_keepalive.py",
     "test_mcp_import_preview.py",
     "test_mcp_management.py",
+    "test_mcp_personal_write.py",
     "smoke/smoke_work_reports.py",
     "smoke/smoke_workdirs.py",
     "smoke/smoke_workflow_adoption.py",

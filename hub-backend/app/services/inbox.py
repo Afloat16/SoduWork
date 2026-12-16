@@ -213,8 +213,12 @@ async def _take(session: AsyncSession, t: models.Task, box_id: str, user_id: str
     if event and arrival == "assign":
         from . import task_assignment_notifications
         assignment_notice = await task_assignment_notifications.transition(session, t, actor_id, *event)
-    elif event:                  # Record the actor and assignment details on the task timeline.
-        task_events.record(session, t.id, event[0], event[1], event[2])
+    elif event:
+        kind, detail, actor = event
+        if kind == "claim":
+            # Keep proof of the claiming account/device independent of display-name changes.
+            detail = {**detail, "userId": user_id, "clientId": box_id}
+        task_events.record(session, t.id, kind, detail, actor)
     await session.commit()
     await session.refresh(t)
     api = task_to_api(t)
@@ -258,7 +262,6 @@ async def _claim_to(session: AsyncSession, me: models.User, box_id: str,
     if not t.pool_org_id or t.pool_org_id not in scope:
         return {"ok": False, "reason": "out_of_scope"}
     who = me.display_name or me.username or ""
-    # Avoid repeating the claimant in detail when the event actor already identifies them.
     # arrival=self avoids unnecessary notification noise for a user's own claim.
     api = await _take(session, t, box_id, me.id, event=("claim", {}, who), arrival="self")
     # Notify the person who placed the task in the pool when it is claimed.

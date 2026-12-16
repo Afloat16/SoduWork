@@ -209,7 +209,7 @@
     return {
       selected: active, definitions,
       items: assigned.filter(row => !active || row.category.key === active).map(row => row.item),
-      html: '<nav class="cap-category-filters" aria-label="插件分类">' + buttons.map(row =>
+      html: '<nav class="cap-category-filters cap-hub-filters" aria-label="插件分类">' + buttons.map(row =>
         '<button type="button" class="cap-category-filter' + (row.key === active ? ' on' : '') +
         '" data-cap-category="' + h(row.key) + '" aria-pressed="' + (row.key === active) +
         '" title="' + h(row.description || row.name) + "\"><span>" + h(row.name) +
@@ -282,38 +282,69 @@
       '" aria-hidden="true">' + image + '</span>';
   }
 
-  function marketRow(item) {
-    const action = item.taskOnly ? '查看' :
+  function marketRow(item, hero = false) {
+    const action = hero ? '查看插件' : item.taskOnly ? '查看' :
       item.updateAvailable ? '查看升级' :
       item.installed ? '打开' : item.defaultInstall ? '重新启用' : '安装';
+    const feature = '<span class="cap-market-kicker"><svg viewBox="0 0 24 24" aria-hidden="true">' +
+      '<path d="M10 3C9 10 8 11 2 12c6 1 7 2 8 9 1-7 2-8 8-9-6-1-7-2-8-9Zm9-2v6m-3-3h6"/></svg>' +
+      (item.featured ? '精选插件' : '<span data-user-content>' + h(item.category) + '</span>') + '</span>';
+    const meta = '<span class="cap-directory-meta"><em data-user-content title="' +
+      h(item.category + ' · ' + item.source) + '">' + h(item.source) + '</em><small>' +
+      h(item.status) + '</small></span>';
     return '<div class="cap-market-row' + (item.installed ? ' is-installed' : '') +
       (item.updateAvailable ? ' needs-update' : '') +
       (item.taskOnly ? ' is-task-only' : '') + (item.featured ? ' is-featured' : '') +
-      '">' + marketBrand(item) + '<span class="cap-directory-copy"><b>' + h(item.name) +
-      global.SoduWorkPluginCatalogFormat.processBadge(item) +
-      "</b><span data-user-content>" + h(item.description) + '</span></span>' +
-      '<div class="cap-market-footer"><span class="cap-directory-meta"><em data-user-content>' +
-      h(item.category) + ' · ' + h(item.source) + '</em><small>' + h(item.status) + '</small></span>' +
-      '<button class="cap-dir-connect' +
-      (!item.taskOnly && (!item.installed || item.updateAvailable) ? ' primary' : '') +
-      '" data-cap-market-open="' + h(item.id) + '">' + action + '</button></div></div>';
+      (item.taskOnly || item.defaultInstall ? ' has-policy-status' : '') +
+      (hero ? ' cap-market-hero' : '') + '">' +
+      (hero ? '<span class="cap-market-art" aria-hidden="true">' +
+        (global.SoduWorkCapabilityArt?.image(4) || '') + '</span>' + feature : marketBrand(item)) +
+      '<span class="cap-directory-copy"><b title="' + h(item.name) + '"><span data-user-content>' +
+      h(item.name) + '</span>' + global.SoduWorkPluginCatalogFormat.processBadge(item) +
+      '</b><span data-user-content title="' + h(item.description) + '">' + h(item.description) + '</span></span>' +
+      '<div class="cap-market-footer">' + meta + '<button type="button" class="cap-dir-connect' +
+      (hero || (!item.taskOnly && (!item.installed || item.updateAvailable)) ? ' primary' : '') +
+      '" data-cap-market-open="' + h(item.id) + '" aria-label="' + action + ' ' + h(item.name) + '">' +
+      action + (hero ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>' : '') +
+      '</button></div></div>';
+  }
+
+  function marketHighlight(rows) {
+    // The banner has one generic action. Keep upgrade and policy actions in the grid.
+    const candidates = rows.filter(item => !item.taskOnly && !item.defaultInstall && !item.updateAvailable);
+    return candidates.find(item => item.featured) || candidates.find(item => !item.installed);
   }
 
   let marketCategoryKey = '';
+  let onlyUninstalled = false;
+  global.addEventListener?.('soduwork-data-scope-changed', () => {
+    marketCategoryKey = '';
+    onlyUninstalled = false;
+  });
   function renderMarket(content, query, ctx) {
     const allRows = marketRows(ctx.catalog || { items: [] });
     // Search must not erase a selected category (including a retired category still in use).
     const view = categoryView(ctx.catalog || {}, allRows.map(row => row.plugin), marketCategoryKey);
     marketCategoryKey = view.selected;
-    const rows = allRows.filter(item => (!view.selected || item.categoryKey === view.selected) && includes(item, query));
-    content.innerHTML = view.html +
-      '<p class="cap-catalog-hint">发现企业已发布的插件，查看详情后按需安装。</p>' +
-      (rows.length ? '<div class="cap-market-list">' + rows.map(marketRow).join('') + '</div>' :
-        '<div class="cap-empty"><b>' + (query ? '没有匹配的企业插件' :
-        view.selected ? '此分类暂无你可用的插件' : '企业市场还没有可用插件') +
-        '</b>' + (query ? '换个关键词搜索能力、来源或分类。' :
-          '管理员将已上架的插件分配到此分类后，你可以在这里查看。') + '</div>');
+    const rows = allRows.filter(item => (!view.selected || item.categoryKey === view.selected) &&
+      (!onlyUninstalled || !item.installed) && includes(item, query));
+    const hero = !query && !view.selected && !onlyUninstalled && marketHighlight(rows);
+    const others = rows.filter(item => item !== hero);
+    content.innerHTML = '<section class="cap-market" aria-label="发现企业已发布的插件，查看详情后按需安装。">' +
+      (hero ? marketRow(hero, true) : '') +
+      '<div class="cap-hub-tools">' + view.html +
+      '<button type="button" class="cap-market-toggle" data-market-available aria-pressed="' +
+      onlyUninstalled + '"><i aria-hidden="true"></i>仅看未安装</button></div>' +
+      (others.length ? '<div class="cap-market-list">' + others.map(item => marketRow(item)).join('') + '</div>' :
+        hero ? '' : '<div class="cap-empty"><b>' + (query ? '没有匹配的企业插件' :
+          onlyUninstalled ? '暂无未安装的插件' : view.selected ? '此分类暂无你可用的插件' :
+            '企业市场还没有可用插件') + '</b></div>') + '</section>';
     bindCategoryFilters(content, key => { marketCategoryKey = key; renderMarket(content, query, ctx); });
+    content.querySelector?.('[data-market-available]')?.addEventListener('click', () => {
+      onlyUninstalled = !onlyUninstalled;
+      renderMarket(content, query, ctx);
+      content.querySelector('[data-market-available]')?.focus({ preventScroll: true });
+    });
     content.querySelectorAll('[data-cap-market-open]').forEach(function (button) {
       button.addEventListener('click', function () {
         if (ctx.onOpenPlugin) ctx.onOpenPlugin(button.dataset.capMarketOpen);

@@ -68,9 +68,10 @@ function build(options) {
     (baseline ? '原包未修改；以下为候选包相对原包的变化。' : '首次创建；下列文件包含在源包中。') +
     '\n\n' + changes.map(c => '- ' + c.status + ': ' + c.path).join('\n') +
     '\n\n本清单按文件校验值比较；业务行为变化需另外审阅。\n');
-  artifacts['INSTALL.md'] = Buffer.from('# 安装与验证\n\n解压到项目根目录后按对应宿主的 Skill 入口使用；不要重复嵌套目录。\n\n' +
+  artifacts['INSTALL.md'] = Buffer.from('# 安装与验证\n\n' +
     exports.map(e => '- ' + e.target + ': ' + e.file + ' → ' + e.skillRoot).join('\n') +
-    '\n\nSoduWork 使用 .skill 技能包，在会话成果中检查并导入，或在“插件 → 技能”中导入能力包。导入并启用后可在技能列表中找到；与公司共享时沿用技能共享流程。\n\n' +
+    (targets.includes('soduwork') ? '\n\nSoduWork 的 .skill 包无需解压。在原对话中同意将完整技能包交给当前 Hub 预检，核对权限和同名版本后确认安装并启用。公司共享需另行审批。' : '') +
+    (targets.some(target => target !== 'soduwork') ? '\n\n其他目标按宿主支持的 Skill 目录布局解压，不要重复嵌套目录。' : '') + '\n\n' +
     '本次仅完成结构、资源和常见敏感内容检查，没有自动执行业务脚本或验证外部 Agent。请使用脱敏样例完成正常、缺项和异常场景测试。权限声明由各宿主解释，不能跨平台视作等效授权。\n\n' +
     warnings.map(w => '- ' + w).join('\n') + '\n');
   // All validation/export serialization completes before creating the fresh output.

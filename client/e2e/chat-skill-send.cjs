@@ -5,14 +5,14 @@ const electron = require('electron');
 if (typeof electron === 'string') {
   const env = { ...process.env };
   for (const key of ['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'ELECTRON_NO_ATTACH_CONSOLE', 'CHROME_CRASHPAD_PIPE_NAME', 'CHROME_CRASHPAD_PIPE_HANDLE', 'CHROME_DEVEL_SANDBOX']) delete env[key];
-  require('node:child_process').spawn(electron, [__filename], { env, windowsHide: true, stdio: 'inherit' })
+  require('node:child_process').spawn(electron, [__filename, process.argv[2] || ''], { env, windowsHide: true, stdio: 'inherit' })
     .on('exit', code => { process.exitCode = code ?? 1; });
 } else {
   const { app, BrowserWindow, ipcMain } = electron;
   const fs = require('node:fs'), path = require('node:path'), os = require('node:os'), vm = require('node:vm');
   const assert = require('node:assert/strict'), { pathToFileURL } = require('node:url');
   const client = path.resolve(__dirname, '..'), root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-chat-skills-'));
-  const out = path.resolve(client, '../outputs/chat-skill-send-20261001/electron');
+  const out = process.argv[2] ? path.resolve(process.argv[2]) : path.resolve(client, '../outputs/chat-skill-send-20261001/electron');
   fs.mkdirSync(out, { recursive: true }); app.setPath('userData', path.join(root, 'profile'));
   const report = { ok: false, cases: [], errors: [] }, sends = [], resolved = [], holds = new Map();
   let win, fixture, handle, revoked = false, cancelCalls = 0, releaseReceipt;
@@ -35,14 +35,17 @@ if (typeof electron === 'string') {
     await js(`(()=>{const input=document.querySelector('#nchatInput');input.value='';input.focus()})()`);
     await win.webContents.insertText(text);
   }
-  async function pasteText(text) {
+  async function pasteText(text, restore = false) {
     const allowed = await js(`(()=>{const input=document.querySelector('#nchatInput');input.value='';input.focus();
       const data=new DataTransfer();data.setData('text/plain',${JSON.stringify(text)});
       return input.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}))})()`);
-    assert.equal(allowed, true, 'long pasted instructions must retain native text insertion');
-    // Synthetic ClipboardEvent has no browser default action. Real Chromium
-    // insertText supplies that action without touching the user's clipboard.
-    await win.webContents.insertText(text);
+    assert.equal(allowed, false, 'the long-text card must consume the paste without duplicating it');
+    assert.equal(await js('document.querySelectorAll(".catt-text").length'), 1);
+    assert.equal(await js('document.querySelector("#nchatInput").value'), '');
+    assert.equal(await js('NativeChat.getDraft("skills-first")'), text);
+    if (!restore) return;
+    await click('[data-catt-restore]');
+    await until('!document.querySelector(".catt-text")', 'restored long text');
     assert.equal(await js('document.querySelector("#nchatInput").value'), text);
   }
   async function choose(name, mouse = false) {
@@ -110,15 +113,19 @@ if (typeof electron === 'string') {
     const end = ipcSource.indexOf("  require('./runtime-selection-ipc').install", start);
     assert(start >= 0 && end > start, 'production send IPC boundaries must exist');
     const snippet = ipcSource.slice(start, end);
+    let sendTurn;
     vm.runInNewContext(snippet, { ipcMain: { handle(channel, handler) {
-      ipcMain.handle(channel, async (...args) => {
+      const invoke = async (...args) => {
         if (channel === 'pi-session-send') sends.push({ text: args[2], options: args[4] });
         const result = await handler(...args);
         if (channel === 'pi-session-send' && args[2] === 'ACK_HOLD')
           await new Promise(resolve => { releaseReceipt = resolve; });
         return result;
-      });
+      };
+      if (channel === 'pi-session-send') sendTurn = invoke;
+      ipcMain.handle(channel, invoke);
     } }, app, path, BrowserWindow, console, require: require('node:module').createRequire(path.join(client, 'main/pi-session/ipc.js')),
+      firstTurnTitle: require('../main/conversation/first-turn-title').create({ app }),
       updateWorkloads: { guard: () => ({ ok: true }) }, session: { get: () => handle },
       sendIdentityOf: async () => ({}), identityOf: async () => ({}), memories: { assertOwner() {} },
       pluginDebug: { guard: () => null }, _cloudHandoff: { guard: () => false },
@@ -127,12 +134,31 @@ if (typeof electron === 'string') {
       taskInput: {}, attachments: require('../main/pi-session/attachments'),
       workDir: () => path.join(root, 'work'), _publish: (_windows, _handle, touched) => publish(touched), _scheduleRelease() {},
     });
-    ipcMain.handle('pi-session-open', () => ({ ok: true, ref: 'skills', sessionId: 'skills', adapterId: 'pi', displayName: 'Pi',
-      cwd: fixture.cwd, model: { label: 'Local test model' }, snapshot: handle.snapshot() }));
+    const open = sessionId => ({ ok: true, ref: 'skills', sessionId, adapterId: 'pi', displayName: 'Pi',
+      cwd: fixture.cwd, model: { id: 'fixture-model', label: 'Local test model' }, snapshot: handle.snapshot() });
+    ipcMain.handle('pi-session-open', () => open('skills'));
+    // The starter journals the first turn before attaching the session. Keep the
+    // same production send handler and Pi SDK behind both fixture entry points.
+    const first = require('../main/conversation/first-send.cjs').create({
+      root: path.join(root, 'first-send'), actor: async event => ({ event, owner: 'a'.repeat(32) }),
+      assertCurrent: async context => assert.equal(context.event.sender, win.webContents),
+      open: async () => open('skills-first'),
+      send: (context, ref, text, files, options) => sendTurn(context.event, ref, text, files, options),
+      received: async (_context, row) => handle.snapshot().messages.some(message =>
+        message.role === 'user' && message.submissionId === (row.nativeSubmissionId || row.attemptId || row.intentId)),
+      notify() {},
+    });
+    ipcMain.handle('pi-first-send-start', first.start);
+    ipcMain.handle('pi-first-send-wait', (event, id) => first.act(event, id, 'wait'));
+    ipcMain.handle('pi-first-send-attach', async (event, id, attempt) =>
+      open((await first.act(event, id, 'attach', attempt)).row.sessionId));
     ipcMain.handle('pi-session-snapshot', () => ({ ok: true, snapshot: handle.snapshot() }));
     ipcMain.handle('pi-session-cancel-request', () => { cancelCalls++; return handle.cancel(); });
     ipcMain.handle('conversation-capabilities', () => ({ ok: true, policyOk: true, skills: catalog }));
-    for (const [channel, value] of Object.entries({ 'pi-session-probe': { ok: true }, 'pi-session-history': { ok: true, chats: [] }, 'pi-session-outputs': { ok: true, items: [] },
+    for (const [channel, value] of Object.entries({ 'pi-session-open-application': { ok: true, handled: false },
+      'pi-session-runtimes': { ok: true, runtimes: [{ id: 'pi', displayName: 'Pi', modelMode: 'managed' }] },
+      'access-preferences-get': { ok: true, mode: 'standard', revision: 0 }, 'work-preview-reset-embedded': { ok: true },
+      'pi-session-probe': { ok: true }, 'pi-session-history': { ok: true, chats: [] }, 'pi-session-outputs': { ok: true, items: [] },
       'pi-session-release': { ok: true }, 'pi-session-runtime-models': { ok: true, items: [] }, 'work-preview-hide': { ok: true }, 'work-preview-destroy': { ok: true } })) ipcMain.handle(channel, () => value);
     ipcMain.handle('pi-session-workdir', () => ({ ok: true, dir: fixture.cwd }));
     ipcMain.handle('pi-session-mode', () => ({ mode: 'full' }));
@@ -149,7 +175,10 @@ if (typeof electron === 'string') {
       await js(`(()=>{const l=document.createElement('link');l.rel='stylesheet';l.href=${JSON.stringify(pathToFileURL(path.join(client, file)).href)};document.head.appendChild(l)})()`);
     await js(read('components/panels/compose-candidate-navigation.js'));
     await js(read('components/panels/panels-compose-skills.js'));
+    await js(read('components/panels/chat-plugin-mention-model.js'));
+    await js(read('components/panels/chat-plugin-mention.js'));
     for (const script of scripts) await js(script + '\nvoid 0;');
+    await js("SoduWorkAPI.myModels = async () => ({ usable: [{ id: 'fixture-model', name: 'fixture-model', label: 'Local test model' }] }); void 0;");
     await js('NativeChat.enter("", "skills", {adapterId:"pi"})');
     await until('NativeChat.sessionInfo().ref==="skills"', 'existing conversation ready');
     await choose('company-research');
@@ -246,15 +275,19 @@ if (typeof electron === 'string') {
     assert.equal(await js('NativeChat.getDraft("skills")'), '稍后发送的新草稿');
     assert.deepEqual(await js('NativeChat.getDraftSkills("skills")'), ['company-research']);
     await js('NativeChat.reset()');
-    await js('NativeChat.enter("#web-audit\\n\\n首条自动发送", "skills", {adapterId:"pi", skills:["web-audit"]})');
+    await js('NativeChat.rememberDraft("new", "首条自动发送", ["web-audit"])');
+    assert.equal(await js('NativeChat.enter("#web-audit\\n\\n首条自动发送", "", {adapterId:"pi", modelName:"fixture-model", skills:["web-audit"]}, {text:"首条自动发送",files:[]})'), true);
     await settled(12);
     assert.equal(sends.at(-1).text, '#web-audit\n\n首条自动发送');
+    assert.deepEqual(sends.at(-1).options.skills, ['web-audit']);
+    assert.equal(await js('NativeChat.getDraft("new")'), '');
+    assert.equal(await js('NativeChat.getDraft("skills")'), '稍后发送的新草稿');
     assert.equal(await js('document.querySelector("#nchatInput").value'), '');
     assert.ok(system(fixture.requests[11]).includes('web-audit'));
     report.cases.push('延迟发送回执不会清空新选技能的草稿；显式首条自动发送会正确消费旧草稿。');
     const longText = '请按完整要求处理：' + '详细输入与约束。'.repeat(500) + '\n最后要求：输出 CSV，保留尾部约束。';
     await choose('web-audit');
-    await pasteText('#web-audit ' + longText); enterKey(); await settled(13);
+    await pasteText('#web-audit ' + longText, true); enterKey(); await settled(13);
     assert.equal(sends.at(-1).text, '#web-audit ' + longText);
     assert.deepEqual(sends.at(-1).options.skills, ['web-audit']);
     assert.ok(system(fixture.requests[12]).includes('web-audit'));

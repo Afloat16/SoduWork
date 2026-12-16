@@ -11,7 +11,43 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app import automation_models as am, models
 from app.db import Base
 from app.repository_issue_models import RepositoryIssueLink, RepositoryIssueSync
-from app.services import issue_auto_dispatch, plugin_packages, project_issue_delivery, runner_hub
+from app.services import (
+    access_policy, issue_auto_dispatch, plugin_packages, project_issue_delivery, runner_hub,
+    workflow_contracts, workflow_engine, workflow_runs,
+)
+
+
+class IssueAgentSelectionTests(unittest.TestCase):
+    def test_claim_policy_binds_only_to_the_selected_runner_and_prepared_repository(self):
+        root = str(Path(__file__).resolve().parent)
+        context = {"repo": {"path": root}, "workDir": root, "workspacePrepared": True,
+                   "workspaceManaged": True, "pluginRunId": "run", "pluginNode": "implement"}
+        access = {"mode": "standard", "agentId": "codex", "clientId": "mine"}
+        for mode in ("standard", "full"):
+            ctx = {**context, "issueExecutionAccess": {**access, "mode": mode}}
+            access_policy.bind_issue_access(ctx, "mine", "codex")
+            policy = access_policy.prepare_turn("codex", ctx["accessPolicy"], root,
+                                                local_dialogue=False, mode="work")
+            self.assertEqual((policy["mode"], policy["workspaceRoot"]), (mode, root))
+        for client, agent, changes in (("peer", "codex", {}), ("mine", "qwen", {}),
+                                       ("mine", "codex", {"workspaceManaged": False}),
+                                       ("mine", "codex", {"accessPolicy": {"mode": "full"}})):
+            with self.assertRaises(access_policy.PolicyError):
+                access_policy.bind_issue_access({**context, "issueExecutionAccess": access, **changes},
+                                                client, agent)
+        access_policy.validate_issue_mode("pi", "full")
+        with self.assertRaisesRegex(access_policy.UnsupportedPolicyError, "不支持标准权限"):
+            access_policy.validate_issue_mode("pi", "standard")
+
+    def test_personal_selection_cannot_change_a_pinned_agent_or_fall_back(self):
+        workflow = {"nodes": [{"key": "implement", "type": "ai"}]}
+        binding = {"nodeOverrides": {"implement": {"execution": {"agentKind": "local:pi"}}}}
+        preferences = {"agentKind": "local:codex"}
+        self.assertEqual(workflow_runs.issue_execution_overrides(workflow, binding, preferences), {})
+        with self.assertRaisesRegex(ValueError, "底座"):
+            workflow_runs.issue_execution_overrides(workflow, binding, {**preferences, "fallbackMode": "strict"})
+        matched = {"agentKind": "local:pi", "fallbackMode": "strict"}
+        self.assertEqual(workflow_runs.issue_execution_overrides(workflow, binding, matched), {"implement": matched})
 
 
 class IssueDispatchQueueTests(unittest.IsolatedAsyncioTestCase):
@@ -64,6 +100,22 @@ class IssueDispatchQueueTests(unittest.IsolatedAsyncioTestCase):
         await self.session.commit()
         self.enterContext(patch.object(runner_hub, "_RUNNERS", self.runners))
         self.enterContext(patch.object(runner_hub, "call_sync", return_value={"ok": True, "data": {"ok": True}}))
+
+    async def test_personal_access_cannot_follow_another_owner_runtime_or_review_node(self):
+        self.task.owner_client_id = "recent"
+        self.task.owner_user_id = self.task.assignee_user_id = "owner"
+        grant = {"mode": "full", "agentId": "codex", "clientId": "recent"}
+        run = am.WorkflowRun(id=issue_auto_dispatch.execution_run_id(self.task.id), task_id=self.task.id,
+            initiated_by="owner", context={"issueDeliveryOwner": {"userId": "owner", "clientId": "recent"},
+                                           "issueExecutionAccess": grant})
+        check = workflow_engine._claimed_issue_access
+        self.assertEqual(await check(self.session, run, self.task, "ai", "local:codex"), grant)
+        self.assertEqual(await check(self.session, run, self.task, "ai_review", "local:codex"), {})
+        with self.assertRaises(workflow_contracts.WorkflowConfigurationError):
+            await check(self.session, run, self.task, "ai", "local:pi")
+        self.task.owner_client_id = "other"
+        with self.assertRaises(workflow_contracts.WorkflowConfigurationError):
+            await check(self.session, run, self.task, "ai", "local:codex")
 
     async def test_unpinned_issue_uses_other_device_when_preferred_runner_is_full(self):
         for node in self.runners.values():

@@ -189,6 +189,8 @@ async function viewSnapshotAsync(session) {
     const stamp = item.historicalVersion || await fs.promises.lstat(item.path, { bigint: true }).then(versions.stamp, () => null);
     if (copy.currentStamps.some(record => versions.same(record, stamp))) duplicateVersions.set(item, copy.versionId);
   }));
+  if (!session.taskRef && !session.historyPreview && !session.readOnly)
+    await require('./connector-draft.cjs').annotate(visible, archiveReaders);
   return { ...current, items: [...current.items, ...visible] };
 }
 
@@ -524,6 +526,7 @@ function publicArtifact(ref, item, link) {
     ...(item.handoffFiles?.length ? { handoffFiles: item.handoffFiles } : {}),
     ...(item.handoffIssue ? { handoffIssue: item.handoffIssue } : {}),
     ...(archiveReaders.has(item) ? { archivedReadOnly: true } : {}),
+    ...(archiveReaders.has(item) && item.connectorDraft ? { connectorDraft: item.connectorDraft } : {}),
     ...(archiveReaders.has(item) && item.versionId && item.previewOf ? { previewOf: item.previewOf } : {}),
     // All verified frozen versions need their fingerprint to coalesce local and published delivery cards.
     ...(item?.versionId && item.turnId && archiveReaders.has(item) ?
