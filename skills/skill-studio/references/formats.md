@@ -8,7 +8,7 @@
 | codex | .agents/skills/技能名/SKILL.md | 解压到项目根；保留 agents/openai.yaml |
 | claude | .claude/skills/技能名/SKILL.md | 解压到项目根，按 Claude Code 的 Skill 入口调用 |
 | copilot | .github/skills/技能名/SKILL.md | 解压到项目根，在支持 Agent Skills 的 Copilot 中使用 |
-| soduwork | 技能名/SKILL.md | .skill 走现有技能预检与导入，安装后在技能列表中启用 |
+| soduwork | 技能名/SKILL.md | 在对话中同意提交 .skill 至 Hub 预检，再确认安装和启用 |
 
 SoduWork 的 .skill 是标准 ZIP，保留原始 Skill 名称及全部实际材料。包中仅包含一个完整技能目录；安装预检检查路径、文件数量、大小、frontmatter 与资源。版本用于导出文件名与报告，技能内容以校验摘要标识。
 

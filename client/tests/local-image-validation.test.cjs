@@ -31,6 +31,24 @@ test('a generated image needs complete, decodable pixels within the preview budg
   await assert.rejects(validate(png, AbortSignal.abort()), { name: 'AbortError' });
 });
 
+test('drawing verification accepts both UTF-16 SVG byte orders without relaxing XML checks', async () => {
+  const signal = new AbortController().signal;
+  const source = '<?xml version="1.0" encoding="UTF-16"?><svg xmlns="http://www.w3.org/2000/svg"><text>小鸟🐦</text></svg>';
+  const check = bytes => validate(bytes, signal, 'image/svg+xml');
+  for (const bigEndian of [false, true]) {
+    const encoded = xml => {
+      const bytes = Buffer.from('\uFEFF' + xml, 'utf16le');
+      return bigEndian ? bytes.swap16() : bytes;
+    };
+    const bytes = encoded(source);
+    assert.equal(await check(bytes), 'image/svg+xml');
+    assert.deepEqual(bytes, encoded(source));
+    await assert.rejects(check(bytes.subarray(0, -1)));
+    await assert.rejects(check(encoded(source.replace('</text>', ''))));
+    await assert.rejects(check(encoded(source.replace('<svg ', '<!DOCTYPE svg [<!ENTITY x "test">]><svg '))));
+  }
+});
+
 test('drawing verification checks the declared format, GIF pixels and standalone SVG structure', async () => {
   const signal = new AbortController().signal;
   const svg = content => Buffer.from('<svg xmlns="http://www.w3.org/2000/svg">' + content + '</svg>');

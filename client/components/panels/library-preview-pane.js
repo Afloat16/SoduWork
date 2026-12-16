@@ -413,7 +413,9 @@
           if (kind === 'image') {
             view = node('img', 'library-preview-image'); view.alt = fileTitle;
             view.onerror = () => { if (valid()) message('暂时无法预览', guidance('图片无法解码，请使用系统打开或下载。', '图片无法解码，请下载文件后查看。'), true); };
-            view.src = objectUrl(blob);
+            // A stored SVG may arrive as generic bytes, including in archives.
+            // Keep the blob strictly in image mode, never a document or frame.
+            view.src = objectUrl(blob, /\.svg$/i.test(file.filename || file.path || '') ? 'image/svg+xml' : undefined);
           } else if (kind === 'pdf') {
             view = node('iframe', 'library-preview-frame'); view.title = fileTitle;
             view.src = objectUrl(blob, 'application/pdf');

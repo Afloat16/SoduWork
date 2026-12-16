@@ -87,7 +87,7 @@
     const sessions = global.soduWorkAPI?.conversationSession || global.soduWorkAPI?.piSession;
     if (!policy || !sessions?.history || !global.NativeChat?.enqueueTask) return;
     const box = document.createElement('section'); box.className = 'rq-session-choice';
-    box.innerHTML = '<fieldset class="rq-session-controls"><label>执行会话<select aria-label="选择执行会话" disabled><option>正在读取项目会话…</option></select></label>' +
+    box.innerHTML = '<fieldset class="rq-session-controls"><label><b>执行会话</b><select aria-label="选择执行会话" disabled><option>正在读取项目会话…</option></select></label>' +
       '<div class="rq-session-details" hidden><p>沿用这段会话的上下文、Agent、模型和工作目录。需求说明与材料会作为下一项工作加入。</p>' +
       '<div class="rq-session-facts" data-user-content></div><label><span>补充说明 <small>选填</small></span><textarea rows="2" maxlength="2000" placeholder="这条需求需要特别注意什么"></textarea></label>' +
       '<footer><span class="rq-session-status" role="status"></span><button type="button" class="rq-primary">在此会话执行</button></footer></div></fieldset>';

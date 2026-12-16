@@ -62,6 +62,21 @@
     return row.vendorModels && !remote && item.modelSource !== 'vendor' ? 'SoduWork' : '';
   }
 
+  // Keep the searchable description independent of the compact visible label.
+  function modelPresentation(row, item, remote, image = false) {
+    const source = sourceLabel(row, item, remote);
+    const short = deviceLocal(item) ? tx('本机') : item.own === true ? tx('账号') : source;
+    const provider = item.providerName ? tx(item.providerName) : '';
+    const protocol = item.providerKind === 'anthropic' ? 'Anthropic' :
+      item.providerKind === 'openai-compat' ? tx('OpenAI 兼容') : '';
+    const kind = image ? tx('生成图片') : '';
+    const join = parts => [...new Set(parts.filter(Boolean))].join(' · ');
+    return {
+      subtitle: join([kind, short, provider || (!short && protocol)]),
+      details: join([kind, source, provider, protocol, item.keyFrom === 'mine' && tx('自己的额度')]),
+    };
+  }
+
   function eligibleManagedRow(row, item) {
     return item && !String(item.name || '').startsWith('vendor::') &&
       !String(item.selectionName || '').startsWith('vendor::') &&
@@ -366,20 +381,24 @@
     return '<span class="cp-mtick"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>';
   }
 
-  function heading(subtitle, back = false, search = true) {
-    return '<div class="cp-model-heading">' + (back ? '<button type="button" class="cp-model-back" data-native-back aria-label="' + escape(tx('返回推理设置')) + '">‹</button>' : '') + '<span><b>' + escape(tx('选择模型')) + '</b><i>' + escape(tx(subtitle)) +
-      '</i></span><button type="button" class="cp-model-close" data-model-close aria-label="关闭模型选择">×</button></div>' +
-      (search ? '<label class="cp-model-search"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></svg>' +
-      '<input type="search" aria-label="搜索模型" placeholder="搜索可用模型" value="' + escape(searchQuery) + '"></label>' : '');
+  function heading(back = false, search = true) {
+    return '<div class="cp-model-heading">' +
+      (back ? '<button type="button" class="cp-model-back" data-native-back aria-label="' + escape(tx('返回推理设置')) + '"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12 4-6 6 6 6"/></svg></button>' : '') +
+      (search ? '<label class="cp-model-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>' +
+        '<input type="search" aria-label="' + escape(tx('搜索模型')) + '" placeholder="' + escape(tx('搜索模型')) + '" value="' + escape(searchQuery) + '"></label>' +
+        '<span class="model-count"></span>' : '<b>' + escape(tx('选择模型')) + '</b>') +
+      '<button type="button" class="cp-model-close" data-model-close aria-label="' + escape(tx('关闭模型选择')) + '"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button></div>';
   }
 
   function filterModels(pop) {
     const query = searchQuery.trim().toLocaleLowerCase();
     let count = 0;
     pop.querySelectorAll?.('.cp-mrow').forEach((row) => {
-      row.hidden = !row.textContent.toLocaleLowerCase().includes(query);
+      row.hidden = !(row.textContent + ' ' + (row.title || '')).toLocaleLowerCase().includes(query);
       if (!row.hidden) count++;
     });
+    const badge = pop.querySelector?.('.model-count');
+    if (badge) badge.textContent = count + ' ' + tx('个模型');
     const empty = pop.querySelector?.('.cp-model-empty');
     if (empty) empty.hidden = count > 0;
   }
@@ -396,7 +415,9 @@
     const available = Math.min(global.innerHeight - 24, anchor.top - 24);
     pop.style.maxHeight = Math.max(160, Math.min(560, available)) + 'px';
     const rect = pop.getBoundingClientRect();
-    pop.style.left = Math.max(12, Math.min((anchor.left + anchor.right - rect.width) / 2, global.innerWidth - 12 - rect.width)) + 'px';
+    const left = Math.max(12, Math.min((anchor.left + anchor.right - rect.width) / 2, global.innerWidth - 12 - rect.width));
+    pop.style.left = left + 'px';
+    pop.style.setProperty?.('--model-anchor-x', Math.max(16, Math.min(rect.width - 16, (anchor.left + anchor.right) / 2 - left)) + 'px');
     pop.style.top = Math.max(12, Math.min(anchor.top - 9 - rect.height, global.innerHeight - 12 - rect.height)) + 'px';
   }
 
@@ -454,35 +475,28 @@
     const canThink = thinkingInfo.supported;
     const canDisable = thinkingInfo.canDisable;
     const thinkingOn = canThink && (!canDisable || (selected.thinkingLevel && selected.thinkingLevel !== 'off'));
-    const rows = enterpriseModels.map((item) => ({
-        name: item.name,
-        providerId: item.providerId || '',
-        provider: item.providerId || '',
-        label: item.label || item.name,
-        sub: [...new Set([sourceLabel(runtime(), item, cloud()), item.providerName ? tx(item.providerName) : '', item.providerKind === 'anthropic' ? 'Anthropic' :
-          item.providerKind === 'openai-compat' ? tx('OpenAI 兼容') : '',
-          item.keyFrom === 'mine' ? tx('自己的额度') : ''].filter(Boolean))].join(' \u00b7 '),
-      }));
+    const rows = enterpriseModels.map(item => ({
+      name: item.name, providerId: item.providerId || '', label: item.label || item.name,
+      ...modelPresentation(runtime(), item, cloud()),
+    }));
     if (!cloud() && runtime().id === 'pi' && global.SoduWorkModelChoice) rows.push(...imageModels.map(item => ({
       name: SoduWorkModelChoice.imageKey(item), label: item.label || item.name,
-      sub: [tx('生成图片'), item.providerName ? tx(item.providerName) : '', item.keyFrom === 'mine' ? tx('自己的额度') : ''].filter(Boolean).join(' \u00b7 '),
+      ...modelPresentation(runtime(), item, false, true),
     })));
-    const isSelected = item => item.name === selected.modelName &&
-      (!selected.choice?.provider || item.provider === selected.choice.provider);
     const thinkingLabel = !canThink
       ? '\u5f53\u524d\u6a21\u578b\u4e0d\u63d0\u4f9b\u53ef\u63a7\u601d\u8003'
       : (!canDisable ? '\u5df2\u5f00\u542f \u00b7 \u6a21\u578b\u56fa\u5b9a\u601d\u8003'
         : (thinkingOn ? '已开启' : '\u5df2\u5173\u95ed \u00b7 \u66f4\u5feb\u54cd\u5e94'));
     const thinkingHint = !canThink ? '\u8bf7\u5207\u6362\u5230\u63a8\u7406\u6a21\u578b\u540e\u4f7f\u7528'
       : (!canDisable ? '\u5f53\u524d\u6a21\u578b\u4e0d\u652f\u6301\u5173\u95ed\u601d\u8003' : '\u53ea\u5bf9\u672c\u6b21\u65b0\u5efa\u7684\u4f1a\u8bdd\u751f\u6548');
-    const thinking = !canThink ? '<div class="cp-model-summary"><span>思考模式</span><span>' +
+    const thinkingIcon = '<span class="cp-thinking-icon" aria-hidden="true">' + (global.WorkComposer?.icons?.thinking || '') + '</span>';
+    const thinking = !canThink ? '<div class="cp-model-summary">' + thinkingIcon + '<span class="cp-thinking-copy"><b>思考模式</b><i>' +
       (thinkingInfo.runtimeManaged ? '由底座自身管理' : thinkingInfo.unknown ? '由服务决定 · 未确认' : '不支持') +
-      '</span></div>' : '<div class="cp-thinking' + (thinkingOn ? ' on' : '') + '">' +
-      '<span class="cp-thinking-icon" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M10 2.5v3m0 9v3M2.5 10h3m9 0h3M4.7 4.7l2.1 2.1m6.4 6.4 2.1 2.1m0-10.6-2.1 2.1m-6.4 6.4-2.1 2.1"/><circle cx="10" cy="10" r="3.2"/></svg></span>' +
+      '</i></span></div>' : '<div class="cp-thinking' + (thinkingOn ? ' on' : '') + '">' + thinkingIcon +
       '<span class="cp-thinking-copy"><b>\u601d\u8003\u6a21\u5f0f</b><i>' + thinkingLabel + '</i><small>' + thinkingHint + '</small></span>' +
       '<button type="button" class="cp-thinking-switch" role="switch" aria-checked="' + (thinkingOn ? 'true' : 'false') + '" data-thinking-toggle' + (canThink && canDisable ? '' : ' disabled') + '><span></span><em class="sr-only">\u5207\u6362\u601d\u8003\u6a21\u5f0f</em></button></div>';
     const picked = rows.find(item => item.name === selected.modelName && (item.providerId || '') === (selectedModel?.providerId || ''));
-    const title = heading(runtime().id === 'pi' && imageModels.length ? '对话与图片模型 · 用于本次会话' : '用于本次会话', sharedEffort(runtime()) && Boolean(selectedModel), Boolean(rows.length));
+    const title = heading(sharedEffort(runtime()) && Boolean(selectedModel), Boolean(rows.length));
     const issue = managedIssue(selected);
     const pending = managedLoadState === 'loading' || managedLoadState === 'idle';
     const nativeMissing = runtime().vendorModels && !cloud() && vendorCatalogUnavailable && !enterpriseModels.some(model => model.modelSource === 'vendor');
@@ -496,9 +510,11 @@
       '<div class="cp-model-scroll">' + rows.map((item) =>
         '<button type="button" class="cp-mrow' + ((item === picked) ? ' on' : '') +
           '" aria-pressed="' + (item === picked) + '" data-model="' + escape(item.name) + '"' +
-          (item.providerId ? ' data-model-provider="' + escape(encodeURIComponent(item.providerId)) + '"' : '') + '>' + check() +
-          '<span class="cp-model-symbol" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="m10 3 2 5 5 2-5 2-2 5-2-5-5-2 5-2Z"/></svg></span><span class="cp-mtxt"><b>' + escape(item.label) + '</b>' +
-            (item.sub ? '<i>' + escape(item.sub) + '</i>' : '') + '</span></button>').join('') +
+          (item.providerId ? ' data-model-provider="' + escape(encodeURIComponent(item.providerId)) + '"' : '') +
+          ' title="' + escape([item.label, item.details].filter(Boolean).join(' · ')) + '" data-user-attributes="title">' + check() +
+          '<span class="cp-model-symbol" aria-hidden="true">' + (global.WorkComposer?.icons?.model || '') + '</span>' +
+          '<span class="cp-mtxt" data-user-content><b>' + escape(item.label) + '</b>' +
+          (item.subtitle ? '<i>' + escape(item.subtitle) + '</i>' : '') + '</span></button>').join('') +
       emptyList() + '</div>' + (!selected.modelName && enterpriseDefaultErrors[runtime().id]
         ? '<div class="cp-native-note is-warning">默认模型暂不可用，请选择其他模型</div>' : '') +
       (enterpriseModels.some(item => item.providerKind === 'anthropic')
@@ -512,11 +528,12 @@
     }
     const reason = nativeReason && !nativeModels.length
       ? '<div class="cp-native-note is-warning">' + escape(tx(nativeReason)) + '</div>' : '';
-    if (nativeView === 'models') return heading('Codex · 使用本机账号', true) +
+    if (nativeView === 'models') return heading(true) +
       '<div class="cp-model-scroll cp-native-models">' + nativeModels.map((item) =>
         '<button type="button" class="cp-mrow' + (item.id === selected.modelName ? ' on' : '') +
           '" aria-pressed="' + (item.id === selected.modelName) + '" data-native-model="' + escape(item.id) + '">' + check() +
-          '<span class="cp-mtxt"><b>' + escape(item.label) + '</b></span></button>').join('') +
+          '<span class="cp-model-symbol" aria-hidden="true">' + (global.WorkComposer?.icons?.model || '') + '</span>' +
+          '<span class="cp-mtxt" data-user-content><b title="' + escape(item.label) + '">' + escape(item.label) + '</b></span></button>').join('') +
       (nativeModels.length ? emptyList() : '') + '</div>' + reason;
     return reason + effortCard(selected, selectedModel, usingCodexDefault(selected));
   }
@@ -1054,6 +1071,7 @@
       if (!event.target.matches('input[type="search"]')) return;
       searchQuery = event.target.value;
       filterModels(pop);
+      position();
     });
     pop.addEventListener('pointermove', previewEffort);
     pop.addEventListener('pointerover', previewEffort);
@@ -1254,7 +1272,7 @@
     return enterpriseModels.length || (!cloud() && row.id === 'pi' && imageModels.length) ? 'choose' : 'empty';
   }
 
-  global.ComposeModelPicker = { sourceLabel, eligibleManagedRow, combinedCatalog, effortModel, bind, close, refresh, ready, retryUnavailableNativeCatalog, value, prepareRuntimeSwitch, modelReadiness, resetNewDraft, resetDirectory, restoreSelection, releasePreference,
+  global.ComposeModelPicker = { sourceLabel, modelPresentation, eligibleManagedRow, combinedCatalog, effortModel, bind, close, refresh, ready, retryUnavailableNativeCatalog, value, prepareRuntimeSwitch, modelReadiness, resetNewDraft, resetDirectory, restoreSelection, releasePreference,
     unavailableReason: () => {
       const row = runtime(), selected = state(row.id);
       if (row.id === 'codex' && !cloud()) return nativeReason;

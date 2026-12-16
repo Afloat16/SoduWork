@@ -32,7 +32,6 @@ const OperationsInsights = lazy(() => import('./screens/OperationsInsights.jsx')
 const AutomationTemplates = lazy(() => import('./screens/AutomationTemplates.jsx'))
 const IdentityCenter = lazy(() => import('./screens/IdentityCenter.jsx'))
 const MailSettings = lazy(() => import('./screens/MailSettings.jsx'))
-const WorkCatalog = lazy(() => import('./screens/WorkCatalog.jsx'))
 const OrgMemory = lazy(() => import('./screens/OrgMemory.jsx'))
 
 const savedScreenKey = 'soduwork-hub-screen'
@@ -88,7 +87,6 @@ const NAV = localeMap(() => ([
   { id: 'integrations', label: '系统集成', sub: '外部业务系统、代码平台与消息通道', icon: 'link', Comp: IntegrationsHub, group: '能力配置', perm: 'integration.manage' },
   { id: 'orgs', label: '组织架构', sub: '部门层级与管理作用域', icon: 'tree', Comp: Orgs, group: '组织治理', perm: 'org.manage' },
   { id: 'org-memory', label: '\u7ec4\u7ec7\u8bb0\u5fc6', sub: '\u7ef4\u62a4\u4f01\u4e1a\u5171\u4eab\u7684\u89c4\u5219\u3001\u65b9\u6cd5\u4e0e\u4ea4\u4ed8\u7ecf\u9a8c\u6458\u8981', icon: 'memory', Comp: OrgMemory, group: '\u7ec4\u7ec7\u6cbb\u7406', perm: 'org.manage' },
-  { id: 'work-catalog', label: '工作目录', sub: '职业画像、工作类型与默认交付标准', icon: 'sitemap', Comp: WorkCatalog, group: '组织治理', perm: 'work.catalog.manage' },
   { id: 'users', label: '用户管理', sub: '成员、部门与角色归属', icon: 'users', Comp: Users, group: '组织治理', perm: 'user.manage' },
   { id: 'roles', label: '角色权限', sub: '角色和最小权限策略', icon: 'shield', Comp: Roles, group: '组织治理', perm: 'role.manage' },
   { id: 'account-security', label: '邮件与协议设置', sub: '注册邮件、协议与个人数据处理', icon: 'shield', Comp: MailSettings, group: '组织治理', perm: 'identity.manage' },
@@ -99,7 +97,7 @@ const NAV = localeMap(() => ([
 
 const LEGACY_SCREEN = {
   flows: 'plugins', automation: 'plugins', skills: 'capabilities', mcp: 'capabilities', schedules: 'plugins',
-  tasks: 'overview', inbox: 'overview', subs: 'overview',
+  tasks: 'overview', inbox: 'overview', subs: 'overview', 'work-catalog': 'overview',
 }
 const normalizeScreen = id => Object.hasOwn(LEGACY_SCREEN, id) ? LEGACY_SCREEN[id] : id
 const navLabel = item => t('nav.' + item.id, item.label)
@@ -131,6 +129,7 @@ export default function App() {
   const [menuOpen, setMenuOpen] = useState(false)
   const [navQuery, setNavQuery] = useState('')
   const menuButton = useRef(null)
+  const menu = useRef(null)
   const mainContent = useRef(null)
   const [collapsedGroups, setCollapsedGroups] = useState({})
   const [profileOpen, setProfileOpen] = useState(false)
@@ -144,6 +143,52 @@ export default function App() {
   const visible = useMemo(() => NAV.filter(n => (!n.perm || can(n.perm)) &&
     (!n.perms || n.perms.some(can)) && (!n.superOnly || me?.isSuper)), [me, uiLocale])
   const cur = visible.find(n => n.id === active) || visible[0]
+
+  // Deep links, history and cross-page actions can land in a collapsed group.
+  useEffect(() => {
+    setMenuOpen(false)
+    setNavQuery('')
+    if (permissionsReady && cur) {
+      const group = cur.group
+      setCollapsedGroups(old => old[group] ? { ...old, [group]: false } : old)
+    }
+  }, [permissionsReady, cur?.id, cur?.group])
+
+  useEffect(() => {
+    const nav = menu.current
+    if (!nav || navQuery.trim()) return
+    const reveal = () => {
+      const row = nav.querySelector('[aria-current="page"]')
+      if (!row?.offsetHeight || !nav.clientHeight) return
+      // Only move the menu, keeping the page and keyboard focus in place.
+      const bounds = nav.getBoundingClientRect()
+      const top = nav.querySelector('.nav-search').getBoundingClientRect().bottom
+      const item = row.getBoundingClientRect()
+      if (item.bottom > bounds.bottom) nav.scrollTop += item.bottom - bounds.bottom + 6
+      else if (item.top < top) nav.scrollTop -= top - item.top + 6
+    }
+    reveal()
+    const observer = new ResizeObserver(reveal)
+    observer.observe(nav)
+    return () => observer.disconnect()
+  }, [permissionsReady, cur?.id, menuOpen, navQuery, scaleStep, uiLocale, collapsedGroups])
+
+  useEffect(() => {
+    if (!menuOpen) return
+    const dismiss = event => {
+      if (!menu.current?.contains(event.target) && !menuButton.current?.contains(event.target)) setMenuOpen(false)
+    }
+    const desktop = window.matchMedia('(min-width: 1101px)')
+    const close = () => setMenuOpen(false)
+    desktop.addEventListener('change', close)
+    document.addEventListener('pointerdown', dismiss, true)
+    document.addEventListener('focusin', dismiss)
+    return () => {
+      desktop.removeEventListener('change', close)
+      document.removeEventListener('pointerdown', dismiss, true)
+      document.removeEventListener('focusin', dismiss)
+    }
+  }, [menuOpen])
 
   const closeHealth = useCallback(() => {
     if (healthRef.current) healthRef.current.open = false
@@ -284,7 +329,7 @@ export default function App() {
   const healthOk = health.state === 'ok'
   const healthTitle = healthOk ? t('health.ok') : health.state === 'checking' ? t('health.checking') : t('health.error')
   const healthVersion = healthReleaseLabel(health.version)
-  const healthSub = healthOk ? `${t('health.hub')}${healthVersion ? ` · ${healthVersion}` : ''}` :
+  const healthSub = healthOk ? <><span className={healthVersion ? 'env-product' : undefined}>{t('health.hub')}{healthVersion && ' · '}</span>{healthVersion}</> :
     health.state === 'checking' ? tx("正在读取真实健康状态") :
       tx("请检查后台地址或网络")
 
@@ -308,7 +353,7 @@ export default function App() {
       <div className="app">
         <div className="landing">
           <img src="/soduwork.png" alt="" className="logo-box" style={{ width: 44, height: 44 }} />
-          <h2>{tx("SoduWork 管理端是管理端")}</h2>
+          <h2>{t('brand.admin')}</h2>
           <p>{tx("你好，")}{(me && (me.displayName || me.username)) || tx("同事")}{tx("。日常需求、收件箱认领和工作日报都在")}<b>{tx("桌面端「SoduWork」")}</b>{tx("里完成；")}<br />{tx("这里是负责人与管理员使用的管理控制台。如需管理权限，请联系管理员为你的角色开通。")}</p>
           <a className="btn btn-ghost" href={publicHomeHref} target="_blank" rel="noreferrer">{tx("查看公开首页")}</a>
           <button className="btn btn-ghost" onClick={logout}>{tx("退出登录")}</button>
@@ -340,9 +385,25 @@ export default function App() {
         <button className="btn admin-menu-toggle" type="button" ref={menuButton}
           aria-controls="admin-nav" aria-expanded={menuOpen}
           onClick={() => setMenuOpen(open => !open)}>{t('nav.menu')}</button>
-        <nav id="admin-nav" className={'nav' + (menuOpen ? ' is-open' : '')} aria-label={t('nav.aria')}>
-          <input type="search" className="f-in" value={navQuery} aria-label={t('nav.search')}
-            placeholder={t('nav.search')} onChange={event => setNavQuery(event.target.value)} />
+        <nav id="admin-nav" ref={menu} className={'nav' + (menuOpen ? ' is-open' : '')} aria-label={t('nav.aria')}>
+          <div className="nav-search">
+            <Icon name="search" />
+            <input type="search" className="f-in" value={navQuery} aria-label={t('nav.search')}
+              placeholder={t('nav.search')} onChange={event => setNavQuery(event.target.value)}
+              onKeyDown={event => {
+                if (event.nativeEvent.isComposing || event.keyCode === 229) {
+                  event.stopPropagation()
+                  return
+                }
+                if (event.key === 'Escape' && navQuery) {
+                  event.preventDefault()
+                  setNavQuery('')
+                } else if (event.key === 'Enter' && query && matchingItems.length === 1) {
+                  event.preventDefault()
+                  menu.current.querySelector('.nav-item')?.click()
+                }
+              }} />
+          </div>
           {matchingItems.length === 0 && <p role="status">{t('nav.empty')}</p>}
           {groups.map((g, index) => {
             const items = matchingItems.filter(item => item.group === g)
@@ -359,6 +420,7 @@ export default function App() {
                       if (event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
                       event.preventDefault()
                       navigate(n.id)
+                      if (query && collapsedGroups[g]) setCollapsedGroups(old => ({ ...old, [g]: false }))
                       setMenuOpen(false)
                       setNavQuery('')
                       if (menuOpen) menuButton.current?.focus()
@@ -378,7 +440,8 @@ export default function App() {
           }
         }}>
           <button ref={profileTriggerRef} type="button" className="side-foot" aria-expanded={profileOpen}
-            aria-label={t('account.settings')} aria-controls={profileOpen ? 'profile-settings' : undefined} onClick={() => setProfileOpen((open) => !open)}>
+            aria-label={t('account.settings')} aria-controls={profileOpen ? 'profile-settings' : undefined}
+            onClick={() => { setMenuOpen(false); setProfileOpen(open => !open) }}>
             <span className="avatar" aria-hidden="true">{accountName.slice(0, 1)}</span>
             <span className="u"><b>{accountName}</b><span>{accountRole === accountName ? tx("企业内网") : accountRole + tx(" · 内网")}</span></span>
             <Icon name="settings" className="profile-trigger-icon" />
@@ -420,7 +483,7 @@ export default function App() {
                 title={tx("查看公开首页（新标签页）")} aria-label={tx("查看公开首页（新标签页）")}><Icon name="home" /></a>
               <details ref={healthRef} className={`env is-${health.state}`}>
                 <summary aria-label={healthTitle + " · " + tx("服务版本信息")}><span className={healthOk ? "dot" : "dot off"} aria-hidden="true" /><span className="env-copy"><b>{healthTitle}</b><small>{healthSub}</small></span></summary>
-                <dl className="env-details">
+                <dl className="env-details" data-status={healthOk ? healthTitle : healthTitle + ' · ' + healthSub}>
                   <div><dt>{tx("版本")}</dt><dd>{healthVersion || '—'}</dd></div>
                   <div><dt>{tx("构建")}</dt><dd>{health.commit || health.version || '—'}</dd></div>
                 </dl>

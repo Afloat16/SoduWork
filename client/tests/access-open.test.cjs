@@ -47,8 +47,9 @@ function fixture(options = {}) {
     workDir: options.workDir || (() => cwd), attachments: { stage: async () => ({ files: [], warnings: [] }) },
     sessionSpec: require('../main/conversation/session-spec'), _conf: () => ({}),
     BrowserWindow: { fromWebContents: () => ({ fixture: true }) },
-    confirmFullAccess: async parent => {
+    confirmFullAccess: async (parent, selection) => {
       dialogs.push(parent);
+      if (options.confirm) return options.confirm(selection);
       if (options.delay) await new Promise(resolve => setTimeout(resolve, options.delay));
       return options.response === 1;
     },
@@ -82,6 +83,7 @@ function fixture(options = {}) {
             identity === undefined ? cachedIdentity() : identity); } };
       }
       if (name === '../conversation/acceptance-session' && options.acceptance) return options.acceptance;
+      if (name === '../access-control/requirement-bot') return require('../main/access-control/requirement-bot');
       if (name === '../conversation/account-native-source.cjs') return require('../main/conversation/account-native-source.cjs');
       if (name === '../conversation/shared-history.cjs') return require('../main/conversation/shared-history.cjs');
       if (name === '../conversation/execution-outcome.cjs') return require('../main/conversation/execution-outcome.cjs');
@@ -105,6 +107,67 @@ function automationIdentity(uid = 'owner') {
   const claims = Buffer.from(JSON.stringify({ typ: 'device', uid, cid: 'fixture', iat: now - 60, exp: now + 3600 })).toString('base64url');
   return { hub: 'http://fixture.invalid', clientId: 'fixture', session: claims + '.' + 'a'.repeat(64) };
 }
+
+test('native requirement bot consent follows the account, role, adapter and plugin across new tasks', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-bot-consent-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const app = { getPath: () => root }, grants = [];
+  const open = async (overrides = {}, uid = 'owner', response = true, taskChanges = {}) => {
+    const opts = { taskRef: 'req', taskSession: true, adapterId: 'pi', accessMode: 'full',
+      requirementBotMode: 'execute', requirementBotVersion: 2, requirementBotPluginId: 'local:notes', ...overrides };
+    const current = automationIdentity(uid);
+    const task = { id: opts.taskRef, status: 'todo', requirementStage: 'ready', triageStage: 'ready',
+      ownerClientId: current.clientId, assigneeUserId: uid, requirementVersion: 2,
+      myRoles: ['executor'], canViewExecution: true, readOnly: false, ...taskChanges };
+    const handle = { sessionId: require('node:crypto').randomUUID(), adapterId: opts.adapterId,
+      taskRef: opts.taskRef, cwd: os.tmpdir() };
+    const host = fixture({ app, identity: current, identityOf: async () => current,
+      confirm: selection => { grants.push(selection); return response; },
+      openResult: { ok: true, session: handle },
+      request: route => route.endsWith('/acceptance-context') ? { task, canDecide: true, criteria: [{ id: 'c1' }],
+        approvalId: 'review', artifactVersionId: 'fixed', requirementVersion: 2,
+        requirementTimelineRevision: 'a'.repeat(64), readiness: { canApprove: true } } : task });
+    const reply = await host.open(opts);
+    return { ...host, reply, handle, current };
+  };
+  const first = await open();
+  assert.equal(first.reply.ok, true, first.reply.reason);
+  assert.equal(first.calls[0].accessPolicy.mode, 'full');
+  assert.deepEqual(grants, [{ scope: 'requirement-bot', mode: 'execute', adapterId: 'pi', pluginId: 'local:notes' }]);
+  const send = { taskId: 'req', taskExecution: { requirementBot: { requirementVersion: 2 }, agentId: 'local:pi' },
+    plugins: [{ pluginId: 'local:notes' }] };
+  first.handle.requirementBotStart(first.current, send);
+  for (const patch of [{ taskId: '' }, { taskId: 'other' }, { plugins: [] }, { plugins: [{ pluginId: 'other' }] },
+    { taskExecution: {} }, { workflowContinuation: true }])
+    assert.throws(() => first.handle.requirementBotStart(first.current, { ...send, ...patch }));
+  assert.equal((await open({ taskRef: 'next' })).dialogs.length, 0);
+  assert.equal((await open({ adapterId: 'qwen' })).dialogs.length, 1);
+  assert.equal((await open({ requirementBotPluginId: '' })).dialogs.length, 1);
+  assert.equal((await open({}, 'another-user')).dialogs.length, 1);
+  const review = { requirementBotMode: 'review', acceptanceSession: true, acceptanceMode: 'auto',
+    approvalId: 'review', acceptanceArtifactId: 'fixed', acceptanceRequirementVersion: 2,
+    acceptanceTimelineRevision: 'a'.repeat(64) };
+  const opened = await open(review);
+  assert.equal(opened.reply.ok, true, opened.reply.reason);
+  assert.equal(opened.dialogs.length, 1);
+  assert.equal((await open(review)).dialogs.length, 0);
+  assert.equal((await open({ ...review, acceptanceArtifactId: 'changed' })).reply.ok, false);
+  assert.equal((await open({}, 'owner', true, { assigneeUserId: 'other' })).reply.ok, false);
+  assert.equal((await open({ cwd: os.tmpdir() })).reply.ok, false);
+  assert.equal((await open({ taskSession: false })).reply.ok, false);
+  assert.equal((await open({ accessMode: 'standard' })).calls[0].accessPolicy.mode, 'standard');
+  assert.equal((await open({ requirementBotPluginId: 'another' }, 'owner', false)).reply.ok, false);
+  assert.equal((await open({ requirementBotPluginId: 'another' })).dialogs.length, 1);
+  assert.equal(fs.existsSync(path.join(root, 'access-preferences.json')), false);
+  const ordinary = fixture({ app });
+  assert.equal((await ordinary.open({ adapterId: 'pi', accessMode: 'full' })).ok, false);
+  assert.equal(ordinary.dialogs.length, 1);
+  fs.writeFileSync(path.join(root, 'access-preferences.json'),
+    JSON.stringify({ schema: 2, mode: 'full', revision: 1, fullConsentVersion: 1 }));
+  const granted = await open({ requirementBotPluginId: 'new-plugin' });
+  assert.equal(granted.reply.ok, true, granted.reply.reason);
+  assert.equal(granted.dialogs.length, 0);
+});
 
 test('opening a saved Codex task on the desktop uses the ordinary composer and an explicit new local turn', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-saved-execution-'));
@@ -1374,6 +1437,43 @@ test('本机新建需求继承系统权限，显式选择优先且后台派发�
   fs.writeFileSync(destination, JSON.stringify({ schema: 1, mode: 'full', revision: 2 }));
   assert.equal((await f.open(task)).ok, true);
   assert.equal(f.calls.at(-1).accessPolicy.mode, 'standard', '历史未确认的 full 不能提升权限');
+});
+
+test('a device readonly default cannot silently open a request-only Agent in legacy work mode', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-request-only-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const app = { getPath: () => root }, owner = automationIdentity(), file = path.join(root, 'work.jsonl');
+  const archive = { id: 'work', path: file, cwd: root, adapterId: 'pi', workOnly: true,
+    workOwner: require('../main/platform-connections/runtime.cjs').scope(owner) };
+  fs.writeFileSync(file, JSON.stringify({ type: 'session', id: 'work' }) + '\n');
+  const destination = path.join(root, 'access-preferences.json');
+  fs.writeFileSync(destination, JSON.stringify({ schema: 2, mode: 'readonly', revision: 1 }));
+  const f = fixture({ app, identityOf: async () => owner, archive });
+  for (const input of [{}, { taskRef: 'new-task', taskSession: true }, { chatId: 'work' }]) {
+    const result = await f.open({ adapterId: 'cursor', mode: 'full', ...input });
+    assert.equal(result.ok, false, JSON.stringify(input));
+    assert.match(result.reason, /只读/);
+  }
+  assert.equal(f.calls.length, 0);
+  fs.writeFileSync(destination, JSON.stringify({ schema: 2, mode: 'standard', revision: 2 }));
+  const allowed = await f.open({ adapterId: 'cursor', mode: 'full' });
+  assert.equal(allowed.ok, true, allowed.reason);
+  assert.equal(f.calls.at(-1).accessPolicy, null);
+  assert.equal(f.dialogs.length, 0);
+});
+
+test('headless tasks retain a readonly request or fail before opening an incompatible Agent', async () => {
+  const f = fixture(), request = { taskRef: 'new-task', taskSession: true, mode: 'readonly' };
+  for (const adapterId of ['pi', 'qwen']) {
+    const result = await f.open({ ...request, adapterId }, null);
+    assert.equal(result.ok, true, result.reason);
+    assert.equal(f.calls.at(-1).accessPolicy.mode, 'readonly');
+    assert.equal(f.calls.at(-1).readOnly, true);
+  }
+  const rejected = await f.open({ ...request, adapterId: 'cursor' }, null);
+  assert.equal(rejected.ok, false);
+  assert.match(rejected.reason, /只读/);
+  assert.equal(f.calls.length, 2);
 });
 
 test('a fresh interactive desktop chat inherits standard access while headless calls cannot inherit it', async () => {

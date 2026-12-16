@@ -7,6 +7,8 @@ import os
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from steering_readiness import read_pid
 
@@ -50,6 +52,11 @@ async def run(worker=None):
         if agent == "opencode":
             sid = args[args.index("--session") + 1] if "--session" in args else ""
             actual = acp_agents.command_argv(agent, exe, acp_agents.run_args(sid, "work", ws, cfg), ws, cfg)
+        elif agent == "freehand" and sys.platform not in {"linux", "darwin"}:
+            # FreeHand has no Windows binary. Only substitute the vendor executable,
+            # retaining the real bridge, permission broker and session arguments.
+            with patch.object(acp_agents, "executable_command", return_value=[sys.executable]):
+                actual = original_argv(exe, args, ws, cfg, prof)
         else:
             actual = original_argv(exe, args, ws, cfg, prof)
         commands.append(actual)
@@ -72,13 +79,26 @@ async def run(worker=None):
     if worker is None:
         local_process._env_for = peer_environment
     local_stream._llm_gate_check = lambda *_args: ""
-    machine = runner_main.Runner("http://127.0.0.1:1", "fixture", "fixture", "fixture", str(workspace))
+    runner = runner_main.Runner("http://127.0.0.1:1", "fixture", "fixture", "fixture", str(workspace))
     # Exercise steering through real admission without depending on host load.
     # Keep the production budget calculation; only machine facts are synthetic.
-    machine._resource_budget.sampler = lambda: {
+    runner._resource_budget.sampler = lambda: {
         "cpuCount": 8, "cpuPercent": 20.0,
         "memoryTotalBytes": 16 * 1024**3, "memoryAvailableBytes": 12 * 1024**3,
     }
+    machine = runner
+    if agent == "freehand":
+        from app.services import access_policy
+
+        # FreeHand only accepts explicitly authorized desktop conversations.
+        # Route all scenarios through the local entry, including follow-ups.
+        async def local_job(message):
+            if message["op"] == "job.dispatch":
+                message["ctx"]["accessPolicy"] = {"schema": access_policy.SCHEMA, "mode": "full",
+                                                   "workspaceRoot": str(workspace), "revision": 1}
+            return await runner._local_rpc_dispatch(message)
+
+        machine = SimpleNamespace(_job=local_job)
     refs = set()
 
     async def until(check, seconds=15):
@@ -217,10 +237,10 @@ async def run(worker=None):
         for ref in refs:
             if local_stream.is_running(ref):
                 await asyncio.to_thread(local_stream.stop_sync, {}, ref)
-        if machine._admission_task:
-            machine._admission_task.cancel()
-            await asyncio.gather(machine._admission_task, return_exceptions=True)
-        await asyncio.gather(*machine._admission_workers, return_exceptions=True)
+        if runner._admission_task:
+            runner._admission_task.cancel()
+            await asyncio.gather(runner._admission_task, return_exceptions=True)
+        await asyncio.gather(*runner._admission_workers, return_exceptions=True)
         for thread in list(local_base._THREADS):
             await asyncio.to_thread(thread.join, 3)
 

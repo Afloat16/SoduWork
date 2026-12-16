@@ -49,6 +49,26 @@ function removal(f, attribute, value) {
   return { button, click: () => handlers.get('click')() };
 }
 
+test('unbranded services share a drawing across the sidebar and header, independent of their names', () => {
+  const f = fixture();
+  const icon = f.evaluate('_mdProviderIcon(_mdProvider("local-fixture"))');
+  assert.match(icon, /<svg class="md-service-mark"/);
+  assert.ok(f.nav().includes(icon) && f.detail().includes(icon));
+  assert.equal(f.evaluate('_mdProviderIcon({ personal:true, name:"Sierra" })'), icon);
+  assert.equal(f.evaluate('_mdProviderIcon({ builtin:true, id:"unknown" })'), icon);
+  assert.match(f.evaluate('_mdProviderIcon({ builtin:true, id:"moonshot" })'), /md-brand-moonshot/);
+});
+
+test('details show one panel at a time and make unconfigured services easy to set up', () => {
+  const f = fixture();
+  assert.match(f.detail(), /data-model-tab="models"[^>]*aria-selected="true"/);
+  assert.match(f.detail(), /id="md-connection-panel"[^>]* hidden/);
+  assert.match(fixture(localCatalog([])).detail(), /data-model-tab="connection"[^>]*aria-selected="true"/);
+  f.evaluate('_mdValidation={providerId:"local-fixture", field:"url", detail:"Invalid URL"}');
+  assert.match(f.detail(), /id="md-models-panel"[^>]* hidden/);
+  assert.match(f.detail(), /data-model-tab="connection"[^>]*aria-selected="true"/);
+});
+
 test('Pi guidance counts selectable chat choices for this service only', () => {
   const catalog = localCatalog([]);
   const id = catalog.providers[0].id;
@@ -91,7 +111,8 @@ test('a saved local model is counted once and remains editable despite its catal
   assert.equal(catalog.usable.length, 1);
   assert.equal(catalog.myModels.length, 1);
   assert.match(f.nav(), /1 模型/);
-  assert.match(f.detail(), /模型数量<\/small><b>1 个/);
+  assert.match(f.detail(), /模型清单<\/b><span>1 个<\/span>/);
+  assert.doesNotMatch(f.detail(), /cfg-detail-facts/);
   assert.equal(rows(f.detail()), 1);
   assert.equal((f.detail().match(/data-mdedit=/g) || []).length, 1);
   assert.doesNotMatch(f.detail(), /组织管理/);

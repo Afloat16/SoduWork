@@ -21,6 +21,11 @@
     }));
   }
 
+  const reviewIntro = '请核对本次交付成果与需求目标，按验收标准逐项给出可复核结论。';
+  const manualHeader = '【验收分析】\n\n' + reviewIntro;
+  const autoHeader = '【自动验收】\n\n' + reviewIntro;
+  const manualInstruction = '请先分析并输出验收建议；本轮不改变需求状态，最终由我确认。';
+  const autoInstruction = '请完成核验后按自动验收约定输出审核结果；不要重新执行原需求。';
   function acceptanceDraft(task, mode, context = {}) {
     const item = task || {};
     const title = String(item.title || item.name || '当前需求').trim();
@@ -39,8 +44,7 @@
         return file.filename || file.name || file.title || '附件';
       }).filter(Boolean)
       : [];
-    const lines = [mode === 'auto' ? '【自动验收】' : '【验收分析】',
-      '请核对本次交付成果与需求目标，按验收标准逐项给出可复核结论。',
+    const lines = [mode === 'auto' ? autoHeader : manualHeader,
       '需求：' + title];
     const timeline = context.requirementTimeline || item.requirementTimeline;
     const history = global.RequirementReviewContext?.prompt(timeline);
@@ -53,9 +57,7 @@
     else lines.push('验收标准：请以需求中已保存的完成标准为准，缺少证据时明确指出。');
     lines.push('相关文件：' +
       (files.length ? '\n' + files.slice(0, 30).map(value => '- ' + value).join('\n') : '发送时自动载入需求附件与交付证据'));
-    lines.push(mode === 'auto'
-      ? '请完成核验后按自动验收约定输出审核结果；不要重新执行原需求。'
-      : '请先分析并输出验收建议；本轮不改变需求状态，最终由我确认。');
+    lines.push(mode === 'auto' ? autoInstruction : manualInstruction);
     const instruction = String(context.acceptanceInstruction || '').trim();
     if (instruction) lines.push('本次验收补充说明：\n' + instruction);
     return lines.join('\n\n');
@@ -381,19 +383,53 @@
     _prefillReworkInput(task);
   }
 
+  function reviewTemplate(key) {
+    if (key === ctx._sessionId && ctx._sessionOptions.acceptanceDraftScope) return ctx._sessionOptions;
+    const saved = ctx._conversationDrafts?.get(key)?.manualTemplate;
+    return saved && saved.owner === ctx._draftOwnerScope?.() ? saved : {};
+  }
+
+  function automaticTemplate(text, prior) {
+    // Match the generated file section and instruction together, never a quote in the history or note.
+    const original = prior.acceptanceDraft;
+    const note = prior.acceptanceInstruction;
+    const end = original.length - (note ? ('\n\n本次验收补充说明：\n' + note).length : 0);
+    const footer = original.slice(original.lastIndexOf('\n\n相关文件：', end), end);
+    const at = text.indexOf(footer), start = text.indexOf(manualHeader);
+    if (!footer.endsWith(manualInstruction) || at < 0 || at !== text.lastIndexOf(footer) ||
+        start < 0 || start >= at || start !== text.lastIndexOf(manualHeader)) return '';
+    const body = text.slice(0, at + footer.length - manualInstruction.length);
+    return body.replace(manualHeader, autoHeader) + autoInstruction + text.slice(at + footer.length);
+  }
+
+  function manualDraftConflict(key, taskId, approvalId, version) {
+    const text = key === ctx._sessionId ? ctx._mount()?.querySelector('#nchatInput')?.value : ctx._conversationDrafts?.get(key)?.text;
+    if (!text?.trim()) return false;
+    const prior = reviewTemplate(key);
+    // Restored text can identify a possible conflict, but cannot prove delivery identity.
+    if (!prior.acceptanceDraft?.startsWith(manualHeader)) {
+      if (text.trimStart().startsWith('【自动验收】')) return false;
+      return text.includes(manualHeader) || (text.includes('【验收分析】') && text.includes(manualInstruction));
+    }
+    if (prior.acceptanceDraftScope !== JSON.stringify([taskId, approvalId, 'manual', version])) return true;
+    return text !== prior.acceptanceDraft && !automaticTemplate(text, prior);
+  }
+
   function _activateAcceptanceContext(opts, taskSnapshot, label) {
     if (!opts?.acceptanceSession && !opts?.acceptanceExecutionSession) return;
     ctx._discardComposerRework?.();
     const taskId = String(opts.taskId || taskSnapshot?.id || ctx._sessionOptions.taskRef || '').trim();
     const approvalId = String(opts.approvalId || ''), mode = opts.acceptanceMode === 'auto' ? 'auto' : 'manual';
-    const scope = JSON.stringify([taskId,approvalId,mode]);
+    const version = opts.acceptanceArtifactVersionId || '';
+    const scope = JSON.stringify([taskId,approvalId,mode,version]);
+    const prior = reviewTemplate(ctx._sessionId);
     let priorScope = [];
-    try { priorScope = JSON.parse(ctx._sessionOptions.acceptanceDraftScope || '[]'); } catch (_) { /* An unrelated draft has no reusable review template. */ }
-    const sameReview = priorScope[0] === taskId && priorScope[1] === approvalId;
-    const previousDraft = sameReview ? ctx._sessionOptions.acceptanceDraft || '' : '';
-    const previousInstruction = sameReview ? ctx._sessionOptions.acceptanceInstruction || '' : '';
+    try { priorScope = JSON.parse(prior.acceptanceDraftScope || '[]'); } catch (_) { /* An unrelated draft has no reusable review template. */ }
+    const sameReview = priorScope[0] === taskId && priorScope[1] === approvalId && (priorScope[3] || '') === version;
+    const previousDraft = sameReview ? prior.acceptanceDraft || '' : '';
+    const previousInstruction = sameReview ? prior.acceptanceInstruction || '' : '';
     const visibleInstruction = sameReview
-      ? ctx._sessionOptions.acceptanceVisibleInstruction ?? previousInstruction : '';
+      ? prior.acceptanceVisibleInstruction ?? previousInstruction : '';
     const instruction = String(opts.acceptanceInstruction || '').trim();
     const draftInstruction = instruction || previousInstruction;
     const draft = acceptanceDraft(taskSnapshot || ctx._collaborationTask || {title:label},mode,
@@ -401,24 +437,32 @@
     const input = ctx._mount()?.querySelector('#nchatInput');
     const before = String(input?.value || '');
     const replace = !before.trim() || previousDraft && before === previousDraft;
+    const switching = opts.acceptanceExecutionSession && version && previousDraft && priorScope[2] === 'manual' && mode === 'auto';
+    let baseline = replace ? draft : previousDraft;
     let value = replace ? draft : before;
     if (!replace) {
+      // Only update the generated mode markers. Preserve edits made while binding the task.
+      if (switching) {
+        baseline = automaticTemplate(previousDraft, prior);
+        value = automaticTemplate(before, prior);
+      }
       // Keep the old baseline and its note paired while preserving user edits.
       // A newly supplied note must be visible as an addition, never hidden metadata.
-      if (instruction && instruction !== visibleInstruction)
+      if (instruction && instruction !== visibleInstruction && !(version && mode === 'auto' && before.startsWith(draft)))
         value += '\n\n本次验收补充说明：\n' + instruction;
-      if (sameReview && (ctx._sessionOptions.acceptanceMode || 'manual') !== mode)
+      if (!switching && sameReview && (ctx._sessionOptions.acceptanceMode || 'manual') !== mode)
         value += '\n\n本次验收方式：' + (mode === 'auto' ? '自动验收' : '手动分析') + '。原草稿中的历史引用仍按原记录时间处理。';
     }
     ctx._sessionOptions = { ...ctx._sessionOptions,
       acceptanceSession: opts.acceptanceSession === true,
       acceptanceExecutionSession: opts.acceptanceExecutionSession === true,
       acceptanceMode: mode,
+      acceptanceArtifactVersionId: version,
       approvalId,
-      acceptanceDraft: replace ? draft : previousDraft,
+      acceptanceDraft: baseline,
       acceptanceInstruction: replace ? draftInstruction : previousDraft ? previousInstruction : instruction,
       acceptanceVisibleInstruction: instruction || visibleInstruction,
-      acceptanceDraftScope: replace || !previousDraft ? scope : ctx._sessionOptions.acceptanceDraftScope,
+      acceptanceDraftScope: replace || switching || !previousDraft ? scope : prior.acceptanceDraftScope,
       acceptanceAttachmentIds: (opts.acceptanceSession || opts.acceptanceExecutionSession) && Array.isArray(opts.acceptanceAttachmentIds)
         ? [...new Set(opts.acceptanceAttachmentIds.map(String))].slice(0, 60) : [],
       taskRef: taskId,
@@ -893,6 +937,24 @@
     ctx._render();
     const exactChatId = opts.forceNew ? '' : String(opts.chatId || taskSnapshot?.workRouting?.conversationTurn?.conversationId ||
       (mapped && mapped.conversationId) || '');
+    const draftConflict = () => {
+      if (!opts.acceptanceExecutionSession) return false;
+      const key = exactChatId || ctx._sessionId;
+      const review = ctx._conversationDrafts?.get(key)?.review;
+      const approvalId = opts.approvalId || '';
+      const version = opts.acceptanceArtifactVersionId;
+      if (review && review.owner !== ctx._draftOwnerScope?.()) return false;
+      const auto = opts.acceptanceMode === 'auto';
+      const conflictingReview = review && (!auto || review.taskId !== id || review.approvalId !== approvalId || review.version !== version);
+      if (!conflictingReview && !(auto && version && manualDraftConflict(key, id, approvalId, version))) return false;
+      ctx._taskOpenPending = false;
+      ctx._taskOpenError = '输入框中有其他验收草稿。请先保存需要的内容，清空输入框后再打开本次验收。';
+      if (opts.onDraftConflict) opts.onDraftConflict(ctx._taskOpenError);
+      else global.petSay?.(ctx._taskOpenError);
+      ctx._render();
+      return true;
+    };
+    if (draftConflict()) return false;
     const reuseCurrent = Boolean(opts.reuseCurrent || opts.source === 'task-add');
     const sameProject = Boolean(!opts.navigation && !exactChatId && ctx._ref && ctx._snap && !_taskSnapshotIsStale() && taskProjectId &&
       currentProjectId && taskProjectId === currentProjectId && (ctx._collabTasks.size || reuseCurrent));
@@ -920,6 +982,7 @@
       if (opts.acceptanceExecutionSession === true || opts.preferredConversation === true) {
         const bound = await _persistTaskBinding(id, label);
         if (seq !== ctx._taskOpenSeq || !current()) return false;
+        if (draftConflict()) return false;
         if (!bound) { ctx._taskOpenPending = false; ctx._render(); return false; }
       }
       _bindCollaborationTask(id, label, { persist: false, activate: opts.reworkSession, taskMeta: taskSnapshot || {},
@@ -1119,6 +1182,7 @@
         } catch (_) { /* attachment names are an enhancement; send-time loading remains authoritative */ }
       }
       if (seq !== ctx._taskOpenSeq || !current()) return false;
+      if (draftConflict()) return false;
       _activateAcceptanceContext(opts,acceptanceTask,label);
     }
     const newReworkSession = opts.reworkSession === true && (opts.forceNew === true || recoverDeletedRework);

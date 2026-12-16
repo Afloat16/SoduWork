@@ -10,6 +10,10 @@
       type:template?'stdio':'http',templateKey:template?.key||'',url:'',headers:{},env:{},
       description:template?.description||String(options.description||''),enabled:false,
       startupTimeoutSeconds:10,toolTimeoutSeconds:60,enabledTools:[],disabledTools:[]};
+    if (!initial && template && options.draft) {
+      for (const key of ['name','enabledTools','disabledTools','startupTimeoutSeconds','toolTimeoutSeconds'])
+        value[key] = options.draft[key];
+    }
     const local = value.type === 'stdio';
     const brand = global.SoduWorkConnectorBrand?.image(template || value) || ctx.warnIcon || '';
     const fields = template?.connectionFields || [];
@@ -77,7 +81,7 @@
     layer._mcpEditorView = marker;
     const save = layer.querySelector('#capMcpSave'), check = layer.querySelector('#capMcpCheck'), draft = layer.querySelector('#capMcpDraft');
     const probe = layer.querySelector('#capMcpProbe');
-    const sameOwner = () => !api.taskStorageKey || api.taskStorageKey('ops') === owner;
+    const sameOwner = () => (!api.taskStorageKey || api.taskStorageKey('ops') === owner) && (!options.isCurrent || options.isCurrent());
     const current = () => layer.isConnected !== false && !layer.hidden && layer._mcpEditorView === marker
       && layer.querySelector('#capMcpSave') === save && sameOwner() && (!ctx.viewRevision || ctx.viewRevision() === revision);
     let saving = false, pending = false, ticket = 0, verified = '', started = '', lastResult = null, quickRows = null;
@@ -248,14 +252,15 @@
         const canFinish=()=>sameOwner() && layer.isConnected!==false && layer._mcpEditorView===marker &&
           layer.querySelector('#capMcpSave')===save && (!ctx.viewRevision || ctx.viewRevision()===after);
         const state=global.SoduWorkConnectorConfig.status(lastResult,commercial);
-        say(saveDraft?'配置已保存，暂未启用':state.state==='ok'?'已连接，可直接使用':'配置已保存并启用，业务授权待验证');
+        const status = saveDraft?'配置已保存，暂未启用':state.state==='ok'?'已连接，可直接使用':'配置已保存并启用，业务授权待验证';
+        say(status);
         try {
           const catalog=await api.capabilityCatalog();
           if (!canFinish()) return;
           ctx.setState(result,catalog);ctx.render();
         } catch(e) { if (canFinish()) say('连接已经保存；目录暂未更新，可稍后刷新'); }
         if (canFinish() && typeof options.onSaved==='function') {
-          try {await options.onSaved(result);} catch(e) {if(canFinish()) say('连接已保存；'+errorText(e,'后续操作暂未完成'));}
+          try {await options.onSaved(result,status,!saveDraft);} catch(e) {if(canFinish()) say('连接已保存；'+errorText(e,'后续操作暂未完成'));}
         }
       } catch(e) {
         if (current() && id===ticket) show('bad','连接未完成',errorText(e,'请检查授权或执行设备后重试'));
@@ -271,7 +276,11 @@
     save.addEventListener('click',()=>connect());
     check.addEventListener('click',()=>connect(true));
     draft.addEventListener('click',()=>connect(false,true));
-    form('capMcpAnother')?.addEventListener('click',()=>{if(current()&&!saving&&!pending)ctx.openMcpEditor(null,template);});
+    form('capMcpAnother')?.addEventListener('click', () => {
+      if (!current() || saving || pending) return;
+      if (ctx.createConnection) ctx.createConnection(template);
+      else ctx.openMcpEditor(null, template);
+    });
     return {layer};
   }
   function kvText(v) {return Object.entries(v||{}).map(([k,x])=>k+'='+x).join('\n');}

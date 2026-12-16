@@ -129,7 +129,7 @@
   .cap-panel, .cap-card, .cap-admin-panel, .cap-admin-card, .cap-admin-metric, .at-card, .at-summary,
   .plugin-card, .plugin-workbench, .plugin-catalog-policy, .plugin-detail-section,
   .plugin-admin-card, .plugin-index, .binding-row, .publisher-row,
-  .om-card, .wc-panel, .wc-card, .wc-list, .idp-row, .rolecard, .typecard,
+  .om-card, .idp-row, .rolecard, .typecard,
   .og-workbench, .og-scope-card, .client-release-card, .cr-head, .cr-list, .cr-attempts,
   .pg-hero, .pg-readiness, .pg-work-panel, .pg-owner-panel, .pg-task-summary,
   .pg-integration, .pg-repo-editor, .pg-flow-panel, .plugin-card-shell
@@ -150,7 +150,7 @@
    Override that presentation here, leaving their responsive column rules intact. */
 .app .content :is(.gov-ledger, .oi-metrics, .ugc-metrics, .rb-summary,
   .admin-access-summary, .at-summary, .cap-summary, .cap-admin-metrics,
-  .wc-intro-metrics, .ops-ledger, .ops-metrics, .org-governance > .og-summary) {
+  .ops-ledger, .ops-metrics, .org-governance > .og-summary) {
   --line: var(--summary-line);
   gap: 0 !important; padding: 0 !important;
   border: 0 !important; border-radius: 7px;
@@ -158,7 +158,7 @@
 }
 .app .content :is(.gov-metric, .oi-stat, .ugc-metric, .rb-summary > div,
   .admin-access-summary > .stat, .at-summary > span, .cap-summary > article,
-  .cap-admin-metric, .wc-intro-metrics > span, .ops-ledger > article,
+  .cap-admin-metric, .ops-ledger > article,
   .ops-metrics > article, .og-summary > div, .model-runtime .model-catalog-summary-card) {
   border: 0 !important; border-radius: 0; background: transparent; box-shadow: none;
 }

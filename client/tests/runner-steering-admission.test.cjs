@@ -36,7 +36,7 @@ async function fixture(t, spec, { delayedDispatch = false, delayedPlugin = false
   const runtime = { async rpc(op, value) {
     calls.push({ op, value });
     if (op === 'runtime.models') return { ok: true, data: { ok: true, catalogAvailable: true, models: [{ id: 'account-model' }] } };
-    if (op === 'runtime.detect') return { ok: true, data: {} };
+    if (op === 'runtime.detect') return require('./fixture/runner-access.cjs').runnerDetected(value.key);
     if (op === 'job.dispatch') {
       const receipt = { ok: true, data: { ok: true,
         ref: _uuidV5('9af442c8-cd1d-4b91-a668-22da2b2635bf', value.dispatchId) } };
@@ -60,6 +60,7 @@ async function fixture(t, spec, { delayedDispatch = false, delayedPlugin = false
     modelConfig: { fetchModel: async () => model, fetchSelection: async () => model } });
   const session = await adapter.createSession({ identity: {}, native: { runner: { openOptions: {
     app, cwd: root, ref: 'admission-' + spec.id,
+    ...require('./fixture/runner-access.cjs').interactiveGrant(spec.id, root),
     resolvePlugins: async ids => {
       if (delayedPlugin) await plugin.promise;
       return { items: ids.map(pluginId => ({ pluginId, name: 'Fixture', version: '1', context: 'Selected plugin context', capabilities: {} })), grant: { cleanup() {} } };

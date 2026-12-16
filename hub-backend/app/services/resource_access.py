@@ -6,7 +6,7 @@ import time
 from urllib.parse import quote
 
 from ..auth import sign_claims, verify_claims
-
+from . import svg_source
 
 ATTACHMENT_TTL_SECONDS = 10 * 60
 _STABLE_WINDOW_SECONDS = 5 * 60
@@ -22,12 +22,13 @@ SAFE_INLINE_PREVIEW_TYPES = SAFE_INLINE_IMAGE_TYPES | frozenset({
 
 
 
-def is_inline_image(content_type: str) -> bool:
-    return str(content_type or "").strip().lower() in SAFE_INLINE_IMAGE_TYPES
+def is_inline_image(content_type: str, filename: str | None = "") -> bool:
+    return (not svg_source.is_svg(filename, content_type)
+            and str(content_type or "").strip().lower() in SAFE_INLINE_IMAGE_TYPES)
 
-def is_inline_preview(content_type: str) -> bool:
+def is_inline_preview(content_type: str, filename: str = "") -> bool:
     normalized = str(content_type or "").split(";", 1)[0].strip().lower()
-    return normalized in SAFE_INLINE_PREVIEW_TYPES
+    return not svg_source.is_svg(filename, content_type) and normalized in SAFE_INLINE_PREVIEW_TYPES
 
 
 

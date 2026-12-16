@@ -212,3 +212,62 @@ test('plugin detail subtitle keeps the author name and version on one line', () 
   assert.match(css, /\.cap-modal-head span\{display:block/, 'the subtitle itself stays on its own line');
   assert.match(css, /\.cap-modal-head #capModalSub span\{display:inline/);
 });
+
+test('market highlights one governed record and applies installation and search filters to all results', () => {
+  const api = directory();
+  const catalog = { items: [
+    { pluginId: 'hidden', name: 'Removed', listed: false, marketPolicy: { featured: true } },
+    { pluginId: 'available', name: 'Available', marketPolicy: { installation: 'available' } },
+    { pluginId: 'pick', name: 'Featured', installed: true, marketPolicy: { featured: true } },
+  ] };
+  const controls = new Map();
+  const content = { innerHTML: '',
+    querySelector: () => ({ addEventListener: (event, handler) => controls.set('toggle', handler), focus() {} }),
+    querySelectorAll(selector) {
+      if (selector !== '[data-cap-market-open]') return [];
+      return Array.from(this.innerHTML.matchAll(/data-cap-market-open="([^"]+)"/g), ([, capMarketOpen]) => ({
+        dataset: { capMarketOpen }, addEventListener: (event, handler) => controls.set(capMarketOpen, handler),
+      }));
+    },
+  };
+  let opened;
+  const ctx = { catalog, onOpenPlugin: id => { opened = id; } };
+  api.renderMarket(content, '', ctx);
+  assert.match(content.innerHTML, /class="cap-market-row is-installed is-featured cap-market-hero"/);
+  assert.doesNotMatch(content.innerHTML, /Removed/);
+  assert.equal((content.innerHTML.match(/data-cap-market-open="pick"/g) || []).length, 1);
+  controls.get('pick')();
+  assert.equal(opened, 'pick');
+  controls.get('toggle')();
+  assert.doesNotMatch(content.innerHTML, /cap-market-hero|data-cap-market-open="pick"/);
+  assert.match(content.innerHTML, /data-cap-market-open="available"/);
+  api.renderMarket(content, 'Featured', ctx);
+  assert.doesNotMatch(content.innerHTML, /data-cap-market-open/);
+  controls.get('toggle')();
+  assert.match(content.innerHTML, /data-cap-market-open="pick"/);
+  assert.doesNotMatch(content.innerHTML, /cap-market-hero|data-cap-market-open="available"/);
+});
+
+test('market keeps featured updates and policy statuses in the grid with their original actions', () => {
+  const api = directory();
+  const content = { innerHTML: '', querySelectorAll: () => [] };
+  const defaults = { featured: true, installation: 'installed_by_default' };
+  const catalog = { items: [
+    { pluginId: 'upgrade', name: 'Upgrade', installed: true, updateAvailable: true, marketPolicy: { featured: true } },
+    { pluginId: 'blocked', name: 'Blocked', installationState: 'default_blocked', marketPolicy: defaults },
+    { pluginId: 'disabled', name: 'Disabled', installationState: 'default_disabled', marketPolicy: defaults },
+    { pluginId: 'task', name: 'Task', marketPolicy: { featured: true, installation: 'not_available' } },
+  ] };
+  api.renderMarket(content, '', { catalog });
+  assert.doesNotMatch(content.innerHTML, /cap-market-hero/);
+  catalog.items.push({ pluginId: 'offer', name: 'Available', marketPolicy: { installation: 'available' } });
+  api.renderMarket(content, '', { catalog });
+  const [hero, grid] = content.innerHTML.split('<div class="cap-market-list">');
+  assert.match(hero, /cap-market-hero/);
+  assert.match(hero, /data-cap-market-open="offer"/);
+  assert.doesNotMatch(grid, /data-cap-market-open="offer"/);
+  assert.match(grid, /data-cap-market-open="upgrade"[^>]*>查看升级</);
+  assert.match(grid, /<small>等待企业连接<\/small>.*?data-cap-market-open="blocked"/);
+  assert.match(grid, /data-cap-market-open="disabled"[^>]*>重新启用</);
+  assert.match(grid, /data-cap-market-open="task"[^>]*>查看</);
+});

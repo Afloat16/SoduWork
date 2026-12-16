@@ -10,3 +10,34 @@ test('failure retains intent and supports retry',async()=>{const {c,calls}=fixtu
 test('account switch drops queued changes and ignores old results',async()=>{const {c,calls}=fixture();c.toggle('personal','a');await tick();c.toggle('personal','b');c.reset();calls[0].resolve();await tick();assert.equal(calls.length,1);assert.deepEqual(c.view().personal,[]);assert.equal(c.state().pending,0);});
 test('refresh preserves intentions and rejects unknown ids',async()=>{const {c,calls}=fixture();c.toggle('personal','a');c.replace(initial());c.toggle('personal','missing');await tick();assert.equal(c.view().personal[0].enabled,true);assert.equal(calls[0].changes.length,1);calls[0].resolve();await c.flush();});
 test('identity change before dispatch never sends old selections',async()=>{const {c,calls}=fixture();c.toggle('personal','a');c.reset();await tick();assert.equal(calls.length,0);assert.equal(c.state().pending,0);});
+
+test('tag edits survive a pending selection save without changing the selected account', async () => {
+  const {c, calls} = fixture();
+  c.toggle('personal', 'b');
+  await tick();
+  c.applyTags('personal', 'a', ['old']);
+  c.applyTags('personal', 'a', ['design', 'east']);
+  assert.deepEqual(c.view().personal[0].tags, ['design', 'east']);
+  calls[0].resolve();
+  assert.equal(await c.flush(), true);
+  assert.deepEqual(c.view().personal, [
+    {id:'a', enabled:false, tags:['design', 'east']},
+    {id:'b', enabled:true},
+  ]);
+  c.replace(initial());
+  assert.equal(c.view().personal[0].tags, undefined);
+});
+
+test('tag changes stay within the matching catalog and account scope', async () => {
+  const {c, calls} = fixture();
+  c.replace({...initial(), company:[{id:'a', name:'company'}]});
+  c.toggle('personal', 'b');
+  await tick();
+  c.applyTags('company', 'a', ['support']);
+  assert.deepEqual(c.view().company[0].tags, ['support']);
+  assert.equal(c.view().personal[0].tags, undefined);
+  c.reset(initial());
+  calls[0].resolve();
+  await tick();
+  assert.deepEqual(c.view(), initial());
+});

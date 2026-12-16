@@ -70,6 +70,8 @@
   box-shadow: var(--shadow-sm);
 }
 .ops-ledger article:last-child { border-right: 1px solid var(--line) !important; }
+.ops-ledger small { white-space: normal; overflow-wrap: anywhere; }
+.ops-work-groups article > div:first-child { flex-wrap: wrap; row-gap: 4px; }
 .ops-approval-trigger { width: 100%; border: 0; padding: 0; background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer; }
 .ops-approval-trigger::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
 .ops-approval-trigger:hover small { text-decoration: underline; }
@@ -97,7 +99,8 @@
 .ops-failures,
 .ops-route-list { max-height: min(42vh, 360px); }
 .ops-control-page .ops-requests .ops-request-summary { margin-inline: 18px; }
-.ops-control-page .ops-runner-list:has(> .ops-empty) { flex: 0 0 auto; min-height: 0; max-height: none; overflow: visible; }
+.ops-control-page .ops-runner-list:has(> .ops-empty) { flex: 0 0 auto; min-height: 0; max-height: none; overflow: visible; contain: none; }
+.ops-runner-list:has(> .ops-empty) .ops-runner-head { display: none; }
 
 @media (max-width: 1100px) {
   .ops-ledger { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -112,13 +115,17 @@
   .ops-ledger article:nth-child(n) { border-right: 1px solid var(--line) !important; border-bottom: 1px solid var(--line) !important; }
 }
 
-/* Dense request rows use a stable metric column. Keep route text flexible,
-   but give latency and error counts enough room to stay on one baseline. */
+.ops-failures article > div { overflow-wrap: anywhere; }
+.ops-failures article b, .ops-route-list article > span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.ops-route-list { container-type: inline-size; }
 .ops-route-list article {
-  grid-template-columns: 48px minmax(150px, 1fr) minmax(108px, auto) 42px;
+  grid-template-columns: max-content minmax(0, 1fr) minmax(140px, 38%) minmax(34px, max-content);
   gap: 10px;
   min-height: 48px;
-  padding-block: 7px;
+  padding-block: 10px;
   align-items: start;
 }
 .ops-route-list article > b { line-height: 1.35; }
@@ -126,17 +133,15 @@
 .ops-runner-head { grid-template-columns: minmax(0, 1fr) 62px 96px; gap: 12px; }
 .ops-runner-list article { min-height: 64px; padding-block: 11px; }
 .ops-runner-list article > .ops-state { min-width: 86px; }
-@media (min-width: 601px) and (max-width: 1320px) {
-  /* The request ledger becomes a narrow grid column on medium desktop
-     screens. Let the route text absorb the remaining width instead of
-     forcing a horizontal spill from fixed metric columns. */
+@container (max-width: 520px) {
   .ops-route-list article {
-    grid-template-columns: 42px minmax(0, 1fr) minmax(82px, auto) 32px;
-    gap: 8px;
+    grid-template-columns: max-content minmax(0, 1fr) max-content;
+    gap: 6px 10px;
   }
+  .ops-route-list article > b { grid-column: 1 / -1; grid-row: 2; text-align: start; }
+  .ops-route-list article > b small { display: inline; margin-inline-start: 10px; text-wrap: pretty; }
 }
 @media (max-width: 600px) {
-  .ops-route-list article { grid-template-columns: 42px minmax(120px, 1fr) minmax(88px, auto) 32px; gap: 8px; }
   .ops-runner-head { grid-template-columns: minmax(0, 1fr) 54px 80px; gap: 8px; }
   .ops-runner-list article > .ops-state { min-width: 72px; }
 }

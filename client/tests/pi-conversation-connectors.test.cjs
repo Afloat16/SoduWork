@@ -16,6 +16,7 @@ test('native Pi ordinary turns use fresh connector scope, hide guidance, survive
   fs.mkdirSync(cwd); fs.mkdirSync(agentDir);
   const app = { getPath: () => root }, requests = [], sessions = [], toolCalls = [];
   let issued = 0, unavailable = false, holdDirectory = false, directoryWaiting = false;
+  const granted = [];
   const grantFiles = () => fs.existsSync(grants._grantRoot(app)) ? fs.readdirSync(grants._grantRoot(app)) : [];
   const server = http.createServer((request, response) => {
     let raw = ''; request.on('data', chunk => { raw += chunk; });
@@ -70,12 +71,22 @@ test('native Pi ordinary turns use fresh connector scope, hide guidance, survive
     catalog: async () => {
       if (holdDirectory) { directoryWaiting = true; return new Promise(() => {}); }
       if (unavailable) throw Error('Private provider diagnostic');
-      return { company: [], enabledCompany: [], personal: [{ name: 'fixture', enabled: true, approved: true }] };
+      return { company: [], enabledCompany: [], personal: ['primary', 'secondary'].map(name => ({
+        name, enabled: true, approved: true, templateKey: 'connector-mysql', tags: ['orders', name],
+      })) };
     },
-    request: async () => ({ mcpGrant: { ticket: 'private-pi-ticket-' + (++issued), servers: ['fixture'] } }),
+    request: async (_owner, body) => {
+      granted.push(body.personalMcpServers);
+      return { mcpGrant: { ticket: 'private-pi-ticket-' + (++issued), servers: body.personalMcpServers } };
+    },
   });
   const driver = require('../main/pi-session/session');
-  const opened = await driver.open({ app, identity: {}, cwd, resolveConnectors, ref: 'ordinary-connectors' });
+  let pluginCleanups = 0;
+  const opened = await driver.open({ app, identity: {}, cwd, resolveConnectors, ref: 'ordinary-connectors',
+    resolvePlugins: async () => ({
+      items: [{ pluginId: 'fixed', name: 'Fixed plugin', context: 'Use primary.', capabilities: { mcpServers: ['primary'] } }],
+      grant: { servers: ['primary'], guide: 'fixed-grant', cleanup() { pluginCleanups++; } },
+    }) });
   assert.equal(opened.ok, true, opened.reason);
   const session = opened.session; sessions.push(session);
   async function send(text) {
@@ -92,8 +103,24 @@ test('native Pi ordinary turns use fresh connector scope, hide guidance, survive
   await send('Normal conversation without external data');
   assert.equal(toolCalls.length, 2); assert.equal(issued, 2);
   assert.doesNotMatch(JSON.stringify(requests.at(-1)), /Private provider diagnostic/);
+  unavailable = false;
+  await send('Read #orders');
+  assert.equal(issued, 2);
+  assert.match(JSON.stringify(requests.at(-1)), /请先让用户确认/);
+  await send('Read #orders #secondary');
+  assert.equal(issued, 3);
+  assert.deepEqual(granted.at(-1), ['secondary']);
+  assert.equal(toolCalls.length, 3);
+  assert.doesNotMatch(JSON.stringify(session.snapshot()), /请先让用户确认|plugin_mcp_list|private-pi-ticket/);
+  const previous = requests.length;
+  const conflict = await session.submit('Read #secondary', [], { pluginIds: ['fixed'] }).completion;
+  assert.equal(conflict.ok, false);
+  assert.match(conflict.reason, /固定绑定/);
+  assert.equal(requests.length, previous, 'a conflicting fixed grant must not reach the model');
+  assert.equal(pluginCleanups, 1);
+  assert.equal(session.inFlight(), false);
   holdDirectory = true;
-  const before = requests.length, pending = session.submit('cancel before model');
+  const before = requests.length, pending = session.submit('cancel before model', [], { clearPluginSelection: true });
   await until(() => directoryWaiting);
   assert.equal(session.inFlight(), true);
   const cancelledAt = Date.now(); session.cancel();

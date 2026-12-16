@@ -70,6 +70,7 @@ const conversationSession = {
     { dimensions: Object.fromEntries(['list', 'get', 'create', 'update', 'archive', 'restore', 'delete', 'context']
       .map(name => [name, (...args) => ipcRenderer.invoke('memory-dimension-' + name, ...args)])) }
   ),
+  connectorDraft: (ref, target, revision) => ipcRenderer.invoke('pi-session-connector-draft', ref, target, revision),
   recentPluginDraft: () => ipcRenderer.invoke('pi-session-recent-plugin-draft'),
   pluginDraft: (ref, target, revision) => ipcRenderer.invoke('pi-session-plugin-draft', ref, target, revision),
   open: (opts) => ipcRenderer.invoke('pi-session-open', opts || {}),
@@ -353,7 +354,11 @@ const soduWorkBridge = {
   },
   automationPreflight: payload => ipcRenderer.invoke('automation-preflight', payload || {}),
   automationConversationsWake: payload => ipcRenderer.invoke('automation-conversations-wake', payload || {}),
-  platformConnections: Object.fromEntries(['status','refresh','prepare','connect','cancel','disconnect','openAuth'].map(action => [action, (provider, payload) => ipcRenderer.invoke('platform-connection-' + action, provider, payload || {})])),
+  platformConnections: Object.fromEntries(['status','refresh','prepare','connect','cancel','disconnect','openAuth',
+    'list','create','update','discard'].map(action =>
+    [action, (provider, payload) => ipcRenderer.invoke('platform-connection-' + action, provider, payload || {})])),
+  connectorSecrets: Object.fromEntries(['open', 'read', 'cancel', 'reopen'].map(action =>
+    [action, payload => ipcRenderer.invoke('connector-secrets-' + action, payload)])),
   closeWindow: () => ipcRenderer.send('window-close'),
   minimizeWindow: () => ipcRenderer.send('window-minimize'),
   setAlwaysOnTop: (flag) => ipcRenderer.send('window-set-always-on-top', flag),
@@ -519,6 +524,8 @@ const soduWorkBridge = {
     editMedia: (id, version) => ipcRenderer.invoke('personal-plugin-edit-media', id, version),
     list: (options) => timedPageInvoke('personal-plugin-list', options || {}),
     get: (pluginId) => ipcRenderer.invoke('personal-plugin-get', pluginId || ''),
+    connectionDraft: (pluginId, checksum, name) =>
+      ipcRenderer.invoke('personal-plugin-connection-draft', pluginId, checksum, name),
     preflight: (body) => ipcRenderer.invoke('personal-plugin-preflight', body || {}),
     preflightArchive: (name, content) =>
       ipcRenderer.invoke('personal-plugin-preflight-archive', name || '', content || ''),

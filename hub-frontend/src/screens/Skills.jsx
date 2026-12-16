@@ -1,4 +1,4 @@
-import { translateText as tx, localeMap, useLocale } from '../i18n.js'
+import { translateText as tx, useLocale } from '../i18n.js'
 import React, { useEffect, useRef, useState } from 'react'
 import { api, can } from '../api.js'
 import { FilterInput } from '../FilterControls.jsx'

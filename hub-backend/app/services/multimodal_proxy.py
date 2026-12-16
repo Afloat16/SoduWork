@@ -49,7 +49,13 @@ async def open_request(conf: dict, path: str, payload: dict, analyze):
             json.dumps(body, ensure_ascii=False).encode('utf-8'),
             stream=bool(payload.get('stream')))
 
-    has_images = responses_vision.has_images({field: payload.get(field)})
+    try:
+        content, has_images = responses_vision.normalize_images(
+            {field: payload.get(field)}, 'text' if field == 'messages' else 'input_text')
+    except ValueError as failure:
+        raise model_errors.UpstreamError(400, '', str(failure)) from failure
+    if field in payload:
+        payload = {**payload, **content}
     # Ignore caller-side capability flags; only the server can enable an adapter.
     fallback_available = adapter_configured() if has_images else False
     if has_images and conf.get('imageRouting') != 'native':

@@ -25,7 +25,9 @@ catalog.models[0].capabilityCheck = { checkedAt: '2026-11-16T08:11:58Z', checks:
 providers[9].name = 'A very long provider name / 长名称服务 / 長いサービス名 / 긴 서비스 이름'
 providers[9].baseUrl += '/a-long-path-for-layout-verification'
 providers[9].note = 'A long provider note / 服务说明必须可查看且不能撑破卡片 / サービスの説明'
-const policy = { globalConcurrent: 16, queueSize: 8, providers: {}, models: {} }
+const policy = { globalConcurrent: 16, providerConcurrent: 8, keyConcurrent: 8, modelConcurrent: 8,
+  userConcurrent: 2, queueSize: 8, userQueueSize: 2, queueTimeout: 30, requestTimeout: 600,
+  readTimeout: 120, connectTimeout: 20, providers: {}, models: {} }
 const runtime = { policy, running: 2, queued: 1, lastHour: { started: 1, waitMs: 50 },
   groups: [{ provider: 'custom', model: 'fixture-model', running: 2, queued: 1 }] }
 const results = [], errors = [], requests = []
@@ -76,6 +78,9 @@ app.whenReady().then(async () => {
       }
       if (req.method !== 'GET') { res.writeHead(405); res.end(); return }
       const response = key === '/admin/me' ? user : key === '/admin/model-catalog' ? catalog :
+        key === '/admin/model-providers/custom/deletion-impact' ? { providerName: 'ZZ custom service',
+          providerRevision: 'fixture', impactRevision: 'impact-fixture', models: catalog.models,
+          canListMembers: true, members: [], canListTasks: true, tasks: [] } :
         key === '/admin/model-runtime' ? runtime : key === '/healthz' ? { ok: true } : []
       res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(response)); return
     }
@@ -157,6 +162,9 @@ app.whenReady().then(async () => {
       assert.equal(await js('document.activeElement===document.querySelector(".model-cloud-toggle")'), true)
       assert.equal((await geometry()).columns, columns)
     }
+    win.setContentSize(320, 844); await sleep(150)
+    assert.ok(await js(`[...document.querySelectorAll('.model-provider-title h3, .model-provider-title code, .model-provider-facts b, .model-provider')]
+      .every(e => e.scrollWidth <= e.clientWidth + 1)`), locale + ' full provider names, IDs and credential status fit without hover')
     win.setContentSize(1512,982); await sleep(120)
     await js('document.querySelector(".model-runtime-overview-toggle").focus()')
     // Hidden renderers do not reliably dispatch native keyboard input. Verify
@@ -183,6 +191,30 @@ app.whenReady().then(async () => {
   assert.ok(requests.every(request => request.method === 'GET'), 'rendering must not mutate settings')
   // Exercise the actual card entry points against the isolated fixture server.
   await js(`localStorage.setItem('soduwork.locale','zh-CN');window.dispatchEvent(new StorageEvent('storage',{key:'soduwork.locale',newValue:'zh-CN'}))`)
+  await js('document.querySelector(".model-runtime-actions button:last-child").click()')
+  await wait('document.querySelector(".model-runtime-form")', 'concurrency settings')
+  await js('document.querySelector(".model-runtime-overrides summary").click()')
+  for (const width of [390, 1512]) {
+    win.setContentSize(width, 844); await sleep(150)
+    assert.ok(await js(`(() => {
+      const body = document.querySelector('.modal-body')
+      return body.scrollWidth <= body.clientWidth + 1 && [...body.querySelectorAll('input')].every(input =>
+        input.getBoundingClientRect().right <= body.getBoundingClientRect().right)
+    })()`), 'runtime fields fit the modal')
+  }
+  const setQueue = value => js(`(() => {
+    const queue = document.querySelector('.model-runtime-form input[min="0"]')
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(queue, ${JSON.stringify(value)})
+    queue.dispatchEvent(new Event('input', { bubbles: true }))
+  })()`)
+  await setQueue('')
+  await js('document.querySelector(".modal-foot .btn-primary").click()')
+  await wait('document.activeElement.matches(\'.model-runtime-form input[aria-invalid="true"]\')', 'focus invalid queue')
+  assert.ok(await js('document.querySelector(".model-runtime-error").textContent.includes("全站等待名额")'))
+  assert.ok(requests.every(request => request.method === 'GET'), 'blank queue cannot be saved as zero')
+  await setQueue('8')
+  await js('document.querySelector(".modal .mx").click()')
+  await wait('!document.querySelector(".modal")', 'concurrency settings close')
   for (const [index, title] of [[0,'加一个模型'],[1,'从服务发现模型'],[2,'配置「ZZ custom service」']]) {
     await js(`document.querySelectorAll('.model-provider .model-card-action-group button')[${index}].click()`)
     await wait('document.querySelector(".modal")', 'card action dialog')
@@ -205,7 +237,7 @@ app.whenReady().then(async () => {
   assert.equal(await js('!!document.querySelector(".model-card-more-popup:popover-open")'), false)
   assert.equal(await js('document.activeElement===document.querySelector(".model-card-more > button")'), true)
   await js('document.querySelector(".model-card-more > button").click();document.querySelector(".model-card-more .is-danger").click()')
-  await wait('document.querySelector(".modal")', 'delete confirmation')
+  await wait('document.querySelector(".modal-body input")', 'delete impact loaded')
   assert.ok(await js('document.querySelector(".modal-body").textContent.includes("ZZ custom service")'))
   await js('document.querySelector(".modal .mx").click()')
   assert.equal(requests.some(r => r.method === 'DELETE'), false, 'cancel must not delete')

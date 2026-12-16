@@ -18,6 +18,9 @@
 <link rel="stylesheet" href="../components/panels/panels-capability-plugins.css">
 <link rel="stylesheet" href="../components/panels/panels-plugin-maker.css">
 <link rel="stylesheet" href="../components/panels/capability-type-scale.css">
+<link rel="stylesheet" href="../components/panels/capability-hub.css">
+<link rel="stylesheet" href="../components/panels/capability-library.css">
+<link rel="stylesheet" href="../components/panels/capability-skills.css">
 <link rel="stylesheet" href="../components/panels/panels-agents.css">
 <link rel="stylesheet" href="../components/panels/panels-usage.css">
 <link rel="stylesheet" href="../components/panels/panels-connections.css">
@@ -29,7 +32,6 @@
 <link rel="stylesheet" href="../components/panels/panels-desk-session.css">
 <link rel="stylesheet" href="../components/panels/panels-aidesk-control.css">
 <link rel="stylesheet" href="../components/panels/panels-aidesk-office.css">
-<link rel="stylesheet" href="../components/panels/panels-detail.css">
 <link rel="stylesheet" href="../components/panels/panels.css">
 <link rel="stylesheet" href="../components/panels/panels-forward-plugin.css">
 <link rel="stylesheet" href="../components/panels/panels-chat.css">
@@ -95,7 +97,7 @@ window.SoduWorkAPI={
 // Controller boundaries are mocked; each actual page creates and binds its own DOM.
 window.SoduWorkSkillCatalogSync={runtimeApi:()=>null,runtimeMap:()=>new Map(),create:()=>({sync(){},stop(){},state:()=>({}),refresh:async()=>({})})};
 window.SoduWorkPluginCatalogSync={create:()=>({start(){},stop(){},refresh(){},isRunning:()=>false})};
-window.SoduWorkCapabilityPlugins={load:async()=>({items:[]}),snapshot:()=>({items:[],submissions:[]}),managedCount:()=>0,
+window.SoduWorkCapabilityPlugins={load:async()=>({items:[]}),snapshot:()=>({items:[],submissions:[]}),managedCount:()=>0,hasCompleteCatalog:()=>true,
 hasPendingReview:()=>false,render:root=>{root.textContent='隔离样式验收：插件内容不在本次变更范围。'}};
 </script>
 <script src="../core/skin-registry.js"></script>
@@ -103,6 +105,7 @@ hasPendingReview:()=>false,render:root=>{root.textContent='隔离样式验收：
 <script src="../components/panels/panels-desk.js"></script>
 <script src="../components/panels/task-priority.js"></script>
 <script src="../core/requirements.js"></script>
+<script src="../components/requirements/requirements-view.js"></script>
 <script src="../components/requirements/requirements-detail.js"></script>
 <script src="../components/requirements/requirements-board.js"></script>
 <script src="../components/requirements/requirement-confirm.js"></script>
@@ -113,6 +116,7 @@ hasPendingReview:()=>false,render:root=>{root.textContent='隔离样式验收：
 <script src="../components/panels/panels-schedules-editor.js"></script>
 <script src="../components/panels/panels-schedules-runs.js"></script>
 <script src="../components/panels/plugin-presentation.js"></script>
+<script src="../components/panels/capability-art.js"></script>
 <script src="../components/panels/panels-capabilities.js"></script>
 <script src="../components/reports/work-briefs.js"></script>
 <link rel="stylesheet" href="../components/panels/automation-surface.css">

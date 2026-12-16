@@ -283,7 +283,7 @@
     "还没有需求": "No issues yet",
     "收到新需求《{arg4493}》，需求会话入口还在加载，请稍后重试": "Received “{arg4493}”. Its chat is still loading. Try again shortly.",
     "会话暂时无法打开，请重试。需求和历史内容已保留。": "Chat cannot open now. Try again; the issue and history are preserved.",
-    "这三件都是桌面上的快捷入口，关掉只是不显示——需求、通知、团队都在这扇主窗口里照常用。 托盘图标右键也能改这几项。": "These desktop shortcuts can be hidden. Issues, notifications and teams remain available in the main window. You can also change these options from the tray menu.",
+    "也可以右键托盘图标调整。": "You can also use the tray menu.",
     "未完成需求以呼吸光晕提醒。": "Incomplete issues are shown with a soft breathing glow.",
     "需求视图大小": "Issue view size",
     "调整需求视图大小，以及甘特图的日期列宽和行高。": "Adjust the requirement view size and the column width and row height of its Gantt chart.",

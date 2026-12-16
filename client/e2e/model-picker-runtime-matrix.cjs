@@ -5,7 +5,7 @@ const { runtimes } = require('../main/agent-runtime/runtime-catalog');
 const { vendorModelRef } = require('../core/model-choice');
 
 // Each row comes from the production catalog. Only model discovery is simulated.
-module.exports = async function verifyRuntimeMatrix({ js, click, until }) {
+module.exports = async function verifyRuntimeMatrix({ js, click, until, search }) {
   const catalog = runtimes();
   await js(`
     window.matrixRows=${JSON.stringify(catalog)};
@@ -21,8 +21,10 @@ module.exports = async function verifyRuntimeMatrix({ js, click, until }) {
           providerName:providerId === 'team-b' ? 'SoduWork' : providerId,
           providerKind:'openai-compat',thinkingMode:'controllable',thinkingLevels:['off','low','high']})),
         {name:'plain-'+matrixRuntime,label:'Standard',providerId:'team-a',providerKind:'openai-compat',thinkingMode:'none'},
-        {name:'personal-alias',modelName:'gpt-5.4',label:'Shared model',providerId:'mine',providerName:'My account',own:true},
-        {name:'local:model-77777777777777777777777777777777',modelName:'gpt-5.4',label:'Shared model',providerId:'device:mine',providerName:'My endpoint',localOnly:true},
+        {name:'personal-alias',modelName:'gpt-5.4',label:'Shared model',providerId:'mine',providerName:'My account',
+          providerKind:'openai-compat',keyFrom:'mine',own:true},
+        {name:'local:model-77777777777777777777777777777777',modelName:'gpt-5.4',label:'Shared model',providerId:'device:mine',
+          providerName:'My endpoint',providerKind:'openai-compat',keyFrom:'mine',localOnly:true},
         {name:'other-protocol',providerId:'team-a',providerKind:'anthropic'},
       ]};
     };
@@ -62,15 +64,26 @@ module.exports = async function verifyRuntimeMatrix({ js, click, until }) {
       const synced = '[data-model="personal-alias"]';
       assert.equal(await present(synced), managed, id + ' account-added model availability');
       if (managed) {
-        assert.match(await js(`document.querySelector(${JSON.stringify(synced)}).textContent`), /账号添加的模型/);
+        assert.equal(await js(`document.querySelector('${synced} .cp-mtxt i').innerText`), '账号 · My account');
+        assert.equal(await js(`document.querySelector('${personal} .cp-mtxt i').innerText`), '本机 · My endpoint');
+        if (id === 'codex-harness') {
+          assert.match(await js(`document.querySelector('${personal}').title`), /本机添加的模型 · My endpoint · OpenAI 兼容 · 自己的额度/);
+          assert.match(await js(`document.querySelector('${synced}').title`), /账号添加的模型 · My account · OpenAI 兼容 · 自己的额度/);
+          assert.match(await js('document.querySelector(".cp-model-summary").innerText'), /由底座自身管理/);
+          for (const [query, expected] of [['自己的额度', 2], ['OpenAI 兼容', 5], ['本机添加的模型', 1], ['My account', 1]]) {
+            await search(query);
+            assert.equal(await js('document.querySelectorAll(".cp-mrow:not([hidden])").length'), expected, query);
+          }
+          assert.equal(await js(`document.querySelector('${synced}').hidden`), false);
+        }
         await click(synced);
         assert.equal((await value()).providerId, 'mine');
         assert.equal((await value()).modelName, 'personal-alias');
         await list();
-        const item = await js(`document.querySelector(${JSON.stringify(personal)}).textContent`);
-        assert.match(item, /本机添加的模型/);
+        assert.equal(await js(`document.querySelector('${synced}').getAttribute('aria-pressed')`), 'true');
         await click(personal);
         assert.equal((await value()).modelName, 'local:model-77777777777777777777777777777777');
+        assert.equal((await value()).providerId, 'device:mine');
         await list();
       }
       if (managed && vendor) {

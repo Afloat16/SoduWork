@@ -328,10 +328,6 @@ RELEASE_PLATFORM_SUFFIXES: dict[str, frozenset[str]] = {
 }
 
 
-# Accept only current SoduWork packages.
-_INSTALLER_STEM = r"SoduWork"
-
-
 def _expected_installer_names(platform: str, arch: str, version: str) -> set[str]:
     if platform == "android":
         return {f"SoduWork-Mobile-{version}.apk"}

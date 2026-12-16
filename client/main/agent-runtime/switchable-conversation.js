@@ -13,10 +13,31 @@ const harnesses = require('../conversation/used-harnesses');
 const localModels = require('../local-model-store.cjs');
 const agentModels = require('../local-agent-model-store.cjs');
 const capabilities = require('../model-capability-contract.cjs');
+const accessRules = require('../access-control/policy');
 const BUSY = '请等待本轮和排队消息完成后切换 Agent';
 
-function busy(handle) {
-  const s = handle.snapshot();
+function switchPolicy(target, ready, sourcePolicy, legacyReadOnly, cwd) {
+  const declared = target.accessControl;
+  // Only the bundled Pi adapter lives in this desktop. A Runner installation
+  // probe without a matching permission contract cannot authorize a switch.
+  const support = ready.accessControl ?? (target.transport === 'direct' ? declared : null);
+  if (declared?.supported === false && (sourcePolicy || legacyReadOnly)) {
+    throw Error('目标 Agent 不支持统一权限，请在新会话中选择该 Agent');
+  }
+  if (!declared || support?.schema !== accessRules.SCHEMA || support.supported !== declared.supported ||
+      (declared.approval === 'acp-request' && support.approval !== 'acp-request')) {
+    throw Error('执行机尚未确认目标 Agent 的权限支持，请更新执行机后重试');
+  }
+  if (!declared.supported) return null;
+  // The legacy full/work flag was not consent to unrestricted access.
+  const policy = sourcePolicy || accessRules.create(legacyReadOnly ? 'readonly' : 'standard', cwd);
+  if (!Array.isArray(support.modes) || !support.modes.includes(policy.mode)) {
+    throw Error('目标 Agent 不支持当前权限模式，请先选择兼容的权限');
+  }
+  return policy;
+}
+
+function busy(handle, s = handle.snapshot()) {
   return handle.inFlight?.() || s.execution?.recoveryRequired ||
     s.status === 'unreachable' && s.execution?.terminalConfirmed !== true ||
     ['streaming', 'queued', 'compacting', 'waiting-user'].includes(s.status) ||
@@ -97,7 +118,7 @@ function resumeOptions(options) {
 function create({ raw: initial, options, restored, openNative, disposeNative, probe, catalog, changed,
   verifyRecoveredTurn, checkpointRetiringRunner }) {
   let raw = initial, record = restored, switching = false, closed = false, unsub = null, switchingCompletion = null, pendingModel = null;
-  let pendingPiAdmission = null, piAdmissionError = null;
+  let pendingPiAdmission = null, piAdmissionError = null, pendingAccess = null;
   let prefix = restored?.prefix || { messages: [], tools: [] }, persistError = '';
   const listeners = new Set(), overlays = Object.create(null), methods = new Map();
   const pagedInputs = inputAttachments.create();
@@ -217,7 +238,9 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
       if (record && event.kind !== 'block' && !(pendingPiAdmission && !pendingPiAdmission.entered)) {
         const snap = value || raw.snapshot();
         const current = raw.historyRow?.();
-        const next = { ...record, title: segments.title(record) || current?.title || '', accessPolicy: snap.nextAccessPolicy || snap.accessPolicy || record.accessPolicy,
+        const accessPolicy = snap.nextAccessPolicy || snap.accessPolicy || record.accessPolicy;
+        const next = { ...record, title: segments.title(record) || current?.title || '', accessPolicy,
+          readOnly: accessPolicy ? accessPolicy.mode === 'readonly' : record.readOnly,
           activePluginIds: snap.activePlugins || record.activePluginIds,
           active: { ...record.active, ...descriptor(raw, current),
             ...segments.modelChoice(snap.modelSelection, record.active),
@@ -241,6 +264,7 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
     if (closed || switching) return { ok: false, reason: '正在切换会话，请稍候' };
     if (pendingPiAdmission) return { ok: false, code: 'EXECUTION_SWITCH_BUSY', reason: BUSY };
     if (pendingModel) return { ok: false, reason: '正在切换模型，请稍候再切换 Agent' };
+    if (pendingAccess) return { ok: false, reason: '正在保存权限，请稍候再切换 Agent' };
     if (String(agentId) === raw.adapterId) return { ok: true, snapshot: snapshot() };
     if (busy(raw)) return { ok: false, code: 'EXECUTION_SWITCH_BUSY', reason: BUSY };
     let before = snapshot();
@@ -291,13 +315,11 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
       }
       const ready = await probe(options.app, agentId);
       if (!ready?.ok) throw Error(ready?.reason || '此 Agent 尚不可用');
-      const policy = before.nextAccessPolicy || before.accessPolicy;
-      const support = ready.accessControl || target.accessControl;
-      if (policy && (!support?.supported || !support.modes?.includes(policy.mode))) {
-        throw Error(support?.supported === false
-          ? '目标 Agent 不支持统一权限，请在新会话中选择该 Agent'
-          : '目标 Agent 不支持当前权限模式，请先选择兼容的权限');
-      }
+      const sourcePolicy = accessRules.normalize(before.nextAccessPolicy || before.accessPolicy, raw.cwd);
+      if (!sourcePolicy && (record?.accessPolicy || options.accessPolicy)) throw Error('无法确认当前会话权限，请重新打开后重试');
+      const legacyReadOnly = Boolean(before.readOnly || raw.readOnly || record?.readOnly || options.readOnly ||
+        before.mode === 'readonly' || options.mode === 'readonly');
+      const policy = switchPolicy(target, ready, sourcePolicy, legacyReadOnly, raw.cwd);
       let modelName = typeof selection.modelName === 'string' ? selection.modelName : '';
       if (typeof selection.modelName !== 'string' && target.modelMode === 'managed') {
         const carried = catalog.runtime(raw.adapterId)?.modelMode === 'managed' && before.modelSelection?.name;
@@ -322,7 +344,7 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
         nativeDispatchId: '', nativeSessionStarted: undefined, verifyLegacySegment: false,
         // A fresh native segment does not replay the original archive's failure receipt.
         retainedHistoryId: '', retainedExecutionFailure: false,
-        intent: '', mode: '', goal: '', acceptance: '', accessPolicy: policy,
+        intent: '', mode: '', goal: '', acceptance: '', accessPolicy: policy, readOnly: policy?.mode === 'readonly',
         activePluginIds: before.activePlugins || [],
         contextPrompts: [...(options.contextPrompts || []), segments.brief(before)] };
       candidate = await openNative({ ...nextOptions, identity });
@@ -343,7 +365,18 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
         versions.continuedPlugins(handle)?.receipt);
       await selection.validate?.();
       switchIdentity(selection);
-      if (closed || busy(raw)) throw Error(closed ? '会话已关闭，本次切换已取消' : BUSY);
+      if (closed) throw Error('会话已关闭，本次切换已取消');
+      const latest = raw.snapshot();
+      if (busy(raw, latest)) throw Error(BUSY);
+      const currentPolicy = accessRules.normalize(latest.nextAccessPolicy || latest.accessPolicy, raw.cwd);
+      if (currentPolicy?.revision !== sourcePolicy?.revision || currentPolicy?.mode !== sourcePolicy?.mode)
+        throw Error('会话权限已变化，请重新切换 Agent');
+      const candidateState = next.snapshot();
+      const received = accessRules.normalize(candidateState.accessPolicy, raw.cwd);
+      if (candidateState.nextAccessPolicy || received?.mode !== policy?.mode || received?.revision !== policy?.revision ||
+          (policy && candidateState.accessControl?.supported === false)) {
+        throw Error('目标 Agent 未确认当前会话权限，已取消切换');
+      }
       // The sealed prefix is immutable. Copy only this runtime's new messages
       // before namespacing native IDs, keeping old references stable.
       const messages = clone((before.messages || []).slice(prefix.messages.length));
@@ -362,13 +395,13 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
           deviceHistoryContext: record.deviceHistoryContext, historyRecovery: recovery } : {}),
         title: segments.title(record) || old.historyRow?.()?.title || '', cwd: old.cwd, originAdapter,
         at: Date.now(), prefix: historical, artifactHistory,
-        accessPolicy: policy, readOnly: options.readOnly,
+        accessPolicy: policy, readOnly: nextOptions.readOnly,
         activePluginIds: before.activePlugins || [],
         segments: [...(record?.segments || []), oldDescriptor],
-        active: { ...descriptor(next), ...segments.modelChoice(next.snapshot()?.modelSelection, nextOptions),
+        active: { ...descriptor(next), ...segments.modelChoice(candidateState.modelSelection, nextOptions),
           ...(record?.deviceShared ? { executionOwner: owner } : {}),
           ...(record?.deviceHistoryComplete && agentId === 'pi' ? { piAdmissionVersion: 1 } : {}),
-          ...(agentId === 'codex' || next.snapshot()?.thinking?.supported ? { reasoningEffort: next.snapshot()?.thinking?.level || '' } : {}),
+          ...(agentId === 'codex' || candidateState.thinking?.supported ? { reasoningEffort: candidateState.thinking?.level || '' } : {}),
           started: false, usedHarnesses: [] } };
       if (closed) throw Error('会话已关闭，本次切换已取消');
       await segments.save(options.app, nextRecord, prefix);
@@ -530,6 +563,13 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
           return key === 'submit' ? { accepted: false, result } : result;
         }
         if (key === 'setThinkingLevel' && pendingModel) return { ok: false, reason: '正在切换模型，请稍候' };
+        if (key === 'setAccessPolicy') {
+          if (pendingAccess) return { ok: false, reason: '正在保存权限，请稍候' };
+          const result = raw[key](...args);
+          if (!result?.then) return result;
+          const job = Promise.resolve(result).finally(() => { pendingAccess = null; });
+          pendingAccess = job; return job;
+        }
         if (key === 'selectModel') {
           if (pendingModel) return { ok: false, reason: '正在切换模型，请稍候' };
           const result = raw[key](...args);

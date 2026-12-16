@@ -342,6 +342,10 @@
       return localStorage.getItem('soduwork_work_user_id') || 'u-unknown';
     } catch (e) { return 'u-unknown'; }
   }
+  function deviceName(info) {
+    return readLocal('soduwork_work_user_name') || (typeof User !== 'undefined' && User?.name) ||
+      [info?.username, info?.hostname].filter(Boolean).join(' · ');
+  }
   function apiUrl(path) { return base() + '/api/v1' + path; }
 
   /*
@@ -843,7 +847,14 @@
     return result;
   }
 
+  async function checkUpload(file) {
+    var owner = taskStorageKey('ops');
+    await global.ConnectorSecretFile.assertUpload(file);
+    if (owner !== taskStorageKey('ops')) throw staleTaskScope();
+  }
+
   async function uploadFile(path, file, retried, metadata, requestScope) {
+    if (global.ConnectorSecretFile) await checkUpload(file);
     var startedAt = Date.now();
     var restoration = restoreSavedHub(); if (restoration) await restoration;
     var admission = admitRequest(path, startedAt); if (admission) await admission;
@@ -1684,6 +1695,7 @@
     },
     /* Claim a task for this SoduWork instance; HTTP 409 means another member already claimed it. */
     async claimInboxTask(tid) {
+      var scope = taskStorageKey('ops'), epoch = _registrationEpoch;
       var res = await hubFetch(apiUrl('/team/inbox/' + encodeURIComponent(tid) + '/claim'),
         { method: 'POST', headers: authHeaders(true), body: '{}', signal: _abortSignal(DEFAULT_TIMEOUT) });
       var txt = await res.text();
@@ -1693,7 +1705,22 @@
        * Apply the claimed task locally and broadcast it to the other window before waiting for
        * WS, so it appears as the inbox card disappears.
        */
-      mark(true); return acceptTaskResult(data);
+      if (epoch !== _registrationEpoch || scope !== taskStorageKey('ops')) throw staleTaskScope();
+      mark(true);
+      acceptTaskResult(data);
+      if (data?.ok && data.task?.id === tid) void global.RequirementBots?.claimed(data.task);
+      return data;
+    },
+    async dispatchClaimedIssue(task, agentId, {requireClaim = false, accessMode} = {}) {
+      var scope = taskStorageKey('ops'), epoch = _registrationEpoch;
+      var result = await jfetch('/team/inbox/' + encodeURIComponent(task.id) + '/dispatch-issue', {
+        method: 'POST', taskScope: scope, noAuthReplay: true, signal: _abortSignal(150000),
+        body: JSON.stringify({ projectId: task.projectId, repoId: task.repoId, agentId, accessMode,
+          ...(requireClaim ? {requireClaim: true} : {}),
+          catalogId: task.repositoryIssue?.catalogId, requirementVersion: task.requirementVersion }),
+      });
+      if (epoch !== _registrationEpoch || scope !== taskStorageKey('ops')) throw staleTaskScope();
+      return result;
     },
     /* Let a manager assign an inbox task directly; 403 means unauthorized and 409 means already claimed. */
     async assignInboxTask(tid, userId) {
@@ -1745,7 +1772,7 @@
      * who={id,type} selects an agent or squad; omit it to use the configured default. brief
      * adds task-specific instructions.
      */
-    async dispatchToAI(tid, who, brief, repo, model, executionContext, submissionMode, inputManifest, plugin) {
+    async dispatchToAI(tid, who, brief, repo, model, executionContext, submissionMode, inputManifest, plugin, modelProviderId) {
       // All interactive task entries use the same conversation send queue.
       // The main process invokes the authorized executor only at the head.
       const confirmed = inputManifest !== undefined;
@@ -1753,6 +1780,7 @@
       if (native && typeof native.enqueueTask === 'function') {
         const result = await native.enqueueTask(tid, { source: 'task-dispatch', agentId: who && who.id || '',
           assigneeType: who && who.type || 'agent', brief, repo, model, executionContext,
+          ...(modelProviderId ? { modelProviderId } : {}),
           ...(submissionMode ? { submissionMode } : {}), ...(confirmed ? { inputManifest } : {}), ...(plugin !== undefined ? { assignmentPlugin: plugin } : {}), ...(inputManifest ? { inputManifest } : {}) });
         if (!result || result.ok === false) {
           const error = new Error(result && (result.reason || result.error || result.message) || '需求未能进入会话队列');
@@ -2144,9 +2172,8 @@
       // real capability without sending credentials, endpoints, or references
       // to the Hub.
       // An unreadable secure store does not prove that a model was deleted.
-      var localCatalog = await localModelCatalog();
-      currentRequest();
-      var localDefaults = await localAgentDefaults(modelScope);
+      // Both independent device reads must succeed before requesting any Hub inventory.
+      var [localCatalog, localDefaults] = await Promise.all([localModelCatalog(), localAgentDefaults(modelScope)]);
       currentRequest();
       var localRows = (Array.isArray(localCatalog?.usable) ? localCatalog.usable : [])
         .filter(function (row) {
@@ -2355,9 +2382,10 @@
       return jfetch('/cloud-environments/' + encodeURIComponent(id), { method: 'DELETE', taskScope: taskStorageKey('ops') });
     },
     async runners() {
-      var r = await jfetch('/runners') || { runners: [] };
-      r.localRunnerReason = await localRunnerReason();
-      mark(true); return r;
+      var scope = taskStorageKey('ops'), epoch = _registrationEpoch;
+      var [inventory, reason] = await Promise.all([jfetch('/runners', { taskScope: scope }), localRunnerReason()]);
+      if (scope !== taskStorageKey('ops') || epoch !== _registrationEpoch) throw staleTaskScope();
+      mark(true); return { ...(inventory || { runners: [] }), localRunnerReason: reason };
     },
     async runnerMode(runnerId, mode) {
       var r = await jfetch('/runners/' + encodeURIComponent(runnerId) + '/mode', {
@@ -2427,6 +2455,7 @@
       mark(true); return r || {};
     },
     async uploadApprovalEvidence(requestId, file) {
+      if (global.ConnectorSecretFile) await checkUpload(file);
       var fd = new FormData();
       fd.append('file', file);
       var res = await hubFetch(apiUrl('/approvals/' + encodeURIComponent(requestId) + '/evidence'),
@@ -2607,6 +2636,11 @@
     async myMcpServers() {
       var r = await jfetch('/mcp-servers');
       mark(true); return r || { company: [], personal: [], enabledCompany: [] };
+    },
+    async updateConnectorTags(id, tags, originalTags, company = false) {
+      return jfetch('/mcp-servers/' + (company ? 'company/' : '') + encodeURIComponent(id) + '/tags', {
+        method: 'PATCH', taskScope: taskStorageKey('ops'), body: JSON.stringify({tags, originalTags})
+      });
     },
     async selectMcpServers(changes) {
       var scope = taskStorageKey('ops');
@@ -3251,6 +3285,8 @@
       if (!payload?.manifest || typeof payload.data !== 'string') throw new Error('成果内容尚未准备好');
       var raw = atob(payload.data), bytes = new Uint8Array(raw.length);
       for (var i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+      if (global.ConnectorSecretFile?.named(payload.filename) || global.ConnectorSecretFile?.marked(bytes))
+        throw Error(global.ConnectorSecretFile.warning);
       var form = new FormData(); form.append('manifest', JSON.stringify(payload.manifest));
       form.append('file', new Blob([bytes], { type: payload.contentType }), payload.filename);
       var res = await hubFetch(apiUrl('/deliveries'), { method: 'POST', headers: authHeaders(false), body: form, signal: _abortSignal(120000) });
@@ -3370,6 +3406,7 @@
     async uploadLibraryFile(file, folderId, storage, source) {
       var requestScope = taskStorageKey('ops'), auth = requestAuth();
       if (!file) throw new Error('请选择文件');
+      if (global.ConnectorSecretFile) await checkUpload(file);
       var form = new FormData(); form.append('file', file); form.append('folderId', folderId || ''); form.append('storage', storage || '');
       var meta = source && typeof source === 'object' ? source : {};
       if (meta.type) form.append('sourceType', String(meta.type));
@@ -3657,17 +3694,13 @@
       var version = '1.2.0';
       try { if (window.soduWorkAPI && window.soduWorkAPI.getAppVersion) version = await registration.step(function () { return window.soduWorkAPI.getAppVersion(); }); }
       catch (e) { if (registrationBoundaryError(e)) throw e; }
-      var name = (typeof User !== 'undefined' && User && User.name) || '';
       var sysInfo = null;
       try {
         sysInfo = window.soduWorkAPI && window.soduWorkAPI.getSysInfo ? await registration.step(function () { return window.soduWorkAPI.getSysInfo(); }) : null;
-        if (!name && sysInfo && (sysInfo.username || sysInfo.hostname)) {
-          name = [sysInfo.username, sysInfo.hostname].filter(Boolean).join(' · ');
-        }
       } catch (e) { if (registrationBoundaryError(e)) throw e; }
       var body = {
         device: device(),
-        name: name,
+        name: options?.deviceName || deviceName(sysInfo),
         platform: (sysInfo && sysInfo.platform ? sysInfo.platform :
           ((typeof navigator !== 'undefined' && navigator.platform) || '')) + (sysInfo && sysInfo.arch ? '/' + sysInfo.arch : ''),
         version: version
@@ -3684,6 +3717,7 @@
             hub: base(), clientId: device(), legacySecret: secret(),
             staleSession: options && options.staleSession || '',
             recheckAuth: options?.recheckAuth === true,
+            updateName: !!options?.deviceName,
             name: body.name, platform: body.platform, version: body.version,
             workRoot: body.workRoot || ''
           }); });
@@ -3755,7 +3789,7 @@
         account: String(credentials && credentials.account || '').trim(),
         password: String(credentials && credentials.password || ''),
         displayName: String(credentials && credentials.displayName || '').trim(),
-        name: [sysInfo && sysInfo.username, sysInfo && sysInfo.hostname].filter(Boolean).join(' \u00b7 '),
+        name: deviceName(sysInfo),
         platform: (sysInfo && sysInfo.platform || '') + (sysInfo && sysInfo.arch ? '/' + sysInfo.arch : ''),
         version: version, workRoot: root
       });
@@ -3792,7 +3826,7 @@
       if (epoch !== _registrationEpoch || hub !== base()) throw staleTaskScope();
       var result = await window.soduWorkAPI.deviceAccountAction(Object.assign({}, payload || {}, {
         action: action, hub: hub, clientId: device(), version: version, workRoot: root, preserveLegacyIdentity: !!secret(),
-        name: [info && info.username, info && info.hostname].filter(Boolean).join(' · '),
+        name: signsIn ? deviceName(info) : '',
         platform: info && info.platform || ''
       }));
       if (epoch !== _registrationEpoch || hub !== base()) throw staleTaskScope();

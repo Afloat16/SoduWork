@@ -13,7 +13,7 @@ function same(left = [], right) {
 async function refresh(ctx, cancelled) {
   const { opts } = ctx;
   if (typeof opts.resolveEnabledSkills !== 'function') return;
-  const catalog = await opts.resolveEnabledSkills();
+  const catalog = await opts.resolveEnabledSkills(ctx.turnQueue?.active()?.id);
   if (cancelled()) return;
   if (![catalog?.skillDirs, catalog?.optionalSkillDirs, catalog?.capabilityIds].every(Array.isArray))
     throw Error('无法确认当前技能授权');

@@ -9,6 +9,7 @@ const path = require('path');
 const modelConfig = require('./model-config');
 const { authHeaders, fetchWithDeviceAuthRetry } = require('../device-auth-request');
 const personalPlugins = require('../personal-plugins');
+const creation = require('./creation-turn.cjs');
 const pluginResources = require('../plugin-resources');
 
 const MAX_PLUGINS = 3;
@@ -149,6 +150,9 @@ async function resolve(options) {
   const opts = options || {};
   const ids = unique(opts.pluginIds);
   if (!ids.length) return { items: [], grant: null };
+  const creating = creation.selected(ids);
+  if (creating && (ids.length !== 1 || opts.appContext || opts.personalMcpServers?.length))
+    throw Error('创建时不能同时使用其他插件或连接器。');
   const localIds = ids.filter((id) => id.startsWith('local:'));
   const remoteIds = ids.filter((id) => !id.startsWith('local:'));
   const local = localIds.length ? await personalPlugins.resolveForUse(opts.app, localIds, {
@@ -156,6 +160,13 @@ async function resolve(options) {
     cwd: opts.cwd, ref: opts.ref, owner: opts.owner,
   }) : { items: [] };
   const readRoots = [...(local.readRoots || [])], resourceBundles = [...(local.resourceBundles || [])];
+  // Built-in creators use bundled resources only. Never restore an account,
+  // authorize an app connection or mint a Hub MCP ticket for these turns.
+  if (creating) {
+    const invalid = creation.checkResolution(ids, local.items);
+    if (invalid) throw Error(invalid.reason);
+    return { items: local.items, grant: null, readRoots, resourceBundles };
+  }
   // Restore the account/MCP before asking the Hub for a grant. Otherwise a
   // fresh Feishu installation can request a ticket before its connection exists.
   // Resolve local platform accounts before requesting any Hub grant. Enterprise

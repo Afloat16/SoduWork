@@ -467,6 +467,7 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     assertPortable(handle);
     const current = await identity(null, handle);
     const origin = source(handle), cwd = handle.cwd, agentId = origin.adapterId || 'pi';
+    if (agentId === 'freehand') throw Error('FreeHand 仅支持本机普通对话');
     const originProvider = handle.snapshot().modelSelection?.providerId;
     const [snapshot, matching] = await Promise.all([
       workspace.scan(cwd), request(current, '/conversation-handoffs/targets?agentId=' + encodeURIComponent(agentId)),

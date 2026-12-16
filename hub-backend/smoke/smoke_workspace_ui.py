@@ -193,7 +193,11 @@ chk("所有一级页面共享 AI 办公区标题栏规范",
     and 'id="hbTitleText">需求池' in requirements_board
     and 'class="np-head ws-page-head"' in desk_panel and 'data-i18n="nav.notices"' in desk_panel
     and 'id="hbApprovalInbox"' in requirements_board
-    and all("sch-h-kicker" in src for src in (schedules, skills, models, agents, codeacct)))
+    and all("sch-h-kicker" in src for src in (schedules, skills, agents, codeacct))
+    # The model page uses the shared title and actions without a secondary label.
+    and 'class="sch-head ws-page-head"' in models
+    and 'class="sch-h-title">我的模型</b>' in models
+    and 'class="sch-h-acts"' in models and 'id="mdSave"' in models)
 # Physical source sizes are reviewed by tools/check-source-size.cjs (advisory).
 chk("工作区会话列表先于外壳加载，导航样式由原样式入口导入",
     desk.index('src="components/workspace/workspace-chat-list.js')
@@ -273,8 +277,11 @@ chk("模型与代码账号使用左侧目录、右侧详情的统一连接中心
     and "_caDetailHtml(selected," in codeacct,
     ("model-master-detail", "code-account-master-detail"))
 chk("配置详情只呈现一个聚焦表单并支持安全的就地验证",
-    "md-editor-form st-" in models
-    and "_mdBodyHtml(p, state, models, own, test)" in models
+    models.count("md-editor-form st-") == 1
+    and "+ _mdBodyHtml(p, state, models, own, test, active)" in models
+    and all(f"tab('{key}'," in models and f"panel('{key}'," in models
+            for key in ("models", "connection"))
+    and 'role="tabpanel"' in models and "active === id ? '' : ' hidden'" in models
     and "md-editor-focus" not in models and "_mdKeyEdits" in models
     and all("_caNavItem('" + key + "'" in codeacct
             for key in ("identity", "token", "ssh", "test"))

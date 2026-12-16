@@ -196,7 +196,7 @@ def attachment_evidence(item: dict, *, role: str = "") -> dict:
     # explicit false from attachment_to_api; use the central raster allowlist
     # only for older payloads that predate the isImage field.
     is_image = (bool(item.get("isImage")) if "isImage" in item
-                else resource_access.is_inline_image(mime))
+                else resource_access.is_inline_image(mime, item.get("filename")))
     evidence_role = str(role or item.get("role") or "input")
     # Correct legacy AI-output roles from uploader provenance when migration assigned the input default.
     if evidence_role == "input" and (item.get("byAgent") or

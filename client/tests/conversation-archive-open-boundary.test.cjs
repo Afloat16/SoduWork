@@ -2,6 +2,7 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const source=fs.readFileSync(path.join(__dirname,'../components/panels/chat-session-controller.js'),'utf8');
+const recovery=fs.readFileSync(path.join(__dirname,'../components/panels/chat-draft-recovery.js'),'utf8');
 const deferred=()=>{let resolve,reject;const promise=new Promise((done,fail)=>{resolve=done;reject=fail;});return{promise,resolve,reject};};
 const tick=()=>new Promise(setImmediate);
 const opened=id=>({ok:true,ref:'ref-'+id,sessionId:id,adapterId:'qwen',model:{id:'review-model'},
@@ -24,6 +25,14 @@ function fixture(open,options={}){
   vm.runInNewContext(source,{window,setTimeout:options.setTimeout || setTimeout,clearTimeout});
   const controller=window.ChatSessionController.create(ctx);Object.assign(ctx,controller);
   return{ctx,controller,window,native,opens,sends,released,failures,input,owner:value=>{owner=value;}};
+}
+
+function attachDrafts({ ctx, window, input }) {
+  ctx._conversationDrafts = new Map();
+  ctx._failedConversationDrafts = new Map();
+  const document = { getElementById: id => id === 'nchatInput' ? input : null };
+  vm.runInNewContext(recovery, { window, document, setTimeout, clearTimeout });
+  Object.assign(ctx, window.ChatDraftRecovery.create(ctx));
 }
 
 for(const code of ['ACCOUNT_HISTORY_UNAVAILABLE','SESSION_FORBIDDEN','OWNER_MISMATCH','TASK_BINDING_MISMATCH']){
@@ -182,6 +191,149 @@ test('continuing a recovered draft rechecks its receipt and keeps edits when the
   assert.equal(await f.controller._retryOpenChat(), true);
   assert.equal(f.opens[1].historyIntent, 'view'); assert.equal(f.opens[1].expectedPendingUserDigest, undefined);
   assert.equal(f.input.value, 'user edits'); assert.equal(f.sends.length, 0);
+});
+
+for (const recovered of [true, false]) test('an incomplete preview keeps the unsent draft through an explicit reopen, recovered: ' + recovered, async () => {
+  const activation = deferred(), messages = [{ role: 'assistant', text: 'Saved report' }];
+  const preview = n => ({ ...opened('original'), ref: 'preview-' + n, localReplica: true,
+    snapshot: { localReplica: true, messages, execution: { readOnly: true, canContinueOnDevice: n !== 3 || recovered },
+      ...(n === 3 && !recovered ? { historyRecovery: { reasonCode: 'HISTORY_INCOMPLETE', incomplete: true } } : {}) } });
+  const f = fixture((options, n) => options.historyIntent === 'continue' ? activation.promise : preview(n));
+  attachDrafts(f);
+  f.window.ChatStatus = require('../components/panels/panels-chat-status.js');
+  f.ctx._runtimeBusy = () => false;
+  const files = [{ name: 'draft.txt' }];
+  f.ctx._messageAttachments = { files: () => files, names: () => files.map(file => file.name), clear: () => { files.length = 0; } };
+  assert.equal(await f.controller._ensure('original'), true);
+  const send = f.controller._sendCore();
+  await tick();
+  assert.equal(f.ctx._sendPreflight.historyMessage.text, 'Retained review draft');
+  assert.equal(f.input.value, '');
+  f.input.value = 'Updated while checking the archive';
+  f.ctx._rememberConversationDraft();
+  activation.resolve({ ok: false, code: 'HISTORY_INCOMPLETE', reason: 'History is incomplete' });
+  assert.equal(await send, false);
+  assert.equal(f.ctx._failedConversationDrafts.get('original').draft.text, 'Retained review draft');
+  assert.equal(f.ctx._conversationDraftText('original'), 'Updated while checking the archive');
+  await tick();
+  assert.deepEqual(f.released, ['preview-1']);
+  assert.equal(f.ctx._ref, '');
+  assert.equal(f.ctx._sessionId, 'original');
+  assert.equal(f.ctx._snap.sessionOpenCode, 'HISTORY_INCOMPLETE');
+  assert.equal(f.ctx._snap.openBlocked, true);
+  assert.equal(f.ctx._snap.execution.canContinueOnDevice, false);
+  assert.equal(f.ctx._snap.messages[0].text, 'Saved report');
+  assert.equal(await f.controller._sendCore(), false);
+  assert.equal(await f.controller._retryOpenChat(), true);
+  assert.deepEqual(f.opens.map(row => row.historyIntent), ['view', 'continue', 'view']);
+  assert.deepEqual(f.opens[2], { chatId: 'original', historyIntent: 'view' });
+  assert.equal(f.ctx._ref, 'preview-3');
+  assert.equal(f.ctx._snap.execution.canContinueOnDevice, recovered);
+  if (!recovered) {
+    assert.equal(await f.controller._sendCore(), false);
+    // A still-partial read-only view can be checked again, without resubmitting.
+    await Promise.all([f.controller._retryOpenChat(), f.controller._retryOpenChat()]);
+    assert.deepEqual(f.opens.slice(3), [{ chatId: 'original', historyIntent: 'view' }]);
+    assert.deepEqual(f.released, ['preview-1', 'preview-3']);
+    assert.equal(f.ctx._ref, 'preview-4');
+    assert.equal(f.ctx._snap.execution.canContinueOnDevice, true);
+  }
+  assert.equal(f.input.value, 'Updated while checking the archive');
+  assert.deepEqual(f.ctx._messageAttachments.files(), [{ name: 'draft.txt' }]);
+  assert.equal(f.sends.length, 0);
+});
+
+for (const code of ['HISTORY_INCOMPLETE', 'HISTORY_CONCURRENT_UPDATE']) {
+  test('a passive reopen keeps the draft model and read-only restriction after ' + code, async () => {
+    const f = fixture((options, n) => {
+      if (options.historyIntent === 'continue') return { ok: false, code, reason: 'Review the chat again.' };
+      return { ...opened('original'), ref: 'preview-' + n, adapterId: 'pi', localReplica: true,
+        snapshot: { localReplica: true, messages: [], modelSelection: { name: 'archived', providerId: 'original' },
+          execution: { readOnly: true, canContinueOnDevice: n !== 3 },
+          ...(n === 3 ? { historyRecovery: { reasonCode: 'HISTORY_INCOMPLETE', incomplete: true } } : {}) } };
+    });
+    f.window.ChatStatus = require('../components/panels/panels-chat-status.js');
+    assert.ok(await f.controller._ensure('original'));
+    f.ctx._snap.modelSelection = { name: 'chosen', providerId: 'second' };
+    Object.assign(f.ctx._sessionOptions, { modelName: 'chosen', modelProviderId: 'second',
+      accessMode: 'readonly', accessConsentId: 'old-grant' });
+    assert.equal(await f.controller._ensure('original', f.ctx._ref), false);
+    assert.equal(f.ctx._snap.sessionOpenCode, code);
+    assert.equal(f.ctx._ref, '');
+    assert.ok(await f.controller._retryOpenChat());
+    assert.ok(await f.controller._retryOpenChat());
+    for (const options of f.opens.slice(2)) assert.deepEqual(options, { chatId: 'original', historyIntent: 'view' });
+    assert.equal(f.ctx._snap.modelSelection.name, 'chosen');
+    assert.equal(f.ctx._sessionOptions.archivedModelName, 'archived');
+    assert.equal(f.ctx._sessionOptions.accessConsentId, undefined);
+    assert.equal(await f.controller._ensure('original', f.ctx._ref), false);
+    const continuation = f.opens.at(-1);
+    assert.equal(continuation.accessMode, 'readonly');
+    assert.equal(continuation.modelName, 'chosen');
+    assert.equal(continuation.modelProviderId, 'second');
+    assert.deepEqual(f.sends, []);
+  });
+}
+
+for (const change of ['account', 'adapter']) {
+  test('a history recheck drops the previous model and grant on a change of ' + change, async () => {
+    const f = fixture((options, n) => {
+      if (options.historyIntent === 'continue') return { ok: false, code: 'HISTORY_CONCURRENT_UPDATE' };
+      const adapterId = n > 1 && change === 'adapter' ? 'qwen' : 'pi';
+      return { ...opened('original'), adapterId, ref: 'preview-' + n, localReplica: true,
+        snapshot: { localReplica: true, messages: [], modelSelection: { name: 'current', providerId: 'current-provider' },
+          execution: { readOnly: true, canContinueOnDevice: true } } };
+    });
+    assert.ok(await f.controller._ensure('original'));
+    f.ctx._snap.modelSelection = { name: 'private', providerId: 'previous-provider' };
+    Object.assign(f.ctx._sessionOptions, { modelName: 'private', modelProviderId: 'previous-provider',
+      accessMode: 'full', accessConsentId: 'old-grant' });
+    assert.equal(await f.controller._ensure('original', f.ctx._ref), false);
+    if (change === 'account') f.owner('account-b');
+    assert.ok(await f.controller._retryOpenChat());
+    assert.deepEqual(f.opens.at(-1), { chatId: 'original', historyIntent: 'view' });
+    assert.equal(f.ctx._snap.modelSelection.name, 'current');
+    assert.equal(f.ctx._sessionOptions.modelProviderId, 'current-provider');
+    assert.equal(f.ctx._sessionOptions.accessConsentId, undefined);
+    assert.notEqual(f.ctx._sessionOptions.accessMode, 'full');
+    assert.deepEqual(f.sends, []);
+  });
+}
+
+test('reopening an incomplete preview never detaches other read-only archives', async () => {
+  const f = fixture(() => { throw Error('unexpected reopen'); });
+  f.window.ChatStatus = require('../components/panels/panels-chat-status.js');
+  f.ctx._ref = 'preview';
+  f.ctx._sessionId = 'original';
+  f.ctx._snap = { localReplica: true, historyRecovery: { reasonCode: 'NATIVE_SEGMENT_UNAVAILABLE' },
+    execution: { readOnly: true, canContinueOnDevice: false } };
+  await f.controller._retryOpenChat();
+  await tick();
+  assert.equal(f.ctx._ref, 'preview');
+  assert.deepEqual(f.opens, []);
+  assert.deepEqual(f.released, []);
+});
+
+test('a late history recheck cannot replace a different chat or its draft', async () => {
+  const recheck = deferred();
+  const f = fixture(() => recheck.promise);
+  f.ctx._sessionId = 'original';
+  f.ctx._snap = { localReplica: true, openBlocked: true, sessionOpenCode: 'HISTORY_INCOMPLETE' };
+  const retry = f.controller._retryOpenChat();
+  await tick();
+  f.ctx._viewEpoch++;
+  f.ctx._sessionId = 'other';
+  f.ctx._ref = 'other-ref';
+  const current = f.ctx._snap = opened('other').snapshot;
+  f.input.value = 'Other draft';
+  recheck.resolve(opened('original'));
+  assert.equal(await retry, false);
+  await tick();
+  assert.equal(f.ctx._snap, current);
+  assert.equal(f.ctx._ref, 'other-ref');
+  assert.equal(f.input.value, 'Other draft');
+  assert.deepEqual(f.released, ['ref-original']);
+  assert.equal(f.sends.length, 0);
 });
 
 test('a view-only history rejects typed and programmatic sends before composer or runtime work', async () => {
@@ -352,13 +504,16 @@ test('cancelling workspace selection during send preserves the completed preview
   const preview = { status:'idle', localReplica:true, messages:[{role:'assistant', text:'Saved reply'}],
     execution:{readOnly:true, canContinueOnDevice:true} };
   const files = [{ name:'report.txt' }];
-  Object.assign(f.ctx, { _sessionId:'original', _ref:'reader', _snap:preview, _runtimeBusy:() => false,
+  attachDrafts(f);
+  Object.assign(f.ctx, { _sessionId:'original', _draftKey:'original', _ref:'reader', _snap:preview, _runtimeBusy:() => false,
     _messageAttachments:{names:() => files.map(file => file.name), files:() => files, clear:assert.fail} });
   assert.equal(await f.controller._sendCore(), false);
   assert.equal(f.ctx._snap, preview);
   assert.equal(f.ctx._ref, 'reader');
   assert.equal(f.ctx._sendPreflight, null);
   assert.equal(f.input.value, 'Retained review draft');
+  assert.equal(f.ctx._conversationDraftText('original'), f.input.value);
+  assert.equal(f.ctx._messageAttachments.files(), files);
   assert.deepEqual(f.failures, []);
   assert.deepEqual(f.released, []);
   assert.deepEqual(f.sends, []);

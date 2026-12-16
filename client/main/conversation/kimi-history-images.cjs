@@ -9,7 +9,8 @@ const archive = require('./device-artifact-archive.cjs');
 const { same, stamp } = require('./runtime-artifacts.cjs');
 const { portablePath } = require('./portable-workspace');
 const digest = value => crypto.createHash('sha256').update(value).digest('hex');
-const mime = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' };
+const mime = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp',
+  '.gif': 'image/gif', '.svg': 'image/svg+xml' };
 
 async function read(root, file, limit) {
   const stat = await fs.lstat(file, { bigint: true });

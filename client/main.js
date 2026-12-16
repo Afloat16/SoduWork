@@ -43,6 +43,10 @@ const _piSessionIpc = require('./main/pi-session/ipc');
 require('./main/native-theme.cjs').install({ BrowserWindow, ipcMain });
 require('./main/screenshot-service.cjs').install({ getRendererRoot: rendererRoot });
 const _piSessions = require('./main/agent-runtime/pi-session-bridge');
+function _pauseRunnerForIdentityChange() {
+  _piSessions.invalidateRuntimes();
+  _runnerRuntime.pauseForHubChange();
+}
 const _catalogChanges = require('./main/agent-runtime/catalog-changes.cjs').create({
   session: _piSessions, contents: () => webContents.getAllWebContents(),
   invalidateModels: () => {
@@ -212,6 +216,8 @@ _personalPlugins.install({ app, ipcMain, dialog: require('electron').dialog, saf
 _runnerRuntime.setMobileCapabilities(require('./main/mobile-capabilities.cjs').create({
   app, identityOf: _deviceAuth.authenticatedIdentity, conversation: _ordinaryConversations }));
 const _platformConnections = require('./main/platform-connections/index.cjs').install({ app, ipcMain, identityOf: _sessionIdentity, safeStorage, shell });
+require('./main/connector-secrets.cjs').install({ app, ipcMain, identityOf: _deviceAuth.authenticatedIdentity,
+  isAppComposer: sender => _workPreview.isAppComposer?.(sender) });
 require('./main/automation-conversations').install({ app, ipcMain, identityOf: _sessionIdentity, conversation: _ordinaryConversations, platformConnections: _platformConnections, safeStorage: _modelSafeStorage });
 
 // Allow notification audio triggered by WebSocket events without a user gesture.
@@ -690,7 +696,7 @@ if (!gotTheLock) {
 
   function startDesktop(credentials) {
     if (_linuxModelStorage) _linuxModelStorage.bindVault(credentials);
-    _deviceAuth.install({ app, ipcMain, safeStorage, credentials, onAuthUnavailable: _runnerRuntime.pauseForHubChange });
+    _deviceAuth.install({ app, ipcMain, safeStorage, credentials, onAuthUnavailable: _pauseRunnerForIdentityChange });
     _runnerRuntime.install({ app, ipcMain, identityOf: _deviceAuth.identity, sessionOf: _deviceAuth.session,
       canConnect: _deviceAuth.canConnect, localOwnerOf: _deviceAuth.localOwner, onSessionIssued: _deviceAuth.onSessionIssued });
     /*
@@ -719,6 +725,8 @@ if (!gotTheLock) {
         if (!stored) { await resourceWarmup; return; }
         const session = await _deviceAuth.ensureSession(app, stored);
         const identity = { ...stored, session };
+        // Share discovery with both pickers without delaying the desktop or Pi.
+        void _piSessions.availableRuntimes(app).catch(() => {});
         await Promise.all([
           resourceWarmup,
           typeof pi.loadSdk === 'function' ? pi.loadSdk(app) : Promise.resolve(),
@@ -831,7 +839,7 @@ ipcMain.handle('hub-environment-select', (_event, hub) => {
   if (!selected.ok) return selected;
   try { _piSessions.closeAll(); } catch (_) {}
   void require('./main/agent-runtime/process-session').reset(app).catch(() => {});
-  try { _runnerRuntime.pauseForHubChange(); } catch (_) {}
+  try { _pauseRunnerForIdentityChange(); } catch (_) {}
   return selected;
 });
 

@@ -73,6 +73,7 @@ test('a transfer submits only after choosing both the reviewer and a reason', as
   host.act(() => host.nodes(node => node.type === 'textarea')[0].props.onChange({ target: { value: '  Next shift  ' } }))
   assert.equal(confirm().disabled, true)
   host.act(() => host.nodes(node => node.props.fromUserId === 'old')[0].props.onChange('new'))
+  assert.deepEqual(host.render().props.draft, ['  Next shift  ', 'old', 'new'], 'closing the editor protects the pending transfer')
   assert.equal(confirm().disabled, false)
   await confirm().onClick()
   assert.deepEqual(requests, [['gate', 'transfer', { fromUserId: 'old', toUserId: 'new', note: 'Next shift' }]])

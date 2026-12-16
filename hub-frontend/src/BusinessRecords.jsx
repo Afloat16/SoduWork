@@ -1,11 +1,16 @@
 import React, { useEffect, useState } from 'react'
 import { api } from './api.js'
 import { FilterSelect } from './FilterControls.jsx'
-import { translateText as tx, useLocale } from './i18n.js'
+import { deferredMessageKey, translateText as tx, useLocale } from './i18n.js'
 import { Confirm, toast } from './ui.jsx'
 
-const sourceLabels = { business: '正式数据', test: '测试数据', legacy: '历史未分类' }
-const actionLabels = { business: '标记为正式', test: '标记为测试', archive: '归档', restore: '恢复' }
+const sourceLabels = {
+  business: deferredMessageKey('正式数据'), test: deferredMessageKey('测试数据'), legacy: deferredMessageKey('历史未分类'),
+}
+const actionLabels = {
+  business: deferredMessageKey('标记为正式'), test: deferredMessageKey('标记为测试'),
+  archive: deferredMessageKey('归档'), restore: deferredMessageKey('恢复'),
+}
 
 export function RecordSource({ row }) {
   useLocale()

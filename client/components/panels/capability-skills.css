@@ -1,0 +1,119 @@
+/* Keep normal rows to two lines. Show sync warnings next to the name when needed. */
+.cap-hub .cap-skill-section { width: 100%; max-width: none; }
+.cap-hub .cap-skill-options button { display: inline-flex; align-items: center; gap: 6px; }
+.cap-hub .cap-skill-options #capSkillHelp { padding-inline: 7px; }
+.cap-hub .cap-skill-options svg,
+.cap-hub .cap-skill-glyph svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.cap-hub .cap-skill-count {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.cap-hub .cap-skill-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 370px), 1fr));
+  column-gap: clamp(24px, 3vw, 42px);
+  border-top: 1px solid var(--cap-line);
+}
+.cap-hub .cap-skill-list .cap-skill-card {
+  align-items: center;
+  min-width: 0;
+  min-height: clamp(94px, 8.4vw, 114px);
+  padding: 10px 10px 10px 6px;
+  border: 0;
+  border-bottom: 1px solid var(--cap-line);
+  border-radius: 0;
+  color: var(--cap-ink);
+  background: transparent;
+  box-shadow: none;
+}
+.cap-hub .cap-skill-list .cap-skill-card:hover { background: var(--cap-tint); }
+.cap-hub .cap-skill-card .cap-skill-open {
+  align-items: center;
+  gap: 14px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.cap-hub .cap-skill-glyph {
+  display: grid;
+  place-items: center;
+  flex: 0 0 44px;
+  height: 44px;
+  border-radius: 13px;
+  color: var(--cap-primary);
+  color: oklch(from var(--cap-primary) l c calc(h + var(--skill-hue, 0)));
+  background: color-mix(in srgb, currentColor 10%, var(--cap-paper));
+}
+.cap-hub .cap-skill-glyph svg { width: 25px; height: 25px; }
+.cap-hub .cap-skill-glyph.violet { --skill-hue: 32; }
+.cap-hub .cap-skill-glyph.blue { --skill-hue: 10; }
+.cap-hub .cap-skill-glyph.green { --skill-hue: -100; }
+.cap-hub .cap-skill-glyph.sky { --skill-hue: -28; }
+.cap-hub .cap-skill-glyph.red { --skill-hue: 120; }
+.cap-hub .cap-skill-glyph.pink { --skill-hue: 92; }
+.cap-hub .cap-skill-glyph.orange { --skill-hue: 150; }
+.cap-hub .cap-skill-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  line-height: 1.45;
+}
+.cap-hub .cap-skill-title { display: flex; align-items: center; gap: 6px; }
+.cap-hub .cap-skill-title b,
+.cap-hub .cap-skill-purpose {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cap-hub .cap-skill-title b { font-size: var(--ui-font-16, 16px); font-weight: 600; }
+.cap-hub .cap-skill-purpose {
+  color: var(--cap-muted);
+  font-size: max(var(--font-min-readable, 14.5px), var(--ui-font-14, 14px));
+}
+.cap-hub .cap-skill-card .cap-passport { display: none; }
+.cap-hub .cap-skill-card.on .cap-passport:has(.warn) {
+  display: flex;
+  flex: 0 0 auto;
+  max-width: 55%;
+  margin: 0;
+}
+.cap-hub .cap-skill-card .cap-passport .warn {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: var(--warn-soft);
+}
+.cap-hub .cap-skill-card .cap-skill-actions {
+  flex-direction: row-reverse;
+  align-self: center;
+  padding: 0;
+  gap: 6px;
+}
+.cap-hub .cap-skill-actions .cap-dir-switch {
+  width: 36px;
+  height: 21px;
+  background: color-mix(in srgb, var(--cap-muted) 36%, var(--cap-paper));
+}
+.cap-hub .cap-skill-actions .cap-dir-switch i { top: 2.5px; left: 2.5px; }
+.cap-hub .cap-skill-actions .cap-dir-switch.on { background: var(--cap-primary); }
+.cap-hub .cap-skill-actions .cap-dir-switch.on i {
+  transform: translateX(15px);
+  background: var(--cap-on-primary);
+}
+@media (hover: hover) and (pointer: fine) {
+  .cap-hub .cap-skill-card:not(:hover, :focus-within) .cap-delete-icon { opacity: 0; }
+}
+.cap-hub .cap-skill-section .cap-empty button { margin-top: 12px; }
+.cap-skill-detail-modal .cap-modal-foot { flex-wrap: wrap; }
+.cap-skill-detail-modal .cap-package-meta { overflow-wrap: anywhere; }

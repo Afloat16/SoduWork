@@ -5,6 +5,26 @@ const assert = require('node:assert/strict');
 const capabilities = require('../main/conversation/capabilities');
 const { create } = require('../main/conversation/enabled-skill-catalog.cjs');
 
+test('a prefetched policy belongs to one admission and cannot bypass a changed account', async () => {
+  const identity = { hub: 'fixture', clientId: 'device', session: 'first' };
+  const policy = { ok: true, skills: [], enabled: [] };
+  let current = identity, reads = 0;
+  const live = create({ identity, identityOf: async () => current, deviceGrants: () => [], openingGrants: [],
+    opening: { catalog: { policy }, skillDirs: [], optionalSkillDirs: [], capabilityIds: [] },
+    fetchPolicy: async () => { reads++; return policy; } });
+  live.prefetch('stopped');
+  await live.refresh('next');
+  assert.equal(reads, 2);
+  live.prefetch('valid');
+  await live.refresh('valid');
+  assert.equal(reads, 3);
+  await live.refresh('valid');
+  assert.equal(reads, 4);
+  live.prefetch('switch');
+  current = { ...identity, session: 'second' };
+  await assert.rejects(live.refresh('switch'), /账号/);
+});
+
 test('live catalog follows package ownership, revisions, revocation, device grants and account changes', async () => {
   const identity = { hub: 'fixture', clientId: 'device', session: 'first' };
   let current = identity, grants = [], scans = 0;

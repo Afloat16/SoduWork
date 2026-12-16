@@ -6,6 +6,13 @@
 })(typeof globalThis === 'undefined' ? this : globalThis, function () {
   'use strict';
   const text = value => String(value || '').trim();
+  // Match the native queue's provider contract. Only versioned quota replies
+  // can promote unpinned model metadata to a verifiable provider.
+  function confirmedProvider(name, selection) {
+    if (!name || name !== selection?.name || name.startsWith('local:') || selection.model?.localOnly) return '';
+    if (selection.providerId) return text(selection.providerId);
+    return selection.model?.quotaVersion === 2 ? text(selection.model.providerId) : '';
+  }
   function folder(value) {
     const raw = text(value).replace(/\\/g, '/').replace(/\/+$/, '');
     return /^[a-z]:\//i.test(raw) || raw.startsWith('//') ? raw.toLowerCase() : raw;
@@ -79,5 +86,5 @@
     const id = value.startsWith('runner:') ? value.split(':').pop() : value.replace(/^local:/, '');
     return /^[a-z][a-z0-9-]{0,39}$/.test(id) ? id : '';
   }
-  return { scope, folder, relation, compatibility, candidates, executionRuntime };
+  return { scope, folder, relation, compatibility, candidates, executionRuntime, confirmedProvider };
 });

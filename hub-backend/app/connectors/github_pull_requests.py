@@ -95,9 +95,7 @@ def _gates(client, pr, receipt):
     return None
 
 
-def prepare(config, external_id, iid, branch, target, head, *, issue_id, validation=None, reconcile_only=False):
-    if not valid_commit_oid(head) or not branch or not target or branch == target:
-        raise ValueError("GitHub needs distinct task and target branches and an approved full commit")
+def _source(config, external_id, iid, issue_id):
     iid = _positive_id(iid, "Issue number")
     client = _Client(config)
     repo, prefix = client.repository(external_id)
@@ -105,9 +103,23 @@ def prepare(config, external_id, iid, branch, target, head, *, issue_id, validat
     if (not isinstance(issue, dict) or "pull_request" in issue or issue.get("number") != iid
             or str(issue.get("id")) != str(issue_id) or issue.get("repository_url") != client.base + prefix):
         raise ValueError("GitHub Issue no longer matches the imported repository Issue")
+    return client, repo, prefix, issue
+
+
+def issue_open(config, external_id, iid, issue_id):
+    return _source(config, external_id, iid, issue_id)[3].get("state") == "open"
+
+
+def prepare(config, external_id, iid, branch, target, head, *, issue_id, validation=None, reconcile_only=False,
+            review_only=False, expected_number=None):
+    if not valid_commit_oid(head) or not branch or not target or branch == target:
+        raise ValueError("GitHub needs distinct task and target branches and an approved full commit")
+    client, repo, prefix, issue = _source(config, external_id, iid, issue_id)
     marker = f"<!-- soduwork-issue:{repo['id']}:{issue['id']} -->"
     endpoint = prefix + "/pulls"
     pr = _find(client, endpoint, repo, branch, target, head)
+    if expected_number is not None and (not pr or pr.get("number") != expected_number):
+        raise ValueError("GitHub pull request no longer matches the reviewed candidate")
     if reconcile_only and (not pr or pr.get("merged") is not True):
         raise ValueError("Completed Issue delivery has no matching merged GitHub pull request")
     if pr is None:
@@ -131,8 +143,14 @@ def prepare(config, external_id, iid, branch, target, head, *, issue_id, validat
             pr = _read(client, endpoint, created.get("number"), repo["id"], branch, target, head)
     receipt = {"repositoryId": str(repo["id"]), "number": pr["number"], "head": head, "branch": branch, "target": target}
     body = pr.get("body") or ""
-    if any(line != marker for line in body.splitlines() if line.startswith("<!-- soduwork-issue:")):
+    markers = [line for line in body.splitlines() if line.startswith("<!-- soduwork-issue:")]
+    if (markers or review_only or expected_number is not None) and markers != [marker]:
         raise ValueError("GitHub pull request belongs to another imported Issue")
+    if review_only:
+        if pr.get("state") != "open" or pr.get("merged") is not False or issue.get("state") != "open":
+            raise ValueError("GitHub Issue or pull request is no longer open for review")
+        # No merge plan or authorization is returned before the human decision.
+        return {"pullRequest": receipt}
     if pr.get("merged") is True:
         # Synthetic test merge commits can disappear after GitHub merges the PR.
         # An earlier, durable positive check for this precise PR/head survives that.

@@ -1,7 +1,7 @@
 import { translateText as tx, localeMap, useLocale } from '../i18n.js'
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react'
 import { api } from '../api.js'
-import { Icon, Modal, SelectMenu, toast } from '../ui.jsx'
+import { Icon, Modal, SelectMenu } from '../ui.jsx'
 import ConnectorIcon from '../components/ConnectorIcon.jsx'
 import './McpConnectionForm.css'
 import { parseArguments, formatArguments } from './mcp-arguments.js'

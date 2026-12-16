@@ -33,7 +33,7 @@ from . import (
     managed_agents,
 )
 from .acp_agents import runtime_issue as _acp_runtime_issue
-from .agent_account_command import account_command
+from .agent_account_command import account_command, profile_variables
 from .agent_messages import decorate as _decorate_agent
 from .agent_npm_runtime import node_env
 from .agent_setup_probe import (
@@ -41,6 +41,7 @@ from .agent_setup_probe import (
 )
 from .agent_setup_probe import (
     _why_failed,
+    vendor_login_required,
 )
 from .agent_setup_probe import (
     probe_succeeded as _probe_succeeded,
@@ -102,12 +103,15 @@ _LOG_CAP = 400                      # Bound log history, including verbose npm o
 
 
 # Shared helpers.
-def _package_files(pkg: str) -> list[str]:
+def _package_files(pkg: str, *, executable: str | None = None) -> list[str]:
     if not pkg:
         return []
     files = []
     key = next((key for key, spec in _SPECS.items() if spec.get("pkg") == pkg), "")
-    selected = _pi_cli_js() if key == "pi" else _bin_of(key)
+    if key == "pi":
+        selected = _pi_cli_js()
+    else:
+        selected = executable if executable is not None else _bin_of(key)
     if selected:
         from .agent_installation import selected_manifest
         manifest = selected_manifest(pkg, selected)
@@ -124,12 +128,8 @@ def _package_files(pkg: str) -> list[str]:
 
 def _pkg_version(pkg: str, *, root: str | None = None, executable: str | None = None) -> str:
     """Read live package metadata without launching npm or caching availability."""
-    if executable is not None:
-        from .agent_installation import selected_manifest
-        selected = selected_manifest(pkg, executable)
-        files = [selected] if selected else []
-    else:
-        files = _package_files(pkg) if root is None else [os.path.join(root, *pkg.split("/"), "package.json")]
+    files = (_package_files(pkg, executable=executable) if root is None
+             else [os.path.join(root, *pkg.split("/"), "package.json")])
     for package_file in files:
         try:
             with open(package_file, encoding="utf-8") as f:
@@ -169,7 +169,7 @@ def _private_acp_package(key: str) -> bool:
 
 
 def _account_acp_probe_revision(key: str, executable: str) -> str:
-    """Bind a recent account probe to this Runner process and selected launch files."""
+    """Identify the installed launch files and account profile without storing their paths."""
     spec = _SPECS.get(key) or {}
     if not executable or spec.get("probe") != "acp" or _PROFILES[key].get("needs_llm") or key == "museapp":
         return ""
@@ -183,9 +183,8 @@ def _account_acp_probe_revision(key: str, executable: str) -> str:
         except OSError:
             return ""
         stamps.append((os.path.realpath(path), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
-    # Most vendor accounts can rotate in a keychain or service outside the Runner.
-    # The common opaque-account freshness window also applies to these probes.
-    return "opaque-" + uuid.uuid5(_ACP_PROBE_GENERATION, repr((key, stamps))).hex
+    profile = [(name, os.environ.get(name, "")) for name in profile_variables(key)]
+    return "opaque-acp-" + uuid.uuid5(uuid.NAMESPACE_URL, repr((key, stamps, profile))).hex
 
 
 def _account_setup(key: str, executable: str) -> dict:
@@ -226,10 +225,12 @@ def _verified_cli_issue(key: str, reported: str) -> str:
     return ""
 
 
-def _selected_cli_version(key: str, *, cached: bool = True) -> str:
-    executable = _bin_of(key)
+def _selected_cli_version(key: str, *, cached: bool = True, executable: str | None = None) -> str:
+    if executable is None:
+        executable = _bin_of(key)
     if not executable:
         return ""
+    entry = executable
     prefix = list(((_PROFILES.get(key) or {}).get("argv_prefix") or (lambda: []))())
     if (_PROFILES.get(key) or {}).get('acp_key'):
         from .acp_agents import executable_command
@@ -241,12 +242,14 @@ def _selected_cli_version(key: str, *, cached: bool = True) -> str:
     if not cached:
         return _short(executable, [*prefix, "--version"])
     return _cached_version_probe(executable, [*prefix, "--version"], run=_short,
-                                 files=_package_files((_SPECS.get(key) or {}).get("pkg", "")))
+                                 files=_package_files((_SPECS.get(key) or {}).get("pkg", ""), executable=entry))
 
 
-def _runtime_issue(key: str) -> str:
+def _runtime_issue(key: str, *, package_version: str | None = None) -> str:
     if _verified_version(key):
-        issue = _verified_version_issue(key, _pkg_version((_SPECS.get(key) or {}).get("pkg", "")))
+        if package_version is None:
+            package_version = _pkg_version((_SPECS.get(key) or {}).get("pkg", ""))
+        issue = _verified_version_issue(key, package_version)
         if issue:
             return issue
     if key == "opencode":
@@ -288,11 +291,19 @@ def _load_probes() -> dict:
 def _save_probe(key: str, rec: dict) -> None:
     with _PROBE_LOCK:
         cur = _load_probes()
+        if rec.get("ok") is False and AGENTS.get(key, {}).get("modelMode") == "account":
+            prior = cur.get(key) or {}
+            rejected_revision = prior.get("rejectedAccountRevision")
+            if prior.get("ok") is False and vendor_login_required(key, prior.get("detail")):
+                rejected_revision = prior.get("runtimeRevision") or rejected_revision
+            if rec.get("runtimeRevision") and vendor_login_required(key, rec.get("detail")):
+                rejected_revision = rec["runtimeRevision"]
+            if rejected_revision:
+                # A timeout on the next explicit test does not demonstrate a successful login.
+                rec = {**rec, "rejectedAccountRevision": rejected_revision}
         cur[key] = rec
         try:
-            os.makedirs(os.path.dirname(_PROBE_FILE), exist_ok=True)
-            with open(_PROBE_FILE, "w", encoding="utf-8") as f:
-                json.dump(cur, f, ensure_ascii=False)
+            managed_agents._atomic_json(Path(_PROBE_FILE), cur)
         except Exception as e:  # noqa: BLE001
             log.warning("探活结果没存下来: %s", type(e).__name__)
 
@@ -332,17 +343,17 @@ def is_bundled(key: str) -> bool:
     return False
 
 
-def _version_of(key: str) -> tuple[str, str, str]:
+def _version_of(key: str, *, executable: str | None = None) -> tuple[str, str, str]:
     """Read the package version first, falling back to the CLI. An executable-only installation is
     also valid.
     """
-    binp = _bin_of(key)
+    binp = _bin_of(key) if executable is None else executable
     spec = _SPECS.get(key) or {}
     if spec.get("installer") == "managed":
         if key == "opencode" and (issue := managed_agents._cpu_compatibility_issue()):
             return managed_agents._read_active(), "managed-record", issue
         ver = (_cached_version_probe(binp, ["--version"], run=_short,
-                                     files=_package_files(spec.get("pkg", ""))) if binp else "")
+                                     files=_package_files(spec.get("pkg", ""), executable=binp)) if binp else "")
         if ver:
             source = "bundled" if is_bundled(key) else (
                 "managed" if managed_agents.managed_binary() else "cli")
@@ -351,7 +362,7 @@ def _version_of(key: str) -> tuple[str, str, str]:
         # or fails to start. A record must never count as a successful probe.
         recorded = managed_agents._read_active() if key == "opencode" else ""
         source = "managed-record" if recorded else "pkg"
-        recorded = recorded or _pkg_version(spec.get("pkg", ""))
+        recorded = recorded or _pkg_version(spec.get("pkg", ""), executable=binp)
         warning = ("找得到程序，但版本自检失败。建议重装。" if binp else
                    "保留了安装记录，但找不到执行程序。请点「重装」补齐。" if recorded else "")
         return recorded, source if recorded else "", warning
@@ -360,7 +371,7 @@ def _version_of(key: str) -> tuple[str, str, str]:
         if binp == macos_codex_cli():
             version = _cached_version_probe(binp, ["--version"], run=_short)
             return version, "cli", "" if version else "Codex 版本自检失败"
-    ver = _pkg_version(spec.get("pkg", ""))
+    ver = _pkg_version(spec.get("pkg", ""), executable=binp)
     if ver:
         return ver, "bundled" if is_bundled(key) else "pkg", (
             "保留了安装记录，但找不到执行程序。请点「重装」补齐。" if not binp else "")
@@ -368,7 +379,7 @@ def _version_of(key: str) -> tuple[str, str, str]:
         return "", "", ""
     argv0 = list(((_PROFILES.get(key) or {}).get("argv_prefix") or (lambda: []))())
     ver = _cached_version_probe(binp, [*argv0, "--version"], run=_short,
-                                files=_package_files(spec.get("pkg", "")))
+                                files=_package_files(spec.get("pkg", ""), executable=binp))
     if ver:
         if (_SPECS.get(key) or {}).get("installer") != "npm":
             return ver, "cli", ""
@@ -378,7 +389,7 @@ def _version_of(key: str) -> tuple[str, str, str]:
     return "", "", "找得到可执行文件，却问不出版本——多半是装到一半。建议「重装」。"
 
 
-def _auth_probe(key: str) -> tuple[str, str]:
+def _auth_probe(key: str, *, executable: str | None = None) -> tuple[str, str]:
     """Probe native account status in the same scope used by execution."""
     if key == "codex":
         from . import codex_account_home, codex_login_flow
@@ -386,10 +397,13 @@ def _auth_probe(key: str) -> tuple[str, str]:
             env = codex_login_flow.environment(_data_root())
             if not os.path.isdir(env["CODEX_HOME"]):
                 return "unauthed", "还没登录：请在 Agent 管理中连接 Codex"
-            return codex_account_home.status(_bin_of(key), env)
+            return codex_account_home.status(executable or _bin_of(key), env)
         except Exception:
             return "", "Codex 独立登录设置无法读取，请检查 Runner 数据目录后重新登录"
-    return _account_auth_probe(key, _bin_of(key))
+    if (_SPECS.get(key) or {}).get("probe") == "acp":
+        from .enterprise_acp import vendor_environment
+        return _account_auth_probe(key, executable or _bin_of(key), env=vendor_environment(os.environ, key))
+    return _account_auth_probe(key, executable or _bin_of(key))
 
 
 def _private_codex_present() -> bool:
@@ -427,7 +441,9 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
     pkg = spec.get("pkg", "")
     needs_llm = bool(prof.get("needs_llm"))
     bundled = is_bundled(key)
-    ver, ver_from, warn_now = ("", "", "") if spec.get("probe") == "acp" else _version_of(key)
+    # Resolve PATH once per detection. Version, login and runtime checks must
+    # refer to the same selection, even if the installation changes mid-scan.
+    ver, ver_from, warn_now = ("", "", "") if spec.get("probe") == "acp" else _version_of(key, executable=binp)
     native_asset = acp_native_packages.asset_for(spec)
     managed_install = (agent_python_packages.current(key, spec) if spec.get("pythonPackage") else
                        acp_native_packages.current(key, spec))
@@ -444,7 +460,9 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
     # Runtimes can leave package metadata behind after an incomplete removal.
     present = bool(binp or ver or bundled or owns_install)
     platform_issue = managed_agents._cpu_compatibility_issue() if key == "opencode" else ""
-    runtime_issue = platform_issue or (_runtime_issue(key) if binp else "")
+    # A CLI banner is not proof that the reviewed package is installed.
+    package_version = ver if ver_from in {"pkg", "npm"} else ""
+    runtime_issue = platform_issue or (_runtime_issue(key, package_version=package_version) if binp else "")
     # npm accepts unsupported engine versions with a warning. Treat an
     # installed CLI on an incompatible Node runtime as unavailable so the
     # Runner never advertises a seat that immediately crashes on dispatch.
@@ -459,7 +477,7 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
             runtime_issue = f"已找到旧版启动器，请重新安装完整的 {pkg}@{spec['version']}。"
     elif binp and not bundled and (spec.get("installer") == "npm"):
         engine = ""
-        for manifest in _package_files(pkg):
+        for manifest in _package_files(pkg, executable=binp):
             try:
                 with open(manifest, encoding="utf8") as stream:
                     engine = str((json.load(stream).get("engines") or {}).get("node") or "")
@@ -471,7 +489,7 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
         if node_issue:
             runtime_issue = node_issue
         elif not runtime_issue:
-            reported = _selected_cli_version(key)
+            reported = _selected_cli_version(key, executable=binp)
             if not reported:
                 runtime_issue = "Agent 启动自检失败，请检查 Node 版本、系统架构和原生依赖。"
             else:
@@ -510,7 +528,8 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
         state, why = "ready", (name + " 已随 SoduWork 内置，可以直接派活。"
                                "点「测一下」确认模型连接。")
     elif spec.get("probe") == "acp":
-        state, why = "ready", ("当前使用执行机指定的外部程序。卸载只会移除 SoduWork 的私有安装。"
+        state, why = "ready", (spec["config_how"] if key == "freehand" else
+                               "当前使用执行机指定的外部程序。卸载只会移除 SoduWork 的私有安装。"
                                if override and binp != private_command else
                                "已安装 OpenClaw。请配置并启动所选 Gateway，再点「测一下」验证模型对话。" if key == "openclaw" else
                                "已找到执行程序。请点「测一下」验证它能用所选模型完成一轮对话。" if needs_llm else
@@ -521,9 +540,16 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
                                "装好了。它用自己的账号，没登录过的话第一次跑会让你登录。")
     auth, auth_detail = ("", "")
     auth_status = ""
-    if installed and not needs_llm and not bundled and spec.get("probe") != "acp":
-        auth, auth_detail = _auth_probe(key)
+    requires_account = AGENTS.get(key, {}).get("modelMode") == "account" and not AGENTS[key].get("cliModelConfig")
+    # Older agy versions have no non-interactive login --status command.
+    if requires_account and key == "antigravity":
+        match = re.match(r"^(\d+)\.(\d+)\.(\d+)\b", ver or "")
+        requires_account = bool(match and tuple(map(int, match.groups())) >= (1, 5, 28))
+    if installed and not needs_llm and not bundled and (spec.get("probe") != "acp" or requires_account):
+        auth, auth_detail = _auth_probe(key, executable=binp)
         auth_status = auth
+        if auth == "unknown":
+            auth = ""
         if key == "codex" and not auth:
             # Older Hubs only understand authed/unauthed. Fail closed for
             # dispatch while preserving uncertainty for current clients.
@@ -532,7 +558,7 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
         if auth == "authed" and state == "ready":
             why = auth_detail + "，可以直接派活。它用自己的模型，不占共享模型。"
         elif auth == "unauthed":
-            state, why = "unauthed", "装好了，但" + auth_detail +                 "。它用自己的账号和模型，SoduWork 不会给它配共享模型。"
+            state, why = "unauthed", auth_detail + "。它用自己的账号和模型，SoduWork 不会给它配共享模型。"
     # Keep the legacy state vocabulary for older desktop clients, which index
     # it directly. New clients use setupState without changing dispatch gates.
     setup_state = state
@@ -573,14 +599,33 @@ def detect(key: str, *, has_model: bool = True, probes: dict | None = None) -> d
         except (OSError, RuntimeError):
             pass
     if p:
-        current = bool(revision and revision == p.get("runtimeRevision"))
+        same_installation = bool(revision and revision == p.get("runtimeRevision"))
+        current = same_installation
+        if current and revision.startswith("opaque-acp-"):
+            current = p.get("probeGeneration") == _ACP_PROBE_GENERATION.hex
         if current and revision.startswith("opaque-"):
             # Only a recent test can describe an account that may rotate outside the Runner.
             at = p.get("at")
             current = isinstance(at, (int, float)) and not isinstance(at, bool) and 0 <= time.time() - at < 60
         p = {**p, "historical": not current}
-        if current and setup_state == "ready" and p.get("ok") is False:
-            setup_state, why = "bad", p.get("detail") or "已安装，实际测试未通过。"
+        previous_rejection = bool(revision and revision == p.get("rejectedAccountRevision"))
+        if (same_installation or previous_rejection) and setup_state in {"ready", "unknown"} and p.get("ok") is False:
+            auth_failure = (same_installation and AGENTS.get(key, {}).get("modelMode") == "account" and
+                            vendor_login_required(key, p.get("detail")))
+            if (auth_failure or previous_rejection) and auth != "authed":
+                if current and auth_failure:
+                    p["failureKind"] = "account_auth_required"
+                    auth = auth_status = state = "unauthed"
+                    setup_state = "bad"  # Keep the explicit execution test available after configuration.
+                    auth_detail = why = "当前执行机的底座在实际测试中要求登录，请在 Agent 管理完成授权后重新检测。"
+                else:
+                    # Expiry means the account might have changed. It does not
+                    # prove that a previously rejected execution route recovered.
+                    auth_status, setup_state = "unknown", "ready"  # Installed and eligible for an explicit retest.
+                    p["requiresAccountVerification"] = True
+                    auth_detail = why = "上次测试需要账号授权，请在 Agent 管理中重新测试。"
+            elif current and not auth_failure:
+                setup_state, why = "bad", p.get("detail") or "已安装，实际测试未通过。"
 
     agent = {
         "key": key,
@@ -1321,6 +1366,8 @@ def _run_probe_once(jid: str, key: str, llm: dict, *, workspace=None,
         rec = {"ok": ok, "detail": detail, "at": time.time(), "steps": steps}
         if revision:
             rec["runtimeRevision"] = revision
+            if revision.startswith("opaque-acp-"):
+                rec["probeGeneration"] = _ACP_PROBE_GENERATION.hex
         _save_probe(key, rec)
         _done(jid, ok, detail)
 
@@ -1333,6 +1380,14 @@ def _run_probe_once(jid: str, key: str, llm: dict, *, workspace=None,
     # First check process startup without spending model tokens.
     revision = _account_acp_probe_revision(key, binp)
     ver = ""
+    if key == "freehand":
+        # Even a one-word prompt could invoke Bash. Never manufacture an
+        # unrestricted session for the management page's connection check.
+        issue = _acp_install_issue(jid, key, binp)
+        detail = issue or "ACP 握手通过。未调用模型，实际对话需明确授权完全访问。"
+        steps.append({"name": "ACP 握手", "ok": not issue, "detail": detail})
+        _fin(not issue, detail)
+        return
     if (_SPECS.get(key) or {}).get("probe") != "acp":
         argv0 = list((prof.get("argv_prefix") or (lambda: []))())      # Pi uses its cli.js entry point.
         _say(jid, "① 先看它跑不跑得起来…")

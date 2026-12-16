@@ -141,6 +141,8 @@
       const pending = (async () => {
         if (typeof file.arrayBuffer !== 'function') throw Error('附件原件尚未准备好，请等待加载完成');
         const bytes = new Uint8Array(await file.arrayBuffer());
+        const guard = global.ConnectorSecretFile;
+        if (guard && (guard.named(file.name) || guard.marked(bytes))) throw Error(guard.warning);
         let binary = '';
         for (let start = 0; start < bytes.length; start += 16384) binary += String.fromCharCode(...bytes.subarray(start, start + 16384));
         return {name: file.name, type: file.type || '', lastModified: file.lastModified || 0, data: btoa(binary)};

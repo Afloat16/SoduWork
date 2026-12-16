@@ -2,6 +2,7 @@
 import copy
 import json
 import os
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -67,6 +68,53 @@ class EnterpriseACPTests(unittest.TestCase):
         for file in Path(self.temp.name).rglob("config.yaml"):
             content = file.read_text(encoding="utf-8")
             self.assertTrue(all(value not in content for value in [self.llm["key"], "rotated-key", "personal-key"]))
+
+    def test_only_managed_windows_hermes_uses_the_private_interpreter_and_bundled_bash(self):
+        root = Path(self.temp.name).resolve()
+        scripts = root / "Agent with spaces" / "Scripts"
+        scripts.mkdir(parents=True)
+        cli, python = scripts / "hermes.exe", scripts / "python.exe"
+        cli.touch()
+        python.touch()
+        shell = root / "Portable Git"
+        bash, mv = shell / "bin/bash.exe", shell / "usr/bin/mv.exe"
+        for path in (bash, mv):
+            path.parent.mkdir(parents=True)
+            path.touch()
+        managed = (str(cli), "0.19.0")
+        with (patch.object(sys, "platform", "win32"),
+              patch("app.services.agent_python_packages.current", return_value=managed),
+              patch.dict(os.environ, {"SODUWORK_BUNDLED_SHELL": str(shell)})):
+            argv = acp_agents.executable_command("hermes", str(cli))
+            self.assertEqual(argv[:4], [str(python), "-I", "-B", "-c"])
+            self.assertEqual(argv[-1], str(bash))
+            external = str(root / "hermes.exe")
+            self.assertEqual(acp_agents.executable_command("hermes", external), [external])
+            mv.unlink()
+            self.assertEqual(acp_agents.executable_command("hermes", str(cli))[-1], "")
+            python.unlink()
+            with self.assertRaisesRegex(RuntimeError, "Hermes"):
+                acp_agents.executable_command("hermes", str(cli))
+        with patch.object(sys, "platform", "linux"):
+            self.assertEqual(acp_agents.executable_command("hermes", str(cli)), [str(cli)])
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows handle inheritance")
+    def test_windows_hermes_keeps_acp_input_but_children_read_eof(self):
+        # Exercise the real launcher with a synthetic console entry. No CLI,
+        # network, shell installation or current user's Python packages needed.
+        stub = (
+            "import sys, types, os, subprocess\n"
+            "def main():\n"
+            "    child = subprocess.run([sys.executable, '-I', '-c', 'import sys; print(repr(sys.stdin.read()))'], "
+            "capture_output=True, text=True, timeout=5)\n"
+            "    print(child.stdout.strip(), sys.stdin.read(), sys.argv, os.environ.get('HERMES_GIT_BASH_PATH'))\n"
+            "sys.modules['hermes_cli.main'] = types.SimpleNamespace(main=main)\n"
+        )
+        result = subprocess.run([sys.executable, "-I", "-B", "-c", stub + acp_agents._HERMES_WINDOWS_ENTRY,
+                                 "test-bash.exe", "acp"], input="protocol-frame", capture_output=True,
+                                text=True, timeout=12, cwd=self.temp.name)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "'' protocol-frame ['hermes', 'acp'] test-bash.exe")
 
     def test_bad_or_missing_model_never_falls_back_to_a_personal_account(self):
         for fields in [{"kind": "anthropic"}, {"model": ""}, {"key": ""}, {"fellBackFrom": "gone"},

@@ -70,13 +70,16 @@ if (typeof electron === 'string') {
       const panel = document.querySelector(chat ? '.nchat-main' : '.cp-task').getBoundingClientRect();
       const disclaimer = document.querySelector(chat ? '.nchat-entry-dock>.ai-disclaimer' : '.cp-mid>.ai-disclaimer').getBoundingClientRect();
       const composer = document.querySelector(chat ? '.nbox' : '.cp-box').getBoundingClientRect();
-      return { bottomGap: panel.bottom - disclaimer.bottom, topGap: disclaimer.top - composer.bottom, height: disclaimer.height };
+      const text = document.querySelector(chat ? '.nchat-entry-dock>.ai-disclaimer>span' : '.cp-mid>.ai-disclaimer>span').getBoundingClientRect();
+      return { bottomGap: panel.bottom - disclaimer.bottom, topGap: disclaimer.top - composer.bottom, height: disclaimer.height,
+        textOffset: (text.top + text.bottom - composer.bottom - panel.bottom) / 2 };
     })()`);
   }
   async function checkChatDisclaimer(reference) {
     const chat = await disclaimerGeometry('chat');
     assert.ok(Math.abs(chat.bottomGap - reference.bottomGap) < 1, 'The disclaimer keeps its new-conversation bottom inset: ' + JSON.stringify({ reference, chat }));
     assert.ok(Math.abs(chat.topGap - chat.bottomGap) < 1, 'The disclaimer has equal space above and below');
+    assert.ok(Math.abs(chat.textOffset) < .1, 'The disclaimer text is centered between the composer and panel bottom');
     assert.ok(Math.abs(chat.height - reference.height) < 1, 'Both stages use the same disclaimer line box');
   }
   async function setText(stage, value, dispatch = true) {

@@ -103,20 +103,46 @@ class LocalRpcTests(unittest.IsolatedAsyncioTestCase):
         from app.services import access_policy
         server = self.create(self.runner()._local_rpc_dispatch)
         gate = server.semaphores["probe"] = asyncio.Semaphore(0)
-        for agent in ("codex", "codex-harness", "opencode", "qwen", "kimi", "dsh"):
+        for agent in sorted(access_policy.ACP_AGENTS | access_policy.REQUEST_AGENTS):
             with self.subTest(agent=agent), patch.object(agent_setup, "detect", return_value={"installed": True}) as detect:
                 request = {"op": "runtime.detect", "key": agent}
                 await server.submit(agent + "-discovery", request)
                 try:
                     await server.submit(agent + "-access", {**request, "accessControlOnly": True})
                     reply = (await self.reply(agent + "-access"))["result"]
-                    self.assertEqual(reply, {"ok": True, "data": {"accessControl": access_policy.capability(agent)}})
+                    spec = access_policy.AGENTS[agent]["runner"]
+                    model_fields = {field: spec[field] for field in (
+                        "managedProvider", "vendorModels", "managedReasoning", "managedReasoningModels") if field in spec}
+                    self.assertEqual(reply, {"ok": True, "data": {
+                        "accessControl": access_policy.capability(agent), **model_fields}})
                     detect.assert_not_called()
                 finally:
                     gate.release()
                     await self.reply(agent + "-discovery")
                     await gate.acquire()
                 detect.assert_called_once_with(agent, has_model=True)
+
+    async def test_only_local_desktop_can_inspect_and_answer_its_requests(self):
+        machine = self.runner()
+        ref = "isolated-approval"
+        permission = {"requestId": "fixture", "arguments": {"content": "approval details"}}
+        data = {"ok": True, "pendingPermissions": [permission], "access": {"pendingPermissions": [permission]}}
+        with patch.dict(ai_local._RUNS, {ref: {"eventDestination": "local"}}), \
+                patch.object(ai_local, "session_sync", return_value=data), \
+                patch.object(local_stream, "authorization_required_sync", return_value=False), \
+                patch("app.services.access_broker.respond", return_value={"ok": True}) as respond:
+            read = {"op": "job.session", "ref": ref}
+            decision = {"op": "job.permission", "ref": ref, "requestId": "fixture",
+                        "policyRevision": 1, "decision": "once"}
+            remote = await machine._job(read)
+            self.assertEqual(remote["data"]["pendingPermissions"], [])
+            self.assertEqual(remote["data"]["access"]["pendingPermissions"], [])
+            self.assertFalse((await machine._job(decision))["ok"])
+            respond.assert_not_called()
+            local = await machine._local_rpc_dispatch(read)
+            self.assertEqual(local["data"]["pendingPermissions"], [permission])
+            self.assertTrue((await machine._local_rpc_dispatch(decision))["ok"])
+            respond.assert_called_once_with(ref, "fixture", "once", 1, None)
 
     async def test_background_command_lookup_uses_only_the_local_query_lane(self):
         server = self.create(self.runner()._local_rpc_dispatch)

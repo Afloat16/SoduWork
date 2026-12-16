@@ -114,10 +114,11 @@ for (const fail of [false, true]) test('Agent switch with existing requirements 
   const identity = { hub: 'http://127.0.0.1:9', clientId: 'fixture-device', session: Buffer.from(JSON.stringify({
     typ: 'device', uid: 'fixture-user', cid: 'fixture-device', iat: now - 10, exp: now + 3600,
   })).toString('base64url') + '.' + 'a'.repeat(64) };
+  const accessControl = { schema: 'soduwork.access-policy/v1', supported: false, modes: [], approval: 'acp-request' };
   const handle = switchable.create({ raw: initial, options: { app: f.app, identity, ref: initial.ref },
     openNative: async () => ({ raw: candidate }), disposeNative: async part => { disposed.push(part); },
-    changed: part => changed.push(part), probe: async () => ({ ok: true }),
-    catalog: { runtime: () => ({ modelMode: 'provider' }) },
+    changed: part => changed.push(part), probe: async () => ({ ok: true, accessControl }),
+    catalog: { runtime: () => ({ modelMode: 'provider', accessControl }) },
   });
   t.mock.method(fs, 'renameSync', () => { throw failure('EXDEV'); });
   if (fail) {

@@ -370,11 +370,17 @@ function _bindAccount() {
   btn.addEventListener('click', async () => {
     const v = String(input.value || '').trim();
     if (!v) { petSay('名字不能为空哦'); return; }
-    if (typeof User !== 'undefined') await User.setName(v);
-    /* Reregister immediately so the management service receives the new name without waiting for a heartbeat. */
-    try { if (typeof SoduWorkAPI !== 'undefined' && SoduWorkAPI.registerClient) await SoduWorkAPI.registerClient(); } catch (e) {}
-    petSay('叫我「' + v + '」就行~');
-    _refreshBindNote();
+    btn.disabled = true;
+    try {
+      const result = await SoduWorkAPI.registerClient({ deviceName: v });
+      if (!result || result.ok === false || result.activationRequired) { petSay('保存失败'); return; }
+      await User.setName(v);
+      if (input.value.trim() === v) input.value = v;
+      petSay('叫我「' + v + '」就行~');
+      window.AccountCenter?.refreshDevices?.();
+      _refreshBindNote();
+    } catch (e) { petSay('保存失败'); }
+    finally { btn.disabled = false; }
   });
   _refreshBindNote();
 }

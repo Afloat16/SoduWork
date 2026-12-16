@@ -4,7 +4,7 @@ Pure policy: no sessions, workflow lifecycle, credentials or concrete Runner own
 """
 from __future__ import annotations
 
-from ..agent_catalog import valid_runtime_id
+from ..agent_catalog import LOCAL_DIALOGUE_ONLY, valid_runtime_id
 
 
 def execution_preferences(raw) -> dict:
@@ -18,6 +18,8 @@ def execution_preferences(raw) -> dict:
     out = {}
     kind = str(raw.get("agentKind") or "").strip().lower()
     if kind:
+        if kind.removeprefix("local:") in LOCAL_DIALOGUE_ONLY:
+            raise ValueError("所选底座仅支持本机对话，无法加入流程。")
         if kind != "hosted" and not (kind.startswith("local:") and valid_runtime_id(kind.removeprefix("local:"))):
             raise ValueError("执行底座不合法")
         out["agentKind"] = kind

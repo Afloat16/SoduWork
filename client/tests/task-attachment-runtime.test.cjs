@@ -32,11 +32,24 @@ function harness(t) {
   return {state,root,api,open:filename=>renderer().openTaskAttachment({url,filename,contentType:state.type},{api})};
 }
 
-test('shared task preview routes documents separately from raster images, including metadata-free delivery files', async()=>{
-  for(const [filename,contentType,image] of [['报告.html','text/html',false],['报告.md','text/markdown',false],['文件.pdf','application/pdf',false],['资料.docx','',false],['图片.JPG','',true],['图片.png','application/octet-stream',true],['download','IMAGE/PNG; charset=binary',true],['伪装.png','image/svg+xml',false],['脚本.svg','image/svg+xml',false]]){
+test('shared task preview requests images including SVG for native rasterization and keeps documents separate', async()=>{
+  for(const [filename,contentType,image] of [
+    ['报告.html','text/html',false],['报告.md','text/markdown',false],['文件.pdf','application/pdf',false],['资料.docx','',false],
+    ['图片.JPG','',true],['图片.png','application/octet-stream',true],['download','IMAGE/PNG; charset=binary',true],
+    ['伪装.png','image/svg+xml',false],['脚本.svg','text/html',false],['图.svg.exe','image/svg+xml',false],
+    ['图.svg','image/svg+xml',true],['图.SVG','application/octet-stream',true],['图.svg','',true],
+    ['图.svg','application/xml',true],['download','IMAGE/SVG+XML; charset=utf-8',true],
+  ]){
     let payload;await renderer().openTaskAttachment({url,filename,contentType},{api:{previewAttachment:async p=>{payload=p;return{ok:true,native:true}}}});
     assert.equal(payload.inlineImage,image,filename);assert.equal(payload.url,url);
   }
+});
+
+test('SVG preview never accepts raw SVG as an image reply from the main process', async () => {
+  const file = { url, filename: '图.svg', contentType: 'image/svg+xml' };
+  await assert.rejects(renderer().openTaskAttachment(file, { api: {
+    previewAttachment: async () => ({ ok: true, mimeType: 'image/svg+xml', data: 'PHN2Zy8+' }),
+  } }), /附件不是受支持的图片/);
 });
 
 test('HTML and Office documents download once to a contained Unicode path before system handoff', async t=>{
@@ -552,6 +565,35 @@ test('missing bundle sources report recovery and never create a phantom download
   h.state.data=Buffer.from(JSON.stringify({detail:'当前固定版本的源文件已丢失，拒绝返回不完整压缩包'}));
   await assert.rejects(h.api.downloadAttachment({taskId:'task',artifactVersionId:'v2',filename:'作品.zip'}),/源文件已丢失.*原执行电脑/);
   assert.deepEqual(fs.readdirSync(h.root),[]);
+});
+
+test('task vectors use isolated PNGs, preserve the download, and recheck the account after decoding', async t => {
+  const h = harness(t);
+  const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><circle r="3"/></svg>');
+  const png = { mimeType: 'image/png', data: 'iVBORw0KGgo=', sourceSha256: 'fixture' };
+  h.state.data = svg;
+  let changeOwner = false;
+  const render = t.mock.method(require('../main/svg-preview.cjs'), 'renderSvg', async bytes => {
+    assert.deepEqual(bytes, svg);
+    if (changeOwner) h.state.owner = 'another-account';
+    return png;
+  });
+  for (const type of ['image/svg+xml; charset=utf-8', 'application/octet-stream', 'text/plain', 'application/xml', '']) {
+    h.state.type = type;
+    const result = await h.api.previewAttachment({ url, filename: '绘图.SVG', inlineImage: true });
+    assert.deepEqual(result, { ok: true, ...png });
+  }
+  h.state.type = 'image/svg+xml';
+  assert.deepEqual(await h.api.previewAttachment({ url, filename: 'vector', inlineImage: true }), { ok: true, ...png });
+  assert.equal((await h.api.previewAttachment({ url, filename: 'vector.svg' })).native, true);
+  assert.equal(h.state.windows[0].url, 'data:image/png;base64,' + png.data);
+  assert.equal((await h.api.downloadAttachment({ url, filename: 'vector.svg' })).ok, true);
+  assert.deepEqual(fs.readFileSync(path.join(h.root, 'saved.bin')), svg);
+  assert.equal(render.mock.callCount(), 7);
+  changeOwner = true;
+  await assert.rejects(h.api.previewAttachment({ url, filename: 'vector.svg', inlineImage: true }),
+    { code: 'ATTACHMENT_CONTEXT_CHANGED' });
+  assert.equal(h.state.opened.length, 0);
 });
 
 test('active SVG or executable attachments cannot use the passive-image path or launch via the OS', async t=>{

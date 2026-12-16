@@ -43,6 +43,8 @@ test('selected Plugin Developer owns authoring intent without changing visible f
   assert.match(payload.authoring.instructions, /specification.*not as a request to perform/);
   assert.match(payload.authoring.instructions, /changing values.*plugin inputs/);
   assert.match(payload.authoring.instructions, /Ask only.*authoring decision/);
+  assert.match(payload.authoring.instructions, /draft immediately/);
+  assert.match(payload.authoring.instructions, /Never call a live business system/);
   assert.match(payload.authoring.instructions, /soduwork-plugin-draft\.json/);
   assert.match(payload.authoring.instructions, /install only after the user confirms/);
   assert.equal(payload.plugins[0].context.length, pluginContext.MAX_CONTEXT);
@@ -52,6 +54,18 @@ test('selected Plugin Developer owns authoring intent without changing visible f
     [{ pluginId: 'remote:plugin-builder', name: 'Plugin Developer', context: 'Plan travel' }]]) {
     assert.doesNotMatch(pluginContext.augment(request, ordinary), /"authoring":|plugin-authoring/);
   }
+});
+
+test('creator selection requires matching host resolution, file access and zero business grants', () => {
+  const pluginId = 'local:plugin-builder', plugin = { pluginId, context: 'Build a plugin' };
+  const options = { requestedIds: [pluginId] };
+  const permit = (items, extra = {}) => pluginContext.authorization(items, { ...options, ...extra }).ok;
+  assert.equal(permit([plugin]), true);
+  assert.equal(permit([plugin], { readOnly: true }), false);
+  assert.equal(permit([plugin], { mcpServers: ['account'] }), false);
+  assert.equal(permit([{ ...plugin, pluginId: 'remote:plugin-builder' }]), false);
+  assert.equal(permit([plugin], { requestedIds: ['remote:plugin-builder'] }), false);
+  assert.equal(permit([]), false);
 });
 
 test('plugin capability declarations survive compaction in a bounded normalized shape', () => {

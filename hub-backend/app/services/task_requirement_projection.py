@@ -11,19 +11,43 @@ from .. import automation_models as am
 from .. import models
 
 
+async def _manual_issue_merges(session, ids, now):
+    """A reviewed dispatch still needs a separate human decision on the exact commit."""
+    version, request = am.ArtifactVersion, am.ApprovalRequest
+    newer, review = aliased(version), aliased(request)
+    latest_merge = select(request.id).where(
+        request.task_id == version.task_id, request.artifact_version_id == version.id,
+        request.action == "merge",
+    ).order_by(request.created_at.desc(), request.id.desc()).limit(1).correlate(version).scalar_subquery()
+    query = select(version.task_id).join(request, request.id == latest_merge).where(
+        version.task_id.in_(ids), version.kind == "code", version.commit_sha != "", version.state == "reviewed",
+        request.status == "pending", request.context["workflowRunId"].as_string().is_(None),
+        or_(request.expires_at.is_(None), request.expires_at > now),
+        ~select(newer.id).where(newer.task_id == version.task_id, newer.kind != "requirement",
+                                 newer.seq > version.seq).exists(),
+        select(review.id).where(review.task_id == version.task_id, review.artifact_version_id == version.id,
+                                review.action == "review", review.status == "approved").exists(),
+    )
+    return {tid: "reviewing" for tid in await session.scalars(query)}
+
+
 async def _issue_delivery_stages(session, pairs, now):
     from .task_requirements import stage
 
-    runs = {}
+    runs, reviewed = {}, []
     for task, _ in pairs:
         issue = (task.work_routing or {}).get("issueDelivery")
+        if (not issue and task.origin in {"github_issue", "gitlab_issue"}
+                and task.reviewed_at and stage(task) == "delivering"):
+            reviewed.append(task.id)
         if not isinstance(issue, dict) or issue.get("state") != "started":
             continue
         run_id = issue.get("runId")
         if isinstance(run_id, str) and run_id and stage(task) in {"delivering", "delivered"}:
             runs[task.id] = run_id
+    stages = await _manual_issue_merges(session, reviewed, now) if reviewed else {}
     if not runs:
-        return {}
+        return stages
 
     run, node, artifact, request = am.WorkflowRun, am.NodeRun, am.ArtifactVersion, am.ApprovalRequest
     version = aliased(artifact)
@@ -45,7 +69,6 @@ async def _issue_delivery_stages(session, pairs, now):
     query = select(run.task_id, run.id, run.state, artifact.state, waiting.label("awaiting_merge")).join(
         artifact, artifact.id == latest,
     ).where(run.id.in_(runs.values()), artifact.kind == "code", artifact.commit_sha != "")
-    stages = {}
     for task_id, run_id, run_state, artifact_state, awaiting_merge in await session.execute(query):
         if runs.get(task_id) != run_id:
             continue
@@ -124,7 +147,7 @@ async def decorate_many(session, tasks, apis):
     now = datetime.now(timezone.utc)
     issue_delivery = await _issue_delivery_stages(session, pairs, now)
     candidates = [task.id for task, _ in pairs if stage(task) not in {"closed", "delivered"}]
-    reviewing, rejected = set(), set()
+    reviewing, rejected = {}, set()
     timestamps, rejected_rows = {}, {}
     if candidates:
         artifact = am.ArtifactVersion
@@ -154,7 +177,7 @@ async def decorate_many(session, tasks, apis):
         ).subquery()
         # An automatic delivery can save its output and an unassigned ticket together.
         # Keep the submission recoverable until an actual reviewer receives this ticket.
-        pending = select(latest.c.task_id).where(
+        pending = select(latest.c.task_id, latest.c.request_id, latest.c.artifact_id).where(
             latest.c.status == "pending", ~approval_routing.unassigned_review(latest.c.request_id, latest.c.task_id),
             latest.c.artifact_state.not_in({"rejected", "superseded"}),
             or_(latest.c.expires_at.is_(None), latest.c.expires_at > now),
@@ -163,6 +186,8 @@ async def decorate_many(session, tasks, apis):
             latest.c.status == "rejected", latest.c.artifact_state != "superseded").subquery()
         query = select(models.Task.id, models.Task.updated_at,
                        pending.c.task_id.label("reviewing"),
+                       pending.c.request_id.label("pending_request_id"),
+                       pending.c.artifact_id.label("pending_artifact_id"),
                        rejected_now.c.task_id.label("rejected"), rejected_now.c.artifact_id,
                        rejected_now.c.source_ref, rejected_now.c.manifest,
                        rejected_now.c.request_id).outerjoin(
@@ -176,7 +201,7 @@ async def decorate_many(session, tasks, apis):
     for row in (await session.execute(query)).mappings():
         timestamps[row["id"]] = row["updated_at"]
         if row.get("reviewing"):
-            reviewing.add(row["id"])
+            reviewing[row["id"]] = (row["pending_request_id"], row["pending_artifact_id"])
         if row.get("rejected"):
             rejected.add(row["id"])
             rejected_rows[row["id"]] = row
@@ -189,6 +214,8 @@ async def decorate_many(session, tasks, apis):
         elif delivery_stage == "delivered" and stage(task) == "delivered":
             api["issueDeliveryCompleted"] = True
         api["requirementStage"] = "reviewing" if task.id in reviewing or api.get("issueDeliveryAwaitingMerge") else stage(task)
+        if task.id in reviewing:
+            api["reviewRequestId"], api["reviewArtifactId"] = reviewing[task.id]
         if task.id in rejected and api["requirementStage"] != "reviewing":
             # Show rejected acceptance when the latest request was rejected and no newer pending request exists.
             api["reviewRejected"] = True

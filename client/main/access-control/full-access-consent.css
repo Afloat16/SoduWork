@@ -3,7 +3,7 @@
   --risk: #b0303d;
   --warning: #a65b09;
   --files: #3671b2;
-  --terminal: #68529c;
+  --terminal: #46647b;
   --network: #067b76;
 }
 html[data-color-scheme="dark"] {
@@ -11,7 +11,7 @@ html[data-color-scheme="dark"] {
   --risk: #ff98a3;
   --warning: #f2b667;
   --files: #91bdf5;
-  --terminal: #c3adee;
+  --terminal: #a7c4da;
   --network: #79d6c9;
 }
 * { box-sizing: border-box; }
@@ -63,7 +63,7 @@ h1 {
 }
 .scope-boundary { column-gap: 7px; }
 .scope-label, .consent-adjustment { color: var(--ink-3); }
-.scope-boundary strong { font-weight: 600; }
+.scope-boundary strong { font-weight: 600; overflow-wrap: anywhere; }
 .scope-access { gap: 4px; color: var(--risk); font-weight: 600; }
 .scope-access svg { width: 14px; height: 14px; }
 .permission-details summary {
@@ -115,7 +115,7 @@ h1 {
 .allow-button:hover:enabled { background: color-mix(in srgb, var(--risk) 19%, var(--bg-0)); }
 .allow-button:disabled { background: var(--bg-2); color: var(--ink-3); border-color: var(--line); }
 button:focus-visible, summary:focus-visible, .acknowledgement input:focus-visible + .checkbox-icon {
-  outline: 2px solid var(--accent); outline-offset: 2px;
+  outline: 2px solid var(--files); outline-offset: 2px;
 }
 @container (max-width: 340px) {
   .consent-header { gap: 8px; padding: 10px 11px 0; }

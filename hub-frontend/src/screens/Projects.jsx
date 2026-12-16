@@ -375,13 +375,45 @@ function RepoSection({ pid, projectArchived, repos, loading, reload, clients, pr
 }
 
 function AiProjectLink({ pid, current, onSaved }) {
-  const uiLocale = useLocale();
-  const [data, setData] = useState(null); const [value, setValue] = useState(current || ''); const [busy, setBusy] = useState(false)
-  useEffect(() => { api.aiProjects().then(setData).catch(() => setData({ projects: [], reason: tx("执行底座暂不可用") })) }, [])
+  useLocale()
+  const { data, error, reload } = useAsync(() => api.aiProjects())
+  const [value, setValue] = useState(current || '')
+  const [busy, setBusy] = useState(false)
+  const [saveError, setSaveError] = useState('')
   useEffect(() => setValue(current || ''), [current])
+  if (error) return <ErrorState msg={error.message || tx("执行底座暂不可用")} onRetry={reload} />
   if (!data) return <Loading />
   const list = data.projects || []
-  return <section className="pg-integration"><span className="pg-integration-icon"><Icon name="link" /></span><div><small>{tx("执行底座项目映射")}</small><h3>{current ? tx("已连接外部项目") : tx("当前无需额外映射")}</h3><p>{list.length ? tx("安排执行后，工单可同步进入执行底座的指定项目。") : (data.reason || tx("当前执行底座没有项目概念，需求仍可正常派发。"))}</p></div>{list.length > 0 && <div className="pg-integration-action"><SelectMenu className="f-in" value={value} onChange={(e) => setValue(e.target.value)}><option value="">{tx("不挂钩")}</option>{list.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</SelectMenu>{can('task.dispatch') && <button className="btn btn-primary btn-sm" disabled={busy || value === current} onClick={async () => { setBusy(true); try { await onSaved(value); toast(tx("外部项目映射已保存")) } finally { setBusy(false) } }}>{tx("保存")}</button>}</div>}</section>
+  const editable = can('task.dispatch')
+  async function save() {
+    setSaveError('')
+    setBusy(true)
+    try {
+      await onSaved(value)
+      toast(tx("外部项目映射已保存"))
+    } catch (cause) {
+      setSaveError(cause.message)
+    } finally { setBusy(false) }
+  }
+  return <section className="pg-integration">
+    <span className="pg-integration-icon"><Icon name="link" /></span>
+    <div>
+      <small>{tx("执行底座项目映射")}</small>
+      <h3>{current ? tx("已连接外部项目") : tx("当前无需额外映射")}</h3>
+      <p>{list.length ? tx("安排执行后，工单可同步进入执行底座的指定项目。") : (data.reason || tx("当前执行底座没有项目概念，需求仍可正常派发。"))}</p>
+      {saveError && <p className="pg-integration-error" role="alert">{saveError}</p>}
+    </div>
+    {list.length > 0 && <div className="pg-integration-action">
+      <SelectMenu className="f-in" aria-label={tx("执行底座项目映射")} value={value} disabled={busy || !editable}
+        onChange={event => { setValue(event.target.value); setSaveError('') }}>
+        <option value="">{tx("不挂钩")}</option>
+        {current && !list.some(item => item.id === current) && <option value={current}>{current}</option>}
+        {list.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+      </SelectMenu>
+      {editable && <button className="btn btn-primary btn-sm" disabled={busy || value === (current || '')}
+        onClick={save}>{busy ? tx("保存中…") : tx("保存")}</button>}
+    </div>}
+  </section>
 }
 
 function ReadinessRail({ project, repos, repoStatus, onOpen }) {

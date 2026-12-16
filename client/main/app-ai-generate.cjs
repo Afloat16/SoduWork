@@ -72,7 +72,7 @@ function create({ app, authenticatedIdentityOf, authorizeAI, fetchImpl = global.
     text: choice?.message?.content, finishReason: choice?.finish_reason === 'length' ? 'length' : 'stop',
   }) }) {
   const receipts = new WeakMap(), active = new Map();
-  return async function generate(item, raw, assertCurrent = () => {}) {
+  return async function generate(item, raw, assertCurrent = () => {}, assertDispatchable) {
     const params = normalize(raw);
     const modelBudgetRequested = useModelOutputLimit && raw.maxOutputTokens == null;
     let requestedModel = String(params.model || '').trim();
@@ -157,6 +157,9 @@ function create({ app, authenticatedIdentityOf, authorizeAI, fetchImpl = global.
         const generationParams = modelBudgetRequested && model.localOnly === true
           ? { ...params, maxOutputTokens: require('./conversation/model-selection').outputLimit(model) } : params;
         const body = payload(model, generationParams);
+        // A low-priority caller may yield after authorization. Once dispatched
+        // a later change of priority must not suppress usage recording.
+        assertDispatchable?.();
         dispatched = true;
         const response = await fetchImpl(model.baseUrl.replace(/\/+$/, '') + '/chat/completions', {
           method: 'POST', redirect: 'error', signal: controller.signal,

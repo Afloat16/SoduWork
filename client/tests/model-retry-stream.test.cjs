@@ -55,6 +55,18 @@ test('A conversation shows personal and company credential guidance when the mod
   assert.doesNotMatch(snapshot.statusText, /synthetic-|fixture\.invalid/);
 });
 
+test('Pi keeps the Hub connection guidance after bounded stream retries', async t => {
+  const f = await fixture(t, { maxRetries: 1 });
+  const message = '无法连接模型服务，请检查服务状态和地址（HTTP 502） [soduwork-trace:0123456789abcdef0123456789abcdef]';
+  f.reply(() => streamError(502, message));
+  await f.handle.submit('Check the model service.').completion;
+  const snapshot = f.handle.snapshot();
+  assert.equal(f.requests.length, 2);
+  assert.equal(snapshot.completion.retryable, true);
+  assert.equal(snapshot.completion.error, message);
+  assert.ok(snapshot.statusText.includes(message));
+});
+
 test('initial HTTP 403 returns one neutral error without tools or retries', async t => {
   const f = await fixture(t);
   f.reply(() => ({ respond: deny }));

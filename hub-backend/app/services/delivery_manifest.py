@@ -3,12 +3,18 @@ Runners, ingestion, workflow contracts, task views, and completion gates use the
 """
 from __future__ import annotations
 
-import io
 import codecs
+import io
 import json
 import os
 import re
 import zipfile
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING or __package__:
+    from . import svg_source
+else:  # Direct script entry through codex_generated_image.
+    import svg_source
 
 
 SCHEMA_VERSION = "1.0"
@@ -272,8 +278,16 @@ def validate_bytes(name: object, data: bytes | bytearray | None,
             if (category or classify_name(path)) != "supporting" or not parser.recognized:
                 return _failed("HTML 缺少可识别的页面结构")
     if ext == ".svg":
-        text = raw[:8192].decode("utf-8", errors="ignore").lower()
-        if "<svg" not in text:
+        probe = raw[:8192]
+        if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE, codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+            try:
+                text = svg_source.decode_text(probe, partial=len(raw) > len(probe))
+            except ValueError:
+                return _failed("SVG 文本编码无法解析")
+        else:
+            # Retain the existing ASCII markup probe for legacy single-byte encodings.
+            text = probe.decode("utf-8", errors="ignore")
+        if "<svg" not in text.lower():
             return _failed("不是有效的 SVG 图片")
     return {"state": "passed"}
 

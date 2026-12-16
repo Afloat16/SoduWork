@@ -6,6 +6,7 @@ contains only typed, auditable references.
 """
 from __future__ import annotations
 
+import re
 from datetime import timezone
 
 from sqlalchemy import select
@@ -34,6 +35,37 @@ def _ms(value) -> int | None:
     if value.tzinfo is None:
         value = value.replace(tzinfo=timezone.utc)
     return int(value.timestamp() * 1000)
+
+
+def issue_criteria(task):
+    """Use explicit acceptance lists from imported Issues, never examples in code blocks."""
+    if task.origin not in {"github_issue", "gitlab_issue"}:
+        return []
+    section, fence, found = False, "", False
+    rows, checklist = [], []
+    for raw in (task.note or "").splitlines():
+        line = raw.strip()
+        if fence:
+            if line.startswith(fence):
+                fence = ""
+            continue
+        if line.startswith(("```", "~~~")):
+            fence = line[:3]
+            continue
+        if re.fullmatch(r"#{0,6}\s*(?:验收标准|验收要求|完成标准|acceptance criteria|definition of done)[:：]?",
+                        line, re.I):
+            section, found = True, True
+            continue
+        if line.startswith("#"):
+            section = False
+        bullet = re.fullmatch(r"(?:[-*+]|\d+[.)、])\s+(\[[ xX]\]\s+)?(.+)", line)
+        if bullet and (section or bullet[1]):
+            (rows if section else checklist).append(bullet[2].strip())
+        elif section and rows and line and raw[:1].isspace():
+            rows[-1] += " " + line
+    labels = list(dict.fromkeys(rows if found else checklist))
+    # Never silently truncate a long checklist to a passing subset.
+    return labels if len(labels) <= 30 and all(0 < len(s) <= 500 for s in labels) else []
 
 
 def _criterion_lines(context: dict, artifact: am.ArtifactVersion,
@@ -164,6 +196,11 @@ async def prepare_context(session: AsyncSession, task: models.Task,
                           environment_id: str, context: dict | None) -> dict:
     """Freeze the gate declaration before an ApprovalRequest is persisted."""
     base = dict(context or {})
+    if action == "review" and not (base.get("acceptanceCriteria") or base.get("criteria")
+                                   or task.acceptance_criteria or _criterion_lines(base, artifact, {})):
+        criteria = issue_criteria(task)
+        if criteria:
+            base["acceptanceCriteria"] = criteria
     env = await session.get(am.Environment, environment_id) if environment_id else None
     refs = _manifest_attachment_ids(artifact)
     refs.update(_declared_attachment_ids(base))

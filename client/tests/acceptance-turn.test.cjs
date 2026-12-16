@@ -23,6 +23,103 @@ function fixture(t, overrides = {}) {
   return { context, calls, notices, runtime, request, cwd };
 }
 
+test('a version replaced between opening the draft and sending cannot become its review target', async t => {
+  const f = fixture(t, { artifactVersionId: 'v2' });
+  await assert.rejects(prepare({ taskId: 't', identity: {}, runtime: f.runtime, request: f.request,
+    requested: { acceptanceMode: 'auto', approvalId: 'approval', acceptanceArtifactVersionId: 'v1' } }), /版本已变化/);
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(f.notices, []);
+  assert.deepEqual(fs.readdirSync(f.cwd), []);
+});
+
+test('automatic review never paints success on invalid HTTP receipts and concurrent completions share one write', async t => {
+  const http = require('node:http');
+  const f = fixture(t), bodies = [];
+  let response;
+  const server = http.createServer(async (req, res) => {
+    if (req.method === 'GET') return res.end(JSON.stringify(f.context));
+    let data = '';
+    for await (const chunk of req) data += chunk;
+    bodies.push(JSON.parse(data));
+    res.writeHead(response.status || 200, {'Content-Type':'application/json'});
+    res.end(response.body);
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const identity = { hub: 'http://127.0.0.1:' + server.address().port };
+  const turn = await prepare({identity, taskId:'t', runtime:f.runtime, requested:{acceptanceMode:'auto'},
+    request:require('../main/pi-session/task-input').request});
+  await turn.beforeTurn();
+  const report = JSON.stringify({verdict:'approve', summary:'Checked', checks:[
+    {criterion:'c1',result:'pass',evidence:'Read the submitted file'}]});
+  fs.writeFileSync(turn.reportPath, report);
+  for (response of [{status:403,body:'{}'}, {status:409,body:'{}'}, {body:'{"ok":false}'},
+    {body:'null'}, {body:'{'}, {body:'{"ok":true}'}]) {
+    await assert.rejects(turn.afterTurn('completed'));
+    assert.equal(f.notices.length, 0);
+  }
+  assert.equal(bodies.length,6);
+  response = {body:'{"ok":true,"verdict":"approved","closed":true}'};
+  const results = await Promise.all([turn.afterTurn('completed'), turn.afterTurn('completed')]);
+  assert.ok(results.every(row => row.closed));
+  assert.equal(bodies.length,7);
+  assert.equal(f.notices.length,1);
+  assert.equal(f.notices[0][4],'acceptance-result:v1:approve');
+  assert.equal(fs.readFileSync(turn.reportPath,'utf8'),report);
+});
+
+test('a failed archive append retries the acknowledged report without applying a different file', async t => {
+  const f = fixture(t);
+  const append = f.runtime.handle.appendTaskMessage;
+  const turn = await prepare({identity:{},taskId:'t',runtime:f.runtime,request:f.request,requested:{acceptanceMode:'auto'}});
+  const report = {verdict:'approve',summary:'Original receipt',checks:[{criterion:'c1',result:'pass',evidence:'Read file'}]};
+  fs.writeFileSync(turn.reportPath, JSON.stringify(report));
+  f.runtime.handle.appendTaskMessage = async () => {throw Error('Archive unavailable');};
+  await assert.rejects(turn.afterTurn('completed'), /Archive unavailable/);
+  fs.writeFileSync(turn.reportPath, JSON.stringify({...report,summary:'Later edit'}));
+  f.runtime.handle.appendTaskMessage = append;
+  await Promise.all([turn.afterTurn('completed'),turn.afterTurn('completed')]);
+  assert.equal(f.calls.filter(call => call.body).length,1);
+  assert.equal(f.notices.length,1);
+  assert.match(f.notices[0][1],/Original receipt/);
+  assert.doesNotMatch(f.notices[0][1],/Later edit/);
+});
+
+test('an account switch before submission or during the response cannot publish a receipt to another user', async t => {
+  for (const phase of ['before', 'during']) {
+    const f = fixture(t);
+    const identity = {hub:'local',clientId:'client',session:'first'};
+    let current = identity;
+    f.runtime.identityOf = async () => current;
+    const change = () => { current = {...identity,session:'second'}; };
+    const turn = await prepare({identity, taskId:'t', runtime:f.runtime, requested:{acceptanceMode:'auto'},
+      request:async (...args) => {
+        const reply = await f.request(...args);
+        if (args[2] && phase === 'during') change();
+        return reply;
+      }});
+    await turn.beforeTurn();
+    fs.writeFileSync(turn.reportPath, JSON.stringify({verdict:'approve',summary:'Checked',
+      checks:[{criterion:'c1',result:'pass',evidence:'Read file'}]}));
+    if (phase === 'before') change();
+    await assert.rejects(turn.afterTurn('completed'), /账号|登录/);
+    assert.equal(f.calls.filter(row => row.body).length, phase === 'before' ? 0 : 1);
+    assert.deepEqual(f.notices, []);
+  }
+});
+
+test('a conflicting concurrent decision cannot produce a contradictory automatic result', async t => {
+  for (const verdict of ['approve','reject']) {
+    const f = fixture(t);
+    const turn = await prepare({identity:{},taskId:'t',runtime:f.runtime,requested:{acceptanceMode:'auto'},
+      request:async (...args) => args[2] ? {ok:true,already:true,verdict:verdict === 'reject' ? 'approved' : 'rejected'} : f.request(...args)});
+    fs.writeFileSync(turn.reportPath, JSON.stringify({verdict,summary:'Checked',checks:[
+      {criterion:'c1',result:verdict === 'approve' ? 'pass' : 'fail',evidence:'Read file'}]}));
+    await assert.rejects(turn.afterTurn('completed'), /回执/);
+    assert.deepEqual(f.notices, []);
+  }
+});
+
 function reviewTimeline() {
   return { schemaVersion: 1, revision: 'timeline-v1', executionContextIncluded: true, rows: [
     { kind: 'requirement', at: null, text: 'Original target: 400 words.' },

@@ -154,14 +154,14 @@ async function run() {
   await locale('en-US');
   assert.deepEqual(await js(`Array.from(document.querySelectorAll('.ws-chat-title'),node=>node.textContent).sort()`), ['D:/保存/New chat.md', 'New chat', '保存'].sort());
   assert.deepEqual(await js(`Array.from(document.querySelectorAll('#wsRecent .ws-task span'),node=>node.textContent).sort()`), ['Settings', '删除'].sort());
-  assert.equal(await js(`document.querySelector('[data-chat-id="literal-zh"]').title`), '保存 · Running · Pi');
+  // The sidebar scrolls long names and exposes status through the accessible label.
+  assert.equal(await js(`document.querySelector('[data-chat-id="literal-zh"]').title`), '');
   assert.equal(await js(`document.querySelector('[data-chat-id="literal-zh"]').getAttribute('aria-label')`), '保存, Running, Pi');
   await js(`WorkspaceShell.upsertChat({id:'literal-zh',title:'保存',state:'failed',adapterId:'pi'});WorkspaceShell.setActive('settings');`);
   await tick();
-  const failureTitle = await js(`document.querySelector('[data-chat-id="literal-zh"]').title`);
-  assert.equal(failureTitle, '保存 · Execution failed · Pi');
+  assert.equal(await js(`document.querySelector('[data-chat-id="literal-zh"]').getAttribute('aria-label')`), '保存, Execution failed, Pi');
   await locale('zh-CN');
-  assert.equal(await js(`document.querySelector('[data-chat-id="literal-zh"]').title`), '保存 · 执行失败 · Pi');
+  assert.equal(await js(`document.querySelector('[data-chat-id="literal-zh"]').getAttribute('aria-label')`), '保存，执行失败，Pi');
   assert.equal(await js(`document.querySelector('#wsNav [data-view="settings"] span').textContent`), '设置');
   await js(`WorkspaceShell.setActive('library');WorkspaceShell.setActive('create');document.querySelector('#wsChatsToggle').click();`);
   await tick();
@@ -197,11 +197,14 @@ async function run() {
   await tick();
   assert.equal(await js(`approvalButton.textContent`), 'Allow once');
   assert.equal(await js(`document.querySelector('.access-request').getAttribute('aria-label')`), 'Access approval');
+  assert.equal(await js(`document.querySelector('.access-source').textContent`), '保存');
+  assert.equal(await js(`document.querySelector('.access-request details summary').textContent`), 'Details');
   await locale('zh-CN');
   assert.equal(await js(`approvalButton.textContent`), '允许一次');
   assert.equal(await js(`document.querySelector('.access-request').getAttribute('aria-label')`), '权限确认');
   assert.equal(await js(`document.querySelector('.access-head b').textContent`), '允许修改文件？');
-  assert.equal(await js(`document.querySelector('.access-request details summary [data-user-content]').textContent`), '保存');
+  assert.equal(await js(`document.querySelector('.access-source').textContent`), '保存');
+  assert.equal(await js(`document.querySelector('.access-request details summary').textContent`), '操作详情');
   assert.equal(await js(`document.querySelector('.access-target').textContent`), 'D:/资料/Settings.md');
   assert.equal(await js(`document.querySelector('.access-request details').open`), true);
   assert.equal(await js(`document.querySelector('[data-ui-value="once"]')===approvalButton`), true);

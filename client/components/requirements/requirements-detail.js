@@ -327,6 +327,11 @@
       const remove = event.target.closest('[data-rq-remove-file]');
       if (remove) void removeAttachment(remove.dataset.rqRemoveFile);
       if (event.target.closest('[data-rq-artifact]')) global.soduWorkAPI?.openExternal?.(task.artifactUrl);
+      const issueLink = event.target.closest('[data-rq-issue-link]');
+      if (issueLink) {
+        const link = global.RequirementsView.issueLinks(task)[Number(issueLink.dataset.rqIssueLink)];
+        if (link) global.soduWorkAPI?.openExternal?.(link.url);
+      }
       if (event.target.closest('[data-rq-export-summary]')) void exportAcceptanceSummary();
       if (event.target.closest('[data-rq-add-files]')) root.querySelector('#rqFileInput')?.click();
       if (event.target.closest('[data-rq-retry-files]')) void uploadPending();
@@ -660,6 +665,7 @@
     root.querySelector('.rq-detail').classList.toggle('is-editing', editing);
     const tags = global.RequirementFields?.normalizeTags(task.tags) || [];
     const heading = '<h3 class="rq-detail-title" data-user-content>' + esc(content.title) + '</h3>';
+    const links = global.RequirementsView?.issueLinks?.(task) || [];
     const overview = '<section class="rq-detail-overview rq-detail-section-card">' +
       '<div class="rq-detail-section-heading"><h3>' + sectionIcon('content') + '需求信息</h3></div>' +
       '<dl class="rq-detail-properties"><div><dt>类型</dt><dd>' + esc(R.kinds[task.kind] || R.kinds.requirement) + '</dd></div>' +
@@ -669,6 +675,9 @@
       '<div><dt>可见范围</dt><dd>' + visibilityLabel + '</dd></div>' +
       '<div><dt>创建时间</dt><dd>' + timeProperty(created) + '</dd></div>' +
       '<div><dt>最近更新</dt><dd>' + timeProperty(changed) + '</dd></div></dl>' +
+      (links.length ? '<div class="rq-issue-links">' + links.map((link, i) =>
+        '<button type="button" data-rq-issue-link="' + i + '">' + esc(link.label) +
+        ' <span aria-hidden="true">↗</span></button>').join('') + '</div>' : '') +
       (global.RequirementFields?.visibilityHint?.(task.visibility, 'rqVisibilityReadHint', fixedVisibility) || '') +
       '<section class="rq-detail-block rq-detail-tag-block"><h4>' + sectionIcon('tags') + '标签</h4><div class="rq-detail-tags" data-rq-detail-tags>' +
       (tags.length ? tags.map(tag => '<span data-user-content>' + esc(tag) + '</span>').join('') : '<p class="rq-field-hint">暂无标签</p>') + '</div></section>' +

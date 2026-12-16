@@ -86,7 +86,7 @@ function ApprovalEditor({ row, action, onClose, onSaved, onConflict }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const transfer = action === 'transfer'
-  const canSubmit = !busy && (action === 'approve' || !!note.trim()) && (!transfer || !!toUserId)
+  const canSubmit = !busy && (action === 'approve' || !!note.trim()) && (!transfer || !!(fromUserId && toUserId))
   async function submit() {
     if (!canSubmit) return
     setBusy(true)
@@ -107,12 +107,14 @@ function ApprovalEditor({ row, action, onClose, onSaved, onConflict }) {
       setBusy(false)
     }
   }
-  return <Modal title={actionNames[action]} icon="shield" size="compact" busy={busy} onClose={onClose}
+  return <Modal title={actionNames[action]} icon="shield" size="compact" busy={busy} draft={[note, fromUserId, toUserId]} onClose={onClose}
     foot={dismiss => <><button className="btn btn-ghost" disabled={busy} onClick={dismiss}>{tx('取消')}</button>
       <button className={'btn ' + (action === 'withdraw' || action === 'reject' ? 'btn-danger' : 'btn-primary')} disabled={!canSubmit}
         onClick={submit}>{busy ? tx('处理中…') : tx('确认{0}', [actionNames[action]])}</button></>}>
     <div className="ops-approval-editor">
-      <div><strong>{row.taskTitle || row.id}</strong><div>{gateNames[row.action] || row.action} · {row.artifactLabel || row.artifactVersionId}{row.environmentId && ' · ' + row.environmentId}</div></div>
+      <div><strong>{row.taskTitle || row.id}</strong>
+        <div>{[gateNames[row.action] || row.action, row.artifactLabel || row.artifactVersionId, row.environmentId].filter(Boolean).join(' · ')}</div>
+      </div>
       {action === 'approve' && row.action === 'merge' && <p>{tx('所需审批全部通过后，系统会尝试将此版本合入目标分支。')}</p>}
       {action === 'approve' && row.action === 'deploy' && <p>{tx('所需审批全部通过后，系统会将此版本加入目标环境的发布队列。')}</p>}
       {transfer && <>

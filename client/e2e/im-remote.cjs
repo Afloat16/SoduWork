@@ -3,7 +3,7 @@
 const electron=require('electron');
 if(typeof electron==='string'){
  const env={...process.env};for(const key of ['ELECTRON_RUN_AS_NODE','NODE_OPTIONS','ELECTRON_NO_ATTACH_CONSOLE','CHROME_CRASHPAD_PIPE_NAME','CHROME_CRASHPAD_PIPE_HANDLE'])delete env[key];
- require('node:child_process').spawn(electron,[__filename],{env,windowsHide:true,stdio:'inherit'}).on('exit',code=>{process.exitCode=code??1;});
+ require('node:child_process').spawn(electron,[__filename,...process.argv.slice(2)],{env,windowsHide:true,stdio:'inherit'}).on('exit',code=>{process.exitCode=code??1;});
 }else{
  const {app,BrowserWindow}=electron,fs=require('node:fs'),path=require('node:path'),os=require('node:os'),assert=require('node:assert/strict');
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'soduwork-im-ui-')),report={ok:false,checks:[]};
@@ -35,7 +35,11 @@ if(typeof electron==='string'){
     openModal:(title,subtitle,body,footer)=>{const node=document.querySelector('#modal');node.innerHTML='<h2></h2><p></p>'+body+footer;node.querySelector('h2').textContent=title;node.querySelector('p').textContent=subtitle;node.hidden=false;return node;}};
    window.dispose=SoduWorkIMRemote.mount(document.querySelector('#content'),ctx);
   });
-  await wait(()=>document.querySelector('.im-remote').textContent.includes('尚未启用'));
+  assert.equal(await page(()=>calls.length),0);
+  await click('手机远程对话');await wait(()=>document.querySelector('.im-unavailable')?.hidden===false);
+  assert.equal(await page(()=>document.querySelector('.im-remote details').open),false);
+  assert.doesNotMatch(await page(()=>document.querySelector('.im-remote').innerText),/IM_ENABLED|deployment\.json/);
+  const directory=async()=>{await click('手机远程对话');await wait(()=>!!document.querySelector('.im-connection')&&!document.querySelector('.im-actions button').disabled);};
   assert.equal(await page(()=>[...document.querySelectorAll('button')].find(x=>x.textContent==='连接机器人').disabled),true);
   await page(()=>{available=true;});await click('刷新');await wait(()=>![...document.querySelectorAll('button')].find(x=>x.textContent==='连接机器人').disabled);
   await click('连接机器人');await page(()=>{document.querySelector('[data-im-credential]').value='synthetic-secret';window.hold=true;});
@@ -44,14 +48,29 @@ if(typeof electron==='string'){
   await click('关闭');assert.equal(await page(()=>document.querySelector('[data-im-credential]').value),'');
   await page(()=>{finish();hold=false;});await delay(50);assert.equal(await page(()=>document.querySelector('#modal').hidden),true);
   report.checks.push('disabled service, pending form, secret clearing and late response after close');
-  await click('刷新');await wait(()=>document.querySelector('.im-connection'));await click('管理');await click('验证并启用机器人');
+  await directory();
+  await page(()=>{
+   ctx.closeModal();
+   window.originalCatalog=api.im.catalog;
+   api.im.catalog=()=>new Promise((_,reject)=>{window.failCatalog=()=>reject({status:403});});
+  });
+  await click('手机远程对话');
+  await wait(()=>!!window.failCatalog);
+  assert.equal(await page(()=>document.querySelector('.im-actions button:last-child').disabled),true);
+  assert.equal(await page(()=>document.querySelectorAll('.im-connection').length),0);
+  await page(()=>{failCatalog();api.im.catalog=originalCatalog;});
+  await wait(()=>document.querySelector('.im-remote [role=status]').textContent.includes('无权'));
+  assert.equal(await page(()=>document.querySelector('.im-actions button:last-child').hidden),true);
+  await click('刷新');await wait(()=>!!document.querySelector('.im-connection'));
+  report.checks.push('reopening waits for fresh bot permissions and recovers after a failed catalog request');
+  await click('管理');await click('验证并启用机器人');
   await wait(()=>[...document.querySelectorAll('button')].some(x=>x.textContent==='绑定任务'));
   await click('绑定任务');await wait(()=>document.querySelector('[data-im-body] select'));
   assert.equal(await page(()=>document.querySelector('[data-im-body] select').options.length),2);
   assert.match(await page(()=>document.querySelector('[data-im-body] select').textContent),/离线等待/);
   await click('生成一次性配对命令');await wait(()=>document.querySelector('[data-im-body] input')?.value==='/pair synthetic-code');
   const pairing=await page(()=>calls.find(x=>x.name==='pair').args[1]);assert.deepEqual(pairing,{taskId:'task',runnerId:'desktop',allowStart:false});
-  await click('关闭');await click('管理');await click('绑定任务');await wait(()=>document.querySelector('[data-im-body] select'));
+  await click('关闭');await directory();await click('管理');await click('绑定任务');await wait(()=>document.querySelector('[data-im-body] select'));
   await page(()=>{const s=document.querySelector('[data-im-body] select');s.value='1';s.onchange();});
   assert.equal(await page(()=>[...document.querySelectorAll('button')].find(x=>x.textContent==='生成一次性配对命令').disabled),true);
   await page(()=>{const c=document.querySelector('[data-im-start-consent]');c.checked=true;c.onchange();});await click('生成一次性配对命令');
@@ -65,7 +84,7 @@ if(typeof electron==='string'){
    window.originalMessages=api.im.messages;
    api.im.messages=async()=>({messages:[]});
   });
-  await click('刷新');await wait(()=>calls.filter(x=>x.name==='catalog').length>=4);
+  await directory();
   await click('管理');await click('查看绑定和消息');await wait(()=>document.querySelector('#modal').textContent.includes('刷新记录'));
   const records=()=>page(()=>document.querySelector('[data-im-body]').textContent);
   assert.match(await records(),/尚无进入任务的消息/);
@@ -80,12 +99,12 @@ if(typeof electron==='string'){
   await click('生成一次性配对命令');await wait(()=>document.querySelector('[data-im-body] input')?.value==='/pair synthetic-code');
   assert.match(await page(()=>document.querySelector('[data-im-note]').textContent),/目标企微私聊/);
   report.checks.push('WeCom legacy empty state, refreshed unpaired observation and existing bound task history');
-  await click('关闭');await click('管理');await click('查看绑定和消息');await wait(()=>[...document.querySelectorAll('button')].some(x=>x.textContent==='我已核对，结束等待'));
+  await click('关闭');await directory();await click('管理');await click('查看绑定和消息');await wait(()=>[...document.querySelectorAll('button')].some(x=>x.textContent==='我已核对，结束等待'));
   await click('我已核对，结束等待');assert.equal(await page(()=>calls.filter(x=>x.name==='dismiss').length),0);await click('确认已核对');await wait(()=>calls.some(x=>x.name==='dismiss'));
   await wait(()=>[...document.querySelectorAll('button')].some(x=>x.textContent==='解除绑定'));await click('解除绑定');await wait(()=>calls.some(x=>x.name==='unbind'));
-  await click('关闭');await click('管理');await click('撤销远程连接');assert.equal(await page(()=>calls.filter(x=>x.name==='revoke').length),0);await click('确认撤销');await wait(()=>calls.some(x=>x.name==='revoke'));
+  await click('关闭');await directory();await click('管理');await click('撤销远程连接');assert.equal(await page(()=>calls.filter(x=>x.name==='revoke').length),0);await click('确认撤销');await wait(()=>calls.some(x=>x.name==='revoke'));
   report.checks.push('uncertain results require an explicit check; revocation and unbinding call scoped APIs');
-  await click('关闭');await click('连接机器人');await page(()=>{document.querySelector('[data-im-credential]').value='second-secret';hold=true;});await click('保存机器人');
+  await click('关闭');await directory();await click('连接机器人');await page(()=>{document.querySelector('[data-im-credential]').value='second-secret';hold=true;});await click('保存机器人');
   await wait(()=>calls.filter(x=>x.name==='create').length===2);await page(()=>{owner='bob';dispatchEvent(new Event('soduwork-data-scope-changed'));});
   assert.equal(await page(()=>document.querySelector('#modal').hidden),true);
   await page(()=>finish());await delay(50);
@@ -95,6 +114,6 @@ if(typeof electron==='string'){
   await page(()=>dispose());assert.equal(await page(()=>!!document.querySelector('.im-remote')),false);
   report.checks.push('account change rejects late UI updates and subsequent old-account actions');report.ok=true;
  }).catch(error=>{report.error=error.stack||String(error);}).finally(()=>{
-  clearTimeout(timer);win?.destroy();const output=path.resolve(__dirname,'../../outputs/im-remote-ui.json');fs.mkdirSync(path.dirname(output),{recursive:true});fs.writeFileSync(output,JSON.stringify(report,null,2));console.log(JSON.stringify(report));app.exit(report.ok?0:1);
+  clearTimeout(timer);win?.destroy();const output=process.argv[2]?path.resolve(process.argv[2]):path.resolve(__dirname,'../../outputs/im-remote-ui.json');fs.mkdirSync(path.dirname(output),{recursive:true});fs.writeFileSync(output,JSON.stringify(report,null,2));console.log(JSON.stringify(report));app.exit(report.ok?0:1);
  });
 }

@@ -76,7 +76,8 @@ class Transition:
         return self.bridge.access.call("/control", {"id": self.requested, "stage": stage, **extra})
 
     def tick(self, method):
-        if not self.bridge.access.enabled or time.monotonic() < self.next_poll:
+        if (not self.bridge.access.enabled or getattr(self.bridge.access, "mode", "") == "request"
+                or time.monotonic() < self.next_poll):
             return
         self.next_poll = time.monotonic() + .15
         response = self.report("query")

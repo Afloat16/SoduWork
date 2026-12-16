@@ -85,7 +85,11 @@ assert.match(runtime, /class='wc-pop-row cp-runtime-row'/,
   'runtime rows must keep explicit icon, copy and status columns');
 assert.match(runtime, /data-state='unknown'/,
   'runtime availability must use a stable state contract');
-assert.match(composerCss, /\.cp-runtime-row\{[^}]*grid-template-columns:28px minmax\(0,1fr\) auto/,
+assert.match(composerCss, /\.cp-runtime-rows\{[^}]*grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/,
+  'wide pickers show two equal columns');
+assert.match(composerCss, /@container[^{]*max-width:[^{]+\{\s*\.cp-runtime-rows\{grid-template-columns:minmax\(0,1fr\)/,
+  'narrow pickers collapse to one column');
+assert.match(composerCss, /\.cp-runtime-row\{[^}]*grid-template-columns:20px minmax\(0,1fr\) auto/,
   'compact runtime picker must reserve the intrinsic width of its status column');
 assert.doesNotMatch(composerCss, /\.cp-runtime-pop \.wc-pop-row>span\{flex:1 1 auto\}/,
   'the generic text column must never stretch the brand icon container');
@@ -141,7 +145,10 @@ assert.match(localeChat, /'打开 Agent 管理': 'Open Agent management'/,
   'runtime management action must have an English locale entry');
 assert.match(composerCss, /cp-runtimewrap:has\(> \.wc-runtime-availability:not\(\[hidden\]\)\)/,
   'missing runtime stack must remain visible in the compact composer');
-assert.match(composerCss, /cp-runtime-availability-footer[^}]*border-top/,
+for (const source of [runtime, picker]) {
+  assert.match(source, /syncRuntimePicker/, 'both composers share filtering and detail rendering');
+}
+assert.match(composerCss, /\.cp-runtime-footer\{[^}]*border-top/,
   'runtime management must be visually separated as the picker footer');
 assert.match(bridge, /legacyOptions\.adapterId\s*\|\|\s*'pi'/,
   'Pi remains the explicit default rather than an implicit fallback');

@@ -20,7 +20,9 @@ test('personal account owns account controls while preferences retains one entry
   assert.equal(html.split('href="components/client-auth/personal-account.css"').length - 1, 1);
   const css = read('components/client-auth/personal-account.css');
   assert.match(css, /#personalAccountPanel:not\(\.show\),[\s\S]*?\[hidden\]\s*\{\s*display:\s*none\s*!important/);
-  assert.match(css, /max-width:\s*920px/);
+  assert.match(css, /--account-max-width:\s*800px/);
+  assert.match(css, /width: min\(100%, var\(--account-max-width\)\)/);
+  assert.match(account, /<details[^>]*><summary>绑定信息<\/summary><p[^>]*id="boxBindNote"/);
   assert.match(css, /var\(--ws-main-left/);
   assert.match(css, /prefers-reduced-motion/);
 });

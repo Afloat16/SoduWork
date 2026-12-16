@@ -90,3 +90,60 @@ test('old Runner sessions still execute but cannot advertise mid-session permiss
   assert.equal((await handle.setAccessPolicy(rules.create('full', root), 0)).ok, false);
   assert.equal((await session.send({ text: 'compatibility followup' }).completion).ok, true);
 });
+
+test('request-only sessions use verified admission or their own receipt, never an unrelated discovery', async t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-request-receipt-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const spec = catalog.runtime('codebuddy');
+  const request = { ...spec.accessControl, canChangeDuringSession: false };
+  const legacy = { ...request, approval: 'unsupported' };
+  let probes = 0, sessionReceipt;
+  const adapter = createRunnerRuntimeAdapter({
+    runtimeSpec: spec,
+    modelConfig: { fetchModel: async () => ({ ok: true, model: { id: 'fixture', key: 'fixture' } }) },
+    runnerRuntime: { async rpc(op) {
+      if (op === 'runtime.detect') { probes++; return { ok: true, data: { accessControl: request } }; }
+      if (op === 'job.session') return { ok: true, data: { status: 'done', items: [], accessControl: sessionReceipt } };
+      throw Error(op);
+    } },
+  });
+  const open = resumePath => ({ native: { runner: { openOptions: { cwd, resumePath } } } });
+  const fresh = await adapter.createSession(open(''));
+  try {
+    await delay(0);
+    assert.equal(fresh.snapshot().accessControl.approval, 'acp-request');
+    assert.equal(probes, 1, 'a confirmed channel must not be probed a second time in the background');
+  } finally { await fresh.dispose(); }
+  for (const [receipt, expected] of [[undefined, undefined], [legacy, 'unsupported'], [request, 'acp-request']]) {
+    sessionReceipt = receipt;
+    const session = await adapter.resumeSession(open('archive-' + expected));
+    try {
+      await until(() => session.snapshot().status === 'idle');
+      assert.equal(session.snapshot().accessControl.approval, expected);
+      assert.equal(session.snapshot().accessControl.canChangeDuringSession, false);
+    } finally { await session.dispose(); }
+  }
+});
+
+test('late Runner discovery cannot overwrite the current session permission receipt', async t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-late-access-'));
+  const delayed = Promise.withResolvers();
+  const legacy = { schema: rules.SCHEMA, supported: false, modes: [], approval: 'unsupported' };
+  const adapter = createRunnerRuntimeAdapter({
+    modelConfig: { fetchModel: async () => ({ ok: true, model: { id: 'fixture', key: 'fixture' } }) },
+    runnerRuntime: { async rpc(op) {
+      if (op === 'runtime.detect') return delayed.promise;
+      if (op === 'job.session') return { ok: true, data: { status: 'done', items: [], accessControl: legacy } };
+      throw Error(op);
+    } },
+  });
+  const session = await adapter.resumeSession({ native: { runner: { openOptions: { cwd, resumePath: 'legacy-receipt' } } } });
+  t.after(async () => { await session.dispose(); fs.rmSync(cwd, { recursive: true, force: true }); });
+  await until(() => session.snapshot().status === 'idle');
+  assert.equal(session.snapshot().accessControl.approval, 'unsupported');
+  delayed.resolve({ ok: true, data: { accessControl: { schema: rules.SCHEMA,
+    supported: true, modes: [...rules.MODES], canChangeDuringSession: true } } });
+  await delay(0);
+  assert.equal(session.snapshot().accessControl.approval, 'unsupported');
+  assert.equal(session.snapshot().accessControl.canChangeDuringSession, false);
+});

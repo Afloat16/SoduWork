@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
 
-from ..agent_catalog import AGENTS
+from ..agent_catalog import DISPATCH_AGENTS as AGENTS
 from ..config import get_settings
 from ..conversation_handoff_models import ConversationHandoff as Handoff
 from ..models import Attachment, Task

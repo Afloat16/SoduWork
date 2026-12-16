@@ -149,12 +149,14 @@ async def desktop_target(session, client, runner, agent, required):
 
 
 def device_model_target_error(s) -> str:
-    """Reject a device-owned model when the selected Runner is not this desktop."""
+    """Reject interactive-only runtimes and cross-device local model routes."""
+    from ..agent_catalog import DISPATCH_AGENTS as AGENTS, LOCAL_DIALOGUE_ONLY
+    assignee = str(getattr(s, "assignee_id", "") or "").strip()
+    if assignee.lower().split(":")[-1] in LOCAL_DIALOGUE_ONLY:
+        return "所选底座仅支持本机对话，不能配置自动化任务。"
     if schedule_model_source(s) != "device":
         return ""
-    assignee = str(getattr(s, "assignee_id", "") or "").strip()
     runtime = assignee.replace("local:", "", 1) if assignee.startswith("local:") else ""
-    from ..agent_catalog import AGENTS
     if runtime and AGENTS.get(runtime, {}).get("modelMode") == "managed":
         return ""
     match = re.fullmatch(r"runner:([^:]+):([a-z][a-z0-9-]{0,39})", assignee)
@@ -251,7 +253,7 @@ async def validate_direct_execution(session: AsyncSession, s):
 
 def _owner_desktop_model_selection(s, client) -> bool:
     """Only the original desktop may resolve a missing choice from private models."""
-    from ..agent_catalog import AGENTS
+    from ..agent_catalog import DISPATCH_AGENTS as AGENTS
     from . import runner_hub, schedule_access
     if not schedule_access.is_owner(s, client):
         return False

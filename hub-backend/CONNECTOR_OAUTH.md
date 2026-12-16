@@ -25,21 +25,34 @@
 
 OAuth 授权引用不随导出、导入或共享传播；目标账号必须重新登录。删除或更换连接绑定会在同一事务删除原本地令牌；关闭尚未保存的授权也会清理。迟到的关闭请求不会撤销已成功保存的连接。此操作不在供应商处撤销整个应用授权，平台级撤销仍由平台账号设置执行。
 
+## 同一服务的多个个人连接
+
+同一服务的每个连接使用独立的标识和名称，分别完成 OAuth 授权。每个个人连接最多保存 10 个 `tags`，每个标签含 1–24 个 Unicode 字符。可以用“财务”“测试”区分用途，请勿把凭据写入标签。单独修改标签时，向 `PATCH /api/v1/mcp-servers/{id}/tags` 提交 `{"tags":["财务"],"originalTags":[]}`。可选字段 `originalTags` 用于防止并发修改冲突。空数组表示清空，更新连接时省略 `tags` 则保留原值。共享和导出不携带个人标签。
+
+为已选用的公司连接设置个人标签，请向 `PATCH /api/v1/mcp-servers/company/{id}/tags` 提交相同格式的请求。标签只对本设备当前账号有效，与公司配置和相同标识的个人连接分别存储。修改个人内置连接的标签不影响其受保护的设置。
+
+例如，`MySQL #财务 #[East Region]` 要求同一个获准连接同时具备这两个标签。目标缺失、停用或不唯一时需要用户进一步确认。Hub 只依据本轮已确认的用户原文选择连接，不从系统拼接的需求上下文推断。按标签选择的会话授权票据绑定连接标识及配置，目标发生变化后原票据失效。插件仍受已声明的连接名称和工具权限限制。
+
 ## 探测状态
 
 - configured：配置与工具目录可用，但未验证业务账号。
-- verified：审核过的只读身份接口或数据库常量只读查询通过。
+- verified：审核过的身份检查或数据库只读验证通过。
 - needs_auth：供应商明确拒绝授权，需要重新连接。
 - offline：需要的执行机不在线。
 - error：网络或运行异常，不能假定账号已失效。
 
-固定商业连接器只调用审核过的身份接口，未知连接器不会猜测或执行第一个业务工具。数据库仅执行只读事务内的 SELECT 1，不读取业务表。旧 Runner 没有返回身份探测标志时只显示配置就绪。自动化预检保留这些状态，并区分执行机离线与授权失效。
+固定商业连接器只调用审核过的身份接口，未知连接器不会猜测或执行第一个业务工具。旧 Runner 没有返回身份探测标志时只显示配置就绪。自动化预检保留这些状态，并区分执行机离线与授权失效。
+
+只有执行机实际通过数据库只读检查，才会返回 `connectivityTested: true`。PostgreSQL、MySQL 和 ClickHouse 在只读模式下执行常量查询。SQLite 以只读模式打开已有文件，检查页数及表结构，仅确认文件可读，不涉及账号验证，也不扫描全部记录排查损坏。Redis 和 MongoDB 执行 ping。Elasticsearch 验证登录身份，匿名连接检查服务版本。匿名 Redis、MongoDB 和 Elasticsearch 探测通过时仍保留 `configured` 和 `authenticationTested: false`。探测成功不代表对具体资源具有权限，也不授予写入权限。
+
+启用读信工具的 Gmail 连接使用用户提供的 Google 访问令牌调用 `users.getProfile`，仅请求 `fields=emailAddress`。执行机在内存中核对邮箱地址，仅返回验证状态，不读信、不发信。此检查需要 `gmail.readonly` 等权限。仅发送或管理标签的连接跳过检查。旧版允许写入但未指定工具清单的连接若收到 HTTP 403，仍保留 `configured` 状态，因为仅发送的令牌可能有效。身份验证成功不代表已获得发信权限。
 
 ## 验证边界与依据
 
 后端自动化测试覆盖单项并发更新、加密与账号隔离、跨 Hub 拒绝、PKCE / state、取消、过期、续期、保存到实际派发、导出限制和探测状态。供应商接口使用受控夹具模拟，未配置真实 Google / Microsoft 应用及账号，因此尚未做真实供应商登录与续期验收。部署后应由授权用户完成平台登录及只读验证。
 
 - Google 授权与续期：https://developers.google.com/identity/protocols/oauth2/web-server
+- [Gmail 账号资料接口与授权范围](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users/getProfile)
 - Google Drive 身份接口：https://developers.google.com/workspace/drive/api/reference/rest/v3/about/get
 - Microsoft 授权码与 PKCE：https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow
 - Microsoft 权限：https://learn.microsoft.com/en-us/graph/permissions-reference

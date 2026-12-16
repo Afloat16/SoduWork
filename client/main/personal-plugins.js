@@ -18,12 +18,10 @@ const { normalizeBody, normalizeInstallSetup, slug } = schema.create({
 const SCHEMA = 1;
 const MAX_PLUGINS = 200;
 const MAX_VERSIONS = 30;
-const BUILDER_ID = 'local:plugin-builder';
+const { BUILDER_ID, SKILL_STUDIO_ID, MCP_STUDIO_ID } = require('./pi-session/creation-turn.cjs');
 const APP_DEVELOPER_ID = 'local:app-developer';
-const SKILL_STUDIO_ID = 'local:skill-studio';
 const skillStudio = require('./skill-studio-plugin');
 const mcpStudio = require('./mcp-studio-plugin');
-const MCP_STUDIO_ID = 'local:mcp-studio';
 const PRODUCT_INCUBATOR_ID = 'local:product-incubator';
 const productIncubator = require('./product-incubator-plugin');
 // These services are implemented by SoduWork itself. They are declared in a
@@ -576,6 +574,22 @@ function get(app, pluginId) {
   return publicPlugin(plugin, true);
 }
 
+// Recompile a declared connection from the installed revision. Neither the
+// renderer nor a plugin can supply a command, document or credential here.
+function connectionDraft(item, checksum, name) {
+  const body = item?.localDraft;
+  if (!item?.enabled || item.builtIn || !checksum || item.checksum !== checksum ||
+      !body || !item.dependencyReadiness?.requiredMcp?.includes(name) || !body.mcpServers?.includes(name)) return;
+  const resources = (body.resources || []).filter(row => row.path === 'references/connections/' + name + '.mcp.json');
+  const [file] = resources;
+  if (resources.length !== 1 || file.kind !== 'reference' || file.size > 1024 * 1024 ||
+      !['utf8', 'base64'].includes(file.encoding)) return;
+  const bytes = Buffer.from(file.content, file.encoding);
+  if (bytes.length !== file.size || crypto.createHash('sha256').update(bytes).digest('hex') !== file.sha256) return;
+  const compiled = require('./conversation/connector-draft.cjs').prepare(bytes);
+  if (compiled?.summary.name === name) return { ok: true, name, text: compiled.text };
+}
+
 function exportDraft(app, pluginId) {
   const plugin = read(app).plugins.find((item) => item.id === String(pluginId || ''));
   if (!plugin) throw new Error('个人插件不存在');
@@ -881,6 +895,15 @@ function install({ app, ipcMain, dialog, safeStorage, identityOf, fetchImpl }) {
   ipcMain.handle('personal-plugin-list', async (_event, options) => ({ ok: true,
     items: await require('./personal-plugin-catalog-worker.cjs').catalog(app, Boolean(options && options.includeDisabled)) }));
   ipcMain.handle('personal-plugin-get', (_event, pluginId) => ({ ok: true, plugin: get(app, pluginId) }));
+  ipcMain.handle('personal-plugin-connection-draft', async (event, pluginId, checksum, name) => {
+    try {
+      if (require('./platform-connections/index.cjs').trustedSender(event)) {
+        const item = await shared.use(pluginId);
+        return connectionDraft(item, checksum, name) || { ok: false };
+      }
+    } catch { /* No raw resource or compiler diagnostics in the chat. */ }
+    return { ok: false };
+  });
   ipcMain.handle('personal-plugin-preflight', async (_event, body) => preflightCandidate(app,await access.body(body),{identityOf,fetchImpl}));
   ipcMain.handle('personal-plugin-preflight-archive', async (_event, _name, content) => {
     const result = await require('./app-resource-cache.cjs').request({action:'preflight-archive',content});

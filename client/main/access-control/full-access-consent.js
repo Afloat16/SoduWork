@@ -11,7 +11,7 @@ const ANSWER = 'soduwork-full-access-consent:answer';
 const SIZE = 'soduwork-full-access-consent:size';
 const THEME = 'soduwork-full-access-consent:theme';
 
-function content(scope) {
+function content(scope, bot) {
   const t = locale.translate;
   const value = {
     lang: locale.getLocale(), title: t('允许完全访问？'),
@@ -31,6 +31,13 @@ function content(scope) {
     category: t('默认授权模式'), scopeValue: t('此设备的新建对话'),
     adjustment: t('持续生效，直到在设置中更改；已有会话不受影响。'),
     allow: t('设为默认完全访问'),
+  });
+  if (scope === 'requirement-bot') Object.assign(value, {
+    title: bot.mode === 'review' ? t('允许自动验收完全访问？') : t('允许自动处理完全访问？'),
+    description: t('仅限本机当前账号的后续任务'),
+    scope: t('底座和插件'),
+    scopeValue: [bot.adapterId, bot.pluginId].filter(Boolean).join(' · '),
+    adjustment: t('适用于本机此账号的当前及后续任务，重启后仍有效。可在需求池切回标准权限。'),
   });
   return value;
 }
@@ -57,7 +64,7 @@ function create({ app, BrowserWindow, View, WebContentsView, ipcMain, screen, pl
     const item = entry(event);
     if (!item || !item.ownerValid()) return null;
     item.presented = true;
-    return { requestId: item.id, ...content(item.scope), appearance: themeSource.snapshot(item.parent),
+    return { requestId: item.id, ...content(item.scope, item.bot), appearance: themeSource.snapshot(item.parent),
       ...(item.overlay ? { bounds: item.position(item.naturalHeight) } : {}) };
   });
   ipcMain.handle(ANSWER, (event, value) => {
@@ -101,7 +108,9 @@ function create({ app, BrowserWindow, View, WebContentsView, ipcMain, screen, pl
       const systemPlacement = !anchoredView && platform === 'linux' && !embedded && !x11;
       const disposers = [];
       let window, view, backdrop, timer, done = false;
-      const item = { id: randomUUID(), presented: false, window: null, contents: null, overlay: anchoredView, parent, scope: options.scope === 'default' ? 'default' : 'session',
+      const item = { id: randomUUID(), presented: false, window: null, contents: null, overlay: anchoredView, parent,
+        scope: ['default', 'requirement-bot'].includes(options.scope) ? options.scope : 'session',
+        bot: options.scope === 'requirement-bot' ? options : null,
         ownerValid: () => validOwner(parent) && parent.webContents === ownerContents && ownerContents.getURL() === ownerURL &&
           (!view || parent.contentView.children.at(-1) === view) &&
           (!source || ((systemPlacement || anchoredView) && source === ownerContents) ||

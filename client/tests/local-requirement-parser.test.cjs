@@ -103,6 +103,24 @@ test('private parsing requests generated fields in the current UI language', asy
   assert.match(instructions[2], /Output language: Simplified Chinese\./);
 });
 
+test('form parsing passes SVG XML as bounded local reference data and keeps it out of system instructions', async () => {
+  let request;
+  const api = rendererParser(async input => {
+    request = input;
+    return { ok: true, text: '{"title":"Diagram draft"}' };
+  });
+  const context = { window: { URL: { createObjectURL: () => 'blob:fixture' } }, File, Blob, TextDecoder };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/conversation-attachments.js'), 'utf8'), context);
+  const picker = context.window.ConversationAttachments.create({});
+  const xml = '<svg><text>流程图</text><!--' + 'a'.repeat(2000) + '--><desc>Bounded tail</desc></svg>';
+  picker.add([new File([xml], 'diagram.svg', { type: 'image/svg+xml' })]);
+  const analysis = await picker.analysis();
+  assert.equal((await api.parseTaskText('Read the diagram', 'local:test', analysis)).title, 'Diagram draft');
+  assert.match(request.input, /diagram\.svg.*\n<svg><text>流程图<\/text>/);
+  assert.doesNotMatch(request.input, /Bounded tail|base64|未上传附件内容/);
+  assert.doesNotMatch(request.instructions, /diagram\.svg|流程图|<svg>/);
+});
+
 test('the creation form never promotes the submitted task or its references to system instructions', async () => {
   const requests = [];
   const api = rendererParser(async request => {

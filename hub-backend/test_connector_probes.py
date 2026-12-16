@@ -3,11 +3,17 @@ import os
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 os.environ.setdefault("AUTH_SECRET", "connector-probe-fixture-signing-key")
 os.environ.setdefault("ADMIN_PASS", "connector-probe-fixture-password")
+from contextlib import closing
 import json
+from pathlib import Path
+import sqlite3
+import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
-from app.services import connector_database, mcp_servers
+from app.services import connector_database, connector_database_extra as extra, connector_health, mcp_servers
+from test_connector_database_extra import health, spec
 
 
 class ProbeTests(unittest.IsolatedAsyncioTestCase):
@@ -60,6 +66,7 @@ class ProbeTests(unittest.IsolatedAsyncioTestCase):
                     result = json.loads(connector_database.execute({}, "health"))
                 self.assertEqual(result["connectionState"], "verified")
                 self.assertTrue(result["authenticationTested"])
+                self.assertTrue(result["connectivityTested"])
                 sql = [str(call.args[0]) for call in cursor.execute.call_args_list]
                 self.assertTrue(any("READ ONLY" in value for value in sql))
                 self.assertEqual(sql[-1], "SELECT 1")
@@ -70,6 +77,9 @@ class ProbeTests(unittest.IsolatedAsyncioTestCase):
     def test_database_health_classifies_auth_without_returning_driver_details(self):
         cases = [(Exception(1045, "private-account"), "needs_auth"),
                  (Exception({"C": "28P01", "M": "private-account"}), "needs_auth"),
+                 (Exception({"C": "42501", "M": "private-permission"}), "needs_auth"),
+                 (Exception(1227, "private-role"), "needs_auth"),
+                 (ImportError("private-driver"), "error"),
                  (RuntimeError("private-network"), "error")]
         for error, state in cases:
             with self.subTest(state=state), patch.object(connector_database, "config", return_value=("postgres", {})), patch.object(connector_database, "connect", side_effect=error):
@@ -77,6 +87,167 @@ class ProbeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["connectionState"], state)
             self.assertFalse(result["ok"])
             self.assertNotIn("private-", json.dumps(result))
+
+    def test_database_health_requires_exact_constant_result(self):
+        for kind in ("postgres", "mysql"):
+            for row in (None, [], (False,), (True,), (1.0,), ("1",), (1, 2), {1: "private-row"}):
+                with self.subTest(kind=kind, row=row), patch.object(connector_database, "config", return_value=(kind, {})), \
+                        patch.object(connector_database, "connect") as connect:
+                    connection = connect.return_value
+                    connection.cursor.return_value.fetchone.return_value = row
+                    result = json.loads(connector_database.execute({}, "health"))
+                    self.assertFalse(result["ok"])
+                    self.assertFalse(result["connectivityTested"])
+                    self.assertNotIn("private-", json.dumps(result))
+                    connection.rollback.assert_called_once()
+                    connection.close.assert_called_once()
+
+    def test_sqlite_requires_an_initialized_readable_file_and_does_not_modify_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "private-database.sqlite"
+            target = spec("sqlite", SQLITE_PATH=str(path))
+            with closing(sqlite3.connect(path)) as connection:
+                connection.execute("CREATE TABLE private_table (id INTEGER PRIMARY KEY)")
+            valid = path.read_bytes()
+            result = health(target)
+            self.assertTrue(result["connectivityTested"])
+            self.assertEqual(path.read_bytes(), valid)
+            self.assertNotIn("private", json.dumps(result))
+            for body in (b"", b"private-data", valid[:100], valid[:-4096]):
+                with self.subTest(size=len(body)):
+                    path.write_bytes(body)
+                    result = health(target)
+                    self.assertFalse(result["ok"])
+                    self.assertFalse(result["connectivityTested"])
+                    self.assertEqual(path.read_bytes(), body)
+                    self.assertNotIn("private", json.dumps(result))
+
+    def test_mongo_ping_only_uses_selected_database_and_requires_a_numeric_ack(self):
+        for credentials in ({}, {"MONGO_USER": "private-user", "MONGO_PASSWORD": "private-password"}):
+            target = spec("mongodb", MONGO_HOST="localhost", MONGO_DATABASE="fixture", **credentials)
+            with patch.object(extra, "_mongo_connection") as connect:
+                client = connect.return_value.__enter__.return_value
+                database = client["fixture"]
+                database.command.return_value = {"ok": 1.0}
+                result = health(target)
+                self.assertTrue(result["connectivityTested"])
+                self.assertIs(result["authenticationTested"], bool(credentials))
+                self.assertNotIn("private", json.dumps(result))
+                database.command.assert_called_once_with("ping")
+                client.admin.command.assert_not_called()
+                for reply in ({"ok": True}, {"ok": 1, "errmsg": "private-detail"}, {}):
+                    database.command.return_value = reply
+                    result = health(target)
+                    self.assertFalse(result["connectivityTested"])
+                    self.assertNotIn("private", json.dumps(result))
+
+    def test_clickhouse_probe_is_a_fixed_readonly_query_with_a_complete_result(self):
+        target = spec("clickhouse", CH_URL="https://fixture.invalid", CH_DATABASE="fixture",
+                      CH_USER="private-user", CH_PASSWORD="private-password")
+        with patch.object(extra, "_http") as request:
+            request.return_value = {"data": [{"connected": 1}]}
+            result = health(target)
+            self.assertTrue(result["connectivityTested"])
+            self.assertTrue(result["authenticationTested"])
+            self.assertNotIn("private", json.dumps(result))
+            self.assertIn("readonly=1", request.call_args.args[3])
+            self.assertIn("database=fixture", request.call_args.args[3])
+            self.assertEqual(request.call_args.args[4], b"SELECT 1 AS connected FORMAT JSON")
+            for reply in ({"data": [{"connected": True}]}, {"data": [{"connected": 1}], "error": "private"},
+                          {"data": []}, {"data": [{"connected": 1}], "exception": "private"}):
+                request.return_value = reply
+                result = health(target)
+                self.assertFalse(result["connectivityTested"])
+                self.assertNotIn("private", json.dumps(result))
+
+    def test_clickhouse_rejects_exception_headers_even_on_http_success(self):
+        target = spec("clickhouse", CH_URL="http://fixture.invalid", CH_DATABASE="fixture")
+        with patch.object(extra.http.client, "HTTPConnection") as connect:
+            response = connect.return_value.getresponse.return_value
+            response.status = 200
+            response.getheader.return_value = "60"
+            result = health(target)
+            self.assertEqual(result["connectionState"], "error")
+            self.assertFalse(result["connectivityTested"])
+            response.read1.assert_not_called()
+            connect.return_value.close.assert_called_once()
+
+    def test_elasticsearch_checks_the_requested_identity_and_drops_all_details(self):
+        basic = {"ES_USERNAME": "private-reader", "ES_PASSWORD": "private-password"}
+        key = {"ES_API_KEY": "private-key"}
+        for credentials, response, state in (
+                ({}, {"version": {"number": "8.0.1"}}, "configured"),
+                ({}, {"version": {"number": True}}, "error"),
+                ({}, {"version": {"number": "private-placeholder"}}, "error"),
+                (basic, {"username": "private-reader", "authentication_type": "realm"}, "verified"),
+                (basic, {"username": "private-other"}, "needs_auth"),
+                (basic, {"username": "private-reader", "enabled": False}, "needs_auth"),
+                (basic, {"username": True}, "error"),
+                (key, {"username": "private-owner", "authentication_type": "api_key"}, "verified"),
+                (key, {"username": "private-owner", "authentication_type": "anonymous"}, "needs_auth"),
+                (key, {"username": "private-owner", "error": "private-reason"}, "error")):
+            with self.subTest(state=state), patch.object(extra, "_http", return_value=response) as request:
+                result = health(spec("elasticsearch", ES_URL="https://fixture.invalid", **credentials))
+                self.assertEqual(result["connectionState"], state)
+                self.assertIs(result["connectivityTested"], state in ("verified", "configured"))
+                self.assertIs(result["authenticationTested"], state == "verified")
+                self.assertEqual(request.call_args.args[2:5],
+                                 ("GET", "/_security/_authenticate" if credentials else "/", None))
+                self.assertNotIn("private", json.dumps(result))
+
+    def test_probe_metadata_never_promotes_failed_or_legacy_results(self):
+        for state in ("verified", "configured"):
+            for ok in (False, "true", 1, None):
+                result = connector_health.metadata({"ok": ok, "connectionState": state,
+                    "authenticationTested": True, "connectivityTested": True})
+                self.assertFalse(result["ok"])
+                self.assertFalse(result["authenticationTested"])
+                self.assertFalse(result["connectivityTested"])
+        for payload in ({"tools": ["read"]}, {"ok": True}, {"ok": True, "connectivityTested": True},
+                        {"ok": True, "connectionState": "configured", "connectivityTested": "true"}):
+            result = connector_health.metadata(payload)
+            self.assertEqual(result["connectionState"], "configured")
+            self.assertFalse(result["connectivityTested"])
+        success = connector_health.result("verified", True, connectivity_tested=True)
+        for invalid in ({}, {**success, "missingEnabledTools": ["read"]}, {**success, "error": "private-error"}):
+            result = connector_health.metadata(invalid)
+            self.assertFalse(result["ok"])
+            self.assertFalse(result["connectivityTested"])
+        self.assertFalse(connector_health.metadata({"ok": True, "connectionState": []})["ok"])
+
+    async def test_redis_probe_survives_runner_and_personal_and_company_api_boundaries(self):
+        from app.api import capabilities, mcp_management
+        from app.services import connector_oauth as oauth, runner_hub
+        from runner_main import Runner
+
+        class LocalRunner:
+            id, host, version = "fixture", "fixture", "1.12.91"
+
+            async def call(self, op, body, **kwargs):
+                return await Runner._mcp(self, {"op": op, **body})
+
+        client = SimpleNamespace(id="fixture")
+        for credentials in ({}, {"REDIS_PASSWORD": "private-password"}):
+            target = dict(spec("redis", REDIS_HOST="localhost", **credentials), id="fixture", enabled=True, type="stdio")
+            with patch.object(extra, "_redis_connection") as connect, \
+                    patch.object(runner_hub, "for_client", return_value=LocalRunner()), \
+                    patch.object(mcp_servers, "load", AsyncMock(return_value=[target])), \
+                    patch.object(capabilities, "_personal_mcp_spec", return_value=target), \
+                    patch.object(oauth, "resolve", AsyncMock(return_value=target)):
+                redis = connect.return_value.__enter__.return_value
+                redis.ping.return_value = True
+                personal = await capabilities.probe_my_mcp_server(target, client=client, session=object())
+                company = await mcp_management.probe_company("fixture", client=client, session=object())
+                self.assertEqual(redis.ping.call_count, 2)
+                for result in (personal, company):
+                    self.assertTrue(result["connectivityTested"])
+                    self.assertIs(result["authenticationTested"], bool(credentials))
+                    self.assertEqual(result["connectionState"], "verified" if credentials else "configured")
+                    self.assertNotIn("private", json.dumps(result))
+                redis.ping.return_value = False
+                failed = await capabilities.probe_my_mcp_server(target, client=client, session=object())
+                self.assertFalse(failed["ok"])
+                self.assertFalse(failed["connectivityTested"])
 
     async def test_oauth_network_failure_reaches_ui_as_retryable_error(self):
         from app.api import capabilities

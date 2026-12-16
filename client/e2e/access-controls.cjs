@@ -124,7 +124,7 @@ app.whenReady().then(async () => {
   for (let i = 0; i < 50 && !dialog.isDestroyed(); i++) await delay(20);
   assert.equal(dialog.isDestroyed(), true, 'hiding the native prompt should cancel the outstanding consent');
   assert.equal(fixture.access.policy.mode, 'standard');
-  await click('full'); dialog = await dialogReady();
+  await changeMode(); dialog = await dialogReady();
   await clickConsent(dialog, '#consentAcknowledged'); await clickConsent(dialog, '#consentAllow'); await turn;
   assert.equal(fullConfirmations, 3); assert.equal(fixture.access.policy.mode, 'full');
   assert.equal(fs.readFileSync(fullTarget, 'utf8'), 'full consent');

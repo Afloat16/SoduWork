@@ -33,6 +33,55 @@ function fixture(t) {
   return { root, a, b, opens, sends, config, request, use: owner => { current = owner; } };
 }
 
+test('creator credentials in text, plugin values and inputs never reach the first-send journal', async t => {
+  const f = fixture(t), pluginId = 'local:mcp-studio';
+  let received;
+  const service = create({ ...f.config, async send(...args) {
+    received = fs.readFileSync(args[3][0].path, 'utf8');
+    return f.config.send(...args);
+  } });
+  const secret = 'password=synthetic-test-only';
+  const { zip } = require('../../skills/skill-studio/scripts/skill-zip.cjs');
+  const source = path.join(f.root, 'openapi.yaml');
+  fs.writeFileSync(source, '\ufeff' + secret, 'utf16le');
+  for (const patch of [
+    { text: secret },
+    { open: { contextPrompts: [secret] } },
+    { turn: { plugins: [{ pluginId, inputValues: { brief: secret } }] } },
+    { attachments: [{ name: '.env', data: Buffer.from('private') }] },
+    { attachments: [{ name: 'openapi.yaml', path: source }] },
+    { attachments: [{ name: 'a.txt', data: Buffer.from('safe') }, { name: 'mcp.json', data: Buffer.from(secret) }] },
+    { attachments: [{ name: 'bundle.skill', data: zip({ 'fixture/SKILL.md': secret }) }] },
+  ]) {
+    const result = await service.start(null, { ...f.request(), turn: { plugins: [{ pluginId }] }, ...patch });
+    assert.equal(result.ok, false);
+    assert.equal(result.notSent, true);
+    assert.doesNotMatch(JSON.stringify(result), /synthetic-test-only/);
+  }
+  assert.deepEqual(fs.readdirSync(f.root), ['openapi.yaml']);
+  assert.deepEqual(f.opens, []);
+  fs.writeFileSync(source, 'password: ${DB_PASSWORD}');
+  const request = { ...f.request(), turn: { plugins: [{ pluginId, inputValues: { target: 'soduwork' } }] },
+    attachments: [{ name: 'openapi.yaml', path: source }] };
+  const result = await service.start(null, request);
+  assert.equal(result.ok, true, result.reason);
+  await service.act(null, request.intentId, 'wait');
+  assert.deepEqual(f.sends[0].options.plugins, request.turn.plugins);
+  assert.equal(received, 'password: ${DB_PASSWORD}');
+});
+
+test('a local credential template cannot be sent or journaled even outside creation mode', async t => {
+  const f = fixture(t), service = create(f.config);
+  const text = require('../core/connector-secret-file').marker + ' synthetic';
+  for (const input of [{ text }, { attachments: [{ name: 'renamed.txt', data: Buffer.from(text) }] }]) {
+    const result = await service.start(null, { ...f.request('hello'), turn: {}, ...input });
+    assert.equal(result.notSent, true);
+    assert.match(result.reason, /凭据文件/);
+  }
+  assert.deepEqual(fs.readdirSync(f.root), []);
+  assert.deepEqual(f.opens, []);
+});
+
 test('click timing is associated with a persisted, attachment-complete receipt', async t => {
   const f = fixture(t), measured = [];
   const request = f.request();
@@ -159,6 +208,25 @@ test('pre-admission refusal retains the allocated handle and recognizes only the
   const restarted = create(config); await restarted.list(null); await tick();
   assert.equal((await restarted.act(null, req.intentId, 'wait')).row.status, 'accepted');
   assert.equal(f.opens.length, 1); assert.deepEqual(sends.map(row => row.ref), ['ref-1', 'ref-1']);
+});
+
+test('an in-place first-send retry preserves the explicit exit from a creator', async t => {
+  const f = fixture(t), req = f.request();
+  req.turn = { plugins: [{ pluginId: 'local:skill-studio' }] };
+  const service = create({ ...f.config, async send(...args) {
+    await f.config.send(...args);
+    return f.sends.length === 1 ? { ok: false, notSent: true, reason: 'preflight refused' } : { ok: true };
+  } });
+  await service.start(null, req);
+  const failed = (await service.act(null, req.intentId, 'wait')).row;
+  const retry = { expected: failed.attemptId, sessionId: failed.sessionId, ref: 'ref-1', attemptId: 'ui-plain-chat' };
+  const result = await service.start(null, { ...req, text: 'Ordinary chat',
+    turn: { plugins: [], clearPluginSelection: true } }, retry);
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(f.sends[0].options.clearPluginSelection, undefined);
+  assert.equal(f.sends[1].options.clearPluginSelection, true);
+  assert.deepEqual(f.sends[1].options.plugins, []);
+  assert.equal(f.opens.length, 1);
 });
 
 test('an edited retry on a different runtime records its native segment and keeps its original conversation', async t => {

@@ -312,9 +312,11 @@ class ExecutionHostCleanupTests(unittest.TestCase):
         finish = Mock(side_effect=lambda *args: finished.set())
         proc = Mock(pid=12345)
         proc.stdin = Mock()
+        # A policy-bearing launch must enter the trusted bridge before it can reach cleanup.
+        bridge = [sys.executable, '--acp-bridge', '--', 'synthetic']
         with patch.object(local_process, '_env_for', return_value={}), \
-                patch.object(local_process, '_command_argv', return_value=['synthetic']), \
-                patch('app.services.access_broker.attach'), patch('app.services.access_broker.close'), \
+                patch.object(local_process, '_command_argv', return_value=bridge), \
+                patch('app.services.access_broker.attach') as attach, patch('app.services.access_broker.close'), \
                 patch.object(local_process, '_append_raw'), patch.object(local_process, '_watchdog'), \
                 patch.object(local_process.subprocess, 'Popen', return_value=proc), \
                 patch.object(local_spool, 'prepare', return_value=(self.spec, ['synthetic'])), \
@@ -325,6 +327,7 @@ class ExecutionHostCleanupTests(unittest.TestCase):
                 {'accessPolicy': {'mode': 'full'}}, {}, gate_check=lambda *args: '',
                 on_line=Mock(), finish=finish, kill_tree=self.kill)
             self.assertTrue(finished.wait(2))
+        attach.assert_called_once()
         join.assert_called_once()
         self.assertIs(join.call_args.kwargs['proc'], proc)
         finish.assert_called_once_with(self.ref, 0, {}, '')

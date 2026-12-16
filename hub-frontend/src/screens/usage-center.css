@@ -277,9 +277,10 @@
      stays centered below; a dense list still scrolls inside it. */
   .ugc-scene-overview { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; justify-items: center; gap: 14px 22px; min-height: 158px; margin-bottom: 14px; }
   .ugc-donut { width: 132px; height: 132px; }
-  .ugc-scene-lead { align-items: center; text-align: center; }
-  .ugc-scene-lead > b { max-width: 320px; }
-  .ugc-scene-lead > span { white-space: nowrap; }
+  .ugc-scene-lead { align-items: center; text-align: center; max-width: 100%; }
+  .ugc-scene-lead > b { max-width: min(100%, 320px); }
+  .ugc-scene-lead > span { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: center; gap: 2px 6px; }
+  .ugc-scene-lead > span > small { margin-left: 0; }
   .ugc-scenes .ugc-scene-list { flex: 1 1 auto; min-height: 37.75px; max-height: 190px; width: min(100%, 420px); margin-inline: auto; }
   .ugc-scenes .ugc-chart-note { margin-top: auto; text-align: center; }
 }

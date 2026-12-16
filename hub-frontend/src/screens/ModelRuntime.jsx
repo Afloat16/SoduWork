@@ -118,11 +118,11 @@ export default function ModelRuntime({ providers, models, catalogActions, catalo
       </button>
       <div id={servicesId} className="model-runtime-services-body" hidden={!servicesOpen}>
         {!data && !error && <p className="model-runtime-empty">{tx("正在读取运行状态…")}</p>}
-        {!error && data?.groups?.length ? <div className="model-runtime-table" tabIndex={0} role="region" aria-label={tx("实时请求分布")}><table><thead><tr><th>{tx("服务 / 模型")}</th><th>{tx("生成中")}</th><th>{tx("等待中")}</th></tr></thead>
+        {data?.groups?.length ? <div className="model-runtime-table" tabIndex={0} role="region" aria-label={tx("实时请求分布")}><table><thead><tr><th>{tx("服务 / 模型")}</th><th>{tx("生成中")}</th><th>{tx("等待中")}</th></tr></thead>
           <tbody>{data.groups.map(g => <tr key={`${g.provider}:${g.model}`}><td>{g.provider} / {g.model}</td>
             <td>{g.running}</td><td>{g.queued}</td></tr>)}</tbody></table></div>
           : null}
-        {!error && data && !data.groups?.length && <p className="model-runtime-empty">{tx("当前没有正在生成或排队的请求")}</p>}
+        {data && !data.groups?.length && <p className="model-runtime-empty">{tx("当前没有正在生成或排队的请求")}</p>}
       </div>
     </div>
     </div>
@@ -138,7 +138,21 @@ function CapacityForm({ initial, providers, models, onClose, onSaved }) {
   const [busy, setBusy] = useState(false)
   const [provider, setProvider] = useState(providers[0]?.id || '')
   const [model, setModel] = useState(models[0]?.id || '')
+  const [invalid, setInvalid] = useState(null)
+  const invalidInput = useRef(null)
+  const overrides = useRef(null)
+  const errorId = useId()
+  useEffect(() => {
+    if (invalid) invalidInput.current?.focus()
+  }, [invalid])
+  function validation(key) {
+    return invalid?.key === key ? { ref: invalidInput, 'aria-invalid': true, 'aria-describedby': errorId } : {}
+  }
+  function feedback(key) {
+    return invalid?.key === key && <span className="model-runtime-error" role="alert" id={errorId}>{invalid.message}</span>
+  }
   function override(group, name, value) {
+    setInvalid(null)
     setPolicy(prev => {
       const entries = { ...prev[group] }
       if (value === '') delete entries[name]
@@ -147,11 +161,26 @@ function CapacityForm({ initial, providers, models, onClose, onSaved }) {
     })
   }
   async function save() {
-    setBusy(true); setError('')
-    try {
-      for (const [key, label, min, max] of FIELDS) {
-        if (!Number.isInteger(policy[key]) || policy[key] < min || policy[key] > max) throw new Error(tx("{0}应为 {1}–{2} 的整数", [label, min, max]))
+    setError('')
+    function check(key, label, value, min, max) {
+      if (Number.isInteger(value) && value >= min && value <= max) return true
+      setInvalid({ key, message: tx("{0}应为 {1}–{2} 的整数", [label, min, max]) })
+      return false
+    }
+    for (const [key, label, min, max] of FIELDS) {
+      if (!check(key, label, policy[key], min, max)) return
+    }
+    for (const [group, label, select] of [['providers', tx('服务并发上限'), setProvider], ['models', tx('模型并发上限'), setModel]]) {
+      for (const [name, value] of Object.entries(policy[group])) {
+        if (!check(group, label, value, 1, MAX_POLICY_CONCURRENCY)) {
+          if (overrides.current) overrides.current.open = true
+          select(name)
+          return
+        }
       }
+    }
+    setBusy(true); setInvalid(null)
+    try {
       await api.saveModelRuntime({ policy, expectedRevision: initial.revision })
       toast(tx("已保存，新请求按新策略执行")); onSaved()
     } catch (e) { setError(e.message || tx("保存失败，当前输入已保留")) }
@@ -162,17 +191,28 @@ function CapacityForm({ initial, providers, models, onClose, onSaved }) {
     <button className="btn btn-primary" disabled={busy} onClick={save}>{busy ? tx("保存中…") : tx("保存")}</button></>}>
     <p className="muted">{tx("按模型服务实际额度设置。各项上限同时生效；已提交请求继续使用原策略。这里控制并发，不替代服务商的每分钟额度。")}</p>
     <div className="model-runtime-form">{FIELDS.map(([key, label, min, max]) => <label key={key} className="f-lbl">{label}
-      <input className="f-in" type="number" min={min} max={max} step="1" value={policy[key]}
-        onChange={e => setPolicy({ ...policy, [key]: Number(e.target.value) })} /></label>)}</div>
-    <details><summary>{tx("为指定服务或模型设置不同上限")}</summary>
-      <label className="f-lbl">{tx("服务")}<SelectMenu className="f-in" value={provider} onChange={e => setProvider(e.target.value)}>
+      <input className="f-in" type="number" min={min} max={max} step="1" value={policy[key]} required disabled={busy}
+        {...validation(key)} onChange={e => {
+          setInvalid(null)
+          setPolicy({ ...policy, [key]: e.target.value === '' ? '' : Number(e.target.value) })
+        }} />{feedback(key)}</label>)}</div>
+    <details className="model-runtime-overrides" ref={overrides}><summary>{tx("为指定服务或模型设置不同上限")}</summary>
+      <div className="model-runtime-form">
+      <label className="f-lbl">{tx("服务")}<SelectMenu className="f-in" disabled={busy || !providers.length} value={provider}
+        onChange={e => { setInvalid(null); setProvider(e.target.value) }}>
         {providers.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</SelectMenu></label>
+      <label className="f-lbl">{tx("服务并发上限")}
       <input aria-label={tx("服务并发上限")} className="f-in" type="number" min="1" max={MAX_POLICY_CONCURRENCY} placeholder={tx("留空使用默认值")}
-        disabled={!provider} value={policy.providers[provider] ?? ''} onChange={e => override('providers', provider, e.target.value)} />
-      <label className="f-lbl">{tx("模型")}<SelectMenu className="f-in" value={model} onChange={e => setModel(e.target.value)}>
+        disabled={busy || !provider} value={policy.providers[provider] ?? ''} {...validation('providers')}
+        onChange={e => override('providers', provider, e.target.value)} />{feedback('providers')}</label>
+      <label className="f-lbl">{tx("模型")}<SelectMenu className="f-in" disabled={busy || !models.length} value={model}
+        onChange={e => { setInvalid(null); setModel(e.target.value) }}>
         {models.map(m => <option key={m.id} value={m.id}>{m.providerId} / {m.label || m.name}</option>)}</SelectMenu></label>
+      <label className="f-lbl">{tx("模型并发上限")}
       <input aria-label={tx("模型并发上限")} className="f-in" type="number" min="1" max={MAX_POLICY_CONCURRENCY} placeholder={tx("留空使用默认值")}
-        disabled={!model} value={policy.models[model] ?? ''} onChange={e => override('models', model, e.target.value)} />
+        disabled={busy || !model} value={policy.models[model] ?? ''} {...validation('models')}
+        onChange={e => override('models', model, e.target.value)} />{feedback('models')}</label>
+      </div>
     </details>
     {error && <p className="model-runtime-error" role="alert">{error}</p>}
   </Modal>

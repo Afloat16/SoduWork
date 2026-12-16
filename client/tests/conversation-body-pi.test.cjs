@@ -10,6 +10,44 @@ const { publicSnapshot } = require('../main/conversation/device-history-native.c
 const stream = require('../main/pi-session/event-stream');
 const { seed } = require('../main/pi-session/history-seed');
 
+test('IPC reports incomplete history without starting a turn or changing the saved delivery', async t => {
+  const { f, id, row, file, artifact, archiveBytes, admissions, openView, continueChat, close } = await archivedPiChat(t);
+  const preview = await openView();
+  assert.equal(preview.ok, true, preview.reason);
+  assert.equal(preview.snapshot.execution.canContinueOnDevice, true);
+  const messages = [
+    { role: 'user', text: 'Save the delivery.' },
+    { role: 'assistant', text: 'The delivery is ready. See delivery.txt for details.' },
+  ];
+  const history = f.installed.deviceHistory;
+  await history.capture({ sessionId: id, cwd: row.cwd, historyRow: () => row, snapshot: () => ({ messages }) }, await f.identity());
+  const blocked = await continueChat();
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.code, 'HISTORY_INCOMPLETE');
+  assert.equal(blocked.reason, '本机执行记录尚不完整。请稍后重新打开会话再试。');
+  assert.deepEqual(await history.store.conversationTranscript(id), messages);
+  assert.deepEqual(admissions, []);
+  assert.deepEqual(f.turns, []);
+  assert.deepEqual(fs.readFileSync(file), archiveBytes);
+  assert.equal(fs.readFileSync(artifact, 'utf8'), 'Delivered exactly once.\n');
+  await close(preview.ref);
+});
+
+test('IPC requires a new preview if history changes during continuation', async t => {
+  const { f, admissions, openView, continueChat, close } = await archivedPiChat(t);
+  const preview = await openView();
+  assert.equal(preview.ok, true);
+  t.mock.method(f.installed.deviceHistory, 'prepareContinuation', async () => {
+    throw Object.assign(Error('The native archive changed'), { code: 'HISTORY_CONCURRENT_UPDATE' });
+  });
+  const blocked = await continueChat();
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.code, 'HISTORY_CONCURRENT_UPDATE');
+  assert.equal(blocked.reason, '会话已变化，请重新打开');
+  assert.deepEqual(admissions, []);
+  await close(preview.ref);
+});
+
 function piHistory(lastMessage = { role: 'user', content: 'Next request' }) {
   const messages = [
     { role: 'user', content: 'Exact input' },

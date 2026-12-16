@@ -84,13 +84,8 @@ html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{d
 .ws-avatar > .ac-account-avatar-image{display:block;width:100%;height:100%;object-fit:cover;border-radius:50%}
 .ws-rail-account:hover .ws-rail-avatar{background:#96352d}
 .ws-rail-update[hidden]{display:none}
-.ws-rail-notices em{display:none}
-.ws-rail-notices em.show{
-  position:absolute;top:-1px;left:calc(50% + 2px);display:grid;place-items:center;
-  box-sizing:border-box;min-width:14px;height:14px;padding:0 3px;border-radius:999px;
-  background:#ad455f;color:#fff;box-shadow:0 0 0 1.5px var(--ws-side);
-  font:600 var(--ui-font-12, 12px)/1 var(--font-ui);font-variant-numeric:tabular-nums;pointer-events:none;
-}
+.ws-rail-notices .ui-count-badge{--badge-surface:var(--ws-side);bottom:calc(50% + 9px)}
+.ws-rail-notices .ui-count-badge:not(.show){display:none}
 .ws-rail-popover{position:fixed;left:0;top:0;width:168px;padding:8px;border:1px solid color-mix(in srgb,var(--line) 82%,transparent);border-radius:12px;background:var(--bg-0);
   box-shadow:0 16px 38px -18px rgba(24,39,64,.38);color:var(--ink);z-index:1200}
 .ws-rail-popover[hidden]{display:none}
@@ -134,6 +129,7 @@ html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{d
 .ws-nav-item:hover{background:color-mix(in srgb,var(--bg-3) 72%,transparent);color:var(--ink-2)}
 .ws-nav-item.active{background:var(--ws-active);color:color-mix(in srgb,var(--accent) 68%,var(--ink-3));font-weight:470}
 .ws-nav-item.active:before{content:"";position:absolute;left:0;width:2px;height:16px;border-radius:0 3px 3px 0;background:var(--accent)}
+.ws-new-chat .ws-nav-item.active::before{display:none}
 .ws-nav-item em{margin-left:auto;min-width:17px;height:17px;padding:0 4px;border-radius:9px;background:var(--accent);color:#fff;
   font-size:max(var(--font-min-readable, 14.5px), 10px);font-style:normal;display:none;align-items:center;justify-content:center}.ws-nav-item em.show{display:flex}
 /* Lists grow naturally inside the shared scrollport; no competing scrollbars. */
@@ -396,22 +392,22 @@ html[data-desk-panel="workspace"][data-workspace-layout="settings"] #personalAcc
   --settings-nav-inset:clamp(7px, calc(var(--ws-side-w,220px) - 175px), 12px);
 }
 .workspace-shell[data-layout="settings"] #wsNav .ws-nav-group {
-  gap:1px;
+  gap:3px;
   margin:0;
 }
 .workspace-shell[data-layout="settings"] #wsNav .ws-nav-group + .ws-nav-group {
-  margin-top:8px;
+  margin-top:14px;
 }
 .workspace-shell[data-layout="settings"] #wsNav .ws-section-label {
   padding:0 var(--settings-nav-inset) 3px;
-  font-size:var(--ui-font-14,14px);
+  font-size:var(--ui-font-13,13px);
   font-weight:550;
   letter-spacing:0;
   color:var(--ink-4);
 }
 .workspace-shell[data-layout="settings"] #wsNav .ws-nav-item {
   height:auto;
-  min-height:30px;
+  min-height:34px;
   padding-inline:var(--settings-nav-inset);
   gap:8px;
   border-radius:8px;
@@ -434,11 +430,17 @@ html[data-desk-panel="workspace"][data-workspace-layout="settings"] #personalAcc
   font-weight:550;
 }
 .workspace-shell[data-layout="settings"] #wsNav .ws-nav-item.active::before {
-  height:14px;
+  display:none;
 }
 .workspace-shell[data-layout="settings"] #wsNav .ws-nav-item:focus-visible {
   outline-offset:-2px;
 }
+.workspace-shell[data-layout="settings"] .ws-avatar {
+  background:var(--accent-soft);
+  border-color:transparent;
+  box-shadow:none;
+}
+.workspace-shell[data-layout="settings"] .ws-avatar::before { display:none; }
 
 
 

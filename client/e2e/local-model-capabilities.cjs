@@ -228,6 +228,7 @@ if (typeof electron === 'string') {
     assert.ok(vendorRequests.length > beforeRequests, 'The request must be in flight before editing');
     win.webContents.debugger.attach('1.3');
     await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+    await click('#md-connection-tab');
     await click('[data-pname]');
     win.webContents.selectAll();
     await win.webContents.debugger.sendCommand('Input.insertText', { text: 'Unsaved renamed service' });
@@ -245,11 +246,13 @@ if (typeof electron === 'string') {
     imageResponse = 'rejected';
     await win.loadURL(desk); await until('_mdLoadState==="ready"');
     await click('[data-mdselect="device:synthetic"]');
+    await click('#md-connection-tab');
     await js(`(() => {
       const key = document.querySelector('[data-pkey]');
       key.value = 'unsaved-replacement';
       key.dispatchEvent(new Event('input', { bubbles: true }));
     })()`);
+    await click('#md-models-tab');
     await click('[data-mdeditor] > summary');
     await js(`(() => {
       const name = document.querySelector('[data-padd]');

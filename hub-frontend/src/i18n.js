@@ -11,7 +11,6 @@ const SOURCE_LOCALE = 'zh-CN'
 const FALLBACK = 'en-US'
 const FALLBACKS = Object.freeze({ 'zh-CN': 'zh-CN', 'en-US': 'en-US', 'ja-JP': 'en-US', 'ko-KR': 'en-US' })
 const subscribers = new Set()
-const missing = new Set()
 const SERVER_SELECTION = Object.freeze({ locale: FALLBACK, remapped: false })
 let localeSelection = Object.freeze(readLocaleSelection())
 
@@ -24,7 +23,7 @@ export function normalizeLocale(value) {
   const raw = String(value || '').trim()
   if (LOCALES[raw]) return raw
   const tag = raw.replace(/_/g, '-').toLowerCase()
-  const [primary, region] = tag.split('-').filter(Boolean)
+  const [primary] = tag.split('-').filter(Boolean)
   if (primary === 'en') return 'en-US'
   if (primary === 'ja') return 'ja-JP'
   if (primary === 'ko' || primary === 'kr') return 'ko-KR'
@@ -81,13 +80,6 @@ export function detectLocaleSelection({ stored, languages, language } = {}) {
 }
 export function detectLocale(preferences) {
   return detectLocaleSelection(preferences).locale
-}
-
-// Browser preference alone, or null when no browser locale is available.
-export function browserLocale() {
-  const prefs = browserPreferences()
-  if (!prefs.languages && !prefs.language) return null
-  return detectLocale(prefs)
 }
 
 // A language the user saved explicitly always wins; otherwise follow the
@@ -155,7 +147,6 @@ export function translateText(source, values = [], value = getLocale()) {
   if (locale !== SOURCE_LOCALE && /[\u3400-\u9fff]/.test(trimmed)) {
     const result = messagesByLocale[locale]?.[trimmed] ?? (locale === 'en-US' ? (quotaMessages[trimmed] ?? messages[trimmed]) : messages[trimmed])
     if (result != null) translated = text.replace(trimmed, result)
-    else missing.add(trimmed)
   }
   return values.length ? translated.replace(/\{(\d+)\}/g, (token, index) => index < values.length ? String(values[index] ?? '') : token) : translated
 }
@@ -193,7 +184,6 @@ export function localeMap(factory) {
 export function localeOptions() {
   return Object.entries(LOCALES).map(([value, label]) => ({ value, label }))
 }
-export function getMissingTranslations() { return [...missing].sort() }
 if (typeof window !== 'undefined') window.addEventListener('storage', event => {
   if (event.key === STORAGE_KEY) setLocale(event.newValue)
 })

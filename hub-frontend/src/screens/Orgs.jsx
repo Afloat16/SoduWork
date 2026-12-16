@@ -1,19 +1,19 @@
-import { getLocale, translateText as tx, localeMap, useLocale } from '../i18n.js'
+import { getLocale, translateText as tx, useLocale } from '../i18n.js'
 import React, { useState, useId } from 'react'
 import { orgOptions, visibleOrgRows } from '../org-options.js'
 import { api, can, getUser } from '../api.js'
 import { RecordSource, SourceField, useBusinessRecords } from '../BusinessRecords.jsx'
 import { FilterInput } from '../FilterControls.jsx'
 import { useViewportHeight } from '../viewport-height.js'
-import { useAsync, Loading, Icon, Modal, Confirm, toast, SelectMenu } from '../ui.jsx'
+import { useAsync, ErrorState, Loading, Icon, Modal, Confirm, toast, SelectMenu } from '../ui.jsx'
 import './org-governance.css'
 
 
 function TeamModuleScopeCard({ children }) {
   const uiLocale = useLocale();
-  const scope = useAsync(() => api.teamModuleScope().catch(() => null))
+  const scope = useAsync(() => api.teamModuleScope())
   const [busy, setBusy] = useState(false)
-  const value = (scope.data && scope.data.scope) || 'managers'
+  const value = scope.data?.scope
   async function apply(next) {
     if (busy || next === value) return
     setBusy(true)
@@ -29,14 +29,16 @@ function TeamModuleScopeCard({ children }) {
       <span>{tx("团队看板（成员、负载、安排执行）是管理视角；口径改动实时生效，客户端下次拉取能力时应用。")}</span></div>
     <div className="og-scope-settings" aria-busy={scope.loading}>
       {children}
-      <div className="og-scope-seg" role="group" aria-label={tx("团队模块可见范围")}>
+      {scope.error ? <div className="og-load-error" role="alert">
+        {scope.error.message}<button className="btn btn-ghost btn-sm" onClick={scope.reload}>{tx("重试")}</button>
+      </div> : <div className="og-scope-seg" role="group" aria-label={tx("团队模块可见范围")}>
         <button className={!scope.loading && value === 'managers' ? 'on' : ''} disabled={busy || scope.loading}
           aria-pressed={!scope.loading && value === 'managers'}
           onClick={() => apply('managers')}>{tx("部门负责人及以上")}</button>
         <button className={!scope.loading && value === 'everyone' ? 'on' : ''} disabled={busy || scope.loading}
           aria-pressed={!scope.loading && value === 'everyone'}
           onClick={() => apply('everyone')}>{tx("全员可见")}</button>
-      </div>
+      </div>}
     </div>
   </section>
 }
@@ -109,6 +111,7 @@ export default function Orgs() {
   const memberCounts = new Map()
   for (const user of people) memberCounts.set(user.orgId, (memberCounts.get(user.orgId) || 0) + 1)
   if (orgs.loading || users.loading) return <Loading />
+  if (orgs.error) return <ErrorState msg={orgs.error.message} onRetry={orgs.reload} />
 
   const matched = keyword ? list.filter(matchesName) : list
   const visibleIds = new Set()
@@ -179,6 +182,10 @@ export default function Orgs() {
 
   return <div className="org-governance">
     {can('org.manage') ? <TeamModuleScopeCard>{summary}</TeamModuleScopeCard> : summary}
+    {users.error && <div className="og-load-error" role="alert">
+      {tx("直属成员")} · {users.error.message}
+      <button className="btn btn-ghost btn-sm" onClick={users.reload}>{tx("重试")}</button>
+    </div>}
     {records.toolbar}
 
     <section ref={workspaceRef} className="og-workbench">
@@ -220,8 +227,8 @@ export default function Orgs() {
               <div className="og-detail-actions admin-row-actions">
                 {can('org.manage') && !selected.isArchived && <button className="btn btn-primary btn-sm" onClick={() => setModal({ parentId: selected.id })}><Icon name="plus" />{tx("新建下属部门")}</button>}
                 {can('org.manage') && !selected.isArchived && <button className="admin-text-action" onClick={() => setModal({ org: rawSelected })}>{tx("编辑")}</button>}
-                {can('org.manage') && !selected.isArchived && <button className="admin-text-action danger" disabled={hasDependents}
-                  title={hasDependents ? tx("请先迁移下属部门和直属成员") : tx("删除部门")} onClick={() => setPendingDelete(selected)}>{tx("删除")}</button>}
+                {can('org.manage') && !selected.isArchived && <button className="admin-text-action danger" disabled={hasDependents || !!users.error}
+                  title={users.error?.message || (hasDependents ? tx("请先迁移下属部门和直属成员") : tx("删除部门"))} onClick={() => setPendingDelete(selected)}>{tx("删除")}</button>}
               </div>
             </div>
           </header>

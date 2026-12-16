@@ -3,10 +3,10 @@ const cache = new Map(), pending = new Map();
 const { signature } = require('./library-index-cache.cjs');
 let active = 0;
 const waiters = [];
-async function create(store, target, nativeImage) {
+async function create(store, target, nativeImage, readSvg) {
   store.guard();
   const stat = await store.checkedFile(target);
-  if (stat.size > 16 * 1024 * 1024 || !nativeImage?.createThumbnailFromPath) return { ok: true, unavailable: true };
+  if (stat.size > 16 * 1024 * 1024 || (!readSvg && !nativeImage?.createThumbnailFromPath)) return { ok: true, unavailable: true };
   const key = target + ':' + signature(stat);
   if (cache.has(key)) { const result = cache.get(key); cache.delete(key); cache.set(key, result); return result; }
   if (!pending.has(key)) {
@@ -16,7 +16,13 @@ async function create(store, target, nativeImage) {
       else active++;
       try {
         store.guard();
-        const image = await nativeImage.createThumbnailFromPath(target, { width: 256, height: 256 });
+        let image;
+        if (readSvg) {
+          const png = await require('./svg-preview.cjs').renderSvg(await readSvg(), 256);
+          image = nativeImage.createFromBuffer(Buffer.from(png.data, 'base64'));
+        } else {
+          image = await nativeImage.createThumbnailFromPath(target, { width: 256, height: 256 });
+        }
         store.guard();
         if (signature(await store.checkedFile(target)) !== signature(stat) || image.isEmpty()) return { ok: true, unavailable: true };
         const dimensions = image.getSize();

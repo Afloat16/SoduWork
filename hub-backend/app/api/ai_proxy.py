@@ -14,6 +14,7 @@ import time
 from urllib.parse import quote
 
 import anyio
+import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -128,7 +129,7 @@ IMAGE_INPUT_REJECTION = re.compile(
 def _upstream_message(status: int, detail: str, *, responses: bool = False) -> str:
     """Return a stable product error; never expose the upstream envelope."""
     if status in (502, 503, 504):
-        return f"模型服务暂时不可用（HTTP {status}），上游连接超时或被重置，请稍后重试"
+        return f"模型服务暂时不可用（HTTP {status}），请稍后重试"
     if status == 429:
         return "模型服务当前繁忙或额度受限（HTTP 429），请稍后重试"
     hint = {
@@ -232,6 +233,9 @@ def _error_message(exc, *, responses=False):
         # Streaming has already sent HTTP 200. Some SDKs preserve only the
         # message, so retain the safe status there as well as in code/status.
         return f"{exc.detail}（HTTP {exc.status}）"
+    # A gateway status alone says nothing about where the request failed.
+    if exc.status == 502 and isinstance(exc.__cause__, httpx.ConnectError):
+        return "无法连接模型服务，请检查服务状态和地址（HTTP 502）"
     return _upstream_message(exc.status, exc.detail, responses=responses)
 
 

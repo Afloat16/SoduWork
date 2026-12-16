@@ -104,6 +104,14 @@ html[data-desk-panel="workspace"] #aiDeskPanel > .ws-page-head .dk-agent-manage:
 html[data-desk-panel="workspace"]:not([data-preferences-window]) {
   --settings-heading-inset:8px;
   --settings-nav-inset:12px;
+  /* Use a length so the grid and its sticky header resolve the same gutter.
+     Each edge already reserves a 1px frame and a 5px scrollbar gutter. */
+  --settings-page-max:1420px;
+  --settings-page-gutter:max(var(--ws-head-gutter),
+    (100vw - var(--ws-main-left) - var(--ws-frame-right) - var(--settings-page-max)) / 2 - 6px);
+  & :is(#personalAccountPanel,#usagePanel,#mdPanel,#caPanel,#agPanel,#cloudEnvironmentPanel,#skinManager,#archivePanel,#settingsPanel,#shortcutsPanel) {
+    --ws-head-gutter:var(--settings-page-gutter);
+  }
   & :is(#personalAccountPanel,#archivePanel.workspace-hosted) {right:var(--ws-frame-right)!important}
   & :is(#personalAccountPanel,#usagePanel,#mdPanel,#caPanel,#agPanel,#cloudEnvironmentPanel,#skinManager,#archivePanel,#settingsPanel,#shortcutsPanel) > .ws-page-head {
     align-items:center!important;
@@ -143,7 +151,7 @@ html[data-desk-panel="workspace"]:not([data-preferences-window]) {
   & :is(#mdPanel,#caPanel,#agPanel,#cloudEnvironmentPanel).cfg-panel .sch-body > *,
   & #usageBody > * {max-width:none}
 }
-/* Settings cards may be centered, but their page title uses the shared gutter. */
+/* Extend the title band through the grid padding without moving its contents. */
 html[data-desk-panel="workspace"] #settingsPanel > .ws-page-head{
   margin:0 calc(-1 * var(--settings-gutter)) 4px!important;
 }

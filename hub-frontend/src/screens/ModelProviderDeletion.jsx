@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { api } from '../api.js'
-import { translateText as tx } from '../i18n.js'
+import { deferredMessageKey, translateText as tx } from '../i18n.js'
 import { ErrorState, Loading, Modal } from '../ui.jsx'
 
 function ImpactList({ heading, rows }) {
@@ -41,7 +41,7 @@ export default function ModelProviderDeletion({ providerId, onClose, onDeleted }
       onDeleted()
     } catch (error) {
       if (error.status === 409 || error.status === 428) {
-        setNotice('删除影响已变化，请重新核对清单后确认')
+        setNotice(deferredMessageKey('删除影响已变化，请重新核对清单后确认'))
         refresh()
       } else {
         setNotice(error.message)

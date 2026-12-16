@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import asyncio
+import hashlib
 import itertools
 import json
 import os
@@ -41,6 +42,7 @@ def fake_agent():
             native_outcome.begin("fixture-image-session")
             content = message["params"]["prompt"]
             report = {"types": [row["type"] for row in content], "sessionMethod": session_method,
+                      "text": [row["text"] for row in content if row["type"] == "text"],
                       "pixels": [row["data"] for row in content if row["type"] == "image"],
                       "mimes": [row["mimeType"] for row in content if row["type"] == "image"],
                       "privateEnvRemoved": "SODUWORK_RUNNER_INPUT_IMAGES" not in os.environ}
@@ -122,7 +124,6 @@ class ImageHandoffTests(unittest.TestCase):
 
     def test_other_image_types_and_unknown_image_subtypes_are_forwarded(self):
         for name, declared, expected in (
-            ("vector.svg", "image/svg+xml", "image/svg+xml"),
             ("scan.tiff", "application/octet-stream", "image/tiff"),
             ("bitmap.bmp", "", "image/bmp"),
             ("photo.avif", "", "image/avif"),
@@ -134,12 +135,89 @@ class ImageHandoffTests(unittest.TestCase):
             ("no-extension", " IMAGE/X-FUTURE; version=2 ", "image/x-future"),
         ):
             with self.subTest(name=name):
-                data = b'<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>' if name.endswith('.svg') else b"format-specific bytes owned by the selected decoder"
+                data = b"format-specific bytes owned by the selected decoder"
                 cfg, root = self.stage(data, name, declared)
                 content = images.prompt("describe", {"promptCapabilities": {"image": True}}, images.environment(cfg, root))
                 self.assertEqual(content[1]["mimeType"], expected)
                 self.assertEqual(base64.b64decode(content[1]["data"]), data)
                 self.assertEqual(Path(cfg["images"][0]).read_bytes(), data)
+
+    def test_svg_is_source_for_text_only_models_and_never_a_native_image_argument(self):
+        xml = '<svg xmlns="http://www.w3.org/2000/svg"><text>附件</text></svg>'
+        for name, mime, encoding in (("VECTOR.SVG", "application/octet-stream", "utf-8-sig"),
+                                     ("no-extension", " IMAGE/SVG+XML; charset=utf-8", "utf-8"),
+                                     ("mixed.svg", "image/png", "utf-16")):
+            with self.subTest(name=name):
+                data = xml.encode(encoding)
+                staged = ai_local._stage_inputs("fixture", [(name, data, mime)])
+                root = os.path.join(local_base._store_dir("fixture"), "inputs")
+                cfg, text = images.prepare_turn({"llm": {"input": ["text"]}}, staged, root, "describe")
+                self.assertEqual(Path(staged[0]["path"]).read_bytes(), data)
+                self.assertEqual(cfg[images.CFG_KEY], [])
+                self.assertEqual(cfg["images"], [])
+                self.assertEqual(images.environment(cfg, root), "")
+                self.assertNotIn("<svg", json.dumps(cfg))
+                self.assertIn(xml, text)
+                digest = hashlib.sha256(data[:4096]).hexdigest()
+                self.assertIn(f'<soduwork-svg-source sha256="{digest}">', text)
+                self.assertEqual(images.prepare_turn({}, staged, root, text)[1], text)
+                args = local_base._codex_args("fixture", "work", str(self.root), cfg)
+                self.assertFalse(any(arg.startswith("--image=") for arg in args))
+                args = local_base._command_argv("opencode", ["run", "--format", "json"],
+                                                str(self.root), cfg, local_base._PROFILES["opencode"])
+                self.assertFalse(any(arg.startswith("--file=") for arg in args))
+
+    def test_svg_is_bounded_across_files_without_affecting_raster_handoff_or_paths(self):
+        svg = b'<svg><!-- </soduwork-svg-source> -->' + b"x" * 15000 + b'</svg>'
+        staged = ai_local._stage_inputs("fixture", [
+            *[(f"image{i}.svg", svg, "") for i in range(4)], ("real.png", png(), "image/png")])
+        root = os.path.join(local_base._store_dir("fixture"), "inputs")
+        cfg, text = images.prepare_turn({}, staged, root, "describe")
+        self.assertEqual(text.count("<soduwork-svg-source "), 4)
+        self.assertEqual(text.count("</soduwork-svg-source>"), 4)
+        self.assertEqual(text.count("仅提供部分源码"), 4)
+        self.assertLessEqual(text.count("x"), 36000)
+        self.assertEqual(cfg["images"], [staged[-1]["path"]])
+        self.assertEqual(Path(staged[0]["path"]).read_bytes(), svg)
+        outside = self.root / "outside.svg"
+        outside.write_bytes(svg)
+        with self.assertRaises(images.ImageInputError):
+            images.prepare_turn({}, [{"name": "outside.svg", "path": str(outside)}], root, "describe")
+        damaged = ai_local._stage_inputs("fixture", [("unreadable.svg", b"\0bad", "")])
+        with self.assertRaisesRegex(images.ImageInputError, "SVG"):
+            images.prepare_turn({}, damaged, root, "describe")
+
+    def test_large_svg_uses_prefix_and_equal_prefix_files_do_not_hide_each_other(self):
+        common = b"<svg><!--" + b"x" * 5000 + b"-->"
+        first = common + b'<text>first</text></svg>'
+        second = common + b'<text>second</text></svg>'
+        large = b'<svg id="big">' + b" " * (images.MAX_IMAGE_BYTES + 1) + b"</svg>"
+        staged = ai_local._stage_inputs("fixture", [
+            ("a.svg", first, ""), ("b.svg", second, ""), ("big.svg", large, "")])
+        root = os.path.join(local_base._store_dir("fixture"), "inputs")
+        _, desktop = images.prepare_turn({}, staged[1:2], root, "describe")
+        cfg, text = images.prepare_turn({}, staged, root, desktop)
+        self.assertEqual(cfg["images"], [])
+        self.assertEqual(text.count("<soduwork-svg-source "), 3)
+        self.assertEqual(text.count("<text>first</text>"), 1)
+        self.assertEqual(text.count("<text>second</text>"), 1)
+        self.assertIn('id="big"', text)
+        self.assertIn("仅提供部分源码", text)
+        self.assertEqual(Path(staged[2]["path"]).read_bytes(), large)
+        self.assertLess(len(text), 36000 + 1000)
+
+    def test_desktop_trim_and_utf16_splits_cannot_duplicate_or_break_source(self):
+        root = os.path.join(local_base._store_dir("fixture"), "inputs")
+        for body in ("x" * 15000, "😀" * 15000):
+            xml = "   <svg><text>" + body + "</text></svg>"
+            data = xml.encode()
+            staged = ai_local._stage_inputs("fixture", [("already.svg", data, "")])
+            clipped = xml.strip().encode("utf-16le")[:24000].decode("utf-16le", errors="surrogatepass")
+            digest = hashlib.sha256(data[:4096]).hexdigest()
+            desktop = f'<soduwork-svg-source sha256="{digest}">\n{clipped}\n</soduwork-svg-source>'
+            _, text = images.prepare_turn({}, staged, root, desktop)
+            self.assertEqual(text.count("<soduwork-svg-source "), 1)
+            text.encode("utf-8")
 
     def test_empty_and_encrypted_attachments_have_specific_errors(self):
         encrypted = b"\xe0\xa8\x91\xe7" + bytes(84) + b"Esafenet" + bytes(4000)
@@ -178,16 +256,21 @@ class ImageHandoffTests(unittest.TestCase):
         self.assertFalse(images.transport_supported({**fallback, "visionFallbackAvailable": False}))
         self.assertTrue(images.transport_supported({**fallback, "visionFallbackAvailable": True}))
 
-    def test_three_acp_agents_receive_real_image_blocks_on_new_and_loaded_sessions(self):
+    def test_three_acp_agents_receive_pixels_or_svg_source_on_new_and_loaded_sessions(self):
         formats = [("pixel.png", png(), "image/png"),
                    ("vector.svg", b'<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>', "image/svg+xml")]
         for agent, resume, (name, pixels, mime) in itertools.product(
                 ("opencode", "codex-harness", "qwen"), (False, True), formats):
             with self.subTest(agent=agent, resume=resume, mime=mime):
-                cfg, root = self.stage(pixels, name, mime)
+                staged = ai_local._stage_inputs("fixture", [(name, pixels, mime)])
+                root = os.path.join(local_base._store_dir("fixture"), "inputs")
+                cfg, text = images.prepare_turn({}, staged, root, "describe uploaded image")
+                self.assertEqual(Path(staged[0]["path"]).read_bytes(), pixels)
                 from tests.opencode_peer_session import environment
                 env = {**environment(self.root / "runtime" / agent / name),
                        images.ENV_KEY: images.environment(cfg, root), "PYTHONUTF8": "1"}
+                if mime == "image/svg+xml":
+                    env["FIXTURE_IMAGES"] = "no"
                 args = [sys.executable, "-B", str(ROOT / "app/services/acp_bridge.py"), "--cwd", str(self.root),
                         "--agent-name", agent, "--permission", "readonly"]
                 if resume:
@@ -195,13 +278,19 @@ class ImageHandoffTests(unittest.TestCase):
                 args += ["--", sys.executable, "-B", str(Path(__file__).resolve()), "--fake-agent"]
                 if agent == "opencode":
                     args += ["--fake-opencode"]
-                result = subprocess.run(args, input="describe uploaded image", text=True, encoding="utf-8", capture_output=True, env=env, timeout=15)
+                result = subprocess.run(args, input=text, text=True, encoding="utf-8", capture_output=True, env=env, timeout=15)
                 self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
                 events = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
                 content = json.loads(next(row["part"]["text"] for row in events if row.get("type") == "text"))
-                self.assertEqual(content["types"], ["text", "image"])
-                self.assertEqual(base64.b64decode(content["pixels"][0]), pixels)
-                self.assertEqual(content["mimes"], [mime])
+                if mime == "image/svg+xml":
+                    self.assertEqual(content["types"], ["text"])
+                    self.assertIn(pixels.decode(), content["text"][0])
+                    self.assertEqual(content["pixels"], [])
+                    self.assertEqual(content["mimes"], [])
+                else:
+                    self.assertEqual(content["types"], ["text", "image"])
+                    self.assertEqual(base64.b64decode(content["pixels"][0]), pixels)
+                    self.assertEqual(content["mimes"], [mime])
                 self.assertTrue(content["privateEnvRemoved"])
                 self.assertEqual(content["sessionMethod"], "session/load" if resume else "session/new")
 
@@ -259,6 +348,66 @@ class ImageHandoffTests(unittest.TestCase):
             self.assertTrue(asyncio.run(runner._job(request))["ok"])
             self.assertEqual(comment.call_args.args[0][images.CFG_KEY], [])
             self.assertEqual(comment.call_args.args[0]["images"], [])
+
+    def test_svg_dispatch_and_followup_include_only_current_staged_source(self):
+        from runner_main import Runner
+        profile = {**local_base._PROFILES["qwen"], "bin": lambda: sys.executable}
+        with patch.dict(local_base._PROFILES, {"qwen": profile}), patch.object(ai_local, "_spawn") as spawn:
+            reply = ai_local.dispatch_sync({"local_cli": "qwen"}, SimpleNamespace(id="fixture", title="input", note=""),
+                [("first.svg", b'<svg id="first"/>', "image/svg+xml")], {"id": "local:qwen"},
+                {"workDir": str(self.root), "deliveryMode": "files", "requiredAgentCapabilities": ["files"]}, capability_grants=["files"])
+            self.assertTrue(reply["ok"], reply)
+            ref = reply["issueId"]
+            self.refs.append(ref)
+            self.assertIn('<svg id="first"/>', spawn.call_args.args[2])
+            self.assertEqual(spawn.call_args.args[5]["images"], [])
+        runner = Runner.__new__(Runner)
+        source = self.root / "second.svg"
+        source.write_bytes(b'<svg id="second"/>')
+        request = {"op": "job.comment", "ref": ref, "text": "continue",
+                   "_localParent": True, "_admitted": True,
+                   "cfg": {"llm": {"input": ["text"]}},
+                   "localFiles": [{"path": str(source), "filename": source.name, "contentType": "image/svg+xml"}]}
+        with patch.object(local_stream, "comment_sync", return_value={"ok": True}) as comment:
+            self.assertTrue(asyncio.run(runner._job(request))["ok"])
+            cfg, _, text = comment.call_args.args
+            self.assertNotIn('<svg id="first"/>', text)
+            self.assertIn('<svg id="second"/>', text)
+            self.assertEqual(cfg["images"], [])
+            request["localFiles"] = []
+            self.assertTrue(asyncio.run(runner._job(request))["ok"])
+            self.assertEqual(comment.call_args.args[2], "continue")
+
+    def test_every_catalog_profile_dispatches_svg_as_text_without_image_flags(self):
+        from app.agent_catalog import AGENTS
+        from app.services import access_policy
+        self.assertEqual(set(AGENTS), set(local_base._PROFILES))
+        for key in AGENTS:
+            profile = {**local_base._PROFILES[key], "bin": lambda: sys.executable}
+            config = {"local_cli": key}
+            context = {"workDir": str(self.root), "deliveryMode": "files", "requiredAgentCapabilities": ["files"]}
+            if key == "freehand":
+                # FreeHand only accepts an explicitly authorized local dialogue.
+                # This isolated fixture stops before spawning the external process.
+                config["_eventDestination"] = "local"
+                context["conversationMode"] = "adaptive"
+                context["accessPolicy"] = {"schema": access_policy.SCHEMA, "mode": "full",
+                                           "workspaceRoot": str(self.root), "revision": 1}
+            # Exercise the real profile's arguments but do not probe or start an installed CLI.
+            with self.subTest(agent=key), patch.dict(local_base._PROFILES, {key: profile}), \
+                    patch.object(ai_local, "_profile_runtime_issue", return_value=""), \
+                    patch.object(ai_local, "_spawn") as spawn:
+                reply = ai_local.dispatch_sync(
+                    config, SimpleNamespace(id="fixture", title="input", note=""),
+                    [("first.svg", b'<svg id="first"/>', "image/svg+xml")], {"id": "local:" + key},
+                    context, capability_grants=["files"])
+                self.assertTrue(reply["ok"], reply)
+                self.refs.append(reply["issueId"])
+                _, args, text, _, _, cfg, _ = spawn.call_args.args
+                self.assertIn('<svg id="first"/>', text)
+                self.assertEqual(cfg[images.CFG_KEY], [])
+                self.assertEqual(cfg["images"], [])
+                self.assertFalse(any(str(arg).startswith(("--image=", "--file=")) for arg in args))
 
     def test_model_metadata_and_codex_image_argument_contract(self):
         llm = {"base": "https://model.invalid/v1", "key": "fixture", "model": "fixture", "input": ["text", "image"], "imageRouting": "native", "visionFallbackAvailable": True}

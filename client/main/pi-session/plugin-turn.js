@@ -1,6 +1,7 @@
 'use strict';
 const context = require('./plugin-context');
 const connectorTurn = require('./connector-turn.cjs');
+const creation = require('./creation-turn.cjs');
 const RESOURCE_BUNDLES = Symbol('trusted-plugin-resource-bundles');
 
 // Resolve after dequeue so temporary authorization belongs only to the executing turn.
@@ -11,7 +12,7 @@ function requestedIds(turn) {
     .map(value => String(value || '').trim()).filter(Boolean))].slice(0, context.MAX_PLUGINS);
 }
 
-async function prepare(options, turn, cancelled = () => false, turnContext = {}) {
+async function prepare(options, turn, cancelled = () => false, turnContext = {}, text = '') {
   const opts = options || {}, input = turn || {}, ids = requestedIds(input);
   let grant = null, connectors = null, cleaned = false;
   const cleanup = () => {
@@ -24,6 +25,8 @@ async function prepare(options, turn, cancelled = () => false, turnContext = {})
     return grant?.redact ? grant.redact(text) : text;
   };
   try {
+    const rejected = creation.check(ids, input);
+    if (rejected) return { ...rejected, cleanup, redact };
     let resolved = { items: [], resourceBundles: [] };
     // Explicit plugins require strict authorization; ordinary connector fallback must not hide plugin grant failures.
     if (ids.length) {
@@ -36,6 +39,7 @@ async function prepare(options, turn, cancelled = () => false, turnContext = {})
     if (plugins.length !== ids.length || ids.some(id => !plugins.some(item => item.pluginId === id)))
       throw new Error('有插件在发送前已失效，请重新选择');
     const authorization = context.authorization(plugins, {
+      requestedIds: ids,
       capabilityIds: opts.capabilityIds, readOnly: opts.readOnly,
       mcpServers: grant && grant.servers,
     });
@@ -44,8 +48,13 @@ async function prepare(options, turn, cancelled = () => false, turnContext = {})
       error.pluginAuthorization = authorization;
       throw error;
     }
-    connectors = await connectorTurn.prepare(resolved.applicationUnavailable
-      ? { ...opts, resolveConnectors: undefined } : opts, cancelled, grant?.servers || []);
+    connectors = await connectorTurn.prepare(creation.selected(ids) || resolved.applicationUnavailable
+      ? { ...opts, resolveConnectors: undefined } : opts, cancelled, grant?.servers || [],
+      { text, turn: input, plugins: resolved.items });
+    if (connectors.blocked) {
+      cleanup();
+      return { ...connectors.blocked, cleanup, redact };
+    }
     return { ok: true, plugins, resourceBundles: resolved.resourceBundles || [],
       badges: plugins.map(({pluginId, name, version, scopeLabel}) => ({pluginId, name, version, scopeLabel})),
       cleanup, redact, hasSecrets: Boolean(grant?.redact || connectors.hasSecrets),

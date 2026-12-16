@@ -42,3 +42,50 @@ test('空身份响应不能伪装授权成功', async () => {
     assert.equal(out.ok, false); assert.equal(out.authenticationTested, false);
   }
 });
+
+test('Gmail checks only the signed-in profile and returns neither the account nor the token', async () => {
+  const gmail = spec('gmail', { GOOGLE_ACCESS_TOKEN: 'fixture-token' });
+  let calls = 0;
+  for (const filter of [{}, { enabledTools: ['get_message'] }, { allowedTools: ['list_messages'] }]) {
+    const result = await probe({ ...gmail, ...filter }, { fetchImpl: async (url, request) => {
+      ++calls;
+      assert.equal(String(url), 'https://gmail.googleapis.com/gmail/v1/users/me/profile?fields=emailAddress');
+      assert.equal(request.method, 'GET');
+      assert.equal(request.headers.Authorization, 'Bearer fixture-token');
+      return new Response(JSON.stringify({ emailAddress: 'user@example.invalid', historyId: 'private-id' }));
+    } });
+    assert.equal(result.connectionState, 'verified');
+    assert.equal(result.authenticationTested, true);
+    assert.doesNotMatch(JSON.stringify(result), /user@|private-id|fixture-token/);
+  }
+  assert.equal(calls, 3);
+});
+
+test('Gmail profile verification rejects missing identities and explicit read failures without exposing the body', async () => {
+  const gmail = { ...spec('gmail', { GOOGLE_ACCESS_TOKEN: 'fixture-token', ALLOW_WRITES: 'true' }),
+    enabledTools: ['get_message', 'send_message'] };
+  for (const [status, body] of [[200, '{}'], [200, '{"emailAddress":"private-detail"}'], [401, 'private-detail'], [403, 'private-detail']]) {
+    const result = await probe(gmail, { fetchImpl: async () => new Response(body, { status }) });
+    assert.equal(result.connectionState, status === 200 ? 'error' : 'needs_auth');
+    assert.equal(result.ok, false);
+    assert.equal(result.authenticationTested, false);
+    assert.doesNotMatch(JSON.stringify(result), /private-detail|fixture-token/);
+  }
+});
+
+test('Gmail send-only and label-only policies skip the profile request and never claim verification', async () => {
+  const gmail = spec('gmail', { GOOGLE_ACCESS_TOKEN: 'fixture-token', ALLOW_WRITES: 'true' });
+  let calls = 0;
+  for (const filter of [{ enabledTools: ['send_message'] }, { allowedTools: ['list_labels'] },
+    { allowedTools: [] }, { disabledTools: ['list_messages', 'get_message'] }]) {
+    const result = await probe({ ...gmail, ...filter }, { fetchImpl: async () => { ++calls; throw Error(); } });
+    assert.equal(result.connectionState, 'configured');
+    assert.equal(result.authenticationTested, false);
+  }
+  assert.equal(calls, 0);
+  for (const [status, state] of [[403, 'configured'], [401, 'needs_auth']]) {
+    const result = await probe(gmail, { fetchImpl: async () => new Response('', { status }) });
+    assert.equal(result.connectionState, state);
+    assert.equal(result.authenticationTested, false);
+  }
+});

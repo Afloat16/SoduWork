@@ -139,10 +139,34 @@ test('a confirmed asynchronous guard resumes only its requested navigation once'
   assert.equal(screen(), 'overview')
 })
 
-test('all 23 admin links share the rendered page title in every supported language', async t => {
+test('old work catalog bookmarks replace the current history entry with the overview', async t => {
+  const { screen, links, values, history } = await mount(t, { isSuper: true, hash: '#/work-catalog' })
+  assert.equal(links().some(link => link.props.href === '#/work-catalog'), false)
+  assert.equal(screen(), 'overview')
+  assert.equal(values.get('soduwork-hub-screen'), 'overview')
+  assert.equal(history.location.hash, '#/overview')
+  assert.equal(history.entries.length, 1)
+})
+
+test('restoring the retired catalog respects the first permitted page', async t => {
+  const { screen, values, history } = await mount(t, {
+    active: 'work-catalog', permissions: ['work.catalog.manage', 'user.manage'],
+  })
+  assert.equal(screen(), 'users')
+  assert.equal(history.location.hash, '#/users')
+  assert.equal(values.get('soduwork-hub-screen'), 'users')
+})
+
+test('the catalog permission alone does not grant access to another screen', async t => {
+  const { screen, links } = await mount(t, { hash: '#/work-catalog', permissions: ['work.catalog.manage'] })
+  assert.equal(links().length, 0)
+  assert.equal(screen(), undefined)
+})
+
+test('all 22 admin links share the rendered page title in every supported language', async t => {
   const { page, links, screen, history } = await mount(t, { isSuper: true, hash: '#/identity' })
   assert.equal(screen(), 'identity', 'the URL wins over the remembered overview')
-  assert.equal(links().length, 23)
+  assert.equal(links().length, 22)
   for (const locale of ['en-US', 'ja-JP', 'ko-KR', 'zh-CN']) {
     page.act(() => setLocale(locale))
     for (const href of links().map(link => link.props.href)) {

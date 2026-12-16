@@ -32,7 +32,8 @@ if (typeof electron === 'string') {
     }
   }
   const fixture = `
-    fixtureData.myModels={usable:[{name:'fixture-model',label:'Isolated model',providerName:'Synthetic'}],defaultModel:'fixture-model'};
+    const moreModel={id:'fixture-model',label:'Isolated model'};
+    fixtureData.myModels={usable:[{name:moreModel.id,label:moreModel.label,providerName:'Synthetic'}],defaultModel:moreModel.id};
     window.moreFixture={opens:[],sends:[],releases:[],events:new Set(),catalogCalls:0,catalogFailure:false,pending:[],defer:false};
     window.moreItems=Array.from({length:25},(_,i)=>({pluginId:'more-'+String(i).padStart(2,'0'),
       key:'more-'+i,name:'Fixture plugin '+String(i).padStart(2,'0'),description:'Complete plugin '+i,
@@ -45,7 +46,7 @@ if (typeof electron === 'string') {
       return {items:structuredClone(moreItems)};
     };
     const moreApi=soduWorkAPI.conversationSession;
-    moreApi.runtimes=async()=>({ok:true,items:[{id:'pi',displayName:'Pi',modelMode:'managed',goalMode:'native'}]});
+    moreApi.runtimes=async()=>({ok:true,runtimes:[{id:'pi',displayName:'Pi',modelMode:'managed',goalMode:'native'}]});
     moreApi.probe=async()=>({ok:true,accessControl:{version:1,supported:true,modes:['standard','readonly','full']}});
     moreApi.capabilities=async()=>({ok:true,items:[{id:'fixture-files',label:'Fixture files',selected:true}],skills:[]});
     moreApi.workdir=async()=>({ok:true,dir:'D:/isolated/chat-more',name:'Isolated menu'});
@@ -56,7 +57,7 @@ if (typeof electron === 'string') {
       const id=options.chatId||'more-session-1',ref='ref-'+id;
       moreFixture.opens.push({options:structuredClone(options),ref,id});
       return {ok:true,ref,sessionId:id,adapterId:'pi',displayName:'Pi',cwd:'D:/isolated/chat-more',workspaceName:'Isolated menu',
-        mode:'full',model:{name:'fixture-model'},capabilities:['fixture-files'],
+        mode:'full',model:moreModel,capabilities:['fixture-files'],
         snapshot:{status:'idle',statusText:'就绪',messages:[],tools:[],pendingUi:null,
           adapterId:'pi',accessControl:{version:1,supported:true},accessPolicy:{mode:'standard'},
           execution:{location:'local'},capabilities:['fixture-files']}};
@@ -109,6 +110,15 @@ if (typeof electron === 'string') {
     }
   }
   const ids = selector => js(`Array.from(document.querySelectorAll(${JSON.stringify(selector)})).map(e=>e.dataset.morePlugin)`);
+  async function assertComposerAlignment(selector) {
+    const bounds = await js(`(()=>{
+      const popup=document.querySelector(${JSON.stringify(selector)});
+      const menu=popup.getBoundingClientRect(), composer=popup.closest('.work-composer').getBoundingClientRect();
+      return {left:menu.left,width:menu.width,composerLeft:composer.left,composerWidth:composer.width};
+    })()`);
+    assert(bounds.width>0 && Math.abs(bounds.left-bounds.composerLeft)<=1 &&
+      Math.abs(bounds.width-bounds.composerWidth)<=1, selector+' alignment '+JSON.stringify(bounds));
+  }
   async function openMore() {
     if (await js('document.querySelector("#nchatMorePop")?.hidden')) await click('#nchatMore');
     await until('document.querySelector("#nchatMorePop")?.hidden===false');
@@ -149,6 +159,7 @@ if (typeof electron === 'string') {
       await click('#cpMore'); await until('document.querySelectorAll("#cpMorePop [data-more-plugin]").length===25');
       report.homeIds = await ids('#cpMorePop [data-more-plugin]');
       assert.equal(await js('document.querySelector("#cpMorePop [data-more-plugin=more-04]").disabled'), true);
+      if (!baseline) await assertComposerAlignment('#cpMorePop');
       await shot('homepage-menu'); await click('#cpMore');
     });
     if (!baseline) for (const boundary of ['new-chat', 'account', 'policy']) {
@@ -191,6 +202,7 @@ if (typeof electron === 'string') {
       report.chatMenu = await js('document.querySelector("#nchatMorePop").innerText');
       assert.deepEqual(report.chatIds, report.homeIds);
       assert.equal(await js('!!document.querySelector("#nchatPlugins")'),true);
+      if (!baseline) await assertComposerAlignment('#nchatMorePop');
       await shot('chat-menu');
     });
     if (!baseline) await interactionCases();

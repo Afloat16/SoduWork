@@ -248,6 +248,7 @@ test('refresh failures keep clearly marked prior values and retry updates them w
   assert.deepEqual(cardValues(page, 'model-load-card'), ['2', '1'])
   const alert = byClass(page, 'model-runtime-state')
   assert.ok(textOf(alert).includes('刷新失败，以下显示上次成功读取的数据。'))
+  assert.match(textOf(byClass(page, 'model-runtime-services-body')), /service-1 \/ model-1/)
   assert.equal(capacityButton(page).props.disabled, true, 'stale policy cannot open for editing')
   retry(page)
   await page.poll()
@@ -257,6 +258,57 @@ test('refresh failures keep clearly marked prior values and retry updates them w
   assert.equal(byClass(page, 'model-runtime-state'), undefined)
   assert.equal(cardValues(page, 'model-load-card')[0], '7')
   assertDisclosure(page, true, id)
+})
+
+test('concurrency settings distinguish a blank queue from zero and locate invalid overrides before saving', async t => {
+  const saves = []
+  const policy = {
+    globalConcurrent: 16, providerConcurrent: 8, keyConcurrent: 4, modelConcurrent: 4, userConcurrent: 2,
+    queueSize: 20, userQueueSize: 4, queueTimeout: 30, requestTimeout: 600, readTimeout: 120, connectTimeout: 10,
+    providers: {}, models: { one: 1 },
+  }
+  const page = await createComponentHarness(new URL('../src/screens/ModelRuntime.jsx', import.meta.url), {
+    privateExports: ['CapacityForm'], exportName: 'CapacityForm',
+    props: {
+      initial: { policy, revision: 4 }, providers: [{ id: 'service', name: 'Service' }],
+      models: [{ id: 'one', name: 'One' }, { id: 'two', name: 'Two' }], onClose() {}, onSaved() {},
+    },
+    dependencies: {
+      '../api.js': { api: { saveModelRuntime: async payload => saves.push(payload) } },
+      '../ui.jsx': { Icon: 'Icon', Modal: 'Modal', SelectMenu: 'SelectMenu', toast() {} },
+      './model-runtime.css': {},
+    },
+  })
+  t.after(() => page.unmount())
+  const field = label => page.nodes(node => node.type === 'input' &&
+    (node.props['aria-label'] === label || node.props.name === label))[0]
+  const change = (node, value) => page.act(() => node.props.onChange({ target: { value } }))
+  const save = async () => {
+    const foot = page.nodes(node => node.type === 'Modal')[0].props.foot
+    page.act(page.nodes(node => node.type === 'button' && node.props.children === '保存', foot)[0].props.onClick)
+    await page.flush()
+  }
+  const queue = () => page.nodes(node => node.type === 'input' && node.props.min === 0)[0]
+  change(queue(), '')
+  assert.equal(queue().props.value, '')
+  await save()
+  assert.equal(saves.length, 0)
+  assert.equal(queue().props['aria-invalid'], true)
+  change(queue(), '0')
+  change(field('服务并发上限'), '4097')
+  await save()
+  assert.equal(saves.length, 0)
+  assert.equal(field('服务并发上限').props['aria-invalid'], true)
+  change(field('服务并发上限'), '4')
+  change(field('模型并发上限'), '2.5')
+  change(page.nodes(node => node.type === 'SelectMenu')[1], 'two')
+  await save()
+  assert.equal(saves.length, 0)
+  assert.equal(page.nodes(node => node.type === 'SelectMenu')[1].props.value, 'one')
+  assert.equal(field('模型并发上限').props['aria-invalid'], true)
+  change(field('模型并发上限'), '')
+  await save()
+  assert.deepEqual(saves, [{ policy: { ...policy, queueSize: 0, providers: { service: 4 }, models: {} }, expectedRevision: 4 }])
 })
 
 test('load limits and hourly outcomes have independent numbers; absent wait samples are unavailable', async (t) => {

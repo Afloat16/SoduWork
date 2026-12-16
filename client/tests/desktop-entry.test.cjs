@@ -231,7 +231,7 @@ test('settings keeps an explicit quick dock visibility control', () => {
   const html = read('desk.html');
   const settings = read('components', 'settings', 'settings.js');
   assert.match(html, /id="dockVisibleChk"/);
-  assert.match(html, /快捷竖条/);
+  assert.match(html, /id="dockVisibleChk">屏幕右侧快捷栏/);
   assert.match(settings, /cfg\.dockVisible = dv\.checked/);
   assert.match(settings, /applyDockVisible\(\)/);
   for (const id of ['dockVisibleChk', 'petVisibleChk']) {

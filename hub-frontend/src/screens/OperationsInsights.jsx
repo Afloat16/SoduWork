@@ -126,7 +126,11 @@ function StackBars({ trend }) {
   return <div className="oi-chart">
     <div className="oi-chart-head">
       <span>{tx("每日触发")}<span className="oi-chart-unit">{tx(" · 次")}</span></span>
-      <span className="oi-legend"><i className="ok" />{tx("已完成")}<i className="bad" />{tx("失败")}<i className="pending" />{tx("进行中")}</span>
+      <span className="oi-legend">
+        <span><i className="ok" />{tx("已完成")}</span>
+        <span><i className="bad" />{tx("失败")}</span>
+        <span><i className="pending" />{tx("进行中")}</span>
+      </span>
     </div>
     <div className="oi-bars" onMouseLeave={() => setTip(null)} role="img" tabIndex="0"
       onFocus={() => trend.length && setTip({ i: trend.length - 1, d: trend[trend.length - 1] })}

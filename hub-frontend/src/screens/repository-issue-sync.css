@@ -21,6 +21,10 @@
 .rc-issue-health dd { margin: 4px 0 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .rc-issue-run { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .rc-issue-run small { color: var(--ink-3); font-size: var(--font-min-readable, 14.5px); }
+.rc-issue-feedback { flex: 1 1 240px; min-width: 0; max-height: min(22vh, 160px); overflow: auto; }
+@media (max-width: 600px) {
+  .rc-issue-feedback { flex-basis: 100%; }
+}
 .rc-issue-error, .rc-issue-notice { padding: 10px 12px; border-radius: 8px; overflow-wrap: anywhere; line-height: 1.5; }
 .rc-issue-error { color: var(--crit); background: var(--crit-soft); }
 .rc-issue-notice { color: var(--ok); background: var(--ok-soft); }

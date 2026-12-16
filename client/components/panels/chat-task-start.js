@@ -159,7 +159,7 @@
       const item = task || {}, opts = requested || {}, routing = item.workRouting || {};
       // Represent only the executor's explicit selection; the main process and Hub still validate permissions, directories, and pending state.
       if (opts.executionChoice === 'native') return {controlled:false, adapterId:'pi', config:{...opts,
-        agentId:'local:pi', assigneeType:'agent', repo:{}, bindingId:'', model:'', reasoningEffort:'', reuseConversation:false,
+        agentId:'local:pi', assigneeType:'agent', repo:{}, bindingId:'', model:'', modelProviderId:'', reasoningEffort:'', reuseConversation:false,
         executionContext:{strategy:'direct',agent:{id:'local:pi',cli:'pi'},runner:{mode:'local'}}}};
       const context = { ...(item.executionContext || routing.executionContext || {}), ...(opts.executionContext || {}) };
       const agent = context.agent || {}, runner = context.runner || {};
@@ -177,12 +177,27 @@
       const reuseDraft = !controlled && ctx._snap?.workOnly === true && ctx._sessionId &&
         !opts.forceNew && (!opts.chatId || opts.chatId === ctx._sessionId) &&
         (opts.source !== 'task-dispatch' || opts.reuseConversation);
+      // A model and its provider belong to one choice. Only inherit a work
+      // card's provider when actually inheriting that card's model.
       const model = String(opts.model !== undefined ? opts.model :
         context.model ?? (item.model || (reuseDraft ? ctx._sessionOptions.modelName : '')) ?? '').trim();
-      return { controlled, adapterId: controlled ? '' : agentId.replace(/^local:/, ''),
-        config: { ...opts, agentId, assigneeType, repo, bindingId, model,
-          reasoningEffort: opts.reasoningEffort ?? context.reasoningEffort ??
-            (reuseDraft ? ctx._sessionOptions.reasoningEffort : '') ?? '', executionContext: context } };
+      const adapterId = controlled ? '' : agentId.replace(/^local:/, '');
+      const sameDraft = reuseDraft && model === ctx._sessionOptions.modelName &&
+        (!adapterId || adapterId === (ctx._sessionOptions.adapterId || 'pi'));
+      let modelProviderId = '';
+      if (model && !controlled) {
+        if (opts.model !== undefined) modelProviderId = String(opts.modelProviderId || '').trim();
+        else if (sameDraft) modelProviderId = ctx._sessionOptions.modelProviderId || '';
+      }
+      const config = { ...opts, agentId, assigneeType, repo, bindingId, model, modelProviderId,
+        reasoningEffort: opts.reasoningEffort ?? context.reasoningEffort ??
+          (reuseDraft ? ctx._sessionOptions.reasoningEffort : '') ?? '', executionContext: context };
+      const matchesModel = () => {
+        const selected = ctx._snap?.modelSelection;
+        const provider = selected ? selected.providerId || selected.model?.providerId : ctx._model?.providerId;
+        return model === ctx._workModel() && (!config.modelProviderId || config.modelProviderId === provider);
+      };
+      return { controlled, adapterId, matchesModel, config };
     }
     function _renderTaskStartPrompt() {
       const box = document.getElementById('nchatTaskSuggest');
@@ -294,7 +309,7 @@
           config.agentId = wanted;
           if (!controlled && !ctx._ref) ctx._sessionOptions = { ...ctx._sessionOptions,
             adapterId: wanted.replace(/^local:/, '') || ctx._sessionOptions.adapterId || 'pi',
-            modelName: config.model, reasoningEffort: config.reasoningEffort };
+            modelName: config.model, modelProviderId: config.modelProviderId, reasoningEffort: config.reasoningEffort };
           if (!controlled && ctx._ref && wanted && wanted.replace(/^local:/, '') !== String(ctx._sessionOptions.adapterId || 'pi'))
             throw new Error('需求选择的 Agent 与当前对话不同，请确认执行配置，已有对话不会被更换底座');
         }
@@ -303,13 +318,22 @@
         if (!current()) return false;
         current = _viewGuard();
         if (!ready) throw new Error('当前会话还没有准备好');
-        if (!bindingId && !selection.controlled) {
+        const verifyChoice = () => {
+          if (bindingId || selection.controlled) return;
           if (selection.adapterId && selection.adapterId !== String(ctx._sessionOptions.adapterId || 'pi'))
             throw new Error('需求选择的 Agent 与当前对话不同，请确认执行配置，已有对话不会被更换底座');
-          if (config.model && config.model !== ctx._workModel())
+          if (config.model && !selection.matchesModel())
             throw new Error('当前会话使用的模型与派活选择不同，请先在会话中确认模型，避免静默更换配置');
+        };
+        verifyChoice();
+        // A name-only dispatch can resolve to a specific provider on open.
+        // Freeze that confirmed choice before binding yields to the composer.
+        if (!bindingId && !selection.controlled && !reuseConversation && config.model && !config.modelProviderId &&
+            ctx._snap?.modelSelection) {
+          config.modelProviderId = global.RequirementSessionContext.confirmedProvider(config.model, ctx._snap.modelSelection);
         }
         if (!(await _persistTaskBinding(id, item.title)) || !current()) return false;
+        verifyChoice();
         _bindCollaborationTask(id, item.title, { persist: false, taskMeta: item,
           projectId: item.projectId || '', repoId: item.repoId || '', queueMode: 'serial' });
         const entry = ctx._collabTasks.get(id);
@@ -390,14 +414,13 @@
         if (reason) return {ok:false,reason};
       }
       const sessionOptions = !controlled ? { adapterId: kind || info.adapterId || 'pi',
-        modelName: config.model, reasoningEffort: config.reasoningEffort } : {};
+        modelName: config.model, modelProviderId: config.modelProviderId, reasoningEffort: config.reasoningEffort } : {};
       const host = controlled && opts.source === 'task-dispatch' && task.workRouting?.selectedStrategy !== 'workflow'
         ? localDispatchHost(config) : '';
-      if (!ctx._ref && !opts.reuseConversation) ctx._sessionOptions = { ...ctx._sessionOptions, ...sessionOptions };
       const validatingCurrent = !opts.chatId || opts.chatId === ctx._sessionId;
       if (!taskNavigation && validatingCurrent && ctx._ref && kind && kind !== info.adapterId) return { ok: false,
         reason: '当前会话使用 ' + info.adapterId + '，请先打开 ' + kind + ' 会话再派活，已有对话不会被更换底座' };
-      if (!taskNavigation && validatingCurrent && ctx._ref && !controlled && config.model && config.model !== ctx._workModel()) return { ok: false,
+      if (!taskNavigation && validatingCurrent && ctx._ref && !controlled && config.model && !selection.matchesModel()) return { ok: false,
         reason: '当前会话使用的模型与派活选择不同，请先在会话中确认模型，避免静默更换配置' };
       const openOptions = { source: 'task-dispatch',
         task, ...(opts.reuseConversation ? {} : {sessionOptions}), forceNew, chatId: opts.chatId || '', navigation: taskNavigation,
@@ -409,7 +432,7 @@
       if (!opened) return { ok: false, reason: ctx._taskOpenError || '需求会话未能打开' };
       const restored = ctx.sessionInfo();
       const codexChoice = (kind || restored.adapterId) === 'codex';
-      const differentChoice = Boolean(kind && kind !== restored.adapterId || config.model && config.model !== ctx._workModel() ||
+      const differentChoice = Boolean(kind && kind !== restored.adapterId || config.model && !selection.matchesModel() ||
         codexChoice && config.reasoningEffort && config.reasoningEffort !== ctx._snap?.thinking?.level);
       if (preferredOriginal && !controlled && differentChoice) {
         // An explicit dispatch choice changes the active runtime segment, not
@@ -430,7 +453,9 @@
           const api = ctx._api(), ref = ctx._ref;
           if (kind && kind !== ctx.sessionInfo().adapterId) {
             if (typeof api.selectAgent !== 'function') throw Error('当前客户端不支持切换底座，请更新后在原会话重试');
-            const result = await api.selectAgent(ref, kind, {modelName: config.model});
+            // Omitting the provider would carry a same-named model's previous
+            // provider across Agents, even for a new name-only assignment.
+            const result = await api.selectAgent(ref, kind, {modelName: config.model, modelProviderId: config.modelProviderId});
             if (!unchanged()) throw Error('会话已切换，需求未发送，请在目标会话重试');
             if (!result?.ok) throw Error(result?.reason || '底座切换未能确认，请在原会话重试');
             if (!result.snapshot || result.snapshot.adapterId !== kind)
@@ -439,23 +464,25 @@
             ctx._sessionOptions.adapterId = result.snapshot.adapterId;
             ctx._sessionOptions.displayName = result.snapshot.displayName || result.displayName;
             ctx._sessionOptions.modelName = result.snapshot.modelSelection?.name || '';
+            ctx._sessionOptions.modelProviderId = result.snapshot.modelSelection?.providerId || '';
             ctx._sessionOptions.modelLabel = result.snapshot.modelSelection?.model?.label || ctx._sessionOptions.modelName;
             ctx._sessionOptions.reasoningEffort = kind === 'codex' ? result.snapshot.thinking?.level || '' : '';
             ctx._model = result.snapshot.modelSelection?.model || null;
             ctx._render();
-          } else if (config.model && config.model !== ctx._workModel()) {
+          } else if (config.model && !selection.matchesModel()) {
             if (typeof api.selectModel !== 'function') throw Error('当前底座不支持切换模型，请在原会话核对执行选项');
-            const result = await api.selectModel(ref, config.model);
+            const result = await api.selectModel(ref, config.model, config.modelProviderId);
             if (!unchanged()) throw Error('会话已切换，需求未发送，请在目标会话重试');
             if (!result?.ok || !result.selection) throw Error(result?.reason || '模型切换未能确认，请在原会话重试');
             if (ctx._snap) ctx._snap.modelSelection = result.selection;
             ctx._sessionOptions.modelName = result.selection.name;
+            ctx._sessionOptions.modelProviderId = result.selection.providerId || '';
             ctx._sessionOptions.modelLabel = result.selection.model?.label || result.selection.name;
             ctx._model = result.selection.model || null;
             if (result.thinking && ctx._snap) ctx._snap.thinking = result.thinking;
             ctx._render();
           }
-          if (config.model && config.model !== ctx._workModel())
+          if (config.model && !selection.matchesModel())
             throw Error('模型切换结果尚未确认，请在原会话重新选择后重试');
           if (codexChoice && config.reasoningEffort) {
             if (typeof api.setThinking !== 'function') throw Error('当前客户端不支持切换推理强度，请更新后重试');

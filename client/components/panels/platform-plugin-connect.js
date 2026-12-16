@@ -17,6 +17,7 @@
  const matches=(key,value)=>value&&value.ok===true&&value.provider===key;
  function ready(item){return providers(item).every(key=>matches(key,connection(item,key))&&connection(item,key).connected);}
  function remember(item,key,value){
+  if(value?.connectionId && value.connectionId !== 'default')return;
   const previous=latest.get(key);
   const items=[item,...(global.SoduWorkCapabilityPlugins?.snapshot().items||[]).filter(x=>providers(x).includes(key))];
   for(const target of items){target.platformConnections={...(target.platformConnections||{}),[key]:value};target.platformConnection=value;}
@@ -48,7 +49,8 @@
   if(!PLATFORMS[key]||!api())return;
   const platform=PLATFORMS[key],epoch=scopeRevision;
   ctx.closeModal();
-  const layer=ctx.openModal('连接'+platform.label,'仅用于当前 SoduWork 账号',
+  const tagText=global.SoduWorkConnectorTags?.format(options.tags);
+  const layer=ctx.openModal('连接'+platform.label,tagText||'仅用于当前 SoduWork 账号',
    '<section class="cap-platform-connect"><p class="cap-platform-intro">'+esc(platform.intro)+'</p><div class="cap-platform-state" role="status" aria-live="polite" id="capPlatformState">正在检查…</div><div id="capPlatformAuth" hidden><p id="capPlatformHint"></p><img id="capPlatformQr" alt="企业微信扫码授权二维码" hidden><code id="capPlatformCode"></code><button type="button" class="btn-mini primary" id="capPlatformAuthOpen">打开'+platform.label+'官方授权页</button></div><p class="cap-platform-note" id="capPlatformNote"></p><div class="cap-platform-disconnect" id="capPlatformDisconnectConfirm" hidden><b>断开本机连接？</b><p>当前账号在本机的对话和自动化将无法使用此连接，需要重新连接后才能继续。这不会撤销平台侧的授权。</p><div><button type="button" class="btn-mini" id="capPlatformKeep">保留连接</button><button type="button" class="btn-mini cap-delete-action" id="capPlatformDisconnectApply">确认断开</button></div></div></section>',
    '<button type="button" class="btn-mini" id="capPlatformClose">关闭</button><button type="button" class="btn-mini" id="capPlatformCancel" hidden>取消本次授权</button><button type="button" class="btn-mini cap-delete-action" id="capPlatformDisconnect" hidden>断开本机连接</button><span class="push"></span><button type="button" class="btn-mini" id="capPlatformCheck" disabled>检查连接</button><button type="button" class="btn-mini primary" id="capPlatformStart" disabled>连接账号</button><button type="button" class="btn-mini primary" id="capPlatformContinue" hidden>继续试用</button>');
   let current={},busy=false,timer=null,stopped=false,revision=0,confirming=false;
@@ -62,6 +64,14 @@
   }
   const live=()=>epoch===scopeRevision&&!stopped&&layer.isConnected&&!layer.hidden&&$('capPlatformState')===anchor;
   const notify=()=>{if(typeof ctx.refresh==='function')ctx.refresh();};
+  const target={connectionId:options.connectionId,...(options.draftToken && {draftToken:options.draftToken})};
+  if(options.createdHere && options.draft && options.draftToken && options.connectionId && api().discard) layer.connectorDirectoryCleanup=()=>{
+   if(timer)clearTimeout(timer);
+   if(epoch!==scopeRevision||current.connected||current.draft===false)return;
+   void api().discard(key,target).then(result=>{
+    if(result?.ok)options.onDiscard?.();
+   }).catch(()=>{});
+  };
   function render(value){
    if(!live())return;
    current=value||{};
@@ -99,7 +109,9 @@
   }
   function fail(error){render({...current,...error.connection,state:'error',connected:false,authUrl:'',qrCode:'',userCode:'',message:error.message});remember(item,key,current);}
   async function invoke(action,body){
-   const result=await api()[action](key,body);
+   const result=await api()[action](key,options.connectionId?{...body,...target}:body);
+   if(result?.ok&&options.connectionId&&action!=='openAuth'&&result.connectionId!==options.connectionId)
+    throw Error('返回的平台与当前连接器不一致，请重新检查连接');
    if(!result||!result.ok){const error=Error(result&&result.reason||'连接操作没有完成');
     if(result?.provider===key&&result.disconnected)error.connection=result;throw error;}
    if(action!=='openAuth'&&!matches(key,result))throw Error('返回的平台与当前连接器不一致，请重新检查连接');

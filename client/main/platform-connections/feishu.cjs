@@ -8,6 +8,7 @@ const { assertNoLinks } = require('../plugin-resources');
 const runtime = require('./runtime.cjs');
 const auth = require('./feishu-auth.cjs');
 const lifecycle = require('./account-lifecycle.cjs');
+const profiles = require('./profiles.cjs');
 const refreshes = new Map();
 const servers = new Map();
 const starting = new Map();
@@ -24,13 +25,16 @@ function secureStorage(safeStorage) {
     throw Error('系统安全存储不可用，无法保存飞书连接');
   }
 }
-function read(app, scope, safeStorage) {
+function read(app, scope, safeStorage, profile) {
   const file = credentialFile(app, scope);
   if (!fs.existsSync(file)) return null;
   secureStorage(safeStorage);
   try {
-    return JSON.parse(safeStorage.decryptString(
+    const value = JSON.parse(safeStorage.decryptString(
       Buffer.from(JSON.parse(fs.readFileSync(file, 'utf8')).cipher, 'base64')));
+    if ((profile && !profile.isDefault || Object.hasOwn(value, 'credentialScope')) && value.credentialScope !== scope) throw Error();
+    delete value.credentialScope;
+    return value;
   } catch (_) { throw Error('飞书连接凭据无法解密，请重新连接'); }
 }
 function save(app, scope, value, safeStorage) {
@@ -38,7 +42,7 @@ function save(app, scope, value, safeStorage) {
   const file = credentialFile(app, scope);
   const temp = file + '.' + crypto.randomBytes(6).toString('hex') + '.next';
   fs.writeFileSync(temp, JSON.stringify({
-    cipher: safeStorage.encryptString(JSON.stringify(value)).toString('base64'),
+    cipher: safeStorage.encryptString(JSON.stringify({ ...value, credentialScope: scope })).toString('base64'),
   }), { mode: 0o600, flag: 'wx' });
   try { fs.renameSync(temp, file); }
   finally { if (fs.existsSync(temp)) fs.unlinkSync(temp); }
@@ -92,6 +96,8 @@ async function request(identity, method, route, body) {
       throw Error('当前 Hub 不支持单条连接更新，请升级 Hub 后再检查连接');
     if (route === '/mcp-servers/upsert' && response.status === 409)
       throw Error('连接已在其他位置修改，请刷新后再检查连接');
+    if (route.endsWith('/tags') && response.status === 409)
+      throw Error('连接标签已在其他位置修改，请刷新后重试');
     throw Error(route.endsWith('/probe')
       ? '飞书工具连接检查未通过，请确认本机 Runner 在线后重试'
       : 'SoduWork 连接设置保存失败，请检查登录状态与连接权限');
@@ -104,30 +110,31 @@ function scopedRegistration(id, scope) {
   const suffix = String(id).match(/([a-f0-9]{16,32})$/)?.[1];
   return Boolean(suffix && scope.startsWith(suffix));
 }
-function spec(scope, value) {
+function spec(scope, value, profile) {
   const url = 'http://127.0.0.1:' + value.port + '/mcp';
-  return { id: registrationId(scope), name: 'feishu', description: 'SoduWork 本机飞书个人账号连接',
+  return { id: registrationId(scope), name: profiles.registrationName(scope, profile), description: 'SoduWork 本机飞书个人账号连接',
+    ...(profile?.recorded ? { tags: profile.tags } : {}),
     type: 'http', url, headers: { Authorization: 'Bearer ' + value.bearer },
     enabled: true, approved: true, approvedTarget: url, startupTimeoutSeconds: 20 };
 }
-async function register(identity, scope, value, guard = async () => {}, verifyLocal = null) {
+async function register(identity, scope, value, guard = async () => {}, verifyLocal = null, profile) {
   await guard();
   const current = await request(identity, 'GET', '/mcp-servers');
   if (!Array.isArray(current.personal) || !Array.isArray(current.company)) throw Error('无法确认现有连接，请刷新后重试');
   const personal = current.personal;
-  const selected = spec(scope, value);
-  if (current.company.some(x => String(x.name).toLowerCase() === 'feishu')) {
+  const selected = spec(scope, value, profile);
+  if (current.company.some(x => String(x.name).toLowerCase() === selected.name)) {
     throw Error('已有公司飞书连接，请在连接器设置中使用公司连接');
   }
-  const named = personal.filter(x => String(x.name).toLowerCase() === 'feishu');
+  const named = personal.filter(x => String(x.name).toLowerCase() === selected.name);
   const exact = personal.find(x => x.id === selected.id);
-  if ((exact && exact.name !== 'feishu') || named.length > 1) throw Error('飞书登记已变化，请刷新连接器列表');
+  if ((exact && exact.name !== selected.name) || named.length > 1) throw Error('飞书登记已变化，请刷新连接器列表');
   const existing = named[0];
   if (existing && existing.id !== selected.id) {
     const conflict = Object.assign(Error('已有同名个人连接。可管理原连接并更名，然后点击检查连接。'), { conflictId: existing.id });
     // Only try the stored masked credential on this exact loopback endpoint.
     // Require both the scoped ID suffix and an authenticated hit on our running proxy.
-    if (!verifyLocal || !scopedRegistration(existing.id, scope) || existing.type !== 'http' ||
+    if (selected.name !== 'feishu' || !verifyLocal || !scopedRegistration(existing.id, scope) || existing.type !== 'http' ||
         !/^http:\/\/127\.0\.0\.1:\d{1,5}\/mcp$/.test(existing.url) || existing.headers?.Authorization !== '••••') throw conflict;
     await guard();
     const proof = verifyLocal();
@@ -139,6 +146,8 @@ async function register(identity, scope, value, guard = async () => {}, verifyLo
     } catch { throw conflict; } finally { proof.close(); }
     selected.id = existing.id;
   }
+  // Hub-side edits win over a stale local copy on automatic restart.
+  if (Array.isArray(existing?.tags)) selected.tags = require('../../core/connector-tags').normalize(existing.tags);
   // The real Runner performs initialize + tools/list before the connection is enabled.
   await guard();
   const probe = await request(identity, 'POST', '/mcp-servers/probe', selected);
@@ -146,13 +155,32 @@ async function register(identity, scope, value, guard = async () => {}, verifyLo
   await guard();
   const saved = await request(identity, 'POST', '/mcp-servers/upsert', { server:selected, original:existing || null });
   await guard();
-  return { toolCount: probe.tools.length, warning: saved.warning || '', registrationId:selected.id };
+  const remote = saved.personal?.find(row => row.id === selected.id);
+  if (selected.tags?.length && JSON.stringify(remote?.tags) !== JSON.stringify(selected.tags))
+    throw Error('当前 Hub 未保存飞书标签，请升级后重试');
+  return { toolCount: probe.tools.length, warning: saved.warning || '', registrationId:selected.id, tags: selected.tags };
 }
-function createProxy(upstream, scope, value, app, identityOf, accessToken, acceptProof) {
+async function updateTags(identity, scope, profile, binding, tags, expected, guard) {
+  await guard();
+  const current = await request(identity, 'GET', '/mcp-servers');
+  const row = current.personal?.find(item => item.id === binding.id);
+  if (!row || row.name !== profiles.registrationName(scope, profile) || row.url !== binding.url ||
+      row.type !== 'http' || !scopedRegistration(row.id, scope)) throw Error('本机飞书注册记录已变化，请检查连接器设置');
+  profiles.checkTags(row.tags || [], expected, tags);
+  await guard();
+  const saved = await request(identity, 'PATCH', '/mcp-servers/' + encodeURIComponent(row.id) + '/tags',
+    { tags, originalTags: expected });
+  await guard();
+  if (JSON.stringify(saved.personal?.find(item => item.id === row.id)?.tags) !== JSON.stringify(tags))
+    throw Error('当前 Hub 未保存飞书标签，请升级后重试');
+  const active = servers.get(scope);
+  if (active) active.tags = tags;
+}
+function createProxy(upstream, scope, value, app, identityOf, accessToken, acceptProof, profile) {
   return http.createServer(async (req, res) => {
     try {
       const active = await identityOf(app);
-      if (runtime.platformScope(app, active, 'feishu') !== scope || lifecycle.read(app, 'feishu', scope).disconnected) { res.writeHead(403); return res.end(); }
+      if (!profiles.matches(app, active, 'feishu', scope, profile) || lifecycle.read(app, 'feishu', scope).disconnected) { res.writeHead(403); return res.end(); }
       const got = Buffer.from(String(req.headers.authorization || ''));
       const expected = Buffer.from('Bearer ' + value.bearer);
       if (got.length !== expected.length || !crypto.timingSafeEqual(got, expected)) {
@@ -175,7 +203,7 @@ function createProxy(upstream, scope, value, app, identityOf, accessToken, accep
       const ctl = new AbortController();
       res.on('close', () => ctl.abort());
       if (accessToken) headers.Authorization = 'Bearer ' + await accessToken();
-      if (runtime.platformScope(app, await identityOf(app), 'feishu') !== scope || lifecycle.read(app, 'feishu', scope).disconnected) { res.writeHead(403); return res.end(); }
+      if (!profiles.matches(app, await identityOf(app), 'feishu', scope, profile) || lifecycle.read(app, 'feishu', scope).disconnected) { res.writeHead(403); return res.end(); }
       const response = await fetch('http://127.0.0.1:' + upstream + '/mcp', {
         method: req.method, headers, ...(parts.length ? { body: Buffer.concat(parts) } : {}),
         signal: ctl.signal, redirect: 'error',
@@ -190,20 +218,20 @@ function createProxy(upstream, scope, value, app, identityOf, accessToken, accep
     } catch (_) { if (!res.headersSent) res.writeHead(502); res.end('Connection unavailable'); }
   });
 }
-async function start(app, identity, scope, value, safeStorage, identityOf, signal) {
+async function start(app, identity, scope, value, safeStorage, identityOf, signal, profile) {
   if (servers.has(scope)) return servers.get(scope);
   if (starting.has(scope)) return starting.get(scope);
-  const pending = startService(app, identity, scope, value, safeStorage, identityOf, signal);
+  const pending = startService(app, identity, scope, value, safeStorage, identityOf, signal, profile);
   starting.set(scope, pending);
   try { return await pending; } finally { starting.delete(scope); }
 }
-async function startService(app, identity, scope, value, safeStorage, identityOf, signal) {
+async function startService(app, identity, scope, value, safeStorage, identityOf, signal, profile) {
   secureStorage(safeStorage);
   const ctl = new AbortController();
   const active = AbortSignal.any([signal || new AbortController().signal, ctl.signal]);
-  const guard = () => sameOwner(app, scope, identityOf, active);
+  const guard = () => sameOwner(app, scope, identityOf, active, profile);
   await guard();
-  await ensureToken(app, scope, value, safeStorage, identityOf, active);
+  await ensureToken(app, scope, value, safeStorage, identityOf, active, profile);
   const p = runtime.paths(app, 'feishu', scope);
   const adapter = await runtime.adapter('feishu');
   const upstream = await freePort();
@@ -226,11 +254,11 @@ async function startService(app, identity, scope, value, safeStorage, identityOf
       close:() => { if (challenge === proof) challenge = null; } };
   };
   const proxy = createProxy(upstream, scope, value, app, identityOf,
-    () => ensureToken(app, scope, value, safeStorage, identityOf, active), path => {
+    () => ensureToken(app, scope, value, safeStorage, identityOf, active, profile), path => {
       if (!challenge || challenge.path !== path) return false;
       challenge.seen = true;
       return true;
-    });
+    }, profile);
   let stopFailed = false;
   const stop = () => {
     for (const action of [() => child.cancel(), () => proxy.closeAllConnections(), () => proxy.close()]) {
@@ -258,10 +286,10 @@ async function startService(app, identity, scope, value, safeStorage, identityOf
     if (!ready) throw Error('飞书服务启动超时');
     // Token refresh reloads credential storage during the probe. The address
     // belongs to this listening socket even if storage still has the old port.
-    result = await register(identity, scope, {...value,port:boundPort}, guard, verifyLocal);
+    result = await register(identity, scope, {...value,port:boundPort}, guard, verifyLocal, profile);
     await guard();
     value.port = boundPort;
-    value.registration = { id: result.registrationId, url: spec(scope, value).url };
+    value.registration = { id: result.registrationId, url: spec(scope, value, profile).url };
     save(app, scope, value, safeStorage);
     lifecycle.bindRegistration(app, scope, value.registration.id, value.registration.url);
   } catch (error) {
@@ -276,23 +304,23 @@ async function startService(app, identity, scope, value, safeStorage, identityOf
   child.completion.then(exited, exited);
   return handle;
 }
-async function sameOwner(app, scope, identityOf, signal) {
+async function sameOwner(app, scope, identityOf, signal, profile) {
   auth.check(signal);
-  if (runtime.platformScope(app, await identityOf(app), 'feishu') !== scope) throw Error('SoduWork 账号已切换，请重新连接');
+  if (!profiles.matches(app, await identityOf(app), 'feishu', scope, profile)) throw Error('SoduWork 账号已切换，请重新连接');
   if (lifecycle.read(app, 'feishu', scope).disconnected) throw Error('本机连接已断开，请重新连接');
   auth.check(signal);
 }
-async function ensureToken(app, scope, value, safeStorage, identityOf, signal) {
-  await sameOwner(app, scope, identityOf, signal);
+async function ensureToken(app, scope, value, safeStorage, identityOf, signal, profile) {
+  await sameOwner(app, scope, identityOf, signal, profile);
   if (!value.openId || !value.accessToken) throw auth.failure('invalid_grant');
-  const stored = read(app, scope, safeStorage);
+  const stored = read(app, scope, safeStorage, profile);
   if (stored?.appId !== value.appId || stored?.openId !== value.openId) throw auth.failure('invalid_grant');
   Object.assign(value, stored);
   if (value.expiresAt > Date.now() + 60000) return value.accessToken;
   if (refreshes.has(scope)) {
     await refreshes.get(scope);
-    await sameOwner(app, scope, identityOf, signal);
-    const latest = read(app, scope, safeStorage);
+    await sameOwner(app, scope, identityOf, signal, profile);
+    const latest = read(app, scope, safeStorage, profile);
     if (latest?.appId !== value.appId || latest?.openId !== value.openId) throw auth.failure('invalid_grant');
     Object.assign(value, latest);
     return value.accessToken;
@@ -301,7 +329,7 @@ async function ensureToken(app, scope, value, safeStorage, identityOf, signal) {
     const next = await auth.refresh(value, signal);
     const account = await auth.userInfo(next.accessToken, signal);
     if (account.openId !== value.openId) throw auth.failure('identity');
-    await sameOwner(app, scope, identityOf, signal);
+    await sameOwner(app, scope, identityOf, signal, profile);
     const updated = { ...value, ...next };
     save(app, scope, updated, safeStorage);
     Object.assign(value, updated);
@@ -311,18 +339,18 @@ async function ensureToken(app, scope, value, safeStorage, identityOf, signal) {
   try { return await pending; } finally { if (refreshes.get(scope) === pending) refreshes.delete(scope); }
 }
 async function connect(app, identity, scope, options, safeStorage, identityOf) {
-  const { signal, progress = () => {} } = options || {};
+  const { signal, profile, progress = () => {} } = options || {};
   secureStorage(safeStorage);
-  await sameOwner(app, scope, identityOf, signal);
+  await sameOwner(app, scope, identityOf, signal, profile);
   if (starting.has(scope)) await starting.get(scope).catch(() => {});
   servers.get(scope)?.close();
   if (refreshes.has(scope)) await refreshes.get(scope).catch(() => {});
-  await sameOwner(app, scope, identityOf, signal);
-  let value = read(app, scope, safeStorage);
+  await sameOwner(app, scope, identityOf, signal, profile);
+  let value = read(app, scope, safeStorage, profile);
   if (!value?.appId || !value?.appSecret) {
     progress({ state: 'connecting', phase: 'app_registration', message: '正在获取飞书官方应用创建入口…' });
     const created = await auth.registerApp(app, { signal, progress });
-    await sameOwner(app, scope, identityOf, signal);
+    await sameOwner(app, scope, identityOf, signal, profile);
     value = { ...created, bearer: crypto.randomBytes(32).toString('base64url'), port: 0 };
     // Keep the successfully created app even if personal authorization is cancelled.
     save(app, scope, value, safeStorage);
@@ -330,35 +358,36 @@ async function connect(app, identity, scope, options, safeStorage, identityOf) {
   progress({ state: 'connecting', phase: 'user_authorization', authUrl: '', userCode: '', expiresAt: 0,
     message: '应用配置已保存，正在获取个人账号授权入口…' });
   const granted = await auth.authorize(value, { signal, progress });
-  await sameOwner(app, scope, identityOf, signal);
+  await sameOwner(app, scope, identityOf, signal, profile);
   progress({ state: 'connecting', phase: 'verifying', authUrl: '', userCode: '', expiresAt: 0,
     message: '扫码已完成，正在验证个人身份与工具连接…' });
   const account = await auth.userInfo(granted.accessToken, signal);
-  await sameOwner(app, scope, identityOf, signal);
+  if (value.openId && value.openId !== account.openId) throw auth.failure('identity');
+  await sameOwner(app, scope, identityOf, signal, profile);
   value = { ...value, ...granted, ...account, authMode: 'user' };
   save(app, scope, value, safeStorage);
-  const result = await start(app, identity, scope, value, safeStorage, identityOf, signal);
-  return { connected: result.connected, account: value.name,
+  const result = await start(app, identity, scope, value, safeStorage, identityOf, signal, profile);
+  return { connected: result.connected, tags: result.tags, account: value.name,
     description: result.warning || '个人账号与工具目录已验证；具体文档权限以飞书授权为准' };
 }
-async function restore(app, identity, scope, safeStorage, identityOf, signal) {
-  await sameOwner(app, scope, identityOf, signal);
-  const value = read(app, scope, safeStorage);
+async function restore(app, identity, scope, safeStorage, identityOf, signal, profile) {
+  await sameOwner(app, scope, identityOf, signal, profile);
+  const value = read(app, scope, safeStorage, profile);
   if (!value) return { connected: false };
   // Legacy app-only credentials are reusable, but are not a personal login.
   if (value.authMode !== 'user' || !value.openId || !value.accessToken) {
     return { connected: false, description: '应用配置已保存，请扫码授权个人账号' };
   }
-  await ensureToken(app, scope, value, safeStorage, identityOf, signal);
+  await ensureToken(app, scope, value, safeStorage, identityOf, signal, profile);
   const account = await auth.userInfo(value.accessToken, signal);
   if (account.openId !== value.openId) throw auth.failure('identity');
-  await sameOwner(app, scope, identityOf, signal);
-  const result = await start(app, identity, scope, value, safeStorage, identityOf, signal);
+  await sameOwner(app, scope, identityOf, signal, profile);
+  const result = await start(app, identity, scope, value, safeStorage, identityOf, signal, profile);
   if (result.warning) {
-    const checked = await register(identity, scope, {...value,port:result.port}, () => sameOwner(app, scope, identityOf, signal), result.verifyLocal);
+    const checked = await register(identity, scope, {...value,port:result.port}, () => sameOwner(app, scope, identityOf, signal, profile), result.verifyLocal, profile);
     Object.assign(result, checked, { connected: !checked.warning });
   }
-  return { connected: result.connected, account: value.name || '飞书用户', description: result.warning };
+  return { connected: result.connected, tags: result.tags, account: value.name || '飞书用户', description: result.warning };
 }
 
 function recoverRegistration(app, scope, safeStorage) {
@@ -375,13 +404,14 @@ function recoverRegistration(app, scope, safeStorage) {
   return { id, url };
 }
 
-async function disableRegistration(identity, scope, guard = async () => {}, binding, recovering = false) {
+async function disableRegistration(identity, scope, guard = async () => {}, binding, recovering = false, profile) {
   await guard();
   const current = await request(identity, 'GET', '/mcp-servers');
   const id = binding?.id || registrationId(scope);
+  const name = profiles.registrationName(scope, profile);
   if (!Array.isArray(current.personal)) throw Error('无法确认现有连接，请刷新后重试');
   if (recovering) {
-    const unresolved = current.personal.some(row => row.name === 'feishu' && row.enabled !== false &&
+    const unresolved = current.personal.some(row => row.name === name && row.enabled !== false &&
       scopedRegistration(row.id, scope) &&
       (row.id !== binding?.id || row.url !== binding?.url || row.type !== 'http'));
     if (unresolved) throw Error('本机授权已清理，请在连接器设置中核对原飞书登记，停用后重试断开');
@@ -389,7 +419,7 @@ async function disableRegistration(identity, scope, guard = async () => {}, bind
   }
   const row = current.personal.find(item => item.id === id);
   if (!row) return;
-  if (row.name !== 'feishu' || (binding && row.url !== binding.url)) throw Error('本机飞书注册记录已变化，请检查连接器设置');
+  if (row.name !== name || (binding && row.url !== binding.url)) throw Error('本机飞书注册记录已变化，请检查连接器设置');
   if (row.enabled === false) return;
   await guard();
   const result = await request(identity, 'PATCH', '/mcp-servers/selection',
@@ -401,4 +431,4 @@ async function disableRegistration(identity, scope, guard = async () => {}, bind
 function closeScope(scope) { servers.get(scope)?.close(); }
 
 function closeAll() { for (const server of [...servers.values()]) server.close(); }
-module.exports = { verifyCredentials, read, save, connect, restore, closeAll, closeScope, registrationId, recoverRegistration, disableRegistration, register, createProxy, ensureToken };
+module.exports = { verifyCredentials, read, save, connect, restore, closeAll, closeScope, registrationId, recoverRegistration, disableRegistration, register, updateTags, createProxy, ensureToken };

@@ -36,6 +36,94 @@ class ConversationTurnsTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HTTPException):
             await conversation_turns.apply(None,self.task,{**self.body,"conversationId":"other"})
 
+    def artifact_task(self):
+        from datetime import datetime, timezone
+        from app.schemas import _ms
+        now = datetime.now(timezone.utc)
+        self.task = SimpleNamespace(id="t", status="todo", owner_user_id="me", owner_client_id="device",
+            assignee_user_id="me", created_by="other", requirement_version=3, updated_at=now, project_id="p",
+            origin="local", kind="requirement", requirement_content={}, repo_id=None, ext_repo="",
+            work_routing={}, automation_schedule_id=None)
+        self.body.update(executor="native", executionChoice="native", agentId="local:pi", submissionMode="auto",
+            requirementBot=dict(requirementVersion=3, updatedAt=_ms(now), projectId="p", artifactOnly=False))
+
+    async def test_local_artifact_bot_preserves_receipt_and_rechecks_ownership_at_start(self):
+        self.artifact_task()
+        first = await self.apply("prepare")
+        self.assertEqual(first["requirementBot"], self.body["requirementBot"])
+        self.assertEqual(first, await self.apply("prepare"))
+        other = dict(self.body, turnId="second")
+        with self.assertRaises(HTTPException):
+            await conversation_turns.apply(None, self.task, other)
+        self.body.pop("requirementBot")
+        self.task.assignee_user_id = "other"
+        with self.assertRaises(HTTPException):
+            await self.apply("start")
+        task_status.mark.assert_not_called()
+        self.task.assignee_user_id = "me"
+        self.assertEqual("running", (await self.apply("start"))["state"])
+        self.assertEqual("auto", self.task.work_routing["executionSubmissionMode"])
+
+    async def test_local_artifact_bot_refuses_stale_or_routed_tasks_even_with_explicit_consent(self):
+        for changes in (dict(requirement_version=4), dict(updated_at=None), dict(project_id="other"),
+                        dict(assignee_user_id="other"), dict(assignee_user_id=None), dict(repo_id="r"),
+                        dict(work_routing={"executionContext": {"location": {"mode": "remote"}}}),
+                        dict(work_routing={"selectedStrategy": "workflow"}),
+                        dict(work_routing={"issueDelivery": {"runId": "run"}}),
+                        dict(work_routing={"outputContract": {"kind": "repository-change"}}),
+                        dict(work_routing={"conversationTurn": {"state": "failed"}})):
+            with self.subTest(changes):
+                self.artifact_task()
+                self.body["requirementBot"]["artifactOnly"] = True
+                vars(self.task).update(changes)
+                with self.assertRaises(HTTPException) as raised:
+                    await self.apply("prepare")
+                self.assertEqual(409, raised.exception.status_code)
+        task_events.record.assert_not_called()
+
+    async def test_local_artifact_bot_pins_selected_runtime_at_prepare_and_start(self):
+        self.artifact_task()
+        self.body["agentId"] = "local:qwen"
+        first = await self.apply("prepare")
+        self.assertEqual(first["botAgentId"], "local:qwen")
+        context = self.task.work_routing["executionContext"]
+        self.assertEqual(context["agent"], {"id": "local:qwen", "cli": "qwen"})
+        self.assertEqual(first, await self.apply("prepare"))
+        self.body["agentId"] = "local:pi"
+        for action in ("prepare", "start"):
+            with self.assertRaises(HTTPException):
+                await self.apply(action)
+        self.body.pop("agentId")
+        context["agent"]["id"] = "local:pi"
+        with self.assertRaises(HTTPException):
+            await self.apply("start")
+        context["agent"]["id"] = "local:qwen"
+        self.assertEqual("running", (await self.apply("start"))["state"])
+
+    async def test_local_artifact_bot_requires_matching_supported_local_agent(self):
+        self.artifact_task()
+        for agent in ("local:freehand", "local:cursor", "local:missing", "qwen", "runner:r1:qwen", None, {}):
+            with self.subTest(agent=agent):
+                self.body["agentId"] = agent
+                with self.assertRaises(HTTPException):
+                    await self.apply("prepare")
+        self.task.work_routing["executionContext"] = {"agent": {"id": "local:pi"}}
+        self.body["agentId"] = "local:qwen"
+        with self.assertRaises(HTTPException):
+            await self.apply("prepare")
+        task_events.record.assert_not_called()
+
+    async def test_local_artifact_bot_requires_explicit_file_delivery_for_issue_or_self_created(self):
+        for changes in (dict(origin="github_issue"), dict(origin="gitlab_issue"),
+                        dict(assignee_user_id=None, created_by="me")):
+            with self.subTest(changes):
+                self.artifact_task()
+                vars(self.task).update(changes)
+                with self.assertRaises(HTTPException):
+                    await self.apply("prepare")
+                self.body["requirementBot"]["artifactOnly"] = True
+                self.assertEqual("queued", (await self.apply("prepare"))["state"])
+
     async def test_runner_continuation_preserves_rework_until_admission_and_does_not_redispatch(self):
         from app.services import ai_exec
         self.task.status = "doing"

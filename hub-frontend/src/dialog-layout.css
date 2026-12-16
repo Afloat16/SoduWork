@@ -104,13 +104,13 @@
   line-height: 1.6;
 }
 .modal-body > * { min-width: 0; flex-shrink: 0; }
-.modal-body :where(label, .f-lbl, .f-in, .select-menu, .form-pair > *, .route-grid > *, .pg-form-grid > *, .idp-form-grid > *, .wc-form-two > *) { min-width: 0; }
+.modal-body :where(label, .f-lbl, .f-in, .select-menu, .form-pair > *, .route-grid > *, .pg-form-grid > *, .idp-form-grid > *) { min-width: 0; }
 .modal-body :where(.f-in, textarea, input:not([type="checkbox"]):not([type="radio"]), select) { max-width: 100%; }
 .modal-body :where(.f-lbl, label > span:first-child) { line-height: 1.5; }
 .modal-body :where(textarea, pre, code, .mono, .muted, .hintline) { overflow-wrap: anywhere; }
 .modal-body textarea { resize: vertical; }
 .modal-body pre { max-width: 100%; overflow: auto; }
-.modal-body :where(.form-pair, .route-grid, .pg-form-grid, .idp-form-grid, .wc-form-two) { gap: 16px; }
+.modal-body :where(.form-pair, .route-grid, .pg-form-grid, .idp-form-grid) { gap: 16px; }
 .modal-body .df-grid { grid-template-columns: repeat(auto-fit, minmax(min(238px, 100%), 1fr)); }
 .modal-body .rc-map-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .modal-body .typegrid { grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); }
@@ -233,7 +233,7 @@
 }
 
 @media (max-width: 760px) {
-  .modal .modal-body :is(.form-pair, .route-grid, .pg-form-grid, .idp-form-grid, .wc-form-two, .at-editor-grid, .om-editor, .rc-map-grid, .publisher-form, .model-runtime-form) { grid-template-columns: minmax(0, 1fr); }
+  .modal .modal-body :is(.form-pair, .route-grid, .pg-form-grid, .idp-form-grid, .at-editor-grid, .om-editor, .rc-map-grid, .publisher-form, .model-runtime-form) { grid-template-columns: minmax(0, 1fr); }
   .at-editor label.wide,
   .om-editor .om-wide { grid-column: auto; }
   .client-detail-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }

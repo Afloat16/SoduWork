@@ -860,6 +860,10 @@ def _on_line(ref: str, raw: str, term: dict, stream: str = "out",
             if isinstance(m.get("error"), dict) and m["error"].get("name") == "AcpDeliveryMissing":
                 from .dialogue_delivery import MISSING
                 m["error"] = MISSING
+            elif run.get("cli") == "zeroclaw" and isinstance(m.get("error"), dict):
+                from . import runner_usage_receipts
+                if reason := runner_usage_receipts.zeroclaw_reason(m["error"]):
+                    m["error"] = reason
             local_turn_outcome.observe(str(run.get("cli") or ""), m, term)
             if (run is not None and local_turn_outcome.deadline_stop_event(str(run.get("cli") or ""), m)
                     and term.get("controlledStop") == local_turn_outcome.TOOL_CLEANUP_DEADLINE):

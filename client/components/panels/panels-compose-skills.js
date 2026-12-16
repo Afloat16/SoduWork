@@ -6,6 +6,8 @@
   'use strict';
 
   const RECENT_KEY = 'soduwork.compose.skill.recent.v1';
+  const SKILL_ICON = '<svg viewBox="0 0 24 24">' +
+    '<path d="M5 19V5.5A2.5 2.5 0 0 1 7.5 3H19v14H7a2 2 0 0 0 0 4h12m-1-4v4M11 3v8l2.5-1.8L16 11V3"/></svg>';
   const esc = (value) => String(value == null ? '' : value)
     .replace(/&/g, '&amp;').replace(/</g, '&lt;')
     .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -48,9 +50,7 @@
     let loading = opts.loading !== false;
     let loadMessage = String(opts.loadMessage || '正在加载团队 Skill…');
     let loadError = '';
-    let positionFrame = null;
-    let observingPosition = false;
-    let sizeObserver = null;
+    let stopPositioning;
     let catalogAt = 0, invalidated = false;
     const catalogTtl = 30000;
 
@@ -58,9 +58,10 @@
     tags.className = 'cp-skill-tags';
     tags.setAttribute('aria-label', '本次使用的 Skill');
     const menu = document.createElement('div');
-    menu.className = 'cp-skill-menu';
+    menu.className = 'cp-skill-menu wc-candidate-menu';
     menu.id = String(opts.menuId || 'cpSkillMenu');
     menu.setAttribute('role', 'listbox');
+    menu.setAttribute('aria-multiselectable', 'true');
     menu.setAttribute('aria-label', '选择 Skill');
     input.setAttribute('aria-controls', menu.id);
     input.setAttribute('aria-haspopup', 'listbox');
@@ -73,61 +74,7 @@
     function positionMenu() {
       if (!menu.classList.contains('show')) return;
       if (host.isConnected === false) { close(); return; }
-      const rect = host.getBoundingClientRect?.();
-      if (!rect || !Number.isFinite(rect.left)) return;
-      const viewport = global.visualViewport;
-      const margin = 8, gap = 8;
-      const left = (viewport?.offsetLeft || 0) + margin;
-      const top = (viewport?.offsetTop || 0) + margin;
-      const right = left + (viewport?.width || global.innerWidth) - margin * 2;
-      const bottom = top + (viewport?.height || global.innerHeight) - margin * 2;
-      const width = Math.max(0, Math.min(460, Math.max(180, rect.width - 32), right - left));
-      const above = Math.max(0, Math.min(rect.top, bottom) - top - gap);
-      const below = Math.max(0, bottom - Math.max(rect.bottom, top) - gap);
-      const desired = Math.min(360, menu.scrollHeight + 2);
-      const useAbove = below < desired && above > below;
-      const available = useAbove ? above : below;
-      // A tall composer can occupy the entire viewport. Keep its menu usable
-      // within the visible area instead of creating a zero-height popup.
-      const height = Math.min(desired, available >= 80 ? available : Math.max(0, bottom - top));
-      const anchorTop = useAbove ? rect.top - gap - height : rect.bottom + gap;
-      menu.style.left = Math.max(left, Math.min(rect.left + 16, right - width)) + 'px';
-      menu.style.top = Math.max(top, Math.min(anchorTop, bottom - height)) + 'px';
-      menu.style.width = width + 'px';
-      menu.style.maxHeight = height + 'px';
-    }
-
-    function schedulePosition(event) {
-      if (event?.target?.nodeType && menu.contains?.(event.target)) return;
-      if (positionFrame !== null) return;
-      if (typeof global.requestAnimationFrame !== 'function') { positionMenu(); return; }
-      positionFrame = global.requestAnimationFrame(() => { positionFrame = null; positionMenu(); });
-    }
-
-    function watchPosition() {
-      positionMenu();
-      if (observingPosition) return;
-      observingPosition = true;
-      global.addEventListener?.('resize', schedulePosition);
-      global.addEventListener?.('scroll', schedulePosition, true);
-      global.visualViewport?.addEventListener('resize', schedulePosition);
-      global.visualViewport?.addEventListener('scroll', schedulePosition);
-      if (typeof global.ResizeObserver === 'function') {
-        sizeObserver = new global.ResizeObserver(schedulePosition);
-        sizeObserver.observe(host);
-      }
-    }
-
-    function stopPositioning() {
-      observingPosition = false;
-      global.removeEventListener?.('resize', schedulePosition);
-      global.removeEventListener?.('scroll', schedulePosition, true);
-      global.visualViewport?.removeEventListener('resize', schedulePosition);
-      global.visualViewport?.removeEventListener('scroll', schedulePosition);
-      sizeObserver?.disconnect();
-      sizeObserver = null;
-      if (positionFrame !== null) global.cancelAnimationFrame?.(positionFrame);
-      positionFrame = null;
+      navigation.place(menu, host, global);
     }
 
     function ranked(query) {
@@ -160,7 +107,8 @@
 
     function close() {
       match = null;
-      stopPositioning();
+      stopPositioning?.();
+      stopPositioning = null;
       menu.classList.remove('show');
       menu.innerHTML = '';
       menuItems = [];
@@ -174,38 +122,38 @@
       const rows = menuItems = loading || loadError ? [] : ranked(match.query);
       active = navigation.normalize(rows, active, item => item.selectable);
       input.removeAttribute('aria-activedescendant');
-      const head =
-        '<div class="cp-skill-menu-head"><span>Skill</span>' +
-        '<i>↑↓ 选择 · Enter 使用 · Esc 关闭</i></div>';
       if (loading) {
-        menu.innerHTML = head +
-          '<div class="cp-skill-empty is-loading"><span class="cp-skill-spinner"></span>' +
+        menu.innerHTML = '<div class="cp-skill-empty is-loading"><span class="cp-skill-spinner"></span>' +
           esc(loadMessage) + '</div>';
       } else if (loadError) {
-        menu.innerHTML = head + '<div class="cp-skill-empty is-error">' + esc(loadError) + '</div>';
+        menu.innerHTML = '<div class="cp-skill-empty is-error">' + esc(loadError) + '</div>';
       } else if (!rows.length) {
         const empty = match.query ? '没有匹配的 Skill' : '团队还没有发布可用 Skill';
-        menu.innerHTML = head + '<div class="cp-skill-empty">' + empty + '</div>';
+        menu.innerHTML = '<div class="cp-skill-empty">' + empty + '</div>';
       } else {
-        menu.innerHTML = head +
-          rows.map((item, index) => {
-            const on = selected.has(item.name);
-            const state = item.installed ? '已安装' : (item.installState === 'remote' ? '选择后同步' : '不可用');
-            const icon = global.SoduWorkPluginIcon && typeof global.SoduWorkPluginIcon.image === 'function'
-              ? global.SoduWorkPluginIcon.image(item.icon) : '';
-            return '<button id="cpSkillOption' + index + '" class="cp-skill-option' +
-              (index === active ? ' active' : '') + (on ? ' selected' : '') +
-              '" role="option" aria-selected="' + (on ? 'true' : 'false') +
-              '" aria-disabled="' + (!item.selectable ? 'true' : 'false') +
-              '" data-skill-name="' + esc(item.name) + '">' +
-                '<span class="cp-skill-glyph">' + (icon || '#') + '</span><span class="cp-skill-copy"><b>#' +
-                  (global.SoduWorkBuiltinSkills?.html(item) || esc(item.name)) + '</b><i>' + (global.SoduWorkBuiltinSkills?.html(item, 'description') || esc(item.description || '企业工作方法')) + '</i></span>' +
-                '<em>' + esc(state) + '</em></button>';
-          }).join('');
+        menu.innerHTML = rows.map((item, index) => {
+          const on = selected.has(item.name);
+          const state = !item.selectable ? '不可用' : !item.installed && item.installState === 'remote' ? '选择后同步' : '';
+          const icon = global.SoduWorkPluginIcon?.image?.(item.icon) || SKILL_ICON;
+          const name = global.SoduWorkBuiltinSkills?.html(item) || esc(item.name);
+          const description = global.SoduWorkBuiltinSkills?.html(item, 'description') || esc(item.description);
+          const title = global.SoduWorkBuiltinSkills?.title(item) || ' title="' + esc(item.description || item.name) + '"';
+          return '<button type="button" id="cpSkillOption' + index + '" class="cp-skill-option wc-candidate' +
+            (index === active ? ' active' : '') + (on ? ' selected' : '') +
+            '" role="option" aria-selected="' + on + '" aria-disabled="' + !item.selectable +
+            '" data-skill-name="' + esc(item.name) + '" data-skill-index="' + index + '"' + title + '>' +
+            '<span class="cp-skill-glyph wc-candidate-icon" aria-hidden="true">' + icon + '</span>' +
+            '<span class="cp-skill-copy wc-candidate-copy"><b>' + name + '</b>' +
+              (item.description ? '<i>' + description + '</i>' : '') + '</span>' +
+            (state ? '<em class="wc-candidate-status">' + state + '</em>' : '') +
+            (on ? '<svg class="cp-skill-check" aria-hidden="true" viewBox="0 0 24 24"><path d="m5 12 4 4 10-10"/></svg>' : '') +
+            '</button>';
+        }).join('');
         if (active >= 0) input.setAttribute('aria-activedescendant', 'cpSkillOption' + active);
       }
       menu.classList.add('show');
-      watchPosition();
+      positionMenu();
+      stopPositioning ??= navigation.watch(menu, host, global, positionMenu);
       menu.scrollTop = scrollTop;
     }
 
@@ -271,6 +219,13 @@
     input.addEventListener('click', onInput);
     input.addEventListener('keydown', onKeydown, true);
     menu.addEventListener('mousedown', (event) => event.preventDefault());
+    menu.addEventListener('pointermove', (event) => {
+      if (event.pointerType === 'touch' || (!event.movementX && !event.movementY)) return;
+      const index = Number(event.target.closest('[data-skill-index]')?.dataset.skillIndex);
+      if (index === active || !menuItems[index]?.selectable) return;
+      active = index;
+      navigation.highlight(menu, input, '.cp-skill-option', 'active', active, false);
+    });
     input.addEventListener('compositionend', onInput);
     menu.addEventListener('click', (event) => {
       const button = event.target.closest('[data-skill-name]');

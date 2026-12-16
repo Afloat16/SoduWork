@@ -6,6 +6,7 @@ const { isDeepStrictEqual } = require('node:util');
 const access = require('./history-access');
 const { accountId } = require('../device-auth-request');
 const { conversationTranscriptEntries } = require('./conversation-transcript.cjs');
+const { incompleteReason } = require('./conversation-body.cjs');
 const executionOutcome = require('./execution-outcome.cjs');
 const { mergeNativeEvidence } = require('./history-evidence.cjs');
 const { capturedCopyId, automaticAccountCache, automaticCloudCache } = require('./history-cache-policy.cjs');
@@ -945,16 +946,33 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
       const record = require('./runtime-segments').read(app, source.id, true);
       return Boolean(require('./retired-pi-continuation.cjs').sourcesFor(record, body, source));
     }
+    const nativeCode = content?.nativeReadError?.code;
+    const incomplete = mayStartDraft && allowContinuation && previewRow.historyContentState === 'partial' &&
+      !previewReason && !busyReason && !shared && !content?.imported && !content?.historyProtection &&
+      ordinaryDeviceChat(row) && (!nativeUnavailable || ['TRANSCRIPT_CHECKSUM_MISMATCH', 'NATIVE_HISTORY_DIVERGED'].includes(nativeCode));
+    let previewReasonCode, reason = previewReason;
+    if (oversizedReplica) {
+      previewReasonCode = nativeCode;
+      reason = '这条会话的历史超过完整保存上限，当前显示已核验的记录。请新建会话继续工作。';
+    } else if (unresolvedPiDraft) {
+      previewReasonCode = 'HISTORY_UNRESOLVED_TOOLS';
+      reason = '部分工具的结果未确认。可以在新对话中编辑草稿，原记录保留在这里。';
+    } else if (incomplete) {
+      previewReasonCode = 'HISTORY_INCOMPLETE';
+      reason = incompleteReason(content);
+    } else {
+      if (unavailableSegment) previewReasonCode = nativeCode;
+      if (busyReason) reason = busyReason;
+      else if (['TRANSCRIPT_CHECKSUM_MISMATCH', 'NATIVE_SEGMENT_UNAVAILABLE', 'RUNNER_HISTORY_BUSY'].includes(nativeCode))
+        reason = content.nativeReadError.reason;
+      else if (nativeUnavailable) reason = '可查看已有本机记录。原始档案暂时无法核验，请恢复后再继续';
+    }
     const view = await require('./local-history-view.cjs').create({ historyPreview, allowContinuation: canContinue || canContinueCopy, choice,
       deriveInputRefs: historyPreview && !shared && !content?.historyProtection && require('./requirement-history-preview.cjs').localRow(row),
       historyOutputTaskIds,
       pendingUserTail: canContinue && !shared ? content?.pendingUserTail : null, retiredTools: Boolean(retired),
       unconfirmedUserTail: content?.unconfirmedUserTail === true,
-      previewReasonCode: unresolvedPiDraft ? 'HISTORY_UNRESOLVED_TOOLS' : oversizedReplica || unavailableSegment ? content.nativeReadError.code : undefined,
-      previewReason: oversizedReplica ? '这条会话的历史超过完整保存上限，当前显示已核验的记录。请新建会话继续工作。' :
-        unresolvedPiDraft ? '部分工具的结果未确认。可以在新对话中编辑草稿，原记录保留在这里。' :
-        busyReason || (['TRANSCRIPT_CHECKSUM_MISMATCH', 'NATIVE_SEGMENT_UNAVAILABLE', 'RUNNER_HISTORY_BUSY'].includes(content?.nativeReadError?.code)
-        ? content.nativeReadError.reason : nativeUnavailable ? '可查看已有本机记录。原始档案暂时无法核验，请恢复后再继续' : previewReason),
+      previewReasonCode, previewReason: reason,
       row: previewRow, readWindow,
       read: bodyMissing ? async () => ({ items: [], nextCursor: null }) :
         (id, options) => read(id, options, captured, openingBody, historyPreview) });

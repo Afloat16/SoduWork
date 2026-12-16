@@ -5,13 +5,13 @@ if (typeof electron === 'string') {
   const env = { ...process.env };
   for (const key of ['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'ELECTRON_NO_ATTACH_CONSOLE',
     'CHROME_CRASHPAD_PIPE_NAME', 'CHROME_CRASHPAD_PIPE_HANDLE']) delete env[key];
-  require('node:child_process').spawn(electron, [__filename], { env, windowsHide: true, stdio: 'inherit' })
+  require('node:child_process').spawn(electron, [__filename, ...process.argv.slice(2)], { env, windowsHide: true, stdio: 'inherit' })
     .on('exit', code => { process.exitCode = code ?? 1; });
 } else {
   const { app, BrowserWindow } = electron;
   const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
   const assert = require('node:assert/strict');
-  const out = path.resolve(__dirname, '../../work/ui-polish/presentation');
+  const out = path.resolve(process.argv[2] || path.join(__dirname, '../../work/ui-polish/presentation'));
   fs.mkdirSync(out, { recursive: true });
   app.disableHardwareAcceleration();
   app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-picker-presentation-')));
@@ -198,7 +198,7 @@ if (typeof electron === 'string') {
     await until("window.ComposeModelPicker && document.querySelector('#cpModelBtn') && document.querySelector('.cp-hero')");
     win.webContents.debugger.attach('1.3');
     await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
-    const runtimeMatrix = () => require('./model-picker-runtime-matrix.cjs')({ js, click, until });
+    const runtimeMatrix = () => require('./model-picker-runtime-matrix.cjs')({ js, click, until, search });
     if (process.env.SODUWORK_RUNTIME_MATRIX_ONLY === '1') {
       report.catalog = await runtimeMatrix();
       report.ok = true;
@@ -230,6 +230,9 @@ if (typeof electron === 'string') {
     await shot('homepage-1440');
     await click('#cpModelBtn');
     await until('document.querySelectorAll("[data-model]").length===2');
+    assert.equal(await js('document.querySelector(".cp-model-search input").getAttribute("aria-label")'), '搜索模型');
+    assert.equal(await js('document.querySelector("#cpModelPop .model-count").innerText'), '2 个模型');
+    assert.equal(await js('document.querySelectorAll(".cp-mrow .model-mark").length'), 2);
     assert.equal(await js('document.querySelector("[data-thinking-toggle]")'), null);
     assert.match(await js('document.querySelector(".cp-model-summary").textContent'), /不支持/);
     await geometry(1440, 1000, false);
@@ -282,6 +285,7 @@ if (typeof electron === 'string') {
     await shot('codex-model-list-1440');
     await search('精简');
     assert.equal(await js('document.querySelectorAll(".cp-mrow:not([hidden])").length'), 1);
+    assert.equal(await js('document.querySelector("#cpModelPop .model-count").innerText'), '1 个模型');
     await js(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',isComposing:true,bubbles:true,cancelable:true}))`);
     assert.equal(await js('ComposeModelPicker.value().modelName'), 'fixture-sol', 'IME confirmation leaves model selection unchanged');
     await key('ENTER');
@@ -290,6 +294,7 @@ if (typeof electron === 'string') {
     await openNativeModels();
     await search('不存在的模型');
     assert.equal(await js('document.querySelectorAll(".cp-mrow:not([hidden])").length'), 0);
+    assert.equal(await js('document.querySelector("#cpModelPop .model-count").innerText'), '0 个模型');
     assert.equal(await js('document.querySelector(".cp-model-empty").hidden'), false);
     const untrustedSearch = '\"><img src=x onerror="window.presentationInjected=true">';
     await search(untrustedSearch);

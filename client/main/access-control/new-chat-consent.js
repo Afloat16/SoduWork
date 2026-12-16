@@ -35,10 +35,10 @@ function create({ BrowserWindow, confirmFullAccess }) {
     try {
       state = owner(event);
       if (!validDraft(input.draftId)) throw Error(INVALID);
-      if (!supported(input.adapterId)) throw Error('当前底座暂不支持新权限模式，请选择兼容权限或其他底座');
+      if (!supported(input.adapterId)) throw Error('该底座无法确认所选权限。请先调整权限，或选择支持该权限的底座。');
       if ([...state.drafts.values()].some(row => row.state === 'confirming' || row.state === 'reserved')) throw Error(BUSY);
       if (state.drafts.size >= 32 && !state.drafts.has(input.draftId)) throw Error(INVALID);
-      record = { draftId: input.draftId, frame: event.sender.mainFrame, url: event.sender.getURL(), state: 'confirming' };
+      record = { draftId: input.draftId, adapterId: input.adapterId, frame: event.sender.mainFrame, url: event.sender.getURL(), state: 'confirming' };
       state.drafts.set(input.draftId, record);
       const allowed = await confirmFullAccess(BrowserWindow.fromWebContents(event.sender), { anchor: input.anchor, source: event.sender });
       if (allowed !== true || !current(event, state, record)) {
@@ -66,7 +66,8 @@ function create({ BrowserWindow, confirmFullAccess }) {
     if (expectedIdentity || opts.chatId || opts.taskSession || opts.taskRef || opts.automationId ||
         opts.accessMode !== 'full' || !validDraft(opts.accessDraftId) ||
         !record || !current(event, state, record) || typeof opts.accessConsentId !== 'string' ||
-        record.consentId !== opts.accessConsentId || !supported(opts.adapterId)) throw Error(INVALID);
+        record.consentId !== opts.accessConsentId || !supported(opts.adapterId) ||
+        (opts.adapterId === 'freehand' && record.adapterId !== opts.adapterId)) throw Error(INVALID);
     if (record.state === 'reserved') throw Error(BUSY);
     if (record.state !== 'ready') throw Error(INVALID);
     record.state = 'reserved';

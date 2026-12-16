@@ -76,6 +76,16 @@ function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession
       throw Error('会话已变化，请重新打开附件');
   }
 
+  ipcMain.handle('pi-session-connector-draft', async (event, ref, target, revision) => {
+    try {
+      const request = inputRequest(event, ref);
+      const result = await require('../conversation/connector-draft.cjs').read(session, ref, target, revision);
+      request.assertActive();
+      if (result) return result;
+    } catch { /* Do not expose file paths, credentials or parser errors. */ }
+    return { ok: false };
+  });
+
   function inputRequest(event, ref) {
     const handle = session.get(ref);
     if (!handle) throw Error('会话不在了');
@@ -271,10 +281,15 @@ function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession
       if (mode === 'thumbnail') {
         const source = nativeImage.createFromBuffer(image.data);
         if (source.isEmpty()) return { ok: false, reason: '图片内容无法识别' };
-        const thumb = source.resize({ width: 192, quality: 'good' }).toPNG();
+        const { width, height } = source.getSize();
+        const scale = Math.min(1, 192 / Math.max(width, height));
+        const thumb = (scale === 1 ? source : source.resize({
+          width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)), quality: 'good',
+        })).toPNG();
         return { ok: true, mimeType: 'image/png', size: image.size, data: thumb.toString('base64') };
       }
-      return { ok: true, mimeType: image.mimeType, size: image.size, data: image.data.toString('base64') };
+      return { ok: true, mimeType: image.mimeType, size: image.size, data: image.data.toString('base64'),
+        ...(image.sourceSha256 ? { sourceSha256: image.sourceSha256 } : {}) };
     } catch (error) {
       return { ok: false, reason: inputError(error) };
     }

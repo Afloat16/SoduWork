@@ -28,7 +28,10 @@
       text(refresh.querySelector('span'), state.refreshing ? '正在刷新' : '刷新本机');
     }
     const status = doc.getElementById('capSkillSaveState');
-    if (status) status.title = state.error;
+    if (status) {
+      status.title = state.error;
+      status.hidden = !state.error && !state.saving && !state.dirty;
+    }
     text(status, state.error ? '自动保存失败' : state.saving || state.dirty ? '正在自动保存…' : '已自动保存');
     text(doc.querySelector('[data-cap-tab="skills"] i'), String(selected.size));
     const byName = new Map((rows || []).map(row => [row.name, row]));

@@ -169,6 +169,37 @@ test('an empty current Runner probe uses its sole local model privately without 
   assert.doesNotMatch(JSON.stringify(h.calls), /local:model-|private-endpoint|private-provider-key/);
 });
 
+test('Agent management reads both private metadata stores concurrently before requesting inventory', async () => {
+  const h = await automaticModelFixture(), catalog = deferred(), defaults = deferred(), reads = [];
+  h.bridge.localModels.get = () => { reads.push('catalog'); return catalog.promise; };
+  h.bridge.localAgentModels.get = () => { reads.push('defaults'); return defaults.promise; };
+  const pending = h.api.localAgentSetup();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(reads.sort(), ['catalog', 'defaults']);
+  assert.equal(h.calls.length, 0);
+  catalog.resolve({ providers: [], usable: [] });
+  defaults.resolve({ ok: true, scopeKey: 'scope-a', revision: 1, selections: {} });
+  await pending;
+  assert.equal(h.calls.length, 2);
+});
+
+test('Runner management requests the Hub and local status concurrently and rejects stale status', async () => {
+  const h = await fixture(), inventory = deferred(), status = deferred();
+  let statusCalls = 0;
+  h.fetch = () => inventory.promise;
+  h.bridge.runnerStatus = () => { statusCalls++; return status.promise; };
+  const pending = h.api.runners();
+  const rejected = assert.rejects(pending, stale);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.calls.length, 1);
+  assert.equal(statusCalls, 1);
+  inventory.resolve(reply({ runners: [localRunner] }));
+  await new Promise(resolve => setImmediate(resolve));
+  await h.switch('account');
+  status.resolve({ connected: false, error: 'previous account' });
+  await rejected;
+});
+
 test('an unreadable local catalog cannot become an automatic Hub model fallback', async () => {
   for (const read of [async () => { throw new Error('Secure store locked'); }, async () => ({ ok: false })]) {
     const h = await automaticModelFixture({ hubModels: [{ name: 'hub-model' }] });

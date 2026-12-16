@@ -144,5 +144,5 @@
     const file = asset(value);
     return file ? '<img class="cap-connector-product-icon" src="assets/connector-brands/' + file + '" alt="" width="28" height="28" decoding="async" draggable="false">' : '';
   }
-  return Object.freeze({ identify, asset, image, files });
+  return Object.freeze({ identify, asset, image, files, names });
 });
