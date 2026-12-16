@@ -142,15 +142,17 @@ class TaskAttachmentQuotaTests(unittest.IsolatedAsyncioTestCase):
     async def test_collected_outputs_keep_creation_order_and_explicit_timestamps(self):
         now = self.freeze_attachment_clock()
         workspace = self.root / "workspace"
-        nested = workspace / "nested"
-        nested.mkdir(parents=True)
-        # The collector visits the root first and stores both files under their basename.
-        (workspace / "report.txt").write_bytes(b"old output")
-        (nested / "report.txt").write_bytes(b"revised output")
+        workspace.mkdir()
+        # Two revisions of one logical path must keep their write order even
+        # when the clock is frozen and the second UUID sorts first.
+        report = workspace / "report.txt"
         ids = iter(["ffffffff-ffff-4fff-8fff-ffffffffffff", "00000000-0000-4000-8000-000000000000"])
         async with self.sessions() as session:
             with patch.object(models, "uuid", SimpleNamespace(uuid4=ids.__next__)):
-                await agent_runner._collect_files(session, "task-one", str(workspace))
+                for data in (b"old output", b"revised output"):
+                    report.write_bytes(data)
+                    await agent_runner._collect_files(session, "task-one", str(workspace))
+                    await session.flush()
                 await session.commit()
             explicit = datetime(2025, 1, 1, 12, 0, 0, 123456)
             historical = Attachment(
