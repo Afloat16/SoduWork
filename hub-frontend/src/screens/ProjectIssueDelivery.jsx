@@ -51,6 +51,8 @@ function RepositoryPicker({ draft, settings, onChange, optional, disabled }) {
   }, [keyword, retry])
 
   const mappings = (settings.repositories || []).filter((repo) => repo.catalogId === draft.catalogId)
+  // Keep the selected repository identifiable, but never offer results from an older search.
+  const choices = busy || error ? [] : catalog
   const selected = catalog.find((repo) => repo.id === draft.catalogId) ||
     (picked?.id === draft.catalogId ? picked : null)
   const configured = draft.catalogId === settings.catalogId ? settings.repository : null
@@ -61,7 +63,9 @@ function RepositoryPicker({ draft, settings, onChange, optional, disabled }) {
   const needsMapping = mappings.length > 1
 
   function choose(id) {
-    setPicked(catalog.find((item) => item.id === id) || null)
+    const next = choices.find((item) => item.id === id)
+    if (id === draft.catalogId || (id && !next)) return
+    setPicked(next || null)
     if (!id) onChange({ ...issueDeliveryDraft() })
     else onChange({ ...draft, catalogId: id, repoId: '', issueSyncEnabled: true })
   }
@@ -74,11 +78,11 @@ function RepositoryPicker({ draft, settings, onChange, optional, disabled }) {
       </label>
       <label className="pid-field"><span>{optional ? tx('代码仓库（可选）') : tx('代码仓库')}</span>
         <SelectMenu aria-label={tx('代码仓库')} className="f-in" value={draft.catalogId}
-          disabled={disabled} onChange={(event) => choose(event.target.value)}>
+          disabled={disabled || busy} onChange={(event) => choose(event.target.value)}>
           <option value="">{optional ? tx('暂不接入代码仓库') : tx('请选择仓库')}</option>
-          {draft.catalogId && !catalog.some((repo) => repo.id === draft.catalogId) &&
+          {draft.catalogId && !choices.some((repo) => repo.id === draft.catalogId) &&
             <option value={draft.catalogId}>{preferred ? repositoryLabel(preferred) : draft.catalogId}</option>}
-          {catalog.map((repo) => <option key={repo.id} value={repo.id}>{repositoryLabel(repo)}</option>)}
+          {choices.map((repo) => <option key={repo.id} value={repo.id}>{repositoryLabel(repo)}</option>)}
         </SelectMenu>
       </label>
     </div>
@@ -291,7 +295,8 @@ export default function ProjectIssueDelivery({ project, initial, onSaved, childr
     </header>
     <Readiness checks={hasChanges ? {} : settings?.checks} />
     {children}
-    <IssueDeliveryFields settings={settings} draft={data} disabled={!editable || !!busy} onChange={setDraft}
+    <IssueDeliveryFields settings={settings} draft={data} disabled={!editable || !!busy}
+      onChange={next => { setDraft(next); setNotice(''); setError('') }}
       people={people} ownerId={project.ownerUserId} />
     {settings?.issueSync?.lastSuccessAt && <small className="pid-hint">
       {tx('最近同步')} · {new Date(settings.issueSync.lastSuccessAt).toLocaleString(getLocale())}
@@ -299,6 +304,7 @@ export default function ProjectIssueDelivery({ project, initial, onSaved, childr
     {(error || status.error) && <p role="alert" className="pid-error">{error || status.error?.message}</p>}
     {notice && <p role="status" className="pid-notice">{notice}</p>}
     {editable && <footer className="pid-actions">
+      {settings?.issueSync?.enabled && hasChanges && <small className="pid-hint">{tx('请先保存设置，再立即同步。')}</small>}
       {settings?.issueSync?.enabled && <button className="btn btn-ghost" type="button"
         disabled={!!busy || hasChanges} onClick={runSync}>{busy === 'sync' ? tx('同步中…') : tx('立即同步 Issue')}</button>}
       <button className="btn btn-primary" type="button"

@@ -570,11 +570,12 @@ function updatePet() {
 
 /* The task ring action toggles the task UI and sidebar while keeping the pet visible. */
 function _toggleTasks() {
-  cfg.tasksOn = (cfg.tasksOn === false);   /* Toggle false to true; all other values, including undefined, become false. */
+  cfg.dockVisible = !(cfg.dockVisible === true && cfg.tasksOn !== false);
+  cfg.tasksOn = true;
   saveCfg();
 
   _syncSidebar();
-  if (typeof petSay === 'function') petSay(cfg.tasksOn === false ? '桌面快捷栏已隐藏' : '桌面快捷栏已显示');
+  if (typeof petSay === 'function') petSay(!cfg.dockVisible ? '桌面快捷栏已隐藏' : '桌面快捷栏已显示');
 }
 /* Restore saved position and visibility state. */
 function restorePetPos() {

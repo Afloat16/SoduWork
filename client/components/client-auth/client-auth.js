@@ -81,9 +81,9 @@
       try {
         const result = await global.soduWorkAPI.copyDevicePairingToken(scope);
         if (!result?.ok) throw Error(result?.error || '无法复制设备配对码');
-        status(translate('设备配对码已复制。请在 10 分钟内通过可信渠道发给管理员。'));
+        status(translate('设备配对码已复制。请在 10 分钟内通过可信渠道发给管理员。'), 'success');
       } catch (error) {
-        status(translate(error.message || '无法复制设备配对码'));
+        status(translate(error.message || '无法复制设备配对码'), 'error');
       } finally { button.disabled = false; }
     };
   }
@@ -611,7 +611,7 @@
   function renderIdentity() {
     if (!currentUser) return;
     var name = text(currentUser.displayName).trim() || text(currentUser.username).trim() || '我的';
-    ['#wsMine b', '#wsMine .ws-mine-name', '[data-soduwork-user-name]'].forEach(function (selector) {
+    ['[data-soduwork-user-name]'].forEach(function (selector) {
       document.querySelectorAll(selector).forEach(function (node) { node.textContent = name; });
     });
     document.querySelectorAll('[data-soduwork-user-initial]').forEach(function (node) {
@@ -645,41 +645,41 @@
   }
 
   function accountCardHtml() {
-    /* 账户摘要只保留头像与昵称编辑入口；密码和退出登录统一放在账号安全页。 */
-    return '<div class="set-kline"><div class="k">当前账号</div><span class="soduwork-account-badge">已登录</span></div>' +
-      '<div class="soduwork-account-person" data-account-profile-editor role="button" tabindex="0" aria-label="编辑个人资料" title="编辑个人资料"><span class="soduwork-account-avatar"></span><span><b class="soduwork-account-name"></b><small class="soduwork-account-id"></small></span></div>' +
-      '<div class="set-note soduwork-account-quota"></div>';
+    return '<div class="ac-section-head"><h2>账号资料</h2>' +
+      '<button type="button" class="sw-btn ac-text-action" data-account-profile-editor><span class="ac-pencil" aria-hidden="true"></span>编辑资料</button></div>' +
+      '<div class="ac-identity"><span class="soduwork-account-avatar" aria-hidden="true"></span><dl>' +
+      '<dt>昵称</dt><dd class="soduwork-account-name"></dd>' +
+      '<dt>登录账号</dt><dd class="soduwork-account-id"></dd>' +
+      '<dt>账号 ID</dt><dd><span class="ac-account-id-value"></span>' +
+      '<button type="button" class="sw-btn ac-text-action" data-copy-account-id aria-label="复制账号 ID" title="复制账号 ID">' +
+      '<svg class="ac-line-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 9h11v12H9zM15 6V3H4v12h2"/></svg></button></dd>' +
+      '</dl></div><p class="ac-status" role="status"></p>';
   }
 
   function mountSettings() {
-    // Account controls belong to the personal workspace page. Keep settings as
-    // a navigation entry so identity updates cannot inject a second account UI.
     document.getElementById('soduWorkAccountSettings')?.remove();
-    var card = document.getElementById('personalAccountSummary');
+    const card = document.getElementById('personalAccountSummary');
     if (!card || !currentUser) return;
-    if (!card.querySelector('.soduwork-account-person')) {
-      card.innerHTML = '<div class="soduwork-account-settings">' + accountCardHtml() + '</div>';
-      bindProfileEntry(card);
+    if (!card.querySelector('[data-account-profile-editor]')) {
+      card.innerHTML = accountCardHtml();
+      card.querySelector('[data-account-profile-editor]').onclick = () => global.AccountCenter?.openProfileEditor?.();
+      const note = card.querySelector('.ac-status');
+      card.querySelector('[data-copy-account-id]').onclick = async () => {
+        const id = text(currentUser?.id);
+        if (!id) return;
+        try {
+          await global.navigator.clipboard.writeText(id);
+          note.textContent = '已复制';
+        } catch (_) { note.textContent = '复制失败'; }
+        global.setTimeout(() => { note.textContent = ''; }, 2000);
+      };
     }
-    var name = text(currentUser.displayName || currentUser.username);
+    const name = text(currentUser.displayName || currentUser.username);
     card.querySelector('.soduwork-account-name').textContent = name;
-    card.querySelector('.soduwork-account-id').textContent = text(currentUser.email || currentUser.username);
+    card.querySelector('.soduwork-account-id').textContent = text(currentUser.username || currentUser.email);
+    const id = card.querySelector('.ac-account-id-value');
+    id.textContent = id.title = text(currentUser.id);
     renderAccountAvatar(card.querySelector('.soduwork-account-avatar'), name);
-    card.querySelector('.soduwork-account-quota').textContent = quotaCopy(currentQuota);
-  }
-
-  function bindProfileEntry(card) {
-    var entry = card.querySelector('[data-account-profile-editor]');
-    if (!entry || entry.dataset.profileBound) return;
-    entry.dataset.profileBound = '1';
-    function open() { global.AccountCenter?.openProfileEditor?.(); }
-    entry.addEventListener('click', function (event) {
-      open();
-    });
-    entry.addEventListener('keydown', function (event) {
-      if (event.key !== 'Enter' && event.key !== ' ') return;
-      event.preventDefault(); open();
-    });
   }
 
   async function submit(event) {

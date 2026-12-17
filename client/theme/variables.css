@@ -4,6 +4,8 @@
  * independent typography.
  */
 :root{
+  /* Secondary chart series for legacy palettes, paired with the theme accent. */
+  --chart-secondary:color-mix(in srgb,var(--accent) 58%,var(--bg-0));
   /*
    * Use platform variable fonts for Latin text and Noto Sans SC for Chinese to keep glyph
    * weight consistent across Windows versions.
@@ -374,6 +376,16 @@ body.dragging-window,body.dragging-window *{
 ::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--ink-5) 32%,transparent);border-radius:99px}
 ::-webkit-scrollbar-thumb:hover{background:color-mix(in srgb,var(--ink-5) 55%,transparent)}
 
+/* Toolbar and rail counters share the same optical position relative to the icon center. */
+.ui-count-badge{
+  position:absolute;left:calc(50% + 8px);bottom:calc(50% + 8px);transform:translateX(-50%);
+  display:grid;place-items:center;box-sizing:border-box;min-width:calc(1em + 4px);height:calc(1em + 4px);
+  border-radius:999px;padding:0 4px;white-space:nowrap;pointer-events:none;
+  background:#d63b43;color:#fff;box-shadow:0 0 0 1.5px var(--badge-surface,var(--bg-0));
+  font:600 var(--ui-font-12,12px)/1 var(--font-latin);font-variant-numeric:tabular-nums;
+}
+.ui-count-badge:empty{display:none}
+
 /*
  * Extend small icon hit regions with transparent pseudo-elements to reduce cursor changes
  * from slight pointer movement near visible edges.
@@ -385,3 +397,83 @@ body.dragging-window,body.dragging-window *{
 .ws-chat-more::after,.cp-more-button::after,.cp-tool::after,.cp-modelbtn::after,.wc-send::after,
 .wc-context-button::after,.nqueue-add-dock button::after,.nchat-jump-latest::after,
 .ncollab-dossier-action::after{content:'';position:absolute;inset:-7px;border-radius:inherit}
+
+/* Workspace palettes. A material can belong to several different characters.
+   Keep gradients out of color-only tokens and leave task/status colors alone. */
+html[data-theme="vivid"][data-character="soduwork"]{
+  --box-ui-blue:var(--accent);
+  --chart-secondary:#6ba8ee; /* Lighter series for stacked bars and rings. */
+  --accent:#245dcc;--accent-hover:#1e4eab;--accent-soft:#e8f0ff;--accent-soft-2:#dce5f7;
+  --ink:#192338;--ink-3:#53617a;--line:#dde3ee;--bg-1:#fbfbfd;
+  --ws-main-bg:var(--workspace-surface,var(--bg-1));
+}
+html[data-theme="vivid"][data-character="bear"]{
+  --chart-secondary:#52b8ca; /* Lighter series for stacked bars and rings. */
+  --accent:#116894;--accent-hover:#0e577c;--accent-soft:#daf1fd;--accent-soft-2:#d9e7ee;
+  --ink:#172f40;--ink-3:#486174;--line:#cde4f0;--bg-1:#f9fbfd;
+  --workspace-surface:radial-gradient(ellipse at 5% 10%,#f1f9fd,transparent 44%),var(--bg-1);
+  --ws-main-bg:var(--workspace-surface,var(--bg-1));
+}
+html[data-theme="vivid"][data-character="box"]{
+  --box-ui-blue:var(--accent);
+  --chart-secondary:var(--box-orange); /* Lighter series for stacked bars and rings. */
+  --accent:#365778;--accent-hover:#2d4965;--accent-soft:#eaf3fc;--accent-soft-2:#dfe4e9;
+  --ink:#302b35;--ink-3:#59697d;--line:#e7e2dc;--bg-1:#fcfcfd;
+  --workspace-surface:linear-gradient(180deg,transparent 60px,var(--bg-1) 345px),
+    linear-gradient(105deg,#fef9f4 1%,#f6faff 34%,#f5fcf9 65%,#fef8fb 98%);
+  --action-primary:linear-gradient(108deg,#ffd5a7 3%,#afd6ff 34%,#a0e7d1 65%,#ffbbd4 97%);
+  --action-on-primary:#354766;
+  /* Match small controls to the softer lid colors used for thin button outlines. */
+  --box-orange:#e99844;--box-blue:#579ce1;--box-green:#32ac91;--box-pink:#e978a4;
+  --action-outline:linear-gradient(108deg,var(--box-orange) 4%,var(--box-blue) 34%,var(--box-green) 65%,var(--box-pink) 96%);
+  --conversation-surface:linear-gradient(165deg,#fffaf5,#f6faff 34%,#f5fcf9 66%,#fef8fb);
+  --section-marker:linear-gradient(to bottom,var(--box-orange) 18%,var(--box-blue) 32% 43%,var(--box-green) 57% 68%,var(--box-pink) 82%);
+  /* The tick occupies the middle half of the badge. Cover wider fallback glyphs too. */
+  --selection-check:linear-gradient(to right,var(--box-orange) 35%,var(--box-blue) 42% 46%,var(--box-green) 54% 58%,var(--box-pink) 65%);
+  --selection-check-ink:transparent;
+  /* Shift the bands left so the white thumb does not hide the last two colors. */
+  --control-track:linear-gradient(115deg,var(--box-orange) 19%,var(--box-blue) 27% 34%,var(--box-green) 42% 49%,var(--box-pink) 57%);
+  --action-subtle:linear-gradient(108deg,#fff1e2,#deedff 34%,#dcf7ee 66%,#ffeaf4);
+  --ws-main-bg:var(--workspace-surface,var(--bg-1));
+}
+html[data-theme="vivid"][data-character="diamond"]{
+  --chart-secondary:#ae90e5; /* Lighter series for stacked bars and rings. */
+  --accent:#6944b5;--accent-hover:#583998;--accent-soft:#eee8fc;--accent-soft-2:#e7e1f3;
+  --ink:#29233d;--ink-3:#605675;--line:#e2ddf0;--bg-1:#fbfafd;
+  --workspace-surface:linear-gradient(129deg,#f5f4fd,transparent 36%),var(--bg-1);
+  --ws-main-bg:var(--workspace-surface,var(--bg-1));
+}
+html[data-theme="ruby"]:is([data-character="bear"],[data-character="box"]){
+  --chart-secondary:#ed9d54; /* Lighter series for stacked bars and rings. */
+  --accent:#b43f2d;--accent-hover:#973526;--accent-soft:#fbe8e0;--accent-soft-2:#f3e0dd;
+  --ink:#362724;--ink-3:#72584f;--line:#eeddd5;--bg-1:#fdfbfb;
+  --ws-main-bg:var(--workspace-surface,var(--bg-1));
+}
+/* Jade shares the flat geometry, with its own dock, lid and pet colors. */
+html[data-theme="jade"]{
+  --c-light:#d0efdb;--c-body:#78c3a2;--c-dark:#276955;--c-accent:#a9d8c0;--c-ds:rgba(34,102,80,.3);
+  --box-panel-hi:#e1eee8;--box-panel-lo:#e1eee8;--box-edge:#c7ded4;--box-hair:#d7e6dd;
+  --box-groove-hi:#ecf5ef;--box-groove-lo:#ecf5ef;--box-ink:#20362d;
+  --boxlid-1:#8fcbb1;--boxlid-2:#65b198;--boxlid-3:#438771;--boxlid-4:#306a54;
+  --glass-wrap:#eff8f4;--glass-fill:linear-gradient(#eff8f4,#eff8f4);--glass-border:#c9e1d5;
+  --brand-grad:linear-gradient(115deg,#306a54,#39836e);
+  --chart-secondary:#69bc99; /* Lighter series for stacked bars and rings. */
+  --accent:#306a54;--accent-hover:#285947;--accent-soft:#e1f1e8;--accent-soft-2:#dee7e4;
+  --ink:#20362d;--ink-3:#4d655b;--line:#d7e6dd;--bg-1:#fafcfc;
+  --ws-main-bg:var(--workspace-surface,var(--bg-1));
+}
+html[data-theme="signature"][data-character="soduwork"]{
+  --chart-secondary:var(--soduwork-pet-blue,#4f8ff5); /* Lighter series for stacked bars and rings. */
+  --accent:#343c50;--accent-hover:#2c3243;--accent-soft:#e7ebf4;--accent-soft-2:#dfe0e3;
+  --ink:#202736;--ink-3:#545f75;--line:#dce1ed;--bg-1:#fbfcfd;
+  --ws-main-bg:var(--workspace-surface,var(--bg-1));
+}
+
+/* Brand swatches sampled from the seven featured skin illustrations. */
+:root[data-flow-skin="soduwork-logo"]{--flow-ribbon:linear-gradient(110deg, #69baff, #74e5d1, #bea2ff, #ffb561)}
+:root[data-flow-skin="bear-vivid"]{--flow-ribbon:linear-gradient(110deg, #439cff, #54e5f8, #83caff, #a4eaf1)}
+:root[data-flow-skin="box-biz"]{--flow-ribbon:linear-gradient(110deg, #ff9c32, #5cafff, #61d8a0, #ff79ae)}
+:root[data-flow-skin="diamond-ice"]{--flow-ribbon:linear-gradient(110deg, #9872f4, #c4a6ff, #a2cafa, #e3b8fe)}
+:root[data-flow-skin="bear-ruby"]{--flow-ribbon:linear-gradient(110deg, #eb595a, #f98a75, #ffc175, #f1688c)}
+:root[data-flow-skin="jade-orb"]{--flow-ribbon:linear-gradient(110deg, #61927e, #9db7a1, #c9d1a1, #85c6b0)}
+:root[data-flow-skin="soduwork-signature"]{--flow-ribbon:linear-gradient(110deg, #679dff, #66dfeb, #b999ff, #ffc3a6)}

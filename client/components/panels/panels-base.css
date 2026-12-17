@@ -504,7 +504,7 @@ input[type=date]:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 
 .prog-send-row .prog-log-btn:hover{filter:brightness(1.06)}
 /* Recurring cadence badge and next due date. */
 .routine-edit{display:flex;flex-direction:column;gap:9px}
-.rc-pill.active{background:rgba(124,108,240,.12);border-color:#7c6cf0;color:#7c6cf0;font-weight:700}
+.rc-pill.active{background:var(--action-subtle,var(--accent-soft));border-color:var(--accent);color:var(--accent);font-weight:700}
 .rc-off{color:var(--ink-4)}
 .rc-off:hover{border-color:#e0475e;color:#e0475e}
 .routine-next-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}

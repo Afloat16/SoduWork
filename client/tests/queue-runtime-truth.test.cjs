@@ -1,6 +1,6 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
-function fixture(){
- const sandbox={window:{},document:{activeElement:null}};
+function fixture(confirmedTask){
+ const sandbox={window:{Requirements:require('../core/requirements')},document:{activeElement:null},Store:{confirmedTask}};
  vm.runInNewContext(fs.readFileSync(require.resolve('../components/panels/chat-send-queue.js'),'utf8'),sandbox);
  const entries=[1,2,3,4].map(n=>({taskId:'t'+n,nativeTurn:true,queueState:'doing',task:{id:'t'+n,title:'任务'+n,status:'doing'}}));
  const host={dataset:{},classList:{add(){},toggle(){}}};
@@ -77,6 +77,43 @@ test('delivery awaiting acceptance is a result record, never an unsent queue ite
  assert.doesNotMatch(html,/data-queue-row="task:t1"/);
  assert.match(html,/已完成 · 1/);
  assert.equal(entry.task.status,'doing','display must not accept the business task');
+});
+test('execution receipts distinguish returned results from a submitted review and merge',()=>{
+ const f=fixture(),entry=f.entries[0];
+ f.ctx._queueHistoryOpen=true;
+ entry.queueState='completed';
+ const task=entry.task;
+ task.requirementStage='delivering';
+ task.workRouting={conversationTurn:{state:'completed',conversationId:'chat'}};
+ assert.match(f.render(),/交付待处理/);
+ assert.doesNotMatch(f.render(),/待需求验收/);
+ task.reviewSubmission={ok:false};
+ assert.match(f.render(),/请先确定验收人/);
+ task.workRouting.conversationTurn.deliveryIssue={code:'review_unassigned'};
+ assert.match(f.render(),/验收受阻/);
+ delete task.workRouting.conversationTurn.deliveryIssue;
+ task.reviewSubmission={ok:true};
+ task.workRouting.executionSubmissionMode='manual';
+ assert.match(f.render(),/待提交验收/);
+ task.requirementStage='reviewing';
+ assert.match(f.render(),/已返回结果 · 待需求验收/);
+ task.issueDeliveryAwaitingMerge=true;
+ assert.match(f.render(),/已提交代码，等待确认合并/);
+ task.status='done';task.issueDeliveryCompleted=true;
+ assert.match(f.render(),/代码已合并/);
+});
+test('a newer confirmed board projection supersedes a stale conversation receipt',()=>{
+ const latest={id:'t1',status:'doing',requirementStage:'delivering',updatedAt:20};
+ const f=fixture(id=>id==='t1'?latest:null);
+ f.ctx._queueHistoryOpen=true;
+ f.entries[0].queueState='completed';
+ Object.assign(f.entries[0].task,{requirementStage:'reviewing',updatedAt:10});
+ assert.doesNotMatch(f.render(),/待需求验收/);
+ latest.requirementStage='reviewing';
+ assert.match(f.render(),/待需求验收/);
+ // Startup can repair a pending assignment without changing the task timestamp.
+ Object.assign(f.entries[0].task,{requirementStage:'delivering',updatedAt:20});
+ assert.match(f.render(),/待需求验收/);
 });
 test('a retained task association with no active or pending turn does not invent a confirmation',()=>{
  const f=fixture();f.entries[0].queueState='idle';

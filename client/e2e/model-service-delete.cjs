@@ -32,7 +32,12 @@ if (typeof electron === 'string') {
     const region=await js(`(()=>{const r=document.querySelector('#mdDeleteDialog').getBoundingClientRect();return{x:Math.max(0,Math.floor(r.x)-12),y:Math.max(0,Math.floor(r.y)-12),width:Math.ceil(r.width)+24,height:Math.ceil(r.height)+24};})()`);
     fs.writeFileSync(path.join(process.argv[2],name+'-dialog.png'),(await win.webContents.capturePage(region)).toPNG());
   }
-  async function open(){await click('[data-pdelete]');await until('document.querySelector("#mdDeleteDialog[open] [data-md-delete-confirm]")?.disabled===false');}
+  const selectedTab=()=>js(`document.querySelector('button[data-model-tab][aria-selected="true"]')?.dataset.modelTab`);
+  async function selectTab(name){
+    if(await selectedTab()!==name)await click('button[data-model-tab="'+name+'"]');
+    assert.equal(await selectedTab(),name);
+  }
+  async function open(){await selectTab('connection');await click('[data-pdelete]');await until('document.querySelector("#mdDeleteDialog[open] [data-md-delete-confirm]")?.disabled===false');}
   async function run(){
     win=new BrowserWindow({show:false,width:1500,height:1000,webPreferences:{contextIsolation:true,nodeIntegration:false,offscreen:true,backgroundThrottling:false}});
     await win.loadFile(path.join(__dirname,'fixtures/model-settings.html'));await until('_mdLoadState === "ready"');
@@ -52,7 +57,9 @@ if (typeof electron === 'string') {
     assert.equal(await js('[...document.querySelectorAll("#mdDeleteDescription p")].filter(p=>!p.hidden&&p.textContent.trim()).length'),1);
     assert.ok(await js('document.querySelector("#mdDeleteDialog").getBoundingClientRect().height<220'));
     await shot('model-delete-clean');await key('Escape');await until('!document.querySelector("#mdDeleteDialog")');
-    await js(`document.querySelector('[data-mdedit]').click();fill('[data-mdlabel]','Keep editor draft');fill('[data-pkey]','synthetic-unsaved-key');`);
+    await selectTab('models');await click('[data-mdedit]');
+    await js(`fill('[data-mdlabel]','Keep editor draft')`);
+    await selectTab('connection');await js(`fill('[data-pkey]','synthetic-unsaved-key')`);
     await js(`window.normalRead=SoduWorkAPI.myModels;SoduWorkAPI.myModels=async()=>{const r=await normalRead();await new Promise(resolve=>window.releaseRead=resolve);return r;};void 0;`);
     await click('[data-pdelete]');
     assert.equal(await js('document.querySelector("[data-md-delete-confirm]").disabled'),true);
@@ -136,17 +143,17 @@ if (typeof electron === 'string') {
 
     await js(`fixture.providers=['delete-target','keep-draft'].map(id=>({id,name:id,personal:true,baseUrl:'https://fixture.invalid/v1',modelNames:[]}));
       fixture.myModels=[];_mdData=structuredClone(fixture);_mdMyModels=[];_mdOpen='keep-draft';_mdRender()`);
-    await click('.md-model-editor>summary');await click('.md-model-editor>summary');
+    await selectTab('models');await click('[data-mdadd]');await click('.md-model-editor>summary');
     await click('[data-mdselect="delete-target"]');await open();
     assert.equal(await js('document.querySelector("#mdDeleteError").hidden'),true,'an untouched editor must not block deletion');
     await click('[data-md-delete-cancel]');
-    await click('[data-mdselect="keep-draft"]');await click('.md-model-editor>summary');
+    await click('[data-mdselect="keep-draft"]');await selectTab('models');await click('[data-mdadd]');
     await js(`fill('[data-padd]','pending-other-model')`);
-    await click('[data-mdselect="delete-target"]');await click('[data-pdelete]');
+    await click('[data-mdselect="delete-target"]');await selectTab('connection');await click('[data-pdelete]');
     await until('document.querySelector("#mdDeleteError")?.hidden === false');
     assert.ok(await js('document.querySelector("#mdDeleteError").textContent.includes("请先完成或取消其他服务的编辑")'));
     await click('[data-md-delete-cancel]');await click('[data-mdselect="keep-draft"]');
-    await click('[data-mdcancel]');await click('[data-mdselect="delete-target"]');
+    await selectTab('models');await click('[data-mdcancel]');await click('[data-mdselect="delete-target"]');
     await open();await click('[data-md-delete-confirm]');await until('!document.querySelector("#mdDeleteDialog")');
     assert.equal(await js('_mdManagedNeedsReload'),false);
     assert.equal(await js('_mdData.providers[0].id'),'keep-draft');

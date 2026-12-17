@@ -9,7 +9,7 @@ function overview(source, model, tokens, days) {
     sourceType: i % 2 ? 'task' : 'chat', sourceLabel: i % 2 ? '需求执行' : '对话',
     taskId: i % 2 ? 'fixture-issue-' + i : '', tokens: tokens / size,
     requests: 1, durationMs: 2000, costKnown: true, currency: 'USD', costMicrousd: 5000,
-    quality: 'reported', occurredAt: new Date(Date.UTC(2026, 0, 7, 18 - i, source === 'hub' ? 30 : 0)).toISOString(),
+    quality: 'reported', occurredAt: new Date(Date.UTC(2026, 0, 7, 15 - i, source === 'hub' ? 30 : 0)).toISOString(),
   }));
   return {
     days, agentNames: {pi: 'Pi', kimi: 'Kimi Code'}, summary: {tokens, sessions: size, requests: size, durationMs: 2000 * size, costMicrousd: 5000 * size},
@@ -40,8 +40,11 @@ async function checkUsage({js, click, until, win, delay, shot}) {
   const payload = {days: 7, hub: overview('hub', 'Hub Alpha', 8000, 7),
     local: overview('local', 'Local Beta', 2000, 7), quota};
   await js('fixtureData.myUsage=' + JSON.stringify(payload) + '; void 0');
-  await click('#usagePanel [data-days="7"]');
+  assert.equal(await js('document.querySelector("#usagePanel [data-days][aria-pressed=true]").dataset.days'), '7');
+  await click('#usageRefresh');
   await until('document.querySelector(".usage-big b")?.title === "10,000 Tokens"');
+  assert.deepEqual(await js('Array.from(document.querySelectorAll(".usage-xaxis span"), el => el.textContent)'),
+    payload.hub.trend.map(row => row.key.slice(5)));
   const read = selector => js('document.querySelector(' + JSON.stringify(selector) + ')?.innerText');
   const readRecords = () => js('Array.from(document.querySelectorAll("[data-record]"), b => b.textContent)');
   const recordRows = () => js('Array.from(document.querySelectorAll(".usage-records tbody tr"), row => row.innerText)');
@@ -49,6 +52,13 @@ async function checkUsage({js, click, until, win, delay, shot}) {
     for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({type, keyCode: code});
   };
   async function chooseGroup(value) {
+    // macOS opens a native popup outside the offscreen test window.
+    if (process.platform === 'darwin') {
+      await js(`{const group = document.querySelector('#usageGroup');
+        group.value = ${JSON.stringify(value)};
+        group.dispatchEvent(new Event('change', {bubbles:true}));} void 0`);
+      return;
+    }
     // Native select dispatches change on keyboard selection.
     await js('document.querySelector("#usageGroup").focus()');
     key(value === 'scene' ? 'End' : 'Home');
@@ -56,6 +66,21 @@ async function checkUsage({js, click, until, win, delay, shot}) {
     await until('document.querySelector("#usageGroup").value===' + JSON.stringify(value));
   }
 
+  const initialSkin = await js('currentSkinId()');
+  for (const skin of ['bear-vivid', initialSkin]) {
+    await js(`applySkin(${JSON.stringify(skin)})`);
+    const point = await js(`(() => {
+      const bar = document.querySelector('.usage-bar[data-day="2026-01-07"]');
+      bar.scrollIntoView({block:'nearest'});
+      const rect = bar.getBoundingClientRect();
+      return {x:Math.round(rect.left + rect.width / 2), y:Math.round(rect.bottom - 10)};
+    })()`);
+    win.webContents.sendInputEvent({type:'mouseMove', ...point});
+    await until('document.querySelector("#usageDayRead").offsetWidth > 0');
+    assert.match(await read('#usageDayRead'), /2026-01-07.*8,000.*2,000/s);
+    win.webContents.sendInputEvent({type:'mouseMove', x:1, y:1});
+    await until('document.querySelector("#usageDayRead").offsetWidth === 0');
+  }
   await click('#usageQuotaDetails');
   assert.match(await read('#usageDialog[open]'), /Fixture allowance/);
   assert.match(await read('#usageDialogBody'), /18,000/);
@@ -81,6 +106,8 @@ async function checkUsage({js, click, until, win, delay, shot}) {
   assert.equal(await js('document.activeElement.dataset.day'), '2026-01-06');
   key('Right');
   await until('document.querySelector("#usageDayRead").textContent.includes("2026-01-07")');
+  assert.equal(await js('document.querySelector(".usage-bar:focus-visible")?.dataset.day'), '2026-01-07');
+  assert.ok(await js('document.querySelector("#usageDayRead").offsetWidth > 0'));
   assert.match(await read('#usageDayRead'), /2,000/);
   await chooseGroup('scene');
   await click('[data-scene="task"]');
@@ -134,7 +161,96 @@ async function checkUsage({js, click, until, win, delay, shot}) {
   assert.equal(await js('document.querySelector(".usage-quota .usage-track").getBoundingClientRect().height'), 0);
   assert.ok(await js('Array.from(document.querySelectorAll(".usage-analysis article"), el => el.offsetHeight).every((v,_,a) => v === a[0])'));
   assert.ok(await js('((el) => el.scrollHeight > el.clientHeight)(document.querySelector(".usage-rank-scroll"))'));
+  assert.match(await read('.usage-primary h2'), /近 7 天用量/);
+  assert.match(await read('.usage-quota'), /当前账户未设置用量上限/);
+  assert.doesNotMatch(await read('.usage-quota'), /已用 0/);
   await shot('usage-light-overview');
+  const secondaryColors = new Set();
+  for (const skin of ['soduwork-logo','bear-ruby','bear-vivid','box-biz','diamond-ice','jade-orb','soduwork-signature']) {
+    await js(`applySkin(${JSON.stringify(skin)})`);
+    await delay(100);
+    const colors = await js(`(() => {
+      const ring = getComputedStyle(document.querySelector('.usage-ring')).backgroundImage;
+      return ['hub','local'].map(key => {
+        const bar = getComputedStyle(document.querySelector('.usage-bar .' + key)).backgroundColor;
+        const dots = [...document.querySelectorAll('.usage-dot.' + key)];
+        return ring.includes(bar) && dots.length === 2 && dots.every(dot => getComputedStyle(dot).backgroundColor === bar) ? bar : null;
+      });
+    })()`);
+    assert.ok(colors.every(Boolean), skin);
+    assert.notEqual(colors[0], colors[1], skin);
+    secondaryColors.add(colors[1]);
+    if (skin === 'soduwork-logo' || skin === 'bear-ruby') await shot('usage-' + skin);
+  }
+  assert.equal(secondaryColors.size, 7);
+  await js(`applySkin(${JSON.stringify(initialSkin)})`);
+  await js(`fixtureData.myUsage.local.byAgent.push({agent:'app-ai',tokens:271});
+    fixtureData.myUsage.local.summary.tokens += 271; void 0`);
+  await click('#usageRefresh');
+  await until('document.querySelector(".usage-attribution")?.textContent.includes("其他用量（已计入总量）")');
+  assert.ok(await js(`(() => {
+    const list = document.querySelector('.usage-rank-scroll');
+    const rows = list.querySelectorAll('.usage-rank');
+    return rows[3].getBoundingClientRect().bottom <= list.getBoundingClientRect().bottom + 1
+      && list.scrollHeight > list.clientHeight;
+  })()`));
+  await shot('usage-ranking-extra');
+  const checks = structuredClone(payload);
+  checks.hub.recentByWork = true;
+  checks.hub.recent = [
+    {...payload.hub.recent[0], eventId:'hub-conversation', requests:2, tokens:3000},
+    {...payload.hub.recent[0], id:'hub-model-2', eventId:'hub-conversation', model:'Hub Gamma', requests:3, tokens:5000},
+  ];
+  checks.local.recentByWork = true;
+  checks.local.summary.tokens = 1056;
+  checks.local.quality.reported = 6;
+  checks.local.byAgent = [{agent:'app-ai',model:'Local Beta',tokens:1056,sessions:2}];
+  checks.local.trend.at(-1).tokens = 1056;
+  checks.local.recent = [143,291,277,118,150,77].map((tokens,i) => ({
+    ...payload.local.recent[0], id:'check-' + i, sourceId:i < 5 ? 'probe' : 'other',
+    title:'模型检测',sourceType:'model_check',sourceLabel:'模型检测',agent:'app-ai',tokens,
+    input:tokens-80,output:80,reasoning:50,cacheRead:0,cacheWrite:0,durationMs:0,
+    occurredAt:'2026-01-07T10:18:15Z'
+  }));
+  await js('fixtureData.myUsage=' + JSON.stringify(checks) + '; void 0');
+  await click('#usageRefresh');
+  await until('document.querySelector(".usage-big b")?.title === "9,056 Tokens"');
+  assert.equal((await readRecords()).length, 3);
+  assert.match(await read('.usage-records'), /近期工作数 · 3/);
+  await click('[data-record="0"]');
+  assert.match(await read('#usageDialogBody'), /多个模型/);
+  assert.match(await read('#usageDialogBody'), /用量明细 · 2/);
+  assert.match(await read('#usageDialogBody'), /Hub Gamma/);
+  await click('#usageDialogClose');
+  await click('[data-source="local"]');
+  await until('document.querySelector(".usage-records tbody").textContent.includes("979")');
+  assert.deepEqual(await readRecords(), ['模型检测','模型检测']);
+  assert.match((await recordRows())[0], /5\s+979/);
+  await click('[data-record="0"]');
+  assert.match(await read('#usageDialogBody'), /请求明细 · 5/);
+  assert.equal(await js('document.querySelectorAll(".usage-detail-list li").length'), 5);
+  await shot('usage-work-details');
+  await click('.usage-detail-list summary');
+  assert.match(await read('.usage-detail-list details[open]'), /输入量 63/);
+  assert.match(await read('.usage-work-summary'), /输出量 400 .*其中推理 250/);
+  assert.doesNotMatch(await read('.usage-detail-list'), /Local Beta|缓存读取|活跃时长/);
+  await click('.usage-work-summary summary');
+  assert.match(await read('.usage-work-summary'), /应用直接调用模型/);
+  win.setContentSize(820,620);
+  await delay(150);
+  assert.ok(await js(`(() => {
+    const list = document.querySelector('.usage-parts-scroll');
+    const positions = () => ['#usageDialogClose','.usage-work-summary strong','#usagePartsTitle']
+      .map(selector => document.querySelector(selector).getBoundingClientRect().top).join(',');
+    const before = positions();
+    list.scrollTop = list.scrollHeight;
+    return list.scrollTop > 0 && positions() === before && document.querySelector('#usageDialog').scrollTop === 0;
+  })()`));
+  await shot('usage-work-scroll');
+  win.setContentSize(1440,1000);
+  await delay(100);
+  await click('#usageDialogClose');
+  await click('[data-source="all"]');
   // Exercise the reported total, its runtime-only denominator and both exceptions.
   const sample = structuredClone(payload);
   function setSample(view, rows, names) {

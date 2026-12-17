@@ -248,7 +248,7 @@ class PrivateProbeProcessTests(unittest.TestCase):
                         patch.object(agent_setup, "_bin_of", return_value=sys.executable), \
                         patch.object(agent_setup, "_short", return_value="fixture-version"), \
                         patch.dict(agent_setup._PROFILES[key], {"start": lambda *args: ["fixture"]}), \
-                        patch.object(agent_setup, "_command_argv", return_value=[sys.executable, "-c", source]), \
+                        patch.object(agent_setup, "_command_argv", return_value=[sys.executable, "-c", source, "--"]), \
                         patch.object(local_base, "_env_for", side_effect=prepare):
                     agent_setup._guard(identity, agent_setup._run_probe, key, dict(LOCAL))
                 result = agent_setup.job(identity, include_private=True)

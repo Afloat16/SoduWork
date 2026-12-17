@@ -21,8 +21,8 @@
 .ac-auth .ac-code-row,.ac-code-row,.ac-password-row{display:flex;align-items:center;gap:8px;min-width:0}
 .ac-code-row input{flex:1;letter-spacing:2px}.ac-code-row button{flex:none;white-space:nowrap}
 .ac-password-row{position:relative}.ac-password-row input{padding-right:58px!important}.ac-password-row button{position:absolute;right:10px}
-.ac-auth .ac-primary,.ac-primary{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:38px;padding:9px 16px;border:1px solid transparent;border-radius:var(--r-md);background:var(--accent);color:#fff;font:600 var(--ui-font-13, 13px) var(--font-ui);box-shadow:none;cursor:default;transition:background .15s}
-.ac-auth .ac-primary:hover,.ac-primary:hover{background:var(--accent-hover);transform:none;box-shadow:none}
+.ac-auth .ac-primary,.ac-primary{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:38px;padding:9px 16px;border:1px solid transparent;border-radius:var(--r-md);background:var(--action-primary,var(--accent));color:var(--action-on-primary,#fff);font:600 var(--ui-font-13, 13px) var(--font-ui);box-shadow:none;cursor:default;transition:background .15s}
+.ac-auth .ac-primary:hover,.ac-primary:hover{background:var(--action-primary,var(--accent-hover));transform:none;box-shadow:none}
 .ac-auth .soduwork-auth-submit{min-height:42px;margin-top:0}.ac-secondary{min-height:36px;padding:8px 12px;background:var(--bg-0);border:1px solid var(--line-3);border-radius:var(--r-md);color:var(--ink-2);font:500 var(--ui-font-13, 13px) var(--font-ui);cursor:default}
 .ac-secondary:hover{background:var(--bg-1);border-color:var(--line-3)}
 .ac-link,.ac-text{border:0;background:none;padding:3px 1px;color:var(--accent);font:inherit;text-decoration:none;cursor:default}
@@ -54,7 +54,10 @@
 .ac-profile-head{display:flex;align-items:center;gap:16px;margin-bottom:26px}.ac-profile-avatar{width:64px;height:64px;border-radius:50%;display:grid;place-items:center;flex:none;overflow:hidden;background:var(--accent-soft);color:var(--accent);font-size:var(--ui-font-25, 25px)}.ac-profile-avatar img{width:100%;height:100%;object-fit:cover}.ac-profile-head p{margin:3px 0 6px}.ac-file{display:inline-block;margin-right:12px}
 .ac-info-row{display:flex;align-items:center;justify-content:space-between;gap:16px;font-size:var(--ui-font-13, 13px);min-height:28px}.ac-info-row>span{color:var(--ink-3)}.ac-info-row b{font-weight:500}.ac-info-row code{font-family:var(--font-mono);font-size:var(--ui-font-12, 12px);color:var(--ink-3);overflow-wrap:anywhere}
 .ac-actions{display:flex;justify-content:flex-end;gap:8px}.ac-setting-row{display:flex;align-items:center;gap:20px;padding:18px 0;border-bottom:1px solid var(--line-2)}.ac-setting-row>div:first-child{flex:1;min-width:0}.ac-setting-row b{font:600 var(--ui-font-14, 14px)/1.5 var(--font-ui)}.ac-setting-row>div>span{display:block;color:var(--ink-3);font-size:var(--ui-font-12, 12px);line-height:1.6;margin-top:4px;overflow-wrap:anywhere}.ac-setting-row>button{flex:none}.ac-badge{display:inline-block;padding:2px 6px;border-radius:var(--r-sm);background:var(--accent-soft);color:var(--accent);font-size:var(--ui-font-12, 12px);font-weight:500;margin-left:7px}
-.ac-danger{color:var(--s-danger,#b33847)}.ac-danger-button{background:var(--s-danger,#b33847)}.ac-danger-button:hover{background:var(--s-danger,#b33847)}.ac-data-note{margin-top:16px}
+.ac-danger{color:var(--s-danger,#b33847)}
+/* theme-allow: White text keeps the destructive action legible on solid red across themes. */
+.ac-primary.ac-danger-button,.ac-primary.ac-danger-button:hover{background:var(--s-danger,#b33847);color:#fff}
+.ac-data-note{margin-top:16px}
 @media(max-width:600px){.ac-mask{padding:12px}.ac-dialog{max-height:calc(100dvh - 24px)}.ac-dialog-head{padding:16px}.ac-dialog-body{padding:16px}.ac-center-tabs{gap:16px;overflow:auto}.ac-setting-row{gap:10px}.ac-info-row{align-items:flex-start}.ac-info-row code{max-width:65%;text-align:right}.ac-brand>span{display:none}}
 @media(max-height:700px){.ac-auth.soduwork-auth-gate{place-items:start center;padding:16px}.ac-auth .ac-auth-card{padding:22px}.ac-brand{margin-bottom:18px}.ac-auth .ac-auth-footer{margin-top:18px}}
 @media(prefers-reduced-motion:reduce){.ac-primary{transition:none}}

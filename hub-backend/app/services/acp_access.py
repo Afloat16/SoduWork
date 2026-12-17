@@ -20,6 +20,26 @@ class AccessError(RuntimeError):
     pass
 
 
+_COPILOT_MODE = "https://agentclientprotocol.com/protocol/session-modes#"
+
+
+def _verified_option(bridge, session, key, value, *, expected_mode=None):
+    """Reapply on every load, including when the original session reported this value."""
+    def option(source, name):
+        items = [item for item in (source.get("configOptions") or [])
+                 if isinstance(item, dict) and item.get("id") == name]
+        return items[0] if len(items) == 1 else {}
+
+    choices = option(session, key).get("options") or []
+    if not any(isinstance(item, dict) and item.get("value") == value for item in choices):
+        raise AccessError("ACCESS_POLICY_UNSUPPORTED: Agent did not advertise the required permission option")
+    result = bridge.request("session/set_config_option", {
+        "sessionId": bridge.session_id, "configId": key, "value": value})
+    if (option(result, key).get("currentValue") != value
+            or expected_mode and option(result, "mode").get("currentValue") != expected_mode):
+        raise AccessError("ACCESS_POLICY_UNSUPPORTED: Agent did not confirm the requested permission settings")
+
+
 class BridgeAccess:
     def __init__(self, raw: str | None = None, *, agent_name: str = ""):
         self.agent_name = agent_name
@@ -42,7 +62,7 @@ class BridgeAccess:
             if url.scheme != "http" or url.hostname != "127.0.0.1" or not url.port:
                 raise AccessError("Invalid local permission channel")
             self.port = url.port
-            if self.mode not in {"standard", "full", "readonly"}:
+            if self.mode not in {"standard", "full", "readonly", "request"}:
                 raise AccessError("Invalid access mode")
 
     def agent_environment(self, agent_name: str, env: dict) -> dict:
@@ -111,7 +131,7 @@ class BridgeAccess:
             "operationId": operation_id or uuid.uuid4().hex,
             "action": action, "target": target, "arguments": arguments,
             "title": title or action, "kind": kind, "locations": locations or [],
-            "tool": tool, "allowSession": bool(allow_session),
+            "tool": tool, "allowSession": bool(allow_session) and self.mode != "request",
             "reason": "This operation needs permission beyond the current automatic allowance."})
         return response.get("decision") == "once"
 
@@ -299,6 +319,16 @@ class BridgeAccess:
             # text as executable arguments or as evidence for a reusable grant.
             arguments["display"] = call["content"]
         action, tool, allow_session = "native.tool", "", call.get("rawInput") is not None
+        if self.agent_name == "zeroclaw":
+            # A native shell request can omit its exact arguments. Never let
+            # two different commands share a session-wide approval.
+            allow_session = False
+            if self.mode == "readonly" and call.get("kind") != "read":
+                return False
+        if self.agent_name == "codebuddy" and isinstance(call.get("_meta"), dict):
+            tool = str(call["_meta"].get("codebuddy.ai/toolName") or "")[:100]
+            if tool == "Write":
+                call.update(kind="edit", title="Write file")
         if self.agent_name in {"codex-harness", "codex"}:
             action, tool, arguments, allow_session = self._codex_operation(params, call)
         elif self.agent_name in {"opencode", "dsh", "kimi"} and (not arguments or arguments.get("inputIncomplete")):
@@ -363,8 +393,9 @@ class BridgeAccess:
                 file_keys.add("pages")
             if kind == "edit" and meta.get("toolName") == "write_file":
                 file_keys.add("record_as_artifact")
-        permitted_kind = kind == "read" or (kind == "edit" and self.mode == "standard")
-        if (permitted_kind and paths and set(arguments) <= file_keys
+        permitted_kind = ((kind == "read" and self.mode != "request")
+                          or (kind == "edit" and self.mode == "standard"))
+        if (permitted_kind and self.agent_name != "zeroclaw" and paths and set(arguments) <= file_keys
                 and all(self.automatic_path(root, value, write=kind == "edit") for value in paths)):
             return True
         return self.approve(action, target, arguments,
@@ -388,10 +419,10 @@ class BridgeAccess:
         if write and self.mode == "readonly":
             raise AccessError("Read-only sessions cannot write files")
         target = os.path.realpath(value)
-        allowed = self.automatic_path(workspace, value, write=write)
+        allowed = not (write and self.mode == "request") and self.automatic_path(workspace, value, write=write)
         if not allowed and not self.approve("file.write" if write else "file.read", target,
                                            {"path": target, **dict(arguments or {})},
-                                           title="Access outside the automatic workspace allowance"):
+                                           title="Write file" if write else "Read file"):
             raise AccessError("File access was not approved")
         if os.path.normcase(os.path.realpath(value)) != os.path.normcase(target):
             raise AccessError("The file target changed while awaiting permission")
@@ -403,7 +434,16 @@ class BridgeAccess:
         # OpenCode uses a concrete deny/ask/allow map injected by the trusted
         # host. Its ACP 'modes' select agents, not permission levels.
         native_mode = "permission-map"
-        if bridge.agent_name == "opencode":
+        if bridge.agent_name == "freehand":
+            if self.mode != "full":
+                raise AccessError("ACCESS_POLICY_UNSUPPORTED: FreeHand requires explicit full access")
+            # FreeHand has no session/set_mode or prompt before Bash commands.
+            native_mode = "full-access-only"
+        elif bridge.agent_name == "zeroclaw":
+            if self.mode not in {"standard", "readonly", "full"} or bridge.zeroclaw_profile != self.mode:
+                raise AccessError("ACCESS_POLICY_UNSUPPORTED: ZeroClaw requires a fresh native process")
+            native_mode = "risk-profile:" + self.mode
+        elif bridge.agent_name == "opencode":
             available = {str(item.get("value"))
                          for option in session.get("configOptions", [])
                          if option.get("id") == "mode"
@@ -429,15 +469,33 @@ class BridgeAccess:
                 "kimi": {"standard": ("default",), "readonly": ("plan",), "full": ("yolo",)},
                 "dsh": {"standard": ("workspace-write",), "readonly": ("read-only",),
                         "full": ("danger-full-access",)},
+                "copilot": {"standard": (_COPILOT_MODE + "agent",), "readonly": (_COPILOT_MODE + "plan",),
+                            "full": (_COPILOT_MODE + "agent",)},
+                # OMP delegates file writes and shell approvals to the host.
+                "omp": {"standard": ("default",), "readonly": ("plan",), "full": ("default",)},
+                # Reset saved automatic approvals where the native control is
+                # known. These CLI modes alone do not enforce read-only access.
+                "codebuddy": {"request": ("default",)},
+                "mcode": {"request": ("default",)},
+                "hermes": {"request": ("default",)},
+                "claude-acp": {"request": ("default",)},
+                "devin": {"request": ("ask",)},
             }
             candidates = mapping.get(bridge.agent_name, {}).get(self.mode, ())
             native_mode = next((value for value in candidates if value in available), "")
-            if not native_mode:
+            if not native_mode and (self.mode != "request" or candidates):
                 raise AccessError("ACCESS_POLICY_UNSUPPORTED: Agent did not advertise the requested permission mode")
             # Always apply, including restored native sessions. A saved wider
             # native mode must not override the current SoduWork policy.
-            bridge.request("session/set_mode", {"sessionId": bridge.session_id,
-                                                "modeId": native_mode})
+            if native_mode:
+                bridge.request("session/set_mode", {"sessionId": bridge.session_id,
+                                                    "modeId": native_mode})
+            if bridge.agent_name == "copilot":
+                # allow_all survives session/load and is independent of plan.
+                _verified_option(bridge, session, "allow_all", "on" if self.mode == "full" else "off",
+                                 expected_mode=native_mode)
+            elif bridge.agent_name == "mcode":
+                _verified_option(bridge, session, "permissionMode", "default")
         result = self.call("/applied", {"mode": self.mode, "nativeMode": native_mode})
         if not result.get("ok"):
             raise AccessError("Access policy could not be applied to this execution")

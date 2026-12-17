@@ -142,6 +142,67 @@ class ScheduleTickIsolationTests(unittest.IsolatedAsyncioTestCase):
         runs = list((await self.session.execute(select(models.AiScheduleRun))).scalars())
         self.assertEqual([(run.schedule_id, run.trigger) for run in runs], [("good", "timer")])
 
+    async def test_missed_slots_are_audited_once_then_current_slot_dispatches(self):
+        self.good.enabled = False
+        now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+        self.bad.time_zone = "UTC"
+        self.bad.at_hour, self.bad.at_minute = now.hour, now.minute
+        self.bad.last_run_at = now - timedelta(days=3)
+        await self.session.commit()
+        with patch.object(schedules, "run_one", AsyncMock(return_value={"ok": True})) as dispatch, \
+                patch.object(schedules, "_notify_failure", AsyncMock()) as notify:
+            self.assertEqual((await schedules.tick(self.session))["fired"], 1)
+            self.assertEqual((await schedules.tick(self.session))["fired"], 0)
+            dispatch.assert_awaited_once()
+            notify.assert_not_awaited()
+        rows = await schedules.list_runs(self.session, "bad")
+        self.assertEqual(len(rows), 3)
+        skipped = [r for r in rows if r["state"] == "skipped"]
+        self.assertEqual([r["receipt"]["scheduledAt"] for r in skipped],
+                         [(now - timedelta(days=d)).isoformat() for d in (1, 2)])
+        for row in skipped:
+            self.assertEqual(row["receipt"]["skipReason"], "AUTOMATION_WINDOW_MISSED")
+            self.assertFalse(row["error"] or row["conversationId"])
+
+    async def test_offline_does_not_notify_retry_or_replay(self):
+        self.good.enabled = False
+        now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+        self.bad.time_zone = "UTC"
+        self.bad.at_hour, self.bad.at_minute = now.hour, now.minute
+        self.bad.last_run_at = now - timedelta(days=1)
+        self.bad.retry_limit = 2
+        await self.session.commit()
+        offline = {"ok": False, "code": "AUTOMATION_TARGET_OFFLINE"}
+        with patch.object(schedules, "run_one", AsyncMock(return_value=offline)) as dispatch, \
+                patch.object(schedules, "_notify_failure", AsyncMock()) as notify:
+            self.assertEqual((await schedules.tick(self.session))["fired"], 0)
+            dispatch.return_value = {"ok": True}
+            self.assertEqual((await schedules.tick(self.session))["fired"], 0)
+            dispatch.assert_awaited_once()
+            notify.assert_not_awaited()
+        rows = await schedules.list_runs(self.session, "bad")
+        self.assertEqual([r["state"] for r in rows], ["skipped"])
+        self.assertEqual(rows[0]["receipt"]["scheduledAt"], now.isoformat())
+        self.assertFalse(self.bad.last_error or self.bad.next_retry_at or self.bad.retry_count)
+        self.assertTrue(self.bad.enabled)
+        self.assertFalse(schedules.due(self.bad, now + timedelta(hours=1)))
+        self.assertTrue(schedules.due(self.bad, now + timedelta(days=1)))
+
+    async def test_missing_target_skips_once_while_manual_failure_remains_visible(self):
+        self.bad.enabled = False
+        self.good.owner_client_id = "missing"
+        await self.session.commit()
+        with patch.object(schedules, "_notify_failure", AsyncMock()) as notify:
+            self.assertEqual((await schedules.tick(self.session))["fired"], 0)
+            notify.assert_not_awaited()
+        self.assertFalse(self.good.enabled)
+        self.assertTrue(self.good.once_fired)
+        rows = await schedules.list_runs(self.session, "good")
+        self.assertEqual(rows[0]["receipt"]["skipReason"], "AUTOMATION_TARGET_MISSING")
+        self.assertEqual(rows[0]["state"], "skipped")
+        result = await schedules.execute_one(self.session, self.good, trigger="manual")
+        self.assertEqual(result["scheduleRunState"], "failed")
+
     async def test_expired_retry_never_dispatches_and_extending_dates_restores_timer(self):
         from app.api.schedule_contract import apply_schedule_update
         now = datetime.now(timezone.utc)
@@ -159,6 +220,7 @@ class ScheduleTickIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(list((await self.session.execute(select(models.AiScheduleRun))).scalars()), [])
         apply_schedule_update(self.bad, {"endDate": (now + timedelta(days=2)).date().isoformat()})
         self.assertIsNone(self.bad.next_retry_at, "extension must not revive an old retry")
+        self.bad.at_hour, self.bad.at_minute = now.hour, now.minute
         self.bad.last_run_at = now - timedelta(days=1)
         await self.session.commit()
         with patch.object(schedules, "run_one", AsyncMock(return_value={"ok": True})) as dispatch:
@@ -202,10 +264,11 @@ class ScheduleTickIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(dispatch.await_count, 1)
 
     async def _periodic_pre_dispatch_failure(self, every, failure, retry=False):
-        original_clock = datetime.now(timezone.utc) - timedelta(days=8)
+        current = datetime.now(timezone.utc)
+        original_clock = current - timedelta(minutes=5)
         original_retry = datetime.now(timezone.utc) - timedelta(seconds=30) if retry else None
         self.bad.every, self.bad.time_zone = every, "UTC"
-        self.bad.at_hour, self.bad.at_minute, self.bad.weekday = 0, 0, 1
+        self.bad.at_hour, self.bad.at_minute, self.bad.weekday = current.hour, current.minute, current.isoweekday()
         self.bad.last_run_at, self.bad.retry_limit = original_clock, 2
         self.bad.next_retry_at, self.bad.retry_count = original_retry, 1 if retry else 0
         self.bad.plugin_binding_id = "isolated-plugin-binding"

@@ -10,11 +10,15 @@ async function harness(t, spec, failStop = false) {
   const app = { getPath: () => root }, calls = [], rows = [], cleanups = [], resolutions = [];
   const attachment = path.join(root, 'note.txt'); fs.writeFileSync(attachment, 'keep attachment');
   let status = 'idle', acknowledge, stopped = false, session, failure = '', failureKind = '', executionStartedAt = 0;
+  let accessGate;
   const push = (kind, text) => rows.push({ seq: rows.length + 1, kind, text });
   const runtime = { async rpc(op, value) {
     calls.push({ op, value });
     if (op === 'runtime.models') return { ok: true, data: { ok: true, catalogAvailable: true, models: [{ id: 'account-model' }] } };
-    if (op === 'runtime.detect') return { ok: true, data: {} };
+    if (op === 'runtime.detect') {
+      if (accessGate) await accessGate;
+      return require('./fixture/runner-access.cjs').runnerDetected(spec.id);
+    }
     if (op === 'job.dispatch') {
       status = 'running'; push('user', value.ctx.conversationUserText);
       return { ok: true, data: { ref: _uuidV5('9af442c8-cd1d-4b91-a668-22da2b2635bf', value.dispatchId), ok: true } };
@@ -39,6 +43,7 @@ async function harness(t, spec, failStop = false) {
   const adapter = createRunnerRuntimeAdapter({ app, runtimeSpec: spec, runnerRuntime: runtime,
     modelConfig: { fetchModel: async (_identity, name) => makeModel(name), fetchSelection: async (_identity, name) => makeModel(name) } });
   session = await adapter.createSession({ identity: {}, native: { runner: { openOptions: { app, cwd: root,
+    ...require('./fixture/runner-access.cjs').interactiveGrant(spec.id, root),
     ref: 'fixture-immediate-' + spec.id, resolvePlugins: async ids => {
       resolutions.push(ids);
       return { items: ids.map(pluginId => ({ pluginId, name: 'Fixture', version: '1', context: 'Retain plugin context', capabilities: {} })),
@@ -47,6 +52,11 @@ async function harness(t, spec, failStop = false) {
   const handle = getRunnerSessionDetails(session).handle;
   t.after(async () => { acknowledge?.(); await session.dispose(); fs.rmSync(root, { recursive: true, force: true }); });
   return { handle, calls, resolutions, cleanups, attachment,
+    holdAccessCheck() {
+      let release;
+      accessGate = new Promise(resolve => { release = resolve; });
+      return release;
+    },
     actualStart() { executionStartedAt = Date.now() / 1000; },
     ack() { acknowledge(); }, get askedStop() { return Boolean(acknowledge); },
     terminal() { status = 'stopped'; stopped = true; },
@@ -54,6 +64,25 @@ async function harness(t, spec, failStop = false) {
     fail(reason, kind = '') { status = 'failed'; failure = reason; failureKind = kind; },
   };
 }
+
+for (const id of ['codebuddy', 'copilot', 'omp', 'zeroclaw']) test(id + ' immediate send remains unavailable during live permission checks', async t => {
+  const f = await harness(t, catalog.runtime(id));
+  const before = f.calls.length, release = f.holdAccessCheck();
+  const first = f.handle.submit('A', []);
+  try {
+    await until(() => f.calls.slice(before).some(row => row.op === 'runtime.detect'));
+    const queued = f.handle.submit('B', []);
+    assert.equal(queued.queued, true);
+    assert.equal(f.handle.snapshot().execution.queueImmediate.available, false);
+    assert.equal((await f.handle.updateQueue(queued.queueId, 'send-now')).ok, false);
+    assert.equal(f.calls.some(row => row.op.startsWith('job.')), false);
+    assert.equal(f.handle.cancelQueued(queued.queueId).ok, true);
+  } finally { release(); }
+  await until(() => f.calls.some(row => row.op === 'job.session'));
+  assert.equal(f.handle.snapshot().execution.queueImmediate.available, true);
+  f.complete();
+  assert.equal((await first.completion).ok, true);
+});
 
 test('Runner native task start waits for child launch acknowledgement, not running admission', async t => {
   const f = await harness(t, catalog.runnerRuntimes()[0]); let starts = 0;
@@ -72,7 +101,8 @@ for (const spec of catalog.runnerRuntimes()) test(spec.id + ' immediate send wai
   const later = f.handle.submit('C', [], { submissionId: 'later' });
   if (spec.modelMode !== 'account') assert.equal((await f.handle.selectModel('picked-model')).ok, true);
   const now = f.handle.submit('B', [{ path: f.attachment, name: 'note.txt' }], { pluginIds: ['fixture'], submissionId: 'now' });
-  const task = f.handle.submit('Task D', [], { taskId: 'd', beforeTurn: () => receipts.push('start'), afterTurn: state => receipts.push(state) });
+  const task = f.handle.submit('Task D', [], { ...(spec.id === 'freehand' ? {} : { taskId: 'd' }),
+    beforeTurn: () => receipts.push('start'), afterTurn: state => receipts.push(state) });
   const request = f.handle.updateQueue(now.queueId, 'send-now'); await until(() => f.askedStop);
   assert.equal(f.handle.cancelQueued(now.queueId).ok, false); assert.equal(f.handle.updateQueue(now.queueId, 'edit', 'wrong').ok, false);
   assert.equal(f.handle.updateQueue('', 'resume').ok, false);

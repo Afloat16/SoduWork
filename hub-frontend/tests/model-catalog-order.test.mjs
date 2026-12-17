@@ -11,13 +11,14 @@ const initial = [provider('builtin-a', 'A builtin', true), provider('custom-z', 
   provider('builtin-off', 'A disabled', true, false), provider('custom-a', 'A custom', false),
   provider('custom-off', 'Z disabled', false, false)]
 
-async function mount(t, catalog, { api = {}, takeNav = () => null, ...options } = {}) {
+async function mount(t, catalog, { api = {}, ...options } = {}) {
   const page = await createComponentHarness(new URL('../src/screens/ModelCatalog.jsx', import.meta.url), {
     ...options,
     dependencies: {
       '../api.js': { api: { modelCatalog: async () => structuredClone(catalog), ...api } },
-      '../ui.jsx': { takeNav, Modal: () => null, SelectMenu: () => null, Confirm: () => null,
+      '../ui.jsx': { Modal: () => null, SelectMenu: () => null, Confirm: () => null,
         Icon: () => null, Loading: () => null, ErrorState: () => null, toast() {} },
+      '../FilterControls.jsx': { FilterInput: 'FilterInput' },
       './ModelProviderDeletion.jsx': { __esModule: true, default: () => null },
       './LlmSettings.jsx': { __esModule: true, default: () => null }, './ModelRuntime.jsx': { __esModule: true, default: Runtime },
       './model-catalog-actions.css': {}, './model-capabilities.css': {},
@@ -32,19 +33,35 @@ const order = page => page.nodes(node => node.type === 'article').map(node => no
 const buttons = (page, area) => page.nodes(node => node.type === 'button', area)
 const labelMatches = label => button => renderToStaticMarkup(button).includes(label)
 
-test('first chat shortcuts open the requested action for the same administrator and current service', async t => {
-  const target = { ...provider('service', 'Service', false), baseUrl: 'https://service.example/v1', keySet: true }
-  for (const [action, account, enabled, expected] of [
-    ['provider', 'owner', true, 'ProviderForm'], ['model', 'owner', true, 'ModelForm'],
-    ['discover', 'owner', true, 'DiscoverForm'], ['model', 'other', true, null], ['model', 'owner', false, null],
-  ]) {
-    const catalog = { providers: [{ ...target, enabled }], models: [] }
-    const page = await mount(t, catalog, { props: { me: { id: 'owner' } },
-      takeNav: screen => screen === 'models' && { firstChat: action, accountId: account, providerId: target.id } })
-    const forms = page.nodes(n => ['ProviderForm', 'ModelForm', 'DiscoverForm'].includes(n.type?.name))
-    assert.equal(forms[0]?.type.name || null, expected)
-    if (action === 'model' && expected) assert.equal(forms[0].props.providerId, target.id)
-    if (action === 'discover') assert.equal(forms[0].props.provider.id, target.id)
+test('service search matches IDs, names and model aliases without filtering the runtime or changing order', async t => {
+  const models = [{ id: 'm1', providerId: 'builtin-off', name: 'chat-24', label: 'Focus' }]
+  const page = await mount(t, { providers: initial, models })
+  const runtime = () => page.nodes(node => node.type === Runtime)[0].props
+  const search = value => page.act(() => runtime().catalogSearch.props.onChange({ target: { value } }))
+  const original = order(page)
+  for (const term of [' chat-24 ', 'FOCUS', 'builtin-off', 'A disabled']) {
+    search(term)
+    assert.deepEqual(order(page), ['builtin-off'])
+    assert.equal(runtime().providers.length, initial.length)
+    assert.deepEqual(runtime().models, models)
+  }
+  search('no matches')
+  assert.deepEqual(order(page), [])
+  page.act(() => buttons(page).find(labelMatches('清空搜索')).props.onClick())
+  assert.deepEqual(order(page), original)
+})
+
+test('manual model creation and discovery use the selected service after filtering', async t => {
+  const target = { ...provider('custom', 'Target', false), baseUrl: 'https://service.example/v1', keySet: true }
+  const page = await mount(t, { providers: [...initial, target], models: [] })
+  const { catalogSearch } = page.nodes(node => node.type === Runtime)[0].props
+  page.act(() => catalogSearch.props.onChange({ target: { value: 'Target' } }))
+  assert.deepEqual(order(page), [target.id])
+  for (const [label, form] of [['加第一个模型', 'ModelForm'], ['发现模型', 'DiscoverForm'], ['配置服务', 'ProviderForm']]) {
+    page.act(() => buttons(page).find(labelMatches(label)).props.onClick())
+    const editor = page.nodes(node => node.type?.name === form)[0]
+    assert.equal(editor.props.providerId ?? editor.props.provider?.id ?? editor.props.initial?.id, target.id)
+    page.act(() => editor.props.onClose())
   }
 })
 

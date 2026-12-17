@@ -35,6 +35,28 @@ test('creator preserves boundaries and does not silently omit unsupported auth o
     assert.equal(fs.existsSync(out),false);
   }
 });
+test('built-in connections stay in chat and custom drafts avoid ignored scratch paths',async t=>{
+  const {root,app}=fixture(t),studio=personal.get(app,personal.MCP_STUDIO_ID).localDraft;
+  const guide=Buffer.from(studio.resources.find(row=>row.path.endsWith('/SKILL.md')).content,'base64').toString();
+  for(const text of [studio.instructions,guide]){
+    assert.match(text,/连接 Gmail.*下面在本对话选择用途和授权方式/);
+    assert.match(text,/凭据文件.*附件/);
+    assert.match(text,/outputs\/connector-v1\/mcp-config\.json/);
+    assert.doesNotMatch(text,/配置页|编辑页|导入配置|手动导入/);
+  }
+  const source=path.join(root,'source.json');
+  fs.writeFileSync(source,JSON.stringify({mcpServers:{orders:{url:'https://example.org/mcp'}}}));
+  const journal=require('../main/conversation/file-change-journal');
+  const scratch=path.join(root,'.soduwork/tmp/orders');
+  assert.throws(()=>prepare(source,scratch),/本轮成果根/);
+  const before=await journal.snapshot(root);
+  const out=path.join(root,'outputs/connector-v1'),report=prepare(source,out);
+  assert.doesNotMatch(report.nextSteps.join(' '),/配置页|导入|编辑页/);
+  const changed=journal.compare(before,await journal.snapshot(root),{turnId:'studio'});
+  assert.equal(changed.files.filter(row=>row.path==='outputs/connector-v1/mcp-config.json').length,1);
+  const draft=require('../main/conversation/connector-draft.cjs').prepare(fs.readFileSync(path.join(out,'mcp-config.json')));
+  assert.equal(draft.summary.target,'example.org');
+});
 test('creator never runs a local command or overwrites output',t=>{
   const {root}=fixture(t),src=path.join(root,'in.json'),out=path.join(root,'out'),sentinel=path.join(root,'executed');
   fs.writeFileSync(src,JSON.stringify({mcpServers:{local:{command:'node',args:['-e','require("fs").writeFileSync('+JSON.stringify(sentinel)+',"BAD")']}}}));

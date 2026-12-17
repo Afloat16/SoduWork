@@ -3,6 +3,7 @@
 import asyncio
 import os
 import pathlib
+import re
 import sys
 import time
 
@@ -194,8 +195,12 @@ def test_contract():
         "adminRunnerProbe" in api and "onClick={() => probe(r)}" in jsx)
     chk("ui.no_fake_upgrade_action",
         "adminRunnerUpgrade" not in api and "upgradeRunner(" not in jsx)
+    # A wider breakpoint can also cover a 620px viewport.
+    compact_css = "".join(css.split())
+    summaries = re.findall(r"@media\(max-width:(\d+)px\)\{\.rb-summary\{([^}]+)\}", compact_css)
     chk("ui.compact_responsive_table",
-        ".rb-summary" in css and ".rb-machine-id" in css and "@media(max-width:620px)" in css)
+        any(int(width) >= 620 and "grid-template-columns:repeat(2," in rules for width, rules in summaries)
+        and re.search(r"\.rb-machine-id\{[^}]*text-overflow:ellipsis", compact_css))
     chk("ui.organization_scope_management",
         all(token in jsx for token in (
             "organizations", "orgId", "服务范围", "待归属", "登记并发钥匙"))

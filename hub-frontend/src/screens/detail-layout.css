@@ -60,12 +60,12 @@
   border-radius: 0;
   background: transparent;
 }
-.plugin-detail-overlay :is(.auto-section-head, .plugin-rollout-head, .publication-evaluation-head) {
+.plugin-detail-overlay :is(.auto-section-head, .plugin-rollout-head) {
   align-items: flex-start;
   flex-wrap: wrap;
   gap: 12px;
 }
-.plugin-detail-overlay :is(.auto-section-head, .plugin-rollout-head, .publication-evaluation-head) > div:first-child {
+.plugin-detail-overlay :is(.auto-section-head, .plugin-rollout-head) > div:first-child {
   min-width: 0;
   flex: 1 1 240px;
 }

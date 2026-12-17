@@ -126,7 +126,7 @@ async function actualRunner(t, spec, mode = 'complete') {
   let round = 0;
   const runtime = { async rpc(op) {
     if (op === 'runtime.models') return { ok: true, data: { ok: true, catalogAvailable: true, models: [{ id: 'account-model' }] } };
-    if (op === 'runtime.detect') return { ok: true, data: { installed: true, state: 'ready' } };
+    if (op === 'runtime.detect') return require('./fixture/runner-access.cjs').runnerDetected(spec.id);
     if (op === 'job.dispatch') { round++; return { ok: true, data: { ref } }; }
     if (op === 'job.comment') { round++; return { ok: true, data: { ok: true } }; }
     if (op === 'job.stop') return { ok: true, data: { ok: true } };
@@ -142,6 +142,7 @@ async function actualRunner(t, spec, mode = 'complete') {
   const bridge = createPiSessionBridge({ app: f.app,
     sessionModule: { probe() { return { ok: false }; }, open() { throw Error('Pi is outside this isolated runner fixture'); } }, runnerAdapters: [adapter] });
   const opened = await bridge.open({ app: f.app, identity: identity('one'), adapterId: spec.id, cwd: f.directory, ref: alias,
+    ...require('./fixture/runner-access.cjs').interactiveGrant(spec.id, f.directory),
     ...(mode === 'paused' ? { intent: 'goal', goal: 'Paused isolated work' } : {}) });
   assert.equal(opened.ok, true, opened.reason);
   const handle = opened.session, events = [];

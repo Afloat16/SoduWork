@@ -24,12 +24,15 @@ if (typeof electron === 'string') {
   const preview = process.env.SODUWORK_FIRST_RUN_PREVIEW_DIR;
   if (preview) { assert.ok(path.isAbsolute(preview)); fs.mkdirSync(preview, { recursive: true }); }
   const source = pathToFileURL(client + path.sep).href;
-  const styles = ['components/client-auth/client-auth.css', 'components/client-auth/first-run.css'];
+  const styles = ['theme/variables.css', 'theme/buttons.css', 'components/client-auth/client-auth.css',
+    'components/client-auth/first-run.css', 'theme/box-theme.css'];
   const scripts = ['core/api-work-plugins.js', 'api.js', 'components/client-auth/account-ui.js', 'components/client-auth/email-auth.js',
     'components/client-auth/first-run-copy.js', 'components/client-auth/first-run.js', 'components/client-auth/client-auth.js'];
 
   function setupFixture() {
     window.fixtureLocale = 'en-US';
+    document.documentElement.dataset.theme = 'vivid';
+    document.documentElement.dataset.character = 'soduwork';
     window.SoduWorkI18n = { getLocale: () => fixtureLocale, translateText: text => text };
     window.user = JSON.parse(sessionStorage.getItem('fixture.user') || 'null');
     window.savedFolders = [];
@@ -149,13 +152,13 @@ if (typeof electron === 'string') {
     await click('Choose folder');
     await until('document.querySelector(".sw-intro-folder").innerText.includes("C:/fixture/work")');
     assert.deepEqual(await js('savedFolders'), []);
-    await click('Prominent');
+    assert.ok(!await js('document.querySelector(".sw-intro").innerText.includes("Prominent")'));
     await capture('device');
     await click('Finish setup');
     await until('!' + opened);
     assert.equal(await js('SoduWorkAPI.clientAuthSnapshot().user.displayName'), 'New nickname');
     assert.deepEqual(await js('savedFolders'), ['C:/fixture/work']);
-    assert.equal(await js('sessionStorage.getItem("fixture.remind")'), 'strong');
+    assert.equal(await js('sessionStorage.getItem("fixture.remind")'), null);
     assert.equal(await js('localStorage.getItem("soduwork_work_root")'), 'C:/fixture/work');
     await js('document.querySelector(".sw-intro-starters button").click();void 0');
     assert.match(await js('document.getElementById("draft").value'), /work document/);
@@ -172,7 +175,24 @@ if (typeof electron === 'string') {
     assert.equal(await js('document.querySelector(".sw-intro-starters").hidden'), true, 'Suggestions cannot cross accounts');
     await js('document.getElementById("firstRunEdit").click();void 0');
     assert.equal(await js(opened), true, 'Settings can reopen onboarding for any authenticated user');
-    const checks = ['verified-email registration', 'first login on a new device', 'returning email-code login', 'back', 'skip', 'persistent completion', 'nickname request', 'workspace folder', 'requirement reminders', 'draft-only suggestions', 'account and Hub isolation', 'reopen from settings'];
+    await capture('personalization');
+    for (const [theme, character] of [['vivid','bear'],['vivid','box'],['vivid','diamond'],['ruby','bear'],['jade','flatball'],['signature','soduwork'],['vivid','soduwork']]) {
+      await js('Object.assign(document.documentElement.dataset,' + JSON.stringify({ theme, character }) + ');void 0');
+      assert.equal(await js('document.querySelector(".sw-intro").scrollWidth<=document.querySelector(".sw-intro").clientWidth'), true);
+      if (character === 'box') {
+        assert.match(await js('getComputedStyle(document.querySelector(".sw-intro .sw-btn-primary")).backgroundImage'), /linear-gradient/);
+        await capture('multicolor');
+      }
+    }
+    win.setContentSize(390, 540);
+    await until('innerWidth === 390');
+    await click('Continue');
+    await capture('narrow');
+    assert.ok(await js('document.querySelector(".sw-intro-actions").getBoundingClientRect().bottom <= innerHeight'));
+    assert.equal(await js('document.querySelector(".sw-intro").scrollWidth<=document.querySelector(".sw-intro").clientWidth'), true);
+    await click('Cancel');
+    assert.equal(await js(opened), false);
+    const checks = ['verified-email registration', 'first login on a new device', 'returning email-code login', 'back', 'skip', 'persistent completion', 'nickname request', 'workspace folder', 'preserve reminder preference', 'draft-only suggestions', 'account and Hub isolation', 'reopen from settings', 'theme changes', 'narrow window', 'cancel edits'];
     if (preview) fs.writeFileSync(path.join(preview, 'report.json'), JSON.stringify({ ok: true, electron: process.versions.electron, platform: process.platform, checks }, null, 2));
     console.log('First-use Chromium checks passed: ' + checks.join(', '));
     app.exit(0);

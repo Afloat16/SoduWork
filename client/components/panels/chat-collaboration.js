@@ -5,16 +5,6 @@
    * On-demand requirement details and selection for the composer queue. Keep ordinary
    * conversations full-width and reuse the existing message stream.
    */
-  const STAGES = [
-    { key: 'understand', label: '理解需求', icon: '1' },
-    { key: 'plan', label: '规划', icon: '2' },
-    { key: 'dispatch', label: '派活', icon: '3' },
-    { key: 'execute', label: '执行中', icon: '4' },
-    { key: 'verify', label: '验证中', icon: '5' },
-    { key: 'release', label: '发布', icon: '6' },
-    { key: 'health', label: '健康检查', icon: '7' },
-  ];
-
   const LABELS = {
     starting: '准备中', queued: '排队中', dispatching: '派活中',
     pending: '待执行', todo: '待执行', running: '执行中', doing: '执行中',

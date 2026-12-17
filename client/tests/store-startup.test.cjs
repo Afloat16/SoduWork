@@ -36,7 +36,7 @@ test('a remote skin patch wins over an older config fetch and refreshes the orig
 });
 
 function fixture(api, seed, options) {
-  const values = new Map(Object.entries(seed || {}));
+  const values = seed instanceof Map ? seed : new Map(Object.entries(seed || {}));
   const events = [];
   const timers = [];
   const listeners = new Map();
@@ -507,6 +507,60 @@ test('a locale changed after startup is protected from a late Hub patch', async 
   f.Store._applyConfigPatch({ locale: 'en-US', theme: 'remote' });
   assert.equal(f.Store.cfg.locale, 'ja-JP');
   assert.equal(f.Store.cfg.theme, 'remote');
+});
+
+test('an unrelated save from a lagging window cannot undo a language selection', () => {
+  const key = 'soduwork_work_cfg_v5';
+  const storage = new Map([[key, JSON.stringify({ locale: 'en-US' })]]);
+  const workspace = fixture({}, storage), overlay = fixture({}, storage);
+  let receive;
+  workspace.context.soduWorkAPI = { onBroadcast(fn) { receive = fn; } };
+  for (const { context } of [workspace, overlay]) {
+    context.document.documentElement.dataset = {};
+    for (const file of ['i18n.js', 'win-bridge.js']) {
+      vm.runInContext(fs.readFileSync(path.join(__dirname, '../core', file), 'utf8'), context);
+    }
+  }
+  const i18n = workspace.context.SoduWorkI18n;
+  i18n.setLocale('ko-KR');
+  // The overlay has not processed the workspace's storage or IPC events yet.
+  assert.equal(overlay.Store.cfg.locale, 'en-US');
+  overlay.Store.cfg.petVisible = true;
+  overlay.Store.saveCfg();
+  receive('cfg');
+  assert.equal(i18n.getLocale(), 'ko-KR');
+  assert.equal(workspace.Store.cfg.petVisible, true);
+  assert.equal(JSON.parse(storage.get(key)).locale, 'ko-KR');
+
+  // Even an already stored stale snapshot must not replace the explicit mirror.
+  storage.set(key, JSON.stringify({ locale: 'en-US', petVisible: false }));
+  receive('cfg');
+  assert.equal(workspace.Store.cfg.petVisible, false);
+  assert.equal(workspace.Store.cfg.locale, 'ko-KR');
+  assert.equal(storage.get(key + '_locale'), 'ko-KR');
+  assert.deepEqual(workspace.events.filter(e => e.type === 'soduwork-locale-change').map(e => e.detail.locale),
+    ['en-US', 'ko-KR']);
+});
+
+test('a pending config retry keeps the current device language and the original unrelated edit', async () => {
+  const key = 'soduwork_work_cfg_v5', draft = key + '_sync_pending@alice:ops';
+  const sent = [];
+  const f = fixture({
+    taskStorageKey: kind => 'alice:' + kind,
+    getConfig: async () => ({}),
+    getTasksSnapshot: async () => ({ online: true, items: [] }),
+    syncConfig: async cfg => { sent.push([cfg.locale, cfg.theme]); return true; },
+  }, {
+    [key]: JSON.stringify({ locale: 'ko-KR' }),
+    [key + '_locale']: 'ko-KR',
+    [key + '_locale_explicit']: '1',
+  });
+  f.values.set(draft, JSON.stringify({ ...f.Store.cfg, locale: 'en-US', theme: 'jade' }));
+  await f.Store.init();
+  await settle();
+  assert.deepEqual(sent, [['ko-KR', 'jade']]);
+  assert.equal(f.Store.cfg.locale, 'ko-KR');
+  assert.equal(f.values.has(draft), false);
 });
 
 test('a mirror without local config does not block the first remote locale hydration', async () => {

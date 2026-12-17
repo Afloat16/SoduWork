@@ -108,7 +108,11 @@ class VersionProbeTests(unittest.TestCase):
 
     def test_registered_agent_version_path_uses_cache_but_detect_rechecks_auth(self):
         spec = {"installer": "managed", "pkg": "fixture-agent"}
-        profile = {"name": "Fixture", "needs_llm": False, "bin": lambda: str(self.executable)}
+        lookups = []
+        def locate():
+            lookups.append(self.executable)
+            return str(self.executable)
+        profile = {"name": "Fixture", "needs_llm": False, "bin": locate}
         with (patch.dict(agent_setup._SPECS, {"version-fixture": spec}),
               patch.dict(agent_setup._PROFILES, {"version-fixture": profile}),
               patch.object(agent_setup, "_npm_root", return_value=str(self.root)),
@@ -125,6 +129,7 @@ class VersionProbeTests(unittest.TestCase):
             self.assertEqual(second["state"], "ready")
             self.assertEqual(run.call_count, 1)
             self.assertEqual(auth.call_count, 2)
+            self.assertEqual(len(lookups), 2, "one PATH lookup per agent per scan")
 
     def test_new_package_metadata_overrides_cached_cli_fallback_immediately(self):
         package = self.root / "fixture-agent" / "package.json"

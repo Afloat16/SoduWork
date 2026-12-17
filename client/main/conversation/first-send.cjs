@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const attachments = require('../pi-session/attachments');
+const creation = require('../pi-session/creation-turn.cjs');
 
 const idPattern = /^first-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const allowedOpen = ['adapterId', 'modelName', 'thinkingLevel', 'reasoningEffort', 'capabilities', 'cwd',
@@ -182,6 +183,7 @@ function create({ root, actor, assertCurrent, open, send, received, notify }) {
           adapterId, modelName, options: { ...row.options, adapterId, modelName } });
       };
       const reply = await send(context, opened.ref, row.text, row.files, { ...row.turn,
+        ...(Number.isSafeInteger(request?.turn?.requestedAt) ? { requestedAt: request.turn.requestedAt } : {}),
         ...(request?.turn?.plugins ? { plugins: request.turn.plugins } : {}), submissionId: row.nativeSubmissionId || attempt },
         settled, row.sessionId, rememberTarget);
       if (reply?.ok) {
@@ -216,8 +218,23 @@ function create({ root, actor, assertCurrent, open, send, received, notify }) {
     const items = raw.attachments || [], text = raw.text, turn = raw.turn || {};
     if (typeof text !== 'string' || !text.trim() || !Array.isArray(items))
       throw Error('首条消息内容或附件无效');
-    const ids = (turn.plugins || []).map(item => String(item.pluginId || item));
-    const savedTurn = { ...select(turn, ['skills', 'sentAt', 'projectId', 'inputPreparation']), plugins: ids.map(pluginId => ({ pluginId })) };
+    if (creation.containsTemplate(text, turn, options) || items.length && await attachments.hasCredentialFile(items))
+      return { ok: false, notSent: true, reason: creation.templateWarning };
+    const ids = (turn.plugins || []).map(item => String(item.pluginId || item).trim());
+    let checkedItems = items;
+    // The first-send journal persists a retryable draft before opening a
+    // session. Inspect it before writing the title, message or any file.
+    if (creation.selected(ids)) {
+      const pluginInputs = require('../pi-session/plugin-context').inputSelections(turn.plugins, ids);
+      const invalid = creation.check(ids, { ...turn, pluginInputs }, text, options);
+      if (invalid) return { ...invalid, notSent: true };
+      try { checkedItems = await require('../pi-session/creation-inputs.cjs').prepare(items); }
+      catch (error) { return { ok: false, notSent: true, reason: error.message }; }
+      await assertCurrent(context);
+    }
+    const savedTurn = { ...select(turn, ['skills', 'sentAt', 'projectId', 'inputPreparation']),
+      ...(turn.clearPluginSelection === true ? { clearPluginSelection: true } : {}),
+      plugins: ids.map(pluginId => ({ pluginId })) };
     const sidebarProjectId = String(raw.sidebarProjectId || '').trim().slice(0, 256);
     const digest = crypto.createHash('sha256').update(JSON.stringify([text, options, savedTurn, turn.plugins || [], sidebarProjectId]));
     const selectedItems = items.slice(0, attachments.MAX_FILES);
@@ -262,7 +279,7 @@ function create({ root, actor, assertCurrent, open, send, received, notify }) {
     }
     write(files.file, row);
     probes.delete(files.key); admitted.delete(files.key);
-    const prepared = launch(files, row, context, { ...raw, attachments: items, ref: retry?.ref });
+    const prepared = launch(files, row, context, { ...raw, attachments: checkedItems, ref: retry?.ref });
     const flight = flights.get(files.key);
     notify();
     const attachmentWarnings = await prepared;

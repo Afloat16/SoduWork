@@ -15,10 +15,29 @@
     try { const value = JSON.parse(raw || '{}'); return value && typeof value === 'object' && !Array.isArray(value) ? value : {}; }
     catch (_) { return {}; }
   }
+  // Older settings identified the skin only by character and palette. Do not
+  // let the current window's ID override that choice when merging a snapshot.
+  function mergeCfg(target, incoming) {
+    if (!('_lastSkinId' in incoming) && ('character' in incoming || 'theme' in incoming)) {
+      delete target._lastSkinId;
+    }
+    return preserveExplicitLocale(Object.assign(target, incoming));
+  }
   function normalizeLocale(value) {
     const locale = String(value || '').trim();
     const registry = global.SoduWorkI18n?.LOCALES;
     return (registry && Object.prototype.hasOwnProperty.call(registry, locale)) || SUPPORTED_LOCALES.has(locale) ? locale : '';
+  }
+  // A window can save unrelated settings before receiving the language change.
+  // Only the picker updates the explicit choice. Full snapshots may lag behind it.
+  function preserveExplicitLocale(config) {
+    try {
+      if (global.localStorage.getItem(LS_CFG_LOCALE_EXPLICIT) === '1') {
+        const chosen = normalizeLocale(global.localStorage.getItem(LS_CFG_LOCALE));
+        if (chosen) config.locale = chosen;
+      }
+    } catch (_) { /* Use the snapshot when storage is unavailable. */ }
+    return config;
   }
   function localLocaleIntent() {
     try {
@@ -44,7 +63,8 @@
   function pendingConfig(key) {
     try {
       const raw = key && global.localStorage.getItem(LS_CFG_PENDING + '@' + key);
-      if (raw) return JSON.parse(raw);
+      // Compare drafts and live settings with the same device preference.
+      if (raw) return preserveExplicitLocale(JSON.parse(raw));
     } catch (_) {}
     return null;
   }
@@ -157,6 +177,7 @@
       saveCfg() {
         if (this._initializing) return;
         const key = scope(), epoch = this._taskEpoch;
+        preserveExplicitLocale(this._cfg);
         this._cfgRevision++; global.localStorage.setItem(LS_CFG, JSON.stringify(this._cfg)); markConfig(key, this._cfg);
         global.WinSync?.pushCfg();
         clearTimeout(this._syncC);
@@ -204,7 +225,7 @@
         this._localLocaleIntent = localLocaleIntent();
         if (incoming.locale && this._localLocaleIntent &&
             normalizeLocale(incoming.locale) !== this._localLocaleIntent) delete incoming.locale;
-        Object.assign(this._cfg, incoming);
+        mergeCfg(this._cfg, incoming);
         if (incoming.locale && !this._localLocaleIntent) {
           try { global.localStorage.setItem(LS_CFG_LOCALE_SOURCE, 'hub'); } catch (_) {}
         }
@@ -244,7 +265,7 @@
           if (draft) {
             // The shared desktop preferences may have been hydrated by another signed account.
             for (const field of Object.keys(this._cfg)) if (!(field in draft)) delete this._cfg[field];
-            Object.assign(this._cfg, stripServerOwned(draft));
+            mergeCfg(this._cfg, stripServerOwned(draft));
           }
           this._syncCfgToHub({ notifyFailure: global.__deskPanel !== 'preferences' });
           return;
@@ -263,7 +284,7 @@
             // while accepting unrelated remote configuration fields.
             if (this._localLocaleIntent && incoming.locale &&
               normalizeLocale(incoming.locale) !== this._localLocaleIntent) delete incoming.locale;
-            Object.assign(this._cfg, incoming);
+            mergeCfg(this._cfg, incoming);
             if (incoming.locale && !this._localLocaleIntent) {
               try { global.localStorage.setItem(LS_CFG_LOCALE_SOURCE, 'hub'); } catch (_) {}
             }
@@ -418,5 +439,5 @@
       if (!store._startupPromise) store._startupPromise = startup();
     };
   }
-  global.SoduWorkStoreLifecycle = { install, safeParseCfg, stripServerOwned };
+  global.SoduWorkStoreLifecycle = { install, safeParseCfg, stripServerOwned, mergeCfg };
 })(window);

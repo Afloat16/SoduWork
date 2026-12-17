@@ -32,6 +32,7 @@ const STREAM_INTERRUPTION_RE = /^(?:TypeError:\s*)?terminated$|\bother side clos
 // not strip HTML and retain its internal addresses, request tokens or headers.
 const PRIVATE_RESPONSE_RE = /<\/?[a-z][^>]*>|<!doctype\b|&lt;\/?[a-z]|\b(?:https?|wss?):\/\/|\b(?:\d{1,3}\.){3}\d{1,3}\b|\b(?:authorization|api[-_ ]?key|access[-_ ]?token|password|secret)\s*[:=]|\bbearer\s+\S+/i;
 const IMAGE_REJECTION_RE = /image[_ -]?input[_ -]?(?:rejected|unsupported)|(?:image|vision|multimodal).{0,50}(?:not supported|unsupported|rejected|maximum|limit)/i;
+const CONNECTION_FAILURE = '无法连接模型服务，请检查服务状态和地址';
 const OUTPUT_LIMIT_MESSAGE = '请求的最大输出 Token 超过模型服务限制；请在模型配置中调整“最大输出 Token”，并核对“上下文窗口”';
 const OUTPUT_LIMIT_RE = /\b(?:max_(?:completion_|output_)?tokens|maxOutputTokens)\b.{0,160}(?:cannot be greater than|must be (?:less than|<=|at most)|exceeds?\b|too (?:large|high)|maximum (?:allowed|value)|is (?:greater|higher) than)/i;
 
@@ -196,7 +197,10 @@ function describe(value, afterToolResult = false, localOnly = false) {
     } else if (status === 429) {
       publicText = '模型服务当前繁忙或额度受限';
     } else if (transient) {
-      publicText = '模型服务暂时不可用';
+      // SDKs may keep only the message or wrap the proxy JSON in an Error.
+      const connectionFailed = status === 502 && String(payloadOf(source)?.error?.message || error?.message || source)
+        .replace(/^(?:HTTP\s+)?502\b\s*[:：]?\s*/i, '').replace(HUB_SUFFIX, '') === CONNECTION_FAILURE + '（HTTP 502）';
+      publicText = connectionFailed ? CONNECTION_FAILURE : '模型服务暂时不可用';
     } else {
       publicText = '模型服务返回了暂时无法处理的错误';
     }

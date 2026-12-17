@@ -7,7 +7,7 @@ function fixture(kind, picked) {
   const scope = { Event: class Event { constructor(type) { this.type = type; } }, console };
   scope.window = scope;
   for (const name of ['plugin-ui-host', 'compose-candidate-navigation', 'chat-plugin-mention-model',
-    'chat-plugin-mention', 'panels-compose-work-actions', 'panels-chat-work-actions'])
+    'chat-plugin-mention', 'compose-surface', 'panels-compose-work-actions', 'panels-chat-work-actions'])
     vm.runInNewContext(source(name), scope);
   scope.PluginUIHost.registerAction({ id: 'work.automation.create', command: '自动化', open() {} });
   scope.PluginUIHost.registerAction({ id: 'work.requirement.create', command: '需求', open() {} });

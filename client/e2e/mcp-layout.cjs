@@ -51,7 +51,7 @@ app.whenReady().then(async()=>{
   await click('.cap-template-section>summary');
   assert.equal(await js('document.querySelector(".cap-template-section").open'),false);
   report.checks.push('Trusted templates start collapsed and the native disclosure opens and closes');
-  await click('[data-mcp-import]');assert.equal(await js('modalTitles.at(-1)'),'导入 MCP 配置');
+  await click('[data-mcp-import]');assert.equal(await js('modalTitles.at(-1)'),'导入连接配置');
   assert.equal(await js('document.querySelector("[data-mcp-import-do]").disabled'),true);
   await js('closeModal()');
   await click('[data-mcp-submissions]');assert.match(await js('modalTitles.at(-1)'),/共享/);

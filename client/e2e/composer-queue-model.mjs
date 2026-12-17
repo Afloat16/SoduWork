@@ -55,7 +55,7 @@ try {
   await p.call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 960, deviceScaleFactor: 1, mobile: false });
   await shot('01-empty-queue');
   let g = await geometry();
-  assert.ok(g.ring.right <= g.model.x + 1); assert.ok(g.minFont >= 12); assert.equal(g.overflow, false);
+  assert.equal(g.ring.width, 0); assert.ok(g.model.width > 0); assert.ok(g.minFont >= 12); assert.equal(g.overflow, false);
   results.push({ name: 'empty-geometry', ...g });
   await click('#nchatModel>.nmodel-button');
   await p.waitFor(() => document.querySelectorAll('[data-model-name]').length > 1, null, 15000);
@@ -105,10 +105,8 @@ try {
   await click('[data-model-name="' + selected + '"]');
   await p.waitFor(() => document.querySelector('.nmodel-pop').hidden, null, 15000);
   assert.notEqual((await snapshot()).modelSelection.activeName, selected, 'current turn must not switch mid-stream');
-  await click('#nchatMeta');
-  await shot('04-context-usage');
-  g = await geometry(); assert.ok(g.minFont >= 12); assert.equal(g.overflow, false);
-  await click('#nchatMeta');
+  await shot('04-streaming-toolbar');
+  g = await geometry(); assert.equal(g.ring.width, 0); assert.ok(g.minFont >= 12); assert.equal(g.overflow, false);
   await p.call('Emulation.setDeviceMetricsOverride', { width: 1000, height: 800, deviceScaleFactor: 1, mobile: false });
   await shot('05-compact-layout');
   g = await geometry(); assert.ok(g.minFont >= 12); assert.equal(g.overflow, false);

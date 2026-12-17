@@ -149,14 +149,19 @@ function createTurnQueue(now, onCompleted) {
       if (typeof item.options.beforeTurn === 'function') await item.options.beforeTurn({ modelName: item.options.modelName,
         ...(item.options.modelProviderId ? { modelProviderId: item.options.modelProviderId } : {}) });
       record('running');
-      const endTiming = item.options.observeDispatch?.();
+      // The worker receives async RPC callbacks. Keep listener cleanup on the
+      // host and never let an optional measurement block or fail a turn.
+      const timing = phase => {
+        try { item.options.observeDispatch?.(phase)?.catch?.(() => {}); } catch (_) {}
+      };
+      timing('start');
       try {
         enteredSend = true;
         result = await send();
       } catch (error) {
         if (!item.stopRequested) throw error;
         result = { ok: true, cancelled: true, manualStop: true };
-      } finally { endTiming?.(); }
+      } finally { timing('end'); }
       let status = resultState(result);
       if (item.stopRequested && status !== 'completed') {
         status = 'stopped';
@@ -252,7 +257,7 @@ function createTurnQueue(now, onCompleted) {
       taskId: item.options.taskId, title: item.options.taskTitle || '', status: 'cancelled', at: clock(),
     });
     if (typeof item.options.afterTurn === 'function') {
-      Promise.resolve(item.options.afterTurn('stopped')).catch(() => {
+      Promise.resolve().then(() => item.options.afterTurn('stopped')).catch(() => {
         pauseReason = '已从队列移除，但任务回执未同步，请刷新后确认';
         pauseSource = 'external';
       });

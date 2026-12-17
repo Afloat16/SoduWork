@@ -3,12 +3,14 @@ import assert from 'node:assert/strict'
 import { createComponentHarness } from './helpers/react-harness.mjs'
 import { setLocale } from '../src/i18n.js'
 
-test('the waiting metric opens the approval queue with a keyboard-accessible button', async t => {
+test('operations opens the correct runner tab when authorized and the approval queue via a button', async t => {
   const queue = 'approval-queue'
+  const navigation = []
+  let mayViewClients = false
   const host = await createComponentHarness(new URL('../src/screens/OperationsCenter.jsx', import.meta.url), {
     dependencies: {
-      '../api.js': { api: {} },
-      '../ui.jsx': { Icon: 'svg', useAsync: () => ({ data: { work: { pendingApprovals: 2 }, hub: {} } }) },
+      '../api.js': { api: {}, can: permission => mayViewClients && permission === 'client.view' },
+      '../ui.jsx': { Icon: 'svg', navTo: (...args) => navigation.push(args), useAsync: () => ({ data: { work: { pendingApprovals: 2 }, hub: {} } }) },
       './operations-center.css': {},
       './operations-copy.js': { operationsText: value => value },
       './OperationsApprovalQueue.jsx': { default: queue, __esModule: true },
@@ -16,6 +18,12 @@ test('the waiting metric opens the approval queue with a keyboard-accessible but
     },
   })
   t.after(host.unmount)
+  const runners = () => host.nodes(node => node.type === 'button' && node.props.className === 'btn btn-ghost xs')
+  assert.equal(runners().length, 0)
+  mayViewClients = true
+  host.render({})
+  host.act(runners()[0].props.onClick)
+  assert.deepEqual(navigation, [['clients', { tab: 'runners' }]])
   const trigger = host.nodes(node => node.type === 'button' && node.props['aria-haspopup'] === 'dialog')[0]
   assert.ok(trigger, 'waiting approvals should be an actionable metric')
   assert.equal(host.nodes(node => node.type === queue).length, 0)
@@ -73,6 +81,7 @@ test('a transfer submits only after choosing both the reviewer and a reason', as
   host.act(() => host.nodes(node => node.type === 'textarea')[0].props.onChange({ target: { value: '  Next shift  ' } }))
   assert.equal(confirm().disabled, true)
   host.act(() => host.nodes(node => node.props.fromUserId === 'old')[0].props.onChange('new'))
+  assert.deepEqual(host.render().props.draft, ['  Next shift  ', 'old', 'new'], 'closing the editor protects the pending transfer')
   assert.equal(confirm().disabled, false)
   await confirm().onClick()
   assert.deepEqual(requests, [['gate', 'transfer', { fromUserId: 'old', toUserId: 'new', note: 'Next shift' }]])
@@ -106,4 +115,19 @@ test('a temporary approval failure keeps the note, but a resolved gate returns t
   assert.equal(queue.nodes(node => node.props.role === 'status')[0].props.children, failure.message)
   assert.notEqual(page().key, firstPage)
   assert.equal(refreshes, 1)
+})
+
+test('deployment and workflow totals include successful runs reported as succeeded', async t => {
+  const host = await createComponentHarness(new URL('../src/screens/OperationsCenter.jsx', import.meta.url), {
+    privateExports: ['WorkRow'], exportName: 'WorkRow',
+    dependencies: {
+      '../api.js': {}, '../ui.jsx': {}, './operations-center.css': {}, './operations-copy.js': {},
+      './OperationsApprovalQueue.jsx': {}, './OperationsFailures.jsx': {},
+    },
+    props: { label: 'Deployment', data: { succeeded: 7, running: 2, failed: 1 }, active: ['running'] },
+  })
+  t.after(host.unmount)
+  host.render()
+  const widths = host.nodes(node => node.type === 'i' && node.props.style).map(node => node.props.style.width)
+  assert.deepEqual(widths, ['20%', '70%', '10%'])
 })

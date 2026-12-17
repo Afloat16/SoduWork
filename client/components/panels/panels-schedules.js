@@ -93,7 +93,7 @@ function _schRhythm(s) {
 const SCH_RUN_STATE = {
   starting: ['待执行', 'starting'], running: ['执行中', 'running'],
   waiting: ['执行中', 'running'], succeeded: ['完成', 'succeeded'],
-  failed: ['失败', 'failed'], cancelled: ['失败', 'failed'],
+  failed: ['失败', 'failed'], cancelled: ['失败', 'failed'], skipped: ['已跳过', 'skipped'],
 };
 const SCH_RUN_TRIGGER = { timer: '按时触发', manual: '手动运行', retry: '自动重试' };
 

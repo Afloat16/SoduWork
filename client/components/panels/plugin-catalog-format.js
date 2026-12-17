@@ -109,8 +109,17 @@
     return '企业审核来源';
   }
 
+  // Only the Hub's normalized WebP snapshot is suitable for a recommendation.
+  // Never fetch a mutable manifest or legacy cover URL from an employee device.
+  function marketCover(item) {
+    const image = item?.marketPolicy?.coverImage;
+    const limit = 'data:image/webp;base64,'.length + 64 * 1024; // 48 KiB after base64 decoding.
+    return typeof image === 'string' && image.length <= limit &&
+      /^data:image\/webp;base64,[A-Za-z0-9+/]+={0,2}$/.test(image) ? image : '';
+  }
+
   global.SoduWorkPluginCatalogFormat = {
     icons: ICON, h, copyText, sourceName, nodeName, trustName, componentText, riskName, provenanceName,
-    processInfo, processBadge, processMetaHtml, processSectionHtml,
+    processInfo, processBadge, processMetaHtml, processSectionHtml, marketCover,
   };
 })(window);

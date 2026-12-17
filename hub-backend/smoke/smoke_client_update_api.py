@@ -180,6 +180,9 @@ def main() -> None:
         assert current.status_code == 200 and current.json()["hasUpdate"] is False
         old = client.get("/api/v1/updates/check?current=1.2.8")
         assert old.status_code == 200 and old.json().get("retired") is True
+        assert old.json()["hasUpdate"] is False
+        assert client.get("/api/v1/updates/manifest/1.2.8").status_code == 410
+        assert client.get("/api/v1/updates/files/1.2.8/assets/index.js").status_code == 410
     async def verify():
         async with SessionLocal() as session:
             row = (await session.execute(select(ClientUpdateAttempt))).scalars().one()
@@ -193,7 +196,7 @@ def main() -> None:
     asyncio.run(engine.dispose())
     DB_FILE.unlink(missing_ok=True)
     shutil.rmtree(ARTIFACT_ROOT, ignore_errors=True)
-    print("client update API: 38 assertions green")
+    print("client update API checks passed")
 
 
 if __name__ == "__main__":

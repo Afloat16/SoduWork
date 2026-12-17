@@ -48,7 +48,11 @@ app.whenReady().then(async () => {
   await js(`(async () => {
     catalog.skills = Array.from({ length: 45 }, (_, i) => ({ name: 'fixture-' + i,
       description: 'Isolated Skill ' + i, enabled: true, status: 'enabled', available: true, portable: true,
-      scope: 'company', builtIn: true }));
+      scope: 'company', builtIn: true, runtimeAvailable: i !== 4 }));
+    Object.assign(catalog.skills[0], { name: 'office', sourceKey: 'builtin' });
+    Object.assign(catalog.skills[1], { name: 'frontend-design', scope: 'personal', sourceKey: 'personal', builtIn: false });
+    Object.assign(catalog.skills[2], { name: 'browser-use', scope: 'local', sourceKey: 'pi', builtIn: false, localOnly: true });
+    Object.assign(catalog.skills[3], { name: 'team-plans', sourceKey: 'company', builtIn: false });
     window.savedCalls = []; window.failNext = false; window.holdSave = false;
     SoduWorkAPI.setMySkills = async names => {
       savedCalls.push(names.slice());
@@ -110,6 +114,46 @@ app.whenReady().then(async () => {
   report.checks.push('Catalog response requested before a newer toggle cannot revert its UI or persistence');
 
   fs.writeFileSync(path.join(output, 'skill-selection.png'), (await win.webContents.capturePage()).toPNG());
+  await js('observer.disconnect(); document.getElementById("capContent").scrollTop = 0;');
+  await delay(120);
+  fs.writeFileSync(path.join(output, 'skill-list.png'), (await win.webContents.capturePage()).toPNG());
+  assert.equal(await js('new Set([...document.querySelectorAll(".cap-skill-card")].map(row => row.offsetLeft)).size'), 2);
+  const onColor = 'getComputedStyle(document.querySelector("[data-skill][aria-pressed=true]")).backgroundColor';
+  const originalColor = await js(onColor);
+  await js('document.getElementById("capPanel").style.setProperty("--accent", "rgb(166, 29, 69)");');
+  assert.notEqual(await js(onColor), originalColor);
+  assert.equal(await js(onColor), 'rgb(166, 29, 69)');
+  report.checks.push('Two columns use the active appearance color and follow theme changes immediately');
+  const names = () => js('Array.from(document.querySelectorAll("[data-skill]"), el => el.dataset.skill)');
+  for (const [scope, name] of [['personal', 'frontend-design'], ['company', 'team-plans'], ['local', 'browser-use']]) {
+    await click('[data-skill-scope="' + scope + '"]');
+    assert.deepEqual(await names(), [name]);
+  }
+  await click('[data-skill-scope="builtin"]');
+  assert.equal((await names()).length, 42);
+  await click('[data-skill-enabled-only]');
+  assert.equal((await names()).length, 41);
+  assert.equal((await names()).includes('fixture-30'), false);
+  await click('[data-skill-scope="personal"]');
+  await click('[data-skill="frontend-design"]');
+  assert.deepEqual(await names(), []);
+  await click('[data-skill-clear]');
+  assert.equal((await names()).length, 45);
+  await until('document.querySelector("#capSkillSaveState").textContent === "已自动保存"');
+  assert.equal(await js('savedCalls.at(-1).includes("frontend-design")'), false);
+  report.checks.push('Source filters compose with the enabled filter, persist toggles, and recover from empty results');
+  win.setSize(390, 690);
+  await until('window.innerWidth <= 390');
+  assert.equal(await js('new Set([...document.querySelectorAll(".cap-skill-card")].map(row => row.offsetLeft)).size'), 1);
+  assert.ok(await js('held.capContent.scrollWidth <= held.capContent.clientWidth'));
+  await js('held.capSearch.value = "office"; held.capSearch.dispatchEvent(new Event("input"));');
+  assert.deepEqual(await names(), ['office']);
+  await click('[data-skill-scope="personal"]');
+  assert.deepEqual(await names(), []);
+  await click('[data-skill-clear]');
+  assert.equal(await js('held.capSearch.value'), '');
+  assert.equal((await names()).length, 45);
+  report.checks.push('Narrow windows have one column without overflow and allow combined search and source filters');
   assert.deepEqual(await js('errors'), []); assert.deepEqual(requests, []);
   await js('closeCapabilityPanel()'); report.ok = true;
 }).catch(error => { report.error = error.stack; }).finally(() => {

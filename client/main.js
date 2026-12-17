@@ -43,6 +43,10 @@ const _piSessionIpc = require('./main/pi-session/ipc');
 require('./main/native-theme.cjs').install({ BrowserWindow, ipcMain });
 require('./main/screenshot-service.cjs').install({ getRendererRoot: rendererRoot });
 const _piSessions = require('./main/agent-runtime/pi-session-bridge');
+function _pauseRunnerForIdentityChange() {
+  _piSessions.invalidateRuntimes();
+  _runnerRuntime.pauseForHubChange();
+}
 const _catalogChanges = require('./main/agent-runtime/catalog-changes.cjs').create({
   session: _piSessions, contents: () => webContents.getAllWebContents(),
   invalidateModels: () => {
@@ -212,6 +216,8 @@ _personalPlugins.install({ app, ipcMain, dialog: require('electron').dialog, saf
 _runnerRuntime.setMobileCapabilities(require('./main/mobile-capabilities.cjs').create({
   app, identityOf: _deviceAuth.authenticatedIdentity, conversation: _ordinaryConversations }));
 const _platformConnections = require('./main/platform-connections/index.cjs').install({ app, ipcMain, identityOf: _sessionIdentity, safeStorage, shell });
+require('./main/connector-secrets.cjs').install({ app, ipcMain, identityOf: _deviceAuth.authenticatedIdentity,
+  isAppComposer: sender => _workPreview.isAppComposer?.(sender) });
 require('./main/automation-conversations').install({ app, ipcMain, identityOf: _sessionIdentity, conversation: _ordinaryConversations, platformConnections: _platformConnections, safeStorage: _modelSafeStorage });
 
 // Allow notification audio triggered by WebSocket events without a user gesture.
@@ -277,9 +283,9 @@ ipcMain.handle('work-root-default', () => {
   return root;
 });
 /* Allow only HTTP(S) external task links. */
-ipcMain.handle('open-external', (e, url) => {
+ipcMain.handle('open-external', async (e, url) => {
   try {
-    if (typeof url === 'string' && /^https?:\/\//i.test(url)) { shell.openExternal(url); return { ok: true }; }
+    if (typeof url === 'string' && /^https?:\/\//i.test(url)) { await shell.openExternal(url); return { ok: true }; }
   } catch (err) { return { ok: false, error: String(err) }; }
   return { ok: false, error: 'invalid url' };
 });
@@ -376,6 +382,8 @@ function openDeskWindow(payload, sourceWin) {
     /* Keep OS resizing and native window controls; the command row shares their titlebar. */
     frame: !preferences,
     ...(preferences ? { maximizable: false, fullscreenable: false } : titlebarOptions),
+    // On macOS, let the click that activates the workspace or settings also reach its control.
+    acceptFirstMouse: panel === 'workspace' || preferences || panel === 'settings',
     skipTaskbar: false,
     alwaysOnTop: false,
     show: false,
@@ -387,6 +395,33 @@ function openDeskWindow(payload, sourceWin) {
     }
   });
   _workWindows.set(windowKey, win);
+  // The workspace intentionally keeps background tasks running. Gate only decorative
+  // motion, since visibilityState can remain "visible" even in a hidden window.
+  if (panel === 'workspace') {
+    let suspended = false;
+    const reportMotion = () => {
+      if (win.isDestroyed() || win.webContents.isDestroyed()) return;
+      const gpu = app.getGPUFeatureStatus().gpu_compositing;
+      const thermal = process.platform === 'darwin' && powerMonitor.getCurrentThermalState?.();
+      win.webContents.send('workspace-motion-state', {
+        previewFlow: !app.isPackaged && process.argv.includes('--preview-flow'),
+        active: !suspended && win.isVisible() && !win.isMinimized() && win.isFocused(),
+        limited: /disabled|software|unavailable/.test(gpu) || ['serious', 'critical'].includes(thermal)
+      });
+    };
+    const suspendMotion = () => { suspended = true; reportMotion(); };
+    const resumeMotion = () => { suspended = false; reportMotion(); };
+    for (const event of ['focus','blur','show','hide','minimize','restore']) win.on(event, reportMotion);
+    win.webContents.on('did-finish-load', reportMotion);
+    powerMonitor.on('suspend', suspendMotion);
+    powerMonitor.on('resume', resumeMotion);
+    powerMonitor.on('thermal-state-change', reportMotion);
+    win.once('closed', () => {
+      powerMonitor.removeListener('suspend', suspendMotion);
+      powerMonitor.removeListener('resume', resumeMotion);
+      powerMonitor.removeListener('thermal-state-change', reportMotion);
+    });
+  }
   win.setMenuBarVisibility(false);
   _workspaceTitlebar.attach(win, preferences ? { frame: false } : titlebarOptions);
   /*
@@ -690,7 +725,7 @@ if (!gotTheLock) {
 
   function startDesktop(credentials) {
     if (_linuxModelStorage) _linuxModelStorage.bindVault(credentials);
-    _deviceAuth.install({ app, ipcMain, safeStorage, credentials, onAuthUnavailable: _runnerRuntime.pauseForHubChange });
+    _deviceAuth.install({ app, ipcMain, safeStorage, credentials, onAuthUnavailable: _pauseRunnerForIdentityChange });
     _runnerRuntime.install({ app, ipcMain, identityOf: _deviceAuth.identity, sessionOf: _deviceAuth.session,
       canConnect: _deviceAuth.canConnect, localOwnerOf: _deviceAuth.localOwner, onSessionIssued: _deviceAuth.onSessionIssued });
     /*
@@ -719,6 +754,8 @@ if (!gotTheLock) {
         if (!stored) { await resourceWarmup; return; }
         const session = await _deviceAuth.ensureSession(app, stored);
         const identity = { ...stored, session };
+        // Share discovery with both pickers without delaying the desktop or Pi.
+        void _piSessions.availableRuntimes(app).catch(() => {});
         await Promise.all([
           resourceWarmup,
           typeof pi.loadSdk === 'function' ? pi.loadSdk(app) : Promise.resolve(),
@@ -831,7 +868,7 @@ ipcMain.handle('hub-environment-select', (_event, hub) => {
   if (!selected.ok) return selected;
   try { _piSessions.closeAll(); } catch (_) {}
   void require('./main/agent-runtime/process-session').reset(app).catch(() => {});
-  try { _runnerRuntime.pauseForHubChange(); } catch (_) {}
+  try { _pauseRunnerForIdentityChange(); } catch (_) {}
   return selected;
 });
 

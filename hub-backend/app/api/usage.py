@@ -74,13 +74,14 @@ async def report_usage(
 
 @router.get("/usage/me")
 async def my_usage(
+    work_view: bool = False,
     days: Annotated[int, Query(ge=1, le=365)] = 30,
     client: Client = Depends(current_client),
     session: AsyncSession = Depends(get_session),
 ):
     return await usage_analytics.consistent_overview(
         session, days=days, user_id=str(client.user_ref or ""),
-        client_id=client.id)
+        client_id=client.id, work_view=work_view)
 
 
 @router.get("/admin/usage/overview")

@@ -964,6 +964,89 @@ function savedAutoReview() {
   return { ...f, entry, task, review, render, helper };
 }
 
+test('active auto drafts and running reviews hide the old operation across sidebar refreshes', async () => {
+  const f = savedAutoReview();
+  f.ctx._snap.status = 'idle';
+  f.ctx._sessionOptions = { taskRef: 'task', approvalId: 'review', acceptanceMode: 'auto', acceptanceExecutionSession: true };
+  assert.equal(f.render(), '');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.render(), '');
+  f.helper.reset();
+  f.ctx._sessionOptions = {};
+  f.ctx._snap.status = 'streaming';
+  assert.equal(f.render(), '');
+  f.ctx._snap.status = 'failed';
+  assert.match(f.render(), /data-acceptance-reopen/);
+});
+
+test('only a matching native auto result replaces the delivery receipt, including after reopening', async () => {
+  for (const decision of ['approve', 'reject']) {
+    const f = savedAutoReview();
+    f.review.status = decision === 'approve' ? 'approved' : 'rejected';
+    f.review.myDecision = { decision, note: 'Personal receipt' };
+    f.ctx._snap.status = 'idle';
+    const text = decision === 'approve' ? '【验收确认卡】' : '【验收退回卡】';
+    const result = { role: 'assistant', taskId: 'task', done: true,
+      taskOutputKey: 'acceptance-result:frozen:' + decision, blocks: [{ kind: 'text', text }] };
+    f.ctx._snap.messages.push({role:'user', sentAt:40}, result);
+    assert.equal(f.render(), '');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.render(), '');
+    assert.match(f.helper.html(text, '3:0'), /自动验收审核结果/);
+    const older = f.ctx._snap.messages.slice(0, 2);
+    const live = f.ctx._snap;
+    f.ctx._snap = { messages: live.messages.slice(2), history: { messageStart: 2 } };
+    assert.equal(f.helper.timeline([f.entry], older, 0, { messages: older }, true).length, 0,
+      'paging back to the delivery must not duplicate the live result');
+    f.ctx._snap = live;
+    f.helper.reset();
+    assert.equal(f.render(), '');
+    result.taskId = 'other';
+    assert.match(f.render(), /Personal receipt/);
+    result.taskId = 'task';
+    result.taskOutputKey = 'acceptance-result:other:' + decision;
+    assert.match(f.render(), /Personal receipt/);
+  }
+});
+
+test('review refreshes coalesce and late responses cannot overwrite a newer visit', async () => {
+  for (const stale of [null, {status:403}, {status:500}, {status:200}]) {
+    const f = savedAutoReview(), reads = [];
+    const current = f.window.SoduWorkAPI.taskTrace;
+    f.window.SoduWorkAPI.taskTrace = () => new Promise((resolve, reject) => reads.push({resolve, reject}));
+    f.render(); f.render();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(reads.length, 1);
+    f.helper.reset();
+    f.render();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(reads.length, 2);
+    reads[1].resolve(await current());
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(f.render(), /data-acceptance-reopen/);
+    if (stale?.status === 200) reads[0].resolve({task:{id:'task',reviewedAt:42},approvals:[]});
+    else if (stale) reads[0].reject(stale);
+    else reads[0].resolve(null);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(f.render(), /data-acceptance-reopen/);
+  }
+});
+
+test('a wrapped access denial retires the stored handoff while transient errors remain retryable', async () => {
+  for (const error of [{status:403}, {statusCode:404}, {response:{status:410}}, {status:503}, null, {ok:false}]) {
+    const f = savedAutoReview();
+    f.window.SoduWorkAPI.taskTrace = async () => {
+      if (error?.status === 403 || error?.response) throw error;
+      return error;
+    };
+    f.render();
+    await new Promise(resolve => setImmediate(resolve));
+    if ([403,404,410].includes(error?.status || error?.statusCode || error?.response?.status))
+      assert.equal(f.render(), '', JSON.stringify(error));
+    else assert.match(f.render(), /data-review-retry/);
+  }
+});
+
 test('history and requirement previews restore a pending auto draft only after a fresh trace', async () => {
   for (const preview of [false, true]) {
     const f = savedAutoReview();
@@ -1100,4 +1183,30 @@ test('the same preview revision can acquire a new Hub review after a recorded ap
   await new Promise(resolve => setImmediate(resolve));
   assert.ok(entry.trace?.approvals.some(row => row.id === 'next-review'));
   assert.ok(helper.timeline([entry],messages).some(row => row.key.includes('next-review') && row.html.includes('Pending')));
+});
+
+test('cold draft restore keeps the review guard scoped to its account and releases it on clear', () => {
+  const storage = new Map();
+  function open(owner, options = {}) {
+    const window = {SoduWorkAPI:{taskStorageKey:()=>owner},localStorage:{
+      getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)}};
+    const ctx = {_sessionId:'chat',_conversationDrafts:new Map(),_draftStorageKey:'drafts',_sessionOptions:options};
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../components/panels/chat-draft-recovery.js'),'utf8'),
+      {window,setTimeout,clearTimeout});
+    return {ctx,api:window.ChatDraftRecovery.create(ctx)};
+  }
+  const first = open('owner',{acceptanceExecutionSession:true,acceptanceMode:'auto',taskRef:'task',
+    approvalId:'review',acceptanceArtifactVersionId:'fixed'});
+  first.api._rememberConversationText('chat','Reviewer edits without the template title');
+  first.api._flushConversationDrafts();
+  assert.equal(open('other').api._conversationDraftText('chat'),'');
+  const restored = open('owner');
+  assert.match(restored.api._conversationDraftText('chat'),/Reviewer edits/);
+  assert.equal(restored.ctx._conversationDrafts.get('chat').review.version,'fixed');
+  restored.api._rememberConversationText('chat','');
+  restored.api._rememberConversationText('chat','Ordinary message');
+  restored.api._flushConversationDrafts();
+  const next = open('owner');
+  assert.equal(next.api._conversationDraftText('chat'),'Ordinary message');
+  assert.equal(next.ctx._conversationDrafts.get('chat').review,undefined);
 });

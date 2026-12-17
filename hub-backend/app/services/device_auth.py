@@ -164,11 +164,12 @@ def issue_plugin_mcp_ticket(
     conversation_ref: str = "",
     plugin_version_ids: list[str] | None = None,
     application_mcp: dict[str, list[str]] | None = None,
+    connector_selection: dict | None = None,
 ) -> tuple[str, int]:
     """Issue a short-lived MCP capability for one resolved conversation turn.
 
-    The ticket contains only immutable binding ids and logical MCP names. URLs,
-    headers and secrets remain on the Hub and are re-resolved on every call.
+    Tagged connections additionally pin the selected ID and signed revision.
+    URLs, headers and secrets stay on the Hub and are re-resolved on every call.
     """
     if client.auth_state != "active" or not client.user_ref:
         raise DeviceAuthError("这台 SoduWork 还没有被管理员激活", 403)
@@ -189,6 +190,7 @@ def issue_plugin_mcp_ticket(
                 if str(value).strip()))[:3],
             "pmcp": personal,
             **({"appmcp": application_mcp} if application_mcp else {}),
+            **({"connectorSelection": connector_selection} if connector_selection else {}),
             "ref": str(conversation_ref or "").strip()[:120],
             **plugin_mcp_limits.ticket_claims(),
         },

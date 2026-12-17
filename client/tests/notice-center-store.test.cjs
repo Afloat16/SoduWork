@@ -9,13 +9,14 @@ function fixture(){
   class Node {
     constructor(){this.innerHTML='';this.hidden=false;this.classes=new Set();this.classList={add:x=>this.classes.add(x),remove:x=>this.classes.delete(x),contains:x=>this.classes.has(x),toggle(){}};}
     addEventListener(type,fn){handlers.set(this.id+':'+type,fn);}
+    setAttribute(name,value){this[name]=value;}
     querySelector(){return {addEventListener(){}};}
     querySelectorAll(){return [];}
   }
   const rows={received:[],sent:[]};
-  const context={Date,console,setTimeout,clearTimeout,addEventListener(){},tasks:[],notices:[],
+  const context={Date,URL,console,setTimeout,clearTimeout,addEventListener(){},tasks:[],notices:[],
     esc:value=>String(value??''),_nkIcon:()=>'',
-    document:{addEventListener(){},querySelectorAll:()=>[],getElementById:id=>nodes.get(id),createElement:()=>new Node(),body:{appendChild(node){nodes.set(node.id,node);for(const id of ['npBody','npSub','npClear','npClose']){const child=new Node();child.id=id;nodes.set(id,child);}}}},
+    document:{addEventListener(){},querySelectorAll:()=>[],getElementById:id=>nodes.get(id),createElement:()=>new Node(),body:{appendChild(node){nodes.set(node.id,node);for(const id of ['npBody','npSub','npReadAll','npClear','npClose']){const child=new Node();child.id=id;nodes.set(id,child);}}}},
     SoduWorkAPI:{taskStorageKey:()=>scope,mateMessages:async()=>({ok:true,items:[]}),markMateMessageRead:async()=>{if(failRead)throw Error('网络已断开');}},
     MateNoticeSync:{rows:folder=>rows[folder],refresh:async folder=>{refreshes.push(folder);return {ok:true};},markRead:async id=>{reads.push(id);if(failRead)throw Error('网络已断开');rows.received.find(row=>row.serverMessageId===id).read=true;}},
     WorkspaceHost:{open:(_view,payload)=>{followups.push(payload);return true;}},
@@ -24,12 +25,67 @@ function fixture(){
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../components/panels/message-follow-up.js'),'utf8'),context);
   return {context,rows,nodes,reads,localReads,opened,refreshes,followups,toasts,scope:value=>{scope=value;},failRead:value=>{failRead=value;},
     async open(){context.openNoticePanel();await settle();},
+    readAll:()=>handlers.get('npReadAll:click')(),
+    action(selector,attrs,notice){
+      const item={getAttribute:key=>({'data-nnotice':notice.id,'data-server-message':notice.serverMessageId})[key]};
+      const button={getAttribute:key=>attrs[key],setAttribute(){},closest:key=>key==='.np-copy'?new Node():null};
+      return handlers.get('npBody:click')({preventDefault(){},stopPropagation(){},
+        target:{closest:key=>key==='.np-row'?item:key===selector?button:null}});
+    },
     click(values){const row={getAttribute:key=>values[key]||null};handlers.get('npBody:click')({target:{closest:selector=>selector==='.np-row'?row:null}});},
     followUp(key){const button={isConnected:true,disabled:false,getAttribute:()=>key,setAttribute(){},removeAttribute(){}};
       handlers.get('npBody:click')({preventDefault(){},stopPropagation(){},target:{closest:selector=>selector==='[data-notice-follow-up]'?button:null}});return button;},
     html:()=>nodes.get('npBody').innerHTML};
 }
 const row=()=>({id:'mate-client',serverMessageId:'server-1',messageId:'client-1',at:Date.now(),text:'收到需求',bodyText:'收到需求',kind:'task_assignment',taskId:'task-1',read:false,sentStatus:'delivered',senderName:'发送人',recipientName:'接收人'});
+test('mark all is inbox-only, blocks duplicate clicks and can retry a failed batch',async()=>{
+  const f=fixture(), button=()=>f.nodes.get('npReadAll');
+  let finish, calls=0;
+  f.context.MateNoticeSync.markAllRead=()=>{calls++;return new Promise((resolve,reject)=>{finish=reject;});};
+  f.rows.received=[row()]; await f.open();
+  const pending=f.readAll(); await f.readAll();
+  assert.equal(calls,1); assert.equal(button().disabled,true);
+  finish(Error('同步失败')); await pending;
+  assert.match(f.html(),/同步失败/); assert.equal(button().disabled,false);
+  f.context.MateNoticeSync.markAllRead=async()=>{f.rows.received[0].read=true;};
+  await f.readAll(); assert.doesNotMatch(f.html(),/同步失败/);
+  assert.match(f.html(),/收到需求/); assert.equal(button().disabled,true);
+  await f.context._loadMateNoticeFolder('sent'); assert.equal(button().hidden,true);
+});
+
+test('expanding a received message reads it, collapsing and sent messages do not',async()=>{
+  const f=fixture(), item={...row(),bodyText:'abc'.repeat(100)};
+  f.rows.received=[item]; await f.open();
+  const expand=value=>f.action('[data-notice-expand]',{'data-notice-expand':item.id,'aria-expanded':value},item);
+  await expand('true'); assert.deepEqual(f.reads,[]);
+  await expand('false'); assert.deepEqual(f.reads,['server-1']); assert.match(f.html(),/收起全文/);
+  f.rows.sent=[{...item,read:false}]; await f.context._loadMateNoticeFolder('sent');
+  await expand('false'); assert.deepEqual(f.reads,['server-1']); assert.deepEqual(f.localReads,[]);
+});
+
+test('only successful previews read a received attachment, never downloads or library saves',async()=>{
+  const f=fixture(), item=row(); f.rows.received=[item]; await f.open();
+  let result={ok:false,canceled:true};
+  f.context.soduWorkAPI={previewAttachment:async()=>result,downloadAttachment:async()=>({ok:true})};
+  Object.assign(f.context.SoduWorkAPI,{mateMessageFile:async()=>({filename:'report.txt'}),attachmentUrl:()=>'/test',
+    saveMateMessageFileToLibrary:async()=>({ok:true})});
+  const act=action=>f.action('[data-notice-file]',{'data-notice-file':'file','data-notice-action':action},item);
+  await act('download'); await act('save'); await act('open');
+  result={ok:false}; await act('open'); assert.deepEqual(f.reads,[]);
+  result={ok:true}; await act('open'); await act('open'); assert.deepEqual(f.reads,['server-1']);
+});
+
+test('web preview needs a successful open in the same account before reading',async()=>{
+  const f=fixture(), item=row(); f.rows.received=[item]; await f.open();
+  const act=()=>f.action('[data-notice-preview]',{'data-notice-preview':'https://example.test/page'},item);
+  f.context.soduWorkAPI={openExternal:async()=>({ok:false})};
+  await act(); assert.deepEqual(f.reads,[]);
+  let finish; f.context.soduWorkAPI.openExternal=()=>new Promise(resolve=>{finish=resolve;});
+  const pending=act(); f.scope('two'); finish({ok:true}); await pending; assert.deepEqual(f.reads,[]);
+  f.scope('one'); await f.open(); f.context.soduWorkAPI.openExternal=async()=>({ok:true});
+  await act(); assert.deepEqual(f.reads,['server-1']);
+});
+
 test('publication notices use localized system copy and retain recipient read acknowledgements',async()=>{
   const f=fixture(), name='<img src=x onerror="bad()">';
   f.context.esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));

@@ -214,6 +214,35 @@ class AccountAcpTests(unittest.TestCase):
         self.assertEqual([argv[-1] for argv in commands[:2]], ["@openai/codex", account.PACKAGE])
         self.assertEqual(commands[-1][-3:], ["uninstall", "-g", "@openai/codex"])
 
+    def test_managed_adapter_rechecks_manifest_entry_and_access_but_preserves_wrappers(self):
+        from app.services import agent_npm_runtime as npm, agent_setup as setup
+        root = self.root.resolve()
+        shim = root / "codex-acp.cmd"
+        shim.write_text('@echo off\nnode "%~dp0node_modules\\@agentclientprotocol\\codex-acp\\dist\\index.js" %*\n')
+        package = root / "node_modules" / account.PACKAGE
+        manifest = package / "package.json"
+        entry = package / "dist/index.js"
+        entry.parent.mkdir(parents=True)
+        entry.write_text("// ready")
+        with (patch.object(npm, "private_prefix", return_value=str(root)),
+              patch.object(npm, "private_bin_dir", return_value=str(root)),
+              patch.object(npm, "private_root", return_value=str(root / "node_modules")),
+              patch.object(account, "adapter_bin", return_value=str(shim)),
+              patch.object(npm, "node_env", return_value={"ok": True})):
+            self.assertEqual(account.runtime_issue(), account.BROKEN_ADAPTER)
+            manifest.write_text(json.dumps({"name": account.PACKAGE, "bin": "dist/index.js"}))
+            self.assertFalse(account.runtime_issue())
+            with patch.object(Path, "read_text", side_effect=PermissionError):
+                self.assertEqual(setup._runtime_issue("codex"), setup._CODEX_LOOKUP_ISSUE)
+            entry.unlink()
+            cfg = {"accessPolicy": self.policy}
+            args = account.start_args("", "work", str(self.work), cfg)
+            with self.assertRaisesRegex(RuntimeError, "Codex"):
+                account.command_argv("native", args, str(self.work), cfg)
+            shim.write_text('@echo off\ncall custom-bootstrap %*\n')
+            self.assertFalse(account.runtime_issue())
+            self.assertIsNone(account.managed_adapter(str(root / "codex-acp.exe")))
+
     def test_missing_adapter_fails_actionably_without_falling_back_to_exec(self):
         with patch.object(account, "adapter_bin", return_value=""):
             issue = account.runtime_issue()

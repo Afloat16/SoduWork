@@ -55,12 +55,8 @@ try {
     await screenshot(key);
     report.checks.push(key + ': one-click navigation, visible matching heading, home mode');
   }
-  await click('[data-rail-menu="more"]');
-  assert.equal(await p.run(() => document.querySelectorAll(
-    '#wsRailMoreMenu [data-rail-view="aidesk"], #wsRailMoreMenu [data-rail-view="briefs"], #wsRailMoreMenu [data-rail-view="team"]'
-  ).length), 0);
-  await click('[data-rail-menu="more"]');
-  await click('#wsMine');
+  assert.equal(await p.run(() => document.querySelectorAll('[data-rail-menu="more"], #wsMine').length), 0);
+  await click('#wsRailMine');
   await p.waitFor(() => document.querySelector('#workspaceShell')?.dataset.mode === 'settings', null, 10000);
   assert.equal((await navigation()).flatMap(group => group.entries).some(entry => entry.key === 'briefs'), false);
   assert.ok((await navigation()).every(group => group.entries.length > 0));

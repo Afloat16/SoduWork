@@ -17,7 +17,7 @@ async function send(context) {
   const prepared = selectedSkills.ok ? await pluginTurn.prepare(current, next.options, cancelled, {
     allowUnavailableApp: !next.options.taskId && !current.taskRef && current.intent !== 'goal' &&
       !state.goalEnabled && !state.goalVisible && !next.options.goalMode && !next.attachments?.length,
-  })
+  }, next.text)
     : { ...selectedSkills, cleanup() {} };
   state.preparingPlugins = false;
   let imageGrant;
@@ -71,7 +71,8 @@ async function send(context) {
     if (cancelled()) return { ok: true, cancelled: true };
     const materialPrompt = materialUnderstanding.eligible ? materialUnderstanding.prompt : '';
     const options = { ...next.options, plugins: prepared.badges,
-      [TURN_SKILLS]: skillTurn.runnerRows(skillRows(state.selectedSkills), selectedSkills),
+      [TURN_SKILLS]: require('../pi-session/creation-turn.cjs').selected(next.options.pluginIds)
+        ? [] : skillTurn.runnerRows(skillRows(state.selectedSkills), selectedSkills),
       [pluginTurn.RESOURCE_BUNDLES]: prepared.resourceBundles,
       promptText: prepared.augment([materialPrompt, next.options.promptText || conversationPrompt(next.text, current, state.messages),
         selectedSkills.prompt, imageGrant?.guide].filter(Boolean).join('\n\n')) };

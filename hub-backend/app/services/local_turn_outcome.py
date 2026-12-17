@@ -50,7 +50,7 @@ def observe(cli: str, event: dict, terminal: dict) -> None:
         if not (terminal.get("isError") or terminal.get("overflow") or terminal.get("outputTruncated")):
             terminal["controlledStop"] = TOOL_CLEANUP_DEADLINE
         return
-    if (cli in {"opencode", "dsh", "kimi", "qwen", "codex", "codex-harness"}
+    if (cli in {"opencode", "dsh", "kimi", "qwen", "codex", "codex-harness", "zeroclaw"}
             and event.get("type") == "step_finish" and not event.get("contextOnly")
             and isinstance(event.get("part"), dict) and event["part"].get("reason") == "reasoning_only"):
         terminal["dialogueAnswerMissing"] = True

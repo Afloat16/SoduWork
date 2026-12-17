@@ -32,7 +32,7 @@ test('store：启动读入 localStorage 即剥离存量污染', () => {
     const saved = { theme: 'saved-theme', locale: 'ja-JP', userPreference: { keep: true },
       modelProviders: [{ id: 'legacy-server-provider' }], ...visibility };
     const persisted = JSON.stringify(saved);
-    const cfg = vm.runInNewContext(expression, { stripServerOwned, safeParseCfg,
+    const cfg = vm.runInNewContext(expression, { SoduWorkStoreLifecycle: scope.window.SoduWorkStoreLifecycle, stripServerOwned, safeParseCfg,
       LS_CFG: 'soduwork_work_cfg_v5', localStorage: { getItem(key) {
         assert.equal(key, 'soduwork_work_cfg_v5');
         return persisted;
@@ -52,7 +52,7 @@ test('store：hydrate 回灌合并前剥离后台下行值', () => {
   const hydrate = store.slice(store.indexOf('_loadConfig(revision)'), store.indexOf('hydrate(force'));
   assert.match(hydrate, /const incoming = stripServerOwned\(\{ \.\.\.apiCfg \}\);/,
     'hydrate must sanitize a copied server configuration');
-  assert.match(hydrate, /Object\.assign\(this\._cfg, incoming\);/,
+  assert.match(hydrate, /mergeCfg\(this\._cfg, incoming\);/,
     'hydrate must merge only the sanitized configuration copy');
   // Strip server-owned fields from persisted snapshots to clean legacy contamination.
   assert.match(hydrate, /localStorage\.setItem\(LS_CFG, JSON\.stringify\(stripServerOwned\(this\._cfg\)\)\)/);
@@ -74,7 +74,7 @@ test('store：WS config.patch 下发合并前剥离', () => {
   const patch = lifecycle().slice(lifecycle().indexOf('_applyConfigPatch(patch)'), lifecycle().indexOf('initLocal()'));
   assert.match(patch, /const incoming = stripServerOwned\(\{ \.\.\.patch \}\);/,
     'config.patch must sanitize a copied server patch');
-  assert.match(patch, /Object\.assign\(this\._cfg, incoming\);/,
+  assert.match(patch, /mergeCfg\(this\._cfg, incoming\);/,
     'config.patch must merge only the sanitized server patch');
 });
 

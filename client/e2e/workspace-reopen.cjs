@@ -211,7 +211,7 @@ if (typeof electron === 'string') {
         const bus = main.slice(main.indexOf("ipcMain.on('soduwork-work-broadcast'"));
         vm.runInNewContext(bus.slice(0, bus.indexOf('\n});') + 4), {ipcMain, BrowserWindow});
         await openPreferences();
-        await click('#wsSettingsDialog [data-view="settings"]');
+        await click('#wsSettingsDialog [data-view="skin"]');
         const bounds = [workspace.getBounds(), win.getBounds()];
         const measure = (w, selectors) => w.webContents.executeJavaScript(
           `(${JSON.stringify(selectors)}).map(s => parseFloat(getComputedStyle(document.querySelector(s)).fontSize))`
@@ -222,12 +222,12 @@ if (typeof electron === 'string') {
           await until(`document.querySelector('#fontSeg .active').dataset.font === '${scale}'`);
           const cfg = await workspace.webContents.executeJavaScript('Store._cfg.fontScale');
           assert.equal(cfg, scale);
-          const settings = await measure(win, ['.ws-settings-sidebar .ws-nav-item','.set-page-main-title','#fontSeg button']);
+          const settings = await measure(win, ['.ws-settings-sidebar .ws-nav-item','.sm-title','#fontSeg button']);
           await click('#wsSettingsDialog [data-view="account"]');
           await click('[data-email-change]');
           const dialog = await measure(win, ['.ac-email-change .ac-muted', '.ac-email-change button[type=submit]']);
           await click('.ac-email-change [data-ac-close]');
-          await click('#wsSettingsDialog [data-view="settings"]');
+          await click('#wsSettingsDialog [data-view="skin"]');
           rows.push([...settings, ...dialog, ...await measure(workspace, ['.ws-brand b','#nchatInput','.ntext'])]);
           assert.deepEqual([workspace.getBounds(), win.getBounds()], bounds);
         }
@@ -266,7 +266,7 @@ if (typeof electron === 'string') {
         }
         assert.notEqual(report.cloudIconColors['soduwork-logo'], report.cloudIconColors['bear-ruby']);
         const prefs = win;
-        await click('#wsSettingsDialog [data-view="settings"]');
+        await click('#wsSettingsDialog [data-view="skin"]');
         win = workspace;
         report.checks.push('Compared cloud icons and verified setup dialog accent colors under two built-in skins');
         await js(`{const now = Date.now();
@@ -327,10 +327,10 @@ if (typeof electron === 'string') {
         await until('WorkspaceHost.view==="settings"');
         await click('#wsNav [data-view="shortcuts"]');
         await until('WorkspaceHost.view==="shortcuts"');
-        await click('#wsMine');
+        await click('#wsRailMine');
         await until('WorkspaceHost.view==="account"');
         assert.equal(windows.size, 1);
-        report.checks.push('both avatar entries and the settings shortcut navigate in the existing workspace window');
+        report.checks.push('the rail avatar and the settings shortcut navigate in the existing workspace window');
         await click('#wsBack');
         await until('WorkspaceHost.view==="create" && document.querySelector("#composePanel.show").dataset.stage==="chat"');
         const returned = await js('NativeChat.sessionInfo()');

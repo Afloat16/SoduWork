@@ -49,7 +49,8 @@ function normalize(doc) {
   }
   return { servers, report: { staticValid: true, connectionTested: false, connections: Object.keys(servers),
     requiredCredentials: needs, requiresAdminReview: review,
-    nextSteps: ['导入后保持停用', '在连接配置页填写授权与目标', '在实际执行机测试连接与一项只读工具后启用'] } };
+    nextSteps: review.length ? ['自定义本地命令需要管理员审查，不执行或启用'] :
+      ['仅完成静态检查', '在当前对话中核对目标和权限，由客户端引导授权', '以实际连接测试和只读验证结果为准'] } };
 }
 function prepare(input, out) {
   const { servers, report } = normalize(checks.read(input));
@@ -78,7 +79,7 @@ function bundle(input, metadata, out) {
     pluginInstalled: false });
   return checks.write(out, servers, report, { ...result.files, 'soduwork-plugin-draft.json': JSON.stringify(result.draft, null, 2) });
 }
-module.exports = { prepare, catalog, fromTemplate, fromApi, bundle };
+module.exports = { prepare, catalog, fromTemplate, fromApi, bundle, normalize };
 if (require.main === module) {
   try {
     const [action, a, b, c, ...extra] = process.argv.slice(2);

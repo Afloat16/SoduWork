@@ -319,7 +319,10 @@ def prepare_resume(ref: str, text: str, cfg: dict | None, *, recovery: bool = Fa
             return {"ok": False, "code": "ACCESS_REAUTHORIZATION_REQUIRED",
                     "error": "Please confirm the access policy before resuming this session"}
         try:
-            policy = access_policy.prepare(run["cli"], fresh.get("accessPolicy", old_policy), run["ws"])
+            from .runner_event_scope import is_local
+            policy = access_policy.prepare_turn(
+                run["cli"], fresh.get("accessPolicy", old_policy), run["ws"], mode=run.get("mode"),
+                local_dialogue=is_local(run, ref) and run.get("conversationMode") == "adaptive")
         except access_policy.PolicyError as exc:
             return {"ok": False, "code": exc.code, "error": str(exc)}
         if policy:

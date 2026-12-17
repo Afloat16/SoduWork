@@ -39,11 +39,16 @@ test('built-in is usable in the existing conversation catalog, without any enter
   const detail = personal.get(f.app, item.pluginId);
   const resolved = personal.resolve(f.app, [item.pluginId], { cwd: f.root });
   assert.match(resolved.items[0].context, /references\/studio\/SKILL.md/);
+  assert.match(resolved.items[0].context, /直接制作草稿/);
+  assert.match(resolved.items[0].context, /不调用真实业务接口/);
   const bundle = resources.materialize(detail.localDraft.resources, f.root, 'skill-studio');
   const executable = path.join(bundle.directory, 'references/studio/scripts/skill-package.cjs');
   const run = spawnSync(process.execPath, [executable, 'build', '--source', f.source, '--out', f.out], { encoding: 'utf8' });
   assert.equal(run.status, 0, run.stderr);
   assert.equal(JSON.parse(run.stdout).exports.length, 5);
+  const install = fs.readFileSync(path.join(f.out, 'INSTALL.md'), 'utf8');
+  assert.match(install, /原对话.*Hub 预检.*确认安装/);
+  assert.doesNotMatch(install + detail.localDraft.instructions, /技能导入入口|插件 → 技能/);
   assert.equal(fs.existsSync(path.join(f.root, 'personal-plugins.json')), false);
 });
 test('all targets contain real packages and SoduWork exports a native skill package', async t => {

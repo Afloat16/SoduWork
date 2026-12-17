@@ -20,7 +20,7 @@ function fixture() {
         remove() {}, classList: { add() {}, remove() {}, toggle() {} } }) }, console };
   c.window = c;
   vm.createContext(c);
-  for (const name of ['plugin-ui-host', 'panels-chat-work-actions', 'panels-compose-work-actions'])
+  for (const name of ['plugin-ui-host', 'panels-chat-work-actions', 'compose-surface', 'panels-compose-work-actions'])
     vm.runInContext(read(name), c);
   c.PluginUIHost.registerAction({ id: 'work.automation.create', command: '自动化',
     open: async seed => { opened = seed; return true; } });
@@ -140,6 +140,7 @@ test('plugin-looking body text never becomes selected binding metadata', async (
 test('blank compose passes the actual chosen adapter and independent engineering identities to its route', async () => {
   let received;
   const c = { _workspace: { repoId: 'repo-compose', projectId: 'project-compose', sidebarProjectId: 'local-group' },
+    _accessExplicit: false, _accessConsent: null,
     _composeViewSeq: 1, _menuSelectionSeq: 0, _pickedModel: 'model', _mode: 'standard', _skillPicker: null, _attachments: null,
     _pluginMention: {}, document: { getElementById: () => ({ value: 'create automation' }) },
     ComposeExecution: { value: () => 'local' }, ComposeRuntime: { value: () => 'codex-harness', accessSupported: () => false },
@@ -152,6 +153,8 @@ test('blank compose passes the actual chosen adapter and independent engineering
   const end = source.indexOf('  function _openCreatedTask', start);
   assert(start >= 0 && end > start);
   vm.createContext(c); vm.runInContext(read('compose-directory-preferences'), c);
+  const accessStart = source.indexOf('  function allowDraftAccess(');
+  vm.runInContext(source.slice(accessStart, source.indexOf('  let _setupRevision', accessStart)), c);
   const preferenceStart = source.indexOf('  async function _readyDirectoryPreferences()');
   vm.runInContext(source.slice(preferenceStart, source.indexOf('  /* Synchronize manual directory', preferenceStart)), c);
   vm.runInContext(source.slice(start, end), c);

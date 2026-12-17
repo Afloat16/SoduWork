@@ -69,6 +69,24 @@ def _facts_query(ids):
                   closed.label("closed")).where(task.id.in_(ids))
 
 
+def _edit_facts(row):
+    history = bool(row["history"])
+    reason = (STARTED_REASON if history else PENDING_REASON if row["pending"]
+              else CLOSED_REASON if row["closed"] else "")
+    return history, reason
+
+
+async def response_facts(session, task):
+    """Check for a possible claim in the existing single-task permission read."""
+    event = models.TaskEvent
+    has_claim = exists(select(event.id).where(event.task_id == models.Task.id, event.kind == "claim"))
+    query = _facts_query([task.id]).add_columns(has_claim.label("has_claim"))
+    row = (await session.execute(query)).mappings().one_or_none()
+    if row is None:
+        return {}, False
+    return {task.id: _edit_facts(row)}, bool(row["has_claim"])
+
+
 async def facts_many(session, tasks):
     """Use fixed-size correlated queries rather than fetching every task's timeline."""
     ids = list(dict.fromkeys(task.id for task in tasks))
@@ -77,10 +95,7 @@ async def facts_many(session, tasks):
     # 999-variable limit while keeping permission queries batched.
     for offset in range(0, len(ids), _BATCH_SIZE):
         for row in (await session.execute(_facts_query(ids[offset:offset + _BATCH_SIZE]))).mappings():
-            history = bool(row["history"])
-            reason = (STARTED_REASON if history else PENDING_REASON if row["pending"]
-                      else CLOSED_REASON if row["closed"] else "")
-            result[row["id"]] = (history, reason)
+            result[row["id"]] = _edit_facts(row)
     return result
 
 

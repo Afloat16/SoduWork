@@ -8,6 +8,26 @@ const catalog = require('../main/agent-runtime/runtime-catalog');
 const { createRunnerRuntimeAdapter, getRunnerSessionDetails, _uuidV5 } = require('../main/agent-runtime/runner-adapter');
 const { beforeTurn } = require('../main/conversation/quota-admission.cjs');
 
+test('new ACP conversations require the matching Runner permission handshake before model selection', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-permission-handshake-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const agent of ['copilot', 'omp', 'codebuddy', 'cursor']) {
+    const spec = catalog.runtime(agent), calls = [];
+    const adapter = createRunnerRuntimeAdapter({ app: { getPath: () => dir }, runtimeSpec: spec,
+      runnerRuntime: { async rpc(op, arg) {
+        calls.push(op);
+        assert.equal(arg.key, agent);
+        assert.equal(arg.accessControlOnly, true);
+        return { ok: true, data: { accessControl: { ...spec.accessControl,
+          approval: spec.accessControl.supported ? 'native-acp' : 'unsupported' } } };
+      } } });
+    await assert.rejects(adapter.createSession({ native: { runner: { openOptions: {
+      cwd: dir, ref: 'verify-' + agent,
+    } } } }), { code: 'ACCESS_POLICY_UNSUPPORTED' });
+    assert.deepEqual(calls, ['runtime.detect']);
+  }
+});
+
 test('a managed runtime limits effort to the verified wire model and model-specific levels', () => {
   const spec = catalog.runtime('copilot');
   const levels = model => choice.managedEfforts(model, spec.managedReasoning, spec.managedReasoningModels);
@@ -48,11 +68,13 @@ test('vendor and enterprise choices with the same model ID reach different execu
   const app = { getPath: () => dir }, alias = 'model-source-fixture', agent = 'codebuddy';
   const ref = _uuidV5('9af442c8-cd1d-4b91-a668-22da2b2635bf', 'chat:' + alias + ':' + agent);
   const id = 'provider/model', vendor = choice.vendorModelRef(agent, id), sent = [], fetches = [];
-  let accountAvailable = true, acceptance;
+  let accountAvailable = true, acceptance, permissionAvailable = true;
   const sessions = [];
   t.after(async () => { for (const s of sessions) await s.dispose(); fs.rmSync(dir, { recursive: true, force: true }); });
   const adapter = createRunnerRuntimeAdapter({ app, runtimeSpec: catalog.runtime(agent), runnerRuntime: {
     async rpc(op, arg) {
+      if (op === 'runtime.detect') return { ok: true, data: { accessControl:
+        permissionAvailable ? catalog.runtime(agent).accessControl : null } };
       if (op === 'runtime.models') return { ok: true, data: { ok: accountAvailable,
         vendorModels: true, catalogAvailable: true, models: [{ id, label: 'Vendor model',
           reasoningLevels: ['off', 'low', 'high'], defaultReasoning: 'high' }] } };
@@ -107,6 +129,11 @@ test('vendor and enterprise choices with the same model ID reach different execu
   assert.equal(archived.session.send({ text: 'No silent fallback' }).accepted, false);
   accountAvailable = true;
   assert.equal((await archived.handle.selectModel(vendor)).ok, true);
+  permissionAvailable = false;
+  const blocked = await archived.session.send({ text: 'No old Runner fallback' }).completion;
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.reason, /按次确认/);
+  assert.equal(sent.length, 3);
 });
 
 test('an account-only archive resolves its original bare model or CLI default only against that account', async t => {

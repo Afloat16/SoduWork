@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const root = path.resolve(__dirname, '..');
 const output = process.argv[2] || fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-enlarged-theme-'));
 fs.mkdirSync(output, { recursive: true });
-app.setPath('userData', path.join(output, 'profile'));
+app.setPath('userData', fs.mkdtempSync(path.join(output, 'profile-')));
 app.disableHardwareAcceleration();
 let win, overlay, server;
 const results = [], errors = [];
@@ -19,7 +19,7 @@ async function appearance() {
   await js(`document.querySelector('[data-rail-view="settings"]').click()`);
   await until(`!!document.querySelector('[data-view="skin"]')`, 'appearance navigation');
   await js(`document.querySelector('[data-view="skin"]').click()`);
-  await until(`!!document.querySelector('.skin-card[data-id="soduwork-enlarged"]')`, 'enlarged theme card');
+  await until(`document.querySelectorAll('.skin-card').length===7`, 'seven appearance choices');
 }
 async function select(id) {
   await js(`document.querySelector('.skin-card[data-id="${id}"]').click()`);
@@ -27,7 +27,7 @@ async function select(id) {
 }
 async function sample() {
   return js(`(()=>{
-    const css = getComputedStyle(document.documentElement), label = document.querySelector('.si-desc');
+    const css = getComputedStyle(document.documentElement), label = document.querySelector('.skin-label');
     const scopes = ['#cpChat','#composePanel','.requirements-board','.ncollab-picker','.tfd-shell','.wi-tools','.wi-brief','.wi-rail'];
     const values = Object.fromEntries(scopes.map(selector=>{let el=document.querySelector(selector),added=false;if(!el&&!selector.startsWith('#')){el=document.createElement('div');el.className=selector.slice(1);document.body.append(el);added=true}const value=el&&getComputedStyle(el).getPropertyValue('--font-min-readable').trim();if(added)el.remove();return[selector,value]}));
     return { theme:document.documentElement.dataset.theme, minimum:css.getPropertyValue('--font-min-readable').trim(), label:parseFloat(getComputedStyle(label).fontSize), values, cfg:JSON.parse(localStorage.getItem('soduwork_work_cfg_v5')), width:innerWidth, pageWidth:document.documentElement.scrollWidth };
@@ -49,50 +49,184 @@ app.whenReady().then(async () => {
   win.webContents.on('console-message', event => { if (/Uncaught|SyntaxError/.test(event.message)) errors.push(event.message); });
   await win.loadURL(origin + '/desk.html?panel=workspace');
   await until(`!!document.querySelector('[data-rail-view="settings"]')`, 'workspace');
-  await js(`dispatchEvent(new CustomEvent('soduwork-device-auth',{detail:{state:'active',user:{id:'fixture-user',displayName:'Fixture'}}})); cfg.fontScale='large';cfg.uiScale='medium';saveCfg();applyFontScale();`);
+  await js(`dispatchEvent(new CustomEvent('soduwork-device-auth',{detail:{state:'active',user:{id:'fixture-user',displayName:'Fixture'}}})); cfg.fontScale='medium';cfg.uiScale='medium';saveCfg();applyFontScale();`);
+  // Exercise the real startup event and timers in an isolated account. No Hub traffic.
+  const debuggerAPI = win.webContents.debugger;
+  debuggerAPI.attach();
+  await debuggerAPI.sendCommand('Emulation.setFocusEmulationEnabled', { enabled:true });
+  await debuggerAPI.sendCommand('Emulation.setEmulatedMedia', {
+    features:[{name:'prefers-reduced-motion', value:'no-preference'}]
+  });
+  await js(`SoduWorkAPI.hubBase=()=> 'fixture';
+    const onboarding = document.body.appendChild(document.createElement('dialog'));
+    onboarding.showModal(); SkinFlow.sync();`);
+  await sleep(1200);
+  assert.equal(await js("!!document.querySelector('.skin-flow-guide')"), false);
+  await js("onboarding.close()");
+  await until("!!document.querySelector('.skin-flow-guide:not([hidden])')", 'first look after onboarding');
+  assert.equal(await js("document.documentElement.dataset.flowSkin"), 'soduwork-logo');
+  await sleep(300);
+  const guide = await js(`(() => {
+    const notice = document.querySelector('.skin-flow-guide');
+    const rect = notice.getBoundingClientRect();
+    return {height:rect.height, inset:innerWidth-rect.right, below:rect.top > document.querySelector('.window-menu').offsetHeight,
+      singleRow:[...notice.querySelectorAll('button')].every(button => button.offsetTop === notice.querySelector('button').offsetTop)};
+  })()`);
+  assert.ok(guide.below && guide.singleRow && guide.height <= 36 && guide.inset >= 24, JSON.stringify(guide));
+  fs.writeFileSync(path.join(output, 'upgrade-guide.png'), (await win.webContents.capturePage()).toPNG());
+  await sleep(6800);
+  assert.ok(await js("!!document.querySelector('.skin-flow-guide:not([hidden])')"), 'actions remain after the glow fades');
+  assert.equal(await js("document.documentElement.hasAttribute('data-flow-running')"), false);
+  await until("!document.querySelector('.skin-flow-guide')", 'automatic return to minimal');
+  assert.equal(await js("document.documentElement.hasAttribute('data-flow-skin')"), false);
+  await win.loadURL(origin + '/desk.html?panel=workspace');
+  await js(`SoduWorkAPI.hubBase=()=> 'fixture';
+    dispatchEvent(new CustomEvent('soduwork-device-auth',{detail:{state:'active',user:{id:'fixture-user',displayName:'Fixture'}}}))`);
+  await sleep(1400);
+  assert.equal(await js("!!document.querySelector('.skin-flow-guide')"), false, 'no replay on reload');
+  await js(`SoduWorkAPI.hubBase=()=> 'second-fixture'; SkinFlow.sync()`);
+  await until("!!document.querySelector('.skin-flow-guide:not([hidden])')", 'independent account');
+  await js("document.querySelector('.skin-flow-guide .sw-btn-primary').click()");
+  assert.equal(await js("JSON.parse(localStorage.getItem('soduwork_work_cfg_v5')).visualStyle"), 'flow');
+  // The glow extends into the empty workspace, but must never intercept input
+  // or move the shell down with it. Sample actual pixels below the caption.
+  for (const width of [800, 1920, 1280]) {
+    win.setContentSize(width, 900);
+    await until('innerWidth === ' + width, 'workspace resize');
+    await sleep(180);
+    const strip = await js(`(() => {
+      const menu = document.querySelector('.window-menu');
+      return {
+        height:menu.querySelector('.wm-flow').offsetHeight,
+        caption:menu.offsetHeight,
+        top:document.querySelector('.workspace-shell').getBoundingClientRect().top,
+        intercepts:menu.contains(document.elementFromPoint(innerWidth / 2, 44))
+      };
+    })()`);
+    assert.equal(strip.height, Math.round(Math.max(78, Math.min(width * .073, 112))));
+    assert.equal(strip.caption, 34);
+    assert.equal(strip.top, strip.caption);
+    assert.equal(strip.intercepts, false);
+    const pixel = (await win.webContents.capturePage({x:Math.round(width * .47), y:44, width:2, height:2})).toBitmap();
+    assert.ok(Math.max(...pixel.slice(0,3)) - Math.min(...pixel.slice(0,3)) > 12, 'glow below the titlebar');
+  }
+  debuggerAPI.detach();
+  results.push({name:'first look waits for onboarding, fades once, and offers persistent opt-in',ok:true});
   await appearance();
+  const motion = 'document.getElementById("titlebarMotion")';
+  await js("document.querySelector('#visualStyleSeg [data-style=minimal]').click()");
+  assert.ok(await js(motion + '.disabled'));
+  assert.equal(await js(`getComputedStyle(${motion}).cursor`), 'default');
+  await js("document.querySelector('#visualStyleSeg [data-style=flow]').click()");
+  assert.equal(await js("document.documentElement.dataset.flowSkin"), 'soduwork-logo');
   const before = await sample();
-  assert.equal(before.minimum, '12px');
-  await select('soduwork-enlarged');
-  const enlarged = await sample();
-  assert.equal(enlarged.minimum, '15px');
-  assert.ok(enlarged.label >= 15 && enlarged.label > before.label);
-  assert.ok(Object.values(enlarged.values).every(v => v === null || v === '15px'), JSON.stringify(enlarged.values));
-  assert.equal(enlarged.cfg.fontScale, 'large');
-  assert.equal(enlarged.cfg.uiScale, 'medium');
-  results.push({ name:'select enlarged theme without overwriting scale preferences', before, enlarged });
+  assert.ok(before.label >= 12, 'standard label remains readable');
+  assert.equal(await js("document.querySelector('.skin-card[data-id=soduwork-enlarged]') === null"),true);
+  await js("cfg.fontScale='large';saveCfg();applyFontScale()");
+  for (const id of await js("SkinRegistry.getSelectableSkins().map(s=>s.id)")) {
+    await select(id);
+    assert.deepEqual(await js(`[...document.querySelectorAll(
+      '#skinBody :is(button,input):enabled, #skinBody .pref-switch'
+    )].filter(el => getComputedStyle(el).cursor !== 'pointer').map(el => el.id || el.className)`),
+      [], id + ' uses a pointer for appearance controls');
+    const enlarged = await sample();
+    assert.ok(enlarged.label > before.label, id + ' scales text');
+    assert.equal(await js("document.documentElement.dataset.flowSkin"), id);
+    assert.equal(await js("document.querySelector('.wm-flow').getAnimations({subtree:true}).length"),
+      await js("matchMedia('(prefers-reduced-motion:reduce)').matches ? 0 : 2"));
+    assert.equal(enlarged.cfg.fontScale, 'large');
+    assert.equal(enlarged.cfg.uiScale, 'medium');
+    assert.equal(await js("document.querySelector('.skin-hero').dataset.id"),id);
+    await js("document.querySelector('#skinBody').scrollTop=0;document.activeElement.blur()");
+    await sleep(200);
+    fs.writeFileSync(path.join(output, id + '.png'), (await win.webContents.capturePage()).toPNG());
+  }
+  results.push({ name:'all skins respect font and view preferences', ok:true });
+  await select('bear-vivid');
+  const animated = "document.querySelector('.window-menu').getAnimations({subtree:true}).some(a=>a.animationName?.startsWith('wm-'))";
+  assert.equal(await js(motion + '.checked'), true);
+  await js(motion + '.click()');
+  assert.equal(await js(animated), false);
+  await select('box-biz');
+  assert.equal(await js(animated), false);
+  const point = await js(`(() => {
+    const rect = ${motion}.getBoundingClientRect();
+    return { x: Math.round(rect.right - rect.height / 2), y: Math.round(rect.top + rect.height / 2) };
+  })()`);
+  win.webContents.sendInputEvent({ type:'mouseMove', ...point });
+  await until(motion + ".matches(':hover')", 'hover over motion switch');
+  assert.equal(await js(`getComputedStyle(${motion}).cursor`), 'pointer');
+  win.webContents.sendInputEvent({ type:'mouseDown', ...point, button:'left', clickCount:1 });
+  await until(motion + ".matches(':active')", 'press motion switch');
+  assert.equal(await js(`getComputedStyle(${motion}).cursor`), 'pointer');
+  win.webContents.sendInputEvent({ type:'mouseUp', ...point, button:'left', clickCount:1 });
+  await until(motion + '.checked', 'click enables motion');
+  assert.equal(await js(`getComputedStyle(${motion}, '::before').cursor`), 'pointer');
+  // Offscreen windows have no OS focus, so Chromium otherwise suppresses :focus-visible.
+  win.webContents.debugger.attach();
+  await win.webContents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", {enabled:true});
+  await js("document.querySelector('#visualStyleSeg button:last-child').focus()");
+  win.webContents.sendInputEvent({type:'keyDown',keyCode:'Tab'});
+  win.webContents.sendInputEvent({type:'keyUp',keyCode:'Tab'});
+  await until("document.activeElement === " + motion, 'switch reached by keyboard');
+  assert.ok(await js("getComputedStyle(" + motion + ").backgroundImage.includes('gradient')"));
+  assert.notEqual(await js("getComputedStyle(" + motion + ").outlineStyle"), "none");
+  win.webContents.debugger.detach();
+  await js(motion + '.click()');
+  await select('jade-orb');
   // The desktop overlay reads the same persisted choice in its own renderer.
   overlay = new BrowserWindow({show:false,width:500,height:600,webPreferences:{session:isolated,offscreen:true,contextIsolation:true,nodeIntegration:false}});
   await overlay.loadURL(origin + '/index.html');
   for (let i=0;i<100;i++) {
-    if (await overlay.webContents.executeJavaScript(`document.documentElement.dataset.theme==='enlarged'`)) break;
+    if (await overlay.webContents.executeJavaScript(`document.documentElement.dataset.theme==='jade'`)) break;
     await sleep(50);
   }
-  assert.deepEqual(await overlay.webContents.executeJavaScript(`({theme:document.documentElement.dataset.theme,minimum:getComputedStyle(document.documentElement).getPropertyValue('--font-min-readable').trim()})`),{theme:'enlarged',minimum:'15px'});
-  results.push({name:'desktop overlay restores persisted enlarged theme',ok:true});
+  assert.deepEqual(await overlay.webContents.executeJavaScript(`({theme:document.documentElement.dataset.theme,fontScale:cfg.fontScale})`),{theme:'jade',fontScale:'large'});
+  results.push({name:'desktop overlay restores persisted jade and text size',ok:true});
   overlay.destroy();overlay=null;
-  for (const [width,height] of [[1280,900],[1000,650],[800,600]]) {
+  await select("soduwork-logo");
+  for (const [width,height] of [[1920,1080],[1440,900],[1400,840],[1280,900],[1200,800],[1000,650],[800,600]]) {
     win.setSize(width,height);await sleep(150);
+    await js("document.querySelector('#skinBody').scrollTop=0");
+    await sleep(100);
+    const preview = await js(`(()=>{
+      const hero=document.querySelector('.skin-hero'), image=hero.querySelector('img');
+      const bounds=hero.getBoundingClientRect(), badge=hero.querySelector('.skin-in-use').getBoundingClientRect();
+      const controls=document.querySelector('.display-prefs').getBoundingClientRect();
+      return {sideBySide:controls.left >= bounds.right, fit:getComputedStyle(image).objectFit, visible:badge.left>=bounds.left && badge.right<=bounds.right &&
+        badge.top>=bounds.top && badge.bottom<=bounds.bottom, overflow:hero.closest("#skinBody").scrollWidth-hero.closest("#skinBody").clientWidth};
+    })()`);
+    assert.equal(preview.sideBySide, width >= 1280, 'appearance columns at ' + width);
+    assert.equal(preview.fit, 'cover');
+    assert.ok(preview.visible && preview.overflow<=1, JSON.stringify(preview));
+    fs.writeFileSync(path.join(output, 'preview-' + width + '.png'), (await win.webContents.capturePage()).toPNG());
     const geometry = await js(`(()=>{const els=[...document.querySelectorAll('.skin-card')];const bad=els.filter(el=>{const r=el.getBoundingClientRect();return r.left<0||r.right>innerWidth+1||el.scrollWidth>el.clientWidth+1});return {width:innerWidth,pageWidth:document.documentElement.scrollWidth,bad:bad.map(el=>el.dataset.id),bodyHeight:document.querySelector('#skinBody').clientHeight,scrollHeight:document.querySelector('#skinBody').scrollHeight};})()`);
     assert.ok(geometry.pageWidth <= geometry.width + 1, JSON.stringify(geometry));
     assert.deepEqual(geometry.bad, []);
     await js(`document.querySelector('.skin-card:last-child').scrollIntoView({block:'end'})`);
-    assert.ok(await js(`(()=>{const e=document.querySelector('.skin-card:last-child .si-name'),r=e.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight})()`), 'last theme remains reachable');
+    assert.ok(await js(`(()=>{const e=document.querySelector('.skin-card:last-child .skin-label'),r=e.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight})()`), 'last theme remains reachable');
     results.push({ name:'theme grid fits and scrolls', width, height, geometry });
     fs.writeFileSync(path.join(output, 'enlarged-' + width + '.png'), (await win.webContents.capturePage()).toPNG());
   }
+  await select("jade-orb");
   await win.reload();
-  await until(`document.documentElement.dataset.theme==='enlarged'`, 'persisted enlarged theme');
+  await until(`document.documentElement.dataset.theme==='jade'`, 'persisted jade and text size');
   await js(`dispatchEvent(new CustomEvent('soduwork-device-auth',{detail:{state:'active',user:{id:'fixture-user',displayName:'Fixture'}}}))`);
   await appearance();
-  assert.equal((await sample()).minimum, '15px');
-  for (const [locale, label] of [['en-US','Enlarged'],['ja-JP','拡大'],['ko-KR','확대']]) {
+  assert.equal((await sample()).cfg.fontScale, 'large');
+  assert.equal((await sample()).cfg.visualStyle, "flow");
+  assert.equal(await js(motion + '.checked'), false);
+  assert.equal(await js(animated), false);
+  await js(motion + '.click()');
+  assert.equal(await js(animated), await js("!matchMedia('(prefers-reduced-motion:reduce)').matches"));
+  results.push({name:'titlebar motion persists and respects system motion preferences',ok:true});
+  for (const [locale, label] of [['en-US','Jade'],['ja-JP','翡翠'],['ko-KR','청옥']]) {
     await js(`SoduWorkI18n.setLocale('${locale}');renderSkinGrid()`);
-    await until(`document.querySelector('[data-id="soduwork-enlarged"] .si-name').textContent===${JSON.stringify(label)}`, 'translated theme name');
+    await until(`document.querySelector('.skin-card[data-id="jade-orb"] .skin-label').textContent===${JSON.stringify(label)}`, 'translated theme name');
   }
   await select('soduwork-logo');
   const restored = await sample();
-  assert.equal(restored.minimum, '12px');
+  assert.ok(restored.label > before.label);
   assert.equal(restored.cfg.fontScale, 'large');
   const saved = await js('localStorage.getItem("soduwork_work_cfg_v5")');
   await js('applySkin("unknown-theme-fixture")');

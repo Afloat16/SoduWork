@@ -70,6 +70,7 @@ const conversationSession = {
     { dimensions: Object.fromEntries(['list', 'get', 'create', 'update', 'archive', 'restore', 'delete', 'context']
       .map(name => [name, (...args) => ipcRenderer.invoke('memory-dimension-' + name, ...args)])) }
   ),
+  connectorDraft: (ref, target, revision) => ipcRenderer.invoke('pi-session-connector-draft', ref, target, revision),
   recentPluginDraft: () => ipcRenderer.invoke('pi-session-recent-plugin-draft'),
   pluginDraft: (ref, target, revision) => ipcRenderer.invoke('pi-session-plugin-draft', ref, target, revision),
   open: (opts) => ipcRenderer.invoke('pi-session-open', opts || {}),
@@ -114,6 +115,7 @@ const conversationSession = {
   setAccessMode: (ref, mode, expectedRevision, options) => ipcRenderer.invoke('pi-session-set-access-mode', ref, mode, expectedRevision, options || {}),
   snapshot: (ref, options) => ipcRenderer.invoke('pi-session-snapshot', ref, options || {}),
   outputs: (ref, options) => ipcRenderer.invoke('pi-session-outputs', ref, options),
+  readReplyFile: (ref, token) => ipcRenderer.invoke('pi-session-read-reply-file', ref, token),
   artifactAction: (ref, artifactId, action) =>
     ipcRenderer.invoke('pi-session-artifact-action', ref, artifactId, action),
   prepareMateOutput: (ref, id, expected) => ipcRenderer.invoke('mate-message-prepare-output', ref, id, expected),
@@ -148,7 +150,7 @@ const conversationSession = {
   openInApp: (ref, p) => ipcRenderer.invoke('pi-session-open-in-app', ref, p),
   workdir: () => ipcRenderer.invoke('pi-session-workdir'),
   pickWorkdir: (options) => ipcRenderer.invoke('pi-session-pick-workdir', options || {}),
-  saveWorkdir: (dir) => ipcRenderer.invoke('pi-session-save-workdir', dir),
+  saveWorkdir: (dir, options) => ipcRenderer.invoke('pi-session-save-workdir', dir, options),
   pickCwd: (options) => ipcRenderer.invoke('pi-session-pick-cwd', options || {}),
   openWorkdir: () => ipcRenderer.invoke('pi-session-open-workdir'),
   openSessionWorkdir: (ref) => ipcRenderer.invoke('pi-session-open-session-workdir', ref),
@@ -353,7 +355,11 @@ const soduWorkBridge = {
   },
   automationPreflight: payload => ipcRenderer.invoke('automation-preflight', payload || {}),
   automationConversationsWake: payload => ipcRenderer.invoke('automation-conversations-wake', payload || {}),
-  platformConnections: Object.fromEntries(['status','refresh','prepare','connect','cancel','disconnect','openAuth'].map(action => [action, (provider, payload) => ipcRenderer.invoke('platform-connection-' + action, provider, payload || {})])),
+  platformConnections: Object.fromEntries(['status','refresh','prepare','connect','cancel','disconnect','openAuth',
+    'list','create','update','discard'].map(action =>
+    [action, (provider, payload) => ipcRenderer.invoke('platform-connection-' + action, provider, payload || {})])),
+  connectorSecrets: Object.fromEntries(['open', 'read', 'cancel', 'reopen'].map(action =>
+    [action, payload => ipcRenderer.invoke('connector-secrets-' + action, payload)])),
   closeWindow: () => ipcRenderer.send('window-close'),
   minimizeWindow: () => ipcRenderer.send('window-minimize'),
   setAlwaysOnTop: (flag) => ipcRenderer.send('window-set-always-on-top', flag),
@@ -448,6 +454,13 @@ const soduWorkBridge = {
   setWindowMenuState: (state) => ipcRenderer.invoke('window-menu-state', state || {}),
   setWindowShortcuts: (state) => ipcRenderer.invoke('window-shortcuts-state', state || {}),
   openWindowMenu: (name) => ipcRenderer.invoke('window-menu-open', name),
+  onWorkspaceMotion: (callback) => {
+    const listener = (_event, state) => callback({
+      active: !!state.active, limited: !!state.limited, previewFlow: state.previewFlow === true
+    });
+    ipcRenderer.on('workspace-motion-state', listener);
+    return () => ipcRenderer.removeListener('workspace-motion-state', listener);
+  },
   onWindowMenuCommand: (callback) => {
     const allowed = new Set(['new', 'sidebar', 'history', 'website', 'about', 'quit']);
     const handler = (_event, command) => { if (allowed.has(command)) callback(command); };
@@ -519,6 +532,8 @@ const soduWorkBridge = {
     editMedia: (id, version) => ipcRenderer.invoke('personal-plugin-edit-media', id, version),
     list: (options) => timedPageInvoke('personal-plugin-list', options || {}),
     get: (pluginId) => ipcRenderer.invoke('personal-plugin-get', pluginId || ''),
+    connectionDraft: (pluginId, checksum, name) =>
+      ipcRenderer.invoke('personal-plugin-connection-draft', pluginId, checksum, name),
     preflight: (body) => ipcRenderer.invoke('personal-plugin-preflight', body || {}),
     preflightArchive: (name, content) =>
       ipcRenderer.invoke('personal-plugin-preflight-archive', name || '', content || ''),

@@ -290,6 +290,22 @@ app.whenReady().then(async () => {
   win.setSize(720, 850); await sleep(100)
   assert.ok(await js('document.querySelector(".quota-management").getBoundingClientRect().right <= innerWidth + 1'))
   await shot('plans-narrow')
+  await point('document.querySelector("#qm-tab-members")')
+  await waitFor('!!document.querySelector(".qm-usage")', 'narrow member list')
+  for (const width of [768, 390, 320]) {
+    win.setContentSize(width, 850); await sleep(150)
+    const geometry = await js(`(() => {
+      const page = document.querySelector('.content'), table = document.querySelector('.qm-table')
+      const controls = [...document.querySelectorAll('.qm-toolbar input, .qm-toolbar button, .qm-pagination button, .qm-tabs button')]
+      return {
+        width: page.clientWidth, scroll: page.scrollWidth, tableWidth: table.clientWidth, tableScroll: table.scrollWidth,
+        controlsFit: controls.every(e => e.getBoundingClientRect().right <= page.getBoundingClientRect().right + 1)
+      }
+    })()`)
+    assert.ok(geometry.scroll <= geometry.width + 1 && geometry.controlsFit, JSON.stringify(geometry))
+    assert.ok(geometry.tableScroll > geometry.tableWidth, 'only the member table should scroll horizontally')
+  }
+  checks.push('Member filters, tabs and pagination stay on screen at 768, 390 and 320px')
   checks.push('English, Japanese and Korean copy plus narrow-layout bounds verified in Chromium')
   const quotaRequestsBeforeDenial = requests.filter(row => row.path.startsWith('/api/v1/admin/quotas')).length
   user.isSuper = false

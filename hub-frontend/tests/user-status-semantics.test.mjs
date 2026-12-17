@@ -25,12 +25,12 @@ const accounts = page => page.nodes(node => node.type === 'td' && node.props.cla
 
 const statusDot = page => page.nodes(node => node.type === 'span' && node.props.className?.startsWith('status-dot'))
 
-async function mount(t, { list = fixture, batchUpdateUsers = async () => ({ updated: 0 }) } = {}) {
+async function mount(t, { list = fixture, teams = orgs, batchUpdateUsers = async () => ({ updated: 0 }) } = {}) {
   const history = { state: {}, replaceState(next) { this.state = next } }
   const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
   Object.defineProperty(globalThis, 'window', { configurable: true, value: { history } })
   t.after(() => previousWindow ? Object.defineProperty(globalThis, 'window', previousWindow) : delete globalThis.window)
-  const api = { users: () => list, orgs: () => orgs, roleOptions: () => roles, batchUpdateUsers }
+  const api = { users: () => list, orgs: () => teams, roleOptions: () => roles, batchUpdateUsers }
   const page = await createComponentHarness(source, {
     dependencies: {
       '../api.js': { api, getUser: () => ({ id: 'actor', username: 'admin' }) },
@@ -58,12 +58,24 @@ test('account availability and login history produce three disjoint statuses and
   const dots = statusDot(page)
   assert.deepEqual(dots.map(textOf), [tx('启用'), tx('未激活'), tx('已停用'), tx('启用')])
   assert.deepEqual(dots.map(node => node.props.title), [undefined, tx('停用且无登录记录'), tx('停用且有登录记录'), undefined])
-  const cards = page.nodes(node => node.props.className === 'stat')
+  const cards = page.nodes(node => node.props.className === 'access-metric')
   assert.deepEqual(cards.map(textOf), ['4' + tx('用户总数'), '2' + tx('启用中'), '1' + tx('未激活'), '1' + tx('已停用')])
   setValue(page, '状态', 'inactive')
   assert.deepEqual(accounts(page), ['testorg' + tx('疑似测试账号')])
   setValue(page, '状态', 'disabled')
   assert.deepEqual(accounts(page), ['bob'])
+})
+
+test('status counts reflect other filters and stay stable when selecting a status', async t => {
+  const page = await mount(t)
+  const tabs = () => page.nodes(node => node.props.className === 'access-metric')
+  toggleTests(page)
+  const expected = ['2' + tx('用户总数'), '1' + tx('启用中'), '1' + tx('未激活'), '0' + tx('已停用')]
+  assert.deepEqual(tabs().map(textOf), expected)
+  page.act(() => tabs()[2].props.onClick())
+  assert.equal(tabs()[2].props['aria-pressed'], true)
+  assert.deepEqual(accounts(page), ['testorg' + tx('疑似测试账号')])
+  assert.deepEqual(tabs().map(textOf), expected)
 })
 
 test('explicit account markers take precedence over conservative legacy name hints', async t => {
@@ -131,6 +143,21 @@ test('selection, cancellation, confirmation and failure preserve the exact batch
   assert.deepEqual(calls[1], { ids: ['u-inactive', 'u-disabled'], orgId: 'team' })
   assert.equal(button(page, '批量启用'), undefined)
   assert.equal(textOf(page.nodes(node => node.props.role === 'status')[0]), tx('已更新 {0} 个账号', [1]))
+})
+
+test('a test-only destination is cleared when a regular account joins the selection', async t => {
+  const page = await mount(t, {
+    list: [{ ...fixture[0], isTestAccount: true }, fixture[2]],
+    teams: [...orgs, { id: 'sandbox', name: 'Sandbox', dataSource: 'test' }],
+  })
+  check(page, tx('选择账号 {0}', ['alice']), true)
+  setValue(page, '目标部门', 'sandbox')
+  assert.equal(button(page, '批量更改部门').props.disabled, false)
+  check(page, tx('选择账号 {0}', ['bob']), true)
+  assert.equal(byLabel(page, tx('目标部门')).props.value, '')
+  assert.equal(button(page, '批量更改部门').props.disabled, true)
+  check(page, tx('选择账号 {0}', ['bob']), false)
+  assert.equal(byLabel(page, tx('目标部门')).props.value, '')
 })
 
 test('the current account and a super administrator cannot be bulk-disabled', async t => {

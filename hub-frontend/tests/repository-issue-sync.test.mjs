@@ -17,7 +17,7 @@ function walk(value, predicate) {
   if (!React.isValidElement(value)) return []
   return [...(predicate(value) ? [value] : []), ...walk(value.props.children, predicate)]
 }
-const byClass = (page, name) => page.nodes((node) => node.props.className?.split(/\s+/).includes(name))[0]
+const byClass = (page, name) => walk(page.render().props.footer, (node) => node.props.className === name)[0]
 const button = (page, label) => [...page.nodes((node) => node.type === 'button'), ...walk(page.render().props.footer, (node) => node.type === 'button')].find((node) => node.props.children === label)
 const checkbox = (page) => page.nodes((node) => node.type === 'input' && node.props.type === 'checkbox')[0]
 const labelInput = (page) => page.nodes((node) => node.type === 'input' && node.props.className === 'f-in')[0]
@@ -96,6 +96,9 @@ test('enabling waits for the authoritative save, preserves failure details and p
   assert.equal(changes[0].members, undefined, 'catalog receipt excludes full member records')
   assert.equal(button(page, '保存设置').props.disabled, true)
   assert.equal(button(page, '立即同步 Issue').props.disabled, false)
+  assert.equal(byClass(page, 'rc-issue-notice').props.role, 'status')
+  page.act(() => labelInput(page).props.onChange({ target: { value: 'changed' } }))
+  assert.equal(byClass(page, 'rc-issue-notice'), undefined, 'editing a new draft removes the previous save receipt')
 })
 
 test('manual sync only runs saved enabled configuration and reports server counts', async (t) => {

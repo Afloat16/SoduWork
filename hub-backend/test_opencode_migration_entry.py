@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import sys
 import tempfile
 import threading
 import unittest
@@ -130,6 +131,7 @@ class OpenCodeMigrationEntryTests(unittest.TestCase):
         self.launch.assert_not_called()
 
     def test_replaced_worker_during_spool_preparation_keeps_new_state_and_broker(self):
+        self.command_argv.return_value = [sys.executable, "--acp-bridge"]
         replacement = {**self.run, "_workerIdentity": object(),
                        "stream": {"id": "newer-stream"}, "terminal": {"done": True}}
         def replace(*args):

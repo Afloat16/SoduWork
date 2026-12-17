@@ -38,7 +38,7 @@ def _kill_probe_tree(proc: subprocess.Popen) -> None:
         pass
 
 
-def _short(exe: str | None, args: list[str], timeout: int = 12) -> str:
+def _short(exe: str | None, args: list[str], timeout: int = 12, *, on_launch_error=None) -> str:
     """Run a bounded one-line probe; a broken CLI must not stall the Runner."""
     if not exe:
         return ""
@@ -56,16 +56,21 @@ def _short(exe: str | None, args: list[str], timeout: int = 12) -> str:
         elif os.path.basename(exe).lower() in {"node", "node.exe"}:
             from .agent_installation import prepend_node_path
             prepend_node_path(env, exe)
-        options = {}
+        options: dict = {}
         if _WIN:
             options["creationflags"] = (getattr(subprocess, "CREATE_NO_WINDOW", 0) |
                                         getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
         else:
             options["start_new_session"] = True
-        proc = subprocess.Popen(
-            [exe, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
-            env=env, **options)
+        try:
+            proc = subprocess.Popen(
+                [exe, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                env=env, **options)
+        except OSError as exc:
+            if on_launch_error:
+                on_launch_error(exe, exc)
+            return ""
         try:
             out, err = proc.communicate(timeout=max(1, int(timeout)))
         except subprocess.TimeoutExpired:
@@ -89,9 +94,9 @@ def _short(exe: str | None, args: list[str], timeout: int = 12) -> str:
         return ""
 
 
-def _codex_native_name() -> str:
+def _codex_native_name(*, key: str = "codex-harness") -> str:
     """Official platform package used by the Codex App Server binary."""
-    system, arch = agent_npm_runtime.runtime_target(key="codex-harness")
+    system, arch = agent_npm_runtime.runtime_target(key=key)
     system = system if system in {"win32", "linux", "darwin"} else ""
     return f"@openai/codex-{system}-{arch}" if system and arch else ""
 
@@ -123,8 +128,8 @@ def _codex_dependency_version() -> str:
     return ""
 
 
-def _codex_native_spec(version: str) -> str:
-    name = _codex_native_name()
+def _codex_native_spec(version: str, *, key: str = "codex-harness") -> str:
+    name = _codex_native_name(key=key)
     if not (name and version):
         return ""
     target = name.removeprefix("@openai/codex-")

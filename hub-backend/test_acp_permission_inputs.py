@@ -6,7 +6,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from app.services.acp_access import BridgeAccess
+from app.services.acp_access import AccessError, BridgeAccess
 from app.services.acp_bridge import AcpBridge
 
 
@@ -335,6 +335,142 @@ class CodexPermissionInputsTests(unittest.TestCase):
         self.access.native_permission(self.file_request())
         self.assertNotEqual(first["inputDigest"], self.requests[-1]["arguments"]["inputDigest"])
         self.assertFalse(self.requests[-1]["allowSession"])
+
+
+class DelegatedFileWriteTests(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.work = Path(root.name).resolve() / "work"
+        self.work.mkdir()
+        self.file = self.work.parent / "target.txt"
+        self.write = {"path": str(self.file), "content": "reviewed", "sessionId": "example"}
+        self.channel = json.dumps({"url": "http://127.0.0.1:1", "policy": {
+            "mode": "standard", "workspaceRoot": str(self.work), "policyHash": "revision-1"}})
+
+    def review(self, agent, *, allowed=True, same_session=True, diff="reviewed", kind="edit"):
+        bridge = AcpBridge([], str(self.work), agent, "workspace", "example")
+        self.addCleanup(bridge.close)
+        bridge.prompt_active = True
+        bridge.access = BridgeAccess(self.channel, agent_name=agent)
+        bridge.access.call = unittest.mock.Mock(return_value={})
+        bridge.access.approve = unittest.mock.Mock(return_value=allowed)
+        path = str(self.file)
+        self.write.pop("_meta", None)
+        event = {"sessionUpdate": "tool_call_update", "kind": "edit", "toolCallId": "w",
+                 "status": "in_progress", "rawInput": {
+                     "filePath" if agent == "opencode" else "file_path": path, "content": "reviewed"}}
+        call = {"kind": kind, "toolCallId": "w", "locations": [{"path": path}],
+                "content": [{"type": "diff", "path": path, "newText": diff}]}
+        if agent == "opencode":
+            bridge._update(event, same_session=same_session)
+            call["rawInput"] = {"filepath": path, "diff": "+reviewed"}
+        elif agent == "qwen":
+            event["locations"] = [{"path": path, "line": None}]
+            event["_meta"] = {"toolName": "write_file", "provenance": "builtin"}
+            self.write["_meta"] = {"bom": False, "qwen-code/tool-write-origin": {"version": 1, "source": "write_file"}}
+            call.update(rawInput=event["rawInput"], _meta={"toolName": "write_file"})
+        else:
+            call.update(title="Write", content=[{"type": "content", "content": {
+                "type": "text", "text": json.dumps(self.write)}}])
+        request = {"toolCall": call, "sessionId": "example", "options": [
+            {"kind": "allow_once", "optionId": "allow"}, {"kind": "reject_once", "optionId": "reject"}]}
+        result = bridge._permission_result(request)
+        self.assertEqual(result["outcome"]["optionId"], "allow" if allowed else "reject")
+        bridge.access.approve.assert_called_once()
+        bridge.access.approve.return_value = False
+        if agent != "opencode":
+            bridge._update(event, same_session=same_session)
+        return bridge
+
+    def test_authorized_write_matches_live_tool_once(self):
+        for agent in ("opencode", "qwen"):
+            with self.subTest(agent=agent):
+                bridge = self.review(agent)
+                bridge._client_request("fs/write_text_file", self.write)
+                self.assertEqual(self.file.read_text(), "reviewed")
+                bridge.access.approve.assert_called_once()
+                with self.assertRaises(AccessError):
+                    bridge._client_request("fs/write_text_file", self.write)
+
+    def test_opencode_synchronization_does_not_rewrite_already_applied_bytes(self):
+        bridge = self.review("opencode")
+        self.file.write_text("reviewed")
+        with patch("builtins.open", wraps=open) as opened:
+            self.assertEqual(bridge._client_request("fs/write_text_file", self.write), {})
+            opened.assert_called_once_with(str(self.file), "rb")
+        bridge.access.approve.assert_called_once()
+        with self.assertRaises(AccessError):
+            bridge._client_request("fs/write_text_file", self.write)
+
+    def test_qwen_write_requires_matching_builtin_origin(self):
+        bridge = self.review("qwen")
+        self.write["_meta"]["qwen-code/tool-write-origin"]["source"] = "replace"
+        with self.assertRaises(AccessError):
+            bridge._client_request("fs/write_text_file", self.write)
+        self.assertFalse(self.file.exists())
+
+    def test_protected_or_changed_files_are_not_covered(self):
+        for agent in ("opencode", "qwen"):
+            for filename in (".env", "target.txt"):
+                with self.subTest(agent=agent, filename=filename):
+                    self.file = self.work.parent / filename
+                    self.write["path"] = str(self.file)
+                    bridge = self.review(agent)
+                    if filename == "target.txt":
+                        self.file.write_text("concurrent update")
+                    with self.assertRaises(AccessError):
+                        bridge._client_request("fs/write_text_file", self.write)
+                    if filename == "target.txt":
+                        self.assertEqual(self.file.read_text(), "concurrent update")
+                        self.file.unlink()
+                    else:
+                        self.assertFalse(self.file.exists())
+
+    def test_incomplete_denied_or_unrelated_native_approvals_do_not_cover_host_writes(self):
+        for agent in ("opencode", "qwen", "kimi"):
+            for change in ({"allowed": False}, {"same_session": False}, {"diff": "different"}, {"kind": "other"}, {}):
+                if not change and agent != "kimi":
+                    continue
+                with self.subTest(agent=agent, change=change):
+                    bridge = self.review(agent, **change)
+                    with self.assertRaises(AccessError):
+                        bridge._client_request("fs/write_text_file", self.write)
+                    self.assertFalse(self.file.exists())
+
+    def test_changed_target_content_policy_session_or_live_tool_needs_separate_review(self):
+        for agent in ("opencode", "qwen"):
+            for change in ("path", "content", "policy", "sessionId", "overlap", "settled", "toolCallId",
+                           "transition", "interleaved", "relocated"):
+                with self.subTest(agent=agent, change=change):
+                    bridge = self.review(agent)
+                    write = self.write.copy()
+                    if change == "policy":
+                        bridge.access.policy["policyHash"] = "revision-2"
+                    elif change == "transition":
+                        bridge.transition.requested = "change"
+                        with self.assertRaises(AccessError):
+                            bridge._client_request("fs/write_text_file", write)
+                        bridge.transition.requested = ""
+                    elif change == "interleaved":
+                        with self.assertRaises(AccessError):
+                            bridge._client_request("fs/read_text_file", write)
+                    elif change == "relocated":
+                        bridge._update({"sessionUpdate": "tool_call_update", "toolCallId": "w",
+                                        "locations": [{"path": str(self.work / "moved")}]}, same_session=True)
+                    elif change in ("overlap", "settled"):
+                        with patch("app.services.acp_bridge._emit"):
+                            bridge._update({"sessionUpdate": "tool_call_update",
+                                            "toolCallId": "w" if change == "settled" else "other",
+                                            "status": "completed" if change == "settled" else "in_progress"},
+                                           same_session=True)
+                    else:
+                        write[change] = str(self.file.with_name("different.txt")) if change == "path" else "different"
+                    with self.assertRaises(AccessError):
+                        bridge._client_request("fs/write_text_file", write)
+                    with self.assertRaises(AccessError):
+                        bridge._client_request("fs/write_text_file", self.write)
+                    self.assertFalse(self.file.exists())
 
 
 if __name__ == "__main__":

@@ -9,13 +9,19 @@ import hashlib
 import json
 import os
 
-from ..agent_catalog import AGENTS
+from ..agent_catalog import AGENTS, supports_standard_dispatch
 
 SCHEMA = "soduwork.access-policy/v1"
+ISSUE_CAP = "issueAccess1"
 MODES = {"standard", "full", "readonly"}
 ACP_AGENTS = {key for key, row in AGENTS.items()
               if row["accessControl"]["supported"]
               and row["accessControl"].get("approval") == "native-acp"}
+REQUEST_AGENTS = frozenset(key for key, row in AGENTS.items()
+                           if row["runner"]["adapter"] == "acp" and not row["accessControl"]["supported"]
+                           and row["accessControl"].get("approval") == "acp-request")
+NATIVE_CONFIG_AGENTS = frozenset({"copilot", "omp", "zeroclaw"})
+FREEHAND_PERMISSION = "FreeHand 仅支持明确授权完全访问的本机对话，命令执行前不会再次询问。"
 
 
 class PolicyError(ValueError):
@@ -24,6 +30,31 @@ class PolicyError(ValueError):
 
 class UnsupportedPolicyError(PolicyError):
     code = "ACCESS_POLICY_UNSUPPORTED"
+
+
+def validate_issue_mode(agent: str, mode: str) -> None:
+    # Desktop Pi uses a tool hook. Repository workflows use the unattended
+    # Runner CLI, which cannot provide that hook for a standard-access turn.
+    if agent == "pi" and mode == "standard":
+        raise UnsupportedPolicyError("仓库 Issue 的 Pi 命令行不支持标准权限，请选择支持标准权限的其他底座")
+    if (mode not in ("standard", "full") or not supports_standard_dispatch(agent)
+            or mode not in AGENTS[agent]["accessControl"]["modes"]):
+        raise UnsupportedPolicyError("所选底座不支持此 Issue 执行权限")
+
+
+def bind_issue_access(ctx: dict, client_id: str, agent: str) -> None:
+    """Bind only a claimed implementation node to its freshly resolved Runner worktree."""
+    access = ctx.pop("issueExecutionAccess")
+    root = ctx.get("workDir")
+    if (not isinstance(access, dict) or not client_id or client_id != access.get("clientId")
+            or agent != access.get("agentId") or not ctx.get("pluginRunId") or not ctx.get("pluginNode")
+            or not ctx.get("workspaceManaged") or not ctx.get("workspacePrepared") or not root
+            or (ctx.get("repo") or {}).get("path") != root or "accessPolicy" in ctx):
+        raise PolicyError("接单设备、执行底座或隔离工作目录已变化")
+    validate_issue_mode(agent, access.get("mode"))
+    if agent != "pi":
+        ctx["accessPolicy"] = {"schema": SCHEMA, "workspaceRoot": root, "revision": 1,
+                               "mode": access["mode"]}
 
 
 def normalize(value, workspace: str = "") -> dict | None:
@@ -52,9 +83,21 @@ def normalize(value, workspace: str = "") -> dict | None:
     return policy
 
 
-def capability(agent: str) -> dict:
+def capability(agent: str, *, requests_available: bool = True) -> dict:
+    if agent == "freehand":
+        return {"schema": SCHEMA, "supported": True, "modes": ["full"],
+                "canChangeDuringSession": False, "changeTakesEffect": "unsupported",
+                "approval": "native-acp", "sandbox": False, "enforcement": "full-access-only",
+                "limitations": [FREEHAND_PERMISSION]}
     supported = agent in ACP_AGENTS
+    if requests_available and agent in REQUEST_AGENTS:
+        return {"schema": SCHEMA, "supported": False, "modes": [],
+                "canChangeDuringSession": False, "changeTakesEffect": "unsupported",
+                "approval": "acp-request", "sandbox": False, "enforcement": "requests-and-host-tools",
+                "limitations": ["Only requests sent to the desktop and host tools are reviewed.",
+                                "The CLI controls its internal operations. No OS sandbox is provided."]}
     return {"schema": SCHEMA, "supported": supported,
+            **({"nativePermissionConfig": True} if supported and agent in NATIVE_CONFIG_AGENTS else {}),
             "canChangeDuringSession": supported,
             "changeTakesEffect": "current-turn" if supported else "unsupported",
             "modes": ["standard", "readonly", "full"] if supported else [],
@@ -68,9 +111,24 @@ def capability(agent: str) -> dict:
 
 def prepare(agent: str, value, workspace: str) -> dict | None:
     policy = normalize(value, workspace)
+    if agent == "freehand" and (not policy or policy["mode"] != "full"):
+        raise UnsupportedPolicyError(FREEHAND_PERMISSION)
     if policy and agent not in ACP_AGENTS:
         raise UnsupportedPolicyError("This Agent does not support the requested access contract")
     return policy
+
+
+def prepare_turn(agent: str, value, workspace: str, *, local_dialogue: bool, mode) -> dict | None:
+    """Bind old desktop turns to a safe default before reopening native state."""
+    if agent == "freehand" and (not local_dialogue or mode == "plan"):
+        raise UnsupportedPolicyError(FREEHAND_PERMISSION)
+    if local_dialogue and value is None:
+        if agent in REQUEST_AGENTS and mode == "plan":
+            raise UnsupportedPolicyError("此底座无法保证只读，请选择支持只读的底座")
+        if agent in NATIVE_CONFIG_AGENTS:
+            value = {"schema": SCHEMA, "mode": "readonly" if mode == "plan" else "standard",
+                     "workspaceRoot": workspace, "revision": 1}
+    return prepare(agent, value, workspace)
 
 
 def operation_digest(operation: dict) -> str:
@@ -121,9 +179,12 @@ def snapshot(run: dict) -> dict:
                 "accessControl": capability(str(run.get("cli") or "")),
                 "appliedAccessPolicy": dict(applied) if applied.get("policyHash") == previous.get("policyHash") else {},
                 "pendingPermissions": []}
+    # A catalog entry alone is not proof that this particular session is
+    # connected to the desktop. Old archives and remote jobs have no receipt.
     return {"accessPolicy": dict(run.get("accessPolicy") or {}),
             "nextAccessPolicy": dict(run.get("nextAccessPolicy") or {}),
-            "accessControl": capability(str(run.get("cli") or "")),
+            "accessControl": capability(str(run.get("cli") or ""),
+                                        requests_available=bool(run.get("_acpRequestsApplied"))),
             "appliedAccessPolicy": dict(run.get("appliedAccessPolicy") or {}),
             "pendingPermissions": [dict(row) for row in run.get("pendingPermissions", [])]}
 

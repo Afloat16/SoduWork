@@ -174,7 +174,11 @@ if (typeof electron === 'string') {
         const requestedLocale = url.searchParams.get('locale')
         const locale = ['en-US', 'ja-JP', 'ko-KR'].includes(requestedLocale) ? requestedLocale : 'zh-CN'
         const theme = url.searchParams.get('theme') === 'dark' ? 'dark' : 'light'
-        body = Buffer.from(body.toString().replace('<head>', `<head><script>localStorage.setItem('soduwork.locale',${JSON.stringify(locale)});localStorage.setItem('soduwork-hub-theme',${JSON.stringify(theme)})</script>`))
+        // A Mac user agent with the host's multi-touch hardware looks like iPadOS.
+        // Override this capability before React mounts, only for the desktop Mac fixture.
+        const desktopMac = url.searchParams.get('device') === 'mac'
+          ? "Object.defineProperty(navigator,'maxTouchPoints',{value:0});" : ''
+        body = Buffer.from(body.toString().replace('<head>', `<head><script>${desktopMac}localStorage.setItem('soduwork.locale',${JSON.stringify(locale)});localStorage.setItem('soduwork-hub-theme',${JSON.stringify(theme)})</script>`))
       }
       res.writeHead(200, { 'content-type': file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : file.endsWith('.svg') ? 'image/svg+xml' : file.endsWith('.html') ? 'text/html' : 'application/octet-stream' }); res.end(body)
     })
@@ -259,9 +263,13 @@ if (typeof electron === 'string') {
     await until('!!document.querySelector(".w-meta .public-text-button")', 'retry state')
     mode = 'available'; await js('document.querySelector(".w-meta .public-text-button").click()')
     await until('document.querySelectorAll(".public-platform-packages a").length===7', 'download retry recovers')
-    mode = 'windows-only'
     win.webContents.setUserAgent('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36')
-    await win.loadURL(origin)
+    const desktopMacUrl = origin + '/?device=mac'
+    await win.loadURL(desktopMacUrl)
+    assert.equal(await js('navigator.maxTouchPoints'), 0)
+    await until(`${primary}?.getAttribute("href")?.startsWith("/api/v1/download/client/mac/")`, 'published Mac download')
+    mode = 'windows-only'
+    await win.loadURL(desktopMacUrl)
     await until('document.querySelector(".w-meta")?.textContent.includes("尚未发布")', 'unpublished Mac state')
     await followPlatformLink('查看各平台发布状态')
     assert.deepEqual(await js('[...document.querySelectorAll(".public-platform-packages a")].map(el => el.getAttribute("href"))'), ['/api/v1/download/client'])
@@ -281,6 +289,7 @@ if (typeof electron === 'string') {
     win.webContents.debugger.attach('1.3')
     await win.webContents.debugger.sendCommand('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 })
     await checkIosDownloads(origin)
+    assert.equal(await js('navigator.maxTouchPoints'), 5, 'iPad desktop mode retains multi-touch capability')
     await win.webContents.debugger.sendCommand('Emulation.setTouchEmulationEnabled', { enabled: false })
     win.webContents.debugger.detach()
     results.push({ name: 'unpublished platform, retry and OS-specific download safety', ok: true })

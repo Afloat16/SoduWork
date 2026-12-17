@@ -19,8 +19,8 @@ const mac = process.platform === 'darwin';
 let win;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const js = code => win.webContents.executeJavaScript(code, true);
-async function until(check, label) {
-  for (let i = 0; i < 120; i++) { if (await check()) return; await delay(25); }
+async function until(check, label, attempts = 120) {
+  for (let i = 0; i < attempts; i++) { if (await check()) return; await delay(25); }
   throw Error('Timed out: ' + label);
 }
 async function click(selector) {
@@ -55,6 +55,12 @@ async function matchesBar(label) {
   assert.equal(themes.at(-1).height, 34);
   return color;
 }
+// Captured macOS colors can differ by a channel step after color conversion.
+function assertColor(actual, expected, label) {
+  if (!mac) return assert.equal(actual, expected, label);
+  const rgb = hex => Buffer.from(hex.slice(1), 'hex');
+  assert.ok(rgb(expected).every((v,i) => Math.abs(rgb(actual)[i]-v) <= 2), label + ': ' + actual + ' vs ' + expected);
+}
 function luminance(rgb) {
   const [r, g, b] = rgb.map(value => value / 255)
     .map(value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4);
@@ -69,7 +75,7 @@ async function verifyPalettes() {
     // This fixture keeps the flat material while switching palettes.
     const token = theme === 'azure' ? '--accent-hover' : '--accent';
     const expected = await js(`getComputedStyle(document.querySelector('.window-menu')).getPropertyValue(${JSON.stringify(token)}).trim()`);
-    assert.equal(sample.color, expected.toLowerCase(), theme + ' titlebar color');
+    assertColor(sample.color, expected.toLowerCase(), theme + ' titlebar color');
     if (!mac) {
       const foreground = await js(`getComputedStyle(document.querySelector('[data-window-menu="file"]')).color`);
       const fg = luminance(foreground.match(/\d+/g).map(Number)), bg = luminance(sample.pixel);
@@ -83,20 +89,116 @@ async function verifyPalettes() {
 async function shot(name) {
   fs.writeFileSync(path.join(output, name + '.png'), (await win.webContents.capturePage()).toPNG());
 }
+async function verifyGlassMotion() {
+  const devtools = win.webContents.debugger;
+  if (!devtools.isAttached()) devtools.attach('1.3');
+  const motion = value => devtools.sendCommand('Emulation.setEmulatedMedia', {
+    features: value ? [{ name: 'prefers-reduced-motion', value }] : []
+  });
+  async function verifyStill() {
+    await motion('reduce');
+    await until(() => js(`!document.documentElement.hasAttribute('data-flow-running') &&
+      document.querySelector('.window-menu').getAnimations({subtree:true}).length === 0`), 'still titlebar');
+    assert.ok(await js(`document.querySelector('.wm-flow').checkVisibility()`));
+  }
+  // Sample the actual strip at fixed times. A slow pan can have a running
+  // animation but produce almost identical frames during the first second.
+  async function frame(ms) {
+    const names = await js(`(async () => {
+      const animations = document.querySelector('.window-menu').getAnimations({subtree:true});
+      for (const a of animations) { a.pause(); a.currentTime = ${ms}; }
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return animations.map(a => a.animationName);
+    })()`);
+    for (const name of ['wm-float','wm-glide']) assert.ok(names.includes(name), name);
+    return (await win.webContents.capturePage({x:300,y:0,width:600,height:34})).toBitmap();
+  }
+  try {
+    // Exercise the transition even on hosts that allow motion by default.
+    await verifyStill();
+    await motion('no-preference');
+    // DevTools can return before SkinFlow receives the media query change.
+    await until(() => js("document.documentElement.hasAttribute('data-flow-running')"), 'titlebar resumes motion');
+    const start = await frame(0), later = await frame(1000);
+    assert.equal(start.length, later.length);
+    let changed = 0;
+    for (let i = 0; i < start.length; i += 4) {
+      if (Math.abs(start[i+2] - later[i+2]) >= 10) changed++;
+    }
+    assert.ok(changed > start.length / 4 * .05, 'visible glass motion in the first second');
+    await verifyStill();
+  } finally {
+    await motion('');
+  }
+  report.cases.push('Glass reflections move visibly in the first second and settle under reduced motion.');
+}
+async function verifyFlowLaunch() {
+  const tools = win.webContents.debugger;
+  if (!tools.isAttached()) tools.attach('1.3');
+  await tools.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+  await tools.sendCommand('Emulation.setEmulatedMedia', {
+    features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }]
+  });
+  const guide = "!!document.querySelector('.skin-flow-guide:not([hidden])')";
+  const marker = "localStorage.getItem('soduwork.skin-flow.v1:' + JSON.stringify(['fixture', 'launch']))";
+  async function launch(previewFlow, limited, setup = '') {
+    await win.loadFile(path.join(client, 'desk.html'), { query: { panel: 'workspace' } });
+    win.webContents.send('workspace-motion-state', { active: true, limited, previewFlow });
+    await js(`SoduWorkAPI.hubBase=()=> 'fixture'; ${setup}
+      dispatchEvent(new CustomEvent('soduwork-device-auth',{detail:{state:'active',user:{id:'launch'}}}));`);
+  }
+  await launch(true, false, "cfg.visualStyle='minimal';");
+  await until(() => js(guide), 'forced preview with explicit style', 300);
+  assert.equal(await js(marker), null, 'preview does not consume the first look');
+  assert.equal(await js('cfg.visualStyle'), 'minimal');
+  await launch(false, true);
+  await until(() => js("!!document.querySelector('.skin-flow-guide[hidden]')"), 'first look starts');
+  win.webContents.send('workspace-motion-state', { active: false, limited: true });
+  await until(() => js("!document.querySelector('.skin-flow-guide')"), 'background interrupts guide');
+  assert.equal(await js(marker), null);
+  win.webContents.send('workspace-motion-state', { active: true, limited: true });
+  await until(() => js(guide), 'static first look with limited GPU', 300);
+  assert.equal(await js("document.documentElement.hasAttribute('data-flow-running')"), false);
+  assert.equal(await js(marker), '1');
+  await launch(true, false);
+  await until(() => js(guide), 'forced preview after normal first look', 300);
+  assert.equal(await js("document.documentElement.hasAttribute('data-flow-running')"), true);
+  await launch(false, false, "cfg._lastSkinId='jade-orb'; localStorage.removeItem('soduwork.skin-flow.v1:' + JSON.stringify(['fixture','launch']));");
+  await until(() => js(marker), 'non-default skin skips introduction');
+  assert.equal(await js("!!document.querySelector('.skin-flow-guide')"), false);
+  assert.equal(await js('currentSkinId()'), 'jade-orb');
+  await tools.sendCommand('Emulation.setEmulatedMedia', { features: [] });
+  report.cases.push('Source preview is independent of first use, limited graphics display static art, and other skins skip the guide.');
+}
+
 async function verifySkinPicker() {
+  await verifyFlowLaunch();
   await win.loadFile(path.join(client, 'desk.html'), { query: { panel:'workspace', view:'skin' } });
   await js(`dispatchEvent(new CustomEvent('soduwork-device-auth', {detail:{state:'active',user:{id:'fixture',displayName:'Fixture'}}}));
     WorkspaceHost.open('skin');renderSkinGrid();void 0;`);
   await until(() => js(`document.querySelector('.skin-card.active')?.checkVisibility() &&
     document.documentElement.dataset.windowTitlebar === ${JSON.stringify(mac ? 'hidden-inset' : 'overlay')}`), 'appearance and titlebar ready');
-  const skins = await js('SkinRegistry.BUILTIN_SKINS.map(({id,character,palette,material}) => ({id,character,palette,material}))');
+  const skins = await js('SkinRegistry.getSelectableSkins().map(({id,character,palette,material}) => ({id,character,palette,material}))');
   const captionColors = {
-    'soduwork-logo':'#ffffff', 'soduwork-enlarged':'#ffffff',
+    'soduwork-logo':'#ffffff',
     'bear-vivid':'#e1edfd', 'box-biz':'#fef4f7', 'diamond-ice':'#deeefd',
-    'bear-ruby':'#e60012', 'box-ruby':'#c8101c',
-    'flat-azure':'#2563cf', 'flat-azure-glass':'#2563cf', 'soduwork-signature':'#e3edfd'
+    'bear-ruby':'#fbe9e4',
+    'jade-orb':'#e4f2ea', 'soduwork-signature':'#e3edfd'
   };
   assert.deepEqual(skins.map(s => s.id).sort(), Object.keys(captionColors).sort());
+  await js("document.querySelector('#visualStyleSeg [data-style=minimal]').click()");
+  assert.equal(await js("document.documentElement.hasAttribute('data-flow-skin')"), false);
+  // Native dragging intercepts input before DOM hit testing, even at opacity zero.
+  async function checkDragRegion() {
+    const regions = await js(`(() => {
+      const bar = document.querySelector('.window-menu'), layer = bar.querySelector('.wm-flow');
+      return [getComputedStyle(bar), getComputedStyle(layer), getComputedStyle(layer.querySelector('i')),
+        getComputedStyle(layer, '::before'), getComputedStyle(layer, '::after')].map(style => style.webkitAppRegion);
+    })()`);
+    assert.deepEqual(regions, ['drag', 'none', 'none', 'none', 'none'], 'only the title bar drags above the chat button');
+  }
+  await checkDragRegion();
+  await js("document.querySelector('#visualStyleSeg [data-style=flow]').click()");
   for (const skin of [...skins, skins[0]]) {
     const selector = '.skin-card[data-id="' + skin.id + '"]';
     await js('document.querySelector(' + JSON.stringify(selector) + ').click()');
@@ -110,6 +212,8 @@ async function verifySkinPicker() {
     assert.deepEqual([state.active,state.saved,state.character,state.theme,state.skin],
       [skin.id,skin.id,skin.character,skin.palette,skin.material]);
     await js('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+    // The native compositor may still hold the previous frame after a renderer paint.
+    await delay(180);
     const image = await win.webContents.capturePage(), size = image.getSize(), bitmap = image.toBitmap();
     const scale = size.width / state.width;
     const pixel = (fraction, y) => {
@@ -118,34 +222,29 @@ async function verifySkinPicker() {
     };
     const samples = [.24,.4,.52,.87].map(fraction => pixel(fraction, 24));
     const edge = pixel(.998, 24);
-    assert.equal(edge, captionColors[skin.id], skin.id + ' native edge');
-    if (['soduwork-logo','soduwork-enlarged','flat-azure'].includes(skin.id)) {
-      assert.deepEqual(samples, Array(4).fill(edge), skin.id + ' menu surface');
-    } else {
-      assert.ok(new Set([...samples, pixel(.64, 3)]).size > 1, skin.id + ' material');
-    }
-    if (skin.id === 'box-biz') {
-      const lid = ['#ff9f2e','#4f8ff5','#1ec79b','#ef5f92'];
-      assert.deepEqual([.20,.40,.64,.87].map(x => pixel(x,32)), lid);
-      assert.ok([.25,.50,.75].every(x => !lid.includes(pixel(x,32))), 'neighboring lid colors blend');
-      assert.ok(samples.every(hex => luminance([...Buffer.from(hex.slice(1),'hex')]) > .75), 'light menu surface');
-    }
-    if (['bear-vivid','bear-ruby','flat-azure-glass','diamond-ice'].includes(skin.id)) {
+    assertColor(edge, captionColors[skin.id], skin.id + ' native edge');
+    const wave = await js(`(() => {
+      const layer = document.querySelector('.wm-flow');
+      const art = getComputedStyle(layer,'::before'), detail = getComputedStyle(layer,'::after');
+      return { background:art.backgroundImage, animation:art.animationName,
+        pointerEvents:getComputedStyle(layer).pointerEvents, detail:detail.backgroundImage,
+        reduced:matchMedia('(prefers-reduced-motion:reduce)').matches };
+    })() `);
+    assert.equal(wave.pointerEvents, 'none');
+    await checkDragRegion();
+    assert.equal(wave.detail.includes('bear-vivid-pet.png'), skin.id === 'bear-vivid');
+    assert.ok(wave.background.includes(skin.id + '.webp'), skin.id + ' artwork');
+    assert.equal(wave.animation, wave.reduced ? 'none' : 'wm-glide');
+    assert.ok(new Set([...samples, pixel(.64, 3)]).size > 2, skin.id + ' material');
+    assert.ok([.32,.43,.61,.82].some(x => pixel(x,3) !== pixel(x,26)), skin.id + ' vertical relief');
+    {
       const fullSurface = await js(`(() => {
         const bar = document.querySelector('.window-menu'), layer = getComputedStyle(bar,'::before');
         return Math.abs(parseFloat(layer.width)-bar.getBoundingClientRect().width)<1 &&
           layer.clipPath==='none' && layer.borderRadius==='0px' && layer.pointerEvents==='none';
       })()`);
       assert.ok(fullSurface, skin.id + ' material covers the menu without a separate ornament');
-      if (skin.id === 'diamond-ice') {
-        assert.ok(new Set([.32,.43,.61,.82].map(x => pixel(x,20))).size >= 3, 'distinct crystal facets');
-        // The last face needs a visible edge before the native caption area.
-        const rightBand = Array.from({length:51}, (_, i) => Buffer.from(pixel(.85+i*.002,16).slice(1),'hex'));
-        assert.ok(rightBand.some((rgb,i) => i && rgb.reduce((d,v,k) => d+Math.abs(v-rightBand[i-1][k]),0)>15),
-          'right end contains a facet edge');
-      } else assert.notEqual(pixel(.55, 3), pixel(.55, 28), skin.id + ' vertical glass reflection');
     }
-    if (skin.id === 'soduwork-enlarged') assert.ok(state.font >= 15);
     if (!mac) {
       assert.equal(themes.at(-1).color, edge, skin.id + ' native caption');
       const topRight = (size.width + size.width - 12) * 4;
@@ -159,9 +258,10 @@ async function verifySkinPicker() {
     }
     fs.writeFileSync(path.join(output, skin.id + '.png'), image.crop({x:0,y:0,width:size.width,height:Math.round(34*scale)}).toPNG());
     report.colors.push({label:skin.id,samples,edge});
+    if (skin.id === 'bear-vivid') await verifyGlassMotion();
   }
   if (!mac) {
-    await js(`document.querySelector('.skin-card[data-id="soduwork-enlarged"]').click();
+    await js(`applyFontScale('large');
       SoduWorkI18n.setLocale('ja-JP');void 0`);
     win.setContentSize(360, 760);
     await until(() => js('innerWidth <= 361'), 'compact window');

@@ -13,6 +13,7 @@ const { needsBackup } = require('./device-artifact-archive.cjs');
 const METHODS = ['register', 'join', 'importChunk', 'importPlan', 'importPage', 'sealImport', 'discardImport', 'get', 'sourceCopies', 'nativeRows', 'list', 'catalog', 'page', 'directory', 'lifecycleRows', 'remoteLifecycleRows', 'lifecycle', 'cache', 'messages', 'changes', 'ack', 'workspace', 'legacyHistoryDevices', 'close'];
 const REMOTE_LIFECYCLE = "deleted=0 AND revision>0 AND json_extract(data,'$.cached')=1 AND coalesce(json_extract(data,'$.taskId'),'')<>''";
 METHODS.push('legacyHistoryDevices', 'savedCopyPrefix', 'archiveUpgradePage', 'markArchiveReviewed', 'saveDeviceHistory', 'deviceHistory', 'deviceHistoryVersion', 'requirementHistoryWindow', 'requirementToolDetail', 'requirementOutputReceipts', 'requirementArtifactHistory', 'previewGeneration', 'deviceHistoryAnchor', 'saveConversationTranscript', 'conversationTranscript', 'conversationTranscriptDigest');
+METHODS.push('replyFileIndex', 'replyFileBytes');
 function key(value) {
   if (typeof value !== 'string' || !value.trim() || value.length > 512 || /[\x00-\x1f]/.test(value))
     throw Error('Invalid local conversation identity');
@@ -63,6 +64,12 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
       CREATE TABLE IF NOT EXISTS history_turn_version(replica TEXT PRIMARY KEY,digest TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS device_history(replica TEXT PRIMARY KEY REFERENCES replicas(id),
         data TEXT NOT NULL,digest TEXT NOT NULL,updated INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS reply_files(replica TEXT NOT NULL REFERENCES device_history(replica) ON DELETE CASCADE,
+        turnId TEXT NOT NULL, userMessageIndex INTEGER NOT NULL, relative TEXT NOT NULL,
+        answerHash TEXT NOT NULL, sha256 TEXT NOT NULL, bytes BLOB NOT NULL,
+        PRIMARY KEY(replica,turnId,relative)) WITHOUT ROWID;
+      CREATE TRIGGER IF NOT EXISTS delete_reply_files AFTER UPDATE OF deleted ON replicas WHEN NEW.deleted=1
+        BEGIN DELETE FROM reply_files WHERE replica=NEW.id; END;
       CREATE TABLE IF NOT EXISTS import_chunks(replica TEXT NOT NULL,digest TEXT NOT NULL,offset INTEGER NOT NULL,
         body BLOB NOT NULL,PRIMARY KEY(replica,digest,offset));
       CREATE TABLE IF NOT EXISTS import_pages(replica TEXT NOT NULL,manifest TEXT NOT NULL,page INTEGER NOT NULL,
@@ -532,7 +539,16 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
       db.prepare(`INSERT INTO artifact_archive_review(replica,digest) SELECT replica,digest FROM device_history
         WHERE replica=? AND digest=? ON CONFLICT(replica) DO UPDATE SET digest=excluded.digest`).run(key(id), digest);
     },
-    saveDeviceHistory(id, value, { expectedRevision, expectedTransferId, expectedHistoryDigest, expectedCatalogRevision, transcriptTail } = {}) {
+    replyFileIndex(id) {
+      return db.prepare(`SELECT turnId,userMessageIndex,relative,answerHash,sha256,length(bytes) AS size
+        FROM reply_files WHERE replica=?`).all(key(id));
+    },
+    replyFileBytes(id, { turnId, relative, sha256, userMessageIndex, answerHash, size }) {
+      return db.prepare(`SELECT bytes FROM reply_files WHERE replica=? AND turnId=? AND relative=? AND sha256=?
+        AND userMessageIndex=? AND answerHash=? AND length(bytes)=?`)
+        .get(key(id), turnId, relative, sha256, userMessageIndex, answerHash, size)?.bytes;
+    },
+    saveDeviceHistory(id, value, { expectedRevision, expectedTransferId, expectedHistoryDigest, expectedCatalogRevision, transcriptTail, replyFiles } = {}) {
       const data = JSON.stringify(value);
       if (!value || !Array.isArray(value.snapshot?.messages) || !Array.isArray(value.snapshot?.tools) ||
           Buffer.byteLength(data) > 128 * 1024 * 1024) throw Error('Invalid device history snapshot');
@@ -552,6 +568,21 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
         db.prepare(`INSERT INTO device_history VALUES(?,?,?,?) ON CONFLICT(replica)
           DO UPDATE SET data=excluded.data,digest=excluded.digest,updated=excluded.updated
           WHERE device_history.digest<>excluded.digest`).run(row.id, data, digest, Date.now());
+        // Private to this database. Never add source text to a transcript,
+        // portable bundle, artifact inventory or the replication queue.
+        if (replyFiles?.length && id === row.id && expectedTransferId === '' && expectedHistoryDigest !== undefined &&
+            !value.historyProtection && !value.imported) {
+          const usage = db.prepare('SELECT count(*) AS count, total(length(bytes)) AS size FROM reply_files WHERE replica=?').get(id);
+          const insert = db.prepare('INSERT OR IGNORE INTO reply_files VALUES(?,?,?,?,?,?,?)');
+          const { MAX_FILES, MAX_BYTES } = require('./portable-workspace');
+          for (const file of replyFiles) {
+            if (usage.count >= MAX_FILES || usage.size + file.bytes.length > MAX_BYTES) break;
+            if (insert.run(id, file.turnId, file.userMessageIndex, file.relative, file.answerHash, file.sha256, file.bytes).changes) {
+              usage.size += file.bytes.length;
+              usage.count++;
+            }
+          }
+        }
         if (useTailIndex && db.prepare('SELECT digest FROM history_turn_version WHERE replica=?').get(row.id)?.digest !== digest)
           indexTurns(row.id, digest, value.snapshot.messages);
         if (!needsBackup(value.localArtifactHistory))

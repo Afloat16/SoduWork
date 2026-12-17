@@ -730,4 +730,4 @@ function createReaderProvider(profile, id, archive, guard, authorize, deliveryLi
   };
 }
 
-module.exports = { dependencies, record, pinLegacyDeliveries, repairEarlyPiVersions, list, readers, createReaderProvider, exportCopy, exportTurn, piTurnReceipt };
+module.exports = { dependencies, record, pinLegacyDeliveries, repairEarlyPiVersions, list, readers, createReaderProvider, exportCopy, exportTurn, piTurnReceipt, versionId, proof };

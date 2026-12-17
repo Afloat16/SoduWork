@@ -9,9 +9,6 @@
 .gv-tools{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:2px 2px 10px;font-size:max(var(--font-min-readable, 12px), calc(var(--text-xs) * var(--font-scale, 1)));color:var(--ink-3)}
 .gv-lg{display:inline-flex;align-items:center;gap:5px;font-weight:600}
 .gv-dot{width:10px;height:10px;border-radius:3px;display:inline-block}
-.gv-dot.gv-run{background:#4f6ef5}
-.gv-dot.gv-done{background:#37c26b}
-.gv-dot.gv-over{background:#f04a4a}
 .gv-dot.gv-td{width:3px;height:12px;border-radius:1px;background:var(--s-doing)}
 .gv-dot.gv-actual{height:5px;border-radius:2px;background:repeating-linear-gradient(90deg,#8a97ad 0 3px,transparent 3px 5px)}
 .gv-dot.gv-we{background:rgba(240,74,74,.12);border:1px solid rgba(240,74,74,.25)}
@@ -60,9 +57,12 @@
   transition:transform .1s ease,box-shadow .12s ease;min-width:22px;
 }
 .gv-bar:hover{box-shadow:0 3px 10px rgba(20,40,80,.32);z-index:3}
-.gv-bar.gv-run{background:#4f6ef5}
-.gv-bar.gv-done{background:#37c26b}
-.gv-bar.gv-over{background:#f04a4a}
+/* theme-allow: Running task status */
+.gv-dot.gv-run,.gv-bar.gv-run{background:#4f6ef5}
+/* theme-allow: Completed task status */
+.gv-dot.gv-done,.gv-bar.gv-done{background:#37c26b}
+/* theme-allow: Overdue task status */
+.gv-dot.gv-over,.gv-bar.gv-over{background:#f04a4a}
 /* Recurring tasks use a full-month dashed rhythm bar rather than a solid duration bar. */
 .gv-bar.gv-routine{
   background:repeating-linear-gradient(90deg,rgba(124,108,240,.85) 0 10px,rgba(124,108,240,.42) 10px 20px);

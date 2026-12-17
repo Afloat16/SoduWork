@@ -60,6 +60,7 @@ test('ordinary Runner turns can invoke the configured local generator through th
       const start = requests.length;
       const managed = runtimeSpec.modelMode === 'managed';
       const runnerRuntime = { async rpc(op, payload) {
+        if (op === 'runtime.detect') return require('./fixture/runner-access.cjs').runnerDetected(payload.key);
         if (op === 'runtime.models') return { ok: true, data: { ok: true, catalogAvailable: false, nativeDefaultAvailable: true, models: [] } };
         if (op === 'job.dispatch' || op === 'job.comment') {
           const note = op === 'job.dispatch' ? payload.task.note : payload.promptText;
@@ -88,7 +89,8 @@ test('ordinary Runner turns can invoke the configured local generator through th
       const adapter = createRunnerRuntimeAdapter({ app, runtimeSpec, runnerRuntime,
         modelConfig: { fetchModel: async () => ({ ok: true, model: localChat }) } });
       const session = await adapter.createSession({ runtimeId: runtimeSpec.id, identity: { clientId: 'fixture' },
-        native: { runner: { openOptions: { cwd, ref: 'fixture-' + runtimeSpec.id } } } });
+        native: { runner: { openOptions: { cwd, ref: 'fixture-' + runtimeSpec.id,
+          ...require('./fixture/runner-access.cjs').interactiveGrant(runtimeSpec.id, cwd) } } } });
       try {
         const ask = async text => {
           const result = await session.send({ text }).completion;

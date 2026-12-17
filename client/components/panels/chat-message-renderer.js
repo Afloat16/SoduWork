@@ -648,6 +648,7 @@
   function _render() {
     const el = ctx._mount();
     if (!el) return;
+    global.SoduWorkCreation?.resume(ctx);
     const draft = ctx._composerRework?.();
     let reworkMode = el.querySelector('[data-chat-rework]');
     if (draft && !reworkMode) {
@@ -1111,7 +1112,7 @@
       onResume: () => ctx._goalAction('continue'),
       onClear: ctx._removeGoal,
     });
-    parts.push(ctx._thinkingStatusHtml(busy));
+    parts.push(ctx._thinkingStatusHtml(busy || Boolean(historyMessage && preflight.firstStage)));
     /*
      * Display both unreachable errors and runs producing no output, including invalid or
      * unauthorized models rejected upstream without retries.
@@ -1189,7 +1190,7 @@
        updates still use _patchLiveStream above; current files are decorated
        only after the whole turn has settled. */
     const deliverySnapshot = { ...ctx._snap, deliveryPending: Boolean(ctx._pending || ctx._snap?.deliveryPending),
-      historyImagesLoading: historyIndexLoading };
+      historyImagesLoading: historyIndexLoading, replyFiles: ctx._replyFiles };
     const settledNow = !global.ChatDeliveries || global.ChatDeliveries.isSettled(deliverySnapshot);
     const restoreReading = _preserveReadingPosition(scroll, list);
     const finishThinkingFold = global.ChatThinkingCollapse?.capture(list, scroll, String(ctx._ref || '') + '|' + nextOutputScope);
@@ -1266,12 +1267,14 @@
       ChatOutputLinks.hydrateVideos(list, ctx._outs || [], { ref: ctx._ref, api: ctx._api() });
     }
     global.ChatDeliveries?.hydrate(list, { ref: ctx._ref, api: ctx._api(), snapshot: ctx._snap });
+    global.SoduWorkCreationDialogue?.sync(ctx, list, settledNow && !busy && !failed && !paused &&
+      !budgetStopped && !quotaBlocked && !sessionOpenFailure && !pluginAuthorizationBlocked);
     if (global.ChatTools && typeof ChatTools.linkifyOutputs === 'function') {
-      ChatTools.linkifyOutputs(list, ctx._outs, String(ctx._ref || '') + '\u0000' + (ctx._outAt || ''), ctx._snap);
+      ChatTools.linkifyOutputs(list, ctx._outs, String(ctx._ref || '') + '\u0000' + (ctx._outAt || ''), deliverySnapshot);
     }
     ctx._renderTaskStartPrompt();
     ctx._syncSlowStatusTicker(busy && execution.stalled);
-    if (global.ChatWorkbench) ChatWorkbench.render(el, ctx._snap, ctx._outs);
+    if (global.ChatWorkbench) ChatWorkbench.render(el, ctx._snap, ctx._outs, ctx._replyFiles);
     if (stick && scrollState) _followLatest(scrollState, false);
     else _updateScrollButton(scrollState);
 

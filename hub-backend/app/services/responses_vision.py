@@ -7,11 +7,14 @@ compatibility callers only.
 """
 from __future__ import annotations
 
+import base64
 import copy
 import json
 import re
 from typing import Any, Awaitable, Callable
+from urllib.parse import unquote_to_bytes
 
+from . import svg_source
 
 _DATA_IMAGE = re.compile(
     r"^data:(image/[a-z0-9][a-z0-9.+-]*);base64,([A-Za-z0-9+/=\r\n]+)$",
@@ -27,6 +30,9 @@ _MAX_CONTEXT = 6000
 # gateway sees the turn.
 _MAX_BATCH_IMAGES = 4
 _MAX_IMAGES = 20
+_MAX_SVG_BYTES = 8 * 1024 * 1024
+_MAX_TOTAL_SVG_BYTES = 20 * 1024 * 1024
+_SVG_URL = re.compile(r"^data:(?:image/svg(?:\+xml)?|application/svg\+xml)(?=[;,])", re.I)
 
 
 def _image_url(block: dict) -> str:
@@ -64,6 +70,62 @@ def _references(value: Any, output: list[tuple[Any, Any, dict]]) -> None:
                 output.append((value, key, item))
             else:
                 _references(item, output)
+
+
+def _is_svg(block: dict) -> bool:
+    return bool(_SVG_URL.match(_image_url(block)) or
+                svg_source.is_svg(content_type=block.get("mimeType")))
+
+
+def _svg_bytes(block: dict) -> bytes:
+    url = _image_url(block)
+    if url:
+        header, comma, raw = url.partition(",")
+        if not comma or not _SVG_URL.match(url):
+            raise ValueError("请直接上传 SVG 附件")
+        encoded = header.lower().endswith(";base64")
+    else:
+        raw, encoded = str(block.get("data") or ""), True
+    if len(raw) > _MAX_SVG_BYTES * 3:
+        raise ValueError("单个 SVG 附件不能超过 8 MB")
+    if encoded:
+        try:
+            data = base64.b64decode(raw.replace("\r", "").replace("\n", ""), validate=True)
+        except ValueError as exc:
+            raise ValueError("SVG 附件内容损坏") from exc
+    else:
+        data = unquote_to_bytes(raw)
+    if len(data) > _MAX_SVG_BYTES:
+        raise ValueError("单个 SVG 附件不能超过 8 MB")
+    return data
+
+
+def _replace_svg(refs, text_type: str):
+    sources = [ref for ref in refs if _is_svg(ref[2])]
+    if not sources:
+        return refs
+    if len(sources) > _MAX_IMAGES:
+        raise ValueError(f"本次最多处理 {_MAX_IMAGES} 个 SVG 附件")
+    total = 0
+    for container, key, block in sources:
+        data = _svg_bytes(block)
+        total += len(data)
+        if total > _MAX_TOTAL_SVG_BYTES:
+            raise ValueError("本次 SVG 附件合计不能超过 20 MB")
+        container[key] = {"type": text_type, "text": svg_source.block(data, len(sources))}
+    return [ref for ref in refs if not _is_svg(ref[2])]
+
+
+def normalize_images(raw: dict, text_type: str) -> tuple[dict, bool]:
+    """Convert inline SVG before routing, even on native or text-only models."""
+    refs: list[tuple[Any, Any, dict]] = []
+    _references(raw, refs)
+    if not any(_is_svg(block) for _, _, block in refs):
+        return raw, bool(refs)
+    payload = copy.deepcopy(raw)
+    refs = []
+    _references(payload, refs)
+    return payload, bool(_replace_svg(refs, text_type))
 
 
 def _context(value: Any, parts: list[str]) -> None:
@@ -131,6 +193,7 @@ async def prepare(
     payload = copy.deepcopy(raw)
     refs: list[tuple[Any, Any, dict]] = []
     _references(payload, refs)
+    refs = _replace_svg(refs, text_type)
     if not refs:
         return payload, {"imageBlocks": 0, "routed": False, "reason": ""}
 

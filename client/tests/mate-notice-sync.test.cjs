@@ -717,6 +717,67 @@ async function cachedNoticeFixture(rows, durable) {
   return { view: fixture({ persistence, values }), persistence, values };
 }
 
+for (const durable of [false, true]) {
+  test('mark all retains history and only consumes confirmed inbox rows, durable=' + durable, async () => {
+    const received = ['one', 'two', 'three'].map(id => message({ id: 'mate_' + id, serverMessageId: id,
+      messageId: id, read: false, at: 100 }));
+    const { view, values, persistence } = await cachedNoticeFixture([...received, ...cachedSenderRows()], durable);
+    await view.sync.restore();
+    view.ctx.logNotice('local reminder', null, 'remind');
+    const original = view.api.markMateMessageRead;
+    view.api.markMateMessageRead = async id => {
+      if (id === 'two') return { ok: true, status: 'delivered' };
+      if (id === 'three') throw Error('offline');
+      return original(id);
+    };
+    await assert.rejects(view.sync.markAllRead(), /部分通知/);
+    assert.equal(view.unread(), 2);
+    assert.equal(view.sync.rows('received').length, 4);
+    assert.equal(view.sync.rows('sent').length, 1);
+    assert.equal(view.sync.rows('received', true).find(r => r.kind === 'mate_receipt').read, false);
+    const reopened = fixture({ values, persistence });
+    await reopened.sync.restore();
+    assert.equal(reopened.unread(), 2);
+    await reopened.sync.markAllRead();
+    assert.deepEqual(reopened.calls.map(call => call[1]).sort(), ['three', 'two']);
+    assert.equal(reopened.unread(), 0);
+    assert.equal(reopened.sync.rows('received').length, 4);
+  });
+}
+
+test('mark all batches the full inbox and leaves newly arrived messages unread', async () => {
+  const received = Array.from({length: 105}, (_, i) => message({id:'m'+i, messageId:'c'+i, status:'delivered'}));
+  const f = fixture({ received });
+  await f.sync.refresh('received');
+  const wait = deferred(), read = f.api.markMateMessageRead;
+  let inFlight = 0, peak = 0;
+  f.api.markMateMessageRead = async id => {
+    peak = Math.max(peak, ++inFlight);
+    await wait.promise; inFlight--;
+    return read(id);
+  };
+  const pending = f.sync.markAllRead();
+  f.ctx.logNotice('new reminder', null, 'remind');
+  received.push(message({id:'new', messageId:'new', status:'delivered'}));
+  await f.sync.refresh('received');
+  wait.resolve(); await pending;
+  assert.ok(peak > 0 && peak <= 8);
+  assert.equal(f.unread(), 2);
+  assert.equal(f.sync.rows('received').length, 107);
+  assert.ok(f.sync.rows('received').find(row=>row.serverMessageId==='new' && !row.read));
+});
+
+test('switching accounts cancels subsequent read batches and drops late responses', async () => {
+  const f = fixture({received:Array.from({length: 12}, (_, i) => message({id:'m'+i, messageId:'c'+i, status:'delivered'}))});
+  await f.sync.refresh('received');
+  const wait = deferred(), starts = [];
+  f.api.markMateMessageRead = async id => { starts.push(id); return wait.promise; };
+  const pending = f.sync.markAllRead();
+  f.scope('user-b'); f.ctx.logNotice('another account', null, 'remind');
+  wait.resolve({ok:true,status:'read'}); await pending;
+  assert.equal(starts.length, 8); assert.equal(f.unread(), 1);
+});
+
 test('旧回执缺失阶段时间时只恢复状态，空同步和重开都不能把发送时间当作送达或已读时间', async () => {
   for (const [status, field] of [['read', 'readAt'], ['delivered', 'deliveredAt']]) {
     for (const at of [undefined, null, 0]) {

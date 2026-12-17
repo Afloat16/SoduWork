@@ -4,6 +4,7 @@
   function create(options) {
     let base = {company: [], personal: [], enabledCompany: []};
     let pending = new Map(), serial = 0, epoch = 0, running = null, error = '';
+    let tagsDuringSave = null;
     const key = item => item.kind + ':' + item.id;
     function view() {
       const result = {...base, personal: (base.personal || []).map(x => ({...x}))};
@@ -18,7 +19,21 @@
     const state = () => ({saving: !!running, pending: pending.size, error});
     const emit = () => options.onChange(view(), state());
     function replace(value) { base = value; emit(); }
+    function mergeTags(value, {kind, id, tags}) {
+      const rows = value[kind];
+      if (!rows?.some(row => row.id === id)) return value;
+      return {...value, [kind]: rows.map(row => row.id === id ? {...row, tags} : row)};
+    }
+    function applyTags(kind, id, tags) {
+      if (kind !== 'company' && kind !== 'personal') return;
+      const edit = {kind, id, tags: [...tags]};
+      base = mergeTags(base, edit);
+      // A selection response contains a full catalog captured before this edit.
+      tagsDuringSave?.set(key(edit), edit);
+      emit();
+    }
     function reset(value) {
+      tagsDuringSave = null;
       epoch++; pending.clear(); running = null; error = ''; base = value || {company: [], personal: [], enabledCompany: []}; emit();
     }
     function toggle(kind, id) {
@@ -37,9 +52,11 @@
         try {
           while (pending.size && generation === epoch) {
             const batch = [...pending.values()].slice(0, 50);
+            tagsDuringSave = new Map();
             const result = await options.save(batch.map(({revision, ...item}) => item));
             if (generation !== epoch) return false;
-            base = result;
+            base = [...tagsDuringSave.values()].reduce(mergeTags, result);
+            tagsDuringSave = null;
             for (const item of batch) if (pending.get(key(item))?.revision === item.revision) pending.delete(key(item));
             if (result.warning) options.onWarning?.(result.warning);
             emit();
@@ -49,12 +66,12 @@
           if (generation === epoch) error = options.errorText?.(e) || String(e.message || e);
           return false;
         } finally {
-          if (generation === epoch) { running = null; emit(); }
+          if (generation === epoch) { running = null; tagsDuringSave = null; emit(); }
         }
       });
       emit(); return running;
     }
-    return {view, state, replace, reset, toggle, flush};
+    return {view, state, replace, reset, toggle, flush, applyTags};
   }
   global.SoduWorkConnectorSelection = {create};
 })(typeof window === 'undefined' ? globalThis : window);

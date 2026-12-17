@@ -17,7 +17,26 @@ function authResult(key,result){if(key==='wecom'){const text=result.output.trim(
 }
 function trustedSender(event){try{const url=new URL(event.senderFrame?.url||event.sender.getURL());return url.protocol==='file:'&&runtime.inside(path.resolve(__dirname,'../..'),fileURLToPath(url));}catch(_){return false}}
 function create(options){return require('./service.cjs').create(options,{loginHint,authResult});}
-function install(options){const {app,ipcMain}=options;const service=create(options);installed=service;const methods={status:[],refresh:[],prepare:[],connect:[],cancel:[],disconnect:[],openAuth:[]};for(const action of Object.keys(methods))ipcMain.handle('platform-connection-'+action,async(event,key,payload)=>{if(!trustedSender(event))return{ok:false,reason:'只允许 SoduWork 客户端管理平台连接'};try{return await service[action](String(key||''),payload||{})}catch(error){return{ok:false,reason:error.message}}});app.on('before-quit',()=>service.close());app.whenReady().then(()=>Promise.allSettled(Object.keys(runtime.LABELS).map(key=>service.refresh(key)))).catch(()=>{});return service;}
-async function guidance(key){return installed?installed.guide(key):''}
-async function conversationGuidance(scope){return installed?installed.conversationGuide(scope):''}
-module.exports={create,install,guidance,conversationGuidance,loginHint,authResult,trustedSender};
+function install(options) {
+  const { app, ipcMain } = options;
+  const service = installed = create(options);
+  for (const action of ['status','refresh','prepare','connect','cancel','disconnect','openAuth','list','create','update','discard']) {
+    ipcMain.handle('platform-connection-' + action, async (event, key, payload) => {
+      if (!trustedSender(event) || event.sender.mainFrame && event.senderFrame !== event.sender.mainFrame)
+        return { ok: false, reason: '只允许 SoduWork 客户端管理平台连接' };
+      try { return await service[action](String(key || ''), action === 'list' ? undefined : payload); }
+      catch (error) { return { ok: false, reason: error.message }; }
+    });
+  }
+  app.on('before-quit', () => service.close());
+  app.whenReady().then(() => Promise.allSettled(Object.keys(runtime.LABELS).map(async key => {
+    const { items } = await service.list(key);
+    await Promise.allSettled(items.filter(row => !row.draft || row.added && row.state !== 'needs_setup')
+      .map(({ connectionId }) => service.refresh(key, { connectionId })));
+  }))).catch(() => {});
+  return service;
+}
+async function list(key, owner) { return installed ? installed.list(key, owner) : { ok: true, items: [] }; }
+async function guidance(key, input) { return installed ? installed.guide(key, input) : ''; }
+async function conversationGuidance(scope, selected) { return installed ? installed.conversationGuide(scope, selected) : ''; }
+module.exports = { create, install, list, guidance, conversationGuidance, loginHint, authResult, trustedSender };

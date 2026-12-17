@@ -9,6 +9,8 @@ import './admin-access-pages.css'
 import { detailText } from './audit-detail.js'
 import { FILTERS, actInfo, fmtT, auditEnvironmentLabel } from './audit-format.js'
 
+const emptyFilters = { action: '', actor: '', start: '', end: '' }
+
 function localMidnight(date, days = 0) {
   const boundary = new Date(date + 'T00:00:00')
   boundary.setDate(boundary.getDate() + days)
@@ -19,7 +21,7 @@ function localMidnight(date, days = 0) {
 export default function Audit() {
   useLocale()
   const listRef = useViewportHeight()
-  const [filters, setFilters] = useState({ action: '', actor: '', start: '', end: '' })
+  const [filters, setFilters] = useState(emptyFilters)
   const { action, actor, start, end } = filters
   const query = useMemo(() => ({
     ...(action && { action }),
@@ -76,15 +78,11 @@ export default function Audit() {
   const items = (data && data.items) || []
   const total = (data && data.total) || 0
   const pages = Math.max(1, Math.ceil(total / pageSize))
-  const environment = auditEnvironmentLabel(data?.environment)
+  const unavailable = loading || error || dateError
+  const environment = !unavailable && auditEnvironmentLabel(data?.environment)
 
   return (
     <section className="admin-access-page admin-audit-page">
-      <div className="statrow admin-access-summary">
-        <div className="stat"><div className="sv">{loading || error ? '—' : total}</div><div className="sl"><span className="sd" style={{ background: 'var(--c-blue)' }} />{tx("符合条件记录")}</div></div>
-        <div className="stat"><div className="sv">{loading || error ? '—' : items.length}</div><div className="sl"><span className="sd" style={{ background: 'var(--accent)' }} />{tx("本页记录")}</div></div>
-        <div className="stat"><div className="sv">{loading || error ? '—' : `${page} / ${pages}`}</div><div className="sl"><span className="sd" style={{ background: 'var(--offline)' }} />{tx("当前页 / 总页数")}</div></div>
-      </div>
       <div className="admin-filterbar">
         <div className="admin-audit-filter"><span className="admin-audit-filter-label">{tx("操作类型")}</span>
           <FilterSelect className="f-sel" aria-label={tx("审计操作类型")} value={action} onChange={e => filterBy('action', e.target.value)}>
@@ -103,12 +101,19 @@ export default function Audit() {
           <input type="date" aria-label={tx('结束日期')} value={end} min={start || undefined}
             onChange={e => filterBy('end', e.target.value)} /></label>
         <div className="admin-filter-actions">
+          {(action || actor || start || end) && <button type="button" className="btn btn-ghost"
+            onClick={() => { setFilters(emptyFilters); setPage(1) }}>{tx('清空{0}', [tx('筛选')])}</button>}
           <button className="btn btn-ghost" disabled={loading || !!dateError} onClick={() => setRefreshKey(key => key + 1)}><Icon name="refresh" />{tx("刷新")}</button>
           <button className="btn btn-ghost" disabled={loading || !!dateError || !!error || !total || exporting} onClick={exportCsv}>{exporting ? tx('正在导出…') : tx('导出 CSV')}</button>
         </div>
       </div>
-      <p className="admin-access-note">{tx("可见范围遵循组织权限；非超级管理员仅可查看本部门及下级部门成员的操作。")}</p>
-      {environment && <strong className="admin-audit-environment">{environment}</strong>}
+      <div className="audit-metadata">
+        <details className="admin-access-note admin-audit-scope">
+          <summary>{tx("范围")}</summary>
+          <p>{tx("可见范围遵循组织权限；非超级管理员仅可查看本部门及下级部门成员的操作。")}</p>
+        </details>
+        {environment && <strong className="admin-audit-environment">{environment}</strong>}
+      </div>
       <div className="tablewrap">
         <div ref={listRef} className="tscroll" tabIndex={0} role="region" aria-label={tx("审计记录")} aria-busy={loading}>
           <table className="admin-audit-table">
@@ -121,13 +126,18 @@ export default function Audit() {
               {!dateError && !loading && !error && items.length === 0 && <tr><td colSpan={5}><div className="empty">{Object.keys(query).length ? tx('没有符合当前筛选条件的审计记录。') : tx("暂无审计记录，需求下发、用户或权限变更等管理操作会记录在此。")}</div></td></tr>}
               {!loading && !error && items.map((a) => {
                 const info = actInfo(a.action)
+                const detail = detailText(a)
                 return (
                   <tr key={a.id}>
-                    <td className="admin-audit-time">{fmtT(a.at) || '—'}</td>
-                    <td>{a.actorName || '—'}</td>
-                    <td><span className="admin-audit-action" title={a.action}><i style={{ background: info.c }} />{info.label}</span></td>
-                    <td>{a.targetLabel || '—'}</td>
-                    <td className="admin-audit-detail">{detailText(a)}</td>
+                    <td className="admin-audit-time" data-label={tx("操作时间")}>{fmtT(a.at) || '—'}</td>
+                    <td data-label={tx("操作者")}>{a.actorName || '—'}</td>
+                    <td data-label={tx("操作")}><span className="admin-audit-action" title={a.action}><i style={{ background: info.c }} />{info.label}</span></td>
+                    <td data-label={tx("操作对象")}>{a.targetLabel || '—'}</td>
+                    <td className="admin-audit-detail" data-label={tx("详情")}>{detail === tx("无可显示的附加信息")
+                      ? <span title={detail}>—</span>
+                      : detail.length > 100
+                        ? <details><summary>{tx("详情")}</summary>{detail}</details>
+                        : detail}</td>
                   </tr>
                 )
               })}

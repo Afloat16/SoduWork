@@ -52,7 +52,7 @@ const fmt = (ms) => ms
   ? new Date(ms).toLocaleString(getLocale(), { hour12: false }) : '—'
 
 export function PluginRunForm({ plugin, onClose, onStarted }) {
-  const uiLocale = useLocale();
+  useLocale();
   const [tasks, setTasks] = useState([])
   const bindings = (plugin.bindings || []).filter((item) => item.enabled)
   const [taskId, setTaskId] = useState('')
@@ -143,7 +143,7 @@ export function PluginRunForm({ plugin, onClose, onStarted }) {
 }
 
 function InputField({ def, value, onChange }) {
-  const uiLocale = useLocale();
+  useLocale();
   const label = def.label || def.name || def.key
   const current = value == null ? def.default : value
   const title = label + (def.required ? ' *' : '')
@@ -179,7 +179,7 @@ function InputField({ def, value, onChange }) {
 }
 
 export function RunDrawer({ run: initial, onClose, onChanged, evidenceOpen = false }) {
-  const uiLocale = useLocale();
+  useLocale();
   const [run, setRun] = useState(initial)
   const [busyNode, setBusyNode] = useState('')
   const [pollError, setPollError] = useState('')
@@ -276,7 +276,7 @@ export function RunDrawer({ run: initial, onClose, onChanged, evidenceOpen = fal
 }
 
 function NodeRunRow({ node, busy, onRetry }) {
-  const uiLocale = useLocale();
+  useLocale();
   const [model, setModel] = useState('')
   const output = node.output || {}
   const checks = output.checks || []

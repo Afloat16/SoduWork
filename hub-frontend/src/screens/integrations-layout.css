@@ -1,7 +1,18 @@
 /* Integration pages contain long external names and status explanations.
    Let each content group wrap before the card can clip its text or actions. */
 .integrations-hub { min-width: 0; max-width: 100%; }
-.integrations-hub .hubtabs { flex-wrap: wrap; max-width: 100%; }
+.app .content .integrations-hub .hubtabs {
+  width: 100%; flex-wrap: wrap; gap: 4px 20px; padding: 0; background: transparent;
+  border: 0; border-bottom: 1px solid var(--line); border-radius: 0;
+}
+.app .content .integrations-hub .hubtab {
+  border: 0; border-bottom: 2px solid transparent;
+  border-radius: 0; padding: 8px 2px; background: transparent;
+}
+.app .content .integrations-hub .hubtab.on { border-color: var(--accent); color: var(--accent); }
+.integrations-hub .intgrid.admin-viewport-list {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 400px), 1fr));
+}
 .integrations-hub .hubtab { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .integrations-hub .integration-toolbar {
   display: grid;
@@ -9,13 +20,17 @@
   align-items: center;
   gap: 14px;
 }
-.app .integrations-hub .integration-toolbar > .hintline {
-  flex: 1 1 440px; min-width: 0; max-width: 100%;
-  white-space: normal; overflow-wrap: anywhere;
+.integrations-hub .integration-setup { min-width: 0; overflow-wrap: anywhere; color: var(--ink-2); }
+.integrations-hub .integration-setup summary {
+  display: flex; align-items: center; gap: 6px; min-height: 34px; width: fit-content;
+  list-style: none; cursor: pointer; color: var(--ink);
 }
-.integrations-hub .integration-toolbar > .integration-setup {
-  margin: 0; padding: 0; list-style: decimal inside;
-}
+.integrations-hub .integration-setup summary:hover { color: var(--accent); }
+.integrations-hub .integration-setup summary svg { flex: none; width: 14px; height: 14px; }
+.integrations-hub .integration-setup[open] summary svg { transform: rotate(90deg); }
+.integrations-hub .integration-setup :is(ol, p) { margin: 6px 0 0; padding-inline-start: 20px; line-height: 1.7; }
+.integrations-hub .integration-setup ol { list-style: decimal inside; }
+.integrations-hub .integration-toolbar:has(.integration-setup[open]) { align-items: start; }
 .integrations-hub .integration-toolbar-actions {
   display: flex; flex: 0 1 auto; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px;
   min-width: 0; max-width: 100%; margin-left: auto;
@@ -71,7 +86,10 @@
   display: flex; flex-wrap: wrap; gap: 12px 26px; align-items: flex-start;
 }
 .integrations-hub .int-stats > div { flex: 0 1 auto; min-width: 88px; max-width: 100%; overflow-wrap: anywhere; }
-.integrations-hub .int-stats .v { line-height: 1.4; }
+.integrations-hub .int-stats .k { display: flex; align-items: center; gap: 6px; }
+.integrations-hub .int-stats .k svg { width: 15px; height: 15px; }
+.integrations-hub .int-stats .v { line-height: 1.5; font-size: 15px; font-weight: 500; font-variant-numeric: tabular-nums; margin-top: 4px; }
+.integrations-hub .int-stats .cursor { font-family: var(--mono); }
 .integrations-hub .card-head { flex-wrap: wrap; align-items: baseline; }
 .integrations-hub .card-head > * { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .integrations-hub .integration-bindings { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -79,10 +97,13 @@
 .integrations-hub .bind-row > * { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .integrations-hub .binding-row-actions { margin-left: auto; }
 .integrations-hub .ua-top { flex-wrap: wrap; overflow-wrap: anywhere; }
-.integrations-hub .intcard > .int-actions { width: 100%; margin-top: 3px; }
+.integrations-hub .intcard > .int-actions { width: 100%; margin-top: auto; flex-wrap: wrap; gap: 4px 12px; }
+.integrations-hub .int-actions .admin-card-action:not(:hover) { background: transparent; border-color: transparent; box-shadow: none; }
+.integrations-hub .int-actions .admin-card-action.is-danger { margin-inline-start: auto; }
 .integrations-hub .ua-item { display: flex; flex-direction: column; min-width: 0; }
 .integrations-hub .ua-actions.admin-card-actions { margin-top: auto; padding-top: 10px; border-top: 1px solid var(--line-2); }
-.integrations-hub .integration-alert-card { display: flex; flex-direction: column; }
+.integrations-hub .integration-alert-card { display: flex; flex-direction: column; max-width: 850px; }
+.integrations-hub .integration-alert-card .card-head { align-items: start; flex-direction: column; gap: 6px; }
 .integrations-hub .integration-alert-body { padding: 16px 18px; }
 .integrations-hub .integration-alert-warning { margin: 8px 0 0; color: var(--warn); }
 .integrations-hub .integration-alert-actions { margin-top: auto; padding: 12px 18px; border-top: 1px solid var(--line-2); }
@@ -98,7 +119,7 @@
 }
 
 @media (max-width: 760px) {
-  .integrations-hub .hubtabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; }
+  .app .content .integrations-hub .hubtabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; }
   .integrations-hub .hubtab { flex: 0 0 auto; }
   .integrations-hub .integration-toolbar { grid-template-columns: minmax(0, 1fr); align-items: stretch; }
   .integrations-hub .integration-toolbar-actions { margin-left: 0; justify-content: flex-start; }

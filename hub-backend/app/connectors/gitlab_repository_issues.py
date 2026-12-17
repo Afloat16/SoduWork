@@ -26,6 +26,10 @@ class GitLabHTTPError(ValueError):
         super().__init__(f"GitLab {method} failed (HTTP {self.code})")
 
 
+class GitLabConnectionError(ValueError):
+    """A transient transport failure without upstream credentials or a response body."""
+
+
 def _positive_id(value, field: str) -> int:
     text = str(value or "")
     if not text.isascii() or not text.isdigit() or int(text) <= 0:
@@ -92,7 +96,7 @@ class _Client:
             exc.close()
             raise GitLabHTTPError(status, method) from None
         except urllib.error.URLError:
-            raise ValueError(f"GitLab {method} could not reach the configured server") from None
+            raise GitLabConnectionError(f"GitLab {method} could not reach the configured server") from None
 
     def json(self, endpoint: str, **kwargs):
         body, headers = self.request(endpoint, **kwargs)

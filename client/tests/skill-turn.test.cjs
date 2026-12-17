@@ -166,6 +166,21 @@ test('real Pi turn loads new skills without altering base skills, tool policy, m
   assert.equal(calls, 1);
 });
 
+test('Pi hides enabled business skills during creation and restores them after exit', { timeout: 30000 }, async t => {
+  const root = temporary(t), base = skill(root, 'base');
+  const fixture = await require('../e2e/fixtures/resumed-pi.cjs').create(root);
+  t.after(() => fixture.close());
+  const handle = await fixture.open({ skillDirs: [base.path],
+    resolvePlugins: async ids => ({ items: ids.map(pluginId => ({ pluginId, context: 'Create a skill' })) }) });
+  fixture.reply(() => ({ text: 'Done' }));
+  for (const options of [{ pluginIds: ['local:skill-studio'] }, {}, { clearPluginSelection: true }]) {
+    const result = await handle.submit('Continue', [], options).completion;
+    assert.equal(result.ok, true, result.reason);
+    const system = JSON.stringify(fixture.requests.at(-1).messages[0]);
+    assert.equal(/<name>base<\/name>/.test(system), Boolean(options.clearPluginSelection));
+  }
+});
+
 test('real Pi revoked queued skill sends no model request and preserves later input and attachments', { timeout: 30000 }, async t => {
   const root = temporary(t), fixture = await require('../e2e/fixtures/resumed-pi.cjs').create(root);
   t.after(() => fixture.close());

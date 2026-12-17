@@ -38,7 +38,9 @@ test('account card keeps profile editing while security owns password and logout
     productionHub: 'http://192.0.2.10:8989',
   });
   const html = auth.accountCardHtml();
-  assert.match(html, /soduwork-account-person[^>]*data-account-profile-editor/, 'profile editor trigger is missing');
+  assert.match(html, /button[^>]*data-account-profile-editor/, 'profile editor trigger is missing');
+  assert.doesNotMatch(html, /已登录|soduwork-account-badge/);
+  assert.match(html, /data-copy-account-id/);
   assert.doesNotMatch(html, /soduwork-account-menu(?:-wrap|-btn|-item|-sep)?/, 'duplicate account menu must be removed');
   assert.doesNotMatch(html, /data-action="(?:change-password|logout|account-center)"/,
     'duplicate account actions must be removed from the summary card');

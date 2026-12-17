@@ -1,4 +1,5 @@
 const rows = [
+  ["删除影响清单不完整，请重试", "Incomplete deletion impact report. Try again.", "削除の影響一覧が不完全です。再試行してください。", "삭제 영향 목록이 불완전합니다. 다시 시도하세요."],
   ["处理中…", "Processing…", "処理中…", "처리 중…"],
   ["已删除", "Deleted", "削除しました", "삭제되었습니다"],
   ["删除「{0}」将永久移除该服务及其模型，此操作不可撤销。", "Deleting “{0}” permanently removes the service and its models. This cannot be undone.", "「{0}」を削除すると、サービスとそのモデルが完全に削除されます。元に戻せません。", "‘{0}’ 서비스를 삭제하면 해당 서비스와 모델이 영구적으로 삭제됩니다. 되돌릴 수 없습니다."],

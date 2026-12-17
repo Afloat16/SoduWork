@@ -19,7 +19,7 @@ test('AI team and work briefs stay registered while their navigation entries are
   const navigation = [...shell.matchAll(/const (?:HOME_GROUPS|SETTINGS_GROUPS|RAIL_ITEMS|RAIL_MORE_ITEMS) = \[([\s\S]*?)\n  \];/g)];
   assert.equal(navigation.length, 4);
   for (const [, entries] of navigation) assert.doesNotMatch(entries, /'(?:aidesk|briefs|team)'/);
-  assert.match(shell, /\['memory', '记忆', 'memory'\]/);
+  assert.match(shell, /\['memory', 'archive'\]/);
   assert.doesNotMatch(shell, /'approvals', 'history', 'team', 'aidesk', 'briefs'/);
   assert.match(boot, /briefs: 'briefPanel'/);
   assert.match(boot, /aidesk: 'aiDeskPanel'/);

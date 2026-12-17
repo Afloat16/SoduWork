@@ -76,7 +76,7 @@ async function shot(name){
   fs.writeFileSync(path.join(evidence,name+'.png'),capture.resize({width:Math.min(1100,crop.width)}).toPNG());
 }
 async function geometry(){return js(`(()=>{const r=s=>{const b=document.querySelector(s).getBoundingClientRect();return{x:b.x,right:b.right,top:b.top,bottom:b.bottom,width:b.width,height:b.height}};return{viewport:innerWidth,rail:r('.cap-toolbar-inner'),tabs:r('.cap-tabs'),search:r('.cap-search'),actions:r('.cap-actions'),active:r('.cap-tab.on'),overflow:document.documentElement.scrollWidth>innerWidth,buttons:[...document.querySelectorAll('.cap-actions .btn-mini')].map(el=>({id:el.id,width:el.getBoundingClientRect().width,height:el.getBoundingClientRect().height,overflow:el.scrollWidth>el.clientWidth}))}})()`)}
-async function styles(){return js(`(()=>{const take=(s,props)=>{const c=getComputedStyle(document.querySelector(s));return Object.fromEntries(props.map(p=>[p,c[p]]))};return{tabs:take('.cap-tabs',['backgroundColor','borderRadius','padding','borderColor']),active:take('.cap-tab.on',['backgroundColor','borderRadius','fontSize','fontFamily','boxShadow','height']),badge:take('.cap-tab.on i',['backgroundColor','color','borderRadius']),search:take('.cap-search input',['backgroundColor','height','borderRadius']),toolbar:take('.cap-toolbar',['backgroundColor'])}})()`)}
+async function styles(){return js(`(()=>{const take=(s,props)=>{const c=getComputedStyle(document.querySelector(s));return Object.fromEntries(props.map(p=>[p,c[p]]))};return{tabs:take('.cap-tabs',['backgroundColor','borderRadius','padding','borderColor']),active:take('.cap-tab.on',['color','backgroundColor','borderRadius','fontSize','fontFamily','boxShadow','height']),search:take('.cap-search input',['backgroundColor','height','borderRadius']),toolbar:take('.cap-toolbar',['backgroundColor'])}})()`)}
 app.whenReady().then(async()=>{
   win=new BrowserWindow({show:false,width:1920,height:780,webPreferences:{offscreen:true,sandbox:true,contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}});
   const network=[];win.webContents.session.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*']},(details,callback)=>{network.push(details.url);callback({cancel:true})});
@@ -98,14 +98,14 @@ app.whenReady().then(async()=>{
       if(tab==='skills'&&(width===1920||width===760||width===390))await shot('skills-'+width);
     }
   }
-  report.checks.push('Eight viewport sizes × five real tab switches: identical segmented styles, stable toolbar height, no collisions; selected tab remains visible');
+  report.checks.push('Eight viewport sizes × four tabs: shared navigation, stable toolbar height, no collisions; selected tab remains visible');
   win.setSize(1160,780);await delay(100);
   const themeColors=[];
   for(const theme of ['azure','warm','minimal','steady']){
-    await js('document.documentElement.dataset.theme='+JSON.stringify(theme));await select('plugins');const baseline=await styles();themeColors.push(baseline.badge.color);
+    await js('document.documentElement.dataset.theme='+JSON.stringify(theme));await select('plugins');const baseline=await styles();themeColors.push(baseline.active.color);
     for(const tab of ['connections','skills','market']){await select(tab);assert.deepEqual(await styles(),baseline)}
   }
-  assert.ok(new Set(themeColors).size>1);report.checks.push('Four themes: shared selected surface, count badge, fonts and search appearance across all tabs');
+  assert.ok(new Set(themeColors).size>1);report.checks.push('Four themes: shared active color, fonts and search appearance across all tabs');
   await js('document.documentElement.dataset.theme="azure"');await select('skills');
   const before=await geometry(),calls=await js('refreshCalls');await js('holdRefresh=true');await click('#capSkillRefresh');
   assert.equal(await js('document.querySelector("#capSkillRefresh").disabled'),true);
@@ -131,6 +131,7 @@ app.whenReady().then(async()=>{
   await until('document.querySelector(".cap-tab.on").dataset.capTab==="connections"');
   assert.equal(await js('document.activeElement.dataset.capTab'),'connections');
   await click('#capAddButton');await until('document.activeElement.id === "commonConnectorsHeading"');
+  await click('.connector-toolbar-menu summary');
   await click('[data-connector-custom]');await until('!!document.querySelector("#capMcpName")');
   assert.equal(await js('document.querySelector("#capModalLayer").hidden'),false);
   assert.equal(await js('document.querySelector("#capAddMenu").hidden'),true);await click('#capModalClose');

@@ -49,16 +49,29 @@ ok("probe.authenticationTested" in form and "业务授权尚未验证" in form
 ok('<option value="http">' in form and '<option value="stdio">' in form
    and "远程连接" in form and "设备上的工具" in form,
    "connection modes must remain explicit in the shared configuration form")
-ok("grid-template-columns:repeat(3,minmax(0,1fr))" in style
-   and "@media(max-width:1180px)" in style
-   and "@media(max-width:780px)" in style,
-   "trusted templates and connection controls must adapt across common admin widths")
-ok("cap-admin-metrics" in skills and 'aria-label={tx("能力汇总")}' in skills
-   and not re.search(r'''<h2>(?:\{tx\(["'])?公司能力目录''', skills),
+css = re.sub(r"\s*([{}:;,()])\s*", r"\1", style + form_style)
+width_rules = dict(re.findall(r"@media\(max-width:(\d+)px\)\{((?:[^{}]|\{[^{}]*\})*)\}", css))
+narrow = width_rules.get("780", "")
+ok('className="cap-admin-template-grid"' in screen
+   and re.search(r"\.cap-admin-template-grid\{[^}]*display:grid;[^}]*"
+                 r"grid-template-columns:repeat\(auto-fill,minmax\(min\(100%,320px\),1fr\)\)", css) is not None
+   and ".cap-admin-template-grid{grid-template-columns:repeat(2,minmax(0,1fr))" in width_rules.get("1180", "")
+   and ".cap-admin-template-grid{grid-template-columns:1fr" in narrow,
+   "trusted templates must auto-fill wide screens and switch to two columns and then one")
+ok(re.search(r"\.mcp-toolbar\{[^}]*flex-wrap:wrap", narrow) is not None
+   and ".mcp-toolbar-actions{width:100%" in narrow and 'className="df-grid"' in form
+   and ".connector-form .df-grid{grid-template-columns:1fr" in width_rules.get("520", ""),
+   "connector controls must wrap and form fields must stack on narrow screens")
+ok('className="cap-admin-tabs" role="group" aria-label={tx("能力目录")}' in skills
+   and "Skill<span>{total}</span>" in skills and 'tx("连接器")}<span>{catalog.mcpTemplates?.length' in skills
+   and 'aria-label={tx("已发现的 Skill")}' in skills
+   and "<span>{activeCount}</span>" in skills and "<span>{total - activeCount}</span>" in skills,
+   "the labeled capability tabs and availability filters must show catalog and access counts")
+ok(not re.search(r'''<h2>(?:\{tx\(["'])?公司能力目录''', skills),
    "capability management must not repeat the shell page title")
 sizes = [float(value) for value in re.findall(
     r"font-size:\s*([0-9.]+)px", style + form_style)]
-ok(sizes and min(sizes) >= 10,
+ok(bool(sizes) and min(sizes) >= 10,
    "capability administration text must remain commercially readable")
 # Physical source sizes are reviewed by tools/check-source-size.cjs (advisory).
 

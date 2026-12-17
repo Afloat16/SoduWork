@@ -803,8 +803,14 @@ async function open(opts) {
     if (!next) return;
     modelRecovery.clear();
     if (next.options.controlled && next.options.taskId) taskExecutions.delete(next.options.taskId);
-    if (!goalVisible && !taskBinding.taskId && !next.options.controlled && !next.options.taskId && !next.options.internal)
+    if (!goalVisible && !taskBinding.taskId && !next.options.controlled && !next.options.taskId && !next.options.internal) {
       next.preparingAt = Date.now();
+      // Start one read-only policy request alongside the quota check. Normal
+      // skill resolution still runs after authorization and permission changes.
+      if (next.options.beforeTurn && opts.prefetchSkillPolicy && !next.options.summaryReceipt) {
+        Promise.resolve().then(() => opts.prefetchSkillPolicy(next.id)).catch(() => {});
+      }
+    }
     const completion = turnQueue.run(next, async () => {
       if (next.options.controlled) {
         const result = await next.options.controlled.execute(handle, next.text, next.attachments);

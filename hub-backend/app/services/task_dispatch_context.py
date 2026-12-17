@@ -122,7 +122,7 @@ async def _attach_dev_flow(session: AsyncSession, repo_ctx: dict, repo=None) -> 
 
 
 async def _attach_skills(session: AsyncSession, extra: dict, repo_ctx: dict | None,
-                         client: Client | None = None) -> None:
+                         client: Client | None = None, *, connector_user_text: str = "") -> None:
     """Resolve product-level skill selection into execution context; adapters only decide how to
     pass it through native arguments or prompt text.
     """
@@ -146,14 +146,18 @@ async def _attach_skills(session: AsyncSession, extra: dict, repo_ctx: dict | No
     extra["skills"] = skill_read_scope.trusted(merged.values())
     # MCP failure must not erase already-resolved skills; these are independent capability paths.
     if any(s.get("name") == "mcp-tools" for s in extra["skills"]):
+        from ..services import mcp_servers as _mcp
+        from ..services import mcp_tags
         try:
-            from ..services import mcp_servers as _mcp
             extra["mcpServers"], extra["mcpConfig"] = await _mcp.runtime_for_dispatch(
-                session, client=client,
+                session, client=client, connector_user_text=connector_user_text,
                 variables={
                     "SODUWORK_WORK_ROOT": str(extra.get("workRoot") or ""),
                     "SODUWORK_WORK_DIR": str(extra.get("workDir") or ""),
                 })
+        except mcp_tags.SelectionRequired:
+            extra["mcpServers"], extra["mcpConfig"] = "", {"servers": {}}
+            extra["mcpSelectionRequired"] = True
         except Exception as e:  # noqa: BLE001
             extra["mcpServers"], extra["mcpConfig"] = "", {"servers": {}}
             extra["capabilityWarnings"] = list(extra.get("capabilityWarnings") or []) + [

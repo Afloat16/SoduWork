@@ -1,12 +1,68 @@
 """Apply connector selection intent without replacing connection configuration."""
 from fastapi import APIRouter, Body, Depends, HTTPException
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
+
 from ..db import get_session
 from ..deps import current_client
 from ..models import Client
-from ..services import mcp_servers, skills, skill_preferences
+from ..services import mcp_servers, mcp_tags, skill_preferences, skills
 
 router = APIRouter()
+
+
+async def _edit_tags(session, client, server_id, body, *, company):
+    if set(body) - {"tags", "originalTags"}:
+        raise HTTPException(400, "此操作只能修改个人连接标签")
+    try:
+        tags = mcp_tags.normalize(body.get("tags"))
+        expected = mcp_tags.normalize(body["originalTags"]) if "originalTags" in body else None
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    # A no-op update also acquires the write lock on SQLite. Recheck device
+    # ownership before merging a private label into the latest settings.
+    lock = await session.execute(update(Client).where(
+        Client.id == client.id, Client.user_ref == client.user_ref, Client.auth_version == client.auth_version,
+        Client.auth_state == "active").values(id=Client.id).execution_options(synchronize_session=False))
+    if lock.rowcount != 1:
+        raise HTTPException(401, "设备授权已变化，请重新登录")
+    await session.refresh(client)
+    rows = (mcp_tags.company_view(client, await mcp_servers.load(session))
+            if company else list(client.mcp_servers or []))
+    matches = [i for i, row in enumerate(rows) if isinstance(row, dict) and row.get("id") == server_id]
+    if not matches:
+        raise HTTPException(404, "连接不存在或无权修改")
+    if len(matches) > 1:
+        raise HTTPException(409, "连接标识重复，请先刷新目录")
+    index = matches[0]
+    current = rows[index]
+    if company and (not current.get("enabled") or not mcp_servers._usable(current)
+                    or current["name"] not in (client.mcp_enabled or [])):
+        raise HTTPException(403, "请先选用当前公司连接")
+    if expected is not None and current.get("tags", []) not in (expected, tags):
+        raise HTTPException(409, "连接标签已在其他位置修改，请刷新后重试")
+    # Preserve raw credentials, OAuth bindings, legacy fields and sibling rows.
+    rows[index] = {**current, "tags": tags}
+    if company:
+        mcp_tags.store_company(client, rows)
+    else:
+        client.mcp_servers = rows
+    await session.commit()
+    return {"ok": True, **await mcp_servers.client_view(session, client)}
+
+
+@router.patch("/mcp-servers/{server_id}/tags")
+async def edit_mcp_tags(server_id: str, body: dict = Body(default_factory=dict),
+                        client: Client = Depends(current_client),
+                        session: AsyncSession = Depends(get_session)):
+    return await _edit_tags(session, client, server_id, body, company=False)
+
+
+@router.patch("/mcp-servers/company/{server_id}/tags")
+async def edit_company_tags(server_id: str, body: dict = Body(default_factory=dict),
+                            client: Client = Depends(current_client),
+                            session: AsyncSession = Depends(get_session)):
+    return await _edit_tags(session, client, server_id, body, company=True)
 
 
 @router.patch("/mcp-servers/selection")

@@ -1,0 +1,152 @@
+/* Derive the catalog and its detached dialogs from the current workspace palette. */
+#capPanel, #capModalLayer {
+  --cap-paper:var(--bg-0);
+  --cap-tint:var(--bg-1);
+  --cap-line:var(--line);
+  --cap-ink:var(--ink);
+  --cap-muted:var(--ink-3);
+  --cap-primary:var(--accent);
+  --cap-on-primary:var(--on-accent, white);
+  --cap-soft:color-mix(in srgb, var(--accent) 9%, var(--bg-0));
+  /* --cap-soft also feeds outlines and gradient stops. Keep it a color. */
+  --cap-subtle:var(--action-subtle,var(--cap-soft));
+}
+#capPanel {
+  /* Align the tabs and catalog with the Apps workspace at every window width. */
+  --cap-catalog-width:1440px;
+  --cap-gutter:clamp(18px, 2vw, 34px);
+  --ws-head-gutter:var(--cap-gutter);
+  container:cap-panel / inline-size;
+}
+#capPanel #capBody { padding:0; min-height:0; flex:1; overflow:hidden }
+#capPanel .cap-hub { flex:1; width:100%; min-width:0; max-width:none; background:var(--ws-main-bg,var(--cap-tint)) }
+#capPanel #capContent {
+  flex:1; min-height:0; overflow:auto; overscroll-behavior:contain;
+  padding:0 max(var(--cap-gutter), (100% - var(--cap-catalog-width)) / 2) 42px;
+  background:transparent; container:cap-content / inline-size;
+}
+#capPanel .cap-toolbar { flex:none; width:100%; background:var(--cap-paper); -webkit-app-region:no-drag }
+#capPanel .cap-hub > .cap-toolbar { padding:12px var(--cap-gutter); border-bottom:1px solid var(--cap-line) }
+html[data-desk-panel="workspace"] #capPanel > .sch-head.ws-page-head:has(.cap-toolbar) > .sch-h-acts { display:none!important }
+#capPanel > .ws-page-head:has(.cap-toolbar) > .sch-h-txt,
+#capPanel .cap-tab i {
+  position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap;
+}
+.cap-toolbar-inner, .cap-hub-heading {
+  display:flex; align-items:center; justify-content:space-between; gap:14px;
+  width:100%; max-width:var(--cap-catalog-width); margin-inline:auto;
+}
+.cap-tabs {
+  display:flex; align-items:center; gap:clamp(12px, 2.4cqw, 32px); min-width:0;
+  overflow:auto; scrollbar-width:none; margin-block:-12px; padding-block:12px;
+}
+#capPanel .cap-tab {
+  position:relative; display:inline-flex; align-items:center; justify-content:center; gap:7px;
+  flex:none; min-height:35px; padding:0 3px; border:0; background:none; color:var(--cap-muted);
+  font:500 var(--ui-font-15, 15px)/1.35 var(--font-ui); white-space:nowrap; cursor:pointer;
+}
+#capPanel .cap-tab:hover { color:var(--cap-ink) }
+#capPanel .cap-tab.on { color:var(--cap-primary); font-weight:650 }
+.cap-tab.on::after {
+  content:""; position:absolute; inset:auto 0 -12px; height:3px; border-radius:3px; background:currentColor;
+}
+.cap-tab:focus-visible { outline:2px solid var(--cap-primary); outline-offset:-2px; border-radius:6px }
+.cap-tab svg, .cap-search svg, #capActions .btn-mini svg {
+  width:17px; height:17px; flex:none; stroke:currentColor; fill:none;
+  stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round;
+}
+.cap-search { position:relative; flex:0 1 258px; min-width:120px; color:var(--cap-muted) }
+.cap-search svg { position:absolute; top:50%; left:11px; transform:translateY(-50%); pointer-events:none }
+#capSearch {
+  box-sizing:border-box; width:100%; height:35px; padding:0 10px 0 36px;
+  border:1px solid var(--cap-line); border-radius:10px; background:var(--cap-tint);
+  color:var(--cap-ink); font:var(--ui-font-14-5, 14.5px)/1.35 var(--font-ui);
+}
+#capSearch::placeholder { color:var(--ink-4) }
+#capSearch:focus {
+  background:var(--cap-paper); border-color:var(--cap-primary);
+  outline:3px solid var(--cap-soft); outline-offset:0;
+}
+#capPanel .cap-hub-heading {
+  width:calc(100% - var(--cap-gutter) * 2); flex-wrap:wrap; padding-block:30px 24px; gap:12px;
+}
+.cap-hub-heading h1 {
+  margin:0; font:650 var(--ui-font-28, 28px)/1.3 var(--font-display); letter-spacing:-.025em; color:var(--cap-ink);
+}
+.cap-hub-actions, #capActions { display:flex; gap:8px; align-items:center; flex-wrap:wrap; max-width:100% }
+#capRemoteSlot:empty, #capSkillSaveState[hidden] { display:none }
+#capActions .btn-mini {
+  height:36px; padding:0 12px; display:inline-flex; align-items:center; justify-content:center; gap:6px;
+  border-radius:10px; box-shadow:none;
+  font:500 var(--ui-font-14-5, 14.5px)/1.3 var(--font-ui);
+}
+#capActions .btn-mini:is(.cap-add-more,.cap-refresh:not(.cap-refresh-labeled)) { width:36px; padding:0 }
+/* Primary and disabled actions share the workspace .btn-mini states, also in drawers. */
+#capActions .btn-mini:not(.primary):enabled {
+  border:1px solid var(--cap-line); background:var(--cap-paper); color:var(--cap-ink);
+}
+#capActions .btn-mini:not(.primary):enabled:hover { background:var(--cap-tint) }
+.cap-hub-tools, .cap-hub-filters { display:flex; align-items:center; flex-wrap:wrap; gap:6px }
+.cap-hub-tools { justify-content:space-between; gap:12px; margin-bottom:18px }
+.cap-hub-filters button {
+  cursor:pointer; min-height:32px; padding:4px 13px; color:var(--cap-muted);
+  font:500 var(--ui-font-14-5, 14.5px)/1.4 var(--font-ui); background:none; border:0; border-radius:9px;
+}
+.cap-hub-filters button:hover { color:var(--cap-ink); background:var(--cap-tint) }
+.cap-hub-filters button[aria-pressed="true"] { font-weight:600; color:var(--cap-primary); background:var(--cap-subtle) }
+/* Only catalog rows share dividers. Pinned shortcuts, banners and compact connectors keep their own surfaces. */
+.cap-hub :is(.cap-skill-list, .cap-plugin-grid, .cap-market-list, .connector-library-grid:not(.compact)) {
+  gap:0 clamp(24px, 3vw, 42px);
+  border-top:1px solid var(--cap-line);
+}
+.cap-hub :is(.cap-skill-list, .cap-plugin-grid, .cap-market-list, .connector-library-grid:not(.compact)) > * {
+  min-width:0; min-height:clamp(94px, 8.4vw, 114px);
+  border:0; border-bottom:1px solid var(--cap-line); border-radius:0;
+  background:transparent; box-shadow:none;
+}
+.cap-hub :is(.cap-skill-list, .cap-plugin-grid, .cap-market-list, .connector-library-grid:not(.compact)) > :hover {
+  background:var(--cap-tint);
+}
+.cap-hub .cap-skill-title > b,
+.cap-hub .cap-plugin-grid .cap-plugin-title > b,
+.cap-hub .cap-market-list .cap-directory-copy > b,
+.cap-hub .connector-library-grid:not(.compact) .cap-template-copy > b {
+  font:600 var(--ui-font-16, 16px)/1.45 var(--font-display);
+  letter-spacing:normal;
+}
+.cap-hub .cap-skill-purpose,
+.cap-hub .cap-plugin-grid .cap-plugin-desc,
+.cap-hub .cap-market-list .cap-directory-copy > span:not(.cap-directory-meta),
+.cap-hub .connector-library-grid:not(.compact) .connector-library-description {
+  font:400 max(var(--font-min-readable, 14.5px), var(--ui-font-14, 14px))/1.45 var(--font-display);
+}
+.cap-hub :is(button,select,summary,a):focus-visible, .cap-hub-drawer :is(button,input,summary,a):focus-visible {
+  outline:2px solid var(--cap-primary); outline-offset:2px;
+}
+#capModalLayer.cap-hub-drawer { align-items:stretch; justify-content:flex-end; padding:0 }
+#capModalLayer.cap-hub-drawer .cap-modal {
+  width:min(436px, 100%); max-height:100%; border:0; border-left:1px solid var(--cap-line); border-radius:0;
+}
+.cap-hub-drawer .cap-modal-head { padding:22px 24px; align-items:center }
+.cap-hub-drawer .cap-modal-head b { font-size:var(--ui-font-18, 18px) }
+.cap-hub-drawer .cap-modal-body { padding:24px; flex:1 }
+.cap-hub-drawer .cap-modal-foot { padding:16px 24px; background:var(--cap-paper); flex-wrap:wrap; justify-content:flex-end }
+@container cap-panel (max-width:760px) {
+  #capPanel .cap-toolbar-inner { flex-wrap:wrap; gap:16px }
+  #capPanel .cap-search { flex:1 0 100% }
+  #capPanel .cap-tabs { justify-content:space-between; width:100% }
+  #capPanel .cap-tab.on::after { bottom:-5px }
+  #capPanel .cap-hub-heading { padding-block:20px 16px }
+  .cap-hub-heading h1 { font-size:var(--ui-font-23, 23px) }
+  .cap-hub-tools { margin-bottom:12px }
+  .cap-hub-filters button { padding-inline:9px }
+}
+@container cap-panel (max-width:510px) {
+  #capPanel .cap-tab svg { display:none }
+  #capPanel .cap-tabs { gap:8px }
+  #capPanel .cap-tab { font-size:var(--ui-font-14-5, 14.5px) }
+  #capPanel .cap-hub-actions, #capActions { gap:6px; justify-content:flex-start }
+  #capPanel .cap-hub-heading { row-gap:10px }
+  #capActions .cap-refresh-labeled { min-width:36px; padding:0 }
+  #capSkillRefresh span { display:none }
+}

@@ -36,6 +36,7 @@ function fixture(t) {
     '../requirement-diagnostics.cjs': require('../main/requirement-diagnostics.cjs'),
     '../device-auth-request': require('../main/device-auth-request'),
     './skill-turn': require('../main/pi-session/skill-turn'),
+    './creation-turn.cjs': require('../main/pi-session/creation-turn.cjs'),
     '../conversation/requirement-context': require('../main/conversation/requirement-context'),
     '../conversation/acceptance-session': require('../main/conversation/acceptance-session'),
     './app-mcp-grant.cjs': { nativePluginId: () => '', guardSend() {} },
@@ -127,4 +128,15 @@ test('binding repair preserves task, execution-device, reviewer and pinned-appro
     assert.equal(f.calls[0], 'bound');
     assert.equal(f.calls.includes('sent'), false, change);
   }
+});
+
+test('native send refuses a replaced delivery before a model or attachment turn is submitted', async t => {
+  const f = fixture(t);
+  assert.equal(await f.open(), true);
+  f.context.artifactVersionId = 'new-version';
+  const response = await f.send(f.task.id, {acceptanceMode:'auto', acceptanceArtifactVersionId:'v1'});
+  assert.equal(response.ok,false);
+  assert.match(response.reason,/版本已变化/);
+  assert.deepEqual(f.calls,['bound','prepared']);
+  assert.deepEqual(f.prompts,[]);
 });

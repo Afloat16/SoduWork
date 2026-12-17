@@ -21,6 +21,7 @@ if (typeof electron === 'string') {
   const report = { ok: false, cases: [], screenshots: [], errors: [], liveAccount: false };
   const read = name => fs.readFileSync(path.join(root, name), 'utf8');
   const trigger = '.set-language .fwd-select-trigger';
+  const names = { 'zh-CN':'简体中文', 'en-US':'English', 'ja-JP':'日本語', 'ko-KR':'한국어' };
   let win;
   const js = code => win.webContents.executeJavaScript(code, true).catch(error => { throw Error(error.message + "\nRenderer script: " + code); });
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -48,8 +49,6 @@ if (typeof electron === 'string') {
   async function open() {
     await reveal(); await click(trigger);
     await until(`document.querySelectorAll('.fwd-select-popup [role=option]').length===4`);
-    assert.equal(await js(`document.querySelector('.fwd-select-search').placeholder`), await js(`SoduWorkI18n.translateText('搜索')`));
-    assert.equal(await js(`document.querySelector('.fwd-select-search').getAttribute('aria-label')`), await js(`SoduWorkI18n.translateText('搜索')`));
     assert.equal(await js(`document.querySelector(${JSON.stringify(trigger)}).getAttribute('aria-expanded')`), 'true');
   }
   async function shot(name) {
@@ -60,24 +59,49 @@ if (typeof electron === 'string') {
     report.screenshots.push(file);
   }
   async function checkMenu() {
-    assert.deepEqual(await js(`(()=>{const m=document.querySelector('.fwd-select-popup'),r=m.getBoundingClientRect();return {
+    assert.deepEqual(await js(`[...document.querySelectorAll('.fwd-select-option')].map(e=>[e.dataset.value,e.firstElementChild.textContent])`), Object.entries(names));
+    assert.equal(await js(`document.querySelector('.fwd-select-search').placeholder`), await js(`SoduWorkI18n.translateText('搜索')`));
+    assert.equal(await js(`document.querySelector('.fwd-select-search').getAttribute('aria-label')`), await js(`SoduWorkI18n.translateText('搜索')`));
+    assert.equal(await js(`document.querySelector('.fwd-select-options').getAttribute('aria-label')`), await js(`document.querySelector('#settingsLanguageLabel').textContent`));
+    assert.deepEqual(await js(`(()=>{const m=document.querySelector('.fwd-select-popup'),r=m.getBoundingClientRect(),
+      t=document.querySelector('${trigger}').getBoundingClientRect();return {
+      aligned:Math.abs(r.left-t.left)<1&&Math.abs(r.width-t.width)<1,
       attached:m.parentElement===document.body,visible:r.width>0&&r.height>0,
       bounded:r.left>=0&&r.top>=0&&r.right<=innerWidth+1&&r.bottom<=innerHeight+1,
       reachable:[...m.querySelectorAll('[role=option]')].every(e=>{const b=e.getBoundingClientRect();return e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));})};})()`),
-      {attached:true,visible:true,bounded:true,reachable:true});
+      {aligned:true,attached:true,visible:true,bounded:true,reachable:true});
+  }
+  async function checkThemes() {
+    const skins = await js('SkinRegistry.getSelectableSkins()');
+    await open();
+    for (const skin of [...skins, skins[0]]) {
+      const attrs = {theme:skin.palette,character:skin.character,_lastSkinId:skin.id};
+      await js(`Object.assign(cfg,${JSON.stringify(attrs)});applyTheme();`);
+      await checkMenu();
+      assert.equal(await js(`getComputedStyle(document.querySelector('.fwd-select-popup')).getPropertyValue('--accent') ===
+        getComputedStyle(document.querySelector('${trigger}')).getPropertyValue('--accent')`), true, skin.id);
+      if (skin.id === 'box-biz') {
+        assert.match(await js(`getComputedStyle(document.documentElement).getPropertyValue('--action-primary')`), /linear-gradient/);
+        await shot('language-multicolor');
+      }
+    }
+    await key('Escape');
+    assert.equal(await js(`document.activeElement.matches('${trigger}:focus-visible') && getComputedStyle(document.activeElement).outlineStyle !== 'none'`), true);
+    report.cases.push('Open picker follows ' + skins.length + ' themes and returns to default with visible keyboard focus');
   }
   async function load() {
     await win.loadFile(path.join(temporary, 'fixture.html'));
     await js(`window.errors=[];addEventListener('error',e=>errors.push(e.message));
-      window.cfg={locale:localStorage.getItem('fixture-locale')||'zh-CN'};window.saved=0;window.rendered=0;
-      window.saveCfg=()=>{saved++;localStorage.setItem('fixture-locale',cfg.locale)};window.render=()=>rendered++;
+      window.saved=0;window.render=()=>{};
       window.petSay=()=>{};window.User={id:'fixture',name:'Test'};
-      window.soduWorkAPI={onLocaleChange:fn=>window.receiveLocale=fn,setLocale:()=>Promise.resolve()};void 0;`);
+      window.soduWorkAPI={onLocaleChange:fn=>window.receiveLocale=fn,setLocale:()=>Promise.resolve(),
+        onBroadcast:fn=>window.receiveConfig=fn,broadcast:kind=>{if(kind==='cfg')saved++}};void 0;`);
     for (const name of JSON.parse(read('core/locales/manifest.json'))) await js(read('core/locales/' + name));
-    for (const name of ['core/i18n-dom.js', 'core/i18n.js', 'components/panels/panels-forward-select.js', 'components/settings/settings.js']) {
+    for (const name of ['core/skin-registry.js', 'core/store-lifecycle.js', 'core/store.js', 'core/i18n-dom.js', 'core/i18n.js',
+      'core/win-bridge.js', 'components/panels/panels-forward-select.js', 'components/settings/settings.js']) {
       await js(read(name) + '\nvoid 0;');
     }
-    await js('openSettings();new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))');
+    await js('applyTheme();openSettings();new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))');
   }
   app.whenReady().then(async () => {
     const desk = read('desk.html');
@@ -98,14 +122,19 @@ if (typeof electron === 'string') {
     assert.equal(await js(`document.activeElement.matches('${trigger}')`), true);
     assert.equal(await js(`!!document.querySelector('.fwd-select-popup')`), false);
     report.cases.push('First click opens four visible, hit-testable choices; Escape restores trigger focus');
+    await checkThemes();
 
-    for (const [locale, title] of [['en-US','Language'],['ja-JP','言語'],['ko-KR','언어'],['zh-CN','语言']]) {
+    for (const [locale, title] of [['en-US','Language'],['ja-JP','表示言語'],['ko-KR','인터페이스 언어'],['zh-CN','界面语言']]) {
       const before = await js('saved');
-      await open(); await click('.fwd-select-option[data-value="'+locale+'"]');
+      await open(); await checkMenu();
+      if (await js('cfg.locale') === 'ko-KR') await shot('language-ko-open');
+      await click('.fwd-select-option[data-value="'+locale+'"]');
       await until('SoduWorkI18n.getLocale()==='+JSON.stringify(locale));
       assert.equal(await js('cfg.locale'), locale);
+      assert.equal(await js('JSON.parse(localStorage.getItem(LS_CFG)).locale'), locale);
       assert.equal(await js('saved'), before+1);
       assert.equal(await js(`document.querySelector('#settingsLanguageLabel').textContent`), title);
+      assert.equal(await js(`document.querySelector('${trigger} .fwd-select-value').textContent`), names[locale]);
       assert.equal(await js(`document.querySelector('${trigger} .fwd-select-value').textContent===document.querySelector('#localeSelect').selectedOptions[0].textContent`), true);
       assert.equal(await js(`document.querySelectorAll('${trigger}').length`), 1);
     }
@@ -124,14 +153,20 @@ if (typeof electron === 'string') {
     await key('ArrowDown'); await key('End'); await key('Enter');
     assert.equal(await js('cfg.locale'), 'ko-KR');
     await open(); await key('Tab');
-    assert.equal(await js(`document.activeElement.id`), 'workRootInput');
+    assert.equal(await js(`document.activeElement.id`), 'workRootOpen');
     await open(); await click('#settingsLanguageLabel');
     assert.equal(await js(`!!document.querySelector('.fwd-select-popup')`), false);
     report.cases.push('Keyboard selection, Tab navigation and outside click close the menu without trapping focus');
 
     await open();
     const before = await js('saved');
-    await js(`receiveLocale('ja-JP');void 0;`); await delay(100);
+    await js(`localStorage.setItem(LS_CFG,JSON.stringify({...cfg,locale:'en-US',petVisible:true}));
+      receiveConfig('cfg');receiveLocale('en-US');void 0;`); await delay(100);
+    assert.equal(await js('cfg.petVisible'), true);
+    assert.equal(await js(`document.querySelector('.fwd-select-option[aria-selected=true]').dataset.value`), 'ko-KR');
+    report.cases.push('Stale English configuration and IPC preserve the Korean selection while applying unrelated settings');
+    // An actual selection in another window updates shared storage before IPC.
+    await js(`localStorage.setItem('soduwork_work_cfg_v5_locale','ja-JP');receiveLocale('ja-JP');void 0;`); await delay(100);
     assert.equal(await js('SoduWorkI18n.getLocale()'), 'ja-JP');
     assert.equal(await js('saved'), before);
     assert.equal(await js(`document.querySelector('.fwd-select-option[aria-selected=true]').dataset.value`), 'ja-JP');
@@ -143,13 +178,14 @@ if (typeof electron === 'string') {
       await open(); await checkMenu();
       await js(`document.querySelector('#settingsPanel').scrollTop+=30;void 0;`);await delay(80);
       await checkMenu();await shot('language-menu-'+width+'-'+zoom);
-      await js(`document.querySelector('#settingsPanel').scrollTop=0;void 0;`);await delay(80);
+      await js(`document.querySelector('#settingsPanel').scrollTop=document.querySelector('#settingsPanel').scrollHeight;void 0;`);await delay(80);
       assert.equal(await js(`!!document.querySelector('.fwd-select-popup')`), false);
       await open();await key('Escape');
     }
     report.cases.push('Narrow and zoomed windows keep choices on screen; scrolling follows the control and closes offscreen menus');
 
     await open();await click('.fwd-select-option[data-value="en-US"]');
+    assert.deepEqual(await js('errors'), []);
     await load();await open();
     assert.equal(await js(`document.querySelector('.fwd-select-option[aria-selected=true]').dataset.value`), 'en-US');
     await checkMenu();

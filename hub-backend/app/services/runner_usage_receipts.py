@@ -8,6 +8,29 @@ from urllib.parse import urlsplit
 
 PRIVACY_MARKER = "_modelMetadataPrivate"
 
+# ZeroClaw rejects these requests locally even after a tool has run. Emit
+# fixed explanations only. Never copy a provider's error body into history.
+_ZEROCLAW_REASONS = {
+    "本次请求超过所选模型的上下文容量。请减少请求内容或启用的工具，或选择上下文容量更大的模型。":
+        "本轮内容超过模型的上下文容量。请缩短输入、减少工具输出，或换用上下文更长的模型。",
+    "模型提供商返回了无效的语义完成结果。":
+        "模型未返回有效结果。请检查已执行的操作，再决定是否重试。",
+}
+
+
+def zeroclaw_reason(error: dict) -> str:
+    if error.get("name") != "AcpBridgeError" or len(error) != 2:
+        return ""
+    message = error.get("message")
+    return _ZEROCLAW_REASONS.get(message, "") if isinstance(message, str) else ""
+
+
+def _public_reason(value) -> str:
+    from .dialogue_delivery import MISSING
+    if value == MISSING:
+        return MISSING
+    return next((text for text in _ZEROCLAW_REASONS.values() if text == value), "")
+
 
 def capture(run: dict, cfg: dict) -> None:
     llm = dict((cfg or {}).get("llm") or {})
@@ -67,10 +90,9 @@ def sanitize_event(run: dict, event: dict, *, diagnostic: bool = False) -> dict:
     metadata = diagnostic or row.get("kind") == "out" and row.get("tool", "") in {"", "提示"}
     row = redact_metadata(run, row, diagnostic=metadata)
     if diagnostic and row.get("kind") in {"out", "say", "text"}:
-        from .dialogue_delivery import MISSING
         # Provider failures can contain arbitrary echoed request bodies. Keep
         # their details on the provider side rather than in Hub-visible events.
-        row["text"] = MISSING if event.get("text") == MISSING else "Local model request failed; check the device model settings."
+        row["text"] = _public_reason(event.get("text")) or "Local model request failed; check the device model settings."
         row.pop("full", None)
     return row
 
@@ -174,12 +196,11 @@ def public_snapshot(value: dict, run: dict) -> dict:
                     result[key] = ""
                 elif key == "error" and field and private and (run or source_private):
                     from . import local_turn_outcome
-                    from .dialogue_delivery import MISSING
                     controlled = (local_turn_outcome.public_deadline_stop(run)
                                   if path in {(), ("data",)} and item.get("failureKind") == local_turn_outcome.TOOL_CLEANUP_DEADLINE
                                   and item.get("status", item.get("state")) == "stopped" else "")
-                    result[key] = controlled or (MISSING if field == MISSING else
-                                                "Local model execution failed; inspect the device model settings.")
+                    result[key] = controlled or _public_reason(field) or (
+                        "Local model execution failed; inspect the device model settings.")
                 else:
                     result[key] = clean(field, path + (key,), private, source_private)
             if path in {(), ("data",)}:

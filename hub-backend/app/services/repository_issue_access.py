@@ -157,14 +157,23 @@ async def claim(session, client, tid):
         return {"ok": False, "reason": "not_claimable"}
     assignment = {"owner_client_id": client.id, "owner_user_id": uid, "assignee_user_id": uid,
                   "pool_org_id": None, "triage_stage": "ready"}
-    if task.origin == "github_issue" and not (task.repo_id or task.project_id):
-        from .repository_issue_sync import github_project_mapping
+    if not task.repo_id:
+        # The Issue may predate its project's delivery setup. Resolve the same
+        # explicit mapping as the importer, even when automatic dispatch is off.
+        from . import issue_auto_dispatch, repository_issue_sync
         catalog = await session.get(automation_models.ScmRepository, catalog_id)
-        mapping = await github_project_mapping(session, catalog) if catalog else None
-        if mapping:
-            repo, project = mapping
-            assignment.update(repo_id=repo.id, project_id=project.id)
+        if (catalog and catalog.active and not catalog.archived and task.origin == f"{catalog.provider}_issue"
+                and (not task.integration_id or task.integration_id == catalog.integration_id)):
+            delivery, configured = await issue_auto_dispatch.project_mapping(session, catalog)
+            if delivery and (not task.project_id or task.project_id == delivery.project_id):
+                assignment.update(repo_id=delivery.repo_id, project_id=delivery.project_id)
+            elif not configured and task.origin == "github_issue" and not task.project_id:
+                mapping = await repository_issue_sync.github_project_mapping(session, catalog)
+                if mapping:
+                    repo, project = mapping
+                    assignment.update(repo_id=repo.id, project_id=project.id)
     claimed = await session.execute(update(models.Task).where(models.Task.id == tid,
+        models.Task.repo_id == task.repo_id, models.Task.project_id == task.project_id,
         claimable_clause(), visible_clause(client)).values(**assignment)
         .returning(models.Task.id).execution_options(synchronize_session=False))
     # SQLite reports rowcount=-1 for WITH ... UPDATE; RETURNING also keeps the

@@ -23,6 +23,20 @@ test('tool approval offers only scopes supported by the pending request', () => 
   for (const detail of [{}, { allowSession: false }, { allowSession: true, sessionScope: { kind: 'unknown' } },
     { allowSession: true, arguments: { inputIncomplete: true } }]) assert.deepEqual(choices(detail), ['deny', 'once']);
 });
+test('file approval shows the source once and keeps the grant fingerprint inside details', () => {
+  const f = fixture(), request = { requestId: 'read-a', policyRevision: 2, action: 'native.tool', kind: 'read',
+    agent: 'qwen', tool: 'qwen', arguments: { file_path: 'docs/intro.md', apiKey: 'not-public' },
+    allowSession: true, grantDigest: 'd1295ae1' + '0'.repeat(56) };
+  const html = f.controls.render(request, String);
+  assert.equal(html.match(/qwen/g)?.length, 1);
+  assert.match(html, /class="access-target"[^>]*>docs\/intro\.md<\/code>/);
+  assert.match(html, /<details>[\s\S]*授权指纹[\s\S]*d1295ae1[\s\S]*<\/details>/);
+  assert.doesNotMatch(html.replace(/<details>[\s\S]*?<\/details>/, ''), /d1295ae1|授权指纹/);
+  assert.doesNotMatch(html, /not-public|#d1295ae1|本会话允许仅记住/);
+  for (const extra of [{ grantDigest: 'd1295ae1' }, { allowSession: false }, { reviewable: false }]) {
+    assert.doesNotMatch(f.controls.render({ ...request, ...extra }, String), /授权指纹|d1295ae1/);
+  }
+});
 test('session approval answers the pending request without changing session mode', async () => {
   const f = fixture('session'), replies = [];
   const api = { answerUi: async (ref, reply) => { replies.push({ ref, ...reply }); return { ok: true }; } };

@@ -112,7 +112,7 @@ test('completed goal conversations can switch while active goals remain protecte
   assert.equal(goalSwitchBlocked({ execution: { configured: true, harness: { state: 'completed' } } }), false);
 });
 
-function fixture(t, { nativeHistory = false, nativeOutputs = false, persistPiTurns = false, modelConfig, vendorOnly } = {}) {
+function fixture(t, { nativeHistory = false, nativeOutputs = false, persistPiTurns = false, modelConfig, vendorOnly, probeAccess, piAccess } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-agent-switch-')), app = { getPath: () => root };
   const archives = new Map(), runs = new Map(), openings = [], requests = [];
   let serial = 0, unavailable = '', busy = false, gate = null, strictMissing = false;
@@ -140,7 +140,7 @@ function fixture(t, { nativeHistory = false, nativeOutputs = false, persistPiTur
       const raw = { ref: options.ref, adapterId: 'pi', displayName: 'Pi', sessionId: id, cwd: root, ui: {},
         resumeLocation: () => file, status: () => 'idle', inFlight: () => busy,
         snapshot: () => ({ adapterId: 'pi', status: 'idle', activePlugins: options.activePluginIds || ['meeting'],
-          modelSelection: { name: model, model: { id: model } }, accessPolicy: options.accessPolicy,
+          modelSelection: { name: model, model: { id: model } }, accessPolicy: piAccess ? piAccess(options) : options.accessPolicy,
           messages: messages.slice(), tools: [] }),
         historyRow: () => ({ id, adapterId: 'pi', path: file, cwd: root, title: 'Switch test', count: messages.length }),
         on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
@@ -193,7 +193,7 @@ function fixture(t, { nativeHistory = false, nativeOutputs = false, persistPiTur
     if (op === 'runtime.detect') { if (gate) await gate;
       return { ok: true, data: { installed: input.key !== unavailable, state: input.key === unavailable ? 'missing' : vendorOnly === input.key ? 'nollm' : 'ready',
         ...(vendorOnly === input.key ? { vendorModels: true } : {}),
-        accessControl: { ...catalog.runtime(input.key).accessControl, canChangeDuringSession: true } } }; }
+        accessControl: probeAccess ? probeAccess(input) : require('./fixture/runner-access.cjs').runnerAccess(input.key) } }; }
     if (op === 'job.dispatch') {
       const ref = _uuidV5('9af442c8-cd1d-4b91-a668-22da2b2635bf', input.dispatchId || 'chat:' + input.task.id + ':' + input.cli);
       runs.set(ref, { ref, cli: input.cli, taskId: input.task.id, workDir: input.ctx.workDir, state: 'done', title: input.task.title,
@@ -381,16 +381,28 @@ test('retiring a recovered segment waits for its actual user receipt before free
   assert.equal(segments.read(f.app, row.id).historyRecovery.transcriptTail, undefined);
 });
 
-test('an ended Pi turn with an unknown publication accepts only new messages in the original chat', async t => {
+for (const outcome of ['ended', 'interrupted before restart']) test(
+  'Pi turn ' + outcome + ' with an unknown publication accepts only new messages in the original chat', async t => {
   const f = fixture(t, { persistPiTurns: true }), actor = identity('alice'), id = 'original-pi';
   const file = path.join(f.root, 'pi-agent', 'sessions', 'fixture', id + '.jsonl');
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const row = { id, adapterId: 'pi', cwd: f.root, path: file, title: 'Publication', count: 3,
     workOwner: require('../main/platform-connections/runtime.cjs').scope(actor), creator: { account: 'alice', hub: actor.hub } };
-  const entries = [{ type: 'session', id, cwd: row.cwd },
-    { type: 'message', id: 'request', parentId: null, message: { role: 'user', content: 'Publish the agent' } },
-    { type: 'message', id: 'operation', parentId: 'request', message: { role: 'assistant', stopReason: 'toolUse',
-      content: [{ type: 'toolCall', id: 'lost-call', name: 'bash', arguments: { command: 'publish-fixture-agent' } }] } }];
+  const entries = [{ type: 'session', version: 3, id, cwd: row.cwd },
+    { type: 'model_change', id: 'model', parentId: null, provider: 'fixture', modelId: 'model-a' },
+    { type: 'thinking_level_change', id: 'level', parentId: 'model', thinkingLevel: 'low' },
+    { type: 'custom', id: 'selected', parentId: 'level', customType: 'soduwork.model.selection', data: { name: 'model-a' } },
+    { type: 'message', id: 'system', parentId: 'selected', message: { role: 'system', content: '', sections: [],
+      timestamp: 1700000000000, toolsAdded: [{ name: 'bash' }] } },
+    { type: 'message', id: 'request', parentId: 'system', message: { role: 'user', content: 'Publish the agent' } },
+    { type: 'message', id: 'checked', parentId: 'request', message: { role: 'assistant', stopReason: 'toolUse',
+      content: [{ type: 'toolCall', id: 'check', name: 'read', arguments: { path: 'index.txt' } }] } },
+    { type: 'message', id: 'result', parentId: 'checked', message: { role: 'toolResult', toolCallId: 'check',
+      toolName: 'read', content: [{ type: 'text', text: 'Ready' }] } },
+    { type: 'custom', id: 'policy', parentId: 'result', customType: 'soduwork.access.policy', data: { mode: 'standard' } },
+    { type: 'message', id: 'operation', parentId: 'policy', message: { role: 'assistant', stopReason: 'toolUse',
+      content: [{ type: 'thinking', thinking: 'fixture' }, { type: 'text', text: 'Publishing the fixture' },
+        { type: 'toolCall', id: 'lost-call', name: 'bash', arguments: { command: 'publish-fixture-agent' } }] } }];
   fs.writeFileSync(file, entries.map(entry => JSON.stringify(entry)).join('\n') + '\n');
   f.archives.set(file, { raw: { sessionId: id, historyRow: () => row }, messages: [] });
   const openHistory = () => require('../main/conversation/shared-history.cjs').create({ app: f.app, session: f.bridge,
@@ -402,13 +414,25 @@ test('an ended Pi turn with an unknown publication accepts only new messages in 
   };
   try {
     await history.projectRows([row]);
+    f.app.hasSingleInstanceLock = () => true;
     assert.equal((await preview()).execution.canContinueOnDevice, false);
-    fs.appendFileSync(file, JSON.stringify({ type: 'message', id: 'ended', parentId: 'operation', message: {
-      role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Please check whether the agent is listed.' }] } }) + '\n');
+    await assert.rejects(history.prepareContinuation(id, { refresh: true, allowRetiredTools: true }),
+      { code: 'HISTORY_UNRESOLVED_TOOLS' });
+    if (outcome === 'ended') {
+      fs.appendFileSync(file, JSON.stringify({ type: 'message', id: 'ended', parentId: 'operation', message: {
+        role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Please check whether the agent is listed.' }] } }) + '\n');
+    } else {
+      await history.close();
+      await f.restart();
+      history = openHistory();
+      const startup = Date.now() + 1000;
+      t.mock.getter(require('node:perf_hooks').performance, 'timeOrigin', () => startup);
+    }
     const originalJournal = fs.readFileSync(file, 'utf8'), view = await preview();
     assert.equal(view.execution.canContinueOnDevice, true);
     assert.equal(view.historyRecovery.reasonCode, 'HISTORY_RETIRED_TOOL_RECEIPT');
     await assert.rejects(history.exportPortable(id), { code: 'HISTORY_UNRESOLVED_TOOLS' });
+    await assert.rejects(history.prepareContinuation(id, { refresh: true }), { code: 'HISTORY_UNRESOLVED_TOOLS' });
     const recovery = await history.prepareContinuation(id, { refresh: true, allowRetiredTools: true });
     const opened = await f.bridge.open({ ...options(f), deviceHistoryRecovery: recovery });
     assert.ok(opened.ok, opened.reason);
@@ -439,7 +463,7 @@ test('an ended Pi turn with an unknown publication accepts only new messages in 
     await send(resumed.session, 'Summarize the result');
     assert.deepEqual(newArchive.messages.filter(message => message.role === 'user').map(message => message.text),
       ['Check whether the agent is listed', 'Summarize the result']);
-    fs.appendFileSync(file, JSON.stringify({ type: 'message', id: 'new-command', parentId: 'ended',
+    fs.appendFileSync(file, JSON.stringify({ type: 'message', id: 'new-command', parentId: outcome === 'ended' ? 'ended' : 'operation',
       message: { role: 'user', content: 'Another request on the original executor' } }) + '\n');
     await assert.rejects(history.verifyRetiredToolSend(id, active, sources), { code: 'HISTORY_UNRESOLVED_TOOLS' });
   } finally { await history.close(); }
@@ -938,6 +962,11 @@ for (const spec of catalog.runnerRuntimes()) test(spec.id + ': controlled receip
   const f = fixture(t); f.strictMissing = true;
   const handle = (await f.bridge.open(options(f))).session;
   await send(handle, 'Requirement draft');
+  if (spec.id === 'freehand') {
+    assert.equal((await handle.selectAgent(spec.id)).ok, false, 'no implicit upgrade to full access');
+    assert.equal(f.requests.some(row => row.op === 'job.dispatch'), false);
+    return;
+  }
   assert.equal((await handle.selectAgent(spec.id)).ok, true);
   const id = handle.sessionId;
   assert.equal(handle.bindTask('requirement', 'Existing requirement').ok, true);
@@ -1577,6 +1606,127 @@ test('Runner 历史会话的失效模型回退到当前默认并同步清理选�
   assert.deepEqual(names, ['retired-model', '']);
   assert.equal(session.snapshot().modelSelection.name, 'current-default');
   await session.dispose();
+});
+
+for (const [legacy, mode] of [['full', 'standard'], ['readonly', 'readonly']]) {
+  for (const target of ['pi', 'qwen']) test('legacy ' + legacy + ' switches to ' + target + ' with ' + mode + ' and persists it', async t => {
+    const adapterId = legacy === 'readonly' ? 'opencode' : 'codebuddy';
+    const f = fixture(t), start = await f.bridge.open({ ...options(f), adapterId, mode: legacy, readOnly: legacy === 'readonly' });
+    assert.equal(start.ok, true, start.reason);
+    const h = start.session, id = h.sessionId;
+    assert.equal(h.snapshot().accessPolicy, null);
+    const switched = await h.selectAgent(target);
+    assert.equal(switched.ok, true, switched.reason);
+    const policy = require('../main/access-control/policy').create(mode, f.root);
+    assert.deepEqual(h.snapshot().accessPolicy, policy);
+    const row = segments.read(f.app, id);
+    assert.deepEqual(row.accessPolicy, policy);
+    assert.equal(row.readOnly, mode === 'readonly');
+    await send(h, 'Continue after migration');
+    if (target === 'qwen') {
+      const dispatch = f.requests.find(row => row.op === 'job.dispatch').input;
+      assert.deepEqual(dispatch.ctx.accessPolicy, policy);
+      assert.equal(dispatch.ctx.mode, mode === 'readonly' ? 'plan' : 'work');
+    }
+    await f.restart();
+    const reopened = await f.bridge.open({ ...options(f), runtimeConversationId: id });
+    assert.equal(reopened.ok, true, reopened.reason);
+    assert.deepEqual(reopened.session.snapshot().accessPolicy, policy);
+  });
+}
+
+test('a switch cannot lose a policy to a request-only adapter, or silently drop legacy readonly', async t => {
+  for (const mode of ['standard', 'readonly', 'full', 'legacy-readonly']) {
+    const f = fixture(t, { probeAccess: () => ({ schema: 'soduwork.access-policy/v1', supported: false, approval: 'acp-request', modes: [] }) });
+    const accessPolicy = mode === 'legacy-readonly' ? undefined : require('../main/access-control/policy').create(mode, f.root);
+    const h = (await f.bridge.open({ ...options(f), accessPolicy, readOnly: mode === 'legacy-readonly' })).session;
+    const result = await h.selectAgent('codebuddy');
+    assert.equal(result.ok, false, mode);
+    assert.equal(h.adapterId, 'pi');
+    assert.deepEqual(h.snapshot().accessPolicy, accessPolicy);
+    assert.equal(segments.read(f.app, h.sessionId), null);
+  }
+});
+
+test('a switch from legacy access requires both Runner capability probes to confirm the selected policy', async t => {
+  for (const receipt of ['absent', 'old', 'unsupported', 'missing-mode', 'changed']) {
+    const f = fixture(t, { probeAccess: input => {
+      const expected = catalog.runtime(input.key).accessControl;
+      if (receipt === 'old') return { ...expected, schema: 'soduwork.access-policy/v0' };
+      if (receipt === 'unsupported') return { ...expected, supported: false, modes: [] };
+      if (receipt === 'missing-mode') return { ...expected, modes: ['full'] };
+      if (receipt === 'changed' && !input.accessControlOnly) return expected;
+      return undefined;
+    } });
+    const h = (await f.bridge.open(options(f))).session;
+    const result = await h.selectAgent('qwen');
+    assert.equal(result.ok, false, receipt);
+    assert.equal(h.adapterId, 'pi');
+    assert.equal(h.snapshot().accessPolicy, undefined);
+    assert.equal(segments.read(f.app, h.sessionId), null);
+    if (receipt !== 'changed') assert.ok(!f.requests.some(row => row.input.accessControlOnly));
+  }
+});
+
+test('a Pi candidate must acknowledge the exact permission before the old segment can retire', async t => {
+  for (const piAccess of [() => undefined, opts => ({ ...opts.accessPolicy, mode: 'full' })]) {
+    const f = fixture(t, { piAccess });
+    const h = (await f.bridge.open({ ...options(f), adapterId: 'qwen', readOnly: true })).session;
+    assert.equal((await h.selectAgent('pi')).ok, false);
+    assert.equal(h.adapterId, 'qwen');
+    assert.equal(h.snapshot().accessPolicy, null);
+    assert.equal(segments.read(f.app, h.sessionId), null);
+  }
+});
+
+test('request-only selection requires an explicit approval capability from the installed Runner', async t => {
+  const f = fixture(t, { probeAccess: input => ({ ...catalog.runtime(input.key).accessControl, approval: 'unsupported' }) });
+  const h = (await f.bridge.open(options(f))).session;
+  const result = await h.selectAgent('codebuddy');
+  assert.equal(result.ok, false);
+  assert.match(result.reason, /更新执行机/);
+  assert.equal(h.adapterId, 'pi');
+  assert.equal(segments.read(f.app, h.sessionId), null);
+});
+
+test('a copied catalog cannot stand in for native permission configuration on an older Runner', async t => {
+  const f = fixture(t, { probeAccess: input => catalog.runtime(input.key).accessControl });
+  const accessPolicy = require('../main/access-control/policy').create('readonly', f.root);
+  const h = (await f.bridge.open({ ...options(f), accessPolicy })).session;
+  for (const target of ['copilot', 'omp', 'zeroclaw']) {
+    const result = await h.selectAgent(target);
+    assert.equal(result.ok, false, target);
+    assert.match(result.reason, /权限|执行机/);
+    assert.equal(h.adapterId, 'pi');
+    assert.deepEqual(h.snapshot().accessPolicy, accessPolicy);
+    assert.equal(segments.read(f.app, h.sessionId), null);
+  }
+});
+
+test('pending permission changes finish before switching and survive the new segment', async t => {
+  const f = fixture(t), initial = require('../main/access-control/policy').create('standard', f.root);
+  const h = (await f.bridge.open({ ...options(f), adapterId: 'qwen', accessPolicy: initial })).session;
+  const pending = h.setAccessPolicy({ mode: 'readonly', revision: 2 }, 1);
+  const blocked = await h.selectAgent('pi');
+  assert.equal(blocked.ok, false);
+  assert.equal(h.adapterId, 'qwen');
+  assert.equal((await pending).ok, true);
+  const switched = await h.selectAgent('pi');
+  assert.equal(switched.ok, true, switched.reason);
+  assert.deepEqual(h.snapshot().accessPolicy, { ...initial, mode: 'readonly', revision: 2 });
+  assert.equal(segments.read(f.app, h.sessionId).readOnly, true);
+});
+
+test('a native policy revision observed during a switch invalidates the candidate', async t => {
+  let policy;
+  const f = fixture(t, { piAccess: () => policy });
+  policy = require('../main/access-control/policy').create('standard', f.root);
+  const h = (await f.bridge.open({ ...options(f), accessPolicy: policy })).session;
+  const result = await h.selectAgent('qwen', { validate: () => { policy = { ...policy, revision: 2, mode: 'readonly' }; } });
+  assert.equal(result.ok, false);
+  assert.equal(h.adapterId, 'pi');
+  assert.deepEqual(h.snapshot().accessPolicy, policy);
+  assert.equal(segments.read(f.app, h.sessionId), null);
 });
 
 for (const mode of ['standard', 'readonly', 'full']) test('Pi -> Codex -> DSH -> Pi retains ' + mode + ' policy and one conversation', async t => {

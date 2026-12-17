@@ -76,7 +76,8 @@ async def _subject(session, task):
 def _criteria(task, request):
     context = dict(request.context or {}) if request else {}
     # Prefer business criteria frozen on the request; otherwise use the current requirements version.
-    values = context.get("acceptanceCriteria") or context.get("criteria") or task.acceptance_criteria or []
+    values = (context.get("acceptanceCriteria") or context.get("criteria")
+              or task.acceptance_criteria or gate_contract.issue_criteria(task))
     labels = []
     for value in values if isinstance(values, list) else []:
         label = str(value.get("label") or value.get("name") or "") if isinstance(value, dict) else str(value or "")

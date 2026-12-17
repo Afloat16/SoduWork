@@ -61,7 +61,7 @@ html[data-preferences-window] .window-menu { display: none; }
 }
 #wsSettingsDialog .ws-nav-item { min-height: 36px; height: auto; padding: 7px var(--settings-nav-inset); gap: 10px; line-height: 1.4; }
 #wsSettingsDialog .ws-nav-item .ws-settings-icon { width: 18px; height: 18px; flex-basis: 18px; }
-#wsSettingsDialog .ws-nav-item.active { background: var(--bg-3); color: var(--ink); font-weight: 600; }
+#wsSettingsDialog .ws-nav-item.active { background:var(--action-subtle,var(--accent-soft)); color: var(--accent); font-weight: 600; }
 #wsSettingsDialog .ws-nav-item.active::before { display: none; }
 #wsSettingsDialog :is(#wsSettingsClose,.ws-nav-item):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 #wsSettingsContent {
@@ -83,7 +83,7 @@ html[data-desk-panel="workspace"] #wsSettingsContent > .workspace-hosted[id] {
   border: 0 !important;
   border-radius: 0 !important;
   box-shadow: none !important;
-  background: var(--bg-1) !important;
+  background: var(--ws-main-bg,var(--bg-1)) !important;
 }
 #wsSettingsContent > .workspace-hosted { --shortcut-gutter: var(--settings-inset); }
 html[data-desk-panel="workspace"] #wsSettingsContent > #settingsPanel { --settings-gutter: var(--settings-inset) !important; }
@@ -97,7 +97,7 @@ html[data-desk-panel="workspace"] #wsSettingsContent > [id] > :is(.ws-page-head,
 /* Match the native scroll gutters on the fixed header and the scrolling body.
    Archive and Settings scroll the entire panel, so they need only one pair. */
 #wsSettingsContent > :is(#archivePanel,#settingsPanel),
-#wsSettingsContent > [id] > :is(.personal-account-body,.usage-body,.sch-body,.sm-body,.shortcuts-main),
+#wsSettingsContent > [id] > :is(.personal-account-body,.usage-body,.sch-body,.sm-body,.shortcuts-main,.cmem-document-layout),
 #wsSettingsContent > [id]:not(#archivePanel,#settingsPanel) > :is(.ws-page-head,.shortcuts-toolbar) {
   scrollbar-gutter: stable both-edges;
   scrollbar-color: auto;
@@ -106,6 +106,7 @@ html[data-desk-panel="workspace"] #wsSettingsContent > [id] > :is(.ws-page-head,
   overflow: hidden;
 }
 #wsSettingsDialog #wsSettingsContent > [id] > :is(.personal-account-body,.usage-body,.sch-body) > * { max-width: none; }
+#wsSettingsContent .cmem-detail { max-width: none; padding-inline: var(--settings-inset); }
 #wsSettingsContent > #settingsPanel::-webkit-scrollbar { width: 5px; }
 #wsSettingsContent #agPanel .sch-h-acts:not(:has(.btn-mini:not([hidden]))) { display: none !important; }
 #wsSettingsContent .archive-history-toolbar,
@@ -114,17 +115,14 @@ html[data-desk-panel="workspace"] #wsSettingsContent > [id] > :is(.ws-page-head,
 html[data-desk-panel="workspace"] #wsSettingsContent > [id] > :is(.personal-account-body,.usage-body,.sch-body,.sm-body,.archive-history-body) {
   box-sizing: border-box;
   padding: 0 var(--settings-inset) 24px !important;
-  background: var(--bg-1);
+  background: transparent;
 }
-#wsSettingsContent #personalAccountPanel :is(.personal-account-summary,.personal-account-content,.personal-account-device),
 #wsSettingsContent #settingsPanel > .set-group {
   padding: 18px 20px;
   border-radius: 12px;
   background: var(--bg-0);
   box-shadow: none;
 }
-#wsSettingsContent #personalAccountPanel .personal-account-content:has(> .ac-center-tabs) { padding-top: 0; }
-#wsSettingsContent #personalAccountPanel :is(.personal-account-content,.personal-account-device) { margin-top: 14px; }
 #wsSettingsContent :is(#mdPanel,#caPanel) .cfg-master-detail {
   box-sizing: border-box;
   overflow: clip;
@@ -133,14 +131,14 @@ html[data-desk-panel="workspace"] #wsSettingsContent > [id] > :is(.personal-acco
 }
 /* Keep the search and selection frames on the same edges even when the list scrolls. */
 :is(#wsSettingsContent, html[data-workspace-layout="settings"]) {
-  & :is(#mdPanel,#caPanel) :is(.cfg-master-head,.cfg-master-actions,.cfg-master-scroll,.cfg-master-foot) {
+  & :is(#mdPanel,#caPanel) :is(.cfg-master-head,.cfg-master-actions,.cfg-master-scroll) {
     scrollbar-width: thin;
     scrollbar-color: auto;
     scrollbar-gutter: stable both-edges;
     padding-inline: var(--settings-heading-inset);
   }
-  & :is(#mdPanel,#caPanel) :is(.cfg-master-head,.cfg-master-actions,.cfg-master-foot) { overflow: hidden; }
-  & :is(#mdPanel,#caPanel) :is(.cfg-master-head,.cfg-master-foot) { padding-inline: calc(var(--settings-heading-inset) + var(--settings-nav-inset)); }
+  & :is(#mdPanel,#caPanel) :is(.cfg-master-head,.cfg-master-actions) { overflow: hidden; }
+  & :is(#mdPanel,#caPanel) .cfg-master-head { padding-inline: calc(var(--settings-heading-inset) + var(--settings-nav-inset)); }
   & #mdPanel .cfg-nav-group > header { padding-inline: var(--settings-nav-inset); }
   & :is(#mdPanel,#caPanel) .cfg-nav-item { padding-inline: calc(var(--settings-nav-inset) - 1px); }
   & :is(#mdPanel,#caPanel) .cfg-detail { --detail-inset: clamp(16px, 2vw, 24px); }
@@ -155,13 +153,11 @@ html[data-desk-panel="workspace"] #wsSettingsContent > [id] > :is(.personal-acco
   }
   & :is(#mdPanel,#caPanel) .cfg-detail-scroll { padding-inline: var(--detail-inset); }
   /* Chromium measures a custom scrollbar even for the hidden-overflow header. */
-  & :is(#mdPanel,#caPanel) :is(.cfg-master-head,.cfg-master-actions,.cfg-master-scroll,.cfg-master-foot,.cfg-detail-head,.cfg-detail-scroll)::-webkit-scrollbar,
-  & #agPanel :is(.rn-directory > header,.rn-directory-scroll)::-webkit-scrollbar { width: 5px; }
+  & :is(#mdPanel,#caPanel) :is(.cfg-master-head,.cfg-master-actions,.cfg-master-scroll,.cfg-detail-head,.cfg-detail-scroll)::-webkit-scrollbar { width: 5px; }
 }
 /* Give the service name its own line and share the next line between host and count. */
 #wsSettingsContent #mdPanel .cfg-master-head { padding-block: 12px 8px; }
 #wsSettingsContent #mdPanel .md-master-toolbar { margin-bottom: 2px; }
-#wsSettingsContent #mdPanel .cfg-master-head strong { font-size: var(--ui-font-18, 18px); }
 #wsSettingsContent #mdPanel .cfg-nav-item {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
@@ -184,6 +180,7 @@ html[data-desk-panel="workspace"] #wsSettingsContent > [id] > :is(.personal-acco
 }
 #wsSettingsContent #mdPanel .cfg-detail { container: model-detail / inline-size; }
 #wsSettingsContent :is(#mdPanel,#caPanel) .cfg-detail-head { flex-wrap: wrap; gap: 6px 12px; padding-block: 16px; }
+#wsSettingsContent #mdPanel .cfg-detail-head { padding-block: 20px 0; row-gap: 12px; }
 #wsSettingsContent :is(#mdPanel,#caPanel) .cfg-detail-title { flex: 1 1 220px; }
 #wsSettingsContent #mdPanel .cfg-detail-title p > span { display: inline-block; max-inline-size: 100%; vertical-align: top; }
 #wsSettingsContent :is(#mdPanel,#caPanel) .cfg-detail-head > .cfg-state { margin-inline-start: auto; max-width: 100%; white-space: normal; }
@@ -288,59 +285,9 @@ html[data-desk-panel="workspace"] #wsSettingsContent > [id] > :is(.personal-acco
   #wsSettingsContent #caPanel .cfg-detail-callout { flex-direction: column; gap: 4px; }
 }
 @container model-detail (max-width: 560px) {
-  #wsSettingsContent #mdPanel .cfg-detail-icon { display: none; }
-  #wsSettingsContent #mdPanel .cfg-detail-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #wsSettingsContent #mdPanel .cfg-detail-title { flex-basis: 120px; }
   #wsSettingsContent #mdPanel .md-addgrid { grid-template-columns: minmax(0, 1fr); }
   #wsSettingsContent #mdPanel .md-addgrid > * { grid-column: 1; }
-}
-:is(#wsSettingsContent, html[data-workspace-layout="settings"]) {
-  & #agPanel .rn-control-section { container: runner-controls / inline-size; }
-  & #agPanel .rn-workspace {
-    grid-template-columns: minmax(0, 1fr) minmax(290px, 29%);
-    gap: 16px;
-  }
-  & #agPanel .rn-grid { grid-template-columns: minmax(0, 1fr); }
-  & #agPanel .rn-card-compact { padding: 18px 20px; gap: 14px; }
-  & #agPanel .rn-card-head { gap: 10px; }
-  & #agPanel .rn-card-scan {
-    display: grid;
-    grid-template-columns: minmax(0, 1.8fr) repeat(4, minmax(0, .65fr));
-    gap: 8px;
-    padding: 10px 12px;
-  }
-  & #agPanel .rn-health-inline > span,
-  & #agPanel .rn-mini-fact { flex-direction: column; align-items: flex-start; gap: 2px; }
-  & #agPanel .rn-health-inline small { max-width: 100%; color: var(--ink-3); }
-  & #agPanel .rn-mini-fact { padding-inline-start: 14px; color: var(--ink-3); }
-  & #agPanel .rn-mini-fact b { font-size: var(--ui-font-16, 16px); font-weight: 600; color: var(--ink-2); }
-  & #agPanel .rn-actions { flex-wrap: wrap; padding-top: 9px; border-top: 1px solid var(--line-2); }
-  & #agPanel .rn-actions .btn-mini { white-space: nowrap; }
-  & #agPanel .rn-directory { position: static; box-shadow: none; }
-  & #agPanel :is(.rn-directory > header,.rn-directory-scroll) {
-    scrollbar-width: thin;
-    scrollbar-color: auto;
-    scrollbar-gutter: stable both-edges;
-  }
-  & #agPanel .rn-directory > header {
-    overflow: hidden;
-    padding-inline: calc(var(--settings-heading-inset) + var(--settings-nav-inset));
-  }
-  & #agPanel .rn-directory-scroll { padding-inline: var(--settings-heading-inset); }
-  & #agPanel .rn-dir-machines { padding-inline: 0; }
-  & #agPanel .rn-dir-machine { padding-inline: calc(var(--settings-nav-inset) - 1px); }
-}
-@container runner-controls (width > 860px) {
-  #agPanel .rn-workspace:has(.rn-card:only-child) .rn-directory { max-height: none; }
-}
-@container runner-controls (max-width: 860px) {
-  :is(#wsSettingsContent, html[data-workspace-layout="settings"]) #agPanel .rn-workspace { grid-template-columns: minmax(0, 1fr); }
-}
-@container runner-controls (max-width: 560px) {
-  :is(#wsSettingsContent, html[data-workspace-layout="settings"]) #agPanel {
-    & .rn-card-scan { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-    & .rn-health-inline { grid-column: 1 / -1; }
-    & .rn-mini-fact { padding-inline-start: 6px; }
-  }
 }
 @container settings-content (max-width: 680px) {
   #wsSettingsContent #settingsPanel > .set-group { grid-column: 1 / -1; }

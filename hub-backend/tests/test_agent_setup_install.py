@@ -409,6 +409,41 @@ class AgentSetupInstallTests(unittest.TestCase):
                 done = self.run_install(code, version, issue=issue)
                 self.assertIs(done.call_args.args[1], False)
 
+    def test_install_activity_survives_log_rotation_and_is_private_to_setup(self):
+        with patch.object(agent_setup.time, "time", return_value=100) as now:
+            jid = agent_setup._new_job("qwen", "install")
+            self.assertEqual(agent_setup.job(jid)["phase"], "prepare")
+            for i in range(401):
+                agent_setup._say(jid, str(i))
+            now.return_value = 166
+            self.assertEqual(agent_setup.job(jid)["idleSeconds"], 66)
+            agent_setup._say(jid, "next")
+            row = agent_setup.job(jid)
+            self.assertEqual((len(row["lines"]), row["elapsedSeconds"], row["idleSeconds"]), (400, 66, 0))
+            self.assertNotIn("_activity", row)
+            probe = agent_setup._new_job("qwen", "probe", private=True)
+            agent_setup._phase(probe, "verify")
+            self.assertNotIn("phase", agent_setup.job(probe, include_private=True))
+
+    def test_final_npm_failure_precedes_missing_version_and_retains_the_exit_code(self):
+        for key in ("qwen", "kimi", "dsh"):
+            jid = agent_setup._new_job(key, "install")
+            with (patch.object(agent_setup, "node_env", return_value={"ok": True, "nodePath": "n", "npmPath": "p"}),
+                  patch.object(agent_setup.agent_npm_runtime, "environment", return_value={}),
+                  patch.object(agent_setup.agent_npm_runtime, "activate_environment") as cleanup,
+                  patch.object(agent_setup.agent_npm_network, "_alternative", return_value="https://fixture.invalid"),
+                  patch.object(agent_setup, "_stream", side_effect=[
+                      (1, "npm error code ECONNRESET"), (17, "npm ERR! code EACCES")]) as stream,
+                  patch.object(agent_setup, "_pkg_version") as version):
+                agent_setup._run_npm(jid, key, "install")
+            cleanup.assert_called_once()
+            version.assert_not_called()
+            self.assertEqual(stream.call_count, 2)
+            job = agent_setup.job(jid)
+            self.assertEqual((job["ok"], job["code"], job["phase"], job["failureKind"]),
+                             (False, 17, "install", "permission"))
+            self.assertIn("17", job["detail"])
+
     def test_missing_npm_finishes_with_an_actionable_reason(self):
         done = self.run_install(npm=None)
         done.assert_called_once()

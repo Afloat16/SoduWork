@@ -10,6 +10,7 @@
     devin:'Devin CLI', dim:'DimCode', droid:'Factory Droid', grok:'Grok Build', hermes:'Hermes Agent',
     kiro:'Kiro CLI', mcode:'MiniMax Code', muse:'Muse Code', museapp:'MuseApp', omp:'Oh My Pi',
     openclaw:'OpenClaw', qoder:'Qoder CLI', qoderclicn:'Qoder CLI CN', qwenpaw:'QwenPaw',
+    freehand:'FreeHand',
     reasonix:'Reasonix', traecli:'TRAE CLI', zcode:'ZCode', zeroclaw:'ZeroClaw',
   });
   const historicalNames = new Map(Object.entries(FALLBACK_HARNESS_NAMES).map(([id, name]) => [name.toLowerCase(), id]));
@@ -671,8 +672,8 @@ function openChatRename(id, value) {
       '<button type="button" class="ws-chat-rename-close" aria-label="关闭">×</button></header>' +
       '<input class="ws-chat-rename-input" type="text" maxlength="120" autocomplete="off" aria-label="会话名称">' +
       '<p class="ws-chat-rename-error" role="alert" hidden></p>' +
-      '<footer><button type="button" data-chat-rename-cancel>取消</button>' +
-      '<button type="submit" class="ws-chat-rename-save">保存</button></footer></form>';
+      '<footer><button type="button" class="sw-btn" data-chat-rename-cancel>取消</button>' +
+      '<button type="submit" class="ws-chat-rename-save sw-btn sw-btn-primary">保存</button></footer></form>';
     const form = dialog.querySelector('form');
     const input = dialog.querySelector('input');
     const error = dialog.querySelector('[role="alert"]');

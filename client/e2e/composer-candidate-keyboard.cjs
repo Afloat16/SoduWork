@@ -76,13 +76,14 @@ if (typeof electron === 'string') {
     }
   }
   app.whenReady().then(async () => {
-    win = new BrowserWindow({ show: true, title: 'SoduWork candidate keyboard regression (isolated)',
+    win = new BrowserWindow({ show: false, title: 'SoduWork candidate keyboard regression (isolated)',
       skipTaskbar: true, width: 1100, height: 850, webPreferences: {
-        contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
+        offscreen: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
     win.webContents.session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] },
       (_request, callback) => callback({ cancel: true }));
     win.webContents.on('console-message', event => { if (event.level === 'error') report.errors.push(event.message); });
-    const styles = ['theme/variables.css', 'components/panels/chat-plugin-mention.css', 'components/panels/panels-compose-skills.css'];
+    const styles = ['theme/variables.css', 'components/panels/work-composer.css',
+      'components/panels/chat-plugin-mention.css', 'components/panels/panels-compose-skills.css'];
     const html = '<!doctype html><meta charset="utf-8">' + styles.map(file =>
       '<link rel="stylesheet" href="' + pathToFileURL(path.join(client, file)).href + '">').join('') +
       '<style>body{margin:0;font-family:Arial}#outer{height:820px;overflow:auto}.spacer{height:700px}' +
@@ -159,14 +160,14 @@ if (typeof electron === 'string') {
       await type('#picker'); assert.equal((await state('skill')).count, 35, 'all matching skills must be rendered');
       await key('Down', 18);
       const s = await state('skill');
-      assert.equal(s.name, '#picker-22'); assert.equal(s.disabled, false); assert.ok(s.visible);
+      assert.equal(s.name, 'picker-22'); assert.equal(s.disabled, false); assert.ok(s.visible);
       assert.ok(s.scroll > 0); assert.equal(s.page, 160); assert.equal(s.active, s.optionId);
       fs.writeFileSync(path.join(out, 'skill-active-bottom.png'), (await win.webContents.capturePage()).toPNG());
     });
     await verify('skill-wrap-and-enter', async () => {
       await type('#picker'); await key('Up');
-      assert.equal((await state('skill')).name, '#picker-34');
-      await key('Down'); assert.equal((await state('skill')).name, '#picker-00');
+      assert.equal((await state('skill')).name, 'picker-34');
+      await key('Down'); assert.equal((await state('skill')).name, 'picker-00');
       await key('Up'); await key('Return');
       assert.deepEqual(await js('skillPicker.selected()'), ['picker-34']);
       assert.equal(await js('input.value'), '');
@@ -174,7 +175,7 @@ if (typeof electron === 'string') {
     await verify('skill-filter-and-tab', async () => {
       await type('#picker'); await key('Down', 15);
       await win.webContents.insertText('-33');
-      assert.equal((await state('skill')).name, '#picker-33');
+      assert.equal((await state('skill')).name, 'picker-33');
       await key('Tab'); assert.deepEqual(await js('skillPicker.selected()'), ['picker-33']);
     });
     await verify('skill-all-disabled-cannot-select', async () => {

@@ -13,7 +13,7 @@ const cleanEnvironment = () => Object.fromEntries(['PATH', 'HOME', 'TMPDIR', 'TE
 
 async function launch() {
   const {spawn, spawnSync} = require('node:child_process'), net = require('node:net');
-  const python = process.argv[3] || process.env.SODUWORK_TEST_PYTHON || path.join(backend, '.venv/bin/python');
+  const python = process.argv[3] || process.env.SODUWORK_TEST_PYTHON || path.join(backend, '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-collab-e2e-'));
   const probe = net.createServer(); await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve));
   const port = probe.address().port; await new Promise(resolve => probe.close(resolve));
@@ -31,7 +31,8 @@ async function launch() {
       await delay(100);
     }
     if (!ready) throw Error('Isolated Hub failed to start: ' + logs);
-    result = spawnSync(electron, [__filename, output, hub, root],
+    // Windows Electron rejects extra arguments following a protocol URL.
+    result = spawnSync(electron, [__filename, output, root, hub],
       {cwd: client, env: cleanEnvironment(), stdio: 'inherit', timeout: 120000});
     process.exitCode = result.status ?? 1;
   } finally {
@@ -43,13 +44,13 @@ async function launch() {
 
 async function run() {
   const {app, BrowserWindow, ipcMain} = electron;
-  const hub = process.argv[3], root = process.argv[4];
+  const root = process.argv[3], hub = process.argv[4];
   assert.match(hub, /^http:\/\/127\.0\.0\.1:\d+$/); assert.ok(path.isAbsolute(root || ''));
   app.setPath('userData', path.join(root, 'profile')); app.disableHardwareAcceleration();
   const report = {ok: false, checks: [], errors: [], platform: process.platform,
     boundary: 'Production report parsing, acceptance preparation, turn queue, authenticated HTTP/SQLite Hub approval, NativeChat navigation and Chromium mouse clicks. Deterministic model writes a real JSON file; original native archive/IPC and unrelated shell services are fixture boundaries. No real provider, account, production profile or remote service.'};
   const read = file => fs.readFileSync(path.join(client, file), 'utf8');
-  let win, identity, messages = [], pendingMode = 'valid';
+  let win, identity, submittedVersion, messages = [], pendingMode = 'valid';
   const taskId = 'native-delivery-roundtrip', conversationId = taskId + '-chat';
   const js = async code => {
     const value = await win.webContents.executeJavaScript(`(async()=>{try{return await(0,eval)(${JSON.stringify(code)})}
@@ -123,7 +124,10 @@ async function run() {
     const preload = path.join(root, 'preload.cjs');
     fs.writeFileSync(preload, "require('electron').contextBridge.exposeInMainWorld('acceptanceFixture',{request:(...args)=>require('electron').ipcRenderer.invoke('acceptance-roundtrip',...args)});");
     ipcMain.handle('acceptance-roundtrip', async (_event, action, value) => {
-      if (action === 'submit') return execute(value);
+      if (action === 'submit') {
+        submittedVersion = value.taskExecution.acceptanceArtifactVersionId;
+        return execute(value);
+      }
       if (action === 'task') return request('/tasks/' + taskId);
       if (action === 'context') return request('/tasks/' + taskId + '/acceptance-context');
       if (action === 'trace') return request('/tasks/' + taskId + '/trace');
@@ -168,19 +172,28 @@ async function run() {
     const accepted = await request('/tasks/' + taskId);
     assert.equal(accepted.status, 'done'); assert.ok(accepted.reviewedAt);
     const trace = await request('/tasks/' + taskId + '/trace');
+    assert.equal(trace.timeline.filter(event => event.kind === 'artifact.auto_reviewed').length, 1);
     const recorded = trace.timeline.find(event => event.kind === 'artifact.auto_reviewed')?.detail?.report;
     assert.ok(recorded, 'Hub must retain the validated report');
     assert.deepEqual(recorded.checks[0].evidenceRefs, context.evidenceRefOptions.filter(ref => ref.ref === context.attachmentIds[0]),
       'Hub must retain the exact fingerprinted citation rather than dropping the legacy string');
     assert.equal(await js('liveMessages.some(row=>row.taskOutputKey?.startsWith("acceptance-result:"))'), true);
-    await js('(async()=>{await fixtureContext._loadCollabTask(task.id);fixtureContext._render();return true;})()');
-    // Opening the draft already hides the buttons. Wait for the decision to be painted.
+    const oldControls = 'document.querySelectorAll("[data-tfd-approval-action],[data-tfd-acceptance-session],[data-acceptance-reopen],[data-acceptance-operation]").length';
+    const results = 'document.querySelectorAll(\'.nacceptance-result[aria-label="自动验收审核结果"]\').length';
+    // No manual render, resize or navigation should be required after the send callback.
+    await until(results + '===1');
+    assert.equal(await js(oldControls), 0);
+    await js('fixtureContext._loadCollabTask(task.id).then(()=>true)');
     await until('/验收通过|任务状态已更新/.test(document.body.innerText)');
-    assert.equal(await js('document.querySelectorAll("[data-tfd-approval-action],[data-acceptance-reopen]").length'), 0);
+    assert.equal(await js(oldControls), 0);
+    assert.equal(await js(results), 1);
+    assert.equal(submittedVersion, context.artifactVersionId);
     report.checks.push('An actual JSON report with a current attachment string passes production normalization and real Hub approval, emits the native confirmation receipt, and removes decision controls');
     await js(`(async()=>{NativeChat.reset();await openTaskConversation(task.id,task.title,{chatId:${JSON.stringify(conversationId)}});return true;})()`);
     await until('document.body.innerText.includes("任务状态已更新")');
-    assert.equal(await js('document.querySelectorAll("[data-tfd-approval-action],[data-tfd-acceptance-session],[data-acceptance-reopen]").length'), 0);
+    await until('document.querySelector(".nacceptance-result.is-confirmed")');
+    assert.equal(await js(oldControls), 0);
+    assert.equal(await js(results), 1);
     assert.deepEqual(await js('errors'), []);
     fs.writeFileSync(path.join(output, 'accepted-reopened.png'), (await win.webContents.capturePage()).toPNG());
     report.checks.push('Reopening the original archive against the approved Hub task retains the confirmation and cannot restore a pending acceptance card');

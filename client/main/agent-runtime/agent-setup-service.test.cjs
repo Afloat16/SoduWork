@@ -8,6 +8,16 @@ const policies = require('../access-control/policy');
 
 const identity = { hub: 'https://hub.example', clientId: 'device', session: 'fixture-session' };
 const target = { runnerId: 'office-1', agentKey: 'copilot' };
+test('only a guided broken account Codex install requests component repair', async () => {
+  for (const state of ['broken', 'missing']) {
+    const f = fixture({ agent: { key: 'codex', setupState: state } });
+    const result = await f.run('install', { agentKey: 'codex' });
+    assert.equal(result.state, 'running');
+    assert.deepEqual(f.calls.at(-1).body, { runnerId: target.runnerId, key: 'codex',
+      ...(state === 'broken' ? { action: 'update', repair: true } : { action: 'install' }) });
+  }
+});
+
 function fixture(options = {}) {
   const agent = { key: target.agentKey, setupState: 'missing', installed: false, installer: 'npm',
     dependencyEnvironment: { scope: 'agent', runtime: 'node', version: '22.23.3', supported: true }, ...options.agent };
@@ -76,15 +86,73 @@ test('exact Runner binding, private dependency plan and independent install/prob
   assert.deepEqual(received, [{ key: 'copilot', runnerId: 'office-1', action: 'install' }]);
   assert.equal(f.calls.filter(c => c.path === 'agent-setup').length, 2, 'polling must not reprobe every runtime');
   Object.assign(f.job, { state: 'done', ok: true });
+  const pendingCheck = await f.run('status');
+  assert.equal(pendingCheck.state, 'unverified');
+  assert.equal(pendingCheck.ok, false);
+  Object.assign(f.agent, { installed: true, setupState: 'ready' });
   const done = await f.run('status');
   assert.equal(done.ok, true); assert.equal(done.operation, 'install'); assert.equal(done.probeKind, undefined);
-  Object.assign(f.agent, { installed: true, setupState: 'ready' });
   assert.equal((await f.run('install')).state, 'guidance');
   assert.equal((await f.run('probe')).operation, 'probe');
   f.job.action = 'probe';
   const checked = await f.run('status');
   assert.equal(checked.probeKind, 'agent-execution'); assert.equal(checked.ok, true);
   assert.ok(f.calls.some(c => c.path === 'agent-setup/job/runner%7Coffice-1%7Crun1'));
+});
+
+test('progress uses runner time across log rotation and exposes only approved fields', async () => {
+  const f = fixture({ job: { phase: 'supplement', lines: Array(400).fill('secret'),
+    elapsedSeconds: 120, idleSeconds: 90, detail: 'secret' } });
+  await f.run('install');
+  const first = await f.run('status');
+  assert.equal(first.phase, 'supplement');
+  assert.match(first.message, /补齐.*120.*90.*等待/);
+  f.job.idleSeconds = 0;
+  assert.match((await f.run('status')).message, /刚有新进展/);
+  Object.assign(f.job, { phase: 'secret', idleSeconds: 'secret', elapsedSeconds: 'secret' });
+  const unknown = await f.run('status');
+  assert.equal(unknown.progressLines, 400);
+  Object.assign(f.job, { state: 'done', ok: false, code: 17, failureKind: 'network', phase: 'install' });
+  const failure = await f.run('status');
+  assert.match(failure.message, /退出码 17.*网络/);
+  assert.doesNotMatch(JSON.stringify([first, unknown, failure]), /secret|run1/);
+  assert.equal(f.submitted, 1);
+});
+
+test('repaired status requires the same Runner, current inventory and no automatic reinstallation', async () => {
+  const f = fixture({ agent: { setupState: 'broken' }, job: { action: 'update' } });
+  const install = () => f.service.run({ ...target, action: 'install' }, undefined, undefined, 'turn');
+  await install();
+  Object.assign(f.job, { state: 'done', ok: true });
+  assert.equal((await f.run('status')).state, 'unverified');
+  for (const setupState of ['broken', 'unknown', 'unauthed', 'nollm', 'ready', 'broken']) {
+    Object.assign(f.agent, { setupState, installed: setupState !== 'broken' });
+    await f.run('inspect');
+    const result = await install();
+    assert.equal(result.ok, ['unauthed', 'nollm', 'ready'].includes(setupState));
+    if (setupState === 'unauthed') assert.match(result.message, /授权/);
+    if (setupState === 'nollm') assert.match(result.message, /模型/);
+  }
+  f.machine.scope = 'bound-runner';
+  assert.equal((await f.run('status')).state, 'unavailable');
+  assert.equal(f.submitted, 1);
+});
+
+test('only completion retries a stale inventory once and checks ownership after the read', async () => {
+  let reads = 0;
+  const f = fixture({ onRequest: ({ path }) => {
+    if (path !== 'agent-setup') return;
+    if (++reads === 3) Object.assign(f.agent, { setupState: 'ready', installed: true });
+    if (reads === 4) f.replaceOwner();
+  } });
+  await f.run('install');
+  await f.run('status');
+  assert.equal(reads, 1);
+  Object.assign(f.job, { state: 'done', ok: true });
+  assert.equal((await f.run('status')).ok, true);
+  assert.equal(reads, 3);
+  assert.notEqual((await f.run('status')).ok, true);
+  assert.equal(f.submitted, 1);
 });
 
 test('update targets the owned installation and is idempotent for an ordinary turn', async () => {
@@ -97,6 +165,7 @@ test('update targets the owned installation and is idempotent for an ordinary tu
   f.job.state = 'done'; f.job.ok = true;
   const result = await f.run('status');
   assert.equal(result.operation, 'update'); assert.match(result.message, /版本/);
+  assert.equal(result.state, 'unverified');
   assert.deepEqual(await run(), result); assert.equal(f.submitted, 1);
   f.agent.version = '1.0.1';
   assert.equal((await f.run('update')).version, '1.0.1');

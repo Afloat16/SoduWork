@@ -10,7 +10,7 @@ html[data-desk-panel]{
   --font-min-readable:var(--ui-font-12, 12px);
   --text-xs:12px;--text-sm:13px;--text-base:14px;--text-md:15px;
   --text-lg:17px;--text-xl:20px;--text-2xl:24px;
-  --ux-ink:#19202c;--ux-muted:#6f7785;--ux-faint:#9aa2af;
+  --ux-ink:var(--ink);--ux-muted:var(--ink-3);--ux-faint:var(--ink-4);
   --ux-line:color-mix(in srgb,var(--ink) 8%,transparent);
   --ux-paper:color-mix(in srgb,var(--bg-0) 97%,var(--bg-1));
   --ux-subtle:color-mix(in srgb,var(--bg-1) 78%,var(--bg-0));

@@ -4,13 +4,13 @@ import { Icon } from '../ui.jsx'
 import { calendarTrend, count, numeric, precise, ratio, sceneColor, sceneLabel, share } from './usage-center-format.js'
 
 export function PanelHead({ icon, title, description, meta, children }) {
-  const uiLocale = useLocale();
+  useLocale();
   return <header className="ugc-panel-head"><div className="ugc-panel-title"><span className="ugc-panel-icon"><Icon name={icon} /></span>
     <div><h3>{title}</h3>{description && <p>{description}</p>}</div></div>{children || (meta && <span className="ugc-badge">{meta}</span>)}</header>
 }
 
 export function Empty({ text, note = tx("新的会话、需求和自动化用量会显示在这里。") }) {
-  const uiLocale = useLocale();
+  useLocale();
   return <div className="ugc-empty"><Icon name="activity" /><b>{text}</b><span>{note}</span></div>
 }
 
@@ -91,9 +91,9 @@ export function TrendPanel({ points, days }) {
 }
 
 export function SceneLedger({ rows, total, selected, onSelect }) {
-  const uiLocale = useLocale();
+  useLocale();
   let offset = 0
-  const main = rows.find((row) => numeric(row.tokens) > 0)
+  const main = rows.reduce((top, row) => numeric(row.tokens) > numeric(top?.tokens) ? row : top, null)
   return <section className="ugc-panel ugc-scenes">
     <PanelHead icon="grid" title={tx("场景分布")} description={tx("按 Token 用量占比")} meta={tx("{0} 个场景", [rows.length])} />
     {!rows.length ? <Empty text={tx("暂无场景用量")} /> : <div className="ugc-scene-body">
@@ -102,7 +102,7 @@ export function SceneLedger({ rows, total, selected, onSelect }) {
           {rows.map((row) => { const size = ratio(row.tokens, total), start = offset; offset += size
             return size > 0 && <circle key={row.key} cx="60" cy="60" r="48" pathLength="100" stroke={sceneColor(row.key)} strokeDasharray={`${size} ${100 - size}`} strokeDashoffset={-start} /> })}</svg>
         <span><b>{count(total)}</b><small>Tokens</small></span></div>
-        <div className="ugc-scene-lead"><small>{main ? tx("主要用量场景") : tx("尚无 Token 用量")}</small><b title={main ? sceneLabel(main.key, main.label) : undefined}>{main ? sceneLabel(main.key, main.label) : '—'}</b><span>{main ? share(main.tokens, total) : '0%'}<small>{tx("占当前范围")}</small></span></div></div>
+        <div className="ugc-scene-lead"><small>{main ? tx("主要用量场景") : tx("尚无 Token 用量")}</small><b title={main ? sceneLabel(main.key, main.label) : undefined}>{main ? sceneLabel(main.key, main.label) : '—'}</b><span>{main ? share(main.tokens, total) : '—'}<small>{tx("占当前范围")}</small></span></div></div>
       <div className="ugc-scene-list">{rows.map((row) => <button type="button" key={row.key} aria-pressed={selected === row.key}
         onClick={() => onSelect(selected === row.key ? '' : row.key)} style={{ '--scene-color': sceneColor(row.key) }}>
         <i /><b title={sceneLabel(row.key, row.label)}>{sceneLabel(row.key, row.label)}</b><span title={`${precise(row.tokens)} Tokens`}>{count(row.tokens)}</span><em>{share(row.tokens, total)}</em><Icon name="chevron" />

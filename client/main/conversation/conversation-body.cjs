@@ -98,6 +98,18 @@ function withTranscript(data, dialogue, recoveredInputs, piDisplayRanges) {
     extra[0].text = extra[0].text.slice(consumed);
   }
   return { ...data, snapshot: { ...data?.snapshot, messages: [...native, ...extra], tools: data?.snapshot?.tools || [] },
+    ...(conflict ? { transcriptConflict: true } : { transcriptAhead: matched > 0 || consumed > 0 }),
     coverage: { ...data?.coverage, complete: false }, ...(unconfirmedUserTail ? { unconfirmedUserTail: true } : {}) };
 }
-module.exports = { withTranscript };
+
+function incompleteReason(data) {
+  if (data?.nativeReadError?.code === 'TRANSCRIPT_CHECKSUM_MISMATCH')
+    return '本机对话记录校验失败。请保留原会话，新建会话继续。';
+  if (data?.unconfirmedUserTail || data?.pendingUserTail || data?.nativeReadError?.code === 'HISTORY_UNCONFIRMED_USER_TAIL')
+    return '暂时无法确认最后一条消息是否已发送。请重新打开会话核对，避免重复发送。';
+  if (data?.transcriptConflict || data?.nativeConflict || data?.nativeReadError?.code === 'NATIVE_HISTORY_DIVERGED')
+    return '本机对话与执行记录不一致。请核对历史消息，或新建会话继续。';
+  return '本机执行记录尚不完整。请稍后重新打开会话再试。';
+}
+
+module.exports = { withTranscript, incompleteReason };

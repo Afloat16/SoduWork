@@ -163,6 +163,34 @@ test('hidden control prompts and merged continuations keep their raw owners acro
   assert.deepEqual(view.turnMetrics, expected.turnMetrics);
 });
 
+test('a joined Pi history page reports the final continuation only when it reaches the live tail', () => {
+  const { continuationPrompt } = require('../main/pi-session/output-continuation');
+  const cutoff = () => ({ type: 'message', message: { role: 'assistant', stopReason: 'length',
+    content: [{ type: 'thinking', thinking: 'Unfinished reasoning' }] } });
+  const prefix = [user('Create a report'), cutoff(), user(continuationPrompt(1, 'reasoning-limit')),
+    cutoff(), user(continuationPrompt(2, 'start-file')),
+    { type: 'message', message: { role: 'assistant', stopReason: 'toolUse',
+      content: [{ type: 'toolCall', id: 'report', name: 'write', arguments: { path: 'report.txt' } }] } },
+    { type: 'message', message: { role: 'toolResult', toolCallId: 'report', toolName: 'write',
+      content: [{ type: 'text', text: 'Saved' }] } }];
+  for (const [ending, maxMessages, status] of [[answer('Report saved.'), 2, 'idle'], [cutoff(), 1, 'incomplete']]) {
+    const acc = archived([...prefix, ending], { maxMessages, archivePages: true });
+    const tail = acc.uiSnapshot();
+    const messageEnd = tail.history.totalMessages;
+    const joined = acc.uiSnapshot({ messageLimit: 10, messageEnd });
+    assert.equal(joined.status, status);
+    assert.equal(joined.statusText, tail.statusText);
+    assert.deepEqual(joined.completion, tail.completion);
+    assert.equal(joined.tools[0].state, 'done');
+    assert.equal(joined.messages.at(-1).stopReason, ending.message.stopReason);
+    if (status === 'idle') {
+      // The earlier page includes the tool call but stops before its answer.
+      const older = acc.uiSnapshot({ messageLimit: 10, messageEnd: messageEnd - 1 });
+      assert.equal(older.completion.incompleteReason, 'reasoning-limit');
+    }
+  }
+});
+
 test('an intermediate archive page preserves legacy internal goal visibility before any scope checkpoints', () => {
   const entries = [user('Visible goal'), ...Array.from({ length: 12 }, () => answer('Internal execution details'))];
   const acc = archived(entries, { archivePages: true, maxMessages: 3, internalGoal: true });

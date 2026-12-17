@@ -300,7 +300,7 @@ function classify(cwd, files) {
 
 const replyKind = name => kindOf(name) || (namedFiles.generic(name) ? 'file' : '');
 
-function replyReferences(cwd, answer, files = []) {
+function replyReferences(cwd, answer, files = [], accepts = replyKind) {
   const linked = new Set(), previews = new Set(), named = new Set();
   if (!cwd || !answer || answer.length > 256 * 1024) return { linked, previews, named };
   const markdown = require('../../core/markdown');
@@ -315,7 +315,7 @@ function replyReferences(cwd, answer, files = []) {
       if (!/[\r\n]/.test(name) && !/^(?:[a-z][a-z0-9+.-]*:\/\/|[/\\]{2})/i.test(name) &&
           !name.split(/[\\/]/).includes('..')) {
         const target = path.resolve(cwd, name);
-        if (inside(cwd, target) && replyKind(path.relative(cwd, target))) named.add(target);
+        if (inside(cwd, target) && accepts(path.relative(cwd, target))) named.add(target);
       }
       return;
     }
@@ -329,13 +329,13 @@ function replyReferences(cwd, answer, files = []) {
     }
     if (/^(?:[a-z][a-z0-9+.-]*:|[/\\]{2}|#)/i.test(href) || href.split(/[/\\]/).includes('..')) return;
     const target = path.resolve(cwd, href);
-    if (!inside(cwd, target) || !replyKind(path.relative(cwd, target))) return;
+    if (!inside(cwd, target) || !accepts(path.relative(cwd, target))) return;
     if (token.type === 'link') linked.add(target);
     if (/\.(?:png|jpe?g|webp|gif)$/i.test(target) && /截图|screen[ -]?(?:shot|capture)/i.test(token.text || '')) previews.add(target);
   });
   const visible = prose.join('\n');
   for (const file of files) {
-    if (file.path && file.relative && replyKind(file.relative) && (namesFile(visible, file.relative) ||
+    if (file.path && file.relative && accepts(file.relative) && (namesFile(visible, file.relative) ||
         namesFile(visible, './' + file.relative) || namesFile(visible, file.path))) named.add(path.resolve(file.path));
   }
   return { linked, previews, named };

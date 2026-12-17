@@ -59,40 +59,19 @@ document.addEventListener('focusout', () => {
     window.__errLog.push('initData: ' + (e && e.message || e));
   }
   /* Load actual tasks for the current identity; keep demo data in isolated test fixtures. */
-  let taskMigrated = false, cfgMigrated = false;
+  let taskMigrated = false;
   /* Migrate legacy task fields. */
   tasks.forEach(t => {
     if (t.handler === undefined) { t.handler = 'me'; taskMigrated = true; }
   });
-  /* Populate the legacy tube configuration from the matching skin. */
-  if (!cfg.tube && typeof SKINS !== 'undefined' && typeof currentSkinId === 'function') {
-    const sk = SKINS.find(s => s.id === currentSkinId());
-    if (sk) { cfg.tube = sk.tube; cfgMigrated = true; }
-  }
-  /*
-   * Fall back to the built-in bear when the configured remote character is unavailable.
-   */
-  if (cfg.character) {
-    const builtinChars = ['bear', 'box', 'cat', 'robot', 'drop', 'orb'];
-    if (!builtinChars.includes(cfg.character)) {
-      const hasChar = (typeof SkinRegistry !== 'undefined') ? SkinRegistry.hasCharacter(cfg.character) : false;
-      if (!hasChar) {
-        cfg.character = 'bear';
-        cfg._lastSkinId = 'bear-vivid';
-        cfgMigrated = true;
-      }
-    }
-  }
   /*
    * Persist only actual migrations. Routine startup must not overwrite newer server
    * configuration with stale local data.
    */
   if (taskMigrated) save();
-  if (cfgMigrated) saveCfg();
   if (typeof applyTheme === 'function') applyTheme();
   /* Synchronize active states on settings segment buttons. */
   if (typeof _syncSeg === 'function') {
-    _syncSeg('remindSeg', 'remind', cfg.remind);
     _syncSeg('scaleSeg', 'scale', cfg.uiScale);
     _syncSeg('fontSeg', 'font', cfg.fontScale || 'medium');
   }

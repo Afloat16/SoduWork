@@ -1,6 +1,6 @@
 @import url('./workspace-navigation.css');
 /* Unified creation surface for tasks and conversations, sharing workspace content and composer layout. */
-#composePanel{--ws-main-bg:var(--bg-0);display:none;background:var(--bg-0)}
+#composePanel{display:none;background:var(--ws-main-bg,var(--bg-0))}
 #composePanel.show{display:flex;flex-direction:column}
 
 .cp-body{flex:1 1 auto;min-height:0;position:relative}
@@ -216,13 +216,18 @@
 @media(prefers-reduced-motion:reduce){.cp-selsearch,.cp-selrow{transition:none}}
 .cp-acts{display:flex;gap:8px;margin-top:12px}
 .cp-primary,.cp-ghost{appearance:none;font:inherit;font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px));border-radius:9px;padding:7px 16px;transition:background-color .14s ease,color .14s ease,box-shadow .14s ease}
-.cp-primary{border:0;background:var(--accent);color:#fff}
+.cp-primary{border:0;background:var(--action-primary,var(--accent));color:var(--action-on-primary,#fff)}
 .cp-primary:hover{opacity:.9}
 .cp-primary:disabled{opacity:.6}
 .cp-ghost{border:1px solid color-mix(in srgb,var(--line) 85%,transparent);background:transparent;color:var(--ink-3)}
 .cp-ghost:hover{background:color-mix(in srgb,var(--bg-3) 60%,transparent);color:var(--ink-2)}
-.cp-ok{border-color:color-mix(in srgb,var(--s-done) 45%,transparent)}
-.cp-okh{color:var(--s-done)}
+.cp-ok{border-color:color-mix(in srgb,var(--accent) 15%,var(--line))}
+.cp-ok .cp-okh{
+  width:fit-content;max-width:100%;box-sizing:border-box;gap:4px;padding:3px 9px;
+  color:var(--accent);background:var(--action-subtle,var(--accent-soft));border-radius:12px;
+  font-weight:550;line-height:1.45;overflow-wrap:anywhere
+}
+.cp-okh svg{flex:none;stroke-width:2}
 .cp-done-title{font-size:var(--ui-font-16, 16px);font-weight:500;color:var(--ink)}
 .cp-warn{margin-top:8px;font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-12-5, 12.5px));color:var(--s-doing)}
 .cp-parse-warning{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px}
@@ -355,9 +360,6 @@ html[data-desk-panel="workspace"] #schPanel .sch-body>*{width:100%;max-width:148
   html[data-desk-panel="workspace"] #aiDeskPanel .dk-work-grid>.dk-work:only-child{
     grid-column:auto;max-width:760px
   }
-  html[data-desk-panel="workspace"] #agPanel .rn-grid{
-    grid-template-columns:repeat(auto-fill,minmax(420px,1fr))
-  }
   html[data-desk-panel="workspace"] #agPanel .ag-rows,
   html[data-desk-panel="workspace"] #mdPanel .md-rows{
     grid-template-columns:repeat(auto-fill,minmax(390px,1fr))
@@ -380,8 +382,6 @@ html[data-desk-panel="workspace"] #schPanel .sch-body>*{width:100%;max-width:148
 
 
 
-.ws-profile-row{display:flex;flex-shrink:0;align-items:center;gap:6px}
-.ws-profile-row .ws-profile{flex:1;min-width:0;width:auto}  /* Override the full-width base rule to leave room for the update action. */
 .ws-update{flex:0 0 auto;position:relative;width:30px;height:30px;display:grid;place-items:center;
   border:1px solid color-mix(in srgb,var(--accent) 30%,var(--line-2));border-radius:9px;
   background:var(--accent-soft);color:var(--accent);cursor:pointer;
@@ -401,15 +401,15 @@ html[data-desk-panel="workspace"] #schPanel .sch-body>*{width:100%;max-width:148
 
 /* The update action lives in the rail on conversation pages, where it uses
    the compact circular treatment shown alongside the account avatar. */
-.ws-rail .ws-rail-update{width:36px;height:36px;border:0;border-radius:50%;background:#3b82f6;color:#fff;box-shadow:0 5px 14px -8px rgba(37,99,235,.58)}
-.ws-rail .ws-rail-update:hover{background:#2563eb;box-shadow:0 7px 16px -8px rgba(37,99,235,.68)}
+.ws-rail .ws-rail-update{width:36px;height:36px;border:0;border-radius:50%;background:var(--action-primary,var(--accent));color:var(--action-on-primary,#fff);box-shadow:0 5px 14px -8px color-mix(in srgb,var(--accent) 58%,transparent)}
+.ws-rail .ws-rail-update:hover{background:var(--action-primary,var(--accent-hover));box-shadow:0 7px 16px -8px color-mix(in srgb,var(--accent) 68%,transparent)}
 .ws-rail .ws-rail-update svg{width:18px;height:18px;stroke-width:2}
 .ws-rail .ws-rail-update i{background:#ef4444;box-shadow:0 0 0 2px color-mix(in srgb,var(--bg-2) 72%,var(--bg-0))}
 
 /* Settings uses the same two-line page-header hierarchy as the other workspace pages.
    The header owns its vertical space, so the title cannot overlap the first card. */
 html[data-desk-panel="workspace"] #settingsPanel{
-  background:#f7f9fc!important;
+  background:var(--ws-main-bg,var(--bg-1))!important;
 }
 html[data-desk-panel="workspace"] #settingsPanel > .set-page-head{
   position:sticky!important;
@@ -419,8 +419,8 @@ html[data-desk-panel="workspace"] #settingsPanel > .set-page-head{
   min-height:104px!important;
   box-sizing:border-box!important;
   padding:24px var(--settings-gutter) 18px!important;
-  background:#fff!important;
-  border-bottom:1px solid #e5ebf3!important;
+  background:var(--bg-0)!important;
+  border-bottom:1px solid var(--line)!important;
 }
 html[data-desk-panel="workspace"] #settingsPanel > .set-page-head .set-page-title{
   display:grid!important;
@@ -431,7 +431,7 @@ html[data-desk-panel="workspace"] #settingsPanel > .set-page-head .set-page-titl
   row-gap:4px!important;
   min-width:0!important;
   margin:0!important;
-  color:#1c2940!important;
+  color:var(--ink)!important;
   font-family:var(--font-display)!important;
   font-size:var(--ui-font-25, 25px)!important;
   font-weight:750!important;
@@ -443,7 +443,7 @@ html[data-desk-panel="workspace"] #settingsPanel > .set-page-head .set-page-kick
   grid-row:1!important;
   display:block!important;
   margin:0!important;
-  color:#4b8df8!important;
+  color:var(--accent)!important;
   font:700 var(--ui-font-14-5, 14.5px)/1 var(--font-latin,Arial),sans-serif!important;
   letter-spacing:.16em!important;
 }
@@ -462,7 +462,7 @@ html[data-desk-panel="workspace"] #settingsPanel > .set-page-head .set-page-sub{
   min-width:0!important;
   margin:0!important;
   overflow:hidden!important;
-  color:#718096!important;
+  color:var(--ink-3)!important;
   font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px)) !important;
   font-weight:450!important;
   line-height:1.35!important;

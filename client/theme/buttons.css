@@ -1,0 +1,33 @@
+/* Shared desktop actions. Layout stays with the containing module. */
+.sw-btn {
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:6px;
+  padding:7px 13px;
+  border:1px solid var(--line);
+  border-radius:var(--r-md,10px);
+  font:inherit;
+  color:var(--ink);
+  background:var(--bg-0);
+  cursor:pointer;
+}
+.sw-btn-primary {
+  border-color:transparent;
+  background:var(--action-primary,var(--accent));
+  color:var(--action-on-primary,#fff);
+}
+.sw-btn-subtle {
+  border-color:transparent;
+  background:var(--action-subtle,var(--accent-soft));
+  color:var(--accent);
+}
+.sw-btn:enabled:hover {border-color:var(--accent)}
+.sw-btn-primary:enabled:hover {
+  background:var(--action-primary,var(--accent-hover));
+  border-color:transparent;
+  filter:brightness(.97);
+}
+.sw-btn:enabled:active {filter:brightness(.92)}
+.sw-btn:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
+.sw-btn:disabled {opacity:.5;cursor:default}

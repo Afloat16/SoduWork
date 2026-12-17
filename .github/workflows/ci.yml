@@ -37,6 +37,9 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
+      - name: Check new desktop theme styles
+        if: github.event_name == 'pull_request'
+        run: node client/scripts/check-theme.cjs --base HEAD^1
       - id: route
         env:
           GH_TOKEN: ${{ github.token }}

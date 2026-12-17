@@ -407,6 +407,46 @@ if (typeof electron === 'string') {
     assert.equal(delayed.dispatchAttempts, 1); assert.equal(delayed.comments, 0);
     report.cases.push('A transient local status read retries the admitted turn without showing an interruption banner or requesting manual verification.');
 
+    const slow = scenario('slow-first-preflight');
+    await js(`NativeChat.reset();
+      window.firstMetrics = {};
+      window.firstModels = SoduWorkAPI.myModels;
+      window.firstGate = new Promise(resolve=>window.releaseFirstModels = resolve);
+      SoduWorkAPI.myModels = async (...args) => {
+        firstMetrics.held = true;
+        await firstGate;
+        return firstModels(...args);
+      };
+      const firstStart = performance.now();
+      (function observeFirst() {
+        const bubble = document.querySelector('#nchatList .nmsg.user');
+        if (bubble?.getClientRects().length && bubble.textContent.includes('First pending prompt')) {
+          firstMetrics.echoMs = Math.round(performance.now()-firstStart);
+        }
+        if (document.activeElement?.id === 'nchatInput' && firstMetrics.focusMs == null)
+          firstMetrics.focusMs = Math.round(performance.now()-firstStart);
+        if (firstMetrics.echoMs == null || firstMetrics.focusMs == null) requestAnimationFrame(observeFirst);
+      })();
+      window.firstEntry = NativeChat.enter('First pending prompt','',{adapterId:'kimi',modelName:'fixture-model'},
+        {text:'First pending prompt',files:[]});
+      void 0;`);
+    await until('firstMetrics.held', 'model catalog held at first send');
+    await until('firstMetrics.echoMs != null && firstMetrics.focusMs != null', 'first prompt paints with the catalog still pending');
+    report.whileHeld = await js('firstMetrics');
+    assert.equal(slow.opens, 0);
+    await win.webContents.insertText('Next draft while waiting');
+    assert.equal(await js('document.querySelector("#nchatInput").value'), 'Next draft while waiting');
+    assert.equal(await js('document.querySelectorAll("#nchatList .nmsg.user").length'), 1);
+    await js('SoduWorkAPI.myModels = firstModels; releaseFirstModels(); void 0;');
+    await until('document.querySelector("#nchatList").textContent.includes("你好，连接已恢复。")&&!NativeChat.isBusy()', 'first response after model check');
+    await until(() => slow.dispatchAttempts === 1, 'exactly one admitted first send');
+    assert.equal(await js('firstEntry'), true);
+    assert.equal(slow.text, 'First pending prompt');
+    assert.equal(slow.opens, 1);
+    assert.equal(await js('document.querySelector("#nchatInput").value'), 'Next draft while waiting');
+    assert.equal(await js('document.querySelectorAll("#nchatList .nmsg.user").length'), 1);
+    report.cases.push('The first prompt and next draft are usable while the model check is held. After release only the original prompt is sent once.');
+
     const abandoned = 'first-' + require('node:crypto').randomUUID();
     const source = path.join(root, 'original.csv'); fs.writeFileSync(source, 'isolated input');
     const request = { intentId:abandoned, open:{adapterId:'kimi',modelName:'unavailable-fixture-model'},

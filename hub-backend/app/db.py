@@ -137,6 +137,10 @@ _WANT_COLUMNS = {
         # Advertised process capacity; live reservations stay in Hub memory.
         ("max_concurrent", "INTEGER DEFAULT 1"),
     ],
+    "automation_plugin_catalog_policy": [
+        ("cover_url", "VARCHAR(2048) NOT NULL DEFAULT ''"),
+        ("cover_image", "TEXT"),
+    ],
     "automation_plugin_installation": [
         # Version-bound, non-secret employee preferences and real probe state.
         ("config", "{json}"),

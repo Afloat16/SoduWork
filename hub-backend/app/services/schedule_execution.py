@@ -4,18 +4,19 @@ from __future__ import annotations
 import re
 from types import SimpleNamespace
 
+from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import models
 from .model_reference_privacy import is_local_model_reference
 from .schedule_repo_scope import resolve_repo
-from .schedule_timing import validate as validate_timing
 from .schedule_run_contracts import (
-    clean_plugin_inputs, clean_required_capabilities,
+    clean_plugin_inputs,
+    clean_required_capabilities,
     normalize_personal_plugin_snapshot,
     schedule_model_source,
 )
-
+from .schedule_timing import validate as validate_timing
 
 # A schedule declares business capabilities, never a concrete automation library.
 # The Runner passport decides whether one machine can actually accept the work.
@@ -97,8 +98,6 @@ async def validate_device_runner(session, s, client=None):
 
 
 async def resolve_desktop_runner(session, client, client_id, runner_id):
-    from fastapi import HTTPException
-
     from ..api import desktop_capabilities
     from ..automation_models import RunnerNode
     from .runner_access_policy import denial
@@ -130,18 +129,20 @@ def pin_mobile_selection(schedule, client):
             schedule.target_desktop_id = runner.client_id
 
 
-async def desktop_target(session, client, runner, agent, required):
-    from fastapi import HTTPException
+class DesktopUnavailable(HTTPException):
+    """The selected computer cannot accept a new automation."""
 
+
+async def desktop_target(session, client, runner, agent, required):
     from . import runner_hub
     from .schedule_device_liveness import device_available
     target = await resolve_desktop_runner(session, client, runner.client_id, runner.id)
     if not device_available(target):
-        raise HTTPException(409, "所选电脑离线，请重新连接原电脑")
+        raise DesktopUnavailable(409, "所选电脑离线，请重新连接原电脑")
     if not runner.ready or not runner.inventory_ready or runner.dispatch_mode != "accepting":
-        raise HTTPException(409, "所选电脑尚未准备好执行自动化")
+        raise DesktopUnavailable(409, "所选电脑尚未准备好执行自动化")
     if not any(row.get("key") == agent and row.get("auth") != "unauthed" for row in runner.agents):
-        raise HTTPException(409, "所选电脑缺少指定底座或尚未完成底座登录")
+        raise DesktopUnavailable(409, "所选电脑缺少指定底座或尚未完成底座登录")
     verdict = runner_hub.capability_verdict(runner, required)
     if not verdict.get("ok"):
         raise HTTPException(409, _capability_remediation(runner, verdict)[1])
@@ -149,12 +150,15 @@ async def desktop_target(session, client, runner, agent, required):
 
 
 def device_model_target_error(s) -> str:
-    """Reject a device-owned model when the selected Runner is not this desktop."""
+    """Reject interactive-only runtimes and cross-device local model routes."""
+    from ..agent_catalog import DISPATCH_AGENTS as AGENTS
+    from ..agent_catalog import LOCAL_DIALOGUE_ONLY
+    assignee = str(getattr(s, "assignee_id", "") or "").strip()
+    if assignee.lower().split(":")[-1] in LOCAL_DIALOGUE_ONLY:
+        return "所选底座仅支持本机对话，不能配置自动化任务。"
     if schedule_model_source(s) != "device":
         return ""
-    assignee = str(getattr(s, "assignee_id", "") or "").strip()
     runtime = assignee.replace("local:", "", 1) if assignee.startswith("local:") else ""
-    from ..agent_catalog import AGENTS
     if runtime and AGENTS.get(runtime, {}).get("modelMode") == "managed":
         return ""
     match = re.fullmatch(r"runner:([^:]+):([a-z][a-z0-9-]{0,39})", assignee)
@@ -251,7 +255,7 @@ async def validate_direct_execution(session: AsyncSession, s):
 
 def _owner_desktop_model_selection(s, client) -> bool:
     """Only the original desktop may resolve a missing choice from private models."""
-    from ..agent_catalog import AGENTS
+    from ..agent_catalog import DISPATCH_AGENTS as AGENTS
     from . import runner_hub, schedule_access
     if not schedule_access.is_owner(s, client):
         return False
@@ -445,7 +449,7 @@ async def _preflight_execution(session: AsyncSession, s,
         return {"state": "blocked", "mode": mode, "message": detail,
                 "checks": [{"key": "model", "state": "blocked", "label": detail[:180]}]}
     import asyncio
-    from fastapi import HTTPException
+
     from . import conversation_handoffs, runner_hub
     parts = aid.split(":", 2)
     target = runner_hub.get(parts[1]) if len(parts) == 3 and parts[0] == "runner" else None

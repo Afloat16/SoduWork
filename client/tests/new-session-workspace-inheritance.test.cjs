@@ -15,10 +15,10 @@ const vm = require('node:vm');
 const root = path.join(__dirname, '..');
 const read = (name) => fs.readFileSync(path.join(root, name), 'utf8');
 
-function fakeElement() {
+function fakeElement(parentElement = null) {
   const cache = {};
   const node = {
-    style: {}, dataset: {}, hidden: false, textContent: '', innerHTML: '', children: [],
+    parentElement, style: {}, dataset: {}, hidden: false, textContent: '', innerHTML: '', children: [],
     classList: { _s: new Set(), add(c) { this._s.add(c); }, remove(c) { this._s.delete(c); },
       toggle() {}, contains(c) { return node.classList._s.has(c); } },
     setAttribute() {}, removeAttribute() {}, getAttribute: () => null, hasAttribute: () => false,
@@ -26,7 +26,7 @@ function fakeElement() {
     focus() {}, blur() {}, closest: () => null, contains: () => false,
     appendChild(child) { node.children.push(child); return child; },
     insertBefore(child) { node.children.push(child); return child; },
-    querySelector: (selector) => cache[selector] || (cache[selector] = fakeElement()),
+    querySelector: (selector) => cache[selector] || (cache[selector] = fakeElement(node)),
     querySelectorAll: () => [],
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }),
   };

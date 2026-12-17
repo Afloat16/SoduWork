@@ -287,10 +287,11 @@ async def post_agent_install(
             return agent_setup.cancel_login(jid, owner_id=str(client.id))
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from None
+    repair = {"repair": True} if key == "codex" and action == "update" and body.get("repair") is True else {}
     if runner is not None:
         # Legacy Runners reject this action, even if their execution catalog
         # still includes the retired package.
-        payload = {"key": key, "action": "uninstall-retired" if cleanup else action}
+        payload = {"key": key, "action": "uninstall-retired" if cleanup else action, **repair}
         if action.startswith("login"):
             payload["ownerId"] = str(client.id)
         data = await _runner_call(runner, "agent.install", payload, timeout=60)
@@ -301,6 +302,8 @@ async def post_agent_install(
             return {"jobId": agent_setup.start_install(key, "uninstall")}
         except ValueError:
             raise HTTPException(status_code=404, detail="找不到该执行机的受管安装记录。") from None
+    if repair:
+        return {"jobId": agent_setup.start_install(key, action, repair=True)}
     return {"jobId": agent_setup.start_install(key, action, owner_id=str(client.id))
             if action.startswith("login") else agent_setup.start_install(key, action)}
 

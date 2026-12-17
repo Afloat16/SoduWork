@@ -76,20 +76,40 @@ async function execute(def,values,tool,args,options={}){
   if(result&&typeof result==='object'&&(result.error||result.ok===false||result.success===false))throw Error('业务接口返回失败，请检查权限和参数');
   return {content:[{type:'text',text:JSON.stringify(redactData(result,def,cfg,req.headers))}],isError:false};
 }
+function allowed(spec, name) {
+  return (!Array.isArray(spec.allowedTools) || spec.allowedTools.includes(name)) &&
+    (!spec.enabledTools?.length || spec.enabledTools.includes(name)) && !spec.disabledTools?.includes(name);
+}
+function scopedDefinition(spec) {
+  const def = definition(spec);
+  const selected = def.tools.filter(tool => allowed(spec, tool.name) && (tool.readOnly || spec.env?.ALLOW_WRITES === 'true'));
+  const active = new Set(selected.flatMap(tool => Object.keys(tool.security)));
+  const optional = new Set();
+  for (const [name, scheme] of Object.entries(def.securitySchemes)) {
+    if (active.has(name)) continue;
+    for (const key of ['key', 'usernameKey', 'passwordKey', 'clientIdKey', 'clientSecretKey', 'tokenKey'])
+      if (scheme[key]) optional.add(scheme[key]);
+  }
+  // Retain schema and value validation, but never require credentials for a
+  // different tool outside the connection's granted scope.
+  for (const field of def.fields) if (optional.has(field.key)) field.required = false;
+  return def;
+}
 async function session(spec,fn,options={}){
-  const def=definition(spec);
+  const def=scopedDefinition(spec);
   return fn(async(method,params={})=>{
     if(method==='tools/list')return {tools:def.tools.filter(t=>t.readOnly||spec.env?.ALLOW_WRITES==='true').map(t=>({name:t.name,description:t.description,inputSchema:t.inputSchema,annotations:{readOnlyHint:t.readOnly,destructiveHint:!t.readOnly,openWorldHint:true}}))};
     if(method!=='tools/call')throw Error('接口连接器方法不支持');
-    const tool=def.tools.find(t=>t.name===params.name);if(!tool)throw Error('接口工具不存在');
+    const tool=def.tools.find(t=>t.name===params.name);
+    if(!tool || !allowed(spec, tool.name))throw Error('接口工具不存在');
     return execute(def,spec.env||{},tool,params.arguments||{},{timeoutMs:Number(spec.toolTimeoutSeconds||60)*1000,...options});
   });
 }
 async function probe(spec,options={}){
   try{
-    const def=definition(spec);settings(def,spec.env||{});
+    const def=scopedDefinition(spec);settings(def,spec.env||{});
     // Require an explicit parameter-free read-only probe for user API definitions instead of guessing a business operation.
-    const tool=def.tools.find(t=>t.name===def.probe);
+    const tool=def.tools.find(t=>t.name===def.probe && allowed(spec, t.name));
     if(!tool)return {ok:true,connectionState:'configured',authenticationTested:false,verificationScope:'configuration',message:'配置已就绪；接口清单未指定只读连接检查，业务权限待实际调用验证'};
     await execute(def,spec.env||{},tool,{},options);
     const authenticated=Object.keys(tool.security).length>0;

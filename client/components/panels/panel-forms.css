@@ -6,12 +6,13 @@
   flex:1;min-width:0;padding:7px 10px;border:1px solid var(--line);border-radius:var(--r-sm);
   background:var(--bg-1);color:var(--ink);font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-sm) * var(--font-scale,1)));font-family:var(--mono,monospace);outline:none;
 }
-.hub-input:focus{border-color:var(--accent)}
+.hub-input:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
 .hub-save{
   flex-shrink:0;padding:7px 14px;border:none;border-radius:var(--r-sm);
-  background:var(--accent);color:#fff;font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-sm) * var(--font-scale,1)));font-weight:600;font-family:inherit;
+  background:var(--action-primary,var(--accent));color:var(--action-on-primary,#fff);font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-sm) * var(--font-scale,1)));font-weight:600;font-family:inherit;
 }
-.hub-save:hover{filter:brightness(1.06)}
+.hub-save:hover:not(:disabled){background:var(--action-primary,var(--accent-hover));filter:brightness(.97)}
+.hub-save:disabled{background:var(--bg-2);color:var(--ink-4)}
 /* Align current-setting values with .hub-input controls and adjacent buttons. */
 .set-cur{
   flex:1;min-width:0;padding:7px 10px;border:1px solid var(--line);border-radius:var(--r-sm);
@@ -85,11 +86,11 @@
 }
 .seg button:active{transform:scale(.95)}
 .seg button.active{
-  background:var(--bg-0);
+  background:var(--action-subtle,var(--accent-soft));
   color:var(--accent);font-weight:600;
   box-shadow:var(--shadow-xs);
 }
-.seg button:not(.active):hover{color:var(--ink-2)}
+.seg button:not(.active):not(:disabled):hover{color:var(--ink-2)}
 
 .recur-badge{color:var(--accent)}
 

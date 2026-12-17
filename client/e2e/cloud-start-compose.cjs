@@ -85,6 +85,9 @@ app.whenReady().then(async () => {
   // selection instead of leaking the remote choice across locations.
   await js("soduWorkAPI.conversationSession.cloud.targets = async agent => ({ok:true,targets:[{id:'remote',agentId:agent || 'pi'}]}); document.querySelector('#cpRuntime').click(); void 0");
   await until('document.querySelector("#cpRuntimePop").classList.contains("show")');
+  await until('document.querySelector("#cpRuntimePop.is-cloud .cp-runtime-search input")?.checkVisibility()');
+  assert.equal(await js('document.querySelector("#cpRuntimePop [data-runtime=pi] .cp-runtime-state").checkVisibility()'), true);
+  assert.equal(await js('document.querySelector("#cpRuntimePop [data-runtime=pi] .cp-runtime-state").dataset.state'), 'ready');
   await js("document.querySelector('[data-runtime=\\\"qwen\\\"]').click(); void 0");
   await until('ComposeRuntime.value() === "qwen"');
   assert.equal(await js('ComposeRuntime.location()'), 'cloud');

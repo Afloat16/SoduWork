@@ -128,9 +128,10 @@ app.whenReady().then(async () => {
     check(await js(`tasks.find(t=>t.id==='intake-0').triageStage==='ready'&&!!document.querySelector('.rq-detail [data-rq-assign]')`), 'moving intake to ready reveals the arrangement entry');
     check(await js(`!fixtureCalls.some(c=>['dispatch','execute','claim','chat','assign'].includes(c[0]))`), 'preparation transition does not dispatch or open a conversation');
     await capture('intake-now-ready'); await pointer('[data-rq-dismiss]');
-    check(await js(`document.querySelector('[data-rq-assign="flow-transferred"]')?.textContent.includes('接手并安排执行')`), 'transferred ready card shows the authorized claim entry');
-    await js(`RequirementsDetail.open('flow-transferred')`); await wait(120);
-    check(await js(`document.querySelector('.rq-detail [data-rq-assign]')?.textContent.includes('接手并安排执行')&&document.querySelector('.rq-delivery-state')?.textContent==='尚未开始'&&!document.querySelector('.rq-detail [data-rq-chat]')`), 'transferred ready detail shows claim action and actual unstarted status');
+    await pointer('[data-rq-actions="flow-transferred"]');
+    check(await js(`document.querySelector('[data-rq-assign="flow-transferred"]')?.textContent==='安排执行'`), 'transferred ready card menu shows the authorized assignment entry');
+    await pointer('[data-rq-open="flow-transferred"][role="menuitem"]'); await wait(120);
+    check(await js(`document.querySelector('.rq-detail [data-rq-assign]')?.textContent==='安排执行'&&document.querySelector('.rq-delivery-state')?.textContent==='尚未开始'&&!document.querySelector('.rq-detail [data-rq-chat]')`), 'transferred ready detail shows assignment action and actual unstarted status');
     await capture('transferred-ready-action'); await pointer('.rq-detail [data-rq-assign]'); await wait(200);
     check(await js(`fixtureCalls.filter(c=>c[0]==='claim').length===1&&!!document.querySelector('.rq-assignment-backdrop')`), 'authorized transferred action claims once and opens the production execution selector');
     check(await js(`!document.querySelector('.rq-assignment-backdrop').textContent.match(/not a function|not defined|TypeError|ReferenceError/)`), 'production execution selector has no fixture integration errors');

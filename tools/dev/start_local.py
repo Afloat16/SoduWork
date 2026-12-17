@@ -326,7 +326,8 @@ def serve(state: Path, config: dict, args) -> None:
                 open_management_page(base)
             if client is not None:
                 desktop_output = (state / 'desktop.log').open('ab')
-                desktop = launch_desktop(state, client, env, base, desktop_output)
+                options = {'preview_flow': True} if args.preview_flow else {}
+                desktop = launch_desktop(state, client, env, base, desktop_output, **options)
                 print("正在打开桌面端，使用上面的同一账号密码登录。\n"
                       "Opening desktop. Sign in with the administrator account you created.\n"
                       "Quit the desktop application or press Ctrl+C here to stop this local session.", flush=True)
@@ -431,7 +432,8 @@ def request_workspace_activation(state: Path) -> bool:
         return False
 
 
-def launch_desktop(state: Path, client: Path, env: dict, base: str, output) -> subprocess.Popen:
+def launch_desktop(state: Path, client: Path, env: dict, base: str, output, *,
+                   preview_flow: bool = False) -> subprocess.Popen:
     """The source session owns a separate profile and never rewrites an installed client."""
     profile = desktop_profile(state)
     profile.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -500,7 +502,10 @@ def launch_desktop(state: Path, client: Path, env: dict, base: str, output) -> s
         if key in os.environ:
             desktop_env[key] = os.environ[key]
     import shutil
-    return subprocess.Popen([shutil.which('node'), str(client / 'scripts/start-client.cjs')], cwd=client,
+    command = [shutil.which('node'), str(client / 'scripts/start-client.cjs')]
+    if preview_flow:
+        command.append('--preview-flow')
+    return subprocess.Popen(command, cwd=client,
                             env=desktop_env, stdin=subprocess.PIPE, stdout=output,
                             stderr=subprocess.STDOUT, **spawn_options())
 
@@ -642,6 +647,7 @@ def main(argv=None) -> int:
     parser.add_argument("--admin-user", default="admin", help="Administrator username for first initialization")
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--desktop", action="store_true", help="Also install and open the desktop client with an isolated profile")
+    parser.add_argument("--preview-flow", action="store_true", help="Replay the flow guide on a fresh --desktop launch")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="Check prerequisites and HTTP port availability without installing or changing files")
     mode.add_argument("--prepare-only", action="store_true", help="Install dependencies and build the UI, without starting a service or asking for a password")
@@ -649,6 +655,8 @@ def main(argv=None) -> int:
                       help="Prepare only the selected desktop runtime in this instance without starting a service")
     parser.add_argument("--password-stdin", action="store_true", help="Read the first administrator password from stdin, never arguments or a file")
     args = parser.parse_args(argv)
+    if args.preview_flow and not args.desktop:
+        parser.error("--preview-flow requires --desktop")
     if not 1024 <= args.port <= 65535:
         parser.error("--port must be between 1024 and 65535")
     if not args.admin_user.strip() or len(args.admin_user) > 64:
@@ -695,6 +703,9 @@ def main(argv=None) -> int:
             serve(state, config, args)
         return 0
     except DataDirectoryInUse as exc:
+        if args.preview_flow:
+            print("--preview-flow requires a new session. Stop the existing launcher before retrying.", file=sys.stderr)
+            return 1
         if args.desktop and not (args.prepare_only or args.prepare_runtime):
             try:
                 attached = attach_to_browser_session(state)

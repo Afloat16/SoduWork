@@ -225,7 +225,8 @@
       const raw = bodies.join('');
       const display = { ...snap, localReplica: true, status: 'idle' };
       const paint = () => {
-        const html = global.ChatOutputLinks?.decorate(raw, ctx._outs || [], ctx._ref, display) ?? raw;
+        const html = global.ChatOutputLinks?.decorate(raw, ctx._outs || [], ctx._ref,
+          { ...display, replyFiles: ctx._replyFiles }) ?? raw;
         const nodes = Array.from(global.ChatDomPatch.htmlFragment(html).children);
         let n = 0;
         for (const row of owners.values()) {

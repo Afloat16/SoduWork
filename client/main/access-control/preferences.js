@@ -54,9 +54,12 @@ function forNewChat(app, options, interactive) {
   }
   if (opts.accessMode) return opts;
   const support = require('../agent-runtime/runtime-catalog').runtime(opts.adapterId || 'pi')?.accessControl;
-  if (!support?.supported) return opts;
+  if (!support) return opts;
   const mode = opts.mode === 'readonly' ? 'readonly' : snapshot(app).mode;
-  return support.modes.includes(mode) ? { ...opts, accessMode: mode } : opts;
+  // Preserve a readonly requirement through the native open check. Falling
+  // back to a CLI's own permission prompts cannot guarantee readonly access.
+  return mode === 'readonly' || (support.supported && support.modes.includes(mode))
+    ? { ...opts, accessMode: mode } : opts;
 }
 function hasFullConsent(app, options) {
   // Validate trusted desktop origin before calling; backend dispatch cannot obtain full access through this path.

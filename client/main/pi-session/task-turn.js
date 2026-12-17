@@ -4,6 +4,15 @@
 function taskPrompt(task, instruction) {
   const t = task || {};
   const lines = ['需求：' + String(t.title || '未命名需求')];
+  // Repository issue numbers are local to the project. Never substitute a dispatch ID or a URL.
+  const provider = t.repositoryIssue?.provider || t.origin;
+  const platform = provider === 'github' || provider === 'github_issue' ? 'GitHub'
+    : provider === 'gitlab' || provider === 'gitlab_issue' ? 'GitLab' : '';
+  const iid = t.repositoryIssue?.issueIid ?? t.requirementContent?.sourceIssue?.iid;
+  if (platform && (typeof iid === 'number' || typeof iid === 'string') &&
+      /^[1-9]\d*$/.test(iid) && Number.isSafeInteger(Number(iid))) {
+    lines.push('来源：' + platform + ' Issue #' + iid);
+  }
   const render = value => Array.isArray(value) ? value.map(render).filter(Boolean).join('\n')
     : value && typeof value === 'object' ? JSON.stringify(value, null, 2)
       : String(value == null ? '' : value);

@@ -13,13 +13,14 @@ test('collaboration entries are ordered, unique and use the same page and window
     JSON.stringify(['history']));
   assert.equal(home.flatMap(group => group[1]).includes('aidesk'), false);
   assert.equal(home.flatMap(group => group[1]).filter(key => key === 'briefs').length, 0);
-  for (const key of ['aidesk', 'briefs', 'team', 'memory']) {
+  for (const key of ['aidesk', 'briefs', 'team']) {
     assert.equal(settings.flatMap(group => group[1]).filter(item => item === key).length, 0);
   }
   assert.equal(JSON.stringify(settings.map(([label, items]) => [label, items])), JSON.stringify([
-    ['账号与用量', ['account', 'usage']],
-    ['AI 与执行', ['agents', 'models', 'cloud', 'codeacct']],
-    ['工作区', ['archive', 'settings', 'skin', 'shortcuts']],
+    ['个人账户', ['account', 'usage']],
+    ['AI 与执行', ['models', 'agents', 'cloud', 'codeacct']],
+    ['记忆与数据', ['memory', 'archive']],
+    ['偏好设置', ['settings', 'skin', 'shortcuts']],
   ]));
   const titles = { history: '需求池', aidesk: 'AI 团队', briefs: '简报' };
   const specs = require('../main/window-specs.js');

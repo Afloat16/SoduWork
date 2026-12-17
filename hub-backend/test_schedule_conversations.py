@@ -255,6 +255,13 @@ class ConversationProtocolTests(unittest.IsolatedAsyncioTestCase):
             for runtime, spec in AGENTS.items():
                 if spec.get('modelMode') != 'managed':
                     continue
+                if runtime == 'freehand':
+                    for target in ('local:freehand', 'runner:desktop:freehand', 'runner:remote:freehand'):
+                        self.schedule.assignee_id = target
+                        with self.subTest(target=target), self.assertRaisesRegex(ValueError, '仅支持本机对话'):
+                            await schedule_execution.validate_execution(
+                                self.session, self.schedule, allow_missing_model=True)
+                    continue
                 for target in ('local:' + runtime, 'runner:desktop:' + runtime):
                     with self.subTest(target=target):
                         self.schedule.assignee_id = target
@@ -382,12 +389,12 @@ class ConversationProtocolTests(unittest.IsolatedAsyncioTestCase):
                 client_id='other', owner_user_id='account-owner')):
             self.assertEqual(chats.adapter_for(self.schedule, self.client), 'pi')
 
-    async def test_every_catalog_runner_is_a_supported_ordinary_conversation_adapter(self):
-        """The editor exposes every catalog Agent, so dispatch must accept each same id."""
+    async def test_only_dispatchable_catalog_runners_are_conversation_schedule_adapters(self):
+        """An unattended conversation can never select the local full-access adapter."""
         for agent_id, spec in AGENTS.items():
             self.schedule.assignee_id = 'local:' + agent_id
             self.assertEqual(
-                chats.adapter_for(self.schedule, self.client), agent_id,
+                chats.adapter_for(self.schedule, self.client), '' if agent_id == 'freehand' else agent_id,
                 f'catalog Agent {agent_id} must open its matching conversation adapter',
             )
 

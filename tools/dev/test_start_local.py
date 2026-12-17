@@ -241,6 +241,12 @@ class LocalStartupTests(unittest.TestCase):
             start.launch_desktop(self.state, client, {}, 'http://127.0.0.1:18989', io.BytesIO())
             self.assertEqual(popen.call_args.args[0][1:], [str(client / 'scripts/start-client.cjs')])
 
+    def test_preview_flow_forwards_only_the_desktop_flag(self):
+        client = self.state / 'application/client'
+        with patch.object(start.subprocess, 'Popen') as popen:
+            start.launch_desktop(self.state, client, {}, 'http://127.0.0.1:18989', io.BytesIO(), preview_flow=True)
+            self.assertEqual(popen.call_args.args[0][1:], [str(client / 'scripts/start-client.cjs'), '--preview-flow'])
+
     def test_desktop_fixture_refuses_an_ordinary_profile(self):
         self.state.mkdir(parents=True)
         with patch.object(sys, 'platform', 'darwin'), patch.object(start, 'main') as main, \

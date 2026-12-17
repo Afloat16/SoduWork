@@ -5,15 +5,15 @@
 #schPanel .sch-create{position:relative;z-index:5;flex:none}
 #schPanel .sch-create-trigger{
   display:inline-flex;align-items:center;justify-content:center;gap:0;height:36px;min-height:36px;
-  padding:0;border:1px solid var(--accent);border-radius:11px;background:var(--accent);color:#fff;
+  padding:0;border:1px solid transparent;border-radius:11px;background:var(--action-primary,var(--accent));color:var(--action-on-primary,#fff);
   font:600 var(--ui-font-14-5, 14.5px)/1 var(--font-ui);cursor:pointer;box-shadow:0 2px 5px color-mix(in srgb,var(--accent) 12%,transparent);
   transition:background .15s ease,box-shadow .15s ease;
 }
 #schPanel .sch-create-trigger>span:first-child{padding:0 12px 0 14px}
-#schPanel .sch-create-chevron{display:grid;place-items:center;width:29px;height:22px;border-left:1px solid #ffffff35}
+#schPanel .sch-create-chevron{display:grid;place-items:center;width:29px;height:22px;border-left:1px solid color-mix(in srgb,currentColor 25%,transparent)}
 #schPanel .sch-create-chevron svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;transition:transform .15s ease}
 #schPanel .sch-create-trigger[aria-expanded="true"] .sch-create-chevron svg{transform:rotate(180deg)}
-#schPanel .sch-create-trigger:hover:not(:disabled),#schPanel .sch-create-trigger[aria-expanded="true"]{background:var(--accent-hover)}
+#schPanel .sch-create-trigger:hover:not(:disabled),#schPanel .sch-create-trigger[aria-expanded="true"]{background:var(--action-primary,var(--accent-hover));filter:brightness(.97)}
 #schPanel .sch-create-trigger:disabled{opacity:.5;cursor:wait;box-shadow:none}
 #schPanel .sch-create-menu{
   position:absolute;right:0;top:calc(100% + 8px);width:190px;box-sizing:border-box;padding:6px;
@@ -28,7 +28,7 @@
 }
 #schPanel .sch-create-menu button+button{margin-top:2px}
 #schPanel .sch-create-menu button svg{width:19px;height:19px;flex:none;fill:none;stroke:var(--ink-2);stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round}
-#schPanel .sch-create-menu button:hover,#schPanel .sch-create-menu button:focus{background:var(--bg-2);outline:none}
+#schPanel .sch-create-menu button:hover,#schPanel .sch-create-menu button:focus{background:var(--action-subtle,var(--accent-soft));color:var(--accent);outline:none}
 #schPanel .sch-create-menu button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 #schPanel .sch-create-trigger:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 @keyframes sch-create-enter{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:translateY(0)}}
@@ -384,7 +384,7 @@
   border-radius:9px;background:var(--bg-0,#fff);color:var(--ink-2);font-size:max(var(--font-min-readable, 14.5px), 12px);
   font-variant-numeric:tabular-nums;transition:border-color .14s ease,background-color .14s ease,color .14s ease,box-shadow .14s ease}
 .sch-choice:hover span{border-color:color-mix(in srgb,var(--accent) 48%,var(--line))}
-.sch-choice input:checked + span{border-color:var(--accent);background:var(--accent);color:var(--accent-contrast,#fff);box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 16%,transparent)}
+.sch-choice input:checked + span{border-color:var(--accent);background:var(--action-subtle,var(--accent-soft));color:var(--accent);box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 16%,transparent)}
 .sch-choice input:focus-visible + span{outline:2px solid color-mix(in srgb,var(--accent) 70%,transparent);outline-offset:2px}
 .sch-month-policy{margin-top:2px}
 .sch-timing-choice .sch-f-lbl{margin-bottom:0}
@@ -449,7 +449,7 @@ select.sch-in option{background:var(--bg-0,#fff);color:var(--ink)}
   transition:border-color .14s,background .14s,box-shadow .14s}
 .sch-mode-btn i{font-size:max(var(--font-min-readable, 14.5px), 11px);color:var(--ink-4);font-style:normal;font-weight:400}
 .sch-mode-btn:hover{border-color:color-mix(in srgb,var(--accent) 45%,var(--line))}
-.sch-mode-btn.on{border-color:var(--accent);background:var(--accent-soft);
+.sch-mode-btn.on{border-color:var(--accent);background:var(--action-subtle,var(--accent-soft));
   box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 14%,transparent);color:var(--ink)}
 .sch-exec-block{display:flex;flex-direction:column;gap:8px;margin-top:2px}
 .sch-cap-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
@@ -556,8 +556,8 @@ select.sch-in option{background:var(--bg-0,#fff);color:var(--ink)}
   background:var(--bg-0,#fff);color:var(--ink-2);cursor:default;
   transition:border-color .13s,color .13s,background .13s}
 .btn-mini:hover{border-color:var(--accent);color:var(--accent)}
-.btn-mini.primary{background:var(--accent);border-color:var(--accent);color:#fff}
-.btn-mini.primary:hover{background:var(--accent-2,var(--accent));color:#fff}
+.btn-mini.primary{background:var(--action-primary,var(--accent));color:var(--action-on-primary,#fff);border-color:transparent}
+.btn-mini.primary:hover:not(:disabled){background:var(--action-primary,var(--accent-hover));filter:brightness(.97);color:var(--action-on-primary,#fff)}
 .btn-mini.danger:hover{border-color:var(--danger,#e0454b);color:var(--danger,#e0454b)}
 /* Visually mute disabled primary actions so they do not appear clickable. */
 .btn-mini:disabled{opacity:1;background:var(--bg-2,var(--surface-2,#eef1f6));
@@ -613,7 +613,6 @@ html[data-desk-panel="workspace"] #schPanel{
 html[data-desk-panel="workspace"] #schPanel > .sch-body{
   padding:20px 28px 34px!important;
   gap:14px!important;
-  background:var(--bg-0)!important;
 }
 html[data-desk-panel="workspace"] #schPanel > .sch-body > *{
   width:100%;

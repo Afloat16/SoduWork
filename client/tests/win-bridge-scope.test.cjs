@@ -27,6 +27,18 @@ function fixture() {
       for (const [id, fn] of [...timers]) { timers.delete(id); await fn(); }
     } };
 }
+test('runtime picker targets Agent while default engine navigation keeps Runner', () => {
+  const { context } = fixture(), calls = [];
+  context.__deskPanel = 'workspace';
+  context.WorkspaceHost = { open: (panel, options) => calls.push([panel, options.tab]) };
+  context.openAgentsEntry({ tab: 'agents' });
+  context.openAgentsEntry();
+  context.__deskPanel = 'agents';
+  context.openAgentsPanel = options => calls.push(['local', options.tab]);
+  context.openAgentsEntry({ tab: 'agents' });
+  assert.deepEqual(calls, [['agents', 'agents'], ['agents', 'runners'], ['local', 'agents']]);
+});
+
 const event = () => ({ type: 'task.created', task: { id: 'alice-private', title: 'Private requirement' },
   arrival: 'assign', by: 'Alice', autoOpen: true, notificationId: 'notice-1' });
 

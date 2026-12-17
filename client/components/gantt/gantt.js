@@ -8,7 +8,6 @@
   'use strict';
 
   const DAY = 86400000;
-  const _pad = n => (n < 10 ? '0' : '') + n;
   const _dayStart = ms => { const d = new Date(ms); d.setHours(0, 0, 0, 0); return d.getTime(); };
 
   /*

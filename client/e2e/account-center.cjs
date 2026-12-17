@@ -35,7 +35,7 @@ if (typeof electron === 'string') {
   async function fill(selector, value) {
     await click(selector);
     assert.equal(await js(`document.activeElement === document.querySelector(${JSON.stringify(selector)})`), true, 'Input must receive focus before typing');
-    for (const type of ['keyDown', 'keyUp']) await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { type, key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 });
+    for (const type of ['keyDown', 'keyUp']) await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { type, key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: process.platform === 'darwin' ? 4 : 2, commands: type === 'keyDown' ? ['selectAll'] : [] });
     await win.webContents.debugger.sendCommand('Input.insertText', { text: value }); await frames();
     assert.equal(await js(`document.querySelector(${JSON.stringify(selector)}).value`), value, 'Typing must replace the selected input value');
   }
@@ -55,7 +55,7 @@ if (typeof electron === 'string') {
   }
   app.whenReady().then(async () => {
     const fixture = path.join(temp, 'fixture.html');
-    const sheets = ['theme/variables.css', 'components/client-auth/client-auth.css', 'components/client-auth/account-center.css', 'components/client-auth/personal-account.css'];
+    const sheets = ['theme/variables.css', 'theme/buttons.css', 'components/client-auth/client-auth.css', 'components/client-auth/account-center.css', 'components/client-auth/personal-account.css'];
     fs.writeFileSync(fixture, '<!doctype html><html><head><meta charset="utf-8"><base href="' + pathToFileURL(client + path.sep).href + '">' + sheets.map(file => '<link rel="stylesheet" href="' + pathToFileURL(path.join(client, file)).href + '">').join('') + '</head><body><div id="gate" class="soduwork-auth-gate"></div></body></html>');
     win = new BrowserWindow({ show: false, width: 1180, height: 880, useContentSize: true, webPreferences: { contextIsolation: true, nodeIntegration: false, offscreen: true, backgroundThrottling: false } });
     win.webContents.debugger.attach('1.3');
@@ -259,21 +259,66 @@ if (typeof electron === 'string') {
     assert.equal(await js("calls.find(x=>x.operation==='deletion').payload.verificationToken"), 'fixture-one-use-delete_account'); record('deletion submits one-use token and does not claim cloud data already erased');
     await js("user={...user,id:'another-user'};window.dispatchEvent(new Event('soduwork-data-scope-changed'));void 0;");
     assert.equal(await js("document.querySelectorAll('.ac-mask').length"), 0); record('account transition closes stale personal and sensitive dialogs');
-    await js(`document.body.insertAdjacentHTML('beforeend', '<section id="personalAccountPanel" class="panel personal-account-panel"><header class="personal-account-head"><h1>个人账户</h1></header><div class="personal-account-body"><div id="personalAccountSummary" class="personal-account-summary"></div><div id="personalAccountContent" class="personal-account-content ac-center"></div><section class="personal-account-device" hidden><h2>当前设备</h2><input id="boxNameInput"><button id="boxNameSave">保存</button><p id="boxBindNote"></p></section></div></section>');
+    const desk = fs.readFileSync(path.join(client, 'desk.html'), 'utf8');
+    const accountPanel = desk.match(/<section class="panel personal-account-panel"[\s\S]*?<\/section>/)[0];
+    await js(`document.body.insertAdjacentHTML('beforeend', ${JSON.stringify(accountPanel)});
       window.WorkspaceHost={open:(view,payload)=>view==='account' ? AccountCenter.openInPanel(payload?.tab||'security') : AccountCenter.closePanel()};
       user={id:'fixture-user',username:'fixture',displayName:'小舟',email:'fixture@example.test',emailVerified:true,hasPassword:true};void 0;`);
     await js('AccountCenter.open();void 0;'); await frames();
     assert.equal(await js("document.querySelector('#personalAccountPanel').classList.contains('show')"), true);
-    assert.equal(await js("document.querySelectorAll('#personalAccountContent [data-tab]').length"), 3);
-    assert.equal(await js("document.querySelector('#personalAccountContent [data-tab=security]').getAttribute('aria-selected')"), 'true');
-    assert.equal(await js("document.querySelector('#personalAccountContent [data-tab=profile]')"), null);
-    assert.equal(await js("document.querySelector('.ac-account-id-value').textContent"), 'fixture-user');
-    await click('#personalAccountContent [data-tab=devices]'); await wait("document.querySelectorAll('#personalAccountContent .ac-device-list .ac-setting-row').length===1");
+    const security = '#personalAccountContent [data-account-section=security]';
+    const devices = '#personalAccountContent [data-account-section=devices]';
+    const privacy = '#personalAccountContent [data-account-section=privacy]';
+    const visible = selector => `document.querySelector(${JSON.stringify(selector)})?.checkVisibility({visibilityProperty:true})`;
+    await wait(visible(devices + ' [data-device-id=current]'));
+    await wait(visible(privacy + ' [data-delete]'));
+    assert.equal(await js("document.querySelector('#personalAccountContent :is([data-tab],[role=tablist],[role=tabpanel])')"), null);
+    assert.equal(await js(visible(security + ' [data-email-change]')), true);
+    assert.equal(await js(`document.querySelector('${security} .ac-account-id-value')`), null);
+    assert.equal(await js(`document.querySelectorAll('${devices} .ac-device-row').length`), 1);
     assert.equal(await js("document.querySelector('#personalAccountPanel .personal-account-device').hidden"), false);
-    record('workspace personal account mounts the same three management tabs and keeps device settings on the device tab');
+    await click('[data-rename]');
+    assert.equal(await js("document.activeElement.id"), 'boxNameInput');
+    await click('[data-cancel-rename]');
+    assert.equal(await js(visible('#boxNameInput')), false);
+    await click('[data-binding]');
+    assert.equal(await js("boxBindNote.matches(':popover-open')"), true);
+    await click('[data-binding]');
+    assert.equal(await js("boxBindNote.matches(':popover-open')"), false);
+    await shot('workspace-personal-account');
+    record('workspace account shows security, login devices, privacy and current device settings together');
+
+    await js("window.deviceNameInput=document.querySelector('#boxNameInput');AccountCenter.closePanel();window.failNextDeviceRead=true;AccountCenter.open('devices');void 0;");
+    await frames(); // Let the requested section receive focus and finish scrolling first.
+    await wait(visible(devices + ' [data-retry]'));
+    await wait(visible(privacy + ' [data-delete]'));
+    assert.equal(await js("document.querySelector('#personalAccountContent #boxNameInput')===window.deviceNameInput"), true);
+    assert.equal(await js("document.querySelectorAll('#personalAccountContent h2 svg').length"), 0);
+    assert.equal(await js("document.querySelector('.ac-local-device .ac-badge').textContent"), '当前设备');
+    await click(security + ' [data-email-change]');
+    await click('.ac-email-change [data-ac-close]');
+    await click(privacy + ' [data-legal=privacy]');
+    await wait("document.querySelector('.ac-legal-copy')?.textContent.includes('隐私政策内容')");
+    await click('.ac-legal [data-ac-close]');
+    const countPrivacyReads = () => js("calls.filter(call=>call.operation==='privacy').length");
+    const privacyReads = await countPrivacyReads();
+    await click(devices + ' [data-retry]');
+    await wait(visible(devices + ' [data-device-id=current]'));
+    assert.equal(await countPrivacyReads(), privacyReads, 'retrying devices must not reload privacy');
+    assert.equal(await js(visible(security + ' [data-email-change]')), true);
+    assert.equal(await js(visible(privacy + ' [data-delete]')), true);
+    record('device list failure and retry leave security and privacy actions available');
+
+    const logout = '#personalAccountContent [data-logout]';
+    assert.equal(await js(`document.querySelectorAll('${logout}').length`), 1);
+    await click(logout);
+    assert.equal(await js('calls.at(-1).operation'), 'logoutMenu');
+    record('workspace account has one direct action to request logout confirmation');
+
     await js('AccountCenter.closePanel();void 0;');
     assert.equal(await js("document.querySelector('#personalAccountPanel').classList.contains('show')"), false);
     assert.equal(await js("document.querySelector('#personalAccountContent').childElementCount"), 0);
+    assert.equal(await js("document.querySelector('#personalAccountPanel .personal-account-device').hidden"), true);
     record('leaving personal account clears its content and summary before another workspace page opens');
     report.errors = await js('errors'); assert.deepEqual(report.errors, []); assert.deepEqual(report.networkRequests, []);
     report.ok = true;

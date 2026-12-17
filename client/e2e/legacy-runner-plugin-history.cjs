@@ -64,8 +64,8 @@ function runTransport(method, args) {
     inflight: false, localWorkPending: false, admissionDurable: true, bootId: 'fixture-boot', admissionKey: args.admissionKey } };
   throw Error('Unexpected fixture Runner operation ' + method);
 }
-async function seed(adapterId, conflict) {
-  const key = adapterId + (conflict ? '-conflict' : '-matched'), id = 'archive-' + key;
+async function seed(adapterId, conflict, key = adapterId + (conflict ? '-conflict' : '-matched')) {
+  const id = 'archive-' + key;
   const original = 'Use the Catalog fixture for the following work:\nDescribe specimen ' + key + '.';
   const saved = conflict ? original.replace('Describe specimen', 'Compare specimen') + '\n' : original + '\n';
   const answer = 'Archived findings for specimen ' + key + '.';
@@ -95,6 +95,69 @@ async function open(chat) {
 async function rendered() {
   return js('({users:[...document.querySelectorAll("#nchatList .nmsg.user")].map(n=>n.innerText),answers:[...document.querySelectorAll("#nchatList .nmsg.ai .ntext")].map(n=>n.innerText),boundary:!!document.querySelector("[data-chat-node^=history-source]"),disabled:document.querySelector("#nchatInput").disabled})');
 }
+async function verifyDelayedJournal(chat) {
+  const before = admissions.length;
+  await open(chat);
+  // The desktop has a newer complete reply than the Runner when the user
+  // tries to send from a preview that was previously safe to continue.
+  const store = services.deviceHistory.store;
+  const first = await store.conversationTranscript(chat.id, { includeDraftState: true });
+  assert.deepEqual(first, [{ role: 'user', text: chat.original + '\n' }, { role: 'assistant', text: chat.answer }]);
+  const prompt = 'Describe the next specimen.', answer = 'The next specimen has been cataloged.';
+  const updated = [...first, { role: 'user', text: prompt }, { role: 'assistant', text: answer }];
+  // Opening a preview can still update the catalog. Retry only the fixture
+  // append, and only while the original replica and transcript are unchanged.
+  let row = await store.get(chat.id);
+  await until(async () => {
+    const saved = await store.saveConversationTranscript(chat.id, updated,
+      { expectedRevision: row.replicaRevision, expectedCatalogRevision: row.revision, expectedTransferId: '' });
+    if (!saved.stale) {
+      assert.deepEqual(saved, { ok: true });
+      return true;
+    }
+    const latest = await store.get(chat.id);
+    assert.equal(latest.replicaRevision, row.replicaRevision);
+    assert.ok(latest.revision > row.revision);
+    assert.deepEqual(await store.conversationTranscript(chat.id, { includeDraftState: true }), first);
+    row = latest;
+    return false;
+  }, 'Append the delayed reply to the original transcript');
+  assert.deepEqual(await store.conversationTranscript(chat.id, { includeDraftState: true }), updated);
+  await js('document.querySelector("#nchatInput").focus()');
+  await win.webContents.insertText(followup);
+  await js('document.querySelector("#nchatSend").click()');
+  const visibleRetries = (panel = '') => js('[...document.querySelectorAll(' +
+    JSON.stringify(panel + ' [data-session-retry]') +
+    ')].filter(b => b.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && b.innerText.trim()).length');
+  for (const panel of ['.nbad.show', '.nstatus.show']) {
+    const selector = JSON.stringify(panel + ' [data-session-retry]');
+    await until(() => visibleRetries(panel), 'Reopen action in ' + panel);
+    assert.equal(await visibleRetries(), 1);
+    assert.equal(await js('document.querySelector("#nchatInput").value'), followup);
+    assert.equal((await rendered()).disabled, true);
+    assert.equal(admissions.length, before);
+    // Keep the first reopen read-only. Only the second can verify the reply.
+    if (panel === '.nstatus.show') {
+      const journal = records.get(chat.id), seq = journal.length;
+      journal.push({ seq: seq + 1, kind: 'user', text: prompt, submissionId: 'late-turn' },
+        { seq: seq + 2, kind: 'say', text: answer }, { seq: seq + 3, kind: 'turn-end', status: 'done' });
+    }
+    await js('document.querySelector(' + selector + ').click()');
+  }
+  await until(async () => {
+    const view = await rendered();
+    return !view.disabled && view.answers.some(text => text.includes(answer));
+  }, 'Verified journal enables the original draft');
+  assert.equal(await visibleRetries(), 0);
+  assert.equal(await js('document.querySelector("#nchatInput").value'), followup);
+  assert.equal(admissions.length, before);
+  await js('document.querySelector("#nchatSend").click()');
+  await until(() => js('document.querySelector("#nchatList")?.innerText.includes("Verified next catalog entry.")'), 'Explicit follow-up');
+  assert.equal(admissions.length, before + 1);
+  assert.equal(admissions.at(-1).text, followup);
+  assert.equal(await js('NativeChat.sessionInfo().sessionId'), chat.id);
+  console.log('PASS delayed Runner history preserves the draft until one explicit send');
+}
 async function main() {
   runtime.rpc = async (method, args) => runTransport(method, args);
   require('../main/pi-session/model-config').fetchModel = async () => ({ ok: true,
@@ -110,6 +173,7 @@ async function main() {
   services = require('../main/pi-session/ipc').install({ app, BrowserWindow, ipcMain, identityOf: async () => actor });
   require('../main/work-preview').install({ app, BrowserWindow, ipcMain, WebContentsView: electron.WebContentsView });
   const matches = [await seed('kimi', false), await seed('qwen', false)], conflict = await seed('kimi', true);
+  const delayed = await seed('qwen', false, 'qwen-delayed');
   const dir = path.join(__dirname, 'fixtures'), origin = pathToFileURL(path.join(client, 'desk.html')).href;
   const html = fs.readFileSync(path.join(dir, 'workbench-annotations.html'), 'utf8')
     .replace('<meta charset="utf-8">', '<meta charset="utf-8"><base href="' + pathToFileURL(dir + path.sep).href + '">');
@@ -145,6 +209,7 @@ async function main() {
     assert.equal(after.answers.filter(text => text.includes('Verified next catalog entry.')).length, 1);
     console.log('PASS', chat.adapterId, 'switch away and back, one archival plugin turn and one explicit follow-up');
   }
+  await verifyDelayedJournal(delayed);
   assert.deepEqual(await js('errors'), []);
 }
 app.whenReady().then(main).catch(error => { console.error(error.stack); process.exitCode = 1; }).finally(async () => {

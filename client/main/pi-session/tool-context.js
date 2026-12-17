@@ -123,7 +123,7 @@ function extension(pi, currentReminder) {
   let turnGuide = '';
   pi.on('context', event => {
     const active = pi.getActiveTools();
-    const history = projectHistory(event.messages, active);
+    const history = projectHistory(require('./image-routing').projectSvgSources(event.messages), active);
     const messages = active.includes('read') ? remindCurrent(history, currentReminder?.()) : history;
     if (messages !== event.messages) return { messages };
   });

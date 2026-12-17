@@ -23,6 +23,37 @@ function fixture(t) {
 
 const catalog = (skillDirs, capabilityIds = []) => ({ skillDirs, optionalSkillDirs: [...skillDirs], capabilityIds });
 
+test('plain Pi overlaps policy lookup with admission only for the head turn, never execution', async t => {
+  const { root } = fixture(t);
+  const identity = { hub: 'fixture', clientId: 'device', session: 'test' };
+  const policy = { ok: true, skills: [], enabled: [] };
+  let reads = 0;
+  const live = require('../main/conversation/enabled-skill-catalog.cjs').create({
+    identity, identityOf: async () => identity, deviceGrants: () => [], openingGrants: [],
+    opening: { catalog: { policy }, ...catalog([]) },
+    fetchPolicy: async () => { reads++; return policy; },
+  });
+  const { session, received } = await require('./fixture/pi-skill-model.cjs').open(t, root, {
+    prefetchSkillPolicy: live.prefetch, resolveEnabledSkills: live.refresh,
+  });
+  let admit;
+  const gate = new Promise(resolve => { admit = resolve; });
+  const first = session.submit('First', [], { beforeTurn: () => gate });
+  const next = session.submit('Next', [], { beforeTurn: async () => {} });
+  await new Promise(resolve => setImmediate(resolve));
+  const pending = { reads, requests: received.length };
+  admit();
+  assert.ok((await first.completion).ok);
+  assert.ok((await next.completion).ok);
+  assert.deepEqual(pending, { reads: 1, requests: 0 });
+  assert.equal(reads, 2);
+  const refused = session.submit('Denied', [], { beforeTurn: async () => { throw Error('No quota'); } });
+  assert.equal((await refused.completion).ok, false);
+  assert.equal(received.length, 2);
+  assert.ok((await session.submit('Retry', [], { beforeTurn: async () => {} }).completion).ok);
+  assert.equal(reads, 4);
+});
+
 test('an open Pi session applies additions, revocations, device grants and explicit overlays on the model wire', async t => {
   const { root, skill } = fixture(t);
   const browser = skill('browser-use', 'browser-use', 'Inspect websites in a browser.');

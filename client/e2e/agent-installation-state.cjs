@@ -69,9 +69,15 @@ if (typeof electron === 'string') {
       assert.equal(await js("document.querySelector('.rn-section-head h3').scrollWidth<=document.querySelector('.rn-section-head h3').clientWidth"),true);
       assert.equal(cards.find(c=>c.state==='missing').action,'装上');
       assert.equal(cards.find(c=>c.state==='broken').action,'修复安装');
+      assert.equal(cards.find(c=>c.state==='ready').action,'测试');
+      const detailColumn = await js(`Array.from(document.querySelectorAll('.ag-quick .ag-more'), button =>
+        Math.round(button.getBoundingClientRect().left))`);
+      assert.equal(detailColumn.length, cards.length);
+      if (width === 1280) assert.equal(new Set(detailColumn).size, 1, 'detail actions should line up');
       fs.writeFileSync(path.join(out,`cards-${width}.png`),(await win.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true})).toPNG());
       report.cases.push({width,cards});
-      await js(`document.querySelector('[data-atoggle="fixture-runner~kimi"]').click()`); await delay(100);
+      await js(`document.querySelector('.ag-more[data-atoggle="fixture-runner~kimi"] svg')
+        .dispatchEvent(new MouseEvent('click',{bubbles:true}))`); await delay(100);
       assert.equal(await js(`document.querySelector('.ag-drawer .cfg-state').textContent`),'没装');
       assert.equal(await js(`document.querySelector('.ag-drawer').scrollWidth>document.querySelector('.ag-drawer').clientWidth+1`),false);
       fs.writeFileSync(path.join(out,`drawer-${width}.png`),(await win.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true})).toPNG());
@@ -265,7 +271,7 @@ if (typeof electron === 'string') {
     assert.equal(await js(`document.querySelector('#rn-card-fixture-local .rn-state').textContent`),'可接任务');
     const preview = await js(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
       const list = document.querySelector('#rn-card-fixture-local .rn-agent-tag-list');
-      const tags = [...list.querySelectorAll('span')], marker = list.querySelector('em');
+      const tags = [...list.querySelectorAll(':scope > span')], marker = list.querySelector('em');
       resolve({ total: tags.length, hidden: tags.filter(tag => tag.hidden).length,
         marker: marker.hidden ? '' : marker.textContent });
     })))`);

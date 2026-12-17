@@ -58,7 +58,7 @@ test('late result after unmount never saves or mutates state',async t=>{
 });
 test('company management writes one row with its original server revision',async t=>{
  const calls=[];const original={id:'a',name:'A',revision:'server-rev',type:'http',url:'https://a.example/mcp'};
- const page=await createComponentHarness(new URL('../src/screens/McpServers.jsx',import.meta.url),{dependencies:{'../api.js':{api:{mcpServers:async()=>({servers:[original]}),upsertMcpServer:async(server,base)=>{calls.push({server,base});return{servers:[server,{id:'colleague',name:'new'}]}},deleteMcpServer:async()=>{throw Error('unexpected')}}},'../ui.jsx':{ErrorState:'ErrorState',Loading:'Loading',Icon:'Icon',Modal:'Modal',Confirm:'Confirm',toast(){}},'./McpSharing.jsx':'McpSharing','../components/ConnectorIcon.jsx':'ConnectorIcon','./McpConnectionForm.jsx':{McpForm:'McpForm'}}});
+ const page=await createComponentHarness(new URL('../src/screens/McpServers.jsx',import.meta.url),{dependencies:{'../api.js':{api:{mcpServers:async()=>({servers:[original]}),upsertMcpServer:async(server,base)=>{calls.push({server,base});return{servers:[server,{id:'colleague',name:'new'}]}},deleteMcpServer:async()=>{throw Error('unexpected')}}},'../ui.jsx':{ErrorState:'ErrorState',Loading:'Loading',Icon:'Icon',Modal:'Modal',Confirm:'Confirm',toast(){}},'../FilterControls.jsx':{FilterInput:'FilterInput'},'./McpSharing.jsx':'McpSharing','../components/ConnectorIcon.jsx':'ConnectorIcon','./McpConnectionForm.jsx':{McpForm:'McpForm'}}});
  t.after(()=>page.unmount());page.render();await page.flush();page.act(()=>page.nodes(n=>n.type==='button'&&text(n)==='编辑')[0].props.onClick());await page.nodes(n=>n.type==='McpForm')[0].props.onSave({...original,name:'Updated'});page.render();assert.deepEqual(calls[0].base,original);assert.equal(calls[0].server.name,'Updated');assert.match(text(page.render()),/new/)
 });
 
@@ -67,7 +67,7 @@ async function management(t, api) {
  const page=await createComponentHarness(new URL('../src/screens/McpServers.jsx',import.meta.url),{dependencies:{
   '../api.js':{api},
   '../ui.jsx':{ErrorState:'ErrorState',Loading:'Loading',Icon:'Icon',Modal:'Modal',Confirm:'Confirm',toast:message=>messages.push(message)},
-  './McpSharing.jsx':'McpSharing','../components/ConnectorIcon.jsx':'ConnectorIcon','./McpConnectionForm.jsx':{McpForm:'McpForm'},
+  '../FilterControls.jsx':{FilterInput:'FilterInput'},'./McpSharing.jsx':'McpSharing','../components/ConnectorIcon.jsx':'ConnectorIcon','./McpConnectionForm.jsx':{McpForm:'McpForm'},
  }});
  t.after(()=>page.unmount());page.render();await page.flush();
  const dialog=action=>page.nodes(node=>node.type===(action==='save'?'McpForm':'Confirm'))[0];

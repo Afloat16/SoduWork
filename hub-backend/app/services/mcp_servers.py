@@ -6,14 +6,15 @@ connection probes.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import logging
 import os
 import re
 import subprocess
 import uuid
-import ipaddress
-from urllib.parse import urlsplit, parse_qsl
+from collections import Counter
+from urllib.parse import parse_qsl, urlsplit
 
 from .local_base import _data_root
 from .mcp_arguments import parse_arguments
@@ -207,6 +208,8 @@ def restore(r: dict, previous: dict) -> dict:
                 for key, value in (current or {}).items()}
 
     out = dict(r)
+    if "tags" not in out and "tags" in previous:
+        out["tags"] = previous["tags"]
     out["env"] = merge(r.get("env") if isinstance(r.get("env"), dict) else {},
                        previous.get("env") or {})
     out["headers"] = merge(r.get("headers") if isinstance(r.get("headers"), dict) else {},
@@ -261,7 +264,8 @@ def personal_spec(raw: dict) -> dict:
     validate_controls(raw)
     validate_size(raw)
     item = _clean_one(raw)
-    from . import connector_api
+    from . import connector_api, mcp_tags
+    item["tags"] = mcp_tags.normalize(raw.get("tags", []))
     if connector_api.handles(item):
         item = connector_api.spec(item, approved=True)
         if item.get("oauth"):
@@ -319,8 +323,28 @@ def is_builtin(item: dict) -> bool:
     return str(item.get("type") or "stdio").strip().lower() == "stdio" and bool(template) and not template.get("configurable")
 
 
+def _builtin_primaries(rows: list[dict]) -> dict[str, str]:
+    """The first validated personal instance of each system template owns its protected slot."""
+    primaries: dict[str, str] = {}
+    for item in rows:
+        if is_builtin(item):
+            primaries.setdefault(item["templateKey"], item["id"])
+    return primaries
+
+
+def deletable_personal_ids(rows: list[dict]) -> set[str]:
+    counts = Counter(item["id"] for item in rows)
+    unique = {key for key, count in counts.items() if count == 1}
+    return unique - set(_builtin_primaries(rows).values())
+
+
 def protect_builtin(previous: list[dict], following: list[dict]) -> None:
     """Derived from trusted template identity, never from a client-supplied flag."""
+    # Bulk replacement cannot promote a copy or a newly inserted row ahead
+    # of a protected instance. Removing a copy requires an explicit DELETE.
+    primaries = _builtin_primaries(following)
+    if any(primaries.get(key) != value for key, value in _builtin_primaries(previous).items()):
+        raise ValueError("SoduWork 内置 MCP 不能删除或替换")
     by_id = {item["id"]: item for item in following}
     for old in previous:
         if not is_builtin(old):
@@ -358,15 +382,17 @@ async def personal_save(session, client, rows: list[dict]) -> list[dict]:
 
 
 async def client_view(session, client) -> dict:
-    org = [item for item in await load(session) if item.get("enabled") and _usable(item)]
+    from . import mcp_tags
+    org = mcp_tags.company_view(client, [item for item in await load(session) if item.get("enabled") and _usable(item)])
     selected = {str(name) for name in (getattr(client, "mcp_enabled", None) or [])}
     personal = personal_load(client)
+    deletable = deletable_personal_ids(personal)
     return {
         "company": [{**mask(item), "selected": item["name"] in selected,
                      "builtIn": is_builtin(item), "canDelete": False, "canEdit": False}
                     for item in org],
         "personal": [{**mask(item), "builtIn": is_builtin(item),
-                      "canDelete": not is_builtin(item), "canEdit": not is_builtin(item)} for item in personal],
+                      "canDelete": item["id"] in deletable, "canEdit": not is_builtin(item)} for item in personal],
         "enabledCompany": sorted(selected & {item["name"] for item in org}),
     }
 
@@ -581,14 +607,27 @@ async def probe_requirements(session, names: list[str] | None,
     }
 
 
-async def _dispatch_rows(session, client=None) -> list[dict]:
+async def _dispatch_rows(session, client=None, *, connector_user_text="") -> list[dict]:
     """Share connector selection between catalog readiness and actual grants."""
-    rows = await load(session)
-    if client is not None:
-        selected = {str(name) for name in (getattr(client, "mcp_enabled", None) or [])}
-        rows = [item for item in rows if item.get("name") in selected]
-        company_keys = {row["name"].casefold() for row in rows}
-        rows += [row for row in personal_load(client) if row["name"].casefold() not in company_keys]
+    company = await load(session)
+    if client is None:
+        return company
+    from . import mcp_tags
+    company = mcp_tags.company_view(client, company)
+    personal = [{**row, "_personal": True} for row in personal_load(client)]
+    selected = {str(name) for name in (getattr(client, "mcp_enabled", None) or [])}
+    rows = [item for item in company if item.get("name") in selected]
+    company_keys = {row["name"].casefold() for row in rows}
+    rows += [row for row in personal if row["name"].casefold() not in company_keys]
+    if connector_user_text:
+        # Match before permission filtering. Never redirect a disabled or
+        # shadowed target to a different instance with the same name or tag.
+        visible = [row for row in company if row.get("enabled") and _usable(row)]
+        target = mcp_tags.match(connector_user_text, visible + personal)
+        if target is not None:
+            if not target.get("enabled") or not _usable(target) or not any(target is row for row in rows):
+                raise mcp_tags.SelectionRequired()
+            return [target]
     return rows
 
 
@@ -614,11 +653,13 @@ async def readiness(session, names: list[str] | None = None, *, client=None) -> 
 async def runtime_for_dispatch(session, names: list[str] | None = None,
                                scope: str = "", client=None,
                                variables: dict | None = None,
-                               materialize: bool = True) -> tuple[str, dict]:
+                               materialize: bool = True, *, connector_user_text: str = "",
+                               connector_selection: dict | None = None) -> tuple[str, dict]:
     """Return only MCP servers declared by the plugin's names allowlist in both local files and
     remote payloads. Organization configuration does not grant every plugin every credential.
     """
-    rows = await _dispatch_rows(session, client)
+    # Explicit plugin allowlists use exact names and never follow user tags.
+    rows = await _dispatch_rows(session, client, connector_user_text=connector_user_text if names is None else "")
     rows = expand_rows(rows, variables)
     enabled = {x["name"]: x for x in rows if x.get("enabled") and _usable(x)}
     if names is None:
@@ -638,11 +679,30 @@ async def runtime_for_dispatch(session, names: list[str] | None = None,
         safe_scope = re.sub(r"[^a-zA-Z0-9_.-]", "_", str(scope or "plugin"))[:80]
         path = (os.path.join(_data_root(), "mcp", "scopes", safe_scope + ".json")
                 if client is None and materialize else "")
+    pinned = None
+    if connector_selection is not None:
+        # Bind a tagged conversation to this exact configuration before resolving
+        # credentials. OAuth token refresh leaves the stored binding unchanged.
+        from . import mcp_company_write
+        if (client is None or materialize or names is None or len(selected) != 1
+                or selected[0]["name"] != connector_selection.get("name")
+                or selected[0]["id"] != connector_selection.get("id")
+                or ("kind" in connector_selection and connector_selection["kind"] !=
+                    ("personal" if selected[0].get("_personal") else "company"))):
+            raise ValueError("所选连接已变更，请重新确认")
+        revision = mcp_company_write.revision(["conversation-connector", client.id, selected[0]])
+        if "revision" in connector_selection and connector_selection["revision"] != revision:
+            raise ValueError("所选连接已变更，请重新确认")
+        pinned = {"id": selected[0]["id"], "name": selected[0]["name"], "revision": revision,
+                  "personal": selected[0].get("_personal", False)}
     from . import connector_oauth
     selected = [await connector_oauth.resolve(session, client, item) for item in selected]
     if path:
         _write_runtime(selected, path)
-    return path, runtime_payload(selected)
+    payload = runtime_payload(selected)
+    if pinned:
+        payload["connectorSelection"] = pinned
+    return path, payload
 
 
 def redact_diagnostic(text: str, spec: dict) -> str:

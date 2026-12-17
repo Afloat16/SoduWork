@@ -46,7 +46,7 @@
     get restoreReadImageSnapshot() { return restoreReadImageSnapshot; },
   };
   const controls = global.ChatWorkspaceControls || (typeof require === 'function' ? require('./chat-workspace-controls') : null);
-  const { loadText, normalizedPath, inputPath, matchesInput, fileChangeFor, fileKey, fileLocation, promoteFileTab, restoreFileView, canEditFile, isCodeFile, isEditorFile, codeMode, destroyEditor, editorSource, mountEditor, diffTexts, codeModeToolbar, codeEditorBody, diffBody, tabBody, copyText, closeTab, cycleTab, focusAddress, bindWorkbench, hydrateRemoteMedia } = controls.create(controlsContext);
+  const { loadText, normalizedPath, inputPath, matchesInput, fileChangeFor, fileKey, fileLocation, referenceSvg, promoteFileTab, restoreFileView, canEditFile, isCodeFile, isEditorFile, codeMode, destroyEditor, editorSource, mountEditor, diffTexts, codeModeToolbar, codeEditorBody, diffBody, tabBody, copyText, closeTab, cycleTab, focusAddress, bindWorkbench, hydrateRemoteMedia } = controls.create(controlsContext);
   const links = global.ChatOutputLinks || (typeof require === 'function' ? require('./chat-output-links') : null);
   const split = global.ChatWorkspaceSplit || (typeof require === 'function' ? require('./chat-workspace-split') : null);
   const tools = global.ChatTools;
@@ -297,9 +297,40 @@
       // directly in CodeMirror. Existing edits still open in Diff by default.
       view: editorFile ? (change && change.action !== 'created' ? 'diff' : 'code') : 'preview' }, activate);
   }
+  function openReplyFile(file, pending) {
+    const owner = previewOwner(), key = 'reply:' + file.token;
+    const tab = pending || addTab({ key, kind: 'pending-output', label: baseName(file.relative), autoPreview: false }, true);
+    delete tab.pendingOutput;
+    tab.key = key;
+    WB.manualClosed = false;
+    const request = tab.replyRequest = {};
+    const current = () => owner() && WB.tabs.includes(tab) && tab.replyRequest === request;
+    paint();
+    void sessionApi().readReplyFile(context().ref, file.token).then(result => {
+      if (!current()) return;
+      if (!result?.ok || result.relative !== file.relative || typeof result.text !== 'string') throw Error();
+      if (!WB.open || WB.manualClosed) { closeTab(tab.id); return; }
+      const readSnapshot = { id: key, text: result.text, revision: ++readImageRevision };
+      Object.assign(tab, { kind: 'text', file: { name: baseName(file.relative), relative: file.relative, readSnapshot }, view: 'code' });
+      paint();
+    }).catch(() => {
+      if (!current()) return;
+      closeTab(tab.id);
+      global.petSay?.('无法读取当时的原件，请检查会话权限或重新打开会话');
+    });
+    return true;
+  }
+  function replyTarget(message, path) {
+    return links.workspaceFileTarget(path, (WB.replyFiles || []).filter(row => String(row.messageIndex) === message));
+  }
   function openOutput(target, { source } = {}) {
     const value = String(target || '');
     if (!value) return false;
+    if (value.startsWith('reply:')) {
+      const message = outputReply(source)?.dataset.messageOwner;
+      const file = WB.replyFiles?.find(row => String(row.messageIndex) === message && 'reply:' + row.token === value);
+      return file ? openReplyFile(file) : false;
+    }
     if (deferOutput(value, source)) return true;
     const row = source?.closest('.noutput-library-row');
     const cardAttachment = row && links.taskOutputId(row.dataset?.outputTaskId, row.dataset?.outputAttachmentId);
@@ -468,6 +499,10 @@
         !versions.some(item => links.workspaceFileTarget(pending.path, [item], cwd))) {
       file = links.workspaceFileTarget(pending.path, scoped.filter(item => !item.versionId && item.changedInTurn), cwd);
     }
+    if (!file && !pending.version) {
+      const snapshot = replyTarget(pending.message, pending.path);
+      if (snapshot) return openReplyFile(snapshot, tab);
+    }
     if (!file) return;
     if (requiresExternalOpen(file, previewKind(file))) {
       const selected = WB.open && !WB.manualClosed && WB.active === tab.id;
@@ -536,6 +571,11 @@
       ? indexed.filter(file => !ownerOf(file) && !file.attachmentId)
       : scoped;
     const file = links.workspaceFileTarget(request.target, candidates, ctx.cwd);
+    const snapshot = replyTarget(request.messageOwner, request.target);
+    if (snapshot && !file?.versionId) {
+      clearDeferredOutput();
+      return openReplyFile(snapshot);
+    }
     if (!file || (requiresExternalOpen(file, previewKind(file)) && !isTaskPreview(file))) return false;
     clearDeferredOutput();
     return openIndexedOutput(file);
@@ -719,9 +759,11 @@
   function dispatchReference(tab) {
     const reference = referenceFor(tab);
     if (!reference || !WB.root || typeof global.CustomEvent !== 'function') return false;
-    WB.root.dispatchEvent(new global.CustomEvent('soduwork-workbench-reference', {
-      bubbles: true, detail: reference,
+    const dispatch = attachment => WB.root.dispatchEvent(new global.CustomEvent('soduwork-workbench-reference', {
+      bubbles: true, detail: attachment ? { ...reference, attachment } : reference,
     }));
+    if (reference.kind === 'file' && /\.svg$/i.test(tab.file?.name || '')) void referenceSvg(tab, dispatch);
+    else dispatch();
     return true;
   }
   function dispatchElementReference(tab, payload) {
@@ -1018,8 +1060,13 @@
       (global.requestAnimationFrame || ((fn) => setTimeout(fn, 0)))(() => mountEditor(tab));
     }
   }
-  function renderWorkbench(root, snapshot, files) {
+  function renderWorkbench(root, snapshot, files, replyFiles = []) {
     WB.root = root; ensure(root);
+    if (WB.replyFiles !== replyFiles) {
+      WB.replyFiles = replyFiles;
+      for (const tab of WB.tabs) if (tab.replyRequest && !replyFiles.some(row => 'reply:' + row.token === tab.key))
+        closeTab(tab.id);
+    }
     WB.historyPreview = snapshot?.localReplica === true;
     const turnTools = currentTurnTools(snapshot || {});
     const nextChanges = changes(turnTools);
@@ -1191,7 +1238,7 @@
     Object.assign(WB, {
       open: false, maximized: false, manualClosed: false, autoOpened: false,
       autoPreviewed: false, autoPreviewKey: '', settledTurn: '', pendingPreviews: new Map(),
-      active: '', files: [], summaryFiles: [], changes: [], services: [],
+      active: '', files: [], replyFiles: [], summaryFiles: [], changes: [], services: [],
       tabs: [], states: Object.create(null), signature: '', previewKey: '', previewText: '', previewError: '',
       previewRequest: null, cloudOpenRequest: null, openingTaskFiles: new Set(),
       previewLoading: false, linkJournal: null, editor: null, editorDrafts: Object.create(null),
@@ -1241,7 +1288,8 @@
       tab.autoPreview = false;
       // Keep the user-opened source preview independent from later output IDs
       // and source/deliverable classification while accepting content versions.
-      tab.inputFile = { path: file.path, kind: file.kind, primary: file.primary, artifactId: file.artifactId };
+      tab.inputFile = { path: file.path, kind: file.kind, primary: file.primary, artifactId: file.artifactId,
+        ...(file.nativeReference && file.previewRef ? { nativeReference: true, previewRef: file.previewRef } : {}) };
     }
     paint();
     return true;
@@ -1251,6 +1299,9 @@
                            toggle: toggleWorkbench, maximize: maximizeWorkbench,
                            openOutput, openInput, openLink, openPath, openSavedDelivery, state: workbenchState, syncAnnotations };
   global.addEventListener?.('soduwork-data-scope-changed', resetWorkbench);
+  global.addEventListener?.('soduwork-client-auth-required', () => {
+    for (const tab of WB.tabs) if (tab.replyRequest) closeTab(tab.id);
+  });
   // Re-translate the cached, protected labels when the client language changes
   // mid-session; the DOM adapter never touches them (user content).
   global.addEventListener?.('soduwork-locale-change', () => {

@@ -11,7 +11,10 @@ const client=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const output=path.resolve(process.argv[2]||path.join(os.tmpdir(),'soduwork-page-themes-evidence'));
 fs.mkdirSync(output,{recursive:true});
 const profile=fs.mkdtempSync(path.join(os.tmpdir(),'soduwork-page-themes-browser-'));
-const browser='C:/Program Files/Google/Chrome/Application/chrome.exe';
+const browser=process.env.CHROME_PATH || ({
+  darwin:'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  win32:'C:/Program Files/Google/Chrome/Application/chrome.exe',
+})[process.platform] || 'google-chrome';
 const child=spawn(browser,['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check',
   '--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','--user-data-dir='+profile,
   '--window-size=1120,780','about:blank'],{windowsHide:true,stdio:'ignore'});
@@ -34,7 +37,7 @@ try{
   await page.waitFor(()=>document.querySelectorAll('.rq-card').length===3,null,10000);
   await page.call('Page.bringToFront');
   await page.call('Emulation.setFocusEmulationEnabled',{enabled:true});
-  const skins=await page.run(()=>SkinRegistry.getSkins().map(s=>({id:s.id,name:s.name,theme:s.palette,skin:s.material})));
+  const skins=await page.run(()=>SkinRegistry.getSkins().map(s=>({id:s.id,name:s.name,theme:s.palette,skin:s.material,character:s.character})));
   async function click(selector){
     const r=await page.run(s=>{const e=document.querySelector(s);if(!e)throw Error('Missing '+s);e.scrollIntoView({block:'nearest'});
       const r=e.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}},selector);
@@ -44,7 +47,7 @@ try{
   async function shot(name){const s=await page.call('Page.captureScreenshot',{format:'png'});fs.writeFileSync(path.join(output,name+'.png'),Buffer.from(s.data,'base64'));}
   const views=['schedules','history','briefs','skills','aidesk'];
   for(const skin of skins){
-    await page.run(s=>{document.documentElement.dataset.theme=s.theme;document.documentElement.dataset.skin=s.skin},skin);
+    await page.run(s=>{document.documentElement.dataset.theme=s.theme;document.documentElement.dataset.skin=s.skin;document.documentElement.dataset.character=s.character},skin);
     await page.call('Emulation.setDeviceMetricsOverride',{width:1680,height:1000,deviceScaleFactor:1,mobile:false});
     for(const view of views){
       await click('[data-test-view="'+view+'"]');
@@ -75,7 +78,7 @@ try{
 
       if(result.control)assert.equal(result.control,result.accent,skin.id+' '+view+' follows accent');
       checks.push({skin:skin.id,...result});
-      if(skin.id==='bear-ruby'||(skin.id==='flat-azure'&&view==='history'))await shot(skin.id+'-'+view);
+      if(skin.id==='bear-ruby'||(skin.id==='jade-orb'&&view==='history'))await shot(skin.id+'-'+view);
     }
   }
   for(const width of [1000,1280,2400]){
@@ -91,7 +94,7 @@ try{
       });
       assert.equal(r.overflow,false,width+' '+view+' header');
       assert.equal(r.window,false,width+' '+view+' window');
-      if(view==='history'||view==='history')assert.equal(r.panelOverflow,false,width+' '+view+' board');
+      if(view==='history'||view==='skills')assert.equal(r.panelOverflow,false,width+' '+view+' board');
       responsive.push({width,view,...r});
     }
   }
@@ -108,16 +111,20 @@ try{
   fs.writeFileSync(path.join(output,'ai-team-header.png'),Buffer.from(headShot.data,'base64'));
   await click('[data-test-view="history"]');
   await click('.rq-card');
-  await page.waitFor(() => !!document.querySelector('[data-rq-journey]'));
+  await page.waitFor(() => !!document.querySelector('[data-rq-execution]'));
   await shot('requirement-details');
   await click('[data-rq-dismiss]');
   assert.ok(await page.run(()=>!document.querySelector('.rq-detail-backdrop')));
   await click('#hbAdd');
   assert.ok(await page.run(()=>fixtureCalls.some(c=>c[0]==='requirement')));
-  await click('.rq-card');
-  await page.waitFor(() => !!document.querySelector('[data-rq-journey]'));
-  await click('[data-rq-journey]');
-  assert.ok(await page.run(()=>fixtureCalls.some(c=>c[0]==='detail')));
+  await click('[data-rq-open="task-a"]');
+  await page.waitFor(() => !!document.querySelector('[data-rq-execution]'));
+  await click('[data-rq-execution] summary');
+  await page.waitFor(()=>fixtureCalls.some(([event,id])=>event==='trace'&&id==='task-a'));
+  assert.ok(await page.run(()=>!!document.querySelector('[data-rq-execution][open] [data-rq-trace]')?.offsetHeight));
+  await click('[data-rq-execution] summary');
+  await page.waitFor(()=>fixtureCalls.at(-1)?.[0]==='trace-closed');
+  await click('[data-rq-dismiss]');
   await page.run(()=>{const q=document.querySelector('#hbSearch');q.value='no-match';q.dispatchEvent(new Event('input',{bubbles:true}))});
   assert.equal(await page.run(()=>document.querySelectorAll('.rq-card').length),0);
   await click('.rq-menu-toggle');
@@ -132,7 +139,7 @@ try{
     '5 real page headers across all registered skins','3 additional desktop widths, no header/page overflow',
     'AI team Agent management entry, refresh loading/complete and live summary',
     'requirement details open/close',
-    'unified requirement retains creation callback','task card retains detail navigation',
+    'unified requirement retains creation callback','task card mounts and closes the execution trace',
     'search empty/clear','keyboard focus ring','no renderer exceptions',
     'isolated mock data: no backend mutation or live client restart'
   ]},null,2));

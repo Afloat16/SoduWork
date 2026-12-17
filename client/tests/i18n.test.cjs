@@ -811,9 +811,10 @@ test('a cached two-language registry cannot hide newer shipped locale packs', ()
 test('settings exposes language choices through one native select', () => {
   const html = fs.readFileSync(path.join(__dirname, '../desk.html'), 'utf8');
   const settings = fs.readFileSync(path.join(__dirname, '../components/settings/settings.js'), 'utf8');
-  assert.match(html, /<select id="localeSelect"/);
-  assert.match(html, /data-i18n="languageJa"/);
-  assert.match(html, /data-i18n="languageKo"/);
+  const picker = html.match(/<select id="localeSelect"[\s\S]*?<\/select>/)?.[0] || '';
+  assert.match(picker, /translate="no"/);
+  const options = [...picker.matchAll(/<option value="([^"]+)" lang="\1">([^<]+)<\/option>/g)];
+  assert.deepEqual(options.map(([, value, label]) => [value, label]), Object.entries(client().api.LOCALES));
   assert.doesNotMatch(html, /id="localeSeg"/);
   assert.match(settings, /_syncLocaleSelect/);
   assert.match(settings, /localeSelect\.addEventListener\('change'/);

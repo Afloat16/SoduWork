@@ -18,7 +18,7 @@ from test_model_runtime import IsolatedDatabase
 
 # All shipped managed runtimes, including Kimi, must satisfy the same gateway contract.
 AGENTS = {"pi", "opencode", "qwen", "codex-harness", "dsh", "kimi",
-          "copilot", "codebuddy", "hermes", "mcode", "omp", "zeroclaw"}
+          "copilot", "codebuddy", "hermes", "mcode", "omp", "zeroclaw", "freehand"}
 
 
 class MetadataTests(unittest.TestCase):

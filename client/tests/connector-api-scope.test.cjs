@@ -9,7 +9,9 @@ function harness(){
  let user='alice',now=Date.now();const values=new Map([['soduwork_work_hub_url','http://hub-a:8989']]),calls=[];
  const h={calls,fetch:async()=>new Response('{"ok":true}')};
  const bridge={deviceAuthBootstrap:async()=>({ok:true,stored:true,clientId:'device-1',user:{id:user},session:'session-'+user,expiresIn:1800})};
- const window={__SODUWORK_TEST_HUB_CONFIG__:{allowSwitch:true},soduWorkAPI:bridge,dispatchEvent(){}};
+ const window={__SODUWORK_TEST_HUB_CONFIG__:{allowSwitch:true},soduWorkAPI:bridge,dispatchEvent(){},
+   ConnectorSecretFile:require('../core/connector-secret-file')};
+ vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../api-library-local.js'),'utf8'),{window});
  vm.runInNewContext(source,{window,User:{id:'device-1',name:'Fixture'},navigator:{platform:'test'},
   localStorage:{getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,String(v)),removeItem:k=>values.delete(k)},
   fetch:async(url,options)=>{calls.push({url,options});return h.fetch(url,options)},
@@ -20,6 +22,18 @@ function harness(){
  h.switch=async kind=>kind==='account'?h.signIn('bob'):h.api.setHubEnvironment('development','http://hub-b:8989');
  return h;
 }
+test('credential templates and renamed copies are rejected before any upload request',async()=>{
+ const h=harness();await h.signIn('alice');
+ const {marker}=require('../core/connector-secret-file');
+ const files=[new File(['sample'],'soduwork-connector-secret.txt'),new File([marker+' synthetic'],'notes.txt')];
+ for(const input of files){
+  await assert.rejects(h.api.previewMyMcpImport(input),/凭据文件/);
+  await assert.rejects(h.api.uploadApprovalEvidence('approval',input),/凭据文件/);
+  await assert.rejects(h.api.uploadLibraryFile(input),/凭据文件/);
+  await assert.rejects(h.api.uploadLibraryFile(input,'','nfs'),/凭据文件/);
+ }
+ assert.equal(h.calls.length,0);
+});
 for(const kind of ['account','hub'])for(const operation of ['previewMyMcpImport','importMyMcp']){
  test(operation+' discards old '+kind+' response before retry or UI disclosure',async()=>{
   const h=harness(),wait=deferred();await h.signIn('alice');

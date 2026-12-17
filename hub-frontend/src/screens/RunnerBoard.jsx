@@ -51,11 +51,11 @@ function capabilityItems(report) {
 }
 
 function RunnerCapabilities({ report, row, job, onInstall }) {
-  const uiLocale = useLocale();
+  useLocale()
   const caps = capabilityItems(report)
   if (!caps.reported) {
     return <div className="rb-capability is-pending">
-      <span>{tx("等待 Runner 1.7.0 上报")}</span><small>{tx("升级或重启后自动识别")}</small>
+      <span title={tx("升级或重启后自动识别")}>{tx("未上报")}</span>
     </div>
   }
   const ready = caps.items.filter((item) => item.available)
@@ -97,7 +97,7 @@ function organizationOptions(items) {
 }
 /* Register machine service scope and provide its credential and installation command. */
 function EnrollPanel({ organizations, runner, onDone, onClose }) {
-  const uiLocale = useLocale();
+  useLocale()
   const editing = !!(runner && runner.runnerId)
   const options = organizationOptions(organizations)
   const [host, setHost] = useState(editing ? (runner.label || runner.host || '') : '')
@@ -179,7 +179,6 @@ function EnrollPanel({ organizations, runner, onDone, onClose }) {
           <small>{editing ? tx("更新服务范围并生成一把新钥匙") : tx("登记服务范围后生成装机命令")}</small></div>
         <button className="btn btn-ghost xs" onClick={onClose}>{tx("取消")}</button>
       </div>
-      <p className="rb-hint">{tx("给构建机、服务器、没装 SoduWork 客户端的电脑用。独立执行机必须归属一个组织， 只接受该组织及下属部门的需求，不会成为全公司的公共资源。")}</p>
       {editing && <div className="rb-warn"><Icon name="alert" />{tx("提交后旧钥匙立即作废， 需要在目标机器上使用新命令重新安装。")}</div>}
       <div className="rb-form">
         <div className="rb-wide">
@@ -193,18 +192,18 @@ function EnrollPanel({ organizations, runner, onDone, onClose }) {
             {selectedOrg.name}{tx(" 及其下属部门将能向这台执行机安排工作")}</div>}
         </div>
         <div>
-          <label className="f-lbl">{tx("叫它什么")}<small>{tx("看得懂就行，如「构建机-01」")}</small></label>
-          <input className="f-in" value={host} onChange={(e) => setHost(e.target.value)}
+          <label className="f-lbl" htmlFor="runner-host">{tx("名称")}</label>
+          <input id="runner-host" className="f-in" value={host} onChange={(e) => setHost(e.target.value)}
             placeholder={tx("构建机-01")} />
         </div>
         <div>
-          <label className="f-lbl">{tx("标签")}<small>{tx("安排执行/部署按标签挑机器，逗号分隔")}</small></label>
-          <input className="f-in" value={tags} onChange={(e) => setTags(e.target.value)}
+          <label className="f-lbl" htmlFor="runner-tags">{tx("标签")}<small>{tx("安排执行/部署按标签挑机器，逗号分隔")}</small></label>
+          <input id="runner-tags" className="f-in" value={tags} onChange={(e) => setTags(e.target.value)}
             placeholder="linux, intranet" />
         </div>
         <div className="rb-wide">
-          <label className="f-lbl">{tx("后端地址")}<small>{tx("留空＝自动填（那台机器要能打开这个地址）")}</small></label>
-          <input className="f-in" value={hub} onChange={(e) => setHub(e.target.value)}
+          <label className="f-lbl" htmlFor="runner-hub">{tx("后端地址")}<small>{tx("留空＝自动填（那台机器要能打开这个地址）")}</small></label>
+          <input id="runner-hub" className="f-in" value={hub} onChange={(e) => setHub(e.target.value)}
             placeholder="http://192.0.2.40:9080" />
         </div>
       </div>
@@ -255,7 +254,7 @@ function needsAttention(row, targetVersion) {
 
 export default function RunnerBoard() {
   const listRef = useViewportHeight(180)
-  const uiLocale = useLocale();
+  useLocale()
   const runners = useAsync(() => api.adminRunners(), AUTO)
   const [busy, setBusy] = useState('')
   const [enrolling, setEnrolling] = useState(null)
@@ -276,6 +275,8 @@ export default function RunnerBoard() {
   const keyword = q.trim().toLowerCase()
   const filtered = items.filter((r) => {
     if (state === 'online' && !r.online) return false
+    if (state === 'accepting' && !r.accepting) return false
+    if (state === 'busy' && !r.busy) return false
     if (state === 'offline' && r.online) return false
     if (state === 'draining' && r.mode !== 'draining') return false
     if (state === 'personal' && !r.ownerUserId) return false
@@ -387,14 +388,20 @@ export default function RunnerBoard() {
 
   return (
     <div className="card rb-card" aria-label={tx("Runner 执行机列表")}>
-      <div className="rb-summary" aria-label={tx("执行网络概况")}>
-        <div><span>{tx("已登记")}</span><b>{summary.total == null ? items.length : summary.total}</b><small>{tx("台执行机")}</small></div>
-        <div><span>{tx("可接活")}</span><b>{summary.accepting || 0}</b><small>{tx("当前可调度")}</small></div>
-        <div><span>{tx("执行中")}</span><b>{summary.busy || 0}</b><small>{tx("正在执行")}</small></div>
-        <div className={(summary.attention || 0) ? 'needs-attention' : ''}>
-          <span>{tx("需处理")}</span><b>{summary.attention || 0}</b><small>{tx("离线、待归属或版本异常")}</small></div>
-        <div className="rb-target"><span>{tx("目标版本")}</span><b>{targetVersion ? 'v' + targetVersion : '—'}</b>
-          <small>{tx("Hub 当前协议")}</small></div>
+      <div className="rb-summary" role="group" aria-label={tx("执行网络概况")}>
+        {[
+          ['all', tx("已登记"), 'monitor', summary.total ?? items.length],
+          ['accepting', tx("可接活"), 'check', summary.accepting ?? items.filter(row => row.accepting).length],
+          ['busy', tx("执行中"), 'activity', summary.busy ?? items.filter(row => row.busy).length],
+          ['attention', tx("需处理"), 'alert', summary.attention ?? items.filter(row => needsAttention(row, targetVersion)).length],
+        ].map(([key, label, icon, count]) => (
+          <button type="button" key={key} data-filter={key} aria-pressed={state === key}
+            title={key === 'attention' ? tx("离线、待归属或版本异常") : undefined}
+            onClick={() => { setState(state === key ? 'all' : key); setPage(1) }}>
+            <Icon name={icon} aria-hidden="true" /><span>{label}</span><b>{count}</b>
+          </button>
+        ))}
+        {targetVersion && <span className="rb-target">{tx("目标版本")} <b>v{targetVersion}</b></span>}
       </div>
       {packageStale && <div className="rb-package-warn"><Icon name="alert" />
         <span>{tx("Windows 装机包落后于当前 Runner 源码，请重新构建后再分发，避免新机器装上旧能力。")}</span>
@@ -408,6 +415,8 @@ export default function RunnerBoard() {
           ['attention', tx("需处理")],
           ['offline', tx("离线")],
           ['draining', tx("排空中")],
+          ['accepting', tx("可接活")],
+          ['busy', tx("执行中")],
           ['personal', tx('用户云主机')],
           ['disabled', tx('管理员已停用')],
         ].map(([key, label]) => <option key={key} value={key}>{label}</option>)}
@@ -422,7 +431,7 @@ export default function RunnerBoard() {
         <div ref={listRef} className="admin-viewport-list" tabIndex={0} role="region" aria-label={tx("执行机")}>
           <table>
             <thead><tr><th>{tx("执行机")}</th><th>{tx("来源与归属")}</th><th>{tx("健康")}</th><th>{tx("版本")}</th>
-              <th>{tx("负载")}</th><th>{tx("执行能力")}</th><th style={{ width: 220 }}>{tx("操作")}</th></tr></thead>
+              <th>{tx("负载")}</th><th>{tx("执行能力")}</th><th>{tx("操作")}</th></tr></thead>
             <tbody>
               {pageItems.map((r) => {
                 const health = healthOf(r)
@@ -432,7 +441,7 @@ export default function RunnerBoard() {
                   <tr key={r.runnerId}>
                     <td>
                       <div className="rb-machine-name">{r.label || r.runnerId}</div>
-                      <div className="rb-machine-id">{r.runnerId}</div>
+                      {r.label && r.label !== r.runnerId && <div className="rb-machine-id">{r.runnerId}</div>}
                       {!!(r.tags || []).length && <div className="rb-tags">
                         {(r.tags || []).slice(0, 3).map((tag) => <span key={tag}>{tag}</span>)}
                       </div>}
@@ -445,13 +454,13 @@ export default function RunnerBoard() {
                       </div></div> : r.embedded ? <div className="rb-subline">
                         <span>{r.owner || tx("未标记归属")}</span><span>{authText(r.authState)}</span>
                       </div> : <div className={'rb-scope ' + (r.orgId ? 'is-assigned' : 'is-unassigned')}>
-                        <i /><div><b>{r.orgId ? (tx("服务范围 · ") + (r.orgName || tx("已绑定组织"))) : tx("待归属 · 暂停接活")}</b>
-                          <small>{r.orgId ? tx("该组织及下属部门可用") : tx("登记组织范围后才能接收需求")}</small></div>
+                        <i /><div><b title={r.orgId ? tx("该组织及下属部门可用") : undefined}>{r.orgId ? (tx("服务范围 · ") + (r.orgName || tx("已绑定组织"))) : tx("待归属 · 暂停接活")}</b>
+                          {!r.orgId && <small>{tx("登记组织范围后才能接收需求")}</small>}</div>
                       </div>}
                     </td>
                     <td>
                       <span className={'rb-state ' + health.tone}><i />{health.label}</span>
-                      <div className="rb-subline">{r.online ? tx("持续在线") : tx("上次在线 ") + timeAgo(r.lastSeen)}</div>
+                      {!r.online && <div className="rb-subline">{tx("上次在线 ")}{timeAgo(r.lastSeen)}</div>}
                       {check && <div className={'rb-probe-result ' + check.state}>{check.message}</div>}
                     </td>
                     <td>

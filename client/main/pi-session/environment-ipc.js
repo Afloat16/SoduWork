@@ -113,7 +113,7 @@ function install({ app, ipcMain, session, sharedHistory, isRemote, identityOf, c
   /* Inspect, change, or open the workspace directory. */
   ipcMain.handle('pi-session-workdir', () => {
     const dir = workDir(app);
-    return { ok: true, dir, name: path.basename(dir) };
+    return { ok: true, dir, name: path.basename(dir), configured: !!_conf().workDir };
   });
   function selectWorkdir(dir, persist) {
     if (typeof dir !== 'string' || !path.isAbsolute(dir)) return { ok: false, reason: '所选工作位置不是文件夹' };
@@ -135,7 +135,10 @@ function install({ app, ipcMain, session, sharedHistory, isRemote, identityOf, c
     }
     return { ok: true, dir, name: path.basename(dir) };
   }
-  ipcMain.handle('pi-session-save-workdir', async (_event, dir) => selectWorkdir(dir, true));
+  ipcMain.handle('pi-session-save-workdir', async (_event, dir, options) => {
+    if (options?.onlyIfUnset && _conf().workDir) return { ok: true, dir: workDir(app) };
+    return selectWorkdir(dir, true);
+  });
   ipcMain.handle('pi-session-pick-workdir', async (event, options = {}) => {
     const { dialog, BrowserWindow } = require('electron');
     const win = BrowserWindow.fromWebContents(event.sender);

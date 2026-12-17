@@ -16,7 +16,7 @@ function fixture() {
   vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'components', 'panels',
     'panels-runners.js'), 'utf8'), context);
   const desktop = { runnerId: 'desktop', label: '本机', owned: true, online: true, embedded: true,
-    scope: 'current-instance', isCurrentDevice: true,
+    scope: 'current-instance', isCurrentDevice: true, manageable: true,
     mode: 'accepting', accepting: true, agents: [], sessions: [], busy: 4 };
   const server = { runnerId: 'server', label: '远程节点', owned: true, online: true,
     scope: 'personal-cloud',
@@ -108,4 +108,40 @@ test('pause confirmation preserves sessions and requires an explicit environment
   assert.match(html, /现有 0 个会话不会中断/);
   assert.match(html, /使用其他环境执行新任务时，请明确选择云端或指定执行机/);
   assert.doesNotMatch(html, /新任务会自动选择其他节点/);
+});
+
+test('each owned Runner appears once and only manageable nodes show editing and scheduling controls', () => {
+  const f = fixture();
+  f.server.accepting = false;
+  const html = f.render([f.desktop, f.server]);
+  assert.doesNotMatch(html, /rn-directory|rn-dir-machine/);
+  assert.equal((html.match(/<article /g) || []).length, 2);
+  assert.match(html, /<select [^>]*data-rn-card-jump/);
+  assert.match(html, /data-rn-ren="desktop"/);
+  assert.match(html, /data-rn-mode="desktop"/);
+  assert.doesNotMatch(html, /data-rn-(ren|mode)="server"/);
+  assert.match(html, /暂不接单/);
+  assert.doesNotMatch(f.render([f.desktop]), /data-rn-card-jump/);
+});
+
+test('agent preview, metrics, probe result and expanded details stay with the right Runner', () => {
+  const f = fixture();
+  Object.assign(f.desktop, {agents:[{name:'Pi',version:'1.2.3'}], workRoot:'work/example',
+    queueDepth:2, cpuPercent:22, memoryPercent:60, sessions:[{taskId:'t1',title:'<test>'}],
+    capabilities:{reportedAt:1, available:['files']}});
+  vm.runInContext("_rnProbe.desktop = { ok:false, detail:'<timeout>' }", f.context);
+  let html = f.render([f.desktop]);
+  assert.match(html, /data-rn-preview/);
+  assert.match(html, /&lt;timeout>/);
+  assert.match(html, /排队<\/span><b>2<\/b>/);
+  assert.match(html, /<progress [^>]*value="22"/);
+  assert.match(html, /<progress [^>]*value="60"/);
+  assert.doesNotMatch(html, /data-rn-console|data-rn-copy|data-rn-cap-open/);
+  vm.runInContext("_rnCardOpen = 'desktop'", f.context);
+  html = f.render([f.desktop]);
+  assert.match(html, /data-rn-copy="work\/example"/);
+  assert.match(html, /data-rn-console="t1"/);
+  assert.match(html, /data-rn-cap-open="desktop"/);
+  assert.match(html, /<i>1\.2\.3<\/i>/);
+  assert.doesNotMatch(html, /data-rn-preview|<test>|<timeout>/);
 });

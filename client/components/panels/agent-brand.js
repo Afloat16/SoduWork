@@ -37,6 +37,7 @@
     ['reasonix', 'Reasonix', 'reasonix.svg'],
     ['traecli', 'TRAE CLI', 'traecli.svg'],
     ['zcode', 'ZCode', 'zcode.png'],
+    ['freehand', 'FreeHand', 'freehand.svg'],
     ['zeroclaw', 'ZeroClaw', 'zeroclaw.png'],
   ];
   const MONOGRAMS = Object.freeze(Object.fromEntries(brands.map(([id, , , mark]) => [id, mark || ''])));

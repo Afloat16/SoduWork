@@ -73,11 +73,30 @@ function prepare(app, options, resume, identity, interactive, historySource) {
   };
 }
 
-async function applyPolicy({ app, event, options, resume, work, cwd, automationContext, accessConsent, BrowserWindow, confirmFullAccess }) {
+async function applyPolicy({ app, event, options, resume, work, cwd, automationContext, accessConsent, BrowserWindow, confirmFullAccess,
+  platform = process.platform }) {
+  if (options.adapterId === 'freehand') {
+    if (platform === 'win32') return { ok: false, reason: 'FreeHand 仅支持 macOS 和 Linux' };
+    if (!preferences.isTrusted(event) || automationContext || options.automationId || options.taskRef ||
+        options.taskSession || options.nativeRelay || options.appRequestId || options.intent === 'goal')
+      return { ok: false, reason: 'FreeHand 仅支持本机普通对话' };
+    if (!resume || work.first) {
+      if (options.accessMode !== 'full' || options.mode === 'readonly')
+        return { ok: false, reason: 'FreeHand 需要为本次对话确认完全访问' };
+      // A saved global preference never authorizes an unsandboxed runtime.
+      if (!accessConsent && await confirmFullAccess(BrowserWindow.fromWebContents(event.sender)) !== true)
+        return { ok: false, cancelled: true, reason: '已取消完全访问' };
+      if (!preferences.isTrusted(event)) return { ok: false, reason: '对话窗口已变化，请重新确认权限' };
+      options.accessPolicy = require('../access-control/policy').create('full', cwd);
+      return { ok: true };
+    }
+  }
   if ((resume && !work.first) || !options.accessMode) { delete options.accessPolicy; return { ok: true }; }
   const support = require('../agent-runtime/runtime-catalog').runtime(options.adapterId || 'pi')?.accessControl;
   if (!support?.supported || !support.modes.includes(options.accessMode))
-    return { ok: false, reason: '当前底座暂不支持新权限模式，请选择兼容权限或其他底座' };
+    return { ok: false, reason: options.accessMode === 'readonly'
+      ? '当前底座无法保证只读，请选择支持只读的底座'
+      : '该底座无法确认所选权限。请先调整权限，或选择支持该权限的底座。' };
   if (options.accessMode === 'full') {
     const allowed = await require('../access-control/automation-access').confirmFull({ app, event,
       options: work.accessOptions, context: automationContext, consent: accessConsent, BrowserWindow, confirm: confirmFullAccess });

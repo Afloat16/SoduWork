@@ -20,7 +20,11 @@ const descendants = (value, predicate) => {
 const byText = (page, text) => page.nodes((node) => node.type === 'button' && textOf(node) === text)[0]
 const hasClass = (node, name) => String(node.props.className || '').split(/\s+/).includes(name)
 const skillView = (page) => page.nodes((node) => node.type?.name === 'SkillCatalog')[0]
-const policyMetric = (page) => page.nodes((node) => node.type?.name === 'Metric' && node.props.tone === 'ok')[0]
+const buttonsIn = (page, name) => descendants(page.nodes(node => hasClass(node, name))[0], node => node.type === 'button')
+const policyMetric = page => {
+  const [label, value] = buttonsIn(page, 'cap-admin-access')[1].props.children
+  return { label: textOf(label), value: value.props.children }
+}
 const policyWarnings = (page) => page.nodes((node) => hasClass(node, 'cap-admin-policy-warning'))
 const catalog = {
   cfg: { allowed: ['company-skill'], policyVersion: 7 },
@@ -83,7 +87,7 @@ test('the active capability body has one viewport owner and keeps its toolbar ou
   const owner = owners()[0]
   assert.equal(descendants(owner, (node) => node.type?.name === 'SkillCatalog').length, 1)
   assert.equal(descendants(owner, (node) => textOf(node) === '保存开放策略').length, 0)
-  page.act(() => byText(page, '连接器').props.onClick())
+  page.act(() => buttonsIn(page, 'cap-admin-tabs')[1].props.onClick())
   assert.equal(owners().length, 1)
   assert.equal(descendants(owners()[0], (node) => node.type?.name === 'McpArea').length, 1)
 })
@@ -99,7 +103,7 @@ test('catalog sections expose independent named scroll regions without measuring
   const regions = page.nodes((node) => node.props.role === 'region')
   assert.deepEqual(regions.map((node) => node.props['aria-label']), ['能力列表，可滚动', '员工个人 Skill 列表，可滚动'])
   for (const region of regions) assert.equal(Number(region.props.tabIndex), 0)
-  assert.equal(descendants(regions[0], (node) => node.type === 'button').length, 2)
+  assert.equal(descendants(regions[0], node => hasClass(node, 'cap-admin-switch')).length, 2)
   assert.match(textOf(regions[1]), /个人工作方法/)
 })
 
@@ -107,8 +111,8 @@ test('switching capability tabs preserves an unsaved policy and saves the existi
   const { page, saved } = await mount(t)
   const skillView = () => page.nodes((node) => node.type?.name === 'SkillCatalog')[0]
   page.act(() => skillView().props.onToggle('local-skill'))
-  page.act(() => byText(page, '连接器').props.onClick())
-  page.act(() => byText(page, 'Skill').props.onClick())
+  page.act(() => buttonsIn(page, 'cap-admin-tabs')[1].props.onClick())
+  page.act(() => buttonsIn(page, 'cap-admin-tabs')[0].props.onClick())
   assert.deepEqual([...skillView().props.allowed], ['company-skill', 'local-skill'])
   await byText(page, '保存开放策略').props.onClick()
   await page.flush()
@@ -170,7 +174,7 @@ test('only a successful version change invalidates a pending enable for the impo
     await page.flush()
     const retained = Boolean(options.failed || options.sameVersion)
     assert.equal(skillView(page).props.allowed.has('company-skill'), retained)
-    assert.equal(byText(page, '保存开放策略').props.disabled, !retained)
+    assert.equal(Boolean(byText(page, '保存开放策略')), retained)
     assert.deepEqual(saved, [])
   }
 })
@@ -217,9 +221,9 @@ test('the open count uses unique matching names across the full catalog, indepen
   const { page, saved } = await mount(t, { catalog: {
     ...catalog, cfg: { ...catalog.cfg, allowed: ['company-skill', 'company-skill', 'local-skill', 'officecli', 'officecli'] },
   } })
-  assert.equal(policyMetric(page).props.value, 2)
-  assert.equal(policyMetric(page).props.label, '已开放')
-  assert.equal(byText(page, '保存开放策略').props.disabled, true,
+  assert.equal(policyMetric(page).value, 2)
+  assert.equal(policyMetric(page).label, '已开放')
+  assert.equal(byText(page, '保存开放策略'), undefined,
     'duplicate stored names must not mark an otherwise unchanged policy as dirty')
   assert.equal(policyWarnings(page).length, 1)
   assert.match(textOf(policyWarnings(page)[0]), /有 1 个开放项未匹配到当前目录/)
@@ -228,25 +232,39 @@ test('the open count uses unique matching names across the full catalog, indepen
   const search = page.nodes((node) => node.type === 'FilterInput')[0]
   page.act(() => search.props.onChange({ target: { value: 'company-skill' } }))
   assert.deepEqual(skillView(page).props.rows.map((item) => item.name), ['company-skill'])
-  assert.equal(policyMetric(page).props.value, 2, 'search must not change the global policy count')
-  assert.equal(policyMetric(page).props.label, '已开放')
+  assert.equal(policyMetric(page).value, 2, 'search must not change the global policy count')
+  assert.equal(policyMetric(page).label, '已开放')
   assert.match(textOf(policyWarnings(page)[0]), /有 1 个开放项未匹配到当前目录/,
     'filtered-out valid skills must not become unmatched policy entries')
   assert.deepEqual(saved, [])
 })
 
+test('access filters use the live draft without changing hidden Skill permissions', async t => {
+  const { page, saved } = await mount(t)
+  const names = () => skillView(page).props.rows.map(item => item.name)
+  page.act(() => buttonsIn(page, 'cap-admin-access')[2].props.onClick())
+  assert.deepEqual(names(), ['local-skill'])
+  page.act(() => skillView(page).props.onToggle('local-skill'))
+  assert.deepEqual(names(), [])
+  page.act(() => buttonsIn(page, 'cap-admin-access')[1].props.onClick())
+  assert.deepEqual(names(), ['company-skill', 'local-skill'])
+  page.act(() => byText(page, '放弃改动').props.onClick())
+  assert.deepEqual(names(), ['company-skill'])
+  assert.deepEqual(saved, [])
+})
+
 test('the open count follows draft switches and distinguishes unsaved changes from the saved policy', async (t) => {
   const { page, saved } = await mount(t)
-  assert.equal(policyMetric(page).props.value, 1)
-  assert.equal(policyMetric(page).props.label, '已开放')
+  assert.equal(policyMetric(page).value, 1)
+  assert.equal(policyMetric(page).label, '已开放')
   page.act(() => skillView(page).props.onToggle('local-skill'))
-  assert.equal(policyMetric(page).props.value, 2)
-  assert.equal(policyMetric(page).props.label, '待保存开放数')
+  assert.equal(policyMetric(page).value, 2)
+  assert.equal(policyMetric(page).label, '待保存开放数')
   assert.equal(byText(page, '保存开放策略').props.disabled, false)
   page.act(() => skillView(page).props.onToggle('local-skill'))
-  assert.equal(policyMetric(page).props.value, 1)
-  assert.equal(policyMetric(page).props.label, '已开放')
-  assert.equal(byText(page, '保存开放策略').props.disabled, true)
+  assert.equal(policyMetric(page).value, 1)
+  assert.equal(policyMetric(page).label, '已开放')
+  assert.equal(byText(page, '保存开放策略'), undefined)
   assert.deepEqual(saved, [])
 })
 
@@ -255,7 +273,7 @@ test('removing unmatched entries only stages a policy change until save, preserv
     roots: ['D:/company-skills'], byRepo: { 'repo-a': ['company-skill'] },
     futurePolicy: { inherited: true } }
   const { page, saved, lifecycle } = await mount(t, { catalog: { ...catalog, cfg: config } })
-  assert.equal(policyMetric(page).props.value, 1)
+  assert.equal(policyMetric(page).value, 1)
   assert.equal(policyWarnings(page).length, 1)
   assert.deepEqual(saved, [])
   assert.equal(lifecycle.reloads, 0)
@@ -265,8 +283,8 @@ test('removing unmatched entries only stages a policy change until save, preserv
   assert.deepEqual(saved, [], 'cleanup must not write policy before the administrator saves')
   assert.equal(lifecycle.reloads, 0)
   assert.equal(policyWarnings(page).length, 0)
-  assert.equal(policyMetric(page).props.value, 1)
-  assert.equal(policyMetric(page).props.label, '待保存开放数')
+  assert.equal(policyMetric(page).value, 1)
+  assert.equal(policyMetric(page).label, '待保存开放数')
   assert.equal(byText(page, '保存开放策略').props.disabled, false)
   assert.deepEqual(config.allowed, ['company-skill', 'officecli'], 'editing must not mutate the loaded configuration')
 
@@ -279,9 +297,9 @@ test('removing unmatched entries only stages a policy change until save, preserv
   await page.flush()
   assert.deepEqual(saved, [{ ...config, allowed: ['company-skill'] }])
   assert.equal(lifecycle.reloads, 1)
-  assert.equal(policyMetric(page).props.label, '已开放')
-  assert.equal(policyMetric(page).props.value, 1)
-  assert.equal(byText(page, '保存开放策略').props.disabled, true)
+  assert.equal(policyMetric(page).label, '已开放')
+  assert.equal(policyMetric(page).value, 1)
+  assert.equal(byText(page, '保存开放策略'), undefined)
   assert.equal(policyWarnings(page).length, 0)
 })
 
@@ -317,16 +335,16 @@ test('discarding cleanup and switch changes restores the saved policy without wr
   page.act(() => byText(page, '移除未匹配项').props.onClick())
   page.act(() => skillView(page).props.onToggle('local-skill'))
   assert.deepEqual([...skillView(page).props.allowed], ['company-skill', 'local-skill'])
-  assert.equal(policyMetric(page).props.label, '待保存开放数')
+  assert.equal(policyMetric(page).label, '待保存开放数')
   assert.equal(policyWarnings(page).length, 0)
 
   page.act(() => byText(page, '放弃改动').props.onClick())
   assert.deepEqual([...skillView(page).props.allowed], ['company-skill', 'officecli'])
-  assert.equal(policyMetric(page).props.value, 1)
-  assert.equal(policyMetric(page).props.label, '已开放')
+  assert.equal(policyMetric(page).value, 1)
+  assert.equal(policyMetric(page).label, '已开放')
   assert.equal(policyWarnings(page).length, 1)
   assert.match(textOf(policyWarnings(page)[0]), /officecli/)
-  assert.equal(byText(page, '保存开放策略').props.disabled, true)
+  assert.equal(byText(page, '保存开放策略'), undefined)
   assert.equal(byText(page, '放弃改动'), undefined)
   assert.deepEqual(saved, [])
   assert.equal(lifecycle.reloads, 0)
@@ -345,17 +363,21 @@ test('catalog descriptions follow the UI locale and keep original text independe
     props: { rows: [builtin, custom, locked], legacy: catalog, submissions: [], allowed: new Set(['office']),
       onToggle: name => toggles.push(name) },
   })
-  const [card, imported, baseline] = page.nodes(node => hasClass(node, 'cap-admin-card'))
+  const [card, imported, baseline] = page.nodes(node => hasClass(node, 'cap-skill-row'))
   const translated = skillMessages['zh-CN']['builtin.skill.' + name + '.description']
-  assert.equal(textOf(descendants(card, node => hasClass(node, 'cap-admin-card-desc'))[0]), translated)
-  assert.equal(textOf(descendants(card, node => node.type === 'summary')[0]), '查看原文')
-  assert.match(textOf(descendants(card, node => node.type === 'details')[0]), /Design enterprise agent products/)
+  assert.equal(textOf(descendants(card, node => hasClass(node, 'cap-skill-description'))[0]), translated)
+  const reveal = descendants(card, node => hasClass(node, 'cap-skill-reveal'))[0]
+  assert.equal(reveal.props.title, '查看原文')
+  assert.equal(reveal.props['aria-expanded'], false)
+  page.act(reveal.props.onClick)
+  assert.match(textOf(page.nodes(node => hasClass(node, 'cap-skill-details'))[0]), /原文.*Design enterprise agent products/)
+  assert.equal(page.nodes(node => hasClass(node, 'cap-skill-reveal'))[0].props['aria-expanded'], true)
   assert.equal(card.props.onClick, undefined)
   assert.deepEqual(toggles, [])
   descendants(card, node => node.type === 'button')[0].props.onClick()
   assert.deepEqual(toggles, [name])
-  assert.match(textOf(imported), /原文.*Private browser workflow/)
-  assert.equal(descendants(imported, node => node.type === 'details').length, 0)
+  assert.match(textOf(imported), /Private browser workflow/)
+  assert.equal(descendants(imported, node => hasClass(node, 'cap-skill-reveal'))[0].props.title, '查看详情')
   assert.equal(descendants(baseline, node => node.type === 'button')[0].props.disabled, true)
 
   const { page: searchPage } = await mount(t, { catalog: { ...catalog, skills: [builtin, custom] } })

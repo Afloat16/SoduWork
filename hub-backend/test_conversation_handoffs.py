@@ -393,7 +393,7 @@ class HandoffTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(again.json()["pending"], again.text)
         self.assertEqual(self.peer.calls.count("job.comment"), before + 1)
         await self.complete(cloud["ref"])
-        # Every shipped adapter crosses the same real restore/admission/process
+        # Every dispatchable adapter crosses the same real restore/admission/process
         # path. Substitute model credentials/catalog only at the vendor boundary.
         from app.services import model_catalog
         self.runner.agents = [{"key": key, "name": value["displayName"], "auth": "authed"}
@@ -408,6 +408,9 @@ class HandoffTests(unittest.IsolatedAsyncioTestCase):
                 prepared_agent = await self.prepare("agent-" + agent, assigneeId="runner:cloud:" + agent,
                     snapshot=archive(text=input_text, agent=agent), model=selected_model,
                     instruction="Continue the report")
+                if agent == "freehand":
+                    self.assertIn(prepared_agent.status_code, (400, 409, 422), prepared_agent.text)
+                    continue
                 self.assertEqual(prepared_agent.status_code, 200, prepared_agent.text)
                 launch = await self.http.post("/api/v1/conversation-handoffs/agent-" + agent + "/commit",
                                                json={"sha256": prepared_agent.json()["sha256"]})

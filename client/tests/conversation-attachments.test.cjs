@@ -119,18 +119,20 @@ test('pasted binary images are staged and forwarded to the model without exposin
 });
 
 
-test('arbitrary image MIME types reach visual analysis while previews stay safe', async () => {
+test('non-SVG image MIME types reach visual analysis while previews stay safe', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-arbitrary-image-'));
   const cwd = path.join(root, 'work');
   fs.mkdirSync(cwd);
   const bytes = Buffer.from('image bytes');
   try {
     const result = await attachments.stage(cwd, [{
+      name: 'diagram.tiff', type: 'image/tiff', data: new Uint8Array(bytes),
+    }, {
       name: 'diagram.svg', type: 'image/svg+xml', data: new Uint8Array(bytes),
     }], { stagingDir: path.join(root, 'managed') });
     const images = await attachments.images(result.files);
     assert.equal(images.length, 1);
-    assert.equal(images[0].mimeType, 'image/svg+xml');
+    assert.equal(images[0].mimeType, 'image/tiff');
     assert.equal(Buffer.from(images[0].data, 'base64').equals(bytes), true);
     await assert.rejects(() => attachments.readImage(result.files[0].path));
   } finally {

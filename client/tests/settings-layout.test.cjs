@@ -11,18 +11,22 @@ test('settings styles load once after workspace chrome', () => {
   assert.equal(html.split(marker).length - 1, 1);
   assert.ok(html.indexOf(marker) > html.indexOf('href="theme/workspace-experience.css"'));
 });
-test('settings cards use explicit spans, independent of account-card insertion', () => {
-  assert.equal((html.match(/class="set-group set-half"/g) || []).length, 2);
-  assert.equal((html.match(/class="set-group set-third"/g) || []).length, 3);
+test('settings cards share one column and keep the existing controls', () => {
+  assert.doesNotMatch(html, /set-half|set-third/);
+  assert.match(css, /#settingsPanel > \.set-group\s*\{[^}]*width: min\(100%, var\(--settings-form-width\)\)/);
+  const appearance = html.slice(html.indexOf('id="skinBody"'), html.indexOf('id="skinCatalog"'));
+  assert.match(appearance, /id="scaleSeg"/);
+  assert.match(appearance, /id="fontSeg"/);
+  assert.equal(html.match(/role="switch"/g).length >= 3, true);
   assert.doesNotMatch(css, /nth-of-type/);
-  for (const id of ['boxNameSave', 'workRootSave', 'skinOpenBtn', 'clientUpdateAction']) {
+  for (const id of ['boxNameSave', 'workRootSave', 'fontSeg', 'scaleSeg', 'clientUpdateAction']) {
     assert.equal(html.split('id="' + id + '"').length - 1, 1);
   }
   assert.doesNotMatch(html, /id="hubUrlSave"/, 'the production endpoint is fixed');
 });
 test('settings primary controls and checkboxes share the theme token', () => {
   assert.match(css, /--settings-accent:\s*var\(--accent/);
-  assert.match(css, /\.hub-save\s*\{[^}]*background:\s*var\(--settings-accent\)/);
+  assert.match(css, /\.hub-save\s*\{[^}]*background:\s*var\(--action-primary,\s*var\(--settings-accent\)\);\s*color:\s*var\(--action-on-primary,\s*#fff\)/);
   assert.match(css, /accent-color:\s*var\(--settings-accent\)/);
   assert.match(css, /--settings-small:\s*max\(var\(--font-min-readable,\s*14\.5px\),/);
   assert.match(css, /prefers-reduced-motion/);

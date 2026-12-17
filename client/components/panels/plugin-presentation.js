@@ -159,16 +159,19 @@
       counts: { all: managed.length, personal, enterprise },
       filtered: source !== 'all' || status !== 'all' || !!view.selected || !!query };
   }
-  function libraryToolbar(model, submissions) {
+  function libraryToolbar(model, submissions, { list = false, hasPins = false } = {}) {
     const select = (id, label, value, options) => '<label class="cap-library-select"><span>' + label +
       '</span><select id="' + id + '" aria-label="' + label + '">' + options.map(option =>
         '<option value="' + h(option.key) + '"' + (value === option.key ? ' selected' : '') +
         (option.userContent ? ' data-user-content' : '') + '>' + h(option.name) + '</option>').join('') + '</select></label>';
-    return '<div class="cap-library-toolbar"><div class="cap-library-sources" role="group" aria-label="插件来源">' +
-      [['all', '全部'], ['personal', '个人'], ['enterprise', '企业']].map(([key, label]) =>
-        '<button type="button" data-plugin-source="' + key + '" aria-pressed="' + (model.source === key) +
-        '"><span>' + label + '</span><small>' + model.counts[key] + '</small></button>').join('') +
-      '</div><div class="cap-library-filters">' +
+    const layout = list ? '网格视图' : '列表视图';
+    const path = list ? 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z' :
+      'M4 5h1 M9 5h11 M4 12h1 M9 12h11 M4 19h1 M9 19h11';
+    return '<div class="cap-library-toolbar"><h3>' + (hasPins ? '其他插件' : '全部插件') +
+      '</h3><div class="cap-library-filters">' +
+      select('capPluginSource', '插件来源', model.source, [
+        { key: 'all', name: '全部来源' }, { key: 'personal', name: '个人' }, { key: 'enterprise', name: '企业' },
+      ]) +
       select('capPluginCategory', '分类', model.category, [{ key: '', name: '全部分类' }].concat(
         model.categories.map(row => ({ key: row.key, name: row.name })))) +
       select('capPluginStatus', '状态', model.status, [
@@ -177,7 +180,8 @@
       ]) + '</div><button type="button" class="btn-mini cap-library-records" id="capPluginSubmissions">' +
       '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10a2 2 0 0 1 2 2v14H5V6a2 2 0 0 1 2-2Z M9 3h6v3H9z M9 11h6 M9 15h4"/></svg>' +
       '<span>我的申请</span>' + (submissions.length ? '<small>' + submissions.length + '</small>' : '') +
-      '</button></div>';
+      '</button><button type="button" id="capPluginLayout" title="' + layout + '" aria-label="' + layout +
+      '"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + path + '"/></svg></button></div>';
   }
   function libraryEmpty(model, icon) {
     return '<div class="cap-library-empty"><span aria-hidden="true">' + icon + '</span><b>' +

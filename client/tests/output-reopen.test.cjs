@@ -33,6 +33,7 @@ for (const spec of catalog.runnerRuntimes()) test(spec.id + ': old outputs remai
   const adapter = createRunnerRuntimeAdapter({ runtimeSpec: spec,
     modelConfig: { fetchModel: async () => ({ ok: true, model: { id: 'fixture', key: 'fixture' } }) },
     runnerRuntime: { async rpc(op) {
+      if (op === 'runtime.detect') return require('./fixture/runner-access.cjs').runnerDetected(spec.id);
       if (op === 'runtime.models') return { ok: true, data: { ok: true, catalogAvailable: true, models: [{ id: 'account-model' }] } };
       if (op === 'job.comment') { next = true; return { ok: true, data: { ok: true } }; }
       if (op === 'job.session') return { ok: true, data: { status: 'done', started: recent / 1000, ended: (recent + 5000) / 1000, firstStarted: old / 1000,
@@ -43,7 +44,8 @@ for (const spec of catalog.runnerRuntimes()) test(spec.id + ': old outputs remai
       return { ok: true, data: {} };
     } }
   });
-  let session = await adapter.resumeSession({ native: { runner: { openOptions: { cwd, resumePath: 'archive-' + spec.id } } } });
+  let session = await adapter.resumeSession({ native: { runner: { openOptions: { cwd, resumePath: 'archive-' + spec.id,
+    ...require('./fixture/runner-access.cjs').interactiveGrant(spec.id, cwd) } } } });
   t.after(() => session.dispose());
   const handle = getRunnerSessionDetails(session).handle;
   await until(() => handle.snapshot().status === 'idle');

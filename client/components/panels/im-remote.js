@@ -15,18 +15,48 @@
     const api = ctx.editorContext().api;
     if (!api.im) return () => {};
     const owner = api.taskStorageKey?.('ops');
-    const section = el('section', undefined, 'cap-section cap-template-section im-remote');
+    const section = el('section', undefined, 'im-remote');
     section.tabIndex = -1;
     section.setAttribute('aria-label', '手机远程对话');
-    const head = el('header', undefined, 'connector-section-heading'), title = el('div', undefined, 'cap-section-head');
-    title.append(el('b', '手机远程对话'), el('span', '通过已绑定的机器人继续电脑上的任务'));
     const actions = el('div', undefined, 'im-actions'), list = el('div', undefined, 'im-connections');
     const note = el('p', '正在检查服务…', 'connector-inline-note'); note.setAttribute('role', 'status');
-    head.append(title, actions); section.append(head, note, list);
-    const common = content.querySelector('.connector-common-section');
-    if (common) common.before(section); else content.querySelector('.cap-connections-view').append(section);
+    const unavailable = el('div', undefined, 'im-unavailable');
+    const art = el('div', undefined, 'im-phone-image');
+    art.innerHTML = global.SoduWorkCapabilityArt?.image(3) || '';
+    const request = el('p', '请帮我开通 SoduWork 的手机远程对话功能。', 'im-request');
+    const copy = button('复制开通请求', async () => {
+      try {
+        await navigator.clipboard.writeText(request.textContent);
+        if (current()) note.textContent = '已复制';
+      } catch {
+        if (!current()) return;
+        note.textContent = '请手动复制开通请求。';
+      }
+    });
+    copy.classList.add('primary');
+    const help = el('details');
+    help.append(el('summary', '管理员设置说明'), el('p', '请管理员在 Hub 启用 IM_ENABLED 并重启服务。自托管部署请在 deployment.json 中设置 imEnabled 为 true，重新启动后在此刷新。'));
+    unavailable.append(art, el('b', '组织暂未开通'), el('p', '开通后，可用手机继续电脑上的任务。'),
+      el('b', '联系管理员', 'im-request-heading'), request, copy, help);
+    unavailable.hidden = true;
+    section.append(unavailable, note, actions, list);
+    const launch = button('', show);
+    launch.classList.add('im-remote-open');
+    launch.setAttribute('aria-label', '手机远程对话');
+    launch.setAttribute('aria-haspopup', 'dialog');
+    launch.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2.5"/><path d="M10 18.5h4"/></svg><span>手机远程对话</span>';
+    (document.getElementById('capRemoteSlot') || content).prepend(launch);
     let disposed = false, catalog = null, revision = 0, modalRevision = 0, modalCleanup = null;
-    const current = () => !disposed && section.isConnected && ctx.isCurrent?.() !== false && api.taskStorageKey?.('ops') === owner;
+    const current = () => !disposed && content.isConnected && ctx.isCurrent?.() !== false && api.taskStorageKey?.('ops') === owner;
+    function show() {
+      if (!current()) return;
+      const layer = ctx.openModal('手机远程对话', '', '<div data-im-directory></div>', '');
+      layer.classList.add('cap-hub-drawer');
+      layer.querySelector('[data-im-directory]').append(section);
+      help.open = false;
+      section.focus({preventScroll:true});
+      refresh();
+    }
     const options = () => ({taskScope: owner});
     const errorText = error => error?.status === 401 || error?.status === 403 ? '当前账号无权执行此操作，请检查登录和授权。'
       : error?.status === 404 ? '服务尚未提供远程对话，请联系管理员升级服务。'
@@ -35,8 +65,8 @@
       : error?.status === 502 ? '平台验证未通过，请检查机器人凭据和平台权限。'
       : error?.status === 503 ? '服务配置尚未完成，请联系管理员检查公网地址和授权密钥。'
       : '未能确认操作结果，请先刷新检查，避免重复操作。';
-    function setupHelp(parent, providerId) {
-      const provider = catalog?.providers?.find(item => item.id === providerId);
+    function setupHelp(parent, providerId, providers = catalog?.providers || []) {
+      const provider = providers.find(item => item.id === providerId);
       if (provider?.setupHint) parent.append(el('p', provider.setupHint, 'connector-inline-note'));
       try {
         const url = new URL(provider?.docsUrl);
@@ -69,13 +99,19 @@
     async function refresh() {
       if (!current()) return;
       const ticket = ++revision; refreshButton.disabled = true;
+      // Reopening reuses this drawer. Do not expose cached accounts or actions until permissions are checked.
+      catalog = null;
+      unavailable.hidden = add.disabled = add.hidden = true;
+      list.replaceChildren();
+      note.textContent = '正在检查服务…';
       try {
         const result = await api.im.catalog(options());
         if (!current() || ticket !== revision) return;
-        catalog = result; add.disabled = !result.available;
+        catalog = result;
+        add.disabled = add.hidden = !result.available;
+        unavailable.hidden = !!result.available;
         onAvailability?.(result.available);
-        note.textContent = result.available ? '先连接机器人，再绑定一个任务。电脑离线时消息会等待；执行结果会回传到原 IM 会话。' : '请管理员在 Hub 启用 IM_ENABLED 并重启服务。自托管部署请在 deployment.json 中设置 imEnabled 为 true，重新启动后在此刷新。';
-        list.replaceChildren();
+        note.textContent = result.available ? '先连接机器人，再绑定一个任务。电脑离线时消息会等待；执行结果会回传到原 IM 会话。' : '';
         for (const item of result.connections || []) {
           const row = el('article', undefined, 'im-connection'), copy = el('div');
           copy.append(el('b', item.name), el('span', item.credentialsConfigured ? item.enabled ? '已启用 · 管理手机绑定' : '待验证机器人' : '已撤销', 'connector-inline-note'));
@@ -84,6 +120,9 @@
         }
       } catch (error) {
         if (current() && ticket === revision) {
+          catalog = null;
+          unavailable.hidden = add.disabled = add.hidden = true;
+          list.replaceChildren();
           note.textContent = errorText(error);
           onAvailability?.(undefined);
         }
@@ -92,17 +131,18 @@
     }
     function create() {
       if (!current() || !catalog?.available) return;
+      const providers = catalog.providers || [];
       const view = modal('连接远程对话机器人', '使用机器人凭据；普通连接器授权不会自动开放远程控制。');
       const select = el('select', undefined, 'cap-input');
-      for (const provider of catalog.providers || []) { const option = el('option', provider.name); option.value = provider.id; select.append(option); }
+      for (const provider of providers) { const option = el('option', provider.name); option.value = provider.id; select.append(option); }
       field(view.body, '消息平台', select);
       const name = field(view.body, '连接名称', input()); name.maxLength = 80;
       const fields = el('div', undefined, 'cap-fields'); view.body.append(fields);
       function choose() {
         fields.querySelectorAll('input').forEach(node => { node.value = ''; }); fields.replaceChildren();
-        const provider = catalog.providers.find(item => item.id === select.value); name.value = provider?.name || '';
+        const provider = providers.find(item => item.id === select.value); name.value = provider?.name || '';
         for (const spec of provider?.fields || []) { const node = input('', spec.secret !== false); node.dataset.imCredential = spec.key; field(fields, spec.label, node); }
-        setupHelp(fields, select.value);
+        setupHelp(fields, select.value, providers);
       }
       select.onchange = choose; choose();
       const save = button('保存机器人', () => view.run(async () => {
@@ -230,16 +270,18 @@
         view.body.append(button('刷新记录', () => { if (view.active()) inspect(connection); }));
       });
     }
-    const refreshButton = button('刷新', refresh), add = button('连接机器人', create); add.disabled = true;
+    const refreshButton = button('刷新', refresh), add = button('连接机器人', create);
+    add.classList.add('primary');
+    add.hidden = add.disabled = true;
     function scopeChanged() {
       if (api.taskStorageKey?.('ops') === owner) return;
-      modalCleanup?.(); ++modalRevision; ctx.closeModal(); list.replaceChildren(); add.disabled = refreshButton.disabled = true;
+      modalCleanup?.(); ++modalRevision; ctx.closeModal(); list.replaceChildren(); launch.disabled = add.disabled = refreshButton.disabled = true;
       note.textContent = '账号已切换，请重新打开连接器页面。';
       onAvailability?.(undefined);
     }
     global.addEventListener('soduwork-data-scope-changed', scopeChanged);
-    actions.append(refreshButton, add); refresh();
-    return () => { disposed = true; ++revision; ++modalRevision; modalCleanup?.(); global.removeEventListener('soduwork-data-scope-changed', scopeChanged); section.remove(); };
+    actions.append(refreshButton, add);
+    return () => { disposed = true; ++revision; ++modalRevision; modalCleanup?.(); global.removeEventListener('soduwork-data-scope-changed', scopeChanged); section.remove(); launch.remove(); };
   }
   global.SoduWorkIMRemote = {mount};
 })(window);

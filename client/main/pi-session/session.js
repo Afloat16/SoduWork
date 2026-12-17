@@ -131,10 +131,16 @@ function _appendTaskBinding(manager,taskId,taskTitle) {
     return {ok:true,taskId:id,taskTitle:title,tasks,taskIds:tasks.map((row)=>row.taskId),taskBindings:tasks.slice(),activeTaskId:id};
   }catch(error){return {ok:false,reason:"Issue binding save failed: "+String((error&&error.message)||error)};}
 }
-/* Probe SDK import directly to verify required runtime APIs. */
+// Startup, model discovery and the first open can arrive together in the worker.
+// Coalesce the entire load, including the local SDK patch and package discovery.
+let sdkPending;
 async function loadSdk(app) {
-  require('../windows-fs-watch-guard.cjs').install();
   if (_sdk) return _sdk;
+  if (!sdkPending) sdkPending = importSdk(app).finally(() => { sdkPending = null; });
+  return sdkPending;
+}
+async function importSdk(app) {
+  require('../windows-fs-watch-guard.cjs').install();
   const tried = [];
   for (const entry of sessionHelpers.entryCandidates(app)) {
     if (!fs.existsSync(entry)) { tried.push(entry + '（不存在）'); continue; }

@@ -324,10 +324,19 @@ async def authorized_servers(session, client: models.Client, claims: dict) -> di
             merged[name] = item
     real_personal = [name for name in personal if not plugin_builtin.is_virtual_mcp(name)]
     if real_personal:
+        selection = claims.get("connectorSelection")
+        if selection is not None and (not isinstance(selection, dict) or not selection.get("revision")
+                                      or remote or installed or personal != [selection.get("name")]):
+            raise ValueError("本轮连接选择无效，请重新确认")
         _, payload = await mcp_servers.runtime_for_dispatch(
-            session, real_personal, client=client, materialize=False)
-        company_names = {r["name"] for r in await mcp_servers.load(session)
-                         if r.get("enabled")}
+            session, real_personal, client=client, materialize=False,
+            connector_selection=selection)
+        if selection:
+            # An unselected company connection can share a personal endpoint's
+            # name. Derive placement from the same row checked for this ticket.
+            company_names = set() if payload["connectorSelection"]["personal"] else set(real_personal)
+        else:
+            company_names = {r["name"] for r in await mcp_servers.load(session) if r.get("enabled")}
         for name, spec in dict(payload.get("servers") or {}).items():
             item = dict(spec or {})
             # Personal endpoints may address an employee LAN; company HTTP uses

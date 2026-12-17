@@ -11,7 +11,7 @@ from unittest.mock import patch
 import urllib.parse
 
 from app.config import Settings
-from app.connectors import gitlab_repository_issues as adapter
+from app.connectors import gitlab_merge_requests as merges, gitlab_repository_issues as adapter
 
 
 def issue(iid=1, **changes):
@@ -81,10 +81,40 @@ class Handler(BaseHTTPRequestHandler):
             rows = pages[page - 1] if page <= len(pages) else ([] if fixture.no_page_headers else pages[-1])
             self.send(200, rows, {} if fixture.no_page_headers else {"X-Next-Page": next_page})
             return
+        branch = getattr(fixture, "branch", "work/task")
+        if url.path == "/api/v4/projects/149/repository/branches/" + urllib.parse.quote(branch, safe=""):
+            self.send(200, {"name": branch, "commit": {"id": "a" * 40}})
+            return
+        if url.path == "/api/v4/projects/149/merge_requests":
+            if self.command == "POST":
+                fixture.mr = {"iid": 7, "source_project_id": 149, "target_project_id": 149, "sha": "a" * 40,
+                              "source_branch": body["source_branch"][0], "target_branch": body["target_branch"][0],
+                              "description": body["description"][0], "state": "opened", "detailed_merge_status": "checking"}
+                self.send(409 if getattr(fixture, "lost", False) else 201, fixture.mr)
+            else:
+                self.send(200, [fixture.mr] if hasattr(fixture, "mr") else [])
+            return
+        if url.path == "/api/v4/projects/149/merge_requests/7":
+            self.send(200, fixture.mr)
+            return
+        if url.path == "/api/v4/projects/149/merge_requests/7/merge":
+            if body != {"sha": ["a" * 40]} or self.command != "PUT":
+                self.send(409, {})
+                return
+            fixture.mr.update(state="merged", merge_commit_sha="b" * 40)
+            self.send(200, fixture.mr)
+            return
+        if url.path == f"/api/v4/projects/149/repository/commits/{'b' * 40}/refs":
+            self.send(200, [{"type": "branch", "name": fixture.target}])
+            return
         if url.path == "/api/v4/projects/149/issues/1":
             if self.command == "PUT":
                 if session and self.headers.get("X-CSRF-Token") != "session-csrf":
                     self.send(403, {"error": "missing CSRF"})
+                    return
+                if body == {"state_event": ["close"]} and getattr(fixture, "mr", {}).get("state") == "merged":
+                    fixture.current["state"] = "closed"
+                    self.send(200, fixture.current)
                     return
                 if set(body) != {"add_labels"}:
                     self.send(400, {"error": "only additive labels permitted"})
@@ -138,6 +168,49 @@ class GitLabRepositoryIssuesTests(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
         self.thread.join(timeout=2)
+
+    def test_mr_reconciles_lost_creation_and_requires_verified_target_before_closure(self):
+        args = (self.config, "149", 1, "work/task", "main", "a" * 40)
+        self.lost = True
+        self.assertTrue(merges.issue_open(self.config, "149", 1, "101"))
+        plan = merges.prepare(*args, issue_id="101", review_only=True)
+        self.assertEqual(plan["pullRequest"]["number"], 7)
+        self.assertNotIn("ready", plan)
+        self.assertEqual(merges.prepare(*args, issue_id="101", review_only=True), plan)
+        self.assertEqual([r["method"] for r in self.requests if r["method"] != "GET"], ["POST"])
+        pending = merges.prepare(*args, issue_id="101", expected_number=7)
+        self.assertEqual(pending["stage"], "waiting_pull_request")
+        self.mr.update(detailed_merge_status="mergeable", head_pipeline={"status": "failed"})
+        self.assertEqual(merges.prepare(*args, issue_id="101", expected_number=7)["stage"], "pull_request")
+        self.mr.update(head_pipeline={"status": "success"})
+        plan = merges.prepare(*args, issue_id="101", expected_number=7)
+        self.assertTrue(plan["ready"])
+        with patch.dict(self.mr, {"detailed_merge_status": "not_approved"}):
+            self.assertEqual(merges.submit(self.config, plan)["stage"], "waiting_pull_request")
+        self.assertEqual([r["method"] for r in self.requests if r["method"] != "GET"], ["POST"])
+        self.target = "foreign"
+        with self.assertRaisesRegex(ValueError, "目标分支"):
+            merges.submit(self.config, plan)
+        self.assertEqual(self.current["state"], "opened")
+        self.target = "main"
+        result = merges.prepare(*args, issue_id="101", expected_number=7, reconcile_only=True)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["pullRequest"]["mergeCommit"], "b" * 40)
+        self.assertEqual(merges.complete(self.config, "149", 1, "101")["state"], "closed")
+        self.assertEqual(merges.complete(self.config, "149", 1, "101")["state"], "closed")
+        self.assertEqual([r["method"] for r in self.requests if r["method"] != "GET"], ["POST", "PUT", "PUT"])
+
+    def test_mr_rejects_replaced_head_foreign_repository_or_issue(self):
+        args = (self.config, "149", 1, "work/task", "main", "a" * 40)
+        merges.prepare(*args, issue_id="101", review_only=True)
+        for key, other in (("sha", "c" * 40), ("source_project_id", 111), ("target_branch", "release"),
+                           ("description", "<!-- soduwork-issue:149:102 -->")):
+            with self.subTest(key=key), patch.dict(self.mr, {key: other}), self.assertRaises(ValueError):
+                merges.prepare(*args, issue_id="101", expected_number=7)
+        self.current["confidential"] = True
+        with self.assertRaises(ValueError):
+            merges.prepare(*args, issue_id="101", review_only=True)
+        self.assertEqual([r["method"] for r in self.requests if r["method"] != "GET"], ["POST"])
 
     def ldap_config(self):
         return {"base_url": self.config["base_url"], "_auth_user": "fixture-user",

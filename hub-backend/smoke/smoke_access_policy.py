@@ -496,6 +496,48 @@ console.log('guard verified');"""
     def test_real_subprocess_readonly(self):
         self.roundtrip("readonly")
 
+    def test_local_request_channel_reopens_without_carrying_forward_consent(self):
+        from app.services import local_stream
+        fixture = {**local_base._PROFILES["cursor"], "bin": lambda: sys.executable}
+        cfg = {"local_cli": "cursor", "local_workspace_root": str(self.root), "_eventDestination": "local"}
+        context = {"workDir": str(self.root), "conversationMode": "adaptive",
+                   "deliveryMode": "files", "requiredAgentCapabilities": ["files"]}
+        marker = self.root.parent / (self.root.name + "-result.txt")
+        peer = [sys.executable, "-B", str(Path(__file__).resolve()), "--fake-agent"]
+        with patch.dict(local_base._PROFILES, {"cursor": fixture}), \
+                patch.object(acp_agents, "executable_command", return_value=peer):
+            result = ai_local.dispatch_sync(cfg, SimpleNamespace(
+                id="request-only", title="test permission", note=""),
+                assignee={"id": "local:cursor"}, ctx=context, capability_grants=["files"])
+            self.assertTrue(result["ok"], result)
+            ref = result["issueId"]
+            try:
+                for decision in ("once", "deny"):
+                    if decision == "deny":
+                        marker.unlink()
+                        resumed = local_stream.comment_sync({}, ref, "second approval")
+                        self.assertTrue(resumed["ok"], resumed)
+                    wait_for(lambda: ai_local.session_sync({}, ref).get("pendingPermissions")
+                             or local_base._RUNS[ref]["state"] != "running", 15)
+                    snapshot = ai_local.session_sync({}, ref)
+                    self.assertTrue(snapshot.get("pendingPermissions"), local_base._RUNS[ref].get("error"))
+                    row, = snapshot["pendingPermissions"]
+                    self.assertEqual(snapshot["accessControl"]["approval"], "acp-request")
+                    self.assertFalse(snapshot["accessPolicy"])
+                    self.assertFalse(row["allowSession"])
+                    self.assertFalse(marker.exists())
+                    self.assertTrue(access_broker.respond(ref, row["requestId"], decision, 1)["ok"])
+                    wait_for(lambda: local_base._RUNS[ref]["state"] != "running", 15)
+                    self.assertEqual(marker.exists(), decision == "once")
+            finally:
+                if local_base._RUNS.get(ref, {}).get("state") == "running":
+                    local_stream.stop_sync({}, ref)
+                access_broker.close(ref)
+                for thread in list(local_base._THREADS):
+                    if thread.name == "ai_local:" + ref[:8]:
+                        thread.join(5)
+                local_base._RUNS.pop(ref, None)
+
     def test_durable_dispatch_followup_and_downgrade(self):
         """Actual dispatch, spool worker, bridge, approval, finish and resume."""
         from app.services import local_stream

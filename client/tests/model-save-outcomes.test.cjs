@@ -280,7 +280,7 @@ test('reopening keeps a new service and its key and model pending until a succes
   assert.equal(f.evaluate(`_mdMyModels.some(row => row.providerId === ${JSON.stringify(id)})`), true);
   assert.equal(f.evaluate('_mdLocalDirty && _mdDirty'), true);
   assert.equal(f.button.disabled, false);
-  assert.equal(f.button.textContent, '保存');
+  assert.equal(f.button.textContent, '保存全部设置');
   assert.equal(f.snapshot().revision, 1);
   f.touch(id, { baseUrl: 'http://127.0.0.1:2/v1' });
   assert.equal(await f.evaluate('_mdSave(false)'), true);
@@ -323,7 +323,7 @@ test('saving another local service leaves an incomplete new service pending', as
   assert.equal(f.evaluate(`_mdMyModels.filter(row=>row.providerId===${JSON.stringify(id)}).length`), 1);
   assert.equal(JSON.stringify(f.state.localInputs).includes(id), false);
   assert.equal(f.evaluate('_mdLocalDirty && _mdDirty'), true);
-  assert.equal(f.button.textContent, '保存');
+  assert.equal(f.button.textContent, '保存全部设置');
   assert.ok(f.state.notices.includes('其他模型配置已保存，新增服务尚未保存，请补全后保存。'));
 });
 

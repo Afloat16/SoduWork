@@ -76,6 +76,16 @@ function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession
       throw Error('会话已变化，请重新打开附件');
   }
 
+  ipcMain.handle('pi-session-connector-draft', async (event, ref, target, revision) => {
+    try {
+      const request = inputRequest(event, ref);
+      const result = await require('../conversation/connector-draft.cjs').read(session, ref, target, revision);
+      request.assertActive();
+      if (result) return result;
+    } catch { /* Do not expose file paths, credentials or parser errors. */ }
+    return { ok: false };
+  });
+
   function inputRequest(event, ref) {
     const handle = session.get(ref);
     if (!handle) throw Error('会话不在了');
@@ -175,6 +185,22 @@ function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession
     return result;
   }
 
+  async function replyFiles(event, ref, token) {
+    if (!require('../access-control/preferences').isTrusted(event)) throw Error('请在会话中打开文件');
+    const request = inputRequest(event, ref);
+    const result = await artifactRuntime.replyFiles(await resolveSession(request.handle), token);
+    request.assertActive();
+    return result;
+  }
+  ipcMain.handle('pi-session-read-reply-file', async (event, ref, token) => {
+    try {
+      if (typeof token === 'string' && /^[a-f0-9]{64}$/.test(token)) {
+        const file = await replyFiles(event, ref, token);
+        if (typeof file?.text === 'string') return { ok: true, ...file };
+      }
+    } catch { /* Never expose archive paths or ownership details. */ }
+    return { ok: false };
+  });
   ipcMain.handle('pi-session-outputs', async (event, ref, options) => {
     const original = session.get(ref);
     if (!original) return { ok: false, reason: '会话不在了' };
@@ -184,16 +210,17 @@ function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession
         ? deliveryContract.handoffManifestRevision(deliveryContract.readManifest(deliveryRoot(handle.cwd, handle.deliveryWorkspace)))
         : undefined;
       const { got, delivery, items } = await artifactRuntime.viewSnapshotAsync(handle);
+      const links = options?.replyFiles === true ? { replyFiles: await replyFiles(event, ref).catch(() => []) } : {};
       if (handle.historyArtifacts) {
         const artifacts = artifactRuntime.decorate(ref, { items }, handle);
         const primary = new Set(delivery.items.map(item => item.artifactId));
         const deliverables = artifacts.filter(item => primary.has(item.artifactId));
         await handle.historyArtifacts.authorize();
         const missing = options?.handoff === true ? handle.historyArtifacts.missingOutputs?.(items) : undefined;
-        return { ok: true, files: [], deliverables, artifacts, ...(missing?.length ? { missing } : {}), delivery: { ...delivery, items: deliverables }, truncated: false };
+        return { ok: true, files: [], deliverables, artifacts, ...links, ...(missing?.length ? { missing } : {}), delivery: { ...delivery, items: deliverables }, truncated: false };
       }
       const artifacts = await artifactRuntime.decorateForSharing(ref, { items }, handle);
-      return { ok: true, files: got.files || [], deliverables: delivery.items || [], artifacts, delivery,
+      return { ok: true, files: got.files || [], deliverables: delivery.items || [], artifacts, delivery, ...links,
         ...(listedManifestRevision && { listedManifestRevision }),
         cloudOutputs: got.cloudOutputs, truncated: Boolean(got.truncated) };
     } catch (error) { return { ok: false, reason: String(error.message || error) }; }
@@ -271,10 +298,15 @@ function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession
       if (mode === 'thumbnail') {
         const source = nativeImage.createFromBuffer(image.data);
         if (source.isEmpty()) return { ok: false, reason: '图片内容无法识别' };
-        const thumb = source.resize({ width: 192, quality: 'good' }).toPNG();
+        const { width, height } = source.getSize();
+        const scale = Math.min(1, 192 / Math.max(width, height));
+        const thumb = (scale === 1 ? source : source.resize({
+          width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)), quality: 'good',
+        })).toPNG();
         return { ok: true, mimeType: 'image/png', size: image.size, data: thumb.toString('base64') };
       }
-      return { ok: true, mimeType: image.mimeType, size: image.size, data: image.data.toString('base64') };
+      return { ok: true, mimeType: image.mimeType, size: image.size, data: image.data.toString('base64'),
+        ...(image.sourceSha256 ? { sourceSha256: image.sourceSha256 } : {}) };
     } catch (error) {
       return { ok: false, reason: inputError(error) };
     }

@@ -261,7 +261,14 @@ app.whenReady().then(async () => {
   assertMainHasNoSdk();
 
   stage('Open real Pi session in utilityProcess');
-  const opened = await bounded(bridge.open({ ...options, ref: 'process-e2e-first' }), 'session open', 60000);
+  const policyLookups = [], dispatchPhases = [];
+  const opened = await bounded(bridge.open({ ...options, ref: 'process-e2e-first',
+    prefetchSkillPolicy(id) { policyLookups.push(['prefetch', id]); },
+    resolveEnabledSkills(id) {
+      policyLookups.push(['resolve', id]);
+      return { skillDirs: [], optionalSkillDirs: [], capabilityIds: [] };
+    },
+  }), 'session open', 60000);
   assert.equal(opened.ok, true, opened.reason);
   handle = opened.session;
   const diagnostics = runtime.diagnostics(app);
@@ -290,6 +297,8 @@ app.whenReady().then(async () => {
     finishedCaptures++;
   };
   const submitted = await handle.submit('Create final-report.txt in this isolated workspace.', [], { submissionId: 'process-e2e-write',
+    beforeTurn: async () => {},
+    observeDispatch(phase) { dispatchPhases.push(phase); },
     afterTurn: async status => {
       assert.equal(status, 'completed');
       const payload = await require('../main/pi-session/task-delivery.cjs').capture(handle, status);
@@ -302,6 +311,9 @@ app.whenReady().then(async () => {
   assert.equal(completionObserved, false, 'admission must not wait for model completion');
   const completed = await bounded(submitted.completion, 'real write turn');
   assert.equal(completed.ok, true, completed.reason);
+  assert.ok(policyLookups[0]?.[1], 'skill prefetch receives a queue id across the worker boundary');
+  assert.deepEqual(policyLookups, [['prefetch', policyLookups[0][1]], ['resolve', policyLookups[0][1]]]);
+  assert.deepEqual(dispatchPhases, ['start', 'end']);
   assert.equal(requests[0].body.reasoning_effort, 'high', 'the worker sends the selected effort to the model');
   assert.equal(report.taskDeliveryCaptured, true, 'task settlement captures files through the real worker boundary');
   await until(() => !handle.inFlight(), 'write turn settles');

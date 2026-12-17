@@ -37,7 +37,7 @@ if (typeof electron === 'string') {
     const result = await js(`(()=>{
       const host=document.querySelector(${JSON.stringify(selector)}), icon=host?.querySelector('[data-agent-brand]');
       if(!icon)return {error:'Missing shared runtime identity',text:host?.textContent};
-      if (${JSON.stringify(surface)} === 'management') icon.scrollIntoView({block:'nearest'});
+      icon.scrollIntoView({block:'nearest'});
       const id=AgentBrand.canonical(${JSON.stringify(id)}),template=document.createElement('template');
       template.innerHTML=AgentBrand.html(id);
       const expected=template.content.firstElementChild;
@@ -89,11 +89,11 @@ if (typeof electron === 'string') {
       await win.loadFile(path.join(__dirname, chat ? 'fixtures/conversation-runtime-picker.html' : '../tests/composer-menu.html'));
       const trigger = chat ? '#nchatRuntime' : '#cpRuntime';
       const popup = chat ? '.nchat-runtime-pop' : '#cpRuntimePop';
-      const footer = chat ? '#nchatRuntimeMissing' : '#cpRuntimeMissing';
+      const identities = ['pi','codex-harness','qwen','private-agent','codex','opencode','kimi','dsh'];
       await until(`document.querySelector(${JSON.stringify(trigger)})`);
-      await js(`window.brandRuntimes=['pi','codex-harness','qwen','private-agent'].map((id,index)=>({id,displayName:AgentBrand.LABELS[id]||'Private runtime',
+      await js(`window.brandRuntimes=${JSON.stringify(identities)}.map((id,index)=>({id,displayName:AgentBrand.LABELS[id]||'Private runtime',
         version:'1.0.0',order:index+1,group:index?'more':'recommended',modelMode:'managed',availability:{ok:true}}));
-        window.brandMissing=['codex','opencode','kimi','dsh','private-agent'].map(id=>({id,displayName:AgentBrand.LABELS[id]||'Private runtime'}));
+        window.brandMissing=[{id:'offline-runtime',displayName:'Offline runtime'}];
         window.brandReply=()=>({ok:true,runtimes:brandRuntimes,availableRuntimes:brandRuntimes,missing:brandMissing});
         soduWorkAPI.conversationSession.runtimes=async()=>brandReply();
         soduWorkAPI.conversationSession.conversationRuntimes=async()=>brandReply();
@@ -103,10 +103,10 @@ if (typeof electron === 'string') {
       for (const [width, zoom] of [[1400, 1], [chat ? 500 : 1000, 1.25]]) {
         win.setSize(width, 950); win.webContents.setZoomFactor(zoom); await sleep(120);
         await click(trigger);
-        await until(`document.querySelector(${JSON.stringify(popup)})?.checkVisibility() && document.querySelector(${JSON.stringify(popup)}).querySelectorAll('[data-runtime]').length===4`);
-        for (const id of ['pi', 'codex-harness', 'qwen', 'private-agent']) await inspect(surface + ':' + width, popup + ' [data-runtime="' + id + '"]', id);
-        for (const id of ['codex', 'opencode', 'kimi', 'dsh', 'private-agent']) await inspect(surface + ':footer:' + width,
-          footer + ' [data-runtime-missing="' + id + '"]', id);
+        await until(`document.querySelector(${JSON.stringify(popup)})?.checkVisibility() && document.querySelector(${JSON.stringify(popup)}).querySelectorAll('[data-runtime]').length===${identities.length}`);
+        for (const id of identities) await inspect(surface + ':' + width, popup + ' [data-runtime="' + id + '"]', id);
+        assert.equal(await js(`[...document.querySelectorAll('${popup} [data-runtime-missing]')].some(icon=>icon.checkVisibility())`), false);
+        assert.equal(await js(`document.querySelector('${popup} [data-runtime-more]').checkVisibility()`), true);
         await screenshot(surface + '-' + width);
         await click(trigger);
       }

@@ -222,6 +222,7 @@ function _sinceTxt(at) {
 
 let _noticeFolder = 'received';
 let _noticeLoad = { received: {}, sent: {} };
+let _noticeReadAll = { pending: false, error: '' };
 let _noticeScope = '';
 let _noticeLimits = { received: 100, sent: 100 };
 function _syncNoticeScope() {
@@ -229,6 +230,7 @@ function _syncNoticeScope() {
   if (scope !== _noticeScope) {
     _noticeScope = scope;
     _noticeLoad = { received: {}, sent: {} };
+    _noticeReadAll = { pending: false, error: '' };
     _noticeLimits = { received: 100, sent: 100 };
     _noticeExpanded.clear();
     _noticeVisibleRows.clear();
@@ -294,6 +296,28 @@ async function _readLocalNotice(read) {
   } finally { if (_syncNoticeScope() === scope) _renderNoticePanel(); }
 }
 
+function _readNoticeRow(row, scope) {
+  if (!row || _syncNoticeScope() !== scope) return;
+  const serverId = row.getAttribute('data-server-message');
+  if (serverId) return _readReceivedNotice(serverId, scope);
+  return _readLocalNotice(() => markNoticeRead(row.getAttribute('data-nnotice')));
+}
+async function _markAllNoticesRead() {
+  const scope = _syncNoticeScope(), state = _noticeReadAll;
+  if (state.pending || _noticeFolder !== 'received') return;
+  state.pending = true;
+  state.error = '';
+  _renderNoticePanel();
+  try {
+    await MateNoticeSync.markAllRead();
+  } catch (error) {
+    state.error = error?.message || '已读状态未同步，请重试';
+  } finally {
+    state.pending = false;
+    if (_syncNoticeScope() === scope && state === _noticeReadAll) _renderNoticePanel();
+  }
+}
+
 function openNoticePanel() {
   let p = document.getElementById('noticePanel');
   if (!p) {
@@ -301,7 +325,8 @@ function openNoticePanel() {
     p.id = 'noticePanel'; p.className = 'notice-panel';
     p.innerHTML =
       '<div class="np-head ws-page-head"><div class="np-title"><span data-i18n="nav.notices">通知</span> <span class="np-sub" id="npSub"></span></div>' +
-      '<div class="np-acts"><button type="button" class="np-clear" id="npClear" title="清空本机通知">清空</button><button type="button" class="np-close" id="npClose" aria-label="关闭通知">✕</button></div></div>' +
+      '<div class="np-acts"><button type="button" class="sw-btn sw-btn-subtle np-read-all" id="npReadAll" title="保留通知记录，并向同事发送已读回执">全部已读</button>' +
+      '<button type="button" class="np-clear" id="npClear" title="清空本机通知">清空</button><button type="button" class="np-close" id="npClose" aria-label="关闭通知">✕</button></div></div>' +
       '<div class="np-toolbar"><nav class="np-tabs" aria-label="通知分类"><button type="button" data-notice-folder="received">收到的消息</button><button type="button" data-notice-folder="sent">发送的通知</button></nav></div>' +
       '<div class="np-body" id="npBody"></div>';
     document.body.appendChild(p);
@@ -310,6 +335,7 @@ function openNoticePanel() {
       const tab = event.target.closest('[data-notice-folder]'); if (!tab) return;
       void _loadMateNoticeFolder(tab.getAttribute('data-notice-folder'));
     });
+    document.getElementById('npReadAll').addEventListener('click', _markAllNoticesRead);
     document.getElementById('npClear').addEventListener('click', async () => {
       const scope = _syncNoticeScope();
       try { if (typeof clearNotices === 'function') await clearNotices(); }
@@ -321,7 +347,7 @@ function openNoticePanel() {
       if (!['Enter', ' '].includes(e.key) || !e.target.matches('.np-row')) return;
       e.preventDefault(); e.target.click();
     });
-    document.getElementById('npBody').addEventListener('click', (e) => {
+    document.getElementById('npBody').addEventListener('click', async (e) => {
       if (e.target.closest('[data-notice-more]')) {
         _noticeLimits[_noticeFolder] += 100;
         const top = document.getElementById('npBody').scrollTop;
@@ -367,6 +393,12 @@ function openNoticePanel() {
         }).catch(() => {});
         return;
       }
+      // Capture the source before opening a viewer. Users can switch folders or accounts.
+      const row = e.target.closest('.np-row');
+      if (!row) return;
+      const scope = _syncNoticeScope();
+      const notice = _noticeVisibleRows.get(row.getAttribute('data-nnotice'));
+      const unread = _noticeFolder === 'received' && notice && !notice.read ? row : null;
       const expand = e.target.closest('[data-notice-expand]');
       if (expand) {
         e.preventDefault(); e.stopPropagation();
@@ -376,6 +408,7 @@ function openNoticePanel() {
         expand.setAttribute('aria-expanded', String(open));
         expand.closest('.np-copy').classList.toggle('is-expanded', open);
         expand.textContent = open ? '收起全文' : '展开全文';
+        if (open) await _readNoticeRow(unread, scope);
         return;
       }
       const preview = e.target.closest('[data-notice-preview]');
@@ -384,15 +417,21 @@ function openNoticePanel() {
         const url = preview.getAttribute('data-notice-preview') || '';
         try { const parsed = new URL(url);
           if (!['http:', 'https:'].includes(parsed.protocol) || /^(localhost|127\.|0\.0\.0\.0|::1)$/i.test(parsed.hostname)) throw Error('unsafe');
-          if (typeof window.soduWorkAPI?.openExternal === 'function') void window.soduWorkAPI.openExternal(url);
-        } catch (_) { if (typeof petSay === 'function') petSay('网页预览地址无效，已保留完整 ZIP 附件'); }
+          const result = await window.soduWorkAPI.openExternal(url);
+          if (result?.ok !== true || result.canceled) throw Error('preview failed');
+        } catch (_) {
+          if (_syncNoticeScope() === scope && typeof petSay === 'function') petSay('网页预览打开失败，已保留完整 ZIP 附件');
+          return;
+        }
+        await _readNoticeRow(unread, scope);
         return;
       }
       const file = e.target.closest('[data-notice-file]');
-      if (file) { e.preventDefault(); e.stopPropagation(); void _downloadNoticeFile(file); return; }
-      const row = e.target.closest('.np-row');
-      if (!row) return;
-      const notice = _noticeVisibleRows.get(row.getAttribute('data-nnotice'));
+      if (file) {
+        e.preventDefault(); e.stopPropagation();
+        if (await _downloadNoticeFile(file)) await _readNoticeRow(unread, scope);
+        return;
+      }
       if (notice?.kind === 'legal_update') {
         const noticeScope = _syncNoticeScope();
         Promise.resolve().then(() => {
@@ -411,10 +450,7 @@ function openNoticePanel() {
         });
         return;
       }
-      const serverId = row.getAttribute('data-server-message');
-      if (serverId && _noticeFolder === 'received') {
-        void _readReceivedNotice(serverId, _syncNoticeScope());
-      } else if (_noticeFolder === 'received') void _readLocalNotice(() => markNoticeRead(row.getAttribute('data-nnotice')));
+      void _readNoticeRow(unread, scope);
       _renderNoticePanel();
       const tid = row.getAttribute('data-ntask');
       if (tid && typeof openDetailEntry === 'function') openDetailEntry(tid);
@@ -492,6 +528,7 @@ function _renderNoticePanel() {
   const list = _noticeRows(_noticeFolder).slice();
   list.sort((a, b) => Number(b.at || 0) - Number(a.at || 0));
   const unread = _noticeFolder === 'sent' ? 0 : list.filter(n => !n.read).length;
+  if (_noticeFolder === 'received' && !unread) _noticeReadAll.error = '';
   const tabs = document.querySelectorAll('#noticePanel .np-tabs [data-notice-folder]');
   tabs.forEach(tab => {
     const active = tab.getAttribute('data-notice-folder') === _noticeFolder;
@@ -499,7 +536,16 @@ function _renderNoticePanel() {
   });
   if (sub) sub.innerHTML = '<span>' + list.length + ' 条</span>' + (unread ? ' <b class="np-unread-pill">' + unread + ' 未读</b>' : '');
   const clear = document.getElementById('npClear');
-  if (clear) clear.hidden = _noticeFolder === 'sent';
+  if (clear) {
+    clear.hidden = _noticeFolder === 'sent';
+    clear.disabled = _noticeReadAll.pending || !list.length;
+  }
+  const readAll = document.getElementById('npReadAll');
+  if (readAll) {
+    readAll.hidden = _noticeFolder === 'sent';
+    readAll.disabled = _noticeReadAll.pending || !unread;
+    readAll.setAttribute('aria-busy', String(_noticeReadAll.pending));
+  }
   const loading = _noticeLoad[_noticeFolder] || {};
   const status = loading.error ? '<div class="np-load-status" role="status"><span>' + esc(loading.error) + '</span><button type="button" data-notice-retry>重试</button></div>' :
     loading.pending ? '<div class="np-load-status" role="status">正在加载通知…</div>' : '';
@@ -514,7 +560,9 @@ function _renderNoticePanel() {
   const dayLabel = k => k === today ? '今天' : k === yesterday ? '昨天' : (parseInt(k.slice(5, 7), 10) + '月' + parseInt(k.slice(8), 10) + '日');
   const groups = new Map();
   list.slice(0, _noticeLimits[_noticeFolder]).forEach((n, index) => { const key = dayKey(n.at); if (!groups.has(key)) groups.set(key, []); groups.get(key).push({ n, index }); });
-  let h = (loading.error ? status : '') + '<div class="np-stream">';
+  const readError = unread && _noticeReadAll.error
+    ? '<div class="np-load-status" role="status">' + esc(_noticeReadAll.error) + '</div>' : '';
+  let h = (loading.error ? status : '') + readError + '<div class="np-stream">';
   groups.forEach((entries, day) => {
     h += '<section class="np-day-group"><div class="np-day"><span>' + dayLabel(day) + '</span><span class="np-day-count">' + entries.length + ' 条</span></div><div class="np-day-items">';
     entries.forEach(({ n, index }) => {
@@ -551,8 +599,12 @@ function _renderNoticePanel() {
   // An unchanged background refresh must not replace a row between pointer
   // down and click, or disturb keyboard focus and expanded message content.
   if (body._noticeMarkup === markup && body.querySelector('.np-stream')) return;
+  const focusedExpand = document.activeElement?.getAttribute?.('data-notice-expand');
   body._noticeMarkup = markup;
   body.innerHTML = markup;
+  if (focusedExpand) {
+    body.querySelector('[data-notice-expand="' + CSS.escape(focusedExpand) + '"]')?.focus({preventScroll:true});
+  }
   /*
    * Offer follow-up conversations only for colleague messages with attachments; retain
    * delegated propagation and busy-state handling.
@@ -603,6 +655,7 @@ async function _downloadNoticeFile(button) {
     if (typeof window.soduWorkAPI?.[method] !== 'function') throw Error('请更新客户端后打开或下载附件');
     const result = await window.soduWorkAPI[method]({url, filename:file.filename});
     if (result && result.ok === false && !result.canceled && !result.cancelled) throw Error(result.reason || '附件未能打开或下载');
+    return preview && result?.ok === true && !result.canceled && !result.cancelled && current();
   } catch (error) {
     if (!current() || error?.code === 'STALE_TASK_SCOPE') return;
     if ((error?.code === 'LIBRARY_NAME_CONFLICT' || /同名/.test(error.message || '')) && window.SoduWorkLibraryDialogs?.create) {

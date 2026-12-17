@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { api } from '../api.js'
-import { Modal, toast } from '../ui.jsx'
+import { Icon, Modal, toast } from '../ui.jsx'
 import { translateText as tx } from '../i18n.js'
 import './cloud-runner-management.css'
 
@@ -76,17 +76,17 @@ export default function CloudRunnerManagement({ row, mode, onDone, onClose }) {
       <label className="crm-field"><span>{tx('系统')}</span><select className="f-in" value={platform}
         onChange={e => setPlatform(e.target.value)}><option value="linux">Linux</option><option value="windows">Windows</option></select></label>
       <textarea className="f-in crm-command" aria-label={tx('接入命令')} value={command} readOnly spellCheck={false} />
-      <button className="btn" onClick={async () => {
-        try { await navigator.clipboard.writeText(command); toast(tx('已复制')) }
+      <button className="btn crm-copy" disabled={!command} onClick={async () => {
+        try { await navigator.clipboard.writeText(command); setError(''); toast(tx('已复制')) }
         catch { setError(tx('无法复制，请手动选择命令')) }
-      }}>{tx('复制命令')}</button>
+      }}><Icon name="copy" />{tx('复制命令')}</button>
     </> : transferring ? <>
       <p className="crm-note">{tx('请先停止远程执行服务。原用户的云端入口和旧接入凭据将失效。历史会话保留，新用户不会继承旧会话。主机分配后保持停用，需完成安全接入。')}</p>
-      <label className="crm-field"><span>{tx('查找用户')}</span><input className="f-in" value={query}
+      <label className="crm-field"><span>{tx('查找用户')}</span><input className="f-in" disabled={busy} value={query}
         onChange={e => setQuery(e.target.value)} placeholder={tx('姓名或账号')} /></label>
       <label className="crm-field"><span>{tx('分配给')}</span><select className="f-in" value={target}
-        disabled={loading} onChange={e => setTarget(e.target.value)}>
-        <option value="">{loading ? tx('加载中…') : tx('请选择用户')}</option>
+        disabled={loading || busy || !items.length} onChange={e => setTarget(e.target.value)}>
+        <option value="">{loading ? tx('加载中…') : items.length ? tx('请选择用户') : tx('没有匹配的用户')}</option>
         {items.map(item => <option key={item.id} value={item.id}>{item.name} · {item.username}</option>)}
       </select></label>
       <p className="muted">{tx('仅显示管理范围内尚未分配云主机的启用账号。每个账号最多一台。')}</p>

@@ -3,7 +3,7 @@ import test from 'node:test'
 import { createComponentHarness } from './helpers/react-harness.mjs'
 import * as appearance from '../src/client-appearance.js'
 
-test('execution network opens employee devices on every visit, regardless of the previous tab', async (t) => {
+test('execution network honors a direct runner link once and defaults to employee devices on normal visits', async (t) => {
   const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')
   const saved = new Map([['soduwork-execution-tab', 'runners']])
   Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: {
@@ -14,13 +14,19 @@ test('execution network opens employee devices on every visit, regardless of the
     if (previousStorage) Object.defineProperty(globalThis, 'sessionStorage', previousStorage)
     else delete globalThis.sessionStorage
   })
+  let pendingNav = null
   const mount = () => createComponentHarness(new URL('../src/screens/Clients.jsx', import.meta.url), {
     dependencies: {
       '../client-appearance.js': appearance,
       '../api.js': { api: {}, can: () => true },
       '../FilterControls.jsx': { FilterInput: 'FilterInput', FilterSelect: 'FilterSelect' },
       '../ListPager.jsx': 'ListPager',
-      '../ui.jsx': { Icon: 'Icon' },
+      '../ui.jsx': { Icon: 'Icon', takeNav(screen) {
+        assert.equal(screen, 'clients')
+        const intent = pendingNav
+        pendingNav = null
+        return intent
+      } },
       './RunnerBoard.jsx': 'RunnerBoard',
       './ClientAccessPolicy.jsx': 'ClientAccessPolicy',
       './MailSettings.jsx': 'MailSettings',
@@ -28,6 +34,11 @@ test('execution network opens employee devices on every visit, regardless of the
     },
   })
   const tabs = page => page.nodes(node => node.props.role === 'tab')
+  pendingNav = { tab: 'runners' }
+  const direct = await mount()
+  t.after(() => direct.unmount())
+  assert.equal(tabs(direct)[1].props['aria-selected'], true, 'runner management opens the requested tab once')
+  direct.unmount()
   for (const alternate of [1, 2]) {
     const page = await mount()
     t.after(() => page.unmount())
@@ -145,4 +156,32 @@ test('employee device sort and export use the same filtered inventory across pag
   assert.equal(columns()[1].props['aria-sort'], undefined)
   assert.ok(page.nodes(node => node.props.role === 'alert').length)
   assert.ok(page.nodes(node => /en-export-btn/.test(node.props.className))[0].props.disabled)
+})
+
+test('Runner counts filter machines, retain overlapping states and reset pagination', async t => {
+  const items = Array.from({ length: 18 }, (_, i) => ({
+    runnerId: 'runner-' + i, online: i !== 0, accepting: i === 1 || i === 2,
+    busy: i === 1 ? 3 : 0, version: '2.1.0',
+  }))
+  const page = await createComponentHarness(new URL('../src/screens/RunnerBoard.jsx', import.meta.url), {
+    dependencies: {
+      '../api.js': {}, '../ui.jsx': { Icon: 'Icon', useAsync: () => ({ data: { items, release: { targetVersion: '2.1.0' } } }) },
+      '../FilterControls.jsx': { FilterInput: 'FilterInput', FilterSelect: 'FilterSelect' },
+      '../ListPager.jsx': 'ListPager', './runner-board.css': {}, './CloudRunnerManagement.jsx': {},
+    },
+  })
+  t.after(page.unmount)
+  const pager = () => page.nodes(node => node.type === 'ListPager')[0].props
+  const summary = key => page.nodes(node => node.props['data-filter'] === key)[0].props
+  page.render()
+  page.act(() => pager().onChange(2))
+  assert.equal(pager().page, 2)
+  for (const [key, count] of [['busy', 1], ['accepting', 2], ['attention', 1], ['all', 18]]) {
+    assert.equal(summary(key).children.at(-1).props.children, count)
+    page.act(() => summary(key).onClick())
+    assert.equal(summary(key)['aria-pressed'], true)
+    assert.equal(pager().page, 1)
+    assert.equal(pager().total, count)
+    assert.equal(page.nodes(n => n.type === 'FilterSelect')[0].props.value, key)
+  }
 })

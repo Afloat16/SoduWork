@@ -1,17 +1,9 @@
-import { translateText as tx, localeMap, useLocale } from '../i18n.js'
+import { translateText as tx, localeMap, useLocale, timeAgoMs } from '../i18n.js'
 import React, { useState } from 'react'
 import { api, can } from '../api.js'
 import { useViewportHeight } from '../viewport-height.js'
 import { useAsync, Loading, ErrorState, Icon, Modal, Confirm, navTo, toast, LiveDot, AUTO } from '../ui.jsx'
 
-function ago(ms) {
-  if (!ms) return '—'
-  const s = Math.floor((Date.now() - ms) / 1000)
-  if (s < 60) return s + tx(" 秒前")
-  if (s < 3600) return Math.floor(s / 60) + tx(" 分钟前")
-  if (s < 86400) return Math.floor(s / 3600) + tx(" 小时前")
-  return Math.floor(s / 86400) + tx(" 天前")
-}
 async function copyText(value) {
   try {
     if (navigator.clipboard) { await navigator.clipboard.writeText(value); return true }
@@ -74,7 +66,7 @@ const typeInfo = (t) => t === 'gerrit' ? { label: 'Gerrit', desc: tx("已停用"
 
 export default function Integrations() {
   const listRef = useViewportHeight(180)
-  const uiLocale = useLocale();
+  useLocale();
   const ints = useAsync(() => api.integrations(), AUTO)
   const [creating, setCreating] = useState(false)
   const [editing, setEditing] = useState(null)
@@ -88,16 +80,19 @@ export default function Integrations() {
   return (
     <>
       <div className="toolbar integration-toolbar">
-        <ol className="hintline integration-setup">
-          <li>{tx("新建 GitHub 或 GitLab 集成源。")}</li>
-          <li>{tx("在仓库目录填写拉取账号，保存并测试连接。")}</li>
-          <li>{tx("点击「立即同步」，在代码源卡片查看结果。")}</li>
-        </ol>
+        <details className="integration-setup" open={!list.length}>
+          <summary><Icon name="chevron" />GitHub / GitLab · {tx("说明")}</summary>
+          <ol>
+            <li>{tx("新建 GitHub 或 GitLab 集成源。")}</li>
+            <li>{tx("在仓库目录填写拉取账号，保存并测试连接。")}</li>
+            <li>{tx("点击「立即同步」，在代码源卡片查看结果。")}</li>
+          </ol>
+        </details>
         <div className="integration-toolbar-actions">
           <LiveDot />
-          <button className="btn btn-primary" onClick={() => setCreating(true)}><Icon name="plus" />{tx("新建集成源")}</button>
           {can('task.view') && list.some((item) => item.enabled && typeInfo(item.type).catalog) &&
             <button className="btn btn-ghost" onClick={() => navTo('repositories')}>{tx("下一步：打开仓库目录")}</button>}
+          <button className="btn btn-primary" onClick={() => setCreating(true)}><Icon name="plus" />{tx("新建集成源")}</button>
         </div>
       </div>
       {list.length === 0 && <div className="card"><div className="empty">{tx("还没有集成源。点击「新建集成源」选择来源类型。")}</div></div>}
@@ -128,7 +123,7 @@ export default function Integrations() {
 }
 
 function TokenReveal({ value, onClose }) {
-  const uiLocale = useLocale();
+  useLocale();
   async function copy() {
     const ok = await copyText(value.ingestToken || '')
     toast(ok ? tx("接入令牌已复制") : tx("复制失败，请手动选中复制"))
@@ -145,10 +140,16 @@ function TokenReveal({ value, onClose }) {
 }
 
 function IntCard({ i, onChanged, onEdit, onDelete, onRotate }) {
-  const uiLocale = useLocale();
+  useLocale();
   const info = typeInfo(i.type)
   const [pulling, setPulling] = useState(false)
-  async function toggle() { try { await api.toggleIntegration(i.id, !i.enabled); onChanged() } catch (e) { toast(tx("失败：") + e.message) } }
+  const [toggling, setToggling] = useState(false)
+  async function toggle() {
+    setToggling(true)
+    try { await api.toggleIntegration(i.id, !i.enabled); await onChanged() }
+    catch (e) { toast(tx("失败：") + e.message) }
+    finally { setToggling(false) }
+  }
   async function pull() {
     setPulling(true)
     try { const r = await api.pullIntegration(i.id); toast(tx("拉取完成") + (r && r.upserted != null ? tx("：入库 {0} 条", [r.upserted]) : '')); onChanged() }
@@ -162,7 +163,7 @@ function IntCard({ i, onChanged, onEdit, onDelete, onRotate }) {
   const repositoryOnly = i.type === 'github'
   const endpointPath = repositoryOnly ? tx('仓库目录 · 按仓库同步 Issue') : info.pull ? tx("/api/v4/…/issues（增量）")
     : info.webhook ? '/api/v1/webhooks/' + i.id : '/api/v1/ingest'
-  const syncSummary = ago(syncAt)
+  const syncSummary = timeAgoMs(syncAt)
     + (info.catalog && i.repositorySyncOk && i.repositorySyncCount != null ? tx(" · {0} 个仓库", [i.repositorySyncCount])
       : info.pull && i.lastPullOk && i.lastPullCount ? tx(" · {0} 条", [i.lastPullCount]) : '')
 
@@ -177,7 +178,8 @@ function IntCard({ i, onChanged, onEdit, onDelete, onRotate }) {
           </div>
           <div className="int-type">{info.label}{info.pull && <span className="pullbadge">{tx("可拉取")}</span>}</div>
         </div>
-        <button className={'toggle' + (i.enabled ? '' : ' off')} title={info.retired ? tx("已停用") : i.enabled ? tx("已启用（点击停用）") : tx("已停用（点击启用）")} disabled={info.retired && !i.enabled} onClick={toggle} />
+        <button type="button" role="switch" aria-checked={!!i.enabled} aria-label={i.name || info.label}
+          className={'toggle' + (i.enabled ? '' : ' off')} title={info.retired ? tx("已停用") : i.enabled ? tx("已启用（点击停用）") : tx("已停用（点击启用）")} disabled={toggling || (info.retired && !i.enabled)} onClick={toggle} />
       </div>
       {h.tone === 'crit' && (info.catalog ? i.repositorySyncError : i.lastPullError) && <div className="int-err" title={(info.catalog ? i.repositorySyncError : i.lastPullError) || ''}><Icon name="alert" />{info.catalog ? i.repositorySyncError : i.lastPullError}</div>}
       {cfgChips.length > 0 && <div className="int-cfg">{cfgChips.map((c, idx) => <span key={idx} className="cfgchip" title={c}>{c}</span>)}</div>}
@@ -188,14 +190,14 @@ function IntCard({ i, onChanged, onEdit, onDelete, onRotate }) {
         <span className="tok" title={tx("安全起见，完整令牌不会再次回显")}>{i.ingestTokenSet ? tx("令牌已配置") : tx("令牌未配置")}</span>
       </div>
       {repositoryOnly && !i.pullAccountSet && <div className="int-hint">{tx("在「仓库目录」配置固定拉取账号，再按仓库开启 Issue 同步。")}</div>}
-      {repositoryOnly && i.pullAccountSet && can('task.view') &&
-        <button className="admin-text-action" onClick={() => navTo('repositories')}>{tx("配置 Issue 同步")}</button>}
       <div className="int-stats">
-        <div><span className="k">{tx("已入库")}</span><div className="v">{i.taskCount ?? 0}</div></div>
-        <div><span className="k">{info.catalog ? tx("目录同步") : info.pull ? tx("最近拉取") : tx("最近接收")}</span><div className="v" title={syncSummary} style={{ fontSize: 14.5, color: 'var(--ink-2)' }}>{syncSummary}</div></div>
-        {cursor && <div><span className="k">{tx("拉取游标")}</span><div className="v" style={{ fontSize: 14.5, color: 'var(--ink-2)', fontFamily: 'var(--mono)' }}>{cursor.updated_after ? String(cursor.updated_after).slice(0, 10) : tx("有")}</div></div>}
+        <div><span className="k"><Icon name="layers" />{tx("已入库")}</span><div className="v">{i.taskCount ?? 0}</div></div>
+        <div><span className="k"><Icon name="refresh" />{info.catalog ? tx("目录同步") : info.pull ? tx("最近拉取") : tx("最近接收")}</span><div className="v" title={syncSummary}>{syncSummary}</div></div>
+        {cursor && <div><span className="k"><Icon name="activity" />{tx("拉取游标")}</span><div className="v cursor">{cursor.updated_after ? String(cursor.updated_after).slice(0, 10) : tx("有")}</div></div>}
       </div>
       <div className="int-actions admin-card-actions">
+        {repositoryOnly && i.pullAccountSet && can('task.view') &&
+          <button className="admin-card-action is-primary" onClick={() => navTo('repositories')}>{tx("配置 Issue 同步")}</button>}
         {info.pull && <button className="admin-card-action is-primary" disabled={pulling} onClick={pull}>{pulling ? tx("拉取中…") : tx("立即拉取")}</button>}
         <button className={'admin-card-action' + (info.pull ? '' : ' is-primary')} disabled={info.retired} onClick={() => onEdit(i)}>{tx("编辑")}</button>
         <button className="admin-card-action" disabled={info.retired} onClick={() => onRotate(i)}>{tx("轮换令牌")}</button>
@@ -222,7 +224,7 @@ const FM_KEYS = localeMap(() => ([
 ]))
 
 function FieldMapEditor({ value, onChange, editing, id }) {
-  const uiLocale = useLocale();
+  useLocale();
   const fm = value && typeof value === 'object' ? value : {}
   const set = (k, v) => {
     const next = { ...fm }
@@ -246,7 +248,7 @@ function FieldMapEditor({ value, onChange, editing, id }) {
 }
 
 function IntForm({ initial, onClose, onSaved }) {
-  const uiLocale = useLocale();
+  useLocale();
   const editing = !!initial
   const [name, setName] = useState(initial ? initial.name : '')
   const [type, setType] = useState(initial ? initial.type : 'generic')

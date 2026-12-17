@@ -3,14 +3,14 @@ import React, { useEffect, useState } from 'react'
 import { api } from '../api.js'
 import { Icon, toast, SelectMenu } from '../ui.jsx'
 import './plugin-catalog-policy.css'
-import PluginCoverPreview from './PluginCoverPreview.jsx'
+import { PluginCoverEditor } from './PluginCoverPreview.jsx'
+import { initialCover, canSaveCover, coverPatch, rejectChangedLink } from './plugin-cover.js'
 
 const DEFAULT = {
   category: 'general',
   installation: 'available',
   authentication: 'on_use',
   featured: false,
-  coverUrl: '',
   sort: 0,
 }
 
@@ -20,18 +20,22 @@ const INSTALLATION_COPY = localeMap(() => ({
   not_available: '已下架',
 }))
 function normalized(value) {
-  return { ...DEFAULT, ...(value || {}) }
+  return Object.fromEntries(Object.keys(DEFAULT).map(key => [key, value?.[key] ?? DEFAULT[key]]))
 }
 
 export function PluginCatalogPolicy({
-  pluginId, value, capabilities = {}, canManage = false, disabled = false, categoryRevision = 0, onChanged,
+  pluginId, value, isApp, manifestCover, capabilities = {}, canManage = false, disabled = false, categoryRevision = 0, onChanged,
 }) {
-  const uiLocale = useLocale();
+  useLocale();
+  const [cover, setCover] = useState(() => initialCover(value, manifestCover))
   const [draft, setDraft] = useState(normalized(value))
   const [saving, setSaving] = useState(false)
   const [categories, setCategories] = useState([])
   const [categoryError, setCategoryError] = useState('')
-  useEffect(() => setDraft(normalized(value)), [value])
+  useEffect(() => {
+    setDraft(normalized(value))
+    setCover(initialCover(value, manifestCover))
+  }, [pluginId, value, manifestCover])
   useEffect(() => {
     if (!canManage) return undefined
     let live = true
@@ -46,7 +50,7 @@ export function PluginCatalogPolicy({
       const currentValue = normalized(value)
       const hasCurrentCategory = items.some((item) => item.key === currentValue.category)
       const fallback = items.find((item) => item.enabled !== false)
-      if (currentValue.configured !== true && !hasCurrentCategory && fallback) {
+      if (value?.configured !== true && !hasCurrentCategory && fallback) {
         setDraft((old) => old.category === DEFAULT.category
           ? { ...old, category: fallback.key } : old)
       }
@@ -57,14 +61,14 @@ export function PluginCatalogPolicy({
     return () => { live = false }
   }, [canManage, categoryRevision])
   const current = normalized(value)
-  const dirty = JSON.stringify(draft) !== JSON.stringify(current)
+  const dirty = cover.dirty || JSON.stringify(draft) !== JSON.stringify(current)
   const hasConnector = Boolean((capabilities.mcpServers || []).length)
   const set = (key, next) => setDraft((old) => ({ ...old, [key]: next }))
   const locked = disabled || saving
   // A disabled category remains selectable only when this plugin already has
   // an explicit policy for it.  New policies must choose an enabled category;
   // otherwise the form offers a value that the backend correctly rejects.
-  const preserveDisabledCategory = current.configured === true
+  const preserveDisabledCategory = value?.configured === true
   const visibleCategories = categories.filter((item) =>
     item.enabled !== false || (preserveDisabledCategory && item.key === current.category))
   const categoryOptions = !preserveDisabledCategory || visibleCategories.some((item) => item.key === current.category)
@@ -73,18 +77,26 @@ export function PluginCatalogPolicy({
   const categoryValid = !categoryError && categoryOptions.some((item) => item.key === draft.category)
   const selectedCategory = categoryOptions.find((item) => item.key === draft.category)
 
+  // An expired legacy cover must not block unrelated policy changes.
+  const { featured, ...fields } = draft
+  const placementChanged = featured !== current.featured
+  const saveCover = cover.dirty || (placementChanged && featured)
+  const canSave = canManage && categoryValid && !locked && dirty && (!saveCover || canSaveCover(cover, featured))
   async function save() {
-    if (!categoryValid || locked || !dirty) return
+    if (!canSave) return
     setSaving(true)
     try {
-      const policy = await api.updatePluginCatalogPolicy(pluginId, draft)
+      const policy = await api.updatePluginCatalogPolicy(pluginId, {
+        ...fields, ...(placementChanged ? { featured } : {}), ...(saveCover ? coverPatch(cover) : {}),
+      })
+      setCover(initialCover(policy, manifestCover))
       setDraft(normalized(policy))
       if (onChanged) onChanged(policy)
       toast(policy.installation === 'not_available'
         ? tx("插件已从员工目录下架；已有需求绑定没有改变")
         : tx("插件已上架，员工目录会立即更新"))
     } catch (error) {
-      toast(tx("上架策略保存失败：") + error.message)
+      if (!rejectChangedLink(error, cover, setCover)) toast(tx("上架策略保存失败：") + error.message)
     }
     setSaving(false)
   }
@@ -136,23 +148,22 @@ export function PluginCatalogPolicy({
           : <span className="plugin-catalog-na">{tx("无需外部连接")}</span>}
       </label>
       <label className="plugin-catalog-featured">
-        <span>{tx("目录推荐")}</span>
+        <span>{isApp ? tx('应用页 · 推荐分组') : tx('插件市场 · 轮播推荐')}</span>
         <button type="button" role="switch" aria-checked={draft.featured}
           disabled={!canManage || locked}
           className={draft.featured ? 'on' : ''}
           onClick={() => set('featured', !draft.featured)}>
-          <i /><b>{draft.featured ? tx("优先展示") : tx("普通排序")}</b>
+          <i /><b>{draft.featured ? tx('已推荐') : tx("普通排序")}</b>
         </button>
       </label>
-      <label><span>{tx('推荐封面地址')}</span><input type="url" value={draft.coverUrl || ''}
-        placeholder="https://example.com/cover.jpg" disabled={!canManage || locked}
-        onChange={event => set('coverUrl', event.target.value)} /></label>
       {canManage && <button className="plugin-catalog-save" type="button"
-        disabled={!dirty || locked || !categoryValid} onClick={save}>
+        disabled={!canSave} onClick={save}>
         {saving ? tx("正在保存…") : dirty ? tx("保存策略") : tx("已保存")}
       </button>}
     </div>
-    {(draft.featured || draft.coverUrl) && <div className="plugin-catalog-cover-preview"><PluginCoverPreview url={draft.coverUrl || ''} debounceMs={300} /></div>}
+    {canManage && <PluginCoverEditor pluginId={pluginId} cover={cover} setCover={setCover}
+      required={featured} canRemove={Boolean(value?.coverImage || value?.coverUrl)} disabled={locked}
+      onReset={() => setCover(initialCover(value, manifestCover))} />}
     {canManage && categoryError && <p className="plugin-category-admin-note plugin-category-admin-note-error">{categoryError}{tx("，请在插件与应用重试分类管理。")}</p>}
     {canManage && <p className="plugin-category-admin-note">{tx("分类由插件与应用的“更多 → 管理分类”统一维护。")}</p>}
     {canManage && <p className="plugin-catalog-sync-note">{tx("保存后约 15 秒内同步到客户端；上架、下架和分类会同时更新。")}</p>}

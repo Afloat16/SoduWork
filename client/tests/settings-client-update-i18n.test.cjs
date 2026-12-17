@@ -34,10 +34,10 @@ function stubElement() {
  */
 const STUBBED_IDS = new Set(['clientUpdateBadge', 'clientUpdateDot', 'clientUpdateTitle',
   'clientUpdateDetail', 'clientUpdateAction', 'clientUpdateBlockers',
-  'settingsPanel', 'remindSeg', 'scaleSeg', 'fontSeg', 'localeSelect', 'workRootInput',
+  'settingsPanel', 'scaleSeg', 'fontSeg', 'localeSelect', 'workRootPath',
   'workRootSave', 'workRootNote', 'boxNameInput', 'boxNameSave', 'boxBindNote',
   'skinOpenBtn', 'skinCurName', 'petVisibleChk', 'dockVisibleChk', 'trayVisibleChk',
-  'trayOffNote', 'settingsClose', 'pet']);
+  'settingsClose', 'pet']);
 
 function bootClientUpdateCard(initialCfg = { uiScale: 'medium', fontScale: 'medium', petVisible: true, dockVisible: true, trayVisible: true }) {
   // Use an isolated VM to avoid repeated top-level constant declarations.
@@ -127,11 +127,11 @@ test('client update card title repaints on locale change in all four languages',
   await sandbox._refreshClientUpdateStatus();   // Render the explicit Chinese settings update card.
   await sleep(20);
   const title = sandbox.document.getElementById('clientUpdateTitle');
-  assert.equal(title.textContent, EXPECT_TITLE['zh-CN']);
+  assert.equal(sandbox.document.getElementById('clientUpdateBadge').textContent + ' · ' + title.textContent, EXPECT_TITLE['zh-CN']);
 
   for (const locale of ['ja-JP', 'ko-KR', 'en-US']) {
     sandbox.SoduWorkI18n.setLocale(locale, { persist: false, broadcast: false });
-    assert.equal(title.textContent, EXPECT_TITLE[locale],
+    assert.equal(sandbox.document.getElementById('clientUpdateBadge').textContent + ' · ' + title.textContent, EXPECT_TITLE[locale],
       locale + ' 界面下标题必须整体翻译（含拼接段）');
     for (const zh of ['当前版本已就绪', '当前版本', '客户端更新']) {
       assert.ok(!title.textContent.includes(zh), locale + ' 下标题不允许残留中文原文: ' + zh);
@@ -145,7 +145,7 @@ test('direct IPC push repaints the card in the active language', async () => {
   await sandbox._refreshClientUpdateStatus();
   await sleep(20);
   const title = sandbox.document.getElementById('clientUpdateTitle');
-  assert.equal(title.textContent, EXPECT_TITLE['ja-JP']);
+  assert.equal(sandbox.document.getElementById('clientUpdateBadge').textContent + ' · ' + title.textContent, EXPECT_TITLE['ja-JP']);
 });
 
 test('macOS update settings show the localized Finder steps and quit action', async () => {

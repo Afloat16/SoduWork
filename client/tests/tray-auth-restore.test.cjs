@@ -62,6 +62,7 @@ test('tray reopening preserves cached authentication and renews expiry without l
   }
   const source = fs.readFileSync(path.join(__dirname, '../main.js'), 'utf8');
   const context = {
+    powerMonitor: new EventEmitter(),
     _desktopOverlay: {
       notifyBlur() {}, setWorkspaceMaximized() {}, show() {},
       window: { isDestroyed: () => false, isVisible: () => true, webContents: { isLoading: () => false } },

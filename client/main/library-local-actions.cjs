@@ -307,7 +307,8 @@ async function execute(store, index, action, payload) {
   const row = item(index, payload.id, action === 'restoreItem');
   if (action === 'thumbnail') {
     if (row.kind !== 'image' && !/^image\//.test(row.contentType || '')) throw error('LOCAL_LIBRARY_FORMAT_UNSUPPORTED', '此资料不支持图片缩略图');
-    return { target: await store.locate(row) };
+    const svg = require('./conversation/svg-source.cjs').isSvg(row.filename, row.contentType);
+    return { target: await store.locate(row), ...(svg && { readSvg: () => store.read(row) }) };
   }
   if (action === 'readBinary' || action === 'readContent') {
     const bytes = await store.read(row);
