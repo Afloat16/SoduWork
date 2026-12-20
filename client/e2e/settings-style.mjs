@@ -28,8 +28,6 @@ const panel=desk.slice(panelStart,panelEnd);
 assert(panel.trimEnd().endsWith('</div>'));
 assert.equal((desk.match(/href="components\/settings\/settings.css"/g)||[]).length,1);
 const links=[...desk.matchAll(/<link rel=["']stylesheet["'] href=["']([^"']+)["']>/g)].map(([,src])=>'<link rel="stylesheet" href="/client/'+src+'">').join('\n');
-const authSource=fs.readFileSync(path.join(client,'components/client-auth/client-auth.js'),'utf8');
-const account=new Function(authSource.match(/function accountCardHtml\(\) \{([\s\S]*?)\n  \}/)[1])();
 const mock=String.raw`
 window.testCalls=[];window.testErrors=[];
 addEventListener('error',e=>testErrors.push(e.message));
@@ -38,8 +36,9 @@ window.cfg={remind:'light',uiScale:'medium',fontScale:'medium',petVisible:true,d
 window.saveCfg=()=>testCalls.push('saveCfg');window.petSay=text=>testCalls.push(['toast',text]);
 window.User={name:'示例',id:'isolated-settings-device',setName:async v=>{User.name=v;testCalls.push(['name',v]);}};
 window.currentSkinId=()=>'test';window.SkinRegistry={getSkin:()=>({name:'SoduWork · 经典'})};
-window.openSkinEntry=()=>testCalls.push('openSkin');
 window.soduWorkAPI={
+ conversationSession:{openWorkdir:async()=>{testCalls.push('openFolder');return {ok:!window.folderUnavailable};},
+  pickWorkdir:async()=>window.cancelPicker?{canceled:true}:{ok:true,dir:'C:/Isolated/Project'},saveWorkdir:async dir=>({ok:true,dir})},
  openDeskWindow:()=>{},getDefaultWorkRoot:async()=>'C:/Isolated/SoduWork',
  clientUpdateStatus:async()=>({state:'current',currentVersion:'1.12.28'}),
  checkClientUpdate:async()=>{testCalls.push('checkUpdate');return{state:'current',currentVersion:'1.12.28'};},
@@ -55,9 +54,9 @@ const html='<!doctype html><html lang="zh-CN" data-desk-panel="workspace" data-w
  '.test-nav{position:fixed;left:0;top:0;bottom:0;width:220px;padding:30px 20px;box-sizing:border-box;color:var(--ink-3)}'+
  '.test-nav b{font-size:22px;color:var(--ink)}.test-nav p{font-size:14px;margin-top:30px}</style></head>'+
  '<body><aside class="test-nav"><b>SoduWork</b><p>自动化</p><p>设置</p></aside>'+
- panel.replace('class="panel"','class="panel show"').replace('<div class="set-group">','<div class="set-group soduwork-account-settings">'+account+'</div><div class="set-group">')+
+ panel.replace('class="panel"','class="panel show"')+
  '<script>'+mock+'</script><script src="/client/components/settings/settings.js"></script>'+
- '<script>openSettings();document.querySelector(".soduwork-account-name").textContent="林舟";document.querySelector(".soduwork-account-id").textContent="lin.zhou";document.querySelector(".soduwork-account-avatar").textContent="林";document.querySelector(".soduwork-account-quota").textContent="未启用额度限制";</script></body></html>';
+ '<script>openSettings();</script></body></html>';
 const server=http.createServer((req,res)=>{
  if(req.url==='/'){res.setHeader('Content-Type','text/html;charset=utf-8');res.end(html);return;}
  const requested=decodeURIComponent(new URL(req.url,'http://localhost').pathname);
@@ -67,7 +66,7 @@ const server=http.createServer((req,res)=>{
  try{res.setHeader('Content-Type',file.endsWith('.css')?'text/css':file.endsWith('.js')?'text/javascript':'application/octet-stream');res.end(fs.readFileSync(file));}catch{res.writeHead(404).end();}
 });
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-const browserPath=['C:/Program Files/Google/Chrome/Application/chrome.exe','C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'].find(fs.existsSync);
+const browserPath=['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome','C:/Program Files/Google/Chrome/Application/chrome.exe','C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'].find(fs.existsSync);
 assert(browserPath,'Chrome or Edge required');
 const profile=fs.mkdtempSync(path.join(os.tmpdir(),'soduwork-settings-check-'));
 const browser=spawn(browserPath,['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--remote-debugging-port=0','--remote-debugging-address=127.0.0.1','--user-data-dir='+profile,'about:blank'],{windowsHide:true,stdio:'ignore'});
@@ -81,11 +80,15 @@ try{
  await page.call('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false});
  await page.call('Page.navigate',{url:'http://127.0.0.1:'+server.address().port+'/'});
  await page.waitFor(()=>document.querySelector('#clientUpdateBadge')?.textContent==='已是最新',null,15000);
- async function click(selector){
+ async function hover(selector){
   const pos=await page.run(s=>{const e=document.querySelector(s);if(!e||e.disabled)throw Error('Unavailable '+s);e.scrollIntoView({block:'center'});const r=e.getBoundingClientRect();const x=r.x+r.width/2,y=r.y+r.height/2;if(!e.contains(document.elementFromPoint(x,y)))throw Error('Obscured '+s);return{x,y};},selector);
-  for(const type of ['mouseMoved','mousePressed','mouseReleased'])await page.call('Input.dispatchMouseEvent',{type,...pos,button:type==='mouseMoved'?'none':'left',clickCount:1});await pause(70);
+  await page.call('Input.dispatchMouseEvent',{type:'mouseMoved',...pos,button:'none'});
+  return pos;
  }
- async function fill(selector,text){await click(selector);await page.run(s=>document.querySelector(s).select(),selector);await page.call('Input.insertText',{text});}
+ async function click(selector){
+  const pos=await hover(selector);
+  for(const type of ['mousePressed','mouseReleased'])await page.call('Input.dispatchMouseEvent',{type,...pos,button:'left',clickCount:1});await pause(70);
+ }
  async function shot(name){const r=await page.call('Page.captureScreenshot',{format:'png'});fs.writeFileSync(path.join(output,name+'.png'),Buffer.from(r.data,'base64'));}
  async function layout(label){
   await pause(180);
@@ -98,20 +101,47 @@ try{
   check(m.groups.every(g=>g.scroll<=g.w+1),label+' cards fit columns');
   check(!m.tiny.length,label+' text >=12px: '+m.tiny.join(','));
   check(!m.errors.length,label+' no runtime errors: '+m.errors.join(','));
-  check(m.radius==='22px',label+' automation frame');return m;
+  check(m.head>=40,label+' visible title area');return m;
  }
  await layout('desktop');await page.run(()=>document.querySelector('#settingsPanel').scrollTop=0);await shot('01-settings-desktop');
- await fill('#boxNameInput','隔离验收名称');await click('#boxNameSave');
- check(await page.run(()=>User.name==='隔离验收名称'&&testCalls.includes('register')),'name save/register hooks');
- await fill('#workRootInput','C:/Isolated/Project/');await click('#workRootSave');
- check(await page.run(()=>workRoot()==='C:/Isolated/Project'),'work root save trims trailing slash');
- await fill('#workRootInput','');await click('#workRootSave');await pause(100);
- check(await page.run(()=>workRoot()==='C:/Isolated/SoduWork'),'empty work root restores default');
+ await page.run(()=>document.getElementById('workRootSave').focus());
+ await hover('#workRootOpen');
+ await page.waitFor(()=>{
+  const button=document.getElementById('workRootOpen');
+  return button.matches(':hover')&&getComputedStyle(button).backgroundColor!==getComputedStyle(document.getElementById('workRootSave')).backgroundColor;
+ });
+ check(await page.run(()=>document.activeElement.id==='workRootSave'&&!testCalls.includes('openFolder')),'hover highlights the folder icon without moving focus or opening it');
+ await click('#workRootOpen');
+ check(await page.run(()=>testCalls.filter(call=>call==='openFolder').length===1&&workRoot()==='C:/Isolated/SoduWork'),'one click opens the folder once and leaves the default unchanged');
+ await page.run(()=>window.folderUnavailable=true);await click('#workRootOpen');
+ check(await page.run(()=>document.querySelector('#workRootNote').textContent.includes('无法打开')),'open failure has inline feedback');
+ await click('#workRootSave');
+ check(await page.run(()=>workRoot()==='C:/Isolated/Project'),'folder picker saves the selected directory');
+ await page.run(()=>window.cancelPicker=true);await click('#workRootSave');await pause(100);
+ check(await page.run(()=>workRoot()==='C:/Isolated/Project'),'cancel retains selection');
+ await page.run(()=>{const root=document.documentElement;root.dataset.theme='vivid';root.dataset.character='box';});
+ await hover('#firstRunEdit');
+ check(await page.run(()=>getComputedStyle(document.getElementById('firstRunEdit')).backgroundImage.includes('linear-gradient')),'Multicolor Box shows the hover gradient on the wizard action');
+ const entryText=await page.run(()=>document.querySelector('.desktop-entries').innerText);
  for(const id of ['dockVisibleChk','petVisibleChk','trayVisibleChk']){
-  await click('#'+id);check(await page.run(id=>!document.getElementById(id).checked,id),id+' toggles off');await click('#'+id);
+  for(const enabled of [false,true]){
+   await click('#'+id);
+   const state=await page.run(id=>{
+    const input=document.getElementById(id);
+    return {checked:input.checked,cursor:getComputedStyle(input).cursor,thumb:getComputedStyle(input,'::before').backgroundColor,
+     track:getComputedStyle(input).backgroundImage};
+   },id);
+   check(state.checked===enabled,id+' toggles to '+enabled);
+   check(await page.run(()=>document.querySelector('.desktop-entries').innerText)===entryText,id+' keeps the same labels without extra hints');
+   check(state.cursor==='pointer',id+' uses a pointer cursor');
+   check(state.thumb==='rgb(255, 255, 255)',id+' keeps a white thumb in Multicolor Box');
+   check(enabled ? state.track.includes('linear-gradient') : state.track==='none',id+' uses a gradient only when on');
+  }
  }
- await click('#remindSeg [data-remind="strong"]');check(await page.run(()=>cfg.remind==='strong'),'reminder selector');
- await click('#skinOpenBtn');check(await page.run(()=>testCalls.includes('openSkin')),'appearance entry');
+ await page.run(()=>{const root=document.documentElement;delete root.dataset.theme;delete root.dataset.character;});
+ check(await page.run(()=>!testCalls.some(call=>call[0]==='toast')),'desktop flags change silently');
+ check(await page.run(()=>!document.querySelector('#remindSeg')&&cfg.remind==='light'),'legacy reminder preference stays intact');
+ check(!panel.includes('id="fontSeg"') && desk.includes('id="skinCatalog"'),'appearance owns display controls');
  check(await page.run(()=>!document.querySelector('[data-hub-env],#hubUrlInput,#hubUrlSave')),'retired environment controls are absent');
  await shot('02-settings-current-controls');
  await click('#clientUpdateAction');check(await page.run(()=>testCalls.includes('checkUpdate')),'update callback');
@@ -119,15 +149,15 @@ try{
  await page.run(()=>paintUpdate({state:'current',currentVersion:'1.12.28'}));
  for(const[name,width,accent,font]of[['wide-red',1920,'#e44455','large'],['compact-blue',1024,'#397fe9','small'],['narrow-red',760,'#e44455','large']]){
   await page.call('Emulation.setDeviceMetricsOverride',{width,height:1100,deviceScaleFactor:1,mobile:false});
-  await page.run(a=>document.documentElement.style.setProperty('--accent',a),accent);
-  await click('#fontSeg [data-font="'+font+'"]');
+  await page.run(a=>{document.documentElement.style.setProperty('--accent',a);document.documentElement.style.setProperty('--action-primary','var(--accent)');},accent);
+  await page.run(size=>applyFontScale(size),font);
   await pause(200); // Wait for the theme color transition before comparing computed colors.
-  check(await page.run(()=>getComputedStyle(document.querySelector('#boxNameSave')).backgroundColor===getComputedStyle(document.querySelector('#petVisibleChk')).accentColor),'theme shared by buttons/checks: '+name);
+  check(await page.run(()=>getComputedStyle(document.querySelector('#dockVisibleChk')).backgroundColor===getComputedStyle(document.querySelector('#petVisibleChk')).backgroundColor),'switches share a theme: '+name);
   await layout(name);await page.run(()=>document.querySelector('#settingsPanel').scrollTop=0);await shot('03-'+name);
  }
- await page.run(()=>document.querySelector('#boxNameInput').focus());
+ await page.run(()=>document.querySelector('#workRootOpen').focus());
  for(const type of ['keyDown','keyUp'])await page.call('Input.dispatchKeyEvent',{type,key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
- check(await page.run(()=>document.activeElement.id==='boxNameSave'&&getComputedStyle(document.activeElement).outlineStyle!=='none'),'keyboard focus visible');
+ check(await page.run(()=>document.activeElement.id==='workRootSave'&&getComputedStyle(document.activeElement).outlineStyle!=='none'),'keyboard focus visible');
  await page.run(()=>closeSettings());check(await page.run(()=>getComputedStyle(document.querySelector('#settingsPanel')).display==='none'),'closed settings cannot cover other pages');
  await page.run(()=>openSettings());await layout('reopened');
  fs.writeFileSync(path.join(output,'results.json'),JSON.stringify({checks,passed:checks.length,network:'isolated local fixtures only'},null,2));

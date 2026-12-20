@@ -9,7 +9,7 @@ const inputAttachments = require('./presented-input-attachments.cjs');
 // Passive history never constructs a runtime or imports source credentials.
 // Retain only indexes, cursors and fixed-size attachment reference digests between window reads.
 async function create({ row, read, readWindow, historyPreview = false, deriveInputRefs = false, allowContinuation = false, requirementPreview = false, previewReason = '', previewReasonCode, choice,
-  pendingUserTail, unconfirmedUserTail = false, retiredTools = false, historyOutputTaskIds = [] }) {
+  pendingUserTail, canForkOnDevice = false, unconfirmedUserTail = false, retiredTools = false, historyOutputTaskIds = [] }) {
   const MAX_BYTES = 8 * 1024 * 1024;
   let closed = false, pending, indexed = false;
   const entries = [], streams = new Map(), presentedInputs = inputAttachments.create();
@@ -22,7 +22,8 @@ async function create({ row, read, readWindow, historyPreview = false, deriveInp
       ...(choice.unavailable ? { unavailable: true } : {}) } } : {},
     ...(choice?.reasoningEffort ? { thinking: { level: choice.reasoningEffort } } : {}),
     accessControl: { mode: 'readonly', capabilities: [] },
-    execution: { readOnly: true, localReplica: true, ...(historyPreview ? {
+    execution: { readOnly: true, localReplica: true,
+      ...(canForkOnDevice ? { canForkOnDevice: true } : {}), ...(historyPreview ? {
       ...(requirementPreview ? { requirementPreview: true } : {}),
       ...(choice?.accessMode ? { continuationAccess: { adapterId, mode: choice.accessMode } } : {}),
       canContinueOnDevice: allowContinuation && row.historyContentState === 'available' } : {}) }, localReplica: true };

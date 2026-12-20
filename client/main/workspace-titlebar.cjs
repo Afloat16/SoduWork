@@ -54,7 +54,9 @@ function overlayTheme(raw) {
   const bg = luminance(color), fg = luminance(ink);
   const contrast = (Math.max(bg, fg) + .05) / (Math.min(bg, fg) + .05);
   const symbolColor = contrast >= 4.5 ? ink : bg > .179 ? '#000000' : '#ffffff';
-  return { color, symbolColor, height: HEIGHT };
+  // Keep the opaque base for contrast checks. In flow mode the renderer
+  // paints the continuous ribbon beneath the native caption glyphs.
+  return { color: raw.flow === true ? '#00000000' : color, symbolColor, height: HEIGHT };
 }
 
 function create({ app, ipcMain, BrowserWindow, Menu, getRendererRoot, getWorkspace, fallbackCommand, platform = process.platform }) {

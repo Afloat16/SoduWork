@@ -6,9 +6,9 @@ const editRecovery = require('./edit-recovery.cjs');
 // Scope recovery settings to this foreground prompt and its tool-result requests.
 const recoveries = new WeakMap();
 
-async function withReasoningRecovery(session, prompts, run, unansweredPrompt) {
+async function withReasoningRecovery(session, prompts, run, { unansweredPrompt, startFile } = {}) {
   const owner = session.sessionManager || session;
-  recoveries.set(owner, { prompts, unansweredPrompt });
+  recoveries.set(owner, { prompts, unansweredPrompt, startFile });
   try { return await run(); }
   finally { recoveries.delete(owner); }
 }
@@ -58,12 +58,13 @@ function recoveryOptions(session, model, options) {
 
 // Observe only requests from this foreground agent. The SDK supplies the LLM
 // context here after prepareRequest, transformContext and message conversion.
-function subscribe(session, listener, getFailureTarget) {
+function subscribe(session, listener, getFailureTarget, forkReference, recallMessages) {
   const agent = session.agent;
   const stream = agent?.streamFunction;
+  if (forkReference && typeof stream !== 'function') throw Error('此执行底座不支持聊天分支。');
   if (typeof stream !== 'function') return session.subscribe(listener);
   let toolResultId, request;
-  function streamRequest(model, context, options) {
+  function streamRequest(model, context, options, references) {
     const last = context.messages.at(-1);
     const current = { model, target: getFailureTarget?.(model), signal: options?.signal,
       phase: last?.role === 'user' ? 'initial' : 'model' };
@@ -94,14 +95,17 @@ function subscribe(session, listener, getFailureTarget) {
         if (omitted.size) context = { ...context, messages: context.messages.filter((_, i) => !omitted.has(i)) };
         const source = context.messages[original];
         if (recoveryState.unansweredPrompt && matches(source, recoveryState.unansweredPrompt) &&
-            context.messages[original + 1] === control) {
-          // With no intervening tool or answer, two adjacent user messages
-          // leave the newest request containing only internal retry directions.
-          // Project one user message containing the actual task and its media,
-          // keeping the original SDK transcript and the declared tools intact.
+            recovery.every((prompt, i) => editRecovery.exactControl(context.messages[original + 1 + i], prompt)) &&
+            context.messages[original + recovery.length] === control) {
+          // Replace only contiguous controls for this unanswered turn. Keep
+          // the original task and media once, plus the latest instruction.
           const blocks = row => typeof row.content === 'string' ? [{ type: 'text', text: row.content }] : row.content;
           context = { ...context, messages: [...context.messages.slice(0, original),
-            { ...control, content: [...blocks(control), ...blocks(source)] }, ...context.messages.slice(original + 2)] };
+            { ...control, content: [...blocks(control), ...blocks(source)] },
+            ...context.messages.slice(original + recovery.length + 1)] };
+          if (recoveryState.startFile && last === control) {
+            context = editRecovery.forNewFile(context, session.getActiveToolNames?.());
+          }
         } else if (last.role === 'user') context = editRecovery.forReadFile(context, original, session.getActiveToolNames?.());
       }
     } else {
@@ -110,6 +114,11 @@ function subscribe(session, listener, getFailureTarget) {
         options = recoveryOptions(session, model, options);
         context = resumed;
       }
+    }
+    if (forkReference) context = require('../conversation/local-fork-text.cjs').addReference(context, forkReference, model);
+    if (references) {
+      try { context = require('../conversation/local-fork-recall.cjs').supplement(context, model, references); }
+      catch { /* Optional recall cannot change the original request on failure. */ }
     }
     request = current;
     if (!toolResultId || last?.role !== 'toolResult' || last.toolCallId !== toolResultId ||
@@ -129,7 +138,11 @@ function subscribe(session, listener, getFailureTarget) {
       return transformed;
     } });
   }
-  agent.streamFunction = streamRequest;
+  const requestWithRecall = recallMessages ? async function (model, context, options) {
+    const references = await require('../conversation/local-fork-recall.cjs').authorized(recallMessages);
+    return streamRequest.call(this, model, context, options, references);
+  } : streamRequest;
+  agent.streamFunction = requestWithRecall;
   const unsubscribe = session.subscribe(event => {
     if (event.type === 'message_end') {
       const message = event.message;
@@ -150,7 +163,7 @@ function subscribe(session, listener, getFailureTarget) {
   });
   return () => {
     unsubscribe();
-    if (agent.streamFunction === streamRequest) agent.streamFunction = stream;
+    if (agent.streamFunction === requestWithRecall) agent.streamFunction = stream;
   };
 }
 

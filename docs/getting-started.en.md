@@ -90,6 +90,41 @@ For old Pi conversations with no ownership record, use **Archive → Import old 
 
 Some older records identify an account but lack verifiable information about the original Hub. They remain stored but hidden; direct opening or importing explains the ownership restriction. Restoring access requires trusted evidence of the original service; the import action cannot take ownership of these records. Keep a backup of the desktop profile and do not delete or manually rewrite ownership records.
 
+### Why does a scheduled automation show “Skipped”?
+
+Open the automation’s run history to see the scheduled time and reason. A slot is skipped if the selected device is offline, unavailable, or fails to accept in time, or if the Hub resumes after the scheduling window. The window allows one polling interval plus 30 seconds for normal delays (150 seconds by default).
+
+A skipped slot creates no chat, sends no failure alert, and does not affect the success rate. It is never rerouted, retried or replayed on reconnect. Recurring schedules check again at the next slot. One-time appointments end there. Model errors and interruptions after acceptance still count as execution outcomes. A desktop that stays in the system tray can still accept work.
+
+### Use FreeHand
+
+[FreeHand](https://github.com/microsoft/FreeHand) works in local macOS and Linux chats. Install it and select an enterprise or custom model. FreeHand has no built-in sandbox and runs commands without individual prompts. Confirm full access for the current chat only in trusted directories. Native Windows, remote dispatch and scheduled runs are unsupported.
+
+## Handle issues and review deliveries on the requirements board
+
+Each bot saves its own switch, runtime, access mode and plugin per account and device. Both bots start off. Settings cover all projects and unlinked work, so previous project-specific opt-ins require confirmation again. Execution and review can incur model usage.
+
+Full access is on by default for both bots, independently of the global chat settings. It allows reading and writing files outside the workspace, running commands and accessing the network. For untrusted content, turn off full access in the bot panel to use standard permissions. Local bots reuse full access already confirmed on this device. Otherwise, confirm the grant when prompted on first use. Switching between standard and full access lets the same runtime submit its report for the current delivery version.
+
+Each bot can use one enabled conversation plugin that requires no additional input. The selection is optional. The execution plugin applies to local tasks and the review plugin checks the pinned delivery. Repository issues run through the approved project workflow. The Pi CLI supports only full access for repository tasks. For standard access, choose a Runner runtime that supports it.
+
+1. Enable GitHub or GitLab issue sync in the admin console. For code changes, map the source repository to a project repository and a delivery workflow with merge approval. Personal claims work independently of project-wide automatic dispatch.
+2. Click the robot in the ready column, choose an execution runtime and enable processing after claim. The bot picks up eligible work you already claimed on this device as well as new claims. It skips direct assignments, canceled queue entries and work with execution history. Ordinary work without a repository can deliver files. For unmapped issues, choose file-only delivery from the card menu or configure a repository first if code must change.
+3. Click the robot in the pending review column, choose a review runtime and enable automatic review. It checks current and future deliveries assigned to you against each acceptance criterion. Imported issues without structured criteria can use an acceptance list or a Markdown checklist in the issue body. Review missing criteria, incomplete evidence and decisions requiring human judgement manually. Turning a bot off or changing its runtime leaves active runs alone. Use the card menu to start, retry or cancel a queued item.
+4. For code changes, open the PR or MR from the requirement details. Work stays in review until a person authorizes the merge, the provider confirms it and the source issue closes.
+
+To claim several issues, filter the pool and choose **Claim multiple**. Select specific issues or all current results, then check the count and execution permissions before confirming. Issues already claimed by someone else or outside your permissions are skipped.
+
+For repository issues you claim, if neither the project nor the Hub specifies a model, the bot uses the same authorized default model on your device as a manual dispatch. If authorization expires, renew it on that device.
+
+If the Runner is starting or busy, or the source issue or remote branch is temporarily unavailable, the bot shows the reason and gradually increases the retry interval to about 15 minutes. Choose **Retry now** when connectivity returns. The bot retries only preflight checks confirmed to precede execution. Check the issue history if the dispatch outcome is uncertain. Closed issues and explicit repository access denials stop automatic retries.
+
+If the provider denies access to a PR or MR after the code is committed, the card stays in progress and shows the access problem. Restore the repository integration's permissions to read code and read and write pull or merge requests. The executor can then retry the current step in the issue's execution log. The workflow verifies and reuses the same commit and moves to review once the PR or MR and approval request exist.
+
+Under the default single-reviewer policy, the project owner who dispatched an agent can review its code for an imported issue without a local creator, requester or designated reviewer. The Hub verifies the repository mapping, execution receipts, branch and pinned commit. It rechecks unassigned reviews on startup. Existing policies still govern human contributions, multiple approvals, merges and deployments.
+
+The picker shows local runtimes that are ready and support standard permissions. The bot stops the current attempt if its runtime becomes unavailable or conflicts with a runtime pinned by the project.
+
 ## Start again and stop
 
 - Use the same launcher next time to keep your data and model settings. Select **Remember account** to prefill your account on this device the next time you sign in to the same Hub.
@@ -99,7 +134,7 @@ Some older records identify an account but lack verifiable information about the
 - The original Hub launcher prepares and starts the desktop. On Linux, if you plan to add the desktop later, start the Hub from a terminal in your graphical login session.
 - Closing the workspace window leaves the desktop app running. Click its tray icon or rerun the launcher with `--desktop` and the same data directory to reopen the workspace.
 - **Quit SoduWork** in the tray exits the desktop app. If you added the desktop to a browser-only Hub, that Hub keeps running until you press **Ctrl+C** in its original terminal. If you started the Hub and desktop together with `--desktop`, quitting the app or pressing **Ctrl+C** in the original terminal ends the whole session.
-- Before updating source, stop the service and back up the entire data directory and any separate desktop profile. Then update the source and run the same launcher. Do not edit the managed application copy inside the data directory.
+- Before updating source, stop the service and back up the entire data directory and any separate desktop profile. Securely back up the matching key file in the hidden sibling directory separately. Then update the source and run the same launcher. Do not edit the managed application copy inside the data directory.
 
 ## Troubleshooting
 
@@ -336,6 +371,36 @@ Use the same data directory for preparation and startup. With `--password-stdin`
 
 For independent source development, see the [developer guide](development.en.md). The Vite proxy defaults to `http://127.0.0.1:9080`; set `SODUWORK_DEV_HUB=http://127.0.0.1:18989` when using this launcher. The default service is accessible only on this computer. For team deployment, see [Docker self-hosting](../ops/self-host/README.md).
 
+### Choose a connector and test a database
+
+Use **Connector Quick Setup** and name the service. Add tags such as `#reporting` to distinguish accounts. For MySQL, PostgreSQL, SQLite, MongoDB, Redis, ClickHouse and Elasticsearch, use the built-in provider. For another service with an MCP endpoint, choose **MCP** and follow the service’s supported authorization flow. A service without an MCP endpoint or a supported protocol needs an adapter. Developers can register a trusted read-only database driver with a reviewed bundled provider definition through [the driver API](../hub-backend/app/services/connector_database.py).
+
+Enter connection details on the private card. For TLS, supply the issuing CA if it is private and use a host listed on the certificate. A failed certificate check does not disable TLS. If the server only supports plaintext, choose **Disable TLS** explicitly on a trusted network. Verify read access first. Use a disposable table to test any granted changes and confirm each operation separately.
+
+### Test personal MCP sign-in
+
+Restart the local Hub and desktop with `sh start.sh --desktop` on macOS or Linux, or `.\start.cmd --desktop` in PowerShell. Use the same instance data directory to preserve grants. Enter “Connect to MCP” in chat and supply a public HTTPS MCP endpoint. The local Hub automatically supplies the encryption key. This path needs no enterprise identity source or bindings file. See [Personal MCP sign-in](../hub-backend/CONNECTOR_OAUTH.en.md#personal-mcp-sign-in) for client registration and provider requirements.
+
+Private MCP access requires operator approval. Stop the Hub and create `connector-routes.json` beside `local-service.json` in the initialized instance data directory. Each pair contains an exact HTTPS MCP address and its OIDC issuer. Do not include credentials.
+
+```json
+[["https://work.example/api/mcp", "https://login.example/realms/team"]]
+```
+
+Start with the usual `--desktop` command and check for “Private connector routes loaded” in the terminal. Routes apply to eligible members of this Hub and require a loopback listener. Remove a pair and restart to disable it. Command-line `--connector-route` options replace all saved routes for that launch only.
+
+### Test enterprise connectors locally
+
+Stop the running Hub first. Copy the [sample policy](../hub-backend/managed-bindings.example.json) to a private location outside the checkout and instance data directory. Keep only the bindings you need. Replace the service URLs, client IDs, scopes and allowed Hub user or organization IDs. Store each secret in a separate restricted file named after its reference, such as `secrets/WORK_GATEWAY`. Keep secret values out of the policy and command line.
+
+```sh
+sh start.sh --desktop --connector-bindings "$HOME/.config/soduwork/bindings.json" --connector-secrets-dir "$HOME/.config/soduwork/secrets"
+```
+
+Omit `--connector-secrets-dir` if there are no secret references. The launcher checks the policy and secret files offline and supplies the settings only to the local Hub. Repeat the same options at each startup and retain the instance data directory, along with its matching key file to decrypt existing grants. The launcher ignores connector settings from the shell and the checkout’s `.env`.
+
+For browser login, register the exact callback `http://127.0.0.1:18989/api/v1/mcp-servers/oauth/callback` with the identity provider. Adjust the port or loopback host if changed. The HTTP exception applies only to this local Hub callback. Login and resource endpoints still require HTTPS. If the provider requires an HTTPS callback, use a Hub deployed over HTTPS.
+
 ## Ports, storage and updates
 
 ```sh
@@ -354,11 +419,11 @@ On Windows, an empty or relative `LOCALAPPDATA` counts as unset and falls back t
 
 On Linux, an unset, empty, or relative `XDG_DATA_HOME` falls back to `~/.local/share`. Absolute values, including paths with spaces, are preserved. An explicit `--data-dir` takes precedence. Existing data is not moved; use its absolute path with `--data-dir` if it was previously stored under a relative XDG directory. The source-directory safety check still applies.
 
-The directory contains the database, attachments, service signing key, logs, and reusable dependencies. The desktop profile normally lives in `desktop-profile/` inside this directory. On macOS, data directories inside `~/Library/Application Support/SoduWork` or `soduwork` use separate desktop profiles under `~/Library/Application Support/SoduWork Development/`, outside the installed client profile. The default retains `source-service-desktop`; custom directories use `source-service-desktop-<directory-id>`, derived from the full data path. If that profile does not exist, a safe existing development profile at `source-service-desktops/<directory-id>/` is reused. When both exist, the standard profile takes precedence. Hub data and accounts stay in place; profile files are never moved or merged. Unsafe output links into installed profiles are rejected before writing files. `--check --desktop` prints the selected desktop profile without creating it. Treat the data directory and desktop profile as private. Never commit it or include it in a source archive. The launcher does not inherit the checkout's `.env`, production database settings, or model credentials.
+The directory contains the database, attachments, logs, and reusable dependencies. `local-service.json` references the signing and connector keys in the sibling directory `.soduwork-source-keys/<keyRef>`. On the first upgrade the launcher migrates legacy key material and preserves existing grants. If the key file is lost, startup stops until you restore the matching backup. The desktop profile normally lives in `desktop-profile/` inside this directory. On macOS, data directories inside `~/Library/Application Support/SoduWork` or `soduwork` use separate desktop profiles under `~/Library/Application Support/SoduWork Development/`, outside the installed client profile. The default retains `source-service-desktop`; custom directories use `source-service-desktop-<directory-id>`, derived from the full data path. If that profile does not exist, a safe existing development profile at `source-service-desktops/<directory-id>/` is reused. When both exist, the standard profile takes precedence. Hub data and accounts stay in place; profile files are never moved or merged. Unsafe output links into installed profiles are rejected before writing files. `--check --desktop` prints the selected desktop profile without creating it. Treat the data directory and desktop profile as private. Never commit it or include it in a source archive. The launcher does not inherit the checkout's `.env`, production database settings, or model credentials.
 
 Before upgrading an older Hub, make sure you can sign in with an administrator account whose password has 8–128 characters and includes a non-whitespace character. Reset older passwords that do not meet these requirements before upgrading, especially if the Hub has only one administrator. Users with a verified email address can also use the password reset flow. The launcher requires 12–128 characters when setting the initial administrator password.
 
-Before updating source, stop the service and back up the entire data directory and any separate desktop profile. Then update the source and run the same launcher again. To roll back, restore the matching source version and data backup together. Do not delete a database to reset a forgotten password.
+Before updating source, stop the service and back up the entire data directory and any separate desktop profile. Securely back up the matching key file in the hidden sibling directory separately. Then update the source and run the same launcher again. To roll back, restore the matching source version and data backup together. Do not delete a database to reset a forgotten password.
 
 ## Verify the source launcher
 

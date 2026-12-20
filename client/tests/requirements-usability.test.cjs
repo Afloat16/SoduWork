@@ -9,6 +9,7 @@ const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
 function views() {
   const scope = { Requirements: R, SoduWorkAPI: {clientId: 'device-a'} };
   scope.window = scope;
+  vm.runInNewContext(read('components/panels/agent-brand.js'), scope);
   vm.runInNewContext(read('components/requirements/requirements-view.js'), scope);
   return scope.RequirementsView;
 }
@@ -61,6 +62,35 @@ test('preparation and review cards hide generic conversation actions while activ
   }
 });
 
+test('failed Issue gates remain actionable after implementation without inventing approval or exposing errors', () => {
+  const view = views(), state = {archive:'active', group:'stage', limits:{}};
+  const base = {...mine, canViewExecution:true, myRoles:['executor'], ai:{state:'done'},
+    origin:'github_issue', workRouting:{issueDelivery:{state:'started', runId:'run'}}};
+  for (const [code, text, stage] of [
+    ['review_access','PR 授权受阻','delivering'], ['merge_access','合并权限受阻','delivering'],
+    ['no_changes','无代码改动','ready'], ['execution_failed','执行失败','ready'],
+  ]) {
+    const task = {...base, issueDeliveryBlock:code, requirementStage:stage};
+    assert.equal(R.stage(task), stage);
+    assert.equal(R.inScope(task, 'actionable'), true);
+    assert.equal(R.canSubmitReview({...task,status:'doing',canSubmitReview:true}), false);
+    assert.equal(R.deliveryProgress(task).text, text);
+    assert.match(R.nextStep(task).text, /执行记录/);
+    for (const render of [view.board, view.list]) {
+      assert.match(render([task],state,{}), new RegExp('title="[^"]*执行记录[^"]*">' + text));
+      assert.doesNotMatch(render([{...task,canViewExecution:false}],state,{}), /受阻|无代码改动|执行失败/);
+    }
+    const watcher = {...task,readOnly:true,myRoles:['repository_member']};
+    assert.equal(R.actionable(watcher),false);
+    assert.doesNotMatch(R.nextStep(watcher).text,/重试当前关口/);
+    assert.equal(R.deliveryProgress({...task,archivedAt:1}),null);
+    assert.equal(R.deliveryProgress({...task,requirementStage:'reviewing'}),null);
+  }
+  assert.equal(R.deliveryProgress({...base,issueDeliveryBlock:'review_access',origin:'gitlab_issue'}).text,'MR 授权受阻');
+  assert.equal(R.deliveryProgress({...base,issueDeliveryBlock:'__proto__'}),null);
+  assert.equal(R.actionable(base),false);
+});
+
 test('四级优先级旗帜位于卡片顶部更多按钮前并有文字标签', () => {
   const view = views();
   for (const [priority, label] of Object.entries(R.priorities)) {
@@ -71,6 +101,29 @@ test('四级优先级旗帜位于卡片顶部更多按钮前并有文字标签',
     assert.ok(html.indexOf('rq-priority-flag') < html.indexOf('rq-card-menu'));
     assert.doesNotMatch(html, /rq-priority is-/);
   }
+});
+
+test('看板卡片只展示执行底座，列表保留完整执行名称', () => {
+  const view = views(), state = {archive: 'active', group: 'stage', limits: {}};
+  for (const [name, engine, brand, label] of [
+    ['小林的电脑 · Codex', 'codex', 'codex', 'Codex'],
+    ['小林的电脑 · Pi', undefined, 'pi', 'Pi'],
+    ['小林 · 工作站 · Qwen Code', 'qwen', 'qwen', 'Qwen Code'],
+    ['小林的电脑', 'zeroclaw', 'zeroclaw', 'ZeroClaw'],
+  ]) {
+    const task = {...mine, status: 'doing', ai: {name, engine}};
+    const board = view.board([task], state, {});
+    assert.ok(board.includes('data-agent-brand="' + brand + '"'));
+    assert.ok(board.includes('title="执行智能体：' + label + '"'));
+    assert.ok(board.includes('<span data-user-content>' + label + '</span>'));
+    assert.doesNotMatch(board, /小林/);
+    assert.ok(view.list([task], state, {}).includes(name));
+  }
+  const card = fields => view.board([{...mine, ...fields}], state, {});
+  assert.match(card({ai: {name: '小林的电脑 · 自定义 & 测试'}}), /执行智能体：自定义 &amp; 测试"/);
+  assert.match(card({ai: {name: '小林的电脑'}}), /执行智能体：AI"/);
+  assert.match(card({assigneeName: '设计组 · 小林'}), /负责人：设计组 · 小林"/);
+  assert.match(card({canClaim: true}), /待认领/);
 });
 
 test('看板与列表展示服务端更新时间、创建回退和缺失记录，不混淆截止日', () => {

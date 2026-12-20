@@ -1,28 +1,3 @@
-
-
-
-
-
-/* ---------- Utilities ---------- */
-const _PRIO_LABEL = window.TaskPriority.labels;
-const _RECUR_LABEL = { daily: '每天', weekly: '每周', monthly: '每月' };
-function _fmtTime(ts) {
-  if (!ts) return '';
-  const d = new Date(ts), p = n => (n < 10 ? '0' : '') + n;
-  return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
-}
-function _fmtDate(ts) {
-  if (!ts) return '';
-  const d = new Date(ts);
-  return (d.getMonth() + 1) + '/' + d.getDate();
-}
-/* Date inputs require yyyy-MM-dd values. */
-function _fmtInputDate(ts) {
-  if (!ts) return '';
-  const d = new Date(ts), p = x => (x < 10 ? '0' : '') + x;
-  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
-}
-
 /* Global event bindings. */
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', _bindPanelEvents);

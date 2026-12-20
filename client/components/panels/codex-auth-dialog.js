@@ -7,6 +7,7 @@
   const allowedUrls = new Set(['https://auth.openai.com/codex/device', 'https://auth.openai.com/device']);
   const failureReasons = Object.freeze({
     runtime_missing: '这台机器上的 Codex 尚不可用，请先检查安装。',
+    status_timeout: '读取本机 Codex 登录状态超时。请重试，或使用独立授权。',
     status_unavailable: '暂时无法确认登录状态。可以重试，或使用独立授权连接 SoduWork。',
     authorization_failed: 'OpenAI 授权未完成，请确认账号允许设备码登录并完成官方页面授权。',
     auth_not_verified: '授权流程已结束，但尚未确认有效登录，请重新检查。',

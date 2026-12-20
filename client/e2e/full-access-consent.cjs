@@ -13,7 +13,8 @@ const assert = require('node:assert/strict');
 const { pathToFileURL } = require('node:url');
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-full-consent-'));
 app.setPath('userData', path.join(profile, 'profile'));
-const out = path.resolve(__dirname, '../../outputs/full-access-consent'); fs.mkdirSync(out, { recursive: true });
+const out = path.resolve(process.env.SODUWORK_CONSENT_PREVIEW_DIR || path.join(__dirname, '../../outputs/full-access-consent'));
+fs.mkdirSync(out, { recursive: true });
 const report = { ok: false, cases: [], screenshots: [], boundary: 'Hidden native windows with production preload, top-frame URL validation and consent IPC; theme-only shell fixture at the production desktop URL, isolated profile and stubbed model/runtime opening.' }, windows = new Set();
 const ownerPage = path.resolve(__dirname, '../desk.html'), ownerURL = pathToFileURL(ownerPage).href;
 let themeSource;
@@ -91,7 +92,7 @@ function opening(confirmFullAccess) {
   require('../main/conversation/requirement-context').cachedIdentity = () => identity;
   const context = vm.createContext({
     _cloudHandoff:{observe(){}}, skillTurn:require('../main/pi-session/skill-turn'), sendIdentityOf:null,
-    app, path, identityOf: async () => identity, _sessionOwners: null, firstTurnTitle: { enroll() {} },
+    app, path, identityOf: async () => identity, _sessionOwners: null, _sharedHistory: null, firstTurnTitle: { enroll() {} },
     memories: { context: async () => ({}), attach: async () => {} }, updateWorkloads: { guard: () => ({ ok: true }) },
     session: { open: async value => { calls.push(value); return { ok: true, session: {sessionId:'consent-fixture',cwd,close:async()=>{}} }; } },
     capabilities: { resolve: async () => ({ catalog: {}, selectedSkills: [], capabilityIds: [] }) },
@@ -127,6 +128,19 @@ app.whenReady().then(async () => {
   themeSource = require('../main/native-theme.cjs').create({ ...electron, allowedFiles: [ownerPage] });
   const confirm = require('../main/access-control/full-access-consent').create({ ...electron, BrowserWindow: HiddenConsent, themeSource });
   let parent = await parentWindow();
+  const defaultConsent = confirm(parent, { scope: 'default' });
+  const settingsDialog = await shown(parent);
+  await shot(settingsDialog, 'full-access-settings');
+  assert.equal(report.screenshots.at(-1).title, '默认使用完全访问？');
+  assert.ok(await settingsDialog.webContents.executeJavaScript(`(()=>{
+    const panel=document.querySelector('.consent'), style=getComputedStyle(panel);
+    return panel.clientWidth===innerWidth && panel.clientHeight===innerHeight &&
+      style.boxShadow==='none' && style.borderTopWidth==='0px' &&
+      document.activeElement.id==='consentCancel' && document.getElementById('consentAllow').disabled;
+  })()`), 'one native surface with cancel focused and approval disabled');
+  await press(settingsDialog, 'Escape');
+  assert.equal(await settled(defaultConsent), false);
+  report.cases.push('settings confirmation fills the native window, Escape cancels');
   const newChat = opening(confirm);
   let task = newChat.open(parent), dialog = await Promise.race([shown(parent), task.then(result => {
     throw Error('New chat returned before native consent: ' + JSON.stringify(result));
@@ -253,14 +267,19 @@ app.whenReady().then(async () => {
     const content=parent.getContentBounds(),bounds=view.getBounds(),popup=dialog.getBounds(),zoom=view.webContents.getZoomFactor();
     const icon=await view.webContents.executeJavaScript('(()=>{const r=document.querySelector("#consentAnchor").getBoundingClientRect();return {top:r.top,left:r.left}})()');
     assert.ok(popup.x>=content.x+bounds.x-1 && popup.x+popup.width<=content.x+bounds.x+bounds.width+1,'native confirmation remains inside the right-hand chat view');
-    assert.ok(popup.y>=content.y+bounds.y-1 && popup.y+popup.height<=content.y+bounds.y+icon.top*zoom-8,'native confirmation stays above the permission icon');
+    const card = await dialog.webContents.executeJavaScript("document.querySelector('.consent').getBoundingClientRect().toJSON()");
+    const expectedBottom = content.y + bounds.y + Math.min(bounds.height, (icon.top - 8) * zoom);
+    assert.ok(popup.y >= content.y + bounds.y - 1 && Math.abs(popup.y + card.bottom - expectedBottom) <= 2,
+      'the visible card keeps the menu edge within the source view ' + JSON.stringify({ popup, card, expectedBottom, icon, zoom }));
+    if (bounds.width === 800) assert.ok(Math.abs(popup.x + card.left - (content.x + bounds.x + icon.left * zoom)) <= 2,
+      'the visible card shares the menu left edge when it fits');
     (report.embeddedPositions ||= []).push({view:bounds,popup,zoom});
   };
   for (const width of [230,310,430,800]) for (const mode of ['draft','session']) {
     view.setBounds({x:990-width,y:30,width,height:660});
     view.webContents.setZoomFactor(width===430?1.25:1);
     await view.webContents.executeJavaScript('document.body.insertAdjacentHTML("beforeend",\'<button id="consentAnchor" style="position:fixed;left:40px;bottom:20px;width:28px;height:28px">权限</button>\')');
-    const request = `(()=>{const r=document.querySelector('#consentAnchor').getBoundingClientRect(),anchor={left:r.left,top:r.top,width:r.width,height:r.height,screenX:screenX+r.left,screenY:screenY+r.top};return `+
+    const request = `(()=>{const r=document.querySelector('#consentAnchor').getBoundingClientRect(),anchor={left:r.left,top:r.top,width:r.width,height:r.height,menuEdge:r.top-8,screenX:screenX+r.left,screenY:screenY+r.top};return `+
       (mode==='draft' ? `soduWorkAPI.conversationSession.confirmNewChatAccess({draftId:'sidebar-${width}',adapterId:'pi',anchor})` : `soduWorkAPI.conversationSession.setAccessMode('sidebar-session','full',${embeddedPolicy.revision},{anchor})`)+`;})()`;
     task=view.webContents.executeJavaScript(request); dialog=await shown(parent); await delay(80);
     await checkEmbeddedPosition(dialog);

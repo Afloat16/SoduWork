@@ -113,6 +113,20 @@ test('titlebar theme accepts only opaque literal colors, enforces contrast, and 
   assert.equal(macWin.win.themes.length, 0);
 });
 
+test('flow reveals the ribbon under overlay controls and retains symbol contrast', () => {
+  for (const platform of ['win32', 'linux', 'darwin']) {
+    const f = fixture(platform), current = f.owner();
+    const apply = flow => f.handlers.get('window-titlebar-theme')(current.event,
+      { backgroundColor: '#fff', symbolColor: '#eee', flow });
+    apply(true);
+    apply(false);
+    assert.deepEqual(current.win.themes, platform === 'darwin' ? [] : [
+      { color: '#00000000', symbolColor: '#000000', height: 34 },
+      { color: '#ffffff', symbolColor: '#000000', height: 34 },
+    ]);
+  }
+});
+
 test('foreign URLs, frames, destroyed and unregistered windows cannot change native controls or menu state', () => {
   const f = fixture(), valid = f.owner();
   const invalid = [f.owner('https://example.com/desk.html').event,

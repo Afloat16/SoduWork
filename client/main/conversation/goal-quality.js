@@ -38,7 +38,7 @@ function deliveryProfile(raw) {
     kind: interactive ? 'interactive' : engineering ? 'engineering'
       : conversational ? 'conversation' : 'general',
     complete: complete || interactive, requiresLaunch: complete || interactive,
-    visible: visible || interactive,
+    visible,
   };
   if (conversational) profile.expectedText = expectedText;
   return profile;
@@ -116,37 +116,6 @@ function visibleUserPrompt(value) {
   return match ? match[1] : source;
 }
 
-function collectEvidence(tools, outputSnapshot) {
-  const rows = Array.isArray(tools) ? tools : [];
-  const files = Array.isArray(outputSnapshot && outputSnapshot.files) ? outputSnapshot.files : [];
-  let mutation = files.length > 0;
-  let verification = false;
-  let launch = false;
-  let visual = false;
-  let failures = 0;
-  rows.forEach((item) => {
-    const name = String(item && item.name || '').toLowerCase();
-    let detail = '';
-    try { detail = JSON.stringify(item && item.args || {}).toLowerCase(); }
-    catch (e) { detail = ''; }
-    if (item && item.isError) failures += 1;
-    if (/(write|edit|patch|create|save)/.test(name)) mutation = true;
-    if (/(npm|pnpm|yarn|bun|npx|python|python3|pytest|cargo|go|dotnet|mvn|gradle|make|cmake|docker|curl|invoke-webrequest).{0,32}(test|build|lint|typecheck|check|verify|pytest|unittest|vitest|jest|playwright|cypress|health)|\b(pytest|unittest|vitest|jest|playwright|cypress|cargo test|go test|dotnet test|mvn test|gradle test)\b/.test(detail)) verification = true;
-    if (/(npm|pnpm|yarn|bun).{0,12}(start|dev|serve)|uvicorn|gunicorn|flask run|docker compose.{0,12}up|healthz|localhost|127\.0\.0\.1/.test(detail)) launch = true;
-    if (/(browser|computer|screenshot|playwright|cypress)/.test(name + ' ' + detail)) visual = true;
-  });
-  return {
-    toolCount: rows.length,
-    changedFileCount: files.length,
-    mutation,
-    verification,
-    launch,
-    visual,
-    failures,
-    truncated: Boolean(outputSnapshot && outputSnapshot.truncated),
-  };
-}
-
 function evidenceKey(name, detail) {
   const signal = name + ' ' + detail;
   if (/(playwright|cypress)/.test(signal)) return 'visual-test';
@@ -163,7 +132,7 @@ function evidenceKey(name, detail) {
   return name || 'tool';
 }
 
-function collectEvidenceV2(tools, outputSnapshot) {
+function collectEvidence(tools, outputSnapshot) {
   const rows = Array.isArray(tools) ? tools : [];
   const files = Array.isArray(outputSnapshot && outputSnapshot.files)
     ? outputSnapshot.files : [];
@@ -542,7 +511,7 @@ function fromEntries(entries) {
 module.exports = {
   ENTRY_TYPE, INTERNAL_MARKER, IMPLEMENT_MARKER, REPAIR_MARKER, CONTINUE_MARKER, NORMAL_MARKER,
   PASS_MARKER, BLOCKED_MARKER, deliveryProfile, conversationPrompt, implementationPrompt, continuationPrompt, normalPrompt,
-  visibleUserPrompt, collectEvidence: collectEvidenceV2, evidenceText, machineGate,
+  visibleUserPrompt, collectEvidence, evidenceText, machineGate,
   verifierSystemPrompt, verificationPrompt, structuredOutcome, repairReason, finalPrompt,
   reviewPrompt, repairPrompt, blockedPrompt,
   isInternalPrompt, outcome, cleanVisible, auditVisible, fromEntries,

@@ -416,7 +416,7 @@ test('authorized market app connects to its own local MCP; every proxy call rech
     assert.match(resolved.applicationGuide, /"spaceId":"team"/);
     assert.ok(resolved.applicationGuide.includes(origin + '/mcp'));
     assert.doesNotMatch(resolved.applicationGuide, /market-local-secret|fixture-hub-ticket/);
-    const spec = JSON.parse(fs.readFileSync(resolved.grant.configFile)).servers.cloud;
+    const spec = require('../../skills/mcp-tools/scripts/lease-file.cjs').load(resolved.grant.configFile).servers.cloud;
     const call = () => fetch(spec.url, { method: 'POST', headers: spec.headers, body: '{}' });
     assert.equal((await call()).status, 200);
     plugin.permissions.canUse = false; assert.equal((await call()).status, 401);

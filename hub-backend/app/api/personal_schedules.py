@@ -58,7 +58,7 @@ async def my_schedules(client: Client = Depends(current_client),
 async def schedule_desktop_targets(client: Client = Depends(current_client), session: AsyncSession = Depends(get_session)):
     from sqlalchemy import select
 
-    from ..agent_catalog import AGENTS
+    from ..agent_catalog import DISPATCH_AGENTS as AGENTS
     from ..automation_models import RunnerNode
     from ..services import runner_hub
     from .desktop_capabilities import is_desktop, owner

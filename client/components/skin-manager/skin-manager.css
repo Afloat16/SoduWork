@@ -1,7 +1,3 @@
-
-
-
-
 /* Main container. */
 .skin-manager{
   position:fixed;z-index:65;
@@ -11,7 +7,7 @@
   padding:0;
   border-radius:var(--r-xl);
   background:var(--bg-0);
-  box-shadow:var(--shadow-xl);
+  box-shadow:none;
   opacity:0;pointer-events:none;
   transform:translate(-50%,-50%) scale(.92);
   transform-origin:center center;
@@ -56,7 +52,7 @@
   transition:background-color .15s ease,color .15s ease,transform .12s ease;
   flex-shrink:0;
 }
-.sm-close:hover{background:var(--bg-2);color:var(--ink-2);transform:rotate(90deg)}
+.sm-close:hover{background:var(--bg-2);color:var(--ink-2)}
 .sm-close:active{transform:scale(.88)}
 
 /* Content. */
@@ -72,19 +68,13 @@
 .skin-section{margin-bottom:20px}
 .skin-section:last-child{margin-bottom:0}
 .skin-section-title{
-  position:relative;
   display:flex;align-items:center;gap:8px;
-  padding:4px 0 4px 12px;
-  font-size:max(var(--font-min-readable, 12px), calc(var(--text-md) * var(--font-scale, 1)));font-weight:600;color:var(--ink-2);
+  padding:4px 8px;
+  font-size:var(--ui-font-16,16px);font-weight:600;color:var(--ink);
   margin-bottom:10px;
 }
-.skin-section-title::before{
-  content:'';position:absolute;left:0;top:5px;bottom:5px;
-  width:3px;border-radius:2px;
-  background:var(--accent);
-}
 .skin-section-title .hint{
-  font-size:max(var(--font-min-readable, 12px), calc(var(--text-sm) * var(--font-scale, 1)));font-weight:400;color:var(--ink-4);
+  font-size:var(--ui-font-13,13px);font-weight:400;color:var(--ink-3);
 }
 
 /* Skin grid. */
@@ -102,21 +92,19 @@
 .skin-card{
   position:relative;
   border:1px solid var(--line);
-  border-radius:var(--r-md);
+  border-radius:12px;
   background:var(--bg-0);
   overflow:hidden;
-  transition:border-color .15s ease,box-shadow .15s ease,background-color .15s ease;
+  transition:border-color .15s ease,background-color .15s ease;
 }
 .skin-card:hover{
-  border-color:var(--line-3);
-  box-shadow:0 2px 8px rgba(33,52,79,.07);
+  border-color:color-mix(in srgb,var(--accent) 45%,var(--line));
 }
 .skin-card:active{
   background:var(--bg-1);
 }
 .skin-card.active{
   border-color:var(--accent);
-  box-shadow:0 0 0 2px var(--accent-soft-2);
 }
 .skin-card.active::after{
   content:'✓';
@@ -127,7 +115,6 @@
   color:#fff;font-size:max(var(--font-min-readable, 14.5px), 11px);font-weight:700;
   display:flex;align-items:center;justify-content:center;
   z-index:3;
-  box-shadow:var(--shadow-xs);
 }
 
 /* Preview region. */
@@ -172,20 +159,6 @@
   object-fit:contain;
 }
 .sp-soduwork-stage.frame-fail .sp-soduwork-frame{display:none}
-.sp-soduwork-shell{
-  position:relative;width:50px;height:50px;border-radius:17px;
-  background:linear-gradient(145deg,#fff 4%,#f5f9ff 58%,#dce9ff);
-  border:1.5px solid #8fb8ff;
-  box-shadow:0 6px 14px rgba(79,143,245,.18),inset 0 1px 0 #fff;
-}
-.sp-soduwork-dot{
-  position:absolute;width:11px;height:11px;border-radius:4px;
-  box-shadow:inset 0 1px 1px rgba(255,255,255,.4);
-}
-.sp-soduwork-dot.orange{left:11px;top:11px;background:#ffac2f}
-.sp-soduwork-dot.blue{right:11px;top:11px;background:#4f8ff5}
-.sp-soduwork-dot.mint{left:11px;bottom:11px;background:#20c79a}
-.sp-soduwork-dot.pink{right:11px;bottom:11px;background:#ef5f92}
 .sp-soduwork-status{
   position:absolute;right:-4px;top:-4px;width:8px;height:8px;border-radius:50%;
   background:#20c79a;border:2px solid #f3f7ff;
@@ -244,16 +217,16 @@
 
 /* Card information. */
 .skin-info{
-  padding:7px 10px 8px;
+  padding:10px 12px;
   text-align:left;
 }
 .skin-info .si-name{
-  font-size:max(var(--font-min-readable, 12px), calc(var(--text-sm) * var(--font-scale, 1)));font-weight:600;color:var(--ink-2);
+  font-size:var(--ui-font-14,14px);font-weight:600;color:var(--ink);
   margin-bottom:3px;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
 }
 .skin-info .si-desc{
-  font-size:max(var(--font-min-readable, 12px), calc(var(--text-xs) * var(--font-scale, 1)));color:var(--ink-4);
+  font-size:var(--ui-font-13,13px);color:var(--ink-3);
   line-height:1.4;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
 }
@@ -262,17 +235,9 @@
   margin-top:4px;
 }
 .skin-tags .si-tag{
-  font-size:max(var(--font-min-readable, 14.5px), 9px);font-weight:600;
-  padding:1px 5px;border-radius:var(--r-sm);
-  background:var(--accent-soft);
-  color:var(--accent);
-}
-.skin-tags .si-tag.t-tube{
-  background:rgba(16,185,129,.1);
-  color:var(--s-done);
-}
-.skin-tags .si-tag.t-cloud{
-  background:rgba(156,163,175,.12);
+  font-size:var(--ui-font-12,12px);font-weight:500;
+  padding:1px 6px;border-radius:5px;
+  background:var(--bg-1);
   color:var(--ink-3);
 }
 
@@ -280,42 +245,9 @@
 .skin-card.remote .sp-cloud-badge{
   position:absolute;top:6px;right:6px;
   font-size:max(var(--font-min-readable, 14.5px), 10px);line-height:1;
-  background:rgba(59,130,246,.9);color:#fff;
-  padding:2px 6px;border-radius:var(--r-sm);
-  box-shadow:var(--shadow-xs);
-}
-
-/* User identity row. */
-.skin-user-bar{
-  display:flex;align-items:center;gap:10px;
-  padding:10px 12px;margin-bottom:8px;
-  background:var(--bg-1);
-  border-radius:var(--r-md);
-}
-.skin-user-bar .su-avatar{
-  width:36px;height:36px;border-radius:50%;
   background:var(--accent);color:#fff;
-  display:flex;align-items:center;justify-content:center;
-  font-size:max(var(--font-min-readable, 12px), calc(var(--text-lg) * var(--font-scale, 1)));font-weight:600;flex-shrink:0;
-  box-shadow:var(--shadow-xs);
+  padding:2px 6px;border-radius:var(--r-sm);
 }
-.skin-user-bar .su-info{flex:1;min-width:0;}
-.skin-user-bar .su-name{
-  font-size:max(var(--font-min-readable, 12px), calc(var(--text-md) * var(--font-scale, 1)));font-weight:600;color:var(--ink);
-  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
-}
-.skin-user-bar .su-uid{
-  font-size:max(var(--font-min-readable, 12px), calc(var(--text-xs) * var(--font-scale, 1)));color:var(--ink-4);font-family:var(--font-mono);
-  margin-top:2px;
-}
-.skin-user-bar .su-edit{
-  width:28px;height:28px;border-radius:var(--r-sm);border:none;
-  background:var(--bg-2);color:var(--ink-3);
-  font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-14, 14px));
-  display:flex;align-items:center;justify-content:center;
-  transition:background-color .15s ease;
-}
-.skin-user-bar .su-edit:hover{background:var(--bg-3);}
 
 /* Owned-skin badge. */
 .skin-card.mine .sp-mine-badge{
@@ -327,4 +259,242 @@
 }
 .skin-tags .si-tag.t-mine{
   background:rgba(245,158,11,.12);color:#d97706;
+}
+
+/* The illustration and the color samples describe the skin being previewed.
+   The selection, focus ring and current status use the actual active theme. */
+#skinBody{container:skin-picker / inline-size}
+#skinBody .skin-grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:clamp(12px,1.2cqi,20px)}
+#skinBody .skin-section-title{
+  padding:0;margin:0 0 clamp(12px,1.55cqi,22px);gap:10px;
+  font-size:max(13px,calc(clamp(16px,1.8cqi,23px) * var(--font-scale,1)));font-weight:700;
+}
+#skinBody .skin-section-title::before{content:"";height:1.25em;width:.32em;border-radius:4px;background:var(--section-marker,var(--accent))}
+#skinBody .skin-section-title .hint{font-size:max(var(--font-min-readable,12px),.85em)}
+#skinBody .skin-count:lang(zh)::after{content:" 款"}
+
+/* theme-allow: SoduWork illustration swatches */
+.skin-hero,.skin-choice{--a:#73c0ff;--b:#8fe4cf;--c:#c9a6ff;--d:#ffb65b}
+/* theme-allow: Glass illustration swatches */
+:is(.skin-hero,.skin-choice)[data-id="bear-vivid"]{--a:#50a1ff;--b:#56eafa;--c:#8bd1f6;--d:#e6f3ff}
+/* theme-allow: Multicolor illustration swatches */
+:is(.skin-hero,.skin-choice)[data-id="box-biz"]{--a:#ff9e34;--b:#58b6ff;--c:#70dea5;--d:#ff78a6}
+/* theme-allow: Ice illustration swatches */
+:is(.skin-hero,.skin-choice)[data-id="diamond-ice"]{--a:#aa7af6;--b:#bd9afa;--c:#d1c1fc;--d:#efeaff}
+/* theme-allow: Cinnabar illustration swatches */
+:is(.skin-hero,.skin-choice)[data-id="bear-ruby"]{--a:#c7442e;--b:#fa725f;--c:#f1947d;--d:#fff2e9}
+/* theme-allow: Jade illustration swatches */
+:is(.skin-hero,.skin-choice)[data-id="jade-orb"]{--a:#7d9284;--b:#a4b3a6;--c:#c5c9bb;--d:#d7d8ce}
+/* theme-allow: Companion illustration swatches */
+:is(.skin-hero,.skin-choice)[data-id="soduwork-signature"]{--a:#619fff;--b:#56eaf9;--c:#bf92ff;--d:#ffc2a9}
+
+.skin-hero{
+  position:relative;display:flex;align-items:center;box-sizing:border-box;
+  min-height:max(142px,23.48cqi);padding:14px 4.8%;
+  overflow:hidden;background:var(--accent-soft);border-radius:18px;
+}
+.skin-scene{display:block;width:100%;object-fit:cover;pointer-events:none}
+.skin-hero-art{position:absolute;inset:0;container-type:size;pointer-events:none}
+/* Scale down only when the banner cannot accommodate the full-size pet. */
+.skin-hero-art > *{
+  --pet-size:min(180px,36cqw,82cqh);
+  --pet-right:min(40px,8cqw);
+}
+.skin-hero-pet{
+  position:absolute;right:var(--pet-right);bottom:min(24px,11cqh);
+  width:var(--pet-size);aspect-ratio:1;
+}
+.skin-hero-pet svg{position:relative;display:block;width:100%;height:100%}
+.skin-hero-pet::before{
+  content:"";position:absolute;inset:87% -18% -11%;
+  --shade:color-mix(in srgb,var(--a) 50%,var(--ink));
+  background:radial-gradient(ellipse 34% 28% at 50% 55%,var(--shade),transparent 72%),
+    radial-gradient(ellipse,color-mix(in srgb,var(--shade) 70%,transparent),transparent 68%);
+}
+.skin-hero:is([data-id="bear-vivid"],[data-id="diamond-ice"]) .skin-hero-pet::before{opacity:.4}
+/* Measure the logo box without shrinking it to fit the sparkle beside it. */
+.skin-hero[data-id="soduwork-logo"] .skin-hero-pet svg{overflow:visible}
+.skin-hero[data-id="soduwork-signature"] .skin-hero-pet{
+  --pet-right:clamp(12px,3.2cqw,22px);
+}
+/* Back the sprite's transparent muzzle and chest so the illustration cannot
+   show through them. Face the companion toward the title as in the banner. */
+.skin-hero[data-id="soduwork-signature"] .skin-hero-pet svg{
+  transform:scaleX(-1);
+  background:radial-gradient(ellipse 26% 11% at 61% 31%,var(--bg-0) 97%,transparent),
+    radial-gradient(ellipse 12% 17% at 60% 60%,var(--bg-0) 97%,transparent);
+}
+
+/* The banners are flattened. Keep the original crop up to the pet, then
+   blend into the clean right edge of the same illustration behind the cutout. */
+.skin-backdrop{
+  position:absolute;inset:0;
+  --unit:max(calc(100cqw / 1303),calc(100cqh / 306));
+  --anchor:.78;
+  --split:calc(100cqw * var(--anchor) + (var(--start) - 1303 * var(--anchor)) * var(--unit));
+  --blend:calc(56 * var(--unit));
+  --stretch:calc((100cqw - var(--split) + var(--blend)) * 1303 / (1303 - var(--end)));
+  background-position:right center;background-size:var(--stretch) 100%;background-repeat:no-repeat;
+}
+.skin-backdrop .skin-scene{
+  position:relative;height:100%;object-position:calc(100% * var(--anchor)) center;
+  mask-image:linear-gradient(to right,currentColor calc(var(--split) - var(--blend)),transparent var(--split));
+}
+/* Finish the translucent preview window where it ran underneath the old pet. */
+.skin-backdrop::before{
+  content:"";position:absolute;left:calc(var(--split) - var(--blend) * 1.5);right:22%;top:13%;bottom:14%;
+  background:linear-gradient(to bottom,transparent 14%,color-mix(in srgb,var(--bg-0) 40%,transparent) 15%,transparent 17%),
+    color-mix(in srgb,var(--bg-0) 40%,transparent);
+  border:1px solid color-mix(in srgb,var(--bg-0) 60%,transparent);
+  border-radius:0 7cqh 7cqh 0;box-shadow:0 1cqh 5cqh color-mix(in srgb,var(--ink) 12%,transparent);
+}
+.skin-hero:is([data-id="soduwork-logo"],[data-id="box-biz"],[data-id="jade-orb"]) .skin-backdrop::before{
+  top:10%;bottom:25%;right:27%;
+}
+.skin-hero[data-id="soduwork-signature"] .skin-backdrop::before{bottom:10%;right:18%}
+/* The jade shadow runs to the edge, so use the empty floor on the left. */
+.skin-hero[data-id="jade-orb"] .skin-backdrop{background-position:left center;background-size:210% 100%}
+/* The glass pet rests on the ripples at the bottom of its illustration. */
+.skin-hero[data-id="bear-vivid"] .skin-backdrop::after{
+  content:"";position:absolute;inset:0;
+  background:inherit;background-size:calc(var(--pet-size) * 5) 100%;
+  background-position:right calc(var(--pet-right) - var(--pet-size) * .42) bottom;
+  mask-image:linear-gradient(to top,currentColor 6%,transparent 10%),
+    linear-gradient(to left,currentColor 25%,transparent 50%);
+  mask-composite:intersect;
+}
+.skin-legacy{position:absolute;right:5%;width:40%;height:76%;border-radius:12px;object-fit:cover;object-position:center top}
+.skin-copy{position:relative;max-width:43%;display:grid;justify-items:start;gap:clamp(9px,1.6cqi,16px);color:var(--ink)}
+.skin-in-use{
+  display:flex;align-items:center;white-space:nowrap;gap:.8em;padding:.42em 1em;border-radius:999px;
+  background:var(--action-primary,var(--accent));color:var(--action-on-primary,#fff);
+  font:600 max(12px,min(16px,calc(1.6cqi * var(--font-scale,1))))/1.3 var(--font-ui);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 12%,transparent),0 3px 8px color-mix(in srgb,var(--accent) 10%,transparent);
+}
+.skin-in-use::before{content:"";flex:none;width:.82em;height:.45em;border:solid currentColor;border-width:0 0 .16em .16em;transform:translateY(-14%) rotate(-45deg)}
+.skin-copy strong{
+  font:750 max(18px,min(54px,calc(5cqi * var(--font-scale,1))))/1.17 var(--font-ui);
+  letter-spacing:0;overflow-wrap:anywhere;
+}
+.skin-colors{display:flex;gap:clamp(4px,.45cqi,7px);flex:none}
+.skin-colors i{width:clamp(8px,1.05cqi,15px);aspect-ratio:1;border-radius:50%;background:var(--a)}
+.skin-colors i:nth-child(2){background:var(--b)}
+.skin-colors i:nth-child(3){background:var(--c)}
+.skin-colors i:nth-child(4){background:var(--d)}
+.skin-hero .skin-colors{gap:clamp(6px,1.55cqi,24px)}
+/* theme-allow: Light catching the rim of the sample tiles */
+.skin-hero .skin-colors i{
+  width:clamp(15px,2.46cqi,40px);border-radius:26%;
+  box-shadow:inset 0 1px 2px #fff8,0 3px 9px color-mix(in srgb,var(--a) 15%,transparent);
+}
+
+.skin-choice{
+  display:flex;flex-direction:column;text-align:left;padding:0;color:var(--ink);
+  cursor:pointer;border-radius:14px;box-shadow:0 3px 12px color-mix(in srgb,var(--ink) 2%,transparent);
+}
+.skin-choice .skin-scene{aspect-ratio:1.94;object-position:center bottom}
+.skin-choice:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.skin-choice:hover{box-shadow:0 5px 18px color-mix(in srgb,var(--ink) 7%,transparent)}
+.skin-choice.active{box-shadow:0 0 0 .5px var(--accent)}
+.skin-choice.active::after{
+  width:clamp(23px,2.2cqi,30px);height:auto;aspect-ratio:1;top:6px;right:7px;
+  /* Clip only the optional gradient to the tick, leaving the disc white. */
+  background:var(--selection-check,none) text,var(--bg-0);
+  color:var(--selection-check-ink,var(--accent));
+  font-size:clamp(14px,1.4cqi,19px);box-shadow:0 2px 7px color-mix(in srgb,var(--accent) 26%,transparent);
+}
+@media (forced-colors:active){
+  .skin-choice.active::after{color:ButtonText}
+}
+.skin-caption{
+  display:flex;align-items:center;justify-content:space-between;width:100%;box-sizing:border-box;
+  padding:6px clamp(10px,1.65cqi,24px);gap:6px;font:650 max(12px,calc(clamp(14px,1.45cqi,19px) * var(--font-scale,1)))/1.28 var(--font-ui);
+}
+.skin-label{overflow-wrap:anywhere}
+.skin-choice:not([data-id="box-biz"],[data-id="jade-orb"]) .skin-colors i:last-child{display:none}
+
+@container skin-picker (max-width:920px){#skinBody .skin-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@container skin-picker (max-width:675px){
+  #skinBody .skin-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .skin-caption .skin-colors,.skin-brand{display:none}
+  .skin-in-use{padding:5px 10px;gap:6px}
+  .skin-hero{padding-block:14px;background:color-mix(in srgb,var(--a) 13%,var(--bg-0))}
+  .skin-backdrop{mask-image:linear-gradient(to right,transparent 38%,currentColor 55%)}
+}
+@container skin-picker (max-width:415px){
+  .skin-hero{min-height:116px;padding:12px 4%}
+  .skin-caption{padding:9px}
+}
+@container skin-picker (max-width:290px){#skinBody .skin-grid{grid-template-columns:1fr}}
+
+/* Keep typography relative to the actual artwork column. The source has
+   generous side margins, so crop those before cropping the illustration. */
+.appearance-top {
+  display:grid; grid-template-columns:minmax(0,1fr) clamp(380px,36cqi,446px);
+  gap:20px; margin-bottom:22px;
+}
+#skinPreview { container:skin-preview / inline-size; display:grid; align-items:center }
+#skinPreview .skin-hero {
+  width:100%; height:100%; min-height:24cqi; max-height:36cqi;
+}
+#skinPreview .skin-brand { display:none }
+#skinBody .display-prefs {
+  display:grid; padding:0 18px;
+  border:1px solid var(--line); border-radius:16px; background:var(--bg-0);
+}
+#skinBody .display-heading {
+  display:flex; align-items:center;
+  min-height:48px; font-size:var(--ui-font-16,16px);
+}
+#skinBody .display-pref {
+  display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center;
+  align-content:center; gap:4px 12px; min-height:61px; box-sizing:border-box;
+  padding:8px 0; border-top:1px solid var(--line);
+}
+#skinBody .display-pref .k { font-weight:600; color:var(--ink); font-size:var(--ui-font-14,14px) }
+#skinBody .display-pref .set-note { text-wrap:balance; color:var(--ink-3); font-size:var(--ui-font-12,12px); line-height:1.4 }
+#skinBody .display-pref :is(.seg,input) { grid-area:1/2/3/3 }
+#skinBody .seg { display:flex; padding:3px; gap:2px; border-radius:9px; background:var(--bg-1) }
+#skinBody .seg button {
+  flex:1; border:0; border-radius:6px; min-height:30px; min-width:34px; padding:4px 8px;
+  font-size:var(--ui-font-14,14px); color:var(--ink-2); background:transparent;
+}
+#skinBody .seg button:hover { background:var(--action-subtle,var(--accent-soft)); color:var(--accent) }
+#skinBody .seg button.active {
+  font-weight:650; color:var(--accent); background:var(--bg-0);
+  box-shadow:0 1px 4px color-mix(in srgb,var(--ink) 16%,transparent);
+}
+#skinBody :is(button,input):focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+.motion-sample {
+  width:min(144px,100%); height:6px; border-radius:6px;
+  background:linear-gradient(100deg,var(--accent),var(--boxlid-2),var(--boxlid-3),var(--boxlid-4),var(--boxlid-1),var(--accent)) 0 50% / 160% 100%;
+}
+#skinBody .display-style, #skinBody .pref-switch { min-height:51px; padding-block:7px }
+#skinBody .display-style .seg { grid-row:1 }
+#skinBody .display-style .seg button { min-width:52px }
+#skinBody .pref-switch:has(:disabled) { opacity:.55; cursor:default }
+/* Keep the illustrated window clear of the name when the preview gets taller. */
+@container skin-preview (max-width:760px) {
+  .skin-backdrop { --anchor:.60 }
+}
+#skinBody .seg:lang(en) button { flex:1 0 auto }
+@container skin-picker (920px < width <= 1200px) {
+  .appearance-top { gap:16px }
+  #skinPreview .skin-hero { max-height:53cqi }
+  #skinBody .display-prefs { padding-inline:14px }
+  #skinBody .display-pref { gap:3px 8px; padding-block:5px }
+  #skinBody .display-pref:lang(en) .seg { grid-row:1 }
+  #skinBody .display-pref:lang(en) .set-note { grid-column:1/-1 }
+}
+@container skin-picker (max-width:920px) {
+  .appearance-top { grid-template-columns:minmax(0,1fr); gap:16px }
+  #skinPreview .skin-hero { height:auto; min-height:max(136px,23.48cqi); max-height:none }
+}
+@container skin-picker (max-width:675px) {
+  #skinPreview .skin-hero { min-height:clamp(120px,27cqi,154px) }
+  #skinBody .display-prefs { padding:0 14px }
+}
+@container skin-picker (max-width:415px) {
+  #skinBody .display-pref:not(.pref-switch) { grid-template-columns:1fr }
+  #skinBody .display-pref .seg { grid-area:auto; order:1; margin-top:4px }
 }

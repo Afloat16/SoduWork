@@ -715,3 +715,72 @@ test('publication records show distinct empty states and escape plugin and revie
   search.value = 'missing'; search.listeners.get('input')();
   assert.ok(list.innerHTML.includes('没有匹配的申请'));
 });
+
+test('plugin shortcuts honor the current account, actual launch permissions and filters', async () => {
+  let scope = 'team-a';
+  const prefs = new Map();
+  const builtin = pluginId => ({ pluginId, name: pluginId, builtIn: true, personal: true });
+  const catalog = { items: [
+    builtin('local:plugin-builder'), builtin('local:skill-studio'), builtin('local:mcp-studio'),
+    { ...builtin('local:disabled'), enabled: false },
+    { pluginId: 'ready', name: 'Team method', installed: true, organizationWide: true },
+    { pluginId: 'blocked', name: 'Restricted', installed: true, organizationWide: true, conversationUse: { available: false } },
+  ] };
+  const api = { pluginCatalog: async () => catalog, taskStorageKey: () => scope };
+  const sandbox = { window: {
+    localStorage: { getItem: key => prefs.get(key) || null, setItem: (key, value) => prefs.set(key, value) },
+    SoduWorkCreation: { enabled: kind => kind === 'plugin' },
+  }, document: { activeElement: null }, SoduWorkAPI: api };
+  vm.createContext(sandbox);
+  for (const file of ['plugin-catalog-format.js', 'plugin-dependency-ux.js', 'plugin-lifecycle.js',
+    'panels-capability-directory.js', 'plugin-presentation.js', 'panels-capability-plugins.js']) {
+    vm.runInContext(read(file), sandbox, { filename: file });
+  }
+  const controls = new Map();
+  const control = id => ({ addEventListener(event, handler) { controls.set(id, handler); } });
+  const content = { innerHTML: '', scrollTop: 0, contains: () => false, querySelectorAll: () => [],
+    querySelector: id => control(id) };
+  let options;
+  const ctx = { api, closeModal() {}, openModal(title, sub, body) {
+    options = Array.from(body.matchAll(/data-plugin-pin="([^"]+)"( checked)?/g), ([, pluginPin, checked]) => ({
+      dataset: { pluginPin }, checked: Boolean(checked), ...control(pluginPin),
+    }));
+    return { querySelectorAll: () => options, querySelector: id => control(id) };
+  } };
+  const panel = sandbox.window.SoduWorkCapabilityPlugins;
+  await panel.load();
+  const pinnedIds = () => Array.from(content.innerHTML.matchAll(/class="cap-pin-use"[^>]+data-plugin-use="([^"]+)"/g), m => m[1]);
+  panel.render(content, '', ctx);
+  assert.deepEqual(pinnedIds(), ['local:plugin-builder', 'local:skill-studio', 'local:mcp-studio']);
+  assert.equal((content.innerHTML.match(/<article\b/g) || []).length, catalog.items.length);
+  assert.doesNotMatch(content.innerHTML, /data-plugin-use="(blocked|local:disabled)"/);
+  controls.get('#capPluginPins')();
+  assert.equal(options.length, 4);
+  assert.equal(options[3].disabled, true);
+  options[1].checked = false;
+  controls.get('local:skill-studio')();
+  assert.equal(options[3].disabled, false);
+  options[3].checked = true;
+  controls.get('ready')();
+  controls.get('#capPinSave')();
+  assert.deepEqual(pinnedIds(), ['local:plugin-builder', 'local:mcp-studio', 'ready']);
+  panel.render(content, 'team method', ctx);
+  assert.deepEqual(pinnedIds(), []);
+  assert.equal((content.innerHTML.match(/data-plugin-use="ready"/g) || []).length, 1);
+  panel.render(content, '', ctx);
+  controls.get('#capPluginPins')();
+  scope = 'team-b';
+  controls.get('#capPinSave')();
+  assert.equal(prefs.size, 1, 'save cannot cross account boundaries');
+  panel.render(content, '', ctx);
+  assert.deepEqual(pinnedIds(), ['local:plugin-builder', 'local:skill-studio', 'local:mcp-studio']);
+  scope = 'team-a';
+  catalog.items[4].permissions = { canUse: false };
+  panel.render(content, '', ctx);
+  assert.deepEqual(pinnedIds(), ['local:plugin-builder', 'local:mcp-studio']);
+  assert.doesNotMatch(content.innerHTML, /data-plugin-use="ready"/);
+  controls.get('#capPluginSource')({ target: { value: 'enterprise' } });
+  assert.doesNotMatch(content.innerHTML, /data-plugin="local:/);
+  controls.get('#capPluginLayout')();
+  assert.match(content.innerHTML, /class="cap-plugin-grid is-list"/);
+});

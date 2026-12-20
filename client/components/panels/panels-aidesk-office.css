@@ -2,11 +2,11 @@
  * Agent workbench: show availability, active task actions, and recent deliveries.
  */
 #aiDeskPanel {container:ai-panel / inline-size;}
-#aiDeskPanel .dk-office-layout {box-sizing:border-box; width:100%; min-height:0; display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:max-content minmax(max-content,1fr) max-content; align-content:start; gap:12px; overflow-y:auto; overflow-x:hidden; scrollbar-gutter:stable; padding:14px clamp(14px,1.5vw,24px) 16px; background:var(--bg-1);}
+#aiDeskPanel .dk-office-layout {box-sizing:border-box; width:100%; min-height:0; display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:max-content minmax(max-content,1fr) max-content; align-content:start; gap:12px; overflow-y:auto; overflow-x:hidden; scrollbar-gutter:stable; padding:14px clamp(14px,1.5vw,24px) 16px; background:var(--ws-main-bg,var(--bg-1));}
 #aiDeskPanel .dk-office-layout > .dk-office-stage {display:contents;}
 html #aiDeskPanel .dk-office-layout.dk-main:not(.is-task-view) > .dk-office-inspector.dk-body {display:none;}
 html #aiDeskPanel .dk-office-layout.dk-main > .dk-office-inspector.dk-body > * {width:auto; max-width:none; margin:0;}
-#aiDeskPanel .dk-office-layout.is-task-view {display:block; max-width:none; overflow:auto; padding:18px clamp(18px,2vw,32px) 32px; background:var(--bg-1);}
+#aiDeskPanel .dk-office-layout.is-task-view {display:block; max-width:none; overflow:auto; padding:18px clamp(18px,2vw,32px) 32px; background:var(--ws-main-bg,var(--bg-1));}
 #aiDeskPanel .dk-office-layout.is-task-view > .dk-office-stage {display:none;}
 html #aiDeskPanel .dk-office-layout.dk-main.is-task-view > .dk-office-inspector.dk-body {display:block; width:100%; max-width:1760px; min-height:100%; margin-inline:auto; padding:0; border:0; border-radius:0; box-shadow:none; background:transparent;}
 
@@ -51,13 +51,13 @@ html #aiDeskPanel .dk-office-layout.dk-main.is-task-view > .dk-office-inspector.
 .aio-office-filters button {min-height:34px; display:inline-flex; align-items:center; gap:7px; padding:0 12px; border:0; border-radius:8px; background:transparent; color:var(--ink-3); font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px)); font-weight:500; white-space:nowrap; cursor:pointer;}
 .aio-office-filters button em {color:var(--ink-3); font:var(--ui-font-14-5, 14.5px)/1 var(--font-latin); font-style:normal; font-variant-numeric:tabular-nums;}
 .aio-office-filters button:hover {color:var(--ink); background:var(--bg-2);}
-.aio-office-filters button.is-on {background:var(--bg-0); color:var(--accent); font-weight:600; box-shadow:0 1px 4px rgba(24,32,48,.07);}
+.aio-office-filters button.is-on {background:var(--action-subtle,var(--accent-soft)); color:var(--accent); font-weight:600; box-shadow:0 1px 4px rgba(24,32,48,.07);}
 .aio-office-filters button.is-on em {color:var(--accent);}
 .aio-office-filters button.aio-office-clean {margin-left:4px; border-left:1px solid var(--line-2); color:var(--danger,#c6424e); font-weight:600;}
 .aio-office-filters button.aio-office-clean em {color:inherit;}
 .aio-office-filters button.aio-office-clean:hover {background:color-mix(in srgb,var(--danger,#c6424e) 8%,var(--bg-1)); color:var(--danger,#c6424e);}
 .aio-office-filters button.aio-office-clean.is-loading {opacity:.65; cursor:wait;}
-.aio-work-list {min-width:0; min-height:min-content; flex:1; display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); grid-auto-rows:max-content; align-content:start; gap:12px; overflow:visible; padding:14px; background:var(--bg-1);}
+.aio-work-list {min-width:0; min-height:min-content; flex:1; display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); grid-auto-rows:max-content; align-content:start; gap:12px; overflow:visible; padding:14px; background:transparent;}
 .aio-work-item {--work-state:var(--accent); position:relative; min-width:0; min-height:156px; box-sizing:border-box; display:flex; flex-direction:column; gap:10px; padding:14px; border:1px solid var(--line-2); border-radius:12px; outline:none; background:var(--bg-0); box-shadow:0 2px 5px -3px color-mix(in srgb,var(--ink) 12%,transparent); cursor:pointer; user-select:text; transition:border-color .16s ease,box-shadow .16s ease;}
 .aio-work-item::before {display:none;}
 .aio-work-item:hover {border-color:color-mix(in srgb,var(--work-state) 30%,var(--line-3)); box-shadow:0 4px 14px -7px rgba(24,32,48,.15); transform:none;}
@@ -236,8 +236,8 @@ html #aiDeskPanel .dk-office-layout.dk-main.is-task-view > .dk-office-inspector.
   font:500 max(14.5px,calc(13px * var(--font-scale,1)))/1.5 var(--font-ui);cursor:pointer;
 }
 .aio-empty-actions svg {width:16px;height:16px;flex:none;}
-.aio-empty-actions .aio-empty-primary {background:var(--accent);color:#fff;border-color:var(--accent);}
-.aio-empty-actions .aio-empty-primary:hover {background:var(--accent-hover);border-color:var(--accent-hover);}
+.aio-empty-actions .aio-empty-primary {background:var(--action-primary,var(--accent));color:var(--action-on-primary,#fff);border-color:var(--accent);}
+.aio-empty-actions .aio-empty-primary:hover {background:var(--action-primary,var(--accent-hover));border-color:var(--accent-hover);}
 .aio-empty-actions .aio-empty-secondary {background:transparent;color:var(--accent);}
 .aio-empty-actions .aio-empty-secondary:hover {background:var(--accent-soft);color:var(--accent-hover);}
 .aio-empty-secondary svg {width:13px;height:13px;color:currentColor;}

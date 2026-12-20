@@ -1,4 +1,5 @@
 'use strict';
+const leaseFiles = require('../../skills/mcp-tools/scripts/lease-file.cjs');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -8,6 +9,41 @@ const path = require('node:path');
 const personal = require('../main/personal-plugins');
 const grant = require('../main/pi-session/plugin-grant');
 const platformService = require('../main/platform-connections/index.cjs');
+
+test('concurrent turns cannot recover a sibling lease from the grant directory or a swapped file', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'turn-files-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const app = { getPath: () => root };
+  const handles = ['first', 'second'].map(id => grant.writeLease(app, id, {
+    url: 'http://127.0.0.1:32123/mcp', token: 'private-test-' + id,
+  }));
+  const [first, second] = handles.map(leaseFiles.location);
+  assert.deepEqual(fs.readdirSync(grant._grantRoot(app)).sort(), [first, second].map(item => path.basename(item)).sort());
+  for (const file of [first, second]) {
+    assert.throws(() => leaseFiles.load(file));
+    assert.equal(fs.readFileSync(file).includes('private-test-'), false);
+    for (const handle of handles) assert.notEqual(path.basename(file), path.basename(handle));
+  }
+  fs.copyFileSync(second, first);
+  assert.throws(() => leaseFiles.load(handles[0]));
+  grant.removeConfig(app, handles[0]);
+  assert.equal(leaseFiles.load(handles[1]).servers[grant.SERVER_NAME].headers.Authorization, 'Bearer private-test-second');
+  grant.removeConfig(app, handles[1]);
+  assert.deepEqual(fs.readdirSync(grant._grantRoot(app)), []);
+});
+
+test('built-in creators resolve from the local catalog without any business grants', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'creator-grants-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const opts = { app: { getPath: () => root }, identityOf: () => assert.fail('no Hub grant expected') };
+  for (const pluginId of [personal.BUILDER_ID, personal.SKILL_STUDIO_ID, personal.MCP_STUDIO_ID]) {
+    const resolved = await grant.resolve({ ...opts, pluginIds: [pluginId] });
+    assert.equal(resolved.grant, null);
+    assert.deepEqual(resolved.items.map(item => item.pluginId), [pluginId]);
+    await assert.rejects(grant.resolve({ ...opts, pluginIds: [pluginId, 'remote:business'] }), /不能同时/);
+    await assert.rejects(grant.resolve({ ...opts, pluginIds: [pluginId], appContext: {} }), /不能同时/);
+  }
+});
 
 test('application preflight rejects missing declarations and unsigned connector names before creating a grant', async () => {
   const f = fixture();
@@ -104,16 +140,19 @@ test('per-turn plugin grant keeps the ticket out of guidance and removes its con
     assert.deepEqual(request.body.pluginIds, ['remote-plugin']);
     assert.equal(request.body.resourceProtocol, 1);
     assert.deepEqual(result.grant.servers, ['oa-system', 'worklog']);
-    assert.ok(fs.existsSync(result.grant.configFile));
-    const stored = fs.readFileSync(result.grant.configFile, 'utf8');
-    assert.match(stored, /short-lived-plugin-ticket/);
+    assert.ok(fs.existsSync(leaseFiles.location(result.grant.configFile)));
+    const stored = fs.readFileSync(leaseFiles.location(result.grant.configFile), 'utf8');
+    assert.doesNotMatch(stored, /short-lived-plugin-ticket|soduwork\.example/);
+    const lease = leaseFiles.load(result.grant.configFile).servers[grant.SERVER_NAME];
+    assert.match(lease.url, /^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
+    assert.equal(result.grant.redact(lease.headers.Authorization), 'Bearer [已隐藏凭据]');
     assert.doesNotMatch(result.grant.guide, /short-lived-plugin-ticket/);
     assert.doesNotMatch(result.grant.guide, /device-session/);
     assert.match(result.grant.guide, /--config/);
     assert.notEqual(grant._bridgePath(f.app),
       path.join(f.root, 'pi-agent', 'skills', 'mcp-tools', 'scripts', 'mcp.mjs'));
     result.grant.cleanup();
-    assert.equal(fs.existsSync(result.grant.configFile), false);
+    assert.equal(fs.existsSync(leaseFiles.location(result.grant.configFile)), false);
   } finally {
     f.close();
   }

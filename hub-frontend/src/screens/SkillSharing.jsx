@@ -7,20 +7,22 @@ import './skill-sharing.css'
 const states = localeMap(() => ({ pending: '待审核', approved: '已通过', rejected: '已退回' }))
 
 export default function SkillSharing({ onPublished }) {
-  const uiLocale = useLocale();
+  useLocale();
   const requests = useAsync(() => api.skillSubmissions())
   const [selected, setSelected] = useState(null)
   const pending = requests.data?.items?.filter(item => item.status === 'pending').length
-  return <details className="skill-sharing skill-sharing-compact">
-    <summary>
-      <Icon name="chevron" /><b>{tx("共享审核")}</b>
-      <span className="skill-sharing-pending" role="status">{requests.error ? tx("待审数读取失败") :
-        requests.loading || pending == null ? tx("读取中…") : tx("{0} 项待审核", [pending])}</span>
-      <span className="skill-sharing-expand">{tx("查看申请")}</span>
-    </summary>
-    <div className="skill-sharing-content">
-      <header><p>{tx("员工提交个人 Skill 后，可在此查看完整包，审核指定版本；审核发布后，其他客户端可选择使用。")}</p>
-        <button className="admin-text-action" onClick={requests.reload}>{tx("刷新申请")}</button></header>
+  const [open, setOpen] = useState(false)
+  const hint = requests.error ? tx("待审数读取失败") :
+    requests.loading || pending == null ? tx("读取中…") : tx("{0} 项待审核", [pending])
+  return <>
+    <button type="button" className="btn btn-ghost" title={hint} aria-haspopup="dialog" onClick={() => setOpen(true)}>
+      <Icon name="shield" />{tx("共享审核")}
+      {requests.error ? <Icon name="alert" /> : pending > 0 && <span className="skill-sharing-pending">{pending}</span>}
+    </button>
+    {open && !selected && <Modal title={tx("共享审核")} icon="shield" wide onClose={() => setOpen(false)}>
+      <div className="skill-sharing">
+        <header><span role="status">{hint}</span>
+          <button className="admin-text-action" disabled={requests.loading} onClick={requests.reload}>{tx("刷新申请")}</button></header>
       {requests.error ? <ErrorState msg={requests.error.message} onRetry={requests.reload} /> :
         requests.loading ? <Loading /> : !requests.data?.items?.length ? <p className="skill-sharing-empty">{tx("暂无共享申请。员工可在 Skill 详情中提交。")}</p> :
         <div className="skill-sharing-list">{requests.data.items.map(item =>
@@ -33,14 +35,15 @@ export default function SkillSharing({ onPublished }) {
               data-submission={item.id} aria-label={tx("查看 {0} 的共享申请", [item.name])}
               onClick={() => setSelected(item)}>{tx("查看内容")}</button></div>
           </div>)}</div>}
-    </div>
+      </div>
+    </Modal>}
     {selected && <ReviewDialog item={selected} onClose={() => setSelected(null)}
       onReviewed={() => { setSelected(null); requests.reload(); onPublished?.() }} />}
-  </details>
+  </>
 }
 
 function ReviewDialog({ item, onClose, onReviewed }) {
-  const uiLocale = useLocale();
+  useLocale();
   const data = useAsync(() => api.skillSubmission(item.id), [item.id])
   const [path, setPath] = useState('SKILL.md')
   const [content, setContent] = useState(null)

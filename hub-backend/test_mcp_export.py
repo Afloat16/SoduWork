@@ -100,6 +100,32 @@ class ExportServiceTests(unittest.TestCase):
         self.assertEqual(list(rows), ["业务连接"])
         self.assertNotIn("fixture-secret", json.dumps(result))
 
+    def test_managed_connections_cannot_be_exported_or_republished(self):
+        for metadata in ({"templateKey": "managed:catalog"}, {"oauth": {"provider": "managed:catalog"}}):
+            row = http_row(**metadata)
+            with self.subTest(metadata=metadata), self.assertRaisesRegex(mcp_export.ExportError, "受管连接"):
+                self.export(row)
+            with self.assertRaisesRegex(ValueError, "受管连接"):
+                mcp_export.shared_spec(row, "company")
+
+    def test_database_template_retains_only_reviewed_read_scope(self):
+        template = capability_catalog.mcp_template("connector-postgres")
+        row = {**template["template"], "id": "reports", "templateKey": template["key"],
+               "approved": True, "approvedTarget": template["key"],
+               "env": {"PG_USER": "reader", "PG_PASSWORD": "fixtureSecret", "VERIFY_TABLE": "items",
+                       "READ_TABLES": "items, reporting.summary", "ALLOW_WRITES": "true", "PG_INSERT_TABLES": "orders"}}
+        exported, _ = self.export(row)
+        parsed = mcp_management.personal_candidates(mcp_import.parse(exported["content"].encode(), "scope.json"))
+        self.assertTrue(parsed["items"][0]["valid"])
+        for spec in (parsed["items"][0]["row"], mcp_export.shared_spec(row, "reporting")):
+            self.assertFalse(spec["enabled"])
+            self.assertEqual({k: v for k, v in spec["env"].items() if v}, {"READ_TABLES": "items, reporting.summary"})
+        row["env"]["READ_TABLES"] = "items, fixtureSecret"
+        with self.assertRaises(mcp_export.ExportError):
+            self.export(row)
+        with self.assertRaises(ValueError):
+            mcp_export.shared_spec(row, "company")
+
     def test_dynamic_auth_is_not_silently_downgraded_to_static_headers(self):
         for field in ("keycloak", "oauth", "headersHelper"):
             with self.subTest(field=field), self.assertRaises(mcp_export.ExportError) as error:

@@ -49,6 +49,7 @@ test('bind each unresolved tool to a verified archive, including a frozen prefix
   const reopened = { ...data, coverage: { ...data.coverage, sources: [{ id: 'new', adapterId: 'pi', revision: 'b'.repeat(64) }] } };
   assert.deepEqual(sourcesFor(record, reopened, row), expected);
   assert.equal(sourcesFor(record, { ...reopened, pendingUserTail: { text: 'old request' } }, row), null);
+  assert.equal(sourcesFor(record, { ...reopened, unconfirmedUserTail: { text: 'old request' } }, row), null);
   assert.equal(sourcesFor(null, reopened, row), null);
   const ambiguous = { tools: [{ id: 'origin:duplicate', callId: 'call', state: 'unknown' }] };
   assert.equal(sourcesFor(record, { ...reopened, snapshot: ambiguous, coverage: {
@@ -110,4 +111,57 @@ test('a later Pi segment cannot retire a changing original archive or bypass a n
   assert.equal(await idle(input), false);
   await segments.save(app, { ...manifest, active: { adapterId: 'codex', sessionId: 'new', started: true } });
   assert.equal(await idle({ ...input, record: segments.read(app, row.id) }), false);
+});
+
+test('a previous desktop must leave an unambiguous final batch of Pi calls without receipts', async t => {
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'soduwork-pi-interrupted-'));
+  t.after(() => fs.rm(cwd, { recursive: true, force: true }));
+  const dir = path.join(cwd, 'pi-agent'), file = path.join(dir, 'origin.jsonl');
+  await fs.mkdir(dir);
+  const app = { getPath: () => cwd, hasSingleInstanceLock: () => true };
+  const session = { historyEntry: async () => ({ ok: true, entry: { id: 'origin', cwd, path: file } }),
+    historyExecutionsIdle: () => true };
+  const tool = { type: 'toolCall', id: 'call', name: 'bash', arguments: { command: 'synthetic-command' } };
+  const interrupted = { ...call, content: [tool] };
+  let startup = Date.now() + 60000;
+  t.mock.getter(require('node:perf_hooks').performance, 'timeOrigin', () => startup);
+  async function check(messages, alter) {
+    const rows = entries(cwd, messages);
+    alter?.(rows);
+    const bytes = rows.map(value => JSON.stringify(value)).join('\n') + '\n';
+    await fs.writeFile(file, bytes);
+    const revision = crypto.createHash('sha256').update(bytes).digest('hex');
+    return idle({ app, session, row: { id: 'origin', cwd }, record: null, guard() {},
+      sources: [{ id: 'origin', adapterId: 'pi', revision, callIds: ['call'] }] });
+  }
+  const valid = [user, interrupted];
+  assert.equal(await check(valid), true);
+  assert.equal(await check(valid, rows => { rows[0].version = 2; }), false);
+  assert.equal(await check(valid, rows => { rows.at(-1).parentId = null; }), false);
+  assert.equal(await check(valid, rows => { rows.at(-1).id = 'm0'; }), false);
+  assert.equal(await check(valid, rows => rows.push({ type: 'custom', id: 'task', parentId: 'm1',
+    customType: 'soduwork.task.tool', data: { event: { type: 'tool_execution_start', toolCallId: 'call' } } })), false);
+  const previous = { ...call, content: [{ ...tool, id: 'before' }] };
+  const receipt = { role: 'toolResult', toolCallId: 'before', toolName: 'bash', content: [] };
+  for (const messages of [
+    [interrupted], [...valid, user], [user, call], [user, { ...interrupted, taskId: 'task' }],
+    [user, { ...interrupted, model: 'task-executor' }], [user, { ...interrupted, stopReason: 'aborted' }],
+    [user, { ...call, content: [tool, { ...tool, id: 'parallel' }] }],
+    [user, { ...call, content: [{ ...tool, toolCallId: 'different' }] }],
+    [user, previous, interrupted], [user, previous, { ...receipt, toolName: 'read' }, interrupted],
+    [user, previous, receipt, receipt, interrupted], [user, interrupted, { ...receipt, toolCallId: 'call' }, interrupted],
+  ]) assert.equal(await check(messages), false, JSON.stringify(messages));
+
+  app.hasSingleInstanceLock = () => false;
+  assert.equal(await check(valid), false);
+  let locks = 0;
+  app.hasSingleInstanceLock = () => ++locks === 1;
+  assert.equal(await check(valid), false);
+  app.hasSingleInstanceLock = () => true;
+  let checks = 0;
+  session.historyExecutionsIdle = () => ++checks === 1;
+  assert.equal(await check(valid), false);
+  session.historyExecutionsIdle = () => true;
+  startup = Date.now() - 60000;
+  assert.equal(await check(valid), false);
 });

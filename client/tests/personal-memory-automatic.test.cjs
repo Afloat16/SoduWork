@@ -18,6 +18,122 @@ function fixture(t) {
   const read = () => { const rows = local.list({ ...options, scope: 'personal' }).items; return rows[0] && local.get({ ...options, id: rows[0].id }).item; };
   return { root, app, owner, options, save, read };
 }
+test('personal notes keep the result once, without flattened code, tables, links or instructions', t => {
+  const f = fixture(t), goal = '修复导出功能';
+  const answer = ['**已修复导出时的乱码。**', '```sh\nnpm run build\n```', '| 环境 | 检查 |\n| --- | --- |\n| Windows | 通过 |',
+    '## 后续操作', '如果你需要，可以[查看明细](https://example.invalid/details)。'.repeat(20)].join('\n');
+  const digest = sessions.digestSnapshot({ status: 'idle', messages: [
+    { role: 'user', content: goal }, { role: 'assistant', content: answer },
+  ] }, 'report');
+  f.save('report', '', digest);
+  const note = f.read().editableContent;
+  assert.equal(note.split(goal).length, 2);
+  assert.match(note, /已修复导出时的乱码/);
+  assert.doesNotMatch(note, /已完成会话的工作摘要|npm run|环境|后续操作|查看明细|example\.invalid/);
+  assert.ok(note.length < 90);
+  assert.match(local.contextIds({ ...f.options, ids: ['report'] }).prompt, /npm run build/);
+});
+
+test('compact notes skip empty exchanges but retain explicit choices, caveats and constraints', t => {
+  const f = fixture(t);
+  f.save('empty', '', { fields: { goal: '继续', outcomes: '好的。' } });
+  assert.equal(f.read(), undefined);
+  f.save('choice', '', { fields: { goal: '以后用中文回复', outcomes: '收到' } });
+  f.save('report', '', { fields: { goal: '核对汇总表', decisions: '按月归档', constraints: '只读',
+    outcomes: '已完成汇总。核对了第一项。第二项通过。仍缺三月数据。' } });
+  const note = f.read().editableContent;
+  assert.match(note, /以后用中文回复/);
+  assert.match(note, /按月归档/);
+  assert.match(note, /只读/);
+  assert.match(note, /仍缺三月数据/);
+  assert.doesNotMatch(note, /核对了第一项|收到/);
+});
+
+test('personal context keeps subsequent corrections and literal identifiers in completed replies', t => {
+  const f = fixture(t);
+  for (const [key, goal, outcomes] of [
+    ['release', '确认版本', '新版已上线。随后因异常回滚，当前仍为旧版。'],
+    ['backup', '检查备份', '备份已完成。校验失败，备份不可用。'],
+    ['code', '检查 __init__.py', '已调整 `__init__.py` 和 foo__bar。'],
+    ['english', 'Check deployment', 'Published. Verification failed. Reverted to the previous version.'],
+  ]) {
+    const digest = sessions.digestSnapshot({ status: 'idle', messages: [
+      { role: 'user', content: goal }, { role: 'assistant', content: outcomes },
+    ] }, key, { deviceChatContext: true });
+    f.save(key, '', digest);
+    const prompt = local.context(f.options).prompt;
+    assert.ok(prompt.includes(goal));
+    assert.ok(prompt.includes(outcomes.replaceAll('`', '')), prompt);
+  }
+  f.save('long', '最初校验通过。' + '记录诊断信息。'.repeat(60) + '最终检查失败，已回滚。');
+  assert.match(f.read().editableContent, /最终检查失败，已回滚/);
+  f.save('caveat', '初步检查通过。仍缺三月数据。' + '中间过程'.repeat(50) + '。已生成草稿。');
+  assert.match(f.read().editableContent, /仍缺三月数据.*已生成草稿/);
+});
+
+test('upgrade repairs only untouched compact notes backed by the same signed session', t => {
+  const f = fixture(t), hash = text => require('node:crypto').createHash('sha256').update(text).digest('hex');
+  const root = local.userMemoryRoot(f.app, f.owner);
+  const stateFile = path.join(root, '.personal-learning.json'), blocks = [], sources = {};
+  for (const key of ['auto', 'edited', 'unsigned', 'forgotten', 'changed']) {
+    const id = hash(key), outcomes = '备份已完成。校验失败，备份不可用。';
+    f.save(key, key === 'changed' ? '另一项工作。' : outcomes, { completed: undefined });
+    const block = '<!-- soduwork-work-memory:' + id + ' -->\n- **Build ' + key + '** · 备份已完成。\n<!-- /soduwork-work-memory -->';
+    sources[id] = { at: 42, hash: hash(block) };
+    if (key !== 'forgotten') blocks.push(key === 'edited' ? block.replace('备份已完成', '用户修改') : block);
+    if (key === 'unsigned') fs.appendFileSync(path.join(root, 'sessions', id + '.md'), 'changed');
+  }
+  fs.writeFileSync(stateFile, JSON.stringify({ version: 1, scanned: true, compacted: true, sources }));
+  fs.writeFileSync(path.join(root, 'personal.md'), ['# Notes', ...blocks].join('\n\n'));
+  const note = f.read();
+  assert.match(note.editableContent, /Build auto.*校验失败，备份不可用/);
+  assert.equal(note.editableContent.match(/校验失败/g).length, 1);
+  assert.match(note.editableContent, /用户修改/);
+  assert.doesNotMatch(note.editableContent, /forgotten|另一项工作/);
+  assert.equal(f.read().revision, note.revision);
+});
+
+test('identical short results share one note, while later changes and manual suffixes survive', t => {
+  const f = fixture(t);
+  const log = (key, outcomes) => f.save(key, '', { fields: { goal: '核对周报', outcomes } });
+  log('one', '已核对周报。逐项检查了 A。');
+  log('two', '已核对周报。逐项检查了 B。');
+  const note = f.read();
+  assert.equal(note.editableContent.match(/已核对周报/g).length, 1);
+  local.update({ ...f.options, id: note.id, revision: note.revision,
+    content: note.editableContent.trimEnd() + '（仅限一组）' });
+  log('one', '三月数据有误。');
+  log('two', '四月数据有误。');
+  assert.match(f.read().editableContent, /已核对周报。（仅限一组）/);
+  assert.match(f.read().editableContent, /数据有误/);
+});
+
+test('only unedited legacy notes with intact session evidence are compacted, once', t => {
+  const f = fixture(t), hash = value => require('node:crypto').createHash('sha256').update(value).digest('hex');
+  const root = local.userMemoryRoot(f.app, f.owner), file = path.join(root, 'personal.md');
+  const stateFile = path.join(root, '.personal-learning.json'), sources = {}, originals = [];
+  for (const key of ['auto', 'edited', 'orphan', 'forgotten', 'pruned']) {
+    const id = hash(key), result = '已完成 ' + key + '。' + '操作过程。'.repeat(100);
+    const block = '<!-- soduwork-work-memory:' + id + ' -->\n## Delivery ' + key +
+      '\n\n来源：已完成会话的工作摘要（仅自己可见）\n\n**目标**\nBuild ' + key + '\n\n**结果**\n' + result + '\n\n<!-- /soduwork-work-memory -->';
+    sources[id] = { at: 12, hash: hash(block), pruned: key === 'pruned' };
+    if (key !== 'orphan') f.save(key, result, { completed: undefined });
+    if (key !== 'forgotten' && key !== 'pruned') originals.push(key === 'edited' ? block.replace('已完成', '手工修改') : block);
+  }
+  const session = path.join(root, 'sessions', hash('auto') + '.md'), evidence = fs.readFileSync(session);
+  fs.writeFileSync(stateFile, JSON.stringify({ version: 1, scanned: true, sources }));
+  fs.writeFileSync(file, ['# 我的笔记', '手写内容原样保留', ...originals].join('\n\n'));
+  const item = f.read();
+  assert.match(item.content, /手写内容原样保留/);
+  assert.match(item.content, /已完成 auto/);
+  assert.ok(!item.content.includes(originals[0]));
+  assert.ok(item.content.includes(originals[1]) && item.content.includes(originals[2]));
+  assert.equal(JSON.parse(fs.readFileSync(stateFile)).sources[hash('auto')].at, 12);
+  assert.deepEqual(fs.readFileSync(session), evidence);
+  for (const key of ['pruned', 'forgotten', 'edited']) f.save(key, '已完成 ' + key + '。' + '操作过程。'.repeat(100));
+  assert.equal(f.read().revision, item.revision);
+});
+
 test('runtime identity and cutoff answers never become personal memory; ordinary product work does', t => {
   const f = fixture(t);
   for (const [key, answer] of Object.entries({
@@ -173,6 +289,45 @@ test('source identifiers stay out of the editor; untouched work keeps updating a
   assert.match(item.content, /My persistent note/); assert.match(item.content, /My correction/);
   assert.match(item.content, /Updated second result/); assert.doesNotMatch(item.content, /Must not overwrite/);
 });
+test('new desktop chats skip social turns and keep the last useful personal summary', t => {
+  const f = fixture(t), messages = [];
+  const turn = (question, answer) => {
+    messages.push({ role: 'user', content: question }, { role: 'assistant', content: answer });
+    const digest = sessions.digestSnapshot({ status: 'idle', messages }, 'chat', { deviceChatContext: true });
+    if (digest) local.saveDigest({ ...f.options, digest, scopes: sessions.dimensionSpecs({}, 'chat') });
+    return digest;
+  };
+  assert.equal(turn('你好！', '你好，有什么可以帮你的吗？'), null);
+  assert.equal(turn('你是谁？', '我是一个 AI 助手。'), null);
+  assert.equal(f.read(), undefined);
+  const work = turn('核对清单', '第三项缺附件');
+  assert.equal(work.title, '核对清单');
+  const saved = f.read();
+  assert.match(saved.content, /第三项缺附件/);
+  assert.equal(turn('好的，谢谢！', '不客气。'), null);
+  assert.equal(turn('收到', '好的。'), null);
+  assert.equal(f.read().revision, saved.revision);
+  turn('谢谢，请再核对一次', '附件已补齐');
+  assert.match(f.read().content, /附件已补齐/);
+});
+
+test('desktop chat filtering keeps short requests, work results and other memory paths', () => {
+  const digest = (question, answer, extra = {}, options = { deviceChatContext: true }) =>
+    sessions.digestSnapshot({ status: 'idle', messages: [
+      { role: 'user', content: question, attachments: extra.attachments }, { role: 'assistant', content: answer },
+    ], tools: extra.tools }, 'chat', options);
+  for (const [question, answer] of [['Ｈｉ！', 'Hello!'], ['👍', '收到'], ['？？？', '在的'], ['收到请回复1', '1']])
+    assert.equal(digest(question, answer), null);
+  for (const [question, answer] of [['好的', '已导出报告.pdf'], ['以后用中文回复', '好的'], ['选 B', '收到'],
+    ['把“你好”译成英文', 'Hello!'], ['你好，帮我核对报告', '收到']])
+    assert.equal(digest(question, answer).fields.outcomes, answer);
+  assert.ok(digest('好的', '收到', { tools: [{ after: 1 }] }));
+  assert.ok(digest('好的', '收到', { attachments: [{ name: 'report.pdf' }] }));
+  assert.ok(digest('谢谢', '不客气，报告已更新'));
+  assert.ok(digest('谢谢', '不客气', {}, {}));
+  assert.ok(digest('谢谢', '不客气', {}, { deviceChatContext: true, resumed: true }));
+});
+
 test('only visible output after latest user contributes: thoughts, old answers and secrets cannot become outcomes', () => {
   const messages = [{ role: 'user', content: 'A task' }, { role: 'assistant', content: 'Previous result' }, { role: 'user', content: 'Continue' },
     { role: 'assistant', content: [{ type: 'thinking', text: 'HIDDEN THOUGHT' }, { type: 'tool_use', text: 'HIDDEN COMMAND' }] }];

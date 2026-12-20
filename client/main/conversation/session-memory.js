@@ -10,6 +10,7 @@ const { fetchWithDeviceAuthRetry } = require('../device-auth-request');
 const localMemory = require('./local-memory');
 const importedMemory = require('./imported-memory');
 const organizationMemory = require('./organization-context');
+const { hasRuntimeIdentity } = require('./memory-runtime-policy.cjs');
 
 function ids(raw) {
   if (!Array.isArray(raw) || raw.length > 3 || raw.some(x => typeof x !== 'string' || !/^[a-zA-Z0-9._:-]{1,320}$/.test(x))) {
@@ -180,7 +181,8 @@ async function context(app, identity, options = {}, requestFn = request) {
         try {
           const importedIds = selected.filter(id => /^[a-f0-9]{32}$/.test(id));
           const imported = importedMemory.context({ app, owner: localOwner, ids: importedIds });
-          const documents = localMemory.contextIds({ app, owner: localOwner, cwd: options.cwd || '', scopes: specs, ids: selected.filter(id => !importedIds.includes(id)) });
+          const documents = localMemory.contextIds({ app, owner: localOwner, cwd: options.cwd || '', scopes: specs,
+            ids: selected.filter(id => !importedIds.includes(id)), budget: 32000 - imported.prompt.length - 2 });
           const selectedContext = { items: [...imported.items, ...documents.items], prompt: [imported.prompt, documents.prompt].filter(Boolean).join('\n\n') };
           if (selectedContext.items.length) {
             legacy = { ids: selected, items: selectedContext.items, prompt: selectedContext.prompt };
@@ -200,8 +202,10 @@ async function context(app, identity, options = {}, requestFn = request) {
   let dimensionSupported = true;
   const modernAuthReady = identity?.hub && identity?.clientId && (identity?.session || identity?.secret);
   if (requestFn === request && localOwner) {
-    // Account-local personal memory also applies to a brand-new unbound chat.
-    try { modern = localMemory.context({ app, owner: localOwner, cwd: options.cwd || '', scopes: specs }); }
+    // Explicit selections already carry these documents, including legacy
+    // bindings that resolved to the current canonical personal document.
+    try { modern = localMemory.context({ app, owner: localOwner, cwd: options.cwd || '', scopes: specs,
+      excludeIds: legacy.items.map(item => item.id) }); }
     catch (error) { console.error('[session-memory] modern local context failed:', error && (error.stack || String(error))); modern.warning = '本地记忆暂时无法读取，已跳过；对话可以正常继续。'; }
   }
   for (const data of [legacy, modern]) {
@@ -219,7 +223,29 @@ async function context(app, identity, options = {}, requestFn = request) {
 }
 
 
-function digestSnapshot(snapshot, sessionId) {
+// Match whole phrases only. A short acknowledgement can still trigger real work.
+const socialPhrases = new Set([
+  '你好', '您好', '哈喽', '在吗', '在不在', '早上好', '晚上好', '谢谢', '谢谢你', '谢谢您', '多谢', '感谢',
+  '辛苦了', '再见', '拜拜', '晚安', '嗯', '嗯嗯', '哦', '哦哦', '哈哈', '哈哈哈', '好的', '收到',
+  '能正常回复吗', '测试一下能不能聊天',
+  'hi', 'hello', 'hey', 'ok', 'okay', 'thanks', 'thank you', 'bye',
+]);
+const courtesyReplies = new Set([
+  '在', '在的', '我在', '我在的', '可以正常回复', '可以正常聊天', '不客气', '不用谢', '没问题',
+  '很高兴能帮到你', '很高兴能帮到您', '有什么事吗', '我能帮你做什么', '我能帮你做些什么',
+  "you're welcome", 'how can i help', 'how can i help you', 'how can i help you today',
+]);
+const phrase = text => text.normalize('NFKC').toLowerCase().replace(/[!?,.。~…\s]+$/u, '');
+const isPing = text => /^(?:能?收到|测试一下)[, ]*请回复\s*1$/.test(text);
+function isSocial(value, reply = false) {
+  return value.split(/[!?,.。~…]+/u).every(part => {
+    const text = part.trim();
+    if (!text || socialPhrases.has(text) || /^[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F\u200D\s]+$/u.test(text)) return true;
+    return reply && (courtesyReplies.has(text) || /^(?:请问)?有什么我?可以帮助?[你您]的?吗?$/.test(text));
+  });
+}
+
+function digestSnapshot(snapshot, sessionId, { deviceChatContext, resumed } = {}) {
   const all = Array.isArray(snapshot?.messages) ? snapshot.messages : [];
   const messages = all.length > 80 ? [all[0], ...all.slice(-79)] : all;
   const textOf = item => {
@@ -241,7 +267,21 @@ function digestSnapshot(snapshot, sessionId) {
   const assistant = answers.map(textOf).filter(Boolean);
   const lastAnswer = answers.at(-1);
   const latest = textOf(lastAnswer);
-  const goal = user[0] || '';
+  let goal = user[0] || '';
+  if (deviceChatContext && !resumed && lastUserIndex >= 0) {
+    const input = messages[lastUserIndex];
+    const request = phrase(textOf(input));
+    const turnStart = all.lastIndexOf(input);
+    if (latest && !input.attachments?.length && !snapshot.tools?.some(tool => tool.after >= turnStart)) {
+      if (hasRuntimeIdentity(request) || (isPing(request) && phrase(latest) === '1')) return null;
+      if (isSocial(request) && isSocial(phrase(latest), true)) return null;
+    }
+    // An opening greeting or identity question must not label later work.
+    goal = user.find(text => {
+      const value = phrase(text);
+      return !isSocial(value) && !isPing(value) && !hasRuntimeIdentity(text);
+    }) || goal;
+  }
   if (!goal && !latest) return null;
   const summary = latest ? '最新结果：' + latest : '当前目标：' + goal;
   const completion = snapshot?.completion || {}, execution = snapshot?.execution || {};
@@ -286,7 +326,60 @@ function clearMemorySubscription(session) {
   }
 }
 
-function install({ app, ipcMain, dialog, BrowserWindow, identityOf, requestFn = request, dimensionRequestFn = dimensionRequest }) {
+// Node 22 can return a readable prefix for truncated input (nodejs/node#64592).
+// It can also stop at the first frame. Delimit each frame (RFC 8878 §3.1)
+// and leave content validation and decompression to zlib.
+function* zstdFrames(bytes) {
+  let offset = 0;
+  do {
+    const start = offset;
+    const magic = bytes.readUInt32LE(offset);
+    offset += 4;
+    if ((magic & 0xfffffff0) === 0x184d2a50) { // Skippable frame.
+      offset += 4 + bytes.readUInt32LE(offset);
+      if (offset > bytes.length) throw Error('Truncated skippable frame');
+      continue;
+    }
+    if (magic !== 0xfd2fb528) throw Error('Invalid Zstandard frame');
+    const flags = bytes.readUInt8(offset++);
+    const singleSegment = Boolean(flags & 0x20);
+    const dictionaryBytes = [0, 1, 2, 4][flags & 3];
+    const sizeBytes = [singleSegment ? 1 : 0, 2, 4, 8][flags >>> 6];
+    offset += (singleSegment ? 0 : 1) + dictionaryBytes + sizeBytes;
+    let block;
+    do {
+      block = bytes.readUIntLE(offset, 3);
+      const runLength = ((block >>> 1) & 3) === 1;
+      offset += 3 + (runLength ? 1 : block >>> 3);
+    } while (!(block & 1)); // Last_Block
+    if (flags & 4) offset += 4; // Optional content checksum.
+    if (offset > bytes.length) throw Error('Truncated Zstandard frame');
+    yield bytes.subarray(start, offset);
+  } while (offset < bytes.length);
+}
+
+async function decompressRollout(bytes) {
+  const decompress = require('node:util').promisify(require('node:zlib').zstdDecompress);
+  const tooLarge = Error('会话文件解压后超过 20 MB，请选择较小的会话');
+  let output, total = 0;
+  try {
+    for (const frame of zstdFrames(bytes)) {
+      const part = await decompress(frame, { maxOutputLength: Math.max(1, importer.MAX_BYTES - total) });
+      if (frame.length === bytes.length) return part;
+      if (total + part.length > importer.MAX_BYTES) throw tooLarge;
+      // Keep a single bounded buffer for concatenated frames, even for many tiny parts.
+      output ??= Buffer.allocUnsafe(importer.MAX_BYTES);
+      total += part.copy(output, total);
+    }
+  } catch (error) {
+    if (error === tooLarge || error.code === 'ERR_BUFFER_TOO_LARGE') throw tooLarge;
+    throw Error('会话文件解压失败，请检查文件是否损坏或不完整');
+  }
+  return output ? output.subarray(0, total) : Buffer.alloc(0);
+}
+
+function install({ app, ipcMain, dialog, BrowserWindow, identityOf, resetPersonal,
+    requestFn = request, dimensionRequestFn = dimensionRequest }) {
   const drafts = new Map();
   const identity = () => identityOf(app);
   const local = localMemory.install(app, async () => scope(await identity()));
@@ -312,11 +405,12 @@ function install({ app, ipcMain, dialog, BrowserWindow, identityOf, requestFn = 
     catch (_) { /* Exported conversations can still be selected when native sessions are unavailable. */ }
     const chosen = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender), require("../native-locale.cjs").dialogOptions({
       title: '导入 Codex 会话', defaultPath, properties: ['openFile'],
-      filters: [{ name: 'Codex 会话', extensions: ['jsonl', 'json', 'md', 'markdown'] }],
+      filters: [{ name: 'Codex 会话', extensions: ['jsonl', 'json', 'md', 'markdown', 'zst'] }],
     }));
     if (chosen.canceled || !chosen.filePaths.length) return { ok: false, canceled: true };
     const file = chosen.filePaths[0];
-    if (!/\.(jsonl|json|md|markdown)$/i.test(file)) throw Error('请选择 JSONL、JSON 或 Markdown 会话文件');
+    const compressed = /\.jsonl\.zst$/i.test(file);
+    if (!compressed && !/\.(jsonl|json|md|markdown)$/i.test(file)) throw Error('请选择 JSONL、JSONL.ZST、JSON 或 Markdown 会话文件');
     const handle = await fs.promises.open(file, 'r');
     let bytes;
     try {
@@ -331,6 +425,10 @@ function install({ app, ipcMain, dialog, BrowserWindow, identityOf, requestFn = 
       }
       bytes = buffer.subarray(0, offset);
     } finally { await handle.close(); }
+    if (compressed) {
+      if (bytes.length > importer.MAX_BYTES) throw Error('请选择不超过 20 MB 的会话文件');
+      bytes = await decompressRollout(bytes);
+    }
     const draft = importer.parse(bytes, path.basename(file));
     await sameAccount(owner);
     const key = crypto.randomUUID();
@@ -431,16 +529,26 @@ function install({ app, ipcMain, dialog, BrowserWindow, identityOf, requestFn = 
   dimensionWrap('update', async (_event, raw, body = {}) => {
     const cwd = raw?.cwd || '';
     const id = dimensionId(raw);
-    const current = (await local.get({ cwd, id })).item;
+    const auth = await identity();
+    const owner = scope(auth);
+    const current = localMemory.get({ app, owner, cwd, id }).item;
     if (current.scope !== 'personal') throw Error('Only personal Markdown can be edited here');
     if (typeof body.content !== 'string') throw Error('Markdown content is required');
-    return local.update({ cwd, id, content: body.content, revision: body.revision });
+    const result = localMemory.update({ app, owner, cwd, id, content: body.content, revision: body.revision });
+    resetPersonal?.(auth, { previous: current.editableContent, next: result.item.editableContent });
+    return result;
   });
   for (const name of ['archive', 'restore', 'delete']) dimensionWrap(name, async (_event, raw) => {
     const cwd = raw?.cwd || '', id = dimensionId(raw);
     const current = (await local.get({ cwd, id })).item;
     if (current.scope !== 'personal') throw Error('Only personal Markdown can be changed here');
-    if (name === 'delete') return local.delete({ cwd, id });
+    if (name === 'delete') {
+      if (!resetPersonal) return local.delete({ cwd, id });
+      const auth = await identity();
+      const result = localMemory.remove({ app, owner: scope(auth), cwd, id });
+      resetPersonal(auth);
+      return result;
+    }
     return local.archive({ cwd, id });
   });
   dimensionWrap('context', async (_event, body = {}) => local.context({ cwd: body.cwd || '', scopes: cleanScopes(body.scopes) }));
@@ -486,7 +594,7 @@ function install({ app, ipcMain, dialog, BrowserWindow, identityOf, requestFn = 
     if (owner) {
       if (!options.deviceChatContext) autoScopes = dimensionSpecs(options, session.sessionId);
       // New device chats contribute only a session summary. Never backfill shared history.
-      else if (!options.resumed) autoScopes = dimensionSpecs({}, session.sessionId);
+      else if (!options.resumed && !options.forkContext) autoScopes = dimensionSpecs({}, session.sessionId);
     }
     const scopes = [...(memoryContext.scopes || []), ...autoScopes].filter((item, index, all) => all.findIndex(other => other.scope === item.scope && other.key === item.key) === index);
     session.ui.memoryScopes = scopes;
@@ -537,7 +645,7 @@ function install({ app, ipcMain, dialog, BrowserWindow, identityOf, requestFn = 
             if (!newTurnStarted || current.index < 0 || current.fingerprint === openingUser) return null;
             snapshot = { ...snapshot, messages: current.messages.slice(current.index) };
           }
-          const digest = digestSnapshot(snapshot, session.sessionId);
+          const digest = digestSnapshot(snapshot, session.sessionId, options);
           if (digest && completed === false) digest.completed = false;
           return digest;
         } catch (_) { return null; }

@@ -1,5 +1,6 @@
 """Database paging, data representation, and driver compatibility regressions."""
 import json
+import ssl
 import sqlite3
 import tempfile
 import unittest
@@ -7,14 +8,256 @@ from contextlib import closing
 from decimal import Decimal, localcontext
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+from urllib.parse import parse_qs, urlsplit
 
 from app.services import connector_database as db
 from app.services import connector_database_extra as extra
 from app.services.connector_mysql_auth import CachingSha2Authentication
-from test_connector_database_extra import http_server, result, spec
+from test_connector_database_extra import health, http_server, result, spec, sql_spec
+
+
+class DatabaseReadScope(unittest.TestCase):
+    def test_sqlite_view_only_exposes_selected_columns_and_metadata(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "scope.db"
+            with closing(sqlite3.connect(path)) as conn, conn:
+                conn.execute("CREATE TABLE accounts (id INTEGER, note TEXT)")
+                conn.execute("INSERT INTO accounts VALUES (1, 'restricted')")
+                conn.execute("CREATE VIEW summary AS SELECT id FROM accounts")
+                conn.execute("CREATE TABLE events (id INTEGER)")
+            before = path.read_bytes()
+            target = spec("sqlite", SQLITE_PATH=str(path), READ_TABLES="summary, events", VERIFY_TABLE="summary")
+            self.assertEqual(health(target)["verificationScope"], "table_read")
+            for offset, expected in enumerate(("events", "summary")):
+                page = result(target, "list_tables", {"offset": offset, "limit": 1})
+                self.assertEqual(page["rows"], [[expected]])
+            self.assertEqual(result(target, "read_rows", {"table": "summary"})["rows"], [[1]])
+            columns = result(target, "describe_table", {"table": "summary"})["rows"]
+            self.assertEqual([col[0] for col in columns], ["id"])
+            with patch.object(extra, "_sqlite_connection") as dial:
+                for name in ("read_rows", "describe_table"):
+                    for table in ("accounts", "Summary", "sqlite_schema"):
+                        with self.subTest(name=name, table=table), self.assertRaisesRegex(ValueError, "未授权"):
+                            result(target, name, {"table": table})
+                target["env"]["VERIFY_TABLE"] = "accounts"
+                self.assertEqual(health(target)["connectionState"], "needs_auth")
+                dial.assert_not_called()
+            self.assertEqual(path.read_bytes(), before)
+
+    def test_sql_scope_validates_before_connect_and_binds_metadata_before_paging(self):
+        for kind, prefix in (("postgres", "PG_"), ("mysql", "MYSQL_")):
+            postgres = kind == "postgres"
+            env = {prefix + "HOST": "localhost", prefix + "USER": "reader", prefix + "PASSWORD": "fixture",
+                   prefix + "DATABASE": "shop", "READ_TABLES": "items, reporting.summary" if postgres else "items"}
+            target = spec(kind, **env)
+            with self.subTest(kind=kind), patch.object(db, "connect") as dial:
+                for name in ("read_rows", "describe_table"):
+                    for table in ("accounts", "Items", "summary"):
+                        with self.assertRaisesRegex(ValueError, "未授权"):
+                            result(target, name, {"table": table})
+                    if postgres:
+                        with self.assertRaisesRegex(ValueError, "未授权"):
+                            result(target, name, {"schema": "other", "table": "items"})
+                self.assertEqual(health(spec(kind, **env, VERIFY_TABLE="accounts"))["connectionState"], "needs_auth")
+                dial.assert_not_called()
+                cursor = dial.return_value.cursor.return_value
+                cursor.description = [("table_schema",), ("table_name",)] if postgres else [("table_name",)]
+                cursor.fetchmany.return_value = [("public", "items")] if postgres else [("items",)]
+                page = result(target, "list_tables", {"limit": 1, "offset": 2})
+                sql, params = cursor.execute.call_args.args
+                self.assertEqual(page["rows"], [["public", "items"]] if postgres else [["items"]])
+                self.assertEqual("table_schema" in sql.partition(" FROM ")[0], postgres)
+                if not postgres:
+                    self.assertIn("table_schema = CAST(DATABASE() AS BINARY)", sql)
+                self.assertLess(sql.index("table_name IN"), sql.index("LIMIT"))
+                self.assertNotIn("items", sql)
+                self.assertEqual(params, ("public", "items", 1, 2) if postgres else ("items", 1, 2))
+                if postgres:
+                    result(target, "read_rows", {"schema": "reporting", "table": "summary"})
+                    self.assertIn('"reporting"."summary"', cursor.execute.call_args.args[0])
+                else:
+                    result(target, "describe_table", {"table": "items"})
+                    self.assertIn("table_name = CAST(%s AS BINARY)", cursor.execute.call_args.args[0])
+
+    def test_clickhouse_scope_binds_names_and_refuses_unexpected_metadata(self):
+        response = {"meta": [{"name": "name"}], "data": [{"name": "allowed"}]}
+        with http_server(lambda _: (200, {}, response)) as (url, calls):
+            target = spec("clickhouse", CH_URL=url, CH_DATABASE="fixture", READ_TABLES="allowed, summary")
+            for name in ("read_rows", "describe_table"):
+                with self.assertRaisesRegex(ValueError, "未授权"):
+                    result(target, name, {"table": "other"})
+            self.assertEqual(health(spec("clickhouse", **target["env"], VERIFY_TABLE="other"))["connectionState"], "needs_auth")
+            self.assertFalse(calls)
+            self.assertEqual(result(target, "list_tables")["rows"], [{"name": "allowed"}])
+            self.assertIn(b"name IN ({t0:String}, {t1:String}) ORDER BY", calls[-1][3])
+            params = parse_qs(urlsplit(calls[-1][1]).query)
+            self.assertEqual((params["param_t0"], params["param_t1"]), (["allowed"], ["summary"]))
+            response["data"] = [{"name": "other"}]
+            with self.assertRaisesRegex(ValueError, "可读范围"):
+                result(target, "list_tables")
+
+    def test_invalid_scopes_do_not_fall_back_to_legacy_behavior(self):
+        for raw in (" ", "*", "oops,", "a,,b", "a.duplicate", "schema.*", ",".join(["test"] * 65)):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                db.config(spec("sqlite", SQLITE_PATH="/fixture.db", READ_TABLES=raw))
 
 
 class DatabaseRegressions(unittest.TestCase):
+    def test_explicit_wildcard_scope_grants_all_database_write_operations(self):
+        import copy
+        from app.services import conversation_reads
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory) / "all-writes.db"
+            with closing(sqlite3.connect(file)) as connection:
+                connection.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY, label TEXT)")
+            writer = spec("sqlite", SQLITE_PATH=str(file), ALLOW_WRITES="true",
+                          SQLITE_INSERT_TABLES="*", DATA_WRITE_SCOPE="*", SCHEMA_WRITE_SCOPE="*")
+            writer.update(templateKey="connector-sqlite", type="stdio", enabled=True)
+            base_names = {item["name"] for item in json.loads(db.execute(writer, "list"))["tools"]}
+            self.assertIn("insert_row", base_names)
+            preview = copy.deepcopy(writer)
+            conversation_reads.restrict(preview, writer, "database_change")
+            preview["_databaseApproved"] = True
+            names = {item["name"] for item in json.loads(db.execute(preview, "list"))["tools"]}
+            self.assertIn("database_change", names)
+            result(writer, "insert_row", {"table": "orders", "values": {"label": "first"}})
+            result(preview, "database_change", {"operation": "update", "table": "orders",
+                                                "where": {"id": 1}, "values": {"label": "updated"}})
+            result(preview, "database_change", {"operation": "create_table", "table": "scratch",
+                                                "columns": {"id": "integer"}, "primary_key": "id"})
+            self.assertEqual(result(preview, "read_rows", {"table": "orders"})["rows"], [[1, "updated"]])
+
+    def test_sqlite_table_listing_preserves_names_without_the_reserved_underscore(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "catalog.db"
+            names = ["sqlite", "sqlitecache", "SQLiteEvents", "sqlites", "ordinary", "items"]
+            with sqlite3.connect(path) as conn:
+                for name in names:
+                    conn.execute(f'CREATE TABLE "{name}" (id INTEGER PRIMARY KEY AUTOINCREMENT, value TEXT)')
+                    conn.execute(f'INSERT INTO "{name}" (value) VALUES (?)', (name,))
+                conn.execute("CREATE VIEW cache_view AS SELECT * FROM sqlitecache")
+                self.assertIsNotNone(conn.execute(
+                    "SELECT name FROM sqlite_schema WHERE name='sqlite_sequence'").fetchone())
+
+            target = spec("sqlite", SQLITE_PATH=str(path))
+            listed = result(target, "list_tables", {})
+            self.assertEqual(listed["rows"], [[name] for name in sorted(names)])
+            pages = [result(target, "list_tables", {"limit": 3, "offset": offset})["rows"]
+                     for offset in (0, 3)]
+            self.assertEqual(pages[0] + pages[1], listed["rows"])
+            for name in names:
+                with self.subTest(table=name):
+                    self.assertEqual(result(target, "read_rows", {"table": name})["rows"], [[1, name]])
+
+    def test_scoped_changes_require_a_fresh_host_confirmation_and_exact_keys(self):
+        import copy
+        from app.services import conversation_reads
+
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory) / "fixture.db"
+            with closing(sqlite3.connect(file)) as connection:
+                connection.executescript("""
+                    CREATE TABLE orders (customer INT, item INT, title TEXT, PRIMARY KEY (customer, item));
+                    INSERT INTO orders VALUES(1,1,'first'),(1,2,'second');
+                    CREATE TABLE events (message TEXT);
+                """)
+            writer = spec("sqlite", SQLITE_PATH=str(file), ALLOW_WRITES="true",
+                          DATA_WRITE_SCOPE="orders,events", SCHEMA_WRITE_SCOPE="scratch")
+            writer.update(templateKey="connector-sqlite", type="stdio", enabled=True)
+            self.assertEqual(conversation_reads.write_tool(writer), "database_change")
+            self.assertNotIn("database_change", db.execute(writer, "list"))
+            preview = copy.deepcopy(writer)
+            conversation_reads.restrict(preview, writer, "database_change")
+            self.assertIn("database_change", db.execute(preview, "list"))
+            for policy, permitted in (("DATA_WRITE_SCOPE", {"insert", "update", "delete"}),
+                                      ("SCHEMA_WRITE_SCOPE", {"create_table", "add_column", "drop_column", "drop_table"})):
+                narrowed = copy.deepcopy(preview)
+                narrowed["env"].pop("DATA_WRITE_SCOPE" if policy == "SCHEMA_WRITE_SCOPE" else "SCHEMA_WRITE_SCOPE")
+                action = next(t for t in json.loads(db.execute(narrowed, "list"))["tools"]
+                              if t["name"] == "database_change")
+                self.assertEqual(set(action["inputSchema"]["properties"]["operation"]["enum"]), permitted)
+                self.assertNotIn("scratch", json.dumps(action))
+            delete = dict(operation="delete", table="orders", where={"customer": 1, "item": 2})
+            with self.assertRaisesRegex(ValueError, "逐次确认"):
+                result(preview, "database_change", delete)
+            approved = {**preview, "_databaseApproved": True}
+            legacy = {**writer, "env": {"SQLITE_PATH": str(file), "ALLOW_WRITES": "true",
+                                         "SQLITE_INSERT_TABLES": "orders"}}
+            self.assertEqual(conversation_reads.write_tool(legacy), "insert_row")
+            with self.assertRaises(ValueError):
+                result({**legacy, "_databaseApproved": True}, "database_change", delete)
+            for args in (dict(operation="drop_table", table="orders"),
+                         dict(operation="delete", table="scratch", where={"id": 1}),
+                         dict(operation="drop_table", table="scratch", where={"id": 1}),
+                         dict(operation="create_table", table="scratch", columns={"id": "integer); DROP TABLE orders"},
+                              primary_key="id"),
+                         dict(operation="delete", table="events", where={"message": "first"}),
+                         {**delete, "operation": "update", "values": {"item": 3}},
+                         {**delete, "where": {}}, {**delete, "where": {"customer": 1}},
+                         {**delete, "where": {"customer": 1, "item": 3}},
+                         {**delete, "table": "orders; DROP TABLE orders"}, {**delete, "operation": "truncate"}):
+                with self.subTest(args=args), self.assertRaises(ValueError):
+                    result(approved, "database_change", args)
+            self.assertEqual(result(writer, "read_rows", {"table": "orders", "columns": ["item"],
+                                                           "where": {"customer": 1}})["rows"], [[1], [2]])
+            self.assertTrue(result(approved, "database_change", delete)["completed"])
+            self.assertEqual(result(writer, "read_rows", {"table": "orders"})["rows"], [[1, 1, "first"]])
+
+    def test_sqlite_updates_cannot_replace_another_row_or_change_an_implicit_rowid(self):
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "updates.db"
+            with closing(sqlite3.connect(file)) as conn:
+                conn.executescript("""
+                    CREATE TABLE orders (id INTEGER PRIMARY KEY, label TEXT UNIQUE ON CONFLICT REPLACE);
+                    INSERT INTO orders VALUES (1, 'one'), (2, 'two');
+                """)
+            writer = spec("sqlite", SQLITE_PATH=str(file), ALLOW_WRITES="true", DATA_WRITE_SCOPE="orders")
+            writer["_databaseApproved"] = True
+            update = dict(operation="update", table="orders", where={"id": 1})
+            for values in ({"label": "two"}, {"rowid": 3}, {"_ROWID_": 3}, {"oid": 3}):
+                with self.subTest(values=values):
+                    with self.assertRaises(ValueError):
+                        result(writer, "database_change", {**update, "values": values})
+                    with closing(sqlite3.connect(file)) as conn:
+                        self.assertEqual(conn.execute("SELECT * FROM orders ORDER BY id").fetchall(),
+                                         [(1, "one"), (2, "two")])
+            result(writer, "database_change", {**update, "values": {"label": "renamed"}})
+            self.assertEqual(result(writer, "read_rows", {"table": "orders", "order_by": "id"})["rows"],
+                             [[1, "renamed"], [2, "two"]])
+
+    def test_sqlite_drop_cannot_change_another_table_via_foreign_keys(self):
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "references.db"
+            with closing(sqlite3.connect(file)) as conn:
+                conn.executescript("""
+                    CREATE TABLE orders (id INTEGER PRIMARY KEY);
+                    INSERT INTO orders VALUES (1);
+                    CREATE TABLE items (order_id INTEGER REFERENCES orders(id) ON DELETE CASCADE);
+                    INSERT INTO items VALUES (1);
+                    CREATE TABLE scratch (id INTEGER PRIMARY KEY);
+                """)
+            writer = spec("sqlite", SQLITE_PATH=str(file), ALLOW_WRITES="true", SCHEMA_WRITE_SCOPE="orders,scratch")
+            writer["_databaseApproved"] = True
+            with self.assertRaises(ValueError):
+                result(writer, "database_change", {"operation": "drop_table", "table": "orders"})
+            result(writer, "database_change", {"operation": "drop_table", "table": "scratch"})
+            with closing(sqlite3.connect(file)) as conn:
+                self.assertEqual(conn.execute("SELECT * FROM orders").fetchall(), [(1,)])
+                self.assertEqual(conn.execute("SELECT * FROM items").fetchall(), [(1,)])
+                self.assertIsNone(conn.execute("SELECT name FROM sqlite_schema WHERE name='scratch'").fetchone())
+
+    def test_projection_and_equality_never_interpolate_input(self):
+        for engine in ("mysql", "postgres"):
+            hostile = "Robert'); DROP TABLE orders;--"
+            query, params, _ = db.statement(engine, "read_rows", {
+                "table": "orders", "where": {"title": hostile, "deleted_at": None}, "columns": ["id"]})
+            self.assertNotIn(hostile, query)
+            self.assertIn("IS NULL", query)
+            self.assertEqual(params, (hostile, 20))
+            for bad in ({"columns": ["*"]}, {"where": {"a OR TRUE": 3}}, {"where": {"id": {"$gt": 0}}}):
+                with self.assertRaises(ValueError):
+                    db.statement(engine, "read_rows", {"table": "orders", **bad})
+
     def test_document_writes_are_hidden_and_refused_outside_saved_scope(self):
         cases = [
             ("redis", {"REDIS_HOST": "localhost"}, "REDIS_INSERT_PREFIXES", "handoff:",
@@ -29,12 +272,12 @@ class DatabaseRegressions(unittest.TestCase):
                     listed = {t["name"]: t for t in json.loads(db.execute(target, "list"))["tools"]}
                     self.assertEqual(tool in listed, enabled == "true" and names == scope)
                     if tool in listed:
-                        self.assertIn(scope, listed[tool]["description"])
+                        self.assertNotIn(scope, listed[tool]["description"])
                         self.assertFalse(listed[tool]["annotations"]["readOnlyHint"])
                     with patch.object(extra, connect) as dial, self.assertRaisesRegex(ValueError, "未授权"):
                         result(target, tool, args)
                     dial.assert_not_called()
-                    with self.assertRaisesRegex(ValueError, "只支持查询和新增"):
+                    with self.assertRaisesRegex(ValueError, "未知工具，操作未执行"):
                         result(target, "delete_record", {})
 
     def test_redis_lost_ack_reads_original_key_without_a_second_set(self):
@@ -301,8 +544,8 @@ class DatabaseRegressions(unittest.TestCase):
             cursor = connection.cursor.return_value
             cursor.description = [("binary",), ("amount",)]
             cursor.fetchmany.return_value = [(memoryview(b"\xff\x01"), Decimal("12345678901234567890.123456789"))]
-            with patch.object(db, "config", return_value=(kind, {})), patch.object(db, "connect", return_value=connection):
-                rows = json.loads(json.loads(db.execute({}, "call", "read_rows", {"table": "sample"}))["content"][0]["text"])
+            with patch.object(db, "connect", return_value=connection):
+                rows = result(sql_spec(kind), "read_rows", {"table": "sample"})
             self.assertEqual(rows["rows"][0], [{"encoding": "base64", "value": "/wE="}, "12345678901234567890.123456789"])
             connection.close.assert_called_once()
 
@@ -310,8 +553,8 @@ class DatabaseRegressions(unittest.TestCase):
         for row in (None, (0,), (2,)):
             connection = MagicMock()
             connection.cursor.return_value.fetchone.return_value = row
-            with patch.object(db, "config", return_value=("mysql", {})), patch.object(db, "connect", return_value=connection):
-                self.assertFalse(json.loads(db.execute({}, "health"))["ok"])
+            with patch.object(db, "connect", return_value=connection):
+                self.assertFalse(health(sql_spec("mysql"))["ok"])
             connection.rollback.assert_called_once()
             connection.close.assert_called_once()
 
@@ -362,6 +605,33 @@ class DatabaseRegressions(unittest.TestCase):
                                                MONGO_SRV=srv, DISABLE_TLS=setting))
                     with extra._mongo_connection(values, 3):
                         self.assertEqual(client.call_args.kwargs["tls"], setting == "false")
+
+    def test_loopback_tls_is_explicit_and_keeps_existing_connections_unchanged(self):
+        for kind, prefix, driver, option in (("postgres", "PG", "pg8000.dbapi.connect", "ssl_context"),
+                                             ("mysql", "MYSQL", "pymysql.connect", "ssl"),
+                                             ("mongodb", "MONGO", "pymongo.MongoClient", "tls")):
+            for host in ("localhost", "127.0.0.1", "::1"):
+                env = {prefix + "_HOST": host, prefix + "_DATABASE": "shop",
+                       prefix + "_USER": "reader", prefix + "_PASSWORD": "fixture"}
+                with self.subTest(kind=kind, host=host), self.assertRaisesRegex(ValueError, "TLS"):
+                    db.config(spec(kind, **env, DISABLE_TLS="true", LOCAL_TLS="true"))
+                for flags in ({}, {"DISABLE_TLS": "false"}, {"DISABLE_TLS": "true"},
+                              {"LOCAL_TLS": "false"}, {"LOCAL_TLS": "true"}):
+                    with self.subTest(kind=kind, host=host, flags=flags), patch(driver) as connect:
+                        _, values = db.config(spec(kind, **env, **flags))
+                        if kind == "mongodb":
+                            with extra._mongo_connection(values, 3):
+                                pass
+                        else:
+                            db.connect(kind, values, 3)
+                        tls = flags.get("LOCAL_TLS") == "true"
+                        options = connect.call_args.kwargs
+                        self.assertEqual(bool(options[option]), tls)
+                        if kind == "mysql":
+                            self.assertEqual(options["ssl_disabled"], not tls)
+                        if tls and kind != "mongodb":
+                            self.assertTrue(options[option].check_hostname)
+                            self.assertEqual(options[option].verify_mode, ssl.CERT_REQUIRED)
 
 
 if __name__ == "__main__":

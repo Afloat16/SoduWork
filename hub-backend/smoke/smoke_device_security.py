@@ -290,7 +290,12 @@ async def api_contract() -> None:
                 filename="safe.png", content_type="image/png", size=5,
                 storage_key="security/safe.png", backend="local",
             )
-            session.add_all([task, attachment, active_content, raster])
+            mislabeled_svg = models.Attachment(
+                id="attachment-security-4", task_id="task-security-1",
+                filename="mislabeled.SVG", content_type="image/png", size=5,
+                storage_key="security/mislabeled.SVG", backend="local",
+            )
+            session.add_all([task, attachment, active_content, raster, mislabeled_svg])
             await session.commit()
 
         listed = await client.get(
@@ -333,7 +338,7 @@ async def api_contract() -> None:
         ok(mcp_wrong.status_code == 401, "AI proxy ticket was accepted by MCP")
 
         original_open_stream = storage.open_stream
-        storage.open_stream = lambda _key, _backend: BytesIO(b"proof")  # type: ignore[assignment]
+        storage.open_stream = lambda key, backend: BytesIO(b"<svg>" if key.lower().endswith(".svg") else b"proof")
         try:
             stable = await client.get("/api/v1/attachments/attachment-security-1")
             ok(stable.status_code == 401,
@@ -354,6 +359,14 @@ async def api_contract() -> None:
             png = await client.get(resource_access.attachment_url("attachment-security-3"))
             ok(svg.headers.get("content-disposition", "").startswith("attachment;"),
                "active SVG content was allowed to render inline on the Hub origin")
+            for aid in ("attachment-security-2", "attachment-security-4"):
+                preview = await client.get(resource_access.attachment_url(aid) + "&mode=preview")
+                ok(preview.status_code == 200 and preview.content == b"<svg>" and
+                   not by_id[aid]["isImage"] and
+                   preview.headers["content-disposition"].startswith("attachment;") and
+                   preview.headers["content-security-policy"] == "sandbox; default-src 'none'" and
+                   preview.headers["x-content-type-options"] == "nosniff",
+                   "signed SVG preview must preserve bytes without inline navigation")
             ok(png.headers.get("content-disposition", "").startswith("inline;"),
                "safe raster image was not available for inline evidence preview")
             token = urlsplit(signed_url).query.removeprefix("ticket=")

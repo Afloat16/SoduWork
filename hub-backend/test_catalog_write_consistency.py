@@ -101,6 +101,17 @@ class CatalogWriteTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(denied.status_code, status, denied.text)
                     self.assertEqual((await self.http.get(route)).json()["items"], saved)
 
+    async def test_gantt_density_is_independent_of_desktop_and_font_size(self):
+        route = "/api/v1/config"
+        initial = {"uiScale": "small", "fontScale": "medium", "ganttDensity": "large"}
+        saved = await self.http.put(route, params={"withRevision": "true"}, json=initial)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertIn("ganttDensity", saved.json()["_configKeys"])
+        invalid = await self.http.put(route, json={"ganttDensity": "huge"})
+        self.assertEqual(invalid.status_code, 422)
+        current = (await self.http.get(route)).json()
+        self.assertEqual({key: current[key] for key in initial}, initial)
+
     async def test_config_rejects_unknown_bad_types_and_stale_or_missing_revisions(self):
         route = "/api/v1/config"
         for payload in ({"unknown": 1}, {"automationConversationV1": 99}, {"automationConversationV1": True},

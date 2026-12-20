@@ -70,7 +70,7 @@
 .pui-dialog-head button,.pui-external-actions button{min-height:32px;padding:0 11px;border:1px solid var(--line-2);
   border-radius:9px;background:var(--bg-0);color:var(--ink-2);font:500 var(--ui-font-14-5, 14.5px)/1 var(--font-ui,inherit);cursor:pointer}
 .pui-dialog-head button:hover,.pui-external-actions button:hover{border-color:var(--line);background:var(--bg-1);color:var(--ink)}
-.pui-dialog-web,.detail-plugin-surfaces{min-width:0;min-height:0}
+.pui-dialog-web{min-width:0;min-height:0}
 .pui-external{position:relative;height:100%;min-height:420px;display:grid;grid-template-rows:48px minmax(0,1fr);
   overflow:hidden;background:#fff}
 .pui-external-toolbar{z-index:2;display:flex;align-items:center;justify-content:space-between;gap:14px;padding:0 14px;
@@ -84,10 +84,6 @@
   padding:8px 12px;border:1px solid var(--line-2);border-radius:10px;background:var(--bg-0);box-shadow:0 10px 30px -18px rgba(21,30,45,.4);
   color:var(--ink-3);font-size:max(var(--font-min-readable, 14.5px), 12px);line-height:1.45}
 .pui-external-status.has-error{border-color:color-mix(in srgb,#d84b58 35%,var(--line));color:#b53240}
-.detail-plugin-surfaces{height:clamp(540px,calc(100vh - 330px),820px);border:1px solid var(--line-2);border-radius:14px;overflow:hidden;background:#fff}
-.detail-plugin-surfaces[hidden]{display:none!important}
-.detail-plugin-surfaces .pui-external{min-height:100%}
-.pui-external-empty{height:100%;display:grid;place-items:center;padding:32px;color:var(--ink-4);font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px));text-align:center}
 @media(max-width:700px){
   .pui-surface-inline{margin:8px 8px 2px;border-radius:12px}
   .pui-turn-prompt-bubble{max-width:84%;font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px))}
@@ -95,6 +91,5 @@
   .pui-layer{padding:10px}.pui-dialog{width:calc(100vw - 20px);border-radius:14px}
   .pui-layer-external .pui-dialog{width:calc(100vw - 20px);height:calc(100vh - 20px)}
   .pui-external-copy small{display:none}.pui-external-actions button:first-child{display:none}
-  .detail-plugin-surfaces{height:calc(100vh - 240px);border-radius:12px}
 }
 @media(prefers-reduced-motion:reduce){.pui-layer,.pui-dialog{transition:none}}

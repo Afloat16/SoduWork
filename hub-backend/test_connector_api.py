@@ -132,6 +132,23 @@ class APIIntegration(unittest.IsolatedAsyncioTestCase):
         status=await self.req("GET","/mcp-servers/oauth/status/"+begun["attemptId"],who="alice")
         self.assertEqual(status.json()["state"],"connected",status.text);server["oauth"]=status.json()["oauth"]
         return begun,server
+    async def test_same_api_definition_supports_multiple_isolated_connections(self):
+        for key in ("east", "west"):
+            server = spec()
+            server.update(id=key, name=key, tags=[key])
+            server["env"]["AUTH_KEY_KEY"] = "private-" + key
+            saved = await self.req("POST", "/mcp-servers/upsert", who="alice", json={"server": server})
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertNotIn("private-", saved.text)
+        self.assertEqual([r["tags"] for r in saved.json()["personal"]], [["east"], ["west"]])
+        async with self.sessions() as session:
+            alice = await session.get(models.Client, "device-alice")
+            for key in ("east", "west"):
+                _, payload = await mcp_servers.runtime_for_dispatch(session, client=alice,
+                                                                   connector_user_text="#" + key)
+                self.assertEqual(list(payload["servers"]), [key])
+                self.assertEqual(payload["servers"][key]["env"]["AUTH_KEY_KEY"], "private-" + key)
+
     async def test_import_save_export_dispatch(self):
         uploaded={"file":("system.json",json.dumps(document()).encode(),"application/json")}
         preview=await self.req("POST","/mcp-servers/import/preview",who="alice",files=uploaded)

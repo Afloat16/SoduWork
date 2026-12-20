@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import sys
 import threading
 
@@ -39,6 +40,12 @@ def main():
     parser.add_argument("--host", default="127.0.0.1",
                         help="Bind address (default: loopback only; pass a LAN IP to expose the service)")
     args = parser.parse_args()
+    # Every source Hub receives encryption keys, even without managed bindings or routes.
+    from app.config import get_settings
+    get_settings()
+    for key in tuple(os.environ):
+        if key.upper().startswith("CONNECTOR_") or key.upper() in {"AUTH_SECRET", "ADMIN_PASS"}:
+            del os.environ[key]
     server = uvicorn.Server(uvicorn.Config("app.main:app", host=args.host,
                                           port=args.port, access_log=False))
 

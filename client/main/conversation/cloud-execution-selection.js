@@ -1,4 +1,5 @@
 'use strict';
+const remoteHistory = require('./remote-history.cjs');
 
 // A picker stages a selection; the next message carries that immutable choice
 // to Hub. Hub validates and commits it together with the continuation receipt.
@@ -16,7 +17,7 @@ function create({ app, read, save, guard, identity, request, view, notify, busy 
   async function executionRuntimes(handle) {
     const record = guard(handle), current = await identity(record);
     const data = await request(current, '/conversation-handoffs/targets');
-    const allowed = (data.targets || []).filter(r => r.runnerId === record.target?.runnerId);
+    const allowed = (data.targets || []).filter(r => r.runnerId === record.target?.runnerId && r.agentId !== 'freehand');
     const runtimes = allowed.map(r => catalog.runtime(r.agentId)).filter(Boolean);
     // Cloud targets have already passed the remote target/runner authorization
     // check above, so expose them through the same projection used by local
@@ -33,6 +34,7 @@ function create({ app, read, save, guard, identity, request, view, notify, busy 
         throw Error('请等待本轮和排队消息完成后切换');
       const current = await identity(record), previous = active(record);
       const next = { ...previous, ...input };
+      if (next.agentId === 'freehand') throw Error('FreeHand 仅支持本机普通对话');
       if (!catalog.runtime(next.agentId)) throw Error('未知 Agent');
       if (next.agentId !== previous.agentId) {
         const list = await executionRuntimes(handle);
@@ -56,7 +58,7 @@ function create({ app, read, save, guard, identity, request, view, notify, busy 
       }
       // Recheck after network work; another window may have submitted meanwhile.
       const latest = read(handle.sessionId);
-      if (latest.pendingMessage || ['running', 'queued'].includes(latest.remoteState)) throw Error('会话已开始执行，请等待本轮完成');
+      if (latest.pendingMessage || remoteHistory.isActive(latest.remoteState)) throw Error('会话已开始执行，请等待本轮完成');
       await identity(latest);
       await save({ ...latest, pendingExecutionSelection: next,
         pickedModel: { name: next.modelName, providerId: next.providerId || '', label: modelLabel } });

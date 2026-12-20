@@ -89,9 +89,9 @@ test('skill packages identify their destination as the skill library', () => {
   const root = render([archive('skill:weekly-summary', { name: 'weekly-summary.skill', skillPackage: true })]);
   const card = cardsOf(root)[0];
   assert.equal(copyLabel(card), '技能已生成');
-  assert.equal(card.querySelector('.nplugin-draft-copy').children[1].textContent, '检查内容后，安装到我的技能库');
+  assert.equal(card.querySelector('.nplugin-draft-copy').children[1].textContent, '将完整技能包提交至当前 Hub 预检，确认后安装并启用');
   assert.match(card.querySelector('.nplugin-draft-icon').innerHTML, /circle/);
-  assert.equal(card.querySelector('[data-install-plugin-draft]').textContent, '检查并安装');
+  assert.equal(card.querySelector('[data-install-plugin-draft]').textContent, '提交 Hub 预检');
   assert.equal(card.querySelector('.nplugin-verification-note'), null);
 });
 
@@ -465,4 +465,25 @@ test('validation receipt changes refresh an existing card without changing file 
   const root=render([file]);assert.equal(root.querySelector('[data-install-plugin-draft]'),null);
   links.pluginDrafts(root,[{...file,pluginValidation:{state:'ready'},pluginInstallable:true}],'ref-1');
   assert.ok(root.querySelector('[data-install-plugin-draft]'));
+});
+
+test('a connector action belongs to its verified final reply and disappears when its receipt is revoked', () => {
+  const root = element(), owner = message(), next = message();
+  root.ownerDocument = { createElement: tag => element(tag) };
+  owner.dataset.deliveryTurn = 'first'; owner.dataset.deliveryFinal = 'true';
+  next.dataset.deliveryTurn = 'next'; next.dataset.deliveryFinal = 'true';
+  root.append(owner, next);
+  const file = { versionId: 'a'.repeat(64), versionHash: 'b'.repeat(64), turnId: 'first', archivedReadOnly: true,
+    artifactId: 'version:' + 'a'.repeat(64), connectorDraft: { name: 'Orders', type: 'http', target: 'example.org' } };
+  links.connectorDrafts(root, [file], 'ref');
+  const action = owner.querySelector('[data-open-connector-draft]');
+  assert.equal(action.dataset.openConnectorDraft, file.artifactId);
+  assert.equal(action.dataset.connectorDraftRevision, file.versionHash);
+  assert.equal(action.dataset.connectorDraftRef, 'ref');
+  assert.equal(next.querySelector('[data-open-connector-draft]'), null);
+  assert.equal(owner.querySelector('[data-install-plugin-draft]'), null);
+  for (const rejected of [{ failedTurn: true }, { archivedReadOnly: false }, { connectorDraft: null }]) {
+    links.connectorDrafts(root, [{ ...file, ...rejected }], 'ref');
+    assert.equal(root.querySelector('[data-open-connector-draft]'), null);
+  }
 });

@@ -22,6 +22,8 @@ if (cliArgs[0] === '--config') {
 }
 const [cmd, name, tool, argsJson] = cliArgs;
 const CFG = configArg || process.env.SODUWORK_MCP_SERVERS || join(HERE, '..', 'servers.json');
+const turnFiles = configArg && /(?:^|[\\/])sw-turn-[a-f0-9]{64}\.json$/.test(configArg)
+  ? (await import('./lease-file.cjs')).default : null;
 
 function expandEnv(value) {
   if (value && typeof value === 'object' && value.command === 'soduwork-api') return value;
@@ -34,7 +36,21 @@ function expandEnv(value) {
     (_all, braced, plain) => process.env[braced || plain] || '');
 }
 
+let hostArguments;
 function loadServers() {
+  if (!configArg && process.env.SODUWORK_MCP_PLAN_STDIN === '1') {
+    // Runner plans are opaque. Never expand dollar signs in credentials or
+    // re-export a private plan to an arbitrary stdio server's environment.
+    delete process.env.SODUWORK_MCP_PLAN_STDIN;
+    try {
+      const plan = JSON.parse(readFileSync(0, 'utf8'));
+      hostArguments = JSON.stringify(plan.arguments || {});
+      return plan.servers || {};
+    } catch {
+      console.error('MCP 运行配置不可用');
+      return {};
+    }
+  }
   /* An explicit per-turn config is an authorization boundary. It must win over
      inherited process-wide MCP variables, otherwise concurrent conversations
      could silently use another turn's connectors. */
@@ -42,8 +58,8 @@ function loadServers() {
     try { return expandEnv(JSON.parse(process.env.SODUWORK_MCP_SERVERS_JSON).servers || {}); }
     catch (e) { console.error('环境里的 MCP 配置不是合法 JSON，请检查配置格式'); return {}; }
   }
-  if (!existsSync(CFG)) return {};
-  try { return expandEnv(JSON.parse(readFileSync(CFG, 'utf8')).servers || {}); }
+  if (!turnFiles && !existsSync(CFG)) return {};
+  try { return expandEnv((turnFiles ? turnFiles.load(CFG) : JSON.parse(readFileSync(CFG, 'utf8'))).servers || {}); }
   catch (e) { console.error('servers.json 读取失败，请检查文件和配置格式'); return {}; }
 }
 
@@ -147,13 +163,14 @@ async function soduWorkHttpSession(spec, fn) {
   const url = new URL(String(spec.url || ''));
   if (url.username || url.password) throw new Error('MCP 地址不能包含账号凭据，请使用连接授权配置');
   const expected = String(process.env.SODUWORK_HUB_ORIGIN || '');
-  // App connections are scoped by a per-turn revocable loopback proxy. Only an
-  // explicit grant file may select this transport; inherited configs stay Hub-only.
-  // Older running clients omit appLease but issue the same nonce-protected lease.
-  const appLease = spec.appLease !== false && !!configArg && url.protocol === 'http:' &&
-    url.hostname === '127.0.0.1' && !!url.port && url.pathname === '/mcp' &&
+  // App grants require an explicit file. Task leases use a separate path,
+  // ephemeral nonce and in-memory Runner channel, never an inherited app grant.
+  const local = url.protocol === 'http:' && url.hostname === '127.0.0.1' && !!url.port &&
     !url.search && !url.hash && /^Bearer [a-f0-9]{64}$/.test(spec.headers?.Authorization || '');
-  if (!appLease && (!expected || url.origin !== expected || !/^\/api\/v1\/mcp\/?$/.test(url.pathname))) {
+  const appLease = local && spec.appLease !== false && !!configArg && url.pathname === '/mcp';
+  const runnerLease = local && spec.runnerLease === true && !configArg && hostArguments === undefined &&
+    !!process.env.SODUWORK_MCP_SERVERS_JSON && url.pathname === '/runner-mcp';
+  if (!appLease && !runnerLease && (!expected || url.origin !== expected || !/^\/api\/v1\/mcp\/?$/.test(url.pathname))) {
     throw new Error('这座内置桥只允许连接当前 SoduWork 后台的任务工具');
   }
   let id = 0, protocolVersion = '';
@@ -415,7 +432,7 @@ try {
       process.exit(3);
     }
     let args = {};
-    const rawArgs = argsJson || (process.env.SODUWORK_MCP_ARGS_STDIN === '1'
+    const rawArgs = hostArguments || argsJson || (process.env.SODUWORK_MCP_ARGS_STDIN === '1'
       ? readFileSync(0, 'utf8') : '');
     if (rawArgs) {
       try { args = JSON.parse(rawArgs); }

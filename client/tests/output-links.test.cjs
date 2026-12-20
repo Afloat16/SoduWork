@@ -340,6 +340,56 @@ test('task videos refresh their signed stream URL for inline and side preview',a
   }finally{global.SoduWorkAPI=previous;}
 });
 
+test('ordinary history previews read only visible cards and discard obsolete reads on chat switches', async t => {
+  const previous = { IntersectionObserver: global.IntersectionObserver, ChatMedia: global.ChatMedia, SoduWorkAPI: global.SoduWorkAPI };
+  t.after(() => { links.resetDecorateCache(); Object.assign(global, previous); });
+  let observer, scope = 'user';
+  global.SoduWorkAPI = { taskStorageKey: () => scope };
+  global.IntersectionObserver = class {
+    constructor(callback) { this.notify = callback; this.observed = new Set(); observer = this; }
+    observe(node) { this.observed.add(node); }
+    unobserve(node) { this.observed.delete(node); }
+    disconnect() { this.observed.clear(); }
+    show(nodes, isIntersecting = true) { this.notify(nodes.map(target => ({target, isIntersecting})), this); }
+  };
+  global.ChatMedia = { load(node, source) {
+    if (!node.preview) node.preview = Promise.resolve().then(source);
+  } };
+  const files = Array.from({ length: 20 }, (_, i) => ({ artifactId: 'p' + i, name: i + '.png' }));
+  const cards = files.map(({artifactId}) => {
+    const owner = { isConnected: true, dataset: { outputScope: 'chat', outputImage: artifactId } };
+    return { isConnected: true, dataset: {}, closest: selector => selector === '[data-output-image]' ? owner : null,
+      querySelector: () => null };
+  });
+  const reads = [], flush = () => new Promise(resolve => setImmediate(resolve));
+  const options = { ref: 'chat', api: { artifactAction: (ref, id, mode) =>
+    new Promise(resolve => reads.push({ref, id, mode, resolve})) } };
+  const hydrate = () => links.hydrateImages({ querySelectorAll: () => cards }, files, options);
+  hydrate(); hydrate(); await flush();
+  assert.equal(reads.length, 0);
+  assert.equal(observer.observed.size, cards.length);
+  observer.show(cards.slice(0, 12)); await flush();
+  assert.deepEqual(reads.map(x => x.id), ['p0', 'p1', 'p2', 'p3']);
+  assert.ok(reads.every(x => x.mode === 'image-full' && x.ref === 'chat'));
+  observer.show(cards.slice(4, 7), false);
+  cards[7].isConnected = false;
+  cards[8].closest('[data-output-image]').dataset.outputVersion = 'replaced';
+  const reply = { ok: true, mimeType: 'image/png', data: 'AA==' };
+  reads[0].resolve(reply); await flush();
+  assert.equal(await cards[0].preview, 'data:image/png;base64,AA==');
+  assert.deepEqual(reads.slice(4).map(x => x.id), ['p9']);
+  scope = 'another-user';
+  reads[1].resolve(reply); await flush();
+  assert.equal(await cards[1].preview, '');
+  assert.equal(reads.length, 5);
+  links.resetDecorateCache();
+  assert.equal(observer.observed.size, 0);
+  scope = 'user';
+  observer.show(cards); reads.forEach(x => x.resolve(reply)); await flush();
+  assert.equal(reads.length, 5);
+  assert.equal(await cards[2].preview, '');
+});
+
 test('a preview interrupted by a runtime switch reauthorizes once with the same artifact identity', async () => {
   const calls = [], file = { artifactId: 'retained-image', name: 'result.png' };
   const success = { ok: true, mimeType: 'image/png', data: 'AA==' };

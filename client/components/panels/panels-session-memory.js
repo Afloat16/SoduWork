@@ -7,6 +7,16 @@
   const LIMITS = { summary: 6000, goal: 3000, decisions: 3000, constraints: 3000, pending: 3000, outcomes: 3000 };
   const esc = value => String(value == null ? '' : value).replace(/[&<>"']/g,
     c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const paths = {
+    lock: 'M7.5 10V7a4.5 4.5 0 0 1 9 0v3M6 10h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Zm6 4v3',
+    file: 'M14 3H6.5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V8.5zM14 3v5.5h5.5M8.5 12.5h7m-7 4h4',
+    import: 'M12 3v12m-4.5-4.5L12 15l4.5-4.5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3',
+    edit: 'M4 20l4.6-1L20 7.6a2 2 0 0 0 0-2.8l-.8-.8a2 2 0 0 0-2.8 0L5 15.4ZM14.5 6l3.5 3.5',
+    preview: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Zm13 0a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+    trash: 'M3.5 6h17M9 6V3h6v3M6 6l1 13a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-13M10 10v7m4-7v7',
+    check: 'm4.5 12 5 5 10-10',
+  };
+  const icon = name => '<svg aria-hidden="true" class="cmem-icon" viewBox="0 0 24 24"><path d="' + paths[name] + '"/></svg>';
   function memoryMarkdown(content) {
     try {
       if (global.marked?.parse && global.DOMPurify?.sanitize) {
@@ -36,8 +46,7 @@
       '<ol aria-label="Codex 会话导入步骤">' + labels.map((label, index) =>
         '<li class="' + (index < active ? 'is-done ' : '') + (index === active ? 'is-active' : '') + '">' +
         '<span>' + (index + 1) + '</span><b>' + label + '</b></li>').join('') + '</ol>' +
-      '<p data-wizard-hint>' + (step === 'confirm' ? '最后确认后才会保存到 SoduWork；来源记录仍保持私有。'
-        : '文件只在本机解析，先检查来源、摘要和安全边界，再决定是否保存。') + '</p></div>';
+      '</div>';
   }
 
   function memoryContext() {
@@ -61,10 +70,11 @@
     panel.id = 'sessionMemoryPanel';
     panel.className = 'sch-panel cmem-panel';
     panel.innerHTML = '<header class="sch-head cmem-head ws-page-head"><div class="sch-h-txt">' +
-      '<span class="cmem-kicker" data-i18n="eyebrow.personal_memory">PERSONAL MEMORY</span><b class="sch-h-title">我的记忆</b>' +
-      '<span class="cmem-muted">从已完成的日常对话自动积累，后续工作会自动参考；仅保存在当前账号的本机</span></div>' +
-      '<div class="cmem-head-actions"><span class="cmem-singleton">\u4e00\u4e2a\u8d26\u53f7\u4ec5\u4fdd\u7559\u4e00\u4efd</span>' +
-      '<button type="button" data-import class="cmem-secondary">\u5bfc\u5165 Codex \u4f1a\u8bdd</button></div></header>' +
+      '<h1 class="sch-h-title" data-i18n="nav.settings.memory">个人记忆</h1>' +
+      '<span class="cmem-private" title="从已完成的日常对话自动积累，后续工作会自动参考；仅保存在当前账号的本机">' +
+      icon('lock') + '仅自己可见</span></div>' +
+      '<div class="cmem-head-actions"><button type="button" data-import class="cmem-secondary">' +
+      icon('import') + '导入 Codex 会话</button></div></header>' +
       '<div data-message class="cmem-message" role="status" aria-live="polite"></div>' +
       '<div class="cmem-document-layout"><section data-detail class="cmem-detail" aria-label="\u4e2a\u4eba\u8bb0\u5fc6\u6587\u6863"></section></div>';
     document.body.appendChild(panel);
@@ -76,12 +86,18 @@
     const context = memoryContext();
     return accountKey + '|' + context.cwd + '|' + context.sidebarProjectId;
   }
+  function characterCount(content) {
+    return content.length.toLocaleString() + ' 个字符';
+  }
   function rememberPersonalDraft(form) {
     const content = form.elements.content?.value || '';
     personalDraft = { key: memoryKey(), accountKey, content, dirty: true, base: current?.__dimension ? current : null };
     form.dataset.dirty = '1';
-    const count = form.querySelector('[data-content-count]');
-    if (count) count.textContent = content.length.toLocaleString() + ' / 16 MiB';
+    const save = form.querySelector('[type=submit]');
+    save.hidden = save.disabled = false;
+    form.querySelector('[data-content-count]').textContent = characterCount(content);
+    form.querySelector('[data-memory-preview-toggle]').disabled = !content;
+    if (!panel.querySelector('[data-message]').classList.contains('is-error')) message('');
   }
   async function loadList() {
     const turn = ++listSequence, epoch = sequence;
@@ -103,13 +119,8 @@
       if (items.length > 1) message('检测到旧版多条个人记忆，已按一份 personal.md 处理。', false);
       const form = panel.querySelector('[data-personal-form]');
       const dirty = form?.dataset.dirty === '1' && personalDraft?.key === memoryKey();
-      if (item) {
-        current = dirty && personalDraft?.base ? personalDraft.base : item;
-        if (!dirty) renderDimensionDetail();
-      } else {
-        current = dirty && personalDraft?.base ? personalDraft.base : null;
-        if (!dirty) renderDimensionDetail();
-      }
+      current = dirty && personalDraft?.base ? personalDraft.base : item;
+      if (!dirty) renderDimensionDetail();
     } catch (error) { if (epoch === sequence) message(error.message, true); }
   }
 
@@ -126,41 +137,35 @@
   }
   async function importFile() {
     if (busy || !api()) return;
-    const epoch = ++sequence;
+    // Opening a picker is not a navigation. Keep the document, any list
+    // request and the current import token intact until a file is accepted.
+    const epoch = sequence;
+    let pendingPreview = '';
     busy = true; panel.querySelector('[data-import]').disabled = true;
-    clearPreview();
     try {
       const result = await api().preview();
-      if (epoch !== sequence) { if (result?.previewId) api().cancel(result.previewId); return; }
       if (result?.canceled) return;
       requireOk(result);
-      previewId = result.previewId; current = result; importMode = true; wizardStep = 'review';
-      choices = await api().options();
-      if (epoch !== sequence) { api().cancel(previewId).catch(() => {}); return; }
-      requireOk(choices);
+      pendingPreview = result.previewId;
+      if (epoch !== sequence) return;
+      const options = requireOk(await api().options());
+      if (epoch !== sequence) return;
+      previewId = pendingPreview; pendingPreview = '';
+      current = result; choices = options; importMode = true; wizardStep = 'review';
       message('摘要由消息摘录生成，请核对后修改。未明确记载的决定和待办会留空。');
       renderDetail();
     } catch (error) {
       if (epoch === sequence) {
-        clearPreview(); current = null; importMode = false; wizardStep = 'idle'; renderDimensionDetail(); message(error.message, true);
+        // A successfully parsed replacement retires the previous token in
+        // the main process. Do not leave a revoked preview on screen.
+        if (pendingPreview && previewId) open();
+        message(error.message, true);
       }
     }
     finally {
+      if (pendingPreview) api()?.cancel(pendingPreview).catch(() => {});
       busy = false; panel.querySelector('[data-import]').disabled = false;
     }
-  }
-  async function select(id, modern = false) {
-    const epoch = ++sequence;
-    clearPreview(); wizardStep = 'idle';
-    message('');
-    try {
-      const detail = await (modern ? api().dimensions.get({ id, ...memoryContext() }) : api().get(id));
-      const options = modern ? { projects: [], repos: [], tasks: [] } : await api().options();
-      if (epoch !== sequence) return;
-      current = requireOk(detail).item; current.__dimension = modern; choices = requireOk(options);
-      renderDetail();
-      loadList(false);
-    } catch (error) { if (epoch === sequence) message(error.message, true); }
   }
   function optionRows(rows, value, label, emptyLabel) {
     const missing = value && !rows.some(row => row.id === value);
@@ -183,35 +188,61 @@
     const draft = !loadingPersonal && personalDraft?.key === memoryKey() && personalDraft.dirty ? personalDraft.content : null;
     const content = draft != null ? draft : (item?.editableContent ?? item?.content ?? '');
     const pathLabel = item?.relativePath || item?.fileName || 'personal.md';
-    const bytes = Number(item?.bytes || 0);
+    const bytes = Number(item?.bytes || (item && new TextEncoder().encode(item.content || '').length));
     const sizeLabel = bytes > 0 ? (bytes < 1024 ? bytes + ' B' : bytes < 1048576 ? (bytes / 1024).toFixed(1) + ' KB' : (bytes / 1048576).toFixed(1) + ' MB') : '';
-    const emptyHero = item || draft != null || loadingPersonal ? '' :
-      '<div class="cmem-empty-hero"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.3 5.1 5.2 2.4-5.2 2.4-2.3 5.1-2.3-5.1-5.2-2.4 5.2-2.4z"/></svg>' +
-      '<b>还没有个人记忆</b><span>完成对话后，工作摘要会自动写进这份文档；现在也可以直接记下希望 SoduWork 记住的事。</span></div>';
-    root.innerHTML = '<form class="cmem-form cmem-personal-form" data-personal-form>' + emptyHero +
-      '<div class="cmem-document-heading"><div><span class="cmem-kicker" data-i18n="eyebrow.local_document">LOCAL DOCUMENT</span><h2>个人记忆</h2></div><span class="cmem-private">仅自己可见</span></div>' +
-      '<div class="cmem-file-bar"><span class="cmem-file-icon">MD</span><div><b>personal.md</b><small>\u672c\u5730\u6587\u4ef6 \u00b7 \u6bcf\u4e2a\u8d26\u53f7\u4e00\u4efd</small></div>' +
+    root.innerHTML = '<form class="cmem-form cmem-personal-form" data-personal-form>' +
+      '<div class="cmem-file-bar"><span class="cmem-filename" title="' + esc(pathLabel) + '">' + icon('file') + 'personal.md</span>' +
       (sizeLabel ? '<span class="cmem-file-size">' + esc(sizeLabel) + '</span>' : '') +
-      '<span class="cmem-file-path">' + esc(pathLabel) + '</span></div>' +
-      '<div class="cmem-memory-preview" data-memory-preview aria-label="记忆内容">' + memoryMarkdown(content) + '</div>' +
-      '<details class="cmem-memory-editor"' + (draft != null ? ' open' : '') + '><summary>编辑 Markdown</summary>' +
-      '<label class="cmem-content-label"><span>\u8bb0\u5fc6\u5185\u5bb9</span><textarea name="content" data-personal-content maxlength="16777216" rows="18" placeholder="完成对话后，工作摘要会自动出现在这里。也可以补充希望 SoduWork 记住的事情…">' + esc(content) + '</textarea></label>' +
-      '<div class="cmem-editor-footer"><span class="cmem-count" data-content-count>' + content.length.toLocaleString() + ' / 16 MiB</span><span class="cmem-muted">自动保留近期工作摘要，也可以补充或修正内容</span></div>' +
-      '</details><footer class="cmem-actions"><button type="submit" class="cmem-primary">\u4fdd\u5b58 personal.md</button>' + (item ? '<button type="button" data-dim-delete>\u5220\u9664\u6587\u4ef6</button>' : '') + '</footer></form>';
+      '<span class="cmem-unsaved">未保存</span>' +
+      '<div class="cmem-tools"><button type="button" data-memory-edit aria-controls="cmemEditor" title="编辑 Markdown">' + icon('edit') + '编辑</button>' +
+      '<button type="button" data-memory-preview-toggle aria-controls="cmemPreview">' + icon('preview') + '预览</button>' +
+      '<button type="submit" class="cmem-primary">' + icon('check') + '保存</button>' +
+      (item ? '<button type="button" data-dim-delete aria-label="删除文件" title="删除文件">' + icon('trash') + '</button>' : '') +
+      '</div></div>' +
+      '<div class="cmem-memory-preview" id="cmemPreview" data-memory-preview aria-label="记忆内容" translate="no"></div>' +
+      '<div class="cmem-memory-editor"><textarea name="content" id="cmemEditor" data-personal-content maxlength="16777216" aria-label="记忆内容" ' +
+      'placeholder="记录你希望 SoduWork 长期记住的事情…"></textarea>' +
+      '<div class="cmem-editor-footer"><span>Markdown</span><span data-content-count>' + characterCount(content) + '</span></div></div></form>';
     const form = root.querySelector('form');
-    form.elements.content.disabled = loadingPersonal;
-    form.querySelector('[type=submit]').disabled = loadingPersonal;
+    const field = form.elements.content, save = form.querySelector('[type=submit]');
+    const preview = form.querySelector('[data-memory-preview]'), editor = form.querySelector('.cmem-memory-editor');
+    const editButton = form.querySelector('[data-memory-edit]'), previewButton = form.querySelector('[data-memory-preview-toggle]');
+    field.value = content;
+    field.disabled = loadingPersonal;
+    editButton.disabled = loadingPersonal;
+    previewButton.disabled = !content;
     form.dataset.dirty = draft != null ? '1' : '0';
+    function setEditing(editing) {
+      editor.hidden = !editing;
+      preview.hidden = editing;
+      editButton.hidden = editing;
+      previewButton.hidden = !editing;
+      save.hidden = !editing && form.dataset.dirty !== '1';
+      save.disabled = loadingPersonal || form.dataset.dirty !== '1';
+      if (!editing) preview.innerHTML = memoryMarkdown(field.value);
+    }
+    setEditing(!loadingPersonal && (!content || draft != null));
+    editButton.addEventListener('click', () => { setEditing(true); field.focus(); });
+    previewButton.addEventListener('click', () => { setEditing(false); editButton.focus(); });
     form.addEventListener('input', () => rememberPersonalDraft(form));
+    form.addEventListener('keydown', event => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+        event.preventDefault();
+        if (!save.disabled && !save.hidden) form.requestSubmit();
+      }
+    });
     form.addEventListener('submit', async event => {
       event.preventDefault();
-      if (busy || !form.reportValidity()) return;
+      if (busy || loadingPersonal || !form.reportValidity()) return;
       busy = true;
+      const epoch = sequence;
+      field.readOnly = save.disabled = true;
       try {
         const body = { content: form.elements.content.value, revision: current?.revision || '' };
         const result = current?.__dimension
           ? requireOk(await api().dimensions.update({ id: current.id, ...memoryContext() }, body))
           : requireOk(await api().dimensions.create({ ...memoryContext(), scope: 'personal', title: '\u4e2a\u4eba\u8bb0\u5fc6', content: body.content }));
+        if (epoch !== sequence) return;
         if (!current?.__dimension && result.created === false && result.item?.content !== body.content) {
           current = { ...result.item, __dimension: true };
           throw Error('个人记忆已自动更新，草稿已保留，请核对现有内容后再保存。');
@@ -220,8 +251,14 @@
         personalDraft = null;
         renderDimensionDetail();
         await loadList();
-        message('\u4e2a\u4eba\u8bb0\u5fc6\u5df2\u4fdd\u5b58\uff0c\u59cb\u7ec8\u4fdd\u6301\u4e00\u4efd personal.md');
-      } catch (error) { message(error.message, true); } finally { busy = false; }
+        if (epoch === sequence) message('personal.md · ' + (global.SoduWorkI18n?.translateText?.('已保存') || '已保存'));
+      } catch (error) {
+        if (epoch === sequence) message(error.message, true);
+      } finally {
+        busy = false;
+        field.readOnly = false;
+        save.disabled = form.dataset.dirty !== '1';
+      }
     });
     form.querySelector('[data-dim-delete]')?.addEventListener('click', async () => {
       if (busy || !global.confirm((global.SoduWorkI18n?.translateText || String)('\u5220\u9664 personal.md \u5417\uff1f\u5220\u9664\u540e\u4e0d\u4f1a\u4ece\u65e7\u6587\u4ef6\u590d\u6d3b'))) return;
@@ -237,14 +274,14 @@
     if (draft && !['review', 'confirm'].includes(wizardStep)) wizardStep = 'review';
     const step = draft ? wizardStep : 'library';
     const root = panel.querySelector('[data-detail]');
-    root.innerHTML = '<form class="cmem-form"><div class="cmem-detail-title"><h2>' +
-      (draft ? '预览与确认' : '会话记忆') + '</h2><span class="cmem-private">仅自己可见</span></div>' +
-      (draft ? wizardMarkup(step) : '') +
-      '<div class="cmem-source-card"><b>' + UI.source + '</b><span>' + esc(current.sourceMeta?.fileName || current.source || 'Codex') + '</span>' +
-      (current.sourceMeta?.retained ? '<small>' + esc(String(current.sourceMeta.retained)) + ' events' +
-        (current.sourceMeta.scanned ? ' / ' + esc(String(current.sourceMeta.scanned)) + ' scanned' : '') +
+    root.innerHTML = '<form class="cmem-form cmem-import-form">' +
+      (draft ? wizardMarkup(step) : '<h2>会话记忆</h2>') +
+      '<div class="cmem-source-card" aria-label="' + UI.source + '">' + icon('file') + '<span>' + esc(current.sourceMeta?.fileName || current.source || 'Codex') + '</span>' +
+      (current.sourceMeta?.retained ? '<small>' + (current.sourceMeta.scanned
+        ? '已保留 ' + esc(current.sourceMeta.retained) + ' 条，共 ' + esc(current.sourceMeta.scanned) + ' 条'
+        : esc(current.sourceMeta.retained) + ' 条') +
         (current.sourceMeta.attachmentCount ? ' \u00b7 ' + UI.attachments : '') + '</small>' : '') + '</div>' +
-      (draft ? '<div class="cmem-safety-card"><b>\u5b89\u5168\u8fb9\u754c</b><span>\u53ea\u4fdd\u5b58\u8131\u654f\u540e\u7684\u6587\u672c\u6458\u8981\uff1b\u4e0d\u4f1a\u6267\u884c\u5386\u53f2\u547d\u4ee4\u3001\u4e0a\u4f20\u9644\u4ef6\u6216\u628a\u6765\u6e90\u6307\u4ee4\u5f53\u4f5c\u672c\u6b21\u6307\u4ee4\u3002</span></div>' : '') +
+      (draft ? '<div class="cmem-safety-card">' + icon('lock') + '<span>只在本机保存摘要和脱敏摘录，不执行历史指令，不上传附件。</span></div>' : '') +
       '<label>标题<input name="title" maxlength="240" required value="' + esc(current.title) + '"></label>' +
       '<div class="cmem-association"><label>项目<select data-project>' +
       optionRows(choices.projects || [], current.projectId, 'name', '不关联项目') + '</select></label>' +
@@ -262,13 +299,22 @@
       (draft ? '<label class="cmem-confirm"><input data-confirm type="checkbox" required><span>\u6211\u5df2\u6838\u5bf9\u6458\u8981\uff0c\u540c\u610f\u5c06\u6458\u8981\u548c\u4e0a\u8ff0\u8131\u654f\u8bc1\u636e\u4fdd\u5b58\u5230\u5f53\u524d\u8d26\u53f7\u7684\u672c\u673a\uff0c\u4ec5\u81ea\u5df1\u53ef\u89c1\u3002</span></label>' :
         '<p class="cmem-muted">\u8fd9\u6761\u8bb0\u5fc6\u5df2\u7ecf\u4fdd\u5b58\u3002\u4fee\u6539\u53ea\u4f1a\u66f4\u65b0\u6458\u8981\u548c\u5173\u8054\u8303\u56f4\uff0c\u4e0d\u4f1a\u91cd\u65b0\u4e0a\u4f20\u539f\u59cb\u4f1a\u8bdd\u3002</p>') +
       '<footer class="cmem-actions"><button type="submit" data-wizard-submit class="cmem-primary"' +
-      (draft && step !== 'confirm' ? ' disabled' : '') + '>' +
+      (draft && step !== 'confirm' ? ' hidden disabled' : '') + '>' +
       (draft ? '确认导入' : '保存修改') + '</button>' +
-      (draft ? '<button type="button" data-wizard-next>\u4e0b\u4e00\u6b65\uff1a\u786e\u8ba4\u5bfc\u5165</button><button type="button" data-wizard-back hidden>\u8fd4\u56de\u68c0\u67e5</button><button type="button" data-cancel>取消预览</button>' :
-        '<button type="button" data-use>用于新对话</button><button type="button" data-archive>' + (current.archived ? UI.restore : UI.archive) + '</button><button type="button" data-delete>删除记忆</button>') +
+      (draft ? '<button type="button" class="cmem-primary" data-wizard-next>下一步</button><button type="button" data-wizard-back hidden>返回检查</button><button type="button" data-cancel>取消预览</button>' :
+        '<button type="button" class="sw-btn" data-personal-return>返回个人记忆</button><button type="button" data-use>用于新对话</button><button type="button" data-archive>' + (current.archived ? UI.restore : UI.archive) + '</button><button type="button" data-delete>删除记忆</button>') +
       '</footer></form>';
     const form = root.querySelector('form');
     const use = form.querySelector('[data-use]');
+    const returnButton = form.querySelector('[data-personal-return]');
+    if (returnButton) {
+      let modified = false;
+      form.addEventListener('input', () => { modified = true; });
+      returnButton.addEventListener('click', () => {
+        if (busy || (modified && !global.confirm((global.SoduWorkI18n?.translateText || String)('放弃未保存的会话记忆修改？')))) return;
+        open();
+      });
+    }
     const wizard = root.querySelector('[data-wizard]');
     const next = form.querySelector('[data-wizard-next]');
     const back = form.querySelector('[data-wizard-back]');
@@ -282,12 +328,9 @@
         item.classList.toggle('is-done', index < (nextStep === 'confirm' ? 2 : 1));
         item.classList.toggle('is-active', index === (nextStep === 'confirm' ? 2 : 1));
       });
-      const hint = wizard.querySelector('[data-wizard-hint]');
-      if (hint) hint.textContent = nextStep === 'confirm' ? '最后确认后才会保存到 SoduWork；来源记录仍保持私有。'
-        : '文件只在本机解析，先检查来源、摘要和安全边界，再决定是否保存。';
       if (next) next.hidden = nextStep === 'confirm';
       if (back) back.hidden = nextStep !== 'confirm';
-      if (submit) submit.disabled = draft && nextStep !== 'confirm';
+      if (submit) submit.hidden = submit.disabled = draft && nextStep !== 'confirm';
       if (nextStep === 'confirm') form.querySelector('[data-confirm]')?.focus();
     }
     next?.addEventListener('click', () => setWizard('confirm'));
@@ -363,9 +406,8 @@
       } catch (error) { if (epoch === sequence) message(error.message, true); }
       finally { busy = false; buttonStates.forEach(([button, disabled]) => { button.disabled = disabled; }); }
     });
-    form.querySelector('[data-cancel]')?.addEventListener('click', () => {
-      sequence++; clearPreview(); wizardStep = 'idle'; current = null; importMode = false; renderDimensionDetail(); loadList(); message('');
-    });
+    // Verify the active account and restore its document before allowing edits.
+    form.querySelector('[data-cancel]')?.addEventListener('click', open);
     form.querySelector('[data-use]')?.addEventListener('click', () => {
       const payload = { newSession: true, memoryIds: [current.id], memoryTitle: current.title,
         memoryProjectId: current.projectId || '', memoryRepoId: current.repoId || '' };
@@ -377,7 +419,7 @@
       busy = true;
       try {
         const result = requireOk(await api()[current.archived ? 'restore' : 'archive'](current.id));
-        current = result.item; renderDetail(); await loadList(false);
+        current = result.item; renderDetail(); await loadList();
         message(current.archived ? UI.archive : UI.restore);
       } catch (error) { message(error.message, true); }
       finally { busy = false; }
@@ -389,13 +431,14 @@
       try {
         requireOk(await api().delete(current.id));
         if (epoch !== sequence) return;
-        current = null; empty(); await loadList(false); message('记忆已删除');
+        current = null; empty(); await loadList(); message('记忆已删除');
       } catch (error) { if (epoch === sequence) message(error.message, true); }
       finally { busy = false; }
     });
   }
   function open() {
     mount().classList.add('show');
+    message('');
     sequence++; listSequence++; current = null; importMode = false; wizardStep = 'idle'; clearPreview();
     if (typeof global.expandForOverlay === 'function') global.expandForOverlay();
     if (!api()) { message('\u8bf7\u66f4\u65b0\u5ba2\u6237\u7aef\u540e\u4f7f\u7528\u8bb0\u5fc6', true); return; }

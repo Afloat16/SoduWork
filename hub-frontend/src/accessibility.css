@@ -21,7 +21,6 @@
   --on-danger: #fff;
   --avatar-fill: linear-gradient(135deg,#245cb9,#087052);
   --ink-1: var(--ink);
-  --ink-5: var(--ink-4);
   --muted: var(--ink-3);
   --danger: var(--crit);
   --auto-blue: var(--accent);
@@ -50,40 +49,28 @@
 }
 
 /* Keep readable text on inactive records; disabled controls retain their cues. */
-:is(.app, .modal) :is(.intcard.off, .model-provider.disabled, .model-chip.off, .at-card.off,
-  .sch-card.off, .mcp-item.off, .rm-pend.off, .om-card.is-archived,
-  .cap-mcp-import-row.duplicate, .gov-attention-row.quiet, .publisher-row.revoked,
-  .wc-row.disabled, .rb-cap.is-missing, .plugin-audience-people .is-inactive,
-  .typecard.dim, .cap-limit.disabled),
-.app .plugin-page .binding-row.disabled,
-.app .content .model-provider .model-chip.off,
-.app .oi-table tr.is-off .oi-plugin-name { opacity: 1; }
-.app .plugin-catalog-status button span, .app .pg-filter button i { opacity: 1; }
+:is(.app, .modal) :is(.intcard.off, .model-provider.disabled, .model-chip.off, .at-card.off, .mcp-item.off,
+  .rm-pend.off, .cap-mcp-import-row.duplicate,
+  .gov-attention-row.quiet, .publisher-row.revoked, .rb-cap.is-missing,
+  .plugin-audience-people .is-inactive, .typecard.dim), .app .plugin-page .binding-row.disabled, .app .content .model-provider .model-chip.off, .app .oi-table tr.is-off .oi-plugin-name { opacity: 1; }
 
 .toast { color: var(--sidebar-ink); }
 .btn-danger { background: var(--danger-fill); color: var(--on-danger); }
 .app .avatar, .app .side-foot .avatar, :is(.app, .modal) .cli .ava,
 :is(.app, .modal) .bp .av, .app .en-device .en-avatar { background: var(--avatar-fill); color: #fff; }
-:is(.app, .modal) .prio-high { color: var(--warn); }
-:is(.app, .modal) .prio-critical { color: var(--crit); }
 :root .src-ext { color: var(--ok); background: var(--ok-soft); }
-.login-story-brand small { color: #afc0d8; letter-spacing: .06em; }
-.plugin-page :is(.plugin-logo, .plugin-preview-logo) { background: var(--auto-navy); }
-.plugin-sim-verdict > i, .riskbar-ico { color: var(--on-accent); }
+.plugin-page :is(.plugin-logo) { background: var(--auto-navy); }
+.plugin-sim-verdict > i { color: var(--on-accent); }
 .compatibility-signal { background: color-mix(in srgb, currentColor 7%, var(--surface)); }
 .plugin-catalog-fields .select-menu { color: var(--ink); background: var(--surface); }
 
 /* The shared 14.5px floor keeps formerly tiny labels and counters readable. */
 .brand { gap: 8px; padding-inline: 14px; }
 .brand-copy { flex: 1; }
-.brand-copy small { letter-spacing: .035em; line-height: 1.4; }
-.brand-edition { flex: none; padding-inline: 5px; line-height: 1.4; }
 small, sub, sup { font-size: max(var(--font-min-readable, 14.5px), 12px); }
 .nav-label { letter-spacing: .035em; }
-.nav-label b { height: auto; min-height: 20px; min-width: 20px; }
-.env small, .side-context small { line-height: 1.4; }
-:is(.app .content, .modal) :is(.tag, .chip, .plugin-card-state, .plugin-card-chip) { line-height: 1.5; }
-.wc-checks button i { width: 18px; height: 18px; line-height: 1; }
+.env small { line-height: 1.4; }
+:is(.app .content, .modal) :is(.tag, .chip, .plugin-card-state) { line-height: 1.5; }
 .modal-head .mx { display: grid; place-items: center; min-width: 32px; min-height: 32px; }
 
 /* Keyboard focus is visible on the scrolling region itself, without moving it. */

@@ -1,5 +1,6 @@
 """Isolated gateway boundary tests. No database, credentials or external model."""
 import asyncio
+import base64
 import copy
 import io
 import json
@@ -35,6 +36,54 @@ class MultimodalProxyTests(unittest.IsolatedAsyncioTestCase):
         adapter = patch.object(proxy, "adapter_configured", return_value=True)
         adapter.start()
         self.addCleanup(adapter.stop)
+
+    async def test_svg_is_source_without_vision_for_both_gateway_protocols(self):
+        original = '<svg xmlns="http://www.w3.org/2000/svg"><text>原件</text></svg>'
+        encoded = base64.b64encode(original.encode()).decode()
+        for path in ("/chat/completions", "/responses"):
+            field = "messages" if path == "/chat/completions" else "input"
+            for route in ("native", "vision-fallback", None):
+                with self.subTest(path=path, route=route):
+                    body = payload(path)
+                    image = body[field][0]["content"][1]
+                    url = "data:image/svg+xml;charset=UTF-8;base64," + encoded
+                    image["image_url"] = {"url": url} if field == "messages" else url
+                    before = copy.deepcopy(body)
+                    observe = AsyncMock()
+                    with patch.object(proxy, "adapter_configured", return_value=False), \
+                         patch.object(model_transport, "open_response", return_value=FakeResponse()) as send:
+                        await proxy.open_request({**CONF, "imageRouting": route}, path, body, observe)
+                    self.assertEqual(send.call_count, 1)
+                    observe.assert_not_called()
+                    forwarded = json.loads(send.call_args.args[2])
+                    source = forwarded[field][0]["content"][1]
+                    self.assertEqual(source["type"], "text" if field == "messages" else "input_text")
+                    self.assertIn(original, source["text"])
+                    self.assertNotIn(encoded, json.dumps(forwarded))
+                    self.assertEqual(forwarded["tools"], before["tools"])
+                    self.assertEqual(body, before)
+
+    async def test_mixed_svg_and_png_only_transcribes_pixels(self):
+        body = payload("/responses")
+        body["input"][0]["content"].append({
+            "type": "input_image", "image_url": "data:image/svg+xml,%3Csvg%20id%3D%22test%22%2F%3E"})
+        observe = AsyncMock(return_value={"ok": True, "imageCount": 1, "observation": {"summary": "PNG"}})
+        with patch.object(model_transport, "open_response", return_value=FakeResponse()) as send:
+            await proxy.open_request({**CONF, "imageRouting": "vision-fallback"}, "/responses", body, observe)
+        self.assertEqual(observe.await_args.args[0], [{"mimeType": "image/png", "data": "aW1hZ2U="}])
+        content = json.loads(send.call_args.args[2])["input"][0]["content"]
+        self.assertIn("PNG", content[1]["text"])
+        self.assertIn('<svg id="test"/>', content[2]["text"])
+
+    async def test_svg_decode_errors_do_not_reach_upstream(self):
+        for raw in ("bad!", "AAAB", ""):
+            with self.subTest(raw=raw):
+                body = payload("/responses")
+                body["input"][0]["content"][1]["image_url"] = "data:image/svg+xml;base64," + raw
+                with patch.object(model_transport, "open_response") as send:
+                    with self.assertRaisesRegex(model_errors.UpstreamError, "SVG"):
+                        await proxy.open_request(CONF, "/responses", body, AsyncMock())
+                send.assert_not_called()
 
     async def test_unconfigured_adapter_rejects_non_native_images_without_any_model_call(self):
         for path in ("/chat/completions", "/responses"):

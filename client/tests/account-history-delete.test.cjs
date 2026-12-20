@@ -37,6 +37,7 @@ async function fixture(t, language = 'zh-CN') {
   return { root, row, original, output, events, app, session, history: () => history,
     switch(value) { current = value; },
     action: (...args) => actions.localAction(...args),
+    call: (method, ...args) => handlers.get('pi-session-history-' + method)(...args),
     remove: options => handlers.get('pi-session-history-delete')({}, 'native', options),
     restart: async () => { await history.close(); await start(); }, recycled: () => recycled,
     set busy(value) { busy = value; }, set fail(value) { fail = value; } };
@@ -53,11 +54,11 @@ test('failed recycling retains bytes and a durable archived retry entry', async 
   await f.restart(); const row = await f.history().resolve('native');
   assert.equal(row.archived, true); assert.equal(row.deleted, false);
 });
-test('local deletion refuses conflicting account ownership and retains the original bytes', async t => {
+test('non-desktop deletion refuses conflicting ownership even when the desktop can display the chat', async t => {
   const f = await fixture(t);
-  await f.history().register([{ ...f.row, workOwner: 'different-account' }]);
+  await f.history().register([{ ...f.row, workOwner: require('../main/platform-connections/runtime.cjs').scope(identity('two')) }]);
   assert.equal((await f.remove({ confirmed: true })).ok, false);
-  assert.equal(await f.history().resolve('native'), null);
+  assert.equal((await f.history().resolve('native')).id, 'native');
   assert.equal((await f.history().store.get('native')).deleted, false);
   assert.equal(fs.existsSync(f.original), true);
 });
@@ -231,4 +232,60 @@ test('account change during native lookup aborts recycling and preserves the sta
   assert.equal(f.recycled(), 0); assert.equal(fs.existsSync(f.original), true);
   const retained = await f.history().store.get('native');
   assert.equal(retained.archived, true); assert.equal(retained.deleted, false);
+});
+
+function desktopEvent() {
+  const sender = { mainFrame: {}, isDestroyed: () => false,
+    getURL: () => require('node:url').pathToFileURL(path.join(__dirname, '../desk.html')).href };
+  return { sender, senderFrame: sender.mainFrame };
+}
+test('desktop lifecycle manages another account’s task by native ID or alias without changing ownership or contacting Hub', async t => {
+  const f = await fixture(t), first = identity(), next = identity('two');
+  const scope = require('../main/platform-connections/runtime.cjs').scope;
+  const alias = 'task-segment', id = f.row.id, event = desktopEvent();
+  Object.assign(f.row, { workOwner: scope(first), historyProtection: 'account', taskId: 'task', historyAliasIds: [alias] });
+  await f.history().register([f.row]);
+  f.switch(next);
+  const local = (name, ...args) => f.call(name, event, alias, ...args);
+  await assert.rejects(f.action('archive', id, { desktop: true }), /账号|归属/);
+  assert.equal((await f.call('delete', {}, id, { confirmed: true, desktop: true })).ok, false);
+  assert.equal((await f.history().store.get(id)).archived, false);
+  const renamed = await local('rename', 'Shared review');
+  assert.equal(renamed.ok, true, renamed.reason);
+  assert.equal(require('../main/conversation/titles').read(f.app, id).title, 'Shared review');
+  assert.equal((await local('archive')).archived, true);
+  const archived = await f.history().store.get(id);
+  assert.deepEqual(archived.creator, f.row.creator);
+  assert.equal(archived.workOwner, f.row.workOwner);
+  const restored = await local('restore');
+  assert.equal(restored.ok, true, restored.reason);
+  assert.equal((await f.history().store.get(id)).archived, false);
+  assert.equal((await local('delete')).needsConfirm, true);
+  f.busy = true;
+  assert.equal((await local('delete', { confirmed: true })).ok, false);
+  assert.equal(f.recycled(), 0);
+  f.busy = false;
+  const deleted = await local('delete', { confirmed: true });
+  assert.equal(deleted.ok, true, deleted.reason);
+  assert.equal(f.recycled(), 1);
+  assert.equal((await f.history().store.get(id)).deleted, true);
+  assert.equal(fs.existsSync(f.output), true);
+  assert.equal((await local('rename', 'Do not restore')).ok, false);
+});
+test('signed-out desktop can manage native history but a navigation invalidates the in-flight guard', async t => {
+  const f = await fixture(t), event = desktopEvent(), id = f.row.id;
+  f.switch(null);
+  const renamed = await f.call('rename', event, id, 'Signed out');
+  assert.equal(renamed.ok, true, renamed.reason);
+  const archive = await f.call('archive', event, id);
+  assert.equal(archive.ok, true, archive.reason);
+  const history = f.history(), resolve = history.resolve.bind(history);
+  t.mock.method(history, 'resolve', async (...args) => {
+    const row = await resolve(...args);
+    event.sender.mainFrame = {};
+    return row;
+  });
+  const restored = await f.call('restore', event, id);
+  assert.equal(restored.ok, false);
+  assert.equal((await history.store.get(id)).archived, true);
 });

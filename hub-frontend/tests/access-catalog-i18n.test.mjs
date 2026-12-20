@@ -32,6 +32,37 @@ const domainNames = [...domainBlock.matchAll(/\("([^"]+)", \d+\)/g)].map(m => m[
 
 const catalogStrings = [...new Set([...permissionLabels, ...permissionDescriptions, ...permissionGroups, ...profileNames, ...domainNames])]
 
+test('role cards do not request members without access or turn a failed count into zero', async t => {
+  let memberReads = 0, allowed = false
+  const members = { error: null, data: [] }
+  const page = await createComponentHarness(new URL('../src/screens/Roles.jsx', import.meta.url), {
+    dependencies: {
+      '../api.js': { can: key => allowed && key === 'user.manage', api: {
+        roles: () => ({ data: [{ id: 'r1', name: 'Reviewer', permissions: ['sample'] }] }),
+        permissions: () => ({ data: [] }),
+        users: () => { memberReads++; return members },
+      } },
+      '../ui.jsx': { useAsync: read => read() || { data: null }, Icon: 'i' },
+      './admin-access-pages.css': {}, './role-card-actions.css': {},
+    },
+  })
+  t.after(() => page.unmount())
+  const count = () => page.nodes(n => n.props.className === 'int-type')[0].props.children[2]
+  assert.equal(count(), '—')
+  assert.equal(memberReads, 0)
+  allowed = true
+  members.error = Error('not available')
+  page.render({})
+  assert.equal(count(), '—')
+  assert.equal(page.nodes(n => n.props.role === 'alert').length, 1)
+  members.error = null
+  page.render({})
+  assert.equal(count(), 0)
+  members.data = [{ roleId: 'r1' }, { roleId: 'r1' }, { roleId: 'r2' }]
+  page.render({})
+  assert.equal(count(), 2)
+})
+
 test('every backend catalog label carries en, ja and ko entries', () => {
   assert.ok(catalogStrings.length >= 45, `catalog extraction broke: ${catalogStrings.length} entries`)
   const missing = []

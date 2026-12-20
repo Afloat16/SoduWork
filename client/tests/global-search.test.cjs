@@ -197,7 +197,7 @@ test('native search reads an actual JSONL archive through the existing safe read
   assert.equal(blocked.chats.length, 0); assert.equal(blocked.partial, true);
 });
 
-test('desktop search finds an ordinary local transcript after an account switch and excludes private titles', async t => {
+test('desktop search shares local task transcripts across accounts and excludes foreign cloud titles', async t => {
   const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'soduwork-search-two-accounts-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const app = { getPath: () => root };
@@ -211,26 +211,33 @@ test('desktop search finds an ordinary local transcript after an account switch 
   fs.mkdirSync(dir, { recursive: true });
   const ordinary = { id: 'ordinary', path: path.join(dir, 'ordinary.jsonl'), adapterId: 'pi', title: 'Notes',
     creator, localReplica: true, count: 1, at: 1 };
-  const privateRow = { ...ordinary, id: 'private', title: 'two-account fixture', taskId: 'private-task' };
+  const task = { ...ordinary, id: 'local-task', title: 'two-account fixture', taskId: 'requirement',
+    path: path.join(dir, 'local-task.jsonl') };
+  const cloud = { id: 'other-cloud', creator, title: 'two-account fixture', cloud: true, remoteProjection: true,
+    owner: 'foreign', taskId: 'remote-task', ref: 'foreign-ref' };
+  const rows = [ordinary, task, cloud];
   fs.writeFileSync(ordinary.path, [JSON.stringify({ type: 'session', id: ordinary.id }),
     JSON.stringify({ type: 'message', message: { role: 'user', content: 'two-account fixture' } })].join('\n') + '\n');
-  t.mock.method(bridge, 'history', async () => ({ ok: true, chats: [ordinary, privateRow] }));
-  t.mock.method(bridge, 'indexedHistoryRow', async id => id === ordinary.id ? ordinary : privateRow);
+  t.mock.method(bridge, 'history', async () => ({ ok: true, chats: rows }));
+  t.mock.method(bridge, 'indexedHistoryRow', async id => rows.find(row => row.id === id));
   const handlers = {}, sender = { id: 17, once() {}, isDestroyed: () => false };
   nativeSearch.install({ app, ipcMain: { handle: (name, fn) => { handlers[name] = fn; }, on() {} } });
-  const results = await handlers['conversation-search']({ sender }, 'two-account fixture');
-  assert.deepEqual(results.chats.map(hit => hit.id), [ordinary.id]);
-  assert.equal(results.chats[0].serverMatched, true);
-  const metadata = await handlers['conversation-search-history']({ sender });
-  assert.deepEqual(metadata.items.map(row => row.id), [ordinary.id]);
-  current = null;
-  const signedOut = await handlers['conversation-search']({ sender }, 'two-account fixture');
-  assert.deepEqual(signedOut.chats.map(hit => hit.id), [ordinary.id]);
-  assert.deepEqual((await handlers['conversation-search-history']({ sender })).items.map(row => row.id), [ordinary.id]);
-  fs.appendFileSync(ordinary.path, JSON.stringify({ type: 'custom', customType: 'soduwork.task.binding',
-    data: { taskId: 'private-task', taskTitle: 'Private task' } }) + '\n');
-  assert.deepEqual((await handlers['conversation-search']({ sender }, 'two-account fixture')).chats, [],
-    'A newly protected transcript cannot be returned from the old excerpt cache');
+  for (const actor of [current, null]) {
+    current = actor;
+    const results = await handlers['conversation-search']({ sender }, 'two-account fixture');
+    assert.deepEqual(results.chats.map(hit => hit.id).sort(), [task.id, ordinary.id]);
+    assert.equal(results.chats.find(hit => hit.id === ordinary.id).serverMatched, true);
+    const metadata = await handlers['conversation-search-history']({ sender });
+    assert.deepEqual(metadata.items.map(row => row.id).sort(), [task.id, ordinary.id]);
+  }
+  fs.writeFileSync(ordinary.path, [
+    { type: 'session', id: ordinary.id },
+    { type: 'custom', customType: 'soduwork.task.binding', data: { taskId: 'other', taskTitle: 'Local task' } },
+    { type: 'message', message: { role: 'user', content: 'updated local content' } },
+  ].map(entry => JSON.stringify(entry)).join('\n') + '\n');
+  assert.deepEqual((await handlers['conversation-search']({ sender }, 'two-account fixture')).chats.map(hit => hit.id), [task.id],
+    'search must not reuse a stale shared excerpt after the archive changed');
+  assert.deepEqual((await handlers['conversation-search']({ sender }, 'updated local content')).chats.map(hit => hit.id), [ordinary.id]);
 });
 
 test('archive path canonicalization preserves same-root reads and refuses junctions and outside files', async t => {

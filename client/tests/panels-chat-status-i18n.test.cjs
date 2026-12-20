@@ -10,7 +10,8 @@ const vm = require('node:vm');
 const CORE = path.join(__dirname, '../core/');
 const LOCALES = path.join(CORE, 'locales/');
 const LOCALE_FILES = ['en-US.js', 'en-US-workspace.js', 'en-US-chat.js', 'en-US-notification-pages.js',
-  'en-US-chat-pages.js', 'en-US-plugin-pages.js', 'ja-JP.js', 'ja-JP-gap-pages.js', 'ko-KR.js', 'ko-KR-gap-pages.js',
+  'en-US-chat-pages.js', 'en-US-plugin-pages.js', 'en-US-dynamic-trace.js',
+  'ja-JP.js', 'ja-JP-gap-pages.js', 'ko-KR.js', 'ko-KR-gap-pages.js',
   'en-US-runtime-surfaces.js', 'ja-JP-runtime-surfaces.js', 'ko-KR-runtime-surfaces.js'];
 
 // Node locale modules export values instead of populating browser globals.
@@ -63,6 +64,33 @@ test('historical conversations localize delivery status and continuation notices
   for (const locale of ['en-US', 'ja-JP', 'ko-KR']) {
     const i18n = loadI18n(locale);
     for (const key of keys) assert.notEqual(i18n.translateText(key), key, locale + ': ' + key);
+  }
+});
+
+test('history recovery notices use the complete reason even when a legacy error ends in 执行', () => {
+  const status = require('../components/panels/panels-chat-status');
+  const i18n = loadI18n('en-US');
+  const legacy = '起会话失败：本机历史不完整，不能恢复执行';
+  const reasons = [legacy, '本机历史不完整，不能恢复执行', '会话已变化，请重新打开',
+    '本机执行记录尚不完整。请稍后重新打开会话再试。',
+    '本机对话与执行记录不一致。请核对历史消息，或新建会话继续。',
+    '本机对话记录校验失败。请保留原会话，新建会话继续。',
+    '暂时无法确认最后一条消息是否已发送。请重新打开会话核对，避免重复发送。'];
+  // The broad trace template used to read the entire failure as an executor's name.
+  assert.equal(i18n.translateText('Runner执行'), 'Executed by Runner');
+  assert.equal(status.notice('开不了对话（' + legacy + '）'), 'Could not open chat (Local history is incomplete)');
+  for (const locale of ['en-US', 'ja-JP', 'ko-KR', 'zh-CN']) {
+    i18n.setLocale(locale, { persist: false, broadcast: false });
+    const catalog = require(path.join(LOCALES, locale + '-runtime-surfaces.js'));
+    for (const reason of reasons) {
+      const message = '开不了对话（' + reason + '）';
+      const localized = catalog[reason];
+      assert.ok(localized, locale + ': ' + reason);
+      if (locale !== 'zh-CN') assert.notEqual(localized, reason);
+      assert.equal(status.notice(reason), localized);
+      assert.equal(status.notice(message), locale === 'zh-CN' ? message :
+        catalog['开不了对话（{reason}）'].replace('{reason}', localized));
+    }
   }
 });
 
@@ -218,6 +246,45 @@ test('model interruption notices translate their system envelope and safe diagno
   loadI18n('zh-CN');
   assert.equal(status.notice(denied), denied);
   assert.equal(status.notice(transient), transient);
+});
+
+test('one interrupted model retry and its paused queue keep the original item title in every locale', () => {
+  const status = require('../components/panels/panels-chat-status');
+  const events = require('../main/pi-session/event-stream');
+  const message = events.statusText({ settled: true, lastStopReason: 'error',
+    lastAssistantError: 'upstream connection reset', modelRetry: { attempt: 1 } });
+  const title = 'Review $& and {item}?!';
+  for (const [locale, retry, detail] of [
+    ['en-US', 'Retried automatically once.', 'temporarily unavailable'],
+    ['ja-JP', '自動的に 1 回再試行しました。', '一時的に利用できません'],
+    ['ko-KR', '자동으로 1회 재시도했습니다.', '일시적으로 사용할 수 없습니다'],
+    ['zh-CN', '已自动重试 1 次。', '模型服务暂时不可用'],
+  ]) {
+    loadI18n(locale);
+    const text = status.notice(message);
+    assert.ok(text.includes(retry) && text.includes(detail), text);
+    assert.doesNotMatch(text, /1 times|\.\)\.|。）。/);
+    for (const label of [title, '附件 ' + title]) {
+      const paused = '上一项「' + label + '」尚未完成，请处理后继续队列';
+      const notice = status.notice(paused);
+      assert.ok(notice.includes(title), notice);
+      if (locale === 'zh-CN') assert.equal(notice, paused);
+      else assert.doesNotMatch(notice, /上一项|附件 |处理后继续队列/);
+    }
+  }
+});
+
+test('a Hub connection failure keeps the HTTP status and the translated action', () => {
+  const status = require('../components/panels/panels-chat-status');
+  const events = require('../main/pi-session/event-stream');
+  const message = events.statusText({ settled: true, lastStopReason: 'error',
+    lastAssistantError: '无法连接模型服务，请检查服务状态和地址（HTTP 502）' });
+  for (const [locale, expected] of [['en-US', 'service status'], ['ja-JP', 'サービスの状態'],
+    ['ko-KR', '서비스 상태'], ['zh-CN', '请检查服务状态和地址']]) {
+    loadI18n(locale);
+    const notice = status.notice(message);
+    assert.ok(notice.includes(expected) && notice.includes('HTTP 502'), notice);
+  }
 });
 
 test('model authentication notices translate the recovery action and retain the Hub trace', () => {
@@ -400,8 +467,10 @@ test('incomplete archives and failed working copies show the applicable recovery
   ];
   for (const [warning, expected] of reasons) {
     current.snap.artifactCaptureWarning = warning;
-    assert.match(view.statusHtml(false), expected);
-    assert.doesNotMatch(view.statusHtml(false), /[\u4e00-\u9fff]/u);
+    // The source-language attributes are needed to switch locales without reopening the chat.
+    const visible = view.statusHtml(false).replace(/<[^>]*>/g, '');
+    assert.match(visible, expected);
+    assert.doesNotMatch(visible, /[\u4e00-\u9fff]/u);
   }
   view.stopThinkingClock();
 });

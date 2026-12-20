@@ -1,4 +1,4 @@
-import { translateText as tx, localeMap, useLocale } from '../i18n.js'
+import { translateText as tx, useLocale } from '../i18n.js'
 import React from 'react'
 import { Icon } from '../ui.jsx'
 import './plugin-lifecycle.css'
@@ -11,8 +11,8 @@ function stageState(done, blocked = false, active = false) {
   return done ? 'done' : 'pending'
 }
 
-export default function PluginLifecycleRail({ version, evaluationData, bindings = [], runs = [], lightweight = false, onNavigate }) {
-  const uiLocale = useLocale();
+export default function PluginLifecycleRail({ version, evaluationData, bindings = [], runs = [], onNavigate }) {
+  useLocale();
   if (!version) return null
   const gate = (evaluationData && evaluationData.gate) || version.capabilities?.qualitySummary || {}
   const caseCount = Number(gate.caseCount || 0)
@@ -49,24 +49,17 @@ export default function PluginLifecycleRail({ version, evaluationData, bindings 
           ? tx("已开放 · {0} 处需求绑定", [activeBindings.length])
           : tx("员工可按策略使用")
 
-  const strictStages = [
+  const stages = [
     { key: 'package', label: tx("包校验"), note: tx("来源与静态预检完成"), state: 'done', icon: 'box', target: 'versions' },
     { key: 'evaluation', label: tx("自动验证"), note: evaluationNote, state: stageState(evaluationDone, evaluationBlocked, evaluationActive), icon: 'activity', target: 'versions' },
     { key: 'release', label: tx("发布确认"), note: published ? tx("v{0} 已发布", [version.version]) : revoked ? tx("版本已撤销") : evaluationDone ? tx("可以发布") : tx("验证后可发布"), state: stageState(published, revoked, evaluationDone && !approved), icon: 'shield', target: 'versions' },
     { key: 'access', label: tx("开放使用"), note: accessNote, state: stageState(published, revoked, liveRun), icon: 'send', target: activeBindings.length ? 'bindings' : 'versions' },
   ]
-  const stages = lightweight ? [
-    strictStages[0],
-    { key: 'review', label: tx("管理员审核"), note: published ? tx("v{0} 已通过", [version.version])
-      : revoked ? tx("版本已撤销") : tx("核对来源、用途与权限"),
-      state: stageState(published, revoked, !published && !revoked), icon: 'shield', target: 'versions' },
-    { ...strictStages[3], label: tx("上架使用") },
-  ] : strictStages
   const complete = stages.filter((item) => item.state === 'done').length
 
   return <section className="plugin-lifecycle" aria-label={tx("插件发布生命周期")}>
     <header>
-      <div><span className="eyebrow">{tx("发布流程")}</span><b>{tx("发布与开放")}</b><small>{lightweight ? tx("企业内插件只需静态预检和一次管理员审核") : tx("平台插件执行完整评测与发布治理")}</small></div>
+      <div><span className="eyebrow">{tx("发布流程")}</span><b>{tx("发布与开放")}</b><small>{tx("平台插件执行完整评测与发布治理")}</small></div>
       <em>{complete}/{stages.length}{tx(" 已就绪")}</em>
     </header>
     <div className="plugin-lifecycle-track">

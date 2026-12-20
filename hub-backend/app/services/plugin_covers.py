@@ -1,4 +1,4 @@
-"""Passive cover URLs; never fetched by the Hub."""
+"""Validate passive manifest URLs. Only administrator-selected covers are imported."""
 from urllib.parse import urlsplit
 
 

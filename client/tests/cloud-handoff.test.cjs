@@ -116,7 +116,13 @@ async function fixture(t, adapterId = 'pi') {
 
 test('all seven Agent adapters hand off actual files, stop locally and consume the existing remote stream', async t => {
   for (const adapter of catalog.runtimes()) await t.test(adapter.id, async t => {
-    const f = await fixture(t, adapter.id); const input = await f.input(); f.handle.running = true;
+    const f = await fixture(t, adapter.id);
+    if (adapter.id === 'freehand') {
+      await assert.rejects(f.cloud.preview(f.handle), /仅支持本机普通对话/);
+      assert.equal(f.starts, 0);
+      return;
+    }
+    const input = await f.input(); f.handle.running = true;
     const localInventory = () => assert.fail('cloud artifacts must not scan the old local workspace');
     f.handle.outputSnapshotAsync = localInventory;
     const receipt = await f.cloud.confirm(f.handle, input);

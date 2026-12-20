@@ -16,6 +16,8 @@ def insert_parameters(columns, values):
         bits = INTEGER_BITS.get(kind)
         if bits:
             kind = "integer"
+        elif kind in {"float", "double"}:
+            kind = "real"
         elif kind in {"char", "varchar", "tinytext", "text", "mediumtext", "longtext"}:
             kind = "text"
         generated = any(flag in extra.lower() for flag in ("auto_increment", "stored generated", "virtual generated"))

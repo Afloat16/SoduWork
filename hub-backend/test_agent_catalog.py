@@ -74,6 +74,7 @@ class CatalogTest(unittest.TestCase):
             'antigravity': 'agy acp --process-per-session',
             'mcode': 'mcode acp',
             'hermes': 'hermes acp',
+            'freehand': 'freehand acp',
             'reasonix': 'reasonix acp',
             'qoderclicn': 'qoderclicn --acp',
             'traecli': 'traecli acp serve',
@@ -106,9 +107,13 @@ class CatalogTest(unittest.TestCase):
                        'EXPECTED_ACP_NAME': key}
                 with self.subTest(key=key), patch.dict(os.environ, env), \
                         patch.object(agent_setup, '_short', side_effect=AssertionError('unexpected --version')), \
-                        patch.object(agent_setup, '_auth_probe', side_effect=AssertionError('unexpected login probe')), \
+                        patch.object(agent_setup, '_auth_probe', return_value=('authed', 'fixture')) as auth, \
                         patch.object(agent_setup, '_save_probe') as save:
                     status = agent_setup.detect(key, has_model=False, probes={})
+                    if key in {'cursor', 'devin', 'traecli'}:
+                        auth.assert_called_once_with(key, executable=str(executable))
+                    else:
+                        auth.assert_not_called()
                     self.assertTrue(status['installed'])
                     self.assertFalse(status['canUninstall'])
                     job = agent_setup._new_job(key, 'probe')
@@ -210,10 +215,10 @@ class CatalogTest(unittest.TestCase):
                          [item['key'] for item in rows])
 
     def test_managed_delivery_snapshot_and_prompt_preserve_all_workflow_routes(self):
-        from app.agent_catalog import AGENTS
+        from app.agent_catalog import DISPATCH_AGENTS
         from app.services import managed_delivery_context, plugin_manifest, project_setup
 
-        kinds = ['local:' + key for key in AGENTS]
+        kinds = ['local:' + key for key in DISPATCH_AGENTS]
         nodes = [{'key': f'step-{i}', 'type': 'ai', 'name': kind,
                   'config': {'agentKind': kind, 'prompt': 'Review the plan.'}}
                  for i, kind in enumerate(kinds)]

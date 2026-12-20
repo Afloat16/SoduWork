@@ -447,6 +447,22 @@ test('quota exhaustion clears the short session and exposes quota state', async 
   assert.equal(harness.events.at(-1).detail.state, 'quota');
 });
 
+test('sign-in and registration honor the saved device name, keeping the system fallback', async () => {
+  const f = runtime(signedIn('device-session'));
+  const names = [];
+  f.bridge.deviceAuthBootstrap = f.bridge.deviceAuthLogin = async payload => {
+    names.push(payload.name);
+    return signedIn('device-session');
+  };
+  await f.api.registerClient();
+  f.values.set('soduwork_work_user_name', 'New PC');
+  await f.api.clientLogin({ account: 'fixture' });
+  await f.api.registerClient();
+  await f.api.clientAccountAction('emailCode', { email: 'fixture@example.test' });
+  assert.deepEqual(names, ['employee · workstation', 'New PC', 'New PC']);
+  assert.equal(f.accountRequests[0].name, 'New PC');
+});
+
 test('successful login keeps only the short session and safe profile in renderer', async () => {
   const harness = runtime({
     ok: true,

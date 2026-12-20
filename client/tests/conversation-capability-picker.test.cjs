@@ -75,8 +75,9 @@ test('typing # opens a truthful Skill palette before and after catalog loading',
     name: 'weekly-summary', description: '整理团队周报',
     installed: true, selectable: true,
   }]);
-  assert.match(menu.innerHTML, /#weekly-summary/);
-  assert.doesNotMatch(menu.innerHTML, /正在加载团队 Skill/);
+  assert.match(menu.className, /\bwc-candidate-menu\b/);
+  assert.match(menu.innerHTML, /<b>weekly-summary<\/b><i>整理团队周报<\/i>/);
+  assert.doesNotMatch(menu.innerHTML, /正在加载团队 Skill|#weekly-summary|已安装/);
 });
 
 test('Skill rows inherit the matching plugin icon from the catalog', () => {
@@ -133,9 +134,9 @@ test('new conversation exposes local capabilities as selectable session controls
   assert.match(composerCss, /\.wc-cap-pop \.cp-cap-switch/);
   // The 14-skill Chromium regression covers adaptive placement and final-row
   // access; this contract keeps CSS from forcing that popup below the window.
-  const skillMenu = skillCss.match(/\.cp-skill-menu\{([^}]*)\}/)?.[1] || '';
+  const skillMenu = composerCss.match(/\.wc-candidate-menu[^{]*\{([^}]*)\}/)?.[1] || '';
   assert.match(skillMenu, /position:fixed/);
-  assert.match(skillMenu, /max-height:360px;overflow:auto;overscroll-behavior:contain/);
+  assert.match(skillMenu, /overflow:auto;[^}]*overscroll-behavior:contain/);
   assert.doesNotMatch(skillCss, /\.compose-panel\[data-stage=['"]compose['"]\] \.cp-skill-menu\{[^}]*top:calc\(100%/);
 });
 

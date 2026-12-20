@@ -1,6 +1,6 @@
 /* A compact command reference: only the grouped shortcut list scrolls. */
 #shortcutsPanel {
-  --shortcut-accent: var(--accent, #5d4bc4);
+  --shortcut-accent: var(--accent, #316bc9);
   --shortcut-paper: var(--bg-0, #fff);
   --shortcut-line: var(--line, #e2e8f0);
   --shortcut-muted: var(--ink-3, #667085);
@@ -16,7 +16,7 @@
   min-height: 0;
   overflow: hidden;
   color: var(--ink, #1e293b);
-  background: var(--shortcut-paper);
+  background: var(--ws-main-bg,var(--shortcut-paper));
   border: 1px solid var(--shortcut-line);
   border-radius: 18px;
   font-size: var(--shortcut-text);
@@ -48,12 +48,10 @@ html[data-desk-panel="workspace"] #shortcutsPanel { overflow: hidden !important;
   transition: border-color .15s, background-color .15s, color .15s;
 }
 #shortcutsPanel .shortcut-btn:hover { border-color: color-mix(in srgb, var(--shortcut-accent) 38%, var(--shortcut-line)); background: color-mix(in srgb, var(--shortcut-accent) 5%, var(--shortcut-paper)); color: var(--shortcut-accent); }
-#shortcutsPanel .shortcut-btn-primary { border-color: var(--shortcut-accent); background: var(--shortcut-accent); color: #fff; }
-#shortcutsPanel .shortcut-btn-primary:hover { background: color-mix(in srgb, var(--shortcut-accent) 86%, #111827); color: #fff; }
+#shortcutsPanel .shortcut-btn-primary { border-color: transparent; background: var(--action-primary,var(--shortcut-accent)); color: var(--action-on-primary,#fff); }
+#shortcutsPanel .shortcut-btn-primary:hover { background: var(--action-primary,color-mix(in srgb, var(--shortcut-accent) 86%, #111827)); color: var(--action-on-primary,#fff); }
 #shortcutsPanel .shortcut-btn-quiet { border-color: transparent; background: transparent; color: var(--shortcut-muted); }
 #shortcutsPanel .shortcut-btn-quiet:hover { border-color: transparent; color: var(--shortcut-accent); }
-#shortcutsPanel .shortcut-btn-danger { color: var(--s-critical, #c64151); }
-#shortcutsPanel .shortcut-btn-danger:hover { border-color: color-mix(in srgb, var(--s-critical, #c64151) 35%, var(--shortcut-line)); background: color-mix(in srgb, var(--s-critical, #c64151) 6%, var(--shortcut-paper)); color: var(--s-critical, #c64151); }
 #shortcutsPanel .shortcuts-search {
   display: flex;
   align-items: center;
@@ -88,17 +86,23 @@ html[data-desk-panel="workspace"] #shortcutsPanel { overflow: hidden !important;
   scrollbar-width: thin;
   scrollbar-color: var(--shortcut-line) transparent;
 }
-#shortcutsPanel .shortcuts-list { display: grid; gap: 24px; }
-#shortcutsPanel .shortcut-group { min-width: 0; }
+#shortcutsPanel .shortcuts-list { display: grid; gap: 16px; }
+#shortcutsPanel .shortcut-group {
+  min-width: 0;
+  background: var(--shortcut-paper);
+  border-radius: 12px;
+  outline: 1px solid var(--shortcut-line);
+  outline-offset: -1px;
+}
 #shortcutsPanel .shortcut-group-title {
-  margin: 0 0 4px;
-  padding: 10px 12px;
-  border-left: 3px solid var(--shortcut-accent);
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--shortcut-accent) 8%, var(--shortcut-paper));
+  margin: 0;
+  padding: 13px 18px;
+  border-bottom: 1px solid var(--shortcut-line);
+  border-radius: 12px 12px 0 0;
+  background: var(--shortcut-paper);
   color: var(--ink, #1e293b);
   font-size: max(var(--shortcut-text), var(--ui-font-16, 16px));
-  font-weight: 700;
+  font-weight: 600;
   line-height: 1.5;
 }
 #shortcutsPanel .shortcut-row {
@@ -111,17 +115,17 @@ html[data-desk-panel="workspace"] #shortcutsPanel { overflow: hidden !important;
   min-width: 0;
   min-height: 64px;
   box-sizing: border-box;
-  padding: 10px 12px;
+  padding: 10px 18px;
   border-bottom: 1px solid color-mix(in srgb, var(--shortcut-line) 65%, transparent);
   background: transparent;
   transition: background-color .15s;
 }
-#shortcutsPanel .shortcut-row:last-child { border-bottom-color: transparent; }
+#shortcutsPanel .shortcut-row:last-child { border-bottom-color: transparent; border-radius: 0 0 12px 12px; }
 #shortcutsPanel .shortcut-row:hover { background: color-mix(in srgb, var(--shortcut-accent) 3%, var(--shortcut-paper)); }
 #shortcutsPanel .shortcut-row.is-editing { background: color-mix(in srgb, var(--shortcut-accent) 5%, var(--shortcut-paper)); }
 #shortcutsPanel .shortcut-row-main { grid-area: main; min-width: 0; }
 #shortcutsPanel .shortcut-row-title { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; color: var(--ink, #1e293b); font-size: var(--shortcut-text); font-weight: 550; line-height: 1.5; }
-#shortcutsPanel .shortcut-row-main p { margin: 2px 0 0; color: var(--shortcut-muted); font-size: var(--shortcut-text); line-height: 1.45; overflow-wrap: anywhere; }
+#shortcutsPanel .shortcut-row-main p { margin: 2px 0 0; color: var(--shortcut-muted); font-size: var(--ui-font-13, 13px); line-height: 1.5; overflow-wrap: anywhere; }
 #shortcutsPanel .shortcut-row-binding { grid-area: binding; min-width: 0; justify-self: end; }
 #shortcutsPanel .shortcut-edit-hint { grid-area: hint; margin-top: 7px; color: var(--shortcut-muted); font-size: var(--shortcut-text); line-height: 1.5; }
 #shortcutsPanel .shortcut-binding-button {
@@ -139,7 +143,6 @@ html[data-desk-panel="workspace"] #shortcutsPanel { overflow: hidden !important;
   cursor: pointer;
 }
 #shortcutsPanel .shortcut-binding-button:hover { border-color: color-mix(in srgb, var(--shortcut-accent) 26%, var(--shortcut-line)); background: var(--shortcut-paper); }
-#shortcutsPanel .shortcut-keycaps { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 4px; min-height: 26px; }
 #shortcutsPanel .shortcut-keycap { display: inline-grid; place-items: center; min-width: 25px; min-height: 26px; box-sizing: border-box; padding: 3px 7px; border: 1px solid var(--shortcut-line); border-bottom-width: 2px; border-radius: 5px; background: var(--bg-1, #f6f8fb); color: var(--ink-2, #334155); font: 550 var(--shortcut-text)/1.15 var(--font-latin, sans-serif); white-space: nowrap; }
 #shortcutsPanel .shortcut-plus { color: var(--shortcut-faint); font-size: var(--shortcut-text); }
 #shortcutsPanel .shortcut-unset { display: inline-flex; align-items: center; min-height: 26px; color: var(--shortcut-muted); font-size: var(--shortcut-text); }
@@ -164,8 +167,7 @@ html[data-desk-panel="workspace"] #shortcutsPanel { overflow: hidden !important;
   #shortcutsPanel { --shortcut-gutter: 16px; inset: calc(var(--window-menu-height, 0px) + 4px) 4px 4px var(--ws-main-left, 0px) !important; border-radius: 12px; }
   #shortcutsPanel .shortcuts-toolbar { gap: 8px; }
   #shortcutsPanel .shortcuts-main { padding-top: 14px; }
-  #shortcutsPanel .shortcut-group-title { padding-inline: 4px; }
-  #shortcutsPanel .shortcut-row { padding-inline: 4px; }
+  #shortcutsPanel :is(.shortcut-group-title, .shortcut-row) { padding-inline: 12px; }
   #shortcutsPanel .shortcut-row.is-editing { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'main' 'binding' 'actions' 'hint' 'conflict'; gap: 7px; }
   #shortcutsPanel .shortcut-row.is-editing .shortcut-row-binding { justify-self: stretch; }
   #shortcutsPanel .shortcut-conflict { align-items: flex-start; flex-direction: column; }
@@ -174,6 +176,11 @@ html[data-desk-panel="workspace"] #shortcutsPanel { overflow: hidden !important;
   #shortcutsPanel .shortcut-row { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'main' 'binding' 'actions' 'hint' 'conflict'; gap: 7px; }
   #shortcutsPanel .shortcut-row-binding { justify-self: start; }
   #shortcutsPanel .shortcut-row-actions { justify-content: flex-start; }
-  #shortcutsPanel .shortcut-keycaps { justify-content: flex-start; }
 }
 @media (prefers-reduced-motion: reduce) { #shortcutsPanel .shortcut-btn, #shortcutsPanel .shortcut-row { transition: none; } }
+
+#shortcutsPanel .shortcut-filters { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 14px }
+#shortcutsPanel .shortcut-filters button { gap:8px; font-weight:500; border-radius:9px }
+#shortcutsPanel .shortcut-filters span { font-variant-numeric:tabular-nums; font-size:var(--ui-font-13,13px); color:var(--ink-3) }
+#shortcutsPanel .shortcut-filters [aria-pressed=true] { border-color:var(--accent); background:var(--action-subtle,var(--accent-soft)); color:var(--accent) }
+#shortcutsPanel .shortcut-filters [aria-pressed=true] span { color:inherit }

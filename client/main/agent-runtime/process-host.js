@@ -248,7 +248,11 @@ function createProcessHost(app, options = {}) {
     ready = (async () => {
       const entry = path.join(__dirname, 'process-worker.js');
       if (options.spawn) child = await options.spawn(entry, { env: environment(app) });
-      else if (process.versions.electron) {
+      else if (process.platform === 'darwin') {
+        if (process.versions.electron) await require('electron').app.whenReady();
+        assertLive();
+        child = require('./connector-isolation.cjs').fork(app, entry, environment(app));
+      } else if (process.versions.electron) {
         const { app: electronApp, utilityProcess } = require('electron');
         await electronApp.whenReady();
         assertLive();
@@ -396,7 +400,8 @@ function createProcessHost(app, options = {}) {
         if (identity?.hub && identity.clientId && (identity.session || identity.secret)) {
           const auth = auths.get(authFor(identity).id);
           const owner = auth.publicIdentity();
-          if (owner.session && !owner.grantsRevoked) agentSetups.set(ref, require('./agent-setup-service.cjs').create({ identity: owner,
+          if (owner.session && !owner.grantsRevoked) agentSetups.set(ref, require('./agent-setup-service.cjs').create({
+            identity: owner, app, sessionId: result.session.sessionId,
             current: async () => { await auth.ensureSession(); return auth.publicIdentity(); } }));
         }
         if (!sessionCapabilities.has(ref)) sessionCapabilities.set(ref, new Set());
@@ -452,7 +457,7 @@ function createProcessHost(app, options = {}) {
         : runningCallbacks.size ? '正在等待已接受操作的收尾回执' : '正在回收会话执行资源',
     }] : [],
     diagnostics: () => ({ pid: child?.pid || null, generation,
-      transport: process.versions.electron ? 'utilityProcess' : 'node-fork', initialized, dead,
+      transport: process.platform === 'darwin' ? 'sandbox-fork' : process.versions.electron ? 'utilityProcess' : 'node-fork', initialized, dead,
       capabilities: capabilities.size, auths: auths.size, leases: leases.size, rpc: peer?.stats() }),
     notify(method, args) { if (peer && !dead) peer.notify(method, args); } };
 }

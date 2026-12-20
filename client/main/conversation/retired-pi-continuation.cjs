@@ -2,6 +2,7 @@
 
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { performance } = require('node:perf_hooks');
 const segments = require('./runtime-segments');
 const { unresolvedTools } = require('./tool-terminal-receipts.cjs');
 
@@ -104,6 +105,51 @@ function ended(entries, callIds) {
   return terminal && !awaiting.size && !otherCalls.size && !taskTools.size && declared.size === requested.size;
 }
 
+// The prior desktop can no longer own this profile. This says nothing about
+// the outcome of its last command. Leave it unknown and use a fresh segment.
+function interruptedBeforeLaunch(archive, callIds) {
+  const { entries, before } = archive;
+  const startup = Math.floor(performance.timeOrigin);
+  if (!Number.isSafeInteger(startup) || entries[0]?.version !== 3 || !callIds.length || new Set(callIds).size !== callIds.length ||
+      ![before.birthtimeNs, before.ctimeNs, before.mtimeNs].every(time =>
+        typeof time === 'bigint' && time > 0n && time < BigInt(startup) * 1000000n)) return false;
+
+  // A crash may leave several calls from the last assistant message in flight.
+  // Reconcile the exact outstanding set, including any results already written.
+  // An earlier unfinished batch, fork or task cannot establish a clean boundary.
+  const seen = new Set(), calls = new Set(), pending = new Map();
+  let parentId = null, hasUser = false;
+  for (const entry of entries.slice(1)) {
+    if (typeof entry?.id !== 'string' || !entry.id || seen.has(entry.id) || entry.parentId !== parentId) return false;
+    seen.add(entry.id); parentId = entry.id;
+    if (pending.size && (entry.type !== 'message' || entry.message?.role !== 'toolResult')) return false;
+    if (['model_change', 'thinking_level_change'].includes(entry.type) ||
+        entry.type === 'custom' && ['soduwork.access.policy', 'soduwork.model.selection'].includes(entry.customType)) continue;
+    const message = entry.message;
+    if (entry.type !== 'message' || !message || message.taskId || message.taskOutputKey ||
+        message.model === 'task-executor' || message.errorMessage) return false;
+    // Pi can persist a system prompt and the tool catalog before the user.
+    if (message.role === 'system' && !hasUser && typeof message.content === 'string') continue;
+    if (message.role === 'toolResult') {
+      if (!pending.has(message.toolCallId) || pending.get(message.toolCallId) !== message.toolName) return false;
+      pending.delete(message.toolCallId);
+      continue;
+    }
+    if (message.role === 'user') { hasUser = true; continue; }
+    if (!hasUser || message.role !== 'assistant' || !Array.isArray(message.content)) return false;
+    const tools = message.content.filter(block => block?.type === 'toolCall');
+    if (message.stopReason === 'stop' && !tools.length) { hasUser = false; continue; }
+    if (message.stopReason !== 'toolUse' || !tools.length) return false;
+    for (const tool of tools) {
+      if (typeof tool.id !== 'string' || !tool.id || calls.has(tool.id) ||
+          (Object.hasOwn(tool, 'toolCallId') && tool.toolCallId !== tool.id) || typeof tool.name !== 'string' || !tool.name ||
+          !tool.arguments || typeof tool.arguments !== 'object' || Array.isArray(tool.arguments)) return false;
+      calls.add(tool.id); pending.set(tool.id, tool.name);
+    }
+  }
+  return pending.size === callIds.length && callIds.every(id => pending.has(id));
+}
+
 async function idle({ app, session, row, record, sources, guard, runtime }) {
   if (!Array.isArray(sources) || !sources.length || !path.isAbsolute(row.cwd || '')) return false;
   const ids = [...new Set([row.id, ...sources.map(source => source.id), ...(record?.segments || []).map(part => part.sessionId),
@@ -142,16 +188,21 @@ async function idle({ app, session, row, record, sources, guard, runtime }) {
         toCheck.set(part.sessionId, { id: part.sessionId, callIds: [] });
       }
     }
+    let interrupted = false;
     for (const source of toCheck.values()) {
       const archive = await require('./device-history-native.cjs').readPiArchive(app, session, source.id, guard);
       const nativeCwd = archive.entries[0]?.cwd;
       if (archive.before.nlink !== 1n || source.revision && archive.revision !== source.revision ||
           !path.isAbsolute(archive.indexedCwd || '') || !path.isAbsolute(nativeCwd || '') ||
-          path.relative(cwd, await fs.realpath(nativeCwd)) || path.relative(cwd, await fs.realpath(archive.indexedCwd)) ||
-          !ended(archive.entries, source.callIds)) return false;
+          path.relative(cwd, await fs.realpath(nativeCwd)) || path.relative(cwd, await fs.realpath(archive.indexedCwd))) return false;
+      if (!ended(archive.entries, source.callIds)) {
+        if (app.hasSingleInstanceLock?.() !== true || !interruptedBeforeLaunch(archive, source.callIds)) return false;
+        interrupted = true;
+      }
       checks.push(archive.unchanged);
     }
     for (const check of checks) if (!await check()) return false;
+    if (interrupted && app.hasSingleInstanceLock() !== true) return false;
   } catch (error) {
     guard();
     if (error.historyAccessFailure) throw error;

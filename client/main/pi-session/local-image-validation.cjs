@@ -20,7 +20,12 @@ function complete(bytes, type) {
 async function decode({ bytes, sdkEntry, type }) {
   const fromSdk = createRequire(sdkEntry);
   if (type === 'image/svg+xml') {
-    const xml = Buffer.from(bytes).toString('utf8');
+    // Detect the BOM before checking declarations or parsing the drawing.
+    const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' :
+      bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : 'utf-8';
+    let xml;
+    try { xml = new TextDecoder(encoding, { fatal: true }).decode(bytes); }
+    catch { return false; }
     // The parser does not fetch external DTDs. A drawing needs no entity declarations.
     if (/<!ENTITY|<!DOCTYPE[^>]*\[/i.test(xml)) return false;
     let malformed = false;

@@ -25,6 +25,7 @@ async function setup(t, fixture, cli, runtimeCatalog = catalog) {
   let f;
   const add = (adapterId, ref, prompt, answer, taskId = 'chat-' + randomUUID()) => {
     const run = { ref, cli: adapterId, taskId, workDir: f.root, state: 'done',
+      ...require('./runner-access.cjs').interactiveGrant(adapterId, f.root),
       started: 1700000000, ended: 1700000001, round: 0, items: [] };
     runs.set(ref, run);
     append(run, prompt, answer);
@@ -42,8 +43,7 @@ async function setup(t, fixture, cli, runtimeCatalog = catalog) {
     if (op === 'runtime.sessions') return { ok: true, data: { runs: [...runs.values()].map(({ items, ...row }) =>
       ({ ...row, seq: items.length })) } };
     if (op === 'runtime.models') return { ok: true, data: { ok: true, catalogAvailable: true, models: [{ id: 'fixture-model' }] } };
-    if (op === 'runtime.detect') return { ok: true, data: { installed: true, state: 'ready',
-      accessControl: runtimeCatalog.runtime(input.key)?.accessControl } };
+    if (op === 'runtime.detect') return require('./runner-access.cjs').runnerDetected(input.key, runtimeCatalog);
     if (op === 'job.has') return { ok: true, data: { has: Boolean(run), inflight: false, persisted: Boolean(run),
       localWorkPending: false, localAdmissionsPending: queued.has(input.ref),
       admissionDurable: true, bootId: 'fixture-boot', admissionKey: input.admissionKey } };
@@ -103,6 +103,12 @@ function register(fixture) {
       const selected = isRetired ? 'qwen' : id;
       const opened = await f.openInstalled({ chatId: ref, ...(isRetired
         ? { historyIntent: 'continue', adapterId: selected, modelName: 'fixture-model' } : {}) });
+      if (id === 'freehand' && process.platform === 'win32') {
+        assert.equal(opened.ok, false);
+        assert.match(opened.reason, /FreeHand.*macOS.*Linux/);
+        assert.deepEqual(f.writes, [], 'Windows can preview the imported history but cannot run FreeHand');
+        return;
+      }
       assert.equal(opened.ok, true, opened.reason);
       const handle = f.bridge.get(opened.ref);
       assert.equal(handle.sessionId, ref);
@@ -119,7 +125,12 @@ function register(fixture) {
     });
   }
 
-  test('retired device registration opens an oversized Runner archive only for the original account on the original Hub', async t => {
+  registerContinuation(fixture);
+}
+
+// Give the archive scan its own file-level timeout without reducing coverage.
+function registerOversized(fixture) {
+  test('oversized local Runner text survives registration, memory, Hub and account changes without inheriting execution', async t => {
     const f = await setup(t, fixture, 'opencode'), history = f.installed.deviceHistory;
     const runtime = require('../../main/platform-connections/runtime.cjs');
     const { hub } = f.owner, clientId = 'retired-device';
@@ -209,24 +220,36 @@ function register(fixture) {
       } else if (cli === 'harness2') {
         assert.equal((await f.login()).ok, true);
       }
-      if (['opencode', 'codex', 'qwen', 'claude', 'harness2'].includes(cli)) {
+      if (['codex', 'claude', 'harness2'].includes(cli)) {
+        // A switch of actor or routing always invalidates an existing handle.
         await assertHidden(() => page(opened.ref));
         await assertHidden(() => page(opened.ref, { messageLimit: 1 }));
         await assertHidden(() => f.handlers.get('pi-session-open-session-workdir')(f.event, opened.ref, 'new-chat'));
-        await assertHidden(open);
+      } else if (['opencode', 'qwen'].includes(cli)) {
+        assert.deepEqual(texts((await page(opened.ref)).snapshot), visible);
       }
       await handle.close();
-      if (cli === 'opencode') {
-        assert.ok((await list()).chats.every(row => row.id !== id));
-        saveRoute(clientId);
+      if (cli === 'codex') await assertHidden(open);
+      else if (['opencode', 'qwen', 'claude', 'harness2'].includes(cli)) {
+        assert.ok((await list()).chats.some(row => row.id === id), cli);
+        const reopened = await open();
+        assert.equal(reopened.ok, true, cli + ': ' + reopened.reason);
+        assert.equal(reopened.sharedOnDevice, true);
+        assert.deepEqual(texts(reopened.snapshot), visible);
+        assert.equal(reopened.snapshot.execution.canContinueOnDevice, false);
+        assert.deepEqual(await f.handlers.get('pi-session-open-session-workdir')(f.event, reopened.ref, 'new-chat'), { ok: true });
+        await f.bridge.get(reopened.ref).close();
       }
+      if (cli === 'opencode') saveRoute(clientId);
       if (cli === 'claude') { await f.selectHub(hub); await f.identity(); }
       fs.renameSync(file, template);
     }
     assert.deepEqual(f.writes, []);
     assert.deepEqual(f.turns, []);
   });
+}
 
+function registerContinuation(fixture) {
   test('cold Runner upgrade IPC: unregistered journal cannot select an executable or disclose undiscovered history', async t => {
     const id = 'custom-no-longer-installed', f = await setup(t, fixture, id);
     const ref = randomUUID();
@@ -350,4 +373,4 @@ function register(fixture) {
     assert.deepEqual(f.writes, [{ op: 'job.comment', ref: id, cli, text: 'My follow-up' }]);
   });
 }
-module.exports = { register };
+module.exports = { register, registerOversized };

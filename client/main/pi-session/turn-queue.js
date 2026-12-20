@@ -40,7 +40,12 @@ function createTurnQueue(now, onCompleted) {
     // preflight can fail before a new user/assistant message is appended.
     turnFailure = { queueId: item.id,
       ...(result?.checkedDrafts?.length ? { checkedDrafts: result.checkedDrafts, submissionId: item.options.submissionId || '' } : {}),
-      reason: String(result?.reason || result?.failureKind || '本轮请求未完成') };
+      reason: String(result?.reason || result?.failureKind || '本轮请求未完成'),
+      ...(result?.failureKind ? { failureKind: String(result.failureKind) } : {}),
+      ...(result?.phase ? { phase: String(result.phase) } : {}),
+      ...(result?.code ? { code: String(result.code) } : {}),
+      ...(result?.retrySafe !== undefined ? { retrySafe: result.retrySafe === true } : {}),
+      ...(result?.notSent !== undefined ? { notSent: result.notSent === true } : {}) };
   }
 
   function add(payload) {
@@ -149,14 +154,19 @@ function createTurnQueue(now, onCompleted) {
       if (typeof item.options.beforeTurn === 'function') await item.options.beforeTurn({ modelName: item.options.modelName,
         ...(item.options.modelProviderId ? { modelProviderId: item.options.modelProviderId } : {}) });
       record('running');
-      const endTiming = item.options.observeDispatch?.();
+      // The worker receives async RPC callbacks. Keep listener cleanup on the
+      // host and never let an optional measurement block or fail a turn.
+      const timing = phase => {
+        try { item.options.observeDispatch?.(phase)?.catch?.(() => {}); } catch (_) {}
+      };
+      timing('start');
       try {
         enteredSend = true;
         result = await send();
       } catch (error) {
         if (!item.stopRequested) throw error;
         result = { ok: true, cancelled: true, manualStop: true };
-      } finally { endTiming?.(); }
+      } finally { timing('end'); }
       let status = resultState(result);
       if (item.stopRequested && status !== 'completed') {
         status = 'stopped';
@@ -195,7 +205,8 @@ function createTurnQueue(now, onCompleted) {
       const renewal = !enteredSend && item.options.modelRecovery && error?.failureKind === 'model-ticket-renewal';
       result = { ok: false, reason: String(error && error.message || error),
         ...(!enteredSend ? { notSent: true } : {}),
-        ...(renewal ? { failureKind: error.failureKind, retrySafe: error.retrySafe === true } : {}),
+        ...(renewal ? { failureKind: error.failureKind, phase: error.phase || 'ticket',
+          code: error.code || 'MODEL_TICKET_REFRESH_FAILED', retrySafe: error.retrySafe !== false } : {}),
         ...require('../../core/token-quota').fields(error) };
       record('failed', result.reason);
       if (pauseRevision === startingPauseRevision) {
@@ -252,7 +263,7 @@ function createTurnQueue(now, onCompleted) {
       taskId: item.options.taskId, title: item.options.taskTitle || '', status: 'cancelled', at: clock(),
     });
     if (typeof item.options.afterTurn === 'function') {
-      Promise.resolve(item.options.afterTurn('stopped')).catch(() => {
+      Promise.resolve().then(() => item.options.afterTurn('stopped')).catch(() => {
         pauseReason = '已从队列移除，但任务回执未同步，请刷新后确认';
         pauseSource = 'external';
       });

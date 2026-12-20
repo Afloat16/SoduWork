@@ -26,6 +26,7 @@ from .task_access import publish_owner
 
 log = logging.getLogger("uvicorn.error")
 
+ISSUE_NO_CHANGES = "Issue 没有相对工作区基线的新代码改动，不能作为已交付"
 EV_COMMITTED = "ai.committed"
 EV_MERGED = "ai.merged"        # Keep event names compatible with historical merge records.
 EV_DEPLOYED = "ai.deployed"
@@ -275,7 +276,7 @@ async def _check_locked(session: AsyncSession, t, repo, state: dict, who: str,
             if not known_delivery and (not hinted.get("commits") or not hinted.get("files")
                                        or work_base and hinted.get("changesFromWorkBase") is not True):
                 return {**state, "stage": "none", "branch": br,
-                        "error": "Issue 没有相对工作区基线的新代码改动，不能作为已交付"}
+                        "error": ISSUE_NO_CHANGES}
         if not hinted.get("ok") or not hinted.get("commits"):
             # Zero commits ahead may mean either no work or content already merged into the target.
             # Conflict resolution may have completed and pushed the merge before this check.
@@ -291,9 +292,9 @@ async def _check_locked(session: AsyncSession, t, repo, state: dict, who: str,
             if already:
                 from . import github_issue_pull_requests
                 if await github_issue_pull_requests.owns_delivery(session, t):
-                    # Branch ancestry alone cannot establish a GitHub PR merge.
+                    # Branch ancestry alone cannot establish a PR/MR merge.
                     # A retry of the authorized merge reconciles the hosting receipt.
-                    return {**state, "stage": "none", "branch": br, "error": "GitHub Issue 需要已核实的 PR 合并回执"}
+                    return {**state, "stage": "none", "branch": br, "error": "Issue 需要已核实的 PR/MR 合并回执"}
                 commit = actual
                 if not git_ops.valid_commit_oid(commit):
                     return {**state, "stage": "none", "branch": br,
@@ -379,15 +380,15 @@ async def ship(session: AsyncSession, t, repo, branch: str, who: str = "SoduWork
     """
     scm_support.require_active(repo)
     from . import github_issue_pull_requests
-    github_issue = await github_issue_pull_requests.owns_delivery(session, t)
-    artifact, allowed = await release_control.merge_authorization(session, t.id, require_human=github_issue)
+    issue_pull = await github_issue_pull_requests.owns_delivery(session, t)
+    artifact, allowed = await release_control.merge_authorization(session, t.id, require_human=issue_pull)
     if not allowed:
         return {"ok": False, "stage": "approval", "error": "当前代码版本还没有获得合并授权"}
     if (not artifact or artifact.branch != branch or artifact.target != repo.merge_branch
             or not git_ops.valid_commit_oid(artifact.commit_sha)):
         return {"ok": False, "stage": "approval", "error": "审批未绑定当前分支、目标和完整提交指纹，请重新审阅"}
     route = dict(scm or {})
-    if github_issue:
+    if issue_pull:
         r = await github_issue_pull_requests.merge(session, t, repo, artifact)
         if not r.get("ok"):
             return {**r, "branch": branch, "target": repo.merge_branch}
@@ -408,7 +409,7 @@ async def ship(session: AsyncSession, t, repo, branch: str, who: str = "SoduWork
                        {"ok": r.get("ok"), "branch": branch, "target": repo.merge_branch,
                         "commit": r.get("commit", ""), "conflict": bool(r.get("conflict")),
                         "error": r.get("error", ""), "tail": r.get("output", ""),
-                        "scm": route, **({"pullRequest": r["pullRequest"]} if github_issue else {})}, actor=who)
+                        "scm": route, **({"pullRequest": r["pullRequest"]} if issue_pull else {})}, actor=who)
     if not r.get("ok"):
         await session.commit()
         await notify_owner(session, t, f"合并到 {repo.merge_branch} 失败：{str(r.get('error',''))[:80]}")
@@ -420,7 +421,7 @@ async def ship(session: AsyncSession, t, repo, branch: str, who: str = "SoduWork
     await release_control.mark_merged(session, t, r.get("commit", ""), who)
     await session.commit()
     return {"ok": True, "branch": branch, "target": repo.merge_branch, "commit": r.get("commit", ""),
-            **({"pullRequest": r["pullRequest"]} if github_issue else {})}
+            **({"pullRequest": r["pullRequest"]} if issue_pull else {})}
 
 
 async def _merge_approved_unleased(session: AsyncSession, t, who: str = "SoduWork") -> dict:
@@ -437,10 +438,10 @@ async def _merge_approved_unleased(session: AsyncSession, t, who: str = "SoduWor
         from . import github_issue_pull_requests
         if await github_issue_pull_requests.owns_delivery(session, t):
             # A merged PR may have deleted its source branch or used squash/rebase.
-            # Always reconcile the approved immutable candidate with GitHub itself.
+            # Always reconcile the approved candidate with the hosting provider.
             artifact = await release_control.latest_artifact(session, t.id, stream="delivery")
             if not artifact or artifact.kind != "code":
-                return {"ok": False, "stage": "approval", "error": "GitHub Issue 缺少已验证的代码候选版本"}
+                return {"ok": False, "stage": "approval", "error": "Issue 缺少已验证的代码候选版本"}
             out = await ship(session, t, repo, artifact.branch, who, scm=dict(state.get("scm") or {}))
             return {**state, **out, **({"stage": "merged", "delivered": False} if out.get("ok") else {})}
         if state["stage"] == "merged":

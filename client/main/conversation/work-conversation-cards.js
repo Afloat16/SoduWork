@@ -149,6 +149,9 @@ function normalizeDraftSelection(value) {
 function accountCandidates(app) {
   try { return require('../device-auth').profiles(app); } catch (_) { return []; }
 }
+function accountOwner(uid) {
+  return crypto.createHash('sha256').update('soduwork-account\0' + uid).digest('hex').slice(0, 32);
+}
 function restoredRequirementCard(card, captured) {
   const state = card?.state;
   if (card?.actionId !== 'work.requirement.create' || state?.version !== 1 ||
@@ -164,13 +167,37 @@ function restoredRequirementCard(card, captured) {
     const currentHub = hub.protocol.toLowerCase() + '//' + hub.host.toLowerCase() + hub.pathname.replace(/\/+$/, '');
     // Outer record/session ownership has already been checked. The saved UI
     // tuple cannot establish identity: verify its account against trusted auth.
-    const account = crypto.createHash('sha256').update('soduwork-account\0' + uid).digest('hex').slice(0, 32);
-    if (savedHub !== currentHub || account !== captured.owner) return card;
+    if (savedHub !== currentHub || accountOwner(uid) !== captured.owner) return card;
     // Device re-enrollment can recover local draft text, never pending task
     // creation, submission retries, receipts or entities from another Hub.
     const ownerScope = [parts[0], ...[currentHub, captured.identity.clientId, uid].map(encodeURIComponent)].join('@');
     return ownerScope === state.ownerScope ? card : { ...card, state: { ...state, ownerScope } };
   } catch (_) { return card; }
+}
+function canLinkReceipt(app, row, record, actor) {
+  if (!actor.authenticated || !actor.identity?.hub || !record.owner) return false;
+  const hub = actor.identity.hub.replace(/\/+$/, '');
+  if (row.creator) return Boolean(row.creator.account && accountOwner(row.creator.account) === record.owner &&
+    typeof row.creator.hub === 'string' && row.creator.hub.replace(/\/+$/, '') === hub);
+  // Older form-only chats have a Hub-stamped local binding but no catalog creator.
+  const local = require('./history-access').classifyLocal(app, row.id, row);
+  return !local.invalid && local.ownership(row.id).records.some(item => item.hub === hub && item.owner === record.owner);
+}
+// Shared history carries display data only. Do not restore the creator's
+// pending submissions, account scope, selected model, or file payloads.
+function historicalCard(card, sameHub) {
+  const text = value => typeof value === 'string' ? value : '';
+  const { phase, receipt, draft, proposal } = card.state || {};
+  const anchor = card.seed?.transcriptAnchor;
+  const transcriptAnchor = Number.isSafeInteger(anchor?.after)
+    ? { after: anchor.after, messageKey: text(anchor.messageKey) } : undefined;
+  return { id: text(card.id), actionId: card.actionId, prompt: text(card.prompt),
+    createdAt: Number(card.createdAt) || 0, updatedAt: Number(card.updatedAt) || 0,
+    seed: { transcriptAnchor }, files: [], closed: true,
+    state: { phase: text(phase), draft: { title: text(draft?.title), note: text(draft?.note) },
+      proposal: { title: text(proposal?.title) },
+      ...(receipt ? { receipt: { title: text(receipt.title), gone: receipt.gone === true,
+        ...(sameHub && text(receipt.id) ? { id: receipt.id } : {}) } } : {}) } };
 }
 function visibleHistory(app, rows, identity, desktop = false, captured) {
   return require('./history-access').visible(app, rows, identity, desktop, captured).map(row => {
@@ -352,7 +379,8 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, cloud
     const file = location(app, id), text = JSON.stringify({ ...header, protection: protectionSummary(record), cards });
     if (Buffer.byteLength(text) > MAX_STORE_BYTES) throw Error('本会话的表单材料超过 256 MB，未保存，请减少附件或新建会话');
     await fsp.mkdir(directory(app), { recursive: true });
-    const temp = file + '.' + crypto.randomUUID() + '.tmp';
+    // Some Windows filesystems reject extension changes during atomic rename.
+    const temp = path.join(path.dirname(file), crypto.randomUUID() + '.tmp.json');
     try {
       await fsp.writeFile(temp, text, { flag: 'wx', mode: 0o600 });
       // Selection and cards share this session queue and the final identity check.
@@ -463,19 +491,31 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, cloud
       // Capture authorization before yielding on the index. For a trusted
       // desktop read the currently signed-in local profile is sufficient.
       let captured = deviceActor ? null : await auth();
-      if (deviceActor && sharedHistory?.store)
-        await require('./legacy-history-devices.cjs').prepare(app, deviceActor, sharedHistory.store);
       const cached = await lookupIndex(id);
       if (deviceActor) access.assertLocalCurrent(app, deviceActor);
       else await guard(captured);
       const indexed = isLocalIdentity(cached, id) ? cached : null;
       if (indexed?.deleted) throw Error('这条会话已经不存在，工作表单未保存');
-      if (deviceActor && !deviceActor.readScope) {
-        if (!indexed || !access.usesDeviceChatContext(app, { chatId: indexed.id }, indexed))
-          throw Error('请先登录后查看工作表单');
-        access.assertDeviceReadable(app, indexed.id, deviceActor, indexed);
-        return emptyCards(indexed.id);
+      if (deviceActor && indexed) {
+        const live = session.findBySessionId?.(indexed.id)?.historyRow?.();
+        const evidence = live ? require('./history-evidence.cjs').mergeNativeEvidence(indexed, live) : indexed;
+        const { sharedContext } = require('./device-local-continuation.cjs');
+        if (sharedContext(app, evidence, deviceActor)) {
+          const shared = { ...emptyCards(indexed.id), sharedOnDevice: true };
+          const record = await diskRecord(app, indexed.id);
+          access.assertLocalCurrent(app, deviceActor);
+          if (!record?.cards.length) return shared;
+          const latest = await lookupIndex(id);
+          access.assertLocalCurrent(app, deviceActor);
+          if (!isLocalIdentity(latest, id) || latest.id !== indexed.id || latest.deleted ||
+              !sharedContext(app, latest, deviceActor))
+            throw Error('会话已变化，请重新打开');
+          const sameHub = canLinkReceipt(app, latest, record, deviceActor);
+          return { ...shared, sameHub,
+            cards: record.cards.filter(card => ACTIONS.has(card?.actionId)).map(card => historicalCard(card, sameHub)) };
+        }
       }
+      if (deviceActor && !deviceActor.readScope) throw Error('请先登录后查看工作表单');
       if (deviceActor?.authenticated && deviceActor.identity?.session && indexed?.localReplica &&
           scopeMatches(indexed.workOwner, deviceActor.identity, deviceActor.candidates)) {
         const started = require('./requirement-history-preview.cjs').eligible(indexed) &&
@@ -539,13 +579,11 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, cloud
         return emptyCards(id);
       }
       const evidence = native && indexed ? require('./history-evidence.cjs').mergeNativeEvidence(indexed, native) : row;
-      if (evidence && !evidence.workOnly && !native?.workOnly && isLocalIdentity(evidence, id)) {
-        const access = require('./history-access');
-        if (access.assertDeviceReadable(app, evidence.id, access.actor(app, captured.identity), evidence)?.sharedOnDevice) {
-          // The desktop opens the transcript separately. Never project another
-          // account's draft choices, form attachments or editable presence.
-          return emptyCards(evidence.id);
-        }
+      if (evidence && isLocalIdentity(evidence, id) &&
+          (deviceActor || !native?.workOnly && access.usesDeviceChatContext(app, { chatId: id }, evidence)) &&
+          access.assertDeviceReadable(app, evidence.id, access.actor(app, captured.identity), evidence)?.sharedOnDevice) {
+        // New native evidence can invalidate a previously editable index entry.
+        return { ...emptyCards(evidence.id), ...(deviceActor ? { sharedOnDevice: true } : {}) };
       }
       if (row) {
         try { row = ownedRow(id, captured, row); }
@@ -553,9 +591,10 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, cloud
           // Some Pi archives predate native ownership markers. The indexed creator
           // can authorize viewing the transcript, but cannot authorize private forms.
           if (deviceActor && ['HISTORY_OWNER_MISSING', 'HISTORY_HUB_MISSING'].includes(error.code) &&
-              indexed?.creator && native?.id === id && !native.creator &&
-              access.usesDeviceChatContext(app, { chatId: id }, indexed, native) && !protection(app, id))
+              indexed?.creator && native?.id === id && !native.creator && !protection(app, id)) {
+            access.assertDeviceReadable(app, id, deviceActor, evidence);
             return emptyCards(id);
+          }
           throw error;
         }
       }

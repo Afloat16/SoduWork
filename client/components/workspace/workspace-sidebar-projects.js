@@ -265,7 +265,7 @@
           footer.appendChild(remove);
         }
         const cancel = button('ws-project-cancel', '取消'); cancel.textContent = '取消'; cancel.onclick = finish;
-        const save = button('ws-project-save', project ? '保存' : '创建项目');
+        const save = button('ws-project-save sw-btn sw-btn-primary', project ? '保存' : '创建项目');
         save.textContent = project ? '保存' : '创建项目'; save.type = 'submit'; footer.append(cancel, save);
         form.onsubmit = event => {
           event.preventDefault();
@@ -422,7 +422,7 @@
       partition(items) {
         if (!list.dataset.projectDragWired) {
           list.dataset.projectDragWired = '1';
-          let dragProject = '', dragTargetEl = null, dragAfterEl = false;
+          let dragProject = '', dragTargetEl = null;
           list.addEventListener('dragstart', event => {
             if (event.target.closest('.ws-chat-row')) return;
             const section = event.target.closest('.ws-project');
@@ -438,7 +438,8 @@
             if (!section || section.dataset.projectId === dragProject) return;
             event.preventDefault(); event.dataTransfer.dropEffect = 'move';
             const box = section.getBoundingClientRect();
-            dragTargetEl = section; dragAfterEl = event.clientY >= box.top + box.height / 2;
+            dragTargetEl = section;
+            const dragAfterEl = event.clientY >= box.top + box.height / 2;
             section.classList.toggle('is-drop-before', !dragAfterEl);
             section.classList.toggle('is-drop-after', dragAfterEl);
             list.querySelectorAll('.ws-project').forEach(s => {
@@ -448,7 +449,7 @@
           list.addEventListener('drop', event => {
             if (!dragProject || !dragTargetEl) { dragProject = ''; dragTargetEl = null; return; }
             event.preventDefault(); event.stopPropagation();
-            const section = dragTargetEl, after = dragAfterEl;
+            const section = dragTargetEl;
             const dragged = dragProject; dragProject = ''; dragTargetEl = null;
             if (!section || section.dataset.projectId === dragged) return;
             const order = [...list.querySelectorAll(':scope > .ws-project')].map(s => s.dataset.projectId).filter(id => id !== dragged);

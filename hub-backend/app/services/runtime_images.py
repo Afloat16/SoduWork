@@ -13,7 +13,13 @@ import mimetypes
 import os
 import re
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
+
+if TYPE_CHECKING or __package__:
+    from . import svg_source
+else:  # Standalone ACP bridge.
+    import svg_source
 
 ENV_KEY = "SODUWORK_RUNNER_INPUT_IMAGES"
 CFG_KEY = "_inputImages"
@@ -70,6 +76,8 @@ def model_fields(llm: dict | None) -> dict:
 
 
 def _image_type(filename: str, content_type: str = "") -> str:
+    if svg_source.is_svg(filename, content_type):
+        return "image/svg+xml"
     declared = str(content_type or "").split(";", 1)[0].strip().lower()
     if re.fullmatch(r"image/[a-z0-9][a-z0-9.+-]*", declared):
         return {"image/jpg": "image/jpeg", "image/pjpeg": "image/jpeg",
@@ -106,7 +114,7 @@ def _mime(data: bytes, filename: str = "", content_type: str = "") -> str:
     raise ImageInputError("无法确定附件的图片类型，请重新选择图片后发送")
 
 
-def _read(path: str, root: str) -> bytes:
+def _read(path: str, root: str, *, svg_prefix: bool = False) -> bytes:
     real_root = os.path.realpath(root)
     real = os.path.realpath(path)
     try:
@@ -115,6 +123,11 @@ def _read(path: str, root: str) -> bytes:
         inside = False
     if real_root != os.path.abspath(root) or not inside or os.path.islink(path) or not os.path.isfile(real):
         raise ImageInputError("图片附件不在当前会话的安全存档范围内")
+    if svg_prefix:
+        # SVG is already admitted as a file. Read only the source excerpt,
+        # independent of the byte limit for transmitting image pixels.
+        with open(real, "rb") as stream:
+            return stream.read(svg_source.PREFIX_BYTES + 1)
     if os.path.getsize(real) > MAX_IMAGE_BYTES:
         raise ImageInputError("单张图片不能超过 8 MB，请压缩后重新上传")
     with open(real, "rb") as stream:
@@ -124,28 +137,61 @@ def _read(path: str, root: str) -> bytes:
     return data
 
 
-def prepare(cfg: dict | None, staged: list[dict], root: str) -> dict:
+def prepare(cfg: dict | None, staged: list[dict], root: str,
+            svg_inputs: list[tuple[str, bytes]] | None = None) -> dict:
     """Called after trusted staging, for both first and follow-up turns."""
     fresh = dict(cfg or {})
     root = os.path.realpath(root)
-    images, total = [], 0
+    images, total, count = [], 0, 0
     for item in staged:
         filename = str(item.get("name") or item.get("path") or "")
         content_type = _image_type(filename, item.get("contentType") or "")
         if not content_type:
             continue
         path = os.path.abspath(str(item.get("path") or ""))
-        data = _read(path, root)
+        svg = svg_source.is_svg(content_type=content_type)
+        data = _read(path, root, svg_prefix=svg)
         path = os.path.realpath(path)
         mime = _mime(data, filename, content_type)
+        count += 1
+        if count > MAX_IMAGES:
+            raise ImageInputError("本轮图片合计不能超过 20 MB 或 20 张，请分次发送")
+        if svg_source.is_svg(content_type=mime):
+            if svg_inputs is not None:
+                svg_inputs.append((os.path.basename(path), data))
+            continue
+        if svg:
+            # A raster signature corrected a mislabeled SVG. Keep every pixel.
+            data = _read(path, root)
         total += len(data)
-        if total > MAX_TOTAL_BYTES or len(images) >= MAX_IMAGES:
+        if total > MAX_TOTAL_BYTES:
             raise ImageInputError("本轮图片合计不能超过 20 MB 或 20 张，请分次发送")
         images.append({"path": path, "mimeType": mime, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()})
     fresh[CFG_KEY] = images
     # Native Codex already owns its --image= argument implementation.
     fresh["images"] = [item["path"] for item in images]
     return fresh
+
+
+def prepare_turn(cfg: dict | None, staged: list[dict], root: str, text: str) -> tuple[dict, str]:
+    """Keep SVG out of image flags, the subprocess env and persisted model config."""
+    if not staged:
+        return prepare(cfg, staged, root), text
+    sources: list[tuple[str, bytes]] = []
+    fresh = prepare(cfg, staged, root, sources)
+    if not sources:
+        return fresh, text
+    # Older desktop excerpts could end between UTF-16 surrogate halves.
+    text = re.sub(r"[\ud800-\udbff](?=\n</soduwork-svg-source>)", "", text)
+    included = svg_source.excerpts(text)
+    for name, data in sources:
+        try:
+            source = svg_source.block(data, len(sources), name=name, included=included)
+        except ValueError as exc:
+            raise ImageInputError(str(exc)) from exc
+        if source:
+            text += "\n\n" + source
+    return fresh, text
 
 
 def environment(cfg: dict | None, root: str) -> str:

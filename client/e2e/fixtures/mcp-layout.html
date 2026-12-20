@@ -8,13 +8,16 @@
 <link rel="stylesheet" href="../../components/panels/panels-capability-plugins.css">
 <link rel="stylesheet" href="../../components/panels/capability-type-scale.css">
 <link rel="stylesheet" href="../../components/panels/plugin-presentation.css">
+<link rel="stylesheet" href="../../components/panels/capability-hub.css">
+<link rel="stylesheet" href="../../components/panels/capability-library.css">
+<link rel="stylesheet" href="../../components/panels/capability-skills.css">
 <style>*{box-sizing:border-box}body{margin:0;font:14px/1.5 var(--font-ui);color:var(--ink);background:var(--bg-0)}.cap-panel{height:100vh}</style>
-</head><body><div class="cap-panel"><div class="cap-shell cap-tab-mcp">
+</head><body><div class="cap-panel" id="capPanel"><div class="cap-shell cap-hub cap-tab-mcp">
 <div class="cap-toolbar"><div class="cap-toolbar-inner"><nav class="cap-tabs">
 <button class="cap-tab">插件 <i>3</i></button><button class="cap-tab">连接器 <i>1</i></button>
 <button class="cap-tab on">MCP <i>1</i></button><button class="cap-tab">技能 <i>10</i></button><button class="cap-tab">市场 <i>26</i></button>
 </nav></div></div>
-<main class="cap-content" id="content">
+<main class="cap-content" id="capContent">
 <section class="cap-section"><header class="cap-section-head"><b>公司发布的连接</b><span>管理员审查并维护，按需选择，不会整库注入</span><em>1 项</em></header>
 <div class="cap-grid"><button class="cap-card cap-mcp-card on" data-company-mcp="示例工具">
 <span class="cap-card-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M8 12h8m-4-4v8"/></svg></span>
@@ -31,7 +34,7 @@ window.errors=[];window.modalTitles=[];
 addEventListener('error',e=>errors.push(e.message));
 addEventListener('unhandledrejection',e=>errors.push(String(e.reason)));
 window.closeModal=()=>document.getElementById('fixtureModal')?.remove();
-SoduWorkMcpManagement.enhance(document.getElementById('content'),{
+SoduWorkMcpManagement.enhance(document.getElementById('capContent'),{
  api:{myMcpSubmissions:async()=>({items:[]})},
  h:v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),
  say:message=>errors.push(message),errorText:e=>e.message,load:()=>{},closeModal,

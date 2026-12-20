@@ -1,8 +1,20 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" fill="none">
-  <path d="M2 9a6 6 0 0 1 6-6h8l5 5h12a5 5 0 0 1 5 5v20a5 5 0 0 1-5 5H7a5 5 0 0 1-5-5Z" fill="#fbbf24"/>
-  <rect x="7" y="19" width="28" height="19" rx="4" fill="#356bd2"/>
-  <rect x="12" y="12" width="20" height="22" rx="4" fill="#fff"/>
-  <rect x="16" y="17" width="12" height="2.5" rx="1.25" fill="#c5cedf"/>
-  <rect x="16" y="22" width="9" height="2.5" rx="1.25" fill="#c5cedf"/>
-  <path d="M7 26h15l4-5h8a5 5 0 0 1 5 5v7a5 5 0 0 1-5 5H11a4 4 0 0 1-4-4Z" fill="#4f8df7"/>
+  <!-- Violet tab and blue cover follow the Apps palette. -->
+  <defs>
+    <linearGradient id="tab" x1=".35" x2=".4" y2=".6">
+      <stop stop-color="#ac95ff"/>
+      <stop offset=".68" stop-color="#8c74f6"/>
+      <stop offset="1" stop-color="#7062ea"/>
+    </linearGradient>
+    <linearGradient id="folder" x1=".4" x2=".54" y2="1">
+      <stop stop-color="#9de4ff"/>
+      <stop offset=".33" stop-color="#65b5ff"/>
+      <stop offset="1" stop-color="#4f8df7"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#tab)" d="M2 10a5 5 0 0 1 5-5h7.5c4 0 4.5 5 8.5 5h8a5 5 0 0 1 5 5v13H2Z"/>
+  <rect x="7.5" y="13" width="25" height="10" rx="2.5" fill="#e7eeff"/>
+  <path fill="url(#folder)" d="M2 16h31.25A4.75 4.75 0 0 1 38 21.25l-1.25 9.5a5.75 5.75 0 0 1-5.75 5H8A6 6 0 0 1 2 29.75Z"/>
+  <path d="M3.75 22v-4.5H32" stroke="#fff" stroke-opacity=".68" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="8.5" y="21.5" width="11" height="3" rx="1.5" fill="#fff"/>
 </svg>

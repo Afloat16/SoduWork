@@ -16,7 +16,7 @@ from fastapi import HTTPException
 from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 
-from ..agent_catalog import AGENTS
+from ..agent_catalog import DISPATCH_AGENTS as AGENTS
 from ..automation_models import RunnerNode
 from ..conversation_handoff_models import ConversationHandoff as Handoff
 from ..models import Client, OrgUnit, Task, User

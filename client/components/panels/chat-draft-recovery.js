@@ -102,7 +102,8 @@
   }
   function _visibleDraft(key) {
     const row = ctx._conversationDrafts.get(key);
-    return row?.rework && row.rework.owner !== _draftOwnerScope() ? undefined : row;
+    const binding = row?.review || row?.rework;
+    return binding && binding.owner !== _draftOwnerScope() ? undefined : row;
   }
   function _setComposerRework(task, requestId) {
     _loadConversationDrafts();
@@ -123,6 +124,7 @@
     const input = document.getElementById('nchatInput');
     if (input) input.value = '';
     _withConversationDraftRestore(() => {
+      global.SoduWorkCreation?.reset(ctx);
       ctx._messageAttachments?.clear(); ctx._pluginMention?.clear(); ctx._skillPicker?.clear();
     });
     _flushConversationDrafts();
@@ -156,7 +158,7 @@
           ? { owner: saved.owner, taskId: saved.taskId, requestId: saved.requestId } : null;
         const keptEmpty = keepsEmptyFirstSend(key, row?.firstSendRetry);
         if (key && (rework || !saved && (text.trim() || skills.length || keptEmpty || row?.rework?.taskId && row.rework.owner)))
-        ctx._conversationDrafts.set(key, { text, skills, updatedAt: updatedAt || Date.now(), ...(rework ? { rework } : {}), ...(row.rework ? { rework: row.rework } : {}), ...(row.firstSendRetry ? { firstSendRetry: row.firstSendRetry } : {}) });
+        ctx._conversationDrafts.set(key, { text, skills, updatedAt: updatedAt || Date.now(), ...(rework ? { rework } : {}), ...(row.review ? { review: row.review } : {}), ...(row.firstSendRetry ? { firstSendRetry: row.firstSendRetry } : {}) });
       });
     } catch (_) { /* a corrupt browser draft must never block the chat */ }
   }
@@ -169,11 +171,11 @@
     if (!storage) return;
     try {
       const rows = [...ctx._conversationDrafts.entries()]
-        .filter(([, row]) => !row.rework || row.rework.owner)
+        .filter(([, row]) => (!row.rework || row.rework.owner) && !row.memoryOnly)
         .sort((a, b) => a[1].updatedAt - b[1].updatedAt)
         .slice(-30)
         .map(([key, row]) => ({ key, text: String(row.text || ''), skills: _skillDraftNames(row.skills),
-          updatedAt: row.updatedAt, ...(row.rework ? { rework: row.rework } : {}), ...(row.rework ? { rework: row.rework } : {}), ...(row.firstSendRetry ? { firstSendRetry: row.firstSendRetry } : {}) }));
+          updatedAt: row.updatedAt, ...(row.rework ? { rework: row.rework } : {}), ...(row.review ? { review: row.review } : {}), ...(row.firstSendRetry ? { firstSendRetry: row.firstSendRetry } : {}) }));
       if (rows.length) storage.setItem(ctx._draftStorageKey, JSON.stringify(rows));
       else storage.removeItem(ctx._draftStorageKey);
     } catch (_) { /* memory storage remains the source of truth if quota is full */ }
@@ -201,10 +203,12 @@
       _scheduleDraftStorage();
     }
   }
-  function _rememberConversationText(key, value, selections) {
+  function _rememberConversationText(key, value, selections, creating = false) {
     if (restoringDraft) return;
     _loadConversationDrafts();
     const resolvedKey = draftKey(key || _draftKeyForCurrentSession());
+    // Unsent forks use the owner-bound journal and must not evict any ordinary drafts.
+    if (resolvedKey.startsWith('local-fork:')) return;
     const text = String(value || '');
     const skills = _skillDraftNames(selections === undefined ? ctx._conversationDrafts.get(resolvedKey)?.skills : selections);
     const firstSendRetry = ctx._conversationDrafts.get(resolvedKey)?.firstSendRetry;
@@ -212,9 +216,32 @@
     const existing = ctx._conversationDrafts.get(resolvedKey)?.rework;
     const storedRework = existing?.owner === owner ? existing : null;
     const rework = resolvedKey === ctx._sessionId ? _composerRework() : storedRework;
+    // Restored text alone must never authorize a review or silently become a chat turn.
+    const opts = ctx._sessionOptions;
+    const previous = _visibleDraft(resolvedKey);
+    let review = previous?.review;
+    // Keep the manual template in memory across chat switches. It grants no send context.
+    let manualTemplate = previous?.manualTemplate;
+    if (resolvedKey === ctx._sessionId && opts?.acceptanceExecutionSession && opts.acceptanceMode === 'manual' &&
+        opts.acceptanceArtifactVersionId && opts.acceptanceDraft && owner) {
+      manualTemplate = { owner, acceptanceDraftScope: opts.acceptanceDraftScope, acceptanceDraft: opts.acceptanceDraft,
+        acceptanceInstruction: opts.acceptanceInstruction, acceptanceVisibleInstruction: opts.acceptanceVisibleInstruction };
+    }
+    if (resolvedKey === ctx._sessionId && opts?.acceptanceExecutionSession && opts.acceptanceMode === 'auto' &&
+        opts.acceptanceArtifactVersionId && owner && !review) {
+      review = { owner, taskId: opts.taskRef, approvalId: opts.approvalId || '', version: opts.acceptanceArtifactVersionId };
+    }
+    const memoryOnly = global.ConnectorSecretFile?.marked(text) || global.CreationCredentials?.sensitiveSubmission?.(text) ||
+      global.SoduWorkCreationDialogue?.active(ctx) ||
+      global.CreationCredentials?.configuration?.(text, creating || resolvedKey.startsWith('create:')) ||
+      (creating || resolvedKey.startsWith('create:') || global.SoduWorkCreation?.intent(text) ||
+      ctx._conversationDrafts.get(resolvedKey)?.memoryOnly) && global.CreationCredentials?.contains(text);
     if (text.trim() || skills.length || rework?.owner || firstSendRetry && (attachmentDrafts.get(resolvedKey)?.length ||
         keepsEmptyFirstSend(resolvedKey, firstSendRetry)))
       ctx._conversationDrafts.set(resolvedKey, { text, skills, updatedAt: Date.now(),
+        ...(memoryOnly ? { memoryOnly: true } : {}),
+        ...(manualTemplate && !review && !rework && text.trim() ? { manualTemplate } : {}),
+        ...(review && !rework && text.trim() ? { review } : {}),
         ...(rework?.owner ? { rework } : {}), ...(firstSendRetry ? { firstSendRetry } : {}) });
     else ctx._conversationDrafts.delete(resolvedKey);
     while (ctx._conversationDrafts.size > 30) {
@@ -229,7 +256,7 @@
     if (restoringDraft) return;
     const controls = composer || _draftComposer(), input = controls.input;
     const resolvedKey = draftKey(key || _draftKeyForCurrentSession());
-    if (!input) return;
+    if (!input || resolvedKey.startsWith('local-fork:')) return;
     // Persist the complete logical body once. Input-card Files are a view of
     // that body and must not be restored alongside the same saved text.
     const files = _ordinaryDraftFiles(controls.attachments?.files?.());
@@ -251,7 +278,8 @@
       sum + (file.nativeReference ? 0 : Number(file.size) || 0), 0);
     while (attachmentDrafts.size > 30 || retainedBytes() > 256 * 1024 * 1024)
       attachmentDrafts.delete(attachmentDrafts.keys().next().value);
-    _rememberConversationText(resolvedKey, _composerText(controls), controls.skills?.selected?.() || []);
+    _rememberConversationText(resolvedKey, _composerText(controls), controls.skills?.selected?.() || [],
+      global.SoduWorkCreation?.selected(plugins) || (controls.creating ?? Boolean(global.SoduWorkCreation?.current(ctx)?.kind)));
   }
   function _conversationDraftText(key) {
     _loadConversationDrafts();

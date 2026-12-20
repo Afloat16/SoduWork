@@ -54,12 +54,17 @@ async def lifespan(app):
         ]))
     async with SessionLocal() as session:
         for name, owner in (("source", "owner-one"), ("second", "owner-one"),
-                            ("reinstalled", "owner-one"), ("stranger", "owner-two")):
+                            ("stranger", "owner-two")):
             client = Client(id="fixture-" + name, name=name, user_ref=owner,
                             auth_state="active", auth_version=1)
             session.add(client)
             token, _ = issue_session(client)
             identities[name] = {"clientId": client.id, "session": token}
+        # A pre-upgrade entry remains manageable from its source device.
+        session.add(AccountConversationCursor(owner_user_id="owner-one", revision=1))
+        session.add(AccountConversation(id="legacy-http-contract", owner_user_id="owner-one",
+            source_client_id="fixture-source", source_session_id="native-http-contract",
+            title="HTTP lifecycle fixture", revision=1))
         await session.commit()
     try:
         yield

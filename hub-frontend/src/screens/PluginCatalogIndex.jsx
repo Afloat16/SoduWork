@@ -1,4 +1,4 @@
-import { translateText as tx, localeMap, useLocale, t } from '../i18n.js'
+import { translateText as tx, useLocale, t } from '../i18n.js'
 import React, { useMemo, useState } from 'react'
 import { Icon } from '../ui.jsx'
 import { FilterInput, FilterSelect } from '../FilterControls.jsx'
@@ -44,10 +44,17 @@ export default function PluginCatalogIndex({ items = [], queues, pluginCounts, c
   const [sort, setSort] = useState('updated')
   const { shown, counts } = useMemo(() => selectCatalog(items, queues,
     { query, status, source, kind, category, sort, catalogType }, pluginCounts), [items, queues, pluginCounts, query, status, source, kind, category, sort, catalogType, uiLocale])
-  const filtered = Boolean(query || status !== 'all' || source !== 'all' || kind !== 'all' || category !== 'all')
+  const filtered = Boolean(query.trim() || status !== 'all' || source !== 'all' || kind !== 'all' || category !== 'all')
   const typeCount = items.filter(plugin => (pluginKind(plugin).key === 'app') === (catalogType === 'app')).length
   const countLabel = catalogType === 'app' ? tx(' 个应用') : tx(' 个插件')
   function switchType(value) { setCatalogType(value); setKind('all') }
+  function clearFilters() {
+    setQuery('')
+    setStatus('all')
+    setSource('all')
+    setKind('all')
+    setCategory('all')
+  }
   function onTabKey(event) {
     const tabs = [...event.currentTarget.parentElement.querySelectorAll('[role="tab"]')]
     const index = tabs.indexOf(event.currentTarget)
@@ -60,16 +67,22 @@ export default function PluginCatalogIndex({ items = [], queues, pluginCounts, c
 
   return <section className="plugin-catalog" aria-label={tx("企业插件目录")}>
     <div className="plugin-catalog-controls">
-      <div className="plugin-catalog-action-row"><span>{typeCount}{countLabel}</span><div className="plugin-catalog-actions">{actions}</div></div>
-      <div className="plugin-catalog-search-row admin-filterbar">
-        <FilterInput className="plugin-catalog-search" type="search" value={query} onChange={(event) => setQuery(event.target.value)}
-          placeholder={tx("搜索插件、用途或技能")} aria-label={tx("搜索插件")} />
+      <div className="plugin-catalog-action-row">
         <div className="plugin-catalog-type-tabs" role="tablist" aria-label={tx('目录类型')}>
           {[['plugin', tx('插件')], ['app', t('plugin.type.app', '应用')]].map(([key, label]) =>
             <button key={key} type="button" role="tab" id={`plugin-catalog-tab-${key}`}
               aria-selected={catalogType === key} aria-controls={`plugin-catalog-panel-${key}`} tabIndex={catalogType === key ? 0 : -1}
               onKeyDown={onTabKey} onClick={() => switchType(key)}>{label}</button>)}
         </div>
+        <div className="plugin-catalog-result">
+          <span role="status">{filtered ? tx("找到 ") + shown.length : typeCount}{countLabel}</span>
+          {filtered && <button type="button" onClick={clearFilters}>{tx("重置")}</button>}
+        </div>
+        <div className="plugin-catalog-actions">{actions}</div>
+      </div>
+      <div className="plugin-catalog-search-row admin-filterbar">
+        <FilterInput className="plugin-catalog-search" type="search" value={query} onChange={(event) => setQuery(event.target.value)}
+          placeholder={tx("搜索插件、用途或技能")} aria-label={tx("搜索插件")} />
         <div className="plugin-catalog-refine admin-filter-options">
           <FilterSelect aria-label={tx("插件状态")} resetValue="all" value={status} onChange={(e) => setStatus(e.target.value)}>
             {CATALOG_FILTERS.map(([key, label]) => <option key={key} value={key}>{key === 'all' && catalogType === 'app' ? tx('全部应用') : label}（{counts[key]}）</option>)}
@@ -93,12 +106,10 @@ export default function PluginCatalogIndex({ items = [], queues, pluginCounts, c
         </div>
       </div>
     </div>
-    {filtered && <div className="plugin-catalog-result" role="status"><span>{tx("找到 ")}{shown.length}{countLabel}</span></div>}
     <div role="tabpanel" id={`plugin-catalog-panel-${catalogType}`} aria-labelledby={`plugin-catalog-tab-${catalogType}`}>
     <div ref={listRef} className="plugin-card-grid" role="list" aria-label={tx("插件列表，可滚动")} tabIndex="0">
       {!shown.length && <div className="plugin-catalog-empty"><Icon name={items.length ? 'search' : 'plug'} />
-        <b>{items.length ? tx("没有匹配的插件") : tx("还没有企业插件")}</b>
-        <p>{items.length ? tx("换一个关键词，或清除筛选条件。") : tx("在客户端制作并试用插件，再提交到企业审核；也可以导入已有插件包。")}</p>
+        <b>{filtered || catalogType === 'app' ? tx("没有匹配的结果") : tx("还没有企业插件")}</b>
       </div>}
       {shown.map(({ plugin, publication, source: origin, kind: type, category: categoryKey, issueCount }) => {
         const version = plugin.latestVersion || {}
@@ -107,7 +118,7 @@ export default function PluginCatalogIndex({ items = [], queues, pluginCounts, c
         const evaluations = version.reviewedEvaluations
         const interactive = (version.manifest?.ui?.contributions || version.ui?.contributions || plugin.ui?.contributions || []).length > 0
         const categoryName = categories.find((item) => item.key === categoryKey)?.name || categoryKey
-        const author = version.manifest?.author || version.provenance?.publisherName || plugin.createdBy || tx("未知作者")
+        const author = version.manifest?.author || version.provenance?.publisherName || plugin.createdBy
         const canToggle = canManage && version.trustState === 'approved' && version.enabled
         const canDelete = canManage && publication.key === 'disabled' && plugin.catalogPolicy?.installation === 'not_available' && onDelete
         const facts = [type.key !== 'app' && type.label,
@@ -116,26 +127,27 @@ export default function PluginCatalogIndex({ items = [], queues, pluginCounts, c
           type.key !== 'app' && interactive && tx('交互式')].filter(Boolean)
         return <article role="listitem" key={plugin.id} data-catalog-kind={type.key} className={'plugin-card-shell' + (plugin.catalogPolicy?.featured ? ' is-featured' : '') + (selected === plugin.id ? ' is-selected' : '')}>
           {plugin.catalogPolicy?.featured && <RecommendedMark />}
-          <div className="plugin-card-head">
-            <CatalogIcon plugin={plugin} version={version} type={type} />
-            <div className="plugin-card-identity">
-              <strong className="plugin-card-name" title={plugin.name || tx("未命名插件")}>{plugin.name || tx("未命名插件")}</strong>
-              <span className="plugin-card-byline" title={`${categoryName} · ${tx('作者 · ')}${author}`}>{tx('作者 · ')}{author}</span>
-            </div>
-          </div>
           <button type="button" className={'plugin-card' + (selected === plugin.id ? ' is-selected' : '')}
             aria-label={tx("查看{0}详情", [plugin.name || tx("未命名插件")])} aria-haspopup="dialog" aria-expanded={selected === plugin.id}
             onClick={() => onSelect(plugin.id)}>
-            <span className="plugin-card-description">{plugin.description || tx("作者尚未补充用途说明。打开详情查看能力与使用方式。")}</span>
+            <span className="plugin-card-head">
+              <CatalogIcon plugin={plugin} version={version} type={type} />
+              <span className="plugin-card-identity">
+                <strong className="plugin-card-name" title={plugin.name || tx("未命名插件")}>{plugin.name || tx("未命名插件")}</strong>
+                <span className="plugin-card-byline" title={categoryName}>{author || categoryName || origin.label}</span>
+              </span>
+            </span>
+            {plugin.description && <span className="plugin-card-description">{plugin.description}</span>}
             {facts.length > 0 && <span className="plugin-card-capabilities">{facts.map(fact => <span key={fact}>{fact}</span>)}</span>}
             <span className="plugin-card-evidence">
               <span>{declaredAccess(version)}</span>
-              <span>{evaluations?.total ? tx('评测通过：{0}/{1}', [evaluations.passed, evaluations.total]) : tx('暂无评测结论')}</span>
+              {evaluations?.total > 0 && <span>{tx('评测通过：{0}/{1}', [evaluations.passed, evaluations.total])}</span>}
               {Number.isInteger(plugin.activeInstallCount) && <span>{tx('当前安装：{0}', [plugin.activeInstallCount])}</span>}
               <span title={sourceEvidence.detail}>{sourceEvidence.title}</span>
             </span>
-            <span className="plugin-card-footer"><span title={version.provenance?.publisherName || origin.label}>{origin.label}</span>
-              <span className="plugin-card-version">{version.version ? `v${version.version}` : tx("暂无版本")}</span>
+            <span className="plugin-card-footer">
+              {(author || categoryName) && <span title={version.provenance?.publisherName || origin.label}>{origin.label}</span>}
+              {version.version && <span className="plugin-card-version">v{version.version}</span>}
               {issueCount > 0 && <span className="plugin-card-attention">{issueCount}{tx(" 项待处理")}</span>}
               <Icon name="chevron" />
             </span>

@@ -43,9 +43,9 @@ async def main():
     async with SessionLocal() as session:
         schedule = models.AiSchedule(
             id=schedule_id, title="multi-Hub check",
-            every="daily", at_hour=9, at_minute=0, time_zone="Asia/Shanghai",
+            every="daily", at_hour=now.hour, at_minute=now.minute, time_zone="UTC",
             owner_client_id="client-1", assignee_id="local:pi", enabled=True,
-            retry_limit=0, created_at=now - timedelta(days=2))
+            retry_limit=0, created_at=now - timedelta(minutes=5))
         session.add(schedule)
         await session.commit()
         identity = schedules.trigger_identity(schedule, "timer")

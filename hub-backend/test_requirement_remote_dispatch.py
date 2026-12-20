@@ -653,6 +653,28 @@ class RequirementRemoteDispatchTests(unittest.IsolatedAsyncioTestCase):
         async with self.sessions() as session:
             self.assertNotIn("executionContext", (await session.get(models.Task, "r3")).work_routing)
 
+    async def test_confirmed_connector_text_excludes_generated_task_and_review_instructions(self):
+        await self.bind_desktop_runner(task_on_desktop=True)
+        body = self.body(clientId="desktop")
+        body["executionContext"]["location"]["mode"] = "local"
+        body["executionContext"]["runner"]["mode"] = "local"
+        scope = {"conversationId": "fixture-chat", "turnId": "fixture-turn"}
+        async with self.sessions() as session:
+            task = await session.get(models.Task, "r3")
+            task.work_routing = {**task.work_routing, "conversationTurn": {
+                **scope, "executor": "dispatch", "state": "running"}}
+            await session.commit()
+        body.update(conversationTurn=scope, brief="需求：#other\n补充说明\nMySQL #finance",
+                    connectorUserText="MySQL #wrong")
+        rejected = await self.post(body)
+        self.assertEqual(rejected.status_code, 422, rejected.text)
+        self.assertFalse(self.calls)
+        body["connectorUserText"] = "MySQL #finance"
+        response = await self.post(body)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(task_dispatch._attach_skills.await_args.kwargs["connector_user_text"], "MySQL #finance")
+        self.assertNotIn("connectorUserText", self.calls[0][2])
+
     async def test_same_desktop_can_select_and_dispatch_its_embedded_runner(self):
         await self.bind_desktop_runner(task_on_desktop=True)
         directory = await self.catalog(taskId="r3")

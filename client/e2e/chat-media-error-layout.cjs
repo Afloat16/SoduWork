@@ -65,6 +65,34 @@ if (typeof electron === 'string') {
     }
     await run(`window.ctx = {_ref:'descent-chat',esc:s=>String(s)}; window.md = ChatMarkdown.create(ctx,()=>{}); void 0;`);
     async function check(name, body) { await body(); report.cases.push(name); console.log('PASS ' + name); }
+    await check('ordinary chat history reads the visible images, then the scrolled destination without loading intermediate rows', async () => {
+      await run(`(() => {
+        const history = document.createElement('section');
+        history.style.cssText = 'height:240px;overflow:auto';
+        list.replaceChildren(history);
+        const files = Array.from({ length: 24 }, (_, index) => {
+          const artifactId = 'inline-' + index, name = artifactId + '.png';
+          const row = document.createElement('div');
+          row.className = 'nmsg ai'; row.style.height = '200px';
+          row.dataset.outputImage = artifactId; row.dataset.outputScope = 'long-chat';
+          row.append(ChatMedia.card(document, 'image', name)); history.append(row);
+          return { artifactId, name };
+        });
+        window.inlineReads = [];
+        const options = { ref: 'long-chat', api: { artifactAction: async (_, id) => {
+          inlineReads.push(id);
+          return { ok:true, mimeType:'image/png', data:${JSON.stringify(png(48, 32))} };
+        } } };
+        ChatOutputLinks.hydrateImages(history, files, options);
+        ChatOutputLinks.hydrateImages(history, files, options);
+      })()`);
+      await until('list.querySelector("img").naturalWidth === 48');
+      assert.deepEqual(await run('inlineReads'), ['inline-0', 'inline-1']);
+      await run('list.firstChild.scrollTop = list.firstChild.scrollHeight; void 0;');
+      await until('list.firstChild.lastChild.querySelector("img").naturalWidth === 48');
+      assert.deepEqual(await run('inlineReads'), ['inline-0', 'inline-1', 'inline-22', 'inline-23']);
+      await run('ChatOutputLinks.resetDecorateCache(); list.replaceChildren(); void 0;');
+    });
     await check('mistyped media fences recover only complete, unambiguous turn-owned local screenshots', async () => {
       const paths = ['descent-hero', 'descent-midnight', 'descent-final'].map(name => '.soduwork/evidence/' + name + '.png');
       const items = paths.map(url => ({ url }));

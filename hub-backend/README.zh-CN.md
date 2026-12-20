@@ -235,6 +235,14 @@ Runner 确认停止后，同一轮的冲突快照可以补齐历史，执行状�
 
 `counts.review` 和 `summary.pendingReviewVersions` 统计待审核版本数。`summary.attentionItems` 是各类待办事项数之和。`pluginCounts` 按插件给出待审核版本数（`review`）和待办事项数（`attention`）。接口先统计，再为每类队列返回最多 30 条预览。每条审核待办保留独立的 `versionId`。评测事项的统计范围仍为最近 1,000 条评测，运行事项的统计范围仍为近 30 天内最近 500 次运行。
 
+## Runner 数据库适配器
+
+将经过审阅的定义放在 `skills/mcp-tools/connectors/providers/` 下。文件名去掉扩展名后应与 `id` 和 `runtimeKind` 一致，分类为“数据库”，工具仅限只读。将 `setup.kind` 设为 `database` 并声明客户端使用的字段用途。每个执行工具的 Runner 进程都需由受信 Python 代码调用 `app.services.connector_database.register_driver(id, probe=probe, read=read, validate=validate, api_version=1)` 注册驱动。连接器 JSON 和对话输入无法加载代码。
+
+连接器定义的 `schemaVersion` 使用整数 `1`。`setup.schemaVersion` 和驱动的 `api_version` 均默认为 `1`。Hub 会逐个跳过无效定义，批量保存时保留相关账号、OAuth 引用及标签。恢复已审阅的定义并重启后，可重新访问这些账号。原有七种内置数据库也兼容未声明 `setup` 的旧定义。
+
+回调均为同步函数。可选的 `validate(values)` 检查配置副本，输入无效时抛出异常。只读探测函数 `probe(values, timeout)` 返回是否已验证身份及验证范围。匿名探测成功时返回 `(False, None)`，失败时抛出异常。`read(values, tool, arguments, timeout)` 返回声明工具的数据。Runner 校验配置与工具权限，限制返回大小并隐藏驱动异常详情。注册返回的卸载函数会拒绝移除调用中的驱动和已替换的驱动。若有调用正在执行，请在结束后重试。变更驱动对应的定义后，请重新注册驱动。运行 `python3 -m unittest test_connector_catalog.DatabaseDriverContracts` 可验证合成示例。
+
 ## 质量门禁
 
 本机需求准备阶段将 `executionSubmissionChoice` 与实际的 `executionSubmissionMode` 分开保存。选择自动判断时，本轮完成且校验通过的正式成果会触发自动提交验收；明确手动及来源不明的历史手动值保持原行为。验收仍由需求创建人执行。本轮交付问题会显示采集中断、成果无效或创建人不可用，不改变审批权限。新的策略确认和问题回执需要桌面与 Hub 一起更新。

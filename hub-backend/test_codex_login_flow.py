@@ -26,6 +26,54 @@ class CodexLoginFlowTests(unittest.TestCase):
                               execute=execute or (lambda *args, **kwargs: 0))
         return result, updates
 
+    def test_explicit_reuse_retries_only_a_timed_out_account_read(self):
+        from app.services import codex_runtime_home
+        timeout = ("", flow.account.READ_TIMEOUT)
+        for reuse, first, second, success, count, copies in (
+            (True, timeout, ("authed", ""), True, 2, 0),
+            (True, timeout, ("unauthed", ""), True, 3, 1),
+            (True, timeout, timeout, False, 2, 0),
+            (True, ("", ""), ("authed", ""), False, 1, 0),
+            (False, timeout, ("authed", ""), False, 1, 0),
+        ):
+            events = []
+            with (self.subTest(reuse=reuse, first=first, second=second),
+                  patch.object(flow.account, "status", side_effect=[first, second, ("authed", "")]) as check,
+                  patch.object(codex_runtime_home, "_sync_auth") as sync):
+                self.assertTrue(flow.reserve("attempt", self.root))
+                result = flow.run("attempt", "fixture", self.root, reuse=reuse, publish=events.append,
+                                  execute=lambda *a, **kw: self.fail("Unexpected authorization"))
+                self.assertEqual(result[0], success)
+                self.assertEqual(check.call_count, count)
+                self.assertEqual(sync.call_count, copies)
+                if reuse and second == timeout:
+                    self.assertEqual(events[-1], {"state": "failed", "reason": "status_timeout"})
+
+    def test_reuse_aborts_if_cancelled_or_either_profile_changes_during_recheck(self):
+        from app.services import codex_runtime_home
+        source = Path(os.environ["CODEX_HOME"])
+        source.mkdir()
+        target = Path(flow.account.connected_home(self.root, create=True))
+        for folder in (source, target, None):
+            events = []
+            def recheck(*_args):
+                if check.call_count == 1:
+                    return "", flow.account.READ_TIMEOUT
+                if folder:
+                    (folder / "auth.json").write_text('{"fixture":"new"}')
+                else:
+                    self.assertTrue(flow.cancel("attempt", self.root))
+                return "unauthed", ""
+
+            with (self.subTest(folder=folder),
+                  patch.object(flow.account, "status", side_effect=recheck) as check,
+                  patch.object(codex_runtime_home, "_sync_auth") as sync):
+                self.assertTrue(flow.reserve("attempt", self.root))
+                result = flow.run("attempt", "fixture", self.root, reuse=True, publish=events.append)
+                self.assertFalse(result[0])
+                self.assertEqual(events[-1]["state"], "failed" if folder else "cancelled")
+                sync.assert_not_called()
+
     def test_existing_login_never_opens_device_authorization(self):
         def forbidden(*args, **kwargs):
             self.fail("Existing login must be reused")

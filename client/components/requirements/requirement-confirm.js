@@ -36,10 +36,37 @@
       body.append(name, description);
       const footer = make('footer', 'rq-action-foot'), cancelButton = make('button', '', '取消');
       cancelButton.type = 'button'; cancelButton.dataset.rqActionCancel = '';
-      const confirmButton = make('button', 'rq-action-danger', options.confirmLabel || '删除');
+      const confirmButton = make('button', options.submit ? 'rq-action-submit' : 'rq-action-danger', options.confirmLabel || '删除');
       confirmButton.type = 'button'; confirmButton.dataset.rqActionConfirm = '';
       const preview = options.delivery;
       const choices = [];
+      if (options.claims) {
+        dialog.classList.add('rq-claim-dialog');
+        const all = make('label', 'rq-claim-all'), check = make('input', ''), count = make('span', '');
+        check.type = 'checkbox'; count.setAttribute('role', 'status');
+        all.append(check, make('span', '', '全选当前结果'), count);
+        body.append(all);
+        for (const item of options.claims) {
+          const label = make('label', 'rq-claim-option'), input = make('input', '');
+          input.type = 'checkbox';
+          const text = make('span', '', item.title);
+          text.dataset.userContent = '';
+          text.append(make('small', '', item.project));
+          label.append(input, text);
+          body.append(label);
+          choices.push({item, input});
+        }
+        const update = () => {
+          const selected = choices.filter(row => row.input.checked).length;
+          count.textContent = '已选 ' + selected + ' / ' + choices.length;
+          check.indeterminate = selected > 0 && selected < choices.length;
+          check.checked = selected === choices.length;
+          confirmButton.disabled = !selected;
+        };
+        check.addEventListener('change', () => { for (const row of choices) row.input.checked = check.checked; });
+        body.addEventListener('change', update);
+        update();
+      }
       if (preview) {
         confirmButton.className = 'rq-action-submit';
         const add = (item, category, text) => {
@@ -66,7 +93,9 @@
         dialog.remove(); active = null;
         const target = options.returnFocus?.() || previous;
         if (target?.isConnected && target.getClientRects().length) target.focus({preventScroll: true});
-        if (accepted && preview) {
+        if (accepted && options.claims) {
+          resolve(choices.filter(row => row.input.checked).map(row => row.item));
+        } else if (accepted && preview) {
           const selected = choices.filter(choice => choice.input.checked);
           resolve({digest: preview.digest, ids: selected.filter(choice => choice.item).map(choice => choice.item).sort(),
             includeUrl: selected.some(choice => choice.category === 'url')});
@@ -89,8 +118,8 @@
         if (event.key === 'Escape') { event.preventDefault(); finish(false); }
         if (event.key === 'Tab') {
           if (event.shiftKey && document.activeElement === closeButton) {
-            event.preventDefault(); confirmButton.focus();
-          } else if (!event.shiftKey && document.activeElement === confirmButton) {
+            event.preventDefault(); (confirmButton.disabled ? cancelButton : confirmButton).focus();
+          } else if (!event.shiftKey && document.activeElement === (confirmButton.disabled ? cancelButton : confirmButton)) {
             event.preventDefault(); closeButton.focus();
           }
         }

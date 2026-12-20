@@ -86,8 +86,8 @@ class ConnectorFoundations(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reply.status_code, 200, reply.text)
         result = reply.json(); result["query"] = parse_qs(urlsplit(result["authorizationUrl"]).query)
         return result
-    async def connected(self, provider="google-drive"):
-        started = await self.started(provider=provider)
+    async def connected(self, provider="google-drive", connector_id="connection-a"):
+        started = await self.started(provider=provider, connector_id=connector_id)
         callback = await self.req("GET", "/mcp-servers/oauth/callback", params={"state": started["query"]["state"][0], "code": "fixture-code"})
         self.assertEqual(callback.status_code, 200)
         status = (await self.req("GET", "/mcp-servers/oauth/status/" + started["attemptId"], who="alice")).json()
@@ -144,6 +144,94 @@ class ConnectorFoundations(unittest.IsolatedAsyncioTestCase):
         with patch.object(oauth, "now", lambda: another["expiresAt"] + 1):
             await self.req("GET", "/mcp-servers/oauth/callback", params={"state": another["query"]["state"][0], "code":"code"})
         self.assertEqual(self.calls, [])
+
+    async def test_drive_login_masks_identity_and_suggests_matching_owned_connections(self):
+        _, binding = await self.connected()
+        saved = await self.req("POST", "/mcp-servers/upsert", who="alice", json={"server": self.personal(binding)})
+        self.assertEqual(saved.status_code, 200)
+        started = await self.started(connector_id="second")
+        self.assertEqual(started["query"]["prompt"], ["select_account consent"])
+        responses = [{"access_token": "fixture-access", "refresh_token": "fixture-refresh", "expires_in": 3600},
+                     {"user": {"permissionId": "fixture-account", "emailAddress": "private-identity@example.invalid"}}]
+        with patch.object(oauth, "request_json", side_effect=responses):
+            reply = await self.req("GET", "/mcp-servers/oauth/callback",
+                                   params={"state": started["query"]["state"][0], "code": "fixture"})
+        self.assertNotIn("private-identity", reply.text)
+        status = await self.req("GET", "/mcp-servers/oauth/status/" + started["attemptId"], who="alice")
+        self.assertEqual(status.json()["accountHint"], "p***@example.invalid")
+        self.assertEqual(status.json()["matchingConnectorIds"], ["connection-a"])
+        self.assertNotIn("private-identity", status.text)
+        self.assertNotIn("fixture-account", status.text)
+        self.assertNotIn("fixture-access", status.text)
+        async with self.sessions() as session:
+            record = oauth.unpack(await oauth.row_for(session, "token", status.json()["oauth"]["connectionId"]))
+            self.assertNotIn("private-identity", json.dumps(record))
+
+    async def test_drive_reconnect_rejects_changed_subject_without_removing_saved_grant(self):
+        _, binding = await self.connected()
+        saved = await self.req("POST", "/mcp-servers/upsert", who="alice", json={"server": self.personal(binding)})
+        self.assertEqual(saved.status_code, 200)
+        started = await self.started()
+        responses = [{"access_token": "other-access", "refresh_token": "other-refresh", "expires_in": 3600},
+                     {"user": {"permissionId": "different-identity"}}]
+        with patch.object(oauth, "request_json", side_effect=responses):
+            await self.req("GET", "/mcp-servers/oauth/callback", params={"state": started["query"]["state"][0], "code": "x"})
+        status = await self.req("GET", "/mcp-servers/oauth/status/" + started["attemptId"], who="alice")
+        self.assertEqual(status.json()["state"], "account_changed")
+        self.assertNotIn("oauth", status.json())
+        self.assertNotIn("different-identity", status.text)
+        async with self.sessions() as session:
+            record = oauth.unpack(await oauth.row_for(session, "attempt", started["attemptId"]))
+            self.assertNotIn("connectionId", record)
+            alice = await session.get(models.Client, "device-alice")
+            self.assertEqual(alice.mcp_servers[0]["oauth"], binding)
+            self.assertEqual((await oauth.resolve(session, alice, self.personal(binding)))["env"]["GOOGLE_ACCESS_TOKEN"],
+                             "fixture-access-token")
+        retry, _ = await self.connected()
+        success = await self.req("GET", "/mcp-servers/oauth/status/" + retry["attemptId"], who="alice")
+        self.assertEqual(success.json()["previousConnectionId"], binding["connectionId"])
+
+    async def test_drive_old_callback_and_unsaved_grant_cannot_replace_a_newer_binding(self):
+        _, binding = await self.connected()
+        saved = await self.req("POST", "/mcp-servers/upsert", who="alice", json={"server": self.personal(binding)})
+        started = await self.started()
+        _, stale = await self.connected()
+        _, current = await self.connected()
+        updated = await self.req("POST", "/mcp-servers/upsert", who="alice",
+                                 json={"server": self.personal(current), "original": saved.json()["personal"][0]})
+        self.assertEqual(updated.status_code, 200, updated.text)
+        await self.req("GET", "/mcp-servers/oauth/callback", params={"state": started["query"]["state"][0], "code": "x"})
+        status = await self.req("GET", "/mcp-servers/oauth/status/" + started["attemptId"], who="alice")
+        self.assertEqual(status.json()["state"], "account_changed")
+        rejected = await self.req("POST", "/mcp-servers/upsert", who="alice",
+                                  json={"server": self.personal(stale), "original": updated.json()["personal"][0]})
+        self.assertEqual(rejected.status_code, 400)
+        self.assertEqual((await self.req("GET", "/mcp-servers", who="alice")).json()["personal"][0]["oauth"], current)
+
+    async def test_drive_expiry_during_token_exchange_and_before_save_never_activates_grant(self):
+        started = await self.started()
+        clock = [started["expiresAt"] - 1]
+
+        async def exchange(url, *, data=None, token=None):
+            if data:
+                return {"access_token": "fixture-access", "refresh_token": "fixture-refresh", "expires_in": 3600}
+            clock[0] = started["expiresAt"]
+            return {"user": {"permissionId": "fixture-account"}}
+
+        with patch.object(oauth, "now", lambda: clock[0]), patch.object(oauth, "request_json", exchange):
+            await self.req("GET", "/mcp-servers/oauth/callback", params={"state": started["query"]["state"][0], "code": "x"})
+        async with self.sessions() as session:
+            record = oauth.unpack(await oauth.row_for(session, "attempt", started["attemptId"]))
+            self.assertEqual(record["state"], "expired")
+            self.assertNotIn("connectionId", record)
+        completed, binding = await self.connected()
+        with patch.object(oauth, "now", lambda: completed["expiresAt"]):
+            status = await self.req("GET", "/mcp-servers/oauth/status/" + completed["attemptId"], who="alice")
+            self.assertEqual(status.json()["state"], "expired")
+            reply = await self.req("POST", "/mcp-servers/upsert", who="alice", json={"server": self.personal(binding)})
+            self.assertEqual(reply.status_code, 400)
+        self.assertEqual((await self.req("GET", "/mcp-servers", who="alice")).json()["personal"], [])
+
     async def test_oauth_cross_account_connection_provider_and_hub_rejected(self):
         _, binding = await self.connected()
         spec = self.personal(binding)
@@ -175,6 +263,86 @@ class ConnectorFoundations(unittest.IsolatedAsyncioTestCase):
         self.assertIn("offline_access",started["query"]["scope"][0]); self.assertIn("Mail.Read",started["query"]["scope"][0])
         self.assertNotIn("Mail.Send",started["query"]["scope"][0])
         self.assertEqual(binding["provider"],"outlook")
+    async def test_legacy_saved_grant_and_tags_survive_partial_catalog_and_old_client_save(self):
+        from app.services import capability_catalog
+
+        # Recreate the previous Hub's stored grant without an attempt, login hint or activation deadline.
+        binding = {"provider": "google-drive", "connectionId": "a" * 32}
+        drive = {**self.personal(binding), "tags": ["team", "reports"], "env": {"ALLOW_WRITES": "false"}}
+        sibling = {"id": "sibling", "name": "other", "type": "http", "enabled": False, "approved": True,
+                   "url": "https://fixture.invalid/mcp", "approvedTarget": "https://fixture.invalid/mcp"}
+        async with self.sessions() as session:
+            client = await session.get(models.Client, "device-alice")
+            client.mcp_servers = [drive, sibling]
+            record = {**oauth.owner(client), "provider": binding["provider"], "connectorId": drive["id"],
+                      "application": self.cfg.connector_google_client_id, "account": "fixture-account",
+                      "accessToken": "fixture-access-token", "refreshToken": "fixture-refresh-token",
+                      "state": "connected", "expiresAt": oauth.now() + 3600,
+                      "grantedScopes": registry.definition(binding["provider"])["scopes"]}
+            encoded = oauth.pack(record)
+            session.add(models.AppSetting(key=oauth.PREFIX + "token_" + binding["connectionId"], value=encoded))
+            await session.commit()
+
+        partial = tuple(t for t in capability_catalog.MCP_TEMPLATES if t["key"] != drive["templateKey"])
+        with patch.object(capability_catalog, "MCP_TEMPLATES", partial):
+            visible = (await self.req("GET", "/mcp-servers", who="alice")).json()["personal"]
+            self.assertEqual([r["id"] for r in visible], ["sibling"])
+            for collision in ({"id": drive["id"]}, {"name": drive["name"]}):
+                result = await self.req("PUT", "/mcp-servers", who="alice",
+                                        json={"servers": [{**sibling, **collision}]})
+                self.assertEqual(result.status_code, 400)
+            saved = await self.req("PUT", "/mcp-servers", who="alice", json={"servers": visible})
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertNotIn(binding["connectionId"], saved.text)
+
+        restored = (await self.req("GET", "/mcp-servers", who="alice")).json()["personal"]
+        original = next(r for r in restored if r["id"] == drive["id"])
+        self.assertEqual(original.pop("tags"), drive["tags"])
+        saved = await self.req("PUT", "/mcp-servers", who="alice", json={"servers": restored})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertNotIn("fixture-access-token", saved.text)
+        async with self.sessions() as session:
+            client = await session.get(models.Client, "device-alice")
+            current = next(r for r in mcp_servers.personal_load(client) if r["id"] == drive["id"])
+            self.assertEqual(current["tags"], drive["tags"])
+            self.assertEqual(current["oauth"], binding)
+            resolved = await oauth.resolve(session, client, current)
+            self.assertEqual(resolved["env"]["GOOGLE_ACCESS_TOKEN"], "fixture-access-token")
+            self.assertEqual((await oauth.row_for(session, "token", binding["connectionId"])).value, encoded)
+            with self.assertRaises(ValueError):
+                await oauth.resolve(session, await session.get(models.Client, "device-bob"), current)
+        self.assertEqual(self.calls, [])
+
+    async def test_multiple_oauth_connections_are_isolated_during_tag_edits_and_deletion(self):
+        specs = []
+        for key in ("connection-a", "connection-b"):
+            _, binding = await self.connected(connector_id=key)
+            spec = {**self.personal(binding), "id": key, "name": key, "tags": [key]}
+            saved = await self.req("POST", "/mcp-servers/upsert", who="alice", json={"server": spec})
+            self.assertEqual(saved.status_code, 200, saved.text)
+            specs.append(spec)
+        self.assertNotEqual(specs[0]["oauth"], specs[1]["oauth"])
+        async with self.sessions() as session:
+            encrypted = [(await oauth.row_for(session, "token", s["oauth"]["connectionId"])).value for s in specs]
+        tagged = await self.req("PATCH", "/mcp-servers/connection-a/tags", who="alice", json={"tags": ["team"]})
+        self.assertEqual(tagged.status_code, 200, tagged.text)
+        first, second = tagged.json()["personal"]
+        self.assertEqual([first["tags"], second["tags"]], [["team"], ["connection-b"]])
+        self.assertEqual([first["oauth"], second["oauth"]], [s["oauth"] for s in specs])
+        self.assertNotIn("fixture-access-token", tagged.text)
+        async with self.sessions() as session:
+            self.assertEqual(encrypted, [(await oauth.row_for(session, "token", s["oauth"]["connectionId"])).value
+                                         for s in specs])
+        swapped = await self.req("POST", "/mcp-servers/upsert", who="alice",
+            json={"server": {**first, "oauth": second["oauth"]}, "original": first})
+        self.assertEqual(swapped.status_code, 400, swapped.text)
+        deleted = await self.req("DELETE", "/mcp-servers/connection-a", who="alice")
+        self.assertEqual(deleted.status_code, 200, deleted.text)
+        async with self.sessions() as session:
+            alice = await session.get(models.Client, "device-alice")
+            self.assertEqual((await oauth.resolve(session, alice, second))["env"]["GOOGLE_ACCESS_TOKEN"],
+                             "fixture-access-token")
+
     async def test_oauth_personal_save_probe_and_dispatch_share_owned_binding(self):
         _, binding = await self.connected()
         spec = self.personal(binding)

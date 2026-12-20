@@ -65,7 +65,9 @@ function _seed(acc, piSession, options) {
   let entries = [];
   try { entries = piSession.sessionManager && piSession.sessionManager.getEntries() || []; } catch (e) { entries = []; }
   const hasEntryMessages = entries.some((item) => item && item.type === 'message' && item.message);
-  const sequence = hasEntryMessages ? entries : msgs.map((message) => ({ type: 'message', message }));
+  // Inherited messages are already displayed by the source-backed history view.
+  const sequence = hasEntryMessages ? (entries.some(e => e?.soduworkInherited === true)
+    ? entries.filter(e => e?.soduworkInherited !== true) : entries) : msgs.map((message) => ({ type: 'message', message }));
   const page = opts.page;
   const bounds = page ? { tailStart: page.from, lastFinalEntry: -1 } :
     snapshotWindow.seedBounds(sequence, opts.maxMessages, goalFinalizer.ENTRY_TYPE);
@@ -331,6 +333,13 @@ function _seed(acc, piSession, options) {
       const result = reader.uiSnapshot({ ...options, ...limits, toolBefore: cursorInRecent ? undefined : options?.toolBefore, messageEnd: before - start });
       if (until > before) {
         const recent = live({ ...options, ...limits, messageEnd: until - before, messageLimit: until - before });
+        // A continuation can cross the archive boundary. Only a page reaching
+        // the latest message should inherit the live turn's outcome.
+        if (until === total) {
+          result.status = recent.status;
+          result.statusText = recent.statusText;
+          result.completion = recent.completion;
+        }
         const firstRaw = recent.history.messageIndices[0] - earlierMessages;
         const merged = recent.messages[0] && require('./event-snapshot').mergeContinuation(result.messages.at(-1),
           recent.messages[0], acc.state.messages[firstRaw]?.continuation);

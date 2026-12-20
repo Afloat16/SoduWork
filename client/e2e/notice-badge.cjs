@@ -39,7 +39,10 @@ if (typeof electron === 'string') {
     try {await run(); report.cases.push({name, ok: true});}
     catch (error) {report.cases.push({name, ok: false, error: String(error)});}
   }
-  async function shot(name) {fs.writeFileSync(path.join(out, name + '.png'), (await win.webContents.capturePage()).toPNG());}
+  async function shot(name) {
+    await js('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))');
+    fs.writeFileSync(path.join(out, name + '.png'), (await win.webContents.capturePage()).toPNG());
+  }
   async function click(selector) {
     const point = await js(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});
       e.scrollIntoView({block:'nearest'});const b=e.getBoundingClientRect(),x=Math.round(b.x+b.width/2),y=Math.round(b.y+b.height/2);
@@ -52,7 +55,9 @@ if (typeof electron === 'string') {
     session.defaultSession.protocol.handle('file', request => {
       if (path.basename(fileURLToPath(request.url.split('?')[0])) !== 'desk.html') return net.fetch(request.url, {bypassCustomProtocolHandlers: true});
       const early = '<script>' + fs.readFileSync(path.join(__dirname, 'fixtures/page-audit-api.js'), 'utf8') +
-        ';soduWorkAPI.onBroadcast=callback=>{window.fixtureBroadcast=callback;};</script>';
+        `;const subscribers=[];
+        soduWorkAPI.onBroadcast=callback=>subscribers.push(callback);
+        window.fixtureBroadcast=kind=>Promise.all(subscribers.map(callback=>callback(kind)));</script>`;
       const html = fs.readFileSync(path.join(client, 'desk.html'), 'utf8').replace('<head>', '<head>' + early)
         .replace('<script src="desk-boot.js"></script>', '<script>fixtureInstallApi();SoduWorkAPI.taskStorageKey=kind=>fixtureOwner+":"+kind;</script><script src="desk-boot.js"></script>');
       return new Response(html, {headers: {'content-type': 'text/html;charset=utf-8'}});
@@ -81,15 +86,63 @@ if (typeof electron === 'string') {
       await check('native-notice-click-clears-the-last-unread', async () => {
         await click('#npBody .np-row.unread'); await badge(0);
       });
+      await check('expansion-and-mark-all-retain-inbox-history', async () => {
+        await js('logNotice("长消息".repeat(100),null,"notice");logNotice("待阅读",null,"notice");');
+        await click('#npBody [data-notice-expand]');
+        await badge(1);
+        assert.ok(await js('!!document.querySelector(\'[data-notice-expand][aria-expanded="true"]\')'));
+        const count = await js('document.querySelectorAll("#npBody .np-row").length');
+        await click('#npReadAll');
+        await until('document.querySelector("#npReadAll").getAttribute("aria-busy")==="false"');
+        await badge(0);
+        assert.equal(await js('document.querySelectorAll("#npBody .np-row").length'), count);
+        assert.equal(await js('document.querySelector("#npReadAll").disabled'), true);
+        await click('[data-notice-folder="sent"]');
+        assert.equal(await js('document.querySelector("#npReadAll").checkVisibility()'), false);
+        await click('[data-notice-folder="received"]');
+      });
       await check('navigation-refresh-preserves-unread-count', async () => {
         await js('logNotice("重绘后仍未读",null,"notice");WorkspaceShell.refreshNav();'); await badge(1);
       });
       await check('locale-refresh-preserves-unread-count', async () => {
-        await js('dispatchEvent(new CustomEvent("soduwork-locale-change"));'); await badge(1);
+        for (const [locale, label, hint] of [
+          ['en-US','Mark all as read','Notifications (1 unread)'], ['ja-JP','すべて既読にする','通知（未読 1 件）'],
+          ['ko-KR','모두 읽음으로 표시','알림(읽지 않음 1개)'], ['zh-CN','全部已读','通知（1 条未读）']
+        ]) {
+          await js('SoduWorkI18n.setLocale(' + JSON.stringify(locale) + ')');
+          await until('document.querySelector("#npReadAll").textContent === ' + JSON.stringify(label));
+          assert.equal(await js('document.querySelector(".ws-rail-notices").title'), hint);
+          await badge(1);
+        }
       });
       await check('clearing-notifications-immediately-hides-badge', async () => {
         await js('_renderNoticePanel();'); await click('#npClear'); await badge(0);
         assert.equal(await js('Boolean(document.querySelector(".np-empty"))'), true);
+      });
+      await check('inbox-previews-and-partial-batch-confirmation', async () => {
+        await js(`
+          fixtureData.mateMessages.items = ['file','site','ok','retry'].map(id=>({
+            id, messageId:id, kind:'mate_message', status:'delivered', text:id,
+            attachments:id==='file'?[{id:'attachment',name:'report.txt'}]:[],
+            website:id==='site'?{previewUrl:'https://preview.example.test/'}:null
+          }));
+          fixtureOverrides.markMateMessageRead = id=>({ok:true,status:id==='retry'?'delivered':'read'});
+          fixtureOverrides.mateMessageFile = ()=>({filename:'report.txt'});
+          SoduWorkAPI.attachmentUrl = ()=>'https://files.example.test/report.txt';
+          soduWorkAPI.previewAttachment = async()=>({ok:true});
+          soduWorkAPI.openExternal = async()=>({ok:true});
+          _loadMateNoticeFolder('received')`);
+        await badge(4);
+        await click('#npBody [data-notice-action="open"]'); await badge(3);
+        await click('#npBody [data-notice-preview]'); await badge(2);
+        await click('#npReadAll');
+        await until('!!document.querySelector("#npBody .np-load-status") && !document.querySelector("#npReadAll").disabled');
+        await badge(1);
+        await js('fixtureOverrides.markMateMessageRead=()=>({ok:true,status:"read"});void 0');
+        await click('#npReadAll');
+        await until('noticeUnread()===0');
+        assert.equal(await js('document.querySelectorAll("#npBody .np-row").length'), 4);
+        await js('fixtureData.mateMessages.items=[];clearNotices()');
       });
       await check('broadcast-new-read-and-clear-follow-existing-store', async () => {
         await js(`localStorage.setItem(SoduWorkAPI.taskStorageKey('notices'),JSON.stringify([
@@ -113,13 +166,13 @@ if (typeof electron === 'string') {
           localStorage.setItem(SoduWorkAPI.taskStorageKey('notices'),JSON.stringify([
             {id:'foreign',at:2,text:'其他用户的私信正文',kind:'mate_message',recipientId:'someone-else',read:false},
             {id:'related',at:1,text:'指定给本人的协作消息',kind:'mate_message',recipientId:'notice-reader',read:false}
-          ]));fixtureBroadcast('notices');_renderNoticePanel();`);
+          ]));fixtureBroadcast('notices').then(()=>_renderNoticePanel());`);
         await badge(1);
         assert.equal(await js('document.querySelectorAll("#npBody .np-row").length'), 1);
         assert.equal(await js('document.querySelector("#npBody .np-row").checkVisibility()'), true);
         assert.equal(await js('document.querySelector("#npBody").textContent.includes("其他用户的私信正文")'), false);
         await shot('audience-private-cache');
-        await js('clearNotices();SoduWorkAPI.clientAuthSnapshot=fixturePriorAuth;void 0;');
+        await js('clearNotices()'); await js('SoduWorkAPI.clientAuthSnapshot=fixturePriorAuth;void 0;');
       });
       await check('current-task-roles-hide-old-false-handoff-but-keep-direct-collaboration', async () => {
         await click('[data-rail-view="notices"]');
@@ -134,14 +187,44 @@ if (typeof electron === 'string') {
         assert.equal(await js('document.querySelector("#npBody .np-row").checkVisibility()'), true);
         await shot('audience-team-history'); await js('clearNotices();');
       });
-      await check('large-count-is-capped-and-clears', async () => {
-        await js('for(let i=0;i<100;i++)logNotice("提醒 "+i,null,"remind");'); await badge(100);
+      await check('badge-fits-single-double-and-capped-counts', async () => {
+        for (const count of [1, 27, 100]) {
+          await js(`for(let i=noticeUnread();i<${count};i++)logNotice("提醒 "+i,null,"remind");`);
+          await badge(count);
+          const bounds = await js(`(() => {
+            const node = document.querySelector('#wsRailNoticeBadge'), box = node.getBoundingClientRect();
+            const rail = node.closest('.ws-rail').getBoundingClientRect();
+            const icon = [...node.parentNode.querySelectorAll('svg')].find(el => el.checkVisibility()).getBoundingClientRect();
+            const previous = document.querySelector('.ws-rail-settings').getBoundingClientRect();
+            return {width: box.width, height: box.height, inside: box.right <= rail.right,
+              overlap: box.bottom - icon.top, gap: box.top - previous.bottom, title: node.parentNode.title};
+          })()`);
+          assert.ok(bounds.inside && bounds.overlap >= 3 && bounds.overlap <= 8 && bounds.gap >= 3, JSON.stringify(bounds));
+          assert.ok(bounds.title.includes(String(count)), bounds.title);
+          assert.ok(count === 1 ? bounds.width === bounds.height : bounds.width > bounds.height, JSON.stringify(bounds));
+          if (count === 27) await shot('double');
+        }
         await shot('many'); await js('clearNotices();'); await badge(0);
       });
       await check('all-themes-hide-empty-and-display-positive-badge', async () => {
+        await js('applySkin("box-biz")');
         for (const theme of ['vivid','ruby','azure','steady','warm','minimal']) {
           await js(`document.documentElement.dataset.theme=${JSON.stringify(theme)};clearNotices();`); await badge(0);
           await js('logNotice("换肤未读",null,"notice");'); await badge(1);
+          if (theme === 'vivid') {
+            assert.ok(await js('getComputedStyle(document.documentElement).getPropertyValue("--action-primary").includes("linear-gradient")'));
+            win.webContents.debugger.attach('1.3');
+            try {
+              await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', {enabled:true});
+              for (const type of ['keyDown','keyUp']) win.webContents.sendInputEvent({type,keyCode:'Tab'});
+              await delay(100);
+              for (const selector of ['.ws-rail-notices','#npReadAll']) {
+                await js('document.querySelector(' + JSON.stringify(selector) + ').focus()');
+                await until('document.activeElement.matches(' + JSON.stringify(selector + ':focus-visible') + ') && getComputedStyle(document.activeElement).outlineStyle!=="none"');
+              }
+              await shot('multicolor-focus');
+            } finally { win.webContents.debugger.detach(); }
+          }
         }
         await js('clearNotices();');
       });

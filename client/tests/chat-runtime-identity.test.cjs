@@ -65,7 +65,7 @@ function fixture(t, status = 'done', restored) {
   } };
   window.ChatComposerBindings.create(ctx)._bind(root);
   t.after(() => ctx._composerControls.destroy());
-  return { ctx, task, root, window,
+  return { ctx, task, root, window, options,
     state: () => options.state(),
     select(id) {
       const displayName = window.AgentBrand.LABELS[id];
@@ -85,6 +85,146 @@ function fixture(t, status = 'done', restored) {
     },
   };
 }
+
+test('a live policy or an actual approval channel determines the current chat permission label', t => {
+  const f = fixture(t);
+  const request = { schema: 'soduwork.access-policy/v1', approval: 'acp-request', supported: false, modes: [] };
+  f.ctx._sessionOptions.accessControl = request;
+  f.ctx._mode = 'readonly';
+  for (const [control, policy, label] of [
+    [undefined, null, '权限未确认'],
+    [{ ...request, schema: 'future' }, null, '权限未确认'],
+    [{ ...request, approval: 'unsupported' }, null, '底座管理'],
+    [request, null, '按次确认'],
+    [{ ...request, supported: true, approval: 'native-acp' }, null, '旧版权限'],
+    [request, { mode: 'readonly' }, '只读'],
+    [request, { mode: 'standard' }, '默认权限'],
+    [request, { mode: 'full' }, '完全访问'],
+  ]) {
+    f.ctx._snap.accessPolicy = policy;
+    f.ctx._snap.accessControl = control;
+    f.ctx._paintBar();
+    assert.equal(f.root.querySelector('#nchatModeName').textContent, label);
+  }
+});
+
+test('unsent fork selections keep the visible thinking level after a model change', t => {
+  const source = fs.readFileSync(path.join(__dirname, '../components/panels/panels-chat.js'), 'utf8');
+  const method = source.slice(source.indexOf('    localForkSelection(id)'), source.indexOf('    readingPosition:'));
+  for (const adapterId of ['pi', 'codebuddy', 'copilot', 'mcode', 'codex']) {
+    const { ctx, options } = fixture(t, 'done', { adapterId, execution: { canContinueOnDevice: true },
+      modelSelection: { name: 'old' }, thinking: { level: 'low' } });
+    const preview = () => vm.runInNewContext('({' + method + '}).localForkSelection(_sessionId)', ctx);
+    options.modelSelected({ name: 'new-model', providerId: 'new-provider' });
+    assert.equal(preview().thinkingLevel, '', adapterId);
+    options.thinkingChanged({ level: 'high' });
+    assert.equal(preview().thinkingLevel, 'high', adapterId);
+    assert.equal(preview().providerId, 'new-provider', adapterId);
+  }
+});
+
+test('a history preview shows its own saved mode during discovery without granting access', async t => {
+  const f = fixture(t);
+  const pending = [];
+  f.ctx._api = () => ({ runtimes: () => new Promise(resolve => pending.push(resolve)) });
+  const label = () => f.root.querySelector('#nchatModeName').textContent;
+  const show = (adapterId, mode, savedAdapter = adapterId) => {
+    const id = String(++f.ctx._viewEpoch);
+    f.ctx._sessionId = id;
+    f.ctx._ref = 'reader-' + id;
+    f.ctx._sessionOptions = { adapterId };
+    f.ctx._snap = { adapterId, localReplica: true, execution: { canContinueOnDevice: true,
+      continuationAccess: { adapterId: savedAdapter, mode } } };
+    f.ctx._paintBar();
+    assert.equal(f.state().accessPolicy, null);
+    assert.equal(f.state().accessControl, null);
+  };
+  show('pi', 'full');
+  assert.equal(label(), '完全访问');
+  show('opencode', 'readonly');
+  assert.equal(label(), '只读');
+  show('pi', 'full', 'opencode');
+  assert.equal(label(), '权限未确认');
+  show('pi', 'standard');
+  assert.equal(label(), '默认权限');
+  const latest = pending.pop();
+  for (const stale of pending) stale({ ok: false });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(label(), '默认权限');
+  latest({ ok: true, availableRuntimes: [] });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(label(), '权限未确认');
+});
+
+test('a draft rechecks the chosen runtime on click, even when the open picker still lists it', async t => {
+  const f = fixture(t);
+  const runtime = { id: 'cursor', modelMode: 'account', availability: { ok: true } };
+  const calls = [];
+  let loggedIn = true;
+  const api = {
+    runtimes: async () => ({ ok: true, availableRuntimes: [runtime] }),
+    probe: async id => { calls.push(id); return loggedIn ? { ok: true } : { ok: false, state: 'unauthed', reason: 'login required' }; },
+  };
+  const ctx = { _viewEpoch: 1, _sessionOptions: { adapterId: 'pi' }, _api: () => api };
+  const draft = f.window.ChatComposerBindings.createDraftControls(ctx);
+  t.after(() => draft.destroy());
+  await draft.runtimes();
+  loggedIn = false;
+  const denied = await draft.selectRuntime('cursor');
+  assert.equal(denied.ok, false);
+  assert.equal(denied.reason, 'login required');
+  assert.equal(denied.unavailable.state, 'unauthed');
+  assert.equal(ctx._sessionOptions.adapterId, 'pi');
+  loggedIn = true;
+  assert.equal((await draft.selectRuntime('cursor')).ok, true);
+  const stale = draft.selectRuntime('cursor');
+  ctx._viewEpoch++;
+  assert.equal((await stale).ok, false);
+  assert.deepEqual(calls, ['cursor', 'cursor', 'cursor']);
+});
+
+test('the active draft shows the permission contract from the selection probe', async t => {
+  const f = fixture(t);
+  const policy = { schema: 'soduwork.access-policy/v1', approval: 'native-acp', supported: true, modes: ['standard'] };
+  const runtime = { id: 'fixture', availability: { ok: true } };
+  const api = {
+    runtimes: async () => ({ ok: true, availableRuntimes: [runtime] }),
+    probe: async () => ({ ok: true, accessControl: policy }),
+  };
+  const ctx = { _viewEpoch: 1, _sessionOptions: { adapterId: 'pi' }, _api: () => api };
+  const draft = f.window.ChatComposerBindings.createDraftControls(ctx);
+  t.after(() => draft.destroy());
+  await draft.runtimes();
+  const selected = await draft.selectRuntime(runtime.id);
+  assert.equal(selected.ok, true);
+  ctx._sessionOptions.adapterId = selected.adapterId;
+  assert.equal(draft.state().accessControl?.approval, policy.approval);
+});
+
+test('drafts cannot grant a permission from a catalog declaration after the runtime reply loses it', async t => {
+  const f = fixture(t);
+  const schema = 'soduwork.access-policy/v1';
+  const request = { schema, approval: 'acp-request', supported: false, modes: [] };
+  const policy = { schema, approval: 'native-acp', supported: true, modes: ['standard', 'readonly', 'full'] };
+  const runtime = { id: 'fixture', accessControl: request, availability: { ok: true } };
+  const ctx = { _viewEpoch: 1, _sessionOptions: { adapterId: runtime.id },
+    _api: () => ({ runtimes: async () => ({ ok: true, availableRuntimes: [runtime] }) }) };
+  const draft = f.window.ChatComposerBindings.createDraftControls(ctx);
+  t.after(() => draft.destroy());
+  await draft.runtimes();
+  assert.equal(draft.state().accessControl, null);
+  runtime.accessControl = policy;
+  runtime.availability.accessControl = request;
+  await draft.runtimes(true);
+  assert.equal(draft.state().accessControl.approval, 'acp-request');
+  assert.equal(draft.state().accessPolicy, null);
+  ctx._sessionOptions.accessMode = 'readonly';
+  assert.equal((await draft.selectRuntime(runtime.id)).ok, false);
+  runtime.availability.accessControl = policy;
+  await draft.runtimes(true);
+  assert.equal(draft.state().accessPolicy.mode, 'readonly');
+  assert.equal((await draft.selectRuntime(runtime.id)).ok, true);
+});
 
 for (const status of ['done', 'cancel']) {
   test(status + ': completed task receipts cannot override successful repeated runtime selections', t => {

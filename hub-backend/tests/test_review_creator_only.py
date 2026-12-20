@@ -3,12 +3,30 @@
 import unittest
 
 from fastapi import HTTPException
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import automation_models as am, models
 from app.api import approvals as approvals_api
 from app.db import Base
-from app.services import approval_routing
+from app.repository_issue_models import RepositoryIssueLink
+from app.services import (approval_routing, gate_contract, requirement_review_access, task_acceptance_review,
+                          task_requirement_projection)
+
+
+class IssueChecklistTests(unittest.TestCase):
+    def test_extracts_only_explicit_checks_without_code_samples_or_partial_lists(self):
+        task = models.Task(origin="gitlab_issue",
+                           note="```md\n- [ ] example\n```\n## Acceptance Criteria\n- one\n\n- two\n## Notes\n- ignore")
+        self.assertEqual(gate_contract.issue_criteria(task), ["one", "two"])
+        task.note = "- [ ] first\n- [x] second"
+        self.assertEqual(gate_contract.issue_criteria(task), ["first", "second"])
+        task.note = "\n".join(f"- [ ] item {i}" for i in range(31))
+        self.assertFalse(gate_contract.issue_criteria(task))
+        task.note = "Description without acceptance criteria"
+        self.assertFalse(gate_contract.issue_criteria(task))
+        task.origin, task.note = "manual", "- [ ] first"
+        self.assertFalse(gate_contract.issue_criteria(task))
 
 
 class ReviewCreatorOnlyTests(unittest.IsolatedAsyncioTestCase):
@@ -54,6 +72,108 @@ class ReviewCreatorOnlyTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.session.close()
         await self.engine.dispose()
+
+    async def _imported_delivery(self):
+        task, artifact = self.task, self.artifact
+        await self.session.execute(delete(am.ApprovalAssignment))
+        self.request.required_count = 1
+        self.request.policy_snapshot = approval_routing.default_rules("review")
+        task.status, task.created_by, task.origin = "doing", None, "github_issue"
+        task.project_id, task.repo_id = "project", "repo"
+        task.owner_user_id, task.owner_client_id = self.executor.id, self.executor_client.id
+        task.note, task.acceptance_criteria = "## 验收标准\n- [ ] 包含说明\n- [x] 示例可运行\n## 备注\n- 其他", []
+        task.work_routing = {"conversationTurn": {"state": "completed", "executor": "dispatch",
+                                                  "executionRef": "run-1"}}
+        artifact.branch, artifact.commit_sha = "fix/issue", "a" * 40
+        self.session.add_all([
+            models.Project(id="project", name="Project", owner_user_id=self.executor.id),
+            models.Repo(id="repo", project_id="project", source_repository_id="catalog"),
+            RepositoryIssueLink(task_id=task.id, catalog_id="catalog", issue_id="123", issue_iid=12),
+            models.TaskEvent(task_id=task.id, kind="ai.dispatched", detail={"ref": "run-1", "assigneeType": "agent"}),
+            models.TaskEvent(task_id=task.id, kind="ai.committed",
+                             detail={"head": artifact.commit_sha, "branch": artifact.branch}),
+            models.TaskEvent(task_id=task.id, kind="approval.unassigned", detail={"requestId": self.request.id}),
+        ])
+        await self.session.commit()
+
+    async def test_imported_agent_delivery_repairs_same_pending_review_on_startup(self):
+        await self._imported_delivery()
+        await approval_routing.materialize_pending(self.session)
+        await approval_routing.materialize_pending(self.session)
+        projected = await task_requirement_projection.decorate_many(self.session, [self.task], [{}])
+        self.assertEqual(projected[0]["requirementStage"], "reviewing")
+        self.assertEqual(projected[0]["reviewArtifactId"], self.artifact.id)
+        self.assertEqual(await requirement_review_access.pending_review_assignments(self.session, [self.task.id]),
+                         {(self.task.id, self.request.id, self.executor.id)})
+        context = await task_acceptance_review.context(self.session, self.executor_client, self.task.id)
+        self.assertTrue(context["canDecide"])
+        self.assertTrue(context["readiness"]["canApprove"])
+        self.assertEqual([item["label"] for item in context["criteria"]], ["包含说明", "示例可运行"])
+        self.assertFalse(await self.session.scalar(select(am.ApprovalDecision.id)))
+        self.assertEqual(self.request.status, "pending")
+        self.assertIsNone(self.task.created_by)
+        # Losing project ownership must revoke this special assignment, including on list reads.
+        (await self.session.get(models.Project, "project")).owner_user_id = None
+        self.assertFalse(await requirement_review_access.pending_task_ids(
+            self.session, self.executor.id, [self.task.id]))
+        self.assertFalse(await approval_routing.preview_can_decide(
+            self.session, self.task, self.request, self.executor, self.artifact))
+
+    async def test_imported_delivery_requires_verified_dispatch_and_fixed_commit(self):
+        await self._imported_delivery()
+        task, artifact = self.task, self.artifact
+        task.origin, artifact.state = "gitlab_issue", "merged"
+        rules = self.request.policy_snapshot
+
+        async def eligible(policy=rules):
+            preview = await approval_routing.preview_assignments(
+                self.session, task, "review", policy, artifact=artifact)
+            return preview["ok"]
+
+        self.assertTrue(await eligible())
+        self.assertFalse(await eligible({"approvers": [{"type": "user", "ids": [self.executor.id]}]}))
+        for obj, key, value in [
+            (task, "origin", "manual"), (task, "work_routing", {}), (task, "review_recipient_user_id", "missing"),
+            (artifact, "created_by_kind", "user"), (artifact, "commit_sha", "b" * 40),
+            (artifact, "branch", "other"), (task, "repo_id", "other"),
+            (task, "owner_user_id", self.creator.id),
+        ]:
+            previous = getattr(obj, key)
+            setattr(obj, key, value)
+            self.assertFalse(await eligible(), key)
+            setattr(obj, key, previous)
+
+    async def test_agent_issue_review_leaves_the_same_version_waiting_for_manual_merge(self):
+        await self._imported_delivery()
+        await approval_routing.materialize_pending(self.session)
+        task, artifact = self.task, self.artifact
+        context = await task_acceptance_review.context(self.session, self.executor_client, task.id)
+        body = {k: context[k] for k in (
+            "approvalId", "artifactVersionId", "requirementVersion", "requirementTimelineRevision")}
+        body["report"] = {"verdict": "approve", "summary": "逐项核对通过", "checks": [
+            {"criterion": item["id"], "result": "pass", "evidence": "已核对测试文件及输出"}
+            for item in context["criteria"]]}
+        receipt = await task_acceptance_review.apply(self.session, self.executor_client, task.id, body)
+        self.assertTrue(receipt["ok"])
+        self.assertFalse(receipt["closed"])
+        merge = await self.session.scalar(select(am.ApprovalRequest).where(
+            am.ApprovalRequest.artifact_version_id == artifact.id, am.ApprovalRequest.action == "merge"))
+        self.assertEqual(merge.status, "pending")
+        projected, = await task_requirement_projection.decorate_many(self.session, [task], [{}])
+        self.assertEqual(projected["requirementStage"], "reviewing")
+        self.assertTrue(projected["issueDeliveryAwaitingMerge"])
+        self.assertNotIn("reviewRequestId", projected)
+        merge.status = "cancelled"
+        projected, = await task_requirement_projection.decorate_many(self.session, [task], [{}])
+        self.assertNotIn("issueDeliveryAwaitingMerge", projected)
+
+    async def test_unassigned_review_does_not_repeat_unchanged_alert_on_each_scan(self):
+        self.task.created_by = None
+        for _ in range(3):
+            await approval_routing.materialize_pending(self.session)
+        events = await self.session.scalars(select(models.TaskEvent).where(
+            models.TaskEvent.kind == "approval.unassigned"))
+        self.assertEqual(len(events.all()), 1)
 
     async def test_pending_review_reassigns_to_creator_and_denies_executor(self):
         assignments = await approval_routing.ensure_assignments(

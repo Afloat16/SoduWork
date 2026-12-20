@@ -124,6 +124,7 @@ async def overview(
     detail: str = "all",
     page: int = 1,
     exclude_anomalies: bool = False,
+    work_view: bool = False,
 ) -> dict:
     days = max(1, min(365, int(days or 30)))
     # The UI promises Beijing calendar days. Query the day key written by the
@@ -237,7 +238,7 @@ async def overview(
         detail_count = cost_rows["records"] - (cost_rows["anomalous"] if exclude_anomalies else 0)
     last_page = max(1, (detail_count + _PAGE_SIZE - 1) // _PAGE_SIZE)
     page = max(1, min(page, last_page))
-    recent_rows = (await session.execute(select(
+    recent_query = (select(
         daily, event, case(
             (models.Task.origin.in_(("cloud-conversation", "conversation-handoff")), "云端会话"),
             else_=models.Task.title,
@@ -250,8 +251,22 @@ async def overview(
                   & (daily.client_id == event.client_id)
                   & (daily.source_type == "chat")).
         outerjoin(models.User, models.User.id == daily.billing_user_id).
-        where(*detail_conditions).order_by(daily.occurred_at.desc().nulls_last(), daily.id.desc()).
-        offset((page - 1) * _PAGE_SIZE).limit(_PAGE_SIZE))).all()
+        where(*detail_conditions).order_by(daily.occurred_at.desc().nulls_last(), daily.id.desc()))
+    if work_view:
+        # Select complete events before limiting. Keep the outer account and day
+        # predicates: one event may span multiple owners or reporting periods.
+        latest = (select(daily.usage_event_id, daily.source_type)
+                  .select_from(joined).where(*detail_conditions)
+                  .group_by(daily.usage_event_id, daily.source_type)
+                  .order_by(func.max(daily.occurred_at).desc().nulls_last(),
+                            daily.usage_event_id.desc(), daily.source_type)
+                  .limit(_PAGE_SIZE).subquery())
+        recent_query = recent_query.join_from(
+            daily, latest, (daily.usage_event_id == latest.c.usage_event_id)
+            & (daily.source_type == latest.c.source_type))
+    else:
+        recent_query = recent_query.offset((page - 1) * _PAGE_SIZE).limit(_PAGE_SIZE)
+    recent_rows = (await session.execute(recent_query)).all()
 
     recent = []
     for daily_row, event_row, task_title, display_name, username, verified_session in recent_rows:
@@ -262,6 +277,8 @@ async def overview(
             reference = {"sourceId": "", "conversationId": "", "sourceVerification": "unverified"}
             title = None
         recent.append({
+            **({label: int(getattr(daily_row, field) or 0) for field, label in _METRICS
+                if label not in ("tokens", "costMicrousd", "durationMs")} if work_view else {}),
             "id": daily_row.id,
             "eventId": event_row.id,
             "taskId": str(event_row.task_id or ""),
@@ -290,7 +307,8 @@ async def overview(
         "byAgent": sorted(agents, key=lambda item: item["tokens"], reverse=True),
         "users": sorted(people, key=lambda item: item["tokens"], reverse=True),
         "recent": recent,
-        "detailPage": {"page": page, "pageSize": _PAGE_SIZE, "total": detail_count},
+        **({"recentByWork": True} if work_view else {
+            "detailPage": {"page": page, "pageSize": _PAGE_SIZE, "total": detail_count}}),
         "anomalies": {"records": cost_rows["anomalous"], "tokenLimit": MAX_REPORTED_COUNTER},
         "costQuality": {**{key: cost_rows[key] for key in (
             "records", "unknown", "unknownAnomalous", "otherCurrency", "knownOtherCurrency",

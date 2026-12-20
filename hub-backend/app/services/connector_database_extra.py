@@ -2,17 +2,17 @@
 from __future__ import annotations
 
 import base64
-from contextlib import contextmanager
 import http.client
 import json
 import math
 import os
-from pathlib import Path
 import re
 import sqlite3
 import ssl
 import tempfile
 import time
+from contextlib import contextmanager
+from pathlib import Path
 from urllib.parse import quote, urlencode, urlsplit
 
 MAX_BYTES = 2 * 1024 * 1024
@@ -59,6 +59,24 @@ def _identifier(value):
     return value
 
 
+def read_tables(kind, values, *, schema="public", table=None):
+    """Return the exact per-schema read scope. Only unconfigured connections return None."""
+    raw = values.get("READ_TABLES")
+    if not raw:
+        return None
+    allowed = set()
+    for item in raw.split(","):
+        namespace, _, name = item.strip().rpartition(".")
+        if kind == "postgres" and (namespace or "public") != schema:
+            continue
+        if namespace and kind != "postgres":
+            raise InputError("此数据库只允许指定当前库中的表或视图")
+        allowed.add(_identifier(name))
+    if not allowed or (table is not None and table not in allowed):
+        raise InputError("此连接未授权读取该表、视图或 schema")
+    return tuple(sorted(allowed))
+
+
 def _text(value, maximum, empty=False):
     if (not isinstance(value, str) or (not empty and not value) or len(value) > maximum
             or re.search(r"[\x00-\x1f\x7f]", value)):
@@ -68,6 +86,13 @@ def _text(value, maximum, empty=False):
 
 def _pem(values, key="TLS_CA_PEM"):
     return values.get(key, "").replace("\\n", "\n")
+
+
+def use_database_tls(values: dict, host: str, ca: str) -> bool:
+    # Existing loopback profiles use plaintext unless they specify a CA.
+    return values.get("DISABLE_TLS") != "true" and (
+        host.lower() not in LOCAL_HOSTS or bool(ca) or values.get("LOCAL_TLS") == "true"
+        or values.get("MONGO_SRV") == "true")
 
 
 def _url(value):
@@ -80,50 +105,63 @@ def _url(value):
     return parts
 
 
-WRITE_SCOPE_KEYS = {"redis": "REDIS_INSERT_PREFIXES", "mongodb": "MONGO_INSERT_COLLECTIONS"}
-
-
-def write_scope(kind, values):
+def _write_scope(key, values):
     if values.get("ALLOW_WRITES") != "true":
         return set()
-    return {item.strip() for item in values.get(WRITE_SCOPE_KEYS[kind], "").split(",") if item.strip()}
+    return {item.strip() for item in values.get(key, "").split(",") if item.strip()}
 
 
-def validate_config(kind, values):
-    if kind in {"redis", "mongodb"}:
-        prefix = "REDIS" if kind == "redis" else "MONGO"
-        _number(int(values[prefix + "_PORT"]), 1, 65535)
-        for item in write_scope(kind, values):
-            if kind == "mongodb":
-                _identifier(item)
-            elif len(item) > 256 or any(char in item for char in "*?[]"):
-                raise InputError("可新增的键前缀请填写字面前缀，例如 handoff:")
-    if kind == "redis":
-        _number(int(values["REDIS_DB"]), 0, 15)
-        if values["REDIS_USER"] and not values["REDIS_PASSWORD"]:
-            raise InputError("Redis ACL 用户名需要同时配置密码")
-    if kind == "mongodb":
-        if bool(values["MONGO_USER"]) != bool(values["MONGO_PASSWORD"]):
-            raise InputError("MongoDB 用户名和密码需要同时配置")
-        if values["MONGO_SRV"] == "true" and (values["MONGO_HOST"].lower() in LOCAL_HOSTS
-                or re.fullmatch(r"[0-9.]+", values["MONGO_HOST"])):
-            raise InputError("MongoDB SRV 需要使用集群域名")
-    if kind in {"clickhouse", "elasticsearch"}:
-        _url(values["CH_URL" if kind == "clickhouse" else "ES_URL"])
-    if kind == "elasticsearch":
-        if values["ES_API_KEY"] and (values["ES_USERNAME"] or values["ES_PASSWORD"]):
-            raise InputError("Elasticsearch API Key 与用户名密码请选择一种")
-        if values["ES_PASSWORD"] and not values["ES_USERNAME"]:
-            raise InputError("Elasticsearch 密码需要同时配置用户名")
+def write_scope(kind, key, values):
+    """Return the explicitly configured resource scope."""
+    return _write_scope(key, values)
 
 
-def _arguments(kind, name, args):
-    from .connector_database import definition
-    tool = next((t for t in definition(kind)["tools"] if t["name"] == name), None)
-    if kind in {"postgres", "sqlite", "mysql"} and name in {"update_row", "update_rows", "delete_row", "delete_rows"}:
-        raise InputError("此连接器不支持修改或删除记录，操作未执行")
-    if kind in WRITE_SCOPE_KEYS and not tool:
-        raise InputError("这个连接器只支持查询和新增，所请求的操作未执行")
+def _redis_scope(values):
+    return write_scope("redis", "REDIS_INSERT_PREFIXES", values)
+
+
+def _mongo_scope(values):
+    return write_scope("mongodb", "MONGO_INSERT_COLLECTIONS", values)
+
+
+def _validate_redis(values):
+    _number(int(values["REDIS_PORT"]), 1, 65535)
+    for item in _write_scope("REDIS_INSERT_PREFIXES", values):
+        if item != "*" and (len(item) > 256 or any(char in item for char in "*?[]")):
+            raise InputError("可新增的键前缀请填写字面前缀，例如 handoff:")
+    _number(int(values["REDIS_DB"]), 0, 15)
+    if values["REDIS_USER"] and not values["REDIS_PASSWORD"]:
+        raise InputError("Redis ACL 用户名需要同时配置密码")
+
+
+def _validate_mongo(values):
+    _number(int(values["MONGO_PORT"]), 1, 65535)
+    for item in _write_scope("MONGO_INSERT_COLLECTIONS", values):
+        if item != "*":
+            _identifier(item)
+    if bool(values["MONGO_USER"]) != bool(values["MONGO_PASSWORD"]):
+        raise InputError("MongoDB 用户名和密码需要同时配置")
+    if values["MONGO_SRV"] == "true" and (values["MONGO_HOST"].lower() in LOCAL_HOSTS
+            or re.fullmatch(r"[0-9.]+", values["MONGO_HOST"])):
+        raise InputError("MongoDB SRV 需要使用集群域名")
+
+
+def _validate_es(values):
+    _url(values["ES_URL"])
+    if values["ES_API_KEY"] and (values["ES_USERNAME"] or values["ES_PASSWORD"]):
+        raise InputError("Elasticsearch API Key 与用户名密码请选择一种")
+    if values["ES_PASSWORD"] and not values["ES_USERNAME"]:
+        raise InputError("Elasticsearch 密码需要同时配置用户名")
+
+
+def _arguments(kind, name, args, *, tools=None):
+    if tools is None:
+        # A Hub can validate its first approval before the Runner has loaded any drivers.
+        from .connector_database import definition
+        tools = definition(kind)["tools"]
+    tool = next((t for t in tools if t["name"] == name), None)
+    if not tool and any(t["name"] == "database_change" for t in tools):
+        raise InputError("未知工具，操作未执行。请查看已授权工具清单，增删改和表结构操作需要单独授权与确认")
     if not tool or not isinstance(args, dict):
         raise InputError("数据库工具或参数无效")
     schema = tool["inputSchema"]
@@ -138,6 +176,12 @@ def _arguments(kind, name, args):
     for key, value in args.items():
         rule = schema["properties"][key]
         kind_ = rule["type"]
+        if "enum" in rule and value not in rule["enum"]:
+            raise InputError("不支持此数据库操作")
+        if kind_ not in {"boolean", "integer", "string", "object", "array"}:
+            raise InputError("数据库工具参数类型无效")
+        if kind_ == "boolean" and type(value) is not bool:
+            raise InputError("数据库工具参数须为布尔值")
         if kind_ == "integer":
             if key == "ttl_seconds" and (type(value) is not int or not 1 <= value <= rule["maximum"]):
                 raise InputError("保留时间须为正整数秒，并在允许范围内")
@@ -176,21 +220,45 @@ def _sqlite_connection(values, timeout, *, writable=False):
 
 
 def _sqlite(values, name, args, timeout):
+    target_name = values.get("VERIFY_TABLE") if name == "ping" else args.get("table")
+    allowed = read_tables("sqlite", values, table=target_name or None)
     with _sqlite_connection(values, timeout) as conn:
+        if allowed and target_name:
+            row = conn.execute("SELECT 1 FROM pragma_table_list(?) WHERE schema='main' AND name=? "
+                               "AND type IN ('table', 'view')", (target_name, target_name)).fetchone()
+            if not row or target_name.lower().startswith("sqlite_"):
+                raise InputError("目标表或视图不可用")
         if name == "ping":
-            # Validate database headers and schema; an existing arbitrary text file is not a valid database.
+            # SQLite opens zero-byte files as uninitialized databases even in read-only mode.
+            if conn.execute("PRAGMA page_count").fetchone()[0] < 1:
+                raise InputError("SQLite 文件没有有效的数据库页")
             conn.execute("SELECT name FROM sqlite_schema LIMIT 0").fetchone()
+            if values.get("VERIFY_TABLE"):
+                table = _identifier(values["VERIFY_TABLE"])
+                if not allowed:
+                    row = conn.execute("SELECT 1 FROM pragma_table_list(?) WHERE schema='main' AND type='table'",
+                                       (table,)).fetchone()
+                    if not row or table.lower().startswith("sqlite_"):
+                        raise InputError("SQLite 目标表不可用")
+                conn.execute('SELECT * FROM main."' + table + '" LIMIT 0')
             return {"ok": True}
         limit = args.get("limit", 50 if name == "list_tables" else 20)
         offset = args.get("offset", 0)
         if name == "list_tables":
-            cursor = conn.execute("SELECT name FROM sqlite_schema WHERE type='table' "
-                "AND name NOT LIKE 'sqlite_%' AND upper(sql) NOT LIKE 'CREATE VIRTUAL%' ORDER BY name LIMIT ? OFFSET ?", (limit, offset))
+            if allowed:
+                markers = ", ".join("?" for _ in allowed)
+                cursor = conn.execute("SELECT name FROM pragma_table_list WHERE schema='main' AND type IN ('table', 'view')"
+                    " AND name NOT GLOB 'sqlite_*' AND name IN (" + markers + ") ORDER BY name LIMIT ? OFFSET ?",
+                    (*allowed, limit, offset))
+            else:
+                cursor = conn.execute("SELECT name FROM sqlite_schema WHERE type='table' "
+                    "AND name NOT GLOB 'sqlite_*' AND upper(sql) NOT LIKE 'CREATE VIRTUAL%' ORDER BY name LIMIT ? OFFSET ?", (limit, offset))
         else:
             table = _identifier(args.get("table"))
-            row = conn.execute("SELECT sql FROM sqlite_schema WHERE type='table' AND name=?", (table,)).fetchone()
-            if not row or str(row[0]).upper().startswith("CREATE VIRTUAL"):
-                raise InputError("仅支持已存在的普通数据表")
+            if not allowed:
+                row = conn.execute("SELECT sql FROM sqlite_schema WHERE type='table' AND name=?", (table,)).fetchone()
+                if not row or str(row[0]).upper().startswith("CREATE VIRTUAL"):
+                    raise InputError("仅支持已存在的普通数据表")
             if name == "describe_table":
                 limit = 100
                 cursor = conn.execute('SELECT name,type,"notnull" AS required,pk,dflt_value,hidden '
@@ -198,7 +266,10 @@ def _sqlite(values, name, args, timeout):
             else:
                 # Double quotes can turn a missing column into a string literal in SQLite.
                 order = _row_order(args, "`")
-                cursor = conn.execute('SELECT * FROM "' + table + '"' + order + ' LIMIT ? OFFSET ?', (limit, offset))
+                from .connector_database_change import predicate, projection
+                clause, params = predicate(args, chr(96), "?")
+                cursor = conn.execute('SELECT ' + projection(args, chr(96)) + ' FROM "' + table + '"' +
+                                      clause + order + ' LIMIT ? OFFSET ?', (*params, limit, offset))
         columns = [c[0] for c in cursor.description]
         rows, total = [], 0
         for row in cursor:
@@ -233,7 +304,8 @@ def _redis_connection(values, timeout):
 
 
 def _redis(values, name, args, timeout):
-    if name == "create_text" and not args["key"].startswith(tuple(write_scope("redis", values))):
+    scope = _redis_scope(values)
+    if name == "create_text" and "*" not in scope and not args["key"].startswith(tuple(scope)):
         raise InputError("此连接未授权向该键前缀新增文本")
     with _redis_connection(values, timeout) as conn:
         if name == "create_text":
@@ -253,7 +325,7 @@ def _redis(values, name, args, timeout):
                 except UnicodeDecodeError:
                     items.append(_cell(key))
             return {"next_cursor": str(cursor), "keys": items,
-                    "notice": "COUNT 是提示；next_cursor 为 0 表示结束，扫描不是快照。"}
+                    "notice": "COUNT 是提示；next_cursor 归零时扫描结束，扫描不是快照。"}
         key = _text(args.get("key"), 4096)
         kind = conn.type(key).decode("ascii")
         if name == "get_type":
@@ -302,8 +374,7 @@ def _mongo_connection(values, timeout):
     temporary = None
     client = None
     host = values["MONGO_HOST"]
-    tls = values.get("DISABLE_TLS") != "true" and (
-        host.lower() not in LOCAL_HOSTS or bool(ca) or values["MONGO_SRV"] == "true")
+    tls = use_database_tls(values, host, ca)
     kwargs = dict(serverSelectionTimeoutMS=timeout * 1000, connectTimeoutMS=timeout * 1000,
                   socketTimeoutMS=timeout * 1000, timeoutMS=timeout * 1000, maxPoolSize=1,
                   retryReads=False, retryWrites=False, tls=tls, connect=False)
@@ -334,7 +405,8 @@ def _mongo_connection(values, timeout):
 
 def _mongo(values, name, args, timeout):
     from bson import ObjectId, json_util
-    if name == "insert_document" and args["collection"] not in write_scope("mongodb", values):
+    scope = _mongo_scope(values)
+    if name == "insert_document" and "*" not in scope and args["collection"] not in scope:
         raise InputError("此连接未授权向该集合新增文档")
     with _mongo_connection(values, timeout) as client:
         db = client[values["MONGO_DATABASE"]]
@@ -342,7 +414,8 @@ def _mongo(values, name, args, timeout):
             from .connector_document_insert import insert_document
             return insert_document(db, args["collection"], args["document"])
         if name == "ping":
-            if client.admin.command("ping").get("ok") != 1:
+            reply = db.command("ping")
+            if type(reply.get("ok")) not in (int, float) or reply["ok"] != 1 or reply.get("errmsg"):
                 raise InputError("MongoDB 未返回有效连接状态")
             return {"ok": True}
         limit = args.get("limit", 50 if name == "list_collections" else 20)
@@ -386,7 +459,7 @@ def _basic(user, password):
     return "Basic " + base64.b64encode((user + ":" + password).encode("utf-8")).decode("ascii")
 
 
-def _http(values, url_key, method, path, body, headers, timeout, allow_not_found=False):
+def _http(values, url_key, method, path, body, headers, timeout, allow_not_found=False, *, empty_clickhouse=False):
     parts = _url(values[url_key])
     if parts.scheme == "https":
         conn = http.client.HTTPSConnection(parts.hostname, parts.port or 443, timeout=timeout,
@@ -397,8 +470,11 @@ def _http(values, url_key, method, path, body, headers, timeout, allow_not_found
     try:
         conn.request(method, path, body=body, headers={**headers, "Accept-Encoding": "identity"})
         response = conn.getresponse()
-        if response.status in {401, 403} or response.getheader("X-ClickHouse-Exception-Code") in {"497", "516"}:
+        exception_code = response.getheader("X-ClickHouse-Exception-Code") if url_key == "CH_URL" else None
+        if response.status in {401, 403} or exception_code in {"497", "516"}:
             raise AuthenticationError()
+        if exception_code and exception_code != "0":
+            raise InputError("ClickHouse 返回了无效或未完成的查询结果")
         if not 200 <= response.status < 300 and not (allow_not_found and response.status == 404):
             raise InputError("数据库服务返回异常状态，请检查连接与资源权限")
         if response.getheader("Content-Encoding", "identity").lower() not in {"", "identity"}:
@@ -417,6 +493,10 @@ def _http(values, url_key, method, path, body, headers, timeout, allow_not_found
             if total > MAX_BYTES:
                 raise InputError("数据库响应超过 2 MB，请缩小范围")
             chunks.append(block)
+        if empty_clickhouse:
+            if url_key != "CH_URL" or not response.getheader("X-ClickHouse-Query-Id") or b"".join(chunks).strip():
+                raise InputError("ClickHouse 未确认变更")
+            return {}
         data = json.loads(b"".join(chunks))
         if response.status == 404 and (not isinstance(data, dict) or data.get("found") is not False):
             raise InputError("Elasticsearch 索引或资源不存在")
@@ -426,46 +506,91 @@ def _http(values, url_key, method, path, body, headers, timeout, allow_not_found
 
 
 def _clickhouse(values, name, args, timeout):
+    target_name = values.get("VERIFY_TABLE") if name == "verify" else args.get("table")
+    allowed = read_tables("clickhouse", values, table=target_name or None)
     settings = dict(readonly=1, max_result_rows=100, result_overflow_mode="throw", max_result_bytes=MAX_BYTES,
                     max_execution_time=timeout, timeout_overflow_mode="throw", wait_end_of_query=1,
                     database=values["CH_DATABASE"])
     limit = args.get("limit", 50 if name == "list_tables" else 20)
     offset = args.get("offset", 0)
-    if name == "ping":
+    if name == "verify":
+        query = "SELECT 1 AS connected, currentDatabase() AS db, currentUser() AS principal FORMAT JSON"
+    elif name == "ping":
         query = "SELECT 1 AS connected FORMAT JSON"
     elif name == "list_tables":
-        query = "SELECT name FROM system.tables WHERE database={db:String} ORDER BY name LIMIT {limit:UInt64} OFFSET {offset:UInt64} FORMAT JSON"
+        query = "SELECT name FROM system.tables WHERE database={db:String}"
+        if allowed:
+            # Bind exact names before pagination so unauthorized names cannot affect offsets.
+            markers = []
+            for idx, table in enumerate(allowed):
+                markers.append("{t" + str(idx) + ":String}")
+                settings["param_t" + str(idx)] = table
+            query += " AND name IN (" + ", ".join(markers) + ")"
+        query += " ORDER BY name LIMIT {limit:UInt64} OFFSET {offset:UInt64} FORMAT JSON"
         settings.update(param_db=values["CH_DATABASE"], param_limit=limit, param_offset=offset)
     elif name == "describe_table":
         limit = 100
-        query = "SELECT name,type FROM system.columns WHERE database={db:String} AND table={table:String} ORDER BY position LIMIT 100 FORMAT JSON"
+        query = "SELECT name,type,is_in_sorting_key FROM system.columns WHERE database={db:String} AND table={table:String} ORDER BY position LIMIT 100 FORMAT JSON"
         settings.update(param_db=values["CH_DATABASE"], param_table=_identifier(args.get("table")))
     else:
         quote_ = chr(96)
         target = quote_ + _identifier(values["CH_DATABASE"]) + quote_ + "." + quote_ + _identifier(args.get("table")) + quote_
-        query = "SELECT * FROM " + target + _row_order(args, quote_) + " LIMIT " + str(limit) + " OFFSET " + str(offset) + " FORMAT JSON"
-    payload = _http(values, "CH_URL", "POST", "/?" + urlencode(settings), query.encode("utf-8"),
-                    {"Authorization": _basic(values["CH_USER"], values["CH_PASSWORD"])}, timeout)
+        from .connector_database_change import projection
+        from .connector_document_change import clickhouse_where
+        query = ("SELECT " + projection(args, quote_) + " FROM " + target + clickhouse_where(settings, args) +
+                 _row_order(args, quote_) + " LIMIT " + str(limit) + " OFFSET " + str(offset) + " FORMAT JSON")
+    path = "/?" + urlencode(settings)
+    headers = {"Authorization": _basic(values["CH_USER"], values["CH_PASSWORD"])}
+    payload = _http(values, "CH_URL", "POST", path, query.encode("utf-8"), headers, timeout)
     rows = payload.get("data")
     if not isinstance(rows, list) or payload.get("exception"):
         raise InputError("ClickHouse 返回了无效或未完成的查询结果")
-    if name == "ping" and rows != [{"connected": 1}]:
+    if name == "list_tables" and allowed and any(row.get("name") not in allowed for row in rows):
+        raise InputError("ClickHouse 返回的表名不在可读范围内")
+    if name == "ping" and (payload.get("error") or rows != [{"connected": 1}] or type(rows[0]["connected"]) is not int):
         raise InputError("ClickHouse 未返回有效连接状态")
+    if name == "verify":
+        if (payload.get("error") or len(rows) != 1 or type(rows[0].get("connected")) is not int
+                or rows[0]["connected"] != 1 or rows[0].get("db") != values["CH_DATABASE"]):
+            raise InputError("ClickHouse 未返回有效数据库身份")
+        if rows[0].get("principal") != values["CH_USER"]:
+            raise AuthenticationError()
+        if values.get("VERIFY_TABLE"):
+            db, table = _identifier(values["CH_DATABASE"]), _identifier(values["VERIFY_TABLE"])
+            query = f"SELECT * FROM `{db}`.`{table}` LIMIT 0 FORMAT JSON"
+            probe = _http(values, "CH_URL", "POST", path, query.encode("utf-8"), headers, timeout)
+            if (probe.get("error") or probe.get("exception") or probe.get("data") != []
+                    or not isinstance(probe.get("meta"), list) or not probe["meta"]):
+                raise InputError("ClickHouse 目标表不可用")
+        return {"ok": True}
     return {"columns": [c["name"] for c in payload.get("meta", [])], "rows": rows[:limit], "limit": limit, "offset": offset,
             "notice": "有界读取，非快照；分页需使用唯一排序字段，数据变动仍可能影响分页。"}
 
 
-def _es(values, name, args, timeout):
+def _es_headers(values):
     headers = {}
     if values["ES_API_KEY"]:
         headers["Authorization"] = "ApiKey " + values["ES_API_KEY"]
     elif values["ES_USERNAME"]:
         headers["Authorization"] = _basic(values["ES_USERNAME"], values["ES_PASSWORD"])
+    return headers
+
+
+def _es(values, name, args, timeout):
+    headers = _es_headers(values)
     if name == "ping":
         path = "/_security/_authenticate" if headers else "/"
         data = _http(values, "ES_URL", "GET", path, None, headers, timeout)
-        if (headers and not data.get("username")) or (not headers and not data.get("version", {}).get("number")):
+        identity = data.get("username") if headers else data.get("version", {}).get("number")
+        if ("error" in data or not isinstance(identity, str) or not identity.strip()
+                or (not headers and not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?", identity))):
             raise InputError("Elasticsearch 未返回有效身份或服务信息")
+        if headers:
+            expected_type = "api_key" if values["ES_API_KEY"] else "realm"
+            if ((values["ES_USERNAME"] and identity != values["ES_USERNAME"])
+                    or data.get("authentication_type", expected_type) != expected_type
+                    or data.get("enabled") is False):
+                raise AuthenticationError()
         return {"ok": True}
     if name == "list_indices":
         data = _http(values, "ES_URL", "GET", "/_cat/indices?format=json&h=health,status,index,docs.count&s=index", None, headers, timeout)
@@ -499,7 +624,8 @@ def _auth_error(exc):
     if isinstance(exc, AuthenticationError):
         return True
     try:
-        from redis.exceptions import AuthenticationError as RedisAuth, AuthorizationError, NoPermissionError
+        from redis.exceptions import AuthenticationError as RedisAuth
+        from redis.exceptions import AuthorizationError, NoPermissionError
         if isinstance(exc, (RedisAuth, AuthorizationError, NoPermissionError)):
             return True
     except ImportError:
@@ -507,31 +633,40 @@ def _auth_error(exc):
     return type(exc).__module__.startswith("pymongo.") and getattr(exc, "code", None) in {13, 18}
 
 
-def execute(kind, values, action, name="", args=None, timeout=30):
-    from .connector_health import result
-    health = action == "health"
-    try:
-        args = {} if health else _arguments(kind, name, {} if args is None else args)
-        functions = {"sqlite": _sqlite, "redis": _redis, "mongodb": _mongo, "clickhouse": _clickhouse, "elasticsearch": _es}
-        data = functions[kind](values, "ping" if health else name, args, max(1, min(30, timeout)))
-        if health:
-            # Anonymous connectivity does not authenticate configured credentials; retain the actual readiness state.
-            authenticated = (kind not in {"redis", "mongodb", "elasticsearch"}
-                or bool(values.get("REDIS_PASSWORD") or values.get("MONGO_USER")
-                        or values.get("ES_API_KEY") or values.get("ES_USERNAME")))
-            return _json(result("verified" if authenticated else "configured", authenticated))
-        return _json({"content": [{"type": "text", "text": _bounded(data)}], "isError": False})
-    except Exception as exc:
-        if health:
-            return _json(result("needs_auth" if _auth_error(exc) else "error"))
-        if isinstance(exc, InputError):
-            raise
-        if isinstance(exc, ImportError):
-            raise InputError("此执行机缺少数据库驱动，请升级执行机后重试") from None
-        if name in {"create_text", "insert_document"}:
-            if _auth_error(exc):
-                raise InputError("新增授权失败，请检查账号与目标的写入权限") from None
-            raise InputError("新增操作出错，请核对目标记录和连接状态后再决定是否重试") from None
-        if _auth_error(exc):
-            raise InputError("数据库授权失败，请检查账号与只读权限") from None
-        raise InputError("数据库读取失败，请检查网络、证书、资源名称及只读权限") from None
+def _sqlite_probe(values, timeout):
+    _sqlite(values, "ping", {}, timeout)
+    return False, "table_read" if values.get("VERIFY_TABLE") else "file"
+
+
+def _clickhouse_probe(values, timeout):
+    _clickhouse(values, "verify", {}, timeout)
+    return True, "table_read" if values.get("VERIFY_TABLE") else "database"
+
+
+def _redis_probe(values, timeout):
+    _redis(values, "ping", {}, timeout)
+    return bool(values["REDIS_PASSWORD"]), None
+
+
+def _mongo_probe(values, timeout):
+    _mongo(values, "ping", {}, timeout)
+    return bool(values["MONGO_USER"]), None
+
+
+def _es_probe(values, timeout):
+    _es(values, "ping", {}, timeout)
+    return bool(values["ES_API_KEY"] or values["ES_USERNAME"]), None
+
+
+def install_drivers(sqlite_insert):
+    from .connector_database_drivers import Driver, _install
+    from .connector_insert_schema import insert_tables
+
+    _install("sqlite", Driver(_sqlite_probe, _sqlite, write_tool="insert_row",
+                              write_scope=lambda values: insert_tables("sqlite", values), write_result=sqlite_insert))
+    _install("redis", Driver(_redis_probe, _redis, _validate_redis,
+                             write_tool="create_text", write_scope=_redis_scope))
+    _install("mongodb", Driver(_mongo_probe, _mongo, _validate_mongo,
+                               write_tool="insert_document", write_scope=_mongo_scope))
+    _install("clickhouse", Driver(_clickhouse_probe, _clickhouse, lambda values: _url(values["CH_URL"])))
+    _install("elasticsearch", Driver(_es_probe, _es, _validate_es))

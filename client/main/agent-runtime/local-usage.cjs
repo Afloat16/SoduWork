@@ -101,7 +101,12 @@ function overview(db, scope, requestedDays) {
     const key = dayOf(now - dayMs * (days - 1 - i));
     return bucket(key, key.slice(5), byDay.get(key));
   });
-  const recent = db.prepare('SELECT *' + where + ' ORDER BY at DESC, id LIMIT 30').all(...bounds).map(row => ({
+  // Limit operations, never the individual receipts inside an operation.
+  const recent = db.prepare(`WITH scoped AS (SELECT *${where}),
+    latest AS (SELECT session, source FROM scoped GROUP BY session, source
+      ORDER BY MAX(at) DESC, session, source LIMIT 30)
+    SELECT scoped.* FROM scoped JOIN latest USING (session, source)
+    ORDER BY at DESC, id`).all(...bounds).map(row => ({
     id: row.id, sourceId: row.session, sourceType: row.source, sourceLabel: labels[row.source], title: labels[row.source],
     taskId: '', agent: row.agent, model: '本地模型', modelRef: row.modelRef, costKnown: Boolean(row.known),
     ...Object.fromEntries(metrics.map(key => [key,
@@ -118,7 +123,7 @@ function overview(db, scope, requestedDays) {
   const agentNames = Object.fromEntries(byAgent.map(({ agent }) => [
     agent, agent === 'app-ai' ? '应用直接调用模型' : catalog.runtime(agent)?.displayName,
   ]));
-  return { days, summary, bySource, byAgent, agentNames, trend, recent, quality, costQuality };
+  return { days, summary, bySource, byAgent, agentNames, trend, recent, recentByWork: true, quality, costQuality };
 }
 
 function createLocalUsage(app) {

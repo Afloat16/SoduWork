@@ -222,10 +222,16 @@ print(sys.argv[1], flush=True)
             ({"error": {"message": "private diagnostic"}}, ""),
         ]:
             def launch(argv, **kwargs):
+                if argv[0] == "taskkill" and fixture_children:
+                    self.assertEqual(argv, ["taskkill", "/PID", str(fixture_children[0].pid), "/T", "/F"])
+                    return spawn(argv, **kwargs)
                 self.assertEqual(argv, ["fixture-codex", "app-server"])
                 self.assertEqual(kwargs["cwd"], env["CODEX_HOME"])
-                return spawn([sys.executable, "-c", child, json.dumps({"id": 2, **frame})], **kwargs)
+                process = spawn([sys.executable, "-c", child, json.dumps({"id": 2, **frame})], **kwargs)
+                fixture_children.append(process)
+                return process
             with self.subTest(frame=frame), patch.object(subprocess, "Popen", side_effect=launch):
+                fixture_children = []
                 state, detail = account.status("fixture-codex", env)
                 self.assertEqual(state, expected)
                 self.assertNotIn("private diagnostic", detail)

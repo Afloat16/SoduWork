@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+import uuid
 
 sys.path.insert(0, ".")
 
@@ -342,7 +343,10 @@ async def t_safety_and_inputs():
     rpc_runner.resolve(str(rpc_msg.get("id") or ""), {"ok": True, "data": {"size": 1}})
     chk("RPC·Runner 回执能命中原请求", (await rpc_wait).get("ok") is True)
 
+    # Each fixture owns its queue lock and event outbox, including repeated runs.
+    run_id = "smoke-" + uuid.uuid4().hex
     session_ref = "smoke-session-ref"
+    machine = runner_main.Runner(HUB, "", "", run_id + "-session")
     with ai_local._LOCK:
         ai_local._RUNS[session_ref] = {
             "ref": session_ref, "taskId": "smoke-session-task", "title": "会话桥接", "cli": "pi",
@@ -353,7 +357,6 @@ async def t_safety_and_inputs():
             "detached": False, "error": "", "ws": tempfile.gettempdir(),
         }
     try:
-        machine = runner_main.Runner(HUB, "", "", "smoke")
         bridged = await machine._job({"op": "job.session", "ref": session_ref,
                                       "since": 1, "limit": 20})
         rows = (bridged.get("data") or {}).get("items") or []
@@ -380,6 +383,7 @@ async def t_safety_and_inputs():
             len(beat3) == 1 and beat3[0].get("state") == "done"
             and [x.get("seq") for x in beat3[0].get("items", [])] == [3], beat3)
     finally:
+        machine._admission._journal.close()
         with ai_local._LOCK:
             ai_local._RUNS.pop(session_ref, None)
 
@@ -523,23 +527,31 @@ async def t_safety_and_inputs():
         all(s.get("name") != "server-only" for s in skill_ctx["skills"]))
 
     mcp_cfg = {"servers": {"演示": {"command": "node", "args": [], "env": {"TOKEN": "只在内存"}}}}
-    env = local_base._env_for(local_base._PROFILES["claude"], {"mcpConfig": mcp_cfg})
-    chk("MCP·远程配置经环境变量注入、不需要服务端文件路径",
-        json.loads(env.get("SODUWORK_MCP_SERVERS_JSON") or "{}").get("servers", {}).get("演示", {}).get("env", {}).get("TOKEN") == "只在内存")
+    env = local_base._env_for({"needs_llm": False}, {"mcpConfig": mcp_cfg})
+    from app.services.runner_mcp_lease import Lease
+    lease = Lease()
+    try:
+        lease.attach({"mcpConfig": mcp_cfg}, env)
+        public = env["SODUWORK_MCP_SERVERS_JSON"]
+        chk("MCP·模型进程只接收本轮代理，不访问连接配置",
+            "只在内存" not in public and json.loads(public)["servers"]["演示"]["runnerLease"] is True)
+    finally:
+        lease.close()
 
     open_root = tempfile.mkdtemp(prefix="smoke-rjob-open-")
     _TMP.append(open_root)
     open_ref, opened = "smoke-open-ref", []
+    machine = runner_main.Runner(HUB, "", "", run_id + "-directory")
     with ai_local._LOCK:
         ai_local._RUNS[open_ref] = {"ws": open_root, "state": "done", "cli": "pi"}
     old_open = runner_main._open_dir
     runner_main._open_dir = lambda path: opened.append(path)
     try:
-        machine = runner_main.Runner(HUB, "", "", "smoke")
         res = await machine._job({"op": "job.open_dir", "ref": open_ref})
         chk("目录·打开动作发生在 runner 且只用执行单自己的路径",
             res.get("ok") and opened == [open_root], (res, opened))
     finally:
+        machine._admission._journal.close()
         runner_main._open_dir = old_open
         with ai_local._LOCK:
             ai_local._RUNS.pop(open_ref, None)
@@ -556,16 +568,16 @@ async def t_safety_and_inputs():
     finally:
         runner_hub.online = old_online
 
-    old_node, old_detect = agent_setup.node_env, agent_setup.detect_all
+    machine = runner_main.Runner(HUB, "", "", run_id + "-setup")
+    old_node, old_detect = agent_setup.node_env, agent_setup.management_agents
     old_install, old_job, old_config = agent_setup.start_install, agent_setup.job, agent_setup.configure
-    agent_setup.node_env = lambda: {"ok": True, "host": "桌宠电脑", "node": "v24", "npm": "11"}
-    agent_setup.detect_all = lambda **kw: [{"key": "pi", "installed": False,
-                                            "hasModel": kw.get("has_model")}]
+    agent_setup.node_env = lambda key="": {"ok": True, "host": "桌宠电脑", "node": "v24", "npm": "11"}
+    agent_setup.management_agents = lambda *, has_model: [
+        {"key": "pi", "installed": False, "hasModel": has_model}]
     agent_setup.start_install = lambda key, action: "local-job"
-    agent_setup.job = lambda jid: {"id": jid, "state": "done", "ok": True}
+    agent_setup.job = lambda jid, *, owner_id: {"id": jid, "state": "done", "ok": True}
     agent_setup.configure = lambda key, llm: {"ok": True, "detail": "本机配好了"}
     try:
-        machine = runner_main.Runner(HUB, "", "", "smoke")
         inventory_updates = []
 
         async def refresh_agents(force=False):
@@ -589,7 +601,8 @@ async def t_safety_and_inputs():
         chk("★★安装完成立即刷新能力并上报，连续轮询不会重复上报",
             inventory_updates == [("refresh", True), ("beat", True)], inventory_updates)
     finally:
-        agent_setup.node_env, agent_setup.detect_all = old_node, old_detect
+        machine._admission._journal.close()
+        agent_setup.node_env, agent_setup.management_agents = old_node, old_detect
         agent_setup.start_install, agent_setup.job = old_install, old_job
         agent_setup.configure = old_config
 

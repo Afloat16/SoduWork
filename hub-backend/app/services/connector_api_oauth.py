@@ -53,12 +53,15 @@ def allowed_address(value, development=False):
     address = ipaddress.ip_address(value)
     if address.version == 6 and address.ipv4_mapped:
         address = address.ipv4_mapped
+    # Python also marks ::1 as reserved. Treat both loopback families identically.
+    if address.is_loopback:
+        return development
     if address.is_link_local or address.is_unspecified or address.is_multicast or address.is_reserved:
         return False
     if str(address) in {"100.100.100.200", "169.254.169.254"}:
         return False
     # Self-hosted identity providers may use private networks; only development fixtures permit Hub loopback access.
-    return development or not address.is_loopback
+    return True
 
 
 async def addresses(url):

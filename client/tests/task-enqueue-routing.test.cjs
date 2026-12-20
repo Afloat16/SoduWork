@@ -87,7 +87,7 @@ function sameOwnerCreationFixture(task, archive = {}) {
     ...openedNative(options), sessionId: options.chatId, adapterId: archive.adapterId || 'pi',
     model: {id: archiveModel},
     snapshot: {status:'idle',messages,tools:[],adapterId:archive.adapterId || 'pi',
-      modelSelection:{name:archiveModel,model:{id:archiveModel}},
+      modelSelection:{name:archiveModel,providerId:archive.providerId,model:{id:archiveModel}},
       ...(archive.requirementContext ? {requirementContext:archive.requirementContext} : {}),
       ...(archive.thinking ? {thinking:archive.thinking} : {})},
   } : openedNative(options)});
@@ -98,12 +98,12 @@ function sameOwnerCreationFixture(task, archive = {}) {
       if (archive.selectAgent) return archive.selectAgent(ref,adapterId,selection,f);
       const name = selection?.modelName || 'default-model';
       return {ok:true,adapterId,snapshot:{...f.ctx._snap,adapterId,
-        modelSelection:{name,model:{id:name,label:name}}}};
+        modelSelection:{name,providerId:selection?.modelProviderId,model:{id:name,label:name}}}};
     },
-    async selectModel(ref, name) {
-      changes.push({kind:'model',ref,name});
+    async selectModel(ref, name, providerId) {
+      changes.push({kind:'model',ref,name,...(providerId !== undefined ? {providerId} : {})});
       if (archive.selectModel) return archive.selectModel(ref,name,f);
-      return {ok:true,selection:{name,model:{id:name,label:name}}};
+      return {ok:true,selection:{name,providerId,model:{id:name,label:name}}};
     },
     async setThinking(ref, level) {
       changes.push({kind:'thinking',ref,level});
@@ -124,6 +124,84 @@ function sameOwnerCreationFixture(task, archive = {}) {
 const ownPendingTask = () => ({id:'own-pending', title:'Choose execution independently', status:'todo',
   createdBy:'u', assigneeUserId:'u', workRouting:{},
   executionContext:{strategy:'direct', runner:{mode:'local'}}});
+
+for (const [model, providerId] of [['glm-5.3-flash','company'], ['legacy-model',''], ['',''], ['local:other','']]) {
+  test('a fresh dispatch replaces the entire draft choice with ' + (model || 'the default'), async () => {
+    const task = ownPendingTask();
+    const f = nativeOpeningFixture(task, {open: options => {
+      const opened = openedNative(options);
+      opened.snapshot.modelSelection = {name:opened.model.id, providerId, model:opened.model};
+      return opened;
+    }});
+    f.ctx._sessionId = 'private-draft';
+    f.ctx._snap = {status:'idle',workOnly:true,messages:[]};
+    f.ctx._sessionOptions = {adapterId:'pi',modelName:'local:old',modelProviderId:'device:private'};
+    const result = await f.api.enqueueTask(task.id, {source:'task-dispatch',agentId:'local:pi',model,
+      ...(providerId ? {modelProviderId:providerId} : {})});
+    assert.equal(result.ok, true, result.reason);
+    assert.equal(f.nativeOpens.length, 1);
+    assert.equal(f.nativeOpens[0].modelName, model);
+    assert.equal(f.nativeOpens[0].modelProviderId || '', providerId);
+    assert.equal(f.sent.length, 1);
+    assert.equal(f.sent[0].options.taskExecution.modelProviderId || '', providerId);
+  });
+}
+
+for (const agent of ['pi','qwen']) {
+  test('a saved task name on a work draft retains the provider only on the same Agent: ' + agent, async () => {
+    const task = ownPendingTask(), model = 'shared-model';
+    Object.assign(task.executionContext, {model,agent:{id:'local:' + agent}});
+    const f = nativeOpeningFixture(task, {open: options => {
+      const opened = openedNative(options);
+      opened.snapshot.modelSelection = {name:model, providerId:options.modelProviderId || 'other', model:opened.model};
+      return opened;
+    }});
+    f.ctx._sessionId = 'same-draft';
+    f.ctx._snap = {workOnly:true,status:'idle',messages:[]};
+    f.ctx._sessionOptions = {adapterId:'pi',modelName:model,modelProviderId:'company'};
+    assert.equal(await f.api._startTask(task, {fromComposer:true}), true);
+    assert.equal(f.nativeOpens[0].modelProviderId || '', agent === 'pi' ? 'company' : '');
+    assert.equal(f.sent.length, 1);
+  });
+}
+
+for (const retry of [false,true]) {
+  test('an existing collaboration keeps its confirmed provider on ' + (retry ? 'retry' : 'start'), async () => {
+    const task = ownPendingTask(), model = 'shared-model', f = fixture(task);
+    task.executionContext.model = model;
+    Object.assign(f.ctx, {_ref:'active',_sessionId:'current',actualModel:model,
+      _snap:{status:'idle',modelSelection:{name:model,providerId:'company'}},
+      _sessionOptions:{adapterId:'pi',modelName:model,modelProviderId:'stale'}});
+    assert.equal(await f.api._startTask(task, {fromComposer:!retry, retry}), true);
+    assert.equal(f.opened.length, 0);
+    assert.equal(f.sent.length, 1);
+    assert.equal(f.sent[0].options.taskExecution.modelProviderId, 'company');
+  });
+}
+
+for (const confirmed of ['company','wrong','']) {
+  test('same-name dispatch verifies the selected provider on the creation archive: ' + (confirmed || 'missing'), async () => {
+    const task = ownPendingTask();
+    const f = sameOwnerCreationFixture(task, {providerId:'old', selectModel: (_ref, name) =>
+      ({ok:true,selection:{name,providerId:confirmed,model:{id:name}}})});
+    const result = await f.api.enqueueTask(task.id, {source:'task-dispatch',agentId:'local:pi',
+      model:'shared-model',modelProviderId:'company'});
+    assert.equal(f.changes.length, 1);
+    assert.equal(f.changes[0].providerId, 'company');
+    assert.equal(result.ok, confirmed === 'company');
+    assert.equal(f.sent.length, Number(result.ok));
+    if (result.ok) assert.equal(f.ctx._sessionOptions.modelProviderId, confirmed);
+  });
+}
+
+test('a legacy name change explicitly drops the old archive provider', async () => {
+  const task = ownPendingTask(), f = sameOwnerCreationFixture(task, {providerId:'old'});
+  const result = await f.api.enqueueTask(task.id, {source:'task-dispatch',agentId:'local:pi',model:'new-model'});
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(f.changes[0].providerId, '');
+  assert.equal(f.ctx._sessionOptions.modelProviderId, '');
+  assert.equal(f.sent.length, 1);
+});
 
 test('requirement dispatch carries a plugin and its inputs into the queued turn', async () => {
   const task = ownPendingTask();
@@ -159,7 +237,7 @@ for (const [created, selected] of [['pi','qwen'], ['qwen','opencode'], ['opencod
     assert.equal(f.nativeOpens[0].chatId, 'creation-chat');
     assert.equal(f.ctx._sessionId, 'creation-chat');
     assert.equal(f.ctx._ref, 'fresh-native-ref');
-    assert.deepEqual(f.changes, [{kind:'agent',ref:'fresh-native-ref',adapterId:selected,selection:{modelName:selectedModel}}]);
+    assert.deepEqual(f.changes, [{kind:'agent',ref:'fresh-native-ref',adapterId:selected,selection:{modelName:selectedModel,modelProviderId:''}}]);
     assert.equal(f.ctx._sessionOptions.adapterId, selected);
     assert.equal(f.ctx._model.id, selectedModel || 'default-model');
     assert.deepEqual(f.ctx._snap.messages, f.messages);
@@ -177,7 +255,7 @@ for (const adapterId of ['pi','qwen','codex']) {
     assert.equal(f.ctx._sessionId, 'creation-chat');
     assert.equal(f.ctx._sessionOptions.adapterId, adapterId);
     assert.equal(f.ctx._model.id, 'execution-model');
-    assert.deepEqual(f.changes, [{kind:'model',ref:'fresh-native-ref',name:'execution-model'}]);
+    assert.deepEqual(f.changes, [{kind:'model',ref:'fresh-native-ref',name:'execution-model',providerId:''}]);
     assert.deepEqual(f.ctx._snap.messages, f.messages);
     assert.equal(f.sent[0].options.taskExecution.model, 'execution-model');
     assert.equal(f.removed.length, 0);
@@ -263,7 +341,7 @@ for (const kind of ['agent','model']) for (const failure of ['rejected','thrown'
 test('switching to Codex acknowledges its native model and explicit effort before sending in the same conversation', async () => {
   const task = ownPendingTask(), f = sameOwnerCreationFixture(task);
   assert.equal((await f.api.enqueueTask(task.id,{source:'task-dispatch',agentId:'local:codex',model:'gpt-5.3-codex',reasoningEffort:'high'})).ok,true);
-  assert.deepEqual(f.changes,[{kind:'agent',ref:'fresh-native-ref',adapterId:'codex',selection:{modelName:'gpt-5.3-codex'}},
+  assert.deepEqual(f.changes,[{kind:'agent',ref:'fresh-native-ref',adapterId:'codex',selection:{modelName:'gpt-5.3-codex',modelProviderId:''}},
     {kind:'thinking',ref:'fresh-native-ref',level:'high'}]);
   assert.equal(f.ctx._snap.thinking.level,'high'); assert.equal(f.nativeOpens.length,1); assert.equal(f.sent.length,1);
 });
@@ -403,7 +481,7 @@ test('an implicit same-owner retry changes runtime within its existing execution
   assert.equal((await f.api.enqueueTask(task.id,{source:'task-dispatch',agentId:'local:qwen',model:'shared-model'})).ok,true);
   assert.equal(f.nativeOpens.length,1); assert.equal(f.nativeOpens[0].chatId,'execution-chat');
   assert.equal(f.ctx._sessionId,'execution-chat'); assert.equal(f.sent.length,1);
-  assert.deepEqual(f.changes,[{kind:'agent',ref:'fresh-native-ref',adapterId:'qwen',selection:{modelName:'shared-model'}}]);
+  assert.deepEqual(f.changes,[{kind:'agent',ref:'fresh-native-ref',adapterId:'qwen',selection:{modelName:'shared-model',modelProviderId:''}}]);
   assert.deepEqual(f.ctx._snap.messages,f.messages); assert.deepEqual(f.removed,[]);
 });
 

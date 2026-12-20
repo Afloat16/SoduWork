@@ -34,6 +34,9 @@ async function checkDepartmentSelect({ win, js: execute, waitFor, sleep, screens
     await win.loadURL(origin + '/?screen=orgs')
     await waitFor('!!document.querySelector(".og-create-department")', 'department page')
     await changeLocale('zh-CN')
+    // Root order depends on the locale. Exercise the same branch in every run.
+    await js(`[...document.querySelectorAll('.og-tree-name')].find(el => el.textContent === '研发中心').click()`)
+    await waitFor(`document.querySelector('.og-title-row h2')?.textContent === '研发中心'`, 'research department selected')
     for (const size of [[1366, 768], [760, 560], [390, 640], [320, 540]]) {
       win.setSize(...size); await sleep(100)
       await click('新建下属部门')
@@ -61,6 +64,10 @@ async function checkDepartmentSelect({ win, js: execute, waitFor, sleep, screens
       check('unselected search restores committed department', await js(`document.querySelector('.org-editor input[role=combobox]').value === 'API Team'`))
       check('first Escape closes only the department menu', await js(`!!document.querySelector('.org-editor') && !document.querySelector('.select-menu-popover')`))
       await click('取消')
+      // Selecting API Team changed the draft. Finish the discard flow before resizing.
+      await waitFor(`[...document.querySelectorAll('.modal button')].some(b => b.textContent.trim() === '放弃改动')`, 'discard confirmation')
+      await click('放弃改动')
+      await waitFor(`!document.querySelector('.modal-mask')`, 'department editor and confirmation closed')
     }
     win.setSize(1366, 768)
     await js(`document.querySelector('.og-detail-actions .admin-text-action').click()`)

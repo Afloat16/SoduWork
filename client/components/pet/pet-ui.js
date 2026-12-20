@@ -267,10 +267,9 @@ function blink() {
   pet.classList.add('blinking');
   setTimeout(() => pet.classList.remove('blinking'), 130);
 }
-let _blinkTimer = null;
 function _scheduleBlink() {
   const delay = 3000 + Math.random() * 4500;
-  _blinkTimer = setTimeout(() => { blink(); _scheduleBlink(); }, delay);
+  setTimeout(() => { blink(); _scheduleBlink(); }, delay);
 }
 
 /* Stable layout dimensions also work while the pet is display:none. Reserve its
@@ -357,7 +356,7 @@ function _placePetPosition(x, y, display, size, persist) {
     cfg.hubX = nx; cfg.hubY = ny;
     if (anchor) cfg.petAnchor = anchor;
     else delete cfg.petAnchor;
-    if (persist === 'user') { if (changed) saveCfg(); }
+    if (persist === 'user') { if (changed) saveCfg('hubX', 'hubY'); }
     else _persistPetPlacementLocally({ hubX: nx, hubY: ny, petAnchor: anchor || undefined });
   }
   positionPetBubble();
@@ -570,11 +569,12 @@ function updatePet() {
 
 /* The task ring action toggles the task UI and sidebar while keeping the pet visible. */
 function _toggleTasks() {
-  cfg.tasksOn = (cfg.tasksOn === false);   /* Toggle false to true; all other values, including undefined, become false. */
-  saveCfg();
+  cfg.dockVisible = !(cfg.dockVisible === true && cfg.tasksOn !== false);
+  cfg.tasksOn = true;
+  saveCfg('dockVisible', 'tasksOn');
 
   _syncSidebar();
-  if (typeof petSay === 'function') petSay(cfg.tasksOn === false ? '桌面快捷栏已隐藏' : '桌面快捷栏已显示');
+  if (typeof petSay === 'function') petSay(!cfg.dockVisible ? '桌面快捷栏已隐藏' : '桌面快捷栏已显示');
 }
 /* Restore saved position and visibility state. */
 function restorePetPos() {

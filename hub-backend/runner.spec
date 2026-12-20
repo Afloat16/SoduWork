@@ -60,6 +60,9 @@ license_data = sorted(set(license_data))
 
 hidden = [
     "app.services.connector_database", "app.services.connector_database_extra",
+    "app.services.connector_database_drivers", "app.services.connector_broker",
+    "app.services.connector_database_change", "app.services.connector_document_change",
+    "app.services.connector_linear_mcp",
     "pg8000.dbapi", "pymysql", "redis", "pymongo", "bson", "dns.resolver",
     "app.services.access_policy",
     "app.services.access_transition",
@@ -132,6 +135,9 @@ a = Analysis(
         # Model admission belongs to Hub workers. Cluster notifications may
         # reference it lazily, but a standalone Runner has no admission DB.
         "app.services.model_runtime",
+        # Catalog encryption, OAuth refresh and device grant issuance are Hub-only.
+        "app.services.connector_oauth", "app.services.connector_storage", "app.services.managed_bindings",
+        "app.services.managed_execution", "app.services.conversation_reads",
     ] + ([] if sys.platform == "win32" else ["winpty", "pywinpty"])),
     noarchive=False,
     optimize=1,

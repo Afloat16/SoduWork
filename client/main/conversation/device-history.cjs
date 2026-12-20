@@ -7,10 +7,12 @@ const { isDeepStrictEqual } = require('node:util');
 const native = require('./device-history-native.cjs');
 const archive = require('./device-artifact-archive.cjs');
 const { hasUnresolvedTools } = require('./tool-terminal-receipts.cjs');
-const { withTranscript } = require('./conversation-body.cjs');
+const { withTranscript, incompleteReason } = require('./conversation-body.cjs');
+const { conversationTranscriptEntries } = require('./conversation-transcript.cjs');
 const { mergeNativeEvidence } = require('./history-evidence.cjs');
 const { accountId } = require('../device-auth-request');
 const SCHEMA = 'soduwork.device-history/v1';
+const JOURNAL_RECHECK_DELAY_MS = 200;
 const digest = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const fields = ['id', 'title', 'adapterId', 'modelName', 'taskId', 'taskTitle', 'taskIds', 'taskBindings', 'activeTaskId',
   'createdAt', 'at', 'count', 'state', 'status', 'archived', 'creator', 'usedHarnesses'];
@@ -38,7 +40,10 @@ function assertSettled(data) {
 function pendingTailChanged() {
   return Object.assign(Error('最后一条消息的发送状态已变化，请重新打开会话后确认。'), { code: 'HISTORY_PENDING_USER_TAIL_CHANGED' });
 }
-function create({ app, session, store, resolve, guard, authorize, authorizeContinuation = authorize,
+function historyChanged() {
+  return Object.assign(Error('历史记录已变化，请重新读取'), { code: 'HISTORY_CONCURRENT_UPDATE' });
+}
+function create({ app, session, store, resolve, guard, authorize, authorizeContinuation = authorize, allowsReplyFiles = () => false,
   onToolsSettled = () => {}, onArtifactsChanged = () => {}, requiresNativeEvidence = () => false, usesDeviceDialogue = () => false, allowsArtifacts = () => false, workRoot, identityOf, register, runtime }) {
   const pending = new Map(), writers = new Map();
   const indexedMessages = new WeakMap();
@@ -161,10 +166,14 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       const collected = await artifacts.capture({ row: { ...row, cwd: root },
         previous: prior, journal: journal.cwd === root ? journal : { ...journal, cwd: root },
         verifiedTurn: true, snapshot, executionCwd: workspace?.projectRoot || root });
-      if (!collected) return;
       check();
       const profile = app.getPath('userData');
-      const history = await archive.preserve(profile, row.id, collected, prior, check, { pinLegacyDeliveries: !row.deviceTransferId });
+      const history = collected ? await archive.preserve(profile, row.id, collected, prior, check,
+        { pinLegacyDeliveries: !row.deviceTransferId }) : prior;
+      const replies = require('./reply-files.cjs');
+      const replyFiles = !requirement && !priorBody?.imported && !row.deviceTransferId && allowsReplyFiles(check.evidence())
+        ? replies.capture(root, journal, snapshot, history?.archive).filter(file => replies.safeSource(root, file)) : [];
+      if (!collected && !replyFiles.length) return;
       if (row.deviceTransferId) history.transferId = row.deviceTransferId;
       const { digest: oldDigest, savedAt, ...body } = priorBody || {
         snapshot: native.publicSnapshot(snapshot), coverage: { complete: false, sources: [] },
@@ -172,10 +181,12 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       check();
       const saved = await store.saveDeviceHistory(row.id, { ...body, ...(requirement ? { historyProtection: 'account' } : {}), localArtifactHistory: history }, {
         expectedRevision: row.replicaRevision, expectedTransferId: row.deviceTransferId || '', expectedHistoryDigest: oldDigest ?? null,
+        replyFiles,
       });
-      await archive.retire(profile, row.id, prior?.archive, history.archive, saved.ok).catch(() => {});
+      if (collected) await archive.retire(profile, row.id, prior?.archive, history.archive, saved.ok).catch(() => {});
       check();
       if (!saved.ok) throw Error('会话成果保存时历史已变化');
+      if (!collected) return;
       artifactsChanged(row.id, priorBody?.localArtifactHistory, history);
       let publicationError;
       if (workspace && history.archive && !journal.failedTurn) {
@@ -235,17 +246,18 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       } else await archive.retire(profile, row.id, prior?.archive, backup?.archive, false).catch(() => {});
     }
   }
-  async function refresh(id, { verify, journal, allowOversizedPrefix = false, updateCatalog = true } = {}, priorBody) {
+  async function refresh(id, { verify, journal, allowOversizedPrefix = false, updateCatalog = true, checkSource, idlePi } = {}, priorBody) {
     // A stricter caller must inspect its own native ownership receipt instead
     // of borrowing a background read authorized only for the local desktop.
     // A desktop preview may return an incomplete prefix. Never share that job
     // with callers reading a complete native history for export or transfer.
-    const key = verify || journal || allowOversizedPrefix || !updateCatalog ? Symbol(id) : id;
+    const key = verify || checkSource || journal || allowOversizedPrefix || !updateCatalog || idlePi ? Symbol(id) : id;
     if (pending.has(key)) return pending.get(key);
     const work = (async () => {
       // Preserve per-turn file receipts when an independent strict read overlaps a capture.
       await writers.get(id)?.catch(() => {});
       const row = await resolve(id);
+      checkSource?.(row);
       if (!row || row.deleted || row.cached || row.cloud) return null;
       const check = readGuard(row, verify); check();
       const manifest = require('./runtime-segments').read(app, row.id);
@@ -275,7 +287,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
         ? piRecovery.frozen(manifest, previous) : undefined;
       const ordinaryPi = frozenPi !== undefined && usesDeviceDialogue(check.evidence());
       try {
-        data = await native.read({ app, session, row, guard: check, runtime, previousToolReceipts, frozenPi,
+        data = await native.read({ app, session, row, guard: check, runtime, previousToolReceipts, frozenPi, idlePi,
           previousBusyRunnerIds: previous?.localBusyRunnerIds,
           expectedManifest: manifest, retainsScope: () => !ordinaryPi || usesDeviceDialogue(check.evidence()),
           mayVerifyLegacyRetired: () => !previous?.imported && usesDeviceDialogue(check.evidence()),
@@ -283,9 +295,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
             if (!previous?.digest || !previous.coverage?.complete || !previous.coverage.sources?.length ||
                 previous.imported || previous.nativeConflict || previous.historyProtection || row.deviceTransferId ||
                 !row.cwd || !record.cwd || path.relative(row.cwd, record.cwd) ||
-                !record.prefix?.messages?.length ||
-                !isDeepStrictEqual(record.prefix.messages, previous.snapshot?.messages) ||
-                !isDeepStrictEqual(record.prefix.tools, previous.snapshot?.tools) ||
+                !piRecovery.matchesPrefix(record.prefix, previous.snapshot) ||
                 !await verifySources()) return false;
             if (hasUnresolvedTools(previous)) {
               // A reserved segment can close before its first send. Only the exact
@@ -387,6 +397,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
         }
       }
       const current = await resolve(id); check();
+      checkSource?.(current);
       if (!current || current.deleted || current.replicaRevision !== row.replicaRevision ||
           current.deviceTransferId !== row.deviceTransferId) throw Error('历史记录已变化，请重新读取');
       const marker = manifest?.historyRecovery?.transcriptTail;
@@ -468,10 +479,12 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     try { return require('./delivery-workspace.cjs').resolve(cwd, row.deliveryWorkspaceKey).draftRoot === receipt.root; }
     catch (_) { return false; }
   }
-  async function saved(id, { refresh: update = false, verify, preferRecorded = false, onlyUpgrade = false,
-    continuationPreview = false, freshNativeRead = false, allowUndispatchedTail = continuationPreview,
-    onStoredBody, allowOversizedPrefix = false, recoveredInputs, piDisplayRanges, updateCatalog = true } = {}) {
+  async function saved(id, options = {}, retry = null) {
+    const { refresh: update = false, verify, preferRecorded = false, onlyUpgrade = false,
+      continuationPreview = false, waitForTranscript = false, freshNativeRead = false, allowUndispatchedTail = continuationPreview,
+      onStoredBody, allowOversizedPrefix = false, recoveredInputs, piDisplayRanges, updateCatalog = true } = options;
     const row = await resolve(id);
+    if (retry) retry.check(row);
     if (!row || row.deleted || row.cached) return null;
     const check = readGuard(row, verify); check();
     const priorBody = await store.deviceHistory(row.id);
@@ -510,7 +523,8 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     const checkLocalArtifacts = local && allowsArtifacts(check.evidence());
     const checkLocalTail = local && allowUndispatchedTail && (!preferRecorded || dialogue.at(-1)?.role === 'user') &&
       !shared && !verify && usesDeviceDialogue(check.evidence());
-    const manifest = (checkLocalTail || checkLocalArtifacts && !data?.localPiOriginReviewed)
+    const canRecheck = !retry && (continuationPreview || waitForTranscript) && local && !shared && usesDeviceDialogue(check.evidence());
+    const manifest = (canRecheck || checkLocalTail || checkLocalArtifacts && !data?.localPiOriginReviewed)
       ? require('./runtime-segments').read(app, row.id) : null;
     // Recheck old Pi receipts once: a complete dialogue can still have frozen
     // an intermediate write before the turn's final shell appends.
@@ -542,6 +556,9 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
         // A shared background read can predate an Agent switch or a queued turn.
         data = await refresh(row.id, {
           verify: freshNativeRead || checkTail || verifyReceipts ? check : verify, allowOversizedPrefix, updateCatalog,
+          checkSource: retry?.check,
+          idlePi: continuationPreview && manifest?.active?.adapterId === 'pi' && manifest.active.started === false
+            ? session.findBySessionId?.(row.id) : options.idlePi,
         }, priorBody);
         refreshed = true;
         if (checkTail || continuationPreview) inspected = false;
@@ -630,6 +647,10 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       reason: '原执行段仍在运行或尚未确认结束。可以查看历史，确认结束后再继续。' } };
     check(data?.historyProtection ? { historyProtection: data.historyProtection } : undefined);
     await readDialogue();
+    if (retry) {
+      retry.check(await resolve(row.id));
+      if (!transcriptError && !isDeepStrictEqual(retry.dialogue, dialogue)) throw historyChanged();
+    }
     if (data?.snapshot && Array.isArray(data.coverage?.sources) && data.coverage.sources.length) {
       const indexed = indexedMessages.get(data.snapshot.messages);
       data = { ...data, snapshot: require('./native-agent-source.cjs').restoreRunnerSources(data.snapshot, data.coverage.sources) };
@@ -639,6 +660,35 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       nativeReadError: { code: transcriptError.code, reason: '设备对话记录校验失败，已显示可读取的执行记录' } };
     if (!dialogue.length || !usesDeviceDialogue(check.evidence()) || localDisplay && recorded?.coverage?.complete) return data;
     const combined = withTranscript(data, dialogue, recoveredInputs, piDisplayRanges);
+    // A native journal can advance independently of SQLite. Let a new preview
+    // show the extra turn, but do not send from the older preview in that case.
+    if (retry && waitForTranscript && combined === data) {
+      const users = entries => entries.filter(entry => entry.role === 'user').length;
+      if (users(conversationTranscriptEntries(data.snapshot.messages)) > users(dialogue)) throw historyChanged();
+    }
+    // A completed renderer reply can reach SQLite just before the native journal.
+    // Only retry a verified prefix. Never turn a mismatched turn, an unconfirmed
+    // input or a partial/failed native read into authority to start a new turn.
+    if (canRecheck && refreshed && combined?.transcriptAhead && data?.coverage?.complete &&
+        !data.nativeReadError && !data.nativeConflict && !data.imported && !data.historyProtection &&
+        !hasUnresolvedTools(data) && dialogue.at(-1)?.role === 'assistant' && dialogue.at(-1).done !== false) {
+      const segments = require('./runtime-segments');
+      const current = latest => {
+        check();
+        if (!latest || latest.deleted || latest.cached || latest.cloud || latest.id !== row.id ||
+            latest.replicaRevision !== row.replicaRevision || latest.deviceTransferId !== row.deviceTransferId ||
+            latest.path !== row.path || latest.cwd !== row.cwd || latest.deliveryWorkspaceKey !== row.deliveryWorkspaceKey ||
+            latest.adapterId !== row.adapterId || !usesDeviceDialogue(latest) || requiresNativeEvidence(latest) ||
+            segments.read(app, row.id) !== manifest) throw historyChanged();
+      };
+      await new Promise(resolve => setTimeout(resolve, JOURNAL_RECHECK_DELAY_MS));
+      check();
+      // The second read owns its own native probe and recovery metadata.
+      recoveredInputs?.clear();
+      if (piDisplayRanges) piDisplayRanges.length = 0;
+      return saved(row.id, { ...options, refresh: true, preferRecorded: false, freshNativeRead: true },
+        { check: current, dialogue });
+    }
     if (!combined?.unconfirmedUserTail || !refreshed || !checkTail || !data?.coverage?.complete ||
         data.nativeReadError || data.historyProtection || data.imported || hasUnresolvedTools(data) || manifest.active?.started !== false ||
         require('./runtime-segments').read(app, row.id) !== manifest) return combined;
@@ -897,7 +947,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     }
     return sources;
   }
-  async function prepareContinuation(id, { refresh = false, allowUndispatchedTail = false, allowRetiredTools = false, expectedPendingUserDigest } = {}) {
+  async function prepareContinuation(id, { refresh = false, allowUndispatchedTail = false, allowRetiredTools = false, expectedPendingUserDigest, idlePi } = {}) {
     const row = await resolve(id);
     if (!row || row.deleted || row.cached) throw Error('这条历史不能继续执行');
     authorizeContinuation(row);
@@ -906,7 +956,8 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     const manifest = refresh ? null : require('./runtime-segments').read(app, row.id, true);
     const recheck = refresh || require('./unstarted-pi-recovery.cjs').applies(manifest);
     const recoveredInputs = new Map(), piDisplayRanges = [];
-    const check = guard(row), data = await saved(row.id, { refresh: recheck, freshNativeRead: true,
+    const check = guard(row), data = await saved(row.id, { refresh: recheck, freshNativeRead: true, idlePi,
+      waitForTranscript: refresh && (expectedPendingUserDigest === null || expectedPendingUserDigest === undefined),
       allowUndispatchedTail: refresh && allowUndispatchedTail, recoveredInputs, piDisplayRanges }); check();
     // Desktop sends bind to the state shown when the user chose to continue.
     // An admission that arrived since preview must not trigger a second dispatch.
@@ -915,7 +966,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     if (data?.nativeReadError?.code === 'RUNNER_HISTORY_BUSY')
       throw Object.assign(Error(data.nativeReadError.reason), { code: data.nativeReadError.code });
     if (!data?.coverage?.complete && !(refresh && allowUndispatchedTail && data?.pendingUserTail))
-      throw Object.assign(Error('本机历史不完整，不能恢复执行'), { code: 'HISTORY_INCOMPLETE' });
+      throw Object.assign(Error(incompleteReason(data)), { code: 'HISTORY_INCOMPLETE' });
     if (data.nativeReadError && data.nativeReadError.code !== 'NATIVE_HISTORY_MISSING')
       throw Object.assign(Error(data.nativeReadError.reason), { code: data.nativeReadError.code });
     const retired = refresh && allowRetiredTools && await retiredToolSources(row, data);

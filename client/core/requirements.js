@@ -76,9 +76,29 @@
     capture_failed:'成果整理失败，请查看执行记录，修正文件后重试交付。',
     review_unassigned:'请恢复需求创建人账号后重试验收；创建人归属缺失时，请联系管理员核实。',
   };
+  // The implementation session may have finished before a workflow gate failed.
+  // Use only Hub's current-run diagnosis, never the text of an old AI reply.
+  const issueBlocks = {
+    review_access: ['PR 授权受阻', '代码已提交。请检查仓库授权，在执行记录中重试当前关口。'],
+    merge_access: ['合并权限受阻', '请检查仓库合并权限，在执行记录中重试当前关口。'],
+    no_changes: ['无代码改动', '与基线相比没有代码改动，尚未交付。请查看执行记录。'],
+    execution_failed: ['执行失败', '请查看执行记录，排除故障后重试当前关口。'],
+  };
+  function issueBlocked(task) {
+    return task.canViewExecution === true && Object.hasOwn(issueBlocks, task.issueDeliveryBlock) &&
+      ['ready', 'delivering'].includes(stage(task));
+  }
   // Presentation only: a finished model turn is not an accepted delivery.
   function deliveryProgress(task, context) {
     const phase = stage(task), routing = task.workRouting || {}, turn = routing.conversationTurn || {};
+    if (issueBlocked(task)) {
+      const [label, guidance] = issueBlocks[task.issueDeliveryBlock];
+      const mr = task.issueDeliveryBlock === 'review_access' &&
+        (task.origin === 'gitlab_issue' || task.repositoryIssue?.provider === 'gitlab');
+      const owner = roles(task).includes('executor') && task.readOnly !== true && task.canContinueExecution !== false;
+      return {text:mr ? 'MR 授权受阻' : label, className:'is-stalled', blocked:true, issueBlocked:true, issueOwner:owner,
+        guidance:owner || task.issueDeliveryBlock === 'no_changes' ? guidance : '请联系执行人查看执行记录。'};
+    }
     if (task.canViewExecution === false || task.reviewedAt || ['closed', 'delivered'].includes(phase)) return null;
     const issue = turn.deliveryIssue?.code === 'review_unassigned' && phase === 'delivering' &&
       task.reviewSubmission?.ok ? null : turn.deliveryIssue;
@@ -182,6 +202,7 @@
     if (canSubmitReview(task) || canResumeRework(task)) return true;
     if (task.needsMe === true) return true;
     if (!roles(task).some(role => ['executor', 'assignee'].includes(role))) return false;
+    if (issueBlocked(task)) return true;
     // Formal submission may retain status=doing; the reviewer now owns the decision.
     if (stage(task) === 'reviewing') return task.ai?.attentionRaised === true;
     // Owning a device is not an instruction to interrupt its running agent.
@@ -288,7 +309,7 @@
   function canManageMaterials(task) { return capability(task, 'canManageRequirementMaterials'); }
   function canSubmitReview(task) {
     return Boolean(task && task.canSubmitReview === true && task.status === 'doing' &&
-      stage(task) === 'delivering' && !task.archivedAt && !task.maintenanceBlocked &&
+      stage(task) === 'delivering' && !issueBlocked(task) && !task.archivedAt && !task.maintenanceBlocked &&
       !executionActive(task));
   }
   function canResumeRework(task) {

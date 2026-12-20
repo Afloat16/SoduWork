@@ -20,6 +20,7 @@ from ..services import (
     connector_catalog,
     mcp_export,
     mcp_import,
+    mcp_personal_write,
     mcp_servers,
     rbac,
     runner_hub,
@@ -94,7 +95,7 @@ async def import_personal(file: UploadFile = File(...), confirmed: bool = Query(
     if not confirmed:
         raise HTTPException(400, "请先确认连接目标和权限范围；导入后保持停用")
     parsed = personal_candidates(await upload(file))
-    await session.refresh(client, with_for_update=True)
+    await mcp_personal_write.lock_client(session, client)
     current = mcp_servers.personal_load(client)
     company = {r["name"].casefold() for r in await mcp_servers.load(session)}
     for item in parsed["items"]:
@@ -288,4 +289,5 @@ async def probe_company(server_id: str, client: Client = Depends(current_client)
     result = await mcp_servers.probe_managed(spec, preferred_runner=runner)
     # No raw response or credential-bearing target is returned.
     return {k: v for k, v in result.items() if k in (
-        "ok", "error", "tools", "blockedTools", "discoveredTools", "missingEnabledTools", "runOn", "runnerHost", "authenticationTested", "connectionState", "checkedAt", "message", "verificationScope")}
+        "ok", "error", "tools", "blockedTools", "discoveredTools", "missingEnabledTools", "runOn", "runnerHost",
+        "authenticationTested", "connectivityTested", "connectionState", "checkedAt", "message", "verificationScope")}

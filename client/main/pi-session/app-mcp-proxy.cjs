@@ -35,7 +35,10 @@ async function create(connection) {
           chunks.push(chunk);
         }
         const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-        const result = await connection.invoke(body);
+        const disconnected = new AbortController();
+        response.once('close', () => disconnected.abort());
+        if (response.destroyed) throw Error();
+        const result = await connection.invoke(body, AbortSignal.any([disconnected.signal, lifetime.signal]));
         const now = connection.readCurrent();
         if (closed || now.revision !== connection.revision || now.token !== connection.token) throw Error('授权已变化');
         response.writeHead(result == null ? 202 : 200, {'Content-Type':'application/json','Cache-Control':'no-store'});

@@ -47,7 +47,7 @@ function outcome(value, mode) {
   return '';
 }
 
-function create({ request, task, spec, scope, interval = 1500, wait = ms => new Promise(r => setTimeout(r, ms)) }) {
+function create({ request, task, spec, scope, connectorUserText, interval = 1500, wait = ms => new Promise(r => setTimeout(r, ms)) }) {
   const route = '/tasks/' + encodeURIComponent(task.id);
   let runId = '', stopping = false, stopAcknowledged = false, stopPromise = null;
   let latest = null;
@@ -130,6 +130,8 @@ function create({ request, task, spec, scope, interval = 1500, wait = ms => new 
         spec.mode === 'workflow' ? { bindingId: spec.bindingId, inputs: spec.inputs, instruction: text,
           repoId: spec.repoId, execution: spec.context.execution || {}, conversationTurn: scope }
           : { assigneeId: spec.agentId, assigneeType: spec.assigneeType || 'agent', brief: text, repo: spec.repo, model: spec.model,
+            // Labels in a generated brief, task metadata or attachment are not user selections.
+            ...(connectorUserText ? { connectorUserText } : {}),
             reasoningEffort: spec.reasoningEffort,
             ...(confirmed ? { inputManifest: spec.inputManifest } : {}),
             executionContext: { ...spec.context, strategy: 'direct' }, conversationTurn: scope });

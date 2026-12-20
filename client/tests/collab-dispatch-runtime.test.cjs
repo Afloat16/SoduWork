@@ -19,7 +19,8 @@ vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/ch
 const predicate = predicateWindow.ChatTaskController.isPickableTask;
 function startHarness(api, entries = []) {
   const context = {
-    global: { SoduWorkAPI: api }, _api: () => ({}), isPickableTask: predicate,
+    global: { SoduWorkAPI: api, RequirementSessionContext: require('../core/requirement-session-context') },
+    _api: () => ({}), isPickableTask: predicate,
     _sessionOptions: { adapterId: 'pi' }, _collabPicker:{}, _ensure: async () => true,
     _persistTaskBinding: async () => true,
     _send: (...args) => api.send ? api.send(...args) : Promise.resolve(true),
@@ -57,12 +58,13 @@ test('direct task start sends into this conversation without a second dispatch',
 
 test('starting an unconfigured requirement preserves the work draft model and reasoning choice', async () => {
   const ctx = startHarness({});
-  ctx._sessionOptions = {adapterId:'pi', modelName:'chosen-model', reasoningEffort:'high'};
+  ctx._sessionOptions = {adapterId:'pi', modelName:'chosen-model', modelProviderId:'chosen-provider', reasoningEffort:'high'};
   ctx._sessionId = 'work-draft';
-  ctx._snap = {workOnly:true, status:'idle'};
+  ctx._snap = {workOnly:true, status:'idle', modelSelection:{name:'chosen-model',providerId:'chosen-provider'}};
   ctx._workModel = () => ctx._sessionOptions.modelName;
   assert.equal(await ctx._startTask({id:'t1', status:'todo'}), true);
   assert.equal(ctx._sessionOptions.modelName, 'chosen-model');
+  assert.equal(ctx._sessionOptions.modelProviderId, 'chosen-provider');
   assert.equal(ctx._sessionOptions.reasoningEffort, 'high');
 });
 
@@ -84,11 +86,36 @@ test('an explicit default or saved task model still overrides the work draft cho
     [{id:'t1'}, {taskExecution:{model:'explicit-model'}}, 'explicit-model'],
   ]) {
     const ctx = startHarness({});
-    ctx._sessionOptions = {adapterId:'pi', modelName:'chosen-model'};
+    ctx._sessionOptions = {adapterId:'pi', modelName:'chosen-model', modelProviderId:'draft-provider'};
     ctx._workModel = () => ctx._sessionOptions.modelName;
     assert.equal(await ctx._startTask(task, options), true);
     assert.equal(ctx._sessionOptions.modelName, expected);
+    assert.equal(ctx._sessionOptions.modelProviderId, '');
   }
+});
+
+for (const provider of ['company','']) test('a provider change during binding blocks send and can recover: ' + (provider || 'unqualified'), async () => {
+  const sent = [], ctx = startHarness({send: async (_, options) => { sent.push(options); return true; }});
+  ctx._ref = 'live';
+  ctx._workModel = () => 'shared-model';
+  ctx._snap = {modelSelection:{name:'shared-model',providerId:'company'}};
+  const options = {taskExecution:{source:'task-dispatch',model:'shared-model',modelProviderId:provider}};
+  let bindings = 0;
+  ctx._persistTaskBinding = async () => {
+    if (++bindings === 1) ctx._snap.modelSelection.providerId = 'other';
+    return true;
+  };
+  assert.equal(await ctx._startTask({id:'t1'}, options), false);
+  assert.equal(sent.length, 0);
+  if (provider) {
+    assert.equal(await ctx._startTask({id:'t1'}, options), false);
+    assert.equal(bindings, 1);
+  }
+  ctx._snap.modelSelection.providerId = 'company';
+  assert.equal(await ctx._startTask({id:'t1'}, options), true);
+  assert.equal(bindings, 2);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].taskExecution.modelProviderId, 'company');
 });
 
 test('repeated clicks during dispatch send a single request', async () => {

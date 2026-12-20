@@ -104,6 +104,7 @@ app.whenReady().then(async () => {
   };
   create(); await shared.register([...native.values()]);
   ipcMain.handle('recent-workspace-get', () => ({ ok: true, items: [] }));
+  ipcMain.handle('device-direct-sidebar-order', () => true);
   ipcMain.handle('pi-session-history', require('./fixtures/history-ipc.cjs').create(async (_event, options) => {
     const result = await sync.history({ ...options, force: true });
     if (holdAccount) await new Promise(resolve => pendingAccount.push(resolve));
@@ -130,6 +131,9 @@ app.whenReady().then(async () => {
 
   await click('[data-chat-id="native-one"]');
   await until('opens.some(item=>item.options.chatId==="native-one")');
+  assert.equal(await js('WorkspaceShell.activeChatId'), 'native-one');
+  assert.equal(await js('row("native-one").querySelector(".ws-chat").getAttribute("aria-current")'), 'page');
+  const beforeDelete = await js('opens.length');
   holdAccount = true; await js('void WorkspaceShell.refreshConversationHistory()');
   for (let i = 0; !pendingAccount.length && i < 150; i++) await delay(40);
   assert.equal(pendingAccount.length, 1, 'an authenticated account response is deliberately held before local deletion');
@@ -137,21 +141,25 @@ app.whenReady().then(async () => {
   fs.writeFileSync(path.join(output, 'confirmation.png'), (await win.webContents.capturePage()).toPNG());
   await click('.app-confirm-submit');
   await until('!row("native-one")');
+  // The staging archive also hides the row. Only the completed delete opens a fresh chat.
+  await until(`opens.length>${beforeDelete}&&opens.at(-1).options.newSession===true`);
+  assert.deepEqual(await js(`opens.slice(${beforeDelete})`), [{ key: 'create', options: { newSession: true, tab: 'chat' } }]);
+  assert.equal(await js('WorkspaceShell.activeChatId'), '');
   assert.equal((await shared.resolve('native-one')).deleted, true); assert.equal(recycled, 1);
   assert.equal(await js('!!row("acct-owned")'), false, 'the same source must not reappear under its account ID');
-  await until('opens.some(item=>item.options.newSession===true)');
-  assert.equal(await js('opens.at(-1).options.chatId||""'), '');
   releaseAccount(); await js('WorkspaceShell.refreshConversationHistory()');
   // The held reply may be invalidated by the deletion. Read once more after
   // its continuation settles so the assertion covers a fresh directory too.
   await delay(100); await js('WorkspaceShell.refreshConversationHistory()');
   assert.equal(await js('!!row("native-one")||!!row("acct-owned")'), false);
   await click('[data-chat-id="native-independent"]'); await js('WorkspaceShell.refreshConversationHistory()');
+  assert.equal(await js('WorkspaceShell.activeChatId'), 'native-independent');
   assert.equal(await js('!!row("native-one")||!!row("acct-owned")'), false);
   assert.equal(await js('opens.filter(item=>item.options.chatId==="native-one").length'), 1);
   assert.equal(await js('!!row("native-independent")&&!!row("acct-foreign")'), true); assert.equal(writes, 0);
   record('One confirmed deletion survives a late account reply, starts a fresh route, and stays deleted when another chat is opened');
 
+  assert.deepEqual(await js('errors'), []);
   await sync.close(); await shared.close(); create();
   await shared.register([{ ...native.get('native-independent'), id: 'native-one', title: 'Late native index replay' }]);
   await boot();

@@ -165,8 +165,8 @@ async def download_attachment(
         response_stream = storage.iter_stream(stream)
     # Inline only passive bitmap images; force SVG and HTML downloads even when labeled image/*.
     # Sandbox all attachment responses to prevent same-origin script execution when opened directly.
-    inline = resource_access.is_inline_image(a.content_type) or (
-        mode == "preview" and resource_access.is_inline_preview(a.content_type))
+    inline = resource_access.is_inline_image(a.content_type, a.filename) or (
+        mode == "preview" and resource_access.is_inline_preview(a.content_type, a.filename))
     disp = "inline" if inline else "attachment"
     from urllib.parse import quote
     return StreamingResponse(

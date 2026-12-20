@@ -23,7 +23,9 @@ SVC = os.path.join(BASE, "app", "services")
 # Keep the excluded dependency list aligned with runner.spec.
 BANNED = ("sqlalchemy", "fastapi", "uvicorn", "pydantic", "pydantic_settings",
           "dotenv", "app.db", "app.models", "app.services.llm",
-          "app.services.runner_access_policy", "app.services.model_runtime")
+          "app.services.runner_access_policy", "app.services.model_runtime",
+          "app.services.connector_oauth", "app.services.connector_storage", "app.services.managed_bindings",
+          "app.services.managed_execution", "app.services.conversation_reads")
 
 # Import the entry point and hidden-import modules in behavioral verification.
 RUNNER_MODULES = [
@@ -43,6 +45,7 @@ RUNNER_MODULES = [
     # absent in the standalone bundle, while Hub transport remains unchanged.
     "app.services.runner_hub",
     "app.services.conversation_turn_skills",
+    "app.services.connector_broker", "app.services.connector_model_policy", "app.services.runner_mcp_lease", "app.services.mcp_servers",
 ]
 
 passed = failed = 0
@@ -138,13 +141,11 @@ _CHILD = r"""
 import sys
 from datetime import datetime, timedelta
 
-BANNED_ROOTS = {"sqlalchemy", "fastapi", "uvicorn", "pydantic", "pydantic_settings", "dotenv"}
+BANNED = __BANNED__
 
 class _Block:
     def find_spec(self, name, path=None, target=None):
-        root = name.split(".")[0]
-        if root in BANNED_ROOTS or name in ("app.db", "app.models", "app.services.llm",
-                                           "app.services.runner_access_policy", "app.services.model_runtime"):
+        if any(name == module or name.startswith(module + ".") for module in BANNED):
             raise ModuleNotFoundError("No module named " + repr(name) + " (blocked: runner bundle)")
         return None
 
@@ -187,7 +188,7 @@ print("RUNNER-WORLD-OK", label, "|", seat)
 
 
 def behavior_probe() -> None:
-    code = _CHILD.replace("__MODS__", repr(RUNNER_MODULES))
+    code = _CHILD.replace("__MODS__", repr(RUNNER_MODULES)).replace("__BANNED__", repr(BANNED))
     proc = subprocess.run([sys.executable, "-X", "utf8", "-c", code], cwd=BASE,
                           capture_output=True, text=True, timeout=180)
     out = (proc.stdout or "") + (proc.stderr or "")

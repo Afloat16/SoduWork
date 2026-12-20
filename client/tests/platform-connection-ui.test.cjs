@@ -9,12 +9,79 @@ function fixture(api,notifications=[]){
  const window={soduWorkAPI:{platformConnections:api},SoduWorkCapabilityPlugins:{snapshot:()=>catalog},addEventListener:(name,handler)=>events.set(name,handler),dispatchEvent:event=>notifications.push(event.type)};
  window.SoduWorkPluginPlatforms=require('../core/plugin-platforms');
  vm.runInNewContext(source,{window,CustomEvent:class{constructor(type){this.type=type;}},setTimeout:fn=>{timers.set(++next,fn);return next;},clearTimeout:id=>timers.delete(id)});
- const ctx={closeModal(){if(layer)layer.isConnected=false;},openModal(_title,_subtitle,body,footer){
+ const ctx={closeModal(){if(layer){layer.isConnected=false;layer.connectorDirectoryCleanup?.();}},openModal(_title,_subtitle,body,footer){
   const nodes=new Map([...((body+footer).matchAll(/id="([^"]+)"/g))].map(m=>[m[1],{textContent:'',value:'',dataset:{},disabled:false,hidden:false}]));
   layer={isConnected:true,querySelector:sel=>nodes.get(sel.slice(1))||null};return layer;
  },refresh(){}};
- return{ui:window.SoduWorkPlatformConnections,timers,catalog,scopeChanged(){events.get('soduwork-data-scope-changed')();},direct(key,options){window.SoduWorkPlatformConnections.openProvider(key,ctx,options);const opened=layer;return {get:id=>opened.querySelector('#'+id)};},open(key,options){const item=typeof key==='string'?{key,personal:true}:key;window.SoduWorkPlatformConnections.open(item,ctx,options);const opened=layer;return{item,hide(){opened.hidden=true;},get:id=>opened.querySelector('#'+id)};}};
+ return{window,ctx,get visible(){return layer?.isConnected;},ui:window.SoduWorkPlatformConnections,timers,catalog,scopeChanged(){events.get('soduwork-data-scope-changed')();},direct(key,options){window.SoduWorkPlatformConnections.openProvider(key,ctx,options);const opened=layer;return {get:id=>opened.querySelector('#'+id)};},open(key,options){const item=typeof key==='string'?{key,personal:true}:key;window.SoduWorkPlatformConnections.open(item,ctx,options);const opened=layer;return{item,hide(){opened.hidden=true;},get:id=>opened.querySelector('#'+id)};}};
 }
+
+test('verified Feishu QR closes automatically only when the original chat resumes',async()=>{
+ for(const runtime of [true,false]){
+  const item=status('feishu',{connectionId:'fixture',registrationId:'native-registration',added:true,connected:true,state:'connected'});
+  const f=fixture({list:async()=>({ok:true,items:[item]}),create:async()=>assert.fail(),refresh:async()=>item});
+  const {window,ctx}=f;
+  for(const entry of ['platform-connection-directory','connector-chat-guide']){
+   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../components/panels/'+entry+'.js'),'utf8'),{window});
+  }
+  window.SoduWorkCapabilities={openPlatform:(key,row,onConnected)=>window.SoduWorkPlatformDirectory.open(key,{...ctx,onConnected},row)};
+  let choices;
+  const finished=[];
+  const hooks=[];
+  const flow={current:()=>true,onDispose:fn=>hooks.push(fn),ask(_title,_detail,items){choices=items;},finish(...args){
+   finished.push(args);for(const hook of hooks)hook();
+  }};
+  await window.SoduWorkConnectorChat.start(flow,{runtime,platform:'feishu',...(runtime?{reconnectId:item.registrationId}:{})});
+  choices.find(option=>option.id===(runtime?'qr':'reuse-0')).run();
+  await tick();
+  assert.equal(finished.length,1);
+  assert.equal(finished[0][3],item.registrationId);
+  assert.equal(f.visible,!runtime);
+  assert.equal(hooks.length,runtime?1:0);
+ }
+});
+
+test('runtime QR closes cancel only their own Feishu attempt, including a pending connect reply',async()=>{
+ for(const race of ['pending','waiting','viewer']){
+  const calls=[];
+  let dispose,started;
+  const f=fixture({
+   refresh:async()=>status('feishu',{connectionId:'default'}),
+   connect:async(key,body)=>{
+    assert.equal(body.runtime,true);
+    await new Promise(resolve=>{started=resolve;});
+    return status(key,{state:'awaiting_user',connectionId:'default',...(race==='viewer'?{}:{authAttemptId:'owned'})});
+   },
+   cancel:async(key,body)=>calls.push([key,{...body}]),
+  });
+  const page=f.direct('feishu',{connectionId:'default',onRuntimeDispose:fn=>{dispose=fn;}});
+  await tick();
+  const connecting=page.get('capPlatformStart').onclick();
+  if(race==='pending')page.get('capPlatformClose').onclick();
+  started();
+  await connecting;
+  dispose();
+  assert.equal(f.visible,false);
+  assert.deepEqual(calls,race==='viewer'?[]:[['feishu',{connectionId:'default',authAttemptId:'owned'}]]);
+ }
+});
+
+test('a QR viewer cannot discard an existing draft when closing the dialog',async()=>{
+ const target={connectionId:'default',draftToken:'fixture-generation'};
+ for(const key of ['feishu','wecom']){
+  const calls=[];
+  const f=fixture({
+   refresh:async (provider,input)=>{calls.push(['refresh',provider,{...input}]);return status(key,{...target,draft:true});},
+   discard:async (provider,input)=>{calls.push(['discard',provider,{...input}]);return {ok:true};},
+  });
+  const viewer=f.direct(key,{...target,draft:true});await tick();
+  viewer.get('capPlatformClose').onclick();
+  assert.deepEqual(calls,[['refresh',key,target]]);
+  const owner=f.direct(key,{...target,draft:true,createdHere:true});await tick();
+  owner.get('capPlatformClose').onclick();
+  assert.deepEqual(calls.slice(1),[['refresh',key,target],['discard',key,target]]);
+ }
+});
 
 test('business plugin authorization covers all platforms and hydration shares checks',async()=>{
  const calls=[];const f=fixture({status:async key=>{calls.push(key);return status(key,{connected:key==='wecom'});}});
@@ -23,6 +90,29 @@ test('business plugin authorization covers all platforms and hydration shares ch
  assert.deepEqual(calls.sort(),['dingtalk','wecom']);
  assert.equal(f.ui.provider(item),'dingtalk');assert.equal(f.ui.ready(item),false);
  item.platformConnections.dingtalk=status('dingtalk',{connected:true});assert.equal(f.ui.ready(item),true);
+});
+
+test('plugin status joins startup verification and stale hydration cannot restore an uninstalled account',async()=>{
+ let finish;
+ const other=status('wecom',{connectionId:'other',state:'connected',connected:true});
+ const primary={...other,connectionId:'default'};
+ const api={list:async()=>({ok:true,items:[other,primary]}),status:()=>assert.fail('read a cold snapshot')};
+ const f=fixture(api);
+ const item={key:'wecom',personal:true};
+ f.catalog.items=[item];
+ await f.ui.hydrate([item]);
+ assert.equal(f.ui.ready(item),true);
+ assert.equal(item.platformConnection.connectionId,'default');
+ api.list=()=>new Promise(resolve=>{finish=()=>resolve({ok:true,items:[other,primary]});});
+ const delayed=f.ui.hydrate([item]);
+ await tick();
+ f.ui.forget('wecom');
+ finish();
+ await delayed;
+ assert.equal(f.ui.ready(item),false);
+ api.list=async()=>({ok:true,items:[other]});
+ await f.ui.hydrate([item]);
+ assert.equal(f.ui.ready(item),false);
 });
 
 test('continuation requires a connected account and an explicit click',async()=>{
@@ -75,6 +165,26 @@ test('closing during preparation does not begin a later authorization',async()=>
  let prepared,starts=0;const f=fixture({refresh:async()=>status('wecom',{installed:false,state:'needs_setup'}),prepare:()=>new Promise(r=>{prepared=r;}),connect:async()=>{starts++;return status('wecom');}});
  const page=f.open('wecom');await tick();const pending=page.get('capPlatformStart').onclick();await tick();
  page.get('capPlatformClose').onclick();prepared(status('wecom'));await pending;assert.equal(starts,0);
+});
+test('provider upgrades reuse an existing account and never rescan on a transient error or owner change',async()=>{
+ for(const key of ['wecom','feishu'])for(const state of ['connected','error','switched','needs_auth']){
+  const calls=[];
+  const f=fixture({
+   refresh:async()=>status(key,{installed:false,state:'needs_setup',connectionId:'work'}),
+   prepare:async()=>{
+    if(state==='switched')f.scopeChanged();
+    return status(key,{state:state==='switched'?'needs_auth':state,connected:state==='connected',connectionId:'work'});
+   },
+   connect:async(provider,input)=>{
+    calls.push([provider,input.connectionId]);
+    return status(key,{connectionId:'work'});
+   },
+  });
+  const page=f.direct(key,{connectionId:'work'});await tick();
+  await page.get('capPlatformStart').onclick();
+  assert.deepEqual(calls,state==='needs_auth'?[[key,'work']]:[]);
+  if(state!=='switched')assert.equal(page.get('capPlatformState').dataset.state,state);
+ }
 });
 test('reopening pending authorization resumes polling; stale polls cannot undo cancellation',async()=>{
  let reply;const waiting=status('wecom',{state:'awaiting_user',authUrl:'https://work.weixin.qq.com/fixture'});
@@ -220,4 +330,48 @@ test('account change prevents a late refresh from modifying the current dialog o
  let resolve;const f=fixture({refresh:()=>new Promise(r=>resolve=r)});const page=f.open('wecom');
  f.scopeChanged();resolve(status('wecom',{state:'connected',connected:true}));await tick();
  assert.equal(f.ui.ready(page.item),false);assert.notEqual(page.get('capPlatformState').dataset.state,'connected');
+});
+
+test('Feishu offers explicit account switching, preserves the selected draft and never reopens a page automatically', async()=>{
+ const target={connectionId:'extra',draftToken:'fixture'};
+ const calls=[];
+ const pending=status('feishu',{...target,state:'awaiting_user',phase:'user_authorization',authUrl:'https://accounts.feishu.cn/fixture'});
+ const f=fixture({
+  refresh:async()=>status('feishu',{...target,authIssue:'access_denied'}),
+  connect:async(key,input)=>{calls.push(['connect',key,{...input}]);return pending;},
+  openAuth:async(key,input)=>{calls.push(['openAuth',key,{...input}]);return{ok:true};},
+  status:async()=>pending,
+ });
+ const page=f.direct('feishu',target);await tick();
+ assert.equal(page.get('capPlatformHelp').hidden,false);
+ assert.equal(page.get('capPlatformReason').hidden,false);
+ assert.match(page.get('capPlatformDetail').textContent,/未说明具体原因/);
+ assert.equal(f.timers.size,0);assert.deepEqual(calls,[]);
+ await page.get('capPlatformSwitch').onclick();
+ assert.match(page.get('capPlatformHint').textContent,/切换账号/);
+ assert.deepEqual(calls,[['connect','feishu',target]]);
+ await page.get('capPlatformSwitch').onclick();
+ assert.deepEqual(calls,[['connect','feishu',target],['openAuth','feishu',target]]);
+});
+
+test('Feishu organization policy and scope errors do not suggest switching accounts', async()=>{
+ for (const authIssue of ['scope','admin_consent_required']){
+  const f=fixture({refresh:async()=>status('feishu',{authIssue})});
+  const page=f.direct('feishu');await tick();
+  assert.equal(page.get('capPlatformHelp').hidden,true);
+  assert.equal(f.timers.size,0);
+ }
+});
+
+test('opening a just-completed Feishu page preserves the verified account',async()=>{
+ const f=fixture({
+  refresh:async()=>status('feishu',{state:'awaiting_user',phase:'user_authorization',authUrl:'https://accounts.feishu.cn/fixture'}),
+  openAuth:async()=>({ok:false,reason:'Expired'}),
+  status:async()=>status('feishu',{state:'connected',connected:true}),
+ });
+ const page=f.direct('feishu');await tick();
+ await page.get('capPlatformAuthOpen').onclick();
+ assert.equal(page.get('capPlatformState').dataset.state,'connected');
+ assert.equal(page.get('capPlatformHelp').hidden,true);
+ assert.equal(f.timers.size,0);
 });

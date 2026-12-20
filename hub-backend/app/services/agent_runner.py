@@ -128,7 +128,8 @@ def _run_opencode(ws: str, prompt: str, base: str, key: str, model: str) -> tupl
     with open(os.path.join(ws, "opencode.json"), "w", encoding="utf-8") as f:
         f.write(_json.dumps(cfg, ensure_ascii=False, indent=2))
 
-    env = dict(os.environ)
+    from .connector_model_policy import private_env
+    env = {name: value for name, value in os.environ.items() if not private_env(name)}
     env["SODUWORK_LLM_KEY"] = key
     host = urlparse(base).hostname or ""
     env["NO_PROXY"] = (host + "," + env.get("NO_PROXY", "")).strip(",")

@@ -44,6 +44,19 @@ function readFile(app, file, id, metadataOnly) {
   return record;
 }
 function snapshot(app, file, metadataOnly = false) {
+  try { return readSnapshot(app, file, metadataOnly); }
+  catch (error) {
+    // An atomic save can replace a different chat's manifest during an alias
+    // scan. Revalidate the new bytes once, never treating a vanished file as
+    // proof that the original ownership restrictions have been removed.
+    if (!metadataOnly || !writes.has(file) ||
+        !['CONVERSATION_METADATA_CHANGED', 'CONVERSATION_METADATA_TOO_LARGE'].includes(error.cause?.code)) throw error;
+    const current = readSnapshot(app, file, true);
+    if (!current.record) throw error;
+    return current;
+  }
+}
+function readSnapshot(app, file, metadataOnly) {
   let exists = false;
   try {
     if (path.dirname(path.resolve(file)) !== path.resolve(root(app)) || !/^[a-f0-9]{64}\.json$/.test(path.basename(file)))
@@ -64,7 +77,8 @@ function snapshot(app, file, metadataOnly = false) {
     if (!Number.isSafeInteger(byteLength)) throw Error('Invalid runtime manifest size');
     const value = metadataSnapshot.read(root(app), file,
       { maxBytes: byteLength, maxFileBytes: byteLength });
-    if (value.revision !== revision) throw Error('Runtime manifest changed');
+    if (value.revision !== revision)
+      throw Object.assign(Error('Runtime manifest changed'), { code: 'CONVERSATION_METADATA_CHANGED' });
     const bytes = value.bytes;
     const row = JSON.parse(bytes.toString('utf8'));
     if (![1, 2].includes(row.version) || typeof row.id !== 'string' || !row.id ||
@@ -133,6 +147,7 @@ function save(app, row, previousPrefix, validate, admit) {
     // manifest queue is still held. Only a wholly unused fence may be undone.
     const expected = snapshot(app, file, true);
     if (expected.record?.owner !== row.owner || expected.record?.executionOwner !== row.executionOwner ||
+        expected.record?.executionHub !== row.executionHub ||
         expected.record?.active?.piAdmissionAttempt !== row.active.piAdmissionAttempt ||
         expected.record?.active?.sessionId !== row.active.sessionId || expected.record?.active?.piAdmissionVersion !== 1 ||
         expected.record?.active?.started !== true) throw Error('会话的执行段已变化，请重新打开');
@@ -143,6 +158,12 @@ function save(app, row, previousPrefix, validate, admit) {
   });
 }
 async function flush(app, id) { await writes.get(location(app, id)); }
+// Account IDs are unique within a Hub. Older shared segments have no Hub
+// stamp, so they can supply history but cannot restore an execution context.
+function matchesExecution(row, owner, hub) {
+  return Boolean(row?.deviceShared && owner && row.executionOwner === owner &&
+    row.executionHub && hub && row.executionHub === new URL(hub).origin);
+}
 function assertOwner(app, row, identity) {
   if (!row) return;
   if (row.savedCopy && new URL(row.savedCopy.hub).origin !== new URL(identity.hub).origin)
@@ -250,4 +271,4 @@ function brief(snapshot) {
     'Verify current files when needed; this bounded transcript may omit older details.\n' +
     excerpt + '\nRecent operations:\n' + tools.join('\n').slice(-6000) + '\n[End handover]';
 }
-module.exports = { read, snapshot, save, flush, assertOwner, list, identities, manifestIdentity, row, modelChoice, title, hasHistory, mergeHistory, remove, brief, scope, rowHistoryIds };
+module.exports = { read, snapshot, save, flush, assertOwner, matchesExecution, list, identities, manifestIdentity, row, modelChoice, title, hasHistory, mergeHistory, remove, brief, scope, rowHistoryIds };

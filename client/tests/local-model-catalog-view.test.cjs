@@ -20,13 +20,20 @@ function fixture(catalog = localCatalog()) {
     document: { getElementById: () => null }, petSay: message => messages.push(message),
     esc: value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;'),
     catalog: structuredClone(catalog) };
+  context.SoduWorkAPI = {
+    localModels: async () => structuredClone(catalog),
+    saveLocalModels: async ({ models, expectedRevision }) => {
+      assert.equal(expectedRevision, catalog.revision);
+      return { ...catalog, revision: expectedRevision + 1, myModels: models };
+    },
+  };
   context.window = context;
   vm.createContext(context);
   for (const file of ['model-capabilities.js', 'model-catalog-editor.js', 'model-service-delete.js', 'panels-models.js']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../components/panels', file), 'utf8'), context, { filename: file });
   }
   const evaluate = source => vm.runInContext(source, context);
-  evaluate('_mdData = catalog; _mdMyModels = catalog.myModels.slice();');
+  evaluate('_mdData = catalog; _mdData.localRevision = catalog.revision; _mdMyModels = catalog.myModels.slice();');
   return { context, messages, evaluate,
     detail: (id = 'local-fixture') => evaluate(`_mdDetailHtml(_mdProvider(${JSON.stringify(id)}))`),
     nav: (id = 'local-fixture') => evaluate(`_mdNavItemHtml(_mdProvider(${JSON.stringify(id)}))`),
@@ -34,7 +41,7 @@ function fixture(catalog = localCatalog()) {
       if (original) evaluate(`_mdDrafts.set(${JSON.stringify(provider)}, {original:${JSON.stringify(original)}});`);
       const values = { '[data-padd]': name, '[data-paddtype]': 'chat', '[data-mdlabel]': label, ...fields };
       context.editor = { isConnected: connected, dataset: { mdeditor: provider }, querySelector: selector => ({ value: values[selector] || '' }) };
-      evaluate('_mdApplyModel(editor)');
+      return evaluate('_mdApplyModel(editor)');
     } };
 }
 const rows = html => (html.match(/<article class="md-model-row/g) || []).length;
@@ -49,18 +56,38 @@ function removal(f, attribute, value) {
   return { button, click: () => handlers.get('click')() };
 }
 
-test('Pi guidance counts selectable chat choices for this service only', () => {
+test('unbranded services share a drawing across the sidebar and header, independent of their names', () => {
+  const f = fixture();
+  const icon = f.evaluate('_mdProviderIcon(_mdProvider("local-fixture"))');
+  assert.match(icon, /<svg class="md-service-mark"/);
+  assert.ok(f.nav().includes(icon) && f.detail().includes(icon));
+  assert.equal(f.evaluate('_mdProviderIcon({ personal:true, name:"Sierra" })'), icon);
+  assert.equal(f.evaluate('_mdProviderIcon({ builtin:true, id:"unknown" })'), icon);
+  assert.match(f.evaluate('_mdProviderIcon({ builtin:true, id:"moonshot" })'), /md-brand-moonshot/);
+});
+
+test('details show one panel at a time and make unconfigured services easy to set up', () => {
+  const f = fixture();
+  assert.match(f.detail(), /data-model-tab="models"[^>]*aria-selected="true"/);
+  assert.match(f.detail(), /id="md-connection-panel"[^>]* hidden/);
+  assert.match(fixture(localCatalog([])).detail(), /data-model-tab="connection"[^>]*aria-selected="true"/);
+  f.evaluate('_mdValidation={providerId:"local-fixture", field:"url", detail:"Invalid URL"}');
+  assert.match(f.detail(), /id="md-models-panel"[^>]* hidden/);
+  assert.match(f.detail(), /data-model-tab="connection"[^>]*aria-selected="true"/);
+});
+
+test('empty catalog uses a single add action and ignores unusable or unrelated choices', () => {
   const catalog = localCatalog([]);
   const id = catalog.providers[0].id;
   catalog.usable = [{ providerId: 'another', name: 'shared' },
     { providerId: id, name: 'local:unavailable' }, { providerId: id, name: 'off', available: false }];
   catalog.mediaUsable.image = [{ providerId: id, name: 'image' }];
   const f = fixture(catalog);
-  assert.match(f.detail(), /本地 Pi 可选的对话模型：0 个/);
-  assert.match(f.detail(), /data-mdaddchat=/);
+  assert.doesNotMatch(f.detail(), /本地 Pi 可选的对话模型：0 个|添加对话模型/);
+  assert.match(f.detail(), /data-mdadd=/);
   f.evaluate('catalog.usable.push({providerId: "local-fixture", name: "shared"})');
   assert.match(f.detail(), /本地 Pi 可选的对话模型：1 个/);
-  assert.doesNotMatch(f.detail(), /data-mdaddchat=/);
+  assert.equal(f.detail().match(/data-mdadd=/g)?.length, 1);
 });
 
 test('guidance distinguishes a read-only service, incompatible protocol and unreadable catalog', () => {
@@ -73,8 +100,8 @@ test('guidance distinguishes a read-only service, incompatible protocol and unre
   catalog.managedCatalogUnavailable = true;
   const f = fixture(catalog);
   assert.match(f.detail('org'), /data-mdretrycatalog/);
-  assert.doesNotMatch(f.detail('org'), /本地 Pi 可选的对话模型：0 个|data-mdaddchat=/);
-  assert.match(f.detail(), /data-mdaddchat=/);
+  assert.doesNotMatch(f.detail('org'), /本地 Pi 可选的对话模型：0 个|data-mdadd=/);
+  assert.match(f.detail(), /data-mdadd=/);
 });
 
 test('a saved chat definition that cannot be selected leads back to that model', () => {
@@ -82,7 +109,7 @@ test('a saved chat definition that cannot be selected leads back to that model',
   catalog.usable = [];
   const f = fixture(catalog);
   assert.match(f.detail(), /data-mdreviewchat="local-fixture"/);
-  assert.doesNotMatch(f.detail(), /data-mdaddchat=/);
+  assert.equal(f.detail().match(/data-mdadd=/g)?.length, 1);
 });
 
 test('a saved local model is counted once and remains editable despite its catalog mirror', () => {
@@ -91,7 +118,8 @@ test('a saved local model is counted once and remains editable despite its catal
   assert.equal(catalog.usable.length, 1);
   assert.equal(catalog.myModels.length, 1);
   assert.match(f.nav(), /1 模型/);
-  assert.match(f.detail(), /模型数量<\/small><b>1 个/);
+  assert.match(f.detail(), /模型清单<\/b><span>1 个<\/span>/);
+  assert.doesNotMatch(f.detail(), /cfg-detail-facts/);
   assert.equal(rows(f.detail()), 1);
   assert.equal((f.detail().match(/data-mdedit=/g) || []).length, 1);
   assert.doesNotMatch(f.detail(), /组织管理/);
@@ -140,9 +168,9 @@ test('canonical built-in provider names are localizable while renamed providers 
   assert.doesNotMatch(f.nav('company-gateway'), /data-i18n=/);
 });
 
-test('editing a local model without changing its ID does not collide with its saved mirror', () => {
+test('editing a local model without changing its ID does not collide with its saved mirror', async () => {
   const f = fixture();
-  f.apply({ original: 'shared-model', name: 'shared-model', label: 'Edited local label' });
+  await f.apply({ original: 'shared-model', name: 'shared-model', label: 'Edited local label' });
   assert.deepEqual(f.messages, []);
   assert.equal(f.evaluate('_mdMyModels.length'), 1);
   assert.equal(f.evaluate('_mdMyModels[0].label'), 'Edited local label');
@@ -150,11 +178,11 @@ test('editing a local model without changing its ID does not collide with its sa
   assert.equal(rows(f.detail()), 1);
 });
 
-test('applying an explicit thinking preset preserves aliases and budgets and survives the editor mode transition', () => {
+test('applying an explicit thinking preset preserves aliases and budgets and survives the editor mode transition', async () => {
   const catalog = localCatalog(['gateway-model']);
   catalog.myModels[0].config = { thinkingMode: 'auto', maxOutputTokens: 32768 };
   const before = JSON.stringify(catalog), f = fixture(catalog);
-  f.apply({ original: 'gateway-model', name: 'gateway-model', label: 'Private display name', fields: {
+  await f.apply({ original: 'gateway-model', name: 'gateway-model', label: 'Private display name', fields: {
     '[data-paddthinking]': 'always', '[data-mdfield="thinkingPreset"]': 'glm-5.3',
     '[data-mdfield="thinkingFormat"]': 'zai', '[data-mdfield="supportsReasoningEffort"]': 'yes',
     '[data-mdfield="maxOutputTokens"]': '32768',
@@ -182,9 +210,9 @@ test('invalid preset edits keep the saved model and its custom policy intact', (
   assert.equal(f.evaluate('JSON.stringify(_mdMyModels)'), before);
 });
 
-test('renaming a local model replaces its visible ID and leaves no stale read-only row', () => {
+test('renaming a local model replaces its visible ID and leaves no stale read-only row', async () => {
   const f = fixture();
-  f.apply({ original: 'shared-model', name: 'renamed-model' });
+  await f.apply({ original: 'shared-model', name: 'renamed-model' });
   assert.deepEqual(f.messages, []);
   assert.equal(f.evaluate('_mdMyModels[0].name'), 'renamed-model');
   assert.equal(rows(f.detail()), 1);
@@ -329,7 +357,7 @@ test('removing another model preserves the current edit draft and its unsaved fi
   await removal(f, 'data-mdel', 'local-fixture|0').click();
   assert.equal(f.evaluate('_mdDrafts.get("local-fixture").original'), 'second');
   assert.equal(f.evaluate('_mdDrafts.get("local-fixture").fields["[data-mdlabel]"]'), 'Retained draft');
-  f.apply({ original: 'second', name: 'second', label: 'Retained draft' });
+  await f.apply({ original: 'second', name: 'second', label: 'Retained draft' });
   assert.equal(f.evaluate('_mdMyModels[0].label'), 'Retained draft');
   assert.equal(f.evaluate('_mdMyModels.length'), 1);
 });

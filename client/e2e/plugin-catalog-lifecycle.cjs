@@ -84,7 +84,7 @@ if (typeof electron === 'string') {
     await pause(80);
     report.observations.lifecycleErrors = await js('return fixtureErrors.slice()');
     await check('plugin mutations do not call an undefined shell renderer',
-      '!fixtureErrors.some(message=>message.includes("renderApps"))');
+      'fixtureErrors.length===0');
     await check('successful deletion clears both mounted composer selections and chips',
       'pickers.every(row=>row.picker.selected().length===0&&!row.host.querySelector(".nplugin-chip[data-kind=plugin]"))');
     await check('plugin deletion persists clean drafts while retaining ordinary text',

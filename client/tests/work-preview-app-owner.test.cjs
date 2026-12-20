@@ -35,7 +35,14 @@ test('opening an application bridge captures native ownership before attaching i
   }
   const host = new Window(); windows.length = 0;
   const file = path.join(__dirname, '../main/work-preview.js'), module = { exports: {} };
-  vm.runInNewContext(fs.readFileSync(file, 'utf8'), { module, require: require('node:module').createRequire(file),
+  const localRequire = require('node:module').createRequire(file);
+  let changeAppearance;
+  const appearance = {
+    snapshot: () => ({ tokens: { '--accent': '#215ab3' } }),
+    subscribe: (_, callback) => { changeAppearance = callback; return () => {}; },
+  };
+  vm.runInNewContext(fs.readFileSync(file, 'utf8'), { module,
+    require: id => id === './native-theme.cjs' ? appearance : localRequire(id),
     URL, setTimeout, clearTimeout, setImmediate });
   module.exports.install({ app, WebContentsView: View, BrowserWindow: Window,
     ipcMain: { handle: (key, fn) => { handlers[key] = fn; }, on: (key, fn) => { handlers[key] = fn; } },
@@ -52,6 +59,18 @@ test('opening an application bridge captures native ownership before attaching i
   assert.ok(composer, 'the production application composer was created');
   const owner = require('../main/work-preview-app-owner.cjs');
   assert.equal(owner.assertSender(composer.webContents), true);
+  const chrome = views.find(view => view.webContents.file?.endsWith('app-window-chrome.html'));
+  const messages = [];
+  for (const view of views) view.webContents.send = (channel, payload) => messages.push({ view, channel, payload });
+  // Same font scale, new skin. Only application-owned UI should receive colors.
+  changeAppearance({ tokens: { '--accent': '#206650', '--bg-1': '#fafcfc' } });
+  const tabs = messages.find(m => m.channel === 'app-window-tabs');
+  assert.equal(tabs.view, chrome);
+  assert.equal(tabs.payload.colors.focus, '#206650');
+  assert.equal(tabs.payload.colors.bg, '#fafcfc');
+  const mode = messages.find(m => m.channel === 'app-composer-mode');
+  assert.equal(mode.view, composer);
+  assert.equal(mode.payload.focusColor, '#206650');
   account = 'another-isolated-account';
   assert.throws(() => owner.assertSender(composer.webContents), { code: 'APP_ACCOUNT_CHANGED' });
 });

@@ -1,11 +1,11 @@
-import { translateText as tx, localeMap, useLocale } from '../i18n.js'
+import { translateText as tx, useLocale } from '../i18n.js'
 import React, { useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { lockDialogScroll } from '../dialog-focus.js'
 
 // Secondary dialogs own Escape and focus while open. Closing them must not close the detail.
 export default function PluginDetailDrawer({ title, onClose, suspended = false, children }) {
-  const uiLocale = useLocale();
+  useLocale();
   const panel = useRef(null)
   const lastFocus = useRef(null)
   const close = useRef(onClose)

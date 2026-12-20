@@ -115,6 +115,26 @@ async function fixture(t, rows = [remote()]) {
     intercept: value => { intercept = value; } };
 }
 
+test('a synced computer run stays on that computer after receipt replay and reopening', async t => {
+  const row = remote();
+  row.receipt.target = { runnerKind: 'work-computer', runnerId: 'pc', runnerName: 'Office PC', agentId: 'pi' };
+  const f = await fixture(t, [row]), cloud = f.controller();
+  const updates = [];
+  cloud.onSynchronized(update => updates.push(update));
+  assert.equal((await cloud.synchronization.tick()).ok, true);
+  const restarted = f.controller();
+  const [entry] = (await restarted.history()).chats;
+  const view = await restarted.reopen(entry.id, 'pc-view');
+  f.views.push(view);
+  assert.ok(updates.length);
+  for (const item of [updates.at(-1), entry, view.historyRow()]) {
+    assert.equal(item.location, 'work-computer');
+    assert.equal(item.locationMode, 'remote');
+    assert.equal(item.workspaceLabel, 'Office PC');
+    assert.equal(item.cwd, '');
+  }
+});
+
 async function queueFixture(t, metadata = {}) {
   const row = remote();
   row.execution = { ...row.execution, status: 'queued', ...metadata };

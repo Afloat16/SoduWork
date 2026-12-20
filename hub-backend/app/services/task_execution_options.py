@@ -11,7 +11,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import models
-from ..agent_catalog import AGENTS
+from ..agent_catalog import AGENTS, LOCAL_DIALOGUE_ONLY
 from . import (
     agent_execution_options,
     agent_naming,
@@ -123,7 +123,7 @@ def substrate_options(agents: list[dict], required: list[str], current_client_id
             continue
         cli = agent_naming.cli_key(
             str(agent.get("cli") or agent.get("cliName") or ""))
-        if not cli:
+        if not cli or cli in LOCAL_DIALOGUE_ONLY:
             continue
         seat = agent_naming.desk_key(
             machine=str(agent.get("machineKey") or ""), cli=cli,

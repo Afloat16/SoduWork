@@ -14,6 +14,40 @@ function identity(uid = 'alice') {
       .toString('base64url') + '.' + 'a'.repeat(64) };
 }
 
+test('desktop history keeps Hub terminal states and the selected computer through the session bridge', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'soduwork-history-location-'));
+  const app = { getPath: () => root };
+  const states = ['cancelled', 'interrupted', 'failed', 'dispatching', 'done'];
+  const controller = create({ app, identityOf: async () => identity(), remoteDirectory: true,
+    request: async (_, route) => {
+      if (route.startsWith('/cloud-conversations/issue-executions')) return { chats: [] };
+      assert.match(route, /^\/cloud-conversations\?/);
+      return { chats: states.map((state, i) => ({
+        taskId: 'task-' + i, sessionId: 'session-' + i, ref: 'execution-' + i, state,
+        target: { runnerKind: 'work-computer', runnerName: 'Office PC', runnerId: 'office' },
+      })) };
+    } });
+  const bridge = require('../main/agent-runtime/pi-session-bridge').createPiSessionBridge({
+    app, runnerAdapters: [], sessionModule: { history: async () => ({ ok: true, chats: [] }),
+      probe: async () => ({ ok: true }), open: async () => assert.fail('browsing history must never start a session') },
+  });
+  bridge.setExternalHistory(controller);
+  t.after(async () => { await bridge.dispose(); await controller.synchronization.close(); await fs.rm(root, { recursive: true, force: true }); });
+  const directory = await controller.history();
+  assert.deepEqual(directory.chats.map(row => row.state), states);
+  for (const options of [50, { source: 'account' }]) {
+    const rows = (await bridge.history(app, options)).chats;
+    assert.equal(rows.length, states.length);
+    for (const row of rows) {
+      assert.equal(row.location, 'work-computer');
+      assert.equal(row.workspaceLabel, 'Office PC');
+      assert.equal(row.locationMode, 'remote');
+      assert.equal(row.cwd, '');
+      assert.equal(row.state, states[Number(row.id.split('-')[1])]);
+    }
+  }
+});
+
 test('desktop opens a mobile cloud conversation through the Hub directory projection', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'soduwork-cloud-remote-history-'));
   let current = identity(), polls = 0;
@@ -250,6 +284,41 @@ test('only a proven empty sync placeholder yields to its Issue history entry', a
       target:{runnerId:'runner'},ownerClientId:'desktop',workflow:true,canSend:false,canContinue:false}]:[]})});
   assert.deepEqual((await controller.history()).chats.map(row=>row.title).sort(), ['Issue','real']);
   assert.equal((await fs.readdir(receipts)).length,2);
+});
+
+test('a newer Hub state updates only the matching cached execution without dismissing approvals', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'soduwork-history-receipt-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+  const actor = identity(), owner = require('../main/platform-connections/runtime.cjs').connectionScope(actor);
+  const receipts = path.join(root, 'conversation-handoffs');
+  await fs.mkdir(receipts);
+  const chats = [];
+  for (const key of ['matching', 'other-ref', 'other-runner', 'older', 'pending', 'multiple', 'fresh-page']) {
+    const sessionId = 'cached-' + key, taskId = 'task-' + key;
+    const file = require('node:crypto').createHash('sha256').update(sessionId).digest('hex') + '.json';
+    await fs.writeFile(path.join(receipts, file), JSON.stringify({ sessionId, taskId, ref: 'run', transferId: key,
+      owner, entryKind: 'cloud', phase: 'committed', at: 100, title: key, remoteState: 'running',
+      target: key === 'other-runner' ? { runnerKind: 'cloud', runnerId: 'another' } : null,
+      remoteStateAt: key === 'fresh-page' ? 300 : undefined,
+      cloudApprovals: key === 'pending' ? [{ id: 'approval' }] : [] }));
+    chats.push({ sessionId: 'remote-' + key, taskId, ref: key === 'other-ref' ? 'previous' : 'run',
+      state: 'interrupted', at: key === 'older' ? 50 : 200, target: { runnerId: 'pc', runnerKind: 'work-computer' } });
+    if (key === 'multiple') chats.push({ ...chats.at(-1), at: 300, state: 'failed', sessionId: 'latest' });
+  }
+  const controller = create({ app: { getPath: () => root }, identityOf: () => actor, remoteDirectory: true,
+    request: async (_, route) => ({ chats: route.startsWith('/cloud-conversations?') ? chats : [] }) });
+  const rows = (await controller.history()).chats;
+  assert.equal(rows.length, 7);
+  const row = key => rows.find(item => item.id === 'cached-' + key);
+  assert.equal(row('matching').state, 'interrupted');
+  assert.equal(row('matching').location, 'work-computer');
+  assert.equal(row('other-ref').state, 'running');
+  assert.equal(row('other-runner').state, 'running');
+  assert.equal(row('other-runner').location, 'cloud');
+  assert.equal(row('multiple').state, 'failed');
+  assert.equal(row('fresh-page').state, 'running');
+  assert.equal(row('older').state, 'running');
+  assert.equal(row('pending').state, 'waiting');
 });
 
 test('a verified remote alias repairs the visible title of a legacy receipt for the same task', async t => {

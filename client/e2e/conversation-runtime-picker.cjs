@@ -4,7 +4,7 @@ const electron = require('electron');
 if (typeof electron === 'string') {
   const env = { ...process.env };
   for (const key of ['ELECTRON_RUN_AS_NODE','NODE_OPTIONS','ELECTRON_NO_ATTACH_CONSOLE','CHROME_CRASHPAD_PIPE_NAME','CHROME_CRASHPAD_PIPE_HANDLE']) delete env[key];
-  require('node:child_process').spawn(electron, [__filename], { env, windowsHide: true, stdio: 'inherit' }).on('exit', code => { process.exitCode = code ?? 1; });
+  require('node:child_process').spawn(electron, [__filename, ...process.argv.slice(2)], { env, windowsHide: true, stdio: 'inherit' }).on('exit', code => { process.exitCode = code ?? 1; });
 } else {
   const { app, BrowserWindow } = electron, fs = require('node:fs'), path = require('node:path'), os = require('node:os');
   app.disableHardwareAcceleration();
@@ -21,20 +21,24 @@ if (typeof electron === 'string') {
     await sleep(60);
   }
   async function assertRuntimeRow(expectedVersion = 'v0.4.40') {
+    await js(`document.querySelector('[data-runtime=dsh]').scrollIntoView({block:'nearest'});void 0`);
+    const point = await js(`(()=>{const r=document.querySelector('[data-runtime=dsh]').getBoundingClientRect();return{x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()`);
+    win.webContents.sendInputEvent({type:'mouseMove',...point});
+    await until(`document.querySelector('.cp-runtime-info').textContent.includes(${JSON.stringify(expectedVersion)})`);
     const row = await js(`(()=>{
-      const el=document.querySelector('[data-runtime=dsh]');el.scrollIntoView({block:'nearest'});
-      const name=el.querySelector('.cp-runtime-head b'),version=el.querySelector('.cp-runtime-version'),state=el.querySelector('.cp-runtime-state');
-      const bounds=node=>{const r=node.getBoundingClientRect();return{left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width}};
-      return{name:name.textContent,title:name.title,version:version.textContent,versionTitle:version.title,status:state.textContent,
-        nameBounds:bounds(name),versionBounds:bounds(version),copyBounds:bounds(el.querySelector('.cp-runtime-copy')),
-        metaBounds:bounds(el.querySelector('.cp-runtime-meta')),rowBounds:bounds(el),nameClipped:name.scrollWidth>name.clientWidth,
-        overflow:[...el.querySelectorAll('.cp-runtime-head>*')].some(n=>bounds(n).right>bounds(el.querySelector('.cp-runtime-copy')).right+1)};
+      const el=document.querySelector('[data-runtime=dsh]'), pop=el.closest('.cp-runtime-pop');
+      const name=el.querySelector('.cp-runtime-head b'), info=pop.querySelector('.cp-runtime-info');
+      const more=pop.querySelector('[data-runtime-more]'), footer=pop.querySelector('.cp-runtime-footer');
+      return{name:name.textContent,title:name.title,details:info.innerText,text:el.innerText,
+        nameClipped:name.scrollWidth>name.clientWidth, overflow:footer.scrollWidth>footer.clientWidth+1||el.scrollWidth>el.clientWidth+1,
+        overlap:more.checkVisibility()&&info.getBoundingClientRect().right>more.getBoundingClientRect().left+1};
     })()`);
     assert.equal(row.name,'DeepSeek Harness');assert.equal(row.title,row.name);
-    assert.equal(row.version,expectedVersion);assert.equal(row.versionTitle,expectedVersion);assert.doesNotMatch(row.status,/0\.4\.40|@openma/);
+    assert.ok(row.details.includes(expectedVersion), JSON.stringify(row));
+    assert.doesNotMatch(row.details, /@openma/);
+    assert.doesNotMatch(row.text, /0\.4\.40|0\.5\.0|@openma/);
     assert.equal(row.nameClipped,false,JSON.stringify(row));assert.equal(row.overflow,false,JSON.stringify(row));
-    assert.ok(row.versionBounds.top>=row.nameBounds.bottom-1,JSON.stringify(row));
-    assert.ok(row.copyBounds.right<=row.metaBounds.left&&row.metaBounds.right<=row.rowBounds.right,JSON.stringify(row));
+    assert.equal(row.overlap, false, JSON.stringify(row));
   }
   app.whenReady().then(async () => {
     win = new BrowserWindow({ show:false,width:1000,height:760,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false,backgroundThrottling:false,offscreen:true} });
@@ -76,7 +80,7 @@ if (typeof electron === 'string') {
         assert.equal(await js('document.querySelector("#nchatRuntimeIcon [data-agent-brand]").dataset.agentBrand'), agent);
         await js('state.busy=false;controls.render();void 0');
         if (status === 'done' && agent === 'kimi') {
-          const output = path.resolve(__dirname, '../../outputs/runtime-badge-20261110');
+          const output = process.argv[2] || path.resolve(__dirname, '../../outputs/runtime-badge-20261110');
           fs.mkdirSync(output, { recursive: true });
           fs.writeFileSync(path.join(output, 'completed-task-kimi.png'), (await win.webContents.capturePage()).toPNG());
         }
@@ -103,7 +107,7 @@ if (typeof electron === 'string') {
     await until('!document.querySelector("#nchatRuntimeAvailability").hidden');
     assert.equal(await js('document.querySelector(".nchat-runtime-pop").contains(document.querySelector("#nchatRuntimeAvailability"))'),true);
     assert.equal(await js('document.querySelector("#nchatRuntimeAvailability").checkVisibility()'),true);
-    assert.equal(await js('document.querySelectorAll("#nchatRuntimeMissing [data-runtime-missing]").length'),1);
+    assert.equal(await js('[...document.querySelectorAll("#nchatRuntimeMissing [data-runtime-missing]")].some(icon=>icon.checkVisibility())'),false);
     assert.equal(await js('document.querySelector("#nchatRuntimeMore").hidden'),false);
     await click('#nchatRuntimeMore');
     assert.equal(await js('agentManagementOpened'),1);
@@ -112,8 +116,8 @@ if (typeof electron === 'string') {
       const bounds=await js('(()=>{const r=document.querySelector(".nchat-runtime-pop").getBoundingClientRect();return{left:r.left,right:r.right,top:r.top,width:innerWidth}})()');
       assert.ok(bounds.left>=11&&bounds.right<=bounds.width-11&&bounds.top>=0,JSON.stringify(bounds));
       await assertRuntimeRow();
-      assert.equal(await js('document.querySelector("[data-runtime=dsh] .cp-runtime-state").textContent'),await js('SoduWorkI18n.translateText("可用")'));
-      const output=path.resolve(__dirname,'../outputs/deepseek-picker');fs.mkdirSync(output,{recursive:true});fs.writeFileSync(path.join(output,'agent-picker-'+width+'.png'),(await win.webContents.capturePage()).toPNG());
+      assert.equal(await js('document.querySelector(".cp-runtime-info").innerText.includes(SoduWorkI18n.translateText("可用"))'),true);
+      const output=process.argv[2] || path.resolve(__dirname,'../outputs/deepseek-picker');fs.mkdirSync(output,{recursive:true});fs.writeFileSync(path.join(output,'agent-picker-'+width+'.png'),(await win.webContents.capturePage()).toPNG());
       await js('controls.reset();void 0');
     }
     await js('runtimes.find(row=>row.id==="dsh").version="@openma/deepseek-harness-acp 0.5.0-beta.2+very.long.build.identifier";window.dispatchEvent(new Event("agent-runtimes-changed"));void 0');
@@ -124,7 +128,7 @@ if (typeof electron === 'string') {
     win.setSize(1000,760);
     await win.loadFile(path.join(__dirname,'fixtures/cloud-start-compose.html'));
     await until('document.querySelector("[data-runtime=dsh]")');await click('#cpRuntime');
-    await until('document.querySelector("[data-runtime=dsh] .cp-runtime-version").textContent==="v0.4.40"');
+    await until('document.querySelector("#cpRuntimePop .cp-runtime-info")?.checkVisibility()');
     await assertRuntimeRow();
     console.log('PASS: Chromium Agent/model controls; DeepSeek version in both pickers; preserved draft/ref, busy/failure/concurrency, stale model response, Chinese/English and narrow layout');
     app.exit(0);

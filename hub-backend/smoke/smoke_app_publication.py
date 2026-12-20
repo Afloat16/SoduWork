@@ -1,5 +1,9 @@
 """Real app submission/review/catalog HTTP flow against a temporary SQLite DB only."""
 import asyncio
+import base64
+from io import BytesIO
+from unittest.mock import patch
+from PIL import Image
 from datetime import datetime, timezone
 import os
 import tempfile
@@ -92,23 +96,67 @@ async def main():
         check('active cover URLs are rejected', unsafe.status_code == 422)
         denied = await client.patch(endpoint, headers=employee, json={'featured': True, 'coverUrl': 'https://example.invalid/cover.jpg'})
         check('device cannot recommend a plugin', denied.status_code in (401, 403))
-        recommended = await client.patch(endpoint, headers=reviewer, json={'featured': True, 'coverUrl': 'https://example.invalid/cover.jpg'})
+        png = BytesIO()
+        Image.new('RGB', (1200, 500), '#cabde4').save(png, 'PNG')
+        upload = 'data:image/png;base64,' + base64.b64encode(png.getvalue()).decode('ascii')
+        method_draft = {**draft(key='market-method'), 'template': 'method', 'ui': {}, 'name': 'Market method'}
+        submitted = await client.post('/api/v1/plugins/personal-publish', headers=employee,
+                                      json={'draft': method_draft, 'visibility': 'organization'})
+        method = submitted.json()['plugin']
+        method_path = '/api/v1/admin/plugins/' + method['id']
+        await client.post('/api/v1/admin/plugins/versions/' + method['latestVersion']['id'] + '/trust',
+                          headers=reviewer, json={'enabled': True})
+        method_detail = (await client.get(method_path, headers=reviewer)).json()
+        check('method is a market-only recommendation', method_detail['recommendationKind'] == 'plugin')
+        preview = await client.post(method_path + '/cover-preview', headers=reviewer, json={'coverUpload': upload})
+        check('admin can preview artwork without publishing it', preview.status_code == 200)
+        for field in ('composeRecommended', 'sidebarRecommended'):
+            blocked = await client.patch(method_path + '/catalog-policy', headers=reviewer, json={field: True})
+            check('ordinary plugin rejects ' + field, blocked.status_code == 422)
+        saved = await client.patch(method_path + '/catalog-policy', headers=reviewer,
+                                   json={'featured': True, 'coverUpload': upload})
+        published_method = next(row for row in (await catalog())['items'] if row['pluginId'] == method['id'])
+        check('approved method shows the same cover in the employee market as in the preview',
+              saved.status_code == 200 and published_method['marketPolicy']['featured']
+              and published_method['marketPolicy']['coverImage'] == preview.json()['coverImage'])
+        recommended = await client.patch(endpoint, headers=reviewer, json={'featured': True, 'coverUpload': upload})
         check('admin can recommend through shared policy', recommended.status_code == 200 and recommended.json()['featured'])
+        image = recommended.json()['coverImage']
         featured = next(row for row in (await catalog())['items'] if row['pluginId'] == pid)
-        check('uninstalled recommended app carries cover and install state', featured['marketPolicy']['featured'] and featured['coverUrl'] == 'https://example.invalid/cover.jpg' and not featured['installed'])
+        check('uninstalled app receives the normalized cover', featured['marketPolicy']['featured']
+              and image.startswith('data:image/webp;base64,') and featured['marketPolicy']['coverImage'] == image
+              and not featured['installed'])
+        detail = await client.get('/api/v1/admin/plugins/' + pid, headers=reviewer)
+        check('admin sees approved application classification and saved artwork',
+              detail.json()['recommendationKind'] == 'app' and detail.json()['catalogPolicy']['coverImage'] == image)
+        installed = await client.put('/api/v1/plugins/' + pid + '/installation', headers=employee,
+                                     json={'enabled': True, 'expectedVersionId': vid})
+        check('recommended app installs', installed.status_code == 200)
+        async with SessionLocal() as session:
+            install_audit = await session.scalar(select(models.AuditLog).where(
+                models.AuditLog.action == 'plugin.install', models.AuditLog.target_id == pid))
+            check('installation audit omits image bytes', install_audit and 'data:image/' not in str(install_audit.detail))
         removed = await client.patch(endpoint, headers=reviewer, json={'featured': False})
-        check('cancel recommendation preserves visibility and artwork', removed.status_code == 200 and not removed.json()['featured'] and bool(removed.json()['coverUrl']))
+        check('cancel retains administrator artwork', removed.status_code == 200 and not removed.json()['featured']
+              and removed.json()['coverImage'] == image)
+        unfeatured = next(row for row in (await catalog())['items'] if row['pluginId'] == pid)
+        check('cancel keeps the listing without publishing the image', 'coverImage' not in unfeatured['marketPolicy'])
+        restored = await client.patch(endpoint, headers=reviewer, json={'featured': True})
+        check('recommending again reuses the saved cover', restored.json()['coverImage'] == image)
         covered_draft = {**draft(key='covered-app'), 'coverUrl': 'https://example.invalid/declared-cover.jpg'}
         declared_response = await client.post('/api/v1/plugins/personal-publish', headers=employee,
             json={'draft': covered_draft, 'visibility': 'organization'})
         declared_plugin = declared_response.json()['plugin']
         await client.post('/api/v1/admin/plugins/versions/' + declared_plugin['latestVersion']['id'] + '/trust', headers=reviewer, json={'enabled': True})
-        declared_recommendation = await client.patch('/api/v1/admin/plugins/' + declared_plugin['id'] + '/catalog-policy', headers=reviewer, json={'featured': True})
+        with patch('app.services.plugin_cover_images._download', return_value=png.getvalue()):
+            declared_recommendation = await client.patch('/api/v1/admin/plugins/' + declared_plugin['id'] + '/catalog-policy', headers=reviewer, json={'featured': True})
         check('recommendation accepts artwork declared in the approved manifest', declared_recommendation.status_code == 200 and declared_recommendation.json()['coverUrl'] == covered_draft['coverUrl'])
         check('app remains isolated to its organization', not any(row['pluginId'] == pid for row in (await catalog(outsider))['items']))
         response = await client.post('/api/v1/plugins/personal-publish', headers=employee,
                                      json={'draft': draft('1.1.0'), 'visibility': 'organization'})
         check('new app version returns to quarantine', response.status_code == 200 and response.json()['plugin']['latestVersion']['trustState'] == 'quarantined')
+        check('publishing a new version never returns the private cover to authors',
+              'coverImage' not in response.json()['plugin']['catalogPolicy'])
         new_vid = response.json()['plugin']['latestVersion']['id']
         rejected = await client.post('/api/v1/admin/plugins/versions/' + new_vid + '/trust', headers=reviewer,
                                      json={'trusted': False, 'reason': 'Clarify app permissions'})

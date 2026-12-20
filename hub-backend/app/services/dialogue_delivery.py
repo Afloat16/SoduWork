@@ -68,8 +68,13 @@ def _root(cwd, key):
     return folder
 
 
-def location(cwd, key):
+def location(cwd, key, *, relative=False):
     folder = _root(cwd, key)
+    if relative:
+        return {"type": "text", "text": (
+            "Use workspace-relative paths for file tools. Save final files in "
+            + folder.relative_to(cwd).as_posix()
+            + "/ and link them relative to that directory. Confirm the write before reporting success.")}
     return {"type": "text", "text": (
         "Save the requested final files in this conversation's delivery directory: " + str(folder)
         + "\nUse absolute paths for native tool writes. Copy any finished files from tool scratch space "

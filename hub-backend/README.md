@@ -269,6 +269,14 @@ Run `python3 -m unittest test_runner_local_rpc test_runner_remote_rpc test_runne
 
 `counts.review` and `summary.pendingReviewVersions` count individual versions. `summary.attentionItems` is the sum of all action counts. Each entry in `pluginCounts` gives that plugin's pending version count (`review`) and action count (`attention`). Totals are computed before each queue preview is limited to 30 items. Review actions retain their individual `versionId`. The existing query limits of 1,000 evaluations and 500 runs in the last 30 days still apply to the corresponding action counts.
 
+## Runner database adapters
+
+Bundle a reviewed provider under `skills/mcp-tools/connectors/providers/` with matching filename, `id` and `runtimeKind`, a database category (`数据库`), and read-only tools. Set `setup.kind` to `database` and declare the field roles used by the desktop. Only trusted Python code in the Runner process can register a driver with `app.services.connector_database.register_driver(id, probe=probe, read=read, validate=validate, api_version=1)`. Register in each process that executes tools. Provider JSON and chat input cannot load code.
+
+Use integer `1` for the provider's `schemaVersion`. Both `setup.schemaVersion` and the driver's `api_version` default to `1`. The Hub skips invalid definitions individually and keeps saved accounts, OAuth references and tags during bulk updates. Restore the reviewed definition and restart to make the accounts available again. The seven original bundled databases also work with pre-setup definitions.
+
+All callbacks are synchronous. The optional `validate(values)` checks a copy of the configuration and raises on invalid input. The read-only `probe(values, timeout)` returns an authentication boolean and verification scope. Use `(False, None)` for a successful anonymous ping and raise on failure. The `read(values, tool, arguments, timeout)` callback returns data for a declared operation. The Runner checks fields and tool access, limits results and sanitizes driver failures. The returned unload function refuses to remove an active or replaced driver. Retry after calls finish. Register the adapter again after changing its definition. See `python3 -m unittest test_connector_catalog.DatabaseDriverContracts` for a synthetic example.
+
 ## Offline quality gate
 
 Native requirement preparation can save `executionSubmissionChoice` independently of the effective `executionSubmissionMode`. For the `infer` choice, completed and validated primary artifacts resolve the mode to automatic review submission; explicit manual and ambiguous legacy manual values retain their behavior. Review remains a human action owned by the requirement creator. Current-turn delivery issues expose interrupted capture, invalid output or an unavailable creator without changing approval permissions. Upgrade desktop and Hub together for the new choice acknowledgment and issue receipts.

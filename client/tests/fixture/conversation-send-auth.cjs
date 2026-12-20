@@ -119,7 +119,7 @@ async function fixture(t, spec, legacySendIdentity = false, confirmFullAccess, h
   const model = { id: 'fixture-model', key: 'fixture-only', baseUrl: 'http://model.invalid' };
   const turns = [], piHistory = new Map(), runnerHistory = new Map(), runnerInventory = new Map(), nativeHandles = new Map(), controls = [];
   let openedNumber = 0;
-  const piWorkspaces = new Map(), runnerDispatches = [];
+  const piWorkspaces = new Map(), runnerDispatches = [], piSubmissions = [];
 
   const engine = {
     isArchived: require('../../main/pi-session/session').isArchived,
@@ -139,12 +139,13 @@ async function fixture(t, spec, legacySendIdentity = false, confirmFullAccess, h
         ref: options.ref, sessionId, cwd: options.cwd, ui: {},
         on: callback => { listeners.add(callback); return () => listeners.delete(callback); },
         status: () => 'idle', inFlight: () => false,
-        snapshot: () => ({ status: 'idle', messages: messages.slice(), tools: [] }),
+        snapshot: () => ({ status: 'idle', messages: messages.slice(), tools: [], accessPolicy: options.accessPolicy }),
         historyRow: () => ({ id: sessionId, adapterId: 'pi', cwd: options.cwd }),
         cancel() { controls.push('cancel'); },
         cancelQueued() { controls.push('cancelQueued'); return { ok: true }; },
         updateQueue() { controls.push('updateQueue'); return { ok: true }; },
-        submit(text) {
+        submit(text, files, options) {
+          piSubmissions.push({text, files, options});
           turns.push({ adapter: 'pi', text });
           messages.push({ role: 'user', text });
           listeners.forEach(fn => fn({ kind: 'turn-dequeued' }));
@@ -165,8 +166,7 @@ async function fixture(t, spec, legacySendIdentity = false, confirmFullAccess, h
   };
   const runtime = { async rpc(op, input) {
     if (op === 'runtime.models') return { ok: true, data: { ok: true, catalogAvailable: true, models: [{ id: 'account-model' }] } };
-    if (op === 'runtime.detect') return { ok: true, data: { installed: true, state: 'ready',
-      accessControl: catalog.runtime(input.key)?.accessControl } };
+    if (op === 'runtime.detect') return require('./runner-access.cjs').runnerDetected(input.key, fixtureCatalog);
     if (op === 'job.dispatch') {
       runnerDispatches.push(input);
       const ref = _uuidV5('9af442c8-cd1d-4b91-a668-22da2b2635bf', 'chat:' + input.task.id + ':' + input.cli);
@@ -234,7 +234,7 @@ async function fixture(t, spec, legacySendIdentity = false, confirmFullAccess, h
     }
     return result;
   }
-  return { root, app, open, send, installed, bridge, ipcBridge, engine, turns, runnerDispatches, memories, handlers,
+  return { root, app, open, send, installed, bridge, ipcBridge, engine, turns, piSubmissions, runnerDispatches, memories, handlers,
     event, listeners, frames, controls, closeWindow: () => window.emit('closed'),
     emit: (handle, kind) => nativeHandles.get(handle.ref).emit(kind),
     openInstalled: options => handlers.get('pi-session-open')(event, { capabilities: [], ...options }),

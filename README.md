@@ -246,6 +246,8 @@ A skill tells AI how to do something. An agent wraps AI into an assistant. SoduW
 
 **From your chat to your playbook — yours or the team's**: create or save a plugin in chat → pre-check and try it locally → keep it for yourself, or submit it for review and publish it to the team catalog. Solo use stays light; team sharing adds review, grants and versioning.
 
+Open **Plugins** to pin up to three favorites, find a connection by tag, try a skill in chat, or browse the marketplace. The creation buttons open a regular chat with the corresponding built-in assistant. Changing the accent in **Appearance** updates all four tabs while they are open.
+
 <details>
 <summary>Example: a weekly brief checked against its sources</summary>
 

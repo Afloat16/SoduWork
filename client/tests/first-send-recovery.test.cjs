@@ -33,6 +33,130 @@ function fixture(t) {
   return { root, a, b, opens, sends, config, request, use: owner => { current = owner; } };
 }
 
+test('creator credentials in text, plugin values and inputs never reach the first-send journal', async t => {
+  const f = fixture(t), pluginId = 'local:mcp-studio';
+  let received;
+  const service = create({ ...f.config, async send(...args) {
+    received = fs.readFileSync(args[3][0].path, 'utf8');
+    return f.config.send(...args);
+  } });
+  const secret = 'password=synthetic-test-only';
+  const { zip } = require('../../skills/skill-studio/scripts/skill-zip.cjs');
+  const source = path.join(f.root, 'openapi.yaml');
+  fs.writeFileSync(source, '\ufeff' + secret, 'utf16le');
+  for (const patch of [
+    { text: secret },
+    { text: '连接 PostgreSQL jdbc:postgresql://db.example.invalid/orders' },
+    { text: '连接 Demo 密码是 synthetic-test-only' },
+    { turn: { plugins: [{ pluginId }], inputPreparation: { userText: '用户名：reader' } } },
+    { attachments: [{ name: 'db.txt', data: Buffer.from('jdbc:postgresql://db.example.invalid/orders') }] },
+    { attachments: [{ name: 'db.zip', data: zip({ 'spec/settings.txt': 'PG_USER=reader' }) }] },
+    { open: { contextPrompts: [secret] } },
+    { turn: { plugins: [{ pluginId, inputValues: { brief: secret } }] } },
+    { attachments: [{ name: '.env', data: Buffer.from('private') }] },
+    { attachments: [{ name: 'openapi.yaml', path: source }] },
+    { attachments: [{ name: 'a.txt', data: Buffer.from('safe') }, { name: 'mcp.json', data: Buffer.from(secret) }] },
+    { attachments: [{ name: 'bundle.skill', data: zip({ 'fixture/SKILL.md': secret }) }] },
+  ]) {
+    const result = await service.start(null, { ...f.request(), turn: { plugins: [{ pluginId }] }, ...patch });
+    assert.equal(result.ok, false);
+    assert.equal(result.notSent, true);
+    assert.doesNotMatch(JSON.stringify(result), /synthetic-test-only/);
+  }
+  assert.deepEqual(fs.readdirSync(f.root), ['openapi.yaml']);
+  assert.deepEqual(f.opens, []);
+  fs.writeFileSync(source, 'password: ${DB_PASSWORD}');
+  const request = { ...f.request(), turn: { plugins: [{ pluginId, inputValues: { target: 'soduwork' } }] },
+    attachments: [{ name: 'openapi.yaml', path: source }] };
+  const result = await service.start(null, request);
+  assert.equal(result.ok, true, result.reason);
+  await service.act(null, request.intentId, 'wait');
+  assert.deepEqual(f.sends[0].options.plugins, request.turn.plugins);
+  await require('../main/pi-session/creation-inputs.cjs').prepare([{name: 'docs.html',
+    data: Buffer.from('<p>https://projects.invalid/mcp requires X-MCP-Key and OAuth Bearer login.</p>') }], true);
+  assert.equal(received, 'password: ${DB_PASSWORD}');
+});
+
+test('pasted database credentials stay in memory for both starter and live conversation drafts', () => {
+  const storage = new Map();
+  const window = { CreationCredentials: require('../core/creation-credentials'), localStorage: {
+    getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key),
+  } };
+  const input = { value: ['连接「MySQL」 #reports', 'db.example.invalid:3306', 'username: demo_reader',
+    'password: synthetic#privateFragment'].join('\n') };
+  const source = fs.readFileSync(path.join(__dirname, '../components/panels/chat-draft-recovery.js'), 'utf8');
+  require('node:vm').runInNewContext(source, { window, document: { getElementById: () => input }, setTimeout, clearTimeout });
+  const createDrafts = () => window.ChatDraftRecovery.create({
+    _sessionId: 'live', _conversationDrafts: new Map(), _draftStorageKey: 'drafts',
+  });
+  const starter = 'create:connector:create:connector-mysql';
+  const drafts = createDrafts();
+  drafts._rememberConversationText('ordinary', 'keep this draft');
+  drafts._rememberConversationText('punctuation', '连接「Redis」\nlocalhost\npassword: ;#privateFragment');
+  drafts._rememberConversationText('short', '连接「Redis」\nlocalhost\npassword: example');
+  drafts._rememberConversationDraft(starter, { input, creating: true });
+  drafts._rememberConversationDraft();
+  drafts._flushConversationDrafts();
+  assert.deepEqual(JSON.parse(storage.get('drafts')).map(row => row.key), ['ordinary']);
+  assert.doesNotMatch(storage.get('drafts'), /db\.example|demo_reader|synthetic|privateFragment/);
+  const restarted = createDrafts();
+  assert.equal(restarted._conversationDraftText('ordinary'), 'keep this draft');
+  for (const key of [starter, 'live']) {
+    assert.equal(drafts._conversationDraftText(key), input.value);
+    assert.equal(restarted._conversationDraftText(key), '');
+  }
+});
+
+test('HTML connector guides allow credential labels but never exempt other assignments', async t => {
+  const f = fixture(t);
+  const { prepare } = require('../main/pi-session/creation-inputs.cjs');
+  const pluginId = 'local:mcp-studio';
+  const guide = [
+    '<p>https://projects.invalid/mcp</p>',
+    '<pre>"X-MCP-Key": "&lt;系统客户端密钥&gt;",',
+    '"Authorization": "Bearer &lt;最终用户 Keycloak JWT&gt;"</pre>',
+    'token=&lt;ORG JWT&gt;；Authorization: Bearer &lt;最终用户 Keycloak 令牌&gt;。',
+    '<code>API_KEY: &lt;YOUR_API_KEY&gt;</code>',
+  ].join('\n');
+  const item = (text, name = 'guide.html') => ({ name, data: Buffer.from(text) });
+  const service = create(f.config);
+  const request = { ...f.request('帮我创建项目连接'), turn: { plugins: [{ pluginId }] } };
+  for (const text of [
+    'X-MCP-Key: test-only',
+    'Authorization: Bearer test-only',
+    'token=&lt;test-only&gt;',
+    'password=&lt;YOUR_PASSWORD&gt;test-only',
+    'token=&lt;ORG JWT',
+    'username=reader',
+    '<script>const password="test-only"</script>',
+  ]) {
+    const result = await service.start(null, { ...request, attachments: [item(guide + '\n' + text)] });
+    assert.equal(result.notSent, true, text);
+    assert.doesNotMatch(JSON.stringify(result), /test-only/);
+  }
+  assert.deepEqual(f.opens, []);
+  assert.deepEqual(fs.readdirSync(f.root), []);
+  await assert.rejects(prepare([item(guide, 'guide.txt')], true), /凭据/);
+  const [checked] = await prepare([item(guide)], true);
+  assert.equal(checked.data.toString(), guide);
+  const result = await service.start(null, { ...request, attachments: [item(guide)] });
+  assert.equal(result.ok, true, result.reason);
+  await service.act(null, request.intentId, 'wait');
+  assert.deepEqual(f.sends[0].options.plugins, request.turn.plugins);
+});
+
+test('a local credential template cannot be sent or journaled even outside creation mode', async t => {
+  const f = fixture(t), service = create(f.config);
+  const text = require('../core/connector-secret-file').marker + ' synthetic';
+  for (const input of [{ text }, { attachments: [{ name: 'renamed.txt', data: Buffer.from(text) }] }]) {
+    const result = await service.start(null, { ...f.request('hello'), turn: {}, ...input });
+    assert.equal(result.notSent, true);
+    assert.match(result.reason, /凭据文件/);
+  }
+  assert.deepEqual(fs.readdirSync(f.root), []);
+  assert.deepEqual(f.opens, []);
+});
+
 test('click timing is associated with a persisted, attachment-complete receipt', async t => {
   const f = fixture(t), measured = [];
   const request = f.request();
@@ -159,6 +283,25 @@ test('pre-admission refusal retains the allocated handle and recognizes only the
   const restarted = create(config); await restarted.list(null); await tick();
   assert.equal((await restarted.act(null, req.intentId, 'wait')).row.status, 'accepted');
   assert.equal(f.opens.length, 1); assert.deepEqual(sends.map(row => row.ref), ['ref-1', 'ref-1']);
+});
+
+test('an in-place first-send retry preserves the explicit exit from a creator', async t => {
+  const f = fixture(t), req = f.request();
+  req.turn = { plugins: [{ pluginId: 'local:skill-studio' }] };
+  const service = create({ ...f.config, async send(...args) {
+    await f.config.send(...args);
+    return f.sends.length === 1 ? { ok: false, notSent: true, reason: 'preflight refused' } : { ok: true };
+  } });
+  await service.start(null, req);
+  const failed = (await service.act(null, req.intentId, 'wait')).row;
+  const retry = { expected: failed.attemptId, sessionId: failed.sessionId, ref: 'ref-1', attemptId: 'ui-plain-chat' };
+  const result = await service.start(null, { ...req, text: 'Ordinary chat',
+    turn: { plugins: [], clearPluginSelection: true } }, retry);
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(f.sends[0].options.clearPluginSelection, undefined);
+  assert.equal(f.sends[1].options.clearPluginSelection, true);
+  assert.deepEqual(f.sends[1].options.plugins, []);
+  assert.equal(f.opens.length, 1);
 });
 
 test('an edited retry on a different runtime records its native segment and keeps its original conversation', async t => {

@@ -20,6 +20,49 @@ test('fresh and partial configurations hide desktop widgets without rewriting ex
   }
 });
 
+test('config retries only notify when the merge replaces a choice made in this window', async () => {
+  for (const overlap of [false, true]) {
+    const messages = [], writes = [];
+    const f = fixture({ syncConfig: async cfg => {
+      writes.push([cfg.theme, cfg.fontScale]);
+      if (writes.length > 1) return true;
+      return { conflict: true, current: { theme: 'green' },
+        conflictingKeys: ['theme'], accept() {} };
+    } });
+    f.context.petSay = message => messages.push(message);
+    Object.assign(f.Store.cfg, { theme: 'blue', fontScale: 'large' });
+    if (overlap) f.Store.saveCfg('theme');
+    f.Store.saveCfg('fontScale');
+    f.timers.filter(timer => timer.ms === 400).at(-1).fn();
+    await settle();
+    assert.deepEqual(writes, [['blue', 'large'], ['green', 'large']]);
+    assert.deepEqual(messages, overlap ? ['设置已在其他窗口更新，请核对后重新保存。'] : []);
+  }
+});
+
+test('opening preferences silently reconciles a stale pending theme and retries the merged settings', async () => {
+  const writes = [], messages = [];
+  const f = fixture({
+    online: true, getConfig: async () => ({}),
+    getTasksSnapshot: async () => ({ online: true, items: [] }),
+    syncConfig: async cfg => {
+      writes.push([cfg.theme, cfg.fontScale]);
+      if (writes.length > 1) return true;
+      return { conflict: true, current: { theme: 'green' }, conflictingKeys: ['theme'], accept() {} };
+    }
+  }, {
+    soduwork_work_cfg_v5: JSON.stringify({ theme: 'blue', fontScale: 'large' }),
+    soduwork_work_cfg_v5_sync_pending: '1'
+  });
+  f.context.__deskPanel = 'preferences';
+  f.context.petSay = message => messages.push(message);
+  await f.Store.init();
+  await settle();
+  assert.deepEqual(writes, [['blue', 'large'], ['green', 'large']]);
+  assert.equal(f.values.has('soduwork_work_cfg_v5_sync_pending'), false);
+  assert.deepEqual(messages, []);
+});
+
 test('a remote skin patch wins over an older config fetch and refreshes the originating window', async () => {
   const config = deferred(), calls = [];
   const f = fixture({ online: true, getConfig: () => config.promise,
@@ -27,8 +70,11 @@ test('a remote skin patch wins over an older config fetch and refreshes the orig
   f.context.refreshSkinAppearance = previous => calls.push(previous);
   const previous = f.Store.cfg._lastSkinId;
   await f.Store.init();
+  const messages = [];
+  f.context.petSay = message => messages.push(message);
   f.Store.applyServerEvent({ type: 'config.patch', patch: { character: 'diamond', theme: 'vivid',
     tube: 'glass', _lastSkinId: 'diamond-ice', _defaultLogoVersion: 1 } });
+  assert.deepEqual(messages, ['管理员更新了设置～']);
   config.resolve({ character: 'box', _lastSkinId: 'box-biz' }); await settle();
   assert.equal(f.Store.cfg.character, 'diamond');
   assert.deepEqual(calls, [previous]);
@@ -36,7 +82,7 @@ test('a remote skin patch wins over an older config fetch and refreshes the orig
 });
 
 function fixture(api, seed, options) {
-  const values = new Map(Object.entries(seed || {}));
+  const values = seed instanceof Map ? seed : new Map(Object.entries(seed || {}));
   const events = [];
   const timers = [];
   const listeners = new Map();
@@ -507,6 +553,60 @@ test('a locale changed after startup is protected from a late Hub patch', async 
   f.Store._applyConfigPatch({ locale: 'en-US', theme: 'remote' });
   assert.equal(f.Store.cfg.locale, 'ja-JP');
   assert.equal(f.Store.cfg.theme, 'remote');
+});
+
+test('an unrelated save from a lagging window cannot undo a language selection', () => {
+  const key = 'soduwork_work_cfg_v5';
+  const storage = new Map([[key, JSON.stringify({ locale: 'en-US' })]]);
+  const workspace = fixture({}, storage), overlay = fixture({}, storage);
+  let receive;
+  workspace.context.soduWorkAPI = { onBroadcast(fn) { receive = fn; } };
+  for (const { context } of [workspace, overlay]) {
+    context.document.documentElement.dataset = {};
+    for (const file of ['i18n.js', 'win-bridge.js']) {
+      vm.runInContext(fs.readFileSync(path.join(__dirname, '../core', file), 'utf8'), context);
+    }
+  }
+  const i18n = workspace.context.SoduWorkI18n;
+  i18n.setLocale('ko-KR');
+  // The overlay has not processed the workspace's storage or IPC events yet.
+  assert.equal(overlay.Store.cfg.locale, 'en-US');
+  overlay.Store.cfg.petVisible = true;
+  overlay.Store.saveCfg();
+  receive('cfg');
+  assert.equal(i18n.getLocale(), 'ko-KR');
+  assert.equal(workspace.Store.cfg.petVisible, true);
+  assert.equal(JSON.parse(storage.get(key)).locale, 'ko-KR');
+
+  // Even an already stored stale snapshot must not replace the explicit mirror.
+  storage.set(key, JSON.stringify({ locale: 'en-US', petVisible: false }));
+  receive('cfg');
+  assert.equal(workspace.Store.cfg.petVisible, false);
+  assert.equal(workspace.Store.cfg.locale, 'ko-KR');
+  assert.equal(storage.get(key + '_locale'), 'ko-KR');
+  assert.deepEqual(workspace.events.filter(e => e.type === 'soduwork-locale-change').map(e => e.detail.locale),
+    ['en-US', 'ko-KR']);
+});
+
+test('a pending config retry keeps the current device language and the original unrelated edit', async () => {
+  const key = 'soduwork_work_cfg_v5', draft = key + '_sync_pending@alice:ops';
+  const sent = [];
+  const f = fixture({
+    taskStorageKey: kind => 'alice:' + kind,
+    getConfig: async () => ({}),
+    getTasksSnapshot: async () => ({ online: true, items: [] }),
+    syncConfig: async cfg => { sent.push([cfg.locale, cfg.theme]); return true; },
+  }, {
+    [key]: JSON.stringify({ locale: 'ko-KR' }),
+    [key + '_locale']: 'ko-KR',
+    [key + '_locale_explicit']: '1',
+  });
+  f.values.set(draft, JSON.stringify({ ...f.Store.cfg, locale: 'en-US', theme: 'jade' }));
+  await f.Store.init();
+  await settle();
+  assert.deepEqual(sent, [['ko-KR', 'jade']]);
+  assert.equal(f.Store.cfg.locale, 'ko-KR');
+  assert.equal(f.values.has(draft), false);
 });
 
 test('a mirror without local config does not block the first remote locale hydration', async () => {

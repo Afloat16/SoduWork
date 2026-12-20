@@ -105,6 +105,7 @@ test('every Runner substrate sends the original request and a live catalog witho
   for (const runtimeSpec of runtimeSpecs) await t.test(runtimeSpec.id, async () => {
     const requests = [];
     const runnerRuntime = { async rpc(op, payload) {
+      if (op === 'runtime.detect') return require('./fixture/runner-access.cjs').runnerDetected(payload.key);
       if (op === 'runtime.models') return { ok: true, data: { ok: true, catalogAvailable: false, nativeDefaultAvailable: true, models: [] } };
       if (op === 'job.dispatch') {
         requests.push({ prompt: payload.task.note, skills: payload.ctx.skills, automatic: payload.ctx.automaticSkills });
@@ -125,7 +126,8 @@ test('every Runner substrate sends the original request and a live catalog witho
       modelConfig: { fetchModel: async () => ({ ok: true, model: { id: 'fixture', key: 'test', baseUrl: 'http://model.invalid' } }) } });
     let enabled = spec;
     const session = await adapter.createSession({ runtimeId: runtimeSpec.id, identity: { clientId: 'fixture-user' },
-      native: { runner: { openOptions: { ...spec, resolveEnabledSkills: async () => enabled, ref: 'skill-test-' + runtimeSpec.id } } } });
+      native: { runner: { openOptions: { ...spec, ...require('./fixture/runner-access.cjs').interactiveGrant(runtimeSpec.id, spec.cwd),
+        resolveEnabledSkills: async () => enabled, ref: 'skill-test-' + runtimeSpec.id } } } });
     try {
       for (const [index, raw] of turns.entries()) {
         if (index === 2) enabled = { ...spec, skillDirs: [] };

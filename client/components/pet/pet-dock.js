@@ -23,9 +23,6 @@
   const AUTOMATION_SVG = dockSvg('automation');
   const TASKBOARD_SVG = dockSvg('taskboard');
   const NOTICE_SVG = dockSvg('notice');
-  /* Quick skin selection from the dock. */
-  const SKIN_SVG = '<svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18h1.8a2.2 2.2 0 0 0 1.6-3.7 2.2 2.2 0 0 1 1.6-3.7H19a2 2 0 0 0 2-2A8.6 8.6 0 0 0 12 3z"/>' +
-    '<circle cx="7.6" cy="10.4" r="1.15"/><circle cx="11.1" cy="7.4" r="1.15"/><circle cx="15.6" cy="8.2" r="1.15"/></svg>';
   const DOCK_SNAP = 28;
 
   let dragActive = false, dragPointerId = null, dragMoved = false;
@@ -55,15 +52,17 @@
   function renderDockSkin() {
     const el = document.getElementById('dockSkin');
     if (!el) return;
-    const skins = (typeof SkinRegistry !== 'undefined') ? SkinRegistry.getSkins() : [];
+    const skins = (typeof SkinRegistry !== 'undefined') ? SkinRegistry.getSelectableSkins() : [];
     const cur = (typeof currentSkinId === 'function') ? currentSkinId() : '';
     const esc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
       .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     const rows = skins.map((s) => {
       const on = s.id === cur;
-      return '<button class="dsk-item' + (on ? ' on' : '') + '" data-skin-id="' + esc(s.id) + '" title="' + esc(s.desc || s.name) + '">' +
+      const name = !s._remote && typeof SoduWorkI18n !== 'undefined' && SoduWorkI18n.translateText
+        ? SoduWorkI18n.translateText(s.name) : s.name;
+      return '<button class="dsk-item' + (on ? ' on' : '') + '" data-skin-id="' + esc(s.id) + '" title="' + esc(s.desc || name) + '">' +
         '<i class="dsk-dot" style="background:' + esc(s.bg || '#eef4ff') + '"><b style="background:' + esc(s.bearColor || '#8fbdf0') + '"></b></i>' +
-        "<span class=\"dsk-name\" data-user-content>" + esc(s.name) + '</span>' +
+        "<span class=\"dsk-name\" data-user-content>" + esc(name) + '</span>' +
         (on ? '<svg class="dsk-check" viewBox="0 0 24 24"><path d="M5 12.5l4.2 4.2L19 7.5"/></svg>' : '') +
         '</button>';
     }).join('');
@@ -311,7 +310,7 @@
       cfg.dockY = Math.round(Math.max(limits.top, Math.min(pendingTop, limits.maxY)));
       const x = Math.max(limits.left, Math.min(pendingLeft, limits.maxX));
       cfg.dockX = x >= limits.maxX - DOCK_SNAP ? null : Math.round(x);
-      if (typeof saveCfg === 'function') saveCfg();
+      if (typeof saveCfg === 'function') saveCfg('dockX', 'dockY');
     }
     if (dock) placeDock(dock);
     if (typeof shrinkFromOverlay === 'function') shrinkFromOverlay();

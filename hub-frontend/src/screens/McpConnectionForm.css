@@ -13,6 +13,8 @@
 .connector-form :is(input,select,textarea):focus-visible{outline:2px solid var(--accent);outline-offset:0;box-shadow:none}
 .connector-form .connector-autogrow{min-height:72px;max-height:320px;overflow-y:auto;resize:none;scrollbar-width:thin}
 .connector-fields{display:grid;gap:16px}
+.connector-fields .connector-write{display:flex;gap:8px;cursor:pointer}
+.connector-fields .connector-write input{margin-top:2px;accent-color:var(--accent)}
 .connector-form-help{font-size:13px;align-self:flex-start;color:var(--accent)}
 .connector-advanced{border-top:1px solid var(--line)}
 .connector-advanced>summary{padding:16px 0 0;display:flex;justify-content:space-between;align-items:center;cursor:pointer;font-size:13px;color:var(--ink-3);list-style:none}

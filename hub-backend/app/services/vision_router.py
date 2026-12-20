@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import get_settings
 from ..models import Client
-from . import model_catalog, model_errors
+from . import model_catalog, model_errors, svg_source
 
 MAX_IMAGES = 4
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
@@ -54,7 +54,8 @@ def _validated_images(raw: Any) -> list[dict[str, str]]:
             raise VisionInputError(f"第 {index} 张图片格式不正确")
         mime = str(item.get("mimeType") or item.get("type") or "").lower().split(";", 1)[0].strip()
         mime = {"image/jpg": "image/jpeg", "image/pjpeg": "image/jpeg"}.get(mime, mime)
-        if not _IMAGE_MIME.fullmatch(mime):
+        is_svg = svg_source.is_svg(item.get("filename") or item.get("name"), mime)
+        if not is_svg and not _IMAGE_MIME.fullmatch(mime):
             raise VisionInputError(f"第 {index} 张图片格式暂不支持（{mime or '未知格式'}）")
         data = str(item.get("data") or "").strip()
         try:
@@ -68,7 +69,13 @@ def _validated_images(raw: Any) -> list[dict[str, str]]:
         total += len(decoded)
         if total > MAX_TOTAL_BYTES:
             raise VisionInputError("本次图片总大小超过 20 MB")
-        output.append({"mimeType": mime, "data": data})
+        if is_svg:
+            try:
+                output.append({"text": svg_source.block(decoded, len(raw))})
+            except ValueError as exc:
+                raise VisionInputError(str(exc)) from exc
+        else:
+            output.append({"mimeType": mime, "data": data})
     return output
 
 
@@ -159,7 +166,7 @@ async def analyze(session: AsyncSession, client: Client, raw_images: Any,
                 str(context or "").strip()[:MAX_CONTEXT_CHARS] +
                 "\n\n请按系统规定的 JSON 结构观察以下图片。",
     }]
-    user_content.extend({
+    user_content.extend({"type": "text", "text": item["text"]} if "text" in item else {
         "type": "image_url",
         "image_url": {"url": f"data:{item['mimeType']};base64,{item['data']}", "detail": "high"},
     } for item in images)

@@ -144,7 +144,16 @@ class TokenQuotaTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result.status_code, 200, result.text)
             return result.json()
 
-        pending = (await overview())["recent"][0]
+        original = await overview()
+        pending = original["recent"][0]
+        grouped = await self.http.get("/api/v1/usage/me?work_view=true", headers=self.headers)
+        self.assertEqual(grouped.status_code, 200, grouped.text)
+        report = grouped.json()
+        self.assertTrue(report["recentByWork"])
+        self.assertEqual(report["summary"], original["summary"])
+        self.assertEqual(report["recent"][0]["sourceId"], "")
+        self.assertEqual(report["recent"][0]["eventId"], pending["eventId"])
+        self.assertIn("requests", report["recent"][0])
         self.assertEqual((pending["sourceVerification"], pending["sourceId"], pending["title"]),
                          ("unverified", "", "对话"))
         async with self.sessions() as session:

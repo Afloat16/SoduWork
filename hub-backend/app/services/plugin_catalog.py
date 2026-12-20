@@ -213,7 +213,8 @@ async def client_catalog(session: AsyncSession, org_id: str | None,
                 entrypoints, ui, has_workflow=has_workflow, jiyong=manifest.get('jiyong'))
             audience_mode = plugin_audience.normalize(version.visibility)
             provenance = _provenance(version)
-            market_policy = plugin_marketplace.public_policy(policies.get(plugin.id))
+            policy = policies.get(plugin.id)
+            market_policy = plugin_marketplace.public_policy(policy)
             platforms = _public_platforms(report, manifest, plugin.key)
             current = {
                 "pluginId": plugin.id, "key": plugin.key,
@@ -225,7 +226,8 @@ async def client_catalog(session: AsyncSession, org_id: str | None,
                 "description": str(manifest.get("description") or plugin.description or ""),
                 **({'locales': manifest['locales']} if manifest.get('locales') else {}),
                 "icon": plugin_icons.public(manifest.get('icon')),
-                "coverUrl": market_policy.get('coverUrl') or plugin_covers.public(manifest.get('coverUrl')),
+                "coverUrl": "" if policy and policy.cover_image else (
+                    market_policy.get("coverUrl") or plugin_covers.public(manifest.get("coverUrl"))),
                 "category": str(market_policy.get("category") or "general"),
                 "declaredCategory": str(manifest.get("category") or ""),
                 "sourceKind": str(report.get("sourceKind") or plugin.source_kind),
@@ -447,6 +449,9 @@ async def client_catalog(session: AsyncSession, org_id: str | None,
                                        "label": "你没有这个插件的使用权限"}
             item["listed"] = False
             item["installationState"] = "permission_denied"
+        policy = policies.get(item["pluginId"])
+        if item["listed"] and policy and policy.featured and policy.cover_image:
+            item["marketPolicy"]["coverImage"] = policy.cover_image
     rows.sort(key=lambda item: (
         not bool(item["marketPolicy"].get("featured")),
         int(item["marketPolicy"].get("sort") or 0),

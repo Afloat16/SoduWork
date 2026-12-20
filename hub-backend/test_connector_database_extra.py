@@ -26,6 +26,12 @@ def spec(kind, **env):
     return {"name": "fixture", "command": "soduwork-connector", "args": [kind], "env": env}
 
 
+def sql_spec(kind, **extra_fields):
+    prefix = "PG_" if kind == "postgres" else "MYSQL_"
+    return spec(kind, **{prefix + "HOST": "localhost", prefix + "USER": "reader",
+                         prefix + "DATABASE": "orders", prefix + "PASSWORD": "fixture", **extra_fields})
+
+
 def result(spec_, name, args=None):
     data = json.loads(db.execute(spec_, "call", name, args))
     return json.loads(data["content"][0]["text"])
@@ -139,7 +145,10 @@ class DatabaseExtraTests(unittest.TestCase):
                 conn.execute("INSERT INTO reports VALUES (1, '测试', x'ff01')")
             before = path.read_bytes()
             target = spec("sqlite", SQLITE_PATH=str(path))
-            self.assertEqual(health(target)["connectionState"], "verified")
+            check = health(target)
+            self.assertEqual(check["verificationScope"], "file")
+            self.assertTrue(check["connectivityTested"])
+            self.assertFalse(check["authenticationTested"])
             self.assertEqual(result(target, "list_tables")["rows"], [["reports"]])
             rows = result(target, "read_rows", {"table": "reports"})
             self.assertEqual(rows["columns"], ["identifier", "title", "payload"])
@@ -219,7 +228,7 @@ class DatabaseExtraTests(unittest.TestCase):
         def reply(request):
             sql = request[3].decode()
             if "SELECT 1" in sql:
-                return 200, {}, {"data": [{"connected": 1}]}
+                return 200, {}, {"data": [{"connected": 1, "db": "default", "principal": "reader"}]}
             return 200, {}, {"meta": [{"name": "name"}], "data": [{"name": "events"}]}
         with http_server(reply) as (url, requests):
             target = spec("clickhouse", CH_URL=url, CH_DATABASE="default", CH_USER="reader", CH_PASSWORD="secret")

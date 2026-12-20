@@ -15,14 +15,15 @@ def insert_tables(kind, config):
         return set()
     names = {item.strip() for item in config.get(INSERT_LIST.get(kind), "").split(",") if item.strip()}
     if kind == "postgres":
-        return {name if "." in name else "public." + name for name in names}
+        return {name if name == "*" or "." in name else "public." + name for name in names}
     return names
 
 
 def authorize(kind, config, args):
     table = args["table"]
     target = args.get("schema", "public") + "." + table if kind == "postgres" else table
-    if target not in insert_tables(kind, config):
+    allowed = insert_tables(kind, config)
+    if "*" not in allowed and target not in allowed:
         raise InputError("此连接未授权向该表新增数据")
     if not 1 <= len(args["values"]) <= 100:
         raise InputError("新增一行须提供 1 至 100 个字段")

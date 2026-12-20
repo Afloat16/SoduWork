@@ -13,6 +13,9 @@ test('workspace rail reuses the apps page gift icon and restores other sidebar i
   assert.match(shell, /class="ws-icon-line"[^>]+data-icon="' \+ key/);
   assert.doesNotMatch(shell, /MULTI_SOLID_ICONS|APP_ICON_FIXED_COLORS|colorfulSolid/);
   assert.doesNotMatch(css, /ws-rail-button\.active \.ws-icon-solid\[data-icon=/);
-  assert.match(css, /\.ws-rail-account\{[^}]*width:32px;height:32px/);
-  assert.match(css, /\.ws-rail-avatar\{[^}]*width:24px;height:24px/);
+});
+
+test('bottom rail controls share a button size and equal circular faces', () => {
+  assert.match(css, /\.ws-rail-account,\.ws-rail-button\{[^}]*width:36px;height:36px/);
+  assert.match(css, /\.ws-rail-bottom \.ws-rail-button svg,\s*\.ws-rail-avatar\{width:24px;height:24px;border-radius:50%/);
 });

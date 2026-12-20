@@ -100,7 +100,10 @@ function _skillRoots(app, resourceRoot = process.resourcesPath) {
 function _runnerEnv(base, deviceSecret, app, resourceRoot) {
   const env = require('./source-windows-profile.cjs').childEnvironment(app, base, { ...(base || {}) });
   const denied = new Set([...RUNNER_ENV_DENY, ...RUNNER_INSTANCE_ENV_DENY]);
-  Object.keys(env).forEach(key => { if (denied.has(key.toUpperCase())) delete env[key]; });
+  Object.keys(env).forEach(key => { if (denied.has(key.toUpperCase()) ||
+    /^(?:CONNECTOR_|AUTH_SECRET$|DATABASE_URL$|ADMIN_PASS$)/i.test(key)) delete env[key]; });
+  if (process.platform === 'darwin' && app?.getPath)
+    env.SODUWORK_PRIVATE_PATHS = JSON.stringify(require('./agent-runtime/connector-isolation.cjs').privatePaths(app, env));
   require('./runner-museapp-environment.cjs').applyToRunner(env);
   env.SODUWORK_DEVICE_SECRET = String(deviceSecret || '');
   /*

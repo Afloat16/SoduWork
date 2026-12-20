@@ -192,3 +192,24 @@ assert.equal(tools.batchSummary([modelErrorPreview]).errors, 0);
 assert.equal(tools.batchSummary([modelErrorPreview]).state, 'cancelled');
 assert.equal(tools.batchSummary([{ ...modelErrorPreview, isError: true }]).state, 'error');
 console.log('conversation workspace checks passed');
+
+const repair = running('soduwork_agent_setup', { action: 'install', agentKey: 'codex', runnerId: 'desktop' },
+  { partial: JSON.stringify({ state: 'running', operation: 'update', message: 'Checking package' }) });
+assert.equal(tools.render(repair).title, '修复底座');
+assert.match(tools.render(repair).sub, /codex.*desktop\s+Checking package/);
+const failed = tools.render({ ...repair, state: 'done', result: JSON.stringify({ message: '<script>test</script>' }) });
+assert.doesNotMatch(failed.body, /<script>/);
+assert.doesNotMatch(failed.sub, /正在自动跟踪/);
+
+const deniedInstall = { ...repair, state: 'error', isError: true, partial: '',
+  result: 'Access denied by user or policy. Do not retry the same operation or bypass the restriction.' };
+const deniedCard = tools.render(deniedInstall);
+assert.match(deniedCard.sub, /未获授权，未执行/);
+assert.match(deniedCard.body, /Access denied by user or policy/);
+assert.doesNotMatch(deniedCard.sub + deniedCard.body, /查询进度|自动跟踪/);
+const plainError = tools.render({ ...deniedInstall, result: 'Unexpected <script>error</script>' });
+assert.match(plainError.body, /Unexpected &lt;script&gt;/);
+assert.doesNotMatch(plainError.sub + plainError.body, /查询进度|未获授权|<script>/);
+const interrupted = tools.render({ ...repair, state: 'done',
+  result: JSON.stringify({ state: 'unavailable', message: '请在原会话查询进度，勿重复提交。' }) });
+assert.match(interrupted.sub, /请在原会话查询进度/);

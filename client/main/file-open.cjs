@@ -159,6 +159,12 @@ function create(deps) {
     const file = { name: path.basename(source), path: target, size: stat.size,
       lastModified: stat.mtimeMs, kind: /\.pdf$/i.test(source) ? 'pdf' : 'file',
       nativeReference: true };
+    // Before the first message there is no indexed artifact. Use the ordinary
+    // session-bound image reader for the private snapshot, never the source.
+    if (/\.svg$/i.test(target)) {
+      file.type = 'image/svg+xml';
+      file.previewRef = require('./pi-session/attachment-contract').previewRef(target);
+    }
     row.prepared = { id: row.id, file, preview, isolated: true,
       workspaceLabel: '隔离工作区', cwd: path.dirname(target),
       title: path.basename(source) };

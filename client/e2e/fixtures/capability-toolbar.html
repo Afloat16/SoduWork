@@ -5,6 +5,9 @@
 <link rel="stylesheet" href="../../components/panels/panels-capabilities.css">
 <link rel="stylesheet" href="../../components/panels/panels-capability-plugins.css">
 <link rel="stylesheet" href="../../components/panels/panels-capability-mcp.css">
+<link rel="stylesheet" href="../../components/panels/capability-hub.css">
+<link rel="stylesheet" href="../../components/panels/capability-library.css">
+<link rel="stylesheet" href="../../components/panels/capability-skills.css">
 <style>*{box-sizing:border-box}body{margin:0;font:14px/1.5 var(--font-ui);color:var(--ink);background:var(--bg-0)}
 #capPanel{inset:0;transform:none;width:100%;height:100vh;max-height:none;border:0;border-radius:0;box-shadow:none}#capPanel>.sch-head{display:none}</style>
 </head><body>
@@ -48,7 +51,7 @@ window.soduWorkAPI = {
 };
 const renderStub=(content,title)=>{content.innerHTML='<section class="cap-section"><div class="cap-section-head"><b>'+title+'</b><span>隔离页面 · 不连接真实服务</span></div><div class="cap-empty">工具栏交互验证</div></section>'};
 window.SoduWorkCapabilityPlugins={load:async()=>({items:[],submissions:[]}),hasCompleteCatalog:()=>true,snapshot:()=>({items:[],submissions:[]}),managedCount:()=>33,marketCount:()=>26,hasPendingReview:()=>false,revision:()=> 'fixture',render:content=>renderStub(content,'我的插件')};
-window.SoduWorkCapabilityDirectory={appCount:()=>3,renderApps:content=>renderStub(content,'连接外部系统'),renderMarket:content=>renderStub(content,'企业能力市场')};
+window.SoduWorkCapabilityDirectory={renderMarket:content=>renderStub(content,'企业能力市场')};
 </script>
 <script src="../../core/api-work-plugins.js"></script>
 <script src="../../api.js"></script>
@@ -85,8 +88,10 @@ Object.assign(SoduWorkAPI, {
 <script src="../../components/panels/panels-capability-mcp.js"></script>
 <script src="../../components/panels/plugin-presentation.js"></script>
 <script src="../../core/connector-brand.js"></script>
+<script src="../../components/panels/capability-art.js"></script>
 <script src="../../components/panels/connector-directory.js"></script>
 <script src="../../components/panels/connector-selection.js"></script>
+<script src="../../core/connector-setup.js"></script>
 <script src="../../components/panels/connector-config.js"></script>
 <script src="../../components/panels/connector-auth.js"></script>
 <script src="../../components/panels/connector-editor.js"></script>

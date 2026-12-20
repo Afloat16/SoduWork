@@ -44,6 +44,29 @@ function fixture(t, adapterId = 'pi') {
     select: value => { selection = value; }, online: value => { online = value; } };
 }
 
+for (const [label, requested, selected, expected] of [
+  ['explicit dispatch', 'company', {providerId:'old'}, 'company'],
+  ['same-name archive', '', {providerId:'company'}, 'company'],
+  ['versioned resolution', '', {model:{quotaVersion:2,providerId:'company'}}, 'company'],
+  ['unversioned metadata', '', {model:{providerId:'legacy'}}, ''],
+  ['different name', '', {name:'unrelated',providerId:'old'}, ''],
+]) test('native task freezes the provider before loading task data: ' + label, async t => {
+  const f = fixture(t), model = 'shared-model';
+  f.select({name:model,...selected});
+  const preparing = prepare(f.identity, 'task', 'chat', 'turn', 'Work',
+    {source:'task-dispatch', model, modelProviderId:requested}, f.runtime);
+  f.select({name:model, providerId:'other'});
+  const input = await preparing;
+  const selection = require('../main/conversation/model-selection').create({
+    name:model, providerId:'other', model:{id:model},
+  });
+  const turn = selection.captureTurn({...input, taskId:'task'});
+  assert.equal(turn.modelName, model);
+  assert.equal(turn.modelProviderId, expected);
+  assert.equal(f.received.length, 1);
+  assert.doesNotMatch(JSON.stringify(f.received), /company|other|device:private/);
+});
+
 test('native preparation freezes the verified local model and sends only a generic source through its full lifecycle', async t => {
   const f = fixture(t);
   const input = await prepare(f.identity, 'task', 'chat', 'turn', 'Implement the requirement', {}, f.runtime);

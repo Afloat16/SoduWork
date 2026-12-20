@@ -70,7 +70,7 @@ function install(deps) {
       return { ok: true, path: destination };
     }, { readOnly: ['thumbnail', 'list', 'status', 'readBinary', 'readContent', 'openExternal', 'reveal', 'exportFile'].includes(action) }).then(async result => {
       if (action !== 'thumbnail') return result;
-      return require('./library-thumbnail.cjs').create(store, result.target, deps.nativeImage);
+      return require('./library-thumbnail.cjs').create(store, result.target, deps.nativeImage, result.readSvg);
     }).catch(failure => {
       guard();
       // Electron drops custom Error properties on rejected IPC calls. Preserve

@@ -51,7 +51,7 @@ function fixture({ ready, preferenceApi, supported = true, confirm, enter, route
   // production behavior. NativeChat is the runtime boundary of this fixture.
   vm.runInContext(source.replace('})(window);', 'global.testEntry = { enter: _enterChat, bridge: draftBridge, pickSkills: names => { _skillPicker={selected:()=>names.slice(),consume:sent=>{names=names.filter(name=>!sent.includes(name));}}; }, submitTask: () => { _intent={current:()=>({mode:"task"}),reset(){}}; return makeDraft(); }, bind: _bindSetup, reset: () => { _composeViewSeq++; _accessConsent.reset(); _mode="standard"; _accessExplicit=false; } }; })(window);'), ctx);
   ctx.testEntry.bind(panel);
-  return { opened, taskOpened, drafts, confirmations, revoked, notices, paintAccess, reset: ctx.testEntry.reset, enter: ctx.testEntry.enter,
+  return { runtime: ctx.ComposeRuntime, opened, taskOpened, drafts, confirmations, revoked, notices, paintAccess, reset: ctx.testEntry.reset, enter: ctx.testEntry.enter,
     bridge: ctx.testEntry.bridge, submitTask: ctx.testEntry.submitTask, pickSkills: ctx.testEntry.pickSkills,
     publish: value => { snapshot = { ...value, loaded: true }; onPreference(value); },
     choose: mode => handlers.get('#cpPermissionPop:click')({ target: { closest: () => ({ dataset: { mode } }) } }) };
@@ -196,7 +196,7 @@ test('persistent preference read failures leave only supported, unselected acces
   assert.equal(supported.paintAccess(), '只读');
   const unsupported = fixture({ supported: false, preferenceApi });
   await unsupported.enter('Use native compatibility mode');
-  assert.equal(unsupported.paintAccess(), '兼容权限');
+  assert.equal(unsupported.paintAccess(), '权限未确认');
 });
 
 test('a new send refreshes a stale settings snapshot without changing an explicit choice', async () => {
@@ -366,6 +366,19 @@ test('an explicit per-chat choice wins over late loading and cross-window settin
   release({ mode: 'full', revision: 2 });
   assert.equal(await sending, true);
   assert.equal(f.opened[0][2].accessMode, 'standard');
+});
+
+test('an explicit restricted or elevated choice cannot silently fall back after a capability change', async () => {
+  for (const mode of ['readonly', 'full']) {
+    const f = fixture();
+    await f.choose(mode);
+    f.runtime.accessSupported = () => false;
+    assert.equal(await f.enter('Keep this draft'), false);
+    assert.equal(f.opened.length, 0);
+    assert.match(f.notices.at(-1), /权限/);
+    await f.submitTask();
+    assert.equal(f.drafts.length, 0);
+  }
 });
 
 test('unsupported adapters keep their native mode and historical chats do not inherit a composer default', async () => {

@@ -210,11 +210,15 @@ export default function ClientReleases() {
     setToggling('')
   }
 
+  const active = releases.filter(row => row.enabled).length
   return <section className="pg-work-panel cr-page" aria-label={tx("客户端版本发布")}>
     <div className="cr-head">
-      <div>
-        <h2>{tx("客户端发布")}</h2>
-        <p>{tx("管理桌面与 Android 安装包。上传后默认停用；启用前服务端会重新校验签名与完整性。")}</p>
+      <div className="cr-overview">
+        <h2>{tx("安装包")}</h2>
+        {!loading && !error && releases.length > 0 && <>
+          <span className="cr-summary-active">{tx("已启用")} <b>{active}</b></span>
+          <span>{tx("已停用")} <b>{releases.length - active}</b></span>
+        </>}
       </div>
       {manage && <button className="btn btn-primary" onClick={() => setUploadOpen(true)}>
         <Icon name="plus" /> {tx("上传发布")}
@@ -225,7 +229,9 @@ export default function ClientReleases() {
       {tx('多语言更新内容暂时无法加载。')}{' '}
       <button type="button" className="admin-text-action" onClick={() => setNotesRevision(revision => revision + 1)}>{tx('重试')}</button>
     </div>}
-    {loading ? <Loading /> : error ? <div className="cr-error">{error}</div> :
+    {loading ? <Loading /> : error ? <div className="cr-error" role="alert">{error}{' '}
+        <button type="button" className="admin-text-action" onClick={load}>{tx("重新加载")}</button>
+      </div> :
       releases.length ? <div className="cr-list" role="region" aria-label={tx("版本列表")}>
         <div className="cr-table-head" role="row">
           <span>{tx("平台")}</span><span>{tx("安装包")}</span>
@@ -260,7 +266,7 @@ export default function ClientReleases() {
               const plat = PLATFORM_META[row.platform] || { label: row.platform || '?', mark: '?' }
               return <div key={row.id} className="cr-row">
                 <span className="cr-platform">
-                  <i className="cr-mark">{plat.mark}</i>{plat.label}<small className="cr-arch">{row.arch}</small>
+                  <i className="cr-mark" data-platform={row.platform}>{plat.mark}</i>{plat.label}<small className="cr-arch">{row.arch}</small>
                 </span>
                 <span className="cr-artifact" title={row.artifactName}>
                   <b>{row.artifactName}</b>
@@ -295,7 +301,6 @@ export default function ClientReleases() {
       : <div className="cr-empty">
         <span><Icon name="box" /></span>
         <b>{tx("还没有发布任何版本")}</b>
-        <p>{tx("点右上角「上传发布」，选择一个安装包，后台会自动解析、签名并登记。")}</p>
       </div>}
 
     {uploadOpen && <UploadModal onClose={() => setUploadOpen(false)} onDone={() => { setUploadOpen(false); refreshAfterReleaseChange() }} />}
@@ -337,7 +342,10 @@ function AttemptsPanel({ releases, attempts, counts, loading, error = null,
         <select value={releaseFilter} onChange={(e) => onReleaseFilter(e.target.value)}
           aria-label={tx("按版本筛选")}>
           <option value="">{tx("全部版本")}</option>
-          {releases.map((row) => <option key={row.id} value={row.id}>v{row.version}（{row.platform}）</option>)}
+          {releases.map((row) => <option key={row.id} value={row.id}>{[
+              'v' + row.version, PLATFORM_META[row.platform]?.label || row.platform, row.arch,
+              row.channel && row.channel !== 'stable' && row.channel,
+            ].filter(Boolean).join(' · ')}</option>)}
         </select>
         <select value={stateFilter} onChange={(e) => onStateFilter(e.target.value)}
           aria-label={tx("按状态筛选")}>
@@ -413,37 +421,46 @@ function AttemptsPanel({ releases, attempts, counts, loading, error = null,
 
 /* Each installer is independently inspected, signed and registered by this Hub. */
 function UploadModal({ onClose, onDone }) {
-  const uiLocale = useLocale();
+  useLocale()
   const installerRef = useRef(null)
   const [channel, setChannel] = useState('')
   const [installerName, setInstallerName] = useState('')
   const [busy, setBusy] = useState(false)
   const controller = useRef(null)
   const [progress, setProgress] = useState({ loaded: 0, total: 0, sent: false })
-  useEffect(() => () => controller.current?.abort(), [])
+  useEffect(() => () => {
+    controller.current?.abort()
+    controller.current = null
+  }, [])
   const [error, setError] = useState('')
 
   async function submit() {
     const installer = installerRef.current && installerRef.current.files[0]
     if (!installer) { setError(tx("请选择安装包文件")); return }
     if (controller.current) return
-    controller.current = new AbortController()
+    const transfer = new AbortController()
+    controller.current = transfer
     setProgress({ loaded: 0, total: 0, sent: false })
     setBusy(true)
     setError('')
     try {
       const data = await api.uploadClientRelease(installer, {
         channel,
-        signal: controller.current.signal, onProgress: (loaded, total, sent) => setProgress({ loaded, total, sent }),
+        signal: transfer.signal, onProgress: (loaded, total, sent) => {
+          if (controller.current === transfer) setProgress({ loaded, total, sent })
+        },
       })
+      if (controller.current !== transfer) return
       const rel = data && data.release
       toast(data?.created === false ? tx("该安装包已登记，保留原有发布状态。") : rel
         ? tx("已上传 {0}（{1} / {2}），当前为停用状态，确认后请点「启用」", [rel.version, rel.platform, rel.arch])
         : tx("上传成功"))
       onDone()
     } catch (e) {
+      if (controller.current !== transfer) return
       setError(e.name === 'AbortError' ? tx("已取消上传") : e.message || tx("上传失败，请稍后重试"))
     }
+    if (controller.current !== transfer) return
     controller.current = null
     setBusy(false)
   }
@@ -451,39 +468,40 @@ function UploadModal({ onClose, onDone }) {
   return <Modal dirty={!busy && Boolean(channel || installerName)} title={tx("上传客户端发布")} icon="send" busy={busy} onClose={onClose}
     foot={dismiss => <>
       <button className="btn btn-ghost" disabled={busy && progress.sent} onClick={() => busy ? controller.current?.abort() : dismiss()}>
-        {busy ? tx("上传中，请勿关闭") : tx("取消")}
+        {busy ? tx("取消上传") : tx("取消")}
       </button>
       <button className="btn btn-primary" disabled={busy} onClick={submit}>
-        {busy ? tx("上传中，安装包较大请稍候…") : tx("上传")}
+        {busy ? (progress.sent ? tx("处理中…") : tx("上传中…")) : tx("上传")}
       </button>
     </>}>
     <div className="cr-upload">
       <p className="cr-upload-hint">{tx("只需上传安装包，后台自动解析版本与平台、签名并登记。新登记的安装包默认停用，确认后再启用。")}</p>
       <label className="cr-file-field">
         <span>{tx("发布通道")}</span>
-        <select value={channel} onChange={e => setChannel(e.target.value)} disabled={busy}>
+        <select className="f-in" value={channel} onChange={e => setChannel(e.target.value)} disabled={busy}>
           <option value="">{tx("使用当前环境默认通道")}</option>
           <option value="stable">{tx("正式渠道")}</option>
           <option value="beta">Beta</option>
         </select>
-        <small>{tx("选择 beta 通道不会更改安装包版本；无 beta 后缀的包仅供手动安装。")}</small>
+        {channel === 'beta' && <small>{tx("选择 beta 通道不会更改安装包版本；无 beta 后缀的包仅供手动安装。")}</small>}
       </label>
-      <label className="cr-file-field">
+      <label className="cr-file-field cr-file-picker">
+        <Icon name="file" aria-hidden="true" />
         <span>{tx("安装包")}</span>
         <input ref={installerRef} type="file" disabled={busy} className="cr-file-native"
-          onChange={(e) => setInstallerName(e.target.files[0] ? e.target.files[0].name : '')} />
+          onChange={(e) => { setError(''); setInstallerName(e.target.files[0] ? e.target.files[0].name : '') }} />
         <span className="cr-file-row">
           <span className="cr-file-chip btn btn-ghost xs" aria-hidden="true">{tx("选择文件")}</span>
           <span className="cr-file-name">{installerName || tx("未选择任何文件")}</span>
         </span>
         <small>{tx("SoduWork-x.y.z-Setup.exe / .dmg / .deb / .rpm / .tar.gz / .AppImage")} / SoduWork-Mobile-x.y.z.apk</small>
       </label>
-      {busy && <div className="cr-upload-status">
+      {busy && <div className="cr-upload-status" role="status">
         <progress aria-label={tx("上传进度")} value={progress.total ? progress.loaded : undefined} max={progress.total || 1} />
         <span>{progress.sent ? tx("文件已传输，后台正在解析、签名并登记…") : progress.total
           ? `${Math.floor(progress.loaded / progress.total * 100)}% · ${progress.loaded.toLocaleString()} / ${progress.total.toLocaleString()} B` : tx("上传中…")}</span>
       </div>}
-      {error && <div className="cr-upload-error">{error}</div>}
+      {error && <div className="cr-upload-error" role="alert">{error}</div>}
     </div>
   </Modal>
 }

@@ -33,7 +33,7 @@ function writeLarge(file) {
   } finally { fs.closeSync(fd); }
 }
 
-test('all desktop Runner archives open a bounded owner-only window without reading an oversized RPC frame', async t => {
+test('all desktop Runner archives open a bounded desktop window without reading an oversized RPC frame', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oversized-runner-'));
   const app = { getPath: () => root }, owner = identity();
   let current = owner;
@@ -95,7 +95,11 @@ test('all desktop Runner archives open a bounded owner-only window without readi
       assert.equal(view.snapshot().execution.canContinueOnDevice, false); await view.close(); pending = false;
       view = await open(); current = identity('two');
       assert.throws(() => view.snapshot()); await assert.rejects(view.loadHistory({ messageLimit: 80 }));
-      await assert.rejects(open()); current = owner; await view.close();
+      const shared = await open();
+      assert.deepEqual(shared.snapshot().messages.slice(-2).map(m => m.text), ['Last question', 'Final answer']);
+      assert.equal(shared.snapshot().execution.canContinueOnDevice, false);
+      assert.equal((await shared.loadHistory({ messageEnd: 24, messageLimit: 100 })).messages[0].text, 'Visible 0');
+      await shared.close(); current = owner; await view.close();
       for (const patch of [{ eventDestination: 'hub' }, { taskId: 'chat-unrelated' }, { cli: 'qwen' },
         { taskId: 'private-requirement' }]) {
         fs.writeFileSync(metaFile, JSON.stringify({ ...meta, ...patch }));
@@ -116,7 +120,10 @@ test('all desktop Runner archives open a bounded owner-only window without readi
       await view.close();
       fs.writeFileSync(metaFile, JSON.stringify({ ...meta, eventDestination: 'local' }));
       await history.register([{ ...row, taskRef: 'protected-task' }]);
-      await assert.rejects(open(), error => error.code !== 'HISTORY_TOO_LARGE');
+      const withTask = await open();
+      assert.equal(withTask.snapshot().messages.at(-1).text, 'Final answer');
+      assert.equal(withTask.snapshot().execution.canContinueOnDevice, false);
+      await withTask.close();
     }
     if (cli === 'qwen') {
       const saved = await history.store.saveDeviceHistory(id, {

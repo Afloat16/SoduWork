@@ -60,6 +60,15 @@ async function fixture(t) {
   };
   return { base, root, directory, write, app: { getPath: () => base } };
 }
+test('ordinary preview stays name-only while authorized fork creation can recover the selected route and effort', async t => {
+  const f = await fixture(t);
+  const data = { name: 'same-name', providerId: 'selected-provider', thinkingLevel: 'high' };
+  await f.write('original', [header('original'), message('question'),
+    { type: 'custom', customType: 'soduwork.model.selection', data }]);
+  assert.deepEqual(await sessions.archivedModelSelection(f.app, 'original'), data);
+  assert.deepEqual(await sessions.archivedModelSelection(f.app, 'original', { preview: true }), { name: data.name });
+});
+
 function tracked(root, reader = readSummary) {
   let reads = 0;
   const index = createArchiveHistory({ root, project: s => ({

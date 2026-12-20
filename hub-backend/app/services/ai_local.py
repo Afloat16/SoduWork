@@ -13,6 +13,8 @@ import time
 import uuid
 from types import SimpleNamespace
 
+from ..agent_catalog import LOCAL_DIALOGUE_ONLY
+
 from . import (
     access_policy,
     agent_naming,
@@ -230,14 +232,15 @@ _HUB_CLUSTER_MODE = False  # Set only by Hub lifespan, never by standalone Runne
 
 def configured(cfg: dict | None = None) -> bool:
     """A real installed CLI is sufficient for local-provider availability."""
-    if _HUB_CLUSTER_MODE:
+    if _HUB_CLUSTER_MODE or _cfg_profile(cfg or {}) in LOCAL_DIALOGUE_ONLY:
         return False
     prof = _PROFILES.get(_cfg_profile(cfg or {}))
     return bool(prof and prof["bin"]() and not _profile_runtime_issue(prof))
 
 
 def default_assignee(cfg: dict | None = None) -> dict:
-    return {"id": "local:" + _cfg_profile(cfg or {}), "type": "agent"}
+    key = _cfg_profile(cfg or {})
+    return {} if key in LOCAL_DIALOGUE_ONLY else {"id": "local:" + key, "type": "agent"}
 
 
 def assignee_type(cfg: dict | None = None) -> str:
@@ -256,6 +259,8 @@ def list_assignees_sync(cfg: dict) -> dict:
     capability_report = execution_capabilities.runtime_report(_workspace_root(cfg or {}))
     agents = []
     for key, prof in list(_PROFILES.items()):
+        if key in LOCAL_DIALOGUE_ONLY:
+            continue
         exe = prof["bin"]()
         if not exe or _profile_runtime_issue(prof):
             continue
@@ -285,6 +290,8 @@ def _busy(cli: str) -> bool:
 
 def resolve_assignee_sync(cfg: dict, aid: str, atype: str = "") -> dict | None:
     key = (aid or "").split(":", 1)[-1]
+    if key in LOCAL_DIALOGUE_ONLY:
+        return None
     prof = _PROFILES.get(key)
     if not prof or not prof["bin"]() or _profile_runtime_issue(prof):
         return None
@@ -386,6 +393,9 @@ def _compose(t, ctx: dict) -> str:
         if blk:
             parts.append(blk.strip())
     mcp_specs = dict(dict(ctx.get("mcpConfig") or {}).get("servers") or {})
+    if ctx.get("mcpSelectionRequired"):
+        parts.append("本轮未能确定唯一可用的连接。请先让用户确认目标连接的标签或平台，"
+                     "确认前不要执行查询或写入，不要索取凭据或改用默认账号、其他授权或历史配置。")
     if mcp_specs:
         from . import skills as _skills
         bridge = os.path.join(_skills.bundled_root(), "mcp-tools", "scripts", "mcp.mjs")
@@ -393,7 +403,7 @@ def _compose(t, ctx: dict) -> str:
             bridge_arg = json.dumps(bridge, ensure_ascii=False)
             names = "、".join(str(name) for name in mcp_specs)[:500]
             parts.append(
-                "【本节点获准使用的 MCP】\n连接：" + names + "。凭据只在本轮进程内，"
+                "【本节点获准使用的 MCP】\n连接：" + names + "。凭据由执行机保管，"
                 "不得读取、回显或写入成果。只能通过 SoduWork MCP 桥调用；桥会隐藏并拒绝"
                 "绑定未批准的工具，不得改用底座自己的全局 MCP 配置绕过。\n"
                 "先查看允许的工具：`node " + bridge_arg + " list <连接名>`\n"
@@ -561,7 +571,7 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
                         assignee: dict | None = None, ctx: dict | None = None, *,
                         capability_grants: list[str] | None = None) -> dict:
     ctx = dict(ctx or {})
-    key = ((assignee or {}).get("id") or default_assignee(cfg)["id"]).split(":", 1)[-1]
+    key = ((assignee or {}).get("id") or default_assignee(cfg).get("id", "")).split(":", 1)[-1]
     prof = _PROFILES.get(key)
     if not prof:
         return {"ok": False, "code": "AGENT_UNAVAILABLE",
@@ -581,12 +591,10 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
     scope_skills = skill_read_scope.localize(_sk)
     _native = bool(_sk) and key == "pi"
     ctx["skillsNative"] = _native
-    if (_sk or ctx.get("mcpServers") or ctx.get("mcpConfig")
+    if (_sk or ctx.get("mcpConfig")
             or ctx.get("runtimeSecrets") or "networkAllowed" in ctx):
         cfg = dict(cfg or {})
-        # Keep MCP configuration outside the repository; the bridge reads its path from SODUWORK_MCP_SERVERS.
-        if ctx.get("mcpServers"):
-            cfg["mcpServers"] = ctx["mcpServers"]
+        # The launch worker owns the private plan and grants an ephemeral capability.
         if isinstance(ctx.get("mcpConfig"), dict):
             cfg["mcpConfig"] = ctx["mcpConfig"]
         if "networkAllowed" in ctx:
@@ -690,7 +698,9 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
         return {"ok": False, "error": str(exc)}
     cfg.pop("accessPolicy", None)  # dispatch policy comes from the validated context
     try:
-        policy = access_policy.prepare(key, ctx.get("accessPolicy"), ws)
+        policy = access_policy.prepare_turn(
+            key, ctx.get("accessPolicy"), ws, mode=ctx.get("mode"),
+            local_dialogue=cfg.get("_eventDestination") == "local" and ctx.get("conversationMode") == "adaptive")
     except access_policy.PolicyError as exc:
         return {"ok": False, "code": exc.code, "error": str(exc)}
     if policy:
@@ -754,11 +764,6 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
                 "error": "项目上下文准备失败：" + type(exc).__name__,
             }
     staged = _stage_inputs(sid, files)
-    from . import runtime_images
-    try:
-        cfg = runtime_images.prepare(cfg, staged, os.path.join(_store_dir(sid), "inputs"))
-    except (runtime_images.ImageInputError, OSError) as exc:
-        return {"ok": False, "error": str(exc)}
     if staged:
         ctx["inputFiles"] = staged
     from . import local_task_goal
@@ -770,6 +775,11 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
         return {"ok": False, "error": "当前底座尚未验证任务级自动续跑，请使用受支持的底座"}
     # Runner attaches its current, bounded skill catalog at each process launch.
     prompt = _compose(t, {**ctx, "skills": []})
+    from . import runtime_images
+    try:
+        cfg, prompt = runtime_images.prepare_turn(cfg, staged, os.path.join(_store_dir(sid), "inputs"), prompt)
+    except (runtime_images.ImageInputError, OSError) as exc:
+        return {"ok": False, "error": str(exc)}
     mode = "plan" if ctx.get("mode") == "plan" or (policy or {}).get("mode") == "readonly" else "work"
     artifact_mode = str(ctx.get("deliveryMode") or "").strip().lower()
     if artifact_mode not in ("files", "git", "mixed"):

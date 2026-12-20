@@ -340,6 +340,14 @@
     "artworkOrigin": "upstream-product-mark",
     "sha256": "769f896dfa661599edafe46e41a560edde5d9c05f773bcf8709758a62bb35aab"
   },
+  "freehand": {
+    "file": "freehand.svg",
+    "product": "FreeHand",
+    "source": "https://github.com/microsoft/FreeHand",
+    "artworkOrigin": "soduwork-original",
+    "rightsNote": "Original SoduWork pencil monogram. No endorsement by Microsoft is implied.",
+    "sha256": "34d53ee03ba40af269490053af9fb530c2642363e14f2863dd2269d9c68aa839"
+  },
   "zeroclaw": {
     "file": "zeroclaw.png",
     "product": "ZeroClaw",

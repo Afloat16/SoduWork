@@ -608,8 +608,10 @@ def _items_from(m: dict, run=None) -> list[dict]:
     if str(m.get("type") or "") == "item.completed" and isinstance(m.get("item"), dict):
         it = m["item"]
         it_type = str(it.get("type") or "")
-        if it_type == "agent_message" and (it.get("text") or "").strip():
-            _t = str(it["text"]).strip()
+        if it_type == "agent_message":
+            _t = str(it.get("text") or "").strip()
+            if not _t:
+                return items
             row = {"kind": "say", "tool": "", "text": _t[:600]}
             if len(_t) > 600:
                 row["full"] = _t[:20000]     # Retain the full response for plan parsing.
@@ -860,6 +862,10 @@ def _on_line(ref: str, raw: str, term: dict, stream: str = "out",
             if isinstance(m.get("error"), dict) and m["error"].get("name") == "AcpDeliveryMissing":
                 from .dialogue_delivery import MISSING
                 m["error"] = MISSING
+            elif run.get("cli") == "zeroclaw" and isinstance(m.get("error"), dict):
+                from . import runner_usage_receipts
+                if reason := runner_usage_receipts.zeroclaw_reason(m["error"]):
+                    m["error"] = reason
             local_turn_outcome.observe(str(run.get("cli") or ""), m, term)
             if (run is not None and local_turn_outcome.deadline_stop_event(str(run.get("cli") or ""), m)
                     and term.get("controlledStop") == local_turn_outcome.TOOL_CLEANUP_DEADLINE):

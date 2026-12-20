@@ -3,20 +3,37 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 
-from fastapi import APIRouter, Body, Depends, File, HTTPException, Response, UploadFile
+from fastapi import (
+    APIRouter,
+    Body,
+    Depends,
+    File,
+    Header,
+    HTTPException,
+    Response,
+    UploadFile,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import get_session
 from ..deps import current_client, require_perm
 from ..models import Client, User
-from ..services import (capability_catalog, mcp_import, mcp_servers, runner_hub,
-                        runner_skills, skill_packages, skills)
+from ..services import (
+    capability_catalog,
+    mcp_import,
+    mcp_servers,
+    runner_hub,
+    runner_skills,
+    skill_packages,
+    skills,
+)
+from . import connector_oauth, mcp_management, mcp_selection, skill_details
 
 router = APIRouter(prefix="/api/v1", tags=["capabilities"])
 admin_router = APIRouter(prefix="/api/v1/admin/capabilities", tags=["capabilities"])
 
-from . import skill_details, mcp_management, mcp_selection, connector_oauth
 router.include_router(connector_oauth.router)
 router.include_router(mcp_management.router)
 router.include_router(mcp_selection.router)
@@ -45,6 +62,12 @@ def _personal_mcp_spec(body: dict, client: Client) -> dict:
     raw = dict(body or {})
     previous = next((item for item in mcp_servers.personal_load(client)
                      if item["id"] == str(raw.get("id") or "")), None)
+    if raw.get("conversationRef") is True:
+        from ..services import conversation_reads
+        if (not previous or not previous.get("enabled") or not previous.get("approved")
+                or raw.get("readRevision") != conversation_reads.describe(client, previous, True)["readRevision"]):
+            raise ValueError("连接已变化，请重新选择")
+        return previous
     if previous:
         raw = mcp_servers.restore(raw, previous)
     return mcp_servers.personal_spec(raw)
@@ -198,22 +221,40 @@ async def materialize_my_skills(
     )
 
 
+def _deletion_revision(client, row):
+    from ..services import mcp_company_write
+    # Include unmasked credentials without exposing them or enabling offline guesses.
+    return mcp_company_write.revision(["personal-mcp-delete", client.id, client.user_ref, client.auth_version, row])
+
+
 @router.get("/mcp-servers")
 async def my_mcp_servers(client: Client = Depends(current_client),
-                         session: AsyncSession = Depends(get_session)):
-    return await mcp_servers.client_view(session, client)
+                         session: AsyncSession = Depends(get_session), conversation: bool = False,
+                         deletion_revision: str | None = Header(default=None, alias="X-SoduWork-Deletion-Revision")):
+    if conversation:
+        return await mcp_servers.client_view(session, client, conversation=True)
+    view = await mcp_servers.client_view(session, client)
+    if deletion_revision == "1":
+        raw = {row["id"]: row for row in client.mcp_servers or []
+               if isinstance(row, dict) and isinstance(row.get("id"), str)}
+        for item in view["personal"]:
+            if item["id"] in raw:
+                item["deletionRevision"] = _deletion_revision(client, raw[item["id"]])
+    return view
 
 
 @router.put("/mcp-servers")
 async def save_my_mcp_servers(body: dict = Body(default_factory=dict),
                               client: Client = Depends(current_client),
                               session: AsyncSession = Depends(get_session)):
-    await session.refresh(client, with_for_update=True)
+    await mcp_selection.lock_client(session, client)
     previous = {item["id"]: item for item in mcp_servers.personal_load(client)}
-    rows = body.get("servers") if isinstance(body.get("servers"), list) else []
-    restored = [mcp_servers.restore(item, previous.get(str(item.get("id") or ""), {}))
-                for item in rows if isinstance(item, dict)]
+    rows = body.get("servers")
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise HTTPException(status_code=400, detail="连接列表格式无效")
     try:
+        restored = [mcp_servers.restore(item, previous.get(str(item.get("id") or ""), {}))
+                    for item in rows]
         saved = await mcp_servers.personal_save(session, client, restored)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -232,7 +273,8 @@ async def save_my_mcp_servers(body: dict = Body(default_factory=dict),
         else:
             warning = "连接已保存，但管理员尚未开放 mcp-tools，任务暂时不能调用"
     await session.commit()
-    return {"ok": True, **await mcp_servers.client_view(session, client),
+    from ..services import managed_grants
+    return {"ok": True, **await managed_grants.after_commit(session), **await mcp_servers.client_view(session, client),
             "warning": warning}
 
 
@@ -240,7 +282,7 @@ async def save_my_mcp_servers(body: dict = Body(default_factory=dict),
 async def save_my_mcp_server(body: dict = Body(default_factory=dict),
                              client: Client = Depends(current_client),
                              session: AsyncSession = Depends(get_session)):
-    from ..services import mcp_personal_write, skills, skill_preferences
+    from ..services import mcp_personal_write, skill_preferences, skills
     saved = await mcp_personal_write.save_one(session, client, body)
     warning = ""
     if saved.get("enabled"):
@@ -251,25 +293,49 @@ async def save_my_mcp_server(body: dict = Body(default_factory=dict),
         else:
             warning = "连接已保存，但管理员尚未开放 mcp-tools，任务暂时不能调用"
     await session.commit()
-    return {"ok": True, **await mcp_servers.client_view(session, client), "warning": warning}
+    from ..services import managed_grants
+    return {"ok": True, **await managed_grants.after_commit(session),
+            **await mcp_servers.client_view(session, client), "warning": warning}
 
 
 @router.delete("/mcp-servers/{server_id}")
 async def delete_my_mcp_server(server_id: str, client: Client = Depends(current_client),
-                               session: AsyncSession = Depends(get_session)):
-    await session.refresh(client, with_for_update=True)
+                               session: AsyncSession = Depends(get_session),
+                               body: dict | None = Body(default=None)):
+    await mcp_selection.lock_client(session, client)
     # Keep unrelated stored rows verbatim, including disabled/legacy connections.
     rows = list(client.mcp_servers or [])
-    item = next((row for row in rows if isinstance(row, dict) and row.get("id") == server_id), None)
-    if item is None:
+    matches = [row for row in rows if isinstance(row, dict) and row.get("id") == server_id]
+    if not matches:
         raise HTTPException(404, "个人 MCP 不存在或无权删除")
-    if mcp_servers.is_builtin(item):
+    if len(matches) != 1:
+        raise HTTPException(409, "连接标识重复，请先刷新目录")
+    item = matches[0]
+    if body is not None:
+        # A desktop uninstall must not delete a registration replaced after its ownership check.
+        original = body.get("original")
+        if set(body) != {"original"} or not isinstance(original, dict) or original.get("id") != server_id:
+            raise HTTPException(400, "原连接快照格式不正确")
+        revision = original.get("deletionRevision")
+        if not isinstance(revision, str) or not revision.isascii() or not revision:
+            raise HTTPException(400, "原连接版本无效，请刷新后重试")
+        try:
+            unchanged = (hmac.compare_digest(revision, _deletion_revision(client, item))
+                         and mcp_servers.mask(mcp_servers.personal_spec(original))
+                         == mcp_servers.mask(mcp_servers.personal_spec(item)))
+        except (ValueError, TypeError):
+            raise HTTPException(400, "原连接快照无效，请刷新后重试") from None
+        if not unchanged:
+            raise HTTPException(409, "连接已在其他位置修改，请刷新后重试")
+    if (mcp_servers.is_builtin(item)
+            and server_id not in mcp_servers.deletable_personal_ids(mcp_servers.personal_load(client))):
         raise HTTPException(403, "SoduWork 内置 MCP 只能启用或停用，不能删除")
     client.mcp_servers = [row for row in rows if row is not item]
     from ..services import connector_oauth as oauth
     await oauth.release_removed(session, rows, client.mcp_servers)
     await session.commit()
-    return {"ok": True, **await mcp_servers.client_view(session, client)}
+    from ..services import managed_grants
+    return {"ok": True, **await managed_grants.after_commit(session), **await mcp_servers.client_view(session, client)}
 
 
 @router.post("/mcp-servers/preflight")
@@ -293,9 +359,13 @@ async def preflight_my_mcp_server(body: dict = Body(default_factory=dict),
 async def probe_my_mcp_server(body: dict = Body(default_factory=dict),
                               client: Client = Depends(current_client),
                               session: AsyncSession = Depends(get_session)):
-    from ..services import connector_health, connector_oauth as oauth
+    from ..services import connector_health
+    from ..services import connector_oauth as oauth
     try:
         item = _personal_mcp_spec(body, client)
+        from ..services import managed_bindings, managed_execution
+        if managed_bindings.handles(item):
+            return await managed_execution.probe(session, client, item)
         item = await oauth.resolve(session, client, item)
     except oauth.AuthorizationUnavailable:
         return connector_health.result("error")

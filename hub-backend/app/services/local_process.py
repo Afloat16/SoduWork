@@ -322,6 +322,7 @@ def spawn(
 
     def close_broker() -> None:
         from . import access_broker
+        mcp.close()
         with _LOCK:
             owned = (_RUNS.get(ref) or {}).get('_workerIdentity') is owner
         # The broker takes its own condition locks and may publish run state.
@@ -415,7 +416,16 @@ def spawn(
             pass
         return True
 
+    from .runner_mcp_lease import Lease, isolated_launch
+    mcp = Lease()
+
     def worker() -> None:
+        try:
+            launch()
+        finally:
+            mcp.close()
+
+    def launch() -> None:
         gate_error = gate_check(prof or {}, cfg or {})
         if gate_error:
             _append_raw(ref, '\n[预检] ' + gate_error + '\n')
@@ -469,22 +479,26 @@ def spawn(
                     current["museappTurn"] = museapp_acp.prepare_turn(env, archive)
                 current['_skillCatalogScope'] = index_scope
             from . import acp_agents, skill_read_scope
-            if (argv[:1] == [sys.executable] and len(argv) > 1
-                    and argv[1] in ("--acp-bridge", acp_agents._bridge_path())):
+            entry = 2 if argv[1:2] == ["-B"] else 1
+            if (argv[:1] == [sys.executable] and len(argv) > entry
+                    and argv[entry] in ("--acp-bridge", acp_agents._bridge_path())):
+                flags = entry + 1
                 from . import dialogue_delivery
                 delivery_kind = dialogue_delivery.requested(execution)
                 if delivery_kind:
-                    argv[2:2] = ["--expected-chat-file", delivery_kind]
+                    argv[flags:flags] = ["--expected-chat-file", delivery_kind]
                     if execution.get("cli") == "opencode" and cfg and cfg.get("local_workspace_root"):
                         from .local_base import managed_temp_directory
                         # _env_for allocated this private directory for this Runner ref.
-                        argv[2:2] = ["--opencode-scratch", str(managed_temp_directory(ref) / "opencode")]
+                        argv[flags:flags] = ["--opencode-scratch", str(managed_temp_directory(ref) / "opencode")]
                 if execution.get("desktopDeliveryKey") and (delivery_kind or execution.get("cli") in ("codex", "codex-harness")):
-                    argv[2:2] = ["--delivery-workspace-key", execution["desktopDeliveryKey"]]
+                    argv[flags:flags] = ["--delivery-workspace-key", execution["desktopDeliveryKey"]]
                 scope = skill_read_scope.channel_scope(execution).combine(index_scope)
                 if scope.payload():
                     env['SODUWORK_SKILL_READ_SCOPE'] = runner_skill_catalog.scope_file(archive, scope)
-            access_broker.attach(ref, cfg or {}, env)
+                access_broker.attach(ref, cfg or {}, env)
+            elif (cfg or {}).get("accessPolicy"):
+                raise RuntimeError("The requested permission policy requires the trusted ACP bridge")
         except Exception as exc:  # noqa: BLE001
             if preparation_cancelled():
                 finish_owned(ref, 0, {}, '')
@@ -497,7 +511,9 @@ def spawn(
         spool: dict = {}
         launch_state = None
         try:
+            mcp.attach(cfg or {}, env)
             spool, launch = local_spool.prepare(_store_dir(ref), argv, ws)
+            launch = isolated_launch(launch, env)
             with _LOCK:
                 cancelled = preparation_cancelled()
                 prepared = _RUNS.get(ref)
@@ -537,7 +553,7 @@ def spawn(
                     cwd=ws,
                     env=env,
                     bufsize=0,
-                    **({} if _WIN else {'start_new_session': True}),
+                    start_new_session=not _WIN,
                 )
                 with _LOCK:
                     current = _RUNS.get(ref) or {}
@@ -587,6 +603,8 @@ def spawn(
         )
 
         def feed() -> None:
+            if proc.stdin is None:
+                return
             try:
                 proc.stdin.write((guide + prompt).encode('utf-8'))
                 proc.stdin.close()

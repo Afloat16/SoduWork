@@ -49,9 +49,9 @@ async function run(){
   assert.ok(await js('document.querySelector("#wsPinnedBox").hidden'));
   report.cases.push('new conversation label; Automation is first scrolling item; group labels reduced by 1px');
   assert.ok(await js('document.querySelector("#wsRecentBox").parentElement===document.querySelector("#wsSideScroll").parentElement'), 'recent tasks must be a sibling of the upper scrollport');
-  const fixed=await js('JSON.stringify([".ws-brand",".ws-new-chat",".ws-profile-row"].map(s=>document.querySelector(s).getBoundingClientRect().top))');
+  const fixed=await js('JSON.stringify([".ws-brand",".ws-new-chat","#wsRailMine"].map(s=>document.querySelector(s).getBoundingClientRect().top))');
   await js('document.querySelector("#wsSideScroll").scrollTop=420');
-  assert.equal(await js('JSON.stringify([".ws-brand",".ws-new-chat",".ws-profile-row"].map(s=>document.querySelector(s).getBoundingClientRect().top))'),fixed);
+  assert.equal(await js('JSON.stringify([".ws-brand",".ws-new-chat","#wsRailMine"].map(s=>document.querySelector(s).getBoundingClientRect().top))'),fixed);
   assert.ok(await js('document.querySelector("[data-view=schedules]").getBoundingClientRect().bottom<document.querySelector("#wsSideScroll").getBoundingClientRect().top'));
   assert.ok(await js('[...document.querySelectorAll("#wsSideScroll .ws-nav,#wsSideScroll .ws-list-body")].every(el=>getComputedStyle(el).overflowY!=="auto")'));
   report.cases.push('one scrollport moves navigation and history while brand/new conversation/account stay fixed');
@@ -178,7 +178,7 @@ async function run(){
   win.setSize(760,480);await delay(100);
   for (const height of [720,480,360]) {
     win.setSize(760,height);await delay(100);
-    const measure=()=>js('(()=>{const rect=s=>{const r=document.querySelector(s).getBoundingClientRect();return {top:r.top,bottom:r.bottom,height:r.height}};return {upper:rect("#wsSideScroll"),recent:rect("#wsRecentBox"),profile:rect(".ws-profile-row"),side:rect(".ws-side"),tasks:rect("#wsRecent"),scroll:document.querySelector("#wsSideScroll").scrollTop}})()');
+    const measure=()=>js('(()=>{const rect=s=>{const r=document.querySelector(s).getBoundingClientRect();return {top:r.top,bottom:r.bottom,height:r.height}};return {upper:rect("#wsSideScroll"),recent:rect("#wsRecentBox"),profile:rect("#wsRailMine"),side:rect(".ws-side"),tasks:rect("#wsRecent"),scroll:document.querySelector("#wsSideScroll").scrollTop}})()');
     await js('document.querySelector("#wsSideScroll").scrollTop=200');
     const collapsed=await measure();
     await js('document.querySelector("#wsRecentToggle").click()');
@@ -188,8 +188,8 @@ async function run(){
     assert.equal(expanded.profile.top,collapsed.profile.top, 'account stays anchored');
     assert.equal(expanded.scroll,collapsed.scroll, 'expanding does not jump chat scroll position');
     assert.ok(expanded.upper.bottom<=expanded.recent.top+1);
-    assert.ok(expanded.recent.bottom<=expanded.profile.top+1);
-    assert.ok(expanded.profile.bottom<=expanded.side.bottom);
+    assert.ok(expanded.recent.bottom<=expanded.side.bottom+1);
+    assert.ok(expanded.profile.bottom<=expanded.side.bottom+1);
     await js('document.querySelector("#wsSideScroll").scrollTop=100000');
     assert.deepEqual((await measure()).recent,expanded.recent, 'upper scroll cannot move the task dock');
     const upperEnd=(await measure()).scroll;

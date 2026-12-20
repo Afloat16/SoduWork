@@ -21,7 +21,6 @@ export default {
   '逾期需求': "Overdue issues", '没有逾期需求': "No overdue issues", '执行异常': 'Execution issues',
   '· 执行异常': '· Execution issues', '执行失败或回执待核实，需负责人跟进': 'Failed execution or an unconfirmed receipt requires owner follow-up',
   '没有执行异常': 'No execution issues',
-  '负责人在客户端「需求池」中处理；执行过程在关联对话中继续，管理端呈现全局风险。': "Owners manage issues in the client and continue execution in the linked conversation. This console shows risks across the team.",
   '成员提交、流转或交付需求后，这里会按来源实时汇总。': "Issues are summarized by source as members submit, route and deliver them.",
   '未分配需求': "Unassigned issues", '需求列表加载失败：': "Issues could not be loaded: ",
   '请选择可执行需求和启用绑定': "Select an executable issue and an enabled binding",

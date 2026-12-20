@@ -19,10 +19,28 @@ async function run(){
  report.cases.push('Company service with legacy personal overrides remains read-only with no mutation or probe calls');
  await js('fixture.providers=fixture.providers.map(p=>p.id==="company"?originalCompany:p);fixture.myModels=fixture.myModels.filter(m=>m.providerId!=="company");_mdData=structuredClone(fixture);_mdMyModels=_mdData.myModels.slice();');
  await js('selectService("personal")');
+ assert.ok(await js(`(()=>{
+   const rect=selector=>document.querySelector(selector).getBoundingClientRect();
+   const model=rect(".md-model-row"), view=rect(".cfg-detail-scroll");
+   const add=rect("[data-mdadd]"), list=rect("#md-models-tab"), connection=rect("#md-connection-tab");
+   if (!(connection.left < list.left && list.right < add.left && add.top < list.bottom && add.bottom > list.top)) return false;
+   return model.top>=view.top && model.bottom<=view.bottom && model.height>0 && !rect("[data-purl]").height;
+ })()`),'The configured service should show the first model and actions without connection fields');
+ await js(`document.querySelector('[data-model-tab="models"]').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight'}))`);
+ assert.ok(await js(`document.activeElement.dataset.modelTab === 'connection' &&
+   !document.querySelector('[data-mdadd]').getClientRects().length &&
+   document.querySelector('[data-purl]').getClientRects().length && !document.querySelector('.md-model-row').getClientRects().length`));
+ assert.ok(await js(`document.querySelector(".md-credentials").innerText.includes("可能产生用量") &&
+   !document.querySelector(".md-credentials").innerText.includes("连接测试优先读取模型列表")`));
+ await js('document.querySelector(".md-credentials details summary").click()');
+ assert.match(await js('document.querySelector(".md-credentials").innerText'),/连接测试优先读取模型列表/);
+ await js('document.querySelector(".md-credentials details summary").click()');
+ report.cases.push('First model and actions are in view, cost notice stays visible and test details expand');
  assert.equal(await js('document.querySelectorAll(".md-settings-section").length'),2);
  assert.equal(await js('document.querySelectorAll(".cfg-subsection").length'),1);
  assert.equal(await js('document.querySelector(".md-personal-key-card")?.textContent.includes("当前使用这个模型的个人 Key")'),true);
  assert.equal(await js('document.querySelector(".md-clear-key")?.textContent.includes("停止使用个人额度")'),true);
+ assert.equal(await js('document.querySelector("[data-ptest]").textContent'),'测试连接');
  const themes=[];
  for(const theme of ['azure','warm','minimal','steady']){
   await js('document.documentElement.dataset.theme='+JSON.stringify(theme));
@@ -33,8 +51,17 @@ async function run(){
  report.themes=themes;report.cases.push('four production themes change button, surface and text; form uses three clear groups');
  const small=await js('[...document.querySelectorAll("#mdPanel *")].filter(el=>el.getClientRects().length&&getComputedStyle(el).visibility!=="hidden"&&[...el.childNodes].some(n=>n.nodeType===3&&n.textContent.trim())&&parseFloat(getComputedStyle(el).fontSize)<12).map(el=>({tag:el.tagName,cls:el.className,font:getComputedStyle(el).fontSize}))');
  assert.deepEqual(small,[]);report.cases.push('all visible model-page text is at least 12px');
+ assert.equal(await js('document.querySelector("[data-pkey]").hidden'),true);
+ await js('document.querySelector("[data-preplace]").click()');
+ assert.equal(await js('document.activeElement.matches("[data-pkey]")'),true);
  await js('fill("[data-pkey]","fixture-key-not-a-secret");document.querySelector("[data-peye]").click()');
+ assert.equal(await js('document.querySelector("[data-ptest]").textContent'),'保存并测试');
+ assert.equal(await js('document.querySelector("[data-ptest]").title'),'保存全部并测试连接');
+ assert.equal(await js('document.querySelector("#mdSave").textContent'),'保存全部设置');
  assert.equal(await js('document.querySelector("[data-pkey]").type'),'text');
+ await js(`document.querySelector('[data-model-tab="models"]').click();document.querySelector('[data-model-tab="connection"]').click()`);
+ assert.equal(await js('document.querySelector("[data-pkey]").type'),'password');
+ assert.equal(await js('document.querySelector("[data-pkey]").value'),'fixture-key-not-a-secret');
  await js('selectService("company");selectService("personal")');
  assert.equal(await js('document.querySelector("[data-pkey]").value'),'fixture-key-not-a-secret');
  assert.equal(await js('document.querySelector("[data-pkey]").type'),'password');
@@ -106,13 +133,14 @@ async function run(){
  assert.equal(await js('document.querySelector("[data-pkey]").value'),'draft-on-error');
  await js('saveFailure=false');report.cases.push('save failure preserves user input');
  win.setSize(820,700);await wait(120);
- await js('document.querySelector("[data-mdeditor]").open=true');
+ await js('document.querySelector("#md-models-tab").click();document.querySelector("[data-mdeditor]").open=true');
  assert.ok(await js('document.querySelector(".cfg-detail").getBoundingClientRect().top>=document.querySelector(".cfg-master").getBoundingClientRect().bottom-1'));
- await js('document.querySelector("#mdBody").scrollTop=100000');
+ // Navigate to the submit action and verify the correct scrollport reveals it.
+ await js('document.querySelector("#mdBody").scrollTop=100000;document.querySelector("[data-madd]").focus()');
  assert.ok(await js('(()=>{const body=document.querySelector("#mdBody"),button=document.querySelector("[data-madd]").getBoundingClientRect(),bounds=body.getBoundingClientRect();return body.scrollWidth<=body.clientWidth+1&&button.bottom<=bounds.bottom&&button.top>=bounds.top})()'));
- await shot('models-narrow');report.cases.push('820px window stacks by actual content width; last form action stays reachable without horizontal overflow');
- win.setSize(1500,620);await wait(100);await js('document.querySelector("#mdBody").scrollTop=0;document.querySelector(".cfg-detail-scroll").scrollTop=100000');
- assert.ok(await js('(()=>{const b=document.querySelector("[data-madd]").getBoundingClientRect();return b.top>=0&&b.bottom<=innerHeight})()'));
+ await shot('models-narrow');report.cases.push('820px window stacks by actual content width; model submit action stays reachable without horizontal overflow');
+ win.setSize(1500,620);await wait(100);await js('document.querySelector("#mdBody").scrollTop=0;document.querySelector("#md-connection-tab").click();document.querySelector("[data-ptest]").focus();document.querySelector("#md-models-tab").click();document.querySelector("[data-madd]").focus()');
+ assert.ok(await js('(()=>{const b=document.querySelector("[data-madd]").getBoundingClientRect(),s=document.querySelector(".cfg-detail-scroll").getBoundingClientRect();return b.top>=s.top&&b.bottom<=Math.min(s.bottom,innerHeight)})()'));
  report.cases.push('short desktop window retains independently scrollable service list and configuration');
  assert.deepEqual(await js('errors'),[]);report.ok=true;
 }

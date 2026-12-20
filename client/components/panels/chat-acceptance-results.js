@@ -113,6 +113,7 @@
       remember({ taskId, id: approvalId, inline: source?.taskOutputKey || messageKey, result: outcome });
     }
     function reset() {
+      ctx._reviewReopen = null;
       epoch++; savedKey = undefined; reviewReads = new WeakMap();
       acceptanceHandoffs.clear(); acceptanceResultActions.clear(); resultApprovals.clear();
       approvalResults.clear(); resultOutcomes.clear(); pendingActions.clear();
@@ -178,7 +179,8 @@
           const settledReceipt = ['approved', 'rejected'].includes(receipt?.status);
           const status = settledReceipt && (!approval.status || approval.status === 'pending')
             ? receipt.status : approval.status || receipt?.status;
-          results.set(approval.id, { decision, status, note: mine?.note || receipt?.note || '' });
+          results.set(approval.id, { decision, status, note: mine?.note || receipt?.note || '',
+            artifactVersionId: approval.artifactVersionId });
         }
       }
       for (const result of approvalResults.values()) {
@@ -197,19 +199,46 @@
       return saved().rows.find(card => card.taskId === entry.taskId && card.id === approval.id && !card.inline &&
         card.result?.handoff === true && card.result.artifactVersionId === approval.artifactVersionId)?.result || null;
     }
-    function operationHtml(entry, id, result) {
+    const interrupted = snapshot => ['failed', 'incomplete', 'unreachable', 'no-output', 'stopped', 'cancelled'].includes(snapshot?.status);
+    function autoReviewVisible(taskId, id, result, messages, snapshot) {
+      const version = result.artifactVersionId;
+      // Only a native result for this delivery replaces the personal receipt.
+      // A model quoting a marker or another review in the chat is insufficient.
+      const matches = message => {
+        if (message?.taskId !== taskId || !message.taskOutputKey || !Array.isArray(message.blocks)) return false;
+        const prefix = 'acceptance-result:' + version + ':';
+        const verdict = ['approve', 'reject'].find(value => message.taskOutputKey === prefix + value);
+        return verdict && (result.handoff || result.decision === verdict) && completedReply(message) &&
+          message.blocks.some(block => block.kind === 'text' && block.done !== false &&
+            resultMarker(String(block.text || ''))?.[2] === (verdict === 'approve' ? '验收确认卡' : '验收退回卡'));
+      };
+      if (version && (messages.some(matches) || (snapshot !== ctx._snap && ctx._snap?.messages?.some(matches)))) return true;
+      if (result.decision !== 'auto') return false;
+      const opts = ctx._sessionOptions;
+      if (opts?.taskRef && opts.taskRef !== taskId || opts?.approvalId && opts.approvalId !== id) return false;
+      if (snapshot?.status === 'streaming' || snapshot?.execution?.running || ctx._sendState === 'sending') return true;
+      if (interrupted(snapshot) && !ctx._conversationDraftText?.()) return false;
+      return (opts?.acceptanceSession || opts?.acceptanceExecutionSession) && opts.acceptanceMode === 'auto' &&
+        opts.taskRef === taskId && (opts.approvalId || 'direct:' + taskId) === id;
+    }
+    function operationHtml(entry, id, result, messages = ctx._snap?.messages || [], snapshot = ctx._snap) {
+      if (autoReviewVisible(entry.taskId, id, result, messages, snapshot)) return '';
       if (result.handoff) {
         const review = entry.trace?.approvals?.find(row => row.id === id);
         const retry = savedHandoff(entry, review || {}) && entry.task?.canReview !== false;
-        const failed = ['failed', 'incomplete', 'unreachable', 'no-output'].includes(ctx._snap?.status);
+        const failed = interrupted(snapshot);
+        const reopen = retry ? '<div class="nacceptance-result-buttons"><button type="button" data-acceptance-reopen="' + ctx.esc(entry.taskId) +
+          '" data-acceptance-reopen-approval="' + ctx.esc(id) + '" data-acceptance-reopen-mode="' + ctx.esc(result.decision) +
+          '">重新打开验收草稿</button></div>' : '';
+        // Sidebar navigation can restore text without its acceptance send context.
+        // Keep a way to rebind the draft without reviving the old status card.
+        if (!failed && result.decision === 'auto') return reopen;
         return '<section class="nacceptance-result is-analysis" data-acceptance-operation="' + ctx.esc(id) + '" aria-label="验收会话">' +
           '<header><span class="nacceptance-result-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></svg></span>' +
           '<span><b>验收会话</b><small data-user-content>' + ctx.esc(entry.task?.title || '') + '</small></span><em>待验收</em></header>' +
           '<div class="nacceptance-result-body">' + outcomeHtml(result) +
           '<p>' + (failed ? '本轮验收未完成，请重新打开草稿后重试。' : '验收结果尚未提交，可继续核验或重试。') + '</p>' +
-          (retry ? '<div class="nacceptance-result-buttons"><button type="button" data-acceptance-reopen="' + ctx.esc(entry.taskId) +
-            '" data-acceptance-reopen-approval="' + ctx.esc(id) + '" data-acceptance-reopen-mode="' + ctx.esc(result.decision) +
-            '">重新打开验收草稿</button></div>' : '') + '</div></section>';
+          reopen + '</div></section>';
       }
       return '<section class="nacceptance-result ' + (result.decision === 'reject' ? 'is-rejected' : 'is-confirmed') +
         '" data-acceptance-operation="' + ctx.esc(id) + '" aria-label="操作结果">' +
@@ -340,8 +369,10 @@
               messages.findIndex((message, i) => owner(i) === card.after);
             if (index < start - 1 || index < 0 && !(card.after === -1 && owner(0) === 0)) continue;
             const key = JSON.stringify([entry.taskId, card.id]);
-            const body = settled ? operationHtml(entry, card.id, card.result) :
+            if (!settled && card.result && autoReviewVisible(entry.taskId, card.id, card.result, messages, snapshot)) continue;
+            const body = settled ? operationHtml(entry, card.id, card.result, messages, snapshot) :
               reviewPlaceholder(entry.taskId, reviewReads.get(entry) === 'failed');
+            if (!body) continue;
             positions.push({ index: index + 1, key, taskId: entry.taskId, at: card.at, order: positions.length,
               html: '<div class="nchat-task-confirmation" data-chat-node="task-confirmation:approval:' +
                 ctx.esc(key) + '">' + body + '</div>' });
@@ -426,7 +457,7 @@
             }
           }
           if (index < start || (matched < 0 && index === 0 && owner(0) > anchor.after + 1)) continue;
-          const body = results.has(id) ? operationHtml(entry, id, results.get(id)) : global.TaskTraceApproval.html(entry.trace.approvals, {
+          const body = results.has(id) ? operationHtml(entry, id, results.get(id), messages, snapshot) : global.TaskTraceApproval.html(entry.trace.approvals, {
             variant: 'task', taskId: entry.taskId, taskTitle: entry.task?.title,
             blocksExecution: pending.get(id)?.action !== 'review' || ctx._collabEntryStatus(entry) !== 'completed',
           }, id);
@@ -460,6 +491,7 @@
       reviewReads.set(entry, 'loading');
       Promise.resolve().then(() => current() && api.taskTrace(taskId)).then(reply => {
         if (!current()) return;
+        if (reply?.ok === false || Number(reply?.statusCode || reply?.status) >= 400) throw reply;
         const trace = reply?.trace || reply;
         if (trace?.task?.id !== taskId || !Array.isArray(trace.approvals)) throw Error('Invalid task trace');
         const approvals = trace.approvals.filter(review => {
@@ -486,7 +518,8 @@
         invalidate();
       }).catch(error => {
         if (!current()) return;
-        if ([403, 404, 410].includes(Number(error?.status))) prunePending(taskId);
+        const status = error?.statusCode || error?.response?.status || error?.status;
+        if ([403, 404, 410].includes(Number(status))) prunePending(taskId);
         reviewReads.set(entry, 'failed');
         invalidate();
       });
@@ -737,12 +770,27 @@
           if (reopen?.hasAttribute?.('data-acceptance-reopen') && !reopen.disabled) {
             event.preventDefault();
             const entry = ctx._collabTasks?.get(reopen.dataset.acceptanceReopen);
-            if (entry) {
+            const review = entry?.trace?.approvals?.find(row => row.id === reopen.dataset.acceptanceReopenApproval);
+            const handoff = review && savedHandoff(entry, review);
+            if (handoff && entry.task?.canReview !== false) {
+              const generation = epoch, scope = historyKey(), view = ctx._viewEpoch;
+              const isCurrent = () => {
+                // History hydration may replace the entry while retaining the same pending review.
+                const live = ctx._collabTasks?.get(entry.taskId);
+                return generation === epoch && scope === historyKey() && view === ctx._viewEpoch &&
+                  live?.task?.canReview !== false && live?.trace?.approvals?.some(row =>
+                    row.id === review.id && savedHandoff(live, row)?.artifactVersionId === handoff.artifactVersionId);
+              };
               reopen.disabled = true;
-              Promise.resolve(global.TaskTraceApproval?.openAcceptance(entry.task || {id:entry.taskId}, {
-                approvalId: reopen.dataset.acceptanceReopenApproval, acceptanceMode: reopen.dataset.acceptanceReopenMode,
-              })).catch(error => global.petSay?.(String(error?.message || error)))
-                .finally(() => { if (reopen.isConnected) reopen.disabled = false; });
+              const pending = Promise.resolve(global.TaskTraceApproval?.openAcceptance(entry.task || {id:entry.taskId}, {
+                approvalId: reopen.dataset.acceptanceReopenApproval, acceptanceMode: reopen.dataset.acceptanceReopenMode, reopenDraft: true,
+                isCurrent, expectedArtifactVersionId: handoff.artifactVersionId,
+              })).catch(error => { if (isCurrent()) global.petSay?.(String(error?.message || error)); })
+                .finally(() => {
+                  if (ctx._reviewReopen === pending) ctx._reviewReopen = null;
+                  if (reopen.isConnected) reopen.disabled = false;
+                });
+              if (handoff.decision === 'auto') ctx._reviewReopen = pending;
             }
             return;
           }
@@ -769,10 +817,12 @@
       const boundRef = ctx._ref, boundSession = ctx._sessionId;
       const scope = () => global.SoduWorkAPI?.taskStorageKey?.('acceptance-position') || '';
       const boundScope = scope();
-      const current = () => boundEpoch === epoch && boundMe && boundMe === currentReviewer() &&
+      const sameView = () => boundEpoch === epoch && boundMe === currentReviewer() &&
         boundRef === ctx._ref && boundSession === ctx._sessionId && boundScope === scope();
+      const current = () => boundMe && sameView();
       TaskTraceApproval.bind(root, { trace: entry.trace, opts: {
         taskId: id,
+        isCurrent: sameView,
         onApprovalDetails: (approvalId, item) => {
           if (!current() || !entry.trace?.approvals?.some(row => row.id === approvalId)) return;
           if (item && (String(item.taskId || item.task?.id || '') !== String(id) || item.id !== approvalId)) return;

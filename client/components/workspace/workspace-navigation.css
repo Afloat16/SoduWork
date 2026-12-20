@@ -12,6 +12,10 @@ html[data-desk-panel="workspace"]{
 html[data-desk-panel="workspace"]:is([data-workspace-view="history"],[data-workspace-view="workitems"]){--ws-side:#F9F9F9}
 /* The workspace has a slim quick-access rail before the conversation sidebar. */
 html[data-desk-panel="workspace"]{--ws-main-left:calc(var(--ws-rail-w,0px) + var(--ws-side-w,220px))}
+/* A saved or dragged width on the root still takes precedence. */
+@media(min-width:1000px){
+  html[data-desk-panel="workspace"][data-workspace-layout="conversation"]{--ws-side-w:clamp(230px,20vw,320px)}
+}
 html[data-desk-panel="workspace"] body{
   font-family:var(--font-ui);
   font-kerning:normal;text-rendering:optimizeLegibility;
@@ -31,7 +35,7 @@ html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{d
   --ws-rail-face-lo:color-mix(in srgb,var(--box-card-lo,var(--bg-0)) 60%,var(--bg-2));
   --ws-rail-edge:color-mix(in srgb,var(--box-edge,var(--line)) 65%,var(--line));
   background:var(--ws-side);border-right:0;overflow:visible}
-.ws-rail-top,.ws-rail-bottom{display:flex;flex-direction:column;align-items:center;gap:6px;width:100%}
+.ws-rail-top,.ws-rail-bottom{--ws-rail-gap:6px;display:flex;flex-direction:column;align-items:center;gap:var(--ws-rail-gap);width:100%}
 .ws-rail-bottom{margin-top:auto}
 .ws-sidebar-apps{display:flex;flex-direction:column;align-items:center;gap:6px;max-height:30vh;overflow-y:auto;overflow-x:hidden;scrollbar-width:none;width:100%;flex-shrink:0}
 .ws-sidebar-apps:empty{display:none}
@@ -45,16 +49,50 @@ html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{d
 .workspace-app-mark img{width:56px;height:56px;object-fit:contain;border-radius:12px}
 .ws-rail-more-wrap{position:relative;width:100%;display:flex;justify-content:center}
 
-
-.ws-rail-button{position:relative;appearance:none;box-sizing:border-box;flex:none;width:36px;height:36px;padding:0;display:grid;place-items:center;border:1px solid var(--ws-rail-edge);border-radius:50%;
-  background:linear-gradient(160deg,var(--ws-rail-face-hi),var(--ws-rail-face-lo));color:var(--ink-3);cursor:pointer;
+.ws-rail-account,.ws-rail-button{position:relative;appearance:none;box-sizing:border-box;flex:none;width:36px;height:36px;padding:0;display:grid;place-items:center;border:1px solid transparent;border-radius:50%;background:transparent;cursor:pointer}
+.ws-rail-button{border-color:var(--ws-rail-edge);background:linear-gradient(160deg,var(--ws-rail-face-hi),var(--ws-rail-face-lo));color:var(--ink-3);
   box-shadow:0 1px 2px color-mix(in srgb,var(--ink) 4%,transparent);transition:color .16s ease,border-color .16s ease,box-shadow .16s ease}
+/* Keep the circular face. The transparent target spans the rail and half
+   the gap on either side, measured inside the button's 1px border. */
+.ws-rail-top > .ws-rail-button::after,
+.ws-rail-bottom > .sw-btn::after{
+  inset:calc(-1px - var(--ws-rail-gap) / 2) calc(50% - var(--ws-rail-w) / 2);
+  border-radius:0;
+}
+/* Include the 18px above the first icon, stopping at the title bar. */
+.ws-rail-top > .ws-rail-button:first-child::after{top:-19px}
 .ws-rail-button svg{width:20px;height:20px;display:block;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:10;shape-rendering:geometricPrecision;overflow:visible}
-.ws-rail-app-icon{width:21px;height:21px;display:block;flex:none}
 .ws-rail-button .ws-icon-solid{display:none;fill:currentColor;stroke:none}
-/* Unselected: theme-colored open lines. Selected: full-color source artwork. */
+/* Keep the original optical size of the apps glyph (20px) alongside the
+   22px rail drawings. Only the current destination shows the color artwork. */
 .ws-rail-button .ws-rail-line-art{width:22px;height:22px}
-.ws-rail-button .ws-rail-line-art>g{stroke-width:1.3}
+.ws-rail-top > .ws-rail-button:not(:is(:hover,:focus-visible,.active)){
+  background:transparent;border-color:transparent;box-shadow:none;
+}
+/* Let the sidebar show through the center. Keep the tint at the edges. */
+.ws-rail-top .ws-rail-line-art,.ws-nav-item .ws-settings-icon{
+  --nav-tone:color-mix(in oklab,var(--box-c2) 72%,var(--box-c3-hi));
+  --nav-detail:color-mix(in oklab,var(--box-c2) 58%,var(--accent));
+  --nav-light:var(--glass-hi);
+  --nav-edge:color-mix(in oklab,currentColor 78%,var(--nav-light));
+  --nav-base:color-mix(in oklab,currentColor 90%,var(--nav-tone));
+  --nav-back:color-mix(in oklab,var(--nav-tone) 16%,transparent);
+  --nav-wash:.23;
+  stroke-width:1.25;
+}
+.ws-rail-top .ws-icon-line[data-icon="schedules"]{
+  --nav-tone:color-mix(in oklab,var(--accent) 42%,var(--box-c2));
+  --nav-detail:color-mix(in oklab,var(--nav-tone) 72%,currentColor);
+  --nav-wash:.17;
+  stroke-width:1.45;
+}
+.ws-rail-top .ws-rail-art{box-sizing:border-box;padding:1px}
+.ws-rail-top .ws-rail-button:is(:hover,:focus-visible) .ws-icon-line,
+.ws-nav-item:is(:hover,:focus-visible,.active) .ws-settings-icon{
+  color:var(--accent);
+  --nav-detail:var(--accent);
+  --nav-wash:.32;
+}
 .ws-rail-button .ws-rail-art{display:none;width:22px;height:22px;object-fit:contain;-webkit-user-drag:none}
 .ws-rail-button.active .ws-icon-line{display:none}
 .ws-rail-button.active .ws-icon-solid{display:block}
@@ -68,29 +106,42 @@ html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{d
 [data-skin="flat"] .ws-rail-button{box-shadow:none}
 [data-skin="flat"] .ws-rail-button:hover{background:color-mix(in srgb,var(--accent) 6%,var(--ws-rail-face-hi))}
 [data-skin="flat"] .ws-rail-button.active{background:color-mix(in srgb,var(--accent) 12%,var(--ws-rail-face-hi))}
-.ws-rail-button:focus-visible{outline:2px solid color-mix(in srgb,var(--accent) 68%,transparent);outline-offset:2px}
-.ws-rail-update{width:36px;height:36px;border:0;border-radius:50%;background:#3b82f6;color:#fff;box-shadow:0 5px 14px -8px rgba(37,99,235,.58);transition:background-color .16s ease,box-shadow .16s ease}
-.ws-rail-update:hover{background:#2563eb;box-shadow:0 7px 16px -8px rgba(37,99,235,.68)}
+.ws-rail-account:focus-visible,.ws-rail-button:focus-visible{outline:2px solid color-mix(in srgb,var(--accent) 68%,transparent);outline-offset:2px}
+.ws-rail-update{width:36px;height:36px;border:0;border-radius:50%;background:var(--action-primary,var(--accent));color:var(--action-on-primary,#fff);box-shadow:0 5px 14px -8px color-mix(in srgb,var(--accent) 58%,transparent);transition:background-color .16s ease,box-shadow .16s ease}
+.ws-rail-update:hover{background:var(--action-primary,var(--accent-hover));box-shadow:0 7px 16px -8px color-mix(in srgb,var(--accent) 68%,transparent)}
 .ws-rail-update:focus-visible{outline:2px solid color-mix(in srgb,#3b82f6 62%,transparent);outline-offset:3px}
 .ws-rail-update svg{width:18px;height:18px;stroke-width:2;}
 .ws-rail-update i{background:#ef4444;box-shadow:0 0 0 2px color-mix(in srgb,var(--bg-2) 72%,var(--bg-0))}
-.ws-rail-bottom .ws-rail-notices{background:transparent;border-color:transparent;box-shadow:none}
-.ws-rail-notices svg{width:22px;height:22px}
-.ws-rail-notices:is(:hover,.active){color:var(--accent)}
-.ws-rail-account{appearance:none;width:32px;height:32px;margin-top:4px;padding:0;border:0;border-radius:50%;display:grid;place-items:center;background:transparent;cursor:pointer}
-.ws-rail-account:focus-visible{outline:2px solid color-mix(in srgb,var(--accent) 68%,transparent);outline-offset:3px}
-.ws-rail-avatar{width:24px;height:24px;border-radius:50%;overflow:hidden;display:grid;place-items:center;background:#af4035;color:#fff;font:500 var(--ui-font-12, 12px)/1 var(--font-ui)}
-.ws-rail-avatar > .ac-account-avatar-image,
-.ws-avatar > .ac-account-avatar-image{display:block;width:100%;height:100%;object-fit:cover;border-radius:50%}
-.ws-rail-account:hover .ws-rail-avatar{background:#96352d}
-.ws-rail-update[hidden]{display:none}
-.ws-rail-notices em{display:none}
-.ws-rail-notices em.show{
-  position:absolute;top:-1px;left:calc(50% + 2px);display:grid;place-items:center;
-  box-sizing:border-box;min-width:14px;height:14px;padding:0 3px;border-radius:999px;
-  background:#ad455f;color:#fff;box-shadow:0 0 0 1.5px var(--ws-side);
-  font:600 var(--ui-font-12, 12px)/1 var(--font-ui);font-variant-numeric:tabular-nums;pointer-events:none;
+/* Paint the lower controls on the same 24px circle as the avatar. Keep the
+   full button for pointer input and the keyboard focus ring. */
+@media (forced-colors:none){
+  #wsRail .ws-rail-bottom > .sw-btn{background:transparent;border-color:transparent;box-shadow:none}
 }
+.ws-rail-bottom .ws-rail-button svg,
+.ws-rail-avatar{width:24px;height:24px;border-radius:50%}
+.ws-rail-bottom .ws-rail-button svg{
+  box-sizing:border-box;padding:1px;
+  background:color-mix(in srgb,var(--ink-3) 7%,transparent);
+}
+.ws-rail-bottom .ws-rail-button:is(:hover,:focus-visible,.active) svg{
+  color:var(--accent);background:var(--action-subtle,var(--accent-soft));
+}
+.ws-rail-avatar{overflow:hidden;display:grid;place-items:center;background:#af4035;color:#fff;font:500 var(--ui-font-12, 12px)/1 var(--font-ui)}
+.ws-rail-avatar > .ac-account-avatar-image{display:block;width:100%;height:100%;object-fit:cover;border-radius:50%}
+.ws-rail-account:hover .ws-rail-avatar{background:#96352d}
+.ws-rail-account.active .ws-rail-avatar{
+  box-sizing:border-box;border:2px solid var(--ws-side);
+  outline:1px solid var(--accent);outline-offset:-1px;
+}
+.ws-rail-update[hidden]{display:none}
+.ws-rail-notices .ui-count-badge{
+  --badge-surface:var(--ws-side);
+  /* Center short counts on the bell corner, keeping wider counts inside the rail. */
+  left:auto;right:-5px;bottom:calc(50% + 5px);transform:translateX(min(0px, calc(50% - 12px)));
+  font-family:"Segoe UI Variable Text","Segoe UI",var(--font-latin);font-weight:400;
+  padding:0 3px;min-width:calc(1em + 3px);height:calc(1em + 3px);
+}
+.ws-rail-notices .ui-count-badge:not(.show){display:none}
 .ws-rail-popover{position:fixed;left:0;top:0;width:168px;padding:8px;border:1px solid color-mix(in srgb,var(--line) 82%,transparent);border-radius:12px;background:var(--bg-0);
   box-shadow:0 16px 38px -18px rgba(24,39,64,.38);color:var(--ink);z-index:1200}
 .ws-rail-popover[hidden]{display:none}
@@ -106,10 +157,11 @@ html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{d
   padding:18px 10px 10px;overflow:hidden}
 .ws-brand{height:43px;flex-shrink:0;display:flex;align-items:center;gap:9px;padding:0 9px 11px}
 .ws-brand>span:last-child{display:flex;min-width:0;flex-direction:column;gap:2px}
-.ws-brand b{font-size:var(--ui-font-16, 16px);font-weight:500;letter-spacing:0}.ws-brand small{font-size:max(var(--font-min-readable, 14.5px), 10px);font-weight:400;color:var(--ink-4);letter-spacing:.045em}
+.ws-brand b{font-size:var(--ui-font-16, 16px);font-weight:600;letter-spacing:-.02em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ws-brand small{font-size:max(var(--font-min-readable, 14.5px), 10px);font-weight:400;color:var(--ink-4);letter-spacing:.045em}
 .ws-mark{display:block;flex:none;width:28px;height:28px;object-fit:contain}
 /* Fixed entry/account; Automation through chat history share the upper scrollport. */
-.ws-new-chat{flex:none;padding:5px 0 0}
+.ws-new-chat{flex:none;padding:5px 0 12px;margin-bottom:10px;
+  border-bottom:1px solid color-mix(in srgb,var(--ink-3) 14%,transparent)}
 .ws-new-chat .ws-nav-group{margin:0}
 .ws-side-scroll{flex:1 1 0;min-height:0;min-width:0;display:flex;flex-direction:column;
   overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;overflow-anchor:none;scroll-padding-block:8px}
@@ -130,10 +182,23 @@ html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{d
   color:var(--ws-list-ink);font-size:var(--ui-font-14-5, 14.5px);line-height:1;font-weight:420;
   transition:background-color .14s ease,color .14s ease;position:relative}
 .ws-nav-item svg{width:15px;height:15px;flex:0 0 15px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round}
-.ws-nav-item .ws-settings-icon{width:20px;height:20px;flex:0 0 20px}
-.ws-nav-item:hover{background:color-mix(in srgb,var(--bg-3) 72%,transparent);color:var(--ink-2)}
+.ws-nav-item .ws-settings-icon{width:18px;height:18px;flex:0 0 18px;stroke-width:1.4;color:var(--ink-3)}
+.ws-nav-item:hover{background:var(--ws-row-hover,color-mix(in srgb,var(--bg-3) 72%,transparent));color:var(--ink-2)}
 .ws-nav-item.active{background:var(--ws-active);color:color-mix(in srgb,var(--accent) 68%,var(--ink-3));font-weight:470}
 .ws-nav-item.active:before{content:"";position:absolute;left:0;width:2px;height:16px;border-radius:0 3px 3px 0;background:var(--accent)}
+.workspace-shell .ws-new-chat .ws-nav-group .ws-nav-item{
+  height:39px;justify-content:flex-start;gap:8px;padding:0 12px;border-radius:9px;
+  background:transparent;color:var(--ink);font-weight:520
+}
+.ws-new-chat .ws-nav-item svg{width:18px;height:18px;flex-basis:18px;color:var(--accent)}
+/* Both stages use the create view. Tint the entry only on the start screen. */
+html[data-compose-stage="compose"] .ws-new-chat .ws-nav-item.active,
+.workspace-shell .ws-new-chat .ws-nav-item:hover{
+  color:var(--accent);background:var(--action-subtle,linear-gradient(112deg,
+    color-mix(in srgb,var(--accent) 10%,var(--bg-0)),color-mix(in srgb,var(--chart-secondary,var(--accent)) 7%,var(--bg-0))))
+}
+.ws-new-chat .ws-nav-item:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.ws-new-chat .ws-nav-item.active::before{display:none}
 .ws-nav-item em{margin-left:auto;min-width:17px;height:17px;padding:0 4px;border-radius:9px;background:var(--accent);color:#fff;
   font-size:max(var(--font-min-readable, 14.5px), 10px);font-style:normal;display:none;align-items:center;justify-content:center}.ws-nav-item em.show{display:flex}
 /* Lists grow naturally inside the shared scrollport; no competing scrollbars. */
@@ -143,7 +208,8 @@ html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{d
 .ws-list-body{flex:0 0 auto;min-height:0;display:flex;flex-direction:column;gap:1px}
 /* History controls stay in the sidebar scrollport and follow the active theme. */
 .ws-history-actions{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:4px 10px 8px}
-.ws-history-actions[hidden],.ws-history-status[hidden]{display:none}
+.ws-history-actions[hidden],.ws-history-status[hidden],
+.ws-list-body[hidden]~:is(.ws-history-actions,.ws-history-status){display:none}
 .ws-history-status{margin:0;padding:4px 10px;color:var(--ink-4);font-size:var(--font-min-readable,14.5px);line-height:1.45;overflow-wrap:anywhere}
 .ws-history-status:empty,.ws-history-actions>span:empty{display:none}
 .ws-history-actions>span{padding:0;color:var(--ink-4);font-size:var(--font-min-readable,14.5px);line-height:1.45;overflow-wrap:anywhere}
@@ -158,9 +224,9 @@ html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{d
 :is(.ws-side-scroll,#wsRecent)::-webkit-scrollbar-track,:is(.ws-side-scroll,#wsRecent)::-webkit-scrollbar-corner{background:transparent}
 :is(.ws-side-scroll,#wsRecent)::-webkit-scrollbar-thumb{min-height:24px;background:color-mix(in srgb,var(--ink-5) 30%,transparent);border-radius:99px}
 :is(.ws-side-scroll,#wsRecent)::-webkit-scrollbar-thumb:hover{background:color-mix(in srgb,var(--ink-5) 48%,transparent)}
-.ws-chats{flex:0 0 auto;margin-top:2px}
+.ws-chats{flex:0 0 auto}
 .ws-task{width:100%;height:32px;min-height:32px;max-height:32px;flex:0 0 32px;display:flex;align-items:center;gap:9px;padding:0 11px;border-radius:8px;color:color-mix(in srgb,var(--ink-3) 94%,var(--ink-4));font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px));font-weight:400}
-.ws-task:hover{background:color-mix(in srgb,var(--bg-3) 72%,transparent);color:var(--ink-2)}.ws-task span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ws-task:hover{background:var(--ws-row-hover,color-mix(in srgb,var(--bg-3) 72%,transparent));color:var(--ink-2)}.ws-task span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ws-task i{width:7px;height:7px;border-radius:50%;flex:none;background:var(--s-todo)}
 .ws-task i.st-doing{background:var(--s-doing);box-shadow:0 0 0 3px rgba(245,165,36,.13)}
 .ws-task i.st-done{background:var(--s-done)}.ws-task i.st-cancel{background:var(--s-cancel)}
@@ -176,8 +242,8 @@ html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{d
 @media(prefers-reduced-motion:reduce){:is(.ws-task,.app-chat-history-row) i:is(.st-chat-starting,.st-chat-running,.st-chat-waiting){animation:none}}
 .ws-chat{position:relative;border:1px solid transparent;transition:background-color .14s ease,border-color .14s ease,color .14s ease}
 .ws-chat-row .ws-chat{color:var(--ws-list-ink)}
-.ws-chat-row{position:relative;height:38px;min-height:38px;max-height:38px;flex:0 0 38px}
-.ws-chat-row .ws-chat{height:38px;min-height:38px;max-height:38px;padding:0 10px;
+.ws-chat-row{position:relative;height:var(--chat-row-height,36px);flex:none}
+.ws-chat-row .ws-chat{height:100%;min-height:0;max-height:none;padding:0 10px;
   display:flex;align-items:center;gap:8px}
 :is(.ws-chat,.app-chat-history-row) .st-chat{display:none}
 :is(.ws-chat,.app-chat-history-row):is(.is-starting,.is-running,.is-waiting,.is-failed) .st-chat{display:block;width:8px;height:8px;box-sizing:border-box}
@@ -196,11 +262,12 @@ html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{d
 .ws-chat-runtime .agent-brand+.agent-brand{margin-left:-10px}
 .ws-chat-runtime .agent-brand>img{width:14px;height:14px;max-width:none;opacity:1;object-fit:contain}
 .ws-chat-runtime .agent-brand>svg{width:13px!important;height:13px!important}
-.ws-chat-actions{--chat-actions-bg:color-mix(in srgb,var(--bg-3) 72%,var(--ws-side));
+.ws-chat-row:is(:hover,:focus-within,.has-chat-menu) .ws-chat:not(.is-active){background:var(--ws-row-hover)}
+.ws-chat-actions{--chat-actions-bg:var(--ws-row-hover);
   position:absolute;z-index:2;right:5px;top:50%;transform:translateY(-50%);display:flex;align-items:center;gap:2px;
   padding:2px;border-radius:9px;background:var(--chat-actions-bg);box-shadow:-6px 0 6px var(--chat-actions-bg);
   opacity:0;pointer-events:none;transition:opacity .12s ease}
-.ws-chat-row:has(.ws-chat.is-active) .ws-chat-actions{--chat-actions-bg:color-mix(in srgb,var(--accent) 8%,var(--bg-0))}
+.ws-chat-row:has(.ws-chat.is-active) .ws-chat-actions{--chat-actions-bg:var(--ws-active)}
 .ws-chat-row:is(:hover,:focus-within) .ws-chat-actions{opacity:1;pointer-events:auto}
 .ws-chat-row:is(:hover,:focus-within) .ws-chat-runtime{opacity:0}
 .ws-chat-pin,.ws-chat-more,.ws-chat-archive,.ws-chat-delete{appearance:none;width:26px;height:26px;padding:0;border:0;
@@ -208,8 +275,7 @@ html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{d
   transition:background-color .12s ease,color .12s ease}
 .ws-chat-archive[hidden],.ws-chat-delete[hidden]{display:none}
 @media(prefers-reduced-motion:reduce){.ws-chat-actions{transition:none}}
-.ws-chat-pin:hover{background:var(--bg-2);color:var(--ink-2)}
-.ws-chat-more:hover{background:var(--bg-2);color:var(--ink-2)}
+.ws-chat-pin:hover,.ws-chat-more:hover{background:color-mix(in srgb,var(--accent) 8%,transparent);color:var(--accent)}
 .ws-chat-archive:hover{background:color-mix(in srgb,var(--accent) 12%,transparent);color:var(--accent)}
 .ws-chat-delete:hover{background:color-mix(in srgb,var(--s-urgent) 10%,transparent);color:var(--s-urgent)}
 .ws-chat-menu .ws-chat-delete{width:100%;height:auto;min-height:34px;display:flex;place-items:initial;justify-content:flex-start}
@@ -231,7 +297,7 @@ html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{d
 .ws-chat-menu-item:disabled{opacity:.45;cursor:default}
 .ws-chat-row.has-chat-menu{z-index:20}
 .ws-chat-row.has-chat-menu .ws-chat-actions{opacity:1;pointer-events:auto}
-.ws-chat-row.has-chat-menu .ws-chat-more{background:var(--bg-2);color:var(--ink-2)}
+.ws-chat-row.has-chat-menu .ws-chat-more{background:var(--ws-active);color:var(--accent)}
 .ws-chat-rename-dialog{box-sizing:border-box;width:min(400px,calc(100vw - 32px));margin:auto;padding:22px;border:1px solid var(--line);
   border-radius:18px;background:var(--bg-0);color:var(--ink);box-shadow:var(--shadow-lg);font:var(--ui-font-14-5, 14.5px)/1.5 var(--font-ui)}
 .ws-chat-rename-dialog::backdrop{background:color-mix(in srgb,var(--ink) 20%,transparent)}
@@ -240,14 +306,12 @@ html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{d
 .ws-chat-rename-input{width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:var(--bg-1);color:var(--ink);font:inherit;outline:none}
 .ws-chat-rename-input:focus{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 12%,transparent)}
 .ws-chat-rename-error{margin:8px 0 0;color:var(--s-urgent,#d74b4b);font-size:max(var(--font-min-readable, 14.5px), 12px)}.ws-chat-rename-form footer{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
-.ws-chat-rename-form footer button{appearance:none;border:0;border-radius:8px;padding:8px 14px;font:inherit;cursor:pointer}.ws-chat-rename-form footer button[type="button"]{background:var(--bg-2);color:var(--ink-2)}
-.ws-chat-rename-save{background:var(--accent);color:#fff}.ws-chat-rename-form button:disabled{opacity:.5;cursor:default}
 .ws-pinned{flex:0 0 auto;margin-top:2px;padding-bottom:2px}.ws-pinned[hidden]{display:none}
 .ws-pinned .ws-list-body{flex:0 0 auto;min-height:32px}
-.ws-chat.is-active{background:color-mix(in srgb,var(--accent) 8%,var(--bg-0));
-  border-color:transparent;color:var(--ink-2)}
+.ws-chat.is-active{background:var(--ws-active);
+  border-color:transparent;color:color-mix(in srgb,var(--accent) 72%,var(--ink))}
 .ws-chat.is-active::before{display:none}
-.ws-chat.is-active .ws-chat-title{font-weight:500}
+.ws-chat.is-active .ws-chat-title{font-weight:550}
 .ws-chat:focus-visible,.ws-chat-pin:focus-visible,.ws-chat-more:focus-visible,.ws-chat-archive:focus-visible,.ws-chat-delete:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .ws-chat.is-pending{color:var(--ink-4);opacity:.82}
 .ws-list-empty,.ws-recent-empty{padding:6px 10px;color:var(--ink-5);font-size:max(var(--font-min-readable, 14.5px), 12px)}
@@ -256,7 +320,12 @@ html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{d
   overflow:hidden;background:var(--ws-side)}
 .ws-recent .ws-list-body{flex:0 1 auto;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;overflow-anchor:none}
 .ws-recent .ws-section-toggle{flex:none}
-.ws-profile-row{flex:none}
+#wsRetry[hidden]{display:none}
+#wsHubState:not([hidden]){
+  display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px;
+  flex:none;margin:0 0 8px;padding:6px 10px;border-radius:8px;
+  background:var(--accent-soft);color:var(--ink-2);font-size:var(--ui-font-13,13px)
+}
 .ws-section-toggle{appearance:none;width:100%;min-height:34px;padding:0 10px;border:0;border-radius:9px;
   display:flex;align-items:center;gap:8px;background:transparent;color:var(--ink-4);font:inherit;
   font-size:var(--ui-font-14-5, 14.5px);font-weight:400;letter-spacing:.02em;text-align:left;
@@ -266,26 +335,22 @@ html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{d
 .ws-section-toggle span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ws-section-toggle svg{width:15px;height:15px;margin-left:auto;flex:none;fill:none;stroke:currentColor;
   stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;transition:transform .16s ease}
-.ws-chat-group .ws-section-toggle{min-height:30px;margin-bottom:2px;line-height:1.3}
+.ws-chat-group:not([hidden]) + .ws-chat-group{margin-top:14px}
+.ws-chat-group:has(.ws-section-toggle[aria-expanded="false"]) + .ws-chat-group{margin-top:4px}
+.ws-chat-group .ws-section-toggle{
+  margin-bottom:2px;gap:6px;font-size:var(--ui-font-13,13px);line-height:1.3;
+  color:color-mix(in srgb,var(--ink-3) 88%,var(--bg-0));font-weight:540;letter-spacing:0;cursor:pointer
+}
+.ws-chat-group .ws-section-toggle svg{margin-left:0}
+.ws-chat-group .ws-section-toggle:hover{background:var(--ws-row-hover);color:var(--ink)}
 .ws-chat-group .ws-section-toggle:focus-visible{outline-offset:-2px}
-.ws-chat-group .ws-section-toggle[aria-expanded="false"]{margin-bottom:0}
+.ws-chat-group .ws-section-toggle[aria-expanded="false"]{margin-bottom:0;font-weight:500}
 .ws-chat-group .ws-list-body[hidden]{display:none}
 .ws-chat-group .ws-section-toggle[aria-expanded="false"] svg{transform:rotate(-90deg)}
 .ws-recent.is-collapsed{flex:0 0 auto;padding:4px 0}
 .ws-recent.is-collapsed .ws-list-body{display:none}
 .ws-recent:not(.is-collapsed) .ws-section-toggle svg{transform:rotate(180deg)}
 @media(prefers-reduced-motion:reduce){.ws-section-toggle svg{transition:none}}
-/* The account action opens settings and retains the shared arrow cursor. */
-.ws-profile{appearance:none;border:1px solid transparent;font:inherit;text-align:left;width:100%;
-  box-sizing:border-box;min-height:64px;margin-top:0;padding:10px 8px;display:flex;align-items:center;gap:11px;border-radius:14px;
-  background:transparent;transition:background-color .16s ease,border-color .16s ease}
-.ws-profile:hover{background:color-mix(in srgb,var(--accent) 4%,var(--bg-0));border-color:color-mix(in srgb,var(--accent) 13%,var(--line))}
-.ws-profile:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;background:var(--bg-0)}
-.ws-profile>span:nth-child(2){display:flex;flex:1;min-width:0;flex-direction:column;gap:3px}
-.ws-profile b{font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-14, 14px));line-height:1.35;font-weight:600;color:var(--ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ws-profile small{font-size:max(var(--font-min-readable, 14.5px), 12px);line-height:1.4;font-weight:400;color:var(--ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ws-profile-go{width:14px;height:14px;margin-left:0;flex:none;fill:none;stroke:var(--ink-4);stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;transition:stroke .16s ease}
-.ws-profile:hover .ws-profile-go{stroke:var(--accent)}
 /* Show the home action in the brand row while settings mode is active. */
 .ws-back{appearance:none;border:0;font:inherit;text-align:left;display:none;width:100%;flex-shrink:0;
   height:43px;margin-bottom:11px;padding:0 9px;align-items:center;gap:8px;border-radius:10px;
@@ -297,28 +362,8 @@ html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{d
 .workspace-shell[data-mode="settings"] .ws-back{display:flex}
 /* Hide conversation and task sections while settings navigation is active. */
 .workspace-shell[data-mode="settings"] .ws-list{display:none}
-.workspace-shell[data-mode="settings"] .ws-profile-row{margin-top:auto}
-/* Name badges inherit skin colors and materials; status indicators follow actual service state. */
-.ws-avatar{position:relative;isolation:isolate;box-sizing:border-box;width:40px;height:40px;flex:0 0 40px;border-radius:50%;
-  display:grid;place-items:center;border:1px solid color-mix(in srgb,var(--accent) 23%,var(--bg-0));
-  background:linear-gradient(145deg,color-mix(in srgb,var(--accent) 7%,var(--bg-0)),color-mix(in srgb,var(--accent) 21%,var(--bg-0)));
-  color:color-mix(in srgb,var(--accent) 70%,var(--ink));font-size:var(--ui-font-18, 18px);line-height:1;font-weight:600;
-  box-shadow:inset 0 1px 0 color-mix(in srgb,var(--bg-0) 90%,transparent),0 3px 8px -4px color-mix(in srgb,var(--accent) 32%,transparent)}
-.ws-avatar > [data-soduwork-user-initial]{width:100%;height:100%;min-width:0;min-height:0;display:grid;place-items:center;border-radius:inherit;overflow:hidden}
-.ws-avatar::before{content:"";position:absolute;inset:3px;border:1px solid color-mix(in srgb,var(--bg-0) 65%,transparent);border-radius:50%;pointer-events:none}
-.ws-avatar::after{content:"";position:absolute;right:-2px;bottom:-2px;width:8px;height:8px;border:2px solid var(--ws-side,var(--bg-1));
-  border-radius:50%;background:var(--ink-5);pointer-events:none}
-.ws-profile[data-connection="connected"] .ws-avatar::after{background:var(--s-done)}
-.ws-profile[data-connection="connecting"] .ws-avatar::after{background:var(--s-doing)}
-[data-skin="flat"] .ws-avatar{background:color-mix(in srgb,var(--accent) 12%,var(--bg-0));box-shadow:none}
-[data-skin="flat"] .ws-avatar::before{display:none}
-:is([data-skin="box"],[data-skin="ruby-box"],[data-skin="diamond"]) .ws-avatar{border-radius:11px}
-:is([data-skin="box"],[data-skin="ruby-box"],[data-skin="diamond"]) .ws-avatar::before{border-radius:7px}
-@media(prefers-reduced-motion:reduce){.ws-profile,.ws-profile-go{transition:none}}
 .ws-stage{position:relative;min-width:0;background:var(--ws-side);overflow:hidden}
 /* The sidebar divider supports horizontal resizing. */
-
-
 
 .ws-resizer{position:fixed;top:var(--ws-panel-top);bottom:var(--ws-frame-bottom);left:var(--ws-main-left,220px);width:12px;margin-left:-6px;z-index:60;cursor:col-resize;background:transparent}
 /* Reveal the divider on hover or drag by changing color only; keep its geometry stable to avoid flicker. */
@@ -364,23 +409,35 @@ html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .workspa
   display:none
 }
 html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .ws-side{
+  --ws-row-hover:color-mix(in srgb,var(--accent) 5%,var(--bg-0));
+  --ws-active:color-mix(in srgb,var(--accent) 8%,var(--bg-0));
+  padding:16px 12px 12px;
   margin-block:var(--ws-frame-top) var(--ws-frame-bottom);
   border-radius:var(--ws-frame-radius) 0 0 var(--ws-frame-radius);
+}
+/* Paint the tint once across the joined frame. In particular, the box gradient
+   must not start over at the sidebar divider, title or composer. */
+html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .workspace-shell{
+  --ws-joined-bg:var(--conversation-surface,color-mix(in srgb,var(--accent) 2.5%,var(--bg-0)));
+}
+html[data-workspace-layout="conversation"][data-compose-stage="compose"] .workspace-shell{
+  --ws-joined-bg:var(--conversation-surface,var(--bg-0))
+}
+html[data-desk-panel="workspace"][data-workspace-layout="conversation"] #composePanel{
+  background:transparent!important;
+  box-shadow:none!important;
+}
+html[data-desk-panel="workspace"][data-workspace-layout="conversation"] #cpChat :is(.nchat,.nchat-main,.nchat-head,.nchat-content-area){
+  background:transparent
 }
 html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .ws-side,
 html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .ws-side .ws-recent{
   background:transparent
 }
-html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .ws-recent,
-html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .ws-profile-row{
-  display:none
-}
-html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .ws-rail-settings{
-  display:none
-}
+html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .ws-recent{display:none}
 html[data-desk-panel="workspace"][data-workspace-layout="conversation"]:not([data-window-sidebar-hidden]) #composePanel,
 html[data-desk-panel="workspace"][data-workspace-layout="settings"]:not([data-window-sidebar-hidden]) :is(
-  #personalAccountPanel,#usagePanel,#agPanel,#mdPanel,#cloudEnvironmentPanel,#caPanel,#archivePanel,#settingsPanel,#skinManager,#shortcutsPanel
+  #personalAccountPanel,#sessionMemoryPanel,#usagePanel,#agPanel,#mdPanel,#cloudEnvironmentPanel,#caPanel,#archivePanel,#settingsPanel,#skinManager,#shortcutsPanel
 ){
   border-radius:0 var(--ws-frame-radius) var(--ws-frame-radius) 0!important;
   border-left:.5px solid color-mix(in srgb,var(--line) 72%,transparent)!important
@@ -400,18 +457,18 @@ html[data-desk-panel="workspace"][data-workspace-layout="settings"] #personalAcc
   margin:0;
 }
 .workspace-shell[data-layout="settings"] #wsNav .ws-nav-group + .ws-nav-group {
-  margin-top:8px;
+  margin-top:18px;
 }
 .workspace-shell[data-layout="settings"] #wsNav .ws-section-label {
   padding:0 var(--settings-nav-inset) 3px;
-  font-size:var(--ui-font-14,14px);
+  font-size:var(--ui-font-13,13px);
   font-weight:550;
   letter-spacing:0;
   color:var(--ink-4);
 }
 .workspace-shell[data-layout="settings"] #wsNav .ws-nav-item {
   height:auto;
-  min-height:30px;
+  min-height:36px;
   padding-inline:var(--settings-nav-inset);
   gap:8px;
   border-radius:8px;
@@ -424,27 +481,16 @@ html[data-desk-panel="workspace"][data-workspace-layout="settings"] #personalAcc
   text-overflow:ellipsis;
   white-space:nowrap;
 }
-.workspace-shell[data-layout="settings"] #wsNav .ws-settings-icon {
-  width:16px;
-  height:16px;
-  flex-basis:16px;
-  stroke-width:1.6;
-}
 .workspace-shell[data-layout="settings"] #wsNav .ws-nav-item.active {
   font-weight:550;
 }
 .workspace-shell[data-layout="settings"] #wsNav .ws-nav-item.active::before {
-  height:14px;
+  display:none;
 }
-.workspace-shell[data-layout="settings"] #wsNav .ws-nav-item:focus-visible {
+.workspace-shell[data-layout="settings"] :is(#wsBack,#wsNav .ws-nav-item):focus-visible {
+  outline:2px solid var(--accent);
   outline-offset:-2px;
 }
-
-
-
-
-
-
 html[data-desk-panel="workspace"] :is(#aiDeskPanel,#historyBoard,#settingsPanel,#shortcutsPanel,#skinManager,#noticePanel,#teamPanel,#schPanel,#skPanel,#capPanel,#appsPanel,#mdPanel,#agPanel,#cloudEnvironmentPanel,#caPanel,#usagePanel,#sessionMemoryPanel,#composePanel,#libraryPanel,#archivePanel,#personalAccountPanel,#briefPanel:where(.workspace-hosted),#addMask:where(.workspace-hosted)){
   top:var(--ws-panel-top)!important;bottom:var(--ws-frame-bottom)!important;border-radius:var(--ws-frame-radius)!important}
 html[data-desk-panel="workspace"] :is(#aiDeskPanel,#historyBoard,#settingsPanel,#shortcutsPanel,#skinManager,#noticePanel,#teamPanel,#schPanel,#skPanel,#capPanel,#appsPanel,#mdPanel,#agPanel,#cloudEnvironmentPanel,#caPanel,#usagePanel,#sessionMemoryPanel,#composePanel,#libraryPanel,#archivePanel){
@@ -458,6 +504,25 @@ html[data-desk-panel="workspace"] :is(#aiDeskPanel,#historyBoard,#settingsPanel,
  * navigation.
  */
 html[data-desk-panel="workspace"] #libraryPanel{overflow:auto!important}
+/* Share one animation between the canvas and the workspace controls.
+   The popup is a sibling of the bar and retains its foreground layer. */
+html[data-desk-panel="workspace"][data-workspace-layout][data-flow-visible] {
+  & .window-menu{z-index:9}
+  /* The viewport-sized shell must not trap the sidebar behind the flow. */
+  & .workspace-shell{position:absolute;z-index:auto}
+  & .ws-side{z-index:10}
+  & .ws-rail{z-index:11;background:transparent}
+  & :is(#historyBoard,#schPanel,#skPanel,#capPanel,#appsPanel,#libraryPanel,#noticePanel,#aiDeskPanel,#teamPanel,#briefPanel,
+      #personalAccountPanel,#sessionMemoryPanel,#usagePanel,#agPanel,#mdPanel,#cloudEnvironmentPanel,#caPanel,#archivePanel,#settingsPanel,#skinManager,#shortcutsPanel){
+    &, & .ws-page-head{background:transparent!important}
+  }
+  & #capPanel > .ws-page-head > .cap-toolbar{background:transparent}
+  /* Once scrolled, the sticky heading must hide rows passing behind it. */
+  & #settingsPanel{container-type:scroll-state}
+  @container scroll-state(scrollable: top){
+    & #settingsPanel > .set-page-head{background:var(--bg-0)!important}
+  }
+}
 html[data-desk-panel="workspace"] #addMask.workspace-hosted{position:fixed!important;left:var(--ws-main-left,220px)!important;right:var(--ws-frame-right)!important;
   width:auto!important;height:auto!important;background:var(--ws-main-bg)!important;z-index:20!important;display:block!important;
   border:1px solid color-mix(in srgb,var(--line) 88%,transparent)!important;overflow:hidden!important}
@@ -466,10 +531,3 @@ html[data-desk-panel="workspace"][data-workspace-view="add"] #addMask .modal{--w
   overflow-y:auto!important;padding:26px 28px!important;background:var(--ws-main-bg)!important}
 html[data-desk-panel="workspace"][data-workspace-view="add"] #addMask .modal>*{max-width:960px;margin-left:auto;margin-right:auto}
 html[data-desk-panel="workspace"] :is(.np-close,.panel-close,.hb-close,.dk-close,.mc-x,.sm-close,.tp-close,.tp-max){display:none!important}
-/*
- * Replace hidden overlay close controls with Back: close standalone detail windows or
- * return to the previous hosted page.
- */
-.pg-back{display:none}
-.pg-back svg{width:15px;height:15px;flex:none;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
-/* Offset the title when a Back action is present. */

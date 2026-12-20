@@ -75,7 +75,23 @@
       connectionFields:def.fields||[],tools:def.tools||[],template:{command:'soduwork-api',args:[]},
       limitations:[],apiDefinition:def};
   }
-  const api = {parse,status,summary,credentialPaste,apiTemplate};
+  function linearLogin(url, redirect, attempt) {
+    const callback = new URL(redirect);
+    const params = url.searchParams;
+    const allowed = ['client_id', 'redirect_uri', 'response_type', 'scope', 'state', 'code_challenge',
+      'code_challenge_method', 'resource'];
+    return !!attempt && url.origin === 'https://mcp.linear.app' && url.pathname === '/authorize' &&
+      !url.username && !url.password && !url.hash && callback.protocol === 'https:' && !callback.username &&
+      !callback.password && !callback.search && !callback.hash && callback.pathname === '/api/v1/mcp-servers/oauth/callback' &&
+      params.get('redirect_uri') === redirect && params.get('client_id') === new URL('linear-client.json', callback).href &&
+      params.get('response_type') === 'code' && params.get('scope') === 'read' &&
+      params.get('resource') === 'https://mcp.linear.app/mcp/readonly' && params.get('code_challenge_method') === 'S256' &&
+      /^[a-zA-Z0-9_-]{43}$/.test(params.get('code_challenge')) && params.get('state')?.startsWith(attempt + '.') &&
+      [...params.keys()].every(key => allowed.includes(key) && params.getAll(key).length === 1);
+  }
+  const controls = typeof module !== 'undefined' && module.exports
+    ? require('../../core/connector-setup') : global.SoduWorkConnectorSetup;
+  const api = { parse, status, summary, credentialPaste, apiTemplate, linearLogin, ...controls };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.SoduWorkConnectorConfig = api;
 })(typeof window === 'undefined' ? globalThis : window);

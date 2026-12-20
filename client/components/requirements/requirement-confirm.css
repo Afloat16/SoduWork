@@ -17,5 +17,16 @@ dialog.rq-action-confirm::backdrop{background:color-mix(in srgb,var(--ink) 24%,t
 .rq-action-confirm .rq-action-danger{border-color:transparent;background:color-mix(in srgb,var(--danger,#e0454b) 85%,#000);color:#fff}
 .rq-action-confirm .rq-action-danger:hover{background:color-mix(in srgb,var(--danger,#e0454b) 75%,#000);color:#fff}
 .rq-action-confirm .rq-delivery-option{display:flex;align-items:baseline;gap:9px;padding:8px 0;overflow-wrap:anywhere}
-.rq-action-confirm .rq-action-submit{background:var(--accent);color:var(--bg-0)}
+.rq-action-confirm .rq-action-submit{background:var(--action-primary,var(--rq-action,var(--accent)));border-color:transparent;color:var(--action-on-primary,var(--accent-ink,#fff))}
+.rq-action-confirm .rq-action-submit:hover:not(:disabled){background:var(--action-primary,var(--rq-action-hover,var(--accent-hover)));filter:brightness(.97)}
 .rq-action-confirm .rq-action-submit:disabled{opacity:.5;cursor:default}
+dialog.rq-claim-dialog{width:min(480px,calc(100vw - 32px));max-height:min(610px,calc(100dvh - 32px))}
+.rq-claim-dialog .rq-action-body{padding:0 14px 12px;scroll-padding-top:44px;scrollbar-width:thin}
+.rq-claim-all,.rq-claim-option{display:flex;align-items:center;gap:10px;padding:10px 8px;cursor:pointer}
+.rq-claim-dialog input[type=checkbox]{margin:0;accent-color:var(--accent);width:16px;height:16px;flex:none;cursor:pointer}
+.rq-claim-all{position:sticky;top:0;background:var(--bg-0);border-bottom:1px solid var(--line);margin-bottom:4px}
+.rq-claim-all [role=status]{margin-left:auto;color:var(--ink-3);font-variant-numeric:tabular-nums}
+.rq-claim-option{line-height:1.45;border-radius:8px}
+.rq-claim-option:hover{background:var(--bg-1)}
+.rq-claim-option:has(:checked){background:var(--accent-soft)}
+.rq-claim-option small{display:block;color:var(--ink-3);font-size:var(--ui-font-12,12px);margin-top:2px}

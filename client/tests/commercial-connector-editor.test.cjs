@@ -1,6 +1,6 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
-const source=['connector-config.js','connector-auth.js','connector-editor.js','panels-capability-editors.js'].map(f=>fs.readFileSync(path.join(__dirname,'../components/panels/'+f),'utf8')).join('\n');
+const source=['../../core/connector-setup.js', 'connector-config.js','connector-auth.js','connector-editor.js','panels-capability-editors.js'].map(f=>fs.readFileSync(path.join(__dirname,'../components/panels/'+f),'utf8')).join('\n');
 function setup(initial, options = {}) {
  const template={key:'connector-test',name:'Test service',configurable:true,permissions:[],officialDocs:['https://example.com/docs'],limitations:[],tools:[{name:'read'}],connectionFields:[{key:'TENANT',label:'Tenant',required:true},{key:'TOKEN',label:'Token',secret:true,required:true},{key:'ALLOW_WRITES',label:'Write',type:'boolean'}]};
  const doc={createElement(tag){return {tag,children:[],textContent:'',append(...nodes){this.children.push(...nodes)},replaceChildren(...nodes){this.children=nodes},get innerHTML(){return this.textContent+this.children.map(n=>'<'+n.tag+'>'+n.innerHTML+'</'+n.tag+'>').join('')},set innerHTML(x){this.textContent=x;this.children=[]}};}};
@@ -18,7 +18,8 @@ function setup(initial, options = {}) {
  const window={crypto:require('node:crypto')};vm.runInNewContext(source,{window,Set,Array,Object,JSON,URL,setTimeout:fn=>fn()});
  if(options.database){
    const def=require('../../skills/mcp-tools/connectors/providers/'+options.database+'.json');
-   Object.assign(template,{key:'connector-'+def.id,template:{command:'soduwork-connector'},connectionFields:def.fields});
+   Object.assign(template,{key:'connector-'+def.id,template:{command:'soduwork-connector',args:[def.id]},
+    setup:options.legacy ? undefined : def.setup,connectionFields:def.fields,...options.template});
  }
  const directQuery=layer.querySelector;
  layer.querySelector=selector=>directQuery(selector)||nodes.get('field:'+/^\[data-connector-field="([^"]+)"\]$/.exec(selector)?.[1])||null;
@@ -55,10 +56,35 @@ for (const [database,prefix] of [['postgres','PG'],['mysql','MYSQL'],['mongodb',
  const env={[`${prefix}_HOST`]:'db.example.invalid',[`${prefix}_DATABASE`]:'fixture',[`${prefix}_USER`]:'reader',[`${prefix}_PASSWORD`]:'••••••••'};
  const initial={id:'db',name:database,templateKey:'connector-'+database,type:'stdio',env};
  const f=setup(initial,{database});
- assert.equal(f.nodes.get('field:DISABLE_TLS').checked,false);
- f.change('field:DISABLE_TLS',true);await f.click('#capMcpSave');
+ assert.equal(f.nodes.get('field:DISABLE_TLS').checked,true);
+ assert.ok(f.html.split('<details')[0].includes('使用 TLS'));
+ assert.equal(f.nodes.has('field:LOCAL_TLS'),false);
+ f.change('field:DISABLE_TLS',false);await f.click('#capMcpSave');
  assert.equal(f.saved[0].env.DISABLE_TLS,'true');
+ f.reopen(f.saved[0]);assert.equal(f.nodes.get('field:DISABLE_TLS').checked,false);
+});
+test('the TLS switch preserves legacy loopback settings and can require TLS on the same host',async()=>{
+ const env={PG_HOST:'localhost',PG_DATABASE:'fixture',PG_USER:'reader',PG_PASSWORD:'••••••••',DISABLE_TLS:'false'};
+ const f=setup({id:'db',name:'local',templateKey:'connector-postgres',type:'stdio',env},{database:'postgres'});
+ assert.equal(f.nodes.get('field:DISABLE_TLS').checked,false);
+ await f.click('#capMcpSave');
+ assert.equal(f.saved[0].env.LOCAL_TLS,undefined);
+ assert.equal(f.saved[0].env.DISABLE_TLS,'false');
+ f.reopen(f.saved[0]);f.change('field:DISABLE_TLS',true);await f.click('#capMcpSave');
+ assert.equal(f.saved[0].env.LOCAL_TLS,'true');
+ assert.equal(f.saved[0].env.DISABLE_TLS,'false');
  f.reopen(f.saved[0]);assert.equal(f.nodes.get('field:DISABLE_TLS').checked,true);
+ f.change('field:DISABLE_TLS',false);await f.click('#capMcpSave');
+ assert.equal(f.saved[0].env.LOCAL_TLS,undefined);
+ assert.equal(f.saved[0].env.DISABLE_TLS,'true');
+});
+test('removing a CA from a legacy local connection keeps encryption enabled',async()=>{
+ const env={PG_HOST:'127.0.0.1',PG_DATABASE:'fixture',PG_USER:'reader',PG_PASSWORD:'••••••••',TLS_CA_PEM:'fixture-ca'};
+ const f=setup({id:'db',name:'local',templateKey:'connector-postgres',type:'stdio',env},{database:'postgres'});
+ assert.equal(f.nodes.get('field:DISABLE_TLS').checked,true);
+ f.change('field:TLS_CA_PEM','');await f.click('#capMcpSave');
+ assert.equal(f.saved[0].env.LOCAL_TLS,'true');
+ assert.equal(f.saved[0].env.DISABLE_TLS,'false');
 });
 test('Redis preserves custom ports, masked ACL credentials and explicit remote TLS choices on retry',async()=>{
  const env={REDIS_HOST:'cache.example.invalid',REDIS_PORT:'16379',REDIS_USER:'reader',REDIS_PASSWORD:'••••••••',REDIS_TLS:'false',REDIS_DB:'0'};
@@ -174,4 +200,65 @@ test('failed business authorization never saves or enables the connector',async(
 });
 test('missing required credentials are focused without any remote calls',async()=>{
  const f=setup();f.change('field:TOKEN','');await f.click('#capMcpSave');assert.equal(f.calls.preflight,0);assert.equal(f.calls.probe,0);assert.equal(f.calls.save,0);
+});
+
+test('an unfamiliar reviewed database can choose TLS and port fields without field-name conventions', async () => {
+  const template = {
+    key:'connector-demo', template:{command:'soduwork-connector',args:['demo']},
+    connectionFields:[
+      {key:'NODE',label:'Host',secret:false,required:true},
+      {key:'SOCKET',label:'Port',secret:false,default:'4321'},
+      {key:'ENCRYPT',label:'Encrypted',type:'boolean',secret:false},
+    ],
+    setup:{kind:'database',host:'NODE',port:'SOCKET',tls:{mode:'enable',key:'ENCRYPT'}},
+  };
+  const f = setup(null,{database:'postgres',template});
+  assert.equal(f.nodes.get('field:ENCRYPT').checked,true);
+  assert.equal(f.nodes.get('field:SOCKET').value,'4321');
+  f.change('field:NODE','demo.invalid');
+  f.change('field:ENCRYPT',false);
+  await f.click('#capMcpSave');
+  assert.deepEqual({...f.saved[0].env},{NODE:'demo.invalid',SOCKET:'4321',ENCRYPT:'false'});
+});
+test('a malformed declaration cannot enter the generic editor', () => {
+  for (const template of [{template:undefined}, {setup:{kind:'database',tls:{mode:'enable',key:'PG_PASSWORD'}}},
+    {setup:{kind:'database',auth:{mode:'required',password:'PG_HOST'}}}]) {
+    const f = setup(null,{database:'postgres',template});
+    assert.match(f.notice,/连接器目录不可用/);
+    assert.equal(f.nodes.size,0);
+  }
+});
+test('HTTP database switches preserve the endpoint and reject plaintext with a CA', async () => {
+  const f = setup(null,{database:'clickhouse'});
+  f.change('field:CH_DATABASE','orders');
+  f.change('field:CH_URL','https://db.invalid:9440');
+  assert.equal(f.nodes.get('#capMcpEndpointTls').hidden,false);
+  assert.equal(f.nodes.get('#capMcpScheme').checked,true);
+  f.change('#capMcpScheme',false);
+  assert.equal(f.nodes.get('field:CH_URL').value,'http://db.invalid:9440');
+  f.change('field:TLS_CA_PEM','fixture-ca');
+  await f.click('#capMcpSave');
+  assert.equal(f.calls.preflight,0);
+  f.change('field:TLS_CA_PEM','');
+  await f.click('#capMcpSave');
+  assert.equal(f.saved[0].env.CH_URL,'http://db.invalid:9440');
+  assert.equal(f.saved[0].env.DISABLE_TLS,undefined);
+});
+test('a local-only HTTP policy hides the switch for remote endpoints and rejects manual downgrades', async () => {
+  const f = setup(null,{database:'s3'});
+  f.change('field:S3_REGION','us-east-1');
+  f.change('field:S3_ACCESS_KEY_ID','test-key-id');
+  f.change('field:S3_SECRET_ACCESS_KEY','test-secret');
+  f.change('field:S3_ENDPOINT','https://storage.invalid:9000');
+  assert.equal(f.nodes.get('#capMcpEndpointTls').hidden,true);
+  f.change('#capMcpScheme',false);
+  assert.equal(f.nodes.get('field:S3_ENDPOINT').value,'https://storage.invalid:9000');
+  f.change('field:S3_ENDPOINT','http://storage.invalid:9000');
+  await f.click('#capMcpSave');
+  assert.equal(f.calls.preflight,0);
+  f.change('field:S3_ENDPOINT','https://127.0.0.1:9000');
+  assert.equal(f.nodes.get('#capMcpEndpointTls').hidden,false);
+  f.change('#capMcpScheme',false);
+  await f.click('#capMcpSave');
+  assert.equal(f.saved[0].env.S3_ENDPOINT,'http://127.0.0.1:9000');
 });

@@ -728,7 +728,13 @@
     const hasTurnFiles = files.some(file => file.versionId || file.publishedTurnId || file.turnId && (isImage(file) || isVideo(file)));
     if (snapshot && (hasTurnFiles || snapshot.historyRecovery?.prefixMessageCount) &&
         root.querySelector?.('.nmsg.ai[data-chat-node]:not([data-delivery-turn])')) assignDeliveryTurns(root, snapshot, files);
-    if (!files.length) return 0;
+    const replies = new Map();
+    for (const file of snapshot?.replyFiles || []) {
+      const owner = String(file.messageIndex);
+      if (!replies.has(owner)) replies.set(owner, []);
+      replies.get(owner).push(file);
+    }
+    if (!files.length && !replies.size) return 0;
     const owns = mediaOwnership(root, snapshot);
     function canLink(node, file) {
       if (!isImage(file) && !isVideo(file)) return true;
@@ -736,11 +742,17 @@
       return !message || owns(message, file);
     }
     const doc = root.ownerDocument, filter = doc.defaultView?.NodeFilter || global.NodeFilter;
-    const byMessage = new Map(), versioned = hasTurnFiles || Boolean(root.querySelector?.('[data-delivery-restored]'));
+    const byMessage = new Map(), versioned = hasTurnFiles || replies.size || Boolean(root.querySelector?.('[data-delivery-restored]'));
     function localFiles(node) {
       if (!versioned) return scoped(node, files);
       const owner = node.closest('[data-output-task]');
-      if (!byMessage.has(owner)) byMessage.set(owner, scoped(node, files));
+      if (!byMessage.has(owner)) {
+        let available = scoped(node, files);
+        const older = replies.get(owner?.dataset.messageOwner);
+        if (older && (snapshot.localReplica || owner.dataset.deliveryCurrent === 'false'))
+          available = available.filter(file => !file.change || file.artifactId || !older.some(row => row.relative === file.relative));
+        byMessage.set(owner, available);
+      }
       return byMessage.get(owner);
     }
     let count=0;
@@ -764,7 +776,9 @@
     const turnIndexes = new Map();
     const walker=doc.createTreeWalker(root,filter.SHOW_TEXT,{acceptNode(node){
       const parent=node.parentElement;
-      return parent && !parent.closest('a,button,pre,textarea,input,[data-media-candidate],[data-staged-output],[contenteditable="true"],[data-media-candidate],.user,.ntool,.nthink,.ndelivery,.noutput-library,.noutput-image,.noutput-video,.nplugin-draft') &&
+      // Diagnostics can abbreviate an unmatched absolute path to its basename.
+      // Only the original declaration may resolve it against a refreshed index.
+      return parent && !parent.closest('a,button,pre,textarea,input,[data-media-candidate],[data-staged-output],[contenteditable="true"],[data-media-diagnostic],.user,.ntool,.nthink,.ndelivery,.noutput-library,.noutput-image,.noutput-video,.nplugin-draft') &&
         String(node.nodeValue||'').trim() ? filter.FILTER_ACCEPT : filter.FILTER_REJECT;
     }});
     const nodes=[]; while(walker.nextNode())nodes.push(walker.currentNode);
@@ -799,6 +813,22 @@
         frag.appendChild(button(doc,hit.file,hit.text));cursor=hit.end;count++;});
       frag.appendChild(doc.createTextNode(text.slice(cursor)));node.replaceWith(frag);
     });
+    // Only exact, host-authorized remnants of the ordinary link pass. Keep
+    // them separate from output cards, package membership and library saves.
+    if (replies.size) for (const message of root.querySelectorAll('.nmsg.ai[data-message-owner][data-delivery-final="true"]')) {
+      const rows = replies.get(message.dataset.messageOwner);
+      if (!rows || message.dataset.outputTask || !snapshot.localReplica && message.dataset.deliveryCurrent === 'true') continue;
+      for (const node of message.querySelectorAll('.ntext a,.ntext code')) {
+        if (node.closest('blockquote,del,pre,button,.ntool,.nthink') || node.querySelector('a,button')) continue;
+        const name = node.tagName === 'A' ? markdownPath(node.getAttribute('data-output-href') || node.getAttribute('href')) : node.textContent;
+        const file = workspaceFileTarget(name, rows);
+        if (!file) continue;
+        const link = button(doc, { artifactId: 'reply:' + file.token, name: file.relative }, node.textContent);
+        link.title = '查看当时的版本：' + file.relative;
+        node.replaceWith(link);
+        count++;
+      }
+    }
     return count;
   }
   /* Fingerprint of the live decorator cards in previousRoot. The settled carry
@@ -860,7 +890,7 @@
       return decorateMemo.decorated;
     const localMedia = html.includes('data-local-media-declaration') || snapshot.localReplica === true && html.includes('<pre>');
     const mediaLines = html.includes('data-media-candidate=') || html.includes('soduwork-media') && /language-(?:image|gallery|video)/.test(html);
-    if (!files.length && !localMedia && !mediaLines && !snapshot?.artifactUrl && !snapshot?.cloudHandoff?.artifactUrl && !snapshot?.execution?.artifactUrl && !carrySig) return html;
+    if (!files.length && !snapshot.replyFiles?.length && !localMedia && !mediaLines && !snapshot?.artifactUrl && !snapshot?.cloudHandoff?.artifactUrl && !snapshot?.execution?.artifactUrl && !carrySig) return html;
     const root = document.createElement('div'); root.innerHTML = html;
     const hasVersions = files.some(file => file.versionId);
     if (hasVersions || files.some(file => file.publishedTurnId || file.requirementScreenshot || file.turnId && (isImage(file) || isVideo(file))) ||
@@ -889,12 +919,13 @@
     // attachments. Still run the delivery decorator so that URL-only output
     // is visible and clickable in the conversation.
     if (mediaLines) recoverMediaLines(root, files, ref, snapshot);
-    if (files.length) linkify(root,files,(ref || '') + '\u0000' + filesSig,snapshot.localReplica === true,snapshot);
+    if (files.length || snapshot.replyFiles?.length) linkify(root,files,(ref || '') + '\u0000' + filesSig,snapshot.localReplica === true,snapshot);
     if (files.length || localMedia) inlineImages(root, files, ref, snapshot);
     if (files.length) {
       inlineVideos(root,files,ref,snapshot);
       pluginDrafts(root,files,ref,snapshot);
     }
+    connectorDrafts(root,files,ref);
     // The unified decorator owns both local and cloud file cards. A second
     // fallback must not revive a result it intentionally withheld/deduplicated.
     if (global.ChatDeliveries) {
@@ -936,6 +967,48 @@
     return decorated;
   }
   // A frozen manifest is an exportable copy, not a second installation target.
+  function connectorDrafts(root, files, ref) {
+    // Never carry an old action over a refresh that revoked its receipt.
+    for (const old of root.querySelectorAll('[data-connector-draft-card]')) old.remove();
+    const file = files.find(row => row.connectorDraft && row.archivedReadOnly && row.turnId && !row.failedTurn &&
+      !row.requirementTurn && !row.taskId && row.artifactId === 'version:' + row.versionId && row.versionHash);
+    if (!file || !ref) return;
+    const owner = [...root.querySelectorAll('.nmsg.ai')].findLast(message =>
+      message.dataset.deliveryTurn === file.turnId && message.dataset.deliveryFinal === 'true');
+    if (!owner) return;
+    const draft = file.connectorDraft;
+    const el = (tag, cls) => { const node = root.ownerDocument.createElement(tag); node.className = cls; return node; };
+    const translate = text => global.SoduWorkI18n?.translateText?.(text) || text;
+    const card = el('div', 'nplugin-draft');
+    card.dataset.connectorDraftCard = file.artifactId;
+    card.dataset.chatNode = 'connector-draft:' + file.artifactId;
+    const mark = el('span', 'nplugin-draft-icon'); mark.setAttribute('aria-hidden', 'true');
+    mark.innerHTML = '<svg viewBox="0 0 24 24"><path d="M8 3v5m8-5v5M6 8h12v4a6 6 0 0 1-6 6v3m-6-9V8m6 10a6 6 0 0 1-6-6"/></svg>';
+    const copy = el('div', 'nplugin-draft-copy'), label = el('b', ''), hint = el('span', '');
+    label.setAttribute('data-user-content', '');
+    label.textContent = [...new Set([draft.name, draft.target])].join(' · ');
+    const summary = [translate(draft.type === 'template' ? '内置连接器' : draft.type === 'api' ? '接口连接器' : '远程 MCP')];
+    if (draft.type !== 'http') summary.push('Runner');
+    if (draft.authentication === 'oauth') summary.push('OAuth');
+    if (draft.authHint === 'login') summary.push(translate('授权登录'));
+    else if (draft.requiredFields) summary.push(translate(draft.authentication === 'headers' ? '鉴权头' : '待补字段') + ' ' + draft.requiredFields);
+    if (draft.reads) summary.push(translate('只读工具') + ' ' + draft.reads);
+    if (draft.writes) summary.push(translate('写入默认关闭'));
+    hint.textContent = summary.join(' · ');
+    copy.append(label, hint);
+    const action = el('button', 'btn-mini primary'); action.type = 'button';
+    action.dataset.openConnectorDraft = file.artifactId; action.dataset.connectorDraftRef = ref;
+    action.dataset.connectorDraftRevision = file.versionHash;
+    action.textContent = translate(global.SoduWorkCreationDialogue ? '在对话中继续连接' :
+      draft.type === 'template' ? '核对并连接' : '提交 Hub 预检');
+    const note = el('p', 'nplugin-verification-note'); note.setAttribute('role', 'status');
+    note.textContent = translate(global.SoduWorkCreationDialogue ? '核对权限后可在对话中测试并启用。' :
+      draft.type === 'template' ? '静态检查通过，连接和授权待核对。' :
+      '仅将无凭据配置提交给 Hub 预检。确认导入后保持停用。');
+    card.append(mark, copy, action, note);
+    owner.appendChild(card);
+  }
+
   const isPluginDraft = file => !file?.taskId && !file?.versionId && (file?.pluginDraft === true ||
     !file?.matePlugin && basename(file?.relative || file?.name || file?.path).toLowerCase() === 'soduwork-plugin-draft.json');
   // One install entry per plugin; revisions belong to their own turn's final reply.
@@ -1025,14 +1098,14 @@
       const copy = root.ownerDocument.createElement('div'); copy.className = 'nplugin-draft-copy';
       const label = root.ownerDocument.createElement('b'); label.textContent = file.pluginName || (file.skillPackage ? '技能已生成' : '插件已生成');
       if (file.pluginName) label.setAttribute('data-user-content', '');
-      const hint = root.ownerDocument.createElement('span'); hint.textContent = file.skillPackage ? '检查内容后，安装到我的技能库'
+      const hint = root.ownerDocument.createElement('span'); hint.textContent = file.skillPackage ? '将完整技能包提交至当前 Hub 预检，确认后安装并启用'
         : owned === null ? '会话中已生成的插件，可检查并安装' : '检查内容后，安装到我的 SoduWork';
       if (!installable) hint.textContent = validation.state === 'invalid' ? '\u63d2\u4ef6\u8349\u7a3f\u672a\u901a\u8fc7\u68c0\u67e5\uff0c\u8bf7\u4fee\u590d\u540e\u518d\u5b89\u88c5'
         : validation.state === 'repairing' ? '\u6b63\u5728\u4fee\u590d\u63d2\u4ef6\u8349\u7a3f' : '\u6b63\u5728\u68c0\u67e5\u63d2\u4ef6\u8349\u7a3f';
       copy.append(label, hint);
       const install = root.ownerDocument.createElement('button'); install.type = 'button';
       install.className = 'btn-mini primary'; install.dataset.installPluginDraft = key(file);
-      install.dataset.pluginDraftRef = ref; install.textContent = '检查并安装';
+      install.dataset.pluginDraftRef = ref; install.textContent = file.skillPackage ? '提交 Hub 预检' : '检查并安装';
       const error = root.ownerDocument.createElement('p'); error.className = 'nplugin-draft-error'; error.setAttribute('role', 'alert'); error.hidden = true;
       if (validation.diagnostic) {
         const issue = validation.diagnostic;
@@ -1051,7 +1124,7 @@
       card.append(error); target.appendChild(card);
     }
   }
-  const isImage = file => /\.(?:png|jpe?g|gif|webp|ico)$/i.test(String(file?.name || file?.relative || file?.path || ''));
+  const isImage = file => /\.(?:png|jpe?g|gif|webp|ico|svg)$/i.test(String(file?.name || file?.relative || file?.path || ''));
   const isVideo = file => /\.(?:mp4|m4v|webm|mov|ogv)$/i.test(String(file?.name || file?.relative || file?.path || ''));
   function claimInlineMedia(file, shown) {
     const id = key(file);
@@ -1104,27 +1177,6 @@
     const hint = doc.createElement('small'); hint.textContent = file.processEvidence ? '验证截图' : '右侧查看';
     caption.append(name,hint); card.append(caption);
     return card;
-  }
-  function localMediaFiles(source, files, types, limit) {
-    if (!source.startsWith('{') || source.length > limit) return null;
-    let value;
-    try { value = JSON.parse(source); } catch (_) { return null; }
-    if (!types.includes(value?.type) || Object.keys(value).some(name => !['type', 'items'].includes(name)) ||
-        !Array.isArray(value.items) || !value.items.length || value.items.length > 100 ||
-        (value.type !== 'gallery' && value.items.length !== 1)) return null;
-    const isMedia = value.type === 'video' ? isVideo : isImage;
-    const found = [];
-    for (const item of value.items) {
-      const url = item?.url;
-      if (typeof url !== 'string' || /[:\\?#\u0000-\u001f]/.test(url) ||
-          Object.keys(item).some(name => !['url', 'title'].includes(name))) return null;
-      const relative = url.replace(/^\.\//, '');
-      if (relative.split('/').some(part => !part || part === '.' || part === '..')) return null;
-      const matches = files.filter(file => file.artifactId && !file.deleted && isMedia(file) && file.relative === relative);
-      if (matches.length !== 1) return null;
-      found.push(matches[0]);
-    }
-    return { type: value.type, files: found };
   }
   function localImageDeclaration(code) {
     const explicit = code.hasAttribute('data-local-media-declaration');
@@ -1399,9 +1451,13 @@
     return {...row,url:hub.attachmentUrl(row)};
   }
   async function readPreview(file, api, ref, mode='read', current = () => true) {
-    if (file.cloudPending && !file.processEvidence) file = await materialize(file, api, ref, { previewOnly: true });
+    if (file.cloudPending && !file.processEvidence) {
+      file = await materialize(file, api, ref, { previewOnly: true });
+      if (!current()) return { ok: false };
+    }
     if (file.taskId && file.attachmentId) {
       const row = await taskAttachment(file,global.SoduWorkAPI);
+      if (!current()) return { ok: false };
       if (mode === 'preview' && isVideo(file)) {
         const url = String(row.url || '');
         return videoUrl({ok:true,url}) ? {ok:true,url,mimeType:row.mimeType||''} :
@@ -1420,6 +1476,9 @@
         return api.artifactAction(ref,file.artifactId,mode);
       return reply;
     }
+    if ((mode === 'image-full' || mode === 'image') && file.nativeReference && file.previewRef &&
+        /\.svg$/i.test(file.name) && api?.attachmentImage)
+      return api.attachmentImage(ref, file.previewRef, mode === 'image' ? 'thumbnail' : 'full');
     if (mode==='read' && file.path && api?.readOutput) return api.readOutput(ref,file.path);
     return {ok:false,reason:'当前成果暂时不能预览，请刷新后重试'};
   }
@@ -1443,42 +1502,73 @@
     return () => owner.isConnected && owner.dataset.outputScope === options.ref &&
       owner.dataset.outputVersion === version && owner.dataset.outputSource === source && scope === global.SoduWorkAPI?.taskStorageKey?.('ops');
   }
-  // Verification galleries can contain many full-resolution captures. Keep the
-  // lightweight cards mounted, and read image bytes as they approach the viewport.
-  const waitingScreenshots = new Map();
-  let screenshotObserver;
-  function loadScreenshot(node, load) {
-    if (!global.IntersectionObserver || !node.closest('[data-requirement-evidence]')) { load(); return; }
-    if (node.querySelector('img[src]') || node.dataset.mediaState === 'loading' || waitingScreenshots.has(node)) return;
-    if (!screenshotObserver) screenshotObserver = new global.IntersectionObserver(entries => {
-      for (const entry of entries) {
-        const start = waitingScreenshots.get(entry.target);
-        if (!start || !entry.isIntersecting) continue;
-        waitingScreenshots.delete(entry.target);
-        screenshotObserver.unobserve(entry.target);
-        if (entry.target.isConnected) start();
+  // History and evidence galleries share the same full-resolution preview
+  // bridge. Keep only nearby cards eligible, including while waiting for a slot.
+  let imageQueue;
+  function createImageQueue() {
+    const waiting = new Map(), nearby = new Set();
+    let active = 0;
+    const observer = global.IntersectionObserver && new global.IntersectionObserver(entries => {
+      for (const { target, isIntersecting } of entries) {
+        if (!waiting.has(target)) continue;
+        if (!target.isConnected) remove(target).resolve('');
+        else if (isIntersecting) nearby.add(target);
+        else nearby.delete(target);
       }
+      drain();
     }, { rootMargin: '320px' });
-    waitingScreenshots.set(node, load);
-    screenshotObserver.observe(node);
+    function remove(node) {
+      const task = waiting.get(node);
+      waiting.delete(node); nearby.delete(node);
+      observer?.unobserve(node);
+      return task;
+    }
+    function drain() {
+      for (const node of nearby) {
+        if (active >= 4) break;
+        const { read, resolve } = remove(node);
+        active++;
+        resolve(read().finally(() => { active--; drain(); }));
+      }
+    }
+    return {
+      enqueue(node, read) {
+        return new Promise(resolve => {
+          waiting.set(node, { read, resolve });
+          if (observer) observer.observe(node);
+          else { nearby.add(node); drain(); }
+        });
+      },
+      sweep() {
+        for (const node of waiting.keys()) if (!node.isConnected) remove(node).resolve('');
+      },
+      reset() {
+        observer?.disconnect();
+        for (const task of waiting.values()) task.resolve('');
+        waiting.clear(); nearby.clear();
+      },
+    };
   }
   function hydrateImages(root, files, options = {}) {
-    for (const node of waitingScreenshots.keys()) {
-      if (!node.isConnected) { waitingScreenshots.delete(node); screenshotObserver?.unobserve(node); }
-    }
     if (global.ChatMedia) {
-      root.querySelectorAll('[data-output-image] .nmedia-item').forEach(node => {
-        const file = asFiles(files).find(item => key(item) === node.closest('[data-output-image]').dataset.outputImage);
-        if (file) {
-          const owner = node.closest('[data-output-image]');
-          if (owner.dataset.outputScope !== options.ref) return;
-          const current = mediaOwnerCurrent(owner, options);
-          owner.onkeydown = event => { if (event.target === owner && ['Enter', ' '].includes(event.key)) { event.preventDefault(); owner.click(); } };
-          loadScreenshot(node, () => global.ChatMedia.load(node, async () => {
-            const reply = await readPreview(file, options.api, options.ref, 'image-full', current);
-            return current() ? imageUrl(reply) : '';
-          }));
-        }
+      imageQueue?.sweep();
+      const cards = root.querySelectorAll('[data-output-image] .nmedia-item');
+      if (!cards.length) return;
+      const queue = imageQueue ||= createImageQueue(), index = new Map();
+      for (const file of asFiles(files)) if (!index.has(key(file))) index.set(key(file), file);
+      cards.forEach(node => {
+        const owner = node.closest('[data-output-image]');
+        const id = owner.dataset.outputImage, file = index.get(id);
+        if (!file || owner.dataset.outputScope !== options.ref) return;
+        const owned = mediaOwnerCurrent(owner, options);
+        const current = () => imageQueue === queue && node.isConnected && node.closest('[data-output-image]') === owner &&
+          owner.dataset.outputImage === id && owned();
+        owner.onkeydown = event => { if (event.target === owner && ['Enter', ' '].includes(event.key)) { event.preventDefault(); owner.click(); } };
+        global.ChatMedia.load(node, () => current() ? queue.enqueue(node, async () => {
+          if (!current()) return '';
+          const reply = await readPreview(file, options.api, options.ref, 'image-full', current);
+          return current() ? imageUrl(reply) : '';
+        }) : '');
       });
       return;
     }
@@ -1591,7 +1681,7 @@
   async function load(api, ref, taskIds, previous, hub, options = {}) {
     const index = options.requirementDeliveryReceipts;
     let local;
-    try { local = await api.outputs(ref); }
+    try { local = options.onReplyFiles ? await api.outputs(ref, { replyFiles: true }) : await api.outputs(ref); }
     catch (error) { if (!index) throw error; }
     if (!local || local.ok === false) {
       // An unavailable working directory does not invalidate delivery receipts
@@ -1599,6 +1689,7 @@
       if (!index) throw Error('成果索引暂时不可用');
       local = { artifacts: [] };
     }
+    if (Array.isArray(local.replyFiles)) options.onReplyFiles?.(local.replyFiles);
     if (!index) return withTaskOutputs(local, taskIds, previous, hub, options);
     const receipts = new Map(Object.entries(index.tasks || {}));
     const lookup = { listAttachments: taskId => receipts.get(taskId) || [] };
@@ -1885,12 +1976,12 @@
   // and the WeakMap drops entries for replaced nodes on its own.
   function resetDecorateCache() {
     decorateMemo = null;
-    screenshotObserver?.disconnect();
-    waitingScreenshots.clear();
+    imageQueue?.reset();
+    imageQueue = null;
   }
   const api={presentDeliveryPaths,filesForTurn,deliveryTurns,scoped,taskOutputId,fileTarget,workspaceFileTarget,markdownPath,packageLink,mergeFileChanges,archivedJournalWebsite,mentions,linkify,decorate,sanitize,load,taskAttachment,openTaskFile,materialize,materializeTask,shouldRefresh,liveFilesChanged,
     isImage,isVideo,readPreview,imageUrl,videoUrl,hydrateImages,hydrateVideos,recoverMediaLines,restorePreviousImages,
-    isPluginDraft,pluginDrafts,failedPluginDrafts,mediaCarryCheck,_supersededDraftCard:supersededDraftCard,_claimInlineMedia:claimInlineMedia,
+    isPluginDraft,pluginDrafts,connectorDrafts,failedPluginDrafts,mediaCarryCheck,_supersededDraftCard:supersededDraftCard,_claimInlineMedia:claimInlineMedia,
     _buildLinkIndex:buildLinkIndex,_decorateStateSignature:decorateStateSignature,resetDecorateCache};
   global.ChatOutputLinks=api;
   if(typeof module!=='undefined'&&module.exports)module.exports=api;

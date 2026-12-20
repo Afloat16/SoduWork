@@ -122,12 +122,12 @@ async function assertFits(app, ref, cli, guard = () => {}) {
 
 function authorize(app, row, actor) {
   const local = access.classifyLocal(app, row.id, row);
-  if (!actor.readScope || !localRow(row) || row.workOnly || row.historyProtection ||
-      (row.path && row.path !== row.id) || local.kind !== 'ordinary' || local.ids.length !== 1) throw unavailable();
+  if (!localRow(row) || row.workOnly || (row.path && row.path !== row.id) ||
+      !access.isDeviceChat(row, local) || local.ids.length !== 1) throw unavailable();
   const record = require('./runtime-segments').read(app, row.id, true);
   if (record && (record.deviceHistoryComplete || record.deviceShared || record.deviceTransferId ||
       record.segments.length || record.active.adapterId !== row.adapterId || record.active.sessionId !== row.id)) throw unavailable();
-  return access.assertOriginalPreviewReadable(app, row.id, actor, row, local);
+  return access.assertDeviceReadable(app, row.id, actor, row, local);
 }
 
 async function settledBoot(ref, guard) {
@@ -302,7 +302,7 @@ async function open({ app, row, resolve, actor, cause }) {
   await checkRow();
   const confirmed = await settled(row.id, guard);
   const view = await require('./local-history-view.cjs').create({
-    row: { ...row, historyContentState: 'partial' }, historyPreview: true,
+    row: { ...row, historyContentState: 'partial' }, historyPreview: true, canForkOnDevice: true,
     previewReasonCode: confirmed ? 'HISTORY_TOO_LARGE' : 'RUNNER_HISTORY_BUSY',
     previewReason: '历史超过本机完整保存上限，当前仅显示原档开头或结尾可核验的对话文字。' +
       (confirmed ? '可新建会话继续工作。' : '执行队列状态尚未确认。'),
@@ -318,7 +318,7 @@ async function open({ app, row, resolve, actor, cause }) {
   }
   const load = view.loadHistory;
   view.loadHistory = async options => { const page = await load(options); await checkRow(); return page; };
-  if (guard()?.retiredRegistration) view.verifyIndependentDraft = checkRow;
+  if (guard()?.sharedOnDevice) view.verifyIndependentDraft = checkRow;
   const close = view.close;
   view.close = async () => { closed = true; messages.length = 0; return close(); };
   return bindDraft(view, app, row);

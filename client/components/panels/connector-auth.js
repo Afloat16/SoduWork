@@ -5,15 +5,16 @@
     const schemes=Object.values(value.apiDefinition?.securitySchemes||{}).filter(s=>s.flow==='authorizationCode');
     const generic=schemes.length===1;
     const providerId=generic?'api':String(template?.key||value.templateKey||'').replace(/^connector-/,'');
-    const supported=generic||['google-drive','onedrive','outlook','sharepoint','microsoft-teams'].includes(providerId);
+    const pinned=['google-drive','linear'].includes(providerId)&&!!value.oauth;
+    const supported=generic||providerId==='linear'&&value.oauth?.provider==='linear'||['google-drive','onedrive','outlook','sharepoint','microsoft-teams'].includes(providerId);
     let provider=generic?{available:true,label:value.apiDefinition.name,tokenField:schemes[0].tokenKey}:null,loading=supported && !!api.connectorOAuthProviders,attempt='',pending=false,manual=false;
     let binding=value.oauth||null,completedAttempt='';
     function releaseCompleted(){const id=completedAttempt;completedAttempt='';if(id)api.cancelConnectorOAuth(id).catch(()=>{});}
     function watchCompleted(){if(!completedAttempt)return;if(!current()){releaseCompleted();return;}setTimeout(watchCompleted,1000);}
-    if(!generic&&!binding&&value.env?.[providerId==='google-drive'?'GOOGLE_ACCESS_TOKEN':'MSFT_ACCESS_TOKEN'])manual=true;
+    if(!generic&&!binding&&value.env?.[providerId==='google-drive'?'GOOGLE_ACCESS_TOKEN':providerId==='linear'?'LINEAR_API_KEY':'MSFT_ACCESS_TOKEN'])manual=true;
     const host=layer.querySelector('[data-connector-oauth]');
     const field=key=>layer.querySelector('[data-connector-field="'+key+'"]');
-    const tokenKey=()=>provider?.tokenField || (providerId==='google-drive'?'GOOGLE_ACCESS_TOKEN':'MSFT_ACCESS_TOKEN');
+    const tokenKey=()=>provider?.tokenField || (providerId==='google-drive'?'GOOGLE_ACCESS_TOKEN':providerId==='linear'?'LINEAR_API_KEY':'MSFT_ACCESS_TOKEN');
     const enabled=()=>supported && !manual && !!provider?.available;
     function render() {
       if(!current()||!host||!supported)return;
@@ -29,9 +30,9 @@
         if(generic&&provider?.redirectUri){const callback=node('p','connector-inline-note','平台应用的回调地址：'+provider.redirectUri);host.append(callback);}
         const row=node('div','connector-auth-state','');
         row.append(node('span','',binding?'账号已授权':enabled()?'使用 '+(provider.label||template.name)+(generic?' 账号登录 · 按接口范围授权':' 账号登录 · 只读访问'):provider?.connectionState==='error'?'暂时无法获取登录方式，可稍后重试':(provider?.message||'账号登录尚未开通，请联系管理员')));
-        if(binding){const button=node('button','connector-link','更换账号');button.type='button';button.dataset.reauthorize='';row.append(button);}
+        if(binding&&(!pinned||provider?.available)){const button=node('button','connector-link',pinned?'重新授权':'更换账号');button.type='button';button.dataset.reauthorize='';row.append(button);}
         host.append(row);
-        if(provider?.available){const button=node('button','connector-link',manual?'使用账号登录':'使用已有访问令牌');button.type='button';button.dataset.authMode='';host.append(button);}
+        if(provider?.available&&!pinned){const button=node('button','connector-link',manual?'使用账号登录':'使用已有访问令牌');button.type='button';button.dataset.authMode='';host.append(button);}
       }
       host.querySelector('[data-auth-mode]')?.addEventListener('click',()=>{if(pending)return;releaseCompleted();manual=!manual;binding=null;render();onChange();});
       host.querySelector('[data-reauthorize]')?.addEventListener('click',()=>{if(pending)return;releaseCompleted();binding=null;render();onChange();});
@@ -53,6 +54,7 @@
         attempt=started.attemptId;
         if(!current()){await cancel();return false;}
         const url=new URL(started.authorizationUrl);
+        if(providerId==='linear'&&!global.SoduWorkConnectorConfig.linearLogin(url,provider.redirectUri,attempt))throw Error('授权地址无效，请联系管理员');
         if(url.protocol!=='https:'&&!(generic&&url.protocol==='http:'&&['127.0.0.1','localhost','[::1]'].includes(url.hostname)))throw Error('授权地址无效，请联系管理员');
         const open=global.soduWorkAPI?.openExternal;
         if(!open)throw Error('当前客户端无法打开授权页面，请更新客户端');
@@ -63,6 +65,7 @@
           if(!current()){await cancel();return false;}
           if(result.state==='connected'){
             if(!result.oauth?.connectionId||result.oauth.provider!==providerId)throw Error('授权信息不完整，请重新连接');
+            if(pinned&&result.previousConnectionId!==value.oauth.connectionId)throw Error('请登录原账号和工作区，其他账号请新增连接');
             binding=result.oauth;completedAttempt=attempt;attempt='';watchCompleted();if(field(tokenKey()))field(tokenKey()).value='';
             render();onChange();return true;
           }

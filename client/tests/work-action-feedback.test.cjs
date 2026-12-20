@@ -16,6 +16,7 @@ function fixture(kind, { slowAnalysis = false } = {}) {
     document: { getElementById: id => id === 'nchatInput' ? chat : input } };
   scope.window = scope;
   vm.runInNewContext(read('plugin-ui-host.js'), scope);
+  if (kind === 'compose') vm.runInNewContext(read('compose-surface.js'), scope);
   scope.PluginUIHost.registerAction({ id: 'work.automation.create', command: '自动化', open() {} });
   let openForm = () => open.promise;
   scope.NativeChat = { clearDraft() { draft = ''; }, rememberComposerDraft() { chat.dispatchEvent(); },

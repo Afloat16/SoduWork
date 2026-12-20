@@ -18,6 +18,9 @@
 <link rel="stylesheet" href="../components/panels/panels-capability-plugins.css">
 <link rel="stylesheet" href="../components/panels/panels-plugin-maker.css">
 <link rel="stylesheet" href="../components/panels/capability-type-scale.css">
+<link rel="stylesheet" href="../components/panels/capability-hub.css">
+<link rel="stylesheet" href="../components/panels/capability-library.css">
+<link rel="stylesheet" href="../components/panels/capability-skills.css">
 <link rel="stylesheet" href="../components/panels/panels-agents.css">
 <link rel="stylesheet" href="../components/panels/panels-usage.css">
 <link rel="stylesheet" href="../components/panels/panels-connections.css">
@@ -29,7 +32,6 @@
 <link rel="stylesheet" href="../components/panels/panels-desk-session.css">
 <link rel="stylesheet" href="../components/panels/panels-aidesk-control.css">
 <link rel="stylesheet" href="../components/panels/panels-aidesk-office.css">
-<link rel="stylesheet" href="../components/panels/panels-detail.css">
 <link rel="stylesheet" href="../components/panels/panels.css">
 <link rel="stylesheet" href="../components/panels/panels-forward-plugin.css">
 <link rel="stylesheet" href="../components/panels/panels-chat.css">
@@ -74,12 +76,15 @@ window.Store={taskState:'ready'};
 window.tasks=[
 {id:'task-a',title:'整理新产品发布方案与交付清单',note:'保留背景与验收条件',source:'需求池',status:'todo',myRoles:['assignee'],createdAt:Date.now()},
 {id:'task-b',title:'验证官网导航与移动端展示',source:'我的',status:'doing',myRoles:['executor'],createdAt:Date.now()},
+{id:'task-d',title:'补充上线前的验收说明',source:'我的',status:'todo',myRoles:['assignee'],createdAt:Date.now()},
 {id:'task-c',title:'输出本周用户反馈简报',source:'我的',status:'done',myRoles:['creator'],createdAt:Date.now()}];
-window.statusRaw=s=>'var(--s-'+s+')';
 window._fmtDate=value=>new Date(value).toLocaleDateString('zh-CN');
 window.WorkspaceHost={open:(...args)=>fixtureCalls.push(args)};
 window.WorkEntrySheet={openTask:o=>fixtureCalls.push(['requirement',o])};
-window.openDetailEntry=id=>fixtureCalls.push(['detail',id]);
+window.TaskExecutionJourney={
+  mount:(target,{taskId})=>{target.textContent='执行记录';fixtureCalls.push(['trace',taskId])},
+  unmount:target=>{target.replaceChildren();fixtureCalls.push(['trace-closed'])}
+};
 window.petSay=s=>fixtureCalls.push(['notice',s]);
 window.expandForOverlay=()=>{};window.shrinkFromOverlay=()=>{};window.makeDraggable=()=>{};
 window._dkView='overview';window._dkBoardShellHtml=()=>'';window._dkUnmountTaskFlow=()=>{};
@@ -96,13 +101,14 @@ window.SoduWorkAPI={
 window.SoduWorkSkillCatalogSync={runtimeApi:()=>null,runtimeMap:()=>new Map(),create:()=>({sync(){},stop(){},state:()=>({}),refresh:async()=>({})})};
 window.SoduWorkPluginCatalogSync={create:()=>({start(){},stop(){},refresh(){},isRunning:()=>false})};
 window.SoduWorkCapabilityPlugins={load:async()=>({items:[]}),snapshot:()=>({items:[],submissions:[]}),managedCount:()=>0,
-hasPendingReview:()=>false,render:root=>{root.textContent='隔离样式验收：插件内容不在本次变更范围。'}};
+hasCompleteCatalog:()=>true,revision:()=>0,hasPendingReview:()=>false,render:root=>{root.textContent='隔离样式验收：插件内容不在本次变更范围。'}};
 </script>
 <script src="../core/skin-registry.js"></script>
 <script src="../components/panels/panels-misc.js"></script>
 <script src="../components/panels/panels-desk.js"></script>
 <script src="../components/panels/task-priority.js"></script>
 <script src="../core/requirements.js"></script>
+<script src="../components/requirements/requirements-view.js"></script>
 <script src="../components/requirements/requirements-detail.js"></script>
 <script src="../components/requirements/requirements-board.js"></script>
 <script src="../components/requirements/requirement-confirm.js"></script>
@@ -113,6 +119,7 @@ hasPendingReview:()=>false,render:root=>{root.textContent='隔离样式验收：
 <script src="../components/panels/panels-schedules-editor.js"></script>
 <script src="../components/panels/panels-schedules-runs.js"></script>
 <script src="../components/panels/plugin-presentation.js"></script>
+<script src="../components/panels/capability-art.js"></script>
 <script src="../components/panels/panels-capabilities.js"></script>
 <script src="../components/reports/work-briefs.js"></script>
 <link rel="stylesheet" href="../components/panels/automation-surface.css">

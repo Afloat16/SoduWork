@@ -28,6 +28,24 @@ function fixture(t, override) {
   return { app, draft, item, calls, options, gate: window.SoduWorkPluginMcpGate,
     leaveView: () => { viewRevision++; }, setCatalog: value => { catalog = value; }, get imported() { return imported; } };
 }
+test('in-chat connections come only from the declared resource of the installed revision', async t => {
+  const f = fixture(t), handlers = new Map();
+  personal.install({ app: f.app, ipcMain: { handle: (key, fn) => handlers.set(key, fn) } });
+  const resolve = handlers.get('personal-plugin-connection-draft');
+  const event = { senderFrame: { url: require('node:url').pathToFileURL(path.resolve(__dirname, '../desk.html')).href } };
+  const read = () => resolve(event, f.item.pluginId, f.item.checksum, name);
+  const draft = await read();
+  assert.equal(draft.ok, true);
+  assert.equal(draft.name, name);
+  const spec = JSON.parse(draft.text).mcpServers[name];
+  assert.equal(spec.enabled, false);
+  assert.equal(spec.url, config.url);
+  assert.deepEqual(spec.headers, { Authorization: '' });
+  assert.equal((await resolve({}, f.item.pluginId, f.item.checksum, name)).ok, false);
+  assert.equal((await resolve(event, f.item.pluginId, f.item.checksum, 'another')).ok, false);
+  personal.create(f.app, { ...f.draft, version: '1.0.1' });
+  assert.equal((await read()).ok, false);
+});
 test('current installed resource uses existing detail contract and preserves disabled state', async t => {
   const f = fixture(t);
   assert.equal(await f.gate.ensure(f.item, f.options), false);
@@ -118,10 +136,18 @@ test('creator prompts preserve resource and authorization boundaries', t => {
   const f = fixture(t), builder = personal.get(f.app, personal.BUILDER_ID);
   assert.equal(builder.version, '1.4.8');
   assert.match(builder.localDraft.instructions, /source\.type=package.*entry=ui\/index\.html/);
-  assert.equal(require('../main/mcp-studio-plugin').body(f.app).version, '1.3.0');
+  const studio = require('../main/mcp-studio-plugin').body(f.app);
+  assert.equal(studio.version, '1.6.0');
+  assert.match(studio.instructions, /当前 Hub 的目录.*setup/);
+  assert.match(studio.instructions, /TLS/);
+  assert.match(studio.instructions, /无密码连接串.*类型不一致.*客户端显示选择/);
+  assert.match(studio.instructions, /一个连接.*无凭据.*停用.*mcp-config\.json/);
   assert.match(builder.localDraft.instructions, /references\/connections\//);
   assert.match(builder.localDraft.instructions, /所有 headers\/env 值必须为空/);
   assert.match(builder.localDraft.instructions, /静态预检通过不等于真实连接/);
+  const guide = require('../main/plugin-connection-authoring.cjs');
+  assert.doesNotMatch(guide, /配置页|编辑页|导入配置入口/);
+  assert.match(guide, /安全输入卡片.*不得创建或读取凭据文件/);
 });
 
 test('leaving during template loading cancels stale UI and an explicit new trial works', async t => {

@@ -1,17 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 /*
  * theme/cursor.css is the final authority for cursor behavior. Mark actual drag handles
  * with .drag-handle; do not assign cursor:grab to entire surfaces.
@@ -36,9 +22,6 @@
 }
 /* Give task details extra width for timelines, attachments, and collaboration without enlarging other dialogs. */
 #detailPanel{max-width:600px;padding:28px 30px 24px}
-#detailPanel .detail-sec{margin:0 0 22px}
-#detailPanel .detail-sec-title{font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-base) * var(--font-scale,1)))}
-#detailPanel .detail-title{font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-2xl) * var(--font-scale,1)));line-height:1.35}
 .panel.show{
   opacity:1;pointer-events:auto;
   transform:translate(-50%,-50%) scale(1);
@@ -92,8 +75,6 @@
     var(--bg-0);
 }
 .mask.show .modal{transform:scale(1);opacity:1}
-/* Brief explanatory text below the title. */
-.modal-sub{font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-sm) * var(--font-scale,1)));color:var(--ink-4);margin:-14px 0 18px;line-height:1.5}
 /* Required-field indicator. */
 .req{color:#e0475e;font-style:normal;font-weight:800;margin-left:2px}
 .modal::-webkit-scrollbar{width:6px}
@@ -160,83 +141,9 @@
 @keyframes add-go-spin{to{transform:rotate(360deg)}}
 .add-go-tip{min-height:18px;font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-xs) * var(--font-scale,1)));color:var(--ink-4);line-height:1.55}
 
-
-
-
-
 input[type=date]{width:100%;box-sizing:border-box;padding:9px 8px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--bg-1);color:var(--ink);font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-sm) * var(--font-scale,1)));font-family:inherit}
 input[type=date]:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
 
-/* Priority badges and tag chips. */
-.prio-low{color:var(--ink-4)}
-.prio-high{color:#e07d0a}
-.prio-critical{color:#e0475e}
-.detail-tags{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 14px}
-.detail-tag{font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-xs) * var(--font-scale,1)));font-weight:600;color:var(--accent);background:var(--accent-soft);padding:3px 9px;border-radius:var(--r-full,999px)}
-
-/* Section headings. */
-.detail-sec{margin:0 0 16px}
-/*
- * Use consistent 16 px outline icons, emphasized labels, spacing, and dividers for section
- * headings.
- */
-.detail-sec-head{display:flex;align-items:center;gap:8px;margin-bottom:10px;
-  padding-bottom:8px;border-bottom:1px solid var(--line-2)}
-.detail-sec-title{display:flex;align-items:center;gap:7px;
-  font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-base) * var(--font-scale,1)));font-weight:800;color:var(--ink-2);letter-spacing:.3px}
-.detail-sec-title .sec-ico{width:16px;height:16px;flex-shrink:0;color:var(--accent);
-  fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
-.detail-sec-hint{font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-xs) * var(--font-scale,1)));color:var(--ink-4);margin-left:auto}
-
-/* Attachment grid and drag/drop upload. */
-.detail-atts-wrap{margin:0 0 16px}
-.detail-atts{display:flex;flex-wrap:wrap;gap:9px;align-items:stretch;border-radius:var(--r-md);transition:box-shadow .14s,background-color .14s}
-.detail-atts.att-drag{box-shadow:0 0 0 2px var(--accent) inset;background:var(--accent-soft,rgba(91,147,240,.08))}
-.att-loading{font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-xs) * var(--font-scale,1)));color:var(--ink-5);padding:4px 2px}
-.att-loaderr{font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-xs) * var(--font-scale,1)));color:var(--ink-4);padding:4px 2px}
-.att-loaderr a{color:var(--accent);text-decoration:underline}
-.att-hint{flex-basis:100%;font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-sm) * var(--font-scale,1)));color:var(--ink-4);margin-top:3px}
-.att-tile{position:relative;box-sizing:border-box;display:flex;font-family:inherit;
-  border-radius:var(--r-md);border:1px solid var(--line-2);background:var(--bg-1);
-  transition:border-color .14s,box-shadow .14s,transform .1s}
-.att-tile:hover{border-color:var(--accent);box-shadow:var(--shadow-sm)}
-.att-tile:active{transform:scale(.98)}
-/* Image tiles. */
-.att-img{width:66px;height:66px;overflow:hidden;padding:0}
-.att-img img{width:100%;height:100%;object-fit:cover;display:block}
-.att-name-ov{position:absolute;left:0;right:0;bottom:0;padding:6px 5px 3px;font-size:max(var(--font-min-readable, 14.5px), 10px);color:#fff;
-  background:linear-gradient(180deg,transparent,rgba(0,0,0,.6));white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:0;transition:opacity .14s}
-.att-img:hover .att-name-ov{opacity:1}
-/* Document tiles. */
-.att-file{width:158px;min-height:74px;flex-direction:column;justify-content:center;gap:1px;padding:9px 11px}
-.att-ico{display:flex;align-items:center;justify-content:center;line-height:1;color:var(--ink-4)}
-.att-ico .ico{width:20px;height:20px;vertical-align:0}
-/* Set line-height explicitly so overflow:hidden does not clip glyph descenders. */
-.att-fname{font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-12-5, 12.5px));line-height:1.5;font-weight:600;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
-.att-fsize{font-size:max(var(--font-min-readable, 14.5px), 11px);line-height:1.4;color:var(--ink-5)}
-/* Dashed add tile doubles as a drop target hint. */
-.att-add{width:66px;height:66px;flex-direction:column;align-items:center;justify-content:center;gap:3px;
-  border-style:dashed;background:transparent;color:var(--ink-4)}
-.att-add:hover{color:var(--accent);background:var(--accent-soft,rgba(91,147,240,.06))}
-.att-add-plus{font-size:var(--ui-font-20, 20px);line-height:1;font-weight:300}
-.att-add-txt{font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-sm) * var(--font-scale,1)))}
-.att-tile[data-preview]{cursor:pointer}
-.att-tile[data-preview]:focus-visible{outline:2px solid color-mix(in srgb,var(--accent) 65%,transparent);
-  outline-offset:2px}
-.att-actions{position:absolute;top:5px;right:5px;display:flex;gap:4px;opacity:0;
-  transform:translateY(-2px);transition:opacity .14s,transform .14s;z-index:2}
-.att-tile:hover .att-actions,.att-tile:focus-within .att-actions{opacity:1;transform:none}
-.att-action{width:24px;height:24px;display:inline-flex;align-items:center;justify-content:center;
-  border:1px solid color-mix(in srgb,var(--line-2) 80%,transparent);border-radius:7px;
-  background:color-mix(in srgb,var(--bg-1) 92%,transparent);color:var(--ink-4);
-  box-shadow:var(--shadow-sm);transition:color .12s,background-color .12s,border-color .12s}
-.att-action svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.8;
-  stroke-linecap:round;stroke-linejoin:round}
-.att-download:hover{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 35%,var(--line-2))}
-.att-del:hover{color:#fff;background:var(--s-critical,#e0475e);border-color:transparent}
-.att-action:disabled{opacity:.45;cursor:wait}
-.att-img .att-action{background:rgba(255,255,255,.92)}
-@media (hover:none){.att-actions{opacity:1;transform:none}}
 .field label{
   display:block;font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-sm) * var(--font-scale,1)));font-weight:600;
   color:var(--ink-3);margin-bottom:6px;
@@ -314,9 +221,6 @@ input[type=date]:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 
   color:var(--ink-3);
 }
 .btn-ghost:hover{background:var(--bg-3);color:var(--ink-2)}
-/* Accent primary action for opening an external source task. */
-.btn-open-ext{background:var(--accent);color:#fff;box-shadow:var(--shadow-xs)}
-.btn-open-ext:hover{background:var(--accent-hover);box-shadow:var(--shadow-sm)}
 
 /* Context menu. */
 .ctx-menu{
@@ -340,7 +244,6 @@ input[type=date]:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 
   text-align:left;border-radius:var(--r-sm);
   transition:background-color .12s ease;
 }
-
 
 .ctx-item{font-weight:500;color:var(--ink-2);letter-spacing:.2px}
 .ctx-item:hover{background:var(--bg-1)}
@@ -386,68 +289,6 @@ input[type=date]:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 
   overflow:hidden;
 }
 .task-list-panel.show{opacity:1;pointer-events:auto;transform:scale(1) translateY(0)}
-.tlp-head{
-  display:flex;align-items:center;gap:7px;
-  padding:11px 15px;
-  font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-base) * var(--font-scale,1)));font-weight:700;color:var(--ink-2);letter-spacing:.2px;
-  border-bottom:1px solid var(--line-2);
-  flex-shrink:0;
-}
-.tlp-head .dot{width:8px;height:8px;border-radius:50%}
-.tlp-body{
-  flex:1;overflow-y:auto;
-    scrollbar-width:thin;
-  padding:4px;
-}
-.tlp-body::-webkit-scrollbar{width:4px}
-.tlp-body::-webkit-scrollbar-thumb{background:var(--bg-3);border-radius:2px}
-/*
- * Sortable rows retain the default hover cursor and use grabbing only while pressed;
- * core/drag.js handles draggable rows.
- */
-.tlp-item{
-  display:flex;align-items:center;gap:8px;
-  padding:8px 11px;
-  border-radius:var(--r-sm);
-  transition:background-color .12s ease;
-}
-.tlp-item + .tlp-item{border-top:1px solid var(--line-2)}   /* Separate task rows visually. */
-.tlp-item:hover{background:var(--bg-1)}
-.tlp-item.dragging-row{opacity:.4}
-.tlp-item.drag-over-row{border-top:2px solid var(--accent)}
-.tlp-statusbar{
-  width:3px;height:18px;border-radius:2px;flex-shrink:0;
-  transition:transform .12s ease;
-}
-.tlp-statusbar:hover{transform:scaleX(1.4)}
-.tlp-title{
-  flex:1;font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-base) * var(--font-scale,1)));color:var(--ink-2);
-  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
-}
-.tlp-src{
-  font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-sm) * var(--font-scale,1)));color:var(--ink-4);flex-shrink:0;
-  padding:2px 7px;border-radius:var(--r-sm);
-  background:var(--bg-2);
-}
-/* External-task source badges use inline source colors. */
-.tlp-exttag{
-  font-size:max(var(--font-min-readable, 14.5px), 8px);font-weight:800;color:#fff;letter-spacing:.3px;flex-shrink:0;
-  min-width:16px;height:15px;line-height:15px;text-align:center;
-  padding:0 4px;border-radius:var(--r-full);background:#6b5bd2;
-}
-.tlp-empty{padding:24px 12px;text-align:center;font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-sm) * var(--font-scale,1)));color:var(--ink-5)}
-/* Search and paginate large task histories rather than rendering all rows at once. */
-.tlp-search{
-  margin:0 10px 8px;padding:6px 10px;border:1px solid var(--line);border-radius:var(--r-sm);
-  background:var(--bg-1);color:var(--ink);font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-sm) * var(--font-scale,1)));font-family:inherit;outline:none;
-}
-.tlp-search:focus{border-color:var(--accent)}
-.tlp-more{
-  display:block;width:calc(100% - 20px);margin:6px 10px 8px;padding:7px 0;
-  border:1px dashed var(--line);border-radius:var(--r-sm);background:none;
-  color:var(--accent);font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-sm) * var(--font-scale,1)));font-weight:600;font-family:inherit;
-}
-.tlp-more:hover{background:var(--accent-soft-2,rgba(79,143,245,.08))}
 
 /*
  * Dock popups to the parent's left edge. Remove centering transforms and scale animations
@@ -478,16 +319,7 @@ input[type=date]:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 
 .editable:hover{background:var(--bg-1)}
 .editable:focus{background:var(--bg-0);box-shadow:0 0 0 2px var(--accent-soft)}
 .editable:empty::before{content:attr(data-ph);color:var(--ink-5);pointer-events:none}
-.detail-title.editable{padding:2px 6px;margin-left:-6px}
 
-
-.detail-note.editable{
-  padding:8px 11px;min-height:0;white-space:pre-wrap;line-height:1.65;
-  font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-sm) * var(--font-scale,1)));color:var(--ink-2);background:transparent;
-  border:1px solid transparent;border-radius:var(--r-md);margin-top:2px;
-}
-.detail-note.editable:hover{background:var(--bg-1);border-color:var(--line-2)}
-.detail-note.editable:focus{background:var(--bg-0);border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft);min-height:52px}
 /* Place the multiline progress composer below the conversation with a send action at the bottom right. */
 .prog-composer .prog-input{
   min-height:52px;
@@ -502,44 +334,6 @@ input[type=date]:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 
   background:var(--accent);color:#fff;font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-sm) * var(--font-scale,1)));font-weight:700;font-family:inherit;
 }
 .prog-send-row .prog-log-btn:hover{filter:brightness(1.06)}
-/* Recurring cadence badge and next due date. */
-.routine-edit{display:flex;flex-direction:column;gap:9px}
-.rc-pill.active{background:rgba(124,108,240,.12);border-color:#7c6cf0;color:#7c6cf0;font-weight:700}
-.rc-off{color:var(--ink-4)}
-.rc-off:hover{border-color:#e0475e;color:#e0475e}
-.routine-next-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.rn-k{font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-xs) * var(--font-scale,1)));font-weight:700;color:var(--ink-4);flex:0 0 auto}
-/* Labeled tag row directly below notes. */
-.detail-tagline{display:flex;align-items:baseline;gap:8px;margin:8px 0 2px}
-.detail-tagline .dtl-k{flex:0 0 auto;font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-xs) * var(--font-scale,1)));font-weight:700;color:var(--ink-4)}
-.detail-tagline .dtl-v{flex:1;min-width:0;font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-sm) * var(--font-scale,1)));color:var(--ink-2);padding:3px 7px}
-/* Match creation-form priority colors: gray, blue, orange, and red. */
-.prio-pill.active{font-weight:700}
-.prio-pill.prio-low.active{background:rgba(140,150,170,.14);border-color:var(--s-cancel);color:#5a6372}
-.prio-pill.prio-normal.active{background:var(--accent-soft-2);border-color:var(--accent);color:var(--accent)}
-.prio-pill.prio-high.active{background:rgba(224,125,10,.12);border-color:#e07d0a;color:#c26a05}
-.prio-pill.prio-critical.active{background:rgba(224,71,94,.1);border-color:#e0475e;color:#e0475e}
-
-/* Recurring tasks show cadence instead of a duration schedule. */
-.routine-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-.routine-cycle{font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-sm) * var(--font-scale,1)));font-weight:700;color:#7c6cf0;background:rgba(124,108,240,.1);
-  padding:4px 11px;border-radius:var(--r-full)}
-.routine-next,.routine-last{font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-xs) * var(--font-scale,1)));color:var(--ink-4)}
-
-/* Planned and actual scheduling details. */
-.sched-grid{display:grid;grid-template-columns:auto 1fr auto 1fr;gap:7px 8px;align-items:center}
-.sched-lbl{font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-xs) * var(--font-scale,1)));font-weight:700;color:var(--ink-4);white-space:nowrap}
-.sched-arrow{font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-xs) * var(--font-scale,1)));color:var(--ink-5)}
-.sched-in{
-  width:100%;box-sizing:border-box;padding:5px 8px;
-  border:1px solid var(--line);border-radius:var(--r-sm);background:var(--bg-1);
-  color:var(--ink);font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-xs) * var(--font-scale,1)));font-family:inherit;outline:none;
-}
-.sched-in:focus{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-soft)}
-.sched-in.sched-act{background:var(--bg-0);border-style:dashed}   /* Use a dashed border for actual execution values to distinguish them from the planned baseline. */
-
-/* Notification center. */
-
 
 #addMask .field>label{display:block;font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-sm) * var(--font-scale,1)));
   font-weight:600;color:var(--ink-3);margin-bottom:7px;letter-spacing:.01em}
@@ -567,7 +361,7 @@ input[type=date]:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 
   background:color-mix(in srgb,var(--bg-2) 40%,transparent)}
 #addMask .add-att-zone:hover{border-color:var(--accent)}
 /* Distinguish primary and secondary footer actions. */
-#addMask .modal .btn-row button,#addMask #addOk,#addMask #addCancel{border-radius:10px;
+#addMask #addOk,#addMask #addCancel{border-radius:10px;
   font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-base) * var(--font-scale,1)));padding:9px 22px}
 #addMask #addOk{background:var(--accent);border:1px solid var(--accent);color:#fff;font-weight:600}
 #addMask #addOk:hover{filter:brightness(1.05)}

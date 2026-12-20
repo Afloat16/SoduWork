@@ -6,8 +6,10 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const durableFiles = require('../verified-file-replace.cjs');
+const remoteHistory = require('./remote-history.cjs');
 const { connectionScope: scope } = require('../platform-connections/runtime.cjs');
 const attachmentContract = require('../pi-session/attachment-contract');
+const secretFile = require('../../core/connector-secret-file');
 const digest = data => crypto.createHash('sha256').update(data).digest('hex');
 const MAX_BYTES = 96 * 1024 * 1024;
 function assertCloudModel(value) {
@@ -21,10 +23,12 @@ function assertCloudModel(value) {
 function create({ app, root, read, save, identity, request, publicRecord }) {
   const pending = new Map();
   function options(input) {
+    if (input.agentId === 'freehand') throw Error('FreeHand 仅支持本机普通对话');
     if (!/^[a-f0-9-]{36}$/i.test(input.requestId || '')) throw Error('云端请求标识无效');
     if (!/^[a-z][a-z0-9._-]{0,47}$/.test(input.agentId || '')) throw Error('请选择执行底座');
     assertCloudModel(input.model);
     const text = String(input.text || '').trim();
+    if (secretFile.marked(text) || secretFile.marked(input.inputPreparation?.userText)) throw Error(secretFile.warning);
     if ((!text && !input.attachments?.length) || text.length > 50000) throw Error('请输入消息或添加附件');
     if (input.skills?.length || input.plugins?.length || input.intent === 'goal') {
       throw Error('云端会话使用服务器已配置的能力；本机技能、插件和目标模式请在本地使用');
@@ -44,6 +48,7 @@ function create({ app, root, read, save, identity, request, publicRecord }) {
     const names = new Set(), result = [];
     for (const item of items) {
       const name = String(item.name || path.basename(item.path || '')).normalize('NFC');
+      if (secretFile.named(name) || secretFile.named(item.path)) throw Error(secretFile.warning);
       if (!name || name.length > 200 || name !== name.trim() || name.endsWith('.') || /[\\/:*?"<>|\x00-\x1f\x7f]/.test(name) ||
           /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$/i.test(name) || names.has(name.toLowerCase())) throw Error('请使用不同名称的普通文件附件');
       names.add(name.toLowerCase());
@@ -56,6 +61,7 @@ function create({ app, root, read, save, identity, request, publicRecord }) {
       } else if (item.data instanceof ArrayBuffer || ArrayBuffer.isView(item.data)) bytes = Buffer.from(item.data instanceof ArrayBuffer ? new Uint8Array(item.data) : item.data);
       else throw Error('附件无法读取，请重新选择');
       total += bytes.length;
+      if (secretFile.marked(bytes)) throw Error(secretFile.warning);
       if (!bytes.length) throw Error('不能上传空文件');
       if (total > limit) throw tooLarge();
       result.push({ name, bytes, sha256: digest(bytes), type: String(item.type || item.mimeType || '') });
@@ -89,7 +95,7 @@ function create({ app, root, read, save, identity, request, publicRecord }) {
       canAbort: reply.canAbort === true,
       ...(reply.deliveryMode === 'git' ? { deliveryPresentation: 'summary', codeDelivery: reply.codeDelivery || { kind: 'git' } } : {}),
       target: reply.target || null, error: reply.error || '', at: Date.now(),
-      remoteState: ['running', 'queued', 'done', 'completed', 'failed', 'stopped'].includes(reply.status) ? reply.status : 'queued' };
+      remoteState: remoteHistory.directoryState(reply.status) };
     await save(next);
     return { ok: reply.phase === 'committed', sessionId: record.sessionId, handoff: publicRecord(next),
       reason: reply.phase === 'committed' ? '' : reply.error || '正在确认云端是否已接收，请重试核对，消息不会重复派发' };
@@ -140,7 +146,7 @@ function create({ app, root, read, save, identity, request, publicRecord }) {
     })().finally(() => pending.delete(key));
     pending.set(key, job); return job;
   }
-  async function history(hiddenTasks) {
+  async function history(hiddenTasks, executions) {
     const current = await identity(), owner = scope(current);
     const syncOwner = require('./cloud-execution-sync').scope(current);
     const entries = await fs.readdir(root).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
@@ -154,14 +160,17 @@ function create({ app, root, read, save, identity, request, publicRecord }) {
         if (record.taskId) hiddenTasks?.add(record.taskId);
         continue;
       }
+      if (record.phase === 'committed' && record.ref && record.taskId) {
+        executions?.set(record.sessionId, { ref: record.ref, runnerId: record.target?.runnerId,
+          stateAt: Math.max(Number(record.at) || 0, Number(record.remoteStateAt) || 0) });
+      }
       // The receipt's `cwd` is a private cache on this computer.  It is only
       // used to replay remote artifacts and must never be exposed as a local
       // working directory or inherited by the next local conversation.
       rows.push({ id: record.sessionId, title: record.title, titleFromContent: record.titleFromContent === true,
-        at: record.at, cwd: '',
-        workspaceName: '云端环境', workspaceLabel: '云端环境', locationMode: 'remote',
-        location: 'cloud', adapterId: record.activeExecutionSelection?.agentId || record.adapterId, taskId: record.taskId || '', state: record.cloudApprovals?.length || record.syncSnapshot?.historyGap || record.syncRecovery?.historyGap || record.syncArtifactsPending ? 'waiting' : record.remoteState || (record.phase === 'committed' ? 'idle' : 'waiting'),
-        cloud: true, needsAttention: Boolean(record.cloudApprovals?.length || record.syncSnapshot?.historyGap || record.syncRecovery?.historyGap || record.syncArtifactsPending),
+        at: record.at, ...remoteHistory.locationFields(record.target),
+        adapterId: record.activeExecutionSelection?.agentId || record.adapterId, taskId: record.taskId || '', state: record.cloudApprovals?.length || record.syncSnapshot?.historyGap || record.syncRecovery?.historyGap || record.syncArtifactsPending ? 'waiting' : record.remoteState || (record.phase === 'committed' ? 'idle' : 'waiting'),
+        needsAttention: Boolean(record.cloudApprovals?.length || record.syncSnapshot?.historyGap || record.syncRecovery?.historyGap || record.syncArtifactsPending),
         outputPending: Boolean(record.syncArtifactsPending), outputError: record.syncArtifactError || '',
         historyGap: record.syncSnapshot?.historyGap || (record.syncRecovery?.historyGap ? { reason: 'local-cache-recovery' } : null), cloudApprovals: record.cloudApprovals || [] });
     }

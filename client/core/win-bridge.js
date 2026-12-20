@@ -57,7 +57,7 @@
     const prevSkinId = Store._cfg._lastSkinId;
     const prevShortcuts = JSON.stringify(Store._cfg.shortcutBindings);
     const prevShortcutVersion = Store._cfg.shortcutBindingsVersion;
-    Object.assign(Store._cfg, incoming);
+    (global.SoduWorkStoreLifecycle?.mergeCfg || Object.assign)(Store._cfg, incoming);
     const c = Store._cfg;
     if (prevShortcuts !== JSON.stringify(c.shortcutBindings) || prevShortcutVersion !== c.shortcutBindingsVersion) {
       global.ShortcutSettings?.reloadBindings?.();
@@ -76,6 +76,7 @@
     /* Guard window-specific helpers so each renderer applies only its own effects. */
     if (typeof applyTheme === 'function') applyTheme();
     if (typeof applyScale === 'function') applyScale(c.uiScale);
+    global.RequirementsBoard?.syncGanttDensity();
     if (typeof applyFontScale === 'function') applyFontScale(c.fontScale);
     if (typeof applyPetVisible === 'function') applyPetVisible();
     if (typeof applyDockVisible === 'function') applyDockVisible();
@@ -288,9 +289,10 @@
     if (!routeToWorkWindow('models') && typeof openModelsPanel === 'function') openModelsPanel();
   };
   /* Manage installed CLI runtimes, configuration, and connection tests. */
-  global.openAgentsEntry = function () {
-    if (routeToWorkWindow('agents', { tab: 'runners' })) return true;
-    if (typeof openAgentsPanel === 'function') { openAgentsPanel({ tab: 'runners' }); return true; }
+  global.openAgentsEntry = function (options) {
+    const target = { tab: options?.tab === 'agents' ? 'agents' : 'runners' };
+    if (routeToWorkWindow('agents', target)) return true;
+    if (typeof openAgentsPanel === 'function') { openAgentsPanel(target); return true; }
     return false;
   };
   /* Manage commit identity and push credentials. */
@@ -371,7 +373,7 @@
       if (!(global.soduWorkAPI && soduWorkAPI.reportDeskFlags)) return;
       const c = (typeof Store !== 'undefined' && Store._cfg) || {};
       soduWorkAPI.reportDeskFlags({
-        dock: c.dockVisible === true, pet: c.petVisible === true, tray: c.trayVisible !== false,
+        dock: c.dockVisible === true && c.tasksOn !== false, pet: c.petVisible === true, tray: c.trayVisible !== false,
       });
     } catch (e) { /* Browser previews have no main process or tray. */ }
   }
@@ -382,7 +384,7 @@
       /index\.html|desk\.html/.test(location.pathname)) {
     soduWorkAPI.onDeskFlags((f) => {
       if (typeof Store === 'undefined' || !Store._cfg) return;
-      if ('dock' in f) Store._cfg.dockVisible = !!f.dock;
+      if ('dock' in f) { Store._cfg.dockVisible = !!f.dock; Store._cfg.tasksOn = true; }
       if ('pet' in f) Store._cfg.petVisible = !!f.pet;
       if ('tray' in f) Store._cfg.trayVisible = !!f.tray;
       if (typeof saveCfg === 'function') saveCfg();

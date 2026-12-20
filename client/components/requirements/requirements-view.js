@@ -15,6 +15,7 @@
     project: '<path d="M3 7V5a2 2 0 0 1 2-2h5l3 4h6a2 2 0 0 1 2 2v10H3Z"/>',
     date: '<rect x="4" y="5" width="16" height="16" rx="3"/><path d="M8 3v4m8-4v4M4 11h16"/>',
     arrow: '<path d="M4 12h15m-6-6 6 6-6 6"/>',
+    plus: '<path d="M5 12h14M12 5v14"/>',
     check: '<path d="m5 12 4 4L19 6"/>',
     clock: '<circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/>',
     flag: '<path d="M6 21V4"/><path d="M6 5c4-3 8 3 12 0v9c-4 3-8-3-12 0Z"/>',
@@ -31,17 +32,24 @@
   function assignable(task) { return (global.RequirementAssignment?.eligible(task) ?? global.ChatTaskController?.isPickableTask(task)) === true; }
   function project(task, ctx) { return ctx.projects?.get(String(task.projectId)) || task.projectName || (task.projectId ? '项目 ' + String(task.projectId).slice(0, 8) : '未关联项目'); }
   function human(task) { return task.assigneeName || (task.assigneeUserId ? '成员 ' + String(task.assigneeUserId).slice(0, 6) : '未指定负责人'); }
-  function owner(task) {
+  function owner(task, compact) {
     const value = R.owner(task);
     const brand = global.AgentBrand;
-    const engine = value.kind === 'agent' && brand?.canonical(
-      task.ai.engine || {displayName: String(value.name).split(' · ').at(-1), name: value.name});
+    // Hub seat labels end in the runtime name, even on multi-device accounts.
+    const runtime = value.kind === 'agent' && String(value.name).split(' · ').at(-1).trim();
+    const engine = runtime && brand?.canonical(task.ai.engine || {displayName: runtime, name: value.name});
+    const branded = engine && engine !== 'custom';
+    let name = value.name;
+    if (compact && runtime) {
+      name = (branded && brand.LABELS?.[engine]) || runtime;
+      if (name.endsWith('的电脑')) name = 'AI';
+    }
     const avatar = value.kind === 'person'
       ? '<span class="rq-owner-avatar" aria-hidden="true">' + esc(Array.from(value.name.trim())[0] || '人') + '</span>'
-      : engine && engine !== 'custom' ? brand.html(engine, {className: 'rq-owner-brand'})
+      : branded ? brand.html(engine, {className: 'rq-owner-brand'})
       : '<span class="rq-owner-avatar is-' + esc(value.kind) + '" aria-hidden="true">' + icon(value.kind) + '</span>';
-    return '<span class="rq-owner" title="' + esc((value.kind === 'agent' ? '执行智能体：' : '负责人：') + value.name) + '">' +
-      avatar + '<span' + (value.kind === 'unassigned' ? '' : ' data-user-content') + '>' + esc(value.name) + '</span></span>';
+    return '<span class="rq-owner" title="' + esc((value.kind === 'agent' ? '执行智能体：' : '负责人：') + name) + '">' +
+      avatar + '<span' + (value.kind === 'unassigned' ? '' : ' data-user-content') + '>' + esc(name) + '</span></span>';
   }
   // Creator and owner are distinct roles; display a dash when legacy records lack names.
   function creator(task) {
@@ -55,9 +63,11 @@
   }
   function cardLabels(task, ctx) {
     const kind = Object.hasOwn(R.kinds, task.kind) ? task.kind : 'other';
+    const blocked = R.blocked(task, ctx), delivery = blocked && R.deliveryProgress(task, ctx);
+    const hint = delivery?.issueBlocked ? ' title="' + esc(delivery.guidance) + '"' : '';
     return '<span class="rq-card-labels"><span class="rq-kind" data-kind="' + kind + '">' + R.kinds[kind] + '</span>' +
       (R.stage(task) === 'clarifying' ? '<span class="rq-flag">待补充</span>' : '') +
-      (R.blocked(task, ctx) ? '<span class="rq-flag">' + (R.deliveryProgress(task, ctx)?.text || (task.status === 'paused' ? '已暂停' : '执行异常')) + '</span>' : '') + '</span>';
+      (blocked ? '<span class="rq-flag"' + hint + '>' + (delivery?.text || (task.status === 'paused' ? '已暂停' : '执行异常')) + '</span>' : '') + '</span>';
   }
   function tags(task) {
     const values = [...new Set((Array.isArray(task.tags) ? task.tags : [])
@@ -91,6 +101,25 @@
   }
   function menuButton(task) { return '<button type="button" class="rq-card-menu" data-rq-actions="' + esc(task.id) +
     '" aria-label="需求操作：' + esc(R.content(task).title) + '" aria-haspopup="menu" aria-expanded="false">' + icon('more') + '</button>'; }
+  // Use the synced issue's repository, never a URL supplied by an execution.
+  function issueLinks(task) {
+    const issue = task.repositoryIssue;
+    if (!issue || !['github','gitlab'].includes(issue.provider)) return [];
+    let url;
+    try { url = new URL(issue.url); } catch (_) { return []; }
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return [];
+    const path = url.pathname.match(/^(.+)\/issues\/(\d+)\/?$/);
+    if (!path || path[2] !== String(issue.issueIid)) return [];
+    const gitlab = issue.provider === 'gitlab';
+    url.search = ''; url.hash = '';
+    const links = [{label:'Issue #' + path[2], url:url.href}];
+    const pull = task.workRouting?.issueDelivery?.pullRequest;
+    if (pull?.provider === issue.provider && Number.isSafeInteger(pull.number) && pull.number > 0) {
+      url.pathname = path[1] + (gitlab ? '/merge_requests/' : '/pull/') + pull.number;
+      links.push({label:(gitlab ? 'MR !' : 'PR #') + pull.number, url:url.href});
+    }
+    return links;
+  }
   function card(task, state, ctx) {
     const id = esc(task.id);
     const moving = state.movingId === String(task.id);
@@ -98,15 +127,17 @@
     const projectName = task.projectId || task.projectName ? esc(project(task, ctx)) : '';
     const projectMarkup = projectName ? '<span class="rq-project">' + icon('project') +
       '<span data-user-content title="' + projectName + '">' + projectName + '</span></span>' : '';
+    const pull = issueLinks(task)[1];
     return '<article class="rq-card" data-hbid="' + id + '" aria-busy="' + moving + '" draggable="' + (!moving && state.group === 'stage' && R.canTriage(task)) + '">' +
       '<div class="rq-card-top">' + cardLabels(task, ctx) + priorityFlag(task) + menuButton(task) + '</div>' +
       '<button type="button" class="rq-card-open" data-rq-open="' + id + '"><span class="rq-card-title" data-user-content title="' +
       esc(R.content(task).title) + '">' + esc(R.content(task).title || '未命名需求') + '</span>' +
       tags(task) +
       (state.group !== 'stage' ? stageBadge(task) : '') +
-      (projectMarkup || date ? '<span class="rq-card-context">' + projectMarkup +
+      (projectMarkup || date || pull ? '<span class="rq-card-context">' + projectMarkup +
+        (pull ? '<span class="rq-pull-ref">' + pull.label + '</span>' : '') +
         (date ? '<span class="rq-card-due">' + date + '</span>' : '') + '</span>' : '') +
-      '<span class="rq-card-meta">' + owner(task) + '<span class="rq-card-trailing">' + timestamp(task, true) + '</span></span></button>' +
+      '<span class="rq-card-meta">' + owner(task, true) + '<span class="rq-card-trailing">' + timestamp(task, true) + '</span></span></button>' +
       (moving ? '<div class="rq-card-moving" role="status"><span class="rq-moving-spinner" aria-hidden="true"></span>正在变更状态…</div>' : '') + '</article>';
   }
   function groups(list, state, ctx) {
@@ -134,8 +165,10 @@
           '<header class="rq-lane-head"><div class="rq-lane-heading"><h2 class="rq-lane-title" id="' + domId + '-title" title="' + esc(hint || title) + '">' +
           (stage ? icon(id) : icon(state.group === 'owner' ? 'person' : 'project')) + '<span' + (stage || id === '__none' ? '' : ' data-user-content') + '>' + esc(title) +
           '</span><em>' + items.length + '</em></h2>' + (stage && hint ? '<p class="rq-lane-hint" title="' + esc(hint) + '">' + esc(compactHints[id] || hint) + '</p>' : '') + '</div>' +
+          (!archived && stage && (id === 'ready' || id === 'reviewing')
+            ? global.RequirementBotPanel?.button(id === 'ready' ? 'execute' : 'review') || '' : '') +
           (!archived && stage && ['intake', 'ready'].includes(id) ? '<button type="button" class="rq-column-add" data-rq-create="' + id +
-            '" aria-label="在' + esc(title) + '新建需求">＋</button>' : '') + '</header>' +
+            '" aria-label="在' + esc(title) + '新建需求">' + icon('plus') + '</button>' : '') + '</header>' +
           '<div class="rq-lane-cards" id="' + domId + '" tabindex="0" role="region" aria-labelledby="' + domId + '-title">' +
           (items.length ? items.slice(0, limit).map(task => card(task, state, ctx)).join('') : '<p class="rq-lane-empty">暂无需求</p>') +
           (items.length > limit ? '<button type="button" class="rq-more-cards" data-rq-more="' + esc(id) + '">再显示 ' + Math.min(40, items.length - limit) + ' 条</button>' : '') + '</div></section>';
@@ -190,6 +223,7 @@
     };
     return '<button type="button" role="menuitem" data-rq-open="' + id + '">打开详情</button>' +
       (assignable(task) ? '<button type="button" role="menuitem" data-rq-assign="' + id + '">安排执行</button>' : '') +
+      (global.RequirementBotPanel?.cardAction(task) || '') +
       (R.canTriage(task) ? ['intake', 'clarifying', 'ready'].filter(key => key !== R.stage(task)).map(key =>
         '<button type="button" role="menuitem" data-rq-move="' + id + '" data-rq-target="' + key + '">' +
         ({intake:'放回收集箱', clarifying:'标记待补充', ready:'准备好，移到待开始'})[key] + '</button>').join('') : '') +
@@ -199,5 +233,5 @@
       actionButton(R.stage(task) === 'closed' ? 'restore' : 'archive', R.stage(task) === 'closed' ? '恢复需求' : '归档需求') +
       actionButton('delete', '删除需求');
   }
-  global.RequirementsView = { esc, icon, options, project, human, assignable, creator, board, list, labels, filters, chips, actions };
+  global.RequirementsView = { esc, icon, options, project, human, assignable, creator, board, list, labels, filters, chips, actions, issueLinks };
 })(window);

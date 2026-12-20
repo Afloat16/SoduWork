@@ -41,7 +41,11 @@ if (typeof electron === 'string') {
     return js(`(() => {
       const menu = document.querySelector('.cp-skill-menu'), active = menu.querySelector('.active');
       const rect = menu.getBoundingClientRect(), anchor = host.getBoundingClientRect(), row = active?.getBoundingClientRect();
+      const title = active?.querySelector('b')?.getBoundingClientRect();
+      const description = active?.querySelector('i')?.getBoundingClientRect();
       return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom,
+        anchorLeft: anchor.left, anchorRight: anchor.right,
+        singleLine: !!description && description.left > title.right && Math.abs(description.y - title.y) < 3,
         width: innerWidth, height: innerHeight, anchorTop: anchor.top, anchorBottom: anchor.bottom,
         count: menu.querySelectorAll('[role="option"]').length, scroll: menu.scrollTop,
         scrollHeight: menu.scrollHeight, clientHeight: menu.clientHeight,
@@ -89,14 +93,29 @@ if (typeof electron === 'string') {
       await open(); const value = await bounds();
       assert.equal(value.count, 14, 'The catalog must not be truncated');
       contained(value); assert.ok(value.bottom < value.anchorTop, 'Bottom composer must open above');
+      assert.ok(Math.abs(value.left - value.anchorLeft) <= 1 && Math.abs(value.right - value.anchorRight) <= 1);
+      assert.ok(value.singleLine, 'The skill name and summary should sit side by side');
       fs.writeFileSync(path.join(output, 'bottom-popup.png'), (await win.webContents.capturePage()).toPNG());
+    });
+    await verify('pointer-and-keyboard-share-one-active-row', async () => {
+      await open();
+      const point = await js('document.querySelector("[data-skill-name=skill-04]").getBoundingClientRect().toJSON()');
+      const x = Math.round(point.x + 15), y = Math.round(point.y + 15);
+      win.webContents.sendInputEvent({ type: 'mouseMove', x, y: y - 30, globalX: x, globalY: y - 30 });
+      await pause(60);
+      win.webContents.sendInputEvent({ type: 'mouseMove', x, y, globalX: x, globalY: y });
+      await until('document.querySelector(".cp-skill-option.active")?.dataset.skillName === "skill-04"');
+      await key('Down');
+      assert.equal((await bounds()).active, 'skill-05');
+      assert.equal(await js('document.querySelectorAll(".cp-skill-option.active").length'), 1);
     });
     await verify('keyboard-final-skill-and-disabled-row', async () => {
       await open(); await key('Up'); const value = await bounds();
       contained(value); assert.equal(value.active, 'skill-13'); assert.ok(value.activeVisible);
       await key('Return'); assert.deepEqual(await js('picker.selected()'), ['skill-13']);
       await open(); await key('Down', 2); assert.equal((await bounds()).active, 'skill-03');
-      await key('Escape'); assert.equal(await js('input.getAttribute("aria-expanded")'), 'false');
+      await key('Escape'); assert.equal(await js('document.querySelector(".cp-skill-menu.show")'), null);
+      assert.equal(await js('input.getAttribute("aria-activedescendant")'), null);
     });
     await verify('wheel-refresh-final-click', async () => {
       await open(); const before = await bounds(); contained(before);
@@ -144,7 +163,8 @@ if (typeof electron === 'string') {
       await open('#skill-02'); await key('Return'); assert.deepEqual(await js('picker.selected()'), []);
       assert.equal(await js('input.value'), '#skill-02');
       await js("input.value='Keep #1 and /skill:example unchanged';input.dispatchEvent(new Event('input',{bubbles:true}));");
-      assert.equal(await js('input.getAttribute("aria-expanded")'), 'false');
+      assert.equal(await js('document.querySelector(".cp-skill-menu.show")'), null);
+      assert.equal(await js('input.getAttribute("aria-expanded")'), null);
       assert.equal(await js('input.value'), 'Keep #1 and /skill:example unchanged');
     });
     report.ok = report.cases.every(row => row.ok) && report.errors.length === 0 && report.networkRequests === 0;

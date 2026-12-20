@@ -432,6 +432,7 @@ test('sending fails closed on a storage error and an empty confirmed catalog wit
 test('consecutive sends reuse a confirmed model until a directory change', async () => {
   const f = fixture();
   const ready = f.controls.waitForAccess(); await tick();
+  assert.equal(f.requests[0].options.retryManagedRead, true);
   f.requests[0].resolve({ usable: [{ name: 'selected' }], revision: 'catalog-v1' });
   assert.equal(await ready, true);
   for (let i = 0; i < 10; i++) assert.equal(await f.controls.waitForAccess(), true);

@@ -616,6 +616,33 @@ test('a manually created conversation retries its receipt with the same frozen c
   assert.equal(f.record.accessChoice.mode, 'full');
   assert.equal(f.calls.filter(call => call[0] === 'send').length, 1);
 });
+test('manual readonly cannot fall back to a CLI that only offers per-request approvals', async t => {
+  const f = manualFixture(t, 'readonly');
+  f.input.adapterId = 'cursor';
+  const worker = createWorker(f.deps);
+  await worker.tick();
+  assert.equal(f.record.state, 'failed');
+  assert.match(f.record.error, /只读/);
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.acks.at(-1).state, 'failed');
+  f.preference('standard');
+  await worker.tick();
+  assert.deepEqual(f.calls, [], 'a refused run cannot silently retry under different permissions');
+});
+
+test('request-only Agents retain their own permissions on timers and non-readonly manual runs', async t => {
+  for (const [trigger, mode] of [['timer', 'readonly'], ['manual', 'full'], ['manual', 'standard']]) {
+    const f = manualFixture(t, mode);
+    f.input.adapterId = 'cursor';
+    f.setTrigger(trigger);
+    await createWorker(f.deps).tick();
+    assert.equal(f.record.accessChoice, null);
+    assert.equal(f.calls[0][1].accessMode, undefined);
+    assert.equal(f.calls.filter(call => call[0] === 'send').length, 1);
+    f.finish({ ok: true });
+  }
+});
+
 test('timer and missing-trigger runs ignore full access fields in the Hub input', async t => {
   for (const trigger of ['timer', undefined]) {
     const f = manualFixture(t); f.setTrigger(trigger);

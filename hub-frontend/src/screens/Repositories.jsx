@@ -21,7 +21,7 @@ import './repositories.css'
  * SVG icons.
  */
 function EmptyPanel({ icon, title, text }) {
-  const uiLocale = useLocale();
+  useLocale()
   return <div className="pg-empty"><span><Icon name={icon} /></span><b>{title}</b><p>{text}</p></div>
 }
 
@@ -158,12 +158,13 @@ export default function Repositories() {
   const term = query.trim()
   useEffect(() => scheduleCatalogSearch(pages, term, api.repositoryCatalog, setSearchResult), [pages, term])
   const search = catalogSearchView(pages, term, searchResult)
-  const shown = search.rows.filter(row => !provider || row.provider === provider)
   const counts = useMemo(() => {
     const by = {}
     for (const row of catalog) by[row.provider] = (by[row.provider] || 0) + 1
     return by
   }, [catalog])
+  const activeProvider = Object.hasOwn(counts, provider) ? provider : ''
+  const shown = search.rows.filter(row => !activeProvider || row.provider === activeProvider)
   const emptyHint = !manage ? tx('请联系管理员同步仓库目录。')
     : syncing ? tx('等待同步结果')
     : !configuredSources.length ? tx('请先在上方代码源卡片保存拉取账号。')
@@ -189,20 +190,20 @@ export default function Repositories() {
 
     <div className={'rc-toolbar admin-filterbar' + (catalog.length ? '' : ' is-empty')}>
       <FilterInput className="rc-search" type="search" aria-label={tx("搜索仓库名称或路径")} value={query} onChange={(e) => setQuery(e.target.value)} disabled={!catalog.length} placeholder={search.capped ? tx("搜索仓库名称或路径") : tx("搜索 ") + catalog.length + tx(" 个仓库（名称 / 路径）")} />
-      <div className="rc-filters admin-segmented admin-filter-options" role="group" aria-label={tx("仓库来源")}>
-        <button disabled={!catalog.length} aria-pressed={provider === ''} className={provider === '' ? 'on' : ''} onClick={() => setProvider('')}>{tx("全部")}<b>{catalog.length}</b></button>
-        {Object.entries(counts).map(([p, n]) => <button disabled={!catalog.length} key={p} aria-pressed={provider === p} className={provider === p ? 'on' : ''} onClick={() => setProvider(p)}>{(PROVIDER_META[p] || {}).label || p}<b>{n}</b></button>)}
-      </div>
+      {Object.keys(counts).length > 1 && <div className="rc-filters admin-segmented admin-filter-options" role="group" aria-label={tx("仓库来源")}>
+        <button disabled={!catalog.length} aria-pressed={activeProvider === ''} className={activeProvider === '' ? 'on' : ''} onClick={() => setProvider('')}>{tx("全部")}<b>{catalog.length}</b></button>
+        {Object.entries(counts).map(([p, n]) => <button disabled={!catalog.length} key={p} aria-pressed={activeProvider === p} className={activeProvider === p ? 'on' : ''} onClick={() => setProvider(p)}>{(PROVIDER_META[p] || {}).label || p}<b>{n}</b></button>)}
+      </div>}
     </div>
 
     {search.failures.length > 0 && <div className="rc-source-err" role="alert">{tx("仓库目录没有加载：")}{search.failures.join(" · ")}</div>}
     {loading || search.loading ? <Loading /> : shown.length ? <div ref={listRef} className="rc-list" tabIndex="0" role="region" aria-label={tx("仓库列表，可滚动")}>
       <div className="rc-table-head" role="row"><span>{tx("来源")}</span><span>{tx("仓库名称 / 路径")}</span><span>{tx("默认分支")}</span><span>{tx("状态")}</span><span>{tx("操作")}</span></div>
       {shown.map((row) => <div key={row.id} className="rc-row">
-        <span className={'rc-mark rc-pv-' + row.provider}>{(PROVIDER_META[row.provider] || {}).mark || '↗'}</span>
+        <span className={'rc-mark rc-pv-' + row.provider} title={PROVIDER_META[row.provider]?.label}>{(PROVIDER_META[row.provider] || {}).mark || '↗'}</span>
         <span className="rc-name">
-          <b title={row.displayName || row.fullName}>{row.displayName || row.fullName}</b>
-          <small title={row.fullName}>{row.fullName}</small>
+          <b title={row.displayName || row.fullName} dir="auto">{row.displayName || row.fullName}</b>
+          {row.displayName && row.displayName !== row.fullName && <small title={row.fullName}>{row.fullName}</small>}
         </span>
         <em className="rc-branch" title={row.defaultBranch || 'main'}>{row.defaultBranch || 'main'}</em>
         <span className="rc-row-state">
@@ -249,7 +250,7 @@ function SyncProgress({ stage }) {
 
 /* Source cards summarize health and expand account configuration on demand. */
 function SourceCard({ source: s, syncing, anySyncing, stage, syncError, onSync, onSaved }) {
-  const uiLocale = useLocale();
+  useLocale()
   const meta = PROVIDER_META[String(s.type).toLowerCase()] || { mark: '↗', label: s.type, hint: '' }
   const [open, setOpen] = useState(!s.pullAccountSet)
   const [user, setUser] = useState(s.pullAccountUser || '')
@@ -326,10 +327,10 @@ function SourceCard({ source: s, syncing, anySyncing, stage, syncError, onSync, 
       <span className={'rc-mark lg rc-pv-' + String(s.type).toLowerCase()}>{meta.mark}</span>
       <div className="rc-source-id">
         <b>{s.name}</b>
-        <small>{base || meta.label}</small>
+        <small title={base || meta.label}>{base || meta.label}</small>
       </div>
       <div className="rc-source-nums">
-        {showLastSync && !bad && s.repositorySyncCount > 0 && <div><b>{s.repositorySyncCount}</b><span>{tx('仓库')}</span></div>}
+        {showLastSync && !bad && s.repositorySyncCount != null && <div><b>{s.repositorySyncCount}</b><span>{tx('仓库')}</span></div>}
         <div><b className={bad ? 'bad' : showLastSync ? 'ok' : undefined}><i />{lastStatus}</b>
           {showLastSync && <span>{fmtTime(s.repositorySyncAt)}</span>}</div>
       </div>
@@ -345,7 +346,7 @@ function SourceCard({ source: s, syncing, anySyncing, stage, syncError, onSync, 
           <Icon name="refresh" />{tx("立即同步")}</button>}
       </div>}
     </div>
-    {manage && canSync && <p className="rc-sync-scope" id={scopeId}>{scope}</p>}
+    {manage && canSync && <p className="rc-sync-scope" id={scopeId} hidden={!open && !syncing}>{scope}</p>}
     {syncing && <SyncProgress stage={stage} />}
     {syncError && syncError !== s.repositorySyncError && <p className="rc-sync-scope" role="status">{tx("本次同步请求：{0}", [syncError])}</p>}
     {bad && <div className="rc-source-err" role="alert">{s.repositorySyncError || tx("上次同步失败")}</div>}
@@ -376,7 +377,7 @@ function SourceCard({ source: s, syncing, anySyncing, stage, syncError, onSync, 
 
 /* Attach catalog entries through the same addRepoFromCatalog API used by project views. */
 function MapToProjectModal({ row, onClose, onDone }) {
-  const uiLocale = useLocale();
+  useLocale()
   const [projects, setProjects] = useState([])
   const [pid, setPid] = useState('')
   const [branches, setBranches] = useState(null)

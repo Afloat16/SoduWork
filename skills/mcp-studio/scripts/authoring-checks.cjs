@@ -56,7 +56,7 @@ function credentials(values, field, fields) {
 }
 function candidate(row) {
   if (!object(row)) throw Error('连接配置必须为对象');
-  const known = new Set(['type', 'url', 'command', 'args', 'env', 'headers', 'http_headers', 'description', 'enabled',
+  const known = new Set(['type', 'url', 'command', 'args', 'env', 'headers', 'http_headers', 'authHint', 'description', 'enabled',
     'enabledTools', 'enabled_tools', 'disabledTools', 'disabled_tools', 'startupTimeoutSeconds', 'startup_timeout_sec',
     'toolTimeoutSeconds', 'tool_timeout_sec', 'apiDefinition']);
   if (['oauth', 'headersHelper', 'bearer_token_env_var', 'env_http_headers', 'env_vars'].some(k => Object.hasOwn(row, k))) {
@@ -68,6 +68,9 @@ function candidate(row) {
   if (http && (row.type === 'stdio' || ['command', 'args', 'env'].some(k => Object.hasOwn(row, k))) ||
       !http && ['headers', 'http_headers'].some(k => Object.hasOwn(row, k))) {
     throw Error('不能混用 HTTP 与本地连接配置');
+  }
+  if (Object.hasOwn(row, 'authHint') && (!http || !['login', 'static'].includes(row.authHint))) {
+    throw Error('仅 HTTP 连接可声明 authHint，取值为 login 或 static');
   }
   if (Object.hasOwn(row, 'env') && !object(row.env) || Object.hasOwn(row, 'args') && !Array.isArray(row.args)) throw Error('本地连接字段格式不正确');
   if (row.apiDefinition !== undefined && row.command !== 'soduwork-api') throw Error('接口定义必须使用接口连接器');
@@ -82,7 +85,7 @@ function url(value) {
   try { parsed = new URL(value); } catch { throw Error('需要完整的连接地址'); }
   if (!['https:', 'http:'].includes(parsed.protocol) || !parsed.hostname || parsed.username || parsed.password || parsed.hash ||
       [...parsed.searchParams.keys()].some(k => /token|secret|password|signature|api.?key|authorization|^key$/i.test(k))) {
-    throw Error('地址不能包含凭据；使用配置页只写鉴权头');
+    throw Error('地址不能包含凭据，请仅声明鉴权头名称并将值留空');
   }
   return parsed.href;
 }
@@ -90,6 +93,9 @@ function write(out, servers, report, extra = {}) {
   const content = JSON.stringify({ mcpServers: servers }, null, 2);
   if (Buffer.byteLength(content) > 1024 * 1024) throw Error('输出配置超过导入上限 1 MB，请拆分连接');
   const dest = path.resolve(out);
+  // The desktop change journal skips the reserved scratch directory.
+  if (/(?:^|[\\/])\.soduwork[\\/]tmp(?:[\\/]|$)/i.test(dest))
+    throw Error('临时目录无法交付连接，请在本轮成果根的 outputs 下新建目录');
   if (fs.existsSync(dest)) throw Error('输出目录已存在，不覆盖');
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   fs.mkdirSync(dest);

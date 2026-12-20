@@ -32,8 +32,10 @@ fs.mkdirSync(output, {recursive: true});
     server.stdout.on('data', data => {logs += data;}); server.stderr.on('data', data => {logs += data;});
     try {
       let ready = false;
-      for (let attempt = 0; attempt < 150; attempt++) {
-        try { ready = (await (await fetch(hub + '/ready')).json()).isolated === true; } catch (_) {}
+      // The isolated database is created on first boot. Bound slow probes as well as retries.
+      const deadline = Date.now() + 60000;
+      while (Date.now() < deadline) {
+        try { ready = (await (await fetch(hub + '/ready', {signal: AbortSignal.timeout(2000)})).json()).isolated === true; } catch (_) {}
         if (ready || server.exitCode !== null) break;
         await wait(100);
       }

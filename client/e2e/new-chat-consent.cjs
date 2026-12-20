@@ -391,7 +391,11 @@ app.whenReady().then(async () => {
           await click('#nchatSend');
           await until(() => opens > 0, 'history continuation requested');
           await until(`document.querySelector(${JSON.stringify(preflightRow)})?.textContent.includes("Follow up from the directory")`, 'follow-up visible while reopening');
-          assert.equal(await js('document.querySelector("#nchatInput").value'), 'Follow up from the directory');
+          assert.equal(await js('document.querySelector("#nchatInput").value'), '', 'the temporary bubble owns the submitted text');
+          if (!refuse) {
+            await click('#nchatInput');
+            await win.webContents.insertText('My next unsent draft');
+          }
           assert.equal(piRecovery.model.requests.length, firstChatRequests);
           assert.equal(sends.some(row => row.text === 'Follow up from the directory'), false);
         } finally {
@@ -406,6 +410,7 @@ app.whenReady().then(async () => {
         assert.equal(opens, 1);
       }
       await until('document.querySelector("#nchatList")?.textContent.includes("Directory follow-up received.")', 'continued Pi reply');
+      assert.equal(await js('document.querySelector("#nchatInput").value'), 'My next unsent draft');
       assert.equal(await js('[...document.querySelectorAll("#nchatList .nmsg.user")].filter(row => row.textContent.includes("Follow up from the directory")).length'), 1);
       assert.equal(piRecovery.model.requests.length, firstChatRequests + 1);
       assert.equal(sends.at(-1).ref, handle.ref);

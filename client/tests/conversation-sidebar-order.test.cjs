@@ -112,7 +112,7 @@ test('navigation and chats share the upper scrollport; recent tasks use a siblin
   assert.match(source, /id="wsChats"[\s\S]*?'<\/div>' \+\s*'<section class="ws-list ws-recent/);
   assert.match(shellCss, /\.ws-recent\{[^}]*max-height:min\(32vh,280px\)/);
   assert.match(shellCss, /\.ws-recent \.ws-list-body\{[^}]*overflow-y:auto[^}]*overscroll-behavior:contain/);
-  assert.match(shellCss, /\.ws-profile-row\{flex:none\}/);
+  assert.doesNotMatch(source, /ws-profile-row/);
   assert.match(shellCss, /\.ws-section-label\{[^}]*font-size:var\(--ui-font-14-5,\s*14\.5px\)/);
 });
 
@@ -124,8 +124,8 @@ test('the home rail starts a new conversation and utility pages reclaim the side
   const more = source.match(/const RAIL_MORE_ITEMS = (\[[\s\S]*?\n  \]);/);
   assert.ok(more, 'The More menu must retain its explicit entries');
   const moreItems = vm.runInNewContext(more[1]);
-  assert.deepEqual(Array.from(moreItems, item => item[0]), ['memory'],
-    'Memory remains in More while AI team navigation is temporarily hidden');
+  assert.deepEqual(Array.from(moreItems, item => item[0]), []);
+  assert.match(source, /const moreMenu = more &&/);
   assert.match(source, /data-rail-menu="more"/);
   assert.doesNotMatch(source, /data-rail-menu="collaboration"/);
   assert.match(source, /function syncWorkspaceLayout\(key\)/);

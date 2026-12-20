@@ -17,8 +17,9 @@
 .app-confirm-foot button{height:34px;padding:0 16px;border:0;border-radius:8px;font:600 var(--ui-font-14-5, 14.5px)/1 var(--font-ui);cursor:pointer;}
 .app-confirm-cancel{background:var(--bg-2);color:var(--ink-2);}
 .app-confirm-cancel:hover{background:var(--bg-3);color:var(--ink);}
-.app-confirm-submit{background:var(--accent);color:#fff;}
-.app-confirm-submit:hover:not(:disabled){background:var(--accent-hover);}
+.app-confirm-submit{color:#fff;}
+.app-confirm-submit:not(.app-confirm-danger):not(:disabled){background:var(--action-primary,var(--accent));color:var(--action-on-primary,#fff);}
+.app-confirm-submit:not(.app-confirm-danger):hover:not(:disabled){background:var(--action-primary,var(--accent-hover));filter:brightness(.97);}
 .app-confirm-submit.app-confirm-danger{background:#e5484d;}
 .app-confirm-submit.app-confirm-danger:hover:not(:disabled){background:#d13438;}
 .app-confirm-foot button:disabled{border-color:var(--line);background:var(--bg-3);color:var(--ink-4);cursor:default;}

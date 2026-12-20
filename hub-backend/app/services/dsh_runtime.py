@@ -51,11 +51,13 @@ def default_data_root() -> str:
     )
 
 
+def _data_directory(data_root: str | None) -> Path:
+    # Match agent_environments._base. Only the configured root may be an alias.
+    return Path(os.path.abspath(os.path.expanduser(data_root or default_data_root()))).resolve()
+
+
 def host_root(data_root: str | None = None) -> str:
-    return os.path.join(
-        os.path.abspath(os.path.expanduser(data_root or default_data_root())),
-        *_HOST_PARTS,
-    )
+    return str(_data_directory(data_root).joinpath(*_HOST_PARTS))
 
 
 def _package_file(root: str, package: str) -> str:
@@ -593,18 +595,92 @@ def discard_stage(stage: str) -> None:
     shutil.rmtree(_io_path(root), ignore_errors=True)
 
 
-def remove_host(data_root: str | None = None) -> None:
-    parent = os.path.abspath(os.path.join(
-        os.path.abspath(os.path.expanduser(data_root or default_data_root())),
-        _HOST_PARTS[0],
-    ))
-    target = os.path.abspath(host_root(data_root))
-    if os.path.commonpath((parent, target)) != parent or target == parent:
+# Locking follows the running interpreter, independent of the native package target.
+if sys.platform == "win32":
+    def _lock_host_file(fd: int, exclusive: bool) -> None:
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+
+        # A zeroed OVERLAPPED selects byte zero. Closing the handle releases the lock.
+        position = ctypes.create_string_buffer(32)
+        flags = 1 | (2 if exclusive else 0)  # FAIL_IMMEDIATELY | EXCLUSIVE_LOCK
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        if not kernel.LockFileEx(wintypes.HANDLE(msvcrt.get_osfhandle(fd)),
+                                 flags, 0, 1, 0, ctypes.byref(position)):
+            raise ctypes.WinError(ctypes.get_last_error())
+else:
+    def _lock_host_file(fd: int, exclusive: bool) -> None:
+        import fcntl
+
+        mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+        fcntl.flock(fd, mode | fcntl.LOCK_NB)
+
+
+def lock_host(root: str, *, exclusive: bool = False):
+    """Keep a shared lock for each live adapter, or a nonblocking exclusive uninstall lock."""
+    # The lock survives removal and replacement of the host directory.
+    path = Path(root).parent / ".dsh-host.lock"
+    if path.resolve() != path.parent.resolve() / path.name:
+        raise OSError("Unsafe DSH lease path")
+    handle = path.open("a+b")
+    try:
+        _lock_host_file(handle.fileno(), exclusive)
+        return handle
+    except BaseException:
+        handle.close()
+        raise
+
+
+def _owned_host(root: Path) -> bool:
+    entries = {entry.name for entry in root.iterdir()}
+    if entries != {_MARKER, "package.json", "package-lock.json", "node_modules"}:
+        return False
+    package = root / "node_modules" / PACKAGE
+    for path in (root, *(root / name for name in entries), package.parent, package, package / "package.json"):
+        if path.resolve(strict=True) != path:
+            return False
+    if not (root / "package-lock.json").is_file():
+        return False
+    if _read_json(str(root / "package.json")).get("name") != "@openma/deepseek-harness-acp-runtime":
+        return False
+    marker = _read_json(str(root / _MARKER))
+    digest = marker.get("archiveSha256")
+    manifest = _read_json(str(package / "package.json"))
+    return (isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest)
+            and isinstance(marker.get("nativePackages"), list)
+            and manifest.get("name") == PACKAGE and bool(manifest.get("version"))
+            and marker.get("version") == manifest["version"])
+
+
+def remove_host(data_root: str | None = None) -> str:
+    """Remove only the verified host while the caller holds the exclusive lease."""
+    parent = _data_directory(data_root) / _HOST_PARTS[0]
+    target = Path(host_root(data_root))
+    if target != parent / _HOST_PARTS[1] or parent.resolve(strict=True) != parent:
         raise RuntimeError("refusing to remove an unsafe DSH runtime path")
-    if os.path.isdir(target):
-        shutil.rmtree(_io_path(target))
+    try:
+        identity = target.lstat()
+    except FileNotFoundError:
+        return ""
+    if target.resolve(strict=True) != target or not _owned_host(target):
+        return "无法确认运行时归属，已保留运行时。"
+    # Check identity again after the rename so a replacement cannot be recursively removed.
+    staging = Path(tempfile.mkdtemp(prefix=".dsh-remove-", dir=parent))
+    retired = staging / target.name
+    try:
+        target.rename(retired)
+        if not os.path.samestat(identity, retired.lstat()) or not _owned_host(retired):
+            return "运行时目录已变更，已保留运行时。"
+        shutil.rmtree(_io_path(str(retired)))
+    finally:
+        if os.path.lexists(retired) and not os.path.lexists(target):
+            retired.rename(target)
+        staging.rmdir()
     with _BOOT_LOCK:
         _BOOT_CACHE.clear()
+    return "已清理不再使用的运行时。"
+
 
 def _fingerprint(executable: str, data_root: str, expected_version: str) -> tuple:
     root = host_root(data_root)
@@ -838,9 +914,14 @@ def boot_issue(executable: str, data_root: str | None = None,
         cached = _BOOT_CACHE.get(fingerprint)
         if cached and not force and now - cached[0] < _BOOT_CACHE_SECONDS:
             return cached[1]
-    result = _probe_runtime(
-        executable, host_root(root),
-        os.path.join(root, "agent-runtimes", ".probe"), timeout)
+    try:
+        lease = lock_host(host_root(root))
+    except OSError:
+        return "DeepSeek Harness 正在卸载或运行时目录不可访问，请稍后重试。"
+    with lease:
+        result = _probe_runtime(
+            executable, host_root(root),
+            os.path.join(root, "agent-runtimes", ".probe"), timeout)
     with _BOOT_LOCK:
         _BOOT_CACHE[fingerprint] = (time.monotonic(), result)
     return result

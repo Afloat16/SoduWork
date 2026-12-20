@@ -2,9 +2,9 @@
 
 **简体中文** · [English](NOTICE.md) · [文档导航](docs/README.zh-CN.md)
 
-自有源码使用根目录 MIT 许可证；第三方源码、技能、字体和素材适用各自原始许可证。具体来源、版本与原文见 third-party/manifest.json、client/THIRD_PARTY_NOTICES.md 以及技能目录内的 LICENSE、UPSTREAM.md、ADAPTATIONS.md。
+自有源码使用 [MIT 许可证](LICENSE)。第三方源码、技能、字体和素材适用各自原始许可证。具体来源、版本与原文见[第三方清单](third-party/manifest.json)、[客户端第三方声明](client/THIRD_PARTY_NOTICES.md) 以及技能目录内的 LICENSE、UPSTREAM.md、ADAPTATIONS.md。
 
-连接器图标来源记录在 client/assets/connector-brands/sources.json。开源许可不等同于第三方商标授权。
+[连接器图标清单](client/assets/connector-brands/sources.json) 记录了各个图标的来源。开源许可不等同于第三方商标授权。
 
 [底座图标清单](client/assets/agent-brands/sources.json)记录各图标的来源和文件哈希。[底座图标许可声明](client/assets/agent-brands/LICENSE.runtime-brands.txt)随桌面端素材一起分发。
 

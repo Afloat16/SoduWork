@@ -242,15 +242,13 @@ class McpManagementTests(unittest.IsolatedAsyncioTestCase):
             await session.commit()
         async with self.sessions() as a, self.sessions() as b:
             first = await mcp_servers.load(a)
+            old = await b.get(models.AppSetting, mcp_servers.SETTING_KEY)
             second = await mcp_servers.load(b)
             await mcp_servers.save(a, first + [{"id":"new","name":"new","command":"node","enabled":False}])
             await a.commit()
-            # Keep the old snapshot alive, as a stale admin modal would.
-            old = await b.get(models.AppSetting,mcp_servers.SETTING_KEY)
-            old.value = json.dumps(first,ensure_ascii=False)
-            from sqlalchemy.orm.attributes import set_committed_value
-            set_committed_value(old,"value",json.dumps(first,ensure_ascii=False))
-            with self.assertRaises(ValueError):
+            # Keep the original encrypted snapshot alive, as a stale admin modal would.
+            self.assertIs(await b.get(models.AppSetting, mcp_servers.SETTING_KEY), old)
+            with self.assertRaisesRegex(ValueError, "刚被更新"):
                 await mcp_servers.save(b, second + [{"id":"other","name":"other","command":"node"}])
 
     async def test_admin_argument_text_probe_save_reload_and_array_edit(self):

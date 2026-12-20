@@ -21,6 +21,8 @@ CATALOG: dict[str, dict] = acp_specs()
 
 def find_bin(key: str) -> str | None:
     """Find an installed ACP agent without mistaking SoduWork itself for one."""
+    if key == "freehand" and sys.platform not in {"linux", "darwin"}:
+        return None
     if key == "museapp":
         from . import museapp_acp
         return sys.executable if museapp_acp.configured() else None
@@ -126,8 +128,52 @@ def _agent_args(key: str, cfg: dict) -> list[str]:
     return args
 
 
+# Windows keeps an OS standard-input handle in addition to Python's sys.stdin.
+# Hermes reads ACP via Python. Its Bash probe otherwise inherits that same pipe
+# and can block while the Runner is waiting for the result of a tool call.
+_HERMES_WINDOWS_ENTRY = """
+import ctypes, msvcrt, os, sys
+null_input = open(os.devnull, "rb", buffering=0)
+set_input = ctypes.WinDLL("kernel32", use_last_error=True).SetStdHandle
+set_input.argtypes = [ctypes.c_ulong, ctypes.c_void_p]
+set_input.restype = ctypes.c_int
+if not set_input(-10, msvcrt.get_osfhandle(null_input.fileno())):
+    raise ctypes.WinError(ctypes.get_last_error())
+shell = sys.argv.pop(1)
+if shell:
+    os.environ["HERMES_GIT_BASH_PATH"] = shell
+sys.argv[0] = "hermes"
+from hermes_cli.main import main
+raise SystemExit(main())
+"""
+
+
+def _windows_hermes_command(executable: str) -> list[str]:
+    from . import agent_python_packages
+
+    # Do not replace externally selected launchers or borrow their interpreters.
+    active = agent_python_packages.current("hermes", CATALOG["hermes"])
+    if not active or Path(executable) != Path(active[0]):
+        return [executable]
+    python = Path(active[0]).with_name("python.exe")
+    if not python.is_file() or python.resolve() != python:
+        raise RuntimeError("Hermes 独立 Python 环境不可用，请在 Agent 管理中重新安装。")
+    # A system MinGit may have bash but lack mv, used by Hermes for atomic saves.
+    shell = ""
+    root = Path(os.environ.get("SODUWORK_BUNDLED_SHELL") or "")
+    if root.is_absolute():
+        bash = root / "bin" / "bash.exe"
+        if bash.is_file() and bash.resolve() == bash and (root / "usr" / "bin" / "mv.exe").is_file():
+            shell = str(bash)
+    return [str(python), "-I", "-B", "-c", _HERMES_WINDOWS_ENTRY, shell]
+
+
 def executable_command(key: str, executable: str) -> list[str]:
-    """Use one validated Node/entry pair for npm probes and actual ACP launches."""
+    """Resolve the same managed runtime for probes and actual ACP launches."""
+    if key == "freehand" and sys.platform not in {"linux", "darwin"}:
+        raise RuntimeError("FreeHand 暂仅支持 macOS 和 Linux。")
+    if key == "hermes" and sys.platform == "win32":
+        return _windows_hermes_command(executable)
     if key == "museapp":
         return [sys.executable, "--museapp-acp" if getattr(sys, "frozen", False)
                 else str(Path(__file__).with_name("museapp_acp.py"))]
@@ -156,6 +202,9 @@ def command_argv(key: str, exe: str, args: list[str], ws: str,
     session, mode = _metadata(args)
     policy = dict((cfg or {}).get("accessPolicy") or {})
     permission = "readonly" if policy.get("mode") == "readonly" or mode == "plan" else "workspace"
+    from .access_policy import REQUEST_AGENTS
+    if key in REQUEST_AGENTS and permission == "workspace":
+        permission = "request"
     if key == "museapp" and permission == "readonly":
         raise RuntimeError("Muse receptionist v1 cannot enforce read-only execution.")
     entry = ([sys.executable, "--acp-bridge"]

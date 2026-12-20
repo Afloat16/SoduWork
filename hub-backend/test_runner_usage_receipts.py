@@ -207,6 +207,26 @@ class RunnerUsageReceiptTests(unittest.TestCase):
         self.assertEqual(runner_usage_receipts.sanitize_event(run, warning)["text"],
                          "Warning: [local model] metadata is unavailable")
 
+    def test_zeroclaw_only_publishes_exact_known_bridge_failures(self):
+        run = {"cli": "zeroclaw", "seq": 0, "modelLocalOnly": True}
+        overflow = "本次请求超过所选模型的上下文容量。请减少请求内容或启用的工具，或选择上下文容量更大的模型。"
+        with tempfile.TemporaryDirectory() as root, patch.object(local_base, "_STORE", root), \
+                patch.dict(local_base._RUNS, {"fixture": run}):
+            for message, expected in [(overflow, "上下文容量"), ("模型提供商返回了无效的语义完成结果。", "有效结果"),
+                                      (overflow + " secret", "Local model request failed")]:
+                terminal = {}
+                event = {"error": {"name": "AcpBridgeError", "message": message}}
+                local_stream._on_line("fixture", json.dumps(event), terminal)
+                text = run["lines"][-1]["text"]
+                self.assertIn(expected, text)
+                self.assertEqual(terminal["result"], text)
+                self.assertTrue(terminal["isError"])
+                self.assertFalse(terminal.get("overflow"), "a previous tool execution must not be replayed")
+                remote = runner_usage_receipts.public_snapshot({"error": text}, run)
+                if "secret" not in message:
+                    self.assertEqual(remote["error"], text)
+                self.assertNotIn("secret", str(run["lines"]) + str(remote))
+
     def test_missing_delivery_has_a_fixed_public_reason_but_later_errors_are_sanitized(self):
         from app.services.dialogue_delivery import MISSING
         run = {"cli": "opencode", "seq": 0, "modelLocalOnly": True}

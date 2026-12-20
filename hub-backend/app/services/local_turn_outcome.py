@@ -50,7 +50,7 @@ def observe(cli: str, event: dict, terminal: dict) -> None:
         if not (terminal.get("isError") or terminal.get("overflow") or terminal.get("outputTruncated")):
             terminal["controlledStop"] = TOOL_CLEANUP_DEADLINE
         return
-    if (cli in {"opencode", "dsh", "kimi", "qwen", "codex", "codex-harness"}
+    if (cli in {"opencode", "dsh", "kimi", "qwen", "codex", "codex-harness", "zeroclaw"}
             and event.get("type") == "step_finish" and not event.get("contextOnly")
             and isinstance(event.get("part"), dict) and event["part"].get("reason") == "reasoning_only"):
         terminal["dialogueAnswerMissing"] = True
@@ -63,6 +63,13 @@ def observe(cli: str, event: dict, terminal: dict) -> None:
         elif reason == "stop":
             terminal.pop("outputTruncated", None)
         return
+    if cli in {"codex", "codex-harness"} and event.get("type") == "item.completed":
+        item = event.get("item")
+        if isinstance(item, dict):
+            terminal.pop("emptyAssistantStop", None)
+            if item.get("type") == "agent_message" and not str(item.get("text") or "").strip():
+                terminal["emptyAssistantStop"] = True
+        return
     if cli != "pi" or event.get("type") not in {"message_end", "turn_end", "agent_end"}:
         return
     message = event.get("message")
@@ -72,6 +79,16 @@ def observe(cli: str, event: dict, terminal: dict) -> None:
     if not isinstance(message, dict) or message.get("role") != "assistant":
         return
     reason = str(message.get("stopReason") or "")
+    if event.get("type") == "message_end":
+        terminal.pop("emptyAssistantStop", None)
+        content = message.get("content")
+        if reason == "stop" and (
+            isinstance(content, str) and not content.strip()
+            or isinstance(content, list) and all(
+                isinstance(block, dict) and block.get("type") == "text"
+                and isinstance(block.get("text"), str) and not block["text"].strip() for block in content)
+        ):
+            terminal["emptyAssistantStop"] = True
     # Pi can retry a transient model error in the same process. Only clear the
     # error owned by this observer; transport/policy failures must remain fatal.
     if reason in {"stop", "toolUse", "length", "max_tokens"} and terminal.pop("piSemanticError", False):

@@ -98,7 +98,7 @@ test('catalog account adapters dispatch through the Runner without requesting en
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const dispatched = [];
   const runtime = { async rpc(op, payload) {
-    if (op === 'runtime.detect') return { ok: true, data: { installed: true, state: 'ready' } };
+    if (op === 'runtime.detect') return require('./fixture/runner-access.cjs').runnerDetected(payload.key, catalog);
     if (op === 'job.dispatch') {
       dispatched.push(payload.cfg.local_cli);
       assert.equal(payload.cfg.llm, undefined);

@@ -64,9 +64,13 @@ app.whenReady().then(async () => {
   const active = send(retryOperation.tool, retryOperation.args);
   const oldAccess = live.access;
   const oldRequest = await until(() => oldAccess.broker.pending()[0]);
-  await click('#nchatMode'); await click('[data-access-mode="full"]');
+  await click('#nchatMode');
+  const menu = await win.webContents.executeJavaScript("document.querySelector('#nchatAccessPop').getBoundingClientRect().toJSON()");
+  await click('[data-access-mode="full"]');
   await until(() => win.webContents.executeJavaScript('document.querySelector(".nchat-access-status")?.textContent.includes("已取消")'));
   assert.ok(nativeOptions?.anchor && Number.isFinite(nativeOptions.anchor.left) && Number.isFinite(nativeOptions.anchor.top));
+  assert.equal(nativeOptions.anchor.left, menu.left);
+  assert.equal(nativeOptions.anchor.menuEdge, menu.bottom);
   assert.equal(changes.pending(), null); assert.equal(live.policy.mode, 'standard'); assert.equal(oldAccess.broker.pending().length, 1);
   report.cases.push('cancelled native full-access consent leaves policy and history unchanged');
   nativeDecision = 1;

@@ -22,6 +22,7 @@ from . import (
     environment_service,
     execution_policy,
     git_ops,
+    github_issue_pull_requests,
     managed_delivery_context,
     optional_internal_features,
     plugin_runtime,
@@ -667,7 +668,7 @@ async def _schedule_locked(session: AsyncSession, run_id: str) -> None:
         # Runs started with older plugin versions can skip every publish node.
         # Keep them recoverable at publication until the source closure is confirmed.
         task = await session.get(models.Task, run.task_id)
-        if task and task.origin == "github_issue":
+        if task and github_issue_pull_requests.requires_pull(task, run):
             publications = [n for n in nodes if n["type"] == "publish"]
             if publications and not any(
                 latest[n["key"]].state == "succeeded"
@@ -677,7 +678,8 @@ async def _schedule_locked(session: AsyncSession, run_id: str) -> None:
                 failed = [publications[0]]
                 receipt = latest[failed[0]["key"]]
                 receipt.state = "failed"
-                receipt.error = "交付回执缺少 GitHub Issue 关闭确认，请核对合并记录后重试发布节点。"
+                platform = "GitHub" if task.origin == "github_issue" else "GitLab"
+                receipt.error = f"交付回执缺少 {platform} Issue 关闭确认，请核对合并记录后重试发布节点。"
                 receipt.output = {**(receipt.output or {}), "failureKind": "contract"}
                 failure_reason = receipt.error
     if failed:
@@ -776,6 +778,24 @@ async def _push_failed(session: AsyncSession, run: am.WorkflowRun, node: dict) -
                                             "node": node.get("key") or ""})
     except Exception as e:  # noqa: BLE001
         log.warning("推送流程失败通知失败：%s", type(e).__name__)
+
+
+async def _claimed_issue_access(session, run, task, node_type, kind) -> tuple[dict, models.Client | None]:
+    """A personal grant cannot follow reassignment, executor changes or review nodes."""
+    context = run.context or {}
+    access = context.get("issueExecutionAccess")
+    if node_type != "ai" or not access:
+        return {}, None
+    owner = context.get("issueDeliveryOwner") or {}
+    device = await session.get(models.Client, task.owner_client_id, populate_existing=True)
+    if (not _is_issue_delivery(run) or run.task_id != task.id or not run.initiated_by
+            or not device or device.auth_state != "active" or device.revoked_at
+            or device.id != owner.get("clientId") or device.id != access.get("clientId")
+            or device.user_ref != run.initiated_by or task.owner_user_id != run.initiated_by
+            or task.assignee_user_id != run.initiated_by or owner.get("userId") != run.initiated_by
+            or kind != "local:" + access["agentId"]):
+        raise workflow_contracts.WorkflowConfigurationError("接单人、设备或执行底座已变化，请重新安排执行")
+    return access, device
 
 
 async def _execute_ai(session: AsyncSession, run: am.WorkflowRun, nr: am.NodeRun,
@@ -973,6 +993,23 @@ async def _execute_ai(session: AsyncSession, run: am.WorkflowRun, nr: am.NodeRun
     extra = await ai_exec.with_project_context(session, extra, task, repo)
     dispatch_files = await _all_files(
         session, task.id, exclude_names=input_exclusions)
+    access, device = await _claimed_issue_access(session, run, task, nr.node_type, kind)
+    if access:
+        if (device is None or picked.get("clientId") != device.id or selection["resolvedKind"] != kind
+                or (picked.get("runnerOwnerUserId") and picked["runnerOwnerUserId"] != device.user_ref)):
+            raise workflow_contracts.WorkflowConfigurationError("接单设备或执行底座已变化，请重新安排执行")
+        extra["issueExecutionAccess"] = access
+        # Only the claimant's own implementation node can borrow that device's
+        # model defaults. Keep project pins and configured Hub defaults intact.
+        if (kind in agent_execution_options.GATEWAY_MODEL_KINDS and not gateway_model
+                and not route["model"] and not ai_exec.model_choices(ctx)["default"]):
+            from . import task_execution_model
+            try:
+                ctx, extra["agentExecution"] = await task_execution_model.prepare(
+                    session, device, ctx, picked, reasoning_effort=route.get("reasoningEffort") or "")
+            except task_execution_model.ManagedModelUnavailable:
+                raise workflow_contracts.WorkflowConfigurationError(
+                    "接单设备的执行模型不可用，请检查该底座的默认模型和模型授权") from None
     try:
         result = await asyncio.to_thread(
             ai_exec.dispatch_sync, ctx, task, dispatch_files, picked, extra)
@@ -1003,6 +1040,8 @@ async def _execute_ai(session: AsyncSession, run: am.WorkflowRun, nr: am.NodeRun
     requested = {"agentKind": kind, "model": route.get("model") or "",
                  "reasoningEffort": route.get("reasoningEffort") or "",
                  "runnerTags": runner_tags, "fallbackMode": route.get("fallbackMode")}
+    if access:
+        requested["accessMode"] = access["mode"]
     resolved = {"agentKind": resolved_kind,
                 "model": result.get("model") or route.get("model") or "",
                 "assigneeId": result.get("assigneeId") or "",
@@ -1457,12 +1496,34 @@ async def _execute_node(session: AsyncSession, outbox: am.WorkflowOutbox) -> Non
     elif kind == "human_review":
         cfg = dict(node.get("config") or {})
         action = str(cfg.get("action") or "review")
+        pull = None
         if workflow_contracts.review_requires_code(version.workflow, node):
             from . import code_delivery
             await code_delivery.check(session, task, who="SoduWork", force=True)
             artifact = await release_control.latest_artifact(session, task.id)
             if artifact is None or artifact.kind != "code" or not artifact.commit_sha:
                 raise ValueError("开发节点还没有提交可审阅的代码版本")
+            if action == "merge" and _is_issue_delivery(run) and (run.context or {}).get("issueReviewRequest"):
+                claim = await _current_dispatch(session, outbox.id, nr.id, run.id)
+                if claim is None or claim[1].state != "dispatching":
+                    return
+                run, nr, outbox = claim
+                latest = await _latest_nodes(session, run.id)
+                delivered = [((latest[key].output or {}).get("gitDelivery") or {})
+                             for key in workflow_contracts.dependency_keys(version.workflow, node)
+                             if key in latest and latest[key].state == "succeeded" and latest[key].node_type == "ai"]
+                if not any(row.get("artifactVersionId") == artifact.id and row.get("commit") == artifact.commit_sha
+                           for row in delivered):
+                    raise ValueError("当前分支与实现节点提交的代码版本不一致，需重新验证")
+                try:
+                    pull = await github_issue_pull_requests.request_review(session, task, artifact)
+                except github_issue_pull_requests.ReviewUnavailable as exc:
+                    if not exc.retry_after and (outbox.attempts or 0) >= 5:
+                        raise
+                    await _requeue_dispatch_wait(session, outbox.id, nr.id, run.id,
+                        state="waiting_pull_request", reason="issue_review_request", message=str(exc),
+                        provider_retry_after=exc.retry_after)
+                    return
         else:
             refs, text = await _review_material(session, run, version, node)
             artifact, _ = await release_control.ensure_current_output(
@@ -1472,7 +1533,8 @@ async def _execute_node(session: AsyncSession, outbox: am.WorkflowOutbox) -> Non
                         "nodeKey": nr.node_key}
         req = await release_control.ensure_request(
             session, task, artifact, action, context=gate_context)
-        nr.state, nr.output = "waiting_human", {"requestId": req.id, "artifactVersionId": artifact.id}
+        nr.state, nr.output = "waiting_human", {"requestId": req.id, "artifactVersionId": artifact.id,
+                                                **({"pullRequest": pull} if pull else {})}
     elif kind == "quality":
         await _start_quality(session, run, task, nr, node)
     elif kind == "script":
@@ -1510,7 +1572,7 @@ async def _execute_node(session: AsyncSession, outbox: am.WorkflowOutbox) -> Non
         # Create a new authorization request for the new candidate and wait for human approval.
         # After approval, queue the actual merge without bypassing authorization.
         artifact, authorized = await release_control.merge_authorization(
-            session, task.id, require_human=task.origin == "github_issue" and _is_issue_delivery(run))
+            session, task.id, require_human=github_issue_pull_requests.requires_pull(task, run))
         if not authorized and artifact is not None:
             ensured = await release_control.ensure_request(session, task, artifact, "merge", context={
                 "workflowRunId": run.id, "nodeRunId": nr.id, "nodeKey": nr.node_key,
@@ -1589,7 +1651,7 @@ async def _execute_node(session: AsyncSession, outbox: am.WorkflowOutbox) -> Non
     elif kind == "publish":
         await _require_publish_merge(session, run, version, node)
         source_issue = None
-        if task.origin == "github_issue" and _is_issue_delivery(run):
+        if github_issue_pull_requests.requires_pull(task, run):
             from . import github_issue_completion
             # Fence the write against workflow cancellation and a reclaimed
             # outbox. Only this receipt is retried after an ambiguous response.
@@ -1603,7 +1665,7 @@ async def _execute_node(session: AsyncSession, outbox: am.WorkflowOutbox) -> Non
                 if not exc.retry_after and (outbox.attempts or 0) >= 5:
                     raise
                 await _requeue_dispatch_wait(session, outbox.id, nr.id, run.id,
-                    state="waiting_issue_closure", reason="github_issue_closure", message=str(exc),
+                    state="waiting_issue_closure", reason=f"{task.origin}_closure", message=str(exc),
                     provider_retry_after=exc.retry_after)
                 return
         if _wants_cicd(node):
@@ -1612,7 +1674,8 @@ async def _execute_node(session: AsyncSession, outbox: am.WorkflowOutbox) -> Non
         else:
             message = str(dict(node.get("config") or {}).get("message") or "插件流程已完成")
             if source_issue is not None:
-                message = (f"GitHub Issue #{source_issue['number']} 已关闭，PR #{source_issue['pullNumber']} "
+                platform, label = ("GitHub", "PR #") if task.origin == "github_issue" else ("GitLab", "MR !")
+                message = (f"{platform} Issue #{source_issue['number']} 已关闭，{label}{source_issue['pullNumber']} "
                            f"已合并（{source_issue['mergeCommit'][:12]}）。\n{message}")
             task.result = message[:2000]
             output = {"message": message}
@@ -2489,7 +2552,10 @@ async def tick(session: AsyncSession) -> dict:
                     e, workflow_contracts.WorkflowContractError) else ""
                 nr.state, nr.error, nr.finished_at = "failed", str(e)[:1200], _now()
                 if failure_kind:
-                    nr.output = workflow_contracts.failure_output(failure_kind)
+                    details = {}
+                    if isinstance(e, github_issue_pull_requests.ReviewAuthorizationError):
+                        details = {"failureCode": e.code, "artifactVersionId": e.artifact_id}
+                    nr.output = workflow_contracts.failure_output(failure_kind, **details)
                 _event(session, run_id, "node.failed", node_id=nr.id,
                        detail={"node": nr.node_key, "error": nr.error})
                 cfg = await _node_config(session, run, nr.node_key)

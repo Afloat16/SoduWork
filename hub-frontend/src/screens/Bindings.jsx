@@ -1,4 +1,4 @@
-import { translateText as tx, localeMap, useLocale } from '../i18n.js'
+import { translateText as tx, useLocale } from '../i18n.js'
 import React, { useRef, useState } from 'react'
 import { api, can } from '../api.js'
 import { useViewportHeight } from '../viewport-height.js'
@@ -6,7 +6,7 @@ import { useAsync, Loading, Icon, SourceChip, ClientCell, Modal, Confirm, Select
 
 export default function Bindings() {
   const listRef = useViewportHeight(240)
-  const uiLocale = useLocale();
+  useLocale();
   const bindings = useAsync(() => api.bindings(), AUTO)
   const unassigned = useAsync(() => api.unassigned(), AUTO)
   const clients = useAsync(() => api.clients(), AUTO)
@@ -21,16 +21,15 @@ export default function Bindings() {
   return (
     <>
       <div className="toolbar integration-toolbar">
-        <span className="hintline">{tx("外部处理人 → SoduWork 的绑定 · 未匹配的聚合需求进入未分配池，手动认领到 SoduWork")}</span>
+        <LiveDot />
         <div className="integration-toolbar-actions">
-          <LiveDot />
-          <button className="btn btn-ghost" onClick={() => { bindings.reload(); unassigned.reload() }}><Icon name="refresh" />{tx("刷新")}</button>
+          <button className="btn btn-ghost" onClick={() => { bindings.reload(); unassigned.reload(); clients.reload(); ints.reload() }}><Icon name="refresh" />{tx("刷新")}</button>
           {can('integration.manage') && can('client.view') && <button className="btn btn-primary" onClick={() => setCreateGithub(true)}><Icon name="plus" />{tx("新建 GitHub 绑定")}</button>}
         </div>
       </div>
       <div ref={listRef} className="split integration-bindings admin-viewport-list" tabIndex={0} role="region" aria-label={tx("处理人绑定")}>
         <div className="card">
-          <div className="card-head"><h3>{tx("处理人绑定")}</h3><span className="hint">{tx("外部处理人 → SoduWork")}</span></div>
+          <div className="card-head"><h3>{tx("处理人绑定")} · {bl.length}</h3><span className="hint">{tx("外部处理人 → SoduWork")}</span></div>
           <div>
             {bl.length === 0 && <div className="empty">{tx("还没有绑定。ingest 进来的需求若匹配不到绑定，会进右侧未分配池。")}</div>}
             {bl.map((b) => (
@@ -134,7 +133,7 @@ function GithubBindingModal({ sources, clients, bindings, onClose, onDone }) {
 
 /* Assign through device cards with an optional persistent binding. */
 function AssignModal({ task, clients, onClose, onDone }) {
-  const uiLocale = useLocale();
+  useLocale();
   const [cid, setCid] = useState('')
   const [makeBinding, setMakeBinding] = useState(true)
   const [busy, setBusy] = useState(false)

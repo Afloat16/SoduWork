@@ -43,6 +43,11 @@ def resolve_sync(ctx: dict, kind: str, client_id: str = "",
     from . import ai_exec
 
     requested = str(kind or "").strip()
+    from ..agent_catalog import LOCAL_DIALOGUE_ONLY
+    if requested.removeprefix("local:") in LOCAL_DIALOGUE_ONLY:
+        detail = "所选底座仅支持本机对话，不能安排执行。"
+        return {"ok": False, "agent": None, "requestedKind": requested, "resolvedKind": "", "fallbackKind": "",
+                "model": {"ok": False, "model": model, "detail": detail}, "modelErrors": [detail]}
     fallback_mode = str(fallback_mode or "best-effort").strip().lower()
     candidates = [requested]
     if fallback_mode != "strict":

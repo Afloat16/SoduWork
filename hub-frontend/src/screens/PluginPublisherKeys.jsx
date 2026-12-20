@@ -1,4 +1,4 @@
-import { translateText as tx, localeMap, useLocale } from '../i18n.js'
+import { translateText as tx, useLocale } from '../i18n.js'
 import React, { useEffect, useState } from 'react'
 import { api } from '../api.js'
 import { Confirm, Icon, Loading, Modal, toast } from '../ui.jsx'
@@ -11,7 +11,7 @@ const shortFingerprint = (value = '') =>
 
 
 export function PluginPublisherKeys({ onClose }) {
-  const uiLocale = useLocale();
+  useLocale();
   const [rows, setRows] = useState(null)
   const [error, setError] = useState('')
   const [adding, setAdding] = useState(false)
@@ -110,7 +110,7 @@ export function PluginPublisherKeys({ onClose }) {
 
 
 export function PluginPublisherCandidate({ version, pluginName, onClose, onRegistered }) {
-  const uiLocale = useLocale();
+  useLocale();
   const [candidate, setCandidate] = useState(null)
   const [form, setForm] = useState({ publisherName: '', description: '' })
   const [initialForm, setInitialForm] = useState(null)

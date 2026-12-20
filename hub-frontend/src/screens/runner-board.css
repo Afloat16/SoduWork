@@ -4,8 +4,13 @@
 .rb-card{margin-bottom:14px}
 .rb-card .card-head .btn{margin-left:auto}
 
-.rb-enroll{border:1px solid var(--line);border-radius:11px;padding:14px;margin-bottom:12px;
-  background:var(--surface-2)}
+.rb-enroll {
+  padding: 16px; border: 1px solid var(--line); border-radius: 12px;
+  margin: 0 16px 16px; background: var(--surface-1);
+}
+.rb-enroll .f-lbl { display: flex; flex-wrap: wrap; gap: 3px 10px; }
+.rb-enroll .f-lbl small { color: var(--ink-3); font-weight: 400; }
+.rb-enroll > .btn { display: flex; margin-left: auto; }
 .rb-enroll-head{display:flex;align-items:center;margin-bottom:8px}
 .rb-enroll-head b{font-size:max(var(--font-min-readable, 14.5px), 13.5px)}
 .rb-enroll-head .btn{margin-left:auto}
@@ -39,16 +44,11 @@
 .rb-copyline .btn,.rb-cmd .btn{flex:0 0 auto}
 
 .rb-oskind{display:flex;gap:6px;margin:4px 0 10px}
-.rb-tab{border:1px solid var(--line);background:var(--raised);color:var(--ink-3);
-  font-size:max(var(--font-min-readable, 14.5px), 12px);font-weight:600;padding:5px 13px;border-radius:8px;cursor:pointer}
-.rb-tab.on{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
 
 .rb-warn{display:flex;gap:8px;align-items:flex-start;background:var(--warn-soft);
   border-radius:9px;padding:10px 11px;font-size:max(var(--font-min-readable, 14.5px), 12px);line-height:1.65;color:var(--ink-2)}
 .rb-warn svg{width:15px;height:15px;flex:0 0 auto;margin-top:1px}
 .rb-warn code{font-family:var(--mono);font-size:max(var(--font-min-readable, 14.5px), 12px)}
-
-.rb-state{font-size:max(var(--font-min-readable, 14.5px), 12px);font-weight:600}
 .rb-state.ok{color:var(--ok)}
 .rb-state.wait{color:var(--warn)}
 .rb-state.off{color:var(--ink-4)}
@@ -69,49 +69,24 @@
 .rb-cap-job{max-width:280px;padding:5px 7px;border-radius:6px;background:var(--surface-2);
   font-size:max(var(--font-min-readable, 14.5px), 12px);line-height:1.45;color:var(--ink-3)}
 .rb-cap-job.run{color:var(--accent)}.rb-cap-job.ok{color:var(--ok)}.rb-cap-job.bad{color:var(--danger)}
-.rb-shared{font-size:max(var(--font-min-readable, 14.5px), 12px);font-weight:600;color:var(--accent);
-  background:var(--accent-soft);border-radius:6px;padding:2px 7px}
 .rb-acts{display:flex;gap:6px;flex-wrap:wrap}
-.rb-empty{font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-3);padding:6px 2px}
+.rb-empty{font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-3)}
 /* Show compact machine summaries with search, filters, and pagination at one level. */
 .rb-card>.card-head{min-height:64px;padding:12px 16px}
 .rb-card>.card-head h3{font-size:15px;font-weight:680}
 .rb-filterbar{display:flex;align-items:center;gap:10px;padding:10px 16px;border-bottom:1px solid var(--line);
   background:color-mix(in srgb,var(--surface-2) 42%,var(--surface))}
-.rb-filterbar .searchbox{width:min(360px,42vw);height:34px;background:var(--surface)}
-.rb-filterbar .searchbox .clr{border:0;background:none;color:var(--ink-4);cursor:pointer}
-.rb-filters{display:flex;align-items:center;gap:4px;overflow-x:auto}
-.rb-filters button{display:inline-flex;align-items:center;gap:6px;height:31px;padding:0 10px;border:1px solid transparent;
-  border-radius:8px;background:transparent;color:var(--ink-3);font:inherit;font-size:max(var(--font-min-readable, 14.5px), 12px);white-space:nowrap;cursor:pointer}
-.rb-filters button b{min-width:18px;padding:1px 5px;border-radius:10px;background:var(--surface);
-  color:var(--ink-4);font-size:max(var(--font-min-readable, 14.5px), 12px);font-weight:650}
-.rb-filters button.on{border-color:color-mix(in srgb,var(--accent) 24%,var(--line));background:var(--accent-soft);color:var(--accent)}
-.rb-card>div[style]{max-width:100%;overflow:auto!important}
-.rb-card table{min-width:1060px}
 .rb-card table th{position:sticky;top:0;z-index:1;height:36px;background:var(--surface-2);font-size:max(var(--font-min-readable, 14.5px), 12px)}
-.rb-card table td{height:58px;padding-top:7px;padding-bottom:7px;font-size:max(var(--font-min-readable, 14.5px), 12px)}
-.rb-card .rb-capability{min-width:170px;max-width:210px}
+.rb-card table td{padding-top:7px;padding-bottom:7px;font-size:max(var(--font-min-readable, 14.5px), 12px)}
 .rb-card .rb-cap-list .rb-cap:nth-child(n+4){display:none}
 .rb-card .rb-cap-list:has(.rb-cap:nth-child(4))::after{content:'更多';display:inline-flex;align-items:center;
   padding:3px 6px;border-radius:6px;background:var(--surface-2);font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-4)}
-.rb-card .rb-acts{min-width:178px}
 .rb-empty{display:grid;place-items:center;min-height:180px;margin:0;padding:24px}
 @media(max-width:760px){
   .rb-filterbar{align-items:stretch;flex-direction:column}
-  .rb-filterbar .searchbox{width:100%}
 }
 
-
 /* Summarize execution-network health, versions, and origins together. */
-.rb-summary{display:grid;grid-template-columns:repeat(4,minmax(110px,1fr)) minmax(150px,1.2fr);
-  min-height:66px;border-top:1px solid var(--line);border-bottom:1px solid var(--line);
-  background:var(--surface)}
-.rb-summary>div{display:grid;grid-template-columns:auto 1fr;grid-template-rows:auto auto;
-  align-content:center;column-gap:9px;padding:10px 16px;border-right:1px solid var(--line)}
-.rb-summary>div:last-child{border-right:0}.rb-summary span{grid-column:1/-1;font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-4)}
-.rb-summary b{align-self:end;font-size:20px;line-height:1.1;font-weight:680;color:var(--ink)}
-.rb-summary small{align-self:end;padding-bottom:1px;font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-4)}
-.rb-summary .needs-attention b{color:var(--warn)}.rb-summary .rb-target b{font-size:15px;color:var(--accent)}
 .rb-package-warn{display:flex;align-items:center;gap:8px;padding:8px 16px;border-bottom:1px solid
   color-mix(in srgb,var(--warn) 24%,var(--line));background:color-mix(in srgb,var(--warn-soft) 58%,var(--surface));
   color:var(--ink-2);font-size:max(var(--font-min-readable, 14.5px), 12px)}.rb-package-warn svg{width:14px;height:14px;color:var(--warn)}
@@ -122,7 +97,6 @@
 .rb-tags{display:flex;gap:3px;margin-top:5px}.rb-tags span{padding:2px 5px;border-radius:5px;
   background:var(--surface-2);color:var(--ink-4);font-size:max(var(--font-min-readable, 14.5px), 12px)}
 .rb-subline{display:flex;align-items:center;flex-wrap:wrap;gap:5px;margin-top:4px;color:var(--ink-4);font-size:max(var(--font-min-readable, 14.5px), 12px)}
-.rb-shared{padding:1px 5px;font-size:max(var(--font-min-readable, 14.5px), 12px);font-weight:560}
 .rb-state{display:inline-flex;align-items:center;gap:5px;padding:3px 7px;border-radius:7px;font-size:max(var(--font-min-readable, 14.5px), 12px);font-weight:620}
 .rb-state i{width:6px;height:6px;border-radius:50%;background:currentColor}
 .rb-state.ok{background:color-mix(in srgb,var(--ok-soft) 66%,var(--surface))}
@@ -138,45 +112,41 @@
 .rb-probe-result.bad{color:var(--danger)}
 .rb-session{max-width:145px;margin-top:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
   color:var(--accent);font-size:max(var(--font-min-readable, 14.5px), 12px)}
-.rb-card table{min-width:1180px}.rb-card table td{height:76px;vertical-align:middle}
+.rb-card table td{height:76px;vertical-align:middle}
 .rb-card .rb-acts{min-width:190px;align-items:center}.rb-card .rb-capability{min-width:182px;max-width:220px}
 
-/* Align summary and filter padding with surrounding content. */
-.app .content .execution-network .rb-summary {
-  grid-template-columns: repeat(5, minmax(0, 1fr)); margin: 16px 16px 6px;
+.rb-summary {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 14px;
+  border-bottom: 1px solid var(--line-2);
 }
-.app .content .execution-network .rb-summary > div {
-  display: flex; flex-direction: column; align-items: flex-start; justify-content: center;
-  min-width: 0; min-height: 110px; padding: 14px 16px; gap: 7px;
-  border-radius: 10px; background: var(--surface-1); box-shadow: none;
+.rb-summary button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 38px;
+  padding: 6px 12px; border: 0; border-radius: 9px; color: var(--ink-2); background: transparent;
+  font: inherit; cursor: pointer;
 }
-.app .content .execution-network .rb-summary span { color: var(--ink-3); font-size: max(var(--font-min-readable, 14.5px), 12px); }
-.app .content .execution-network .rb-summary b { align-self: auto; font-size: 25px; font-variant-numeric: tabular-nums; }
-.app .content .execution-network .rb-summary small { align-self: auto; padding: 0; font-size: max(var(--font-min-readable, 14.5px), 12px); line-height: 1.5; overflow-wrap: anywhere; }
-.app .content .execution-network .rb-summary .rb-target b { max-width: 100%; font-size: 20px; overflow-wrap: anywhere; }
+.rb-summary button:hover { background: var(--surface-1); }
+.rb-summary button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+.rb-summary button svg { width: 17px; height: 17px; flex: none; }
+.rb-summary button[data-filter="accepting"] svg { color: var(--ok); }
+.rb-summary button[data-filter="attention"] svg { color: var(--warn); }
+.rb-summary button b { font-weight: 620; font-size: 1.12em; font-variant-numeric: tabular-nums; }
+.rb-summary .rb-target { margin-left: auto; color: var(--ink-3); overflow-wrap: anywhere; }
+.rb-target b { color: var(--ink-2); font-weight: 540; }
 .app .content .execution-network .rb-filterbar .admin-filter-options { gap: 12px; }
 
 @media(max-width:980px){
-  .app .content .execution-network .rb-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .app .content .execution-network .rb-summary .rb-target { grid-column: 1 / -1; }
-  .rb-summary{grid-template-columns:repeat(3,1fr)}
-  .rb-summary>div:nth-child(3){border-right:0}
-  .rb-summary>div:nth-child(n+4){border-top:1px solid var(--line)}
-}
-@media(max-width:620px){
-  .rb-summary{grid-template-columns:repeat(2,1fr)}
-  .rb-summary>div{border-right:1px solid var(--line)}
-  .rb-summary>div:nth-child(even){border-right:0}
-  .rb-summary>div:nth-child(n+3){border-top:1px solid var(--line)}
-  .rb-summary .rb-target{grid-column:1/-1}
+  .rb-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rb-summary button { justify-content: flex-start; padding-inline: 6px; overflow-wrap: anywhere; text-align: left; }
+  .rb-summary button b { margin-left: auto; }
+  .rb-summary .rb-target { grid-column: 1/-1; }
 }
 :root[lang="en-US"] .rb-card .rb-cap-list:has(.rb-cap:nth-child(4))::after{content:"More"}
 
 /*
  * Keep action columns visible at desktop widths through fixed proportions and wrapped or
- * truncated summaries. Retain horizontal table scrolling on mobile.
+ * truncated summaries. Stack the cells on mobile.
  */
-@media (min-width: 761px) and (max-width: 1320px) {
+@media (min-width: 761px) {
   .app .content .execution-network .rb-card table {
     width: 100%;
     min-width: 0;
@@ -189,7 +159,7 @@
   .app .content .execution-network .rb-card table th:nth-child(1),
   .app .content .execution-network .rb-card table td:nth-child(1) { width: 15%; }
   .app .content .execution-network .rb-card table th:nth-child(2),
-  .app .content .execution-network .rb-card table td:nth-child(2) { width: 18%; }
+  .app .content .execution-network .rb-card table td:nth-child(2) { width: 16%; }
   .app .content .execution-network .rb-card table th:nth-child(3),
   .app .content .execution-network .rb-card table td:nth-child(3) { width: 11%; }
   .app .content .execution-network .rb-card table th:nth-child(4),
@@ -197,9 +167,9 @@
   .app .content .execution-network .rb-card table th:nth-child(5),
   .app .content .execution-network .rb-card table td:nth-child(5) { width: 11%; }
   .app .content .execution-network .rb-card table th:nth-child(6),
-  .app .content .execution-network .rb-card table td:nth-child(6) { width: 19%; }
+  .app .content .execution-network .rb-card table td:nth-child(6) { width: 17%; }
   .app .content .execution-network .rb-card table th:nth-child(7),
-  .app .content .execution-network .rb-card table td:nth-child(7) { width: 15%; }
+  .app .content .execution-network .rb-card table td:nth-child(7) { width: 19%; }
   .app .content .execution-network .rb-card :is(.rb-capability, .rb-acts) {
     min-width: 0;
     max-width: 100%;
@@ -211,5 +181,11 @@
     min-width: 0;
     overflow-wrap: anywhere;
   }
-  .app .content .execution-network .rb-card .rb-acts { gap: 2px 8px; }
+  .app .content .execution-network .rb-card .rb-acts {
+    display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 4px;
+    justify-items: start;
+  }
+  .rb-acts .admin-text-action { white-space: normal; overflow-wrap: anywhere; text-align: left; }
+  .rb-machine-name, .rb-version, .rb-state, .rb-capability { overflow-wrap: anywhere; }
+  .rb-capability .rb-cap-list { min-width: 0; }
 }

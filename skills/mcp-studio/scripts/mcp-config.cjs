@@ -22,6 +22,7 @@ function normalize(doc) {
     if (type !== 'stdio') {
       spec.url = checks.url(row.url);
       spec.headers = checks.credentials(checks.alias(row, 'headers', 'http_headers', {}), 'headers');
+      if (Object.hasOwn(row, 'authHint')) spec.authHint = row.authHint;
     } else if (row.command === 'soduwork-api') {
       if (row.args !== undefined && (!Array.isArray(row.args) || row.args.length)) throw Error('接口连接器不能包含启动参数');
       const api = apiCompiler().compile(row.apiDefinition);
@@ -47,9 +48,13 @@ function normalize(doc) {
     for (const key of Object.keys(spec[field])) if (!fields || fields.find(f => f.key === key)?.required) needs.push({ server: name, field: field + '.' + key });
     servers[name] = spec;
   }
+  const nextSteps = review.length ? ['自定义本地命令需要管理员审查，不执行或启用'] :
+    ['仅完成静态检查', '在当前对话中核对目标和权限，由客户端引导授权', '以实际连接测试和只读验证结果为准'];
+  if (Object.values(servers).some(spec => spec.authHint === 'login')) {
+    nextSteps.push('登录需要匹配 Hub 已批准的授权策略，当前未验证登录或自动续期能力');
+  }
   return { servers, report: { staticValid: true, connectionTested: false, connections: Object.keys(servers),
-    requiredCredentials: needs, requiresAdminReview: review,
-    nextSteps: ['导入后保持停用', '在连接配置页填写授权与目标', '在实际执行机测试连接与一项只读工具后启用'] } };
+    requiredCredentials: needs, requiresAdminReview: review, nextSteps } };
 }
 function prepare(input, out) {
   const { servers, report } = normalize(checks.read(input));
@@ -73,12 +78,17 @@ function fromTemplate(id, out) {
 }
 function bundle(input, metadata, out) {
   const { servers, report } = normalize(checks.read(input));
+  // Portable templates cannot trigger the conversation's managed login flow.
+  for (const spec of Object.values(servers)) {
+    if (spec.authHint === 'login') throw Error('需要登录的 HTTP 连接请在对话中继续，不能打包为静态凭据模板');
+    delete spec.authHint;
+  }
   const result = checks.plugin(checks.read(metadata), servers, report);
   Object.assign(report, { pluginDraft: 'soduwork-plugin-draft.json', resourceCount: result.draft.resources.length, resources: result.checksums,
     pluginInstalled: false });
   return checks.write(out, servers, report, { ...result.files, 'soduwork-plugin-draft.json': JSON.stringify(result.draft, null, 2) });
 }
-module.exports = { prepare, catalog, fromTemplate, fromApi, bundle };
+module.exports = { prepare, catalog, fromTemplate, fromApi, bundle, normalize };
 if (require.main === module) {
   try {
     const [action, a, b, c, ...extra] = process.argv.slice(2);

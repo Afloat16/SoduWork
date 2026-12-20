@@ -55,13 +55,12 @@ if (typeof electron === 'string') {
     assert.equal(await js('document.querySelector("[data-paddthinking]").value'), 'auto');
     assert.equal(await js('document.querySelector("[data-paddthinking]").disabled'), false);
     await select('glm-5.3');
-    await js('document.querySelector("[data-madd]").click(); saveFailure = true');
-    assert.deepEqual(await js('_mdMyModels[0].config.thinkingLevelMap'), expected);
-    assert.equal(await js('_mdSave(false)'), false);
+    await js('saveFailure = true; document.querySelector("[data-madd]").click(); _mdSaveFlight');
     assert.equal(await js('fixture.myModels[0].config.thinkingMode'), 'auto');
-    assert.deepEqual(await js('_mdMyModels[0].config.thinkingLevelMap'), expected);
+    assert.equal(await js('_mdMyModels[0].config.thinkingMode'), 'auto');
+    assert.equal(await js('document.querySelector("[data-mdfield=thinkingPreset]").value'), 'glm-5.3');
     report.cases.push('Custom settings survive redraws and a failed save preserves the stored model and editable retry');
-    await js('saveFailure = false'); assert.equal(await js('_mdSave(false)'), true);
+    await js('saveFailure = false; document.querySelector("[data-madd]").click(); _mdSaveFlight');
     const saved = await js('fixture.myModels[0]');
     assert.deepEqual(saved.config.thinkingLevelMap, expected);
     assert.equal(saved.name, 'gateway-model'); assert.equal(saved.label, 'Synthetic model');

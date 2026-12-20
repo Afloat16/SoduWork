@@ -11,13 +11,12 @@ function openSettings() {
   void globalThis.AccessPreferences?.refresh?.();
   _syncSeg('shapeSeg', 'shape', cfg.shape);
   _syncSeg('genderSeg', 'gender', cfg.gender);
-  _syncSeg('remindSeg', 'remind', cfg.remind);
-  _syncSeg('scaleSeg', 'scale', cfg.uiScale);
+  _syncSeg('scaleSeg', 'scale', cfg.uiScale || 'medium');
   _syncSeg('fontSeg', 'font', cfg.fontScale || 'medium');
   _syncLocaleSelect((cfg && cfg.locale) || (globalThis.SoduWorkI18n && SoduWorkI18n.getLocale && SoduWorkI18n.getLocale()) || 'zh-CN');
   _applyLocaleUI();
-  /* Refresh the current skin name and binding state when opening settings. */
-  if (typeof refreshSkinCurName === 'function') refreshSkinCurName();
+  /* Refresh the work directory and binding state when opening settings. */
+  void _ensureDefaultWorkRoot();
   _refreshBindNote();
   _refreshClientUpdateStatus();
   panel.classList.add('show');
@@ -41,7 +40,9 @@ function _syncSeg(segId, key, val) {
   const seg = document.getElementById(segId);
   if (!seg) return;
   seg.querySelectorAll('button').forEach(b => {
-    b.classList.toggle('active', b.getAttribute('data-' + key) === val);
+    const selected = b.getAttribute('data-' + key) === val;
+    b.classList.toggle('active', selected);
+    b.setAttribute?.('aria-pressed', String(selected));
   });
 }
 function _applyLocaleUI() {
@@ -61,12 +62,11 @@ function _syncLocaleSelect(value) {
   if (root) globalThis.ForwardSelect?.enhance?.(root);
 }
 
-/* Window scale (--ui-scale) and font scale (--font-scale) are independent preferences.
-   Apply font tokens in both windows without changing the window's footprint. */
+/* Desktop widgets and text scale independently without resizing windows. */
 function applyScale(v) {
   const s = { small: 0.85, medium: 1, large: 1.22 }[v || cfg.uiScale || 'medium'] || 1;
   document.documentElement.style.setProperty('--ui-scale', s);
-  /* After scaling, clamp the pet and reposition task views and the sidebar when those desktop-only components exist. */
+  /* Keep the resized pet and dock on screen. */
   if (typeof restorePetPos === 'function') restorePetPos();
   if (typeof _syncSidebar === 'function') _syncSidebar();
 }
@@ -98,10 +98,8 @@ function syncDeskFlagChks() {
   [['dockVisibleChk', 'dockVisible'], ['petVisibleChk', 'petVisible'],
    ['trayVisibleChk', 'trayVisible']].forEach(([id, key]) => {
     const el = document.getElementById(id);
-    if (el) el.checked = key === 'trayVisible' ? cfg[key] !== false : cfg[key] === true;
+    if (el) el.checked = key === 'trayVisible' ? cfg[key] !== false : cfg[key] === true && (key !== 'dockVisible' || cfg.tasksOn !== false);
   });
-  const note = document.getElementById('trayOffNote');
-  if (note) note.style.display = cfg.trayVisible !== false ? 'none' : '';
 }
 
 /*
@@ -163,8 +161,9 @@ function _paintClientUpdateStatus(status) {
     state === 'current' ? '当前版本已就绪' :
     state === 'installed' ? '客户端已更新' :
     (_clientUpdateLabels[state] || '客户端更新'));
-  title.textContent = _clientUpdateText(baseTitle) +
-    (current ? ' · ' + _clientUpdateText('当前版本') + ' ' + current : '');
+  const headline = _clientUpdateText(baseTitle);
+  const version = current ? _clientUpdateText('当前版本') + ' ' + current : '';
+  title.textContent = version && headline === badge.textContent ? version : [headline, version].filter(Boolean).join(' · ');
   detail.textContent = _clientUpdateText(progressView?.detail || _clientUpdateDetail(_clientUpdateState)) +
     (!progressView && _clientUpdateState.actionMessage ? ' ' + _clientUpdateState.actionMessage : '');
   window.ClientUpdateView?.renderProgress(document.getElementById('clientUpdateProgress'), _clientUpdateState);
@@ -258,33 +257,29 @@ function _bindClientUpdateStatus() {
   void _refreshClientUpdateStatus();
 }
 
-/* 切换「需求视图大小 / 字体大小」时气泡文案：模板（任务视图：{size} / 字体：{size}）
-   和尺寸词（小/中/大）都走语言包再拼，否则英文界面会出现「Font size: 大」
-   这类前缀已翻、参数残留中文的混排。SoduWorkI18n 缺席时按中文原样兜底。 */
-function _saySegSize(template, value) {
-  const label = ({ small: '小', medium: '中', large: '大' }[value] || '中');
-  const i18n = globalThis.SoduWorkI18n;
-  if (!i18n || typeof i18n.t !== 'function') { petSay(template.replace('{size}', label)); return; }
-  petSay(i18n.t(template, template, { size: i18n.t(label) }));
+function applyTitlebarMotion() {
+  globalThis.SkinFlow?.sync();
 }
 
 /* ---------- 表单绑定 ---------- */
 function _bindSettingsEvents() {
-  /* 任务形状/SoduWork 形象设置已移除：形状由皮肤决定(玻璃圆珠/SoduWork 方块)，当前 SoduWork/球宠物无性别之分 */
-  _bindAppSeg('remindSeg', 'remind', v => {
-    cfg.remind = v; saveCfg();
-    if (typeof applyRemind === 'function') applyRemind();
-    if (typeof render === 'function') render();
+  _bindAppSeg('visualStyleSeg', 'style', value => {
+    cfg.visualStyle = value;
+    globalThis.SkinFlow?.styleChosen();
+    saveCfg('visualStyle');
+  });
+  document.getElementById('titlebarMotion')?.addEventListener('change', event => {
+    cfg.titlebarMotion = event.target.checked;
+    applyTitlebarMotion();
+    saveCfg('titlebarMotion');
   });
   _bindAppSeg('scaleSeg', 'scale', v => {
-    cfg.uiScale = v; saveCfg();
+    cfg.uiScale = v; saveCfg('uiScale');
     applyScale(v);
-    _saySegSize('任务视图：{size}', v);
   });
   _bindAppSeg('fontSeg', 'font', v => {
-    cfg.fontScale = v; saveCfg();
+    cfg.fontScale = v; saveCfg('fontScale');
     applyFontScale(v);
-    _saySegSize('字体：{size}', v);
   });
   const localeSelect = document.getElementById('localeSelect');
   if (localeSelect) localeSelect.addEventListener('change', () => {
@@ -295,73 +290,34 @@ function _bindSettingsEvents() {
   });
   _bindWorkRoot();
   _bindAccount();
-  _bindSkinEntry();
+
   /* Persist desktop-pet visibility and broadcast it to the overlay window. */
   const pv = document.getElementById('petVisibleChk');
   if (pv) {
     pv.checked = cfg.petVisible === true;
     pv.addEventListener('change', () => {
-      cfg.petVisible = pv.checked; saveCfg();
+      cfg.petVisible = pv.checked; saveCfg('petVisible');
       applyPetVisible();
-      petSay && petSay(pv.checked ? '我回来啦~' :
-        (cfg.dockVisible !== true ? '藏起来了，从托盘图标能把我叫回来' : '藏起来了，竖条还在'));
     });
   }
   const dv = document.getElementById('dockVisibleChk');
   if (dv) {
-    dv.checked = cfg.dockVisible === true;
+    dv.checked = cfg.dockVisible === true && cfg.tasksOn !== false;
     dv.addEventListener('change', () => {
-      cfg.dockVisible = dv.checked; saveCfg();
+      cfg.dockVisible = dv.checked; cfg.tasksOn = true; saveCfg('dockVisible', 'tasksOn');
       applyDockVisible();
-      petSay && petSay(dv.checked ? '竖条回来了' : '竖条收起来了，主窗口里样样都在');
     });
   }
-  /*
-   * Explain how to restore the tray icon before hiding it also removes its context menu.
-   */
+  const trayLabel = document.getElementById('trayLabel');
+  if (trayLabel && /Mac/.test(navigator.platform)) trayLabel.textContent = '菜单栏图标';
   const tv = document.getElementById('trayVisibleChk');
   if (tv) {
-    const note = document.getElementById('trayOffNote');
-    const syncNote = () => { if (note) note.style.display = tv.checked ? 'none' : ''; };
     tv.checked = cfg.trayVisible !== false;
-    syncNote();
     tv.addEventListener('change', () => {
-      cfg.trayVisible = tv.checked; saveCfg();
-      syncNote();
-      petSay && petSay(tv.checked ? '托盘图标回来了' : '托盘图标收起来了，这一页能再打开');
+      cfg.trayVisible = tv.checked; saveCfg('trayVisible');
     });
   }
 }
-/* Show the current skin and open the dedicated skin manager from appearance settings. */
-function _bindSkinEntry() {
-  const btn = document.getElementById('skinOpenBtn');
-  refreshSkinCurName();
-  if (btn) btn.addEventListener('click', () => {
-    /*
-     * Keep settings open when skin management opens in another native window. Close it only in
-     * browser previews where both share a page.
-     */
-    if (!(window.soduWorkAPI && soduWorkAPI.openDeskWindow)) {
-      const sp = document.getElementById('settingsPanel');
-      if (sp && sp.classList.contains('show')) {
-        closeSettings();
-      }
-    }
-    if (typeof openSkinEntry === 'function') openSkinEntry();
-    else if (typeof openSkinManager === 'function') openSkinManager();
-  });
-}
-/* Refresh the displayed skin name after applySkin. */
-window.refreshSkinCurName = function () {
-  const cur = document.getElementById('skinCurName');
-  if (!cur) return;
-  const s = (typeof SkinRegistry !== 'undefined' && typeof currentSkinId === 'function')
-    ? SkinRegistry.getSkin(currentSkinId()) : null;
-  cur.textContent = (s && s.name) || '默认';
-};
-
-
-
 function _bindAccount() {
   const input = document.getElementById('boxNameInput');
   const btn = document.getElementById('boxNameSave');
@@ -370,15 +326,25 @@ function _bindAccount() {
   btn.addEventListener('click', async () => {
     const v = String(input.value || '').trim();
     if (!v) { petSay('名字不能为空哦'); return; }
-    if (typeof User !== 'undefined') await User.setName(v);
-    /* Reregister immediately so the management service receives the new name without waiting for a heartbeat. */
-    try { if (typeof SoduWorkAPI !== 'undefined' && SoduWorkAPI.registerClient) await SoduWorkAPI.registerClient(); } catch (e) {}
-    petSay('叫我「' + v + '」就行~');
-    _refreshBindNote();
+    btn.disabled = true;
+    try {
+      const result = await SoduWorkAPI.registerClient({ deviceName: v });
+      if (!result || result.ok === false || result.activationRequired) { petSay('保存失败'); return; }
+      await User.setName(v);
+      if (input.value.trim() === v) {
+        input.value = v;
+        input.dispatchEvent(new Event('device-name-saved'));
+      }
+      petSay('叫我「' + v + '」就行~');
+      window.AccountCenter?.refreshDevices?.();
+      _refreshBindNote();
+    } catch (e) { petSay('保存失败'); }
+    finally { btn.disabled = false; }
   });
   _refreshBindNote();
 }
 /* Read device binding from capability data, including meName and orgName. */
+let bindingRequest = 0;
 async function _refreshBindNote() {
   const note = document.getElementById('boxBindNote');
   if (!note) return;
@@ -387,17 +353,32 @@ async function _refreshBindNote() {
     return [api?.hubBase?.(), api?.clientAuthSnapshot?.()?.user?.id].join('|');
   };
   const owner = scope();
-  const idShort = (typeof User !== 'undefined') ? User.id : '';
-  let bindTxt = '后台绑定：未连接';
-  try {
-    const cap = (typeof SoduWorkAPI !== 'undefined' && SoduWorkAPI.getTeamCapability) ? await SoduWorkAPI.getTeamCapability() : null;
-    /* Translate the default meName before interpolating it into the binding template. */
-    if (cap && cap.assigned) bindTxt = '后台绑定：' + (cap.meName || _clientUpdateText('已绑定用户')) + (cap.orgName ? '（' + cap.orgName + '）' : '') +
-      (cap.canManage ? ' · 管理者身份' : ' · 成员身份');
-    else if (cap) bindTxt = '后台绑定：未绑定 · 管理员可在 SoduWork 管理端分配归属';
-  } catch (e) {}
-  /* Translate the binding template and device-label segment separately, then append the dynamic account, organization, and device values. */
-  if (owner === scope()) note.textContent = _clientUpdateText(bindTxt) + ' ' + _clientUpdateText('· 设备标识') + ' ' + idShort;
+  const state = note.querySelector('[data-bind-state]');
+  if (!state) return;
+  const request = ++bindingRequest;
+  const show = (field, value) => {
+    const node = note.querySelector('[data-bind-' + field + ']');
+    node.textContent = value || '';
+    node.parentElement.hidden = !value;
+  };
+  // Clear the previous account before waiting for the new capability snapshot.
+  state.hidden = false;
+  state.textContent = _clientUpdateText('绑定信息加载中…');
+  for (const key of ['user', 'org', 'role', 'id']) show(key, '');
+  let cap;
+  try { cap = await window.SoduWorkAPI?.getTeamCapability?.(); }
+  catch (_) { /* A disconnected device can still display its own ID. */ }
+  if (request !== bindingRequest || owner !== scope()) return;
+  if (cap?.assigned) {
+    state.hidden = true;
+    show('user', cap.meName || _clientUpdateText('已绑定用户'));
+    show('org', cap.orgName);
+    show('role', _clientUpdateText(cap.canManage ? '管理者' : '成员'));
+  } else {
+    state.textContent = _clientUpdateText(cap
+      ? '后台绑定：未绑定 · 管理员可在 SoduWork 管理端分配归属' : '后台绑定：未连接');
+  }
+  show('id', typeof User !== 'undefined' && User.id);
 }
 window.refreshPersonalAccountBinding = function () {
   const input = document.getElementById('boxNameInput');
@@ -409,30 +390,59 @@ window.refreshPersonalAccountBinding = function () {
    conversations. Keep the existing local and native preference stores aligned. */
 const _WORK_ROOT_KEY = 'soduwork_work_root';
 
-/* Supply a default only when no folder has been saved. Recheck after IPC so a
-   concurrent selection in either window cannot be replaced by the default. */
+/* Native sessions own the working directory. Keep a synchronous mirror for
+   requirement builders, without overwriting a choice made during the read. */
 async function _ensureDefaultWorkRoot() {
   try {
-    if (localStorage.getItem(_WORK_ROOT_KEY)) return;
-    if (typeof soduWorkAPI === 'undefined' || !soduWorkAPI.getDefaultWorkRoot) return;
-    const root = String(await soduWorkAPI.getDefaultWorkRoot() || '').trim();
-    if (!root || localStorage.getItem(_WORK_ROOT_KEY)) return;
-    localStorage.setItem(_WORK_ROOT_KEY, root);
-    const input = document.getElementById('workRootInput');
-    if (input && !input.value) input.value = root;
-  } catch (e) { /* The user can retry with the native folder picker. */ }
+    if (typeof soduWorkAPI === 'undefined') return;
+    const bridge = soduWorkAPI.conversationSession || soduWorkAPI.piSession;
+    const previous = workRoot();
+    const native = await bridge?.workdir?.();
+    const output = document.getElementById('workRootPath');
+    let root = native?.ok ? native.dir : '';
+    if (previous && native?.configured === false && root !== previous) {
+      // Only migrate a pre-existing explicit selection, never a generated legacy default.
+      const legacy = await soduWorkAPI.getDefaultWorkRoot?.();
+      if (workRoot() !== previous) return;
+      if (legacy && previous !== legacy && bridge.saveWorkdir) {
+        const saved = await bridge.saveWorkdir(previous, { onlyIfUnset: true });
+        if (!saved?.ok) return;
+        root = saved.dir;
+      }
+    }
+    if (!root) root = previous || await soduWorkAPI.getDefaultWorkRoot?.();
+    if (!root || workRoot() !== previous) return;
+    if (root !== previous) localStorage.setItem(_WORK_ROOT_KEY, root);
+    if (output) output.title = output.value = root;
+  } catch (e) { /* Leave the existing choice intact when IPC is unavailable. */ }
 }
 _ensureDefaultWorkRoot();
 
 function _bindWorkRoot() {
-  const input = document.getElementById('workRootInput');
+  const output = document.getElementById('workRootPath');
+  const open = document.getElementById('workRootOpen');
   const btn = document.getElementById('workRootSave');
   const note = document.getElementById('workRootNote');
-  if (!input || !btn) return;
+  if (!output || !btn) return;
   const KEY = _WORK_ROOT_KEY;
-  const get = () => { try { return localStorage.getItem(KEY) || ''; } catch (e) { return ''; } };
-  input.value = get();
-  if (!input.value) _ensureDefaultWorkRoot().then(() => { if (!input.value) input.value = get(); });
+  output.title = output.value = workRoot();
+  window.addEventListener?.('storage', event => {
+    if (event.key === KEY) output.title = output.value = workRoot();
+  });
+  open?.addEventListener('click', async () => {
+    if (btn.disabled || open.disabled) return;
+    open.disabled = true;
+    try {
+      const bridge = window.soduWorkAPI?.conversationSession || window.soduWorkAPI?.piSession;
+      const result = await bridge?.openWorkdir?.();
+      if (note) note.textContent = result?.ok ? '' : _clientUpdateText('无法打开工作目录，请检查文件夹是否可用。');
+    } catch {
+      if (note) note.textContent = _clientUpdateText('无法打开工作目录，请检查文件夹是否可用。');
+    } finally {
+      open.disabled = false;
+    }
+  });
+
   btn.addEventListener('click', async () => {
     if (btn.disabled) return;
     const bridge = typeof soduWorkAPI !== 'undefined' &&
@@ -443,14 +453,14 @@ function _bindWorkRoot() {
     }
     btn.disabled = true;
     try {
-      const result = await bridge.pickWorkdir({ defaultPath: get(), persist: false });
+      const result = await bridge.pickWorkdir({ defaultPath: workRoot(), persist: false });
       if (result?.canceled) return;
       const dir = String(result?.dir || '').trim();
       if (!result?.ok || !dir) {
         if (note) note.textContent = _clientUpdateText(result?.reason || '未能选择文件夹，请重试');
         return;
       }
-      const previous = get();
+      const previous = workRoot();
       localStorage.setItem(KEY, dir);
       try {
         const saved = await bridge.saveWorkdir(dir);
@@ -459,7 +469,7 @@ function _bindWorkRoot() {
         previous ? localStorage.setItem(KEY, previous) : localStorage.removeItem(KEY);
         throw e;
       }
-      input.value = dir;
+      output.title = output.value = dir;
       if (note) note.textContent = _clientUpdateText('工作目录已保存');
     } catch (e) {
       if (note) note.textContent = _clientUpdateText('无法保存工作目录，请重试');
@@ -478,8 +488,7 @@ function _bindAppSeg(segId, key, cb) {
   if (!seg) return;
   seg.querySelectorAll('button').forEach(b => {
     b.addEventListener('click', () => {
-      seg.querySelectorAll('button').forEach(x => x.classList.remove('active'));
-      b.classList.add('active');
+      _syncSeg(segId, key, b.getAttribute('data-' + key));
       cb(b.getAttribute('data-' + key));
     });
   });
@@ -497,12 +506,14 @@ if (document.readyState === 'loading') {
 function _initSettings() {
   _bindSettingsEvents();
   _bindClientUpdateStatus();
-  applyScale();        /* 应用保存的任务视图大小 */
+  applyTitlebarMotion();
+  applyScale();        /* 应用保存的桌面组件大小 */
   applyFontScale();    /* 字体大小是独立一档（用户定） */
   applyPetVisible();   /* 桌宠显隐（设置项） */
   // Late saved preferences must refresh the originating renderer as well as
   // the main-process cache; omitted widget flags retain their hidden defaults.
   const syncVisibility = () => {
+    applyTitlebarMotion();
     applyPetVisible();
     applyDockVisible();
     syncDeskFlagChks();
@@ -516,9 +527,6 @@ function _initSettings() {
   _applyLocaleUI();
   window.addEventListener('soduwork-locale-change', () => {
     _applyLocaleUI();
-
-
-
     if (_clientUpdateState && typeof _clientUpdateState === 'object') _paintClientUpdateStatus(_clientUpdateState);
   });
   const sc = document.getElementById('settingsClose');

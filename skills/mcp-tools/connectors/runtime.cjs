@@ -168,14 +168,13 @@ async function session(spec, fn, options = {}) {
   const scope = insertList ? (values[insertList] || '').split(',').map(item => item.trim()).filter(Boolean) : [];
   const mayWrite = values.ALLOW_WRITES === 'true' && (!insertList || scope.length > 0);
   return fn(async (method, params = {}) => {
-    if (method === 'tools/list') return { tools: def.tools.filter(tool => readOnly(tool) || mayWrite).map(tool => ({
-      name: tool.name, description: !readOnly(tool) && ['redis', 'mongodb'].includes(def.runtimeKind)
-        ? tool.description + ' 当前可新增范围：' + scope.join(', ') : tool.description, inputSchema: tool.inputSchema,
+    if (method === 'tools/list') return { tools: def.tools.filter(tool => readOnly(tool) || mayWrite && tool.name !== 'database_change').map(tool => ({
+      name: tool.name, description: tool.description, inputSchema: tool.inputSchema,
       annotations: { readOnlyHint: readOnly(tool), destructiveHint: !readOnly(tool), openWorldHint: true },
     })) };
     if (method !== 'tools/call') throw Error('连接器方法不支持');
     const tool = def.tools.find(item => item.name === params.name);
-    if (!tool) throw Error('没有此连接器工具');
+    if (!tool || tool.name === 'database_change') throw Error('没有此连接器工具');
     return execute(def, values, tool, params.arguments ?? {}, { timeoutMs: Number(spec.toolTimeoutSeconds || 60) * 1000, ...options });
   });
 }

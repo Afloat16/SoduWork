@@ -107,14 +107,10 @@ test('runtime, IPC and renderer share one queue contract instead of visually reo
   assert.match(chat, /id="nchatQueue"/);
   assert.match(chat, /data-queue-draggable draggable="true"/);
   assert.match(chat, /待发送队列/);
-  // 44efae14 extracted the composer bindings; the queue contract moved with them:
-  // reads the queue state via ChatTools and cancels rather than enqueueing a busy turn.
+  // The composer checks for follow-up content before submitting during a turn.
   assert.match(composer, /const hasPayload = global\.ChatTools\?\.composerHasPayload/);
   assert.match(composer, /\(ctx\._sendState === 'sending' && !_canStop\(\)\) \|\| ctx\._stopState === 'requested'/);
-  assert.match(composer, /_canStop\(\) && !hasPayload\) \{ ctx\._cancel\(\); return; \}/);
-  // The send button no longer swaps to a queued-send label; the busy/stop state
-  // contract is asserted on the composer bindings above.
-  assert.match(composer, /if \(_canStop\(\) && !hasPayload\)/);
+  assert.match(composer, /if \(_canStop\(\) && !hasPayload\) return;/);
   assert.match(tools, /function paintSendButton\(root, busy, attachments, requestedState, stoppable, sendState\)/);
   assert.match(tools, /showStop = Boolean\(canStop \|\| stopping\)/);
   assert.match(tools, /\\u505c\\u6b62\\u751f\\u6210/);
@@ -148,6 +144,18 @@ test('a failed turn names the item and the reason instead of an anonymous pause'
   assert.equal(state.paused, true);
   assert.match(state.reason, /排队指令/);
   assert.match(state.reason, /output-incomplete|尚未完成/);
+});
+
+test('a paused turn preserves the control-plane phase and delivery status', async () => {
+  const queue = createTurnQueue(() => 1);
+  queue.add({ text: 'catalog preflight' });
+  await queue.run(queue.take(), async () => ({ ok: false, notSent: true,
+    failureKind: 'model-ticket', phase: 'ticket', code: 'MODEL_TICKET_REJECTED', retrySafe: true,
+    reason: 'ticket unavailable' }));
+  assert.deepEqual(queue.state().failure, {
+    queueId: 'turn-1-1', reason: 'ticket unavailable', failureKind: 'model-ticket', phase: 'ticket',
+    code: 'MODEL_TICKET_REJECTED', retrySafe: true, notSent: true,
+  });
 });
 
 test('task turns surface their title in the pause banner', async () => {
@@ -196,4 +204,20 @@ test('a follow-up submitted after the terminal stall settles clears only its aut
   queue.add({ text: '不能越过明确暂停', options: { resumeAfterTerminalAt: 42 } });
   assert.equal(queue.state().paused, true);
   assert.match(queue.state().reason, /用户明确暂停/);
+});
+
+test('synchronous cancellation receipt errors cannot strand completion or interrupt clearing', async () => {
+  const queue = createTurnQueue(); let receipts = 0;
+  const first = queue.add({ text: 'first', options: { taskId: 'one', afterTurn() {
+    receipts++; throw Error('receipt unavailable');
+  } } });
+  const second = queue.add({ text: 'second', options: { taskId: 'two' } });
+  assert.equal(queue.clear(), 2);
+  assert.equal(queue.size(), 0);
+  assert.deepEqual(await first.completion, { ok: false, reason: '会话已关闭' });
+  assert.deepEqual(await second.completion, { ok: false, reason: '会话已关闭' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(receipts, 1);
+  assert.equal(queue.state().paused, true);
+  assert.equal(queue.state().tasks.filter(row => row.status === 'cancelled').length, 2);
 });

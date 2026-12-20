@@ -241,7 +241,9 @@ test('插件、连接器和基础能力使用紧凑、响应式、低干扰目�
   assert.match(pluginJs, /toneClass/);
   assert.match(pluginCss, /max-width:1280px/);
   assert.match(pluginCss, /\.cap-plugin-quality/);
-  assert.match(catalogCss, /\.cap-toolbar-inner/);
+  const hubCss = read('components/panels/capability-hub.css');
+  assert.match(hubCss, /\.cap-toolbar-inner/);
+  assert.match(hubCss, /--cap-primary:\s*var\(--accent\)/);
   assert.match(catalogCss, /\.cap-tab-market \.cap-category-filters/,
     '市场筛选条必须使用与其他标签页相同的阅读宽度');
   assert.match(catalogCss, /\.cap-tab-market \.cap-market-list/,
@@ -252,9 +254,10 @@ test('插件、连接器和基础能力使用紧凑、响应式、低干扰目�
   assert.match(pluginCss, /@media\(max-width:720px\)/);
   assert.match(catalogCss, /min-height:76px/);
   assert.match(catalogCss, /\.cap-mcp-list\{display:grid/);
-  assert.match(catalogCss, /\.cap-directory-list/);
+  assert.match(catalogCss, /\.cap-tab-connections \.cap-mcp-list/);
   assert.match(catalogCss, /:focus-visible/);
-  assert.match(directory, /ctx\.mcp/);
+  assert.match(read('components/panels/panels-capabilities.js'), /SoduWorkConnectorDirectory\.render\(content, connectorDirectoryContext\(\)\)/);
+  assert.match(read('components/panels/connector-directory.js'), /models\(ctx\.getMcp\(\)\)/);
   assert.match(directory, /ctx\.catalog/);
   assert.doesNotMatch(directory, /fetch\(/);
   assert.match(directory, /Codex 兼容/);
@@ -266,7 +269,8 @@ test('插件、连接器和基础能力使用紧凑、响应式、低干扰目�
 test('员工技能目录只展示当前可用或可立即同步的工作方法', () => {
   const shell = read('components/panels/panels-capabilities.js');
   const css = read('components/panels/panels-capabilities.css');
-  assert.match(shell, /filter\(skillSelectable\)\.filter\(matches\)/);
+  assert.match(shell, /const available = .*\.filter\(skillSelectable\)/);
+  assert.match(shell, /const visible = available\.filter\([^;]*matches\(item\)/);
   assert.doesNotMatch(shell, /blocked\.map\(skillCard\)|暂不可用|classList\.contains\('blocked'\)/);
   assert.doesNotMatch(css, /cap-blocked-section|cap-blocked-head|cap-blocked-body/);
 });
@@ -284,7 +288,8 @@ test('插件管理与企业市场各自承担一个清晰需求', () => {
   assert.match(plugins, /ctx\.openMarket/);
   assert.match(directory, /filter\(item =>[\s\S]*!item\.personal && item\.listed !== false && \!\(isWorkspaceApp && isWorkspaceApp\(item\)\)\)/,
     '市场列表过滤下架项与应用类插件');
-  assert.match(directory, /!\(isWorkspaceApp && isWorkspaceApp\(item\)\)\)\.length/, '市场计数同样排除应用类插件');
+  assert.match(directory, /return marketItems\(catalog\)\.map/);
+  assert.match(directory, /marketCount: catalog => marketItems\(catalog \|\| \{\}\)\.length/, '市场计数与列表使用相同的筛选条件');
   assert.match(directory, /自动化流程/);
   assert.match(directory, /业务连接/);
   assert.match(directory, /专业方法/);
@@ -474,10 +479,10 @@ test('共享弹窗切换到发布回执前清理详情、版本和制作器布�
   const start = source.indexOf('  function openModal(title, sub, body, foot)');
   const end = source.indexOf('  function closeModal()', start);
   assert.ok(start > 0 && end > start);
-  const stale = new Set(['cap-plugin-detail-modal', 'cap-plugin-maker-modal', 'cap-plugin-version-modal']);
+  const stale = new Set(['cap-plugin-detail-modal', 'cap-plugin-maker-modal', 'cap-plugin-version-modal', 'cap-hub-drawer']);
   const node = { classList: { remove(...names) { names.forEach(x => stale.delete(x)); } } };
   const fields = {};
-  const layer = { hidden: true, querySelector(selector) {
+  const layer = { hidden: true, classList: node.classList, querySelector(selector) {
     if (selector === '.cap-modal') return node;
     return fields[selector] || (fields[selector] = {});
   } };

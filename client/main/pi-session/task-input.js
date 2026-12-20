@@ -198,8 +198,23 @@ async function reworkFileRequirement(identity, route, task, receipt, requestId) 
 
 async function prepare(identity, taskId, conversationId, turnId, instruction, requested = {}, runtime) {
   if (!identity || !identity.hub) throw new Error('请先连接 SoduWork 服务');
+  // Capture the confirmed route before the first Hub read, including for
+  // clients that only submitted a name. Never infer it from a different model.
+  let providerId = requested.modelProviderId;
+  if (!providerId && requested.model && !requested.reuseConversation) {
+    providerId = require('../../core/requirement-session-context').confirmedProvider(
+      requested.model, runtime?.handle?.snapshot?.()?.modelSelection);
+  }
   const route = '/tasks/' + encodeURIComponent(taskId);
   const task = await request(identity, route);
+  const bot = requested.requirementBot;
+  const botAdapter = bot && typeof requested.agentId === 'string' && requested.agentId.startsWith('local:')
+    ? requested.agentId.slice(6) : '';
+  if (bot && (!botAdapter || requested.executionChoice !== 'native' || requested.acceptanceOnly ||
+      requested.submissionMode !== 'auto' || requested.followUp || requested.reuseConversation ||
+      task.repoId || bot.requirementVersion !== task.requirementVersion || bot.updatedAt !== task.updatedAt ||
+      bot.projectId !== (task.projectId || '')))
+    throw Error('自动处理范围已变化，请重新确认需求');
   require('../requirement-diagnostics.cjs').record('native.prepared', {
     ...require('../../core/requirement-diagnostics').task(task),taskId,conversationId,turnId,
     selectedMode:requested.submissionMode,hubKey:identity.hub});
@@ -236,6 +251,11 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
     return { ...acceptance, attachments };
   }
   const controlled = require('./controlled-task-turn');
+  if (bot) {
+    const bound = controlled.executionSpec(task);
+    if (bound.mode !== 'native' || (bound.agentId && bound.agentId !== requested.agentId))
+      throw Error('需求已有指定执行方式，请手动安排');
+  }
   if (requested.followUp === true && ['done', 'cancel'].includes(task.status)) {
     const error = new Error('需求已经结束'); error.code = 'TASK_FINISHED'; throw error;
   }
@@ -303,6 +323,8 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
   const verifyReuse = async (refresh = false, quick = false) => {
     if (!runtime?.handle || runtime.handle.sessionId !== conversationId)
       throw new Error('无法确认原会话，请重新打开后再安排需求');
+    if (bot && !require('./task-access').supportsBotSession(runtime.handle, botAdapter))
+      throw Error('所选底座或权限已变化，请重新确认');
     if (runtime.identityOf) identity = await runtime.identityOf();
     const context = require('../conversation/requirement-context');
     context.assertOwner(runtime.app, runtime.handle, identity);
@@ -378,6 +400,7 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
   };
   const transition = action => freshIdentity()
     .then(id => request(id, route + '/conversation-turn', { action, ...scope, executor: spec.mode,
+      ...(bot && (action === 'prepare' || action === 'start') ? {requirementBot: bot} : {}),
       ...(capturedModel.source === 'device' ? { modelSource: 'device', agentId: capturedModel.agentId } : {}),
       ...(action === 'prepare' ? reworkScope : {}),
       ...(action === 'prepare' && dispatchInstructions ? {dispatchInstructions} : {}),
@@ -461,6 +484,10 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
   if (releaseRecovery) scope.turnId = previous.turnId;
   const receipt = releaseRecovery ? { turn: previous, task } : await transition('prepare');
   if (!releaseRecovery && receipt.turn.state !== 'queued') throw new Error('这项需求已经执行，请刷新后查看结果');
+  if (bot && receipt.turn.requirementBot?.requirementVersion !== bot.requirementVersion) {
+    await transition('cancel').catch(() => {});
+    throw Error('服务端未确认自动处理，请更新 Hub 后重试');
+  }
   const requireSubmissionAck = inferSubmission &&
     (Object.hasOwn(requested, 'submissionMode') || dispatchInstructions?.submissionMode === 'default');
   if (!releaseRecovery && requireSubmissionAck && receipt.task?.workRouting?.executionSubmissionChoice !== 'infer') {
@@ -478,7 +505,13 @@ async function prepare(identity, taskId, conversationId, turnId, instruction, re
     executor: spec.mode,
     ...(spec.mode === 'native' && !reuse ? { modelName: capturedModel.source === 'device'
       ? capturedModel.name : String(spec.model || '') } : {}),
+    // Keep a named Hub choice stable if the active provider changes while
+    // preparing attachments. Device references resolve through the local store.
+    ...(spec.mode === 'native' && !reuse && capturedModel.source === 'managed' && spec.model &&
+      requested.model === spec.model && typeof providerId === 'string'
+      ? { modelProviderId: providerId } : {}),
     controlled: spec.mode === 'native' ? null : controlled.create({ task: receipt.task || task, spec, scope,
+      connectorUserText: String(instruction || ''),
       request: async (route, body) => request(await freshIdentity(), route, body) }),
     ...(startReceipt ? { onStarted: async () => {
       executionStarted = true;

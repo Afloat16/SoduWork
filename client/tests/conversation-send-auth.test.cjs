@@ -27,6 +27,30 @@ async function openCachedCopy(f) {
   return handle;
 }
 
+test('creator IPC checks explicit and inherited selection before queuing a message', async t => {
+  const f = await fixture(t, catalog.runtime('pi')), handle = await f.open();
+  const pluginId = 'local:skill-studio';
+  const original = handle.snapshot;
+  handle.snapshot = () => ({ ...original(), activePlugins: [pluginId] });
+  const send = (text, options = {}, inputs = []) => f.handlers.get('pi-session-send')(f.event, handle.ref, text, inputs, options);
+  for (const result of [
+    await send('Make a skill', { plugins: [{ pluginId }, { pluginId: 'unrelated' }] }),
+    await send('Make a skill', { skills: ['other'] }),
+    await send('Make a skill', { source: 'automation' }),
+    await send('Make a skill', { plugins: [{ pluginId, inputValues: { brief: 'password=synthetic-only' } }] }),
+    await send('password=synthetic-only'),
+    await send('Make a skill', {}, [{ name: 'config.txt', data: Buffer.from('password=synthetic-only') }]),
+  ]) {
+    assert.equal(result.ok, false);
+    assert.equal(result.notSent, true);
+    assert.doesNotMatch(JSON.stringify(result), /synthetic-only/);
+  }
+  assert.deepEqual(f.turns, []);
+  assert.equal((await send('Continue the draft')).ok, true);
+  assert.equal((await send('Ordinary chat', { clearPluginSelection: true })).ok, true);
+  assert.deepEqual(f.turns.map(row => row.text), ['Continue the draft', 'Ordinary chat']);
+});
+
 test('first-send unwraps only the automatic title and preserves the complete native prompt', async t => {
   const f = await fixture(t, catalog.runtime('pi'));
   const handle = await f.open();
@@ -38,6 +62,41 @@ test('first-send unwraps only the automatic title and preserves the complete nat
   const title = require('../main/conversation/titles').read(f.app, handle.sessionId);
   assert.equal(title?.title, topic);
   assert.equal(title?.generatedTitle, topic);
+});
+
+test('native requirement IPC keeps the chosen provider through attachment preparation and queue capture', async t => {
+  const f = await fixture(t, catalog.runtime('pi'));
+  const handle = await f.open();
+  const model = 'glm-5.3-flash', task = {id:'task', title:'Write an example', status:'todo',
+    ownerClientId:f.localIdentity().clientId, workRouting:{}};
+  const selection = require('../main/conversation/model-selection').create({
+    name:model, providerId:'company', model:{id:model},
+    resolve:async name => ({ok:true, model:{id:name}}),
+  });
+  const receipts = [], original = global.fetch;
+  t.mock.method(global, 'fetch', async (url, options) => {
+    if (url.endsWith('/tasks/task')) return Response.json(task);
+    if (url.endsWith('/tasks/task/attachments')) {
+      assert.equal((await selection.select(model, 'other')).ok, true);
+      return Response.json([]);
+    }
+    if (url.endsWith('/tasks/task/conversation-turn')) {
+      receipts.push(JSON.parse(options.body));
+      return Response.json({ok:true, task, turn:{state:'queued'}});
+    }
+    return original(url, options);
+  });
+  const result = await f.send(handle, 'Start', f.event, {taskId:'task', submissionId:'assigned-turn',
+    taskExecution:{source:'task-dispatch', agentId:'local:pi', model, modelProviderId:'company'}});
+  assert.equal(result.ok, true, result.reason);
+  assert.deepEqual(receipts.map(row => row.action), ['prepare']);
+  assert.doesNotMatch(JSON.stringify(receipts), /company|other/);
+  assert.equal(f.piSubmissions.length, 1);
+  const captured = selection.captureTurn(f.piSubmissions[0].options);
+  assert.equal(selection.view().providerId, 'other');
+  assert.equal(captured.modelName, model);
+  assert.equal(captured.modelProviderId, 'company');
+  assert.equal(f.turns.length, 1);
 });
 
 test('confirmed task materials are rejected before issuing an existing cloud continuation', async t => {
@@ -446,13 +505,16 @@ test('a retired Pi registration grants an oversized text view and a blank indepe
 
   const snapshot = async () => f.handlers.get('pi-session-snapshot')(f.event, view.ref, { messageLimit: 2 });
   fs.writeFileSync(backup, registration.replace(retired, 'x'.repeat(retired.length)));
-  await assert.rejects(snapshot, /账号|归属/, 'cached text must observe a same-size registration revocation');
-  assert.equal((await workdir('new-chat')).ok, false);
+  assert.equal((await snapshot()).ok, true, 'Local text does not depend on a retired device registration');
+  assert.deepEqual(await workdir('new-chat'), { ok: true });
   fs.writeFileSync(backup, registration);
   fs.appendFileSync(file, line(entry('b'.repeat(32))));
+  await assert.rejects(snapshot, /变化|重新打开/, 'An altered archive invalidates the previous page');
   const conflict = await open();
-  assert.equal(conflict.ok, false, 'a retired binding cannot erase conflicting native owner evidence');
-  assert.equal(conflict.snapshot, undefined);
+  assert.equal(conflict.ok, true, conflict.reason);
+  assert.equal(conflict.sharedOnDevice, true);
+  assert.equal(conflict.snapshot.execution.canContinueOnDevice, false);
+  assert.deepEqual(await f.handlers.get('pi-session-open-session-workdir')(f.event, conflict.ref, 'new-chat'), { ok: true });
 });
 
 async function signedOutArchive(f, id) {
@@ -468,7 +530,23 @@ async function signedOutArchive(f, id) {
   assert.equal(require('../main/conversation/history-access').actor(f.app).readScope, '');
 }
 
-test('a signed-out trusted desktop opens ordinary work cards and a paged read-only transcript, then releases it', async t => {
+test('a signed-out trusted desktop can view an explicit local import without starting its source', async t => {
+  const f = await fixture(t, catalog.runtime('pi'));
+  const original = await openCachedCopy(f);
+  await original.close();
+  assert.equal((await f.logout()).ok, true);
+  const chatId = 'imported-snapshot';
+  const preview = await f.openInstalled({ chatId, historyIntent: 'view' });
+  assert.equal(preview.ok, true, preview.reason);
+  assert.equal(preview.sharedOnDevice, true);
+  assert.equal(preview.snapshot.execution.canContinueOnDevice, false);
+  assert.deepEqual(preview.snapshot.messages.map(message => message.text), ['Cached private prompt', 'Cached private answer']);
+  assert.equal((await f.openInstalled({ chatId, historyIntent: 'continue' })).ok, false);
+  assert.deepEqual(f.turns, []);
+  await f.handlers.get('pi-session-release')(f.event, preview.ref);
+});
+
+test('a signed-out trusted desktop reads local task and ordinary history without execution rights', async t => {
   const f = await fixture(t, catalog.runtime('pi')), id = 'guest-native';
   await signedOutArchive(f, id);
   const call = (method, ...args) => f.handlers.get(method)(f.event, ...args);
@@ -481,8 +559,15 @@ test('a signed-out trusted desktop opens ordinary work cards and a paged read-on
   const cards = await call('pi-session-work-cards', id);
   assert.equal(cards.ok, true, cards.reason);
   assert.deepEqual(cards.cards, []);
-  await denied(() => call('pi-session-work-cards', id+'-protected'));
-  await denied(() => f.openInstalled({chatId:id+'-protected', historyIntent:'view'}));
+  const taskCards = await call('pi-session-work-cards', id+'-protected');
+  assert.equal(taskCards.ok, true, taskCards.reason);
+  assert.deepEqual(taskCards.cards, []);
+  const taskPreview = await f.openInstalled({chatId:id+'-protected', historyIntent:'view'});
+  assert.equal(taskPreview.ok, true, taskPreview.reason);
+  assert.equal(taskPreview.sharedOnDevice, true);
+  assert.equal(taskPreview.snapshot.execution.canContinueOnDevice, false);
+  await denied(() => call('pi-session-send', taskPreview.ref, 'guest attempt', [], { taskId: 'private-task' }));
+  await call('pi-session-release', taskPreview.ref);
   const opened = await f.openInstalled({chatId:id, historyIntent:'view'});
   assert.equal(opened.ok, true, opened.reason); assert.equal(opened.snapshot.execution.canContinueOnDevice, false);
   assert.equal(opened.snapshot.messages.length, 100);
@@ -950,6 +1035,13 @@ for (const [adapter, encoding] of [['pi', 'utf8'], ['qwen', 'utf16le']]) {
 for (const spec of catalog.runtimes()) {
   test(spec.id + ': cached authenticated IPC first-send, expired renewal, history resume and uid isolation', async t => {
     const f = await fixture(t, spec);
+    if (spec.id === 'freehand') {
+      const reply = await f.installed.open({ adapterId: spec.id, cwd: f.root, capabilities: [] });
+      assert.equal(reply.ok, false, 'headless open has no desktop confirmation');
+      assert.match(reply.reason, /FreeHand/);
+      assert.equal(f.turns.length, 0);
+      return;
+    }
     const handle = await f.open();
     assert.equal(Object.hasOwn(f.localIdentity(), 'session'), false, 'keep the production device-only identity shape');
     assert.equal(f.sessionReady(), true);

@@ -84,11 +84,11 @@ html[data-desk-panel="workspace"] #libraryPanel .ws-page-head h1::before{
   font:600 var(--ui-font-14-5, 14.5px)/1.2 var(--font-ui)!important;white-space:nowrap;
   transition:background-color .16s ease,border-color .16s ease,color .16s ease;
 }
-:is(html[data-desk-panel="workspace"],html[data-desk-panel="add"]) :is(#schPanel,#historyBoard,#capPanel,#aiDeskPanel) > .ws-page-head :is(.btn-mini.primary){
-  border:1px solid var(--accent);background:var(--accent);color:#fff;box-shadow:none;
+:is(html[data-desk-panel="workspace"],html[data-desk-panel="add"]) :is(#schPanel,#historyBoard,#capPanel,#aiDeskPanel) > .ws-page-head :is(.btn-mini.primary):not(:disabled){
+  border:1px solid transparent;background:var(--action-primary,var(--accent));color:var(--action-on-primary,#fff);box-shadow:none;
 }
 :is(html[data-desk-panel="workspace"],html[data-desk-panel="add"]) :is(#schPanel,#historyBoard,#capPanel,#aiDeskPanel) > .ws-page-head :is(.btn-mini.primary):hover:not(:disabled){
-  border-color:var(--accent-hover);background:var(--accent-hover);filter:none;
+  border-color:transparent;background:var(--action-primary,var(--accent-hover));filter:brightness(.97);
 }
 html[data-desk-panel="workspace"] .ws-page-head .sk-count{font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-3)}
 html[data-desk-panel="workspace"] .ws-page-head button:focus-visible{
@@ -100,19 +100,31 @@ html[data-desk-panel="workspace"] #aiDeskPanel > .ws-page-head .dk-agent-manage{
 html[data-desk-panel="workspace"] #aiDeskPanel > .ws-page-head .dk-agent-manage:hover{
   border-color:var(--accent);background:var(--accent-soft);color:var(--accent);
 }
+:is(#personalAccountPanel, #settingsPanel) { --settings-form-width: 1040px; }
+
 /* Use the same content edges whether a settings page or just its body scrolls. */
 html[data-desk-panel="workspace"]:not([data-preferences-window]) {
   --settings-heading-inset:8px;
   --settings-nav-inset:12px;
+  /* Use a length so the grid and its sticky header resolve the same gutter.
+     Each edge already reserves a 1px frame and a 5px scrollbar gutter. */
+  --settings-page-max:1420px;
+  --settings-page-gutter:max(var(--ws-head-gutter),
+    (100vw - var(--ws-main-left) - var(--ws-frame-right) - var(--settings-page-max)) / 2 - 6px);
+  & :is(#personalAccountPanel,#sessionMemoryPanel,#usagePanel,#mdPanel,#caPanel,#agPanel,#cloudEnvironmentPanel,#skinManager,#archivePanel,#settingsPanel,#shortcutsPanel) {
+    --ws-head-gutter:var(--settings-page-gutter);
+  }
   & :is(#personalAccountPanel,#archivePanel.workspace-hosted) {right:var(--ws-frame-right)!important}
-  & :is(#personalAccountPanel,#usagePanel,#mdPanel,#caPanel,#agPanel,#cloudEnvironmentPanel,#skinManager,#archivePanel,#settingsPanel,#shortcutsPanel) > .ws-page-head {
+  & :is(#personalAccountPanel,#sessionMemoryPanel,#usagePanel,#mdPanel,#caPanel,#agPanel,#cloudEnvironmentPanel,#skinManager,#archivePanel,#settingsPanel,#shortcutsPanel) > .ws-page-head {
     align-items:center!important;
     padding-inline:calc(var(--ws-head-gutter) + var(--settings-heading-inset))!important;
     overflow:hidden;
   }
+  & #sessionMemoryPanel > .cmem-head {--ws-head-gutter:var(--settings-page-gutter)}
+  & #sessionMemoryPanel .cmem-detail {max-width:none;padding-inline:var(--settings-page-gutter)}
   & #agPanel .sch-h-acts:not(:has(.btn-mini:not([hidden]))) {display:none!important}
   & :is(#settingsPanel,#archivePanel),
-  & :is(#personalAccountPanel,#usagePanel,#mdPanel,#caPanel,#agPanel,#cloudEnvironmentPanel,#skinManager) > :is(.ws-page-head,.personal-account-body,.usage-body,.sch-body,.sm-body),
+  & :is(#personalAccountPanel,#sessionMemoryPanel,#usagePanel,#mdPanel,#caPanel,#agPanel,#cloudEnvironmentPanel,#skinManager) > :is(.ws-page-head,.personal-account-body,.usage-body,.sch-body,.sm-body,.cmem-document-layout),
   & #shortcutsPanel > :is(.ws-page-head,.shortcuts-main,.shortcuts-toolbar) {
     scrollbar-gutter:stable both-edges;
     scrollbar-width:auto;
@@ -143,7 +155,7 @@ html[data-desk-panel="workspace"]:not([data-preferences-window]) {
   & :is(#mdPanel,#caPanel,#agPanel,#cloudEnvironmentPanel).cfg-panel .sch-body > *,
   & #usageBody > * {max-width:none}
 }
-/* Settings cards may be centered, but their page title uses the shared gutter. */
+/* Extend the title band through the grid padding without moving its contents. */
 html[data-desk-panel="workspace"] #settingsPanel > .ws-page-head{
   margin:0 calc(-1 * var(--settings-gutter)) 4px!important;
 }

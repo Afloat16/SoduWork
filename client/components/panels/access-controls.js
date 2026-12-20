@@ -42,43 +42,56 @@
     const commandPreview = command && typeof payload.command === 'string' ? payload.command +
       (Array.isArray(payload.args) ? payload.args.map(arg => ' ' + JSON.stringify(String(arg))).join('') : '') : '';
     const files = Array.isArray(payload.changes) ? payload.changes.filter(row => row && typeof row.path === 'string').map(row => row.path) : [];
-    const target = commandPreview || (files.length ? [...new Set(files)].join('\n') : request.target) || '';
+    const filePath = (action === 'file.read' || action === 'file.write') &&
+      [payload.file_path, payload.path, payload.input?.file_path, payload.input?.path].find(value => typeof value === 'string' && value.trim());
+    const target = commandPreview || (files.length ? [...new Set(files)].join('\n') : request.target) || filePath || '';
     const missingInput = payload.inputUnavailable === true || payload.input === null;
     const detail = missingInput || !request.arguments ? '' : typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2);
     const previewScope = request.sessionScope?.kind === 'browser-preview';
     const allowSession = request.reviewable !== false && request.allowSession === true && !missingInput && !payload.inputIncomplete &&
       (!request.sessionScope || previewScope);
-    const source = [request.agent === 'pi' ? 'Pi' : request.agent, request.tool].filter(Boolean).join(' · ');
+    const labels = global.AgentBrand?.LABELS;
+    const agent = !options.workflow && labels && Object.hasOwn(labels, request.agent) && request.agent !== 'custom'
+      ? labels[request.agent] : request.agent === 'pi' ? 'Pi' : request.agent;
+    const source = [agent, request.tool !== request.agent && request.tool].filter(Boolean).join(' · ');
+    const fingerprint = allowSession && /^[a-f0-9]{64}$/.test(request.grantDigest || '') ? request.grantDigest.slice(0, 8) : '';
+    const icon = {
+      'file.read': 'M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z M14 3v6h6 M8 13h8 M8 17h5',
+      'file.write': 'M12 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-7 M17 3a2.8 2.8 0 0 1 4 4L12 16l-5 1 1-5z M15 5l4 4',
+      'command.execute': 'M5 5l7 7-7 7 M13 19h7'
+    }[action] || 'M12 3l8 3v6c0 4-4 7-8 9-4-2-8-5-8-9V6z M9 12l2 2 4-4';
     let scopeNote = text('仅允许这一次操作。');
     if (allowSession) {
       if (previewScope) scopeNote = text('会话授权范围：页面预览与截图') + ' · ' +
         text('本会话内允许页面预览、滚动和截图，截图仅保存到工作区；其他命令仍需确认。');
       else if (command && request.agent === 'pi' && request.tool === 'bash')
         scopeNote = text('本会话会记住上面这条完整命令。命令或参数改变时会重新询问。');
-      else scopeNote = text('本会话允许仅记住相同操作，不会开启完全访问。');
+      else scopeNote = text('会话授权仅限相同操作。');
     }
     const button = (decision, label, className = '') =>
       '<button type="button" class="nask-btn ' + className +
       '" data-ui-answer="permission" data-ui-value="' + decision + '" data-permission-request="' + esc(request.requestId) +
       '" data-permission-revision="' + Number(request.policyRevision) + '"' +
       '>' + text(label) + '</button>';
-    return '<section class="access-request" role="dialog" aria-modal="true" aria-label="权限确认" data-permission-ref="' + esc(options.ref || '') + '">' +
-      '<header class="access-head" aria-live="polite"><span class="access-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m12 3 7 3v5c0 4.6-2.7 7.9-7 10-4.3-2.1-7-5.4-7-10V6z"/><path d="m8.8 11.9 2.1 2.2 4.4-4.6"/></svg></span>' +
-      '<div><b>' + text(titles[action] || '允许使用此工具？') + '</b><i>' + (source ? text('请求来源') + ' · <span data-user-content>' + esc(source) + '</span>' : text('确认后继续当前任务')) + '</i></div>' +
-      '<span class="access-count" role="status"></span></header><div class="access-body">' +
-      (target ? '<div class="access-target-wrap"><span class="access-target-label">' + text(targetLabels[action] || '操作对象') +
-      '</span><code class="access-target" data-user-content>' + esc(target) + '</code></div>' : '') +
-      (missingInput ? '<p class="access-input-note">' + text('详情不完整，仅允许本次操作。') + '</p>' : '') +
-      (!missingInput && payload.inputIncomplete ? '<p class="access-input-note">' + text('详情不完整，请单独确认。') + '</p>' : '') +
-      (detail ? '<details><summary><span>' + text('查看操作详情') + '</span>' +
-      (request.tool || request.agent ? '<code data-user-content>' + esc(request.tool || request.agent) + '</code>' : '') +
-      '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg></summary><pre data-user-content>' + esc(detail.slice(0, 20000)) + '</pre></details>' : '') +
-      '</div>' +
-      '<footer><div class="nask-btns" role="group" aria-label="' + attribute('权限确认') + '">' + button('deny', '拒绝') +
-      (request.reviewable === false ? '' : button('once', '允许一次')) +
+    if (request.reviewable === false) scopeNote = text('操作内容未完整提供。请拒绝本次操作，并让 Agent 提供明确、简短的操作。');
+    else if (missingInput) scopeNote = text('详情不完整，仅允许本次操作。');
+    else if (payload.inputIncomplete) scopeNote = text('详情不完整，请单独确认。');
+    return '<section class="access-request access-approval" role="dialog" aria-modal="true" aria-label="权限确认"' +
+      ' data-permission-ref="' + esc(options.ref || '') + '"><div class="access-body">' +
+      '<header class="access-head" aria-live="polite"><span class="access-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="' + icon + '"/></svg></span>' +
+      '<div><b>' + text(titles[action] || '允许使用此工具？') + '</b>' +
+      (source ? '<span class="access-source" title="请求来源"><span data-user-content>' + esc(source) + '</span></span>' : '') +
+      '</div><span class="access-count" role="status"></span></header>' +
+      (target ? '<div role="group" aria-label="' + esc(targetLabels[action] || '操作对象') + '"><code class="access-target" data-user-content>' + esc(target) + '</code></div>' : '') +
+      (detail || fingerprint ? '<details><summary>' + text('操作详情') +
+      '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg></summary>' +
+      (detail ? '<pre data-user-content>' + esc(detail.slice(0, 20000)) + '</pre>' : '') +
+      (fingerprint ? '<div class="access-fingerprint">' + text('授权指纹') + ' <code data-user-content>' + esc(fingerprint) + '</code></div>' : '') +
+      '</details>' : '') +
+      '</div><footer><small>' + scopeNote + '</small><div class="nask-btns" role="group" aria-label="权限确认">' +
+      button('deny', '拒绝') + (request.reviewable === false ? '' : button('once', '允许一次', 'primary')) +
       (allowSession ? button('session', '本会话允许') : '') + '</div>' +
-      '<small>' + (request.reviewable === false ? text('操作内容未完整提供。请拒绝本次操作，并让 Agent 提供明确、简短的操作。') : scopeNote) +
-      (allowSession && /^[a-f0-9]{64}$/.test(request.grantDigest || '') ? ' <code>#' + esc(request.grantDigest.slice(0, 8)) + '</code>' : '') + '</small><p class="access-error" role="alert" hidden></p></footer></section>';
+      '<p class="access-error" role="alert" hidden></p></footer></section>';
   }
   function sync(el, ref, snapshot, escape, onAnswer) {
     if (!el) return;
@@ -189,9 +202,9 @@
     };
     state.blockDock = blockDock;
     const key = JSON.stringify([ref, native ? 'native' : workflow.owner, request.reviewable, request.requestId, request.policyRevision, request.action, request.tool,
-      request.agent, request.target, request.arguments, request.title, request.options, request.allowSession, request.choices, request.sessionScope]);
+      request.agent, request.kind, request.target, request.arguments, request.title, request.options, request.allowSession, request.choices, request.sessionScope, request.grantDigest]);
     if (state.key !== key) {
-      state.layer.innerHTML = render(request, escape, { ref }); state.key = key;
+      state.layer.innerHTML = render(request, escape, { ref, workflow: !native }); state.key = key;
     }
     blockDock(true);
     const count = state.layer.querySelector('.access-count');

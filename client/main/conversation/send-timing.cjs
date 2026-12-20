@@ -31,14 +31,20 @@ function create({ directory, clock = Date.now, monotonic = () => performance.now
   function durable(adapter, attempt, requestedAt) {
     if (enabled && Number.isSafeInteger(requestedAt)) record('click_to_durable', adapter, attempt, clock() - requestedAt);
   }
-  function observeDispatch(handle, attempt) {
+  function observeDispatch(handle, attempt, requestedAt) {
     if (!enabled || !attempt || typeof handle?.on !== 'function') return undefined;
-    return () => {
-      let off, finished = false;
+    const submitted = monotonic();
+    let off;
+    return phase => {
+      if (phase === 'end') { off?.(); off = undefined; return; }
+      let finished = false;
       try {
+        const started = monotonic();
+        if (Number.isSafeInteger(requestedAt))
+          record('click_to_dispatch', handle.adapterId, attempt, clock() - requestedAt);
+        record('submission_to_dispatch', handle.adapterId, attempt, started - submitted);
         const snap = handle.snapshot();
         const baseline = Number(snap.history?.messageStart || 0) + (snap.messages?.length || 0);
-        const started = monotonic();
         off = handle.on((_event, value) => {
           const messages = value?.messages;
           if (finished || !Array.isArray(messages)) return;
@@ -54,7 +60,6 @@ function create({ directory, clock = Date.now, monotonic = () => performance.now
         });
         if (finished) { off?.(); off = undefined; }
       } catch (_) { /* Diagnostics cannot change a turn outcome. */ }
-      return () => { off?.(); off = undefined; };
     };
   }
   return { enabled, durable, observeDispatch, flush: () => writes, file };

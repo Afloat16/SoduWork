@@ -1,12 +1,27 @@
-import { translateText as tx, localeMap, useLocale } from '../i18n.js'
+import { translateText as tx, localeMap, getLocale, useLocale } from '../i18n.js'
 import React from 'react'
 import { api, can } from '../api.js'
 import { useViewportHeight } from '../viewport-height.js'
 import { useAsync, Loading, ErrorState, AUTO, Icon, navTo } from '../ui.jsx'
 import './overview.css'
-import { requirementSummary } from './requirement-governance.js'
+import { requirementPercent, requirementSummary } from './requirement-governance.js'
 
-const COLORS = ['var(--c-blue)', 'var(--c-green)', 'var(--c-orange)', 'var(--c-rose)', 'var(--offline)']
+const COLORS = ['var(--accent)', 'var(--c-green)', 'var(--c-orange)', 'var(--c-rose)', 'var(--c-purple, #8b70d2)', 'var(--ink-3)']
+
+function SourceRing({ rows, total }) {
+  let offset = 0
+  return <div className="gov-source-ring" aria-hidden="true">
+    <svg viewBox="0 0 120 120">
+      {rows.map(({ key, count }, index) => {
+        const start = offset, size = count * 100 / total
+        offset += size
+        return <circle key={key} cx="60" cy="60" r="50" pathLength="100" stroke={COLORS[index % COLORS.length]}
+          strokeDasharray={`${size} ${100 - size}`} strokeDashoffset={-start} />
+      })}
+    </svg>
+    <div><b>{total.toLocaleString(getLocale())}</b><small>{tx("需求池")}</small></div>
+  </div>
+}
 
 // Aggregate stable source identities; translated labels never decide membership.
 const SYSTEM_SOURCES = localeMap(() => ({
@@ -22,26 +37,24 @@ function overviewSource(task) {
 }
 export function overviewSourceLabel(task) { return overviewSource(task).label }
 
-function Metric({ label, value, note, tone = '' }) {
-  const uiLocale = useLocale();
+function Metric({ label, value, note, tone = '', icon }) {
   return <article className={'gov-metric ' + tone}>
-    <span>{label}</span><b>{value}</b><small>{note}</small>
+    <span><Icon name={icon} />{label}</span><b>{value.toLocaleString(getLocale())}</b><small>{note}</small>
   </article>
 }
 
 function AttentionRow({ tone, label, value, note, children }) {
-  const uiLocale = useLocale();
   return <article className={'gov-attention-row ' + tone}>
     <span className="gov-attention-dot" />
-    <div><b>{label}</b><small>{note}</small></div>
-    <strong>{value}</strong>{children}
+    <div><b>{label}</b>{note && <small>{note}</small>}</div>
+    {children}<strong>{value}</strong>
   </article>
 }
-export default function Overview({ me }) {
+export default function Overview() {
+  useLocale()
   // Keep department and attention sections tall enough for their primary rows.
   // Scroll the page on short windows rather than compressing these sections.
   const mainGridRef = useViewportHeight(460)
-  const uiLocale = useLocale();
   const mayViewClients = can('client.view')
   const mayViewTasks = can('task.view')
   const mayManageIntegrations = can('integration.manage')
@@ -63,11 +76,13 @@ export default function Overview({ me }) {
   if (failed) return <ErrorState msg={failed.error.message} onRetry={() => sources.forEach((source) => source.reload())} />
 
   // Explain missing operational permissions rather than rendering an all-zero dashboard.
-  if (!can('task.view') && !can('client.view')) {
+  if (!mayViewTasks && !mayViewClients) {
     return (
       <div className="card">
-        <div className="empty" style={{ padding: '40px 24px', lineHeight: 1.7 }}>
-          <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--ink-2)', marginBottom: 6 }}>{tx("你的账号暂无运营数据权限")}</div>{tx("当前角色未开通「查看需求 / 查看 SoduWork」等权限，因此看不到运营看板。")}<br />{tx("如需查看，请联系管理员为你的角色分配相应权限点。")}</div>
+        <div className="gov-empty">
+          <b>{tx("你的账号暂无运营数据权限")}</b>
+          {tx("如需查看，请联系管理员为你的角色分配相应权限点。")}
+        </div>
       </div>
     )
   }
@@ -81,13 +96,13 @@ export default function Overview({ me }) {
   const online = cl.filter((c) => c.online).length
 
   // Overall risk and completion.
-  const { done, overdue, failed: stuck, rate } = summary
+  const { done, overdue, failed: stuck } = summary
 
   // Aggregate members by their direct department.
   const orgName = new Map(ol.map((o) => [o.id, o.name]))
-  const userOrg = {}; ul.forEach((u) => { userOrg[u.id] = u.orgId })
-  const clientUser = {}; registrations.forEach((c) => { clientUser[c.id] = c.ownerUserId })
-  const dept = {}
+  const userOrg = Object.create(null); ul.forEach((u) => { userOrg[u.id] = u.orgId })
+  const clientUser = Object.create(null); registrations.forEach((c) => { clientUser[c.id] = c.ownerUserId })
+  const dept = Object.create(null)
   const ensure = (oid) => {
     if (!dept[oid]) dept[oid] = { oid, name: oid === '__none__' ? tx("未归属 SoduWork") : (orgName.get(oid) || tx("未命名部门")), members: new Set(), boxes: 0, online: 0, tasks: [] }
     return dept[oid]
@@ -102,7 +117,7 @@ export default function Overview({ me }) {
   const deptRows = hasDepartmentScope ? Object.values(dept)
     .map((d) => {
       const { total, done, overdue, failed, risk, rate } = requirementSummary(d.tasks, now)
-      return { ...d, members: d.members.size, total, open: total - done, overdue, stuck: failed, risk, rate }
+      return { ...d, members: d.members.size, total, open: total - done, overdue, stuck: failed, risk, done, rate }
     })
     .filter((d) => d.total > 0 || d.members > 0)
     .sort((a, b) => b.risk - a.risk || b.total - a.total) : []
@@ -116,16 +131,15 @@ export default function Overview({ me }) {
     by.set(source.key, row)
   })
   const rows = [...by.values()].sort((a, b) => b.count - a.count)
-  const max = Math.max(1, ...rows.map((row) => row.count))
   const pendingApprovals = operations.data?.work?.pendingApprovals ?? 0
-  const onlineRate = cl.length ? Math.round(online / cl.length * 100) : 0
+  const onlineRate = requirementPercent(online, cl.length)
   return (
     <section className="gov-page">
       <div className="gov-ledger" aria-label={tx("核心治理指标")}>
-        <Metric label={tx("需求池")} value={tk.length} note={tx("待整理与澄清 {0} · 已关闭 {1}", [summary.preparing, summary.closed])} />
-        <Metric label={tx("需求交付率")} value={rate + '%'} note={tx("{0} / {1} 已交付，不含已关闭", [done, tk.length])} tone="good" />
-        <Metric label={tx("需求风险")} value={summary.risk} note={tx("逾期 {0} · 执行异常 {1}", [overdue, stuck])} tone={summary.risk ? 'risk' : 'good'} />
-        {mayViewClients && <Metric label={tx("SoduWork 在线率")} value={onlineRate + '%'} note={tx("{0} / {1} 台在线", [online, cl.length])} tone={onlineRate < 60 && cl.length ? 'warn' : ''} />}
+        <Metric icon="layers" label={tx("需求池")} value={tk.length} note={tx("待整理与澄清 {0} · 已关闭 {1}", [summary.preparing, summary.closed])} />
+        <Metric icon="check" label={tx("需求交付率")} value={requirementPercent(done, tk.length)} note={tx("{0} / {1} 已交付，不含已关闭", [done, tk.length])} tone="good" />
+        <Metric icon="alert" label={tx("需求风险")} value={summary.risk} note={tx("逾期 {0} · 执行异常 {1}", [overdue, stuck])} tone={summary.risk ? 'risk' : 'good'} />
+        {mayViewClients && <Metric icon="monitor" label={tx("SoduWork 在线率")} value={onlineRate} note={tx("{0} / {1} 台在线", [online, cl.length])} tone={online < .6 * cl.length ? 'warn' : 'online'} />}
       </div>
 
       <div ref={mainGridRef} className="gov-main-grid">
@@ -137,9 +151,9 @@ export default function Overview({ me }) {
             <div className="gov-dept-head"><span>{tx("部门与在线情况")}</span><span>{tx("完成进度")}</span><span>{tx("需求")}</span><span>{tx("风险")}</span></div>
             {deptRows.map((d) => <article key={d.oid} className={d.risk ? 'has-risk' : ''}>
               <div className="gov-dept-name"><b title={d.name}>{d.name}</b><small>{tx("{0} 人 · SoduWork {1}/{2} 在线", [d.members, d.online, d.boxes])}</small></div>
-              <div className="gov-dept-progress"><span><i style={{ width: d.rate + '%' }} /></span><b>{d.rate}%</b></div>
-              <div className="gov-dept-count"><b>{d.total}</b><small>{tx("{0} 未完成", [d.open])}</small></div>
-              <div className="gov-dept-risk"><b>{d.risk}</b><small>{tx("逾期 {0} · 执行异常 {1}", [d.overdue, d.stuck])}</small></div>
+              <div className="gov-dept-progress"><span><i style={{ width: d.rate + '%' }} /></span><b>{requirementPercent(d.done, d.total)}</b></div>
+              <div className="gov-dept-count"><b data-label={tx("需求")}>{d.total}</b><small>{tx("{0} 未完成", [d.open])}</small></div>
+              <div className="gov-dept-risk"><b data-label={tx("风险")}>{d.risk}</b><small>{tx("逾期 {0} · 执行异常 {1}", [d.overdue, d.stuck])}</small></div>
             </article>)}
           </div>}
         </section>
@@ -147,27 +161,28 @@ export default function Overview({ me }) {
         <aside className="gov-section gov-attention">
           <header><div><h3>{tx("现在先处理什么")}</h3></div><small>{mayViewOperations ? tx("{0} 项", [summary.risk + pendingApprovals]) : tx("需求风险 {0}", [summary.risk])}</small></header>
           <div className="gov-attention-list" tabIndex={0} role="region" aria-label={tx("现在先处理什么")}>
-            {mayViewOperations && <AttentionRow tone={pendingApprovals ? 'warning' : 'quiet'} label={tx("等待人审")} value={pendingApprovals}
-              note={tx("运行监控中处于待审状态的审批请求")}>
+            {mayViewOperations && <AttentionRow tone={pendingApprovals ? 'warning' : 'quiet'} label={tx("等待人审")} value={pendingApprovals}>
               <button type="button" onClick={() => navTo('operations')}>{tx("查看运行监控")}<Icon name="external" /></button>
             </AttentionRow>}
-            <AttentionRow tone={overdue ? 'warning' : 'quiet'} label={tx("逾期需求")} value={overdue} note={overdue ? tx("已超过计划截止时间") : tx("没有逾期需求")} />
-            <AttentionRow tone={stuck ? 'critical' : 'quiet'} label={tx("执行异常")} value={stuck} note={stuck ? tx("执行失败或回执待核实，需负责人跟进") : tx("没有执行异常")} />
+            <AttentionRow tone={overdue ? 'warning' : 'quiet'} label={tx("逾期需求")} value={overdue} />
+            <AttentionRow tone={stuck ? 'critical' : 'quiet'} label={tx("执行异常")} value={stuck} note={stuck > 0 && tx("执行失败或回执待核实，需负责人跟进")} />
           </div>
-          {(overdue > 0 || stuck > 0) && <p className="gov-attention-note"><Icon name="shield" />{tx("负责人在客户端「需求池」中处理；执行过程在关联对话中继续，管理端呈现全局风险。")}</p>}
         </aside>
       </div>
 
       <div className="gov-secondary-grid">
         <section className="gov-section gov-sources">
           <header><div><h3>{tx("来源分布")}</h3></div><small>{tx("{0} 类来源", [rows.length])}</small></header>
+          <div className="gov-source-chart">
+          {!!tk.length && <SourceRing rows={rows} total={tk.length} />}
           <div className="gov-source-list">
             {!rows.length && <div className="gov-empty">{tx("成员提交、流转或交付需求后，这里会按来源实时汇总。")}</div>}
             {rows.map(({ key, label, count }, i) => <article key={key}>
               <span className="gov-source-name"><i aria-hidden="true" style={{ background: COLORS[i % COLORS.length] }} /><span className="gov-source-label" title={label} tabIndex={0}>{label}</span></span>
-              <span className="gov-source-track"><i style={{ width: (count / max * 100) + '%', background: COLORS[i % COLORS.length] }} /></span>
+              <small>{requirementPercent(count, tk.length)}</small>
               <b>{count}</b>
             </article>)}
+          </div>
           </div>
         </section>
 

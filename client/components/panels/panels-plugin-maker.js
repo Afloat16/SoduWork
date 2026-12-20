@@ -281,7 +281,7 @@
       try {
         const catalog = await ctx.api.myMcpServers();
         const rows = [...(catalog && catalog.personal || []), ...(catalog && catalog.company || [])]
-          .filter(item => item && item.enabled !== false && item.name).slice(0, 100);
+          .filter(item => item && item.enabled !== false && item.name && !global.SoduWorkConnectorTags?.isManaged?.(item.templateKey)).slice(0, 100);
         const names = [...new Set(rows.map(item => String(item.name).trim()).filter(Boolean))];
         mcpPicker.innerHTML = '<option value="">从连接中心选择</option>' + names.map(name => '<option value="' + h(name) + '">' + h(name) + '</option>').join('');
         const list = layer.querySelector('#capPluginMcpOptions');

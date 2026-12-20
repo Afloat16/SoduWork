@@ -14,7 +14,7 @@
   let _sub = '团队';  // Keep the subtitle neutral until role and department data are available.
   let _tab = 0, _reqSeq = 0;
   /* Team requirement-board state. */
-  let TEAMTASKS = [], TEAMMEMBERS = [], _ttFormOpen = false, _ttActive = null;
+  let TEAMTASKS = [], TEAMMEMBERS = [], _ttFormOpen = false;
   let _ttFilter = 'open', _ttSearch = '', _ttMember = '';   // Requirement status, search, and member filters.
   let _ttFilterOpen = false;                                 // Start with filter and search controls collapsed.
   let _ttGroupBy = 'member';                                 // Group by member or status.
@@ -281,7 +281,6 @@
     if (member && member.uid) { _ttMember = member.uid; _ttSearch = ''; _ttFilterOpen = true; }
     else if (member && member.name) { _ttMember = ''; _ttSearch = member.name; _ttFilterOpen = true; }
     else { _ttMember = ''; _ttSearch = ''; }
-    _ttActive = null;
     _syncTabs(); renderTeamBody();
   }
   function _bindBoard() {
@@ -391,7 +390,6 @@
   function _openTaskModal(tid) {
     const t = TEAMTASKS.find((x) => x.id === tid);
     if (!t) return;
-    _ttActive = tid;
     // Remove the previous dialog.
     const old = document.getElementById('ttModalMask');
     if (old) old.remove();
@@ -402,8 +400,8 @@
     // Bind dismissal.
     const mask = document.getElementById('ttModalMask');
     const close = document.getElementById('ttModalClose');
-    if (mask) mask.addEventListener('click', () => { _ttActive = null; mask.remove(); });
-    if (close) close.addEventListener('click', () => { _ttActive = null; mask.remove(); });
+    if (mask) mask.addEventListener('click', () => { mask.remove(); });
+    if (close) close.addEventListener('click', () => { mask.remove(); });
     // Reuse board action bindings inside the dialog.
     _bindModalActions();
     // Send a reminder with optional feedback; the recipient receives pet notification feedback.
@@ -414,7 +412,7 @@
       try {
         const r = await SoduWorkAPI.nudgeTeamTask(nb.getAttribute('data-tid'), note.trim());
         if (typeof petSay === 'function') petSay(r && r.delivered ? '已催办，对方的 SoduWork 收到提醒了~' : '已催办（对方离线，暂收不到）');
-        const m = document.getElementById('ttModalMask'); if (m) { _ttActive = null; m.remove(); }
+        const m = document.getElementById('ttModalMask'); if (m) m.remove();
       } catch (e) {
         if (typeof petSay === 'function') petSay('催办没成：' + (e.message || e));
         nb.disabled = false; nb.textContent = '⏰ 催办';
@@ -430,7 +428,6 @@
         await SoduWorkAPI.setTeamTaskStatus(tid, st);
         const tt = await SoduWorkAPI.getTeamTasks();
         if (tt) { TEAMTASKS = tt.tasks || []; TEAMMEMBERS = tt.members || []; }
-        _ttActive = null;
         const mask = document.getElementById('ttModalMask'); if (mask) mask.remove();
         renderTeamBody();
         if (typeof petSay === 'function') petSay('已更新状态~');
@@ -445,7 +442,6 @@
         await SoduWorkAPI.reassignTeamTask(tid, uid);
         const tt = await SoduWorkAPI.getTeamTasks();
         if (tt) { TEAMTASKS = tt.tasks || []; TEAMMEMBERS = tt.members || []; }
-        _ttActive = null;
         const mask = document.getElementById('ttModalMask'); if (mask) mask.remove();
         renderTeamBody();
         if (typeof petSay === 'function') petSay('已改派~');
@@ -460,14 +456,14 @@
     if (fbtn) fbtn.addEventListener('click', () => { _ttFilterOpen = !_ttFilterOpen; renderTeamBody(); });
     // Switch grouping mode.
     document.querySelectorAll('#teamBody [data-gb]').forEach((b) => b.addEventListener('click', () => {
-      _ttGroupBy = b.getAttribute('data-gb'); _ttActive = null; renderTeamBody();
+      _ttGroupBy = b.getAttribute('data-gb'); renderTeamBody();
     }));
     // Rerender for status and member filters; hide nonmatching cards in place during search to preserve focus.
     document.querySelectorAll('#teamBody [data-tf]').forEach((p) => p.addEventListener('click', () => {
-      _ttFilter = p.getAttribute('data-tf'); _ttActive = null; renderTeamBody();
+      _ttFilter = p.getAttribute('data-tf'); renderTeamBody();
     }));
     const msel = document.getElementById('ttMemberSel');
-    if (msel) msel.addEventListener('change', () => { _ttMember = msel.value; _ttActive = null; renderTeamBody(); });
+    if (msel) msel.addEventListener('change', () => { _ttMember = msel.value; renderTeamBody(); });
     const search = document.getElementById('ttSearch');
     if (search) search.addEventListener('input', () => {
       _ttSearch = search.value;
@@ -762,7 +758,7 @@
     if (ti) ti.innerHTML = m.ico;
     // Hide the tab bar for single-page entries.
     p.classList.toggle('tp-solo', !!m.solo);
-    _ttFormOpen = false; _ttActive = null; _ttToInbox = false;
+    _ttFormOpen = false; _ttToInbox = false;
     _fetchProjects();                       // Load projects for the assignment form.
     const oldMask = document.getElementById('ttModalMask'); if (oldMask) oldMask.remove();  // Remove stale dialogs.
     _syncTabs(); _applySub(); _updateInboxBadges(); renderTeamBody();

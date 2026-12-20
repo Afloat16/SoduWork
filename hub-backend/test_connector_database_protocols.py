@@ -3,6 +3,7 @@ fixtures.
 """
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 import ipaddress
 import json
 from pathlib import Path
@@ -119,6 +120,67 @@ def mongo_server(auth_failure=False, read_failure=False):
 
 
 class DatabaseProtocolTests(unittest.TestCase):
+    def test_postgres_trusted_tls_reaches_startup_before_authentication(self):
+        import pg8000.dbapi
+
+        # A successful TLS handshake exercises the driver's channel binding API.
+        # End the exchange before authentication without requesting credentials.
+        with certificate() as (pem, context):
+            received = []
+
+            class Handler(socketserver.BaseRequestHandler):
+                def handle(self):
+                    self.request.settimeout(4)
+                    with self.request.makefile("rb") as stream:
+                        received.append(stream.read(8))
+                    self.request.sendall(b"S")
+                    with context.wrap_socket(self.request, server_side=True) as secure, secure.makefile("rb") as stream:
+                        length, version = struct.unpack("!II", stream.read(8))
+                        received.append(version)
+                        stream.read(length - 8)
+                        error = b"SFATAL\0C28000\0Mfixture refusal\0\0"
+                        secure.sendall(b"E" + struct.pack("!I", len(error) + 4) + error)
+
+            with socketserver.TCPServer(("127.0.0.1", 0), Handler) as server:
+                server.timeout = 4
+                worker = threading.Thread(target=server.handle_request, daemon=True)
+                worker.start()
+                try:
+                    _, values = db.config(spec("postgres", PG_HOST="127.0.0.1", PG_PORT=str(server.server_address[1]),
+                        PG_DATABASE="shop", PG_USER="reader", PG_PASSWORD="fixture", LOCAL_TLS="true",
+                        TLS_CA_PEM=pem.replace("\n", "\\n")))
+                    with self.assertRaisesRegex(pg8000.dbapi.DatabaseError, "fixture refusal"):
+                        db.connect("postgres", values, 4)
+                finally:
+                    worker.join(5)
+                self.assertEqual(received, [struct.pack("!II", 8, 80877103), 196608])
+
+    def test_local_sql_tls_refusal_never_falls_back_to_plaintext(self):
+        import pg8000.dbapi
+        import pymysql
+
+        _, pg = db.config(spec("postgres", PG_HOST="localhost", PG_DATABASE="shop",
+                               PG_USER="reader", PG_PASSWORD="fixture", LOCAL_TLS="true"))
+        with patch("socket.create_connection") as dial:
+            dial.return_value.recv.return_value = b"N"
+            with self.assertRaises(pg8000.dbapi.InterfaceError):
+                db.connect("postgres", pg, 3)
+            dial.assert_called_once()
+            dial.return_value.sendall.assert_called_once_with(struct.pack("!II", 8, 80877103))
+
+        _, mysql = db.config(spec("mysql", MYSQL_HOST="localhost", MYSQL_DATABASE="shop",
+                                  MYSQL_USER="reader", MYSQL_PASSWORD="fixture", LOCAL_TLS="true"))
+        # A protocol 10 greeting advertising secure authentication but no CLIENT_SSL.
+        greeting = struct.pack("<B6sI9sHBHHB10x13s", 10, b"8.0.0", 42, b"12345678",
+                               0x8200, 45, 2, 0, 21, b"abcdefghijkl")
+        with patch("socket.create_connection") as dial:
+            dial.return_value.makefile.return_value = BytesIO(struct.pack("<I", len(greeting)) + greeting)
+            with self.assertRaises(pymysql.OperationalError) as exc:
+                db.connect("mysql", mysql, 3)
+            self.assertEqual(exc.exception.args[0], pymysql.constants.CR.CR_SSL_CONNECTION_ERROR)
+            dial.assert_called_once()
+            dial.return_value.sendall.assert_not_called()
+
     def test_https_custom_ca_required_and_accepted_no_verify_false(self):
         with certificate() as (pem, context):
             with http_server(lambda _: (200, {}, {"username": "reader"}), context) as (url, calls):

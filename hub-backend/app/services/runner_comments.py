@@ -133,8 +133,8 @@ async def comment(machine, m, read_local_files, read_packet=None, drop_transfer=
             cfg["pluginResourceBundles"] = []
         if selected is not None:
             cfg["_executionSelection"] = selected
-        turn_cfg = await runner_local_rpc.to_thread(runtime_images.prepare, cfg,
-            staged, os.path.join(ai_local._store_dir(ref), "inputs"))
+        turn_cfg, text = await runner_local_rpc.to_thread(runtime_images.prepare_turn, cfg,
+            staged, os.path.join(ai_local._store_dir(ref), "inputs"), text)
     except (ValueError, OSError) as exc:
         return {"ok": False, "error": str(exc)}
     if desktop_key:

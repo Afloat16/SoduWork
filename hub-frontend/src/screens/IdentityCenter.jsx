@@ -1,4 +1,4 @@
-import { translateText as tx, localeMap, useLocale } from '../i18n.js'
+import { translateText as tx, useLocale } from '../i18n.js'
 import React, { useId, useState } from 'react'
 import { api } from '../api.js'
 import { Icon, Loading, Modal, Confirm, toast, useAsync, SelectMenu } from '../ui.jsx'
@@ -15,7 +15,7 @@ const defaults = () => ({
 
 export default function IdentityCenter() {
   const listRef = useViewportHeight(180)
-  const uiLocale = useLocale();
+  useLocale()
   const query = useAsync(async () => {
     const [providers, orgs, roles] = await Promise.all([api.identityProviders(), api.orgs(), api.roleOptions()])
     return { providers: providers.items || [], orgs: orgs || [], roles: roles || [] }
@@ -58,15 +58,26 @@ export default function IdentityCenter() {
   }
 
   return <section className="admin-access-page idp-page">
-    <div className="statrow admin-access-summary">
-      <div className="stat"><div className="sv">{query.loading ? '—' : data.providers.length}</div><div className="sl"><span className="sd" style={{ background: 'var(--c-blue)' }} />{tx("身份源总数")}</div></div>
-      <div className="stat"><div className="sv">{query.loading ? '—' : ready}</div><div className="sl"><span className="sd" style={{ background: 'var(--ok)' }} />{tx("已通过测试")}</div></div>
-      <div className="stat"><div className="sv">{query.loading ? '—' : enabled}</div><div className="sl"><span className="sd" style={{ background: 'var(--accent)' }} />{tx("已开放登录")}</div></div>
-    </div>
-    <div className="admin-filterbar">
-      <p className="admin-access-note">{tx("保存并测试后才能启用，启用的身份源会显示在登录页。")}</p>
-      <div className="admin-filter-actions"><button className="btn btn-primary" onClick={() => setEditing(defaults())}><Icon name="plus" />{tx("接入身份源")}</button></div>
-    </div>
+    {!!data.providers.length && <>
+      <div className="admin-access-summary">
+        <div className="access-metric">
+          <span className="access-symbol" aria-hidden="true"><Icon name="key" /></span>
+          <strong>{query.loading ? '—' : data.providers.length}</strong><span>{tx("身份源总数")}</span>
+        </div>
+        <div className="access-metric" data-tone="active">
+          <span className="access-symbol" aria-hidden="true"><Icon name="check" /></span>
+          <strong>{query.loading ? '—' : ready}</strong><span>{tx("已通过测试")}</span>
+        </div>
+        <div className="access-metric">
+          <span className="access-symbol" aria-hidden="true"><Icon name="users" /></span>
+          <strong>{query.loading ? '—' : enabled}</strong><span>{tx("已开放登录")}</span>
+        </div>
+      </div>
+      <div className="admin-filterbar">
+        <p className="admin-access-note">{tx("保存并测试后才能启用，启用的身份源会显示在登录页。")}</p>
+        <div className="admin-filter-actions"><button className="btn btn-primary" onClick={() => setEditing(defaults())}><Icon name="plus" />{tx("接入身份源")}</button></div>
+      </div>
+    </>}
 
     <div ref={listRef} className="idp-list admin-viewport-list" role="region" tabIndex={0} aria-label={tx("企业身份源")} aria-busy={query.loading}>
       {query.loading && <Loading />}
@@ -81,18 +92,21 @@ export default function IdentityCenter() {
           {row.probeMessage && <div className={'idp-message ' + row.probeState}><Icon name={row.ready ? 'check' : 'alert'} /><span>{row.probeMessage}</span></div>}
         </div>
         <div className="admin-card-actions idp-actions"><button className="admin-card-action" disabled={busy === row.id} onClick={() => probe(row)}>
-          {busy === row.id ? tx("处理中…") : tx("测试连接")}</button>
-          <button className="admin-card-action is-primary" onClick={() => setEditing(row)}>{tx("配置")}</button>
+          <Icon name="activity" />{busy === row.id ? tx("处理中…") : tx("测试连接")}</button>
+          <button className="admin-card-action is-primary" onClick={() => setEditing(row)}><Icon name="pencil" />{tx("配置")}</button>
           <button className={'admin-card-action' + (row.enabled ? ' is-danger' : '')} disabled={!row.ready || busy === row.id}
             title={!row.ready ? tx("测试通过后才能启用") : ''} onClick={() => toggle(row)}>{row.enabled ? tx("停用") : tx("启用")}</button>
-          <button className="admin-card-action is-danger idp-delete" disabled={busy === row.id} onClick={() => setPendingDelete(row)}>{tx("删除")}</button></div>
+          <button className="admin-card-action is-danger idp-delete" disabled={busy === row.id} onClick={() => setPendingDelete(row)}><Icon name="trash" />{tx("删除")}</button></div>
       </article>)}
       {!query.loading && !data.providers.length && <div className="idp-empty"><div className="idp-empty-icon"><Icon name="key" /></div>
         <h3>{tx("还没有企业登录入口")}</h3><p>{tx("可以继续使用本地账号。接入 OIDC 后，员工会在同一个登录页看到企业入口。")}</p>
-        <button className="btn btn-primary" onClick={() => setEditing(defaults())}>{tx("接入第一个身份源")}</button></div>}
+        <button className="btn btn-primary" onClick={() => setEditing(defaults())}><Icon name="plus" />{tx("接入第一个身份源")}</button></div>}
     </div>
 
-    <p className="idp-protocol-note"><Icon name="shield" />{tx("支持 OIDC（Authorization Code + PKCE）；暂不支持 SAML。连接测试会检查发现地址、回调、密钥引用和签名能力。")}</p>
+    <details className="idp-protocol-note">
+      <summary>OIDC · {tx("测试连接")}</summary>
+      <p>{tx("支持 OIDC（Authorization Code + PKCE）；暂不支持 SAML。连接测试会检查发现地址、回调、密钥引用和签名能力。")}</p>
+    </details>
     {editing && <ProviderEditor value={editing} orgs={data.orgs} roles={data.roles}
       onClose={() => setEditing(null)} onDone={() => { setEditing(null); query.reload() }} />}
     {pendingDelete && <Confirm danger title={tx("删除")} confirmText={tx("删除")}
@@ -102,7 +116,7 @@ export default function IdentityCenter() {
 }
 
 function ProviderEditor({ value, orgs, roles, onClose, onDone }) {
-  const uiLocale = useLocale();
+  useLocale()
   const formId = useId()
   const original = value.id ? value : null
   const [form, setForm] = useState({ ...defaults(), ...value,
@@ -149,7 +163,9 @@ function ProviderEditor({ value, orgs, roles, onClose, onDone }) {
         issuer: issuerValue, clientId: clientId.value.trim(), scopes: configured,
         allowedDomains: Array.isArray(form.allowedDomains) ? form.allowedDomains : String(form.allowedDomains).split(/[\s,]+/).filter(Boolean) }
       const saved = original ? await api.updateIdentityProvider(original.id, body) : await api.createIdentityProvider(body)
+      // The save has committed. A failed probe must not invite a duplicate create.
       const checked = await api.probeIdentityProvider(saved.id)
+        .catch(error => ({ ready: false, probeMessage: error.message }))
       toast(checked.ready ? tx("已保存，连接测试通过；确认后即可启用") : tx("已保存，但测试没有通过：") + checked.probeMessage)
       onDone()
     } catch (e) { toast(tx("保存失败：") + e.message) }
@@ -160,10 +176,13 @@ function ProviderEditor({ value, orgs, roles, onClose, onDone }) {
     foot={dismiss => <><button className="btn btn-ghost" disabled={busy} onClick={dismiss}>{tx("取消")}</button><button className="btn btn-primary" type="submit" form={formId} disabled={busy}>{busy ? tx("正在保存并测试…") : tx("保存并测试")}</button></>}>
     <form id={formId} className="idp-form" noValidate onSubmit={submit}>
       <div className="idp-form-note"><Icon name="shield" /><p><b>{tx("这里不填写密钥明文。")}</b>{tx("机密客户端只填 Hub 上的环境变量名；SoduWork 测试时会验证变量是否存在。")}</p></div>
-      <ol>
-        <li>{tx("在身份平台创建 Web 应用，登记下方回调地址。")}</li>
-        <li>{tx("填写该应用的 Issuer 和 Client ID，保存并测试后再启用。")}</li>
-      </ol>
+      {!original && <details className="idp-protocol-note">
+        <summary>OIDC · {tx("测试连接")}</summary>
+        <ol>
+          <li>{tx("在身份平台创建 Web 应用，登记下方回调地址。")}</li>
+          <li>{tx("填写该应用的 Issuer 和 Client ID，保存并测试后再启用。")}</li>
+        </ol>
+      </details>}
       <div className="idp-form-grid">
         {!original && <label className="wide"><span>{tx("身份平台模板")}</span>
           <SelectMenu value={preset} onChange={event => selectPreset(event.target.value)}>
@@ -175,7 +194,7 @@ function ProviderEditor({ value, orgs, roles, onClose, onDone }) {
         <label className="wide"><span>Issuer</span><input className="f-in" name="issuer" required type="url" value={form.issuer} onChange={(e) => set('issuer', e.target.value)} placeholder={issuerExamples[preset]} /></label>
         <label><span>Client ID</span><input className="f-in" name="clientId" required maxLength={300} value={form.clientId} onChange={(e) => set('clientId', e.target.value)} placeholder="soduwork-console" /></label>
         <label><span>{tx("Client Secret 环境变量 ")}<small>{tx("公开客户端可留空")}</small></span><input className="f-in" value={form.clientSecretEnv} onChange={(e) => set('clientSecretEnv', e.target.value)} placeholder="SODUWORK_OIDC_CLIENT_SECRET" /></label>
-        <label className="wide"><span>{tx("回调地址")}</span><input className="f-in" value={form.redirectUri} onChange={(e) => set('redirectUri', e.target.value)} placeholder={callbackHint} /><small className="idp-field-help">{tx("身份平台中登记的地址必须与这里完全一致。建议：")}{form.redirectUri || callbackHint}</small></label>
+        <label className="wide"><span>{tx("回调地址")}</span><input className="f-in" value={form.redirectUri} onChange={(e) => set('redirectUri', e.target.value)} placeholder={callbackHint} />{!form.redirectUri && <small className="idp-field-help">{tx("身份平台中登记的地址必须与这里完全一致。建议：")}{callbackHint}</small>}</label>
         <label><span>{tx("允许的邮箱域 ")}<small>{tx("逗号分隔；空为不限制")}</small></span><input className="f-in" value={Array.isArray(form.allowedDomains) ? form.allowedDomains.join(', ') : form.allowedDomains} onChange={(e) => set('allowedDomains', e.target.value)} placeholder="company.com" /></label>
         <label><span>Scopes</span><input className="f-in" name="scopes" value={Array.isArray(form.scopes) ? form.scopes.join(' ') : form.scopes} onChange={(e) => set('scopes', e.target.value)} /></label>
       </div>

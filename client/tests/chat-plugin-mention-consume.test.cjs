@@ -58,6 +58,59 @@ async function pickTwo() {
   return api;
 }
 
+test('creation uses the built-in catalog row for display and rechecks access before sending', async () => {
+  const id = 'local:skill-studio';
+  const entry = { pluginId: id, name: 'Catalog skill assistant', version: '7.0', icon: 'catalog-icon',
+    builtIn: true, personal: true };
+  let payload = { items: [{ ...entry, builtIn: false, name: 'Lookalike' }, entry] };
+  const api = mention.create({ input, host, catalog: async () => payload });
+  api.setCreator({ pluginId: id, exit() {} });
+  await new Promise(resolve => setImmediate(resolve));
+  const [item] = api.selected();
+  assert.equal(item.name, entry.name);
+  assert.equal(item.icon, entry.icon);
+  assert.equal(item.builtIn, true);
+  assert.deepEqual(api.draft(), []);
+  const turn = await api.resolveCreator(id, {}, 'Create a skill', []);
+  assert.equal(turn.name, entry.name);
+  assert.equal(turn.version, entry.version);
+  payload = { items: [{ ...entry, enabled: false }] };
+  assert.equal(await api.resolveCreator(id, {}, 'Create a skill', []), null);
+  payload = { items: [{ ...entry, builtIn: false }] };
+  assert.equal(await api.resolveCreator(id, {}, 'Create a skill', []), null);
+  api.destroy();
+});
+
+test('a picker-bound creator keeps explicit input values for this turn only', async () => {
+  const pluginId = 'local:mcp-studio';
+  const item = { pluginId, name: 'Setup', personal: true, builtIn: true,
+    inputs: [{ key: 'brief', label: 'Brief', type: 'textarea' }] };
+  const api = mention.create({ input, host, catalog: async () => ({ items: [item] }) });
+  await api.select(pluginId, () => true, { keepText: true });
+  api.restore([{ pluginId, inputValues: { brief: 'Read reports', obsolete: 'ignored' } }]);
+  api.setCreator({ pluginId, exit() {} });
+  const turn = await api.resolveCreator(pluginId, {}, 'Connect', []);
+  assert.deepEqual(turn.inputValues, { brief: 'Read reports' });
+  api.consume([turn]);
+  const next = await api.resolveCreator(pluginId, {}, 'Connect', []);
+  assert.equal(next.inputValues.brief, undefined);
+  api.destroy();
+});
+
+test('a late catalog response cannot restore a creator after returning to ordinary chat', async () => {
+  let finish;
+  const api = mention.create({ input, host, catalog: () => new Promise(resolve => { finish = resolve; }) });
+  const pluginId = 'local:mcp-studio';
+  api.setCreator({ pluginId, exit() {} });
+  await new Promise(resolve => setImmediate(resolve));
+  api.setCreator(null);
+  finish({ items: [{ pluginId, name: 'Connector', personal: true, builtIn: true }] });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(api.selected(), []);
+  assert.deepEqual(api.draft(), []);
+  api.destroy();
+});
+
 test('consume keeps workflow plugins selected for follow-up turns', async () => {
   const api = await pickTwo();
   assert.equal(api.selected().length, 2, 'both plugins selected before the send');

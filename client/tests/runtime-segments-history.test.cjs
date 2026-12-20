@@ -106,3 +106,34 @@ test('runtime history merges authenticated account aliases without joining an in
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
   }
 });
+
+test('alias scans recheck a manifest replaced during a local save and reject missing or unstable replacements', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-runtime-history-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const app = { getPath: () => root }, record = { version: 1, id: 'chat', owner: 'owner-a',
+    segments: [], active: { sessionId: 'native-a', adapterId: 'pi' } };
+  await segments.save(app, record);
+  const metadata = require('../main/conversation/metadata-snapshot.cjs'), digest = metadata.digest;
+  const updated = { ...record, owner: 'owner-b', active: { sessionId: 'native-b', adapterId: 'pi' } };
+  let calls = 0, action = 'replace';
+  const mock = t.mock.method(metadata, 'digest', (dir, file) => {
+    if (++calls === 1 || action === 'unstable') {
+      if (action === 'replace') fs.writeFileSync(file, JSON.stringify(updated));
+      if (action === 'remove') fs.unlinkSync(file);
+      throw Object.assign(Error('Manifest changed during digest'), { code: 'CONVERSATION_METADATA_CHANGED' });
+    }
+    return digest(dir, file);
+  });
+  const writing = segments.save(app, updated);
+  try {
+    const [latest] = segments.identities(app);
+    assert.equal(latest.active.sessionId, 'native-b');
+    assert.equal(latest.owner, 'owner-b');
+    assert.equal(calls, 2);
+    for (action of ['unstable', 'remove']) {
+      calls = 0;
+      assert.throws(() => segments.identities(app), /Agent/);
+      assert.equal(calls, 2);
+    }
+  } finally { mock.mock.restore(); await writing; }
+});

@@ -1,11 +1,11 @@
-import { translateText as tx, localeMap, useLocale } from '../i18n.js'
+import { translateText as tx, useLocale } from '../i18n.js'
 import React from 'react'
 import { Icon } from '../ui.jsx'
 import { buildPluginDistributionState, INSTALLATION_LABEL } from './plugin-distribution-state.js'
 import './plugin-distribution-status.css'
 
 export function PluginDistributionStatus({ plugin, version, evaluationData, audienceData, lightweight = false }) {
-  const uiLocale = useLocale();
+  useLocale();
   if (!plugin || !version) return null
   const { policy, approved, bindings, catalogOpen, taskOpen, next, audience } =
     buildPluginDistributionState({ plugin, version, evaluationData, audienceData, lightweight })

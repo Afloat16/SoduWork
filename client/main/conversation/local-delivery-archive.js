@@ -9,12 +9,28 @@ async function exists(file) {
   try { await fs.lstat(file); return true; }
   catch (error) { if (error.code !== 'ENOENT') throw error; return false; }
 }
-async function publishArchive({ anchor, folder, target, bytes, guard }) {
-  if (await exists(target)) return target;
+function fallbackTarget(target) {
   // Revision hashes omit titles, so each filename needs its own directory when
   // hard links are unavailable. Existing legacy archives keep their paths.
+  const folder = path.dirname(target);
   const cachedFolder = path.join(path.dirname(folder), 'archive-' + hash(path.basename(folder) + '\0' + path.basename(target)));
-  const cachedTarget = path.join(cachedFolder, path.basename(target));
+  return path.join(cachedFolder, path.basename(target));
+}
+
+function longExtraction(target, files) {
+  // Explorer suggests the ZIP stem as the extraction folder. JS string
+  // lengths already count UTF-16 units. These are layout hints, never limits.
+  const folder = target.slice(0, -4);
+  return folder.length >= 248 || files.some(file => {
+    const member = path.win32.join(folder, file.path);
+    return member.length >= 260 || path.win32.dirname(member).length >= 248;
+  });
+}
+
+async function publishArchive({ anchor, folder, target, bytes, guard }) {
+  if (await exists(target)) return target;
+  const cachedTarget = fallbackTarget(target);
+  const cachedFolder = path.dirname(cachedTarget);
   assertNoLinks(anchor, cachedTarget);
   if (await exists(cachedTarget)) return cachedTarget;
   const staging = path.join(path.dirname(folder), '.delivery-' + randomUUID());
@@ -57,8 +73,24 @@ async function create({ app, owner, result, guard, revealFile = false }) {
       (!revealFile && (result.contentType !== 'application/zip' || !/\.zip$/i.test(result.filename))) ||
       !/^[a-f0-9]{64}$/.test(result.manifest?.revision || '') || !result.bytes) throw Error('当前成果不是压缩包');
   const anchor = app.getPath('userData');
-  const folder = path.join(anchor, 'delivery-archives', hash(owner), result.manifest.revision);
+  const root = path.join(anchor, 'delivery-archives');
+  let folder = path.join(root, hash(owner), result.manifest.revision);
   let target = path.join(folder, path.basename(result.filename));
+  if (process.platform === 'win32' && result.manifest.kind === 'bundle' &&
+      result.contentType === 'application/zip' && /\.zip$/i.test(target) &&
+      longExtraction(fallbackTarget(target), result.manifest.files)) {
+    // The fallback directory adds eight characters to the normal layout.
+    // Preserve both old locations, including any file edited by the user.
+    assertNoLinks(anchor, target);
+    if (!await exists(target)) {
+      const fallback = fallbackTarget(target);
+      assertNoLinks(anchor, fallback);
+      if (!await exists(fallback)) {
+        folder = path.join(root, hash(JSON.stringify([owner, result.manifest.revision])));
+        target = path.join(folder, path.basename(target));
+      }
+    }
+  }
   assertNoLinks(anchor, target); await fs.mkdir(folder, { recursive: true }); assertNoLinks(anchor, target);
   await guard();
   target = await publishArchive({ anchor, folder, target, bytes: result.bytes, guard });

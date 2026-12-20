@@ -131,10 +131,16 @@ function _appendTaskBinding(manager,taskId,taskTitle) {
     return {ok:true,taskId:id,taskTitle:title,tasks,taskIds:tasks.map((row)=>row.taskId),taskBindings:tasks.slice(),activeTaskId:id};
   }catch(error){return {ok:false,reason:"Issue binding save failed: "+String((error&&error.message)||error)};}
 }
-/* Probe SDK import directly to verify required runtime APIs. */
+// Startup, model discovery and the first open can arrive together in the worker.
+// Coalesce the entire load, including the local SDK patch and package discovery.
+let sdkPending;
 async function loadSdk(app) {
-  require('../windows-fs-watch-guard.cjs').install();
   if (_sdk) return _sdk;
+  if (!sdkPending) sdkPending = importSdk(app).finally(() => { sdkPending = null; });
+  return sdkPending;
+}
+async function importSdk(app) {
+  require('../windows-fs-watch-guard.cjs').install();
   const tried = [];
   for (const entry of sessionHelpers.entryCandidates(app)) {
     if (!fs.existsSync(entry)) { tried.push(entry + '（不存在）'); continue; }
@@ -244,9 +250,18 @@ async function archivedAccessPolicy(app, id, cwd, binding) {
   const modes = ['readonly', 'standard', 'full'];
   return modes.indexOf(last.mode) < modes.indexOf(branch.mode) ? last : branch;
 }
-async function archivedModelName(app, id) {
+async function archivedModelSelection(app, id, { preview = false } = {}) {
   const { entry } = await historyEntry(app, id, { strict: true });
-  return _archiveModels.get(entry) || '';
+  const saved = _archiveModels.get(entry);
+  if (!saved) return;
+  // Preserve the existing name-only preview contract outside native forks.
+  if (preview && !saved.inherited) return { name: saved.name };
+  return { name: saved.name, ...(saved.forkAdapterId ? { adapterId: saved.forkAdapterId } : {}),
+    ...(saved.providerId ? { providerId: saved.providerId } : {}),
+    ...(saved.thinkingLevel ? { thinkingLevel: saved.thinkingLevel } : {}) };
+}
+async function archivedModelName(app, id) {
+  return (await archivedModelSelection(app, id))?.name || '';
 }
 function _historyIndex(app) {
   const root = path.resolve(modelConfig.agentDir(app));
@@ -272,7 +287,8 @@ function _historyIndex(app) {
       };
       if (s.accessPolicy) _archivePolicies.set(row, { current: s.accessPolicy, pending: s.pendingAccessPolicy,
         last: s.lastAccessPolicy, lastPending: s.lastPendingAccessPolicy });
-      if (s.modelName) _archiveModels.set(row, s.modelName);
+      if (s.modelName || s.forkAdapterId) _archiveModels.set(row, { name: s.modelName, forkAdapterId: s.forkAdapterId,
+        providerId: s.modelProviderId, thinkingLevel: s.thinkingLevel, inherited: s.inherited });
       return row;
     } });
     _historyIndexes.set(root, index);
@@ -489,7 +505,7 @@ async function probe(app) {
 
 module.exports = {
   open, get, list, findBySessionId, closeAll, probe, loadSdk, prewarm, prewarmResources,
-  sessionResources, history, archivedHistory, historyEntry, archivedModelName, archivedAccessPolicy, archiveHistory, restoreHistory,
+  sessionResources, history, archivedHistory, historyEntry, archivedModelName, archivedModelSelection, archivedAccessPolicy, archiveHistory, restoreHistory,
   permanentlyDeleteHistory, archiveRoot, isArchived, setArchived, archiveState,
   SCOPE_ENTRY_TYPE, TASK_BINDING_ENTRY_TYPE,
   _taskBindingFromEntries,

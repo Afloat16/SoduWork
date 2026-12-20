@@ -25,9 +25,12 @@ const { root: deliveryRoot } = require('./delivery-workspace.cjs');
 const facadeSources = new WeakMap();
 const archiveSource = handle => facadeSources.get(handle) || handle;
 const turnArchives = new WeakMap();
+const replyFiles = new WeakMap();
 const continuationArchives = new WeakMap();
+const previewRecovery = new WeakMap();
 const archiveReaders = new WeakMap();
 const duplicateVersions = new WeakMap();
+const imageScans = new WeakMap();
 const RECORDS = new Map();
 const PENDING = new Map();
 const IDLE_MS = 20 * 60 * 1000;
@@ -90,11 +93,39 @@ function draftDiscovery(session, scanned, continued) {
   return { ...scanned, checkedRevisions, ...(continued && { excludedDrafts: continued.paths }) };
 }
 
-async function snapshotAsync(session, verified) {
+async function snapshotAsync(session, verified, shareImages = false) {
   if (!session) return null;
   if (session.historyArtifacts) return session.historyArtifacts.snapshotAsync(verified);
+  // A gallery can request many images in one turn. Share only the live
+  // inventory in flight, never file reads, archive grants or settled results.
+  const pending = shareImages && imageScans.get(session);
+  if (pending && pending.current()) return pending.request;
   const cwd = deliveryRoot(session.cwd, session.deliveryWorkspace), sessionId = session.sessionId, owner = session.deliveryOwner, history = session.artifactHistory;
   const asynchronous = session.outputSnapshotAsync, synchronous = session.outputSnapshot, list = session.outputs;
+  const source = archiveSource(session), changes = session.deliveryWorkspace ? session.deliveryFileChanges : session.fileChanges;
+  const current = () => deliveryRoot(session.cwd, session.deliveryWorkspace) === cwd && session.sessionId === sessionId &&
+    session.deliveryOwner === owner && session.artifactHistory === history && session.outputSnapshotAsync === asynchronous &&
+    session.outputSnapshot === synchronous && session.outputs === list && (!shareImages || !session.historyArtifacts &&
+      archiveSource(session) === source && (session.deliveryWorkspace ? session.deliveryFileChanges : session.fileChanges) === changes);
+  const request = scanLive(session, { cwd, history, asynchronous, synchronous, list, current });
+  if (!shareImages) return request;
+  imageScans.set(session, { current, request });
+  try { return await request; }
+  finally { if (imageScans.get(session)?.request === request) imageScans.delete(session); }
+}
+
+function retainedDrafts(cwd, history, continued) {
+  if (!Array.isArray(history?.items)) return [];
+  // Probe only potential package receipts before validation. Keep competing
+  // IDs in order. The final snapshot still revalidates every retained file.
+  const draft = file => file?.pluginDraft || pluginDrafts.SKILL_ARCHIVE.test(file?.relative);
+  const ids = new Set(history.items.filter(row => draft(row.metadata)).map(row => row.metadata.artifactId));
+  if (!ids.size) return [];
+  const items = history.items.filter(row => ids.has(row.metadata?.artifactId));
+  return versions.restore(cwd, { ...history, items }).filter(file => !continued?.paths.includes(file.path) && draft(file));
+}
+
+async function scanLive(session, { cwd, history, asynchronous, synchronous, list, current }) {
   const recovered = recoveredFiles(session);
   let scanned = typeof asynchronous === 'function'
     ? await asynchronous.call(session)
@@ -104,8 +135,7 @@ async function snapshotAsync(session, verified) {
   if (continued) await continued.refresh(scanned?.fileChanges);
   const discovery = draftDiscovery(session, scanned, continued);
   const candidates = cwd ? await pluginDrafts.collectAsync(cwd, discovery) : [];
-  const retained = versions.restore(cwd, history).filter(file =>
-    !continued?.paths.includes(file.path) && (file.pluginDraft || pluginDrafts.SKILL_ARCHIVE.test(file.relative)));
+  const retained = retainedDrafts(cwd, history, continued);
   if (retained.length) {
     // Recheck only exact retained package paths, including their current
     // resource revisions. A saved validation receipt is never authority.
@@ -125,8 +155,7 @@ async function snapshotAsync(session, verified) {
   const validation = await require('../pi-session/plugin-generation-gate.cjs').inspect({ handle: session, snapshot: scanned,
     files: merged.filter(file => !continued?.paths.includes(file.path)) });
   scanned = { ...scanned, pluginValidation: validation };
-  if (deliveryRoot(session.cwd, session.deliveryWorkspace) !== cwd || session.sessionId !== sessionId || session.deliveryOwner !== owner || session.artifactHistory !== history ||
-      session.outputSnapshotAsync !== asynchronous || session.outputSnapshot !== synchronous || session.outputs !== list)
+  if (!current())
     throw Object.assign(Error('会话成果来源已变化，请刷新后重试'), { code: 'ARTIFACT_SOURCE_CHANGED' });
   return sessionSnapshot(session, scanned, recovered, merged);
 }
@@ -189,6 +218,8 @@ async function viewSnapshotAsync(session) {
     const stamp = item.historicalVersion || await fs.promises.lstat(item.path, { bigint: true }).then(versions.stamp, () => null);
     if (copy.currentStamps.some(record => versions.same(record, stamp))) duplicateVersions.set(item, copy.versionId);
   }));
+  if (!session.taskRef && !session.historyPreview && !session.readOnly)
+    await require('./connector-draft.cjs').annotate(visible, archiveReaders);
   return { ...current, items: [...current.items, ...visible] };
 }
 
@@ -237,6 +268,8 @@ async function appendArchivedItems(session, current) {
   const reader = await getArchive();
   if (!reader) return current;
   await reader.authorize();
+  // Fallback readers belong to this request, not the shared live inventory.
+  current = { ...current, items: [...current.items] };
   const ids = new Set(current.items.map(item => item.artifactId));
   const relative = new Set(current.items.map(item => item.relative));
   for (const item of reader.snapshot().items) {
@@ -452,7 +485,7 @@ async function resolveView(session, artifactId, actionName) {
     if (!continuationArchives.has(archiveSource(session)))
       return { ok: false, reason: '这份成果已经更新，请刷新后重试' };
   }
-  const current = await snapshotAsync(session);
+  const current = await snapshotAsync(session, undefined, actionName === 'image' || actionName === 'image-full');
   const selected = current?.items.find(row => row.artifactId === artifactId);
   if (selected) {
     if (session.historyArtifacts?.prepare && !await session.historyArtifacts.prepare(selected.path))
@@ -524,6 +557,7 @@ function publicArtifact(ref, item, link) {
     ...(item.handoffFiles?.length ? { handoffFiles: item.handoffFiles } : {}),
     ...(item.handoffIssue ? { handoffIssue: item.handoffIssue } : {}),
     ...(archiveReaders.has(item) ? { archivedReadOnly: true } : {}),
+    ...(archiveReaders.has(item) && item.connectorDraft ? { connectorDraft: item.connectorDraft } : {}),
     ...(archiveReaders.has(item) && item.versionId && item.previewOf ? { previewOf: item.previewOf } : {}),
     // All verified frozen versions need their fingerprint to coalesce local and published delivery cards.
     ...(item?.versionId && item.turnId && archiveReaders.has(item) ?
@@ -679,7 +713,12 @@ async function authorizeRequest(record) {
 
 async function serve(record, request, response) {
   if (record.historyArtifacts) {
-    try { await authorizeRequest(record); } catch (_) { sendError(response, 404, 'Not found'); return; }
+    try { await authorizeRequest(record); }
+    catch (_) {
+      if (record.recoveredView) response.once('finish', () => stopRecord(record));
+      sendError(response, 404, 'Not found');
+      return;
+    }
   }
   record.lastUsed = Date.now();
   const method = String(request.method || 'GET').toUpperCase();
@@ -746,6 +785,9 @@ async function serve(record, request, response) {
 function stopRecord(record) {
   if (!record) return;
   record.closed = true;
+  const view = record.recoveredView;
+  record.recoveredView = null;
+  if (view) void view.close().catch(() => {});
   if (RECORDS.get(record.key) === record) RECORDS.delete(record.key);
   try { record.server.close(); } catch (_) { /* already closed */ }
   record.server.closeAllConnections?.();
@@ -783,8 +825,7 @@ function previewReader(found) {
     ? found.historyArtifacts.appPreview(found.item.frozenAppFiles) : found.historyArtifacts;
 }
 
-async function startResolvedPreview(found, ref, artifactId, session) {
-  const key = keyOf(ref, artifactId);
+async function startResolvedPreview(found, ref, artifactId, session, key = keyOf(ref, artifactId)) {
   const packagePage = draftPages.mount(found);
   const version = [found.path, found.stat.mtimeMs, found.stat.size, packagePage?.revision].join(':');
   const current = RECORDS.get(key);
@@ -801,7 +842,7 @@ async function startResolvedPreview(found, ref, artifactId, session) {
   const mount = versionFiles && found.item.kind === 'website' ? '.soduwork-preview-' + crypto.randomBytes(12).toString('hex') + '/' : '';
   const record = {
     download: needsArchiveDownload(found),
-    packagePage, frozenAppFiles: found.item.frozenAppFiles, versionFiles, mount, siteRoot: mount && (found.item.pluginPageEntry
+    packagePage, entries, frozenAppFiles: found.item.frozenAppFiles, versionFiles, mount, siteRoot: mount && (found.item.pluginPageEntry
       ? found.item.relative.slice(0, -found.item.pluginRelativePath.length) : path.posix.dirname(found.item.relative)), key, ref: String(ref || ''), artifactId: String(artifactId || ''),
     itemAt: Number(found.item.at || 0), version, root, entry, sourceReader: found.historyArtifacts, historyArtifacts,
     server: null, sockets: new Set(), url: '', lastUsed: Date.now(),
@@ -853,6 +894,39 @@ async function preview(session, ref, artifactId) {
   return promise;
 }
 
+// Only desktop tab operations can request a new reader. A request to an
+// expired preview URL must never trigger reauthorization.
+async function recoverPreview(session, ref, artifactId) {
+  if (!/^version:[a-f0-9]{64}$/.test(artifactId)) return;
+  const reopen = previewRecovery.get(archiveSource(session));
+  if (!reopen) return;
+  const previous = RECORDS.get(keyOf(ref, artifactId));
+  const fresh = await reopen();
+  if (!fresh) return;
+  const key = Symbol('history preview');
+  let retained = false;
+  try {
+    const found = await resolveView(fresh, artifactId);
+    if (!found.ok || found.item.kind !== 'website' || found.item.artifactId !== artifactId) return;
+    const entries = previewReader(found)?.packageFiles?.(found.item);
+    if (!entries?.length || previous && (!isDeepStrictEqual(previous.entries, entries) ||
+        !isDeepStrictEqual(previous.frozenAppFiles, found.item.frozenAppFiles))) return;
+    const started = await startResolvedPreview(found, ref, artifactId, fresh, key);
+    const record = RECORDS.get(key);
+    if (!started.ok || !record) return;
+    await record.historyArtifacts.authorize();
+    if (record.closed) return;
+    record.recoveredView = fresh;
+    retained = true;
+    return { url: started.url, close: () => stopRecord(record) };
+  } finally {
+    if (!retained) {
+      stopRecord(RECORDS.get(key));
+      await fresh.close();
+    }
+  }
+}
+
 async function previewInput(session, ref, rawTarget, cacheAccess) {
   if (!session || (!session.cwd && !cacheAccess)) return { ok: false, reason: '这条会话已经结束' };
   const target = path.resolve(String(rawTarget || ''));
@@ -883,7 +957,7 @@ async function action(session, ref, artifactId, rawAction, deps) {
   const actionName = String(rawAction || '');
   if (session?.historyArtifacts) {
     await session.historyArtifacts.authorize();
-    if (!['preview', 'status', 'stop', 'read', 'image', 'image-full', 'open', 'location'].includes(actionName))
+    if (!['preview', 'status', 'stop', 'read', 'image', 'image-full', 'svg-source', 'open', 'open-media-copy', 'location'].includes(actionName))
       return { ok: false, reason: '历史成果仅支持查看已核验的文件' };
   }
   if (actionName === 'preview') return preview(session, ref, artifactId);
@@ -899,9 +973,16 @@ async function action(session, ref, artifactId, rawAction, deps) {
     stopRecord(RECORDS.get(key));
     return { ok: true, artifactId, status: 'stopped' };
   }
-  const found = await resolveView(session, artifactId, actionName);
+  // Referencing a vector uses the same indexed revision as the image preview.
+  const svgSource = actionName === 'svg-source';
+  const found = await resolveView(session, artifactId, svgSource ? 'image-full' : actionName);
   if (!found.ok) return found;
-  if (actionName === 'open' && found.historyArtifacts && !MIME[path.extname(found.path).toLowerCase()]) {
+  const mediaCopy = actionName === 'open-media-copy';
+  if (mediaCopy && (!archiveReaders.has(found.item) || !found.historyArtifacts || !found.item.versionId ||
+      !/\.(?:png|jpe?g|gif|webp|bmp|avif|mp4|m4v|webm|mov|ogv)$/i.test(found.path))) {
+    return { ok: false, reason: '仅支持打开已核验的图片或视频副本' };
+  }
+  if (mediaCopy || (actionName === 'open' && found.historyArtifacts && !MIME[path.extname(found.path).toLowerCase()])) {
     if (needsArchiveDownload(found)) {
       const opened = await preview(session, ref, artifactId);
       if (opened.ok) {
@@ -924,7 +1005,7 @@ async function action(session, ref, artifactId, rawAction, deps) {
   }
   if (archiveReaders.has(found.item)) {
     if (actionName === 'open') return preview(session, ref, artifactId);
-    if (!['read', 'image', 'image-full'].includes(actionName))
+    if (!['read', 'image', 'image-full', 'svg-source'].includes(actionName))
       return { ok: false, reason: '历史成果仅支持查看已核验的文件' };
   }
   if (actionName === 'location') return { ok: true, path: found.path };
@@ -970,9 +1051,10 @@ async function action(session, ref, artifactId, rawAction, deps) {
     return { ok: true, path: found.path, size: found.stat.size, tooBig: found.stat.size > READ_CAP,
       text };
   }
-  if (actionName === 'image' || actionName === 'image-full') {
+  if (svgSource || actionName === 'image' || actionName === 'image-full') {
     const mimeType = MIME[path.extname(found.path).toLowerCase()];
-    if (!/^image\/(?:png|jpeg|gif|webp|x-icon)$/.test(mimeType || ''))
+    if (svgSource && mimeType !== 'image/svg+xml') return { ok: false, reason: '这份成果不是 SVG 图片' };
+    if (!/^image\/(?:png|jpeg|gif|webp|x-icon|svg\+xml)$/.test(mimeType || ''))
       return { ok: false, reason: '这份成果不是支持内嵌预览的图片' };
     if (found.stat.size > 20 * 1024 * 1024) return { ok: false, reason: '图片超过 20 MB，请在原生应用中打开' };
     let data;
@@ -991,6 +1073,18 @@ async function action(session, ref, artifactId, rawAction, deps) {
       } finally { fs.closeSync(fd); }
     } else data = fs.readFileSync(found.path);
     if (data.length > 20 * 1024 * 1024) return { ok: false, reason: '图片超过 20 MB' };
+    if (svgSource) {
+      if (found.historyArtifacts) await found.historyArtifacts.authorize();
+      return { ok: true, name: path.basename(found.path), mimeType, size: data.length, data: data.toString('base64') };
+    }
+    if (mimeType === 'image/svg+xml') {
+      const png = await require('../svg-preview.cjs').renderSvg(data, actionName === 'image' ? 960 : 4096);
+      if (found.historyArtifacts) {
+        await found.historyArtifacts.authorize();
+        if (!found.historyArtifacts.verify(found.path)) throw Error('成果文件已改变或无法读取');
+      }
+      return { ok: true, path: found.path, ...png };
+    }
     if (actionName === 'image' && deps.nativeImage) {
       const image = deps.nativeImage.createFromBuffer(data);
       if (!image.isEmpty()) {
@@ -1043,9 +1137,15 @@ module.exports = {
     const source = facadeSources.get(facade);
     facadeSources.delete(facade);
     turnArchives.delete(source);
+    previewRecovery.delete(source);
+    replyFiles.delete(source);
     continuationArchives.delete(source);
   },
+  recoverPreview,
+  bindPreviewRecovery(handle, reopen) { previewRecovery.set(archiveSource(handle), reopen); },
   bindTurnArchives(handle, readers) { turnArchives.set(archiveSource(handle), readers); },
+  bindReplyFiles(handle, access) { replyFiles.set(archiveSource(handle), access); },
+  replyFiles(handle, token) { return replyFiles.get(archiveSource(handle))?.(token); },
   bindContinuationArchive(handle, reader) { continuationArchives.set(archiveSource(handle), reader); },
   snapshotAsync,
   decorate,

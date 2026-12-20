@@ -22,21 +22,24 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 if TYPE_CHECKING or __package__:
     from . import (
         acp_model_options,
         codex_acp_outcome,
         codex_generated_image,
+        dsh_runtime,
         opencode_model_selection,
         opencode_runtime_config,
         opencode_session_migration,
         opencode_turn_outcome,
         qwen_runtime,
         runtime_images,
+        svg_source,
         zeroclaw_enterprise,
     )
+    from .access_scope import protected
     from .acp_access import AccessError, BridgeAccess
     from .acp_process import OwnedProcessGroup, ProcessCleanupError, close_process
     from .acp_transition import Transition
@@ -44,13 +47,16 @@ else:  # direct script entry used by source Runner
     import acp_model_options
     import codex_acp_outcome
     import codex_generated_image
+    import dsh_runtime
     import opencode_model_selection
     import opencode_runtime_config
     import opencode_session_migration
     import opencode_turn_outcome
     import qwen_runtime
     import runtime_images
+    import svg_source
     import zeroclaw_enterprise
+    from access_scope import protected
     from acp_access import AccessError, BridgeAccess
     from acp_process import OwnedProcessGroup, ProcessCleanupError, close_process
     from acp_transition import Transition
@@ -150,6 +156,15 @@ def _stderr_detail(head: list[str], tail: list[str]) -> str:
         if len(selected) >= 8:
             break
     return ("; " + " | ".join(selected)) if selected else ""
+
+
+class _WriteIdentity(NamedTuple):
+    session: str
+    authority: str
+    path: str
+    target: str
+    digest: bytes
+    version: tuple | None
 
 
 class BridgeError(RuntimeError):
@@ -282,9 +297,15 @@ class AcpBridge:
         if not os.path.isdir(self.cwd):
             raise BridgeError("Task workspace does not exist")
         self.agent_name = agent_name
+        self._dsh_lease = None
         self.access = BridgeAccess(agent_name=agent_name)
+        # A probe or unattended job has no human to authorize host mutations.
+        if permission == "request":
+            permission = "workspace" if self.access.mode == "request" else "readonly"
         self.permission = "readonly" if self.access.mode == "readonly" else permission
         self.session_id = session_id
+        self._approved_write: tuple[str, _WriteIdentity] | None = None
+        self._live_write: tuple[str, str, bytes] | None = None
         self.allow_terminal = bool(allow_terminal and self.permission != "readonly")
         self.initialize_only = False
         self.catalog_only = False
@@ -325,6 +346,8 @@ class AcpBridge:
         self.outcome: opencode_turn_outcome.Observer | None = None
         self.dsh_can_compact = False
         self.dsh_compact_reply: list[str] | None = None
+        self.zeroclaw_turn: zeroclaw_enterprise.Turn | None = None
+        self.zeroclaw_profile = ""
         # The Runner owns this flag. A managed task must not receive a fresh
         # pair of bridge retries every time its persisted controller resumes it.
         self.task_output_recovery_owned = os.environ.get(_TASK_OUTPUT_RECOVERY_ENV) == "1"
@@ -333,8 +356,21 @@ class AcpBridge:
         flags = ({"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
                  if os.name == "nt" else {"start_new_session": True})
         agent_env = self.access.agent_environment(self.agent_name, os.environ.copy())
-        if self.agent_name == "zeroclaw" and os.name == "nt":
-            zeroclaw_enterprise.restore_windows_provider_names(agent_env)
+        if self.agent_name == "zeroclaw":
+            if os.name == "nt":
+                zeroclaw_enterprise.restore_windows_provider_names(agent_env)
+            # Unattended probes have no approval channel. Do not advertise host
+            # writes or expose native mutations through the managed provider.
+            if not self.access.enabled:
+                self.permission = "readonly"
+                self.allow_terminal = False
+            if self.access.enabled or agent_env.get("ZEROCLAW_CONFIG_DIR"):
+                profile = self.access.mode if self.access.enabled else "readonly"
+                try:
+                    zeroclaw_enterprise.configure_access(agent_env, profile)
+                except ValueError as exc:
+                    raise BridgeError(str(exc)) from exc
+                self.zeroclaw_profile = profile
         agent_env.pop(runtime_images.ENV_KEY, None)
         # This is host control, not provider configuration or a tool environment.
         agent_env.pop(_TASK_OUTPUT_RECOVERY_ENV, None)
@@ -355,6 +391,10 @@ class AcpBridge:
             self.outcome.on_usage = _emit_usage
             agent_env = self.outcome.environment(agent_env)
         try:
+            if self.agent_name == "dsh" and (host := agent_env.get("DSH_PATH")):
+                # Standalone adapters can run without a managed runtime directory.
+                if os.path.isdir(os.path.dirname(host)):
+                    self._dsh_lease = dsh_runtime.lock_host(host)
             self.proc = subprocess.Popen(
                 self.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, cwd=self.cwd, env=agent_env,
@@ -491,23 +531,135 @@ class AcpBridge:
             raw = handle.read(_MAX_FILE_BYTES + 1)
         if len(raw) > _MAX_FILE_BYTES:
             raise BridgeError("A single file read cannot exceed 4 MB")
-        content = raw.decode("utf-8", errors="replace")
+        # Follow-up tool calls can read the original SVG after the bounded
+        # attachment excerpt. Decode before selecting lines, without trimming.
+        if svg_source.is_svg(path):
+            try:
+                content = svg_source.decode_text(raw)
+            except ValueError as exc:
+                raise BridgeError(str(exc)) from exc
+        else:
+            content = raw.decode("utf-8", errors="replace")
         if first == 1 and limit is None:
             return {"content": content}
         lines = content.splitlines(keepends=True)
         end = None if limit is None else first - 1 + limit
         return {"content": "".join(lines[first - 1:end])}
 
+    def _delegated_write(self, params: dict, call: dict) -> _WriteIdentity | None:
+        """Only complete, single-file write inputs can cover the delegated ACP write."""
+        tool_id = call.get("toolCallId")
+        if not isinstance(tool_id, str) or not tool_id:
+            return None
+        meta, raw = call.get("_meta"), call.get("rawInput")
+        if not isinstance(raw, dict):
+            return None
+        if self.agent_name == "codebuddy":
+            if (isinstance(meta, dict) and meta.get("codebuddy.ai/toolName") == "Write"
+                    and set(raw) == {"file_path", "content"}):
+                return self._write_identity(params, raw["file_path"], raw["content"])
+            return None
+        if call.get("kind") != "edit" or self.access.mode != "standard":
+            return None
+        if (self.agent_name == "qwen" and isinstance(meta, dict) and meta.get("toolName") == "write_file"
+                and set(raw) == {"file_path", "content"}):
+            path, content = raw["file_path"], raw["content"]
+        elif (self.agent_name == "opencode" and set(raw) == {"filepath", "diff"}
+              and isinstance(raw["diff"], str)):
+            # The separate external_directory request is never a write grant.
+            # OpenCode supplies actual bytes on the live tool, not on its gate.
+            live = self.access.native_calls.get(tool_id, ({}, 0))[0]
+            original = live.get("rawInput")
+            if (live.get("kind") != "edit" or not isinstance(original, dict)
+                    or live.get("locations") and live["locations"] != call.get("locations")
+                    or set(original) != {"filePath", "content"} or original["filePath"] != raw["filepath"]):
+                return None
+            path, content = original["filePath"], original["content"]
+        else:
+            # Kimi's initial approval may contain only display text.
+            return None
+        changes = call.get("content")
+        if (not isinstance(changes, list) or len(changes) != 1 or not isinstance(changes[0], dict)
+                or changes[0].get("type") != "diff" or changes[0].get("path") != path
+                or changes[0].get("newText") != content or call.get("locations") != [{"path": path}]):
+            return None
+        return self._write_identity(params, path, content)
+
+    def _write_identity(self, params: dict, path, content) -> _WriteIdentity | None:
+        # Bind the reviewed path, resolved target and bytes to this prompt.
+        metadata = params.get("_meta")
+        trace = metadata.get("traceparent") if isinstance(metadata, dict) else None
+        if (not self.prompt_active or not self.session_id or self.permission != "workspace"
+                or not isinstance(path, str) or not os.path.isabs(path) or "\0" in path
+                or not isinstance(content, str) or params.get("sessionId") != self.session_id):
+            return None
+        version = None
+        try:
+            if self.agent_name == "codebuddy":
+                if self.access.mode != "request" or not isinstance(trace, str) or not 1 <= len(trace) <= 256:
+                    return None
+                target = _safe_path(self.cwd, path)
+                if not self.access.automatic_path(self.cwd, path, write=True):
+                    return None
+            elif self.agent_name in {"qwen", "opencode"} and self.access.mode == "standard":
+                # These clients omit a trace on fs/write_text_file. Only match
+                # explicit external writes, never aliases or protected resources.
+                target = os.path.realpath(path)
+                trace = self.access.policy.get("policyHash")
+                root = self.access.policy.get("workspaceRoot")
+                if (not trace or not root or os.path.realpath(root) != self.cwd
+                        or self.access.automatic_path(self.cwd, path, write=True)
+                        or self.access.read_scope.contains(self.cwd, path) or protected(path, write=True)
+                        or target != path):
+                    return None
+                if os.path.exists(path):
+                    info = os.stat(path)
+                    if not os.path.isfile(path) or info.st_nlink != 1:
+                        return None
+                    version = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+            else:
+                return None
+        except (BridgeError, OSError, ValueError):
+            return None
+        return _WriteIdentity(self.session_id, trace, path, target, hashlib.sha256(content.encode("utf8")).digest(), version)
+
     def _write_text_file(self, params: dict) -> dict:
         if self.permission != "workspace":
             raise BridgeError("Read-only sessions cannot write files")
-        path = (self.access.path(self.cwd, str(params.get("path") or ""), write=True,
-                                      arguments={"contentDigest": hashlib.sha256(
-                                          str(params.get("content") or "").encode("utf-8")).hexdigest()})
-                if self.access.enabled else _safe_path(self.cwd, str(params.get("path") or "")))
+        approved, self._approved_write = self._approved_write, None
         content = str(params.get("content") or "")
         if len(content.encode("utf-8")) > _MAX_FILE_BYTES:
             raise BridgeError("A single file write cannot exceed 4 MB")
+        value = str(params.get("path") or "")
+        if approved and self.agent_name in {"qwen", "opencode"}:
+            # No host call ID: ambiguous, interrupted or overlapping calls
+            # must use the ordinary host permission path.
+            call_id, identity = approved
+            origin = {"version": 1, "source": "write_file"}
+            running = [key for key, state in self.transition.tools.items() if state not in {"completed", "failed"}]
+            if (self._live_write != (call_id, identity.path, identity.digest) or running != [call_id]
+                    or self.transition.tools[call_id] != "in_progress"
+                    or self.agent_name == "qwen" and params.get("_meta") != {"bom": False, "qwen-code/tool-write-origin": origin}
+                    or params.get("toolCallId", call_id) != call_id or self.transition.requested):
+                approved = None
+        current = self._write_identity(params, value, params.get("content")) if approved else None
+        if approved and current and self.agent_name == "opencode" and current.version != approved[1].version:
+            # OpenCode also writes locally while notifying the ACP client.
+            # A matching, already-applied edit requires no filesystem mutation.
+            if current._replace(version=approved[1].version) == approved[1] and current.version:
+                try:
+                    with open(current.target, "rb") as handle:
+                        if handle.read(_MAX_FILE_BYTES + 1) == content.encode("utf-8"):
+                            return {}
+                except OSError:
+                    pass
+        if approved and current == approved[1]:
+            path = current.target
+        elif self.access.enabled:
+            path = self.access.path(self.cwd, value, write=True,
+                                    arguments={"contentDigest": hashlib.sha256(content.encode("utf-8")).hexdigest()})
+        else:
+            path = _safe_path(self.cwd, value)
         parent = os.path.dirname(path)
         if not os.path.isdir(parent):
             raise BridgeError("Target directory does not exist")
@@ -562,6 +714,17 @@ class AcpBridge:
         return terminal
 
     def _client_request(self, method: str, params: dict) -> dict | None:
+        if (self.agent_name in {"qwen", "opencode"} and self._approved_write
+                and (method != "fs/write_text_file" or self.transition.requested)):
+            self._approved_write = None
+        if self.access.mode == "request" and method in {"fs/write_text_file", "fs/read_text_file", "terminal/create"}:
+            if not self.session_id or params.get("sessionId") != self.session_id:
+                raise AccessError("This request does not belong to the active session")
+            # Approval of a new tool may not expand the previous workspace boundary.
+            if method == "terminal/create":
+                _safe_path(self.cwd, str(params.get("cwd") or self.cwd))
+            elif method == "fs/write_text_file" or not self.access.read_scope.allows(self.cwd, str(params.get("path") or "")):
+                _safe_path(self.cwd, str(params.get("path") or ""))
         if method == "fs/read_text_file":
             return self._read_text_file(params)
         if method in {"fs/write_text_file", "terminal/create"} and self.transition.requested:
@@ -598,7 +761,8 @@ class AcpBridge:
         if method == "session/update":
             params = message.get("params") or {}
             owner = params.get("sessionId")
-            if self.agent_name in _CODEX_AGENTS and self.session_id and owner and owner != self.session_id:
+            if ((self.agent_name in _CODEX_AGENTS or self.agent_name == "zeroclaw")
+                    and self.session_id and owner and owner != self.session_id):
                 return
             update = params.get("update") or {}
             if (self.prompt_active and params.get("sessionId") == self.session_id
@@ -646,8 +810,22 @@ class AcpBridge:
             "message": "Unsupported SoduWork Runner client method: " + method}})
 
     def _permission_result(self, params: dict) -> dict:
+        self._approved_write = None
+        cancelled = {"outcome": {"outcome": "cancelled"}}
+        if not isinstance(params, dict) or not isinstance(params.get("toolCall", {}), dict):
+            return cancelled
+        if (self.session_id and params.get("sessionId") is not None and params.get("sessionId") != self.session_id
+                or (self.access.mode == "request" or self.agent_name == "zeroclaw" and self.access.enabled)
+                and (not self.session_id or params.get("sessionId") != self.session_id)):
+            return cancelled
         call = params.get("toolCall") or {}
         raw_options = params.get("options") or []
+        if (not isinstance(raw_options, list) or not 1 <= len(raw_options) <= 64
+                or any(not isinstance(item, dict) or not isinstance(item.get("optionId"), str)
+                       or not item["optionId"].strip() or len(item["optionId"]) > 1024
+                       for item in raw_options)
+                or len({item["optionId"] for item in raw_options}) != len(raw_options)):
+            return cancelled
         kimi_approval = {"approve_once": "allow_once", "approve_always": "allow_always",
                          "reject": "reject_once"}
         # Kimi can also request permission to *run* AskUserQuestion. Its
@@ -675,31 +853,39 @@ class AcpBridge:
                 self.answered_question = str(call["toolCallId"])
                 self.prompt_thought = self.prompt_activity = False
             return {"outcome": {"outcome": "selected", "optionId": choice}}
-        options = [item for item in (params.get("options") or [])
-                   if isinstance(item, dict) and item.get("optionId")]
-        approved = self.permission != "readonly"
-        if self.transition.permission_blocked(params):
-            approved = False
-        elif self.access.enabled:
+        # A workspace flag describes file capabilities, never consent. An
+        # ambiguous or permanent choice cannot represent a one-time grant.
+        allow = [item for item in raw_options if item.get("kind") == "allow_once"]
+        approved = False
+        if (not self.transition.permission_blocked(params) and self.access.enabled and len(allow) == 1
+                and (self.permission != "readonly" or self.access.mode == "readonly")):
+            write = self._delegated_write(params, call)
             approved = self.access.native_permission(params)
+            if approved and write:
+                self._approved_write = (call["toolCallId"], write)
             if not approved:
                 self.transition.next_poll = 0
                 self.transition.tick("permission")
                 self.transition.permission_blocked(params)
-        wanted = (("allow_once",) if approved else ("reject_once", "reject_always"))
-        selected = next((item for kind in wanted for item in options
-                         if item.get("kind") == kind), None)
+        selected = allow[0] if approved else next((item for item in raw_options
+                                                   if item.get("kind") == "reject_once"), None)
         if not selected:
-            selected = next((item for item in options
-                             if str(item.get("kind") or "").startswith("reject_")),
-                            None)
-        if not selected:
-            return {"outcome": {"outcome": "cancelled"}}
+            return cancelled
         return {"outcome": {"outcome": "selected",
                             "optionId": selected["optionId"]}}
 
     def _flush_message(self, extra: str = "") -> None:
-        text = "".join(self.message_parts).strip()
+        text = "".join(self.message_parts)
+        if self.zeroclaw_turn and self.zeroclaw_turn.defer() and not self.message_stream_emitted:
+            if self.zeroclaw_turn.is_draft(text.strip()):
+                self.message_parts.clear()
+                text = ""
+            else:
+                self.prompt_activity |= bool(text.strip())
+        else:
+            text = text.strip()
+        if self.zeroclaw_turn:
+            self.zeroclaw_turn.thought_tail = ""
         suffix = ("\n\n" if text and extra else "") + extra
         # ACP agents stream `agent_message_chunk` events.  Those chunks are
         # emitted as they arrive below; only emit the accumulated snapshot
@@ -770,8 +956,41 @@ class AcpBridge:
         self.native_images.clear()
         return "\n".join(links)
 
+    def _observe_write(self, update: dict, same_session: bool) -> None:
+        # OpenCode publishes the live input before approval, Qwen just after.
+        call_id = update.get("toolCallId")
+        reset = (not same_session or update.get("sessionUpdate") == "tool_call"
+                 or update.get("kind") not in (None, "edit"))
+        if reset or self._approved_write and call_id != self._approved_write[0]:
+            self._approved_write = None
+        if (reset or not self._live_write or call_id != self._live_write[0]
+                or "rawInput" in update or "status" in update):
+            self._live_write = None
+        raw = update.get("rawInput")
+        key = "file_path" if self.agent_name == "qwen" else "filePath"
+        meta = update.get("_meta")
+        builtin = (self.agent_name != "qwen" or isinstance(meta, dict)
+                   and meta.get("toolName") == "write_file" and meta.get("provenance") == "builtin")
+        if (builtin and same_session and self.prompt_active and self.access.mode == "standard"
+                and update.get("kind") == "edit" and update.get("status") == "in_progress"
+                and isinstance(raw, dict) and set(raw) == {key, "content"}
+                and isinstance(raw[key], str) and isinstance(raw["content"], str)):
+            self._live_write = (call_id, raw[key], hashlib.sha256(raw["content"].encode("utf8")).digest())
+        if self._approved_write:
+            _, identity = self._approved_write
+            # Qwen uses a null line number for a whole-file edit.
+            locations = update.get("locations")
+            if (locations and locations not in ([{"path": identity.path}], [{"path": identity.path, "line": None}])
+                    or "rawInput" in update and self._live_write != (call_id, identity.path, identity.digest)):
+                self._approved_write = None
+
     def _update(self, update: dict, *, same_session: bool = False) -> None:
         kind = str(update.get("sessionUpdate") or "")
+        if (self._approved_write and update.get("toolCallId") == self._approved_write[0]
+                and update.get("status") in ("completed", "failed", "cancelled")):
+            self._approved_write = None
+        if self.agent_name in {"qwen", "opencode"} and kind in {"tool_call", "tool_call_update"}:
+            self._observe_write(update, same_session)
         if self.agent_name == "dsh" and kind == "available_commands_update":
             self.dsh_can_compact = any(
                 isinstance(command, dict) and command.get("name") == "compact"
@@ -781,6 +1000,8 @@ class AcpBridge:
             return
         if self.loading:
             return
+        if self.zeroclaw_turn and same_session and kind in ("tool_call", "tool_call_update"):
+            update = self.zeroclaw_turn.tool_event(update)
         if self.transition.update(update) is False:
             return
         if self.scratch_images and self.prompt_active and same_session:
@@ -803,6 +1024,8 @@ class AcpBridge:
             # message (DSH); only a tool, new message or turn ends that stream.
             if self.message_parts and not self.message_has_native_id:
                 self._flush_message()
+            if self.zeroclaw_turn and same_session:
+                self.zeroclaw_turn.thought(text)
             if not getattr(self, "thought_stream", ""):
                 self.thought_count = getattr(self, "thought_count", 0) + 1
                 self.thought_stream = "acp:thought:%s" % self.thought_count
@@ -810,6 +1033,10 @@ class AcpBridge:
                    "delta": text, "done": False}})
             return
         if kind == "agent_message_chunk":
+            if self.zeroclaw_turn and self.zeroclaw_turn.write_failure:
+                # A model can still claim success after a rejected native write.
+                # Use the tool receipt until the same target has been written.
+                return
             content = _text(update.get("content"))
             message_id = str(update.get("messageId") or "")
             if self.message_parts and message_id and message_id != self.message_id:
@@ -821,7 +1048,6 @@ class AcpBridge:
                     self.message_id = message_id
                     self.message_has_native_id = True
                 return
-            self.prompt_activity |= bool(content.strip())
             self._flush_thought()
             if message_id:
                 self.message_id = message_id
@@ -833,6 +1059,9 @@ class AcpBridge:
             if self.expected_chat_file and self.prompt_active and same_session:
                 # The last root message can be flushed by a trailing plan or usage update.
                 self.delivery_answer_parts = self.message_parts
+            if self.zeroclaw_turn and self.zeroclaw_turn.defer() and not self.message_stream_emitted:
+                return
+            self.prompt_activity |= bool(content.strip())
             self.message_stream_emitted = True
             _emit({"type": "text", "part": {
                 "streamId": self.message_id, "text": content, "delta": content, "done": False,
@@ -940,6 +1169,7 @@ class AcpBridge:
 
     def _prompt(self, content) -> dict:
         self.prompt_active = True
+        self.zeroclaw_turn = zeroclaw_enterprise.Turn(self.cwd) if self.agent_name == "zeroclaw" else None
         self.delivery_answer_parts = []
         self.prompt_thought = self.prompt_activity = False
         self.answered_question = ""
@@ -950,6 +1180,7 @@ class AcpBridge:
             result = self.request("session/prompt", {"sessionId": self.session_id, "prompt": content})
         finally:
             self.prompt_active = False
+            self._approved_write = self._live_write = None
         # OpenCode returns only the last model message. It, Kimi and Qwen
         # already emit per-step receipts. Codex account mode uses its own model.
         if self.agent_name not in {"opencode", "kimi", "qwen", "codex"} and not self.dsh_root_usage_seen:
@@ -968,6 +1199,13 @@ class AcpBridge:
             self.dsh_compact_reply = None
 
     def run(self, prompt: str) -> int:
+        if self.agent_name == "freehand" and not self.initialize_only:
+            # A management probe may initialize the CLI. Only a live,
+            # authenticated full grant may open or resume a session.
+            if (not self.access.enabled or self.access.mode != "full" or self.permission != "workspace"
+                    or self.access.policy.get("workspaceRoot") != self.cwd):
+                raise BridgeError("ACCESS_POLICY_UNSUPPORTED: FreeHand 需要在本机对话中明确授权完全访问。")
+            self.access.apply(self, {})
         self.start()
         init = self.request("initialize", {
             "protocolVersion": _PROTOCOL,
@@ -975,12 +1213,23 @@ class AcpBridge:
             "clientInfo": {
                 "name": "soduwork-runner", "title": "SoduWork Runner", "version": "1"},
         })
+        if self.agent_name == "freehand":
+            info = init.get("agentInfo")
+            if not isinstance(info, dict) or info.get("name") != "freehand" or info.get("version") != "0.1.5":
+                raise BridgeError("FreeHand 版本不兼容，请在引擎管理中安装已验证的版本。")
         if self.initialize_only:
             if type(init.get("protocolVersion")) is not int or init["protocolVersion"] != _PROTOCOL:
                 raise BridgeError("ACP protocol version is incompatible")
             return 0
         if int(init.get("protocolVersion") or 0) != _PROTOCOL:
             raise BridgeError("ACP protocol version is incompatible")
+        if self.agent_name == "zeroclaw" and self.access.enabled:
+            # This CLI has no session/set_mode. Only the reviewed risk-profile
+            # implementation may acknowledge our process-level configuration.
+            info = init.get("agentInfo")
+            if (not isinstance(info, dict) or info.get("name") != "zeroclaw-acp"
+                    or info.get("version") != "0.9.0"):
+                raise BridgeError("ACCESS_POLICY_UNSUPPORTED: 无法确认 ZeroClaw 权限配置，请在引擎管理中安装已验证的版本。")
         # Cursor reuses a prior CLI sign-in via ACP before opening or resuming a
         # session. Other advertised methods can require interactive authorization.
         methods = init.get("authMethods")
@@ -1042,7 +1291,8 @@ class AcpBridge:
         finally:
             if self.catalog_only and (capabilities.get("sessionCapabilities") or {}).get("delete") is not None:
                 self.request("session/delete", {"sessionId": self.session_id})
-        self.access.apply(self, session_config)
+        if self.agent_name != "freehand":
+            self.access.apply(self, session_config)
         _emit({"type": "session", "sessionID": self.session_id})
         _emit({"type": "step_start"})
         continued_output = False
@@ -1055,7 +1305,8 @@ class AcpBridge:
         destination = []
         if self.expected_chat_file and self.permission == "workspace" and self.access.mode != "readonly":
             try:
-                destination = [dialogue_delivery.location(self.cwd, self.delivery_workspace_key)]
+                destination = [dialogue_delivery.location(
+                    self.cwd, self.delivery_workspace_key, relative=self.agent_name == "zeroclaw")]
             except ValueError as exc:
                 raise BridgeError(str(exc)) from exc
             content = [*content, *destination]
@@ -1068,6 +1319,9 @@ class AcpBridge:
             result = self._prompt(content)
             if not self.native_images or self.expected_chat_file:
                 self._flush_message()
+            if (self.zeroclaw_turn and self.zeroclaw_turn.write_failure
+                    and result.get("stopReason") in (None, "", "end_turn")):
+                raise BridgeError(self.zeroclaw_turn.write_failure)
             if self._kimi_deadline_stopped(result):
                 _emit(dict(_KIMI_DEADLINE_STOP))
                 return 2
@@ -1099,6 +1353,7 @@ class AcpBridge:
                     (self.agent_name in {"dsh", "opencode"} or self.agent_name == "kimi" and self.answered_question)
                     and self._output_limited(result))
                 if (self.access.enabled and self.prompt_thought and not self.prompt_activity
+                        and (not self.zeroclaw_turn or not self.tools)
                         and answer_stop and not requested_answer and not continued_output
                         and not self.task_output_recovery_owned and not self.transition.requested
                         and not self.transition.cancel_sent and not self.transition.busy()):
@@ -1109,6 +1364,8 @@ class AcpBridge:
                     if decision.get("continue") is True:
                         requested_answer = True
                         content = [{"type": "text", "text": _ANSWER_CONTINUATION}]
+                        if self.zeroclaw_turn:
+                            content.extend(destination)
                         _emit({"type": "step_start"})
                         continue
                 if (reason == "end_turn" and self.expected_chat_file
@@ -1126,7 +1383,8 @@ class AcpBridge:
                         _emit({"type": "text", "part": {"text": "\n".join(links)}})
                     if issue:
                         # Share the existing durable, policy-fenced recovery budget.
-                        if (self.access.enabled and self.permission != "readonly"
+                        if (self.access.enabled and self.permission != "readonly" and self.access.mode != "request"
+                                and (not self.zeroclaw_turn or not self.tools)
                                 and not requested_answer and not continued_output and not self.task_output_recovery_owned
                                 and self.access.call("/control", {"stage": "answer-continuation",
                                                      "sessionId": self.session_id}).get("continue") is True):
@@ -1170,12 +1428,17 @@ class AcpBridge:
         reason = str(result.get("stopReason") or "")
         if reason in ("", "end_turn"):
             self._flush_message(self._native_image_links())
-            if requested_answer and self.prompt_thought and not self.prompt_activity:
+            if not self.prompt_activity and (
+                    (requested_answer and self.prompt_thought)
+                    or (self.zeroclaw_turn and (self.prompt_thought or requested_answer))):
                 _emit({"type": "step_finish", "part": {"reason": "reasoning_only"}})
             return 0
         self._flush_message()
         if self._output_limited(result):
             return 2
+        if (self.agent_name == "codebuddy" and reason == "cancelled" and isinstance(result.get("_meta"), dict)
+                and result["_meta"].get("codebuddy.ai/outcome") == "PERMISSION_DENIED"):
+            raise BridgeError("本次操作未获授权，CodeBuddy 已停止这一轮。可在当前对话中继续。")
         raise BridgeError("Agent stopped this turn: " + reason)
 
     def close(self) -> None:
@@ -1193,6 +1456,9 @@ class AcpBridge:
                 except (OSError, BridgeError) as exc:
                     errors.append(exc)
         finally:
+            if self._dsh_lease:
+                self._dsh_lease.close()
+                self._dsh_lease = None
             self.access.close()
             if self.outcome:
                 self.outcome.close()
@@ -1205,7 +1471,7 @@ def _parse() -> argparse.Namespace:
     parser.add_argument("--cwd", required=True)
     parser.add_argument("--agent-name", default="acp")
     parser.add_argument(
-        "--permission", choices=("workspace", "readonly"), default="workspace")
+        "--permission", choices=("workspace", "readonly", "request"), default="workspace")
     parser.add_argument("--session", default="")
     parser.add_argument("--terminal", action="store_true")
     parser.add_argument("--initialize-only", action="store_true")

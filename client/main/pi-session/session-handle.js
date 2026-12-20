@@ -67,7 +67,7 @@ outputs() {
       },
 outputSnapshot() {
         const since = outputsSince();
-        const fileChanges = ctx.handle.fileChanges || null, journal = completedJournal();
+        const journal = completedJournal();
         const scanned = require('./outputs').scan(outputRoot(), since, ctx.run.startedAt || 0, journal?.changes);
         return { ...scanned, ...(journal ? { turnManifestRevision: journal.manifestRevision } : {}),
           pluginSince: ctx.pluginOutputSince, pluginValidation: require('./plugin-generation-gate.cjs').records(ctx.handle), fileChanges: outputJournal() };

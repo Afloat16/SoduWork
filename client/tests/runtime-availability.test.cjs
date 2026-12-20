@@ -51,6 +51,42 @@ test('chooser probes stay within Runner discovery capacity and preserve catalog 
   } finally { await bridge.dispose(); }
 });
 
+test('warming the local SDK never occupies either of the two Runner probe slots', async t => {
+  let ready, finish;
+  const pi = new Promise(resolve => { ready = resolve; });
+  const blocked = new Promise(resolve => { finish = resolve; });
+  const active = [];
+  const bridge = createPiSessionBridge({
+    adapter: adapter('pi', () => pi),
+    runnerAdapters: ['opencode', 'qwen'].map(id => adapter(id, async () => {
+      active.push(id); await blocked; return { ok: true };
+    })),
+    sessionModule: { open() {} },
+  });
+  t.after(() => bridge.dispose());
+  const pending = bridge.availableRuntimes(null);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(active, ['opencode', 'qwen']);
+  ready({ ok: true }); finish();
+  const result = await pending;
+  assert.deepEqual(result.availableRuntimes.map(row => row.id), ['pi', 'opencode', 'qwen']);
+});
+
+test('an early warmup while the Runner starts cannot cache a transient outage', async t => {
+  let online = false;
+  const bridge = createPiSessionBridge({
+    adapter: adapter('pi', { ok: true }),
+    runnerAdapters: [adapter('opencode', () => online ? { ok: true } : { ok: false, state: 'error' })],
+    sessionModule: { open() {} },
+  });
+  t.after(() => bridge.dispose());
+  const initial = await bridge.availableRuntimes(null);
+  assert.deepEqual(initial.availableRuntimes.map(row => row.id), ['pi']);
+  online = true;
+  const result = await bridge.availableRuntimes(null);
+  assert.deepEqual(result.availableRuntimes.map(row => row.id), ['pi', 'opencode']);
+});
+
 test('refresh after invalidation drops queued obsolete probes and shares the Runner capacity', async t => {
   const ids = ['opencode', 'codex', 'qwen', 'dsh', 'kimi'];
   let release, active = 0, peak = 0, calls = 0;

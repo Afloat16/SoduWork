@@ -10,6 +10,7 @@
     devin:'Devin CLI', dim:'DimCode', droid:'Factory Droid', grok:'Grok Build', hermes:'Hermes Agent',
     kiro:'Kiro CLI', mcode:'MiniMax Code', muse:'Muse Code', museapp:'MuseApp', omp:'Oh My Pi',
     openclaw:'OpenClaw', qoder:'Qoder CLI', qoderclicn:'Qoder CLI CN', qwenpaw:'QwenPaw',
+    freehand:'FreeHand',
     reasonix:'Reasonix', traecli:'TRAE CLI', zcode:'ZCode', zeroclaw:'ZeroClaw',
   });
   const historicalNames = new Map(Object.entries(FALLBACK_HARNESS_NAMES).map(([id, name]) => [name.toLowerCase(), id]));
@@ -300,6 +301,7 @@
       issueHistoryTimer = null;
     }
     firstSends?.clear();
+    global.LocalChatFork?.clear();
     accountDisplayLinks.clear();
     cloudCacheKeys.clear();
     historyEpoch++;
@@ -671,8 +673,8 @@ function openChatRename(id, value) {
       '<button type="button" class="ws-chat-rename-close" aria-label="关闭">×</button></header>' +
       '<input class="ws-chat-rename-input" type="text" maxlength="120" autocomplete="off" aria-label="会话名称">' +
       '<p class="ws-chat-rename-error" role="alert" hidden></p>' +
-      '<footer><button type="button" data-chat-rename-cancel>取消</button>' +
-      '<button type="submit" class="ws-chat-rename-save">保存</button></footer></form>';
+      '<footer><button type="button" class="sw-btn" data-chat-rename-cancel>取消</button>' +
+      '<button type="submit" class="ws-chat-rename-save sw-btn sw-btn-primary">保存</button></footer></form>';
     const form = dialog.querySelector('form');
     const input = dialog.querySelector('input');
     const error = dialog.querySelector('[role="alert"]');
@@ -783,6 +785,7 @@ function _newChatRow() {
     bindTitleScroll(row, title, titleText);
     b.addEventListener('click', (e) => {
       e.stopPropagation();
+      if (b.dataset.forkId) { void global.LocalChatFork.resume(b.dataset.forkId); return; }
       if (b.dataset.firstSend) { firstSends?.show(b.dataset.firstSend); return; }
       const id = b.dataset.chatId || '';
       if (id && global.WorkspaceHost) {
@@ -795,7 +798,7 @@ function _newChatRow() {
       if (id) ctx.setActiveChat(id);
     });
     b.addEventListener('keydown', event => {
-      if (event.key === 'F2') { event.preventDefault(); global.ChatChrome?.openRename?.(b.dataset.chatId, title.textContent); }
+      if (event.key === 'F2' && b.dataset.chatId) { event.preventDefault(); global.ChatChrome?.openRename?.(b.dataset.chatId, title.textContent); }
     });
     const pin = document.createElement('button');
     pin.type = 'button'; pin.className = 'ws-chat-pin';
@@ -871,7 +874,9 @@ function _newChatRow() {
       void firstSends?.discard(b.dataset.firstSend, discard.dataset.attemptId);
     });
     actions.append(pin, more, discard);
-    menu.append(rename, move, archive, remove);
+    menu.append(rename, move);
+    global.LocalChatFork?.attach(menu, b, chatMenuItem, closeChatMenu);
+    menu.append(archive, remove);
     more.addEventListener('click', (e) => {
       e.stopPropagation();
       if (ctx.openChatMenu?.row === row) { closeChatMenu(true); return; }
@@ -932,7 +937,8 @@ function _paintChatLocale(button) {
 
 function _paintChatRow(row, c, isPinned) {
     const id = String(c.id || '');
-    const selected = ctx.active === 'create' && (c.firstSend ? firstSends?.activeId === c.firstSend.intentId || selectedChat(c.firstSend.sessionId) :
+    const selected = ctx.active === 'create' && (c.forkId ? global.LocalChatFork.selected(c.forkId) :
+      c.firstSend ? firstSends?.activeId === c.firstSend.intentId || selectedChat(c.firstSend.sessionId) :
       selectedChat(id) || selectedCloudCache(id));
     const state = ctx.chatState(c);
     const label = c.title || '未命名对话';
@@ -948,7 +954,9 @@ function _paintChatRow(row, c, isPinned) {
     row.dataset.chatKey = ctx._chatUiKey(c);
     b.className = 'ws-task ws-chat is-' + state + (c.pending ? ' is-pending' : '') +
       (selected ? ' is-active' : '');
-    b.dataset.chatId = id; b.dataset.firstSend = c.firstSend?.intentId || ''; b.disabled = !id && !c.firstSend;
+    if (c.forkId) b.dataset.forkId = c.forkId;
+    else delete b.dataset.forkId;
+    b.dataset.chatId = id; b.dataset.firstSend = c.firstSend?.intentId || ''; b.disabled = !id && !c.firstSend && !c.forkId;
     b.dataset.firstSendSession = c.firstSend?.sessionId || '';
     b.dataset.sidebarChatId = c.displaySlotId || id;
     b.setAttribute('aria-current', selected ? 'page' : 'false');
@@ -973,7 +981,7 @@ function _paintChatRow(row, c, isPinned) {
     runtime.setAttribute('aria-hidden', 'true');
     runtime.setAttribute('data-user-attributes', 'title');
     pin.title = isPinned ? '取消置顶' : '置顶聊天';
-    pin.hidden = Boolean(c.firstSend);
+    pin.hidden = Boolean(c.firstSend || c.forkId);
     pin.setAttribute('aria-label', pin.title);
     pin.setAttribute('aria-pressed', String(isPinned));
     const discard = row.querySelector('.ws-first-send-discard');
@@ -984,7 +992,7 @@ function _paintChatRow(row, c, isPinned) {
       discard.setAttribute('aria-label', discard.title);
     }
     if (more) {
-      more.hidden = Boolean(c.firstSend);
+      more.hidden = Boolean(c.firstSend || c.forkId);
       more.title = '会话操作';
       more.setAttribute('aria-label', '会话操作：' + label);
       more.setAttribute('aria-expanded', String(menuOpen));
@@ -992,6 +1000,9 @@ function _paintChatRow(row, c, isPinned) {
     /* Allow deletion of Pi archives and Runner records except active conversations; IPC enforces the same restriction. */
     const canDelete = Boolean(id) && !c.pending &&
       state !== 'starting' && state !== 'running' && state !== 'waiting';
+    const fork = row.querySelector('.ws-fork-trigger');
+    if (fork) fork.hidden = !canDelete || linked || c.cached || c.cloud || c.offlineCloudCache ||
+      c.workOnly || c.importedHistory || c.deviceTransferId || c.accountProjection || c.remoteProjection;
     archive.hidden = !canDelete;
     archive.title = '归档此会话';
     archive.setAttribute('aria-label', '归档“' + label + '”');
@@ -1111,6 +1122,10 @@ function renderChats() {
     const projects = new Map((groups?.projects || []).map(project => [project.id, visible(project.items)]));
     const pending = firstSends?.pending(list, firstSendHidden) || [];
     global.WorkspaceFirstSends?.place(pending, { pinned, recent, projects, hasPlacement: groups?.hasPlacement }, global.WorkspaceChatHistory._chatAt);
+    for (const item of global.LocalChatFork?.recent || []) {
+      const index = recent.findIndex(row => global.WorkspaceChatHistory._chatAt(row) < item.updatedAt);
+      recent.splice(index < 0 ? recent.length : index, 0, item);
+    }
     const pinnedBox = ctx.root.querySelector('#wsPinnedBox');
     pinnedBox.hidden = !pinned.length;
     pinnedBox.classList.toggle('is-empty', !pinned.length);
@@ -1319,6 +1334,10 @@ function refreshAccountHistory() {
   }
   function refreshConversationHistory() {
     syncHistoryOwner();
+    const epoch = historyEpoch;
+    void global.LocalChatFork?.refresh(() => {
+      if (!closed && ctx.root && epoch === historyEpoch && historyOwner === accountOwner()) ctx.renderChats();
+    });
     void firstSends?.refresh();
     const local = supportsLocalHistory() ? refreshLocalHistory() : null;
     if (local && !nativeRefreshStarted) {
@@ -1377,7 +1396,8 @@ function refreshAccountHistory() {
     ctx.activeChatId = next;
     global.WorkspaceNavigation?.chatChanged(next);
     for (const button of ctx.root?.querySelectorAll('.ws-chat') || []) {
-      const selected = ctx.active === 'create' && (button.dataset.firstSend ? firstSends?.activeId === button.dataset.firstSend || selectedChat(button.dataset.firstSendSession, next) :
+      const selected = ctx.active === 'create' && (button.dataset.forkId ? global.LocalChatFork.selected(button.dataset.forkId) :
+        button.dataset.firstSend ? firstSends?.activeId === button.dataset.firstSend || selectedChat(button.dataset.firstSendSession, next) :
         selectedChat(button.dataset.chatId, next) || selectedCloudCache(button.dataset.chatId, next));
       if (button.classList.contains('is-active') === selected) continue;
       button.classList.toggle('is-active', selected);

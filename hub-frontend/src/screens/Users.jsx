@@ -1,10 +1,10 @@
-import { getLocale, translateText as tx, localeMap, useLocale } from '../i18n.js'
+import { translateText as tx, useLocale } from '../i18n.js'
 import React, { useState, useEffect, useId, useRef } from 'react'
 import { orgOptions } from '../org-options.js'
 import { api, getUser } from '../api.js'
 import { FilterInput, FilterSelect } from '../FilterControls.jsx'
 import { useViewportHeight } from '../viewport-height.js'
-import { useAsync, Loading, Icon, Modal, Confirm, toast, SelectMenu } from '../ui.jsx'
+import { useAsync, ErrorState, Loading, Icon, Modal, Confirm, toast, SelectMenu } from '../ui.jsx'
 import './admin-access-pages.css'
 
 const AVA = ['#245cb9', '#087052', '#855209', '#b02c43', '#6246a8']
@@ -19,8 +19,10 @@ function testAccountLabel(u) {
 
 function userState(u) { return u.isActive ? 'active' : u.lastLogin ? 'disabled' : 'inactive' }
 
+const clearFilters = { q: '', dept: '', role: '', status: '', onlyTest: false }
+
 export default function Users() {
-  const uiLocale = useLocale();
+  const locale = useLocale()
   const listRef = useViewportHeight()
   const users = useAsync(() => api.users())
   const orgs = useAsync(() => api.orgs(true))
@@ -31,7 +33,7 @@ export default function Users() {
   const [filters, setFilters] = useState(() => {
     const saved = window.history.state?.usersFilters
     return account && saved?.account === account && typeof saved.q === 'string' && typeof saved.dept === 'string'
-      ? saved : { q: '', dept: '' }
+      ? saved : clearFilters
   })
   const { q, dept, role = '', status = '', onlyTest = false } = filters
   const [selected, setSelected] = useState([])
@@ -42,11 +44,6 @@ export default function Users() {
   function clearSelection() {
     setSelected([])
     setTargetOrg('')
-  }
-  function selectUsers(ids) {
-    setFeedback(null)
-    if (ids.length) setSelected(ids)
-    else clearSelection()
   }
   function changeFilters(changes) {
     const next = { ...filters, ...changes }
@@ -60,26 +57,40 @@ export default function Users() {
     }
   }
   if (users.loading || orgs.loading || roles.loading) return <Loading />
+  const failed = [users, orgs, roles].find(request => request.error && !request.data)
+  if (failed) return <ErrorState msg={failed.error.message} onRetry={failed.reload} />
   const ul = users.data || [], ol = orgs.data || [], rl = roles.data || []
   const orgName = (id) => { const o = ol.find((x) => x.id === id); return o ? o.name : '—' }
   const roleName = (id) => { const r = rl.find((x) => x.id === id); return r ? r.name : '—' }
 
   const orgChoices = orgOptions(ol)
   const kw = q.trim().toLowerCase()
-  const filtered = ul.filter((u) => {
+  const matches = ul.filter((u) => {
     const hit = !kw || (u.displayName || '').toLowerCase().includes(kw) || (u.username || '').toLowerCase().includes(kw)
     const roleKey = u.isSuper ? ':super' : (u.roleId || ':none')
     return hit && (!dept || u.orgId === dept) && (!role || roleKey === role)
-      && (!status || userState(u) === status) && (!onlyTest || testAccountLabel(u))
+      && (!onlyTest || testAccountLabel(u))
   })
-  const active = ul.filter((u) => u.isActive).length
-  const inactive = ul.filter((u) => userState(u) === 'inactive').length
+  // Count each status within the current search and department, before applying the status itself.
+  const totals = { active: 0, inactive: 0, disabled: 0 }
+  for (const member of matches) totals[userState(member)]++
+  const filtered = status ? matches.filter(member => userState(member) === status) : matches
   const stateLabels = { active: tx("启用"), inactive: tx("未激活"), disabled: tx("已停用") }
   const stateHints = { inactive: tx("停用且无登录记录"), disabled: tx("停用且有登录记录") }
   const selectedIds = new Set(selected)
   const selectedRows = filtered.filter(u => selectedIds.has(u.id))
-  const moveChoices = orgOptions(ol.filter(o => !o.isArchived &&
-    (o.dataSource !== 'test' || selectedRows.every(u => u.isTestAccount === true))))
+  const canMoveTo = (org, rows) => !org.isArchived &&
+    (org.dataSource !== 'test' || rows.every(u => u.isTestAccount === true))
+  const moveChoices = orgOptions(ol.filter(o => canMoveTo(o, selectedRows)))
+  function selectUsers(ids) {
+    setFeedback(null)
+    if (!ids.length) return clearSelection()
+    setSelected(ids)
+    if (!targetOrg) return
+    const next = new Set(ids)
+    const target = ol.find(o => o.id === targetOrg)
+    if (!target || !canMoveTo(target, filtered.filter(u => next.has(u.id)))) setTargetOrg('')
+  }
   const count = selectedRows.length
   const tooMany = count > 200
   const protectedSelection = selectedRows.some(u => u.isSuper || u.id === user?.id || u.username === user?.username)
@@ -104,11 +115,20 @@ export default function Users() {
 
   return (
     <section className="admin-access-page">
-      <div className="statrow admin-access-summary user-status-summary">
-        <div className="stat"><div className="sv">{ul.length}</div><div className="sl"><span className="sd" style={{ background: 'var(--c-blue)' }} />{tx("用户总数")}</div></div>
-        <div className="stat"><div className="sv">{active}</div><div className="sl"><span className="sd" style={{ background: 'var(--c-green)' }} />{tx("启用中")}</div></div>
-        <div className="stat" title={stateHints.inactive}><div className="sv">{inactive}</div><div className="sl"><span className="sd" style={{ background: 'var(--offline)' }} />{stateLabels.inactive}</div></div>
-        <div className="stat" title={stateHints.disabled}><div className="sv">{ul.length - active - inactive}</div><div className="sl"><span className="sd" style={{ background: 'var(--offline)' }} />{stateLabels.disabled}</div></div>
+      <div className="admin-access-summary user-status-summary" role="group" aria-label={tx("用户管理")}>
+        {[
+          ['', tx("用户总数"), 'users'],
+          ['active', tx("启用中"), 'check'],
+          ['inactive', stateLabels.inactive, 'key'],
+          ['disabled', stateLabels.disabled, 'lock'],
+        ].map(([value, label, icon]) => (
+          <button key={value} type="button" className="access-metric" data-tone={value} title={stateHints[value]}
+            aria-pressed={status === value} onClick={() => { if (value !== status) changeFilters({ status: value }) }}>
+            <span className="access-symbol" aria-hidden="true"><Icon name={icon} /></span>
+            <strong>{value ? totals[value] : matches.length}</strong>
+            <span>{label}</span>
+          </button>
+        ))}
       </div>
       <div className="admin-filterbar">
         <FilterInput aria-label={tx("搜索姓名或账号")} value={q} onChange={(e) => changeFilters({ q: e.target.value })} placeholder={tx("搜索姓名 / 账号")} />
@@ -130,6 +150,10 @@ export default function Users() {
             <option value="disabled">{tx("已停用")}</option>
           </FilterSelect>
           <label className="admin-filter-check"><input type="checkbox" checked={onlyTest} onChange={(e) => changeFilters({ onlyTest: e.target.checked })} />{tx("测试及疑似账号")}</label>
+        </div>
+        <div className="admin-filter-actions">
+          {(q || dept || role || status || onlyTest) && <button className="btn btn-ghost" type="button"
+            onClick={() => changeFilters(clearFilters)}>{tx('清空{0}', [tx('筛选')])}</button>}
           <button className="btn btn-ghost" onClick={() => { clearSelection(); users.reload(); orgs.reload(); roles.reload() }}><Icon name="refresh" />{tx("刷新")}</button>
           <button className="btn btn-primary" onClick={() => setEdit({ user: null })}><Icon name="plus" />{tx("新建用户")}</button>
         </div>
@@ -147,8 +171,8 @@ export default function Users() {
         {protectedSelection && <span className="admin-access-note">{tx("无法停用当前账号或超级管理员。")}</span>}
       </div>}
       {feedback && <div className="admin-access-note" role={feedback.error ? 'alert' : 'status'}>{feedback.message}</div>}
-      {users.error && <div className="admin-access-note" role="alert">{users.data ? tx("刷新失败，以下显示上次成功读取的数据。") : users.error.message}</div>}
-      <div className="tablewrap"><div ref={listRef} className="tscroll" tabIndex={0} role="region" aria-label={tx("用户列表")}><table>
+      {(users.error || orgs.error || roles.error) && <div className="admin-access-note" role="alert">{tx("刷新失败，以下显示上次成功读取的数据。")}</div>}
+      <div className="tablewrap user-directory"><div ref={listRef} className="tscroll" tabIndex={0} role="region" aria-label={tx("用户列表")}><table>
         <thead><tr><th scope="col"><input type="checkbox" aria-label={tx("全选筛选结果")} checked={count > 0 && count === filtered.length}
           ref={el => { if (el) el.indeterminate = count > 0 && count < filtered.length }} disabled={!filtered.length}
           onChange={e => selectUsers(e.target.checked ? filtered.map(u => u.id) : [])} /></th><th scope="col">{tx("用户")}</th><th scope="col">{tx("账号")}</th><th scope="col">{tx("部门")}</th><th scope="col">{tx("角色")}</th><th scope="col">{tx("状态")}</th><th scope="col">{tx("最后登录")}</th><th scope="col" className="admin-access-actions-col">{tx("操作")}</th></tr></thead>
@@ -162,12 +186,12 @@ export default function Users() {
               <tr key={u.id}>
                 <td><input type="checkbox" aria-label={tx("选择账号 {0}", [u.username])} checked={selectedIds.has(u.id)}
                   onChange={e => selectUsers(e.target.checked ? [...selected, u.id] : selected.filter(id => id !== u.id))} /></td>
-                <td><span className="cli"><span className="ava" style={{ background: avaColor(nm) }}>{nm.slice(0, 1)}</span><span className="nm">{nm}{u.isSuper && <span className="chip src-ext" style={{ marginLeft: 6, fontSize: 14.5 }}>{tx("超级")}</span>}</span></span></td>
-                <td className="mono">{u.username}{testLabel && <span className="chip src-ext" style={{ marginLeft: 6 }} title={u.isTestAccount == null ? tx("根据账号名称推测，请核对后操作。") : undefined}>{testLabel}</span>}</td>
-                <td>{orgName(u.orgId)}</td>
-                <td>{u.isSuper ? <span className="chip src-ext">{tx("全部权限")}</span> : roleName(u.roleId)}</td>
-                <td><span className={'status-dot ' + (u.isActive ? 'on' : 'off')} title={stateHints[state]}><i />{stateLabels[state]}</span></td>
-                <td className="muted nowrap">{u.lastLogin ? new Date(u.lastLogin).toLocaleString(getLocale()) : '—'}</td>
+                <td><span className="cli"><span className="ava" style={{ '--avatar-hue': avaColor(nm) }}>{nm.slice(0, 1)}</span><span className="nm">{nm}{u.isSuper && <span className="chip src-ext" style={{ marginLeft: 6, fontSize: 14.5 }}>{tx("超级")}</span>}</span></span></td>
+                <td className="mono" data-label={tx("账号")}><span>{u.username}{testLabel && <span className="chip src-ext" style={{ marginLeft: 6 }} title={u.isTestAccount == null ? tx("根据账号名称推测，请核对后操作。") : undefined}>{testLabel}</span>}</span></td>
+                <td data-label={tx("部门")}>{orgName(u.orgId)}</td>
+                <td data-label={tx("角色")}>{u.isSuper ? <span className="chip src-ext">{tx("全部权限")}</span> : roleName(u.roleId)}</td>
+                <td data-label={tx("状态")}><span className={'status-dot ' + (u.isActive ? 'on' : 'off')} title={stateHints[state]}><i />{stateLabels[state]}</span></td>
+                <td className="muted nowrap" data-label={tx("最后登录")}>{u.lastLogin ? new Date(u.lastLogin).toLocaleString(locale) : '—'}</td>
                 <td><div className="admin-row-actions"><button className="admin-text-action" onClick={() => setEdit({ user: u })}>{tx("编辑")}</button></div></td>
               </tr>
             )
@@ -179,13 +203,13 @@ export default function Users() {
           <ul className="user-batch-preview">{pending.rows.map(u => <li key={u.id}>{u.username}</li>)}</ul>
           {pending.change.isActive === false && <p>{tx("停用后，所选账号将无法登录，现有设备会话将断开。")}</p>}</>}
         onClose={() => { if (!submitting) setPending(null) }} onConfirm={applyBatch} />}
-      {edit && <UserEditor user={edit.user} orgs={ol} roles={rl} onClose={() => setEdit(null)} onDone={() => { setEdit(null); users.reload() }} />}
+      {edit && <UserEditor user={edit.user} orgs={ol} roles={rl} onClose={() => setEdit(null)} onDone={() => { setEdit(null); clearSelection(); users.reload() }} />}
     </section>
   )
 }
 
 function UserEditor({ user, orgs, roles, onClose, onDone }) {
-  const uiLocale = useLocale();
+  useLocale()
   const formId = useId()
   const isNew = !user
   const [username, setUsername] = useState(user ? user.username : '')
@@ -287,23 +311,20 @@ function UserEditor({ user, orgs, roles, onClose, onDone }) {
   }
 
   return (
-    <Modal title={isNew ? tx("新建用户") : tx("编辑用户")} icon="users" draft={[username, displayName, password, orgId, roleId, isActive, accountKind, [...posSel].sort(), [...domSel].sort()]} busy={busy} onClose={onClose}
+    <Modal className="user-editor" title={isNew ? tx("新建用户") : tx("编辑用户")} icon="users" draft={[username, displayName, password, orgId, roleId, isActive, accountKind, [...posSel].sort(), [...domSel].sort()]} busy={busy} onClose={onClose}
       foot={dismiss => <>
         <button className="btn btn-ghost" disabled={busy} onClick={dismiss}>{tx("取消")}</button>
         <button className="btn btn-primary" disabled={busy || (orgId !== user?.orgId && posSel.length > 0 && !positionsReady)} onClick={save}>{busy ? tx("保存中…") : tx("保存")}</button>
       </>}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 2 }}>
-        {isNew
-          ? <span className="ava ava-placeholder" aria-hidden="true"><Icon name="users" style={{ width: 22, height: 22 }} /></span>
-          : <span className="ava" style={{ width: 46, height: 46, borderRadius: '50%', fontSize: 19, background: 'linear-gradient(135deg, var(--c-blue), var(--c-green))' }}>{nm.slice(0, 1)}</span>}
-        <div>
-          <div style={{ fontWeight: 700, fontSize: 15 }}>{isNew ? tx("新用户") : nm}</div>
-          {!isNew && <div className="muted" style={{ fontSize: 14.5 }}>{user && user.isSuper && nm !== tx("超级管理员") ? tx("超级管理员") : '@' + username}</div>}
+      {!isNew && <div className="user-editor-heading">
+        <span className="ava" style={{ '--avatar-hue': avaColor(nm) }} aria-hidden="true">{nm.slice(0, 1)}</span>
+        <div><strong>{nm}</strong>
+          <div className="muted">{user.isSuper && nm !== tx("超级管理员") ? tx("超级管理员") : '@' + username}</div>
         </div>
-      </div>
-      <div style={{ display: 'flex', gap: 12 }}>
-        <div style={{ flex: 1 }}><label className="f-lbl" htmlFor={`${formId}-username`}>{tx("账号")}</label><input id={`${formId}-username`} name="managed-username" autoComplete="off" className="f-in" value={username} disabled={!isNew} required={isNew} onChange={(e) => setUsername(e.target.value)} placeholder={tx("登录账号")} /></div>
-        <div style={{ flex: 1 }}><label className="f-lbl" htmlFor={`${formId}-name`}>{tx("姓名")}</label><input id={`${formId}-name`} name="managed-display-name" autoComplete="off" className="f-in" value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder={tx("显示名")} /></div>
+      </div>}
+      <div className="user-field-pair">
+        <div><label className="f-lbl" htmlFor={`${formId}-username`}>{tx("账号")}</label><input id={`${formId}-username`} name="managed-username" autoComplete="off" className="f-in" value={username} disabled={!isNew} required={isNew} onChange={(e) => setUsername(e.target.value)} placeholder={tx("登录账号")} /></div>
+        <div><label className="f-lbl" htmlFor={`${formId}-name`}>{tx("姓名")}</label><input id={`${formId}-name`} name="managed-display-name" autoComplete="off" className="f-in" value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder={tx("显示名")} /></div>
       </div>
       <div className="managed-password">
         <label className="f-lbl" htmlFor={`${formId}-password`}>{isNew ? tx("初始密码") : tx("重置密码（留空不改）")}</label>
@@ -316,11 +337,11 @@ function UserEditor({ user, orgs, roles, onClose, onDone }) {
           {showPasswordError && <strong aria-hidden="true">! </strong>}{tx("使用 8–128 个字符，不能全为空白。")}
         </p>
       </div>
-      <div style={{ display: 'flex', gap: 12 }}>
-        <div style={{ flex: 1 }}><label className="f-lbl" id={`${formId}-org-label`} htmlFor={`${formId}-org`}>{tx("所属部门")}</label>
+      <div className="user-field-pair">
+        <div><label className="f-lbl" id={`${formId}-org-label`} htmlFor={`${formId}-org`}>{tx("所属部门")}</label>
           <SelectMenu searchable id={`${formId}-org`} aria-labelledby={`${formId}-org-label`} required className="f-in" value={orgId} onChange={(e) => setOrgId(e.target.value)}><option value="">{tx("— 选择部门 —")}</option>{opts.map((o) => <option key={o.id} value={o.id} data-path={o.path}>{o.label}</option>)}</SelectMenu>
         </div>
-        <div style={{ flex: 1 }}><label className="f-lbl" id={`${formId}-role-label`} htmlFor={`${formId}-role`}>{tx("角色（权限）")}</label>
+        <div><label className="f-lbl" id={`${formId}-role-label`} htmlFor={`${formId}-role`}>{tx("角色（权限）")}</label>
           <SelectMenu id={`${formId}-role`} aria-labelledby={`${formId}-role-label`} className="f-in" value={roleId} onChange={(e) => setRoleId(e.target.value)} disabled={user && user.isSuper}><option value="">{tx("— 无角色 —")}</option>{roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</SelectMenu>
         </div>
       </div>
@@ -373,7 +394,7 @@ function UserEditor({ user, orgs, roles, onClose, onDone }) {
 
 // Manage responsibility domains from the user editor.
 function DomainManager({ domains, onClose, onChanged }) {
-  const uiLocale = useLocale();
+  useLocale()
   const formId = useId()
   const [list, setList] = useState(domains || [])
   const [name, setName] = useState('')

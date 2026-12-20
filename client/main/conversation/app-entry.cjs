@@ -53,6 +53,8 @@ function create({ app, session, identityOf, preview, history, accountHistory, re
     }
     const accountAlias = !row && fromDirectory;
     if (!accountAlias && !origins.exists(app, row?.id || id)) return ordinary;
+    // Open a shared transcript without launching the creator's application.
+    if (row && access.assertDeviceReadable(app, row.id, access.actor(app), row)?.sharedOnDevice) return ordinary;
     const { identity, assertCurrent } = await context();
     if (accountAlias) {
       // row() returns an authenticated Hub directory item, not a history

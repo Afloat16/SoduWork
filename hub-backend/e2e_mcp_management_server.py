@@ -70,7 +70,7 @@ async def main():
                    "components/panels/panels-capability-plugins.js",
                    "components/panels/panels-capability-mcp.js",
                    "components/panels/connector-export.js",
-                   "components/panels/connector-config.js",
+                   "core/connector-setup.js", "components/panels/connector-config.js",
                    "components/panels/connector-auth.js",
                    "components/panels/connector-editor.js",
                    "components/panels/connector-selection.js",

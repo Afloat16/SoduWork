@@ -12,28 +12,6 @@
   background:var(--bg-1);display:flex;flex-direction:column;gap:2px}
 .cap-metric b{font-size:var(--ui-font-16, 16px);font-weight:650;color:var(--ink);line-height:1.1}
 .cap-metric span{font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-4)}
-/* Shared catalog toolbar: switching tabs must not change its visual language. */
-.cap-toolbar{padding:0;border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--bg-1) 64%,var(--bg-0,#fff))}
-.cap-toolbar-inner{width:100%;max-width:1280px;min-height:58px;margin:0 auto;padding:10px 20px;
-  display:grid;grid-template-columns:max-content minmax(180px,1fr) max-content;align-items:center;gap:14px}
-.cap-tabs{display:inline-flex;min-width:0;max-width:100%;gap:2px;padding:3px;border:1px solid var(--line-2);border-radius:12px;
-  background:color-mix(in srgb,var(--bg-2) 72%,var(--bg-0,#fff));overflow-x:auto;scrollbar-width:none}
-.cap-tabs::-webkit-scrollbar{display:none}
-.cap-tab{flex:none;min-height:34px;border:0;background:transparent;color:var(--ink-3);font:470 var(--ui-font-14-5, 14.5px)/20px var(--font-ui);
-  padding:6px 11px;border-radius:9px;cursor:pointer;white-space:nowrap;transition:background-color .14s ease,color .14s ease,box-shadow .14s ease}
-.cap-tab i{display:inline-grid;min-width:16px;height:16px;margin-left:6px;padding:0 3px;place-items:center;
-  border-radius:999px;background:color-mix(in srgb,var(--ink-4) 9%,transparent);color:var(--ink-4);font-size:max(var(--font-min-readable, 14.5px), 12px);line-height:16px;font-style:normal;font-variant-numeric:tabular-nums}
-.cap-tab.on i{background:color-mix(in srgb,var(--accent) 10%,transparent);color:var(--accent)}
-.cap-tab:hover{background:color-mix(in srgb,var(--bg-0,#fff) 72%,transparent);color:var(--ink-2)}
-.cap-tab.on{background:var(--bg-0,#fff);color:var(--ink);box-shadow:0 1px 3px rgba(24,35,56,.10)}
-.cap-tab:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
-.cap-search{position:relative;width:100%;min-width:0;max-width:300px;justify-self:end}
-.cap-search svg{position:absolute;left:10px;top:50%;transform:translateY(-50%);width:15px;height:15px;
-  fill:none;stroke:var(--ink-4);stroke-width:1.8}
-.cap-search input{width:100%;height:38px;padding:0 11px 0 32px;border:1px solid var(--line);
-  border-radius:11px;background:var(--bg-0,#fff);color:var(--ink);font:var(--ui-font-14-5, 14.5px) var(--font-ui)}
-.cap-search input:focus{outline:2px solid color-mix(in srgb,var(--accent) 16%,transparent);
-  outline-offset:1px;border-color:color-mix(in srgb,var(--accent) 55%,var(--line))}
 .cap-actions{display:flex;min-width:0;align-items:center;justify-content:flex-end;gap:8px}
 .cap-actions .btn-mini{flex:none;min-height:36px;border-radius:10px;font-family:var(--font-ui);white-space:nowrap}
 .cap-actions .btn-mini:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
@@ -44,12 +22,6 @@
 .cap-refresh svg{width:15px;height:15px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 .cap-refresh.is-refreshing svg{animation:cap-refresh-spin .8s linear infinite}
 @keyframes cap-refresh-spin{to{transform:rotate(360deg)}}
-@media(max-width:1100px){
-  .cap-toolbar-inner{grid-template-columns:minmax(0,1fr) auto;gap:10px 12px}
-  .cap-tabs{grid-column:1/-1;justify-self:start}
-  .cap-search{max-width:none}
-}
-.cap-content{min-height:0;overflow:auto;padding:30px 24px 44px;background:var(--bg-0,#fff);scrollbar-gutter:stable}
 .cap-state{min-height:180px;display:flex;align-items:center;justify-content:center;
   color:var(--ink-4);font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px))}
 .cap-state.bad{flex-direction:column;gap:10px;color:var(--crit)}
@@ -99,8 +71,7 @@ button.cap-card{cursor:default}
   background:var(--line-3);transition:background .14s}
 .cap-switch::after{content:'';position:absolute;width:14px;height:14px;left:2px;top:2px;
   border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.16);transition:transform .14s}
-.cap-card.on .cap-switch{background:var(--accent)}
-.cap-mcp-card.on .cap-switch{background:var(--cap-green)}
+.cap-card.on .cap-switch{background:var(--control-track,var(--accent))}
 .cap-card.on .cap-switch::after{transform:translateX(14px)}
 .cap-card.blocked .cap-switch{background:var(--line)}
 .cap-template-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:36px;row-gap:0}
@@ -126,7 +97,9 @@ button.cap-card{cursor:default}
   background:var(--bg-0,#fff);color:var(--ink-4);font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-12-5, 12.5px));line-height:1.7}
 .cap-empty b{display:block;color:var(--ink);font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-14, 14px));font-weight:620;margin-bottom:4px}
 
-.cap-add-wrap{position:relative}
+.cap-add-wrap{position:relative;display:flex;align-items:center;gap:4px}
+.cap-actions .cap-add-more{display:flex;align-items:center;justify-content:center;width:32px;padding:0}
+.cap-add-more svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
 .cap-add-menu{position:absolute;z-index:30;right:0;top:calc(100% + 7px);width:238px;padding:6px;
   border:1px solid var(--line);border-radius:11px;background:var(--bg-0,#fff);
   box-shadow:0 16px 42px rgba(15,23,42,.15)}
@@ -141,30 +114,11 @@ button.cap-card{cursor:default}
 .cap-add-button svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
 .cap-add-button svg:last-child{width:12px;height:12px;opacity:.72}
 
-.cap-directory-intro{display:flex;align-items:center;gap:12px;margin:0 0 24px;padding:0 2px 17px;
-  border-bottom:1px solid var(--line-2)}
-.cap-directory-intro>span{width:38px;height:38px;display:grid;place-items:center;flex:0 0 38px;
-  border-radius:10px;background:color-mix(in srgb,var(--accent) 7%,var(--bg-1));color:var(--accent)}
-.cap-directory-intro svg,.cap-directory-icon svg{width:19px;height:19px;fill:none;stroke:currentColor;
-  stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round}
-.cap-directory-intro>div{min-width:0;display:flex;flex-direction:column;gap:3px}
-.cap-directory-intro b{font-size:var(--ui-font-16, 16px);font-weight:620;color:var(--ink)}
-.cap-directory-intro p{margin:0;font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-4)}
-.cap-directory-intro>em{margin-left:auto;display:flex;align-items:center;gap:5px;font-size:max(var(--font-min-readable, 14.5px), 12px);
-  font-style:normal;color:var(--cap-green)}
-.cap-directory-intro>em svg{width:14px;height:14px}
-.cap-directory-section{margin:0 0 27px}
-.cap-directory-list,.cap-market-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
+.cap-market-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
   column-gap:36px;border-top:1px solid var(--line-2)}
-.cap-directory-row,.cap-market-row{min-width:0;min-height:68px;display:flex;align-items:center;gap:11px;
+.cap-market-row{min-width:0;min-height:68px;display:flex;align-items:center;gap:11px;
   padding:10px 3px;border-bottom:1px solid var(--line-2);background:transparent}
-.cap-directory-row:hover,.cap-market-row:hover{background:color-mix(in srgb,var(--bg-2) 55%,transparent)}
-.cap-directory-icon{position:relative;width:36px;height:36px;display:grid;place-items:center;flex:0 0 36px;
-  border-radius:10px;background:var(--bg-2);color:var(--ink-3)}
-.cap-directory-icon.market{color:var(--accent);background:color-mix(in srgb,var(--accent) 7%,var(--bg-1))}
-.cap-market-row.is-installed .cap-directory-icon>i{background:var(--cap-green)}
-.cap-market-row.needs-update .cap-directory-icon>i{background:var(--warn)}
-.cap-market-row.is-task-only .cap-directory-icon>i{background:var(--warn)}
+.cap-market-row:hover{background:color-mix(in srgb,var(--bg-2) 55%,transparent)}
 .cap-market-row.is-featured .cap-directory-copy>b::after{content:"推荐";margin-left:6px;color:var(--accent);font-size:max(var(--font-min-readable, 14.5px), 12px);font-weight:520}
 .cap-market-category{margin-bottom:25px}.cap-market-category .cap-section-head{margin-bottom:0}
 .cap-category-filters{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 auto 22px;max-width:1180px}
@@ -178,9 +132,6 @@ button.cap-card{cursor:default}
 .cap-market-row .cap-dir-connect.primary{border-color:color-mix(in srgb,var(--accent) 22%,var(--line));
   background:color-mix(in srgb,var(--accent) 5%,var(--bg-0));color:var(--accent)}
 .cap-market-row .cap-dir-connect.primary:hover{background:color-mix(in srgb,var(--accent) 9%,var(--bg-0))}
-.cap-directory-icon>i{position:absolute;right:-1px;bottom:-1px;width:7px;height:7px;border:2px solid var(--bg-0,#fff);
-  border-radius:50%;background:var(--line-3)}
-.cap-directory-row.is-on .cap-directory-icon>i{background:var(--cap-green)}
 .cap-directory-copy{min-width:0;flex:1;display:flex;flex-direction:column;gap:3px}
 .cap-directory-copy b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px));
   font-weight:570;color:var(--ink)}
@@ -188,16 +139,15 @@ button.cap-card{cursor:default}
 .cap-directory-meta{flex:0 0 auto;display:flex;flex-direction:column;align-items:flex-end;gap:2px}
 .cap-directory-meta em,.cap-directory-meta small{font-style:normal;white-space:nowrap}
 .cap-directory-meta em{font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-5)}.cap-directory-meta small{font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-3)}
-.cap-dir-connect,.cap-dir-more{height:30px;padding:0 10px;border:1px solid var(--line);
+.cap-dir-connect{height:30px;padding:0 10px;border:1px solid var(--line);
   border-radius:8px;background:var(--bg-0,#fff);color:var(--ink-2);font:inherit;font-size:max(var(--font-min-readable, 14.5px), 12px)}
-.cap-dir-connect:hover,.cap-dir-more:hover{border-color:var(--line-3);background:var(--bg-2)}
-.cap-dir-more{width:30px;padding:0;color:var(--ink-4)}
+.cap-dir-connect:hover{border-color:var(--line-3);background:var(--bg-2)}
 .cap-dir-switch{position:relative;width:34px;height:20px;flex:0 0 34px;border:0;border-radius:999px;
   background:var(--line-3);padding:0}
 .cap-dir-switch i{position:absolute;left:2px;top:2px;width:16px;height:16px;border-radius:50%;
   background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.15);transition:transform .14s ease}
-.cap-dir-switch.on{background:var(--accent)}.cap-dir-switch.on i{transform:translateX(14px)}
-.cap-directory-row :focus-visible,.cap-market-row :focus-visible,.cap-add-menu :focus-visible{
+.cap-dir-switch.on{background:var(--control-track,var(--accent))}.cap-dir-switch.on i{transform:translateX(14px)}
+.cap-market-row :focus-visible,.cap-add-menu :focus-visible{
   outline:2px solid color-mix(in srgb,var(--accent) 36%,transparent);outline-offset:2px}
 
 /*
@@ -274,13 +224,11 @@ button.cap-card{cursor:default}
 
 @media(max-width:900px){
   .cap-overview{align-items:flex-start}.cap-metrics{display:none}
-  .cap-grid,.cap-mcp-list,.cap-directory-list,.cap-market-list{grid-template-columns:1fr}
+  .cap-grid,.cap-mcp-list,.cap-market-list{grid-template-columns:1fr}
   .cap-template-row{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media(max-width:680px){
-  .cap-overview,.cap-toolbar-inner,.cap-content{padding-left:15px;padding-right:15px}
-  .cap-toolbar-inner{grid-template-columns:minmax(0,1fr);gap:10px}
-  .cap-tabs{width:100%;justify-self:stretch}
+  .cap-overview{padding-left:15px;padding-right:15px}
   .cap-fields{grid-template-columns:1fr}.cap-modal-layer{padding:8px}.cap-template-row{grid-template-columns:1fr}
   .cap-directory-meta{display:none}
 }
@@ -299,7 +247,6 @@ button.cap-card{cursor:default}
 .cap-panel>.sch-head .sch-h-kicker{font-size:max(var(--font-min-readable, 14.5px), 12px);font-weight:620;line-height:1.1;letter-spacing:.13em;color:var(--accent)}
 .cap-panel>.sch-head .sch-h-title{font-size:var(--ui-font-18, 18px);font-weight:620;line-height:1.25;letter-spacing:-.018em;color:var(--ink)}
 .cap-panel>.sch-head .sch-h-sub{margin:0;font-size:max(var(--font-min-readable, 14.5px), 12px);line-height:1.35;color:var(--ink-4)}
-.cap-content{padding:26px 20px 44px}
 .cap-section{max-width:1360px;margin-bottom:26px}
 .cap-section-head{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 14px;margin-bottom:13px;padding:0 2px}
 .cap-section-head b{font-size:var(--ui-font-15, 15px);font-weight:600;line-height:1.35}
@@ -332,24 +279,19 @@ button.cap-card{cursor:pointer}
 /* Workspace header layout lives in theme/workspace-page-heads.css. */
 
 @media(max-width:980px){
-  .cap-grid,.cap-mcp-list,.cap-directory-list,.cap-market-list{grid-template-columns:1fr}
+  .cap-grid,.cap-mcp-list,.cap-market-list{grid-template-columns:1fr}
 }
 @media(max-width:680px){
   .cap-panel>.sch-head{padding-inline:15px}
   .cap-panel>.sch-head .sch-h-sub{max-width:56vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .cap-toolbar-inner,.cap-content{padding-left:15px;padding-right:15px}
 }
 /* Readability baseline: every catalog tab uses the same centered reading frame.
    Keeping the geometry fixed avoids the visible horizontal jump when tabs change. */
 .cap-panel{--cap-catalog-width:1280px}
-.cap-toolbar-inner,.cap-section,.cap-directory-intro,.cap-directory-section,
+.cap-section,
 .cap-content>.cap-notice,.cap-content>.cap-empty{
   box-sizing:border-box;width:100%;max-width:var(--cap-catalog-width);margin-left:auto;margin-right:auto
 }
-.cap-toolbar-inner{max-width:var(--cap-catalog-width)}
-.cap-content{scrollbar-gutter:stable;overflow-x:hidden}
-.cap-directory-intro{margin-bottom:26px}
-.cap-directory-section{margin-bottom:30px}
 
 .cap-section-head b{font-size:var(--ui-font-16, 16px);line-height:1.4}
 .cap-section-head span{font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px));line-height:1.5}
@@ -364,15 +306,12 @@ button.cap-card{cursor:pointer}
 .cap-template b{font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-14, 14px))}
 .cap-template span{font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-12-5, 12.5px));line-height:1.5}
 .cap-template em{font-size:max(var(--font-min-readable, 14.5px), 12px)}
-.cap-directory-intro b{font-size:var(--ui-font-18, 18px)}
-.cap-directory-intro p{font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px));line-height:1.5}
-.cap-directory-intro>em{font-size:max(var(--font-min-readable, 14.5px), 12px)}
-.cap-directory-row,.cap-market-row{min-height:76px;padding-top:12px;padding-bottom:12px}
+.cap-market-row{min-height:76px;padding-top:12px;padding-bottom:12px}
 .cap-directory-copy b{font-size:var(--ui-font-14-5, 14.5px)}
 .cap-directory-copy span{font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-12-5, 12.5px))}
 .cap-directory-meta em{font-size:max(var(--font-min-readable, 14.5px), 12px)}
 .cap-directory-meta small{font-size:max(var(--font-min-readable, 14.5px), 12px)}
-.cap-dir-connect,.cap-dir-more{font-size:max(var(--font-min-readable, 14.5px), 12px)}
+.cap-dir-connect{font-size:max(var(--font-min-readable, 14.5px), 12px)}
 .cap-empty,.cap-state{font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13-5, 13.5px))}
 .cap-empty b{font-size:var(--ui-font-15, 15px)}
 
@@ -395,8 +334,7 @@ button.cap-card{cursor:pointer}
 .cap-panel input,
 .cap-panel select,
 .cap-panel textarea { font-family: inherit; }
-.cap-card-icon,
-.cap-directory-icon {
+.cap-card-icon {
   position: relative;
   width: var(--cap-icon-size);
   height: var(--cap-icon-size);
@@ -407,11 +345,10 @@ button.cap-card{cursor:pointer}
   border-radius: var(--cap-icon-radius);
   background: color-mix(in srgb, var(--cap-kind, var(--accent)) 9%, var(--bg-1));
   color: color-mix(in srgb, var(--cap-kind, var(--accent)) 82%, var(--ink-2));
-  box-shadow: inset 0 0 0 1px rgba(255,255,255,.28), 0 4px 10px rgba(24,40,68,.045);
+  box-shadow: var(--shadow-sm);
   transition: transform .16s ease, box-shadow .16s ease, background-color .16s ease;
 }
-.cap-card-icon svg,
-.cap-directory-icon svg {
+.cap-card-icon svg {
   width: 19px;
   height: 19px;
   fill: none;
@@ -420,19 +357,15 @@ button.cap-card{cursor:pointer}
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-.cap-card:hover .cap-card-icon,
-.cap-directory-row:hover .cap-directory-icon,
-.cap-market-row:hover .cap-directory-icon {
+.cap-card:hover .cap-card-icon {
   transform: translateY(-1px);
-  box-shadow: inset 0 0 0 1px rgba(255,255,255,.35), 0 7px 16px rgba(24,40,68,.08);
+  box-shadow: var(--shadow-md);
 }
 .cap-card.on .cap-card-icon {
   background: color-mix(in srgb, var(--cap-kind) 13%, var(--bg-1));
   border-color: color-mix(in srgb, var(--cap-kind) 28%, var(--line-2));
   color: var(--cap-kind);
 }
-.cap-directory-icon { --cap-kind: var(--accent); }
-.cap-directory-icon.market { background: color-mix(in srgb, var(--cap-kind) 9%, var(--bg-1)); color: var(--cap-kind); }
 .cap-mcp-card .cap-card-icon { --cap-kind: var(--cap-green); }
 .cap-section-head b,
 .cap-plugin-installed-head b,
@@ -443,7 +376,7 @@ button.cap-card{cursor:pointer}
 .cap-plugin-installed-head > i,
 .cap-plugin-directory-head span { line-height: 1.45; }
 @media (prefers-reduced-motion: reduce) {
-  .cap-card-icon, .cap-directory-icon { transition: none; }
+  .cap-card-icon { transition: none; }
 }
 
 /* Package dossier: current theme, restrained hierarchy, safe read-only source. */
@@ -501,21 +434,17 @@ button.cap-card{cursor:pointer}
 .cap-catalog-hint,.cap-tab-market .cap-category-filters,.cap-tab-market .cap-market-list{
   box-sizing:border-box;width:100%;max-width:var(--cap-catalog-width);margin:0 auto 18px}
 .cap-catalog-hint{color:var(--ink-3);font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-14, 14px));line-height:1.6}
-.cap-content:is(.cap-tab-connections,.cap-tab-skills,.cap-tab-market){padding-top:24px}
 :is(.cap-tab-connections,.cap-tab-skills) .cap-section-head{display:flex;align-items:baseline;flex-wrap:wrap;gap:6px 12px}
 :is(.cap-tab-connections,.cap-tab-skills) .cap-section-head>em{margin-left:auto;white-space:nowrap}
 :is(.cap-tab-connections,.cap-tab-skills) .cap-section-head>span{font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px))}
-.cap-tab-connections .cap-directory-list,.cap-tab-connections .cap-grid,.cap-tab-connections .cap-mcp-list{
+.cap-tab-connections .cap-grid,.cap-tab-connections .cap-mcp-list{
   grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:14px;border:0}
-.cap-tab-connections .cap-directory-row{gap:14px;padding:18px;border:1px solid var(--line-2);border-radius:12px;align-items:flex-start}
-.cap-directory-actions{display:flex;align-items:center;gap:8px;align-self:center;flex:none}
-:is(.cap-tab-connections,.cap-tab-market) .cap-directory-copy{gap:6px}
-:is(.cap-tab-connections,.cap-tab-market) .cap-directory-copy>b{font-size:var(--ui-font-16, 16px);line-height:1.5;font-weight:600;white-space:normal;overflow-wrap:anywhere}
-:is(.cap-tab-connections,.cap-tab-market) .cap-directory-copy>span:not(.cap-directory-meta){
+.cap-tab-market .cap-directory-copy{gap:6px}
+.cap-tab-market .cap-directory-copy>b{font-size:var(--ui-font-16, 16px);line-height:1.5;font-weight:600;white-space:normal;overflow-wrap:anywhere}
+.cap-tab-market .cap-directory-copy>span:not(.cap-directory-meta){
   font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-14, 14px));line-height:1.6;white-space:normal;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
-.cap-tab-connections .cap-directory-meta{display:flex;flex-direction:row;align-items:center;gap:10px;margin-top:3px;white-space:normal;flex-wrap:wrap}
-:is(.cap-tab-connections,.cap-tab-market) .cap-directory-meta em{color:var(--ink-3);font-size:max(var(--font-min-readable, 14.5px), 12px)}
-:is(.cap-tab-connections,.cap-tab-market) .cap-directory-meta small{font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-3)}
+.cap-tab-market .cap-directory-meta em{color:var(--ink-3);font-size:max(var(--font-min-readable, 14.5px), 12px)}
+.cap-tab-market .cap-directory-meta small{font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-3)}
 :is(.cap-tab-connections,.cap-tab-market) .cap-dir-connect{height:32px;padding:0 12px;font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px));flex:none}
 :is(.cap-tab-connections,.cap-tab-market) .cap-plugin-brand{width:38px;height:38px;flex:0 0 38px;border-radius:10px;box-shadow:none}
 .cap-tab-market .cap-category-filters{gap:8px;margin-bottom:14px}
@@ -526,7 +455,7 @@ button.cap-card{cursor:pointer}
 .cap-market-footer{display:flex;align-items:center;gap:12px;grid-column:1/-1;border-top:1px solid var(--line-2);padding-top:12px;min-width:0}
 .cap-market-footer .cap-directory-meta{display:flex;flex-direction:column;align-items:flex-start;gap:3px;min-width:0;flex:1}
 .cap-market-footer .cap-directory-meta em{white-space:normal;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1;overflow:hidden}
-.cap-tab-market .cap-market-row:hover,.cap-tab-connections .cap-directory-row:hover{border-color:var(--line-3);background:var(--bg-0)}
+.cap-tab-market .cap-market-row:hover{border-color:var(--line-3);background:var(--bg-0)}
 .cap-tab-skills .cap-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr));gap:16px}
 :is(.cap-tab-skills,.cap-tab-connections) .cap-card{padding:18px;min-height:130px;border-radius:12px;box-shadow:none}
 :is(.cap-tab-skills,.cap-tab-connections) .cap-card-main{gap:7px;min-height:0}
@@ -563,8 +492,7 @@ button.cap-card{cursor:pointer}
 .cap-template-section>summary:focus-visible{outline:2px solid var(--accent);outline-offset:-3px}
 @media(max-width:680px){
   :is(.cap-tab-connections,.cap-tab-skills) .cap-section-head>span{order:3;flex-basis:100%}
-  .cap-tab-connections .cap-directory-row,.cap-tab-market .cap-market-row{padding:14px;gap:10px}
-  .cap-tab-connections .cap-directory-actions{gap:4px}
+  .cap-tab-market .cap-market-row{padding:14px;gap:10px}
   .cap-tab-connections .cap-mcp-manage-bar{flex-wrap:wrap}
   .cap-tab-connections .cap-mcp-manage-bar>div{flex-basis:100%}
 }

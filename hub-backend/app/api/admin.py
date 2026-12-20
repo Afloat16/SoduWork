@@ -74,6 +74,7 @@ from ..services import inbox as inbox_svc
 from ..services import tasks as svc
 from ..services.catalog_names import DuplicateName
 from ..services.desktop_login_policy import DESKTOP_PLATFORMS
+from ..services.mcp_tags import COMPANY_KEY as MCP_COMPANY_TAGS
 from ..services.task_access import publish_owner
 from ..timestamps import iso_utc
 from .first_chat import REPORT_KEY
@@ -85,9 +86,8 @@ log = logging.getLogger("uvicorn.error")
 router = APIRouter(prefix="/api/v1/admin", tags=["admin"])
 settings = get_settings()
 
-# Device-owned model settings and first-chat reports stay out of generic
-# administrative device reads and patches.
-_CLIENT_PRIVATE_CONFIG_KEYS = frozenset(("modelProviders", REPORT_KEY))
+# Device-private settings stay out of generic administrative reads and patches.
+_CLIENT_PRIVATE_CONFIG_KEYS = frozenset(("modelProviders", REPORT_KEY, MCP_COMPANY_TAGS))
 
 
 def _admin_client_config(value) -> dict:
@@ -272,8 +272,8 @@ async def delete_org(
         templates = {
             "has_children": "该部门下还有 {count} 个子部门，请先删除或移动子部门后再删除该部门",
             "has_users": "该部门下还有 {count} 个用户，请先在“用户管理”页把用户调整到其他部门后再删除",
-            "has_positions": "该部门下还有 {count} 个岗位（职业画像），请先在“组织治理 → 工作目录”页转移或删除后再删除",
-            "has_scenarios": "该部门下还有 {count} 个工作场景，请先在“组织治理 → 工作目录”页转移或删除后再删除",
+            "has_positions": "该部门下还有 {count} 个岗位（职业画像）。请先转移或删除这些岗位，再删除该部门。",
+            "has_scenarios": "该部门下还有 {count} 个工作场景。请先转移或删除这些工作场景，再删除该部门。",
             "has_projects": "该部门下还有 {count} 个项目，请先在“项目治理”页把项目转移到其他部门后再删除",
             "has_repos": "该部门下还有 {count} 个工程仓库（跟随所属项目），请先在“项目治理”页处理所属项目后再删除",
             "has_default_org": "有 {count} 个登录接入方式把该部门设为新用户默认部门，请先在“接入策略”页更换默认部门后再删除",
@@ -1528,20 +1528,8 @@ def _mcp_mask(r: dict) -> dict:
 
 def _mcp_restore(r: dict, prev: dict) -> dict:
     """Preserve stored values for masked fields so unrelated edits cannot erase credentials."""
-    def merge(cur: dict, old: dict) -> dict:
-        return {k: (old.get(k, "") if str(v) == "••••" else v) for k, v in (cur or {}).items()}
-    out = dict(r)
-    out["env"] = merge(r.get("env") if isinstance(r.get("env"), dict) else {},
-                       prev.get("env") or {})
-    out["headers"] = merge(r.get("headers") if isinstance(r.get("headers"), dict) else {},
-                           prev.get("headers") or {})
-    kc = dict(r.get("keycloak") or {})
-    old_kc = dict(prev.get("keycloak") or {})
-    for k in ("clientSecret", "password"):
-        if str(kc.get(k) or "") == "••••":
-            kc[k] = old_kc.get(k, "")
-    out["keycloak"] = kc
-    return out
+    from ..services import mcp_company_write
+    return mcp_company_write.restore(r, prev)
 
 
 @router.get("/mcp-servers")
@@ -2842,6 +2830,8 @@ async def client_push(
         if not isinstance(patch, dict):
             raise HTTPException(status_code=400, detail="config.patch 必须是对象")
         forbidden = sorted(_CLIENT_PRIVATE_CONFIG_KEYS.intersection(patch))
+        if MCP_COMPANY_TAGS in forbidden:
+            raise HTTPException(status_code=403, detail="个人连接标签只能由当前用户管理")
         if forbidden:
             raise HTTPException(status_code=403,
                                 detail="本地模型配置由客户端管理，后台不能读取或修改" if "modelProviders" in forbidden

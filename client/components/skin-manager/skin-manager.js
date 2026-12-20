@@ -7,7 +7,7 @@ function _getSections() {
   /*
    * Combine built-in skins into one grid group to avoid sparse per-character sections.
    */
-  const builtin = [{ key: '__builtin__', title: '内置皮肤', hint: '点击切换', builtin: true }];
+  const builtin = [{ key: '__builtin__', title: '精选皮肤', hint: '点击切换', builtin: true }];
   /* Create separate groups for new remote characters. */
   if (typeof SkinRegistry !== 'undefined') {
     const remoteSkins = SkinRegistry.getSkins().filter(s => s._remote);
@@ -32,15 +32,19 @@ function _getSections() {
   }
   return builtin;
 }
-const SKIN_SECTIONS = _getSections();
 
 /* Render the skin grid. */
 function renderSkinGrid() {
-  const body = document.getElementById('skinBody');
+  const body = document.getElementById('skinCatalog') || document.getElementById('skinBody');
   if (!body) return;
   const curId = currentSkinId();
   const sections = _getSections();
-  let html = '';
+  const current = SkinRegistry.getSkin(curId);
+  const focused = body.contains(document.activeElement) && document.activeElement.closest('.skin-card');
+  const preview = document.getElementById('skinPreview');
+  const hero = current ? skinHero(current) : '';
+  if (preview) preview.innerHTML = hero;
+  let html = preview ? '' : hero;
   sections.forEach(sec => {
     let list;
     if (sec.mine) {
@@ -52,7 +56,7 @@ function renderSkinGrid() {
     } else if (sec.remote) {
       list = _getSkins().filter(s => s.character === sec.key && s._remote);
     } else if (sec.builtin) {
-      list = _getSkins().filter(s => !s._remote);
+      list = SkinRegistry.getSelectableSkins().filter(s => !s._remote);
     } else {
       list = _getSkins().filter(s => s.character === sec.key && !s._remote);
     }
@@ -63,7 +67,8 @@ function renderSkinGrid() {
      * the hint.
      */
     html += '<div class="skin-section-title">' + esc(sec.title) +
-      '<span class="hint">· <span>' + esc(sec.hint) + '</span></span></div>';
+      (sec.builtin ? '<span class="hint skin-count">' + list.length + '</span>' :
+        '<span class="hint">· <span>' + esc(sec.hint) + '</span></span>') + '</div>';
     html += '<div class="skin-grid">';
     list.forEach(s => { html += renderSkinCard(s, curId); });
     html += '</div></div>';
@@ -71,10 +76,54 @@ function renderSkinGrid() {
   body.innerHTML = html;
   /* Bind selection handlers. */
   body.querySelectorAll('.skin-card').forEach(card => {
+    if (focused && focused.dataset.id === card.dataset.id) card.focus({preventScroll:true});
     card.addEventListener('click', () => {
       applySkin(card.getAttribute('data-id'));
     });
   });
+}
+
+/* start/end bracket the baked-in pet horizontally in the 1303 × 306 banner.
+   crop is the SVG viewBox of the visible pixels in the separate pet image. */
+const SKIN_HERO_ART = {
+  'soduwork-logo':      { start:854, end:1154, crop:'151 135 825 804', src:'icon.png' },
+  'bear-vivid':         { start:927, end:1199, crop:'3 7 266 258', round:true },
+  'box-biz':            { start:875, end:1155, crop:'6 7 275 260' },
+  'diamond-ice':        { start:901, end:1165, crop:'7 6 259 258' },
+  'bear-ruby':          { start:936, end:1144, crop:'3 2 201 203', round:true },
+  'jade-orb':           { start:851, end:1088, crop:'2 3 230 229', round:true },
+  'soduwork-signature': { start:961, end:1258, crop:'128 139 994 1001', src:'assets/pet-skins/soduwork-actions/working/frame-01.png' },
+};
+
+function skinScene(s, kind = 'card') {
+  const src = SkinArt.source(s.id, kind);
+  if (!src) return '';
+  const scene = '<img class="skin-scene" src="' + src + '" alt="" draggable="false">';
+  const art = kind === 'hero' && SKIN_HERO_ART[s.id];
+  if (!art) return scene;
+  const pet = art.src || SkinArt.source(s.id, 'pet');
+  return '<div class="skin-hero-art" aria-hidden="true">' +
+    '<div class="skin-backdrop" style="background-image:url(' + src +
+    ');--start:' + art.start + ';--end:' + art.end + '">' + scene + '</div>' +
+    '<div class="skin-hero-pet"><svg viewBox="' + art.crop + '" preserveAspectRatio="' +
+    (art.round ? 'none' : 'xMaxYMax meet') + '">' +
+    '<image href="' + pet + '"/></svg></div></div>';
+}
+
+function skinSwatches() {
+  return '<span class="skin-colors" aria-hidden="true"><i></i><i></i><i></i><i></i></span>';
+}
+
+function skinHero(s) {
+  const featured = !s._remote && !s.legacy;
+  const scene = featured ? skinScene(s, 'hero') : !s._remote && s.shotFile
+    ? '<img class="skin-legacy" alt="" src="components/skin-manager/previews/' + esc(s.shotFile) + '.png">'
+    : '';
+  const prefix = featured && s.id === 'soduwork-signature' ? '<span class="skin-brand">SoduWork · </span>' : '';
+  return '<div class="skin-hero" aria-live="polite" data-id="' + esc(s.id) + '">' + scene +
+    '<div class="skin-copy"><span class="skin-in-use"><span>正在使用</span></span><strong' +
+    (s._remote ? ' data-user-content' : '') + '>' + prefix + esc(s.name) + '</strong>' +
+    (featured ? skinSwatches() : '') + '</div></div>';
 }
 
 /* Map palette IDs to display labels; show unknown values unchanged. */
@@ -83,6 +132,11 @@ const _PALETTE_LABEL = { vivid: '活力', steady: '稳重', warm: '暖调', mini
 /* Render one skin card. */
 function renderSkinCard(s, curId) {
   const active = s.id === curId;
+  if (!s._remote && !s.legacy) {
+    return '<button type="button" class="skin-card skin-choice' + (active ? ' active' : '') +
+      '" aria-pressed="' + active + '" data-id="' + esc(s.id) + '">' + skinScene(s) +
+      '<span class="skin-caption"><span class="skin-label">' + esc(s.name) + '</span>' + skinSwatches() + '</span></button>';
+  }
   const tubeStyles = (typeof SkinRegistry !== 'undefined') ? SkinRegistry.getTubeStyles() : TUBE_STYLES;
   const ts = tubeStyles[s.tube] || tubeStyles.glass;
   const dark = s.bg && (s.bg.indexOf('#1a') >= 0 || s.bg.indexOf('#2a') >= 0);
@@ -150,7 +204,7 @@ function renderSkinCard(s, curId) {
     tags +
   '</div>';
 
-  return '<div class="skin-card' + (active ? ' active' : '') + remoteCls + mineCls + '" data-id="' + s.id + '">' +
+  return '<div class="skin-card' + (active ? ' active' : '') + remoteCls + mineCls + '" data-id="' + esc(s.id) + '">' +
   preview + info + '</div>';
 }
 
@@ -185,6 +239,10 @@ window.addEventListener('soduwork-locale-change', () => {
 function openSkinManager() {
   const sm = document.getElementById('skinManager');
   if (!sm) return;
+  if (typeof _syncSeg === 'function' && typeof cfg !== 'undefined') {
+    _syncSeg('scaleSeg', 'scale', cfg.uiScale || 'medium');
+    _syncSeg('fontSeg', 'font', cfg.fontScale || 'medium');
+  }
   renderSkinGrid();
   sm.classList.add('show');
   if (typeof expandForOverlay === 'function') expandForOverlay();

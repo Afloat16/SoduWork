@@ -151,7 +151,7 @@ test('chat runtime maintenance opens cloud computers only for the cloud conversa
   const button = {setAttribute() {},addEventListener() {},after() {}};
   const more = {addEventListener:(name,fn) => handlers.set(name,fn)};
   const globals = {AbortController,setTimeout: fn => retries.push(fn),document:{createElement:() => pop,addEventListener() {}},addEventListener() {},
-    openAgentsEntry:() => calls.push('agents'),WorkspaceHost:{open:page => calls.push(page)}};
+    openAgentsEntry:options => calls.push(options.tab),WorkspaceHost:{open:page => calls.push(page)}};
   globals.window = globals;
   vm.runInNewContext(fs.readFileSync(require.resolve('../components/panels/chat-runtime-picker.js'),'utf8'),globals);
   globals.ChatRuntimePicker.create({querySelector:selector => selector === '#nchatRuntime' ? button

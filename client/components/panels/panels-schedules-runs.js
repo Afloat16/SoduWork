@@ -239,6 +239,17 @@ async function _schLaunchRunConversation(sid, launched, scope) {
   return false;
 }
 
+function _schSkipReason(code) {
+  switch (code) {
+    case 'AUTOMATION_WINDOW_MISSED': return '已错过计划时间';
+    case 'AUTOMATION_TARGET_OFFLINE': return '执行设备离线或尚未就绪';
+    case 'AUTOMATION_TARGET_MISSING': return '找不到指定执行设备';
+    case 'AUTOMATION_CONVERSATION_UNAVAILABLE': return '执行底座不可用';
+    case 'AUTOMATION_NOT_ACCEPTED': return '执行设备未在规定时间内接单';
+    default: return '本轮未执行';
+  }
+}
+
 function _schRunRowsHtml(sid) {
   const hasRows = Object.prototype.hasOwnProperty.call(_schRunRows, sid);
   const rows = _schRunRows[sid] || [];
@@ -258,16 +269,19 @@ function _schRunRowsHtml(sid) {
   }
   return errorHtml + '<div class="sch-run-list" aria-label="最近执行记录">' + rows.map(run => {
     const state = _schConversationRunState(run);
-    const duration = _schRunDuration(run.durationSeconds);
+    const skipped = run.state === 'skipped';
+    const duration = skipped ? '' : _schRunDuration(run.durationSeconds);
+    const when = skipped ? run.receipt?.scheduledAt || run.startedAt : run.startedAt;
+    const trigger = skipped ? _schTx('原计划时间') : SCH_RUN_TRIGGER[run.trigger] || run.trigger || '触发';
     const chatId = _schRunChatId(run);
-    const title = run.conversationTitle || '自动化执行';
+    const title = skipped ? _schTx(_schSkipReason(run.receipt?.skipReason)) : run.conversationTitle || '自动化执行';
     return '<article class="sch-run ' + state[1] + '">' +
       '<span class="sch-run-rail" aria-hidden="true"><i></i></span>' +
       '<span class="sch-run-main"><span class="sch-run-title"><b>' + esc(title) + '</b></span><i>' +
-      esc((SCH_RUN_TRIGGER[run.trigger] || run.trigger || '触发') + ' · ' +
-        _schLocal(run.startedAt) + (duration ? ' · ' + duration : '') +
+      esc(trigger + ' · ' +
+        _schLocal(when) + (duration ? ' · ' + duration : '') +
         (run.onOtherDesktop ? ' · 会话保存在' + (run.receipt?.targetName || '原执行电脑') : '')) + '</i>' +
-      (run.error ? '<em class="sch-run-error" title="' + esc(run.error) + '">' + esc(run.error) + '</em>' : '') + '</span>' +
+      (!skipped && run.error ? '<em class="sch-run-error" title="' + esc(run.error) + '">' + esc(run.error) + '</em>' : '') + '</span>' +
       '<span class="sch-run-side"><em class="sch-run-state"><i></i>' + esc(state[0]) + '</em>' +
       (_schCanOpenRunConversation(run) ? '<button class="btn-mini" data-run-chat="' + esc(chatId) +
         '" data-run-id="' + esc(run.id || '') + '">' + (run.onOtherDesktop ? '查看原机历史' : '打开会话') + '</button>' : '') +

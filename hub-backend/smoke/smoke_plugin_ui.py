@@ -208,8 +208,12 @@ ok("can('plugin.run') && approved" in center_screen
    and "require_any_perm" in routes,
    "plugin management reads and plugin execution actions must keep separate permissions")
 ok("import './plugin-foundation.css'" in center_screen
-   and ".plugin-page .plugin-workbench" in foundation_style
-   and "display: grid" in foundation_style,
+   and ".plugin-page .plugin-titlebar" in foundation_style
+   and "import './plugin-unified.css'" in center_screen
+   and "plugin-card-grid" in plugin_catalog
+   and ".plugin-card-grid { display: grid" in read(FRONT / "screens" / "plugin-unified.css")
+   and "import './plugin-catalog-cards.css'" in plugin_catalog
+   and ".plugin-catalog .plugin-card-grid" in read(FRONT / "screens" / "plugin-catalog-cards.css"),
    "plugin catalog must own its layout instead of depending on another lazy screen")
 ok("PluginLifecycleRail" in center_screen
    and all(label in lifecycle for label in ("包校验", "自动验证", "发布确认", "开放使用"))

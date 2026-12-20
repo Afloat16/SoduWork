@@ -165,9 +165,10 @@ test('cold desktop opening admits an owned controlled-only requirement as passiv
   assert.equal((await f.cards.saveDraftSelection(id, { selection: { adapterId: 'pi' }, revision: 0 })).ok, false);
   assert.equal(fs.existsSync(cardsModule.location(f.app, id)), false);
   actor = identity('two'); f.setIdentity(actor);
-  const denied = await open();
-  assert.equal(denied.ok, false);
-  assert.equal(denied.cards, undefined);
+  const shared = await open();
+  assert.equal(shared.ok, true, shared.reason);
+  assert.equal(shared.sharedOnDevice, true);
+  assert.deepEqual(shared.cards, []);
   actor = f.actor; f.setIdentity(actor);
   await f.shared.store.lifecycle(id, 'delete');
   assert.equal((await open()).ok, false);

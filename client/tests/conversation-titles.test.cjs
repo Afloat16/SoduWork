@@ -81,8 +81,55 @@ function firstTurnFixture(t, options = {}) {
       });
     }, ...options });
   service.enroll(handle);
-  return { app, identity, handle, calls, applied, send: text => service.accepted(handle, service.prepare(handle, text)) };
+  return { app, identity, handle, calls, applied, send: (text, completion = Promise.resolve({ ok: true })) =>
+    service.accepted(handle, service.prepare(handle, text), completion) };
 }
+
+test('first send saves its preview immediately and waits for completion before starting title generation', async t => {
+  let finish, authorizations = 0;
+  const completion = new Promise(resolve => { finish = resolve; });
+  const f = firstTurnFixture(t, { authorizeAI: async () => { authorizations++; } });
+  const input = '分析这份用量报告。'.repeat(8);
+  // The first-send service detaches the handle until the composer receives the admission.
+  f.handle.detached = true;
+  const pending = f.send(input, completion);
+  assert.deepEqual(f.applied, [input.slice(0, 40)]);
+  f.handle.detached = false;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(authorizations, 0);
+  assert.equal(f.calls.length, 0);
+  finish({ ok: true });
+  await pending;
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.applied.at(-1), '整理用量记录');
+});
+
+test('optional title generation yields to failed, cancelled, waiting or still busy conversations', async t => {
+  for (const action of ['failed', 'rejected', 'cancelled', 'paused', 'busy', 'detached', 'rename', 'replaced']) {
+    const f = firstTurnFixture(t);
+    const result = { ok: action !== 'failed', cancelled: action === 'cancelled', paused: action === 'paused' };
+    const completion = action === 'rejected' ? Promise.reject(Error('process exited')) : Promise.resolve(result);
+    const pending = f.send('请求'.repeat(50), completion);
+    f.handle.inFlight = () => action === 'busy';
+    f.handle.detached = action === 'detached';
+    if (action === 'rename') titles.save(f.app, 'fixture', '手动名称');
+    if (action === 'replaced') f.handle.sessionId = 'different';
+    await pending;
+    assert.equal(f.calls.length, 0, action);
+    assert.deepEqual(f.applied, ['请求'.repeat(20)], action);
+    assert.equal(titles.read(f.app, 'fixture').title, action === 'rename' ? '手动名称' : f.applied[0]);
+  }
+});
+
+test('a follow-up admitted during title authorization keeps priority over a title request', async t => {
+  let busy = false;
+  const f = firstTurnFixture(t, { authorizeAI: async () => { busy = true; } });
+  f.handle.inFlight = () => busy;
+  await f.send('分析示例。'.repeat(12));
+  assert.equal(busy, true);
+  assert.equal(f.calls.length, 0);
+  assert.deepEqual(f.applied, ['分析示例。'.repeat(8)]);
+});
 
 test('one bounded title request uses the selected model and only visible first-turn text', async t => {
   const f = firstTurnFixture(t);

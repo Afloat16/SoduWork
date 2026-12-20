@@ -729,23 +729,32 @@ async def _ensure_start_ready(session: AsyncSession, task: models.Task,
 
 
 def issue_execution_overrides(workflow: dict, binding_config: dict, execution: dict | None) -> dict:
-    """Apply the project Issue preference to nodes without a project override."""
-    agent = execution_preferences(execution).get("agentKind") or ""
+    """Respect project node pins and never substitute a strict personal selection."""
+    preferences = execution_preferences(execution)
+    agent = preferences.get("agentKind")
     if not agent:
         return {}
     binding_overrides = dict((binding_config or {}).get("nodeOverrides") or {})
-    return {key: {"agentKind": agent, "fallbackMode": "strict"}
-            for node in (workflow or {}).get("nodes") or []
-            if node.get("type") in {"ai", "ai_review"}
-            for key in (str(node.get("key") or ""),)
-            if not _execution_layer(binding_overrides.get(key)).get("agentKind")}
+    overrides = {}
+    for node in (workflow or {}).get("nodes") or []:
+        if node.get("type") not in {"ai", "ai_review"}:
+            continue
+        key = str(node.get("key") or "")
+        pinned = _execution_layer(binding_overrides.get(key)).get("agentKind")
+        if pinned:
+            if preferences.get("fallbackMode") != "strict":
+                continue
+            if pinned != agent:
+                raise ValueError("所选底座与项目指定的执行底座不一致")
+        overrides[key] = {"agentKind": agent, "fallbackMode": "strict"}
+    return overrides
 
 
 async def _start_unlocked(session: AsyncSession, task: models.Task, binding: am.PluginBinding,
                 inputs: dict, actor_id: str = "", execution: dict | None = None,
                 instruction: str = "", repo_id: str = "", *,
                 notify: bool = True, entrypoint: str = "task", conversation_turn: dict | None = None,
-                run_id: str | None = None, new_issue_delivery: bool = False) -> am.WorkflowRun:
+                run_id: str | None = None, new_issue_delivery: bool = False, claimed_issue=None) -> am.WorkflowRun:
     from .conversation_turns import execution_instruction
     instruction = execution_instruction(instruction, conversation_turn)
     if new_issue_delivery:
@@ -805,6 +814,14 @@ async def _start_unlocked(session: AsyncSession, task: models.Task, binding: am.
         run_context["issueDeliveryOwner"] = {
             "userId": task.owner_user_id, "clientId": task.owner_client_id,
         }
+        if actor_id:
+            run_context["issueReviewRequest"] = True
+        if claimed_issue and claimed_issue.access_mode:
+            # Never accept permissions through a plugin, node or retry override.
+            run_context["issueExecutionAccess"] = {
+                "mode": claimed_issue.access_mode, "agentId": claimed_issue.agent_id,
+                "clientId": claimed_issue.client_id,
+            }
     if execution_overrides:
         run_context["executionOverrides"] = execution_overrides
     if delivery_readiness:
@@ -881,17 +898,17 @@ async def start_with_id(session: AsyncSession, task: models.Task, binding: am.Pl
                         inputs: dict, *, run_id: str, actor_id: str = "", execution: dict | None = None,
                         instruction: str = "", repo_id: str = "",
                         conversation_turn: dict | None = None,
-                        new_issue_delivery: bool = False) -> am.WorkflowRun:
+                        new_issue_delivery: bool = False, claimed_issue=None) -> am.WorkflowRun:
     """Start or recover the same server-assigned workflow run for a task operation."""
     return await _start_locked(session, task, binding, inputs, actor_id, execution, instruction, repo_id,
                                conversation_turn=conversation_turn, run_id=run_id,
-                               new_issue_delivery=new_issue_delivery)
+                               new_issue_delivery=new_issue_delivery, claimed_issue=claimed_issue)
 
 
 async def _start_locked(session: AsyncSession, task: models.Task, binding: am.PluginBinding,
                         inputs: dict, actor_id: str, execution: dict | None, instruction: str, repo_id: str, *,
                         notify: bool = True, entrypoint: str = "task", conversation_turn: dict | None = None,
-                        run_id: str | None = None, new_issue_delivery: bool = False) -> am.WorkflowRun:
+                        run_id: str | None = None, new_issue_delivery: bool = False, claimed_issue=None) -> am.WorkflowRun:
     from .task_requirements import ensure_executable
     ensure_executable(task)
     expected_owner = task.owner_client_id
@@ -924,7 +941,13 @@ async def _start_locked(session: AsyncSession, task: models.Task, binding: am.Pl
             profile = await session.get(am.ProjectAutomationProfile, task.project_id, populate_existing=True)
             settings = dict((profile.config if profile else {}).get("issueDelivery") or {})
             binding_id = str(settings.get("bindingId") or (profile.binding_id if profile else ""))
-            if (settings.get("autoRun") is not True or binding_id != binding.id
+            if claimed_issue is not None:
+                from . import issue_auto_dispatch
+                mapping = await issue_auto_dispatch.check_claim(session, task, claimed_issue)
+                if (actor_id != claimed_issue.user_id or mapping.binding_id != binding.id
+                        or run_id != issue_auto_dispatch.execution_run_id(task.id)):
+                    raise ValueError("认领的 Issue 流程已变更")
+            if ((claimed_issue is None and (settings.get("autoRun") is not True or actor_id)) or binding_id != binding.id
                     or settings.get("repoId") not in (None, "", task.repo_id)):
                 raise ValueError("Issue 自动交付配置已更新")
         ensure_available(task, conversation_turn, "workflow")
@@ -933,7 +956,7 @@ async def _start_locked(session: AsyncSession, task: models.Task, binding: am.Pl
         return await _start_unlocked(
             session, task, binding, inputs, actor_id, execution, instruction,
             repo_id, notify=notify, entrypoint=entrypoint, conversation_turn=scope or None,
-            run_id=run_id, new_issue_delivery=new_issue_delivery)
+            run_id=run_id, new_issue_delivery=new_issue_delivery, claimed_issue=claimed_issue)
     except Exception:
         await session.rollback()
         # Rollback expires ORM objects in the caller's session.

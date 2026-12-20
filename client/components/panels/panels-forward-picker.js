@@ -47,11 +47,10 @@ function _fwdMateVisible() {
 
 function _fwdMateOption(row) {
   return _fwdRow({
-    id: row.id, type: 'mate', name: row.name, ico: 'user', tag: row.org,
+    id: row.id, type: 'mate', name: row.name, ico: 'user',
     sub: row.hasBox
       ? (row.deviceCount > 1 ? row.deviceCount + ' 台设备可接收需求' : '可接收需求')
       : '尚未启用 SoduWork，暂时无法转交',
-    meta: row.hasBox ? '可接收' : '不可用',
     off: !row.hasBox, disabled: !row.hasBox,
   });
 }
@@ -111,11 +110,9 @@ function _fwdRenderMatePanel(box, tid) {
   const total = _fwdMateRows.length;
   if (!ready && total) _fwdMateFilter = 'all';
   box.innerHTML = '<section class="fwd-mates fwd-direct">' +
-    '<div class="fwp-title"><span><b>转给同事</b>' +
-      '<i>需求、附件和已有进展会一起转交，对方成为承办人</i></span>' +
-      '<em>' + ready + ' 位可接收</em></div>' +
+    '<div class="fwd-mate-summary">需求、附件和已有进展会一起转交，对方成为承办人</div>' +
     '<div class="fwd-mate-toolbar">' +
-      '<label class="fwd-mate-search"><span aria-hidden="true">⌕</span>' +
+      '<label class="fwd-mate-search">' + _svg('search') +
         '<input id="fwdMateSearch" type="search" maxlength="80" autocomplete="off" ' +
           'aria-label="搜索姓名或部门" placeholder="搜索姓名或部门" value="' + esc(_fwdMateQuery) + '"></label>' +
       '<div class="fwd-mate-filters" role="tablist" aria-label="同事筛选">' +
@@ -127,7 +124,6 @@ function _fwdRenderMatePanel(box, tid) {
           (_fwdMateFilter === 'all' ? 'true' : 'false') + '">全部 <b>' + total + '</b></button>' +
       '</div>' +
     '</div>' +
-    '<div class="fwd-mate-summary">未启用 SoduWork 的同事暂不可接收需求。</div>' +
     '<div class="fwd-result-count" id="fwdMateCount" role="status"></div>' +
     '<div id="fwdMateRows" class="fwd-mate-list">' + _fwdMateRowsHtml() + '</div></section>';
   const search = box.querySelector('#fwdMateSearch');
@@ -273,10 +269,6 @@ function _fwdChooseNoPlugin(tid) {
     _fwdModel = model; _fwdSyncConfirm(tid);
   }
 }
-function _fwdNoPluginRow() {
-  return _fwdRow({id:'no-plugin', type:'no-plugin', name:'不用插件 · 直接执行', ico:'ai',
-    sub:'使用下方选择的 Agent，需求和材料会一并带过去', meta:'默认方式'});
-}
 function _fwdPaintSelection(box) {
   if (!box) return;
   const choice = _fwdSelection[_fwdTab];
@@ -332,10 +324,29 @@ function _fwdPickedSummary(title, description, icon, badge = '') {
     esc(description) + '</small></span>' + (badge ? '<em>' + esc(badge) + '</em>' : '') + '</div>';
 }
 
-function _fwdPickerOption(value, label, selected, disabled = false, parts = null) {
+function _fwdPickerOption(value, label, selected, disabled = false, parts = null, runtime = null) {
   return '<option value="' + esc(value) + '"' + (value === selected ? ' selected' : '') +
     (parts ? ' data-user-content data-fwd-label="' + esc(JSON.stringify(parts)) + '"' : '') +
+    (runtime ? ' data-fwd-runtime="' + esc(JSON.stringify(runtime)) + '"' : '') +
     (disabled ? ' disabled' : '') + '>' + esc(label) + '</option>';
+}
+
+// The native option keeps the full location for search. Show it once per device
+// in the menu, disambiguating identically named remote machines before filtering.
+function _fwdRuntimeDisplay(rows) {
+  const devices = new Map();
+  return rows.map(({target, label}) => {
+    if (!target) return null; // Automatic workflow routing.
+    const raw = target.locationLabel || '', suffix = ' · ' + raw;
+    const name = raw && label.endsWith(suffix) ? label.slice(0, -suffix.length) : label;
+    const remote = Boolean(target.remote || target.locationMode === 'remote');
+    const device = remote ? raw.replace(/^远程 Runner(?: · |$)/, '') || '远程设备' : '本机';
+    const key = remote ? target.runnerId || target.clientId || target.locations?.[0]?.machineKey || target.host || raw : 'local';
+    if (!devices.has(device)) devices.set(device, new Set());
+    const keys = devices.get(device);
+    keys.add(key);
+    return {name, brand:target.cli || name, remote, device, ordinal:[...keys].indexOf(key) + 1};
+  });
 }
 
 function _fwdLocalizedLabel(parts) {
@@ -364,7 +375,7 @@ function _fwdAgentPickerState(flow) {
       modelStale:_fwpWorkflowModelState(_fwdOptions, state.model).stale, state};
   }
   return {rows:_fwdDirectAgents().filter(row => row?.key).map(row => ({
-    value:row.key, label:row.name || row.cli || 'Agent', note:row.note || '',
+    value:row.key, label:row.name || row.cli || 'Agent', note:row.note || '', target:row,
     available:_fwdAvailable(row) && (!_fwdConversationPluginId || _fwdConversationAgent(row)), modelPick:row.modelPick !== false,
     locationLabel:row.locationLabel || (row.remote ? '远程设备' : '本机'),
   })), value:_fwdSelection.ai?.type === 'direct' ? _fwdSelection.ai.id : null};
@@ -410,25 +421,35 @@ function _fwdRenderAIPickers(tid, box) {
       return _fwdPickerOption('conversation:' + plugin.pluginId, _fwdLocalizedLabel(parts), selectedId, Boolean(blocker), parts);
     }).join('');
   const placeholder = agentState.fixed ? '插件已指定 Agent' : agentState.stale ? '请重新选择 Agent' : '请选择可用 Agent';
-  const agentOptions = (agentState.fixed || agentState.stale || agentState.value == null
-    ? _fwdPickerOption('__unselected__', translate(placeholder), '__unselected__', true, [{text:placeholder,ui:true}]) : '') + agentState.rows.map(row => {
-      const parts = [{text:row.label}, {text:row.locationLabel,ui:true},
+  const runtimes = _fwdRuntimeDisplay(agentState.rows);
+  // A retained choice can still be probing. Without a selected placeholder
+  // the browser silently selects the first ready row and swallows its click.
+  const waiting = !flow && _fwdLocalLoading && agentState.value &&
+    !agentState.rows.some(row => row.value === agentState.value);
+  const hint = waiting ? [{text:_fwdSelection.ai.name}, {text:'检测中',ui:true}] : [{text:placeholder,ui:true}];
+  const agentOptions = (agentState.fixed || agentState.stale || agentState.value == null || waiting
+    ? _fwdPickerOption('__unselected__', _fwdLocalizedLabel(hint), '__unselected__', true, hint) : '') + agentState.rows.map((row, index) => {
+      const runtime = runtimes[index];
+      const location = row.locationLabel || row.target?.locationLabel || runtime?.device;
+      const parts = [{text:runtime?.name || row.label}, {text:location,ui:true},
         ...row.available === false ? [{text:'未就绪',ui:true}] : []].filter(part => part.text);
-      return _fwdPickerOption(row.value, _fwdLocalizedLabel(parts), agentState.stale ? null : agentState.value, row.available === false, parts);
+      return _fwdPickerOption(row.value, _fwdLocalizedLabel(parts), agentState.stale ? null : agentState.value, row.available === false, parts, runtime);
     }).join('');
   window.ForwardSelect?.destroy(box);
-  box.innerHTML = '<section class="fwd-method-picker"><label class="fwd-picker-field"><span>选择插件</span>' +
+  const missingCatalog = _fwdOptions.pluginInstallationUnknown && !_fwdOptions.conversationPlugins?.length;
+  const pluginHelp = '默认不用插件，可选择内置、个人或已安装的企业插件';
+  box.innerHTML = '<section class="fwd-method-picker"><label class="fwd-picker-field"><span' +
+    (missingCatalog ? '' : ' title="' + pluginHelp + '"') + '>选择插件</span>' +
     '<select id="fwdPluginSelect" aria-label="选择插件" aria-describedby="fwdPluginHint">' +
-    pluginOptions + '</select></label><small class="fwd-picker-hint" id="fwdPluginHint">' +
-    (_fwdOptions.pluginInstallationUnknown && !_fwdOptions.conversationPlugins?.length
-      ? '暂未取得安装信息，仅显示内置插件' : '默认不用插件，可选择内置、个人或已安装的企业插件') + '</small></section>' +
-    '<section class="fwd-agent-picker"><div class="fwd-property-heading"><label for="fwdAgentSelect">选择 Agent</label>' +
+    pluginOptions + '</select></label><small class="fwd-picker-hint" id="fwdPluginHint"' + (missingCatalog ? '' : ' hidden') + '>' +
+    (missingCatalog ? '暂未取得安装信息，仅显示内置插件' : pluginHelp) + '</small></section>' +
+    '<section class="fwd-agent-picker"><div class="fwd-property-heading"><label for="fwdAgentSelect">执行底座</label>' +
     '<button type="button" class="btn-mini" data-fwd-recheck' + (_fwdLocalLoading ? ' disabled' : '') + '>' +
-      (_fwdLocalLoading ? '检查中…' : '重新检查') + '</button></div>' +
-    '<select id="fwdAgentSelect" aria-label="选择 Agent"' +
+      _svg('refresh') + (_fwdLocalLoading ? '检查中…' : '重新检查') + '</button></div>' +
+    '<select id="fwdAgentSelect" aria-label="执行底座" data-forward-select="runtime" data-search-placeholder="搜索底座或设备"' +
     (agentState.fixed || !agentState.rows.length ? ' disabled' : '') + '>' + agentOptions + '</select>' +
     '<small class="fwd-picker-hint" id="fwdAgentHint">' + esc(agentState.fixed ? '按插件各节点的配置执行' :
-      _fwdLocalLoading ? '正在检查本机可用 Agent…' : agentState.rows.length ? '需求和材料会一并交给所选 Agent' :
+      _fwdLocalLoading ? '正在检查本机可用 Agent…' : agentState.rows.length ? '' :
       '未找到可执行的 Agent，请重新检查连接') + '</small>' +
     (_fwdLocalFailures.length ? '<details class="fwd-agent-diagnostics"><summary>' +
       _fwdLocalFailures.length + ' 个 Agent 连接未就绪</summary>' + _fwdLocalFailures.map(item =>

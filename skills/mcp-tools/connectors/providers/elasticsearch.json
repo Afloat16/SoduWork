@@ -3,8 +3,23 @@
   "id": "elasticsearch",
   "name": "Elasticsearch",
   "category": "数据库",
-  "description": "Elasticsearch 通用连接器：根路径连接检测、索引列表、match_all 固定搜索、按 ID 取文档。不提供任意查询 DSL。",
+  "description": "Elasticsearch · 检索和增删改文档，管理索引和字段映射。",
   "runtimeKind": "elasticsearch",
+  "setup": {
+    "kind": "database",
+    "user": "ES_USERNAME",
+    "auth": {
+      "mode": "alternative",
+      "password": "ES_PASSWORD",
+      "apiKey": "ES_API_KEY"
+    },
+    "tls": {
+      "mode": "scheme",
+      "key": "ES_URL",
+      "ca": "TLS_CA_PEM"
+    },
+    "writeHint": "默认只读。按名称分别授权记录增删改和结构变更。留空不授权，每次变更须确认。"
+  },
   "officialDocs": [
     "https://www.elastic.co/guide/en/elasticsearch/reference/current/index.html",
     "https://www.elastic.co/guide/en/elasticsearch/reference/current/cat-indices.html",
@@ -53,6 +68,22 @@
       "secret": false,
       "required": false,
       "example": ""
+    },
+    {
+      "key": "DATA_WRITE_SCOPE",
+      "label": "允许增删改记录的索引（可选，逗号分隔）",
+      "secret": false,
+      "required": false,
+      "pattern": "^(?:\\*|[a-z0-9][a-z0-9._-]{0,198}(?: *, *[a-z0-9][a-z0-9._-]{0,198}){0,63})$",
+      "example": "orders,products"
+    },
+    {
+      "key": "SCHEMA_WRITE_SCOPE",
+      "label": "允许创建、修改和删除的索引（可选，逗号分隔）",
+      "secret": false,
+      "required": false,
+      "pattern": "^(?:\\*|[a-z0-9][a-z0-9._-]{0,198}(?: *, *[a-z0-9][a-z0-9._-]{0,198}){0,63})$",
+      "example": "orders,products"
     }
   ],
   "auth": {
@@ -154,9 +185,55 @@
         "maxProperties": 50
       },
       "readOnly": true
+    },
+    {
+      "name": "database_change",
+      "description": "一次确认一项操作，不接受脚本。insert 或 update 提供 id 和 values 文档，delete 仅提供 id。create_index 和 add_column 提供 columns（字段名到 integer、text、real、date 的映射），drop_index 仅指定索引。",
+      "method": "POST",
+      "path": "/change",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": [
+              "insert",
+              "update",
+              "delete",
+              "create_index",
+              "add_column",
+              "drop_index"
+            ]
+          },
+          "index": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,198}$"
+          },
+          "values": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "columns": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "required": [
+          "operation",
+          "index"
+        ]
+      }
     }
   ],
   "limitations": [
+    "默认只读。按名称分别授权记录增删改和结构变更。留空不授权，每次变更须确认。",
     "search_documents 的查询体固定为 match_all + from/size，不透传任意查询 DSL、脚本与聚合；需要条件查询时请在服务端建只读视图/别名后另行评审。",
     "索引名与文档 ID 先过字符白名单再拼路径，拒绝控制字符与路径穿越（..、/）。",
     "HTTPS 会校验证书与主机名，HTTP 使用明文。拒绝重定向。响应上限为 2 MB。",

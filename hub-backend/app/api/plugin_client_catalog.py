@@ -25,8 +25,10 @@ from ..deps import current_client
 from ..models import Client, OrgUnit, User
 from ..services import (
     audit,
+    conversation_reads,
     device_auth,
     file_io,
+    managed_resume,
     mcp_servers,
     plugin_access,
     plugin_application_mcp,
@@ -165,7 +167,7 @@ async def set_client_plugin_installation(
             detail=("插件目录已经变化，请刷新后重新查看版本与权限，再确认安装"
                     if expected_version_id else
                     "安装前必须确认当前不可变版本，请刷新插件目录后重试"))
-    policy = dict(item.get("marketPolicy") or {})
+    policy = plugin_marketplace.public_policy(item.get("marketPolicy"))
     if enabled and policy.get("installation") == plugin_marketplace.NOT_AVAILABLE:
         raise HTTPException(
             status_code=409,
@@ -417,12 +419,27 @@ async def client_plugin_conversation_grant(
             else:
                 await plugin_mcp_gateway.validate_versions(session, client, version_ids)
         personal_real_names = _external_mcp_names(personal_names)
+        selection = body.get("connectorSelection")
+        pinned = None
+        if "connectorSelection" in body:
+            if (not isinstance(selection, dict) or not conversation_reads.valid_selection(selection)
+                    or ("kind" in selection and selection["kind"] not in ("personal", "company"))
+                    or remote_ids or personal_names != [selection["name"]] or personal_real_names != personal_names
+                    or not isinstance(selection["id"], str) or not 1 <= len(selection["id"]) <= 36):
+                raise ValueError("请选择一个已启用的连接")
         if personal_real_names:
             # This validates the requested names against the client's selected
             # company connections and its approved personal connections. It
             # deliberately returns no materialized file or credential.
-            await mcp_servers.runtime_for_dispatch(
-                session, personal_real_names, client=client, materialize=False)
+            _, payload = await mcp_servers.runtime_for_dispatch(
+                session, personal_real_names, client=client, materialize=False,
+                **({"connector_selection": selection} if selection else {}))
+            if selection:
+                pinned = payload["connectorSelection"]
+                if pinned.get("mode") == "confirm":
+                    selection = {**selection, "writeTool": pinned["writeTool"]}
+        if "renewalProof" in body:
+            await managed_resume.verify(session, client, pinned, body.get("conversationId"), body["renewalProof"])
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -433,12 +450,16 @@ async def client_plugin_conversation_grant(
             client, binding_ids, personal_names,
             str(body.get("conversationId") or "")[:120],
             plugin_version_ids=version_ids,
+            **({"connector_selection": pinned} if pinned else {}),
             **({"application_mcp": application_mcp} if application_mcp else {}))
         claims = verify_claims(ticket, token_type="plugin-mcp") or {}
         grant = {
             "ticket": ticket,
             "expiresIn": expires_in,
             "servers": all_names,
+            **({"connectorSelection": selection} if pinned else {}),
+            **({"renewalValidated": True} if "renewalProof" in body else {}),
+            **({"writeConfirmation": 1} if pinned and pinned.get("mode") == "confirm" else {}),
             "limits": plugin_mcp_limits.public_policy(claims),
         }
     await audit.log(
@@ -453,6 +474,22 @@ async def client_plugin_conversation_grant(
          "conversationId": str(body.get("conversationId") or "")[:120],
          "mode": "conversation-runtime"})
     return {"ok": True, "items": items, "mcpGrant": grant}
+
+
+@router.post("/plugins/confirm-connector-write")
+async def confirm_connector_write(
+    request: Request, response: Response, body: dict = Body(default_factory=dict),
+    client: Client = Depends(current_client), session: AsyncSession = Depends(get_session),
+):
+    """An MCP capability alone cannot approve a proposed write."""
+    from ..services import connector_write_approval
+    if not request.headers.get("authorization", "").startswith("Device "):
+        raise HTTPException(403, "请通过当前登录设备确认写入")
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await connector_write_approval.confirm(session, client, body)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
 
 
 @router.post("/plugins/preflight")

@@ -75,7 +75,7 @@ function appendTask(row) {
     data:{taskId:'private-task',taskTitle:'Private task'}})+'\n'+
     JSON.stringify({type:'message',message:{role:'user',content:'Private newly appended request'}})+'\n');
 }
-test('fresh Pi task binding protects warm and cold bodies before sidecar or SQLite metadata catches up',async t=>{
+test('fresh Pi task bindings keep warm and cold bodies local without granting remote access',async t=>{
   for(const mode of ['cold','first-page','cached-page','background']) await t.test(mode,async t=>{
     const f=await fixture(t),row=await f.native('ordinary',mode!=='cold');
     f.session.historyEntry=require('../main/pi-session/session').historyEntry;
@@ -84,9 +84,10 @@ test('fresh Pi task binding protects warm and cold bodies before sidecar or SQLi
     assert.equal(fs.existsSync(path.join(f.root,'requirement-session-context')),false);
     f.current=f.b;
     const operation=mode==='background'?f.history.backfill(row.id):f.history.read(row.id,{after:mode==='cached-page'?1:0});
-    await assert.rejects(operation,error=>error.historyAccessFailure===true&&/账号/.test(error.message));
-    const saved=await f.store.deviceHistory(row.id);
-    assert.equal(JSON.stringify(saved).includes('Private newly appended request'),false);
+    await operation;
+    assert.ok((await f.history.read(row.id)).items.some(item=>item.text==='Private newly appended request'));
+    assert.equal((await f.store.deviceHistory(row.id)).historyProtection,'account');
+    await assert.rejects(f.history.read(row.id,{accountOnly:true}),/账号/);
   });
 });
 test('private protection is committed with cached body even if a stale index update loses its revision race',async t=>{
@@ -101,7 +102,8 @@ test('private protection is committed with cached body even if a stale index upd
   assert.equal(saved.historyProtection,'account');
   assert.ok(saved.snapshot.messages.some(message=>message.text==='Private newly appended request'));
   fs.unlinkSync(row.path);f.current=f.b;
-  await assert.rejects(f.history.read(row.id,{after:1}),error=>error.historyAccessFailure===true&&/账号/.test(error.message));
+  assert.ok((await f.history.read(row.id,{after:1})).items.some(item=>item.text==='Private newly appended request'));
+  await assert.rejects(f.history.read(row.id,{accountOnly:true}),/账号/);
 });
 test('task binding appended after the native summary is checked in the actual replayed bytes',async t=>{
   const f=await fixture(t),row=await f.native('ordinary');let calls=0;
@@ -112,9 +114,9 @@ test('task binding appended after the native summary is checked in the actual re
     return found;
   };
   f.current=f.b;
-  await assert.rejects(f.history.read(row.id),error=>error.historyAccessFailure===true&&/账号/.test(error.message));
+  assert.ok((await f.history.read(row.id)).items.some(item=>item.text==='Private newly appended request'));
   assert.equal(calls,2,'The task appears after the fresh directory summary and before the transcript read');
-  assert.equal(JSON.stringify(await f.store.deviceHistory(row.id)).includes('Private newly appended request'),false);
+  assert.equal((await f.store.deviceHistory(row.id)).historyProtection,'account');
 });
 test('fresh protection on a native segment also protects its canonical conversation without task sidecars',async t=>{
   const f=await fixture(t),row=await f.native('segment');appendTask(row);
@@ -123,10 +125,11 @@ test('fresh protection on a native segment also protects its canonical conversat
   await require('../main/conversation/runtime-segments').save(f.app,{version:1,id:'logical',owner:scope(f.a),
     cwd:f.root,prefix:{messages:[],tools:[]},segments:[],active:{sessionId:row.id,adapterId:'pi',path:row.path}});
   f.current=f.b;
-  await assert.rejects(f.history.read('logical'),error=>error.historyAccessFailure===true&&/账号/.test(error.message));
-  assert.equal(await f.store.deviceHistory('logical'),null);
+  assert.ok((await f.history.read('logical')).items.some(item=>item.text==='Private newly appended request'));
+  assert.equal((await f.store.deviceHistory('logical')).historyProtection,'account');
+  await assert.rejects(f.history.read('logical',{accountOnly:true}),/账号/);
 });
-test('device sharing exposes neither catalog identities nor bodies for account-protected or imported records',async t=>{
+test('device sharing includes local tasks and transfers but excludes remote sources and unverified imports',async t=>{
   const f=await fixture(t);await f.native('ordinary');
   const variants=[{taskId:'private-task'},{deviceTransferId:'transfer'},
     {importedHistory:true},{importDigest:'import-digest'},{sourceSessionId:'foreign-session'},
@@ -137,13 +140,14 @@ test('device sharing exposes neither catalog identities nor bodies for account-p
     creator:{account:'one',hub:f.a.hub},workOwner:scope(f.a),...extra})));
   f.current=f.b;
   const page=await f.history.page();
-  assert.deepEqual(page.chats.map(row=>row.id),['ordinary']);
-  assert.deepEqual(page.localCatalog.items.map(row=>row.id),['ordinary']);
-  assert.deepEqual((await f.history.indexedRows(false,100)).map(row=>row.id),['ordinary']);
+  const expected=['ordinary','private-0','private-1'];
+  assert.deepEqual(page.chats.map(row=>row.id).sort(),expected);
+  assert.deepEqual(page.localCatalog.items.map(row=>row.id).sort(),expected);
+  assert.deepEqual((await f.history.indexedRows(false,100)).map(row=>row.id).sort(),expected);
   assert.deepEqual((await f.history.directory(0,100)).items,[],
     'The remote directory keeps account ownership even when the desktop can read ordinary local rows');
   await assert.rejects(f.history.read('ordinary',{accountOnly:true}),/账号/);
-  for(let index=0;index<variants.length;index++) {
+  for(let index=2;index<variants.length;index++) {
     assert.equal(await f.history.indexedRow('private-'+index),null);
     await assert.rejects(f.history.read('private-'+index),/不存在/);
   }
@@ -159,7 +163,7 @@ test('strict account reads reject native ownership drift independently of deskto
     return entry(...args);
   };
   row.workOwner=scope(f.b);
-  const background=assert.rejects(f.history.backfill(row.id),/另一个账号/);await started;
+  const background=f.history.backfill(row.id);await started;
   const strict=assert.rejects(f.history.read(row.id,{accountOnly:true}),/另一个账号/);
   try {
     for(let i=0;i<20&&calls<2;i++) await new Promise(resolve=>setImmediate(resolve));

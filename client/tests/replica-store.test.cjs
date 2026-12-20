@@ -196,3 +196,130 @@ test('a copied replica database rechecks old reviews in bounded catalog pages', 
   try { assert.equal(store.archiveUpgradePage().length, 3); }
   finally { store.close(); }
 });
+
+test('scoped inventory deltas replace both sides of joins and fall back across writers and workspaces', async t => {
+  const file = fixture(t), store = createWorker(file);
+  try {
+    await store.register([{ id: 'a', title: 'private content' }, { id: 'b', historyAliasIds: ['old'] }, { id: 'stable' }]);
+    const first = await store.catalog(undefined, true, {});
+    assert.equal(JSON.stringify(first).includes('private content'), false);
+    const base = { workspace: first.workspace, dataVersion: first.dataVersion };
+    assert.deepEqual(await store.catalog(first.revision, true, base), { ...base, revision: first.revision });
+    await store.join('a', ['b']);
+    const next = await store.catalog(first.revision, true, base);
+    assert.equal(next.items, undefined);
+    assert.deepEqual(next.changes.map(item => [item.id, item.historyAliasIds, item.deleted]),
+      [['a', ['b', 'old'], false], ['b', [], true]]);
+    const full = await store.catalog(undefined, true, {});
+    assert.deepEqual(next.changes, full.items.filter(item => item.id !== 'stable'));
+    assert.deepEqual((await store.catalog(next.revision, true, { ...base, workspace: 'another' })).items, full.items);
+    assert.deepEqual((await store.catalog(next.revision + 1, true, base)).items, full.items);
+
+    // A legacy writer may update a row without recording an operation.
+    const db = new (require('node:sqlite').DatabaseSync)(file);
+    try { db.exec("UPDATE replicas SET archived=1 WHERE id='stable'"); } finally { db.close(); }
+    const external = await store.catalog(next.revision, true, base);
+    assert.equal(external.revision, next.revision);
+    assert.notEqual(external.dataVersion, base.dataVersion);
+    assert.equal(external.items.find(item => item.id === 'stable').archived, true);
+    await store.register(Array.from({ length: 500 }, (_, i) => ({ id: 'bulk-' + i })));
+    await store.register([{ id: 'last' }]);
+    const bulk = await store.catalog(external.revision, true, { ...base, dataVersion: external.dataVersion });
+    assert.equal(bulk.items.length, 504);
+    assert.equal(bulk.changes, undefined);
+  } finally { await store.close(); }
+});
+
+test('first open retries a transient WAL promotion lock before initializing history', t => {
+  const file = fixture(t);
+  const { DatabaseSync } = require('node:sqlite');
+  const exec = DatabaseSync.prototype.exec;
+  let attempts = 0;
+  t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
+    if (sql.includes('journal_mode=WAL') && ++attempts === 1)
+      throw Object.assign(Error('database is locked'), { code: 'ERR_SQLITE_ERROR', errcode: 5 });
+    return exec.call(this, sql);
+  });
+  const store = create(file);
+  try {
+    assert.equal(attempts, 2);
+    assert.ok(store.workspace());
+    assert.equal(store.catalog().revision, 0);
+  } finally { store.close(); }
+});
+
+test('concurrent storage workers share one new workspace and its committed history', async t => {
+  const file = fixture(t);
+  const workers = Array.from({ length: 4 }, () => createWorker(file));
+  try {
+    const ids = await Promise.all(workers.map(worker => worker.workspace()));
+    assert.equal(new Set(ids).size, 1);
+    await Promise.all(workers.map((worker, i) => worker.register([{ id: 'local-' + i }])));
+    const catalogs = await Promise.all(workers.map(worker => worker.catalog()));
+    for (const { items, revision } of catalogs) {
+      assert.deepEqual(items.map(row => row.id), ['local-0', 'local-1', 'local-2', 'local-3']);
+      assert.equal(revision, 4);
+    }
+  } finally { await Promise.allSettled(workers.map(worker => worker.close())); }
+});
+
+test('a worker exit does not replace the underlying startup error', async t => {
+  const threads = require('node:worker_threads');
+  const worker = new (require('node:events').EventEmitter)();
+  worker.unref = worker.ref = worker.postMessage = () => {};
+  t.mock.method(threads, 'Worker', function () { return worker; });
+  const store = createWorker(fixture(t));
+  const opening = store.workspace();
+  worker.emit('error', Error('Unsupported local replica store version'));
+  worker.emit('exit', 1);
+  await assert.rejects(opening, /Unsupported local replica store version/);
+  await assert.rejects(store.workspace(), /Unsupported local replica store version/);
+});
+
+test('WAL startup retries are bounded and never retry other database failures', t => {
+  const file = fixture(t);
+  const { DatabaseSync } = require('node:sqlite');
+  const exec = DatabaseSync.prototype.exec;
+  let attempts = 0, errcode = 5, elapsed = 0;
+  t.mock.method(performance, 'now', () => elapsed);
+  t.mock.method(Atomics, 'wait', (buffer, index, expected, delay) => {
+    assert.ok(delay > 0 && attempts < 100);
+    elapsed += delay;
+    return 'timed-out';
+  });
+  t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
+    if (sql.includes('journal_mode=WAL')) {
+      attempts++;
+      throw Object.assign(Error('Cannot enable WAL'), { code: 'ERR_SQLITE_ERROR', errcode });
+    }
+    return exec.call(this, sql);
+  });
+  assert.throws(() => create(file), { errcode });
+  assert.ok(attempts > 1);
+  assert.equal(elapsed, 5000);
+  attempts = 0;
+  errcode = 11;
+  assert.throws(() => create(file), { errcode });
+  assert.equal(attempts, 1);
+});
+
+test('a writer holding the old journal mode briefly cannot prevent an upgrade', async t => {
+  const file = fixture(t);
+  const seed = create(file);
+  const workspace = seed.workspace();
+  try { seed.register([{ id: 'prior', title: 'Preserved' }]); }
+  finally { seed.close(); }
+  const db = new (require('node:sqlite').DatabaseSync)(file);
+  db.exec('PRAGMA journal_mode=DELETE; BEGIN IMMEDIATE;');
+  const worker = createWorker(file);
+  const release = setTimeout(() => db.exec('ROLLBACK'), 175);
+  try {
+    assert.equal(await worker.workspace(), workspace);
+    assert.equal((await worker.get('prior')).title, 'Preserved');
+    assert.equal((await worker.catalog()).revision, 1);
+  } finally {
+    clearTimeout(release);
+    db.close();
+    await worker.close().catch(() => {});
+  }
+});

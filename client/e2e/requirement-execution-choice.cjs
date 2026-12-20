@@ -157,7 +157,10 @@ if (typeof electron === 'string') {
           {pluginId:'local:disabled-method',personal:true,enabled:false,name:'停用方法'},
           {pluginId:'uninstalled-method',name:'未安装方法'},
         ] : []}),
-        listAttachments:async()=>[{name:'需求原文.txt',byAgent:false}],listTeammates:async()=>({mates:fixture.mode==='mates'?
+        listAttachments:async()=>[{name:'需求原文.txt',byAgent:false}],
+        listTeammates:async()=>({mates:fixture.mode==='directory'?
+          Array.from({length:240},(_,i)=>({id:'mate-'+i,name:'同事 '+i,org:'部门 '+i%12,canReceive:i%5!==4})):
+          fixture.mode==='mates'?
           [{id:'fixture-colleague',name:'测试同事',org:'体验组',canReceive:true,deviceCount:2},
             {id:'fixture-offline',name:'尚未启用同事',org:'体验组',canReceive:false}]:[]}),taskStorageKey:()=> 'isolated-executor',
         taskExecutionOptions:async body=>{calls.push({kind:'options',body:clone(body)});
@@ -166,6 +169,7 @@ if (typeof electron === 'string') {
           const result=optionsFixture(body);if(fixture.mode==='hold-api'&&body.repoId==='a')return new Promise(resolve=>fixture.pending.a=()=>resolve(result));
           return result;},
         dispatchToAI:async(...args)=>{calls.push({kind:'direct',args:clone(args)});return {ok:true};},
+        handoffTask:async(...args)=>{calls.push({kind:'handoff',args:clone(args)});return {ok:false};},
         startTaskPlugin:async(...args)=>{calls.push({kind:'plugin',args:clone(args)});return {ok:true};}};
       window.soduWorkAPI={conversationSession:{history:async()=>({ok:true,chats:[]}),runtimes:async()=>{
         calls.push({kind:'runtime-catalog'});return {ok:true,runtimes:fixture.mode.startsWith('local-')?
@@ -236,12 +240,15 @@ if (typeof electron === 'string') {
       await open();await key('Shift');
       row.layout=await js(`(()=>{const main=document.querySelector('.frw-main'),settings=document.querySelector('.fwd-settings');return {
         title:main?.querySelector('.fwd-task-context h3')?.textContent,note:main?.querySelector('.fwd-task-context p')?.textContent,
+        modes:[...document.querySelectorAll('#fwdPop .fwd-head [data-fwdtab]')].map(n=>n.dataset.fwdtab),
+        footer:document.querySelector('#fwdConfirm')?.closest('.fwd-actions')?.contains(document.getElementById('fwdFoot')),
         left:['fwdRepo','fwdNote'].every(id=>main?.contains(document.getElementById(id))),
         right:['fwdPluginSelect','fwdAgentSelect','fwdModel','fwdSubmissionMode'].every(id=>settings?.contains(document.getElementById(id))),
         summaries:document.querySelectorAll('.fwd-picked,#fwdAgentSummary').length,
         visibleNative:[...document.querySelectorAll('#fwdPop select')].filter(e=>e.getClientRects().length).map(e=>e.id),
         pickers:[...document.querySelectorAll('.fwd-select-trigger')].map(e=>e.dataset.selectId)};})()`);
       assert.equal(row.layout.title,'修复接收需求后的执行入口');assert.match(row.layout.note,/完整任务原文与验收要求/);
+      assert.deepEqual(row.layout.modes,['ai','mate']);assert.equal(row.layout.footer,true);
       assert.equal(row.layout.left,true);assert.equal(row.layout.right,true);assert.equal(row.layout.summaries,0);
       assert.deepEqual(row.layout.visibleNative,[]);
       for(const id of ['fwdRepoSel','fwdPluginSelect','fwdAgentSelect','fwdModel','fwdSubmissionMode'])assert(row.layout.pickers.includes(id));
@@ -269,7 +276,7 @@ if (typeof electron === 'string') {
       await js(`document.querySelector('.pis-form [name="region"]').value='华东';void 0;`);
       await click('.pis-form [type="submit"]');
       await until(`calls.some(c=>c.kind==='direct')`);
-      row.dispatched=await js(`calls.find(c=>c.kind==='direct').args.at(-1)`);
+      row.dispatched=await js(`calls.find(c=>c.kind==='direct').args[8]`);
       assert.deepEqual(row.dispatched.inputValues,{region:'华东'});
       assert.equal(row.dispatched.pluginId,'enterprise-method');
       assert.equal(await js(`calls.filter(c=>['plugin','direct','native'].includes(c.kind)).length`),1);
@@ -279,6 +286,29 @@ if (typeof electron === 'string') {
       assert.equal((await state()).agent,'local:codex');
       await openPicker('fwdPluginSelect');await key('Home');await key('Down');await key('Enter');
       row.state=await state();assert.equal(row.state.plugin,'flow-office');assert.equal(row.state.choice.type,'workflow');
+      assert(!row.state.calls.some(c=>['plugin','direct','native'].includes(c.kind)));
+    });
+    await run('底座按设备分组，搜索后键盘选中同名远程底座且不派发', async row=>{
+      await open('multi');
+      await js(`_fwdOptions.substrates.find(r=>r.cli==='pi').locations=[
+        {assigneeId:'local:pi',mode:'local',label:'本机 · 隔离电脑'},
+        {assigneeId:'runner:qa:pi',runnerId:'qa',mode:'remote',label:'远程 Runner · 研发工作站'}
+      ];_fwdRenderAIPickers('qa-task',document.querySelector('#fwdList'));void 0;`);
+      await openPicker('fwdAgentSelect');
+      row.groups=await js(`[...document.querySelectorAll('.fwd-runtime-group')].map(group=>({
+        device:group.getAttribute('aria-label'),names:[...group.querySelectorAll('.fwd-runtime-name')].map(el=>el.textContent)
+      }))`);
+      assert.deepEqual(row.groups.map(r=>r.device),['本机','研发工作站']);
+      assert(row.groups[0].names.includes('Pi'));
+      assert.deepEqual(row.groups[1].names,['Pi']);
+      assert.equal(await js(`document.querySelector('.fwd-runtime-status').textContent`),'未就绪');
+      assert.equal(await js(`document.querySelector('.fwd-runtime-menu').getBoundingClientRect().bottom<=document.querySelector('#fwdConfirm').getBoundingClientRect().top`),true);
+      await win.webContents.insertText('研发工作站');
+      await until(`document.querySelectorAll('.fwd-runtime-menu [role="option"]').length===1`);
+      await key('Enter');
+      row.state=await state();
+      assert.equal(row.state.agent,'runner:qa:pi');
+      assert.equal(await js(`document.querySelector('.fwd-runtime-device').textContent`),'研发工作站');
       assert(!row.state.calls.some(c=>['plugin','direct','native'].includes(c.kind)));
     });
     await run('主题菜单禁用项不可点击且 Escape 只关闭菜单后返回触发器',async row=>{
@@ -430,6 +460,38 @@ if (typeof electron === 'string') {
       row.state=await state();assert.equal(row.state.agent,'local:pi');assert.equal(row.state.disabled,false);
       assert.equal(await js(`document.querySelector('#fwdModel').value`),'隔离模型');
     });
+    for (const switchToPi of [false, true]) {
+      await run('Recheck while Qwen is pending ' + (switchToPi ? 'allows choosing Pi immediately' : 'retains Qwen'), async row => {
+        await open('local-many');
+        await until('!_fwdLocalLoading');
+        await choosePopup('fwdAgentSelect', 'local:qwen');
+        await js('fixture.holdLocalProbe=true;void 0;');
+        await click('[data-fwd-recheck]');
+        await until('Boolean(fixture.localPending.pi) && Boolean(fixture.localPending.qwen)');
+        await js('fixture.localPending.pi({ok:true,state:"ready"});void 0;');
+        await until(`Boolean(document.querySelector('#fwdAgentSelect option[value="local:pi"]:not(:disabled)'))`);
+        row.pending = await state();
+        assert.equal(row.pending.choice.id, 'local:qwen');
+        assert.equal(row.pending.disabled, true);
+        assert.equal(row.pending.agent, '__unselected__');
+        assert.match(row.pending.agents.find(o => o.value === row.pending.agent).text, /Qwen Code/);
+        if (switchToPi) {
+          await choosePopup('fwdAgentSelect', 'local:pi');
+          assert.equal((await state()).choice.id, 'local:pi');
+          assert.equal((await state()).disabled, false);
+        }
+        await js('fixture.localPending.qwen({ok:true,state:"ready"});void 0;');
+        await until(`Boolean(document.querySelector('#fwdAgentSelect option[value="local:qwen"]:not(:disabled)'))`);
+        row.ready = await state();
+        assert.equal(row.ready.agent, switchToPi ? 'local:pi' : 'local:qwen');
+        assert.equal(row.ready.choice.id, row.ready.agent);
+        assert.equal(row.ready.disabled, false);
+        assert.equal(await js('_fwdLocalLoading'), true);
+        await js('Object.values(fixture.localPending).forEach(resolve=>resolve({ok:false,state:"missing"}));void 0;');
+        await until('!_fwdLocalLoading');
+        assert.equal((await state()).agent, row.ready.agent);
+      });
+    }
     await run('注册目录存在但本机探测失败不能伪造可用 Agent',async row=>{
       await open('local-failed');await until(`calls.some(c=>c.kind==='probe'&&c.adapter==='pi')`);await key('Shift');
       row.state=await state();assert.equal(row.state.disabled,true);
@@ -552,6 +614,37 @@ if (typeof electron === 'string') {
       await js(`document.querySelector('#fwdConfirm').focus();void 0;`);await key('Tab');assert.equal(await js(`document.activeElement===document.querySelector('[data-act="fwd-close"]')`),true);
       await key('Escape');await until(`!document.querySelector('#fwdPop')`);row.focus=await js('document.activeElement.id');assert.equal(row.focus,'opener');
     });
+    await run('在转给同事中选人后返回交给 AI，保留并提交原来手选的模型',async row=>{
+      await open('mates');
+      await js(`fixture.models=['first-model','chosen-model'];void 0`);
+      await click('[data-fwd-recheck]');
+      await choosePopup('fwdModel','chosen-model');
+      await click('[data-fwdtab="mate"]');
+      await click('[data-aid="fixture-colleague"]');
+      await click('[data-fwdtab="ai"]');
+      await until(`Boolean(document.querySelector('#fwdModel'))&&!_fwdLoading.ai`);
+      row.restored=await js(`document.querySelector('#fwdModel').value`);
+      await click('#fwdConfirm');await until(`calls.some(c=>c.kind==='direct')`);
+      row.submitted=await js(`calls.find(c=>c.kind==='direct').args[4]`);
+      assert.equal(row.submitted,'chosen-model');
+      assert.equal(row.restored,'chosen-model');
+    });
+    await run('搜索同事移除已选对象后，不向隐藏联系人转交需求',async row=>{
+      await open('mates');
+      await click('[data-fwdtab="mate"]');
+      await click('[data-aid="fixture-colleague"]');
+      await click('#fwdMateSearch');await win.webContents.insertText('no-match');
+      await until(`Boolean(document.querySelector('.fwd-mate-empty'))`);
+      row.hidden=await js(`({id:_fwdSelection.mate?.id,disabled:document.querySelector('#fwdConfirm').disabled})`);
+      await click('#fwdConfirm');
+      row.handoffs=await js(`calls.filter(c=>c.kind==='handoff')`);
+      assert.deepEqual(row.handoffs,[]);
+      assert.equal(row.hidden.disabled,true);
+      await click('[data-fwd-mate-clear]');
+      assert.equal((await state()).disabled,true);
+      await click('[data-aid="fixture-colleague"]');
+      assert.equal((await state()).disabled,false);
+    });
     await run('同事候选沿用紧凑布局并可选择，不受左列样式影响',async row=>{
       await open('mates');await click('[data-fwdtab="mate"]');await until(`Boolean(document.querySelector('[data-aid="fixture-colleague"]'))`);
       await click('[data-aid="fixture-colleague"]');
@@ -566,6 +659,22 @@ if (typeof electron === 'string') {
       row.mateScreenshot=await screenshot('colleague-layout');
       await click('[data-fwdtab="ai"]');await until(`Boolean(document.querySelector('.fwd-select-trigger[data-select-id="fwdAgentSelect"]'))`);
       assert.equal((await state()).agent,'local:pi');
+    });
+    await run('大名单按部门和姓名筛选，禁用不可接收的同事并仅转交给选中人一次',async row=>{
+      await open('directory');await click('[data-fwdtab="mate"]');
+      const search=async text=>{
+        await click('#fwdMateSearch');await js("document.querySelector('#fwdMateSearch').select()");
+        await win.webContents.insertText(text);
+      };
+      await search('部门 11');
+      assert.equal(await js(`document.querySelectorAll('[data-fwd-choice="mate"]').length`),16);
+      await click('[data-fwd-mate-filter="all"]');
+      assert.equal(await js(`document.querySelectorAll('[data-fwd-choice="mate"]').length`),20);
+      assert.equal(await js(`document.querySelector('[data-aid="mate-239"]').disabled`),true);
+      await search('同事 238');
+      await click('[data-aid="mate-238"]');await click('#fwdConfirm');
+      row.handoffs=await js(`calls.filter(c=>c.kind==='handoff').map(c=>c.args.slice(0,2))`);
+      assert.deepEqual(row.handoffs,[['qa-task','mate-238']]);
     });
     // Keep catalog/material reads deterministic, but exercise the real API
     // method and its real receipt/error conversion instead of the success stub.
@@ -881,10 +990,12 @@ if (typeof electron === 'string') {
       await click('#fwdConfirm');await until('Boolean(releaseOld)');await js(`dispatchEvent(new Event('soduwork-data-scope-changed'));releaseOld({ok:true});void 0;`);await key('Shift');
       row.calls=await js('clone(calls)');assert(!row.calls.some(c=>c.kind==='navigate'));assert.equal(await js('toasts.length'),0);
     });
-    for(const [theme,color,width,height,plugin] of [['blue','#387cff',1280,960,false],['purple','#8b5cf6',1280,960,true],
+    for(const [theme,color,width,height,plugin,scale=1] of [['blue','#387cff',1280,960,false],['purple','#8b5cf6',1280,960,true],
+      ['blue','#387cff',960,540,false,1.5],
       ['blue','#387cff',375,667,false],['purple','#8b5cf6',680,760,true]]) {
       await run('蓝紫主题与窄屏布局 '+theme+' '+width+'×'+height,async row=>{
-        win.setContentSize(width,height);await js(`document.documentElement.style.setProperty('--accent',${JSON.stringify(color)});
+        win.setContentSize(width,height);await js(`document.documentElement.style.setProperty('--font-scale','${scale}');
+          document.documentElement.style.setProperty('--accent',${JSON.stringify(color)});
           document.documentElement.style.setProperty('--accent-soft',${JSON.stringify('color-mix(in srgb,'+color+' 9%,white)')});void 0;`);
         await open('multi');if(plugin)await select('#fwdPluginSelect','installed-method');
         row.geometry=await js(`(()=>{const p=document.querySelector('#fwdPop'),c=document.querySelector('#fwdConfirm'),r=p.getBoundingClientRect(),b=c.getBoundingClientRect();
@@ -934,7 +1045,7 @@ if (typeof electron === 'string') {
         agentLabel:document.querySelector('label[for="fwdAgentSelect"]').textContent,
         submission:document.querySelector('#fwdSubmissionMode option[value=""]').textContent})`);
       assert.equal(row.labels.title,'修复接收需求后的执行入口');assert.equal(row.labels.note,'完整任务原文与验收要求');
-      assert.equal(row.labels.pluginLabel,'Select a plugin');assert.equal(row.labels.agentLabel,'Select an agent');
+      assert.equal(row.labels.pluginLabel,'Select a plugin');assert.equal(row.labels.agentLabel,'Runtime');
       assert.equal(row.labels.submission,'Choose based on deliverables (recommended)');
       row.state=await state();
       assert.equal(row.state.plugins.find(o=>o.value==='').text,'No plugin · Run directly');
@@ -944,6 +1055,11 @@ if (typeof electron === 'string') {
       assert.match(row.state.agents.find(o=>o.value==='local:pi').text,/^Pi 星河 · /);
       assert.equal(row.state.agents.find(o=>o.value==='local:opencode').text,'OpenCode · Local · Not ready');
       assert.equal(row.state.agents.find(o=>o.value==='local:opencode').disabled,true);
+      await openPicker('fwdAgentSelect');
+      await until(`document.querySelector('.fwd-runtime-menu .fwd-select-search').placeholder==='Search runtimes or devices'`);
+      assert.equal(await js(`document.querySelector('.fwd-runtime-group').getAttribute('aria-label')`),'Local');
+      assert.equal(await js(`document.querySelector('.fwd-runtime-status').textContent`),'Not ready');
+      await key('Escape');
       await choosePopup('fwdPluginSelect','installed-method');
       assert.equal((await state()).plugin,'installed-method');
       await until(`document.querySelector('.fwd-select-trigger[data-select-id="fwdPluginSelect"]').title==='项目 星河 / Polaris'`);

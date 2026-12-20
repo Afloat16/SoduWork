@@ -11,6 +11,76 @@ function composer(){
  vm.runInContext(read('components/panels/work-composer.js'),context);
  return {window,context,api:window.WorkComposer};
 }
+
+function creationMenu(activeChat = true) {
+  const { window, context, api } = composer();
+  for (const file of ['core/creator-registry', 'components/panels/package-creators', 'components/panels/mcp-studio-creator'])
+    vm.runInContext(read(file + '.js'), context);
+  const calls = [], disabled = new Set();
+  const node = () => ({
+    dataset: {}, children: [], listeners: {},
+    append(el) { this.children.push(el); },
+    addEventListener(type, fn) { this.listeners[type] = fn; },
+  });
+  const menu = { hidden: true, querySelector: () => null, insertBefore(section) { this.section = section; } };
+  const button = node(), close = () => { menu.hidden = true; };
+  const state = { connected: false, session: 'a' };
+  context.document = { createElement: node };
+  window.SoduWorkCreation = { enabled: kind => !disabled.has(kind) };
+  window.SoduWorkCapabilities = { openPlatform: key => calls.push(['auth', key]) };
+  api.bindCreation(button, menu, close, {
+    onCreate: (kind, brief) => calls.push([kind, brief]),
+    ...(activeChat ? { scope: () => state.session, activeCreator: () => state.connected ? 'connector' : undefined } : {}),
+  });
+  function open() {
+    button.listeners.pointerdown?.();
+    button.listeners.click({ detail: 1 });
+    menu.hidden = false;
+    const actions = menu.section.children.flatMap(row => row.children);
+    return Object.fromEntries(actions.map(action => [action.dataset.createKind || action.dataset.creationPlatform, action]));
+  }
+  return { window, menu, open, calls, state, disabled };
+}
+
+test('creation menu honors per-kind flags and includes native authorization only during connector creation', () => {
+  const starter = creationMenu(false);
+  starter.disabled.add('skill');
+  assert.deepEqual(Object.keys(starter.open()), ['plugin', 'connector']);
+  const chat = creationMenu();
+  const first = chat.open();
+  assert.deepEqual(Object.keys(first), ['plugin', 'skill', 'connector']);
+  first.connector.listeners.click();
+  assert.equal(chat.menu.hidden, true);
+  chat.state.connected = true;
+  chat.open().dingtalk.listeners.click();
+  assert.equal(chat.menu.hidden, true);
+  const stale = chat.open();
+  chat.state.session = 'b';
+  stale.wecom.listeners.click();
+  assert.deepEqual(chat.calls, [['connector', ''], ['connector', '连接「钉钉」']]);
+});
+
+test('only the selected text from one current message can seed a skill or plugin', () => {
+  const chat = creationMenu();
+  const text = {};
+  const body = { isConnected: true, contains: node => node === text };
+  const range = {
+    startContainer: { parentElement: { closest: () => body } },
+    endContainer: text, commonAncestorContainer: text, cloneRange() { return this; },
+    toString: () => 'selected text',
+  };
+  chat.window.getSelection = () => ({ rangeCount: 1, getRangeAt: () => range });
+  const actions = chat.open();
+  assert.equal(actions.skill.textContent, '将选中内容做成技能');
+  actions.skill.listeners.click();
+  chat.open().connector.listeners.click();
+  const stale = chat.open();
+  body.isConnected = false;
+  stale.plugin.listeners.click();
+  range.endContainer = {};
+  chat.open().plugin.listeners.click();
+  assert.deepEqual(chat.calls, [['skill', 'selected text'], ['connector', ''], ['plugin', '']]);
+});
 test('Agent label retains popup semantics without a decorative chevron',()=>{
  const {api,context}=composer();context.WorkComposer=api;
  vm.runInContext(read('components/panels/panels-compose-runtime.js'),context);
@@ -134,4 +204,23 @@ test('delete action is visible in the chat menu and preserves the existing delet
  const css=read('components/workspace/workspace-shell.css');
  assert.match(css,/\.ws-chat-delete svg\{width:17px;height:17px;stroke-width:1\.5\}/);
  assert.match(css,/\.ws-chat-menu \.ws-chat-delete\{width:100%;height:auto/);
+});
+
+test('invalid shortcut lists do not hide creation actions or run stale callbacks', () => {
+  const chat = creationMenu(), registry = chat.window.SoduWorkCreatorRegistry;
+  chat.state.connected = true;
+  const old = registry.get('connector');
+  for (const shortcuts of [() => { throw Error(); }, async () => { throw Error(); }, () => [null]]) {
+    registry.remove(registry.get('connector'));
+    registry.register({ ...old, shortcuts });
+    assert.deepEqual(Object.keys(chat.open()), ['plugin', 'skill', 'connector']);
+    chat.menu.hidden = true;
+  }
+  registry.remove(registry.get('connector'));
+  let callback;
+  registry.register({ ...old, shortcut(item, create) { callback = create; } });
+  chat.open().dingtalk.listeners.click();
+  chat.state.session = 'other';
+  callback('connector', 'stale');
+  assert.deepEqual(chat.calls, []);
 });

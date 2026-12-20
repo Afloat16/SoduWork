@@ -12,9 +12,11 @@ from ..config import get_settings
 # https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow
 # Identity probes do not read files or mail; each connector defines its read-only scopes.
 PROVIDERS = {
+    "linear": {"label": "Linear MCP", "family": "linear", "tokenField": "LINEAR_API_KEY", "scopes": ["read"]},
     "google-drive": {"label": "Google Drive", "family": "google", "tokenField": "GOOGLE_ACCESS_TOKEN",
         "scopes": ["https://www.googleapis.com/auth/drive.readonly"],
         "identityUrl": "https://www.googleapis.com/drive/v3/about?fields=user(permissionId)",
+        "loginIdentityUrl": "https://www.googleapis.com/drive/v3/about?fields=user(permissionId,emailAddress)",
         "identityPath": ["user", "permissionId"]},
     "onedrive": {"label": "OneDrive", "family": "microsoft", "tokenField": "MSFT_ACCESS_TOKEN",
         "scopes": ["User.Read", "Files.Read.All"]},
@@ -59,6 +61,15 @@ def application(provider):
     meta = definition(provider)
     cfg = get_settings()
     cipher()
+    if provider == "linear":
+        from . import connector_linear_mcp as linear
+        if not getattr(cfg, "connector_linear_mcp_enabled", False):
+            raise ValueError("请联系管理员开通 Linear 只读连接")
+        callback = callback_url()
+        return {**meta, "id": provider, "clientId": linear.metadata(callback)["client_id"],
+                "authorizationUrl": linear.ISSUER + "/authorize", "tokenUrl": linear.ISSUER + "/token",
+                "resource": linear.RESOURCE, "issuer": linear.ISSUER,
+                "redirectUri": callback, "requestedScopes": meta["scopes"]}
     client_id = str(getattr(cfg, "connector_" + meta["family"] + "_client_id") or "").strip()
     client_secret = str(getattr(cfg, "connector_" + meta["family"] + "_client_secret") or "").strip()
     if not client_id or not client_secret or max(len(client_id), len(client_secret)) > 4096:
@@ -82,6 +93,8 @@ def application(provider):
 def catalog():
     rows = []
     for provider, meta in PROVIDERS.items():
+        if provider == "linear" and not getattr(get_settings(), "connector_linear_mcp_enabled", False):
+            continue
         message = "登录平台账号后自动续期；默认仅申请只读权限"
         available = True
         try:
@@ -89,6 +102,7 @@ def catalog():
         except ValueError as exc:
             available, message = False, str(exc)
         rows.append({"id": provider, "label": meta["label"], "tokenField": meta["tokenField"],
+                     **({"redirectUri": callback_url()} if provider == "linear" and available else {}),
                      "scopes": meta["scopes"], "readOnly": True, "available": available,
                      "connectionState": "disconnected" if available else "needs_setup", "message": message})
     generic = {"id": "api", "label": "接口文档中的平台", "available": True, "message": "使用平台应用登录", "redirectUri": ""}
