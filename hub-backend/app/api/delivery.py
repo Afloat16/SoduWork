@@ -80,7 +80,12 @@ async def artifacts_zip(
     from sqlalchemy import select as _sel
 
     from ..models import Attachment
-    from ..services import agent_outputs, delivery_bundle, delivery_manifest, task_requirements
+    from ..services import (
+        agent_outputs,
+        delivery_bundle,
+        delivery_manifest,
+        task_requirements,
+    )
 
     t, artifact = await _artifact_download_scope(
         session, client, tid, str(artifact_version_id or ""))
