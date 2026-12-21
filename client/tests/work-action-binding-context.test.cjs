@@ -20,7 +20,7 @@ function fixture() {
         remove() {}, classList: { add() {}, remove() {}, toggle() {} } }) }, console };
   c.window = c;
   vm.createContext(c);
-  for (const name of ['plugin-ui-host', 'panels-chat-work-actions', 'panels-compose-work-actions'])
+  for (const name of ['plugin-ui-host', 'panels-chat-work-actions', 'compose-surface', 'panels-compose-work-actions'])
     vm.runInContext(read(name), c);
   c.PluginUIHost.registerAction({ id: 'work.automation.create', command: '自动化',
     open: async seed => { opened = seed; return true; } });

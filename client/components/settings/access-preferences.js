@@ -17,6 +17,7 @@
     });
     const note = document.getElementById('defaultAccessStatus');
     if (note) {
+      note.hidden = loaded && !message && !saving && !error && !state.needsDefaultConfirmation && state.mode !== 'full';
       note.textContent = t(message || (saving ? '正在保存…' : state.needsDefaultConfirmation
         ? '旧版完全访问的授权范围不明确。新对话暂用标准权限，请在此确认新的默认模式。' : state.mode === 'full'
         ? '新建对话将默认完全访问，请仅执行可信任的任务。' : '此设备的新对话使用此模式。已开始的对话保留各自的权限。'));

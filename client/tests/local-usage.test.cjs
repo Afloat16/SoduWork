@@ -184,3 +184,39 @@ test('recovers owned first-dispatch Kimi receipts before reopening a chat', t =>
     assert.equal(reopened.read(identity, 7).summary.tokens, 120);
   }
 });
+
+test('recent work limits operations before receipts, preserving separate checks at the same time', t => {
+  const { handle, store, identity } = fixture(t);
+  const at = Date.now();
+  const record = (sessionId, tokens, offset = 0) => store.observe(
+    { ...handle, sessionId, usageSourceType:'model_check' },
+    { usageReceipts: tokens.map((total, i) => ({
+      localOnly:true, agent:'app-ai', at:at + offset, requestId:String(i),
+      usage:total === null ? {requests:1, quality:'unknown'} : {total, requests:1},
+    })) });
+  record('probe', [143,291,277,118,150]);
+  record('other', [100,null]);
+  for (let i = 1; i <= 30; i++) record('old' + i, [1,1], -i);
+  const report = store.read(identity, 7);
+  const { recentWork } = require('../core/usage-metrics');
+  const works = recentWork(report.recent, 'local', report.recentByWork);
+  assert.equal(works.length, 30);
+  assert.equal(report.summary.tokens, 1139);
+  const probe = works.find(row => row.requests === 5);
+  assert.equal(probe.tokens, 979);
+  assert.equal(probe.parts.length, 5);
+  assert.equal(works.find(row => row.incomplete).tokens, 100);
+  assert.equal(works.reduce((sum,row) => sum + row.tokens, 0), report.summary.tokens - 4);
+  assert.equal(recentWork(report.recent, 'local', false).length, 63);
+});
+
+test('Hub work groups by event and source, retaining model changes and unkeyed history', () => {
+  const { recentWork } = require('../core/usage-metrics');
+  const row = { eventId:'one', sourceType:'chat', model:'A', requests:2, tokens:9 };
+  const rows = [row, {...row, model:'B'}, {...row, sourceType:'task'}, {tokens:1}, {tokens:2}];
+  const work = recentWork(rows, 'hub', true);
+  assert.deepEqual(work.map(item => item.tokens), [18,9,1,2]);
+  assert.equal(work[0].multipleModels, true);
+  assert.equal(work[0].requests, 4);
+  assert.equal(recentWork(rows, 'hub', false).length, 5);
+});

@@ -62,7 +62,32 @@ plugins.find((item) => item.id === 'contracts').latestVersion.manifest.setup = {
 }
 const appFixture = plugins.find(item => item.id === 'contracts')
 appFixture.latestVersion.manifest.template = 'app'
+appFixture.recommendationKind = 'app'
+appFixture.recommendationCoverUrl = ''
+function makeCoverImage() {
+  const canvas = document.createElement('canvas')
+  canvas.width = 1200
+  canvas.height = 500
+  const context = canvas.getContext('2d')
+  context.fillStyle = '#eeeaf7'
+  context.fillRect(0, 0, 1200, 500)
+  context.translate(600, 250)
+  context.rotate(-0.2)
+  for (const [i, color] of ['#ccc3e6', '#b1a1da', '#8168b1'].entries()) {
+    context.fillStyle = color
+    context.beginPath()
+    context.roundRect((i - 1) * 90 - 130, (i - 1) * 42 - 145, 260, 290, 24)
+    context.fill()
+  }
+  context.fillStyle = '#ffffff'
+  context.fillRect(140, -40, 74, 10)
+  context.fillRect(140, 0, 112, 10)
+  context.fillRect(140, 40, 112, 10)
+  return canvas.toDataURL('image/webp')
+}
+const coverImage = makeCoverImage()
 if (params.get('view') === 'featured-cover') {
+  appFixture.catalogPolicy.coverImage = coverImage
   appFixture.catalogPolicy.featured = true
   appFixture.catalogPolicy.coverUrl = location.origin + '/soduwork.png'
 }
@@ -106,10 +131,32 @@ api.pluginRollout = async () => ({ items: [], summary: { active: 0, eligible: 0,
 api.pluginEvaluations = async (id) => { calls.push(['evaluation', id]); return { items: [], gate: { caseCount: 0 } } }
 api.projects = async () => []
 api.pluginCategories = async () => ({ items: [{ key: 'general', name: '通用能力', enabled: true }] })
+let latePreview, firstLinkPreview = true
+api.previewPluginCover = async (id, body) => {
+  calls.push(['cover-preview', id])
+  if (body.coverUrl?.includes('__missing-cover')) throw Error('图片无法下载')
+  if (body.coverUrl?.includes('__vivid-cover')) throw Error('图片颜色过于鲜艳')
+  if (body.coverUrl?.includes('__slow-cover')) {
+    await new Promise(resolve => { latePreview = resolve })
+    throw Error('Outdated preview')
+  }
+  const coverDigest = !body.coverUrl ? undefined : firstLinkPreview ? 'changed' : 'current'
+  if (body.coverUrl) firstLinkPreview = false
+  return { coverImage, coverDigest, width: 1200, height: 500 }
+}
 api.updatePluginCatalogPolicy = async (id, patch) => {
-  calls.push(['recommend', id, patch])
+  calls.push(['recommend', id, patch.coverUpload ? { ...patch, coverUpload: patch.coverUpload.split(',')[0] } : patch])
   const plugin=plugins.find(item=>item.id===id)
-  const { composeRecommended, ...policy } = patch
+  const { composeRecommended, coverUpload, ...policy } = patch
+  if (policy.featured && !coverUpload && !('coverUrl' in policy) && !plugin.catalogPolicy.coverImage) {
+    policy.coverUrl = plugin.catalogPolicy.coverUrl || plugin.recommendationCoverUrl
+  }
+  if (policy.coverUrl?.includes('__invalid-cover')) throw Object.assign(Error('图片尺寸不符合要求'), { status: 422 })
+  if (policy.coverDigest === 'changed') throw Error('链接中的图片已变化，请重新预览后保存')
+  delete policy.coverDigest
+  if (coverUpload) policy.coverUrl = ''
+  if ('coverUrl' in policy) policy.coverImage = policy.coverUrl || coverUpload ? coverImage : ''
+  if (policy.featured && !policy.coverImage && !plugin.catalogPolicy.coverImage) throw Error('Missing artwork')
   if (typeof composeRecommended === 'boolean') composePlacements.set(id, composeRecommended)
   plugin.catalogPolicy={...plugin.catalogPolicy,...policy}
   return structuredClone({ ...plugin.catalogPolicy, composeRecommended: composePlacements.get(id) === true })
@@ -127,7 +174,8 @@ api.trustPluginVersion = async (id, enabled, _confirm, note) => {
 }
 api.simulatePluginVersion = async () => ({ ok: true, checks: [], warnings: [], errors: [] })
 const { default: PluginCenter } = await import('../src/screens/PluginCenter.jsx')
-createRoot(document.getElementById('root')).render(<main className="fixture-shell"><header className="fixture-head"><div><small>SoduWork 管理端 / 能力配置</small><h1>插件与应用</h1><p>管理团队共享的工作方法与工具</p></div><span>隔离测试数据</span></header><PluginCenter /></main>)
+// Match the production content selectors without adding the navigation sidebar.
+createRoot(document.getElementById('root')).render(<div className="app" style={{display:'contents'}}><main className="content fixture-shell"><header className="fixture-head"><div><small>SoduWork 管理端 / 能力配置</small><h1>插件与应用</h1><p>管理团队共享的工作方法与工具</p></div><span>隔离测试数据</span></header><PluginCenter /></main></div>)
 
 const pause = () => new Promise((resolve) => setTimeout(resolve, 20))
 async function until(test) { for (let i = 0; i < 100; i++) { if (test()) return; await pause() } throw new Error('Timeout: ' + test.toString()) }
@@ -175,7 +223,7 @@ function noOverflow() {
   if (innerWidth <= 720) {
     const controls = all('.plugin-catalog-refine .select-menu-trigger')
     const count = q('#plugin-catalog-tab-app[aria-selected="true"]') ? 4 : 5
-    check(controls.length === count && controls.every((element) => element.getBoundingClientRect().width >= 100), 'narrow-screen filters remain usable, at least 100px wide')
+    check(controls.length === count && controls.every((element) => element.getBoundingClientRect().width >= 100), 'narrow-screen filters remain usable, at least 100px wide: '+controls.map(element=>element.getBoundingClientRect().width).join(','))
   }
   for (const element of all('.plugin-card, .plugin-detail-drawer, .plugin-description-facts, .plugin-review-callout, .plugin-catalog-controls, .plugin-preview-setup, .plugin-setup-field')) {
     check(element.scrollWidth <= element.clientWidth + 2, 'content fits: ' + element.className + (element.scrollWidth > element.clientWidth + 2 ? ' ' + JSON.stringify([...element.querySelectorAll('*')].filter((child) => child.checkVisibility() && child.getBoundingClientRect().right > element.getBoundingClientRect().right + 2).map((child) => [child.className, child.getBoundingClientRect().width])) : ''))
@@ -231,7 +279,12 @@ try {
     note.dispatchEvent(new Event('input', { bubbles: true })); await pause()
     reviewFails = true; await click(button('确认退回')); await pause()
     check(Boolean(q('.modal-mask')) && q('.modal textarea').value === '请补充用途和权限说明', 'failed review preserves dialog and written feedback')
-    reviewFails = false; await escape(); await escape()
+    reviewFails = false
+    await escape()
+    await until(() => button('放弃改动'))
+    await click(button('放弃改动'))
+    await until(() => !q('.modal-mask'))
+    await escape()
     plugins.find((item) => item.id === 'contracts').latestVersion.provenance.signatureState = 'verified'
     await open('contracts'); await click(button('审核与版本', q('.plugin-detail-drawer')))
     await click(button('审核并上架', q('.plugin-review-callout'))); await pause()
@@ -270,7 +323,9 @@ try {
     check(all('.plugin-card').length === 0, 'tab switch retains the search query')
     await click(q('#plugin-catalog-tab-app'))
     check(all('.plugin-card').length === 1, 'application matches combined search and recommendation filters')
-    await click(q('.filter-clear[aria-label="清空搜索插件"]'))
+    await click(q('.plugin-catalog-result button'))
+    check(q('[aria-label="搜索插件"]').value === '' && q('[aria-label="插件状态"]').textContent.includes('全部应用'), 'reset action clears search and status together')
+    check(q('#plugin-catalog-tab-app').getAttribute('aria-selected') === 'true', 'reset action preserves the active application tab')
   } else if (view === 'simulation') {
     await open(plugins[0].id)
     await click(button('审核与版本'))
@@ -351,32 +406,56 @@ try {
     await until(() => document.activeElement === q('.plugin-admin-more summary'))
   } else if (view === 'recommend') {
     const card=q('.plugin-card-shell')
+    plugins[0].catalogPolicy.sidebarRecommended = true
+    plugins[0].catalogPolicy.composeRecommended = true
     await open(plugins[0].id)
     await click(button('推荐',q('.plugin-detail-drawer')));await until(()=>q('.modal-mask'))
-    check(q('.modal .btn-primary').disabled, 'saving requires an explicitly selected recommendation placement')
-    await click(q('#optApp'))
+    check(!q('.modal [role="switch"]') && !!q('.modal input[type="file"]'), 'plugins expose only carousel artwork without app placements')
+    check(!q('.modal .rec-section') && !calls.some(([kind])=>kind==='recommendation'), 'plugin settings do not request or hint at app placements')
+    check(q('.modal .btn-primary').disabled, 'carousel requires artwork before saving')
     const input=q('.modal input[type="url"]')
-    const coverUrl=location.origin+'/soduwork.png'
+    const coverUrl='https://assets.example.test/cover.webp'
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,location.origin+'/__missing-cover.png')
     input.dispatchEvent(new Event('input',{bubbles:true}));await pause()
     await until(()=>q('.modal .plugin-cover-preview[data-status="error"]'))
     check(input.value.endsWith('/__missing-cover.png'),'failed preview preserves the entered URL')
+    check(q('.modal .btn-primary').disabled && !q('.modal img'), 'broken link is not displayed or submitted')
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'https://assets.example.test/__vivid-cover.png')
+    input.dispatchEvent(new Event('input',{bubbles:true}))
+    await until(()=>q('.modal .plugin-cover-preview')?.textContent.includes('过于鲜艳'))
+    check(q('.modal .btn-primary').disabled, 'excessively vivid artwork cannot be recommended')
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'https://assets.example.test/__slow-cover.png')
+    input.dispatchEvent(new Event('input',{bubbles:true}))
+    await until(()=>latePreview)
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,coverUrl)
     input.dispatchEvent(new Event('input',{bubbles:true}));await pause()
     await until(()=>q('.modal .plugin-cover-preview[data-status="ready"]'))
-    check(q('.modal .plugin-cover-preview img').naturalWidth>0,'entered URL renders a real image preview')
+    latePreview(); await pause()
+    check(q('.modal .plugin-cover-preview img')?.naturalWidth===1200,'an outdated link error cannot replace the newer preview')
+    await click(button('保存',q('.modal')))
+    await until(()=>q('.modal .plugin-cover-preview')?.textContent.includes('已变化'))
+    check(q('.modal .btn-primary').disabled, 'a changed link must be previewed again')
+    await click(q('.modal [aria-label="重新预览"]'))
+    await until(()=>q('.modal .plugin-cover-preview img')?.naturalWidth===1200)
     await click(button('保存',q('.modal')));await until(()=>!q('.modal-mask'))
     check(Boolean(card.querySelector('.plugin-card-recommended-mark')),'recommendation shows the colorful thumbs-up on its card')
-    check(calls.some(([kind,id,patch])=>kind==='recommend'&&patch.featured&&patch.coverUrl===coverUrl),'cover is saved through existing policy API')
+    check(calls.some(([kind,id,patch])=>kind==='recommend'&&patch.featured&&patch.coverUrl===coverUrl&&patch.coverDigest==='current'),'cover is saved with the refreshed preview digest')
     await until(()=>q('.plugin-featured-cover .plugin-cover-preview[data-status="ready"]'))
-    check(q('.plugin-featured-cover img').src===coverUrl,'recommended detail displays the saved cover')
+    check(q('.plugin-featured-cover img').src===coverImage,'detail renders the validated snapshot without fetching the link')
     await click(button('编辑推荐',q('.plugin-detail-drawer')));await until(()=>q('.modal-mask'))
     await click(button('取消推荐',q('.modal')));await until(()=>!q('.modal-mask'))
     check(!card.querySelector('.plugin-card-recommended-mark'),'cancel recommendation removes the thumbs-up marker')
     check(!q('.plugin-featured-cover'),'cancel recommendation removes the featured cover section')
-    await click(button('推荐',q('.plugin-detail-drawer')));await until(()=>q('.modal-mask'))
-    check(q('.modal input[type="url"]').value===coverUrl,'recommending again restores saved artwork')
-    await escape(); await escape(); await open('contracts')
+    const previewCount=()=>calls.filter(([kind])=>kind==='cover-preview').length
+    const previousPreviews=previewCount()
+    await click(q('.plugin-cover-actions [aria-label="推荐设置"]'));await until(()=>q('.modal-mask'))
+    check(q('.modal input[type="url"]').value===coverUrl,'settings restore saved artwork')
+    await escape()
+    await click(button('推荐',q('.plugin-detail-drawer')));await until(()=>q('.plugin-featured-cover'))
+    check(!q('.modal-mask') && previewCount()===previousPreviews,'saved URL recommends immediately using its existing snapshot')
+    check(!('coverUrl' in calls.filter(([kind])=>kind==='recommend').at(-1)[2]), 'recommending again omits cover fields')
+    check(calls.filter(([kind])=>kind==='recommend').every(([,id,patch])=>!('composeRecommended' in patch) && !('sidebarRecommended' in patch)), 'plugin save and cancellation never modify app placements')
+    await escape(); await open('contracts')
     const drawer=q('.plugin-detail-drawer')
     check(Boolean(button('推荐',drawer)),'newly imported application exposes recommendation in its detail header')
     await click(button('推荐',drawer));await until(()=>q('.modal-mask'))
@@ -384,26 +463,105 @@ try {
     check(q('.modal').textContent.includes('审核通过并上架'),'pending app recommendation explains its publication requirement')
     await escape()
     check(!q('.modal-mask')&&Boolean(q('.plugin-detail-drawer')),'Escape closes recommendation without closing application detail')
-    await click(button('推荐',q('.plugin-detail-drawer')));await until(()=>q('.modal-mask'))
-    const appCoverInput=q('.modal input[type="url"]')
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(appCoverInput,coverUrl)
-    appCoverInput.dispatchEvent(new Event('input',{bubbles:true}))
-    await until(()=>q('.modal .plugin-cover-preview[data-status="ready"]'))
-    check(q('.modal .plugin-cover-preview img').naturalWidth>0,'application recommendation also previews artwork')
+    await click(button('推荐',drawer));await until(()=>q('.modal-mask'))
+    check(q('#optApp').textContent.includes('应用页') && !q('#optApp').textContent.includes('插件市场'), 'applications keep their own placements')
+    await escape(); await escape()
+    const uploaded = plugins.find(item=>item.id==='hr')
+    await open(uploaded.id)
+    const pluginDrawer=q('.plugin-detail-drawer')
+    await click(button('推荐',pluginDrawer));await until(()=>q('.modal-mask'))
+    const chooseFile = file => {
+      const files = new DataTransfer()
+      files.items.add(file)
+      const input = q('.modal input[type="file"]')
+      input.files = files.files
+      input.dispatchEvent(new Event('change',{bubbles:true}))
+    }
+    chooseFile(new File([new Uint8Array(2097153)],'large.png',{type:'image/png'}))
+    await until(()=>q('.modal .plugin-cover-preview[data-status="error"]'))
+    check(q('.modal .btn-primary').disabled && previewCount()===previousPreviews, 'oversize upload is rejected before sending it to the server')
+    const imageBytes=Uint8Array.from(atob(coverImage.split(',')[1]), c=>c.charCodeAt(0))
+    chooseFile(new File([imageBytes],'cover.webp',{type:'image/webp'}))
+    await until(()=>q('.modal .plugin-cover-preview img')?.naturalWidth===1200)
+    await click(button('保存',q('.modal')));await until(()=>!q('.modal-mask'))
+    const savedUpload = calls.filter(([kind])=>kind==='recommend').at(-1)[2]
+    check(savedUpload.coverUpload==='data:image/webp;base64' && !('coverUrl' in savedUpload) && !('coverDigest' in savedUpload), 'upload saves independently from any link')
+    await click(button('编辑推荐',pluginDrawer));await until(()=>q('.modal-mask'))
+    await click(button('取消推荐',q('.modal')));await until(()=>!q('.modal-mask'))
+    await click(button('推荐',pluginDrawer));await until(()=>q('.plugin-featured-cover'))
+    check(!q('.modal-mask') && uploaded.catalogPolicy.coverImage===coverImage, 'saved upload recommends directly after cancelling')
+    await click(button('编辑推荐',pluginDrawer));await until(()=>q('.modal .plugin-cover-preview img')?.naturalWidth===1200)
+    check(q('.modal input[type="url"]').value==='' && !q('.modal .btn-primary').disabled,'existing upload needs no replacement URL')
+    await escape(); await escape()
+    const sample = plugins.find(item=>item.id==='slides')
+    sample.recommendationCoverUrl='https://assets.example.test/__invalid-cover.png'
+    sample.recommendationKind='plugin'
+    sample.latestVersion.manifest.coverUrl='https://assets.example.test/__unapproved.png'
+    sample.latestVersion.trustState='quarantined'
+    sample.latestVersion.enabled=false
+    await open(sample.id)
+    await click(q('.plugin-cover-actions button'))
+    await until(()=>q('.modal .plugin-cover-preview[data-status="error"]'))
+    check(q('.modal .btn-primary').disabled && q('.modal .plugin-cover-preview').textContent.includes('尺寸'), 'invalid manifest artwork opens the editor for replacement')
+    const replacement=q('.modal input[type="url"]')
+    check(replacement.value===sample.recommendationCoverUrl && Object.keys(calls.filter(([kind])=>kind==='recommend').at(-1)[2]).join()==='featured', 'quick action lets the server resolve approved artwork only')
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(replacement,coverUrl)
+    replacement.dispatchEvent(new Event('input',{bubbles:true}))
+    await until(()=>q('.modal .plugin-cover-preview img')?.naturalWidth===1200)
+    check(q('.modal-title').textContent.includes('插件市场') && !q('.modal .btn-primary').disabled, 'new artwork can be saved after a rejected manifest link')
+    const editor = q('.modal .plugin-cover-editor')
+    check(editor.scrollWidth <= editor.clientWidth + 1, 'cover editor fits the viewport')
+  } else if (view === 'recommend-policy') {
+    const legacy = plugins.find(item => item.id === 'slides')
+    legacy.catalogPolicy = { featured: true, installation: 'available', coverUrl: 'https://assets.example.test/__missing-cover.png' }
+    setUser({ id: 'isolated-reader', permissions: ['plugin.read'] })
+    await open(legacy.id)
+    check(!q('.plugin-title-cover') && !q('.plugin-cover-preview'), 'read-only detail has no upload prompt for a missing private snapshot')
+    await escape()
+    setUser({ id: 'isolated-test-admin', isSuper: true })
+    await open(legacy.id)
+    await click(button('使用配置', q('.plugin-detail-drawer')))
+    await until(() => q('.plugin-catalog-policy .plugin-cover-preview[data-status="error"]'))
+    await click(q('.plugin-catalog-fields > label:nth-child(2) .select-menu-trigger'))
+    await click(button('已下架', q('.plugin-catalog-fields')))
+    check(!q('.plugin-catalog-save').disabled, 'failed legacy artwork leaves the installation policy editable')
+    await click(q('.plugin-catalog-save'))
+    await until(() => legacy.catalogPolicy.installation === 'not_available')
+    const patch = calls.find(([kind]) => kind === 'recommend')[2]
+    check(!('featured' in patch) && !('coverUrl' in patch) && !('coverUpload' in patch), 'installation changes leave the expired link and existing placement alone')
+    await click(q('.plugin-catalog-featured button'))
+    check(!!button('移除封面', q('.plugin-catalog-policy')), 'an editable policy cover can be removed after disabling the placement')
+    await escape()
+    const declared = plugins.find(item => item.id === 'hr')
+    declared.recommendationCoverUrl = 'https://assets.example.test/declared.png'
+    await open(declared.id)
+    await click(button('使用配置', q('.plugin-detail-drawer')))
+    await until(() => q('.plugin-catalog-policy .plugin-cover-link button'))
+    const refresh = q('.plugin-catalog-policy .plugin-cover-link button')
+    check(!refresh.disabled && !q('.plugin-catalog-policy .plugin-cover-preview'), 'refresh works before the first optional preview')
+    check(!button('移除封面', q('.plugin-catalog-policy')), 'an immutable manifest link has no remove action')
+    await click(refresh)
+    await until(() => q('.plugin-catalog-policy .plugin-cover-preview img')?.naturalWidth === 1200)
+    check(!q('.plugin-catalog-save').disabled, 'the approved manifest preview can be saved to the policy')
+    q('.plugin-catalog-policy').scrollIntoView({ block: 'center' })
   } else if (view === 'recommend-state') {
     for (const [compose, featured] of [[true, false], [false, true], [true, true], [false, false]]) {
       composePlacements.set('contracts', compose)
       appFixture.catalogPolicy.featured = featured
-      appFixture.catalogPolicy.coverUrl = location.origin + '/soduwork.png'
+      appFixture.catalogPolicy.coverUrl = featured ? 'https://assets.example.test/cover.webp' : ''
+      appFixture.catalogPolicy.coverImage = featured ? coverImage : ''
       await open('contracts')
       await until(() => q('.plugin-cover-actions button') && !q('.plugin-cover-actions button').disabled)
       const label = compose || featured ? '编辑推荐' : '推荐'
       check(Boolean(button(label, q('.plugin-cover-actions'))), `saved placements (${compose}, ${featured}) show ${label} before opening settings`)
       check(Boolean(q('.plugin-recommend-status')) === (compose || featured), `saved placements (${compose}, ${featured}) show the correct recommendation status`)
       await click(q('.plugin-cover-actions button')); await until(() => q('.rec-modal'))
-      check(q('#optCompose').getAttribute('aria-checked') === String(compose) && q('#optApp').getAttribute('aria-checked') === String(featured), 'settings echo both saved placements')
+      check(q('#optCompose').getAttribute('aria-checked') === String(compose) && q('#optApp').getAttribute('aria-checked') === String(featured), 'settings echo saved app placements')
       await click(q('#optCompose')); await click(q('#optApp'))
       await click(button('关闭', q('.rec-modal')))
+      await until(() => button('放弃改动'))
+      await click(button('放弃改动'))
+      await until(() => !q('.rec-modal'))
       check(Boolean(button(label, q('.plugin-cover-actions'))), 'closing unsaved changes preserves the saved recommendation label')
       await escape(); await open('contracts')
       await until(() => q('.plugin-cover-actions button') && !q('.plugin-cover-actions button').disabled)
@@ -413,6 +571,7 @@ try {
     await open('contracts')
     await until(() => q('.plugin-cover-actions button') && !q('.plugin-cover-actions button').disabled)
     await click(button('推荐', q('.plugin-cover-actions'))); await until(() => q('.rec-modal'))
+    check(q('.rec-modal .btn-primary').disabled, 'apps require an explicitly selected placement')
     await click(q('#optCompose')); await click(button('保存', q('.rec-modal')))
     await until(() => !q('.rec-modal'))
     check(Boolean(button('编辑推荐', q('.plugin-cover-actions'))) && Boolean(q('.plugin-recommend-status')), 'saving compose-only recommendation updates the status immediately')
@@ -484,13 +643,15 @@ try {
     for (const featured of [false, true]) {
       composePlacements.set('contracts', true)
       appFixture.catalogPolicy.featured = featured
-      appFixture.catalogPolicy.coverUrl = location.origin + '/soduwork.png'
+      appFixture.catalogPolicy.coverUrl = featured ? 'https://assets.example.test/cover.webp' : ''
+      appFixture.catalogPolicy.coverImage = featured ? coverImage : ''
       await open('contracts')
       await until(() => q('.plugin-cover-actions button') && !q('.plugin-cover-actions button').disabled)
       compactRecommendation(featured ? 'featured cover' : 'compose-only placement')
       q('.plugin-title-cover').style.width = '220px'
       compactRecommendation('constrained recommendation area')
       await click(q('.plugin-cover-actions button')); await until(() => q('.rec-modal'))
+      if (!featured) await click(q('#optApp'))
       const cover = q('.rec-modal input[type="url"]')
       const draft = location.origin + '/soduwork.png?draft=1'
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(cover, draft)

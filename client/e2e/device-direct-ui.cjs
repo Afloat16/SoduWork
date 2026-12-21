@@ -27,12 +27,29 @@ app.whenReady().then(async () => {
   await click('#open'); await until('document.querySelectorAll("[data-target] option").length===2');
   assert.equal(await js('document.querySelector("[data-target] option[value=phone-c]")'), null);
   assert.equal(await js('document.querySelector("[data-preview]").disabled'), true);
+  assert.equal(await js('document.querySelector("[data-direct-panel=transfer]").hidden'), false);
+  await click('[data-direct-view=receive]');
+  assert.equal(await js('document.querySelector("[data-offer]").disabled'), true);
+  await click('[data-listen]');
+  await until('!document.querySelector("[data-offer]").disabled');
+  assert.equal(await js('document.querySelector("[data-listen-form]").hidden'), true);
   await click('[data-offer]'); await until('!document.querySelector("[data-offer-box]").hidden');
   assert.equal(await js('JSON.parse(document.querySelector("[data-offer-value]").value).deviceId'), 'desktop-a');
   await click('[data-read-offer]'); await until('calls.some(row=>row[0]==="offer" && row[1]?.access==="history-read")');
+  await click('[data-stop]');
+  await until('document.querySelector("[data-offer]").disabled && !document.querySelector("[data-listen-form]").hidden');
+  assert.equal(await js('document.querySelector("[data-offer-value]").value'), '');
+  await click('[data-direct-view=connect]');
+  await js(`document.querySelector('[data-endpoint]').value = 'tls://127.0.0.1:4343';
+    document.querySelector('[data-pair-input]').value = JSON.stringify({ deviceId:'desktop-b', offer:'fixture' });
+    document.querySelector('[data-connect-form]').requestSubmit();`);
+  await until('!document.querySelector("[data-direct-panel=peers]").hidden');
+  assert.equal(await js('calls.find(row => row[0] === "connect")[1].expectedDeviceId'), 'desktop-b');
+  assert.equal(await js('document.querySelector("[data-pair-input]").value'), '');
   await click('[data-browse-history]'); await until('document.querySelector("[data-history-body] button")');
   await click('[data-history-body] button'); await until('document.querySelector("[data-history-body] article p")?.textContent==="<remote output>"');
   assert.equal(await js('document.querySelector("[data-target] option[value=reader-c]")'), null);
+  await click('[data-direct-view=transfer]');
   await js('document.querySelector("[data-target]").value="desktop-b";document.querySelector("[data-target]").dispatchEvent(new Event("change"));void 0');
   await click('[data-preview]'); await until('document.querySelectorAll(".device-direct-files input").length===2');
   assert.equal(await js('document.querySelectorAll(".device-direct-files input:checked").length'), 0);
@@ -49,10 +66,20 @@ app.whenReady().then(async () => {
   // Switching accounts closes the surface and cannot expose old pairing data.
   await js('owner="owner-b";dispatchEvent(new Event("soduwork-data-scope-changed"));void 0');
   assert.equal(await js('document.querySelector(".device-direct-dialog")'), null);
-  await click('#open'); await until('document.querySelector("[data-status]").textContent==="连接状态已更新"');
+  await click('#open'); await until('document.querySelector(".device-direct-dialog:not([aria-busy])")');
   assert.equal(await js('document.querySelectorAll(".device-direct-receipt").length'), 0);
-  win.setSize(430, 800);
-  assert.equal(await js('document.querySelector(".device-direct-dialog").scrollWidth<=document.querySelector(".device-direct-dialog").clientWidth+1'), true);
+  win.setContentSize(430, 520);
+  await until('innerWidth === 430 && innerHeight === 520');
+  await js("document.documentElement.style.setProperty('--font-scale','1.15')");
+  for (const view of ['receive','connect','peers','transfer']) {
+    await click('[data-direct-view=' + view + ']');
+    assert.ok(await js(`(() => {
+      const body = document.querySelector('.device-direct-body'), dialog = body.closest('dialog');
+      const rect = dialog.getBoundingClientRect();
+      return rect.top >= 38 && rect.bottom <= innerHeight - 38 && body.clientHeight > 100 &&
+        [dialog,body].every(el => el.scrollWidth <= el.clientWidth + 1);
+    })()`), 'Narrow layout ' + view);
+  }
   await fs.mkdir(output, { recursive: true });
   await fs.writeFile(path.join(output, 'report.json'), JSON.stringify({ ok: true,
     verification: 'Real Electron renderer with synthetic direct-service callbacks; no live devices or model calls',

@@ -22,10 +22,8 @@
 :root[data-scale="2"]  { --font-min-readable: 17.5px; --scale-display: 1.18; --scale-space: 1.24; }
 
 /* Hardcoded display sizes in design-system.css: scale with the step. */
-:root[data-scale] .app .page-title h1 { font-size: calc(23px * var(--scale-display)); }
-:root[data-scale] .app .content .tile .val { font-size: calc(28px * var(--scale-display)); }
-:root[data-scale] .app .content .stat .sv { font-size: calc(22px * var(--scale-display)); }
-:root[data-scale] .app .brand-copy b { font-size: calc(15.5px * var(--scale-display)); }
+:root[data-scale] .app .page-title h1 { font-size: calc(21px * var(--scale-display)); }
+:root[data-scale] .app .brand-copy b { font-size: calc(18px * var(--scale-display)); }
 
 /* Controls need breathing room once text grows. */
 :root[data-scale] .btn { min-height: calc(34px * var(--scale-space)); padding: calc(7px * var(--scale-space)) calc(13px * var(--scale-space)); }
@@ -45,14 +43,10 @@
 .scale-level { min-width: 20px; font: 700 12px var(--mono, monospace); color: var(--ink-3); text-align: center; }
 
 /* Adaptive layout: longer labels must not clip against fixed columns. */
-:root[data-scale] .page-title p { white-space: normal; }
-:root[data-scale] .side-context b,
-:root[data-scale] .side-context small { white-space: normal; }
 :root[data-scale] .nav-item { min-height: calc(37px * var(--scale-space)); }
 :root[data-scale] .nav-label { letter-spacing: 1px; }
 
 /* Tables and cards: let dense rows wrap instead of truncating. */
-:root[data-scale] .card-body { padding: calc(8px * var(--scale-space)) calc(10px * var(--scale-space)); }
 :root[data-scale] .card-head { min-height: calc(50px * var(--scale-space)); padding: calc(14px * var(--scale-space)) calc(18px * var(--scale-space)); }
 
 /* Keep the narrow-screen heading in step with its own base size. */

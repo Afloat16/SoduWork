@@ -204,7 +204,8 @@
     else if (!preserveChats) chats.forEach(row => conversationRow(row, list));
     if (!projects.length) renderEmpty(projectsList, filters.query ? '没有匹配的归档项目' : '还没有归档项目');
     else projects.forEach(project => projectRow(project, projectsList));
-    if (count) count.textContent = chats.length + ' 条会话 · ' + projects.length + ' 个项目';
+    if (count) count.textContent = [format('{count} 条会话', { count: chats.length }),
+      format('{count} 个项目', { count: projects.length })].join(' · ');
   }
   function isMissingResult(result) {
     return Boolean(result && (result.notFound || result.alreadyDeleted));

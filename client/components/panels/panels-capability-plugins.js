@@ -14,7 +14,7 @@
       : '<span data-user-content>' + h(item[field] || '') + '</span>';
   }
   const { icons: ICON, h, copyText, sourceName, nodeName, trustName, componentText, riskName,
-    provenanceName, processBadge, processMetaHtml, processSectionHtml } = global.SoduWorkPluginCatalogFormat;
+    processBadge, processSectionHtml } = global.SoduWorkPluginCatalogFormat;
   async function load(onCatalog) {
     const request = ++loadRevision;
     let next;
@@ -71,8 +71,8 @@
     }
     return new Set((catalog.items || []).filter(item => item && item.pluginId && !isWorkspaceApp(item) && (item.personal || item.installed || item.permissions?.canEdit === true))
       .map(item => item.pluginId)).size; }
-  function marketCount() { return (catalog.items || []).filter(item => !item.personal && item.listed !== false && !isWorkspaceApp(item)).length; }
-  function marketItems() { return (catalog.items || []).filter(item => !item.personal && item.listed !== false && !isWorkspaceApp(item)).slice(); }
+  function marketCount() { return marketItems().length; }
+  function marketItems() { return (catalog.items || []).filter(item => !item.personal && item.listed !== false && !isWorkspaceApp(item)); }
   function snapshot() { return catalog; }
   function hasPendingReview() {
     return (catalog.submissions || []).some(function (item) {
@@ -349,7 +349,6 @@
     const policy = item.marketPolicy || {};
     const taskOnly = policy.installation === 'not_available';
     const readiness = global.SoduWorkPluginDependencies.state(item);
-    const life = global.SoduWorkPluginLifecycle.resolve(item, readiness);
     const missingMcp = readiness.missingMcp;
     const runtimeBlocked = readiness.runtimeBlocked;
     const installBlocked = readiness.installBlocked;

@@ -62,9 +62,10 @@ test('fixed-service recovery keeps retry; the address panel renders only when ed
   assert.doesNotMatch(source, /function switchToLocal|function switchToProduction/);
 });
 
-test('both login surfaces keep the footer service address as plain connection text', () => {
+test('both login surfaces show the service address as connection text', () => {
+  assert.match(emailSource, /data-edit-hub aria-describedby="acAuthServer" aria-haspopup="dialog"/);
   for (const surface of [source, emailSource]) {
-    assert.match(surface, /<span class="soduwork-auth-hub">(?:连接|\\u8fde\\u63a5) <b><\/b><\/span>/);
+    assert.match(surface, /<span class="soduwork-auth-hub"(?: id="acAuthServer")?>(?:连接|\\u8fde\\u63a5) <b><\/b><\/span>/);
     assert.doesNotMatch(surface, /soduwork-auth-service-entry|bindServiceEntry|当前客户端使用固定的 SoduWork 服务/);
   }
 });

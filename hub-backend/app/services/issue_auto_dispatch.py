@@ -5,13 +5,17 @@ import asyncio
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
-from sqlalchemy import select, update
+from sqlalchemy import select, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from .. import automation_models as am
 from .. import models
 from ..agent_catalog import DISPATCH_AGENTS, supports_standard_dispatch
+from ..connectors.github import GitHubConnectionError, GitHubHTTPError
+from ..connectors.gitlab_repository_issues import GitLabConnectionError, GitLabHTTPError
 from ..repository_issue_models import (
     RepositoryIssueLink,
     RepositoryIssueMember,
@@ -34,6 +38,7 @@ from . import (
 
 _BATCH_SIZE = 20
 ENROLLED_EVENT = "issue.auto_dispatch_enrolled"
+MANUAL_ASSIGNMENT_EVENT = "issue.assignment_required"
 _PENDING = {
     "ASSIGNEE_REQUIRED": "需要项目承办人认领或由管理员安排。",
     "DEVICE_UNAVAILABLE": "承办人的执行机未就绪，恢复后会继续派发。",
@@ -43,8 +48,36 @@ _PENDING = {
 }
 
 
-class _InventoryPending(ValueError):
-    """The embedded Runner has connected but has not reported its first CLI scan."""
+_CLAIM_DETAILS = {
+    **_PENDING,
+    "NOT_READY": "需求已开始处理或不满足自动执行条件",
+    "BUSY": "这条需求正在派发",
+    "DEVICE_STARTING": "执行机正在扫描底座，稍后将继续派发。",
+    "CLAIM_FORBIDDEN": "请检查本机 Runner 的仓库和终端授权。",
+    "ISSUE_CLOSED": "来源 Issue 已关闭",
+    "ISSUE_UNAVAILABLE": "服务端暂时无法查询来源 Issue，恢复后会继续派发。",
+    "ISSUE_FORBIDDEN": "服务端无权读取来源 Issue，请检查仓库集成授权。",
+    "ISSUE_NOT_FOUND": "来源 Issue 或仓库不存在，或当前授权不可见。",
+    "ISSUE_INVALID": "来源 Issue 或仓库配置无法核实，请检查项目绑定。",
+    "BRANCH_UNAVAILABLE": _PENDING["SOURCE_UNAVAILABLE"],
+    "BRANCH_FORBIDDEN": "执行机无法通过仓库认证，请检查代码账号和仓库权限。",
+    "BRANCH_INVALID": "执行机无法确认仓库或目标分支，请检查项目配置。",
+}
+
+
+def _preflight(code: str, detail: str = "", *, reason: str = "") -> dict:
+    """Only known, read-only failures can be retried by the claim bot."""
+    retry = code in {"DEVICE_STARTING", "DEVICE_UNAVAILABLE", "ISSUE_UNAVAILABLE", "BRANCH_UNAVAILABLE"}
+    return {"state": "pending" if retry else "skipped", "reason": reason or code,
+            "preflightCode": code, "retryable": retry, "detail": detail or _CLAIM_DETAILS[code]}
+
+
+class _ClaimRejected(ValueError):
+    """Only controlled local explanations may be returned to the caller."""
+
+    def __init__(self, code: str, detail: str):
+        self.code = code
+        super().__init__(detail)
 
 
 @dataclass(frozen=True)
@@ -233,10 +266,40 @@ async def import_devices(session: AsyncSession, mapping: IssueProject, assignees
     return devices
 
 
-async def _probe_source(mapping: IssueProject, client: models.Client, runner) -> bool:
+def _probe_failure(check: dict) -> str:
+    """Git stderr may contain private URLs. Return a fixed code only."""
+    from .git_ops import _TRANSIENT_NETWORK_ERRORS
+    from .runner_quality import _CONFIGURATION_HINTS
+
+    if not isinstance(check, dict) or check.get("uncertain"):
+        return "PREFLIGHT_FAILED"
+    if check.get("capabilityPreflight"):
+        return "CLAIM_FORBIDDEN"
+    data = check.get("data", {})
+    if not isinstance(data, dict):
+        return "PREFLIGHT_FAILED"
+    if check.get("ok") is True and data.get("ok") is True:
+        return ""
+    if check.get("ok") is not False and data.get("ok") is not False:
+        return "PREFLIGHT_FAILED"
+    error = f"{check.get('error', '')} {data.get('error', '')}".lower()
+    if any(hint in error for hint in (*_CONFIGURATION_HINTS, "returned error: 401", "returned error: 403",
+                                      "access denied", "permission denied")):
+        return "BRANCH_FORBIDDEN"
+    if any(hint in error for hint in ("couldn't find remote ref", "returned error: 404", "目标分支名不合法",
+                                      "远端目标分支不存在", "与所选仓库不一致")):
+        return "BRANCH_INVALID"
+    if any(hint in error for hint in (*_TRANSIENT_NETWORK_ERRORS, "failed to connect", "could not resolve",
+                                      "connection refused", "network is unreachable", "timed out", "timeout",
+                                      "returned error: 429", "returned error: 5", "超时")):
+        return "BRANCH_UNAVAILABLE"
+    return "PREFLIGHT_FAILED"
+
+
+async def _probe_source(mapping: IssueProject, client: models.Client, runner) -> str:
     branches = list(dict.fromkeys([mapping.base_branch, mapping.target_branch]))
     if not mapping.git_url or not all(branches):
-        return False
+        return "BRANCH_INVALID"
     credentials = code_creds.for_repo(client, mapping.git_url)
     for branch in branches:
         try:
@@ -245,10 +308,10 @@ async def _probe_source(mapping: IssueProject, client: models.Client, runner) ->
                             "taskId": mapping.repo_id},
             }, timeout=45)
         except (ConnectionError, OSError, TimeoutError):
-            return False
-        if not (check.get("ok") and (check.get("data") or {}).get("ok")):
-            return False
-    return True
+            return "BRANCH_UNAVAILABLE"
+        if failure := _probe_failure(check):
+            return failure
+    return ""
 
 
 def _enabled_catalog(catalog_id: str):
@@ -260,8 +323,81 @@ def _enabled_catalog(catalog_id: str):
         models.Integration.type == am.ScmRepository.provider, RepositoryIssueSync.enabled.is_(True))
 
 
+async def _delivery_workflow(session, mapping):
+    binding = await session.get(am.PluginBinding, mapping.binding_id) if mapping.binding_id else None
+    version = await session.get(am.PluginVersion, binding.version_id) if binding else None
+    if (not binding or not binding.enabled or binding.project_id != mapping.project_id or not version
+            or not version.enabled or version.trust_state != "approved"
+            or not project_issue_contract.allows_issue_delivery(version.workflow)):
+        return None
+    return binding, version
+
+
+def _personal_pickup(project_id):
+    """Only the current ownership period is reserved for a personal bot."""
+    task, event = models.Task, models.TaskEvent
+    newer = aliased(event)
+    return select(event.id).where(
+        event.task_id == task.id, event.kind == "claim",
+        event.detail["projectAutomation"].as_string() == project_id,
+        event.detail["clientId"].as_string() == task.owner_client_id,
+        event.detail["userId"].as_string() == task.owner_user_id,
+        task.owner_user_id == task.assignee_user_id,
+        ~select(newer.id).where(
+            newer.task_id == event.task_id, newer.at > event.at,
+            newer.kind.in_(("claim", "release", "assign", "unassign", "reassign", "task.handoff")),
+        ).exists(),
+    ).exists()
+
+
+def _execution_routes(mapping, binding, version, agent_id):
+    """Check the same project node pins and Runner tags before claiming and starting."""
+    agent = str(mapping.settings.get("agentKind") or mapping.config.get("agentKind") or "")
+    execution = {"agentKind": agent} if agent else None
+    if agent_id:
+        execution = {"agentKind": "local:" + agent_id, "fallbackMode": "strict"}
+    route_config = workflow_runs.normalize_binding_execution(binding.config, version.workflow)
+    route_context = {"execution": execution,
+                     "executionOverrides": workflow_runs.issue_execution_overrides(
+                         version.workflow, route_config, execution)}
+    routes = [workflow_runs.execution_route(route_context, route_config, node.get("config") or {}, node["key"])
+              for node in version.workflow.get("nodes", []) if node.get("type") in {"ai", "ai_review"}]
+    return execution, [route for route in routes if route["fallbackMode"] == "strict"
+                       and route["agentKind"].startswith("local:")]
+
+
+async def pickup_allowed(session, task, device, catalog_id, agent_id, access_mode):
+    """Source visibility alone never entitles a member to automate delivery."""
+    catalog = await session.scalar(_enabled_catalog(catalog_id))
+    if not catalog or task.integration_id != catalog.integration_id or task.origin != f"{catalog.provider}_issue":
+        return False
+    mapping, _ = await project_mapping(session, catalog)
+    if (not mapping or not mapping.binding_id or task.project_id != mapping.project_id
+            or task.repo_id != mapping.repo_id or device.user_ref not in await _eligible_users(session, catalog, mapping)):
+        return False
+    if await session.scalar(select(models.TaskEvent.id).where(
+            models.TaskEvent.task_id == task.id, models.TaskEvent.kind == MANUAL_ASSIGNMENT_EVENT).limit(1)):
+        return False
+    # A source assignment already enrolled with the project belongs to its scheduler.
+    if mapping.auto_run and task.assignee_user_id and (task.work_routing or {}).get("issueDelivery"):
+        return False
+    workflow = await _delivery_workflow(session, mapping)
+    if not workflow:
+        return False
+    try:
+        _check_agent(device.id, agent_id, access_mode)
+        _, routes = _execution_routes(mapping, *workflow, agent_id)
+        # Resolve the workflow's audience for the prospective owner without
+        # changing the shared task or its assignment while checking eligibility.
+        prospective = SimpleNamespace(project_id=task.project_id, repo_id=task.repo_id, owner_client_id=device.id)
+        await plugin_bindings.resolve_binding(session, prospective, binding_id=mapping.binding_id)
+    except ValueError:
+        return False
+    return any(client.id == device.id for client, _ in await _devices(session, task, mapping, device.user_ref, routes))
+
+
 async def _dispatch_one(session: AsyncSession, task: models.Task, mapping: IssueProject, catalog_id: str,
-                        allowed: set[str], probes: dict[tuple[str, str], bool],
+                        allowed: set[str], probes: dict[tuple[str, str], str],
                         lease: resource_leases.LeaseHandle, claim: ClaimedIssue | None = None) -> str:
     if task.status != "todo" or task.archived_at:
         return "skipped"
@@ -277,8 +413,12 @@ async def _dispatch_one(session: AsyncSession, task: models.Task, mapping: Issue
         _set_route(task, state="started", reason="", detail="", runId=prior_run)
         await session.commit()
         return "skipped"
-    evidence = {}
     if not claim:
+        # A personal project bot has claimed this Issue with its own Agent and
+        # permission settings. Never race it with project defaults on the next sync.
+        if await session.scalar(select(models.Task.id).where(
+                models.Task.id == task.id, _personal_pickup(mapping.project_id))):
+            return "skipped"
         evidence = await session.scalar(select(models.TaskEvent.detail).where(
             models.TaskEvent.task_id == task.id, models.TaskEvent.kind == ENROLLED_EVENT).limit(1))
         if not evidence or (evidence.get("catalogId"), evidence.get("projectId"), evidence.get("repoId")) != (
@@ -291,31 +431,20 @@ async def _dispatch_one(session: AsyncSession, task: models.Task, mapping: Issue
     source = await session.scalar(_enabled_catalog(catalog_id))
     if source is None:
         return "skipped"
-    user_id = str(task.assignee_user_id or task.owner_user_id or evidence.get("sourceAssigneeUserId") or "")
+    # Import-time evidence is historical. Returning an Issue clears its assignment
+    # and must leave it in the pool until someone claims or assigns it again.
+    user_id = str(task.assignee_user_id or task.owner_user_id or "")
     if user_id not in allowed:
         return "ASSIGNEE_REQUIRED"
-    binding = await session.get(am.PluginBinding, mapping.binding_id) if mapping.binding_id else None
-    version = await session.get(am.PluginVersion, binding.version_id) if binding else None
-    if (binding is None or not binding.enabled or binding.project_id != task.project_id
-            or version is None or not version.enabled or version.trust_state != "approved"
-            or not project_issue_contract.allows_issue_delivery(version.workflow)):
+    workflow = await _delivery_workflow(session, mapping)
+    if not workflow:
         devices = await _devices(session, task, mapping, user_id, [])
         return "WORKFLOW_UNAVAILABLE" if devices else "DEVICE_UNAVAILABLE"
-    agent = str(mapping.settings.get("agentKind") or mapping.config.get("agentKind") or "")
-    execution = {"agentKind": agent} if agent else None
-    if claim and claim.agent_id:
-        execution = {"agentKind": "local:" + claim.agent_id, "fallbackMode": "strict"}
+    binding, version = workflow
     try:
-        route_config = workflow_runs.normalize_binding_execution(binding.config, version.workflow)
-        route_context = {"execution": execution,
-                         "executionOverrides": workflow_runs.issue_execution_overrides(
-                             version.workflow, route_config, execution)}
-        routes = [workflow_runs.execution_route(route_context, route_config, node.get("config") or {}, node["key"])
-                  for node in version.workflow.get("nodes", []) if node.get("type") in {"ai", "ai_review"}]
+        execution, strict_local_routes = _execution_routes(mapping, binding, version, claim.agent_id if claim else "")
     except ValueError:
         return "PREFLIGHT_FAILED"
-    strict_local_routes = [route for route in routes if route["fallbackMode"] == "strict"
-                           and route["agentKind"].startswith("local:")]
     devices = await _devices(session, task, mapping, user_id, strict_local_routes)
     if not devices:
         return "DEVICE_UNAVAILABLE"
@@ -326,12 +455,18 @@ async def _dispatch_one(session: AsyncSession, task: models.Task, mapping: Issue
             if not await resource_leases.heartbeat(session, lease, ttl_seconds=180):
                 return "skipped"
             probes[probe_key] = await _probe_source(mapping, client, runner)
-        if probes[probe_key]:
+        if not probes[probe_key]:
             break
+        if claim:
+            # A claim can only use its pinned client. Catalog dispatch can
+            # still try another device and keeps its existing queue reason.
+            return probes[probe_key]
     else:
         return "SOURCE_UNAVAILABLE"
     result = await session.execute(update(models.Task).where(
         _enabled_catalog(catalog_id).exists(),
+        # The same device can release and reclaim while a branch probe is in flight.
+        true() if claim is not None else ~_personal_pickup(mapping.project_id),
         models.Task.id == task.id, models.Task.status == "todo", models.Task.archived_at.is_(None),
         models.Task.project_id == mapping.project_id, models.Task.repo_id == mapping.repo_id,
         models.Task.requirement_version == task.requirement_version,
@@ -366,8 +501,8 @@ async def _dispatch_one(session: AsyncSession, task: models.Task, mapping: Issue
             return "started"
         if task.status != "todo":
             return "skipped"
-        if isinstance(exc, _InventoryPending):
-            return "DEVICE_UNAVAILABLE"
+        if isinstance(exc, _ClaimRejected):
+            raise
         return "PREFLIGHT_FAILED"
     return "started"
 
@@ -375,17 +510,17 @@ async def _dispatch_one(session: AsyncSession, task: models.Task, mapping: Issue
 async def check_claim(session: AsyncSession, task: models.Task, claim: ClaimedIssue) -> IssueProject:
     """Recheck device, membership and original source under the workflow starter's task lock."""
     if not claim.matches(task):
-        raise ValueError("需求版本或负责人已变化，请在认领的设备上重试")
+        raise _ClaimRejected("NOT_READY", "需求版本或负责人已变化，请在认领的设备上重试")
     catalog = await session.scalar(_enabled_catalog(claim.catalog_id).execution_options(populate_existing=True))
     link = await session.scalar(select(RepositoryIssueLink).where(
         RepositoryIssueLink.catalog_id == claim.catalog_id, RepositoryIssueLink.task_id == task.id)
         .execution_options(populate_existing=True))
     if (not catalog or not link or task.origin != f"{catalog.provider}_issue"
             or task.integration_id != catalog.integration_id or task.external_id != f"{catalog.external_id}:{link.issue_iid}"):
-        raise ValueError("Issue 来源不可用或已更换")
+        raise _ClaimRejected("ISSUE_INVALID", "Issue 来源不可用或已更换")
     mapping, _ = await project_mapping(session, catalog)
     if not mapping or mapping.project_id != claim.project_id or mapping.repo_id != claim.repo_id:
-        raise ValueError("请先在项目中绑定此 Issue 的交付仓库和流程")
+        raise _ClaimRejected("WORKFLOW_UNAVAILABLE", "请先在项目中绑定此 Issue 的交付仓库和流程")
     await check_device(session, catalog, mapping, claim.client_id, claim.user_id)
     # An explicit bot policy belongs only to this device's verified claim.
     # A missing requireClaim flag must never extend it to an assigned task.
@@ -397,25 +532,35 @@ async def check_claim(session: AsyncSession, task: models.Task, claim: ClaimedIs
         facts = await requirement_edit_policy.facts_many(session, [task])
         if (link.started_at is not None or facts[task.id][0]
                 or task.id not in await task_execution_claim.current_claim_ids(session, client, [task.id])):
-            raise ValueError("需求已启动或已不属于本机主动认领的需求")
-    if claim.access_mode:
-        access_policy.validate_issue_mode(claim.agent_id, claim.access_mode)
-    if claim.agent_id:
-        if not supports_standard_dispatch(claim.agent_id):
-            raise ValueError("所选底座不支持自动执行")
-        spec = DISPATCH_AGENTS[claim.agent_id]
-        runner = runner_hub.for_client(claim.client_id)
-        if runner and claim.access_mode and access_policy.ISSUE_CAP not in runner.caps:
-            raise ValueError("请更新本机 Runner 后再使用接单机器人的执行权限")
+            raise _ClaimRejected("NOT_READY", "需求已启动或已不属于本机主动认领的需求")
+    _check_agent(claim.client_id, claim.agent_id, claim.access_mode)
+    return mapping
+
+
+def _check_agent(client_id: str, agent_id: str, access_mode: str) -> None:
+    if access_mode:
+        try:
+            access_policy.validate_issue_mode(agent_id, access_mode)
+        except access_policy.UnsupportedPolicyError as exc:
+            raise _ClaimRejected("AGENT_UNAVAILABLE", str(exc)) from exc
+    if agent_id:
+        if not supports_standard_dispatch(agent_id):
+            raise _ClaimRejected("AGENT_UNAVAILABLE", "所选底座不支持自动执行")
+        spec = DISPATCH_AGENTS[agent_id]
+        runner = runner_hub.for_client(client_id)
+        if runner and access_mode and access_policy.ISSUE_CAP not in runner.caps:
+            raise _ClaimRejected("AGENT_UNAVAILABLE", "请更新本机 Runner 后再使用接单机器人的执行权限")
         if runner and not runner.inventory_ready:
-            raise _InventoryPending("执行机正在扫描底座，稍后将继续派发。")
+            raise _ClaimRejected("DEVICE_STARTING", _CLAIM_DETAILS["DEVICE_STARTING"])
+        if runner and runner_hub.can_dispatch(runner) and not runner_hub.supports_capabilities(
+                runner, ["repository", "terminal"]):
+            raise _ClaimRejected("CLAIM_FORBIDDEN", _CLAIM_DETAILS["CLAIM_FORBIDDEN"])
         needs_login = spec["modelMode"] == "account" and not spec.get("cliModelConfig")
         if runner and not any(
-            seat.get("key") == claim.agent_id and ai_remote._agent_usable(seat)
+            seat.get("key") == agent_id and ai_remote._agent_usable(seat)
             and (not needs_login or seat.get("auth") == "authed") for seat in runner.agents
         ):
-            raise ValueError("所选底座未就绪，请检查安装和登录状态")
-    return mapping
+            raise _ClaimRejected("AGENT_UNAVAILABLE", "所选底座未就绪，请检查安装和登录状态")
 
 
 async def check_device(session: AsyncSession, catalog: am.ScmRepository, mapping: IssueProject,
@@ -423,42 +568,75 @@ async def check_device(session: AsyncSession, catalog: am.ScmRepository, mapping
     client = await session.get(models.Client, client_id, populate_existing=True)
     if (not client or client.user_ref != user_id or client.auth_state != "active" or client.revoked_at
             or user_id not in await _eligible_users(session, catalog, mapping)):
-        raise ValueError("当前设备或账号无此项目的 Issue 执行权限")
+        raise _ClaimRejected("CLAIM_FORBIDDEN", "当前设备或账号无此项目的 Issue 执行权限")
+
+
+async def _issue_preflight(session: AsyncSession, task: models.Task) -> str:
+    from . import github_issue_pull_requests
+
+    try:
+        opened = await github_issue_pull_requests.issue_open(session, task)
+    except (GitHubHTTPError, GitLabHTTPError) as exc:
+        if getattr(exc, "rate_limited", False) or exc.code in {408, 429} or 500 <= exc.code < 600:
+            return "ISSUE_UNAVAILABLE"
+        if exc.code in {401, 403}:
+            return "ISSUE_FORBIDDEN"
+        if exc.code in {404, 410}:
+            return "ISSUE_NOT_FOUND"
+        return "ISSUE_INVALID"
+    except (GitHubConnectionError, GitLabConnectionError, OSError):
+        return "ISSUE_UNAVAILABLE"
+    except ValueError:
+        return "ISSUE_INVALID"
+    if opened is False:
+        return "ISSUE_CLOSED"
+    return "" if opened is True else "ISSUE_INVALID"
+
+
+async def _attempt_claim(session: AsyncSession, task: models.Task, claim: ClaimedIssue,
+                         lease: resource_leases.LeaseHandle) -> dict:
+    mapping = await check_claim(session, task, claim)
+    failure = await _issue_preflight(session, task)
+    if failure:
+        return _preflight(failure, reason="ISSUE_CLOSED" if failure == "ISSUE_CLOSED" else "SOURCE_UNAVAILABLE")
+    outcome = await _dispatch_one(session, task, mapping, claim.catalog_id, {claim.user_id}, {}, lease, claim)
+    if outcome == "started":
+        return {"state": outcome, "runId": execution_run_id(task.id), "reason": "", "detail": "",
+                "preflightCode": "", "retryable": False}
+    if outcome.startswith("BRANCH_"):
+        return _preflight(outcome, reason="SOURCE_UNAVAILABLE")
+    return _preflight(outcome if outcome in _CLAIM_DETAILS else "NOT_READY")
 
 
 async def dispatch_claimed(session: AsyncSession, task_id: str, user_id: str, client_id: str, *,
                            project_id: str, repo_id: str, catalog_id: str, requirement_version: int,
                            agent_id: str = "", require_claim: bool = False, access_mode: str = "") -> dict:
     """One explicit claim shares the poller's lease and run ID, never its persistent auto-enrolment."""
-    skipped = {"state": "skipped", "reason": "NOT_READY", "detail": "需求已开始处理或不满足自动执行条件"}
     try:
         lease = await resource_leases.acquire(session, "repository-issue-dispatch", task_id, ttl_seconds=180)
     except resource_leases.LeaseBusy:
-        return {**skipped, "reason": "BUSY", "detail": "这条需求正在派发"}
+        return _preflight("BUSY")
     try:
         task = await session.get(models.Task, task_id, populate_existing=True)
         if not task or not user_id or not client_id:
-            return skipped
+            return _preflight("NOT_READY")
         claim = ClaimedIssue(user_id, client_id, project_id, repo_id, catalog_id, requirement_version,
                              agent_id, require_claim, access_mode)
         try:
-            mapping = await check_claim(session, task, claim)
-        except _InventoryPending as exc:
-            return {"state": "pending", "reason": "DEVICE_UNAVAILABLE", "detail": str(exc)}
-        except ValueError as exc:
-            return {**skipped, "detail": str(exc)}
-        from . import github_issue_pull_requests
-        try:
-            if not await github_issue_pull_requests.issue_open(session, task):
-                return {**skipped, "reason": "ISSUE_CLOSED", "detail": "来源 Issue 已关闭或不再可见"}
-        except (ValueError, OSError):
-            return {"state": "pending", "reason": "SOURCE_UNAVAILABLE", "detail": "暂时无法验证来源 Issue"}
-        outcome = await _dispatch_one(session, task, mapping, catalog_id, {user_id}, {}, lease, claim)
-        if outcome == "started":
-            return {"state": outcome, "runId": execution_run_id(task_id), "reason": "", "detail": ""}
-        if outcome in _PENDING:
-            return {"state": "pending", "reason": outcome, "detail": _PENDING[outcome]}
-        return skipped
+            result = await _attempt_claim(session, task, claim, lease)
+        except _ClaimRejected as exc:
+            reason = "DEVICE_UNAVAILABLE" if exc.code == "DEVICE_STARTING" else "NOT_READY"
+            result = _preflight(exc.code, str(exc), reason=reason)
+        if result["retryable"]:
+            # Manual execution can race a slow provider GET or Runner probe.
+            # Never invite a retry after a start or an uncertain handoff.
+            from . import requirement_edit_policy
+            current = await session.get(models.Task, task_id, populate_existing=True)
+            if current is None or not claim.matches(current):
+                return _preflight("NOT_READY")
+            if (await requirement_edit_policy.facts_many(session, [current]))[task_id][1]:
+                return _preflight("NOT_READY")
+        return result
     except Exception:
         await session.rollback()
         raise
@@ -484,9 +662,10 @@ async def dispatch_for_catalog(session: AsyncSession, catalog_id: str) -> dict:
             models.Task.triage_stage.in_(("intake", "ready")),
             select(models.TaskEvent.id).where(models.TaskEvent.task_id == models.Task.id,
                                              models.TaskEvent.kind == ENROLLED_EVENT).exists(),
+            ~_personal_pickup(mapping.project_id),
             ~select(am.WorkflowRun.id).where(am.WorkflowRun.task_id == models.Task.id).exists())
             .order_by(models.Task.updated_at, models.Task.id).limit(_BATCH_SIZE)))
-    probes: dict[tuple[str, str], bool] = {}
+    probes: dict[tuple[str, str], str] = {}
     for tid in ids:
         try:
             lease = await resource_leases.acquire(session, "repository-issue-dispatch", tid, ttl_seconds=180)

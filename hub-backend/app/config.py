@@ -76,7 +76,7 @@ class Settings(BaseSettings):
     # The HMAC signing secret controls token authenticity and must remain confidential.
     # Development generates an unset secret and persists it in .auth_secret.
     # Ignore that file in Git; shared workers reuse it. Production and test environments require a strong injected secret.
-    auth_secret: str = ""
+    auth_secret: str = Field(default="", repr=False)
     token_ttl_hours: int = 168  # Seven days.
 
     cors_origins: str | None = None
@@ -109,9 +109,16 @@ class Settings(BaseSettings):
     hub_node_id: str = "hub-primary"
     hub_public_url: str = ""
     # Administrators register connector applications so employees do not need to copy access tokens.
-    connector_oauth_key: str = ""
+    connector_oauth_key: str = Field(default="", repr=False)
+    connector_config_key: str = Field(default="", repr=False)
+    # Optional administrator-owned, secret-free policy document. Never supplied by a draft.
+    connector_bindings_file: str = ""
+    connector_self_service_enabled: bool = True
+    connector_self_service_routes: list[tuple[str, str]] = Field(default_factory=list, repr=False, max_length=128)
+    connector_binding_secrets_dir: str = ""
     connector_google_client_id: str = ""
     connector_google_client_secret: str = ""
+    connector_linear_mcp_enabled: bool = False
     connector_microsoft_client_id: str = ""
     connector_microsoft_client_secret: str = ""
     connector_microsoft_tenant: str = "organizations"
@@ -234,11 +241,25 @@ class Settings(BaseSettings):
             return []
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
 
+    _development_secret_saved: bool = True
+
+    @property
+    def durable_auth_secret(self) -> bool:
+        return self._development_secret_saved
+
     def resolve_secrets(self) -> None:
         """Persist an unset development signing secret so restarts retain it."""
         if not self.is_production and not self.auth_secret:
             self.auth_secret = _load_or_create_auth_secret()
-            log.warning("AUTH_SECRET 未配置：已生成随机签名密钥并持久化到 .auth_secret（该文件已 gitignore，请勿提交或外发）")
+            # A process-only signing key cannot protect persistent catalogs.
+            try:
+                self._development_secret_saved = Path(".auth_secret").read_text(encoding="utf-8").strip() == self.auth_secret
+            except OSError:
+                self._development_secret_saved = False
+            if self._development_secret_saved:
+                log.warning("AUTH_SECRET 未配置，已使用本机 .auth_secret，请勿提交或外发")
+            else:
+                log.warning("AUTH_SECRET 无法持久化，请配置稳定的密钥")
 
     def validate_security(self) -> None:
         """Reject missing or known default secrets and passwords outside development."""

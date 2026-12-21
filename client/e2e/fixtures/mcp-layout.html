@@ -35,7 +35,7 @@ addEventListener('error',e=>errors.push(e.message));
 addEventListener('unhandledrejection',e=>errors.push(String(e.reason)));
 window.closeModal=()=>document.getElementById('fixtureModal')?.remove();
 SoduWorkMcpManagement.enhance(document.getElementById('capContent'),{
- api:{myMcpSubmissions:async()=>({items:[]})},
+ api:{},
  h:v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),
  say:message=>errors.push(message),errorText:e=>e.message,load:()=>{},closeModal,
  mcp:{company:[{id:'fixture-only',name:'示例工具'}],personal:[]},

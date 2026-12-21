@@ -80,6 +80,60 @@ async def _issue_delivery_stages(session, pairs, now):
     return stages
 
 
+async def _issue_delivery_blocks(session, pairs):
+    """Distinguish a failed PR gate from work that has never been started."""
+    from .code_delivery import ISSUE_NO_CHANGES
+    from .issue_auto_dispatch import execution_run_id
+    from .task_requirements import stage
+
+    runs = {}
+    for task, _ in pairs:
+        route = (task.work_routing or {}).get("issueDelivery")
+        if (stage(task) == "ready" and task.origin in {"github_issue", "gitlab_issue"}
+                and isinstance(route, dict) and route.get("state") == "started"
+                and route.get("runId") == execution_run_id(task.id)):
+            runs[task.id] = route["runId"]
+    if not runs:
+        return {}
+
+    run, node, version = am.WorkflowRun, am.NodeRun, am.ArtifactVersion
+    newer, implementation, artifact = aliased(node), aliased(node), aliased(version)
+    latest = select(version.id).where(version.task_id == run.task_id, version.kind != "requirement").order_by(
+        version.seq.desc(), version.created_at.desc(), version.id.desc()).limit(1).correlate(run).scalar_subquery()
+    delivery = implementation.output["gitDelivery"]
+    matching = select(implementation.id).where(
+        implementation.run_id == run.id, implementation.node_type == "ai", implementation.state == "succeeded",
+        delivery["artifactVersionId"].as_string() == artifact.id,
+        delivery["commit"].as_string() == artifact.commit_sha,
+        artifact.kind == "code", artifact.commit_sha != "",
+        artifact.state.not_in({"rejected", "superseded", "merged"}),
+    ).correlate(run, artifact).exists()
+    query = select(run.task_id, run.id, run.context["issueReviewRequest"].as_boolean(),
+                   node.node_type, node.error, node.output["failureCode"].as_string(),
+                   node.output["requestId"].as_string(), node.output["artifactVersionId"].as_string(),
+                   artifact.id, matching).select_from(run).join(node, node.run_id == run.id).outerjoin(
+        artifact, artifact.id == latest,
+    ).where(run.id.in_(runs.values()), run.state == "failed", node.state == "failed",
+            ~select(newer.id).where(newer.run_id == run.id, newer.node_key == node.node_key,
+                                     newer.attempt > node.attempt).correlate(run, node).exists())
+    # Historical records predate typed failures. Never forward provider text.
+    denied = {f"{provider} {method} failed (HTTP {status})" for provider in ("GitHub", "GitLab")
+              for method in ("GET", "POST", "PUT") for status in (401, 403)}
+    blocked = {}
+    for tid, rid, opens_pr, kind, error, code, request, candidate, current, matches in await session.execute(query):
+        if runs.get(tid) != rid:
+            continue
+        blocked.setdefault(tid, "execution_failed")
+        if (matches and kind == "human_review" and opens_pr and not request
+                and (code == "ISSUE_REVIEW_FORBIDDEN" and candidate == current or not code and error in denied)):
+            blocked[tid] = "review_access"
+        elif matches and kind == "merge" and error in denied:
+            blocked[tid] = "merge_access"
+        elif kind == "ai" and error == ISSUE_NO_CHANGES and blocked[tid] == "execution_failed":
+            blocked[tid] = "no_changes"
+    return blocked
+
+
 async def _legacy_rework_contexts(session, pairs, rejected_rows):
     """Recover only provable native feedback for old reviews that stored no pending card.
 
@@ -146,6 +200,7 @@ async def decorate_many(session, tasks, apis):
     await requirement_edit_policy.decorate_many(session, tasks, apis)
     now = datetime.now(timezone.utc)
     issue_delivery = await _issue_delivery_stages(session, pairs, now)
+    blocks = await _issue_delivery_blocks(session, pairs)
     candidates = [task.id for task, _ in pairs if stage(task) not in {"closed", "delivered"}]
     reviewing, rejected = {}, set()
     timestamps, rejected_rows = {}, {}
@@ -214,6 +269,12 @@ async def decorate_many(session, tasks, apis):
         elif delivery_stage == "delivered" and stage(task) == "delivered":
             api["issueDeliveryCompleted"] = True
         api["requirementStage"] = "reviewing" if task.id in reviewing or api.get("issueDeliveryAwaitingMerge") else stage(task)
+        if task.id in blocks and api["requirementStage"] == "ready":
+            api["issueDeliveryBlock"] = blocks[task.id]
+            # Preserve the failed task and its retry gate. Only a real pending
+            # approval can put the candidate into review.
+            if blocks[task.id] in {"review_access", "merge_access"}:
+                api["requirementStage"] = "delivering"
         if task.id in reviewing:
             api["reviewRequestId"], api["reviewArtifactId"] = reviewing[task.id]
         if task.id in rejected and api["requirementStage"] != "reviewing":

@@ -51,8 +51,6 @@ if (typeof electron === 'string') {
       // Hidden menus do not remove the existing panels or their regression coverage.
       assert.equal(await js(`document.querySelectorAll('[data-rail-view="${view}"], #wsNav [data-view="${view}"]').length`), 0);
       await js(`WorkspaceHost.open(${JSON.stringify(view)});void 0;`);
-    } else if (view === 'memory') {
-      await click('[data-rail-menu="more"]'); await click(`#wsRailMoreMenu [data-rail-view="${view}"]`);
     } else {
       if (!(await js('document.documentElement.dataset.workspaceLayout==="settings"'))) await click('#wsRailMine');
       await click(`[data-view="${view}"]`);
@@ -114,8 +112,27 @@ if (typeof electron === 'string') {
           const usage = {summary:{tokens:0}, trend:[{key:"2026-11-01",tokens:0},{key:"2026-11-30",tokens:0}]};
           fixtureData.myUsage = {hub:usage, local:usage, quota:{enabled:true,totalLimited:false,used:0}};`);
         await until('document.querySelector("#personalAccountContent [data-email-change]")');
+        const menu = workspaceSettings ? '#wsNav' : '#wsSettingsDialog';
+        assert.deepEqual(await js(`Array.from(document.querySelectorAll('${menu} .ws-section-label'), el => el.textContent)`),
+          ['个人账户', 'AI 与执行', '记忆与数据', '偏好设置']);
+        assert.equal(await js(`document.querySelectorAll('#wsMine, [data-rail-menu="more"]').length`), 0);
+        await click(`${menu} [data-view="memory"]`);
+        await until(`WorkspaceHost.view === 'memory' && document.querySelector('#sessionMemoryPanel')?.checkVisibility()`);
+        assert.equal(await js(`document.querySelector('${menu} [aria-current="page"]').dataset.view`), 'memory');
+        assert.equal(await js(`document.querySelector('#sessionMemoryPanel h1').textContent`), '个人记忆');
+        await delay(220);
+        await shot('settings-memory');
+        if (workspaceSettings) {
+          await click('#wsBack');
+          await until('WorkspaceHost.view === "create"');
+          await click('.ws-rail-settings');
+          await until('WorkspaceHost.view === "settings"');
+          assert.equal(await js('document.querySelector("#wsNav .active").dataset.view'), 'settings');
+          await click('#wsRailMine');
+          await until('WorkspaceHost.view === "account"');
+        }
         const frames = {
-          account: '.personal-account-summary, .personal-account-content',
+          account: '.personal-account-content',
           usage: '.usage-grid, .usage-records, .usage-quality',
           agents: '#agBody > *', models: '.cfg-master-detail', cloud: '.ce-content',
           codeacct: '.cfg-master-detail', archive: '.archive-history-filters',
@@ -133,7 +150,70 @@ if (typeof electron === 'string') {
           await click(`${workspaceSettings ? '#wsNav' : '#wsSettingsDialog'} [data-view="${view}"]`);
           await until('WorkspaceHost.view === ' + JSON.stringify(view));
           for (const width of workspaceSettings ? [960, 1440, 1920, 2450] : [960, 1440, 560, 1920]) {
-            await resize(width, 700);
+            const previewHeight = workspaceSettings && ['account', 'settings'].includes(view) ? 1100 : 960;
+            await resize(width, width === 1440 ? previewHeight : 700);
+            if (view === 'account') {
+              await checkAccountOverview();
+              if (workspaceSettings && width === 1440) await checkAccountThemes();
+            }
+            if (view === 'settings') {
+              assert.ok(await js(`(() => {
+                const panel = document.querySelector('#settingsPanel');
+                const root = panel.querySelector('#workRootPath');
+                const original = root.value;
+                root.value = '/example/workspace'.repeat(20);
+                const fits = panel.scrollWidth <= panel.clientWidth &&
+                  root.getBoundingClientRect().right <= panel.getBoundingClientRect().right;
+                root.value = original;
+                return fits;
+              })()`), 'Long working directory at ' + width);
+              if (workspaceSettings && width === 1440) {
+                const initial = await js('currentSkinId()');
+                win.webContents.debugger.attach('1.3');
+                try {
+                  await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', {enabled: true});
+                  await click('#firstRunEdit');
+                  await until('document.querySelector("#soduworkFirstRun[open]")');
+                  await shot('personalization-settings');
+                  await click('.sw-intro-editor-title button');
+                  await until('document.querySelector(".sw-intro-steps [aria-current=step]")');
+                  await shot('onboarding-profile');
+                  await click('.sw-intro-actions .sw-btn-primary');
+                  await click('.sw-intro-uses button');
+                  await until('document.querySelector(".sw-intro-sample")');
+                  await js('document.querySelector(".sw-intro-uses button").focus()');
+                  for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({type, keyCode:'Tab'});
+                  await until('document.activeElement.matches(".sw-intro-uses button:nth-child(2):focus-visible")');
+                  assert.equal(await js('getComputedStyle(document.activeElement).outlineStyle'), 'solid');
+                  await shot('onboarding-purposes');
+                  for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({type, keyCode:'Escape'});
+                  await until('document.querySelector(".sw-intro.is-editing .sw-intro-editor-title")');
+                  assert.equal(await js('document.querySelectorAll(".sw-intro-preview details").length'), 0);
+                  for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({type, keyCode:'Escape'});
+                  await until('!document.querySelector("#soduworkFirstRun")');
+                  await js("applySkin('box-biz')");
+                  await delay(250);
+                  await js("document.querySelector('#workRootOpen').focus()");
+                  for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({type, keyCode:'Tab'});
+                  await until('document.activeElement.matches("#workRootSave:focus-visible")');
+                  assert.equal(await js('getComputedStyle(document.activeElement).outlineStyle'), 'solid');
+                  await js('document.activeElement.blur()');
+                  await shot('general-settings-gradient');
+                  await click('#firstRunEdit');
+                  await until('document.querySelector("#soduworkFirstRun[open]")');
+                  assert.match(await js('getComputedStyle(document.querySelector(".sw-intro .sw-btn-primary")).backgroundImage'), /linear-gradient/);
+                  await click('.sw-intro-uses button');
+                  await until('document.querySelector(".sw-intro-preview details")');
+                  await shot('personalization-gradient');
+                  await click('.sw-intro-actions .sw-intro-quiet');
+                  await click('.sw-intro-top button:last-child');
+                  await until('!document.querySelector("#soduworkFirstRun")');
+                } finally {
+                  win.webContents.debugger.detach();
+                  await js(`applySkin(${JSON.stringify(initial)})`);
+                }
+              }
+            }
             const row = await js(`(() => {
               const panel = document.querySelector('${workspaceSettings ? '.workspace-hosted.show, #personalAccountPanel.show' : '#wsSettingsContent > .show'}');
               const bounds = panel.getBoundingClientRect();
@@ -147,19 +227,24 @@ if (typeof electron === 'string') {
                 actions: actions.length ? bounds.right - Math.max(...actions.map(e => e.getBoundingClientRect().right)) : null};
             })()`);
             report.pages.push({view, width, ...row});
-            if (workspaceSettings ? width === 1920 : (view === 'account' || view === 'usage') && width === 1440) {
+            if (workspaceSettings ? [1440,1920].includes(width) : (view === 'account' || view === 'usage') && width === 1440) {
               await delay(100);
               await shot(`alignment-${view}-${width}`);
             }
             if (view === 'usage') byWidth.set(width, row.left[0]);
           }
-          if (workspaceSettings) {
-            if (view === 'account') await checkAccountOverview();
-            continue;
+          if (view === 'shortcuts') {
+            await click('.shortcut-filters [data-category="conversation"]');
+            assert.deepEqual(await js('[...document.querySelectorAll(".shortcut-group-title")].map(h => h.id)'), ['shortcut-group-conversation']);
+            await click('.shortcut-filters [data-category=""]');
+            assert.ok(await js('document.querySelectorAll(".shortcut-group").length > 1'));
           }
-          if (view === 'account') {
-            await checkAccountOverview();
-          } else if (view === 'usage') {
+          if (view === 'settings') {
+            await until('document.querySelector("#defaultAccessModes [aria-checked=true]:enabled")');
+            assert.equal(await js('document.querySelectorAll("#settingsPanel [role=switch]").length'), 3);
+          }
+          if (workspaceSettings) continue;
+          if (view === 'usage') {
             await click('[data-days="7"]');
             await until(`document.querySelector('.usage-range [data-days="7"][aria-pressed=true]')`);
           } else if (view === 'agents') {
@@ -169,24 +254,24 @@ if (typeof electron === 'string') {
           }
         }
         for (const row of report.pages) {
-          const pageGutter = byWidth.get(row.width);
-          const gutter = row.view === 'account' ? Math.max(pageGutter, (row.panelWidth - 800) / 2) : pageGutter;
+          const formPage = ['account', 'settings'].includes(row.view);
+          const gutter = formPage ? Math.max(byWidth.get(row.width), (row.panelWidth - 1040) / 2) : byWidth.get(row.width);
           const near = (value, expected) => assert.ok(Math.abs(value - expected) <= 1,
             `${row.view} at ${row.width}: expected ${expected}, got ${value}`);
           if (workspaceSettings) {
-            if (row.width >= 1920) near(row.panelWidth - 2 * gutter, row.view === 'account' ? 800 : 1420);
-            else assert.ok(pageGutter <= 35, row.view + ' should use available space');
+            if (row.width >= 1920) near(row.panelWidth - 2 * gutter, formPage ? 1040 : 1420);
+            else assert.ok(byWidth.get(row.width) <= 35, row.view + ' should use available space');
           }
-          // Settings groups share a multi-column grid. Compare its two outside edges.
+          if (row.view === 'settings') assert.equal(row.left.length, 4);
           for (const edges of [row.left, row.right]) {
-            if (row.view === 'settings') near(Math.min(...edges), gutter);
-            else { assert.ok(edges.length, row.view + ' has content'); edges.forEach(edge => near(edge, gutter)); }
+            assert.ok(edges.length, row.view + ' has content');
+            edges.forEach(edge => near(edge, gutter));
           }
           const headerInset = row.view === 'shortcuts' ? 0 : 8;
           near(row.title, gutter + headerInset);
           if (row.actions !== null) near(row.actions, gutter + headerInset);
         }
-        if (workspaceSettings) report.checks.push('Settings headings and actions follow page edges, with a centered 800px account column');
+        if (workspaceSettings) report.checks.push('Settings headings and actions follow page edges including the personal account grid');
         else await require('./page-audit-settings-groups.cjs')({ win, js, click, type, until, shot, report, resize });
         report.ok = true;
       } else if (settingsLayout) {
@@ -247,7 +332,7 @@ if (typeof electron === 'string') {
         await type('[data-shortcut-search]', 'Ctrl');
         await click('[data-shortcut-edit]'); await click('[data-shortcut-cancel]');
         report.pages.push({view:'shortcuts', loaded:true});
-        await click('#wsSettingsDialog [data-view="settings"]');
+        await click('#wsSettingsDialog [data-view="skin"]');
         const sizes = [];
         for (const scale of ['small', 'medium', 'large']) {
           await click('#fontSeg [data-font="' + scale + '"]');
@@ -256,6 +341,17 @@ if (typeof electron === 'string') {
         }
         assert.ok(sizes[0] >= 12 && sizes[0] < sizes[1] && sizes[1] < sizes[2], 'Rendered font sizes: ' + sizes);
         report.fontSizes = sizes;
+        await click('#scaleSeg [data-scale=small]');
+        const selectedSizes = () => js('Array.from(document.querySelectorAll("#scaleSeg .active, #fontSeg .active"), b => b.dataset.scale || b.dataset.font)');
+        assert.deepEqual(await selectedSizes(), ['small', 'large']);
+        await click('#scaleSeg [data-scale=medium]');
+        assert.deepEqual(await selectedSizes(), ['medium', 'large']);
+        await click('#fontSeg [data-font=medium]');
+        assert.deepEqual(await selectedSizes(), ['medium', 'medium']);
+        assert.ok(await js(`(() => {
+          const center = el => { const r = el.getBoundingClientRect(); return r.top + r.height / 2; };
+          return Math.abs(center(document.querySelector('#visualStyleTitle')) - center(document.querySelector('#visualStyleSeg'))) <= 1;
+        })()`), 'Visual style label and options are vertically centered');
         report.pages.push({view:'settings', loaded:true});
         report.uiErrors = await js('fixtureErrors');
         assert.deepEqual(report.uiErrors, []);
@@ -273,7 +369,8 @@ if (typeof electron === 'string') {
         assert.equal(await js('!!document.querySelector("#deskToast.show")'), false);
         report.checks.push('delayed login restores the account overview; a background sync failure stays silent');
         const keys = await js('[...document.querySelectorAll("#wsSettingsDialog [data-view]")].map(item=>item.dataset.view)');
-        assert.equal(keys.length, 10);
+        assert.equal(keys.length, 12);
+        assert.deepEqual(keys.slice(-4), ['settings', 'skin', 'companions', 'shortcuts']);
         for (const width of [960,800,620]) {
           win.setContentSize(width, 700);
           for (const key of keys) {
@@ -305,7 +402,7 @@ if (typeof electron === 'string') {
           }
           await click('#wsSettingsDialog [data-view="settings"]');
           await until('WorkspaceHost.view === "settings" && document.querySelector("#wsSettingsContent > #settingsPanel.show")');
-          await click('#skinOpenBtn');
+          await click('#wsSettingsDialog [data-view="skin"]');
           await until('WorkspaceHost.view === "skin" && document.querySelector("#wsSettingsContent > #skinManager.show")');
           await click('#wsSettingsDialog [data-view="agents"]');
           await click('[data-agtab=runners]'); await click('[data-agtab=agents]');
@@ -314,7 +411,7 @@ if (typeof electron === 'string') {
           await click('#wsSettingsDialog [data-view="shortcuts"]');
           await click('[data-shortcut-edit]'); await click('[data-shortcut-cancel]');
         }
-        await click('#wsSettingsDialog [data-view="settings"]');
+        await click('#wsSettingsDialog [data-view="skin"]');
         await click('#fontSeg [data-font="large"]');
         await until('document.querySelector("#deskToast.show")?.textContent.includes("后台暂不可达")');
         assert.equal(await js('JSON.parse(localStorage.getItem("soduwork_work_cfg_v5")).fontScale'), 'large');
@@ -332,15 +429,164 @@ if (typeof electron === 'string') {
       try { await shot('failure'); } catch (captureError) { report.errors.push(String(captureError)); }
     }
 
+    async function checkAccountThemes() {
+      // An offscreen Electron window otherwise has an active element without a visible focus ring.
+      win.webContents.debugger.attach('1.3');
+      await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', {enabled: true});
+      const initial = await js('currentSkinId()');
+      const setTheme = skin => js(`applySkin(${JSON.stringify(skin)})`);
+      await js(`Object.defineProperty(navigator, 'clipboard', {configurable:true, value:{
+        writeText: async value => { window.copiedAccountId = value; }
+      }}); void 0`);
+      await click('[data-copy-account-id]');
+      assert.equal(await js('window.copiedAccountId'), 'fixture-user');
+      await js('delete navigator.clipboard; document.querySelector("[data-account-profile-editor]").focus()');
+      for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({type, keyCode:'Space'});
+      await until('document.querySelector(".ac-profile-editor input")');
+      await click('.ac-profile-editor [data-ac-cancel]');
+      await until('document.activeElement.matches("[data-account-profile-editor]")');
+      try {
+        await until('!document.querySelector("#personalAccountSummary .ac-status").textContent');
+        await setTheme('box-biz');
+        await delay(250);
+        await shot('account-single-column');
+        await click('.ac-scope summary');
+        await until('document.querySelector(".ac-scope[open] dd")?.checkVisibility()');
+        assert.equal(await js('document.querySelectorAll(".ac-scope dt").length'), 3);
+        await shot('account-impact');
+        await click('.ac-scope summary');
+        await until('!document.querySelector(".ac-scope").open');
+        await click('#personalAccountContent [data-delete]');
+        await until('document.querySelector(".ac-deletion .ac-danger-button")');
+        const skins = await js('SkinRegistry.BUILTIN_SKINS.filter(s => !s.legacy).map(s => s.id)');
+        const buttonColors = () => js(`(() => {
+          const style = getComputedStyle(document.querySelector('.ac-deletion .ac-danger-button'));
+          return [style.color, style.backgroundColor, style.backgroundImage];
+        })()`);
+        const whiteOnRed = ['rgb(255, 255, 255)', 'rgb(179, 56, 71)', 'none'];
+        for (const skin of skins) {
+          await setTheme(skin);
+          await delay(200);
+          assert.equal(await js('currentSkinId()'), skin);
+          assert.deepEqual(await buttonColors(), whiteOnRed, skin);
+          if (skin === 'box-biz' || skin === 'jade-orb') await shot('delete-' + skin);
+        }
+        await setTheme('box-biz');
+        await js('document.querySelector(".ac-deletion [data-ac-cancel]").focus()');
+        for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({type, keyCode:'Tab'});
+        await until('document.activeElement.matches(".ac-deletion .ac-danger-button:focus-visible")');
+        assert.equal(await js('getComputedStyle(document.activeElement).outlineStyle'), 'solid');
+        const point = await js(`(() => {
+          const b = document.activeElement.getBoundingClientRect();
+          return {x: Math.round(b.x + b.width/2), y: Math.round(b.y + b.height/2)};
+        })()`);
+        win.webContents.sendInputEvent({type:'mouseMove', ...point});
+        await until('document.activeElement.matches(".ac-danger-button:hover")');
+        await delay(200);
+        assert.deepEqual(await buttonColors(), whiteOnRed, 'multicolor hover and focus');
+        await click('.ac-deletion [data-ac-cancel]');
+        await until('!document.querySelector(".ac-deletion")');
+        report.checks.push('Destructive confirmation keeps white text on solid red across built-in themes');
+
+        await setTheme('bear-vivid');
+        await delay(240);
+        await js(`soduWorkAPI.copyDevicePairingToken = async () => ({ok:true});
+          soduWorkAPI.deviceDirect = {
+            status:async()=>({listening:false,endpoints:[]}), peers:async()=>[]
+          };
+          fixtureData.getTeamCapability.orgName = '产品团队';
+          fixtureData.getTeamCapability.meName = '示例用户';
+          window.refreshPersonalAccountBinding()`);
+        const deviceHeight = () => js('document.querySelector(".ac-local-device").offsetHeight');
+        const before = await deviceHeight();
+        await click('[data-binding]');
+        await until('boxBindNote.matches(":popover-open")');
+        await shot('device-binding');
+        assert.equal(await deviceHeight(), before);
+        assert.ok(await js(`(() => {
+          const box = boxBindNote.getBoundingClientRect(), button = document.querySelector('[data-binding]').getBoundingClientRect();
+          return Math.abs(box.right - button.right) < 2 && Math.abs(box.top - button.bottom - 8) < 2;
+        })()`));
+        await click('[data-copy-device-pairing]');
+        await until('document.querySelector(".ac-pair-feedback:popover-open[data-result=success]")');
+        assert.equal(await js('document.querySelector("[data-binding]").ariaExpanded'), 'false');
+        assert.equal(await deviceHeight(), before);
+        await shot('device-copied');
+        await js('soduWorkAPI.copyDevicePairingToken = async () => ({ok:false});void 0');
+        await click('[data-copy-device-pairing]');
+        await until('document.querySelector(".ac-pair-feedback:popover-open[data-result=error]")');
+        await click('[data-account-section=devices] .ac-section-tools button');
+        await until('document.querySelector(".device-direct-dialog[open]:not([aria-busy])")');
+        const centered = () => js(`(() => {
+          const box = document.querySelector('.device-direct-dialog').getBoundingClientRect();
+          return Math.abs(box.left + box.right - innerWidth) < 2 && Math.abs(box.top + box.bottom - innerHeight) < 2;
+        })()`);
+        assert.ok(await centered(), 'centered in workspace');
+        await shot('device-receive');
+        const navY = () => js('document.querySelector(".device-direct-dialog nav").getBoundingClientRect().top');
+        const startY = await navY();
+        for (const view of ['connect','peers','transfer']) {
+          await click('[data-direct-view=' + view + ']');
+          assert.ok(await centered(), view + ' centered');
+          assert.equal(await navY(), startY);
+          await shot('device-' + view);
+        }
+        for (const type of ['keyDown','keyUp']) win.webContents.sendInputEvent({type, keyCode:'Escape'});
+        await until('!document.querySelector(".device-direct-dialog")');
+        report.checks.push('Device popovers, copy success and failure, centered direct connection pages and Escape');
+        await setTheme('bear-ruby');
+        await until('!document.querySelector("#personalAccountSummary .ac-status").textContent');
+        await js('document.activeElement.blur()');
+        await shot('account-ruby');
+        const accent = await js('getComputedStyle(document.querySelector("[data-account-profile-editor]")).color');
+        await setTheme('box-biz');
+        await delay(250);
+        assert.notEqual(await js('getComputedStyle(document.querySelector("[data-account-profile-editor]")).color'), accent);
+        await click('[data-account-section=devices] .ac-section-tools button');
+        await until('document.querySelector(".device-direct-dialog[open]:not([aria-busy])")');
+        assert.match(await js('getComputedStyle(document.querySelector("[data-listen]")).backgroundImage'), /linear-gradient/);
+        await js('document.querySelector(".device-direct-dialog [data-close]").focus()');
+        for (const type of ['keyDown','keyUp']) win.webContents.sendInputEvent({type, keyCode:'Tab'});
+        await until('document.activeElement.matches("[data-direct-view=receive]")');
+        assert.equal(await js('getComputedStyle(document.activeElement).outlineStyle'), 'solid');
+        await click('.device-direct-dialog [data-close]');
+        await click('[data-rename]');
+        await until('document.activeElement.id === "boxNameInput"');
+        for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({type, keyCode:'Tab'});
+        await until('document.activeElement.id === "boxNameSave"');
+        assert.equal(await js('getComputedStyle(boxNameSave).outlineStyle'), 'solid');
+        assert.match(await js('getComputedStyle(boxNameSave).backgroundImage'), /linear-gradient/);
+        await shot('account-gradient');
+        await click('[data-cancel-rename]');
+        await until('document.activeElement.matches("[data-rename]") && accountRename.hidden');
+        await click('[data-rename]');
+        await type('#boxNameInput', '测试设备');
+        await click('#boxNameSave');
+        await until('accountRename.hidden && fixtureCalls.some(c => c.key === "registerClient" && c.args[0]?.deviceName === "测试设备")');
+        assert.equal(await js("document.querySelector('#personalAccountSummary .soduwork-account-name').textContent"), '示例用户');
+        report.checks.push('Account ID copy, keyboard profile editing, rename, focus and multicolor theme switching');
+      } finally {
+        await setTheme(initial);
+        win.webContents.debugger.detach();
+      }
+    }
     async function checkAccountOverview() {
       await until('document.querySelector("#personalAccountContent [data-delete]") && document.querySelector("#personalAccountContent .ac-device-list")');
       assert.ok(await js(`(() => {
         const page = document.getElementById('personalAccountContent');
         const sections = [...page.querySelectorAll('[data-account-section]')];
-        const bounds = sections.map(el => el.getBoundingClientRect());
-        if (sections.map(el => el.dataset.accountSection).join() !== 'security,current,devices,privacy' ||
-            bounds.some((r, i) => i && (r.top < bounds[i - 1].bottom || Math.abs(r.left - bounds[0].left) > 1))) return false;
-        return !page.querySelector('[role="tablist"]') && ['[data-email-change]', '[data-delete]', '.ac-device-list', '#boxNameInput', '[data-logout]']
+        const user = SoduWorkAPI.clientAuthSnapshot().user;
+        if (page.querySelector('.soduwork-account-id').textContent !== user.username ||
+            page.querySelector('.ac-account-id-value').textContent !== user.id ||
+            page.querySelector('.soduwork-account-badge')) return false;
+        const [security, devices, privacy] = sections.map(el => el.getBoundingClientRect());
+        const summary = page.querySelector('#personalAccountSummary').getBoundingClientRect();
+        if (sections.map(el => el.dataset.accountSection).join() !== 'security,devices,privacy' ||
+            security.top < summary.bottom || Math.abs(security.width - summary.width) > 1 ||
+            devices.top < Math.max(security.bottom, summary.bottom) || privacy.top < devices.bottom ||
+            Math.abs(devices.left - summary.left) > 1 || Math.abs(devices.right - security.right) > 1 ||
+            Math.abs(privacy.width - devices.width) > 1) return false;
+        return !page.querySelector('[role="tablist"]') && ['[data-email-change]', '[data-delete]', '[data-rename]', '[data-binding]', '[data-copy-account-id]', '[data-logout]']
           .every(selector => page.querySelector(selector)?.checkVisibility()) &&
           page.scrollWidth <= page.clientWidth + 1;
       })()`), 'Account actions should share one responsive page');
@@ -357,7 +603,7 @@ if (typeof electron === 'string') {
       const views = {create:'composePanel',history:'historyBoard',skills:'capPanel',schedules:'schPanel',
         library:'libraryPanel',notices:'noticePanel',aidesk:'aiDeskPanel',briefs:'briefPanel',team:'teamPanel',
         memory:'sessionMemoryPanel',usage:'usagePanel',agents:'agPanel',models:'mdPanel',cloud:'cloudEnvironmentPanel',
-        codeacct:'caPanel',archive:'archivePanel',skin:'skinManager',settings:'settingsPanel',shortcuts:'shortcutsPanel'};
+        codeacct:'caPanel',archive:'archivePanel',skin:'skinManager',companions:'companionsPanel',settings:'settingsPanel',shortcuts:'shortcutsPanel'};
       for (const [view, id] of Object.entries(views)) {
         try {
           await navigate(view);

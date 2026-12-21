@@ -1,0 +1,36 @@
+Desktop companion rendering
+
+The tianqing directory contains local adaptations of the supplied tianqing-3d-pet
+1.0.0 source. The original relative source paths are recorded in each module.
+The shared scene adapts the camera, lighting and mesh picking in src/index.js.
+Imports point at the local Three.js subset. Yaochuan and the two Silver Blue
+assistants share Tianqing's rig. Their hair, clothing, accessories and office
+actions are local additions. The otter adapts the bundled SoduWork mascot.
+The red panda, hamster, basketball chick and silver assistants were modeled
+using the character sheets supplied by the user. No reference sheet is shipped.
+The PNG portraits, animated WebP cards and reduced-motion strips are local
+renders of these models. Rebuild from client with the Electron binary running
+scripts/render-companions.cjs and FFmpeg on PATH. No network, microphone,
+audio or Electron bridge is provided by the character modules.
+
+The supplied integration note states that rights to the Tianqing character and
+source are governed by the parties' agreement. The Three.js MIT license applies
+to Three.js only. Confirm adaptation and redistribution rights before publication.
+
+vendor/three.module.min.mjs
+Three.js 0.170.0, https://github.com/mrdoob/three.js/tree/r170
+Copyright 2010-2024 Three.js Authors. MIT, see vendor/THREE-LICENSE.txt.
+Built with esbuild 0.27.0 from the three@0.170.0 npm package, using
+esbuild three-entry.mjs --target=es2020 --format=esm --minify --bundle --legal-comments=inline --outfile=three.module.min.mjs
+Trailing spaces and tabs inside generated shader template strings are encoded
+as \x20 and \t so the shader text survives source whitespace checks unchanged.
+The entry module contains the following exports:
+
+export {
+  BufferGeometry, CanvasTexture, CatmullRomCurve3, Color, DirectionalLight, DoubleSide,
+  Float32BufferAttribute, Group, HemisphereLight, LinearFilter, MathUtils, Mesh,
+  MeshStandardMaterial, PerspectiveCamera, PointLight, Raycaster, Scene, SphereGeometry,
+  SRGBColorSpace, TubeGeometry, Vector2, Vector3, WebGLRenderer
+} from "three"
+export { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js"
+export { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js"

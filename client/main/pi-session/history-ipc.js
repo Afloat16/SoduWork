@@ -123,29 +123,42 @@ function install({ app, ipcMain, session, BrowserWindow, dialog, shell, cloudHis
   function desktopLifecycle(name, handle) {
     ipcMain.handle(name, async (event, rawId, ...options) => {
       try {
-        const trusted = require('../access-control/preferences').isTrusted(event);
-        const access = require('../conversation/history-access');
-        const actor = trusted && access.actor(app);
-        if (trusted) require('../conversation/requirement-partitions.cjs').assertVisible(app, rawId, actor);
-        return await handle(event, rawId, ...options);
+        const { isTrusted } = require('../access-control/preferences');
+        const actor = isTrusted(event) && historyAccess.actor(app);
+        // Only the main process can supply this guard. Renderer options and
+        // paired-device calls cannot opt into desktop-local permissions.
+        const desktop = actor && (() => {
+          if (!isTrusted(event)) throw Error('页面已变化，请重新读取会话');
+          historyAccess.assertLocalCurrent(app, actor);
+          return actor;
+        });
+        if (desktop) require('../conversation/requirement-partitions.cjs').assertVisible(app, rawId, actor);
+        return await handle(desktop, rawId, ...options);
       } catch (error) { return { ok: false, reason: String(error.message || error) }; }
     });
   }
-  desktopLifecycle('pi-session-history-rename', async (_event, rawId, rawTitle) => {
+  desktopLifecycle('pi-session-history-rename', async (desktop, rawId, rawTitle) => {
     try {
       if (typeof rawId !== 'string' || !rawId.trim() || rawId.length > 512) throw Error('会话标识无效');
-      const guard = await authorize(rawId);
       const title = conversationTitles.normalize(rawTitle);
-      const live = session.findBySessionId(rawId);
-      const row = live ? live.historyRow() : await session.archivedConversation(app, rawId);
-      if (!live && !row) return { ok: false, reason: '找不到这条会话，请刷新列表后重试' };
-      guard();
-      const saved = conversationTitles.save(app, rawId, title);
+      const local = desktop && await sharedHistory?.resolve(rawId);
+      if (desktop) desktop();
+      const indexed = require('../conversation/shared-history.cjs').isLocalIdentity(local, rawId);
+      const id = indexed ? local.id : rawId;
+      const guard = indexed ? desktop : await authorize(id);
+      const live = session.findBySessionId(id);
+      const row = indexed ? local : live ? live.historyRow() : await session.archivedConversation(app, id);
+      if ((!live && !row) || row?.deleted) return { ok: false, reason: '找不到这条会话，请刷新列表后重试' };
+      if (indexed) {
+        const evidence = live ? require('../conversation/history-evidence.cjs').mergeNativeEvidence(row, live.historyRow()) : row;
+        historyAccess.assertLocalMutation(app, id, guard(), evidence);
+      } else guard();
+      const saved = conversationTitles.save(app, id, title);
       const update = row ? { presence: { ...row, ...saved } } : { presence: null, draftTitle: saved };
       BrowserWindow.getAllWindows().forEach(win => {
         try {
           if (!win.isDestroyed()) win.webContents.send('pi-session-event', {
-            kind: 'renamed', sessionId: rawId, ref: live?.ref || '', ...update,
+            kind: 'renamed', sessionId: id, ref: live?.ref || '', ...update,
           });
         } catch (_) { /* A closing window must not turn a saved rename into a failure. */ }
       });
@@ -154,12 +167,12 @@ function install({ app, ipcMain, session, BrowserWindow, dialog, shell, cloudHis
       return { ok: false, reason: '改名未保存：' + String(error.message || error) };
     }
   });
-  desktopLifecycle('pi-session-history-delete', async (event, rawId, rawOptions) => {
+  desktopLifecycle('pi-session-history-delete', async (desktop, rawId, rawOptions) => {
     const requestedId = String(rawId || '').trim();
     if (!requestedId) return { ok: false, reason: '没有指定要删除的会话' };
     let staged, target;
     try {
-      const local = await localAction('delete', requestedId, rawOptions);
+      const local = await localAction('delete', requestedId, rawOptions, desktop);
       if (local) return local;
       const canonicalId = await cloudHistory?.resolveDeleteAlias(requestedId);
       const guard = await authorize(canonicalId || requestedId, { allowMissing: !canonicalId });
@@ -286,11 +299,11 @@ function install({ app, ipcMain, session, BrowserWindow, dialog, shell, cloudHis
       catch (_) { return failed; }
     }
   });
-  desktopLifecycle('pi-session-history-archive', async (_event, rawId) => {
+  desktopLifecycle('pi-session-history-archive', async (desktop, rawId) => {
     const id = String(rawId || '').trim();
     if (!id) return { ok: false, reason: '没有指定要归档的会话' };
     try {
-      const local = await localAction('archive', id);
+      const local = await localAction('archive', id, null, desktop);
       if (local) return local;
       const guard = await authorize(id);
       guard.ensureIdle();
@@ -309,11 +322,11 @@ function install({ app, ipcMain, session, BrowserWindow, dialog, shell, cloudHis
       return { ok: false, reason: '归档没有完成：' + String(error && error.message || error) };
     }
   });
-  desktopLifecycle('pi-session-history-restore', async (_event, rawId) => {
+  desktopLifecycle('pi-session-history-restore', async (desktop, rawId) => {
     const id = String(rawId || '').trim();
     if (!id) return { ok: false, reason: '没有指定要恢复的会话' };
     try {
-      const local = await localAction('restore', id);
+      const local = await localAction('restore', id, null, desktop);
       if (local) return local;
       const guard = await authorize(id);
       const synced = await guard.commit('restore');
@@ -343,12 +356,12 @@ function install({ app, ipcMain, session, BrowserWindow, dialog, shell, cloudHis
       return { ok: false, reason: '读取归档历史失败：' + String(error && error.message || error), chats: [] };
     }
   });
-  desktopLifecycle('pi-session-history-permanent-delete', async (_event, rawId) => {
+  desktopLifecycle('pi-session-history-permanent-delete', async (desktop, rawId) => {
     const id = String(rawId || '').trim();
     if (!id) return { ok: false, reason: '没有指定要彻底删除的会话' };
     let staged, target;
     try {
-      const local = await localAction('delete', id, { confirmed: true });
+      const local = await localAction('delete', id, { confirmed: true }, desktop);
       if (local) return local;
       const guard = await authorize(id, { allowMissing: true });
       target = guard;

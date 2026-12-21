@@ -23,12 +23,28 @@ const assert = require('node:assert/strict');
 const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-runtime-process-e2e-')));
 const profile = path.join(root, 'profile'), cwd = path.join(root, 'workspace');
 fs.mkdirSync(profile); fs.mkdirSync(cwd);
+const barriers = [];
+const grantDirectory = path.join(profile, 'pi-agent', 'mcp', 'grants');
+if (process.platform === 'darwin') {
+  fs.mkdirSync(grantDirectory, { recursive: true });
+  const account = path.join(profile, 'platform-connections', 'accounts', 'fixture');
+  const keys = path.join(root, 'protected keys');
+  fs.mkdirSync(account, { recursive: true });
+  fs.mkdirSync(keys);
+  process.env.SODUWORK_PRIVATE_PATHS = JSON.stringify([keys]);
+  const secret = path.join(keys, 'source-key');
+  barriers.push(path.join(account, 'state.json'), secret);
+  for (const file of barriers) fs.writeFileSync(file, 'private-test-marker');
+  const alias = path.join(cwd, 'key-alias');
+  fs.symlinkSync(secret, alias);
+  barriers.push(alias);
+}
 app.setPath('userData', profile);
 app.disableHardwareAcceleration();
 app.on('window-all-closed', () => {});
 process.env.PI_TELEMETRY = '0';
 const report = { ok: false, cases: [], root,
-  boundary: 'Real isolated Electron main, BrowserWindow, utilityProcess, production Pi session/SDK and write tool. Auth/config and model SSE are loopback fixtures. No production app, account, business data or paid model.' };
+  boundary: 'Real isolated Electron main, BrowserWindow, isolated worker, production Pi session/SDK and write tool. Auth/config and model SSE are loopback fixtures. No production app, account, business data or paid model.' };
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 let runtime, bridge, win, server, handle, heartbeat, ticks = 0, mode = 'normal';
 let grantCommand, beforeGrantTool;
@@ -274,7 +290,7 @@ app.whenReady().then(async () => {
   const diagnostics = runtime.diagnostics(app);
   assert.ok(Number.isInteger(diagnostics.pid) && diagnostics.pid > 0);
   assert.notEqual(diagnostics.pid, process.pid);
-  assert.equal(diagnostics.transport, 'utilityProcess');
+  assert.equal(diagnostics.transport, process.platform === 'darwin' ? 'sandbox-fork' : 'utilityProcess');
   report.process = { mainPid: process.pid, ...diagnostics };
   assertMainHasNoSdk();
   report.cases.push('Real Pi SDK and session are created in a different utility-process PID; Electron main loads no SDK/execution module.');
@@ -696,6 +712,12 @@ app.whenReady().then(async () => {
   const pidFile = path.join(cwd, 'runtime-tool-processes.json');
   fs.writeFileSync(path.join(cwd, 'runtime-long-tool.cjs'), [
     "'use strict';", "const fs = require('node:fs'), cp = require('node:child_process');",
+    "if (process.platform === 'darwin') require('node:assert/strict').throws(() => fs.readdirSync(" +
+      JSON.stringify(grantDirectory) + "), error => ['EPERM', 'EACCES'].includes(error.code));",
+    "for (const file of " + JSON.stringify(barriers) + ") {",
+    "  for (const mode of ['r', 'a']) require('node:assert/strict').throws(() => fs.openSync(file, mode),",
+    "    error => ['EPERM', 'EACCES'].includes(error.code));",
+    "}",
     "const child = cp.spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', 'soduwork-isolated-runtime-descendant'], { stdio: 'ignore' });",
     "child.once('spawn', () => fs.writeFileSync(" + JSON.stringify(pidFile) + ", JSON.stringify({ parent: process.pid, child: child.pid })));",
     'setInterval(() => {}, 1000);',
@@ -708,6 +730,7 @@ app.whenReady().then(async () => {
     if (!fs.existsSync(pidFile)) return null;
     try { return JSON.parse(fs.readFileSync(pidFile, 'utf8')); } catch (_) { return null; }
   }, 'the real Bash tool spawns the isolated Node parent and child');
+  if (barriers.length) report.cases.push('Full-access Bash descendants cannot open connector state or linked keys');
   await ownFixtureProcess(toolPids.parent); await ownFixtureProcess(toolPids.child);
   const treeWorker = runtime.diagnostics(app); await ownFixtureProcess(treeWorker.pid);
   assert.notEqual(toolPids.parent, treeWorker.pid); assert.notEqual(toolPids.child, treeWorker.pid);

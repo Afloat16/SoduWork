@@ -3,7 +3,6 @@
    never trusted as authorization input. */
 'use strict';
 
-const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const modelConfig = require('./model-config');
@@ -85,27 +84,57 @@ function grantRoot(app) {
   return path.join(modelConfig.agentDir(app), 'mcp', 'grants');
 }
 
-function safeRef(value) {
-  return String(value || 'conversation').replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 80) || 'conversation';
+function leaseFiles(app) {
+  // Only load code from the installation or source checkout, never a user's skill cache.
+  const resources = require('../agent-runtime/process-context').current()?.resourcesPath || process.resourcesPath;
+  const root = app.isPackaged && resources ? resources : path.resolve(__dirname, '../../..');
+  return require(path.join(root, 'skills/mcp-tools/scripts/lease-file.cjs'));
 }
 
-function writeConfig(app, identity, ref, ticket) {
+// The bridge may read the lease. Only the host may read the Hub ticket.
+async function hubLease(app, identity, identityOf, ticket) {
+  const auth = require('../device-auth-request');
+  const lifetime = (require('../agent-runtime/process-context').current()?.grantLifetime || auth.grantLifetime)(identity);
+  const owner = auth.accountScopeKey(identity);
+  const url = String(identity.hub).replace(/\/+$/, '') + '/api/v1/mcp';
+  if (!/^https?:$/.test(new URL(url).protocol)) throw Error('连接器授权无效');
+  lifetime?.throwIfAborted();
+  const connection = {
+    url, token: ticket,
+    async authorize() {
+      const live = await identityOf(app);
+      lifetime?.throwIfAborted();
+      if (live?.hub !== identity.hub || live.clientId !== identity.clientId || auth.accountScopeKey(live) !== owner)
+        throw Error('会话账号已变化');
+    },
+    readCurrent: () => connection,
+  };
+  const lease = await require('./app-mcp-proxy.cjs').create(connection);
+  let closed = false;
+  function cleanup() {
+    if (closed) return;
+    closed = true;
+    lifetime?.removeEventListener('abort', cleanup);
+    lease.cleanup();
+  }
+  if (lifetime?.aborted) { cleanup(); lifetime.throwIfAborted(); }
+  lifetime?.addEventListener('abort', cleanup, { once: true });
+  return { ...lease, cleanup };
+}
+
+function writeLease(app, ref, lease) {
   return writeServers(app, ref, { [SERVER_NAME]: {
-    type: 'http',
-    url: String(identity.hub).replace(/\/+$/, '') + '/api/v1/mcp',
-    headers: { Authorization: 'Bearer ' + String(ticket || '') },
-    // The Hub ticket remains the authority for the actual deadline.
-    toolTimeoutSeconds: 300,
-    description: '仅限当前 @插件 轮次的企业 MCP 代理',
+    type: 'http', appLease: true, url: lease.url,
+    headers: { Authorization: 'Bearer ' + lease.token }, toolTimeoutSeconds: 300,
   } });
 }
 
-function writeServers(app, ref, servers) {
+function writeServers(app, _ref, servers) {
   const root = grantRoot(app);
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-  const file = path.join(root, safeRef(ref) + '-' + crypto.randomBytes(12).toString('hex') + '.json');
-  fs.writeFileSync(file, JSON.stringify({ servers }), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
-  try { fs.chmodSync(file, 0o600); } catch (_) { /* Windows ACL follows the user profile. */ }
+  const files = leaseFiles(app);
+  const file = files.create(root);
+  files.save(file, { servers });
   return file;
 }
 
@@ -114,7 +143,7 @@ function removeConfig(app, file) {
   const root = path.resolve(grantRoot(app));
   const target = path.resolve(String(file));
   if (target === root || !target.startsWith(root + path.sep)) return;
-  try { fs.unlinkSync(target); } catch (_) { /* Already removed or locked at shutdown. */ }
+  try { fs.unlinkSync(leaseFiles(app).location(target)); } catch (_) { /* Already removed or locked at shutdown. */ }
 }
 
 function bridgePath(app) {
@@ -147,6 +176,10 @@ function guide(app, configFile, serverNames, bridgeFile) {
 }
 
 async function resolve(options) {
+  return require('../platform-connections/command-broker.cjs').during(register => resolveTurn(options, register), true);
+}
+
+async function resolveTurn(options, register) {
   const opts = options || {};
   const ids = unique(opts.pluginIds);
   if (!ids.length) return { items: [], grant: null };
@@ -173,7 +206,7 @@ async function resolve(options) {
   // packages are shared definitions, but credentials remain on this desktop.
   for (const item of local.items || []) {
     for (const key of require('../../core/plugin-platforms').forItem(item)) {
-      const platformGuide = await require('../platform-connections/index.cjs').guidance(key);
+      const platformGuide = await require('../platform-connections/index.cjs').guidance(key, undefined, register);
       if (platformGuide) item.context = platformGuide + '\n\n' + String(item.context || '');
     }
   }
@@ -248,7 +281,7 @@ async function resolve(options) {
   // that employee's SoduWork client.
   for (const item of remote.items || []) {
     for (const key of require('../../core/plugin-platforms').forItem(item)) {
-      const platformGuide = await require('../platform-connections/index.cjs').guidance(key);
+      const platformGuide = await require('../platform-connections/index.cjs').guidance(key, undefined, register);
       if (platformGuide) item.context = platformGuide + '\n\n' + String(item.context || '');
     }
   }
@@ -286,7 +319,10 @@ async function resolve(options) {
     return { items, applicationGuide, grant: direct ? await require('./app-mcp-grant.cjs').extend({ app: opts.app, ref: opts.ref, connection: direct }) : null, readRoots, resourceBundles };
   }
   const bridge = bridgePath(opts.app);
-  const configFile = writeConfig(opts.app, identity, opts.ref, value.ticket);
+  const lease = await hubLease(opts.app, identity, opts.identityOf, value.ticket);
+  let configFile;
+  try { configFile = writeLease(opts.app, opts.ref, lease); }
+  catch (error) { lease.cleanup(); throw error; }
   const result = {
     items,
     readRoots,
@@ -296,15 +332,15 @@ async function resolve(options) {
       servers: unique(value.servers, 20),
       guide: guide(opts.app, configFile, unique(value.servers, 20), bridge),
       configFile,
-      cleanup: () => removeConfig(opts.app, configFile),
-      redact: text => String(text || '').split(value.ticket).join('[已隐藏凭据]'),
-    }, [{ value: value.ticket, replacement: '[已隐藏凭据]' }]),
+      cleanup() { lease.cleanup(); removeConfig(opts.app, configFile); },
+      redact: text => String(text || '').split(value.ticket).join('[已隐藏凭据]').split(lease.token).join('[已隐藏凭据]'),
+    }, [{ value: lease.token, replacement: '[已隐藏凭据]' }]),
   };
   if (direct) result.grant = await require('./app-mcp-grant.cjs').extend({ app: opts.app, ref: opts.ref, connection: direct, base: result.grant });
   return result;
 }
 
 module.exports = {
-  resolve, request, writeConfig, writeServers, removeConfig, guide, headers,
+  resolve, request, hubLease, writeLease, writeServers, removeConfig, leaseFiles, guide, headers,
   SERVER_NAME, _unique: unique, _grantRoot: grantRoot, _bridgePath: bridgePath,
 };

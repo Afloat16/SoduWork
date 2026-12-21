@@ -18,7 +18,7 @@
   function create(ctx) {
     const sessions = new Map(), fileBytes = new WeakMap(), draftSelections = new Map();
     const pageSlots = new WeakMap();
-    let active = null, viewSession = '', reserve = null, scopeEpoch = 0, navigation = 0;
+    let active = null, viewSession = '', sharedView = false, reserve = null, scopeEpoch = 0, navigation = 0;
     const scope = () => String(global.SoduWorkAPI?.taskStorageKey?.('ops') || '');
     const key = (owner, sessionId) => owner + '\n' + sessionId;
     const rows = (owner, sessionId) => {
@@ -70,7 +70,7 @@
     }
     function hasCreatedTask(taskId, sessionId = ctx._sessionId) {
       if (!taskId || !sessionId || String(sessionId) !== String(ctx._sessionId)) return false;
-      return [...rows(scope(), String(sessionId)).values()].some(record => current(record) && isRequirement(record) &&
+      return [...rows(scope(), String(sessionId)).values()].some(record => current(record) && !record.sharedOnDevice && isRequirement(record) &&
         record.state?.phase === 'succeeded' && String(record.state.receipt?.id || '') === String(taskId) &&
         !record.state.receipt.gone && (!record.state.ownerScope || record.state.ownerScope === scope()));
     }
@@ -207,13 +207,13 @@
       navigation++;
       capture();
       const previous = active;
-      active = null; viewSession = '';
+      active = null; viewSession = ''; sharedView = false;
       if (previous) void persist(previous);
     }
     async function restoreRequirement(record) {
       const state = record.state || {}, receipt = state.receipt;
       const epoch = ctx._viewEpoch, nav = navigation;
-      const eligible = () => current(record) && epoch === ctx._viewEpoch && nav === navigation &&
+      const eligible = () => !record.sharedOnDevice && current(record) && epoch === ctx._viewEpoch && nav === navigation &&
         record.actionId === 'work.requirement.create' && state.phase === 'succeeded' && receipt?.id && !receipt.gone &&
         (!state.ownerScope || state.ownerScope === scope()) && !ctx._collabTasks?.has(receipt.id) &&
         !global.ChatCollaborationStore?.isQueueRemoved?.(record.sessionId, receipt.id);
@@ -299,18 +299,27 @@
       delete seed.cardRecord;
       return seed;
     }
-    async function ensureConversation(title) {
-      if (ctx._sessionId) return true;
-      if (reserve) return reserve;
+    async function ensureConversation(title, fromShared) {
+      if (ctx._sessionId && !fromShared) return ctx._sessionId;
+      if (reserve) return fromShared ? false : reserve;
       const owner = scope(), epoch = ctx._viewEpoch, authEpoch = scopeEpoch, nav = navigation;
       const api = ctx._api();
       if (!api?.reserveWorkConversation || !api?.saveWorkCard) throw Error('当前客户端尚不支持保存工作卡片，请重新启动更新后的客户端');
       reserve = (async () => {
-        const selected = selectionOf(ctx._sessionOptions);
+        const selected = selectionOf(fromShared ? {} : ctx._sessionOptions);
         const result = await api.reserveWorkConversation({title: String(title || '工作记录').slice(0, 100),
-          cwd: ctx._sessionOptions?.cwd || undefined, draftSelection:selected});
+          cwd: fromShared ? undefined : ctx._sessionOptions?.cwd || undefined, draftSelection:selected});
         if (owner !== scope() || epoch !== ctx._viewEpoch || authEpoch !== scopeEpoch || nav !== navigation) return false;
         if (!result?.ok || !result.sessionId) throw Error(result?.reason || '没有建立会话，内容已保留');
+        if (fromShared) {
+          // Reserve under the current account before leaving the shared transcript.
+          // Enter normally so its reader and composer are detached together.
+          const id = String(result.sessionId);
+          if (id === ctx._sessionId || !await ctx.enter('', id, { chatTitle: result.title || title, passiveHistory: true })) return false;
+          if (ctx._sessionId !== id || sharedView || !ctx._snap?.workOnly) return false;
+          void ctx.refreshHistory?.();
+          return id;
+        }
         ctx._sessionId = String(result.sessionId); ctx._draftKey = ctx._sessionId;
         ctx._snap ||= result.snapshot || {status: 'idle', messages: [], tools: [], workOnly: true};
         draftRecord(ctx._sessionId, selected, result.draftSelectionRevision || 0,
@@ -320,16 +329,28 @@
         if (ctx._sessionOptions?.sidebarProjectId) global.WorkspaceShell?.fileChatInProject?.(ctx._sessionId,
           ctx._sessionOptions.sidebarProjectId, {id: ctx._sessionId});
         void ctx.refreshHistory?.(); ctx._render?.();
-        return true;
+        return ctx._sessionId;
       })();
       try { return await reserve; } finally { reserve = null; }
     }
     async function prepare(command, options = {}) {
       if (!supported(command?.id)) return options;
       const openingScope = scope(), openingEpoch = ctx._viewEpoch, authEpoch = scopeEpoch;
-      if (!await ensureConversation(command.title || command.text)) return null;
-      if (openingScope !== scope() || openingEpoch !== ctx._viewEpoch || authEpoch !== scopeEpoch) return null;
-      const owner = scope(), sessionId = String(ctx._sessionId), id = actionId(command.id);
+      const fromShared = !!ctx._sessionId && (sharedView && viewSession === ctx._sessionId || ctx._snap?.sharedOnDevice === true);
+      if (fromShared && (options.cardRecord || options.restoreCard)) return null;
+      const files = fromShared ? ctx._messageAttachments?.files?.().slice() || [] : null;
+      const sessionId = await ensureConversation(command.title || command.text, fromShared);
+      if (!sessionId || ctx._sessionId !== sessionId || openingScope !== scope() || authEpoch !== scopeEpoch ||
+          !fromShared && openingEpoch !== ctx._viewEpoch) return null;
+      if (fromShared) {
+        // Only the explicitly submitted material follows the user's action. Never
+        // carry the shared session's form callbacks, workspace or task bindings.
+        options = { source: options.source, attachmentContext: options.attachmentContext, conversationContext: options.conversationContext,
+          requestedAt: options.requestedAt, bindingContext: {},
+          bridge: { ...ctx._chatDraftBridge?.(), atts: () => files, clearAtts() {} } };
+        tell('已在当前账号的新会话中打开草稿，原会话已保留');
+      }
+      const owner = scope(), id = actionId(command.id);
       if (!ctx._api()?.saveWorkCard) throw Error('会话卡片存储不可用，请重新启动客户端');
       if (!options.cardRecord && !options.proposal && !options.restoreCard && String(command.text || '').trim()
         && active && current(active) && active.actionId === id && global.WorkEntrySheet?.active?.()) {
@@ -354,7 +375,7 @@
         rows(owner, sessionId).set(record.id, record);
         queue(record);
       }
-      if (record.owner !== owner || record.sessionId !== sessionId) return null;
+      if (record.sharedOnDevice || record.owner !== owner || record.sessionId !== sessionId) return null;
       active = record; viewSession = sessionId; record.closed = false;
       if (isInline(record)) ctx._render?.();
       paint();
@@ -385,9 +406,28 @@
         await persist(record);paint();throw error;
       }
     }
+    function sharedRequirementId(record) {
+      const { phase, receipt } = record.state;
+      return record.sameHub && isRequirement(record) && phase === 'succeeded' && !receipt?.gone &&
+        global.RequirementsDetail?.open && receipt?.id;
+    }
     async function activate(record) {
-      if (!current(record)) return false;
+      if (!current(record) || rows(record.owner, record.sessionId).get(record.id) !== record) return false;
       if (isInline(record) && ctx._mount?.()?.querySelector('#nchatList') && !cardHost(record)) return false;
+      if (record.sharedOnDevice) {
+        // A local receipt is a link, never a grant to edit or retry another user's submission.
+        const taskId = sharedRequirementId(record);
+        if (taskId) return global.RequirementsDetail.open(taskId);
+        if (ctx._hasConversationDraft?.('new')) {
+          tell('新对话已有草稿，请先处理草稿再复制工作记录');
+          return false;
+        }
+        const { draft, proposal } = record.state;
+        const title = draft?.title || proposal?.title;
+        const text = [title, draft?.note || record.prompt].filter(Boolean).join('\n\n');
+        return global.WorkspaceHost.open('create', { newSession: true, tab: 'chat',
+          pluginId: actionId(record.actionId), historyDraftText: text });
+      }
       capture();
       global.WorkEntrySheet?.close?.(false, true);
       return ctx._openWorkAction({id: record.actionId, text: record.prompt, parseText: record.seed.parseText},
@@ -428,13 +468,17 @@
             (!validSelection(result.draftSelection) || !Number.isSafeInteger(result.draftSelectionRevision) || result.draftSelectionRevision < 0)) {
           return {blocked:true, reason:'会话模型选择格式异常，请重新打开会话后重试'};
         }
+        // A newly shared archive must not inherit an earlier editable receipt from this view.
+        sharedView = result.sharedOnDevice === true;
+        if (sharedView) list.clear();
         for (const value of result.cards || []) {
           const existing = list.get(value.id);
           if (existing?.dirty || existing?.pending) continue;
           const files = (value.files || []).map(file => new File([Uint8Array.from(atob(file.data), c => c.charCodeAt(0))],
             file.name, {type: file.type, lastModified: file.lastModified}));
           // Preserve object identity so pending submission callbacks update the restored card.
-          list.set(value.id, Object.assign(existing || {}, value, {files, owner, scopeEpoch, sessionId, version: existing?.version || 0}));
+          list.set(value.id, Object.assign(existing || {}, value, {files, owner, scopeEpoch, sessionId,
+            sharedOnDevice: sharedView, sameHub: result.sameHub === true, version: sharedView ? nav : existing?.version || 0}));
         }
         const retainedDraft = !ctx._ref && ctx._sessionId === String(sessionId) && ctx._snap?.workOnly === true;
         ctx._sessionId = String(sessionId); ctx._draftKey = ctx._sessionId; viewSession = ctx._sessionId;
@@ -492,7 +536,7 @@
     }
     async function restoreActive() {
       const last = [...rows(scope(), String(ctx._sessionId)).values()].filter(record =>
-        !(record.actionId==='work.automation.create' && record.seed.source==='web-app') &&
+        !record.sharedOnDevice && !(record.actionId==='work.automation.create' && record.seed.source==='web-app') &&
         (!record.closed || (isRequirement(record) && record.state.phase === 'succeeded'))).at(-1);
       if (last) await activate(last);
     }
@@ -540,12 +584,26 @@
       destination.dataset.workCardVersion = version;
       const row = document.createElement('article'); row.className = 'cp-card nchat-work-record';
       const prompt = document.createElement('p'); prompt.className = 'nchat-work-prompt';
-      prompt.textContent = (record.actionId === 'work.automation.create' ? '【自动化】：' : '【需求】：') + record.prompt;
-      const title = document.createElement('strong'); title.textContent = record.state.receipt?.title || record.state.draft?.title || record.state.proposal?.title || record.prompt || '工作记录';
+      const prefix = document.createElement('span');
+      prefix.textContent = record.actionId === 'work.automation.create' ? '【自动化】：' : '【需求】：';
+      const content = document.createElement('span');
+      content.dataset.userContent = '';
+      content.textContent = record.prompt;
+      prompt.append(prefix, content);
+      const title = document.createElement('strong');
+      const savedTitle = record.state.receipt?.title || record.state.draft?.title || record.state.proposal?.title || record.prompt;
+      if (savedTitle) title.dataset.userContent = '';
+      title.textContent = savedTitle || '工作记录';
       const status = document.createElement('span');
       status.textContent = record.seed.source==='web-app' && record.state.phase==='loading'?'正在整理计划…':({succeeded:record.state.receipt?.enabled === false ? '已停用' : '已创建', cancelled:'已取消', submitting:'正在保存', loading:'待完善', error:'需要处理'})[record.state.phase] || '草稿 · 尚未创建';
       const open = document.createElement('button'); open.type = 'button'; open.className = 'cp-ghost';
       open.textContent = record.state.phase === 'succeeded' ? '查看创建结果' : record.state.phase === 'cancelled' ? '查看记录' : '继续编辑';
+      if (record.sharedOnDevice) {
+        if (record.state.phase === 'submitting') status.textContent = '上次提交尚未确认';
+        if (record.state.draft?.note && record.state.draft.note !== record.prompt)
+          content.textContent += '\n' + record.state.draft.note;
+        open.textContent = sharedRequirementId(record) ? '查看需求' : '复制到新对话';
+      }
       open.onclick = () => { void activate(record).catch(error => tell(error.message)); };
       row.append(prompt, status, title, open); destination.appendChild(row);
     }
@@ -554,7 +612,7 @@
       const sessionId = String(options.sessionId || ''), taskId = String(options.taskId || '');
       const valid = () => owner === scope() && authEpoch === scopeEpoch &&
         (!sessionId || epoch === ctx._viewEpoch && sessionId === String(ctx._sessionId));
-      const selected = record => owned(record) && (!sessionId || record.sessionId === sessionId);
+      const selected = record => !record.sharedOnDevice && owned(record) && (!sessionId || record.sessionId === sessionId);
       const receiptMatches = record => record.state?.phase === 'succeeded' &&
         record.state.receipt?.id === taskId && !record.state.receipt.gone;
       let reason = '';
@@ -577,7 +635,7 @@
     function clearScope() {
       scopeEpoch++; navigation++;
       for (const list of sessions.values()) for (const record of list.values()) clearTimeout(record.timer);
-      active = null; viewSession = ''; sessions.clear(); draftSelections.clear();
+      active = null; viewSession = ''; sharedView = false; sessions.clear(); draftSelections.clear();
     }
     return {prepare, restore, restoreActive, restoreRequirements, capture, detach, flush, clearScope, paint, paintPage, timeline, hasCreatedTask,
       saveDraftSelection, ensureDraftSelectionSaved, draftSelectionError, runAutomation};

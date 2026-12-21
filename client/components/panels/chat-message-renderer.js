@@ -58,6 +58,7 @@
   }
   function create(ctx) {
   const uiText = value => global.SoduWorkI18n?.translateText?.(value) || value;
+  const actionLabel = text => global.SoduWorkI18n?.html?.(text, text) || ctx.esc(uiText(text));
   const pluginBadges = global.ChatMessagePlugins?.create(ctx, () => { liveStreamShape = null; _render(); });
   const turnSummary = global.ChatTurnSummary?.create(ctx);
   const modelFailure = global.ChatModelFailure?.create(ctx, _render);
@@ -172,7 +173,11 @@
     const speech = !user && message.done !== false && String(text || '').trim()
       ? global.SoduWorkReadAloud?.button(text, ctx._ref, messageIndex, ctx.esc) || '' : '';
     const delivery = user && message.deliveryUnconfirmed ? '<span data-delivery-unconfirmed>' + ctx.esc(uiText('发送未确认')) + '</span>' : '';
-    const branch = !user && message.done !== false && ctx._snap?.execution?.canBranch ? _branchButton() : '';
+    let branch = '';
+    if (!user && message.done !== false) {
+      branch = ctx._snap?.execution?.canBranch ? _branchButton() :
+        global.LocalChatFork?.replyButton(ctx, message, messageIndex) || '';
+    }
     return time || copy || speech || delivery || branch ? '<div class="nmessage-footer">' + delivery + time + speech + copy + branch + '</div>' : '';
   }
 
@@ -361,9 +366,16 @@
       else body.textContent = block.text;
       if (follow && body.closest('.nthink.is-live')) body.scrollTop = body.scrollHeight;
     });
-    /* Running tool bodies are the other frequently changing nodes. Their
-       shell and grouping are stable here; only replace the body markup. */
+    // Setup progress stays visible even while the diagnostic body is collapsed.
     tools.filter((tool) => tool && tool.state === 'running').forEach((tool) => {
+      if (tool.name === 'soduwork_agent_setup') {
+        const row = _findDataNode(list, 'data-tool-node', tool.id);
+        const summary = row?.querySelector('.ntool-args');
+        const title = row?.querySelector('.ntool-name');
+        const view = global.ChatTools?.render(tool);
+        if (view?.setup && summary && summary.textContent !== view.sub) summary.textContent = view.sub;
+        if (view?.setup && title && title.textContent !== view.title) title.textContent = view.title;
+      }
       if (!ctx._openTool.has(tool.id) || tool.phase === 'preparing' || global.ChatTools?.render(tool)?.side || global.ChatTools?.isCommandTool?.(tool)) return;
       const node = _findDataNode(list, 'data-tool-node', tool.id);
       const body = node && node.querySelector('.ntool-body');
@@ -604,7 +616,7 @@
       '<span class="ntool-args"' + (kind.localizedSub ? '' : ' data-user-content') + '>' + (kind.subHtml || ctx.esc(kind.sub || '')) + '</span></div></div>';
     if (kind) {
       /* Open write/edit cards in the data-tool-side pane rather than inline. */
-      return '<div class="ntool ' + t.state + (open && !kind.readSnapshot ? ' open' : '') + '"' + (kind.side ? ' data-tool-side="1"' : '') + ' data-tool-node="' + ctx.esc(t.id) + '">' +
+      return '<div class="ntool ' + t.state + (kind.setup ? ' ntool-setup' : '') + (open && !kind.readSnapshot ? ' open' : '') + '"' + (kind.side ? ' data-tool-side="1"' : '') + ' data-tool-node="' + ctx.esc(t.id) + '">' +
         '<button class="ntool-head" data-tool="' + ctx.esc(t.id) + '" title="' + ctx.esc(kind.tip || '') + '">' +
           (global.ChatTools?.icon ? ChatTools.icon(t) : '') +
           "<span class=\"ntool-name\">" + ctx.esc(kind.title) + '</span>' +
@@ -682,11 +694,13 @@
     }
     if (input) {
       const disabled = remoteWorkflow ? !remoteRetry : remoteReadOnly || (viewOnly && !historyContinuation);
-      const placeholder = uiText(remoteWorkflow || remoteReadOnly
+      const source = remoteWorkflow || remoteReadOnly
         ? remoteRetry ? '补充说明后重试远程执行…' : '可在需求详情查看远程执行状态'
         : disabled ? '' : historyContinuation
           ? ctx._snap.historyRecovery?.reasonCode === 'HISTORY_CACHED_TASK_COPY' ? '发送后将新建对话…' : '发送后将在新对话中继续…'
-          : localWorkflowContinuation ? '发送「继续」接着执行…' : '接着说…');
+          : localWorkflowContinuation ? '发送「继续」接着执行…' : '接着说…';
+      const placeholder = uiText(source);
+      if (input.dataset && input.dataset.placeholderSource !== source) input.dataset.placeholderSource = source;
       if (input.disabled !== disabled) input.disabled = disabled;
       if (input.placeholder !== placeholder) input.placeholder = placeholder;
     }
@@ -1131,7 +1145,18 @@
     const savedNotice = savedRecoveryEnded && (execution.canContinueOnDevice
       ? '模型在生成答复前用完了单次输出额度，自动续接也达到了上限。你可以在当前对话接着说。'
       : '模型在生成答复前用完了单次输出额度，自动续接也达到了上限。');
-    const runtimeNotice = budgetStopped ? execution.reason : (pluginStatus || ctx._snap.statusText || savedNotice ||
+    const recovery = execution.modelRecovery;
+    const canRecover = Boolean(ctx._ref && recovery?.available === true &&
+      typeof recovery.id === 'string' && recovery.id.trim() && !execution.readOnly);
+    const modelCatalogFailure = String(ctx._snap?.code || '').startsWith('MODEL_CATALOG') ||
+      ctx._snap?.failureKind === 'model-catalog';
+    const statusText = ctx._snap.statusText;
+    // Retryable model errors can outlive the queue entry needed to resume them.
+    const interrupted = !canRecover && st === 'unreachable' && typeof statusText === 'string' &&
+      statusText.startsWith('模型服务在回答过程中中断了这一轮') &&
+      statusText.endsWith('已有内容和工具结果已保留，可恢复这一轮继续。');
+    const notice = interrupted ? statusText.replace(/可恢复这一轮继续。$/, '请检查模型服务或配置后再继续。') : statusText;
+    const runtimeNotice = budgetStopped ? execution.reason : (pluginStatus || notice || savedNotice ||
       (runtimeFailed ? execution.reason || '本轮执行失败，请检查工作目录和执行底座后重试。' : ''));
     const lastMessage = allMessages.at(-1);
     const usage = lastMessage?.role === 'assistant' ? lastMessage.usage : null;
@@ -1145,14 +1170,16 @@
       '<span class="nbad-copy"><span translate="no" data-runtime-notice="' + ctx.esc(runtimeNotice || '') + '">' +
       ctx.esc((global.ChatStatus?.notice || uiText)(runtimeNotice)) + '</span>' + usageNote + '</span>' +
       (sessionOpenFailure && ctx._snap.sessionOpenCode === 'HISTORY_TOO_LARGE' ?
-        '<button type="button" data-new-chat-from-history>' + uiText('新建对话') + '</button>' : sessionOpenFailure ?
-        '<button type="button" data-session-retry>' + uiText(ctx._snap?.sessionOpenCode === 'WORKSPACE_RELOCATION_REQUIRED' ? '重新定位工作目录' : '重新打开会话') + '</button>' :
-       execution.modelRecovery && execution.modelRecovery.available && ctx._ref ?
-        '<button type="button" data-model-retry="' + ctx.esc(execution.modelRecovery.id) + '">' + uiText(execution.modelRecovery.mode === 'text-summary' ? '切换模型并总结已有结果' : '恢复这一轮') + '</button>' :
+        '<button type="button" data-new-chat-from-history>' + actionLabel('新建对话') + '</button>' : sessionOpenFailure ?
+        '<button type="button" data-session-retry>' + actionLabel(ctx._snap?.sessionOpenCode === 'WORKSPACE_RELOCATION_REQUIRED' ? '重新定位工作目录' : '重新打开会话') + '</button>' :
+       modelCatalogFailure && ctx._retryDraft && !pluginAuthorizationBlocked ?
+        '<button type="button" data-model-catalog-retry>' + actionLabel('刷新模型并恢复输入') + '</button>' :
+       canRecover ?
+        '<button type="button" data-model-retry="' + ctx.esc(recovery.id) + '">' + actionLabel(recovery.mode === 'text-summary' ? '切换模型并总结已有结果' : '恢复这一轮') + '</button>' :
         ctx._retryDraft && ctx._pluginAuthorization?.missing?.length
-          ? '<button type="button" data-plugin-new-session>' + uiText('新建会话并继续') + '</button>'
+          ? '<button type="button" data-plugin-new-session>' + actionLabel('新建会话并继续') + '</button>'
           : ctx._retryDraft && !pluginAuthorizationBlocked
-            ? '<button type="button" data-plugin-retry>' + uiText('恢复这一轮') + '</button>' : '') + '</div>');
+            ? '<button type="button" data-plugin-retry>' + actionLabel('恢复这一轮') + '</button>' : '') + '</div>');
     if (!busy && !paused && !budgetStopped && !quotaBlocked && !sessionOpenFailure && !pluginAuthorizationBlocked &&
         !ctx._pending && !ctx._snap.pendingUi && !ctx._snap.pendingPermissions?.length &&
         ((failed && ['incomplete', 'unreachable'].includes(st)) || (st === 'idle' && ctx._snap.localReplica)) &&
@@ -1190,7 +1217,7 @@
        updates still use _patchLiveStream above; current files are decorated
        only after the whole turn has settled. */
     const deliverySnapshot = { ...ctx._snap, deliveryPending: Boolean(ctx._pending || ctx._snap?.deliveryPending),
-      historyImagesLoading: historyIndexLoading };
+      historyImagesLoading: historyIndexLoading, replyFiles: ctx._replyFiles };
     const settledNow = !global.ChatDeliveries || global.ChatDeliveries.isSettled(deliverySnapshot);
     const restoreReading = _preserveReadingPosition(scroll, list);
     const finishThinkingFold = global.ChatThinkingCollapse?.capture(list, scroll, String(ctx._ref || '') + '|' + nextOutputScope);
@@ -1270,11 +1297,11 @@
     global.SoduWorkCreationDialogue?.sync(ctx, list, settledNow && !busy && !failed && !paused &&
       !budgetStopped && !quotaBlocked && !sessionOpenFailure && !pluginAuthorizationBlocked);
     if (global.ChatTools && typeof ChatTools.linkifyOutputs === 'function') {
-      ChatTools.linkifyOutputs(list, ctx._outs, String(ctx._ref || '') + '\u0000' + (ctx._outAt || ''), ctx._snap);
+      ChatTools.linkifyOutputs(list, ctx._outs, String(ctx._ref || '') + '\u0000' + (ctx._outAt || ''), deliverySnapshot);
     }
     ctx._renderTaskStartPrompt();
     ctx._syncSlowStatusTicker(busy && execution.stalled);
-    if (global.ChatWorkbench) ChatWorkbench.render(el, ctx._snap, ctx._outs);
+    if (global.ChatWorkbench) ChatWorkbench.render(el, ctx._snap, ctx._outs, ctx._replyFiles);
     if (stick && scrollState) _followLatest(scrollState, false);
     else _updateScrollButton(scrollState);
 
@@ -1309,6 +1336,7 @@
 
   function _uiHtml(req, st) {
     if (!req || st !== 'waiting-user') return '<div class="nask-ui"></div>';
+    if (global.SoduWorkCreatorRegistry?.handles(req.method)) return '';
     if (req.method === 'permission') return ''; // Permission requests live above the composer.
     const title = ctx.esc(req.title || '需要你确认一下');
     const msg = ctx.esc(req.message || '');

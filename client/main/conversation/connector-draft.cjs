@@ -7,6 +7,20 @@ const configurations = new WeakMap();
 const maxBytes = 1024 * 1024;
 const revision = /^[a-f0-9]{64}$/;
 
+// Older Studio versions only described login requirements in prose. A hint can
+// require a Hub policy, but can never provide an issuer, login URL or grant.
+function httpAuthHint(row) {
+  if (row.type !== 'http') return;
+  if (row.authHint) return row.authHint;
+  const description = row.description || '';
+  const login = /\b(?:keycloak|oidc|oauth(?:2(?:\.0)?)?|sso|pkce|openid connect)\b|单点登录|网页登录|浏览器登录|授权码登录/i;
+  if (!login.test(description)) return;
+  const alternative = /\b(?:no|not|without|optional|or|instead)\b|无[需须]|不(?:需要|要求|支持|使用)|可选|或者?|二选一/i;
+  const mixed = /(?:api[ _-]?key|固定密钥|静态凭据)/i.test(description) &&
+    (!Object.keys(row.headers).some(name => name.toLowerCase() === 'authorization') || /[;；]/.test(description));
+  return alternative.test(description) || mixed ? 'ask' : 'login';
+}
+
 function prepare(bytes) {
   // The compiler is bundled with the client. Never load code from a conversation.
   const root = process.resourcesPath && !process.defaultApp ? process.resourcesPath : path.resolve(__dirname, '../../..');
@@ -19,6 +33,8 @@ function prepare(bytes) {
   const { servers, report } = studio.normalize(doc);
   if (report.requiresAdminReview.length) return;
   const row = servers[name];
+  const authHint = httpAuthHint(row);
+  delete row.authHint;
   delete row.description;
   const template = row.command === 'soduwork-connector' ? studio.catalog().find(entry => entry.id === row.args[0]) : null;
   const url = row.url || row.apiDefinition?.baseUrl;
@@ -29,6 +45,7 @@ function prepare(bytes) {
   const authentication = schemes.some(scheme => scheme.type === 'oauth2' || scheme.flow) ? 'oauth' :
     Object.keys(row.headers || {}).length ? 'headers' : report.requiredCredentials.length ? 'fields' : '';
   const summary = { name, target: url ? new URL(url).host : template.name, authentication,
+    ...(authHint ? { authHint } : {}),
     type: template ? 'template' : row.apiDefinition ? 'api' : 'http',
     requiredFields: report.requiredCredentials.length, reads: tools.filter(tool => tool.readOnly).length,
     writes: tools.filter(tool => !tool.readOnly).length };
@@ -73,7 +90,10 @@ async function read(session, ref, target, expected) {
   if (!active()) return;
   const snapshot = await require('./artifact-runtime').viewSnapshotAsync(handle);
   const item = snapshot?.items.find(row => row.artifactId === target && row.versionHash === expected && configurations.has(row));
-  if (item && active()) return { ok: true, name: item.connectorDraft.name, text: configurations.get(item) };
+  if (item && active()) {
+    const { name, authHint } = item.connectorDraft;
+    return { ok: true, name, text: configurations.get(item), ...(authHint ? { authHint } : {}) };
+  }
 }
 
 module.exports = { read, annotate, prepare };

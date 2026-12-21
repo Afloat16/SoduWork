@@ -398,11 +398,6 @@
     return window.SoduWorkConnectorDirectory?.count(mcp || {}) ?? mcpCount();
   }
 
-  function appCount() {
-    return window.SoduWorkCapabilityDirectory
-      ? SoduWorkCapabilityDirectory.appCount(data, mcp, companyMcp) : mcpCount();
-  }
-
   function marketCount() {
     return window.SoduWorkCapabilityPlugins && SoduWorkCapabilityPlugins.marketCount
       ? SoduWorkCapabilityPlugins.marketCount() : 0;
@@ -614,9 +609,9 @@
         });
         if (!mcpReady) return;
         closeModal();
-        const creator = item.builtIn && ['plugin', 'skill', 'connector'].find(kind =>
-          canCreate(kind) && window.SoduWorkCreation.pluginId(kind) === item.pluginId);
-        if (creator) return window.SoduWorkCreation.open(creator);
+        const creator = item.builtIn && window.SoduWorkCreatorRegistry?.all().find(entry =>
+          canCreate(entry.kind) && entry.pluginId === item.pluginId);
+        if (creator) return window.SoduWorkCreation.open(creator.kind);
         setTimeout(function () {
           const payload = {
             newSession: true,
@@ -688,17 +683,10 @@
 
   function directoryContext() {
     return {
-      data, mcp, companyMcp, catalog: pluginSnapshot(),
-      onToggleCompany: name => { connectorEditRevision++; connectorController().toggle('company', name); },
-      onTogglePersonal: id => { connectorEditRevision++; connectorController().toggle('personal', id); },
-      onEditPersonal: function (item) { openMcpEditor(item, null); },
-      onTemplate: function (item) { createConnection(item); },
+      catalog: pluginSnapshot(),
       onOpenPlugin: function (pluginId) {
         if (window.SoduWorkCapabilityPlugins && SoduWorkCapabilityPlugins.open)
           SoduWorkCapabilityPlugins.open(pluginId, pluginContext());
-      },
-      onOpenPlugins: function (sourceQuery) {
-        viewRevision++; tab = 'plugins'; query = sourceQuery || ''; render();
       },
     };
   }
@@ -855,6 +843,10 @@
       onTagsSaved: (kind, id, tags) => {
         connectorEditRevision++;
         connectorController().applyTags(kind, id, tags);
+      },
+      onNameSaved: (id, name) => {
+        connectorEditRevision++;
+        connectorController().applyName(id, name);
       },
       openMcpEditor, createConnection, capabilityEditors, editorContext, openModal, closeModal,
       getMcp: () => mcp, toggle: (kind, id) => { connectorEditRevision++; connectorController().toggle(kind, id); },

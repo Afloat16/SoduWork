@@ -176,6 +176,7 @@ async function open(opts) {
   const restoreNativeProvider = opts.runtimeConversationId && opts.modelProviderId === undefined && savedModel?.data?.name === modelName;
   const prepProviderId = explicitModel && !restoreNativeProvider ? String(opts.modelProviderId || '').trim() : savedProviderId;
   let prep = await modelConfig.prepare(app, identity, modelName, {
+    ...(opts.botModelPreflight ? { botModelPreflight: true } : {}),
     allowHistorical: allowHistoricalModel, providerId: prepProviderId, resumePath: opts.resumePath,
   });
   _openTiming('model-prepared', openStarted);
@@ -253,7 +254,8 @@ async function open(opts) {
       let result;
       if (worker) result = await worker.agentSetup(ref, args, revision, signal);
       else {
-        setupService ||= require('../agent-runtime/agent-setup-service.cjs').create({ identity,
+        setupService ||= require('../agent-runtime/agent-setup-service.cjs').create({ identity, app,
+          sessionId: piSession.sessionId || piSession.sessionManager.getSessionId(),
           current: () => deviceAuth.authenticatedIdentity(app) });
         result = await setupService.run(args, signal, check, turnQueue.active()?.id);
       }
@@ -409,6 +411,8 @@ async function open(opts) {
     goalQuality.deliveryProfile(goal).kind !== 'conversation'
   );
   const acc = stream.create();
+  const recallMessages = opts.recallPersonal
+    ? () => require('../conversation/local-fork-recall.cjs').material(piSession) : undefined;
   const seeded = opts.resumePath
     ? _seed(acc, piSession, { goal, internalGoal: internalGoalHistory, maxMessages: 240, archivePages: true, nativeAgentId: 'pi' }) : 0;
   const lastStoredScope = [...sessionEntries].reverse().find((item) => item &&
@@ -482,7 +486,7 @@ async function open(opts) {
       piSession = next.session; access = next.access; accessPolicy = next.policy;
       resources = next.resources; opts.readOnly = accessPolicy.mode === 'readonly';
       opts.accessPolicy = accessPolicy;
-      unsub = require('./model-request-phase.cjs').subscribe(piSession, onPiEvent, failureTarget);
+      unsub = require('./model-request-phase.cjs').subscribe(piSession, onPiEvent, failureTarget, opts.forkReference, recallMessages);
       _rawPromptComplete = outputContinuation.bind(piSession, acc, () => Boolean(run.stopReason) || liveAccess.changing() || turnQueue.active()?.stopRequested || closed, _emit);
     },
   });
@@ -505,7 +509,8 @@ async function open(opts) {
       if (typeof modelName === 'string' && modelSelection.needsApply(modelName, modelProviderId)) return;
       const refreshed = await refreshModelTicketIfNeeded(true);
       if (!refreshed.ok) throw Object.assign(new Error(refreshed.reason || '模型会话凭据刷新失败'), {
-        failureKind: 'model-ticket-renewal', retrySafe: refreshed.retryable === true,
+        failureKind: 'model-ticket-renewal', phase: refreshed.phase || 'ticket',
+        code: refreshed.code || 'MODEL_TICKET_REFRESH_FAILED', retrySafe: refreshed.retryable !== false,
       });
     },
   });
@@ -659,7 +664,8 @@ async function open(opts) {
     // Device-local models have no expiring Hub proxy ticket. A forced retry
     // may reload local credentials, but must retain the local reference.
     if (prep.model.historicalLocal) {
-      return { ok: false, reason: '原本地模型已删除或不可用，请先选择一个当前可用模型后再发送' };
+      return { ok: false, code: 'MODEL_SELECTION_STALE', phase: 'selection', retryable: false,
+        reason: '原本地模型已删除或不可用，请先选择一个当前可用模型后再发送' };
     }
     if (prep.model.localOnly && !force) return { ok: true };
     if (!force && modelTicketExpiresAt > Date.now() + MODEL_TICKET_REFRESH_SKEW_MS &&
@@ -671,7 +677,8 @@ async function open(opts) {
       const name = prep.model.localOnly ? prep.model.modelRef || modelSelection.view().activeName || ''
         : prep.model.selectionName || prep.model.id || modelSelection.view().activeName || '';
       if (prep.model.localOnly && !String(name).startsWith('local:')) {
-        return { ok: false, reason: 'Local model reference is unavailable; select the local model again.' };
+        return { ok: false, code: 'MODEL_SELECTION_STALE', phase: 'selection', retryable: false,
+          reason: 'Local model reference is unavailable; select the local model again.' };
       }
       if (!String(name).startsWith('local:')) {
         try {
@@ -682,7 +689,8 @@ async function open(opts) {
       const next = await modelConfig.fetchSelection(identity, name, 8000, global.fetch, true, 'pi',
         { app, providerId: prep.model.quotaProvider || '' });
       if (!next || !next.ok || !next.model) {
-        return { ok: false, reason: (next && next.reason) || '模型对话凭据刷新失败，请重试',
+        return { ok: false, code: next?.code || 'MODEL_TICKET_REFRESH_FAILED', phase: 'ticket',
+          reason: (next && next.reason) || '模型对话凭据刷新失败，请重试',
           retryable: !prep.model.localOnly && (['MODEL_CONFIG_TIMEOUT', 'MODEL_CONFIG_NETWORK_ERROR',
             'HUB_PROXY_TICKET_REJECTED'].includes(next?.code) ||
             Boolean(next?.status && require('./model-errors').describe({ status: next.status, code: next.code }).retryable)),
@@ -691,12 +699,14 @@ async function open(opts) {
       if (next.model.modality === 'image') return { ok: true };
       runtime.registerProvider('soduwork', require('../conversation/model-selection').piProvider(next.model));
       const target = configureLocalTransport(runtime.getModel('soduwork', next.model.id), next.model);
-      if (!target) return { ok: false, reason: '模型对话凭据刷新后模型不可用，请重试' };
+      if (!target) return { ok: false, code: 'MODEL_SELECTION_STALE', phase: 'selection', retryable: false,
+        reason: '模型对话凭据刷新后模型不可用，请重试' };
       const turnLevel = piSession.thinkingLevel;
       await piSession.setModel(target);
       if (piSession.thinkingLevel !== turnLevel) {
         const restored = capabilities.setLevel(piSession, turnLevel);
-        if (!restored.ok) return { ok: false, reason: restored.reason };
+        if (!restored.ok) return { ok: false, code: 'MODEL_CAPABILITY_INCOMPATIBLE', phase: 'selection', retryable: false,
+          reason: restored.reason };
       }
       require('./context-recovery').configure(resources.settingsManager, target.contextWindow);
       model = target;
@@ -704,11 +714,12 @@ async function open(opts) {
       if (handle) handle.model = next.model;
       rememberModelTicket(next.model);
       if (!next.model.localOnly && (modelTicketExpiresAt <= Date.now() || modelConfig.ticketRejected(identity, next.model))) {
-        return { ok: false, retryable: true, reason: '模型对话凭证已失效，请重新获取后重试' };
+        return { ok: false, code: 'MODEL_TICKET_REJECTED', phase: 'ticket', retryable: true,
+          reason: '模型对话凭证已失效，请重新获取后重试' };
       }
       return { ok: true };
     })().catch(error => ({
-      ok: false,
+      ok: false, code: error?.code || 'MODEL_TICKET_REFRESH_FAILED', phase: 'ticket', retryable: true,
       reason: '模型对话凭据刷新失败，请重试：' + String((error && error.message) || error),
     })).finally(() => { modelTicketRefresh = null; });
     return modelTicketRefresh;
@@ -716,7 +727,7 @@ async function open(opts) {
 
 
   // Contain subscription exceptions because they propagate through the runtime event loop.
-  let unsub = require('./model-request-phase.cjs').subscribe(piSession, onPiEvent, failureTarget);
+  let unsub = require('./model-request-phase.cjs').subscribe(piSession, onPiEvent, failureTarget, opts.forkReference, recallMessages);
 
   let _rawPromptComplete = outputContinuation.bind(
     piSession, acc, () => Boolean(run.stopReason) || liveAccess.changing() || turnQueue.active()?.stopRequested || closed, _emit);
@@ -752,7 +763,7 @@ async function open(opts) {
     commit(next) {
       unsub(); piSession = next.session; access = next.access; resources = next.resources;
       opts.noExtensions = false;
-      unsub = require('./model-request-phase.cjs').subscribe(piSession, onPiEvent, failureTarget);
+      unsub = require('./model-request-phase.cjs').subscribe(piSession, onPiEvent, failureTarget, opts.forkReference, recallMessages);
       _rawPromptComplete = outputContinuation.bind(piSession, acc, () => Boolean(run.stopReason) || liveAccess.changing() || turnQueue.active()?.stopRequested || closed, _emit);
     },
   });

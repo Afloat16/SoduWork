@@ -79,6 +79,38 @@ class DialogueOutcomeTests(unittest.TestCase):
         resumed.assert_not_called()
         self.assertEqual(self.run.get("failureKind"), "execution_no_output")
 
+    def test_empty_codex_reply_is_never_a_tool_call(self):
+        self.finish([self.text("  ")]).assert_not_called()
+        self.assertFalse(any(row["kind"] == "do" for row in self.run["lines"]))
+        self.assertEqual(self.run["failureKind"], "execution_no_output")
+
+    def test_empty_final_reply_after_tool_preserves_receipt_and_queue(self):
+        for cli, event in [
+            ("codex", self.text("  ")),
+            ("pi", {"type": "message_end", "message": {
+                "role": "assistant", "content": [], "stopReason": "stop", "usage": {"output": 8}}}),
+        ]:
+            with self.subTest(cli=cli):
+                self.run.update(cli=cli, state="running", seq=3, queue=["next"], lines=[
+                    {"seq": 1, "kind": "say", "text": "Checking the file."},
+                    {"seq": 2, "kind": "do", "tool": "read", "callId": "read-1"},
+                    {"seq": 3, "kind": "out", "callId": "read-1", "text": "fixture"}])
+                self.finish([event]).assert_not_called()
+                self.assertEqual(self.run["state"], "failed")
+                self.assertEqual(self.run["failureKind"], "execution_no_output")
+                self.assertEqual(self.run["queue"], ["next"])
+                self.assertEqual(self.run["lines"][2]["text"], "fixture")
+
+    def test_empty_placeholder_does_not_hide_a_delivered_answer(self):
+        self.finish([self.text(""), self.text("Delivered.")]).assert_not_called()
+        self.assertEqual(self.run["state"], "done")
+        self.run.update(cli="pi", state="running", seq=0, lines=[])
+        self.finish([{"type": "message_update", "assistantMessageEvent": {
+            "type": "text_end", "content": "Delivered."}},
+            {"type": "message_end", "message": {
+                "role": "assistant", "stopReason": "stop", "content": []}}]).assert_not_called()
+        self.assertEqual(self.run["state"], "done")
+
     def test_real_answer_or_tool_activity_remains_successful(self):
         for item in ({"type": "agent_message", "text": "Your result is ready"},
                      {"type": "command_execution", "id": "call-1", "command": "pwd"}):

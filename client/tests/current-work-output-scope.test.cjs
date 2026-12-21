@@ -220,6 +220,27 @@ test('settled delivery receipt exposes an unmentioned primary result only to aut
     'a prior turn journal cannot auto-open again after the user starts a new turn');
 });
 
+test('delivery matching preserves single-file ownership checks for relative, absolute and staged paths', () => {
+  const draft = '.soduwork-drafts/20a6cb86-e678-4633-8a27-916226538839/index.html';
+  const snapshot = { fileChanges: { cwd: 'C:/project', files: [
+    { path: 'docs\\Readme.md', action: 'modified' },
+    { path: 'file:///C:/project/absolute%20name.md', action: 'renamed' },
+    { path: draft, action: 'created' },
+    { path: 'gone.md', action: 'deleted' },
+    { path: 'missing.md', action: 'modified', after: { exists: false } },
+  ] } };
+  const matches = [
+    file('docs/readme.md'), file('docs/README.md'),
+    file('renamed.md', { path: 'C:/project/absolute name.md' }),
+    file('site.html', { deliveryRelativePath: draft }),
+  ];
+  const unrelated = [
+    file('docs/readme.md', { path: 'C:/other/docs/readme.md' }), file('other/readme.md'),
+    file(draft), file('gone.md'), file('missing.md'), file('docs/readme.md', { primary: false }),
+  ];
+  assert.deepEqual(info.currentDeliveryFiles(snapshot, [...matches, ...unrelated]), matches);
+});
+
 test('a resumed conversation keeps earlier revisions manual across draft input, attachment submission and late scans', () => {
   const turns = info.previewTurns(), old = file('gallery/cat.png', { changedInTurn: true });
   const receipt = { currentTurn: true, artifactVersions: [{ id: old.artifactId, at: old.at, size: old.size }] };

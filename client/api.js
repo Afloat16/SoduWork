@@ -1026,7 +1026,10 @@
         if (result.status !== 401) handleAuthError(error, auth);
         throw error;
       }
-      throw Object.assign(new Error(result?.reason || '同步暂时不可用'), {status: result?.status, code: result?.code, connectivityHandled: true});
+      throw Object.assign(new Error(result?.reason || '同步暂时不可用'), {
+        status: result?.status, code: result?.code, connectivityHandled: true,
+        networkFailure: result?.networkFailure === true || result?.online === false,
+      });
     }
     return result.value;
   }
@@ -1711,6 +1714,15 @@
       if (data?.ok && data.task?.id === tid) void global.RequirementBots?.claimed(data.task);
       return data;
     },
+    async claimNextRequirement({projectId, includePool, agentId, accessMode}) {
+      var scope = taskStorageKey('ops'), epoch = _registrationEpoch;
+      var result = await jfetch('/team/inbox/claim-next', {
+        method: 'POST', taskScope: scope, noAuthReplay: true, signal: _abortSignal(DEFAULT_TIMEOUT),
+        body: JSON.stringify({projectId, includePool, agentId, accessMode}),
+      });
+      if (epoch !== _registrationEpoch || scope !== taskStorageKey('ops')) throw staleTaskScope();
+      return result;
+    },
     async dispatchClaimedIssue(task, agentId, {requireClaim = false, accessMode} = {}) {
       var scope = taskStorageKey('ops'), epoch = _registrationEpoch;
       var result = await jfetch('/team/inbox/' + encodeURIComponent(task.id) + '/dispatch-issue', {
@@ -1845,35 +1857,56 @@
       }
       var historyChoice = isLocalModelChoice(options?.historyChoice) ? options.historyChoice : '';
       var localCatalog, localDefaults, localCatalogUnavailable = false, localDefaultsUnavailable = false;
-      try { localCatalog = await localModelCatalog(historyChoice); }
-      catch (error) {
+      // Overlap independent desktop IPC reads in the signed-in picker. Keep
+      // settings reads ordered and check both identities before any Hub read.
+      const catalogRead = localModelCatalog(historyChoice);
+      const defaultsRead = async () => {
         assertModelScope();
-        if (!forSelection || error?.code !== 'LOCAL_MODEL_CATALOG_UNAVAILABLE') throw error;
-        localCatalogUnavailable = true;
-      }
+        return localAgentDefaults(scope);
+      };
+      const [catalog, defaults] = await Promise.allSettled([
+        catalogRead,
+        options?.localDefaults === false ? null :
+          forSelection && scope.userId ? defaultsRead() : catalogRead.then(defaultsRead, () => null),
+      ]);
       assertModelScope();
-      // A choice list can include independently verified Hub models. An unreadable
-      // device catalog cannot prove a saved local choice has been removed.
-      if (options?.localDefaults !== false && !localCatalogUnavailable) {
-        try { localDefaults = await localAgentDefaults(scope); }
-        catch (error) {
-          assertModelScope();
-          if (!forSelection || error?.code !== 'LOCAL_AGENT_DEFAULTS_UNAVAILABLE') throw error;
-          localDefaultsUnavailable = true;
-        }
-        assertModelScope();
+      if (catalog.status === 'rejected') {
+        if (!forSelection || catalog.reason?.code !== 'LOCAL_MODEL_CATALOG_UNAVAILABLE') throw catalog.reason;
+        localCatalogUnavailable = true;
+      } else localCatalog = catalog.value;
+      if (defaults.status === 'rejected') {
+        if (!forSelection || defaults.reason?.code !== 'LOCAL_AGENT_DEFAULTS_UNAVAILABLE') throw defaults.reason;
+        localDefaultsUnavailable = true;
+      } else if (!localCatalogUnavailable) {
+        // An unreadable device catalog cannot verify a saved local choice.
+        localDefaults = defaults.value;
       }
       var readLocalSources = Boolean(localCatalog || localDefaults);
       localCatalog = localCatalog || { providers: [], usable: [], myModels: [], mediaUsable: {} };
-      var r, managedCatalogUnavailable = false;
+      var r, managedCatalogUnavailable = false, managedCatalogStale = false;
+      let recoverRead = options?.refreshManaged && options?.recoverManagedFailure;
       try {
         if (!sameDomainScope(scope)) throw staleTaskScope();
         // A saved choice can outlive a push snapshot. Verify its availability
         // against the current account before displaying it as removed.
-        r = options?.refreshManaged ? await jfetch('/my-models', { cache: 'no-store' })
-        : await domainRead('models', '/my-models', options?.fresh === true);
+        try {
+          r = options?.refreshManaged ? await jfetch('/my-models', { cache: 'no-store' })
+            : await domainRead('models', '/my-models', options?.allowStale === true
+              ? { fresh: options?.fresh === true, allowStale: true } : options?.fresh === true);
+        } catch (error) {
+          // A cached transport failure can outlive a brief Hub outage. Only
+          // retry a read, never model selection or the user's submission.
+          const transient = [408, 502, 503, 504].includes(error?.status) ||
+            error?.networkFailure === true && !error.status;
+          if (!forSelection || !options?.retryManagedRead || options.refreshManaged ||
+              !transient || modelReadBoundaryError(error)) throw error;
+          assertModelScope();
+          r = await jfetch('/my-models', { cache: 'no-store' });
+          recoverRead = true;
+        }
         if (r?.ok === false) throw new Error('Hub 模型目录暂时无法读取');
         if (!validModelCatalog(r) || !Array.isArray(r.usable)) throw invalidManagedModelCatalog();
+        if (r?.catalogStale === true) { managedCatalogUnavailable = true; managedCatalogStale = true; }
       }
       catch (error) {
         if (registrationBoundaryError(error) || forSelection && modelReadBoundaryError(error)) throw error;
@@ -1883,7 +1916,7 @@
         r = { providers: [], usable: [], myModels: [], mediaUsable: {}, defaultModels: {} };
       }
       if (forSelection || options?.refreshManaged || readLocalSources) assertModelScope();
-      if (options?.refreshManaged && options?.recoverManagedFailure && !managedCatalogUnavailable &&
+      if (recoverRead && !managedCatalogUnavailable &&
           global.soduWorkAPI?.clientDomainRecoverModels) {
         try { await global.soduWorkAPI.clientDomainRecoverModels(scope); }
         catch (_) { /* A validated directory is usable even if clearing the prior backoff fails. */ }
@@ -1905,6 +1938,7 @@
         // Keep offline local access without representing an unreadable Hub
         // catalog as proof that a saved Hub model was deleted.
         managedCatalogUnavailable,
+        managedCatalogStale,
         ...(forSelection ? { localCatalogUnavailable, localDefaultsUnavailable } : {}),
         ...(historyChoice ? { historyChoiceName: localCatalog.historyChoiceName || '' } : {}),
         defaultModels, defaultModelErrors,
@@ -2269,7 +2303,7 @@
       var scope = taskStorageKey('ops'), epoch = _registrationEpoch;
       var bridge = window.soduWorkAPI?.conversationSession || window.soduWorkAPI?.piSession;
       var [hub, local, profile] = await Promise.allSettled([
-        jfetch('/usage/me?days=' + span, { taskScope: scope }),
+        jfetch('/usage/me?days=' + span + '&work_view=true', { taskScope: scope }),
         bridge?.localUsage?.(span),
         SoduWorkAPI.clientAuthMe(),
       ]);
@@ -2624,12 +2658,6 @@
     async exportMyMcp(ids) { return jfetch('/mcp-servers/export', {method:'POST', taskScope:taskStorageKey('ops'), body:JSON.stringify({ids:ids})}); },
     async previewMyMcpImport(file) { return uploadFile('/mcp-servers/import/preview', file, false, null, taskStorageKey('ops')); },
     async importMyMcp(file) { return uploadFile('/mcp-servers/import?confirmed=true', file, false, null, taskStorageKey('ops')); },
-    async myMcpSubmissions() { return jfetch('/mcp-servers/submissions'); },
-    async shareMyMcp(id, name) {
-      return jfetch('/mcp-servers/' + encodeURIComponent(id) + '/share', {
-        method: 'POST', taskScope: taskStorageKey('ops'), body: JSON.stringify({name: name, confirmed: true})
-      });
-    },
     async probeCompanyMcp(id) {
       return jfetch('/mcp-servers/company/' + encodeURIComponent(id) + '/probe', {method:'POST', taskScope:taskStorageKey('ops'), signal:_abortSignal(150000)});
     },
@@ -2640,6 +2668,12 @@
     async updateConnectorTags(id, tags, originalTags, company = false) {
       return jfetch('/mcp-servers/' + (company ? 'company/' : '') + encodeURIComponent(id) + '/tags', {
         method: 'PATCH', taskScope: taskStorageKey('ops'), body: JSON.stringify({tags, originalTags})
+      });
+    },
+    async renameMyMcpServer(id, name, originalName) {
+      return jfetch('/mcp-servers/' + encodeURIComponent(id) + '/name', {
+        method: 'PATCH', taskScope: taskStorageKey('ops'),
+        body: JSON.stringify({name, originalName})
       });
     },
     async selectMcpServers(changes) {
@@ -2662,6 +2696,12 @@
       mark(true); return r;
     },
     async connectorOAuthProviders() { return jfetch('/mcp-servers/oauth/providers', {taskScope:taskStorageKey('ops')}); },
+    async discoverConnectorOAuth(request) {
+      return jfetch('/mcp-servers/oauth/discover', {method:'POST', taskScope:taskStorageKey('ops'), body:JSON.stringify(request)});
+    },
+    async reviewConnectorOAuth(connectionId) {
+      return jfetch('/mcp-servers/oauth/review', {method:'POST', taskScope:taskStorageKey('ops'), body:JSON.stringify({connectionId})});
+    },
     async startConnectorOAuth(provider, connectorId, server) {
       return jfetch('/mcp-servers/oauth/start', {method:'POST', taskScope:taskStorageKey('ops'), body:JSON.stringify({provider,connectorId,...(server?{server}:{})})});
     },
@@ -4012,21 +4052,23 @@
       try {
         var patch = Object.assign({}, cfg);
         var initial = activeConfigSnapshot(scope);
+        var supportedKeys = initial?.keys;
         if (!initial) {
           var snapshot = await jfetch('/config?withRevision=true', { taskScope });
           if (!sameDomainScope(scope)) return false;
-          // Without an editing base, only a new or unchanged field can be written unconditionally.
-          if (Array.isArray(snapshot?._configKeys)) {
-            for (var key of Object.keys(patch)) if (!snapshot._configKeys.includes(key)) delete patch[key];
-          }
+          supportedKeys = snapshot?._configKeys;
         }
-        if (initial) {
-          for (var key of Object.keys(patch)) {
-            if ((Array.isArray(initial.keys) && !initial.keys.includes(key)) ||
-                JSON.stringify(patch[key]) === JSON.stringify(initial.cfg[key])) delete patch[key];
-          }
-          patch._configRevision = initial.revision;
+        // Pre-discovery Hubs may reject unknown fields. Keep the companion
+        // locally unless this Hub advertises the independent preference.
+        if (!Array.isArray(supportedKeys)) {
+          delete patch.petStyleId;
+          delete patch.petBehavior;
         }
+        for (var key of Object.keys(patch)) {
+          if ((Array.isArray(supportedKeys) && !supportedKeys.includes(key)) ||
+              (initial && JSON.stringify(patch[key]) === JSON.stringify(initial.cfg[key]))) delete patch[key];
+        }
+        if (initial) patch._configRevision = initial.revision;
         var saved = await jfetch('/config?withRevision=true', { method: 'PUT', taskScope, body: JSON.stringify(patch) });
         configWriteGeneration++;
         rememberConfig(scope, saved, Object.assign({}, cfg));
@@ -4040,12 +4082,14 @@
           if (!sameDomainScope(scope) || !latest?._configRevision) return false;
           var remote = rememberConfig(scope, latest, null, false);
           var previous = initial?.remote || {};
-          var agreed = {};
+          var agreed = {}, conflictingKeys = [];
           for (var key of Object.keys(remote)) {
-            if (!Object.prototype.hasOwnProperty.call(patch || {}, key) ||
-                JSON.stringify(previous[key]) !== JSON.stringify(remote[key])) agreed[key] = remote[key];
+            var edited = Object.prototype.hasOwnProperty.call(patch || {}, key);
+            if (edited && JSON.stringify(previous[key]) === JSON.stringify(remote[key])) continue;
+            agreed[key] = remote[key];
+            if (edited && JSON.stringify(patch[key]) !== JSON.stringify(remote[key])) conflictingKeys.push(key);
           }
-          return { conflict: true, current: agreed, accept(local) {
+          return { conflict: true, current: agreed, conflictingKeys, accept(local) {
             if (!sameDomainScope(scope)) return;
             // Advance only after the store applied this response to the same edit. Local-only
             // preferences (e.g. an explicit locale) must not replay over the winning Hub value.

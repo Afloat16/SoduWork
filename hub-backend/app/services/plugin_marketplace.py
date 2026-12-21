@@ -40,7 +40,7 @@ DEFAULT_CATEGORIES = [
      "description": "可直接使用的企业基础能力", "sort": 40, "enabled": True},
 ]
 
-DEFAULT_POLICY = {
+DEFAULT_POLICY: dict = {
     "category": "general",
     "installation": AVAILABLE,
     "authentication": ON_USE,
@@ -50,7 +50,7 @@ DEFAULT_POLICY = {
 }
 
 
-def public_policy(row: am.PluginCatalogPolicy | dict | None) -> dict:
+def public_policy(row: am.PluginCatalogPolicy | dict | None, *, include_cover: bool = False) -> dict:
     configured = row is not None and (not isinstance(row, dict) or bool(row.get("configured", True)))
     if row is None:
         value = DEFAULT_POLICY
@@ -62,7 +62,8 @@ def public_policy(row: am.PluginCatalogPolicy | dict | None) -> dict:
             "installation": row.installation,
             "authentication": row.authentication,
             "featured": row.featured,
-            "coverUrl": row.cover_url,
+            # Imported source URLs can contain temporary access parameters.
+            "coverUrl": row.cover_url if include_cover or not row.cover_image else "",
             "sort": row.sort,
         }
     return {
@@ -73,6 +74,8 @@ def public_policy(row: am.PluginCatalogPolicy | dict | None) -> dict:
         "coverUrl": plugin_covers.public(value.get("coverUrl")),
         "sort": int(value.get("sort") or 0),
         "configured": configured,
+        **({"coverImage": row.cover_image} if include_cover and isinstance(row, am.PluginCatalogPolicy)
+           and row.cover_image else {}),
     }
 
 
@@ -180,7 +183,7 @@ def normalize(body: dict, current: am.PluginCatalogPolicy | dict | None = None,
               category_values=None) -> dict:
     if not isinstance(body, dict):
         raise ValueError("目录策略必须是对象")
-    base = public_policy(current)
+    base = public_policy(current, include_cover=True)
     category = str(body.get("category", base["category"]) or "").strip()
     installation = str(body.get("installation", base["installation"]) or "").strip()
     authentication = str(body.get("authentication", base["authentication"]) or "").strip()
@@ -222,6 +225,69 @@ async def by_plugin(session: AsyncSession, plugin_ids) -> dict[str, am.PluginCat
 
 async def get(session: AsyncSession, plugin_id: str) -> am.PluginCatalogPolicy | None:
     return await session.get(am.PluginCatalogPolicy, str(plugin_id))
+
+
+def recommendation_info(versions) -> dict:
+    """Match desktop workspace navigation, including apps predating the app template."""
+    from . import plugin_catalog
+
+    published = max((v for v in versions if v.enabled and v.trust_state == "approved"),
+                    key=plugin_catalog._version_key, default=None)
+    # A new application can configure placements before publication, but only
+    # an approved version can supply artwork for one-click recommendation.
+    target = published or max(versions, key=plugin_catalog._submitted_version_key, default=None)
+    manifest = (target.manifest or {}) if target else {}
+    ui = plugin_catalog._public_ui(manifest)
+    app = any(row.get("slot") == "workspace.navigation" for row in ui.get("contributions", []))
+    return {"recommendationKind": "app" if app else "plugin",
+            "recommendationCoverUrl": plugin_covers.public(manifest.get("coverUrl")) if published else ""}
+
+
+async def recommendation_targets(session: AsyncSession, plugin_ids, *, published_only=False) -> dict:
+    ids = set(plugin_ids)
+    if not ids:
+        return {}
+    version = am.PluginVersion
+    query = select(version.id, version.plugin_id, version.version, version.enabled, version.trust_state,
+                   version.created_at, version.manifest).where(version.plugin_id.in_(ids))
+    if published_only:
+        query = query.where(version.enabled.is_(True), version.trust_state == "approved")
+    grouped: dict[str, list] = {}
+    for row in await session.execute(query):
+        grouped.setdefault(row.plugin_id, []).append(row)
+    return {key: recommendation_info(versions) for key, versions in grouped.items()}
+
+
+async def prepare_policy_cover(session: AsyncSession, plugin_id: str, body: dict,
+                               current: am.PluginCatalogPolicy | None) -> tuple[str, str | None] | None:
+    """Resolve artwork before taking the lifecycle write lock. None preserves both fields."""
+    from . import plugin_cover_images
+
+    upload = body.get("coverUpload", "")
+    url = plugin_covers.normalize(body.get("coverUrl"))
+    if "coverUpload" in body and not upload:
+        raise ValueError("请上传一张推荐封面或提供一个图片链接")
+    if not upload and not url:
+        if "coverUrl" in body:
+            if body.get("featured", current and current.featured):
+                raise ValueError("推荐前请上传封面或填写图片链接")
+            return "", None
+        if body.get("featured") is not True or (current and current.cover_image):
+            return None
+        url = current.cover_url if current else ""
+        if not url:
+            targets = await recommendation_targets(session, [plugin_id], published_only=True)
+            url = targets.get(plugin_id, {}).get("recommendationCoverUrl", "")
+        if not url:
+            raise ValueError("推荐前请上传封面或填写图片链接")
+    expected = body.get("coverDigest") if url else None
+    if not upload and current and current.cover_image and current.cover_url == url:
+        if not expected or expected == plugin_cover_images.digest(current.cover_image):
+            return None
+    prepared = await plugin_cover_images.prepare(cover_upload=upload, cover_url=url)
+    if expected and expected != plugin_cover_images.digest(prepared["coverImage"]):
+        raise ValueError("链接中的图片已变化，请重新预览后保存")
+    return url, prepared["coverImage"]
 
 
 async def upsert(session: AsyncSession, plugin_id: str, body: dict,
@@ -325,26 +391,18 @@ async def sync_app_recommendation(session: AsyncSession, plugin_id: str, org_id:
 
 async def active_recommendations(session: AsyncSession, org_ids: set[str],
                                  surface: str, limit: int = 3) -> list[dict]:
-    """Visible placement rows whose target plugin is still enabled.
-
-    Deliberately thin: display material is derived by the client from the
-    catalog it already fetched. Permission is re-checked hard when a chat
-    actually starts the plugin, so listing only needs org visibility and a
-    live liveness check on the target.
-    """
+    """Filter historical non-app placements before applying the display limit."""
     now = datetime.now(timezone.utc)
-    visible = set(org_ids or set())
-    condition = (am.PluginRecommendation.surface == surface,
-                 am.PluginRecommendation.enabled.is_(True),
-                 or_(am.PluginRecommendation.start_at.is_(None),
-                     am.PluginRecommendation.start_at <= now),
-                 or_(am.PluginRecommendation.end_at.is_(None),
-                     am.PluginRecommendation.end_at >= now))
-    if visible:
-        condition = (*condition, (am.PluginRecommendation.org_id.is_(None) |
-                                  am.PluginRecommendation.org_id.in_(visible)))
-    else:
-        condition = (*condition, am.PluginRecommendation.org_id.is_(None))
+    placement = am.PluginRecommendation
+    condition = (
+        placement.surface == surface,
+        placement.target_type == "plugin",
+        placement.kind == APP_KIND,
+        placement.enabled.is_(True),
+        or_(placement.start_at.is_(None), placement.start_at <= now),
+        or_(placement.end_at.is_(None), placement.end_at >= now),
+        or_(placement.org_id.is_(None), placement.org_id.in_(org_ids or set())),
+    )
     rows = list((await session.execute(
         select(am.PluginRecommendation)
         .join(am.Plugin, am.Plugin.id == am.PluginRecommendation.target_id)
@@ -354,10 +412,11 @@ async def active_recommendations(session: AsyncSession, org_ids: set[str],
     # One target must never fill two slots: a concurrent admin save can leave
     # two rows for the same plugin (application-level upsert, no partial
     # unique index across SQLite/PostgreSQL), so dedupe after ordering.
+    targets = await recommendation_targets(session, (row.target_id for row in rows), published_only=True)
     seen: set[str] = set()
     out = []
     for row in rows:
-        if row.target_id in seen:
+        if row.target_id in seen or targets.get(row.target_id, {}).get("recommendationKind") != "app":
             continue
         seen.add(row.target_id)
         out.append(_recommendation_public(row))

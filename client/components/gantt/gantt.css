@@ -78,17 +78,19 @@
   font-size:max(var(--font-min-readable, 14.5px), 11.5px);font-weight:600;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .gv-empty{padding:44px 20px;text-align:center;font-size:max(var(--font-min-readable, 12px), calc(var(--text-sm) * var(--font-scale, 1)));color:var(--ink-5)}
 /* Fixed columns keep task labels and calendar days readable at every viewport width. */
-.gv-task-rows{--gv-label-width:min(calc(240px * var(--ui-scale,1)),50cqi);--gv-bar-height:calc(22px * var(--ui-scale,1))}
-.gv-task-rows .gv-headlane{min-height:calc(30px * var(--ui-scale,1))}
+[data-gantt-density="small"] .gv-task-rows{--gv-scale:.85}
+[data-gantt-density="large"] .gv-task-rows{--gv-scale:1.22}
+.gv-task-rows{--gv-label-width:min(calc(240px * var(--gv-scale,1)),50cqi);--gv-bar-height:calc(22px * var(--gv-scale,1))}
+.gv-task-rows .gv-headlane{min-height:calc(30px * var(--gv-scale,1))}
 .gv-task-rows :is(.gv-bar,.gv-act-solo){height:var(--gv-bar-height);line-height:var(--gv-bar-height)}
-.gv-task-rows .gv-act:not(.gv-act-solo){height:calc(7px * var(--ui-scale,1))}
+.gv-task-rows .gv-act:not(.gv-act-solo){height:calc(7px * var(--gv-scale,1))}
 .gv-task-rows .gv-body{container-type:inline-size;overflow-x:scroll;overflow-y:auto}
 .gv-task-rows .gv-body::-webkit-scrollbar{width:10px;height:12px}
 .gv-task-rows .gv-body::-webkit-scrollbar-track{background:var(--bg-1)}
 .gv-task-rows .gv-body::-webkit-scrollbar-thumb{background:var(--ink-5);border:2px solid var(--bg-1);border-radius:8px}
 .gv-task-rows .gv-body::-webkit-scrollbar-thumb:hover{background:var(--ink-3)}
-.gv-task-rows .gv-row{width:calc(100% * var(--ui-scale,1));min-width:calc(var(--gv-label-width) + var(--gv-timeline-width))}
-.gv-task-rows .gv-rowlabel{flex-basis:var(--gv-label-width);box-sizing:border-box;padding:calc(9px * var(--ui-scale,1)) 12px;position:sticky;left:0;z-index:1;background:var(--bg-0)}
+.gv-task-rows .gv-row{width:calc(100% * var(--gv-scale,1));min-width:calc(var(--gv-label-width) + var(--gv-timeline-width))}
+.gv-task-rows .gv-rowlabel{flex-basis:var(--gv-label-width);box-sizing:border-box;padding:calc(9px * var(--gv-scale,1)) 12px;position:sticky;left:0;z-index:1;background:var(--bg-0)}
 .gv-task-rows .gv-lane{flex:1 0 var(--gv-timeline-width);isolation:isolate}
 .gv-task-rows .gv-rowlabel b,.gv-task-rows .gv-rowlabel span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.5}
 .gv-task-rows .gv-rowlabel b[role=button]{cursor:pointer}

@@ -168,7 +168,7 @@ if (typeof electron === 'string') {
       'components/panels/plugin-lifecycle.js', 'components/panels/plugin-presentation.js',
       'components/panels/panels-capability-directory.js', 'components/panels/panels-capability-plugins.js',
       'components/panels/panels-capability-mcp.js', 'components/panels/connector-export.js',
-      'components/panels/connector-config.js', 'components/panels/connector-auth.js',
+      'core/connector-setup.js', 'components/panels/connector-config.js', 'components/panels/connector-auth.js',
       'components/panels/connector-editor.js', 'components/panels/connector-selection.js',
       'components/panels/connector-directory.js', 'components/panels/panels-capability-editors.js',
       'components/panels/panels-capabilities.js', 'components/panels/panels-plugin-maker-utils.js',

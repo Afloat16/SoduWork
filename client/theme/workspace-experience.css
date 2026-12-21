@@ -79,10 +79,7 @@ html[data-desk-panel="workspace"] #caPanel>.sch-body>*{max-width:1040px}
 html[data-desk-panel="workspace"] .cfg-panel .sch-body{
   padding:20px clamp(18px,2.2vw,34px) 32px;background:transparent
 }
-html[data-desk-panel="workspace"] .cfg-panel .cfg-summary-main small,
-html[data-desk-panel="workspace"] .cfg-panel .ca-section-main small,
-html[data-desk-panel="workspace"] .cfg-panel .ag-row-x,
-html[data-desk-panel="workspace"] .cfg-panel .md-row-n{
+html[data-desk-panel="workspace"] .cfg-panel .cfg-summary-main small,html[data-desk-panel="workspace"] .cfg-panel .ag-row-x,html[data-desk-panel="workspace"] .cfg-panel .md-row-n{
   font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-12-5, 12.5px));line-height:1.55;color:var(--ux-muted)
 }
 html[data-desk-panel="workspace"] .cfg-panel .cfg-eyebrow{font-size:max(var(--font-min-readable, 14.5px), 10.5px)}
@@ -94,7 +91,6 @@ html[data-desk-panel="workspace"] .cfg-panel :is(.ag-row-nm,.md-row-nm,.ca-secti
 html[data-desk-panel="workspace"] .tfd-shell{gap:12px;font-size:var(--ui-font-14-5, 14.5px)}
 html[data-desk-panel="workspace"] .tfd-hero{padding:18px 20px;border-radius:14px}
 html[data-desk-panel="workspace"] .tfd-hero h3{font-size:var(--ui-font-21, 21px)}
-html[data-desk-panel="workspace"] .tfd-loop-list button{min-height:60px}
 html[data-desk-panel="workspace"] :is(.tfd-route-wrap,.tfd-section){padding:15px 16px;border-radius:14px}
 html[data-desk-panel="workspace"] .tfd-route li b{font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13-5, 13.5px))}
 html[data-desk-panel="workspace"] .tfd-node>summary{min-height:48px}
@@ -151,7 +147,6 @@ html[data-desk-panel="add"] .add-page-kicker{
 html[data-desk-panel="add"] .add-page-sub{
   margin-left:12px;color:var(--ux-muted);font:400 var(--ui-font-14-5, 14.5px)/1.45 var(--font-ui);letter-spacing:0
 }
-html[data-desk-panel="add"] #addMask .aiq{margin-bottom:8px}
 html[data-desk-panel="add"] #addMask .field{margin-bottom:10px}
 html[data-desk-panel="add"] #addMask :is(input[type=text],input[type=date],input[type=datetime-local],textarea,select){
   padding:9px 11px

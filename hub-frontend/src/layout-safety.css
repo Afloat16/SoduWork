@@ -23,33 +23,16 @@
 .app .content { padding-bottom: 24px; }
 .app .content > :last-child { margin-bottom: 0; }
 
-/* Long deployment versions must never establish the sidebar width. */
-.app .side-context {
-  min-width: 0;
-  max-width: calc(100% - 22px);
-  overflow: hidden;
-}
-.app .side-context > div {
-  width: 0;
+/* Long versions belong in the status control, without pushing out the title. */
+.app .env .env-copy,
+.app .env .env-copy > * {
   min-width: 0;
   max-width: 100%;
-  flex: 1 1 0;
-  overflow: hidden;
-}
-.app .side-context b,
-.app .side-context small {
-  display: block;
-  min-width: 0;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 /* Toolbars wrap actions while explanations remain readable. */
 .app .toolbar,
-.app .filterbar,
-.app .srcfilter,
 .app .seg {
   min-width: 0;
   max-width: 100%;
@@ -66,11 +49,9 @@
   margin-left: auto;
   flex: 0 0 auto;
 }
-.app .srcfilter,
 .app .seg {
   flex-wrap: wrap;
 }
-.app .srcpill,
 .app .seg .s {
   max-width: 100%;
 }
@@ -88,7 +69,7 @@
   max-width: 100%;
   overflow-x: auto;
 }
-.app :where(.card, .ops-panel, .ugc-panel, .intcard, .tcard, .pj-card, .flowcard, .mcp-card, .sch-card) {
+.app :where(.card, .ops-panel, .ugc-panel, .intcard, .mcp-card) {
   min-width: 0;
   max-width: 100%;
 }
@@ -121,29 +102,11 @@
   white-space: nowrap;
 }
 
-/* Usage ledger: model identifiers stay on one clipped metadata line. */
-.app[data-screen="usage"] .ugc-recent-list,
-.app[data-screen="usage"] .ugc-recent-list > div {
+/* Usage details can contain long model IDs. Keep the table scroll local. */
+.app[data-screen="usage"] .ugc-recent .ugc-table-wrap {
   min-width: 0;
   max-width: 100%;
-}
-.app[data-screen="usage"] .ugc-recent-list > div {
-  overflow: hidden;
-}
-.app[data-screen="usage"] .ugc-recent-list > div > span {
-  width: 0;
-  min-width: 0;
-  max-width: 100%;
-  flex: 1 1 0;
-  overflow: hidden;
-}
-.app[data-screen="usage"] .ugc-recent-list > div > span > b,
-.app[data-screen="usage"] .ugc-recent-list > div > span > small {
-  display: block;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-x: auto;
 }
 
 /* Repository URLs and skill descriptions are untrusted-length content. */
@@ -166,21 +129,12 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.app[data-screen="skills"] :where(.cap-admin, .cap-admin-status, .cap-admin-bar, .cap-admin-body, .cap-admin-grid, .cap-admin-card),
-.app[data-screen="capabilities"] :where(.cap-admin, .cap-admin-status, .cap-admin-bar, .cap-admin-body, .cap-admin-grid, .cap-admin-card) {
+.app[data-screen="skills"] :where(.cap-admin, .cap-admin-bar, .cap-admin-body, .cap-admin-grid), .app[data-screen="capabilities"] :where(.cap-admin, .cap-admin-bar, .cap-admin-body, .cap-admin-grid) {
   min-width: 0;
   max-width: 100%;
 }
-.app[data-screen="skills"] .cap-admin-card-main,
-.app[data-screen="capabilities"] .cap-admin-card-main {
-  width: 0;
-  min-width: 0;
-  max-width: 100%;
-  flex: 1 1 0;
-  overflow: hidden;
-}
-.app[data-screen="skills"] :where(.cap-admin-card-desc, .cap-admin-submit-list small, .sk-desc),
-.app[data-screen="capabilities"] :where(.cap-admin-card-desc, .cap-admin-submit-list small, .sk-desc) {
+.app[data-screen="skills"] :where(.cap-skill-description, .cap-admin-submit-list small, .sk-desc),
+.app[data-screen="capabilities"] :where(.cap-skill-description, .cap-admin-submit-list small, .sk-desc) {
   max-width: 100%;
   overflow-wrap: anywhere;
 }
@@ -235,8 +189,7 @@
 .app .content {
   padding: 22px 28px 24px;
 }
-.app :where(.card, .tablewrap, .intcard, .tcard, .stat, .pj-card,
-  .flowcard, .subdept, .mcp-card, .sch-card, .gov-section, .ops-panel,
+.app :where(.card, .tablewrap, .intcard, .mcp-card, .gov-section, .ops-panel,
   .oi-panel) {
   border-radius: 12px;
 }

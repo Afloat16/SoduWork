@@ -76,12 +76,15 @@
     /* Guard window-specific helpers so each renderer applies only its own effects. */
     if (typeof applyTheme === 'function') applyTheme();
     if (typeof applyScale === 'function') applyScale(c.uiScale);
+    global.RequirementsBoard?.syncGanttDensity();
     if (typeof applyFontScale === 'function') applyFontScale(c.fontScale);
     if (typeof applyPetVisible === 'function') applyPetVisible();
     if (typeof applyDockVisible === 'function') applyDockVisible();
     if (typeof syncDeskFlagChks === 'function') syncDeskFlagChks();
     if (typeof renderPetSVG === 'function') renderPetSVG(c.gender);
     if (typeof updatePet === 'function') updatePet();
+    global.CompanionHost?.sync?.();
+    global.refreshCompanionSettings?.();
     if (typeof render === 'function') render();
     if (typeof applyRemind === 'function') applyRemind();
     if (typeof applyShape === 'function') applyShape();
@@ -372,7 +375,7 @@
       if (!(global.soduWorkAPI && soduWorkAPI.reportDeskFlags)) return;
       const c = (typeof Store !== 'undefined' && Store._cfg) || {};
       soduWorkAPI.reportDeskFlags({
-        dock: c.dockVisible === true, pet: c.petVisible === true, tray: c.trayVisible !== false,
+        dock: c.dockVisible === true && c.tasksOn !== false, pet: c.petVisible === true, tray: c.trayVisible !== false,
       });
     } catch (e) { /* Browser previews have no main process or tray. */ }
   }
@@ -383,13 +386,15 @@
       /index\.html|desk\.html/.test(location.pathname)) {
     soduWorkAPI.onDeskFlags((f) => {
       if (typeof Store === 'undefined' || !Store._cfg) return;
-      if ('dock' in f) Store._cfg.dockVisible = !!f.dock;
+      if ('dock' in f) { Store._cfg.dockVisible = !!f.dock; Store._cfg.tasksOn = true; }
       if ('pet' in f) Store._cfg.petVisible = !!f.pet;
       if ('tray' in f) Store._cfg.trayVisible = !!f.tray;
       if (typeof saveCfg === 'function') saveCfg();
       if (typeof applyPetVisible === 'function') applyPetVisible();
       if (typeof applyDockVisible === 'function') applyDockVisible();
       if (typeof syncDeskFlagChks === 'function') syncDeskFlagChks();
+      global.CompanionHost?.sync?.();
+      global.refreshCompanionSettings?.();
     });
   }
   /* Report authoritative preferences on startup to refresh the main-process cache. */

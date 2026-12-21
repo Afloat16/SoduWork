@@ -29,15 +29,21 @@ test('a Pi archive with only indexed creator evidence opens without claiming wor
   assert.equal(fs.existsSync(cardsModule.location(app, id)), false);
   for (const extra of [{ taskId: 'task' }, { workOwner: scope(identity('two')) }, { workOnly: true }]) {
     native = { ...original, ...extra };
-    assert.equal((await read()).ok, false);
+    const result = await read();
+    assert.equal(result.ok, true, result.reason);
+    assert.deepEqual(result.cards, []);
+    assert.equal(result.draftSelection, null);
+    assert.equal((await cards.save(id, form)).ok, false);
   }
   native = original;
   const file = cardsModule.location(app, id);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify({ version: 1, sessionId: id, owner: scope(identity('two')), cards: [form] }));
-  const denied = await read();
-  assert.equal(denied.ok, false);
-  assert.equal(denied.cards, undefined);
+  const historical = await read();
+  assert.equal(historical.sharedOnDevice, true);
+  assert.equal(historical.sameHub, false, 'An unrelated form cannot supply an actionable receipt');
+  assert.equal(historical.cards[0].prompt, 'Private form');
+  assert.equal((await cards.save(id, form)).ok, false);
 });
 
 test('opening a started local requirement reads its saved form without authenticating with Hub or opening a runner', async t => {
@@ -175,4 +181,46 @@ test('ordinary device history prepares an empty work-card view for another accou
   await store.lifecycle(row.id, 'delete');
   native = null;
   assert.equal((await cards.read(row.id)).ok, false);
+});
+
+test('shared desktop cards display local text without restoring creator permissions or remote drafts', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-shared-card-')), app = { getPath: () => root };
+  const store = createWorker(path.join(root, 'history.sqlite')), id = 'saved-work', owner = identity(), viewer = identity('two');
+  t.after(async () => { await store.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  let current = viewer;
+  t.mock.method(require('../main/conversation/requirement-context'), 'cachedIdentity', () => current);
+  const access = require('../main/conversation/history-access');
+  const row = { id, adapterId: 'pi', workOnly: true, creator: { account: 'one', hub: owner.hub },
+    workOwner: scope(owner), historyAliasIds: ['older'], taskId: 'task' };
+  await store.register([row]);
+  const file = cardsModule.location(app, id);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const card = { id: 'receipt', actionId: 'work.requirement.create', prompt: 'Describe the change',
+    seed: { transcriptAnchor: { after: 3, messageKey: 'key' }, private: 'omit' },
+    state: { phase: 'succeeded', ownerScope: 'omit', submission: { key: 'omit' },
+      draft: { title: 'Review', note: 'Describe the change' }, receipt: { id: 'task', title: 'Ticket' } },
+    files: [{ name: 'file', data: 'omit' }] };
+  const body = JSON.stringify({ version: 1, sessionId: id, owner: scope(owner),
+    draftSelection: { adapterId: 'omit' }, draftSelectionRevision: 1, cards: [card] });
+  fs.writeFileSync(file, body);
+  const cards = cardsModule.create({ app, sharedHistory: { store }, session: { archivedConversation: async () => row },
+    identityOf: () => current });
+  for (const actor of [viewer, { ...viewer, hub: 'https://other.invalid' }, null]) {
+    current = actor;
+    const reply = await cards.read('older', access.actor(app));
+    assert.equal(reply.ok, true, reply.reason);
+    assert.equal(reply.sharedOnDevice, true);
+    assert.equal(reply.workOnly, false);
+    assert.equal(reply.sameHub, actor === viewer);
+    assert.equal(reply.cards[0].state.receipt.id, actor === viewer ? 'task' : undefined);
+    assert.equal(reply.cards[0].state.receipt.title, 'Ticket');
+    assert.equal(reply.cards[0].seed.transcriptAnchor.after, 3);
+    assert.equal(JSON.stringify(reply).includes('omit'), false);
+    assert.equal((await cards.save(id, { id: 'new', actionId: card.actionId, prompt: 'Overwrite' })).ok, false);
+    assert.equal((await cards.saveDraftSelection(id, { selection: {}, revision: 1 })).ok, false);
+  }
+  await assert.rejects(cardsModule.assertCreatedTask(app, id, 'task', viewer));
+  assert.equal(fs.readFileSync(file, 'utf8'), body);
+  current = owner;
+  assert.deepEqual((await cards.read(id, access.actor(app))).cards, [card]);
 });

@@ -22,22 +22,12 @@
 .cap-hub .cap-skill-list {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 370px), 1fr));
-  column-gap: clamp(24px, 3vw, 42px);
-  border-top: 1px solid var(--cap-line);
 }
 .cap-hub .cap-skill-list .cap-skill-card {
   align-items: center;
-  min-width: 0;
-  min-height: clamp(94px, 8.4vw, 114px);
   padding: 10px 10px 10px 6px;
-  border: 0;
-  border-bottom: 1px solid var(--cap-line);
-  border-radius: 0;
   color: var(--cap-ink);
-  background: transparent;
-  box-shadow: none;
 }
-.cap-hub .cap-skill-list .cap-skill-card:hover { background: var(--cap-tint); }
 .cap-hub .cap-skill-card .cap-skill-open {
   align-items: center;
   gap: 14px;
@@ -77,11 +67,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.cap-hub .cap-skill-title b { font-size: var(--ui-font-16, 16px); font-weight: 600; }
-.cap-hub .cap-skill-purpose {
-  color: var(--cap-muted);
-  font-size: max(var(--font-min-readable, 14.5px), var(--ui-font-14, 14px));
-}
+.cap-hub .cap-skill-purpose { color: var(--cap-muted); }
 .cap-hub .cap-skill-card .cap-passport { display: none; }
 .cap-hub .cap-skill-card.on .cap-passport:has(.warn) {
   display: flex;

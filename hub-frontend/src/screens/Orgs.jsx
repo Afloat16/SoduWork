@@ -10,7 +10,7 @@ import './org-governance.css'
 
 
 function TeamModuleScopeCard({ children }) {
-  const uiLocale = useLocale();
+  useLocale()
   const scope = useAsync(() => api.teamModuleScope())
   const [busy, setBusy] = useState(false)
   const value = scope.data?.scope
@@ -25,10 +25,9 @@ function TeamModuleScopeCard({ children }) {
     setBusy(false)
   }
   return <section className="og-scope-card">
-    <div className="og-scope-copy"><b>{tx("客户端「团队」模块可见范围")}</b>
-      <span>{tx("团队看板（成员、负载、安排执行）是管理视角；口径改动实时生效，客户端下次拉取能力时应用。")}</span></div>
+    {children}
     <div className="og-scope-settings" aria-busy={scope.loading}>
-      {children}
+      <b title={tx("团队看板（成员、负载、安排执行）是管理视角；口径改动实时生效，客户端下次拉取能力时应用。")}>{tx("团队模块可见范围")}</b>
       {scope.error ? <div className="og-load-error" role="alert">
         {scope.error.message}<button className="btn btn-ghost btn-sm" onClick={scope.reload}>{tx("重试")}</button>
       </div> : <div className="og-scope-seg" role="group" aria-label={tx("团队模块可见范围")}>
@@ -89,7 +88,7 @@ function pathTo(org, byId) {
 
 export default function Orgs() {
   const workspaceRef = useViewportHeight(420)
-  const uiLocale = useLocale();
+  useLocale()
   const orgs = useAsync(() => api.orgs(true))
   const canReadMembers = can('user.manage')
   const users = useAsync(() => canReadMembers ? api.users() : Promise.resolve([]))
@@ -129,7 +128,7 @@ export default function Orgs() {
   const path = selected ? pathTo(selected, byId) : []
   const activePeople = people.filter((user) => user.isActive).length
 
-  const isOpen = (id) => keyword || expanded === null || expanded.has(id)
+  const isOpen = (id) => Boolean(keyword) || expanded === null || expanded.has(id)
   const toggle = (id) => setExpanded((current) => {
     const next = current === null ? new Set(list.map((org) => org.id)) : new Set(current)
     next.has(id) ? next.delete(id) : next.add(id)
@@ -160,7 +159,7 @@ export default function Orgs() {
           }
         }}>
         {childRows.length ? <button type="button" className={'og-tree-toggle' + (open ? ' open' : '')}
-          aria-expanded={Boolean(open)} aria-label={open ? tx("收起子部门") : tx("展开子部门")}
+          disabled={!!keyword} aria-expanded={open} aria-label={open ? tx("收起子部门") : tx("展开子部门")}
           onClick={(event) => { event.stopPropagation(); toggle(org.id) }}>
           <Icon name="chevron" />
         </button> : <span className="og-tree-toggle leaf" aria-hidden="true" />}
@@ -175,9 +174,9 @@ export default function Orgs() {
   }
 
   const summary = <dl className="og-summary" aria-label={tx("组织汇总")}>
-      <div><dt>{tx("部门")}</dt><dd>{list.length}</dd></div>
-      {showMembers && <div><dt>{tx("成员")}</dt><dd>{people.length}</dd></div>}
-      {showMembers && <div><dt>{tx("启用账号")}</dt><dd>{activePeople}</dd></div>}
+      <div><dt><Icon name="tree" />{tx("部门")}</dt><dd>{list.length}</dd></div>
+      {showMembers && <div><dt><Icon name="users" />{tx("成员")}</dt><dd>{people.length}</dd></div>}
+      {showMembers && <div><dt><Icon name="check" />{tx("启用账号")}</dt><dd>{activePeople}</dd></div>}
     </dl>
 
   return <div className="org-governance">
@@ -191,17 +190,17 @@ export default function Orgs() {
     <section ref={workspaceRef} className="og-workbench">
       <aside className="og-directory">
         <header>
-          <div><b>{tx("组织树")}</b><span>{list.length} · {tx("部门")}</span></div>
+          <div><b>{tx("组织树")}</b></div>
           {getUser()?.isSuper && <button className="btn btn-primary btn-sm og-create-department" onClick={() => setModal({ parentId: '' })}><Icon name="plus" />{tx("新建顶级部门")}</button>}
         </header>
         <div className="og-directory-filter">
           <FilterInput className="og-search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder={tx("查找部门")} />
           <div className="og-tree-tools">
-            <button title={tx("全部折叠")} onClick={() => setExpanded(new Set())}><span>−</span></button>
-            <button title={tx("全部展开")} onClick={() => setExpanded(null)}><span>+</span></button>
+            <button disabled={!!keyword} aria-label={tx("全部折叠")} title={tx("全部折叠")} onClick={() => setExpanded(new Set())}><span>−</span></button>
+            <button disabled={!!keyword} aria-label={tx("全部展开")} title={tx("全部展开")} onClick={() => setExpanded(null)}><span>+</span></button>
           </div>
         </div>
-        <div className="og-tree" role="tree">
+        <div className="og-tree" role="tree" aria-label={tx("组织树")}>
           {allOrgs.length === 0
             ? <div className="og-tree-empty"><Icon name="building" /><b>{tx("还没有组织")}</b><span>{tx("创建第一个顶级部门后开始搭建组织。")}</span></div>
             : roots.map((root) => renderTreeNode(root))}
@@ -209,18 +208,18 @@ export default function Orgs() {
         </div>
       </aside>
 
-      <main className="og-detail" tabIndex={0} role="region" aria-label={tx("部门详情")}>
+      <section className="og-detail" tabIndex={0} role="region" aria-label={tx("部门详情")}>
         {!selected ? <div className="og-no-selection"><Icon name="building" /><b>{tx("选择一个部门")}</b><span>{tx("部门信息、下属部门和直属成员会显示在这里。")}</span></div> : <>
           <header className="og-detail-head">
-            <div className="og-breadcrumb">{path.map((item, index) => <React.Fragment key={item.id}>{index > 0 && <i>/</i>}<button title={item.name} onClick={() => setSelectedId(item.id)}>{item.name}</button></React.Fragment>)}</div>
+            {path.length > 1 && <div className="og-breadcrumb">{path.slice(0, -1).map(item =>
+              <React.Fragment key={item.id}><button title={item.name} onClick={() => setSelectedId(item.id)}>{item.name}</button><i aria-hidden="true">/</i></React.Fragment>
+            )}</div>}
             <div className="og-title-row">
               <span className="og-dept-icon"><Icon name="building" /></span>
               <div><h2 title={selected.name}>{selected.name}</h2></div><RecordSource row={selected} />
             </div>
             <div className="og-detail-toolbar">
               <dl className="og-facts">
-                {showMembers && <div><dt>{directMembers.length}</dt><dd>{tx("直属成员")}</dd></div>}
-                <div><dt>{children.length}</dt><dd>{tx("下属部门")}</dd></div>
                 <div><dt>{descendants.size}</dt><dd>{tx("全部下级部门")}</dd></div>
                 {showMembers && <div><dt>{allMemberCount}</dt><dd>{tx("管辖成员")}</dd></div>}
               </dl>
@@ -234,7 +233,7 @@ export default function Orgs() {
           </header>
 
           <section className="og-section">
-            <header><div><h3>{tx("下属部门")}</h3><p>{tx("选择部门继续向下查看组织和成员。")}</p></div><span>{children.length}</span></header>
+            <header><h3>{tx("下属部门")}</h3><span>{children.length}</span></header>
             {children.length === 0 ? <div className="og-section-empty"><Icon name="tree" /><div><b>{tx("暂无下属部门")}</b></div></div>
               : <div className="og-dept-list">{children.map((child) => {
                 const childMembers = memberCounts.get(child.id) || 0
@@ -248,7 +247,7 @@ export default function Orgs() {
           </section>
 
           {showMembers && <section className="og-section og-members">
-            <header><div><h3>{tx("直属成员")}</h3><p>{tx("这里只展示直接归属于当前部门的成员。")}</p></div><span>{directMembers.length}</span></header>
+            <header><h3>{tx("直属成员")}</h3><span>{directMembers.length}</span></header>
             {directMembers.length === 0 ? <div className="og-section-empty"><Icon name="users" /><div><b>{tx("暂无直属成员")}</b><span>{tx("可在“用户管理”中调整成员所属部门。")}</span></div></div>
               : <div className="og-member-list">{directMembers.map((user) => {
                 const name = user.displayName || user.username
@@ -256,7 +255,7 @@ export default function Orgs() {
               })}</div>}
           </section>}
         </>}
-      </main>
+      </section>
     </section>
 
     {modal && <OrgModal spec={modal} orgs={allOrgs.filter(org => !org.isArchived)} onClose={() => setModal(null)} onDone={async (id) => { setModal(null); await orgs.reload(); if (id) setSelectedId(id) }} />}
@@ -265,7 +264,7 @@ export default function Orgs() {
 }
 
 function OrgModal({ spec, orgs, onClose, onDone }) {
-  const uiLocale = useLocale();
+  useLocale()
   const formId = useId()
   const editing = !!spec.org
   const [name, setName] = useState(editing ? spec.org.name : '')
@@ -293,7 +292,7 @@ function OrgModal({ spec, orgs, onClose, onDone }) {
 
   return <Modal className="org-editor" title={editing ? tx("编辑部门") : tx("新建部门")} icon="building" draft={[name, parentId, dataSource]} busy={busy} onClose={onClose}
     foot={dismiss => <><button className="btn btn-ghost" disabled={busy} onClick={dismiss}>{tx("取消")}</button><button className="btn btn-primary" disabled={busy} onClick={save}>{busy ? tx("保存中…") : editing ? tx("保存部门") : tx("创建部门")}</button></>}>
-    <div className="og-modal-copy"><b>{editing ? tx("调整部门身份与组织位置") : tx("把新部门放到正确的管理范围内")}</b><span>{tx("成员不会随部门自动移动，需要在用户管理中单独调整归属。")}</span></div>
+    {editing && parentId !== (spec.org.parentId || '') && <p className="og-modal-copy">{tx("成员不会随部门自动移动，需要在用户管理中单独调整归属。")}</p>}
     <label className="og-modal-field"><span>{tx("部门名称")}</span><input className="f-in" value={name} onChange={(event) => setName(event.target.value)} placeholder={tx("例如：产品研发中心")} autoFocus /></label>
     {!editing && <SourceField value={dataSource} onChange={setDataSource} />}
     <div className="og-modal-field"><span id={`${formId}-parent-label`}>{tx("上级部门")}</span><SelectMenu searchable aria-labelledby={`${formId}-parent-label`} className="f-in" value={parentId} onChange={(event) => setParentId(event.target.value)}>{getUser()?.isSuper && <option value="">{tx("作为顶级部门")}</option>}{options.map((option) => <option key={option.id} value={option.id} data-path={option.path}>{option.label}</option>)}</SelectMenu></div>

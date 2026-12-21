@@ -201,6 +201,25 @@ app.whenReady().then(async () => {
         return img?.naturalWidth > 0 && img.src.endsWith('/' + card.dataset.id + '-card.png');
       })`, 'decoded artwork ' + id);
     assert.ok(await run(desk, `document.querySelector('.skin-hero .skin-scene').src.endsWith('/${id}-hero.png')`));
+    const marks = await run(desk, `(() => {
+      const card = document.querySelector('.skin-choice.active');
+      const tick = getComputedStyle(card, '::after');
+      const line = getComputedStyle(document.querySelector('.skin-section-title'), '::before');
+      return { disc:tick.backgroundColor, ink:tick.color, check:tick.backgroundImage, clip:tick.backgroundClip,
+        marker:line.backgroundImage, bar:line.backgroundColor, accent:getComputedStyle(card).borderTopColor };
+    })()`);
+    assert.equal(marks.disc, 'rgb(255, 255, 255)', id + ' white selection badge');
+    if (id === 'box-biz') {
+      const colors = image => [...new Set(image.match(/rgb\([^)]+\)/g))];
+      assert.equal(colors(marks.marker).length, 4, 'four lid colors in the section marker');
+      assert.deepEqual(colors(marks.check), colors(marks.marker), 'same colors in the tick');
+      assert.match(marks.clip, /^text/);
+      assert.equal(marks.ink, 'rgba(0, 0, 0, 0)', 'no solid text obscures the gradient');
+    } else {
+      assert.equal(marks.marker, 'none', id);
+      assert.equal(marks.bar, marks.accent, id);
+      assert.equal(marks.ink, marks.accent, id);
+    }
   }
   await verifyArtwork('soduwork-logo');
   // The companion intentionally skips sprites when the user has hidden the pet.

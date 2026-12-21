@@ -74,7 +74,8 @@ function write(app, id, binding, previous) {
   const file = fileFor(app, id), dir = path.dirname(file);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   assertNoLinks(dir, file);
-  const temporary = file + '.' + crypto.randomUUID() + '.tmp';
+  // Keep the JSON extension so Windows can replace the binding atomically.
+  const temporary = path.join(dir, crypto.randomUUID() + '.tmp.json');
   try {
     fs.writeFileSync(temporary, JSON.stringify(binding), { flag: 'wx', mode: 0o600 });
     fs.renameSync(temporary, file);

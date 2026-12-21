@@ -43,6 +43,25 @@ if (typeof electron === 'string') {
       name, description, declaredCategory, installed: i === 2, marketPolicy: { featured: i === 0 },
       pluginId: 'example-' + i, scope: 'company', enabled: true, organizationWide: true, sourceKind: 'soduwork',
     }));
+    // A local, muted WebP snapshot alongside a legacy URL-only recommendation.
+    const cover = document.createElement('canvas');
+    cover.width = 1200;
+    cover.height = 500;
+    const paint = cover.getContext('2d');
+    const sky = paint.createLinearGradient(0, 0, 1200, 500);
+    sky.addColorStop(0, '#edeaf8');
+    sky.addColorStop(1, '#d7e6f1');
+    paint.fillStyle = sky;
+    paint.fillRect(0, 0, 1200, 500);
+    [102, 160, 136, 224, 186, 302].forEach((height, i) => {
+      paint.fillStyle = ['#988ac3', '#85a6b5'][i % 2];
+      paint.beginPath();
+      paint.roundRect(312 + i * 94, 364 - height, 64, height, 18);
+      paint.fill();
+    });
+    offers[0].coverUrl = 'https://example.invalid/legacy.jpg';
+    offers[1].marketPolicy = { featured: true, coverImage: cover.toDataURL('image/webp') };
+    offers[2].marketPolicy = { featured: true, coverImage: 'data:image/webp;base64,AAAA' };
     data.pluginCatalog = { items: [...plugins, ...offers] };
     const skills = [
       ['会议纪要', '按负责人整理行动项和截止日期', 'personal'],
@@ -58,6 +77,18 @@ if (typeof electron === 'string') {
       builtIn: scope === 'builtin', runtimeAvailable: true,
     }));
     data.capabilityCatalog.skills = skills;
+    // More than seven entries make the connector library expandable.
+    data.capabilityCatalog.mcpTemplates = [
+      ['airtable', 'Airtable', '查看数据表和记录', '数据与表格'],
+      ['asana', 'Asana', '查看项目和任务列表', '项目管理'],
+      ['canva', 'Canva', '查看设计列表和导出状态', '设计'],
+      ['figma', 'Figma', '读取设计文件和组件信息', '设计'],
+      ['github', 'GitHub', '查询仓库、议题和合并请求', '研发'],
+      ['gmail', 'Gmail', '检索邮件和会话', '办公'],
+      ['notion', 'Notion', '搜索页面和数据库', '文档'],
+      ['postgres', 'PostgreSQL', '查询数据表和视图', '数据库'],
+      ['slack', 'Slack', '查看频道和消息', '协作'],
+    ].map(([key, name, description, category]) => ({ key: 'connector-' + key, name, description, category, risk: 'read' }));
     data.capabilityCatalog.summary.mcpReady = true;
     data.refreshMySkills = data.capabilityCatalog;
     const connections = [
@@ -92,8 +123,8 @@ if (typeof electron === 'string') {
     });
     const js = code => win.webContents.executeJavaScript(code, true);
     const delay = n => new Promise(resolve => setTimeout(resolve, n));
-    const until = async expr => {
-      for (let i = 0; i < 120; i++) {
+    const until = async (expr, attempts = 120) => {
+      for (let i = 0; i < attempts; i++) {
         if (await js('Boolean(' + expr + ')')) return;
         await delay(40);
       }
@@ -134,8 +165,60 @@ if (typeof electron === 'string') {
       assert.deepEqual(result.actual, result.expected, selector + '/' + id);
       if (id === 'box-biz') assert.match(result.actual[1], /linear-gradient/);
     };
+    const checkRows = async selector => {
+      assert.ok(await js(`(() => {
+        const list = document.querySelector(${JSON.stringify(selector)});
+        const rows = [...list.children].filter(row => !row.hidden);
+        return getComputedStyle(list).borderTopWidth === '1px' && rows.length > 0 && rows.every(row => {
+          const css = getComputedStyle(row);
+          return css.borderWidth === '0px 0px 1px' && css.borderRadius === '0px' && css.boxShadow === 'none';
+        });
+      })()`), selector + ' should have only horizontal dividers');
+      assert.ok(await js(`(() => {
+        const list = document.querySelector(${JSON.stringify(selector)});
+        const family = getComputedStyle(document.getElementById('capPanel')).fontFamily;
+        const matches = (node, size, weight) => {
+          const style = getComputedStyle(node);
+          return style.fontFamily === family && style.fontSize === size + 'px' && style.fontWeight === weight &&
+            style.letterSpacing === 'normal' && Math.abs(parseFloat(style.lineHeight) - size * 1.45) < 0.1;
+        };
+        return [...list.children].filter(row => !row.hidden).every(row => {
+          const title = row.querySelector('.cap-skill-title b, .cap-plugin-title b, .cap-template-copy b, .cap-directory-copy > b > span[data-user-content]');
+          const description = row.querySelector('.cap-skill-purpose, .cap-plugin-desc, .connector-library-description, .cap-directory-copy > span[data-user-content]');
+          return matches(title, 16, '600') && matches(description, 14, '400');
+        });
+      })()`), selector + ' should match the default skill title and description typography');
+    };
+    const checkFilters = async () => {
+      assert.ok(await js(`(() => {
+        const rect = selector => document.querySelector(selector).getBoundingClientRect();
+        const filters = ['#capPluginSource', '#capPluginCategory', '#capPluginStatus'].map(rect);
+        const requests = rect('#capPluginSubmissions');
+        const gap = requests.left - filters.at(-1).right;
+        return gap >= 0 && gap <= 16 && filters.every(r => r.width > 0 && Math.abs(r.top - requests.top) < 4) &&
+          Math.abs(rect('#capPluginLayout').right - rect('.cap-library-toolbar').right) < 2;
+      })()`), 'plugin filters should sit next to My requests on the right');
+    };
+    const activeBar = '.cap-market-dot[aria-current=true]';
+    const checkBars = async () => {
+      assert.ok(await js(`(() => {
+        const banner = document.querySelector('.cap-market-carousel').getBoundingClientRect();
+        const group = document.querySelector('.cap-market-controls');
+        const bars = group.getBoundingClientRect();
+        return Math.abs((bars.left + bars.right - banner.left - banner.right) / 2) < 1 &&
+          banner.bottom - bars.bottom >= 0 && banner.bottom - bars.bottom < 16 &&
+          group.children.length === 3 && [...group.children].every(button =>
+            button.matches('.cap-market-dot') && parseFloat(getComputedStyle(button, '::before').height) <= 4);
+      })()`), 'only small indicator bars at the bottom center of the banner');
+    };
+    const motion = value => win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia',
+      { features: [{ name: 'prefers-reduced-motion', value }] });
     await win.loadFile(desk, { query: { panel: 'workspace', view: 'create' } });
     await until('window.fixtureReady');
+    win.webContents.debugger.attach('1.3');
+    await motion('reduce');
+    // Suppress only the transient "Skin changed" toast in the offscreen fixture.
+    await js('window.petSay = () => {}; void 0');
     await js("SoduWorkI18n.setLocale('zh-CN'); WorkspaceHost.open('skills', {}); void 0");
     await until('document.querySelector(".cap-library-pick")');
     const skins = await js('SkinRegistry.getSelectableSkins().map(s => s.id)');
@@ -148,6 +231,17 @@ if (typeof electron === 'string') {
       await until('document.querySelector(' + JSON.stringify(target) + ')');
       await delay(200);
       await js('window.firstTab = document.querySelector(".cap-tab.on"); void 0');
+      const layout = await js(`(() => {
+        const rect = selector => document.querySelector(selector).getBoundingClientRect();
+        const panel = rect('#capPanel');
+        const header = rect('.cap-toolbar-inner');
+        const catalog = rect('.cap-hub-heading');
+        const grid = document.querySelector('.cap-plugin-grid,.cap-market-list')?.getBoundingClientRect();
+        return { gutter: header.left - panel.left, alignment: Math.abs(header.left - catalog.left),
+          cards: grid ? Math.abs(grid.left - catalog.left) : 0 };
+      })()`);
+      assert.ok(layout.gutter >= 18 && layout.gutter <= 35 && layout.alignment < 2 && layout.cards < 2,
+        tab + ' should match the Apps page gutters: ' + JSON.stringify(layout));
       const colors = new Set(), fills = new Set();
       for (const id of skins) {
         await skin(id);
@@ -179,11 +273,15 @@ if (typeof electron === 'string') {
         await checkAction(tab === 'market' ? '.cap-market-hero .primary' : '#capAddButton', id);
         if (tab === 'skills') {
           const track = await js(`(() => {
-            const s = getComputedStyle(document.querySelector('.cap-skill-card .cap-dir-switch.on'));
-            return [s.backgroundColor, s.backgroundImage];
+            const on = getComputedStyle(document.querySelector('.cap-skill-card .cap-dir-switch.on'));
+            const off = getComputedStyle(document.querySelector('.cap-skill-card .cap-dir-switch:not(.on)'));
+            return { color:on.backgroundColor, image:on.backgroundImage, off:off.backgroundImage };
           })()`);
-          if (id === 'box-biz') assert.match(track[1], /linear-gradient/, label);
-          else assert.deepEqual(track, [result.accent, 'none'], label);
+          assert.equal(track.off, 'none', label);
+          if (id === 'box-biz') {
+            assert.match(track.image, /linear-gradient/, label);
+            assert.equal(new Set(track.image.match(/rgb\([^)]+\)/g)).size, 4, 'four lid colors in the on track');
+          } else assert.deepEqual([track.color, track.image], [result.accent, 'none'], label);
         }
         colors.add(result.accent);
         fills.add(result.fill);
@@ -193,7 +291,26 @@ if (typeof electron === 'string') {
       if (target.endsWith('stop')) assert.ok(fills.size >= 3, tab + ' illustration should change with the palette');
       await skin('soduwork-logo');
       await capture(tab);
-      if (tab === 'connections') {
+      if (tab === 'plugins') {
+        await checkFilters();
+        await checkRows('.cap-plugin-grid');
+        await click('#capPluginLayout');
+        await checkRows('.cap-plugin-grid.is-list');
+        await click('#capPluginLayout');
+        await js(`const source = document.getElementById('capPluginSource');
+          source.value = 'personal'; source.dispatchEvent(new Event('change'))`);
+        await click('#capPluginClear');
+        await click('#capPluginSubmissions');
+        await until('document.getElementById("capRecordSearch")?.checkVisibility()');
+        await click('#capModalClose');
+      } else if (tab === 'connections') {
+        await click('[data-library-expand]');
+        await checkRows('.connector-library-grid:not(.compact)');
+        await js('document.querySelector("#commonConnectorsHeading").scrollIntoView({ block: "start" })');
+        await capture('connections-expanded');
+        await click('[data-library-expand]');
+        await until('document.querySelector(".connector-library-grid.compact")');
+        await js('document.getElementById("capContent").scrollTop = 0');
         await click('[data-connection-group=attention]');
         assert.match(await js('document.getElementById("capContent").innerText'), /Gmail/);
         await click('[data-connection-group=all]');
@@ -221,6 +338,7 @@ if (typeof electron === 'string') {
         await capture('mobile');
         await click('#capModalClose');
       } else if (tab === 'skills') {
+        await checkRows('.cap-skill-list');
         await click('#capSkillHelp');
         assert.ok(await js('!document.querySelector("#capModalLayer").classList.contains("cap-hub-drawer")'));
         await until('document.querySelector("#capSkillSourcesImport")');
@@ -231,11 +349,84 @@ if (typeof electron === 'string') {
       } else if (tab === 'market') {
         await skin('box-biz');
         await click('[data-market-available]');
-        assert.equal(await js('document.querySelector("[data-cap-market-open=example-2]")'), null);
+        assert.equal(await js('document.querySelector(".cap-market-list [data-cap-market-open=example-2]")'), null);
         assert.match(await js(`getComputedStyle(document.querySelector('[data-market-available] i')).backgroundImage`), /linear-gradient/);
         assert.match(await js(`getComputedStyle(document.querySelector('.cap-hub-filters [aria-pressed=true]')).backgroundImage`), /linear-gradient/);
         await click('[data-market-available]');
         await skin('soduwork-logo');
+        await checkRows('.cap-market-list');
+        const hero = 'document.querySelector(".cap-market-hero button").dataset.capMarketOpen';
+        const progress = 'document.querySelector(".cap-market-carousel").getAnimations({ subtree: true })' +
+          '.find(a => a.animationName === "cap-market-advance")';
+        assert.equal(await js(hero), 'example-0');
+        assert.ok(await js('!' + progress), 'reduced motion disables rotation');
+        await checkBars();
+        const arrow = key => js(`(() => {
+          const bar = document.querySelector('${activeBar}');
+          bar.focus();
+          bar.dispatchEvent(new KeyboardEvent('keydown', { key: '${key}', bubbles: true }));
+          return document.activeElement.matches('${activeBar}');
+        })()`);
+        assert.ok(await arrow('ArrowLeft'));
+        assert.equal(await js(hero), 'example-2');
+        await until('!document.querySelector(".cap-market-art img") && document.querySelector(".cap-market-art svg")');
+        assert.ok(await arrow('ArrowRight'));
+        assert.equal(await js(hero), 'example-0');
+        await js('document.activeElement.blur()');
+        await motion('no-preference');
+        await until(progress);
+        await click(activeBar);
+        await until(progress + '?.playState === "paused"');
+        await click(activeBar);
+        await until(progress + '?.playState === "running"');
+        await js('document.querySelector(".cap-market-hero button").focus()');
+        await until(progress + '?.playState === "paused"');
+        await js('document.activeElement.blur()');
+        await until(hero + ' === "example-1"', 225);
+        await until('document.querySelector(".cap-market-art img")?.naturalWidth === 1200');
+        await click(activeBar);
+        await capture('market-carousel');
+        const grid = 'Array.from(document.querySelectorAll(".cap-market-list [data-cap-market-open]"), ' +
+          'button => button.dataset.capMarketOpen)';
+        await js('window.marketBanner = document.querySelector(".cap-market-carousel"); void 0');
+        for (const [category, ids] of [
+          ['dev', [3, 6]], ['office', [1, 2, 4]], ['research', [0, 5]], ['', [0, 1, 2, 3, 4, 5, 6]],
+        ]) {
+          await click('[data-cap-category="' + category + '"]');
+          assert.ok(await js('window.marketBanner === document.querySelector(".cap-market-carousel")'));
+          assert.equal(await js(hero), 'example-1');
+          assert.deepEqual(await js(grid), ids.map(id => 'example-' + id));
+          assert.equal(await js('document.activeElement.dataset.capCategory'), category);
+          if (category === 'dev') await capture('market-category');
+        }
+        await click('.cap-market-hero button');
+        await until('document.querySelector("#capModalTitle").textContent.includes("数据分析")');
+        await click('#capModalClose');
+        await click('.cap-market-dot:nth-child(3)');
+        assert.equal(await js(hero), 'example-2');
+        // Replacing only a cover must invalidate the catalog revision and restart the clock.
+        await js(`(() => {
+          const offers = window.fixtureData.pluginCatalog.items;
+          offers.find(x => x.pluginId === 'example-0').marketPolicy.coverImage =
+            offers.find(x => x.pluginId === 'example-1').marketPolicy.coverImage;
+        })()`);
+        await click('#capCatalogRefresh');
+        await until(hero + ' === "example-0"');
+        await until('document.querySelector(".cap-market-art img")?.naturalWidth === 1200');
+        await until(progress + '?.playState === "paused"');
+        await click(activeBar);
+        await until(hero + ' === "example-1"', 225);
+        await click('[data-market-available]');
+        assert.equal(await js(hero), 'example-1');
+        assert.ok(!(await js(grid)).includes('example-2'));
+        await click('.cap-market-dot:nth-child(3)');
+        assert.equal(await js(hero), 'example-2');
+        await click('[data-market-available]');
+        await js("SoduWorkI18n.setLocale('en-US'); void 0");
+        await until('document.querySelector(".cap-market-dot[aria-current=true]")?.title === "Pause slideshow"');
+        await click(activeBar);
+        await until('document.querySelector(".cap-market-dot[aria-current=true]")?.title === "Resume slideshow"');
+        await js("SoduWorkI18n.setLocale('zh-CN'); void 0");
         await click('#capMyPlugins');
         await until('document.activeElement.dataset.capTab === "plugins"');
       }
@@ -255,6 +446,16 @@ if (typeof electron === 'string') {
     win.setContentSize(600, 810);
     for (const tab of Object.keys(targets)) {
       await click('[data-cap-tab="' + tab + '"]');
+      if (tab === 'plugins') await checkFilters();
+      if (tab === 'market') {
+        await click('.cap-market-dot:nth-child(2)');
+        await checkBars();
+        await until('document.querySelector(".cap-market-art img")?.naturalWidth === 1200');
+        assert.ok(await js('document.querySelector(".cap-market-controls").getBoundingClientRect().left > ' +
+          'document.querySelector(".cap-market-hero button").getBoundingClientRect().right || ' +
+          'document.querySelector(".cap-market-controls").getBoundingClientRect().top > ' +
+          'document.querySelector(".cap-market-hero button").getBoundingClientRect().bottom'));
+      }
       await capture(tab + '-narrow');
       assert.ok(await js('Array.from(document.querySelectorAll("#capContent,.cap-hub-heading,.cap-toolbar")).every(e => e.scrollWidth <= e.clientWidth + 1)'), tab);
     }
@@ -262,6 +463,7 @@ if (typeof electron === 'string') {
       window.dispatchEvent(new CustomEvent('soduwork-data-scope-changed')); void 0`);
     assert.ok(await js('!document.querySelector("#capSearch") && !document.querySelector("#capContent")'));
     console.log('Four workspace catalogs passed across', skins.length, 'appearances and a narrow window.');
+    win.webContents.debugger.detach();
     win.destroy();
     app.exit(0);
   }).catch(error => { console.error(error); app.exit(1); });

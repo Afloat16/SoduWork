@@ -130,11 +130,11 @@ test('chat consent keeps the visible permission menu corner through zoom and dis
   const above = create(f.parent, { source, anchor }, screen);
   for (const height of [260, 360, 430]) {
     const card = above(height);
-    assert.equal(card.x + 6, 200 + 200 * 1.25);
-    assert.equal(card.y + card.height - 6, 100 + 392 * 1.25);
+    assert.equal(card.x, 200 + 200 * 1.25);
+    assert.equal(card.y + card.height, 100 + 392 * 1.25);
   }
   const below = create(f.parent, { source, anchor: { ...anchor, top: 50, menuEdge: 88 } }, screen);
-  assert.equal(below(330).y + 6, 100 + 88 * 1.25);
+  assert.equal(below(330).y, 100 + 88 * 1.25);
   const edge = create(f.parent, { source, anchor: { ...anchor, left: 695 } }, screen);
   assert.ok(edge(330).x + edge(330).width <= 1200);
 });

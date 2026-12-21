@@ -17,11 +17,14 @@ function observe(state, event) {
   const id = String(event?.toolCallId || '');
   if (!id) return;
   if (event.type === 'tool_execution_start') {
-    if (!state.pending.has(id)) state.pending.set(id, fingerprint([event.toolName, event.args]));
+    if (!state.pending.has(id)) state.pending.set(id, {
+      call: fingerprint([event.toolName, event.args]),
+      setupStatus: event.toolName === 'soduwork_agent_setup' && event.args?.action === 'status',
+    });
     return;
   }
   if (event.type !== 'tool_execution_end' || !state.pending.has(id)) return;
-  const call = state.pending.get(id);
+  const { call, setupStatus } = state.pending.get(id);
   state.pending.delete(id);
   const content = event.result?.content;
   // Native successful commands such as mkdir may have no stdout. A confirmed
@@ -32,7 +35,15 @@ function observe(state, event) {
       part?.type === 'text' ? String(part.text || '').trim() : part?.type === 'image' && part.data);
   const result = meaningful && call && fingerprint([call, content]);
   const repeated = result && state.recent.has(result);
-  state.noProgress = event.isError || event.result?.isError || !result || repeated ? state.noProgress + 1 : 0;
+  // The setup service verifies ownership and bounds the wait per job. An unchanged
+  // poll neither advances the counter nor clears failures from unrelated calls.
+  const details = event.result?.details;
+  const waiting = setupStatus && event.isError === false && !event.result?.isError &&
+    event.state !== 'cancelled' && details?.state === 'running' &&
+    (details.operation === 'install' || details.operation === 'update') && Number.isInteger(details.progressLines);
+  if (!(repeated && waiting)) {
+    state.noProgress = event.isError || event.result?.isError || !result || repeated ? state.noProgress + 1 : 0;
+  }
   if (result) {
     state.recent.delete(result);
     state.recent.add(result);

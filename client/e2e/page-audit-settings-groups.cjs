@@ -25,7 +25,7 @@ module.exports = async function checkSettingsGroups({ win, js, click, type, unti
   };
 
   await js('fixtureOverrides.syncConfig = () => true; void 0');
-  await go('settings');
+  await go('skin');
   for (const size of ['small', 'large', 'medium']) {
     await click('#fontSeg [data-font="' + size + '"]');
     for (const [width, height] of [[560, 440], [960, 700]]) {
@@ -38,11 +38,12 @@ module.exports = async function checkSettingsGroups({ win, js, click, type, unti
           sidebar: [sidebar.left, sidebar.right], rows: [...group.querySelectorAll('button')].map(button => {
             const row = button.getBoundingClientRect(), icon = button.querySelector('svg').getBoundingClientRect();
             const text = button.querySelector('span').getBoundingClientRect();
-            return { left:row.left, right:row.right, top:row.top, icon:icon.left, text:text.left,
+            return { key:button.dataset.view, left:row.left, right:row.right, top:row.top, icon:icon.left, text:text.left,
               singleLine:text.height <= parseFloat(getComputedStyle(button).lineHeight) + 1 };
           }) };
       })`);
-      assert.deepEqual(groups.map(group => group.rows.length), [2, 4, 4]);
+      assert.deepEqual(groups.map(group => group.rows.length), [2, 4, 2, 4]);
+      assert.deepEqual(groups.at(-1).rows.map(row => row.key), ['settings', 'skin', 'companions', 'shortcuts']);
       const first = groups[0].rows[0];
       for (const group of groups) {
         near(group.label - first.left, 12, 'section heading inset');
@@ -62,7 +63,7 @@ module.exports = async function checkSettingsGroups({ win, js, click, type, unti
     const node = {runnerId:'demo', label:'示例执行机', owned:true, online:true, scope:'current-instance', agents:[{key:'pi',name:'Pi',installed:true}]};
     fixtureData.runners.runners = [node]; fixtureData.localAgentSetup = {machines:[node], modelCount:0}; void 0`);
   await go('account');
-  await edges('#personalAccountSummary', '#personalAccountContent');
+  await edges('#personalAccountContent', '[data-account-section="devices"]');
   for (const key of ['devices', 'privacy', 'security']) {
     const section = '[data-account-section="' + key + '"]';
     await edges(section + ' .ac-section-head', section + ' .ac-section-body');
@@ -131,13 +132,111 @@ module.exports = async function checkSettingsGroups({ win, js, click, type, unti
   await edges('.usage-grid', '.usage-analysis');
   await edges('.usage-grid', '.usage-records');
   await go('skin');
+  // The marker scales with the heading font. Measure the gutter before it.
   const skinTitleLeft = await js(`(() => {
-    const range = document.createRange(); range.selectNodeContents(document.querySelector('.skin-section-title').firstChild);
-    return range.getBoundingClientRect().left;
+    const title = document.querySelector('.skin-section-title');
+    const range = document.createRange(); range.selectNodeContents(title.firstChild);
+    return range.getBoundingClientRect().left - parseFloat(getComputedStyle(title, '::before').width)
+      - parseFloat(getComputedStyle(title).columnGap);
   })()`);
-  near(skinTitleLeft - (await rect('.skin-grid')).left, 14, 'appearance section title');
+  near(skinTitleLeft - (await rect('.skin-grid')).left, 8, 'appearance section title marker');
   await shot('appearance-groups');
+  assert.equal(await js('document.querySelectorAll("#companionsPanel .companion-visual").length'), 0);
+  await go('companions');
+  assert.equal(await js('document.getElementById("petVisibleChk").labels[0].textContent.trim()'), '桌面伙伴');
+  assert.deepEqual(await js('[...document.querySelectorAll(".companion-heading")].map(el => el.firstChild.textContent)'),
+    ['桌角小星球', '萌宠事务所', '搭子工作室']);
+  assert.deepEqual(await js('[...document.querySelectorAll(".companion-group")].map(el => [el.dataset.group, el.querySelectorAll(".companion-card").length])'),
+    [['still', 6], ['animal', 4], ['assistant', 4]]);
+  const initialTheme = await js('currentSkinId()');
+  await click('[data-companion-id="jade-orb"]');
+  assert.equal(await js('document.querySelector(".companion-tabs").checkVisibility()'), false);
+  assert.equal(await js('document.querySelector(".companion-actions").checkVisibility()'), false);
+  assert.equal(await js('document.querySelector("#companionVisibleChk").closest("label").checkVisibility()'), true);
+  for (const [id, group, name] of [['basketball-chick', 'animal', '篮球小鸡'], ['yaochuan', 'assistant', '曜川']]) {
+    await click('[data-group="' + group + '"] .companion-card[data-companion-id="' + id + '"]');
+    assert.equal(await js('document.getElementById("companionName").textContent'), name);
+    assert.equal(await js('document.querySelector(".companion-model .companion-visual").dataset.characterId'), id);
+    assert.equal(await js('currentSkinId()'), initialTheme);
+  }
+  await click('[data-companion-id="red-panda"]');
+  await click('[data-preview-state="working"]');
+  assert.equal(await js('document.querySelector(".companion-model .companion-visual").dataset.pose'), 'working');
+  assert.equal(await js('currentSkinId()'), initialTheme);
+  for (const width of [560, 800, 1440]) {
+    await resize(width, 700);
+    const preview = await rect('.companion-preview'), catalog = await rect('.companions-catalog');
+    assert.ok(preview.left >= catalog.right - 1 || preview.bottom <= catalog.top + 1, 'companion preview overlaps catalog at ' + width);
+    assert.ok(await js('document.querySelector(".companions-body").scrollWidth <= document.querySelector(".companions-body").clientWidth + 1'));
+  }
+  await shot('desktop-companions');
+  await click('[data-companion-tab="behavior"]');
+  await until('!document.getElementById("companionBehavior").hidden');
+  const previewPose = 'document.querySelector(".companion-model .companion-visual").dataset.pose';
+  assert.equal(await js(previewPose), 'ready');
+  await until('document.querySelectorAll(".companion-pose img").length === 3 && [...document.querySelectorAll(".companion-pose img")].every(img => img.naturalWidth && img.src.endsWith("red-panda-poses.webp"))');
+  assert.equal(await js('document.getElementById("companionUntilRest").textContent'), '5 分钟后');
+  assert.equal(await js('document.getElementById("companionUntilSleep").textContent'), '10 秒后');
+  assert.equal(await js('document.getElementById("companionIdleMinutes").value'), '5');
+  assert.equal(await js('document.querySelectorAll(".companion-model .companion-visual").length'), 1);
+  await shot('desktop-companion-behavior');
+  const model = await rect('.companion-model');
+  const gesture = 'document.querySelector(".companion-model .companion-picture").dataset.gesture';
+  const sleepLabel = 'document.getElementById("companionTrySleep").textContent';
+  const lookRight = () => win.webContents.sendInputEvent({
+    type: 'mouseMove', x: Math.round(model.right - 15), y: Math.round(model.top + model.height / 2)
+  });
+  await click('#companionTrySleep');
+  assert.equal(await js(previewPose), 'resting');
+  assert.equal(await js('document.getElementById("companionIdleFlow").dataset.current'), 'resting');
+  await until(gesture + ' === "sleep"');
+  assert.equal(await js('document.getElementById("companionIdleFlow").dataset.current'), 'sleep');
+  assert.equal(await js(sleepLabel), '唤醒');
+  await until('document.querySelector(".companion-model img").complete && document.querySelector(".companion-model img").naturalWidth');
+  assert.match(await js('document.querySelector(".companion-model img").src'), /red-panda-poses\.webp$/);
+  await shot('desktop-companion-nap');
+  lookRight();
+  await until(sleepLabel + ' === "试试打盹"');
+  assert.equal(await js(previewPose), 'ready');
+  if (!await js('matchMedia("(prefers-reduced-motion: reduce)").matches')) {
+    await until('parseFloat(document.querySelector(".companion-model .companion-picture").style.getPropertyValue("--companion-turn")) > 0');
+  }
+  await click('.companion-model');
+  await until(gesture + ' === "hop"');
+  await click('#companionTrySleep');
+  await click('#companionTrySleep');
+  assert.equal(await js(sleepLabel), '试试打盹');
+  await click('[data-companion-follow="fixed"]');
+  await click('#companionClick');
+  await click('.companion-model');
+  assert.equal(await js(gesture), undefined);
+  await click('#companionIdle');
+  assert.equal(await js('document.getElementById("companionIdleMinutes").disabled'), true);
+  assert.equal(await js('document.getElementById("companionIdleDetails").hidden'), true);
+  assert.equal(await js('document.getElementById("companionTrySleep").hidden'), true);
+  await click('#companionEnabled');
+  assert.deepEqual(await js('[...document.querySelectorAll("#companionBehavior :is(input,button,select):disabled")].map(e => e.id || e.dataset.companionFollow)'),
+    ['gaze', 'fixed', 'companionClick', 'companionIdle', 'companionIdleMinutes']);
+  await click('#companionEnabled');
+  assert.deepEqual(await js('CompanionBehavior.preferences(cfg)'), {enabled:true, follow:'fixed', click:false, idle:false, idleMinutes:5});
+  await click('#companionIdle');
+  await click('#companionClick');
+  await click('[data-companion-follow="gaze"]');
+  assert.equal(await js('document.getElementById("companionIdleMinutes").disabled'), false);
+  assert.equal(await js('document.getElementById("companionTrySleep").hidden'), false);
+  assert.equal(await js('currentSkinId()'), initialTheme);
+  for (const width of [560, 800, 1440]) {
+    await resize(width, 700);
+    const preview = await rect('.companion-preview'), behavior = await rect('#companionBehavior');
+    assert.ok(preview.left >= behavior.right - 1 || preview.bottom <= behavior.top + 1, 'companion preview overlaps behavior at ' + width);
+    assert.ok(await js('document.querySelector(".companions-body").scrollWidth <= document.querySelector(".companions-body").clientWidth + 1'));
+  }
+  await click('[data-companion-tab="appearance"]');
+  assert.equal(await js('document.querySelector(".companion-card[aria-pressed=true]").dataset.companionId'), 'red-panda');
+  assert.equal(await js('document.querySelector(".companion-actions").hidden'), false);
   await go('shortcuts');
+  assert.equal(await js('document.querySelectorAll("#companionsPanel .companion-visual").length'), 0);
+  report.checks.push('Desktop companions: three categories, independent selection, action preview, behavior preferences, tilt, click, nap and wake, responsive layout and cleanup');
   for (const width of [560, 960]) {
     await resize(width, 700);
     const search = await rect('.shortcuts-search'), reset = await rect('[data-shortcut-reset-all]');

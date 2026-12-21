@@ -124,7 +124,6 @@
 .sch-i-state:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .sch-i-state:disabled{cursor:wait;opacity:.65}
 .sch-i-title{font-size:var(--ui-font-14-5, 14.5px);font-weight:400;color:var(--ink);letter-spacing:-.012em;line-height:1.38}
-.sch-i-off{font-size:max(var(--font-min-readable, 14.5px), 11px);color:var(--ink-4);background:var(--bg-2,#f2f2f4);border-radius:20px;padding:2px 9px}
 .sch-i-meta{font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-3);line-height:1.5}
 .sch-i-meta b{font-weight:590;color:var(--ink-2)}
 .sch-i-note{max-width:78ch;font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-3);line-height:1.62;
@@ -436,8 +435,6 @@ select.sch-in option{background:var(--bg-0,#fff);color:var(--ink)}
 @media(forced-colors:active){
   select.sch-in{appearance:auto;-webkit-appearance:auto;background-image:none;background-color:Canvas;color:CanvasText}
 }
-.sch-f-row{display:flex;gap:10px;flex-wrap:wrap}
-.sch-f-row > span{flex:0 0 auto;min-width:96px}
 .sch-chk{display:flex;align-items:center;gap:7px;font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-12-5, 12.5px));color:var(--ink-2)}
 .sch-f-acts{display:flex;justify-content:flex-end;gap:8px;margin-top:6px}
 
@@ -600,7 +597,6 @@ select.sch-in option{background:var(--bg-0,#fff);color:var(--ink)}
 @container (max-width:1020px){.sch-recipes>div{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @container (max-width:640px){.sch-recipes>div{grid-template-columns:1fr}}
 
-
 /* Final automation workbench visual system. */
 /* The schedule page reads as a calm workbench: template choice first, live plans second. */
 html[data-desk-panel="workspace"] #schPanel{
@@ -722,68 +718,7 @@ html[data-desk-panel="workspace"] #schPanel > .sch-body > *{
 }
 
 /* Schedule cards: 12px is the readability floor; hierarchy comes from weight and spacing. */
-#schPanel .sch-i-when b,
-#schPanel .sch-i-off,
-#schPanel .sch-i-err,
-#schPanel .sch-i-caps i,
-#schPanel .sch-i-foot,
-#schPanel .sch-run-drawer-title > span,
-#schPanel .sch-run-drawer-title p,
-#schPanel .sch-run-overview small,
-#schPanel .sch-run-drawer-note b,
-#schPanel .sch-run-drawer-note small,
-#schPanel .sch-run-state,
-#schPanel .sch-run-main > i,
-#schPanel .sch-run-error,
-#schPanel .sch-run-proof > i,
-#schPanel .sch-runs-load small,
-#schPanel .sch-runs-empty small,
-#schPanel .sch-editor-title small,
-#schPanel .sch-editor-title p,
-#schPanel .sch-confirm i,
-#schPanel .md-stat,
-#schPanel .md-row-n,
-#schPanel .md-row-st,
-#schPanel .md-caret,
-#schPanel .md-eye,
-#schPanel .md-test,
-#schPanel .md-meta,
-#schPanel .md-link,
-#schPanel .md-addin,
-#schPanel .md-url,
-#schPanel .md-sec-x,
-#schPanel .md-sub,
-#schPanel .md-from,
-#schPanel .md-prov-u,
-#schPanel .md-prov-tag,
-#schPanel .md-mtag,
-#schPanel .md-prov-hint,
-#schPanel .md-clear,
-#schPanel .md-addbtn,
-#schPanel .sk-c-src,
-#schPanel .sch-sec i,
-#schPanel .sch-f-lbl,
-#schPanel .sch-chk em,
-#schPanel .sch-mode-btn i,
-#schPanel .sch-cap i,
-#schPanel .sch-ready b,
-#schPanel .sch-ready small,
-#schPanel .sch-retry-row .sch-in,
-#schPanel .sch-plugin-empty,
-#schPanel .sch-plugin-title i,
-#schPanel .sch-plugin-title em,
-#schPanel .sch-plugin-card > p,
-#schPanel .sch-plugin-flow span,
-#schPanel .sch-method-missing b,
-#schPanel .sch-method-kind i,
-#schPanel .sch-version-policy > span,
-#schPanel .sch-version-policy label i,
-#schPanel .sch-version-policy > small,
-#schPanel .sch-method-note,
-#schPanel .sch-plugin-blockers span,
-#schPanel .sch-plugin-field > span,
-#schPanel .sch-plugin-check span,
-#schPanel .sch-recipes > header span{
+#schPanel .sch-i-when b,#schPanel .sch-i-err,#schPanel .sch-i-caps i,#schPanel .sch-i-foot,#schPanel .sch-run-drawer-title > span,#schPanel .sch-run-drawer-title p,#schPanel .sch-run-overview small,#schPanel .sch-run-drawer-note b,#schPanel .sch-run-drawer-note small,#schPanel .sch-run-state,#schPanel .sch-run-main > i,#schPanel .sch-run-error,#schPanel .sch-run-proof > i,#schPanel .sch-runs-load small,#schPanel .sch-runs-empty small,#schPanel .sch-editor-title small,#schPanel .sch-editor-title p,#schPanel .sch-confirm i,#schPanel .md-stat,#schPanel .md-row-n,#schPanel .md-row-st,#schPanel .md-caret,#schPanel .md-eye,#schPanel .md-test,#schPanel .md-meta,#schPanel .md-link,#schPanel .md-addin,#schPanel .md-url,#schPanel .md-sec-x,#schPanel .md-sub,#schPanel .md-from,#schPanel .md-prov-u,#schPanel .md-prov-tag,#schPanel .md-mtag,#schPanel .md-prov-hint,#schPanel .md-clear,#schPanel .md-addbtn,#schPanel .sk-c-src,#schPanel .sch-sec i,#schPanel .sch-f-lbl,#schPanel .sch-chk em,#schPanel .sch-mode-btn i,#schPanel .sch-cap i,#schPanel .sch-ready b,#schPanel .sch-ready small,#schPanel .sch-retry-row .sch-in,#schPanel .sch-plugin-empty,#schPanel .sch-plugin-title i,#schPanel .sch-plugin-title em,#schPanel .sch-plugin-card > p,#schPanel .sch-plugin-flow span,#schPanel .sch-method-missing b,#schPanel .sch-method-kind i,#schPanel .sch-version-policy > span,#schPanel .sch-version-policy label i,#schPanel .sch-version-policy > small,#schPanel .sch-method-note,#schPanel .sch-plugin-blockers span,#schPanel .sch-plugin-field > span,#schPanel .sch-plugin-check span,#schPanel .sch-recipes > header span{
   font-size:max(var(--font-min-readable, 14.5px), 12px) !important;
 }
 #schPanel .sch-i-title{font-size:var(--ui-font-15, 15px)!important;font-weight:680!important}

@@ -20,9 +20,9 @@ test('personal account owns account controls while preferences retains one entry
   assert.equal(html.split('href="components/client-auth/personal-account.css"').length - 1, 1);
   const css = read('components/client-auth/personal-account.css');
   assert.match(css, /#personalAccountPanel:not\(\.show\),[\s\S]*?\[hidden\]\s*\{\s*display:\s*none\s*!important/);
-  assert.match(css, /--account-max-width:\s*800px/);
-  assert.match(css, /width: min\(100%, var\(--account-max-width\)\)/);
-  assert.match(account, /<details[^>]*><summary>绑定信息<\/summary><p[^>]*id="boxBindNote"/);
+  assert.match(css, /@container personal-account \(max-width: 880px\)/);
+  assert.match(account, /id="accountRename" hidden/);
+  assert.match(account, /id="boxBindNote" hidden/);
   assert.match(css, /var\(--ws-main-left/);
   assert.match(css, /prefers-reduced-motion/);
 });
@@ -30,8 +30,8 @@ test('personal account owns account controls while preferences retains one entry
 test('settings navigation distinguishes the personal information link from the account page title', () => {
   const source = read('components/workspace/workspace-shell.js');
   const groups = vm.runInNewContext(source.match(/const SETTINGS_GROUPS = (\[[\s\S]*?\n  \]);/)[1]);
-  assert.equal(groups.some(group => group[0] === '个人账户'), false);
-  const accountGroup = groups.find(group => group[2] === 'accountUsage');
+  assert.equal(groups.some(group => group[0] === '个人账户'), true);
+  const accountGroup = groups.find(group => group[2] === 'personalAccount');
   assert.equal(JSON.stringify(accountGroup[1]), JSON.stringify(['account', 'usage']));
   const keys = groups.flatMap(group => group[1]);
   assert.equal(keys.filter(key => key === 'account').length, 1);
@@ -75,15 +75,13 @@ test('workspace routes account tabs and releases account listeners before anothe
   assert.deepEqual(events.slice(-2), ['settings:close', 'account:devices']);
 });
 
-test('both bottom avatar entry points open the personal account security page', () => {
+test('only the rail avatar opens the personal account security page', () => {
   const source = read('components/workspace/workspace-shell.js');
   assert.match(source, /function openPersonalAccount\(\)[\s\S]*?WorkspaceHost\.open\('account', \{ tab: 'security' \}\)/);
-  assert.match(source, /#wsMine[\s\S]*?openPersonalAccount\(\)/);
   assert.match(source, /#wsRailMine[\s\S]*?openPersonalAccount\(\)/);
-  assert.match(source, /id="wsMine"[^>]*title="打开个人信息"/);
-  assert.match(source, /id="wsRailMine"[^>]*title="打开个人信息"/);
+  assert.doesNotMatch(source, /id="wsMine"/);
+  assert.match(source, /id="wsRailMine"[^>]*aria-label=/);
   const css = read('components/workspace/workspace-navigation.css');
-  assert.match(css, /\.ws-avatar\s*>\s*\.ac-account-avatar-image[\s\S]*?border-radius:50%/);
   assert.match(css, /\.ws-rail-avatar\s*>\s*\.ac-account-avatar-image[\s\S]*?border-radius:50%/);
 });
 
@@ -98,9 +96,7 @@ test('account summary provides a keyboard profile editor trigger', () => {
   const source = read('components/client-auth/account-center.js');
   const auth = read('components/client-auth/client-auth.js');
   assert.match(source, /openProfileEditor/);
-  assert.match(auth, /data-account-profile-editor/);
-  assert.match(auth, /event\.key !== 'Enter'/);
-  assert.match(auth, /event\.key !== ' '/);
+  assert.match(auth, /<button type="button"[^>]*data-account-profile-editor/);
 });
 
 test('account deep links survive main-process validation and initial desk parsing', () => {

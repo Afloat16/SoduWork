@@ -13,6 +13,13 @@ const css = read('components/panels/work-composer.css');
 const chatCss = read('components/panels/panels-chat.css');
 const intentCss = read('components/panels/work-intent.css');
 
+test('workspace navigation reads the compose stage while titlebar flow stays independent', () => {
+  const navigation = read('components/workspace/workspace-navigation.css');
+  assert.doesNotMatch(navigation, /:has\([^)]*#composePanel/);
+  assert.match(navigation, /\[data-compose-stage=["']compose["']\]/);
+  assert.doesNotMatch(read('components/skin-manager/skin-flow.css'), /#composePanel|data-compose-stage|data-workspace-view/);
+});
+
 test('new composer groups add/access/workspace separately from compact model and Agent controls', () => {
   assert.match(composer, /querySelector\('\.wc-tools'\)\.appendChild\(more\)/);
   assert.match(composer, /toolbarContext\.insertBefore\(permission, workspace\)/);
@@ -27,11 +34,18 @@ test('new composer groups add/access/workspace separately from compact model and
 });
 
 test('active model trigger is compact without shrinking its label or model list', () => {
-  assert.match(chatCss, /\.nmodel\{[^}]*max-width:136px/);
-  assert.match(chatCss, /\.nmodel-button\{[^}]*max-width:100%[^}]*gap:4px[^}]*font-size:max\(var\(--font-min-readable,\s*14\.5px\),\s*var\(--ui-font-13,\s*13px\)\)/);
+  const declarations = (rule, name) => rule.split(';').map(s => s.trim()).filter(s => s.startsWith(name + ':'));
+  const models = [...chatCss.matchAll(/(?:@media\s*\(max-width:\s*(\d+px)\)\s*\{\s*)?\.nmodel\s*\{([^}]*)\}/g)];
+  assert.deepEqual(models.map(([, breakpoint]) => breakpoint), [undefined, '720px', '480px']);
+  assert.deepEqual(models.map(([, , rule]) => declarations(rule, 'max-width')), [
+    ['max-width:164px'], ['max-width:142px'], ['max-width:112px'],
+  ]);
+  assert.match(css, /\.nbox\.work-composer \.nmodel\{max-width:120px\}/);
+  const buttons = [...chatCss.matchAll(/\.nmodel-button\s*\{([^}]*)\}/g)];
+  assert.deepEqual(buttons.flatMap(([, rule]) => declarations(rule, 'gap')), ['gap:5px']);
+  assert.match(chatCss, /\.nmodel-button\{[^}]*max-width:100%[^}]*font-size:max\(var\(--font-min-readable,\s*14\.5px\),\s*var\(--ui-font-13,\s*13px\)\)/);
   assert.match(chatCss, /\.nmodel-button>span\{[^}]*min-width:0[^}]*text-overflow:ellipsis/);
   assert.match(chatCss, /\.nmodel-button>svg\{[^}]*width:12px;height:12px;flex:none/);
-  assert.match(chatCss, /@media\(max-width:480px\)\{\.nmodel\{max-width:96px/);
   assert.match(chatCss, /\.nmodel-pop\{[^}]*width:min\(368px,calc\(100vw - 28px\)\)/);
 });
 

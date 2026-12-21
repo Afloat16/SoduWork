@@ -39,7 +39,7 @@ For source setup, we recommend [Python 3.12.x](https://www.python.org/downloads/
 
 **[Windows desktop app](https://github.com/mdiri-ai/SoduWork/releases/latest)** | [Website](https://soduwork.ai) | [Live demo](https://soduwork.ai) | [Documentation](docs/README.md) | [Docs website](https://dev.soduwork.ai) | [Releases](https://github.com/mdiri-ai/SoduWork/releases) | [Discord](https://discord.gg/AXYNrAYHy)
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/mdiri-ai/SoduWork)](https://github.com/mdiri-ai/SoduWork/releases)
 [![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#quick-start)
 [![Discord](https://img.shields.io/badge/chat-Discord-5865F2.svg)](https://discord.gg/AXYNrAYHy)
@@ -425,6 +425,8 @@ Please don't report security issues in public issues. Follow [SECURITY.md](SECUR
 
 ## License and acknowledgements
 
-SoduWork's own code is copyright MDiRi and released under the [MIT License](LICENSE). Third-party code, fonts, graphics and bundled tools keep their own licenses; see [Third-party notices](https://dev.soduwork.ai/docs/reference/third-party). The SoduWork name and logo are trademarks of MDiRi and are not licensed under MIT.
+MDiRi publishes its SoduWork code under **[MITNC-1.0 (MIT + NO CLAUDE)](LICENSE)**. This source-available license excludes Anthropic and the other parties defined in Section 2. Keep the copyright notice, permission notice and Section 2 when redistributing the code.
+
+Earlier MIT grants and separate licenses for third-party code, fonts, graphics and tools remain in effect. See the [license notices](NOTICE.md). MDiRi reserves trademark rights in the SoduWork name and logo.
 
 Thanks to Electron, React, FastAPI, SQLAlchemy and the wider open-source ecosystem, and to the agent projects SoduWork runs. Being listed here doesn't mean a project endorses SoduWork.

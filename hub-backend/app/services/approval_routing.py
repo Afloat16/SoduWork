@@ -1,14 +1,16 @@
 """Resolve configurable approval policies into explicit, auditable user-assignment snapshots."""
 from __future__ import annotations
 
-from sqlalchemy import and_, delete, inspect as sa_inspect, select
+from datetime import datetime, timezone
+
+from sqlalchemy import and_, delete, select
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import automation_models as am
 from .. import models
 from ..permissions import ALL_KEYS
 from . import rbac
-
 
 _DEFAULT_SELECTORS = {
     "baseline": [
@@ -528,6 +530,18 @@ def assignment_api(row: am.ApprovalAssignment | None) -> dict | None:
     }
 
 
+async def _has_review_access(session, task, request, uid):
+    """An assignment alone only grants access while the exact review is actionable."""
+    from . import requirement_review_access, task_access
+    expires = request.expires_at
+    if expires is not None and expires.replace(tzinfo=expires.tzinfo or timezone.utc) <= datetime.now(timezone.utc):
+        return False
+    if uid in task_access.participant_user_ids(task):
+        return True
+    return bool(uid and await requirement_review_access.pending_review_assignments(
+        session, [task.id], uid, artifact_id=request.artifact_version_id, request_id=request.id))
+
+
 async def can_decide(session: AsyncSession, task: models.Task, request: am.ApprovalRequest,
                      actor) -> tuple[bool, str]:
     uid = actor_id(actor)
@@ -539,7 +553,7 @@ async def can_decide(session: AsyncSession, task: models.Task, request: am.Appro
             return False, "这项交付要求职责分离，需求执行负责人不能审阅或批准自己的产出"
     assignments = await ensure_assignments(session, task, request)
     assigned = next((x for x in assignments if x.user_id == uid), None)
-    if assigned is None:
+    if assigned is None or (request.action == "review" and not await _has_review_access(session, task, request, uid)):
         if request.action == "review":
             return False, "本次验收未分配给你，请由需求创建人或本次指定的验收人处理"
         return False, "这项审批没有分配给你；请由流程指定的负责人处理"
@@ -555,6 +569,8 @@ async def preview_can_decide(session: AsyncSession, task: models.Task,
     uid = actor_id(actor)
     rules = dict(request.policy_snapshot or {})
     if request.action == "review":
+        if not await _has_review_access(session, task, request, uid):
+            return False
         if rules.get("reviewRoutingVersion") == 2:
             rows = list(await session.scalars(select(am.ApprovalAssignment).where(
                 am.ApprovalAssignment.request_id == request.id)))

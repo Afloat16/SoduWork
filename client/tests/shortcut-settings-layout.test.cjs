@@ -37,9 +37,10 @@ test('快捷键页只保留标题、搜索、分组列表和恢复默认，不�
   const panel = shortcutPanel(read('desk.html'));
   const source = read('components/settings/shortcut-settings.js');
   assert.match(panel, /id="shortcutsPageTitle">快捷键<\/h1>/);
-  assert.match(panel, /data-shortcut-reset-all>恢复默认<\/button>/);
+  assert.match(panel, /data-shortcut-reset-all>全部恢复默认<\/button>/);
   assert.equal((panel.match(/<input\b/g) || []).length, 1, '页面只需要一个搜索输入框');
   assert.match(panel, /type="search"[^>]*data-shortcut-search[^>]*aria-label="搜索快捷键"/);
+  assert.match(panel, /data-shortcut-filters/);
   assert.match(panel, /data-shortcut-list/);
   assert.doesNotMatch(panel, /<aside\b|PREFERENCES|data-shortcut-(?:count|customized|conflicts|platform|categories|filter|export|import|result-count)\b/);
   assert.doesNotMatch(panel, /shortcuts-(?:summary|categories|filters|kicker|page-icon)\b/);

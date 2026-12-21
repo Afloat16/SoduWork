@@ -197,6 +197,18 @@
     if (!decision) return false;
     return finalizeClose();
   }
+  function issueGateChanged(id) {
+    if (!root || String(task?.id) !== String(id)) return;
+    void refresh(id);
+    void global.RequirementsBoard?.refresh?.();
+  }
+  function mountEvidence(journey) {
+    mountedTrace = journey;
+    const delivery = R.deliveryProgress(task);
+    global.TaskExecutionJourney?.mount(journey, {taskId: task.id, compact: true,
+      suppressInlineApproval: true, suppressTimeline: true, force: true,
+      ...(delivery?.issueBlocked ? {suppressRetry:!delivery.issueOwner, onChanged:issueGateChanged} : {})});
+  }
   function mount() {
     const node = document.createElement('div'); node.className = 'rq-detail-backdrop';
     node.innerHTML = '<aside class="rq-detail" role="dialog" aria-modal="true" aria-labelledby="rqDetailTitle">' +
@@ -352,9 +364,7 @@
        */
       if (event.target.open) {
         if (mountedTrace === journey) return;
-        mountedTrace = journey;
-        global.TaskExecutionJourney?.mount(journey, {taskId: task.id, compact: true,
-          suppressInlineApproval: true, suppressTimeline: true, force: true});
+        mountEvidence(journey);
       } else {
         global.TaskExecutionJourney?.unmount(journey);
         if (mountedTrace === journey) mountedTrace = null;
@@ -467,7 +477,7 @@
       ]);
       if (request !== seq || !root) return;
       if (!value?.id) throw new Error('需求已移除或当前账号无权访问');
-      acceptTaskReply(value, taskRead); render();
+      acceptTaskReply(value, taskRead); render({initial:true});
       if (options.reviewSubmission && R.canSubmitReview(task)) {
         const more = root.querySelector('.rq-detail-more');
         more.open = true;
@@ -621,7 +631,7 @@
     const reset = picker.querySelector('[data-rq-reset-reviewer]');
     if (reset) reset.onclick = () => void setRecipient(null);
   }
-  function render() {
+  function render({initial = false} = {}) {
     conflictReload = null;
     global.ForwardSelect?.destroy(root);
     if (task.canViewExecution === false) {
@@ -757,18 +767,14 @@
     if (assignee) global.ForwardSelect?.enhance(assignee);
     projectPicker?.bind(root);
     const evidence = root.querySelector('[data-rq-execution]');
-    if (evidenceOpen && !editing && task.canViewExecution !== false && evidence) {
+    if ((evidenceOpen || (initial && delivery?.issueBlocked)) && !editing && task.canViewExecution !== false && evidence) {
       evidence.open = true;
       let journey = evidence.querySelector('[data-rq-trace]');
       // Keep the mounted evidence tree so nested disclosures and reading position survive.
       if (previousTrace && journey && typeof journey.replaceWith === 'function') {
         journey.replaceWith(previousTrace); journey = previousTrace;
       }
-      if (journey) {
-        mountedTrace = journey;
-        global.TaskExecutionJourney?.mount(journey, {taskId: task.id, compact: true,
-          suppressInlineApproval: true, suppressTimeline: true, force: true});
-      }
+      if (journey) mountEvidence(journey);
     }
   }
   /*
@@ -841,14 +847,16 @@
       ['queued', 'starting', 'running', 'waiting'].includes(routing.conversationTurn?.state);
     const preparing = ['intake', 'clarifying', 'ready'].includes(phase) && !hasExecution && task.ai?.state !== 'failed';
     const awaitingReview = phase === 'reviewing' || R.approval(task, ctx)?.action === 'review' || R.waitingOn(task, ctx).length > 0;
-    const deliveryState = task.issueDeliveryCompleted && phase === 'delivered' ? '代码已合并'
+    const deliveryState = delivery?.issueBlocked ? delivery.text
+      : task.issueDeliveryCompleted && phase === 'delivered' ? '代码已合并'
       : reviewed ? (closedDone ? '已验收'
         : hasEngineering ? '已验收 · 待合并' : '已验收 · 办结受阻')
       : phase === 'closed' ? '已归档' : delivery?.blocked ? delivery.text : awaitingReview ? '待验收'
       : delivery ? delivery.text
       : preparing ? '尚未开始' : task.status === 'paused' ? '已暂停' : task.ai?.state === 'failed' ? '执行异常'
       : '处理中';
-    const deliveryStateClass = task.issueDeliveryCompleted && phase === 'delivered' ? 'is-reviewed'
+    const deliveryStateClass = delivery?.issueBlocked ? delivery.className
+      : task.issueDeliveryCompleted && phase === 'delivered' ? 'is-reviewed'
       : reviewed ? (closedDone ? 'is-reviewed'
         : hasEngineering ? 'is-reviewed' : 'is-reviewed is-stalled')
       : phase === 'closed' ? 'is-idle' : delivery ? delivery.className : awaitingReview ? 'is-ready' : preparing ? 'is-idle' : 'is-active';
@@ -900,7 +908,7 @@
     return '<section class="rq-delivery"><div class="rq-delivery-head"><div class="rq-delivery-title"><span class="rq-delivery-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m12 3 8 3v6c0 4-4 7-8 9-4-2-8-5-8-9V6zM12 8v5m0 3h.01"/></svg></span><div><h4>验收与交付</h4>' +
       '<p>验收决策、交付链接与执行证据</p></div></div><div class="rq-delivery-head-actions">' +
       '<span class="rq-delivery-state ' + deliveryStateClass + '">' + deliveryState + '</span></div></div>' +
-      (delivery?.guidance ? '<p class="rq-acceptance-waiting" role="status">' + esc(delivery.guidance) + '</p>' : '') +
+      (delivery?.guidance && !delivery.issueBlocked ? '<p class="rq-acceptance-waiting" role="status">' + esc(delivery.guidance) + '</p>' : '') +
       (delivery?.reason ? '<p class="rq-acceptance-waiting" data-user-content>' + esc(delivery.reason) + '</p>' : '') + reworkCard +
       (approvalCard ? '<div data-rq-approval-card>' + approvalCard + '</div>' : waitingOthers) +
       '<div class="rq-delivery-actions">' + recoveryAction +

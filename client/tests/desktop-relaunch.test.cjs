@@ -19,7 +19,7 @@ function section(startMarker, endMarker) {
 const windowsSource = section('function revealWorkWindow(win) {', 'function _appIcon() {');
 const relaunchSource = section("  app.on('second-instance',", '\n\n  _fileOpen.fromCommand');
 
-function fixture({ platform = 'win32', workspace = 'minimized', overlay = 'normal', recovery = false, files = [] } = {}) {
+function fixture({ platform = 'win32', packaged = true, launchArgs = [], workspace = 'minimized', overlay = 'normal', recovery = false, files = [] } = {}) {
   const created = [], calls = [], errors = [], timers = new Set();
   const preferences = { dock: false, pet: false, tray: false };
   const workWindows = new Map();
@@ -36,9 +36,12 @@ function fixture({ platform = 'win32', workspace = 'minimized', overlay = 'norma
       this.focused = false;
       this.sent = [];
       this.webContents = new EventEmitter();
+      this.webContents.isDestroyed = () => this.destroyed;
       this.webContents.send = (...args) => this.sent.push(args);
       created.push(this);
     }
+    isVisible() { return this.visible; }
+    isFocused() { return this.focused; }
     isDestroyed() { return this.destroyed; }
     isMinimized() { return this.minimized; }
     isMaximized() { return false; }
@@ -64,9 +67,10 @@ function fixture({ platform = 'win32', workspace = 'minimized', overlay = 'norma
   let secondInstance, deskReady;
   const context = {
     __dirname: path.join(__dirname, '..'), path,
-    process: { platform },
+    process: { platform, argv: launchArgs },
     console: { error: (...args) => errors.push(args) },
-    app: { isPackaged: true, on(name, callback) {
+    powerMonitor: new EventEmitter(),
+    app: { getGPUFeatureStatus: () => ({ gpu_compositing: 'enabled' }), isPackaged: packaged, on(name, callback) {
       assert.equal(name, 'second-instance'); secondInstance = callback;
     } },
     _quitRelaunch: { deferLaunch: () => false },
@@ -107,7 +111,7 @@ function fixture({ platform = 'win32', workspace = 'minimized', overlay = 'norma
   const contentReady = section("ipcMain.on('desk-content-ready',", '\n/*');
   vm.runInNewContext([windowsSource, openSettings, relaunchSource, contentReady].join('\n'), context);
   const argv = ['SoduWork.exe'], additionalData = { files };
-  return { created, calls, errors, preferences, workWindows, original, navigation, timers,
+  return { power: context.powerMonitor, created, calls, errors, preferences, workWindows, original, navigation, timers,
     pendingLink: () => context.pendingSetupLink,
     ready(win) { deskReady({ sender: win.webContents }); },
     launch(link) { secondInstance({}, link ? [...argv, link] : argv, 'test-working-directory', additionalData); },
@@ -250,3 +254,48 @@ test('macOS relaunch continues to open the workspace with desktop entries enable
   assert.equal(f.original.focused, true);
   assert.ok(!f.calls.includes('overlay.focus'));
 });
+
+test('workspace motion follows focus, suspension and thermal state and releases listeners', () => {
+  const f = fixture({ workspace: 'missing', platform: 'darwin' });
+  f.launch();
+  const [win] = f.created;
+  win.show();
+  win.focus();
+  const state = () => {
+    const [event, value] = win.sent.at(-1);
+    assert.equal(event, 'workspace-motion-state');
+    return { ...value };
+  };
+  win.webContents.emit('did-finish-load');
+  assert.deepEqual(state(), { active: true, limited: false, previewFlow: false, previewOnboarding: false });
+  f.power.emit('suspend');
+  assert.equal(state().active, false);
+  f.power.emit('resume');
+  assert.equal(state().active, true);
+  win.focused = false;
+  win.emit('blur');
+  assert.equal(state().active, false);
+  f.power.getCurrentThermalState = () => 'serious';
+  f.power.emit('thermal-state-change');
+  assert.equal(state().limited, true);
+  win.emit('closed');
+  assert.equal(f.power.listenerCount('suspend'), 0);
+});
+
+for (const platform of ['win32', 'darwin', 'linux']) {
+  test(platform + ' only a source launch can force either guide', () => {
+    for (const [packaged, launchArgs, flow, onboarding] of [
+      [false, [], false, false], [false, ['--preview-flow'], true, false],
+      [false, ['--preview-onboarding'], false, true],
+      [false, ['--preview-flow', '--preview-onboarding'], true, true],
+      [true, ['--preview-flow', '--preview-onboarding'], false, false],
+    ]) {
+      const f = fixture({ platform, packaged, launchArgs, workspace: 'missing' });
+      f.launch();
+      const [win] = f.created;
+      win.webContents.emit('did-finish-load');
+      assert.equal(win.sent.at(-1)[1].previewFlow, flow);
+      assert.equal(win.sent.at(-1)[1].previewOnboarding, onboarding);
+    }
+  });
+}

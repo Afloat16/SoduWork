@@ -44,6 +44,7 @@ class RunnerLicenseTest(unittest.TestCase):
             self.assertTrue(any(p.is_file() and any(word in p.name.lower() for word in ("license", "copying"))
                                 for source in matches for p in source.rglob("*")), prefix)
         self.assertIn((str(ROOT / "LICENSE"), "third-party"), captured["datas"])
+        self.assertIn((str(ROOT / "third-party/licenses/soduwork-legacy-MIT.txt"), "third-party"), captured["datas"])
 
     @unittest.skipUnless(importlib.util.find_spec("PyInstaller"),
                          "archive checker requires the Runner build environment")
@@ -65,7 +66,9 @@ class RunnerLicenseTest(unittest.TestCase):
                             check("fixture-runner", platform=platform)
 
     def test_project_license_changes_invalidate_runner_freshness(self):
-        self.assertIn(ROOT / "LICENSE", runner_sources.build_inputs(ROOT / "hub-backend", ROOT))
+        inputs = runner_sources.build_inputs(ROOT / "hub-backend", ROOT)
+        self.assertIn(ROOT / "LICENSE", inputs)
+        self.assertIn(ROOT / "third-party/licenses/soduwork-legacy-MIT.txt", inputs)
 
 
 if __name__ == "__main__":

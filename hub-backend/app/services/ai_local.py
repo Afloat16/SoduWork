@@ -403,7 +403,7 @@ def _compose(t, ctx: dict) -> str:
             bridge_arg = json.dumps(bridge, ensure_ascii=False)
             names = "、".join(str(name) for name in mcp_specs)[:500]
             parts.append(
-                "【本节点获准使用的 MCP】\n连接：" + names + "。凭据只在本轮进程内，"
+                "【本节点获准使用的 MCP】\n连接：" + names + "。凭据由执行机保管，"
                 "不得读取、回显或写入成果。只能通过 SoduWork MCP 桥调用；桥会隐藏并拒绝"
                 "绑定未批准的工具，不得改用底座自己的全局 MCP 配置绕过。\n"
                 "先查看允许的工具：`node " + bridge_arg + " list <连接名>`\n"
@@ -591,12 +591,10 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
     scope_skills = skill_read_scope.localize(_sk)
     _native = bool(_sk) and key == "pi"
     ctx["skillsNative"] = _native
-    if (_sk or ctx.get("mcpServers") or ctx.get("mcpConfig")
+    if (_sk or ctx.get("mcpConfig")
             or ctx.get("runtimeSecrets") or "networkAllowed" in ctx):
         cfg = dict(cfg or {})
-        # Keep MCP configuration outside the repository; the bridge reads its path from SODUWORK_MCP_SERVERS.
-        if ctx.get("mcpServers"):
-            cfg["mcpServers"] = ctx["mcpServers"]
+        # The launch worker owns the private plan and grants an ephemeral capability.
         if isinstance(ctx.get("mcpConfig"), dict):
             cfg["mcpConfig"] = ctx["mcpConfig"]
         if "networkAllowed" in ctx:

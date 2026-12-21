@@ -137,14 +137,17 @@ test('creator prompts preserve resource and authorization boundaries', t => {
   assert.equal(builder.version, '1.4.8');
   assert.match(builder.localDraft.instructions, /source\.type=package.*entry=ui\/index\.html/);
   const studio = require('../main/mcp-studio-plugin').body(f.app);
-  assert.equal(studio.version, '1.4.0');
+  assert.equal(studio.version, '1.6.0');
+  assert.match(studio.instructions, /当前 Hub 的目录.*setup/);
+  assert.match(studio.instructions, /TLS/);
+  assert.match(studio.instructions, /无密码连接串.*类型不一致.*客户端显示选择/);
   assert.match(studio.instructions, /一个连接.*无凭据.*停用.*mcp-config\.json/);
   assert.match(builder.localDraft.instructions, /references\/connections\//);
   assert.match(builder.localDraft.instructions, /所有 headers\/env 值必须为空/);
   assert.match(builder.localDraft.instructions, /静态预检通过不等于真实连接/);
   const guide = require('../main/plugin-connection-authoring.cjs');
   assert.doesNotMatch(guide, /配置页|编辑页|导入配置入口/);
-  assert.match(guide, /专用文件.*不得创建或读取凭据文件/);
+  assert.match(guide, /安全输入卡片.*不得创建或读取凭据文件/);
 });
 
 test('leaving during template loading cancels stale UI and an explicit new trial works', async t => {

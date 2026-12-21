@@ -12,12 +12,18 @@ export default function Roles() {
   const roles = useAsync(() => api.roles())
   const perms = useAsync(() => api.permissions())
   const users = useAsync(() => can('user.manage') ? api.users() : null)
+  const [search, setSearch] = useState('')
   const [edit, setEdit] = useState(null)
   const [del, setDel] = useState(null)
   if (roles.loading || perms.loading) return <Loading />
   const failed = [roles, perms].find(request => request.error)
   if (failed) return <ErrorState msg={failed.error.message} onRetry={failed.reload} />
   const list = roles.data || [], catalog = perms.data || []
+  const keyword = search.trim().toLowerCase()
+  const permissions = new Map(catalog.map(item => [item.key, item]))
+  const matches = !keyword ? list : list.filter(role =>
+    role.name.toLowerCase().includes(keyword) || role.permissions.some(key =>
+      key.toLowerCase().includes(keyword) || tx(permissions.get(key)?.label || key).toLowerCase().includes(keyword)))
   const memberCounts = new Map()
   for (const user of users.data || []) memberCounts.set(user.roleId, (memberCounts.get(user.roleId) || 0) + 1)
 
@@ -29,13 +35,26 @@ export default function Roles() {
 
   return (
     <section className="admin-access-page">
-      <div className="statrow admin-access-summary">
-        <div className="stat"><div className="sv">{list.length}</div><div className="sl"><span className="sd" style={{ background: 'var(--c-blue)' }} />{tx("角色总数")}</div></div>
-        <div className="stat"><div className="sv">{catalog.length}</div><div className="sl"><span className="sd" style={{ background: 'var(--c-green)' }} />{tx("可分配权限点")}</div></div>
-        <div className="stat"><div className="sv">{list.filter((r) => !r.isSystem).length}</div><div className="sl"><span className="sd" style={{ background: 'var(--c-orange)' }} />{tx("自定义角色")}</div></div>
+      <div className="admin-access-summary">
+        <div className="access-metric">
+          <span className="access-symbol" aria-hidden="true"><Icon name="shield" /></span>
+          <strong>{list.length}</strong><span>{tx("角色总数")}</span>
+        </div>
+        <div className="access-metric" data-tone="active">
+          <span className="access-symbol" aria-hidden="true"><Icon name="key" /></span>
+          <strong>{catalog.length}</strong><span>{tx("可分配权限点")}</span>
+        </div>
+        <div className="access-metric" data-tone="inactive">
+          <span className="access-symbol" aria-hidden="true"><Icon name="pencil" /></span>
+          <strong>{list.filter((r) => !r.isSystem).length}</strong><span>{tx("自定义角色")}</span>
+        </div>
       </div>
       <div className="admin-filterbar">
-        <span className="admin-access-note">{tx("内置角色的名称和权限只读。可通过自定义角色授予其他权限。")}</span>
+        <label className="admin-search">
+          <Icon name="search" aria-hidden="true" />
+          <input type="search" aria-label={tx("角色权限")} placeholder={tx("角色名") + " / " + tx("权限")}
+            value={search} onChange={event => setSearch(event.target.value)} />
+        </label>
         <div className="admin-filter-actions"><button className="btn btn-primary" onClick={() => setEdit({ role: null })}><Icon name="plus" />{tx("新建角色")}</button></div>
       </div>
       {users.error && <div className="admin-access-note" role="alert">
@@ -43,15 +62,15 @@ export default function Roles() {
         <button className="btn btn-ghost btn-sm" onClick={users.reload}>{tx("重试")}</button>
       </div>}
       <div ref={listRef} className="intgrid admin-viewport-list" tabIndex={0} role="region" aria-label={tx("角色权限")}>
-        {!list.length && <div className="empty" role="status">{tx("暂无数据")}</div>}
-        {list.map((r) => {
+        {!matches.length && <div className="empty" role="status">{keyword ? tx("当前筛选范围没有匹配记录") : tx("暂无数据")}</div>}
+        {matches.map((r) => {
           const mc = users.data && !users.error ? (memberCounts.get(r.id) || 0) : null
           return (
             <div key={r.id} className="intcard role-card">
               <div className="int-top">
                 <span className="int-ico"><Icon name="shield" /></span>
-                <div style={{ flex: 1 }}>
-                  <div className="int-name">{r.name}{r.isSystem && <span className="chip src-ext" style={{ marginLeft: 6, fontSize: 14.5 }}>{tx("内置")}</span>}</div>
+                <div className="role-card-heading">
+                  <div className="int-name">{r.name}{r.isSystem && <span className="chip src-ext" title={tx("内置角色的名称和权限只读。可通过自定义角色授予其他权限。")}>{tx("内置")}</span>}</div>
                   <div className="int-type">{r.permissions.length}{tx(" 项权限 · ")}{mc ?? '—'}{tx(" 名成员")}</div>
                 </div>
               </div>
@@ -82,16 +101,17 @@ function PermissionInfo({ permission }) {
 function RolePermissions({ role, catalog }) {
   const [expanded, setExpanded] = useState(false)
   const keys = role.permissions || []
+  const previewSize = 3
   return <div className="role-card-perms">
     {!keys.length && <span className="muted">{tx("无权限")}</span>}
-    {(expanded ? keys : keys.slice(0, 6)).map(key => {
+    {(expanded ? keys : keys.slice(0, previewSize)).map(key => {
       const permission = catalog.find(item => item.key === key) || { key }
       return expanded
         ? <div key={key} className="role-permission-info"><PermissionInfo permission={permission} /></div>
-        : <span key={key} className="chip src-ext">{tx(permission.label || key)}</span>
+        : <span key={key} className="role-grant">{tx(permission.label || key)}</span>
     })}
-    {keys.length > 0 && <button type="button" className="chip" aria-expanded={expanded}
-      onClick={() => setExpanded(!expanded)}>{expanded ? tx("收起权限") : keys.length > 6 ? tx("展开其余 {0} 项权限", [keys.length - 6]) : tx("查看权限")}</button>}
+    {keys.length > 0 && (!role.isSystem || keys.length > previewSize) && <button type="button" className="role-permission-toggle" aria-expanded={expanded}
+      onClick={() => setExpanded(!expanded)}>{expanded ? tx("收起权限") : keys.length > previewSize ? tx("展开其余 {0} 项权限", [keys.length - previewSize]) : tx("查看权限")}</button>}
   </div>
 }
 
@@ -120,14 +140,14 @@ function RoleEditor({ role, catalog, onClose, onDone }) {
   }
 
   return (
-    <Modal title={readOnly ? tx("查看权限") : role ? tx("编辑角色") : tx("新建角色")} icon="shield" wide draft={readOnly ? undefined : [name, [...keys].sort()]} busy={busy} onClose={onClose}
+    <Modal className="role-editor" title={readOnly ? tx("查看权限") : role ? tx("编辑角色") : tx("新建角色")} icon="shield" wide draft={readOnly ? undefined : [name, [...keys].sort()]} busy={busy} onClose={onClose}
       foot={dismiss => <>
         <span className="muted" style={{ fontSize: 14.5, marginRight: 'auto' }}>{tx("已选 ")}{keys.size} / {catalog.length}{tx(" 项权限")}</span>
         <button className="btn btn-ghost" disabled={busy} onClick={dismiss}>{readOnly ? tx("关闭") : tx("取消")}</button>
         {!readOnly && <button className="btn btn-primary" disabled={busy} onClick={save}>{busy ? tx("保存中…") : tx("保存")}</button>}
       </>}>
       {readOnly ? <div><b>{role.name}</b><p>{tx("内置角色的名称和权限只读。可通过自定义角色授予其他权限。")}</p></div>
-        : <div><label className="f-lbl">{tx("角色名")}</label><input className="f-in" value={name} onChange={(e) => setName(e.target.value)} placeholder={tx("例：部门管理员 / 只读观察员")} autoFocus /></div>}
+        : <div><label className="f-lbl" htmlFor="role-editor-name">{tx("角色名")}</label><input id="role-editor-name" className="f-in" value={name} onChange={(e) => setName(e.target.value)} placeholder={tx("例：部门管理员 / 只读观察员")} autoFocus /></div>}
       <div>
         <label className="f-lbl">{readOnly ? tx("查看权限") : tx("权限点（按分组勾选）")}</label>
         {groups.map((g) => (

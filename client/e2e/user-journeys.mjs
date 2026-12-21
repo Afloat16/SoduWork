@@ -316,8 +316,7 @@ async function run() {
         title: document.title,
         blankHidden: !visible(document.querySelector('#deskBlank')),
         shellVisible: visible(document.querySelector('.workspace-shell')),
-        hub: document.querySelector('#wsHubState') &&
-          document.querySelector('#wsHubState').textContent.trim(),
+        connected: document.querySelector('#wsHubState')?.hidden && window.SoduWorkAPI?.online === true,
         nav: Array.from(document.querySelectorAll('.ws-nav-item')).map((node) => {
           const label = node.querySelector(':scope > span');
           return (label ? label.textContent : node.textContent).trim();
@@ -329,7 +328,7 @@ async function run() {
     const expected = ['新对话', '自动化', '插件', '资料库', '通知', '需求池'];
     assert(state.title.startsWith('SoduWork'), '窗口品牌不正确', state);
     assert(state.blankHidden && state.shellVisible, '主界面仍停在加载底板', state);
-    assert(state.hub.includes('已连接'), '用户看不到明确的服务连接状态', state);
+    assert(state.connected, '服务未连接或连接异常提示未隐藏', state);
     assert(JSON.stringify(state.nav.slice(0, expected.length)) === JSON.stringify(expected),
       '常用菜单顺序或命名不符合产品约定', state.nav);
     assert(!state.nav.includes('AI 团队'), 'AI team must remain hidden from navigation', state.nav);

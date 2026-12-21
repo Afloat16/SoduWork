@@ -15,6 +15,7 @@ export default function Skills() {
   const [allowed, setAllowed] = useState(null)
   const [tab, setTab] = useState('skills')
   const [query, setQuery] = useState('')
+  const [access, setAccess] = useState('all')
   const [busy, setBusy] = useState(false)
   const [preview, setPreview] = useState(null)
   const [policyPreview, setPolicyPreview] = useState(null)
@@ -43,11 +44,12 @@ export default function Skills() {
   const catalog = data.data || {}
   const config = catalog.cfg || {}
   const rows = catalog.skills || []
-  const summary = catalog.summary || {}
+  const total = new Set(rows.map(item => item.name).filter(Boolean)).size
   const dirty = !sameCapabilityPolicy(allowed, config.allowed || [])
   const { activeCount, unmatchedNames } = summarizeCapabilityPolicy(rows, allowed)
+  const needle = query.trim().toLowerCase()
   const filtered = rows.filter((item) => {
-    const needle = query.trim().toLowerCase()
+    if (access !== 'all' && allowed.has(item.name) !== (access === 'open')) return false
     return !needle || [item.name, localizedSkillDescription(item, uiLocale), item.description, sourceLabel(item, catalog)]
       .some((value) => String(value || '').toLowerCase().includes(needle))
   })
@@ -131,13 +133,7 @@ export default function Skills() {
   }
 
   async function importSkill() {
-    const seen = new Set()
-    const candidates = (preview?.items || []).filter((item) => {
-      const name = String(item.skill?.name || '')
-      if (!name || item.error || seen.has(name)) return false
-      seen.add(name)
-      return true
-    })
+    const { candidates } = importCandidates(preview?.items || [])
     if (!candidates.length) return
     setBusy(true)
     const failed = []
@@ -162,38 +158,48 @@ export default function Skills() {
 
   return (
     <div className="cap-admin">
-      <section className="cap-admin-metrics" aria-label={tx("能力汇总")}>
-        <Metric value={summary.skills ?? rows.length} label={tx("已发现 Skill")} />
-        <Metric value={activeCount} label={dirty ? tx("待保存开放数") : tx("已开放")} tone="ok" />
-        <Metric value={summary.personalSubmissions || 0} label={tx("个人提交")} />
-        <Metric value={summary.mcpTemplates || 0} label={tx("推荐连接器")} />
-      </section>
-
       <div className="cap-admin-bar">
-        <div className="cap-admin-tabs">
-          <button className={tab === 'skills' ? 'on' : ''} onClick={() => setTab('skills')}>Skill</button>
-          <button className={tab === 'mcp' ? 'on' : ''} onClick={() => setTab('mcp')}>{tx("连接器")}</button>
+        <div className="cap-admin-tabs" role="group" aria-label={tx("能力目录")}>
+          <button type="button" aria-pressed={tab === 'skills'} onClick={() => setTab('skills')}>
+            <Icon name="layers" />Skill<span>{total}</span>
+          </button>
+          <button type="button" aria-pressed={tab === 'mcp'} onClick={() => setTab('mcp')}>
+            <Icon name="plug" />{tx("连接器")}<span>{catalog.mcpTemplates?.length ?? catalog.summary?.mcpTemplates ?? 0}</span>
+          </button>
         </div>
-        {tab === 'skills' && (
-          <>
-            <FilterInput className="cap-admin-search" value={query} onChange={(event) => setQuery(event.target.value)}
-              placeholder={tx("搜索名称、用途或来源")} />
-            <span className="ml-auto" />
-            <input ref={picker} type="file" multiple accept=".zip,.skill,application/zip"
-              hidden onChange={pickSkill} />
-            {can('integration.manage') && (
-              <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => picker.current?.click()}>
-                <Icon name="plus" />{tx("导入公司 Skill")}</button>
-            )}
-            {dirty && <><span className="cap-admin-dirty">{tx("开放策略有改动")}</span>
-              <button className="btn btn-ghost btn-sm" disabled={busy}
-                onClick={() => setAllowed(new Set(config.allowed || []))}>{tx("放弃改动")}</button></>}
-            <button className="btn btn-primary btn-sm" disabled={busy || !dirty} onClick={reviewPolicy}>
-              {tx("保存开放策略")}
+        {tab === 'skills' && can('integration.manage') && (
+          <div className="cap-admin-actions">
+            <SkillSharing onPublished={() => reloadWithEdits(policyEdits(allowed))} />
+            <input ref={picker} type="file" multiple accept=".zip,.skill,application/zip" hidden onChange={pickSkill} />
+            <button className="btn btn-primary" disabled={busy} onClick={() => picker.current?.click()}>
+              <Icon name="plus" />{tx("导入公司 Skill")}
             </button>
-          </>
+          </div>
         )}
       </div>
+
+      {tab === 'skills' && (
+        <div className="cap-admin-tools">
+          <FilterInput type="search" className="cap-admin-search" value={query} onChange={(event) => setQuery(event.target.value)}
+            placeholder={tx("搜索名称、用途或来源")} />
+          <div className="cap-admin-access" role="group" aria-label={tx("已发现的 Skill")}>
+            <button type="button" aria-pressed={access === 'all'} onClick={() => setAccess('all')}>{tx("全部")}</button>
+            <button type="button" aria-pressed={access === 'open'} onClick={() => setAccess('open')}>
+              <span className="cap-open-label">{dirty ? tx("待保存开放数") : tx("已开放")}</span><span>{activeCount}</span>
+            </button>
+            <button type="button" aria-pressed={access === 'closed'} onClick={() => setAccess('closed')}>
+              {tx("未开放")}<span>{total - activeCount}</span>
+            </button>
+          </div>
+          {(needle || access !== 'all') && <span className="cap-result-count" role="status">{filtered.length}{tx(" 项")}</span>}
+          {dirty && <div className="cap-policy-actions">
+            <span className="cap-admin-dirty" role="status">{tx("开放策略有改动")}</span>
+            <button className="btn btn-ghost btn-sm" disabled={busy}
+              onClick={() => setAllowed(new Set(config.allowed || []))}>{tx("放弃改动")}</button>
+            <button className="btn btn-primary btn-sm" disabled={busy} onClick={reviewPolicy}>{tx("保存开放策略")}</button>
+          </div>}
+        </div>
+      )}
 
       {tab === 'skills' && unmatchedNames.length > 0 && (
         <section className="cap-admin-policy-warning" aria-label={tx("未匹配的开放项")}>
@@ -208,11 +214,10 @@ export default function Skills() {
           </div>
         </section>
       )}
-      {tab === 'skills' && can('integration.manage') && <SkillSharing onPublished={data.reload} />}
       <div ref={workspaceRef} className="cap-admin-workspace"
         style={{ '--capability-min-height': `${workspaceMinimum}px` }}>
         {tab === 'skills' ? (
-          <SkillCatalog rows={filtered} allowed={allowed} legacy={catalog} onToggle={toggle} disabled={busy}
+          <SkillCatalog saved={new Set(config.allowed || [])} rows={filtered} allowed={allowed} legacy={catalog} onToggle={toggle} disabled={busy}
             submissions={catalog.personalSubmissions || []} />
         ) : (
           <McpArea templates={catalog.mcpTemplates || []} />
@@ -258,54 +263,92 @@ function PolicyPreview({ impact, busy, onSave, onClose }) {
   )
 }
 
-function Metric({ value, label, tone = '' }) {
-  const uiLocale = useLocale();
-  return <span className={'cap-admin-metric ' + tone}><b>{Number(value || 0)}</b><small>{label}</small></span>
+// Only bundled skills have a known purpose. Custom skills use a neutral glyph.
+const skillGlyphs = {
+  'agent-product-design': ['layers', 'iris'], 'app-developer': ['grid', 'blue'],
+  brainstorming: ['sparkle', 'gold'], 'browser-use': ['link', 'teal'],
+  'code-review': ['shield', 'blue'], 'codebase-design': ['box', 'iris'],
+  'computer-use': ['monitor', 'teal'], 'delivery-check': ['check', 'teal'],
+  'diagnosing-bugs': ['pulse', 'rose'], 'dispatching-parallel-agents': ['tree', 'blue'],
+  'domain-modeling': ['sitemap', 'iris'], 'executing-plans': ['activity', 'gold'],
+  'finishing-a-development-branch': ['webhook', 'teal'], 'frontend-design': ['pencil', 'rose'],
+  'grill-with-docs': ['file', 'gold'], grilling: ['search', 'blue'],
+  'improve-codebase-architecture': ['layers', 'blue'], 'mcp-studio': ['plug', 'iris'],
+  'mcp-tools': ['settings', 'teal'], office: ['file', 'blue'], pptx: ['chart', 'rose'],
+  'product-incubator': ['sparkle', 'teal'], prototype: ['grid', 'iris'],
+  'receiving-code-review': ['ticket', 'teal'], 'requesting-code-review': ['send', 'blue'],
+  'resolving-merge-conflicts': ['tree', 'rose'], 'skill-studio': ['sparkle', 'iris'],
+  'subagent-driven-development': ['users', 'blue'], 'systematic-debugging': ['pulse', 'gold'],
+  task: ['check', 'teal'], tdd: ['activity', 'iris'], 'test-driven-development': ['activity', 'teal'],
+  'using-git-worktrees': ['tree', 'gold'], 'using-superpowers': ['sparkle', 'rose'],
+  'verification-before-completion': ['shield', 'teal'], wizard: ['sparkle', 'blue'],
+  'writing-plans': ['pencil', 'gold'], 'writing-skills': ['pencil', 'iris'],
 }
 
-function SkillCatalog({ rows, allowed, legacy, onToggle, submissions, disabled }) {
+function SkillGlyph({ item }) {
+  const bundled = item.sourceKey ? item.sourceKey === 'builtin' : item.builtIn
+  const [icon, tone] = bundled && Object.hasOwn(skillGlyphs, item.name) ? skillGlyphs[item.name] : ['box', 'neutral']
+  return <span className={'cap-glyph ' + tone} aria-hidden="true"><Icon name={icon} /></span>
+}
+
+function SkillCatalog({ saved, rows, allowed, legacy, onToggle, submissions, disabled }) {
   const uiLocale = useLocale();
+  const [expandedName, setExpandedName] = useState(null)
   const origins = buildSubmissionOrigins(submissions)
   return (
     <div className={'cap-admin-body cap-admin-skill-body' + (submissions.length ? ' has-personal' : '')}>
       <section className="cap-admin-discovered">
-        <div className="cap-admin-section-title">
-          <div><b>{tx("已发现的 Skill")}</b><span>{tx("自动扫描 SoduWork 内置、公司导入与标准技能目录")}</span></div>
-          <em>{rows.length}{tx(" 项")}</em>
-        </div>
         {rows.length === 0 ? (
           <div className="cap-admin-empty"><b>{tx("没有匹配的 Skill")}</b><span>{tx("导入标准技能包，或调整搜索条件。")}</span></div>
         ) : (
-          <div className="cap-admin-grid" role="region" aria-label={tx("能力列表，可滚动")} tabIndex="0">
+          <div className="cap-admin-grid" role="region" aria-label={tx("能力列表，可滚动")} tabIndex={0}>
+            <div className="cap-list-head" aria-hidden="true">
+              <span>Skill</span><span>{tx("来源")}</span><span>{tx("在用设备")}</span><span>{tx("开放状态")}</span>
+            </div>
             {rows.map((item) => {
               const on = allowed.has(item.name)
               const description = localizedSkillDescription(item, uiLocale)
+              const source = sourceLabel(item, legacy)
+              const original = description && item.description && description !== item.description
+              const expanded = expandedName === item.name
+              const changed = saved && saved.has(item.name) !== on
+              const status = item.policyLocked ? tx("始终开放") : on ? tx("已开放") : tx("未开放")
               return (
-                <article key={item.name} className={'cap-admin-card' + (on ? ' on' : '')}>
-                  <span className="cap-admin-card-icon" aria-hidden="true"><b>{String(item.name || 'S').slice(0, 1).toUpperCase()}</b></span>
-                  <div className="cap-admin-card-main">
-                    <span className="cap-admin-card-title"><b title={item.name}>{item.name}</b>
-                      <em title={sourceLabel(item, legacy)}>{sourceLabel(item, legacy)}</em></span>
-                    <span className="cap-admin-card-desc">
-                      {!description && item.description && <small>{tx("原文")} </small>}
-                      {description || item.description || tx("暂无用途说明")}
+                <article key={item.name} className="cap-skill-row">
+                  <div className="cap-skill-line">
+                    <div className="cap-skill-main">
+                      <SkillGlyph item={item} />
+                      <div className="cap-skill-copy">
+                        <b title={item.name}>{item.name}</b>
+                        <span className="cap-skill-description">{description || item.description || tx("暂无用途说明")}</span>
+                      </div>
+                    </div>
+                    <span className="cap-skill-source" title={source}>{source}</span>
+                    <span className="cap-skill-usage" title={tx("在用设备")}>
+                      <Icon name="monitor" aria-hidden="true" />{item.inUse ?? 0}
                     </span>
-                    {description && item.description && description !== item.description && (
-                      <details className="cap-admin-original">
-                        <summary>{tx("查看原文")}</summary>
-                        <p>{item.description}</p>
-                      </details>
-                    )}
-                    <span className="cap-admin-passport">
-                      <i className={on ? 'ok' : ''}>{item.policyLocked ? tx("始终开放") : on ? tx("已开放") : tx("未开放")}</i>
-                      <i>{item.inUse || 0}{tx(" 台 SoduWork 在用")}</i>
-                      {!item.portable && <i title={tx("目标 Runner 也必须安装同名 Skill；建议导入公司能力库固化版本")}>{tx("需执行机同名能力")}</i>}
-                      {item.compatibility && <i title={item.compatibility}>{tx("有环境要求")}</i>}
-                      {item.packageChecksum && <i title={tx("技能包内容指纹，客户端 v 徽章与其前 12 位一致即同一份")}>{`v ${item.packageChecksum.slice(0, 12)}`}</i>}
+                    <span className="cap-skill-access">
+                      {item.policyLocked && <span title={status}><Icon name="lock" aria-hidden="true" /></span>}
+                      <button type="button" className="cap-admin-switch" title={status} aria-pressed={on}
+                        aria-label={tx("开放 {0}", [item.name]) + ' · ' + status}
+                        disabled={disabled || item.policyLocked} onClick={() => onToggle(item.name)} />
+                      {changed && <span className="cap-change-dot" role="img" aria-label={tx("开放策略有改动")} title={tx("开放策略有改动")} />}
                     </span>
+                    <button type="button" className="cap-skill-reveal" aria-expanded={expanded}
+                      aria-label={tx("查看详情") + ' · ' + item.name} title={original ? tx("查看原文") : tx("查看详情")}
+                      onClick={() => setExpandedName(expanded ? null : item.name)}>
+                      <Icon name="chevron" aria-hidden="true" />
+                    </button>
                   </div>
-                  <button type="button" className="cap-admin-switch" aria-label={tx("开放 {0}", [item.name])}
-                    disabled={disabled || item.policyLocked} onClick={() => onToggle(item.name)} aria-pressed={on} />
+                  {expanded && <div className="cap-skill-details">
+                    {original && <p><strong>{tx("原文")}</strong> {item.description}</p>}
+                    <div>
+                      <span>{status}</span>
+                      {!item.portable && <span title={tx("目标 Runner 也必须安装同名 Skill；建议导入公司能力库固化版本")}>{tx("需执行机同名能力")}</span>}
+                      {item.compatibility && <span>{tx("有环境要求")}{typeof item.compatibility === 'string' && ' · ' + item.compatibility}</span>}
+                      {item.packageChecksum && <code title={tx("技能包内容指纹，客户端 v 徽章与其前 12 位一致即同一份")}>v {item.packageChecksum.slice(0, 12)}</code>}
+                    </div>
+                  </div>}
                 </article>
               )
             })}
@@ -342,29 +385,33 @@ function SkillCatalog({ rows, allowed, legacy, onToggle, submissions, disabled }
 }
 
 function McpArea({ templates }) {
-  const uiLocale = useLocale();
   return (
     <div className="cap-admin-body cap-admin-mcp-body" role="region" aria-label={tx("连接器")} tabIndex={0}>
-      <div className="cap-admin-principle">
-        <span><b>{tx("目录")}</b><small>{tx("自动出现，不自动授权")}</small></span>
-        <i>→</i><span><b>{tx("配置并测一下")}</b><small>{tx("验证真实工具清单")}</small></span>
-        <i>→</i><span><b>{tx("员工按需选择")}</b><small>{tx("执行时只注入最小集合")}</small></span>
-      </div>
       <McpServers templates={templates} />
     </div>
   )
 }
 
-function ImportPreview({ value, busy, existing, onClose, onImport }) {
-  const uiLocale = useLocale();
-  const items = value.items || []
-  const seen = new Set()
-  const ready = items.filter((item) => {
+function importCandidates(items) {
+  const names = new Set()
+  const duplicates = new Set()
+  const candidates = items.filter((item, index) => {
     const name = String(item.skill?.name || '')
-    if (!name || item.error || seen.has(name)) return false
-    seen.add(name)
+    if (!name || item.error) return false
+    if (names.has(name)) {
+      duplicates.add(index)
+      return false
+    }
+    names.add(name)
     return true
   })
+  return { candidates, duplicates }
+}
+
+function ImportPreview({ value, busy, existing, onClose, onImport }) {
+  useLocale();
+  const items = value.items || []
+  const { candidates: ready, duplicates } = importCandidates(items)
   return (
     <Modal wide title={tx("导入公司 Skill")} icon="plug" busy={busy} onClose={onClose}
       foot={dismiss => <>
@@ -381,7 +428,7 @@ function ImportPreview({ value, busy, existing, onClose, onImport }) {
         <div className="cap-skill-import-list">
           {items.map((item, index) => {
             const skill = item.skill || {}
-            const duplicatePick = skill.name && items.slice(0, index).some((x) => x.skill?.name === skill.name)
+            const duplicatePick = duplicates.has(index)
             return (
               <div key={(item.file?.name || '') + index} className={'cap-skill-import-row' +
                 (item.error || item.importError || duplicatePick ? ' bad' : '')}>
@@ -426,7 +473,7 @@ function formatBytes(value) {
 
 /* Project-level Skill selection remains a narrow override editor. */
 export function RepoSkills({ repoId, repoName }) {
-  const uiLocale = useLocale();
+  useLocale();
   const [data, setData] = useState(null)
   const [open, setOpen] = useState(false)
   const [selected, setSelected] = useState(null)

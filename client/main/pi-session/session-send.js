@@ -57,7 +57,7 @@ async send(text, turnAttachments, sendOptions) {
           catch (error) { return { ok: false, retrySafe: true, reason: '权限变更未生效：' + String(error?.message || error) }; }
         }
         if (interrupted() || ctx.closed) return { ok: true, cancelled: true, manualStop: true };
-        if (inheritedPlugins && turn.clearPluginSelection !== true &&
+        if (inheritedPlugins && effectivePluginIds.length && turn.clearPluginSelection !== true &&
             !turn.internal && !turn.controlled && !turn.taskId && !ctx.handle.taskRef && !ctx.handle.taskIds?.length &&
             !turn.goalMode && !ctx.goalEnabled && !ctx.goalVisible && ctx.opts.intent !== 'goal' &&
             turn.source !== 'automation' && !ctx.handle.appPluginId && !ctx.opts.appContext) {
@@ -103,7 +103,9 @@ async send(text, turnAttachments, sendOptions) {
         }
         const ticket = await ctx.refreshModelTicketIfNeeded();
         if (!ticket.ok) {
-          return { ok: false, failureKind: 'model-auth', retrySafe: true, reason: ticket.reason,
+          return { ok: false, notSent: true, failureKind: 'model-auth', phase: 'ticket',
+              code: ticket.code || 'MODEL_TICKET_UNAVAILABLE', retrySafe: ticket.retryable !== false,
+              reason: ticket.reason,
               ...require('../../core/token-quota').fields(ticket) };
         }
         if (ctx.resourceActivation.required()) {
@@ -307,6 +309,11 @@ async send(text, turnAttachments, sendOptions) {
           checkingImageInput = false;
           const ordinaryChat = !effectivePluginIds.length && !turn.controlled && !turn.internal && !turn.taskId && !ctx.handle.taskRef &&
             !ctx.handle.taskIds?.length && !runAsGoal && !ctx.goalVisible && turn.source !== 'automation';
+          if (ordinaryChat && ctx.opts.recallPersonal && !files.length && !selectedSkills.skills.length) {
+            await require('../conversation/local-fork-recall.cjs').stage(ctx.piSession, inputPrepText,
+              ctx.opts.recallPersonal, ctx.acc.state.messages);
+            if (stopped()) return { ok: true, cancelled: true, manualStop: true };
+          }
           releaseImageTool = require('./image-generation-tool.cjs').prepare(ctx, ordinaryChat,
             turn.submissionId || ctx.desktopControlScope);
           releaseSetupTool = require('./agent-setup-tool.cjs').prepare(ctx.piSession, ordinaryChat);
@@ -324,9 +331,16 @@ async send(text, turnAttachments, sendOptions) {
           }
           if (interrupted()) return { ok: true, cancelled: true, manualStop: true };
           const contract = require('../conversation/agent-contract');
-          const guide = !internal && !turn.controlled && !selectedSkills.names.length && !effectivePluginIds.length &&
-            ctx.piSession.getActiveToolNames?.()?.includes('read')
+          const drawingRequest = ordinaryChat && drawingDelivery.requested(inputPrepText);
+          const creationKind = ordinaryChat && !drawingRequest && !ctx.opts.readOnly && !selectedSkills.names.length &&
+            !turn.modelRecovery && require('./edit-recovery.cjs').creationKind(inputPrepText);
+          const tools = ctx.piSession.getActiveToolNames?.() || [];
+          const skillGuide = !internal && !turn.controlled && !selectedSkills.names.length && !effectivePluginIds.length &&
+            tools.includes('read')
             ? contract.skillReminder(ctx.resources?.resourceLoader?.getSkills?.()?.skills || []) : '';
+          const sceneGuide = creationKind === 'scene' && tools.includes('write')
+            ? '制作三维场景时，先按用户要求和技能指引完成必要检查，尽早用已授权工具建立最小可运行场景。验证后分步补充细节，达到原要求再交付。' : '';
+          const guide = [skillGuide, sceneGuide].filter(Boolean).join('\n\n');
           modelPrompt = require('./input-context.cjs').augment(modelPrompt,
             [turn.promptText, contract.originalRequest(rawText, turn.inputPreparation),
               materialUnderstanding.eligible ? materialUnderstanding.prompt : ''].filter(Boolean).join('\n\n'));
@@ -376,11 +390,9 @@ async send(text, turnAttachments, sendOptions) {
           });
           if (!samePermissions() || !pluginGate.canStart()) return { ok: true, cancelled: true, manualStop: true };
           let completion, verifyDrawing = false;
-          const drawingRequest = ordinaryChat && drawingDelivery.requested(inputPrepText);
           try {
             completion = await ctx._promptComplete(modelPrompt, { images: nativeImages ? visualInputs : [], drawingRequest,
-                fileCreation: ordinaryChat && !drawingRequest && !ctx.opts.readOnly && !selectedSkills.names.length &&
-                  !turn.modelRecovery && require('./edit-recovery.cjs').newFileRequest(inputPrepText),
+                fileCreation: Boolean(creationKind),
                 reasoningRecovery: turn.reasoningRecovery,
                 workflowOutputFiles: ctx.opts.workflowOutputFiles });
             verifyDrawing = !completion?.incomplete && drawingRequest &&
@@ -658,7 +670,8 @@ async send(text, turnAttachments, sendOptions) {
               ctx._setHarness('execute', 'paused', reason);
               ctx._checkpoint('run.paused', { reason, cause: 'model-unavailable' });
             }
-            return { ok: false, failureKind: 'model-unavailable', retrySafe: true,
+            return { ok: false, failureKind: 'model-unavailable', phase: 'request',
+              code: modelRequestError.code || 'MODEL_UNAVAILABLE', retrySafe: true,
               requiresModelChange: true, failedModelName: turn.modelName ?? ctx.modelSelection.capture(),
               reason, modelRecoveryGoal: runAsGoal, snapshot: ctx._snapshot() };
           }
@@ -695,6 +708,7 @@ async send(text, turnAttachments, sendOptions) {
             modelRecoveryGoal: runAsGoal, snapshot: ctx._snapshot() };
         } finally {
           pluginGate?.dispose();
+          if (ctx.opts.recallPersonal) require('../conversation/local-fork-recall.cjs').release(ctx.piSession);
           runControl.finishTurn(ctx.run);
           releaseReminder?.();
           releaseImageTool();

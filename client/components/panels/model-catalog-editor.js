@@ -62,6 +62,9 @@ function _mdModelListHtml(p, models, own) {
   const rows = models.map(model => ({ model, index: -1 })).concat(own.map((model, index) => ({ model, index })));
   return '<div class="md-model-list">' + rows.map(({ model, index }) => {
     const id = _mdCheckKey(p.id, model.name), check = _mdChecks.get(id);
+    if (index >= 0 && _mdDrafts.get(p.id)?.original === model.name) {
+      return '<div class="md-inline-edit" data-md-model="' + esc(id) + '">' + _mdModelEditorHtml(p) + '</div>';
+    }
     const stale = p._capStale && !check?.usesSavedService;
     const item = stale ? { ...model, capabilityProfile: undefined, capabilityCheck: null } : model;
     const report = stale ? null : check || item.capabilityCheck;
@@ -89,7 +92,7 @@ function _mdModelEditorHtml(p) {
   if (!_mdCanEdit(p)) return '';
   const draft = _mdDrafts.get(p.id), model = draft?.model || {}, config = model.config || {}, type = _mdType(model.modality);
   return '<details class="md-model-editor" data-mdeditor="' + esc(p.id) + '"' + (draft?.open ? ' open' : '') + '><summary>' +
-    (draft?.original ? '编辑模型' : '添加模型') + '</summary><div class="md-addgrid">' +
+    (draft?.original ? '<span>编辑模型</span> <span data-user-content>' + esc(model.label || draft.original) + '</span>' : '添加模型') + '</summary><div class="md-addgrid">' +
     '<label class="md-cap-field"><span>模型用途</span><select class="md-addselect" data-paddtype="' + esc(p.id) + '">' + _mdTypeOptions(type) + '</select></label>' +
     '<label class="md-cap-field"><span>模型 ID</span><input class="md-addin" data-padd="' + esc(p.id) + '" aria-label="添加模型 ID" placeholder="输入准确的模型 ID" maxlength="160" value="' + esc(model.name || '') + '"></label>' +
     '<label class="md-addthinking" data-paddthinkingwrap="' + esc(p.id) + '"><span>思考模式</span><select class="md-addselect" data-paddthinking="' + esc(p.id) + '">' + _mdThinkingOptions(config.thinkingMode || (config.thinkingAlwaysOn ? 'always' : 'auto')) + '</select></label>' +
@@ -99,14 +102,29 @@ function _mdModelEditorHtml(p) {
     '<input class="md-addin md-addstatus" data-paddstatus="' + esc(p.id) + '" aria-label="异步任务查询路径" value="' + esc(config.statusPath || '') + '" placeholder="/contents/generations/tasks/{id}">' +
     '<input class="md-addin md-addresult" data-paddresult="' + esc(p.id) + '" aria-label="结果下载路径" value="' + esc(config.resultPath || '') + '" placeholder="状态接口直接返回视频地址时留空">' +
     '<textarea class="md-addin md-adddefaults" data-padddefaults="' + esc(p.id) + '" aria-label="默认生成参数" rows="3">' + esc(JSON.stringify(config.defaults || {}, null, 2)) + '</textarea>' +
-    '<div class="md-model-editor-actions"><button type="button" class="md-model-add" data-madd="' + esc(p.id) + '">' + (draft?.original ? '应用修改' : '添加模型') + '</button>' +
+    '<div class="md-model-editor-actions"><button type="button" class="md-model-add" data-madd="' + esc(p.id) + '">' + (draft?.original ? '保存修改' : '添加模型') + '</button>' +
     '<button type="button" class="md-model-add-cancel" data-mdcancel="' + esc(p.id) + '">取消</button></div></div></details>';
+}
+function _mdRestoreEditFocus(pid, name) {
+  const body = document.getElementById('mdBody');
+  if (!body || _mdOpen !== pid) return;
+  const index = _mdMyModels.filter(row => row.providerId === pid).findIndex(row => row.name === name);
+  const target = body.querySelector?.('[data-mdedit="' + CSS.escape(pid + '|' + index) + '"]');
+  target?.focus({ preventScroll: true });
+  target?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 function _mdBindModels(box) {
   box.querySelectorAll('[data-mdedit]').forEach(button => button.addEventListener('click', () => {
     if (button.isConnected === false) return;
     const [pid, index] = button.dataset.mdedit.split('|'), model = _mdMyModels.filter(row => row.providerId === pid)[+index];
     if (!_mdCanEdit(_mdProvider(pid)) || !model) return;
+    if (_mdDrafts.get(pid)?.changed) {
+      const editor = box.querySelector('[data-mdeditor]');
+      editor.open = true;
+      editor.querySelector('[data-padd]').focus();
+      petSay('请先完成或取消当前模型编辑。');
+      return;
+    }
     _mdDrafts.set(pid, { original: model.name, model: structuredClone(model), open: true });
     _mdRender();
     const field = box.querySelector('[data-padd]');
@@ -116,7 +134,10 @@ function _mdBindModels(box) {
   }));
   box.querySelectorAll('[data-mdcancel]').forEach(button => button.addEventListener('click', () => {
     if (button.isConnected === false) return;
-    _mdDrafts.delete(button.dataset.mdcancel); _mdRender();
+    const pid = button.dataset.mdcancel, original = _mdDrafts.get(pid)?.original;
+    _mdDrafts.delete(pid); _mdRender();
+    if (original) _mdRestoreEditFocus(pid, original);
+    else box.querySelector('[data-mdadd]')?.focus();
   }));
   box.querySelectorAll('[data-mdeditor]').forEach(editor => {
     const pid = editor.dataset.mdeditor;
@@ -201,22 +222,18 @@ function _mdApplyModel(editor) {
     }
     const model = { ...(old || {}), providerId: pid, name, label: value('[data-mdlabel]') || name, modality, config, ...(ctxWindow !== undefined ? { ctxWindow } : {}) };
     delete model.capabilityProfile; delete model.capabilityCheck;
-    if (!old) {
-      if (_mdNew?.id === pid) { petSay('请先保存模型服务，再添加模型。'); return; }
-      return _mdAddModel(model);
-    }
-    _mdMyModels.splice(_mdMyModels.indexOf(old), 1, model);
-    _mdClearCheck(_mdCheckKey(pid, name));
-    if (original) _mdClearCheck(_mdCheckKey(pid, original));
-    _mdDrafts.delete(pid); _mdMarkOwnedDirty(_mdProvider(pid) || pid); _mdRender();
+    delete model.configRevision; delete model.runtimeRevision; delete model.capabilityEvidenceError;
+    if (_mdNew?.id === pid) { petSay('请先保存模型服务，再添加模型。'); return; }
+    return _mdSaveModel(model, original);
   } catch (error) { petSay(error.message); }
 }
-function _mdAddModel(model) {
+function _mdSaveModel(model, original) {
   const pid = model.providerId, local = _mdProvider(pid).localOnly === true;
   const revisionField = local ? 'localRevision' : 'revision';
   const expectedRevision = _mdData[revisionField], loadId = _mdLoadId, scope = SoduWorkAPI.taskStorageKey?.('ops');
   const current = () => loadId === _mdLoadId && scope === SoduWorkAPI.taskStorageKey?.('ops');
   const matches = row => row.providerId === pid && row.name === model.name;
+  const previous = row => row.providerId === pid && row.name === original;
   const flight = Promise.resolve().then(async () => {
     if (!current()) return;
     const catalog = local ? await SoduWorkAPI.localModels() : await SoduWorkAPI.myModels({ localDefaults: false });
@@ -226,9 +243,11 @@ function _mdAddModel(model) {
         (!local && _mdManagedNeedsReload)) throw Error('服务配置已变化，请重新打开模型页面后重试。');
     // Both APIs replace a model list. Base it on persisted rows so no other editor's drafts are submitted.
     const stored = catalog.myModels.filter(row => (row.localOnly === true) === local);
-    if (stored.some(matches)) throw Error('这个模型已经在清单里了');
-    if (!local && stored.length >= 40) throw Error('个人模型数量已达上限。');
-    const models = [...stored, { ...model, localOnly: local }];
+    if (original && !stored.some(previous)) throw Error('服务配置已变化，请重新打开模型页面后重试。');
+    if (stored.some(row => matches(row) && !previous(row))) throw Error('这个模型已经在清单里了');
+    if (!original && !local && stored.length >= 40) throw Error('个人模型数量已达上限。');
+    const updated = { ...model, localOnly: local };
+    const models = original ? stored.map(row => previous(row) ? updated : row) : [...stored, updated];
     const result = local ? await SoduWorkAPI.saveLocalModels({ models, expectedRevision })
       : await SoduWorkAPI.saveMyModels({ models, expectedRevision, returnRevision: true });
     if (!current()) return;
@@ -239,21 +258,37 @@ function _mdAddModel(model) {
     if (!saved) throw Error('模型配置已保存，但模型清单刷新失败，请重新打开模型页面。');
     _mdData[revisionField] = result.revision;
     if (!local && result.revision == null) _mdManagedNeedsReload = true;
-    _mdMyModels = [..._mdMyModels, saved];
-    _mdData.myModels = [..._mdData.myModels, saved];
+    const merge = rows => original ? rows.map(row => previous(row) ? saved : row) : [...rows, saved];
+    _mdMyModels = merge(_mdMyModels);
+    _mdData.myModels = merge(_mdData.myModels);
+    // A rename or modality change must also retire the old picker entry.
+    if (original) {
+      _mdClearCheck(_mdCheckKey(pid, original));
+      const keep = row => row.providerId !== pid || (row.modelName || row.name) !== original;
+      _mdData.usable = (_mdData.usable || []).filter(keep);
+      for (const type of ['image', 'video']) {
+        if (_mdData.mediaUsable?.[type]) _mdData.mediaUsable[type] = _mdData.mediaUsable[type].filter(keep);
+      }
+    }
     if (choice) {
-      if (model.modality === 'chat') _mdData.usable = [..._mdData.usable, choice];
-      else _mdData.mediaUsable[model.modality] = [...(_mdData.mediaUsable[model.modality] || []), choice];
+      if (model.modality === 'chat') _mdData.usable = [...(_mdData.usable || []), choice];
+      else {
+        _mdData.mediaUsable ||= {};
+        _mdData.mediaUsable[model.modality] = [...(_mdData.mediaUsable[model.modality] || []), choice];
+      }
     }
     _mdDrafts.delete(pid);
     _mdClearCheck(_mdCheckKey(pid, model.name));
-    if (local || (result.revision && choice?.configRevision)) _mdQueueAddedModel(saved, provider, scope);
+    if (!original && (local || (result.revision && choice?.configRevision))) _mdQueueAddedModel(saved, provider, scope);
     void _mdRefreshSavedModels();
   }).catch(error => {
     if (current()) petSay(_humanErr(error, error.message || '没存上'));
   }).finally(() => {
     _mdSaveFlight = null; _mdAddingModel = '';
-    if (current()) _mdRender();
+    if (current()) {
+      _mdRender();
+      if (original && !_mdDrafts.has(pid)) _mdRestoreEditFocus(pid, model.name);
+    }
     _mdMark();
   });
   _mdAddingModel = pid;

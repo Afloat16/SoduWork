@@ -16,9 +16,9 @@ const damagedArchive = () => Object.assign(Error('这条历史会话的本地模
 const metadataMarker = /"(?:name|model|modelId|modelName|modelRef|localRef)"\s*:\s*"local:/;
 const checkedFiles = new Map();
 
-function canonical(value) {
+function canonical(value, { rememberMissing = true } = {}) {
   if (!local(value) || opaque(value)) return value;
-  const result = store.canonicalReference(value, { rememberMissing: true });
+  const result = store.canonicalReference(value, { rememberMissing });
   if (!opaque(result)) throw Error('本地模型记录迁移未完成，请检查系统安全存储后重试');
   return result;
 }
@@ -243,7 +243,7 @@ function segments(file, root) {
   if (value.prefix) value.prefix = cleanSegmentPrefix(value.prefix);
   if (original !== JSON.stringify(value)) replace(file, before, JSON.stringify(value), root);
 }
-function cleanSegmentPrefix(prefix) {
+function cleanSegmentPrefix(prefix, { rememberMissing = true } = {}) {
   // Native switching snapshots contain structured local receipts as well as
   // user text. Never infer ownership from a model name alone.
   if (!prefix) return prefix;
@@ -259,7 +259,7 @@ function cleanSegmentPrefix(prefix) {
   for (const [row, field] of localRows) {
     if (!object(row) || row.localOnly === false || row.usageLocalOnly === false || row.quotaUsageToken) continue;
     if (typeof row[field] !== 'string' || !row[field]) continue;
-    let ref = local(row[field]) ? canonical(row[field]) : '';
+    let ref = local(row[field]) ? canonical(row[field], { rememberMissing }) : '';
     if (!ref && (row.localOnly === true || row.usageLocalOnly === true)) {
       const found = new Set((aliases ||= store.referenceAliases()).filter(alias => alias.modelName === row[field])
         .map(alias => alias.modelRef));

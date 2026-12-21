@@ -54,7 +54,8 @@ function fixture(first, options = {}) {
   if (options.clock) Object.assign(ctx, { setTimeout: options.clock.setTimeout, clearTimeout: options.clock.clearTimeout });
   ctx.window = ctx;
   vm.runInNewContext(source, ctx);
-  const bind = () => ctx.ComposeRuntime.bind(root, { api: () => api, refresh: () => { refreshes++; } }); bind();
+  const bind = () => ctx.ComposeRuntime.bind(root, { api: () => api, refresh: () => { refreshes++; },
+    allowAccess: options.allowAccess }); bind();
   return { api, context: ctx, runtime: ctx.ComposeRuntime, calls: () => calls, refreshes: () => refreshes,
     bind, click: () => handlers.get('#cpRuntime:click')(),
     more: () => handlers.get('#cpRuntimeMore:click')({stopPropagation() {}}),
@@ -131,12 +132,29 @@ for (const saved of [null, 'pi', 'qwen']) {
       await send; assert.equal(admitted, false, 'never replace a saved unavailable selection with Pi');
     } else {
       assert.equal(admitted, true, 'unrelated adapter inventory must not delay the selected local Pi');
+      assert.deepEqual(probes, ['pi'], 'a remembered Pi must not start a second probe after loading the model');
       assert.equal(f.runtime.accessSupported(), true);
       inventory.resolve({ ok: true, runtimes: fullCatalog }); await send;
     }
     await flush(); assert.ok(f.runtime.catalog().some(row => row.id === 'opencode'));
   });
 }
+
+test('restoring the resident Pi still checks permission and probes again for a new draft', async () => {
+  let allowed = false, checks = 0, probes = 0;
+  const f = fixture(() => ({ ok: true, runtimes: fullCatalog }), {
+    allowAccess(id) { assert.equal(id, 'pi'); checks++; return allowed; },
+  });
+  f.api.probe = async () => { probes++; return { ok: true }; };
+  const prefs = directoryPicker(f, 'pi');
+  assert.equal(await prefs.begin({ newSession: true }), false);
+  assert.equal(await prefs.ready(), false);
+  allowed = true;
+  assert.equal(await prefs.begin({ newSession: true }), true);
+  assert.equal(await prefs.ready(), true);
+  assert.equal(probes, 2);
+  assert.equal(checks, 2);
+});
 
 test('a resident Pi probe failure blocks admission while the inventory is still pending', async () => {
   const inventory = deferred(), pi = deferred(), f = fixture(() => inventory.promise);

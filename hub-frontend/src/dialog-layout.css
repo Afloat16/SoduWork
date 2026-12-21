@@ -13,9 +13,6 @@
   --dialog-width: 600px;
   --pc-muted: var(--ink-3);
   --pc-line: var(--line);
-  --pg-navy: var(--ink);
-  --pg-blue: var(--accent);
-  --pg-mint: var(--ok);
   width: 100%;
   min-width: 0;
   max-width: var(--dialog-width);
@@ -59,7 +56,7 @@
   min-width: 0;
   min-height: 64px;
   gap: 12px;
-  padding: 17px 24px;
+  padding: 16px 22px;
   border-bottom: 1px solid var(--line);
   background: var(--surface);
   color: var(--ink);
@@ -72,29 +69,26 @@
   overflow-wrap: anywhere;
 }
 .modal-head > .int-ico {
-  flex: none;
+  width: 34px; height: 34px; border-radius: 10px; flex: none;
   color: var(--accent);
   background: var(--accent-soft);
 }
+.modal-head > .int-ico svg { width: 18px; height: 18px; }
 .modal-head > .mx {
-  flex: none;
-  width: 32px;
-  height: 32px;
-  margin: 0;
-  padding: 0;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface);
-  color: var(--ink-2);
+  display: grid; place-items: center; flex: none; width: 32px; height: 32px;
+  margin: 0; padding: 0; border: 0; border-radius: 9px; background: transparent; color: var(--ink-3);
 }
-.modal-head > .mx:hover:enabled { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.modal-head > .mx svg { width: 19px; height: 19px; }
+.modal-head > .mx:hover:enabled { color: var(--ink); background: var(--surface-3); }
 .modal-head > .mx:disabled { opacity: .55; cursor: not-allowed; }
 .modal > .modal-body {
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
-  gap: 18px;
-  padding: 22px 24px;
+  gap: 16px;
+  padding: 20px 22px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-3) transparent;
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
@@ -113,7 +107,8 @@
 .modal-body :where(.form-pair, .route-grid, .pg-form-grid, .idp-form-grid) { gap: 16px; }
 .modal-body .df-grid { grid-template-columns: repeat(auto-fit, minmax(min(238px, 100%), 1fr)); }
 .modal-body .rc-map-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.modal-body .typegrid { grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); }
+.modal-body .typegrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 500px) { .modal-body .typegrid { grid-template-columns: 1fr; } }
 .modal-body .plugin-bulk-import { min-width: 0; }
 .modal-body .skill-review-meta { flex-wrap: wrap; gap: 8px 18px; }
 .modal-body .skill-review-package header { flex-wrap: wrap; }
@@ -128,7 +123,7 @@
   justify-content: flex-end;
   flex-wrap: wrap;
   gap: 10px;
-  padding: 15px 24px;
+  padding: 14px 22px;
   border-top: 1px solid var(--line);
   background: var(--surface-1);
 }
@@ -248,8 +243,7 @@
   .modal .publisher-proof { grid-column: 1; }
   .modal .publisher-status { grid-row: 1; grid-column: 2; }
   .modal .publisher-actions { grid-row: 2; grid-column: 2; }
-  .modal .workflow-contract-list article,
-  .modal .workflow-contract-panel.compact .workflow-contract-list article { grid-template-columns: 30px minmax(0, 1fr); }
+  .modal .workflow-contract-list article { grid-template-columns: 30px minmax(0, 1fr); }
   .modal :is(.contract-node-facts, .contract-node-caps) { grid-column: 2; justify-content: flex-start; }
   .modal .skill-review-package { grid-template-columns: minmax(0, 1fr); height: auto; }
   .modal .skill-review-package > nav { max-height: 140px; border-right: 0; border-bottom: 1px solid var(--line); }

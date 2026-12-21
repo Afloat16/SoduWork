@@ -12,6 +12,59 @@ const values = { TOKEN: 'fixture-token' };
 const response = value => new Response(JSON.stringify(value));
 const data = result => JSON.parse(result.content[0].text);
 
+test('bundled cursor arguments reach the reviewed list request without changing its filter', () => {
+  const { resultBinding } = require('../main/conversation/connector-provider.cjs');
+  const google = { GOOGLE_ACCESS_TOKEN: 'fixture-token' };
+  for (const [id, values, filter] of [
+    ['gmail', google, { q: 'in:inbox' }],
+    ['google-drive', google, { q: 'trashed = false' }],
+    ['jira', { TENANT: 'fixture', JIRA_EMAIL: 'user@example.test', JIRA_API_TOKEN: 'fixture-token' }, { jql: 'project = TEST' }],
+  ]) {
+    const def = provider(id), rule = resultBinding(id);
+    const list = def.tools.find(item => item.name === rule.list);
+    const cursor = 'next+page=2&extra=1';
+    const req = runtime.request(def, values, list, { ...filter, [rule.page.argument]: cursor });
+    assert.equal(rule.page.next, 'nextPageToken');
+    if (req.method === 'POST') {
+      const body = JSON.parse(req.body);
+      assert.equal(body.nextPageToken, cursor);
+      assert.equal(body.jql, filter.jql);
+    } else {
+      assert.deepEqual(req.url.searchParams.getAll('pageToken'), [cursor]);
+      assert.equal(req.url.searchParams.get('q'), filter.q);
+      assert.equal(req.url.searchParams.has('extra'), false);
+    }
+  }
+});
+
+test('a bundled contacts adapter binds detail reads to the selected string ID', async t => {
+  const { begin, clear } = require('../main/conversation/connector-results.cjs');
+  const { resultBinding } = require('../main/conversation/connector-provider.cjs');
+  const def = provider('hubspot'), scope = Symbol();
+  const rule = resultBinding(def.id), list = def.tools.find(item => item.name === rule.list);
+  assert.deepEqual(rule.page, { argument: 'after', next: ['paging', 'next', 'after'] });
+  const choice = { server: 'contacts', provider: def.id };
+  t.after(() => clear(scope));
+  const first = begin(scope, 'rev1', choice, 'list contacts');
+  const record = first.reading('list_contacts', {});
+  const config = { HUBSPOT_TOKEN: 'fixture-token' };
+  const cursor = 'next+page=2&extra=1';
+  const page = await runtime.execute(def, config, list, {}, {
+    fetchImpl: async () => response({ results: [{ id: '12345' }, { id: '33451' }], paging: { next: { after: cursor } } }),
+  });
+  const after = rule.page.next.reduce((object, key) => object[key], data(page));
+  const req = runtime.request(def, config, list, { [rule.page.argument]: after });
+  assert.deepEqual(req.url.searchParams.getAll('after'), [cursor]);
+  assert.equal(req.url.searchParams.has('extra'), false);
+  record({ isError: false, content: [{ type: 'text', text: JSON.stringify({
+    server: choice.server, tool: 'list_contacts', result: data(page),
+  }) }] });
+  const open = begin(scope, 'rev1', choice, '打开第二条');
+  assert.equal(open.matches('get_contact', { contact_id: '12345' }, false), false);
+  assert.equal(open.matches('get_contact', { contact_id: 33451 }, false), false);
+  assert.equal(open.matches('get_contact', { contact_id: '33451' }, false), true);
+});
+
 test('Teams channel IDs from Graph are encoded as one path segment and writes remain opt-in', () => {
   const def = provider('microsoft-teams');
   const config = { MSFT_ACCESS_TOKEN: 'fixture-token' };
@@ -184,6 +237,61 @@ test('Gmail MIME 保留中文主题/正文，长行折行且拒绝收件人注�
   for (const to of ['first@example.com\r\nBcc: other@example.com', 'first@example.com,other@example.com', 'A <first@example.com>']) {
     assert.throws(() => encode('gmail', { ...payload, to }), /邮件地址/);
   }
+});
+test('Gmail replies preserve the exact thread and RFC message headers while plain sends stay unthreaded', () => {
+  const def = provider('gmail'), send = def.tools.find(t => t.name === 'send_message');
+  const cfg = { GOOGLE_ACCESS_TOKEN: 'fixture-token', ALLOW_WRITES: 'true' };
+  const mail = { from: 'sender@example.com', to: 'recipient@example.com', subject: '题目', body: '已收到' };
+  const reply = { messageId: 'message-123456', threadId: 'thread-123456',
+    inReplyTo: '<parent.2+tag@example.test>', references: '<root@example.test> <parent.2+tag@example.test>' };
+  const create = args => JSON.parse(runtime.request(def, cfg, send, args).body);
+  const plain = create(mail);
+  assert.deepEqual(Object.keys(plain), ['raw']);
+  assert.doesNotMatch(Buffer.from(plain.raw, 'base64url').toString(), /In-Reply-To:|References:/);
+  assert.throws(() => runtime.request(def, { ...cfg, ALLOW_WRITES: 'false' }, send, { ...mail, reply }), /授权写入/);
+  for (const references of [reply.inReplyTo, reply.references,
+    '<' + 'a'.repeat(450) + '@example.test> ' + reply.references]) {
+    const request = create({ ...mail, reply: { ...reply, references } });
+    assert.deepEqual(Object.keys(request).sort(), ['raw', 'threadId']);
+    assert.equal(request.threadId, reply.threadId);
+    const wire = Buffer.from(request.raw, 'base64url').toString();
+    const [headers, body] = wire.split('\r\n\r\n');
+    assert.ok(headers.split('\r\n').every(line => line.length <= 998));
+    const lines = headers.replaceAll('\r\n ', ' ').split('\r\n');
+    assert.deepEqual(lines.filter(line => /^In-Reply-To:|^References:/.test(line)),
+      ['In-Reply-To: ' + reply.inReplyTo, 'References: ' + references]);
+    assert.ok(!wire.includes(reply.messageId));
+    assert.equal(Buffer.from(body, 'base64').toString(), mail.body);
+  }
+});
+test('Gmail rejects malformed reply identities, duplicated references and extra headers before dispatch', async () => {
+  const def = provider('gmail'), send = def.tools.find(t => t.name === 'send_message');
+  const cfg = { GOOGLE_ACCESS_TOKEN: 'fixture-token', ALLOW_WRITES: 'true' };
+  const mail = { from: 'sender@example.com', to: 'recipient@example.com', subject: 'Topic', body: 'Received' };
+  const id = '<message@example.test>';
+  const reply = { messageId: 'message-123456', threadId: 'thread-123456', inReplyTo: id, references: id };
+  let calls = 0;
+  const options = { fetchImpl: async () => { ++calls; return response({}); } };
+  for (const change of [
+    { threadId: 'short' }, { messageId: 'a'.repeat(129) }, { threadId: 'thread-123456\n' },
+    { threadId: ['thread-123456'] }, { messageId: null }, { inReplyTo: id + '\r\nBcc: x@example.test' },
+    { 'In-Reply-To': id }, { references: id + ' ' + id }, { references: '<other@example.test>' },
+    { references: id + '\n' }, { references: '<abc..def@example.test> ' + id },
+    { references: '<a@b>  ' + id }, { references: '<a@@b> ' + id }, { references: '<a@b>\t' + id },
+    { references: '<' + 'a'.repeat(512) + '@b> ' + id }, { references: 'a'.repeat(4097) },
+    { inReplyTo: 'message@example.test', references: 'message@example.test' },
+  ]) {
+    const args = { ...mail, reply: { ...reply, ...change } };
+    assert.throws(() => encode('gmail', args));
+    await assert.rejects(runtime.execute(def, cfg, send, args, options));
+  }
+  for (const key of Object.keys(reply)) {
+    const partial = { ...reply };
+    delete partial[key];
+    assert.throws(() => encode('gmail', { ...mail, reply: partial }));
+    await assert.rejects(runtime.execute(def, cfg, send, { ...mail, reply: partial }, options));
+  }
+  assert.equal(calls, 0);
 });
 test('文本/form/multipart 编码拒绝类型伪装，原样保留中文正文', () => {
   assert.equal(encode('form', { name: '中文', count: 3 }).body, 'name=%E4%B8%AD%E6%96%87&count=3');

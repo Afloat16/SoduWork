@@ -2,10 +2,9 @@ import { translateText as tx, useLocale } from '../i18n.js'
 import React, { useState, useEffect, useRef } from 'react'
 import { api } from '../api.js'
 import { ErrorState, Loading, Icon, Modal, Confirm, toast } from '../ui.jsx'
-import McpSharing from './McpSharing.jsx'
+import { FilterInput } from '../FilterControls.jsx'
 import ConnectorIcon from '../components/ConnectorIcon.jsx'
 import { McpForm } from './McpConnectionForm.jsx'
-export { McpForm } from './McpConnectionForm.jsx'
 
 /* ===== MCP servers =====
    External tool sources shared by the mcp-tools skill for AI execution and by platform integrations
@@ -22,8 +21,9 @@ const blank = () => ({ id: '', name: '', type: 'stdio', command: 'npx', args: []
   startupTimeoutSeconds: 10, toolTimeoutSeconds: 60, enabledTools: [], disabledTools: [] })
 
 export default function McpServers({ templates = [] }) {
-  const uiLocale = useLocale();
+  useLocale();
   const [rows, setRows] = useState(null)
+  const [templateQuery, setTemplateQuery] = useState('')
   const [edit, setEdit] = useState(null)      // Selected row, new-entry marker, or null.
   const [del, setDel] = useState(null)
   const [importPreview, setImportPreview] = useState(null)
@@ -38,6 +38,11 @@ export default function McpServers({ templates = [] }) {
   useEffect(() => { load() }, [])
   if (!rows && error) return <ErrorState msg={error.message} onRetry={load} />
   if (!rows) return <Loading />
+
+  const needle = templateQuery.trim().toLowerCase()
+  const visibleTemplates = needle ? templates.filter(item =>
+    [item.key, item.name, item.description, item.template?.name].some(value =>
+      value?.toLowerCase().includes(needle))) : templates
 
   async function persist(server, original, remove = false) {
     setBusy(true)
@@ -99,7 +104,6 @@ export default function McpServers({ templates = [] }) {
 
   return (
     <div className="card mcp-card">
-      <McpSharing onPublished={load} />
       <div className="mcp-toolbar">
         <span className="mcp-toolbar-copy">
           <b>{tx("连接器")}</b>
@@ -121,26 +125,32 @@ export default function McpServers({ templates = [] }) {
       </div>
 
       {templates.length > 0 && (
-        <section className="cap-admin-templates">
-          <div className="cap-admin-section-title">
-            <div><b>{tx("从可信模板接入")}</b><span>{tx("模板自动进入目录，但必须由管理员确认配置后才会启用")}</span></div>
+        <details className="cap-admin-templates" open={!rows.length}>
+          <summary className="cap-admin-section-title">
+            <Icon name="chevron" aria-hidden="true" />
+            <b>{tx("从可信模板接入")}</b>
             <em>{templates.length}{tx(" 项推荐")}</em>
+          </summary>
+          <div className="cap-template-search">
+            <FilterInput type="search" placeholder={tx("搜索连接器模板")} value={templateQuery}
+              onChange={event => setTemplateQuery(event.target.value)} />
+            {needle && <span role="status">{visibleTemplates.length ? visibleTemplates.length + tx(" 项") : tx("没有匹配的结果")}</span>}
           </div>
           <div className="cap-admin-template-grid">
-            {templates.map((item) => {
+            {visibleTemplates.map((item) => {
               const connected = rows.some((row) => row.templateKey === item.key || row.name === item.template?.name)
               const risk = item.risk === 'read' ? tx("只读") : item.risk === 'network' ? tx("需联网") : tx("可写入")
               return (
                 <button key={item.key} className="cap-admin-template" onClick={() => openTemplate(item)}
                   title={[...(item.permissions || []), ...(item.requires || [])].join(' · ')}>
-                  <b><ConnectorIcon value={item} />{item.name}</b>
+                  <b><ConnectorIcon value={item} /><Icon name="plug" className="template-glyph" aria-hidden="true" />{item.name}</b>
                   <span>{item.description}</span>
                   <em>{connected ? tx("已接入 · 查看配置") : tx("{0} · 配置接入", [risk])}</em>
                 </button>
               )
             })}
           </div>
-        </section>
+        </details>
       )}
 
       {rows.length === 0 ? (
@@ -148,7 +158,6 @@ export default function McpServers({ templates = [] }) {
           <span className="mcp-empty-ico"><Icon name="plug" /></span>
           <b>{tx("还没有可用连接")}</b>
           <span>{tx("从可信模板开始，或新建 HTTP / stdio 连接。保存前可以就地探测工具清单。")}</span>
-          <button className="btn btn-primary btn-sm" onClick={() => setEdit('new')}><Icon name="plus" />{tx("新建第一个连接")}</button>
         </div>
       ) : (
         <div className="mcp-list">
@@ -210,7 +219,7 @@ export default function McpServers({ templates = [] }) {
 }
 
 function McpImportPreview({ value, busy, onClose, onImport }) {
-  const uiLocale = useLocale();
+  useLocale();
   const summary = value.summary || {}
   const servers = value.servers || []
   return (

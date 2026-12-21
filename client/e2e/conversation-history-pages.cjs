@@ -200,13 +200,16 @@ app.whenReady().then(async () => {
               const column=document.querySelector('.nchat-archive').getBoundingClientRect(), rect=bubble.getBoundingClientRect();
               const files=message.querySelector('.nuser-atts')?.getBoundingClientRect();
               return {width:column.width,rightGap:column.right-rect.right,bubbleWidth:rect.width,
-                maxRatio:message.classList.contains('long') ? 0.88 : 0.8,
+                long:message.classList.contains('long'), columnWidth:message.closest('.nchat-main').clientWidth,
                 attachmentRightGap:files?column.right-files.right:null,
                 rowDisplay:getComputedStyle(row).display};
             })()`);
             const context = JSON.stringify({ width, index, expanded, ...geometry });
             assert.ok(Math.abs(geometry.rightGap) <= 1, 'Historical prompts align to the right: ' + context);
-            assert.ok(geometry.bubbleWidth <= geometry.width * geometry.maxRatio + 1, 'Historical prompts retain width limits: ' + context);
+            // Long prompts follow the chat column's compact layout, including in the archive.
+            const longLimit = geometry.columnWidth <= 520 ? 0.96 : 0.88;
+            const maxRatio = geometry.long ? longLimit : 0.8;
+            assert.ok(geometry.bubbleWidth <= geometry.width * maxRatio + 1, 'Historical prompts retain width limits: ' + context);
             assert.equal(geometry.rowDisplay, 'block', 'Message owners retain the original block layout');
             if (index === 4) {
               assert.notEqual(geometry.attachmentRightGap, null, 'The historical attachment remains visible');

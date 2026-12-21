@@ -36,16 +36,16 @@ function view() {
     }
     now = end; await flush();
   }
-  const nodes = new Map(), modes = ['emailCode', 'password', 'register', 'resetPassword'].map(authMode => element({ authMode }));
+  const nodes = new Map(), modes = ['password', 'register', 'resetPassword'].map(authMode => element({ authMode }));
   const gate = element();
   gate.querySelector = selector => {
     const mode = /^\[data-auth-mode="(.*)"\]$/.exec(selector);
+    if (selector === '.ac-auth-back') return modes[0];
     if (mode) return modes.find(row => row.dataset.authMode === mode[1]);
     if (!nodes.has(selector)) nodes.set(selector, element());
     return nodes.get(selector);
   };
-  gate.querySelectorAll = selector => selector === '[data-auth-mode]' ? modes
-    : selector === '[role="tab"]' ? modes.slice(0, 2) : [];
+  gate.querySelectorAll = selector => selector === '[data-auth-mode]' ? modes : [];
   const form = gate.querySelector('form'), submit = gate.querySelector('[type="submit"]');
   form.querySelectorAll = () => [...nodes.values()]; submit.querySelector = () => gate.querySelector('submit-label');
   const localeListeners = new Map();
@@ -102,6 +102,7 @@ test('registration and recovery explain password limits before and after invalid
       f.setLocale(locale);
       const hint = f.gate.querySelector('#acPasswordRequirements');
       assert.equal(hint.hidden, false);
+      assert.equal(f.mounted.passwordInput.getAttribute('aria-describedby'), 'acPasswordRequirements');
       assert.match(hint.textContent, /12.*128/);
       assert.doesNotMatch(hint.textContent, /\{min\}|\{max\}/);
     }
@@ -111,13 +112,22 @@ test('registration and recovery explain password limits before and after invalid
     f.gate.querySelector('#acEmailCode').value = '123456';
     f.mounted.passwordInput.value = 'short';
     await f.mounted.form.fire('submit');
-    assert.equal(f.gate.querySelector('.soduwork-auth-status').textContent,
-      f.gate.querySelector('#acPasswordRequirements').textContent);
+    const error = f.gate.querySelector('#acPasswordError');
+    assert.equal(error.hidden, false);
+    assert.equal(f.mounted.passwordInput.getAttribute('aria-invalid'), 'true');
+    assert.equal(error.textContent, f.gate.querySelector('#acPasswordRequirements').textContent);
+    assert.equal(f.gate.querySelector('#acPasswordRequirements').hidden, true);
+    assert.equal(f.mounted.passwordInput.getAttribute('aria-describedby'), 'acPasswordError');
     f.setLocale('en-US');
-    assert.equal(f.gate.querySelector('.soduwork-auth-status').textContent, 'Use 12 to 128 characters for your password.');
+    assert.equal(error.textContent, 'Use 12 to 128 characters for your password.');
+    await f.mounted.passwordInput.fire('input');
+    assert.equal(f.gate.querySelector('#acPasswordRequirements').hidden, false);
+    assert.equal(f.mounted.passwordInput.getAttribute('aria-describedby'), 'acPasswordRequirements');
+    assert.equal(f.mounted.statusNode.textContent, '');
   }
   f.mode('password');
   assert.equal(f.gate.querySelector('#acPasswordRequirements').hidden, true);
+  assert.equal(f.mounted.passwordInput.getAttribute('aria-describedby'), 'acPasswordError');
 });
 
 test('login starts with a generic account field while registration uses email verification', () => {
@@ -132,6 +142,30 @@ test('login starts with a generic account field while registration uses email ve
   assert.equal(f.gate.querySelector('.ac-account-label').textContent, '邮箱');
   assert.equal(f.mounted.accountInput.type, 'email');
   assert.equal(f.gate.querySelector('[data-send-code]').disabled, false);
+});
+
+test('sign-in validation points to the empty field and clears on edit', async () => {
+  const f = view();
+  const { form, accountInput, passwordInput, statusNode } = f.mounted;
+  f.mounted.setPolicy({ mailReady: true, allowSelfRegistration: true });
+  for (const [input, selector, message, value] of [
+    [accountInput, '#acAccountError', '请输入有效的邮箱或账号。', 'employee'],
+    [passwordInput, '#acPasswordError', '请输入密码。', 'test-only'],
+  ]) {
+    await form.fire('submit');
+    const error = f.gate.querySelector(selector);
+    assert.equal(error.textContent, message);
+    assert.equal(error.hidden, false);
+    assert.equal(input.getAttribute('aria-invalid'), 'true');
+    assert.equal(input.focused, true);
+    assert.equal(f.gate.querySelector('#acAccountErrorHint').hidden, true);
+    assert.equal(statusNode.textContent, '');
+    input.value = value;
+    await input.fire('input');
+    assert.equal(error.hidden, true);
+    assert.equal(input.getAttribute('aria-invalid'), null);
+  }
+  f.mounted.dispose();
 });
 
 for (const account of ['person@example.test', 'legacy.employee']) {
@@ -203,7 +237,7 @@ test('missing account stays on sign-in and respects closed registration', async 
   assert.equal(f.gate.querySelector('#acAccountError').hidden, false);
   assert.equal(f.gate.querySelector('[data-auth-mode="register"]').hidden, true);
   assert.equal(f.gate.querySelector('[data-auth-password]').hidden, false);
-  f.mode('emailCode');
+  f.mode('resetPassword');
   assert.equal(f.gate.querySelector('#acAccountError').hidden, true);
   assert.equal(f.mounted.accountInput.getAttribute('aria-invalid'), null);
 });
@@ -355,41 +389,30 @@ test('pending enrollment reveals sign-in without exposing private content', asyn
   assert.equal(f.mounted.submitButton.disabled, false);
 });
 
-test('login choices are opt-in per Hub and ordinary retries preserve the current form', async () => {
+test('login keeps the service tools but does not render extra sign-in options', async () => {
   const f = bootView();
-  f.api.loginPreferences = () => ({ rememberAccount: f.api.hubBase().includes('second'), autoLogin: false });
   f.init(); f.finishEnrollment({ ok: true, activationRequired: true }); await f.flush();
-  const remember = f.gate.querySelector('#soduWorkRememberAccount');
-  const automatic = f.gate.querySelector('#soduWorkAutoLogin');
-  assert.match(f.gate.innerHTML, /id="soduWorkAutoLogin" type="checkbox" aria-describedby="soduWorkAutoLoginHint"/);
-  assert.equal(remember.checked, false);
-  assert.equal(automatic.checked, false);
-  automatic.checked = true;
-  f.window.dispatchEvent({ type: 'soduwork-client-auth-required', detail: { state: 'pending' } });
-  assert.equal(automatic.checked, true);
-  f.switchHub(); f.window.dispatchEvent({ type: 'soduwork-data-scope-changed' });
-  assert.equal(automatic.checked, false);
-  assert.equal(remember.checked, true);
+  assert.doesNotMatch(f.gate.innerHTML, /soduWorkAutoLogin|soduWorkRememberAccount|ac-auth-language|ac-auth-story/);
+  assert.match(f.gate.innerHTML, /popovertarget="acAuthService"/);
+  assert.match(f.gate.innerHTML, /id="acAuthService" class="ac-service-menu" popover/);
+  assert.match(f.gate.innerHTML, /data-edit-hub/);
+  assert.match(f.gate.innerHTML, /class="soduwork-auth-retry"/);
+  assert.doesNotMatch(f.gate.innerHTML, /data-copy-device-pairing/);
+  for (const field of ['terms', 'privacy']) assert.ok(f.gate.innerHTML.includes('data-legal="' + field + '"'));
 });
 
-test('password sign-in passes the chosen options for both account routes', async () => {
-  for (const [account, method, rememberAccount, autoLogin] of [
-    ['employee', 'legacy', true, false], ['person@example.test', 'password', false, true],
-  ]) {
+test('password sign-in leaves previous device preferences untouched on both account routes', async () => {
+  for (const [account, method] of [['employee', 'legacy'], ['person@example.test', 'password']]) {
     const f = view();
     f.mounted.setPolicy({ mailReady: true });
     f.mode('resetPassword');
-    assert.equal(f.gate.querySelector('.soduwork-auth-preferences').hidden, true);
     f.mode('password');
-    assert.equal(f.gate.querySelector('.soduwork-auth-preferences').hidden, false);
     f.mounted.accountInput.value = account;
     f.mounted.passwordInput.value = 'fixture-password';
-    f.gate.querySelector('#soduWorkRememberAccount').checked = rememberAccount;
-    f.gate.querySelector('#soduWorkAutoLogin').checked = autoLogin;
     await f.mounted.form.fire('submit');
     assert.equal(f.calls[0].kind, method);
-    assert.equal(f.calls[0].payload.rememberAccount, rememberAccount);
-    assert.equal(f.calls[0].payload.autoLogin, autoLogin);
+    assert.equal(f.calls[0].payload.rememberAccount, undefined);
+    assert.equal(f.calls[0].payload.autoLogin, undefined);
     f.mounted.dispose();
   }
 });
@@ -554,7 +577,8 @@ test('automatic retry stops after a permanent policy failure or a Hub change', a
 });
 
 test('failed policy recheck disables stale availability without losing the email draft', () => {
-  const f = view(); f.mounted.setPolicy({ mailReady: true }); f.mounted.accountInput.value = 'draft@example.test';
+  const f = view(); f.mounted.setPolicy({ mailReady: true }); f.mode('resetPassword');
+  f.mounted.accountInput.value = 'draft@example.test';
   f.mounted.setPolicyError();
   assert.equal(f.gate.querySelector('[data-send-code]').disabled, true);
   assert.equal(f.gate.querySelector('[data-mail-availability]').hidden, false);
@@ -574,6 +598,7 @@ for (const change of ['switchHub', 'switchDevice', 'switchUser']) test('late pol
 test('older failed policy request cannot replace a successful newer recheck', async () => {
   const f = bootView(), startup = f.window.ClientAuth.bootForTest();
   f.finishEnrollment({ ok: true, activationRequired: true }); await startup;
+  f.mode('resetPassword');
   const newer = f.window.ClientAuth.loadPolicyForTest();
   f.policyRequests[1].resolve({ mailReady: true }); await newer;
   f.policyRequests[0].reject(Error('old failure')); await f.flush();
@@ -583,7 +608,11 @@ test('older failed policy request cannot replace a successful newer recheck', as
 
 test('new Hub disabled mail names administrator configuration and preserves modern password endpoint', async () => {
   const f = view(); f.mounted.setPolicy({ allowSelfRegistration: true, mailReady: false });
+  assert.equal(f.gate.querySelector('[data-mail-availability]').hidden, true);
+  f.mode('resetPassword');
+  assert.equal(f.gate.querySelector('[data-mail-availability]').hidden, false);
   assert.match(f.gate.querySelector('[data-mail-message]').textContent, /管理员尚未配置或启用邮件服务/);
+  f.mode('password');
   assert.doesNotMatch(f.gate.querySelector('[data-mail-message]').textContent, /服务版本/);
   f.mounted.accountInput.value = 'person@example.test'; f.mounted.passwordInput.value = 'fixture-only';
   await f.mounted.form.fire('submit');
@@ -591,7 +620,7 @@ test('new Hub disabled mail names administrator configuration and preserves mode
 });
 
 test('explicit recheck uses the existing retry hook and an updated policy enables email without changing input', () => {
-  const f = view(); f.mounted.setPolicy({ mailReady: false });
+  const f = view(); f.mounted.setPolicy({ mailReady: false }); f.mode('resetPassword');
   f.mounted.accountInput.value = 'draft@example.test';
   f.gate.querySelector('[data-recheck-policy]').fire('click');
   assert.equal(f.retries(), 1);
@@ -599,7 +628,7 @@ test('explicit recheck uses the existing retry hook and an updated policy enable
   f.mounted.setPolicy({ mailReady: true, allowSelfRegistration: true }); f.mounted.setBusy(false);
   assert.equal(f.gate.querySelector('[data-mail-availability]').hidden, true);
   assert.equal(f.mounted.accountInput.value, 'draft@example.test');
-  f.mode('emailCode'); assert.equal(f.gate.querySelector('[data-send-code]').disabled, false);
+  f.mode('resetPassword'); assert.equal(f.gate.querySelector('[data-send-code]').disabled, false);
   assert.equal(f.gate.querySelector('[data-auth-code]').hidden, false);
 });
 
@@ -623,7 +652,7 @@ test('registration consent survives identical policy refresh but never applies t
 
 function deliveryView(statusReply, sentReply = {}) {
   const f = view(); f.mounted.setPolicy({ mailReady: true, allowSelfRegistration: true });
-  f.mode('emailCode');
+  f.mode('resetPassword');
   f.mounted.accountInput.value = 'person@example.test';
   f.api.clientAccountAction = async (action, payload) => {
     f.calls.push({ kind: action, payload });
@@ -637,13 +666,11 @@ function deliveryView(statusReply, sentReply = {}) {
   return f;
 }
 
-test('email verification uses sign-in choices only for actions that enter the workspace', async () => {
-  for (const mode of ['emailCode', 'register', 'resetPassword']) {
+test('registration and recovery leave the device sign-in preference unchanged', async () => {
+  for (const mode of ['register', 'resetPassword']) {
     const f = deliveryView({ ok: true, user: { id: 'test' } });
     f.mounted.setPolicy({ mailReady: true, requiredConsentVersions: { terms: 'v1', privacy: 'v1' } });
     f.mode(mode);
-    f.gate.querySelector('#soduWorkRememberAccount').checked = true;
-    f.gate.querySelector('#soduWorkAutoLogin').checked = true;
     await f.send();
     assert.equal(f.calls[0].payload.autoLogin, undefined);
     f.gate.querySelector('#acEmailCode').value = '123456';
@@ -652,66 +679,87 @@ test('email verification uses sign-in choices only for actions that enter the wo
     await f.mounted.form.fire('submit');
     const request = f.calls.at(-1);
     assert.equal(request.kind, mode);
-    assert.equal(request.payload.rememberAccount, mode === 'resetPassword' ? undefined : true);
-    assert.equal(request.payload.autoLogin, mode === 'resetPassword' ? undefined : true);
+    assert.equal(request.payload.rememberAccount, undefined);
+    assert.equal(request.payload.autoLogin, undefined);
     f.mounted.dispose();
   }
 });
+
+for (const mode of ['register', 'resetPassword']) {
+  test(mode + ' shows validation at the matching field and clears it on edit', async () => {
+    const f = deliveryView(null, { deliveryState: 'sent' });
+    f.mode(mode);
+    const { accountInput, passwordInput, form } = f.mounted;
+    const code = f.gate.querySelector('#acEmailCode');
+    const confirm = f.gate.querySelector('#acConfirmPassword');
+    const check = async (input, errorId, message, fixed) => {
+      await form.fire('submit');
+      const error = f.gate.querySelector(errorId);
+      assert.equal(input.getAttribute('aria-invalid'), 'true');
+      assert.equal(input.focused, true);
+      assert.equal(error.hidden, false);
+      assert.match(error.textContent, message);
+      assert.equal(f.status(), '');
+      input.value = fixed;
+      await input.fire('input');
+      assert.equal(error.hidden, true);
+      assert.equal(input.getAttribute('aria-invalid'), null);
+    };
+    accountInput.value = '';
+    await check(accountInput, '#acAccountError', /有效的邮箱地址/, 'person@example.test');
+    await f.send();
+    await check(code, '#acCodeError', /6 位验证码/, '123456');
+    await check(passwordInput, '#acPasswordError', /请输入密码/, 'short');
+    await check(passwordInput, '#acPasswordError', /8 至 128/, 'fixture-password');
+    await check(confirm, '#acConfirmError', /不一致/, 'fixture-password');
+    assert.deepEqual(f.calls.map(call => call.kind), ['emailChallenge']);
+    f.mounted.dispose();
+  });
+}
 
 test('invalid email never requests a code or changes to registration', async () => {
   const f = deliveryView(null);
   for (const value of ['', 'person', 'person@', 'person@example', 'person @example.test']) {
     f.mounted.accountInput.value = value;
     await f.send();
-    assert.match(f.status(), /请输入有效的邮箱地址/);
+    assert.match(f.gate.querySelector('#acAccountError').textContent, /请输入有效的邮箱地址/);
+    assert.equal(f.mounted.accountInput.getAttribute('aria-invalid'), 'true');
     assert.equal(f.gate.querySelector('[data-auth-consent]').hidden, true);
   }
   assert.equal(f.calls.length, 0);
   f.mounted.dispose();
 });
 
-test('unregistered email opens registration without sending mail or inheriting login proof', async () => {
+test('password sign-in cannot send a verification code and registration starts with fresh proof', async () => {
   const f = deliveryView(null);
+  f.mode('password');
   f.mounted.accountInput.value = ' New.Person@example.test ';
   f.gate.querySelector('#acEmailCode').value = '123456';
   f.gate.querySelector('#soduWorkAuthPassword').value = 'Previous-password';
   f.gate.querySelector('#acConsent').checked = true;
-  f.api.clientAccountAction = async (kind, payload) => {
-    f.calls.push({kind, payload});
-    return {ok: false, status: 404, code: 'ACCOUNT_NOT_REGISTERED', error: 'This email is not registered'};
-  };
+  assert.doesNotMatch(f.gate.innerHTML, /data-auth-mode="emailCode"/);
+  assert.equal(f.gate.querySelector('[data-auth-code]').hidden, true);
   await f.send();
-  assert.equal(f.calls.length, 1);
-  assert.equal(f.calls[0].payload.purpose, 'login');
-  assert.equal(f.calls[0].payload.email, 'New.Person@example.test');
+  assert.equal(f.calls.length, 0);
+  f.mode('register');
   assert.equal(f.mounted.accountInput.value.trim(), 'New.Person@example.test');
   assert.equal(f.gate.querySelector('[data-auth-consent]').hidden, false);
   assert.equal(f.gate.querySelector('[data-auth-confirm]').hidden, false);
   assert.equal(f.gate.querySelector('#acConsent').checked, false);
   assert.equal(f.gate.querySelector('#acEmailCode').value, '');
   assert.equal(f.gate.querySelector('#soduWorkAuthPassword').value, '');
-  assert.match(f.status(), /此邮箱尚未注册/);
   assert.equal(f.gate.querySelector('[data-send-code]').disabled, false);
-  for (const [locale, expected] of [
-    ['en-US', 'This email is not registered. Create an account to continue.'],
-    ['ja-JP', 'このメールアドレスは未登録です。アカウントを作成してください。'],
-    ['ko-KR', '등록되지 않은 이메일입니다. 계정을 만들어 주세요.'],
-  ]) {
-    f.setLocale(locale);
-    assert.equal(f.status(), expected);
-  }
-  f.setLocale('zh-CN');
   await f.advance(120000);
-  assert.equal(f.calls.length, 1, 'navigation must not automatically send a registration code');
+  assert.equal(f.calls.length, 0, 'navigation must not automatically send a registration code');
   await f.mounted.form.fire('submit');
-  assert.match(f.status(), /请先获取有效/);
+  assert.match(f.gate.querySelector('#acCodeError').textContent, /请先获取有效/);
   f.api.clientAccountAction = async (kind, payload) => {
     f.calls.push({kind, payload});
     return {ok: true, challengeId: 'registration-proof', expiresIn: 300, retryAfter: 60};
   };
   await f.send();
-  assert.equal(f.calls[1].payload.purpose, 'register');
-  assert.equal(f.calls[1].payload.email, 'New.Person@example.test');
+  assert.equal(f.calls[0].payload.purpose, 'register');
+  assert.equal(f.calls[0].payload.email, 'New.Person@example.test');
   assert.equal(f.gate.querySelector('[data-send-code]').disabled, true);
   f.mounted.dispose();
 });
@@ -723,7 +771,7 @@ for (const reply of [
   {ok: false, status: 404, error: 'Unknown endpoint'},
   {ok: false, status: 409, code: 'LEGACY_EMAIL_BINDING_REQUIRED', error: 'Use your password'},
   {ok: false, status: 403, code: 'SELF_REGISTRATION_DISABLED', error: 'Registration disabled'},
-]) test('code request stays on login for ' + (reply.code || 'an untyped HTTP failure'), async () => {
+]) test('code request stays on password recovery for ' + (reply.code || 'an untyped HTTP failure'), async () => {
   const f = deliveryView(null);
   f.api.clientAccountAction = async () => reply;
   await f.send();
@@ -736,15 +784,16 @@ for (const reply of [
 test('an unregistered result cannot bypass a disabled registration policy', async () => {
   const f = deliveryView(null);
   f.mounted.setPolicy({mailReady: true, allowSelfRegistration: false});
-  f.api.clientAccountAction = async () => ({ok: false, code: 'ACCOUNT_NOT_REGISTERED'});
+  f.api.clientAccountAction = async () => ({ok: false, code: 'ACCOUNT_NOT_REGISTERED', error: 'Account not registered'});
   await f.send();
   assert.equal(f.gate.querySelector('[data-auth-consent]').hidden, true);
-  assert.match(f.status(), /自助注册已关闭/);
+  assert.equal(f.gate.querySelector('[data-auth-mode="register"]').hidden, true);
+  assert.equal(f.status(), 'Account not registered');
   f.mounted.dispose();
 });
 
 for (const change of ['email', 'tab', 'invalidate', 'dispose', 'hidden', 'switchHub', 'switchDevice', 'switchUser']) {
-  test('late registration routing cannot replace the current form after ' + change, async () => {
+  test('late recovery response cannot replace the current form after ' + change, async () => {
     let resolve;
     const f = deliveryView(null);
     f.api.clientAccountAction = () => new Promise(done => { resolve = done; });
@@ -783,7 +832,8 @@ for (const [errorCode, copy] of [
   await f.send(); await f.advance(1000); assert.match(f.status(), copy);
   assert.doesNotMatch(f.status(), /private|123456|SMTP/);
   f.gate.querySelector('#acEmailCode').value = '123456'; await f.mounted.form.fire('submit');
-  assert.match(f.status(), /请先获取有效/); await f.advance(120000); assert.equal(f.polls(), 1);
+  assert.match(f.gate.querySelector('#acCodeError').textContent, /请先获取有效/);
+  await f.advance(120000); assert.equal(f.polls(), 1);
   f.mounted.dispose();
 });
 
@@ -829,10 +879,11 @@ test('submitting verification stops delivery feedback from overwriting the verif
   const f = deliveryView(() => new Promise(done => { resolve = done; }));
   await f.send(); await f.advance(1000);
   f.api.clientAccountAction = async () => { f.switchUser(); f.switchDevice(); return { ok: true, user: { id: 'signed-in' } }; };
+  f.mounted.passwordInput.value = f.gate.querySelector('#acConfirmPassword').value = 'fixture-password';
   f.gate.querySelector('#acEmailCode').value = '123456'; await f.mounted.form.fire('submit');
-  assert.match(f.status(), /验证成功/);
+  assert.match(f.status(), /密码已重置/);
   resolve({ ok: true, challengeId: 'challenge-1', deliveryState: 'failed', errorCode: 'SMTP_AUTH_FAILED' });
-  await f.flush(); await f.advance(120000); assert.match(f.status(), /验证成功/); assert.equal(f.polls(), 1);
+  await f.flush(); await f.advance(120000); assert.match(f.status(), /密码已重置/); assert.equal(f.polls(), 1);
   f.mounted.dispose();
 });
 
@@ -861,8 +912,8 @@ test('older policy response cannot overwrite a newer explicit recheck', async ()
 });
 
 for (const [locale, welcome, register, recover, script] of [
-  ['ja-JP', 'おかえりなさい', 'アカウントを作成', 'パスワードを再設定', /[\u3040-\u30ff]/],
-  ['ko-KR', '다시 오신 것을 환영합니다', '계정 만들기', '비밀번호 재설정', /[\uac00-\ud7af]/],
+  ['ja-JP', 'SoduWork にサインイン', 'アカウントを作成', 'パスワードを再設定', /[\u3040-\u30ff]/],
+  ['ko-KR', 'SoduWork 로그인', '계정 만들기', '비밀번호 재설정', /[\uac00-\ud7af]/],
 ]) {
   test(locale + ' localizes login, registration, recovery and mail errors without changing input', () => {
     const f = view();
@@ -873,11 +924,15 @@ for (const [locale, welcome, register, recover, script] of [
     assert.equal(f.gate.querySelector('h1').textContent, welcome);
     assert.equal(f.mounted.accountInput.value, 'person@example.test');
     assert.equal(f.mounted.passwordInput.value, 'User-entered-value');
-    for (const selector of ['.ac-brand span', '.ac-auth-intro', '[data-auth-mode="emailCode"]',
-      '[data-auth-mode="password"]', '[data-auth-mode="register"]', '[data-auth-mode="resetPassword"]', '.soduwork-auth-secure'])
+    for (const selector of ['.ac-service-toggle', '.ac-account-label', '.ac-password-label',
+      '[data-auth-mode="password"]', '[data-auth-mode="register"]', '[data-auth-mode="resetPassword"]'])
       assert.match(f.gate.querySelector(selector).textContent, script, selector);
     assert.match(f.mounted.passwordInput.placeholder, script);
+    assert.equal(f.gate.querySelector('.ac-auth-intro').hidden, true);
+    assert.equal(f.gate.querySelector('[data-auth-mode="resetPassword"]').hidden, false);
     f.mode('register'); assert.equal(f.gate.querySelector('h1').textContent, register);
+    assert.equal(f.gate.querySelector('.ac-auth-intro').hidden, false);
+    assert.equal(f.gate.querySelector('[data-auth-mode="resetPassword"]').hidden, true);
     f.mode('resetPassword'); assert.equal(f.gate.querySelector('h1').textContent, recover);
     f.mounted.setPolicy({ mailReady: false });
     assert.match(f.gate.querySelector('[data-mail-message]').textContent, script);

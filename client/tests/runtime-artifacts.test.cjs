@@ -186,6 +186,72 @@ test('an asynchronous source change returns its dedicated retry code without pub
   await assert.rejects(reading, { code: 'ARTIFACT_SOURCE_CHANGED' });
 });
 
+test('simultaneous image previews share one live inventory but check each retained file', async t => {
+  const f = fixture(t);
+  f.write('one.png', 'first image');
+  f.write('two.png', 'second image');
+  const saved = f.retain(), active = f.switched(saved);
+  const id = name => saved.items.find(row => row.metadata.relative === name).metadata.artifactId;
+  const first = id('one.png'), second = id('two.png');
+  const scan = t.mock.method(active, 'outputSnapshot'), restore = t.mock.method(history, 'restore');
+  const read = (key, action = 'image-full') => runtime.action(active, 'chat', key, action, {});
+  const [one, two, missing] = await Promise.all([read(first), read(second, 'image'), read('unknown')]);
+  assert.equal(Buffer.from(one.data, 'base64').toString(), 'first image');
+  assert.equal(Buffer.from(two.data, 'base64').toString(), 'second image');
+  assert.equal(missing.ok, false);
+  assert.equal(scan.mock.callCount(), 1);
+  assert.equal(restore.mock.callCount(), 1);
+
+  f.write('one.png', 'replacement image');
+  const [changed, untouched] = await Promise.all([read(first), read(second)]);
+  assert.equal(changed.ok, false);
+  assert.equal(untouched.ok, true);
+  assert.equal(scan.mock.callCount(), 2);
+});
+
+test('image scans isolate runtime switches, concurrent handles and failed attempts', async t => {
+  const f = fixture(t);
+  f.write('preview.png');
+  const saved = f.retain(), id = saved.items[0].metadata.artifactId;
+  const active = f.switched(saved), pending = [];
+  active.outputSnapshotAsync = () => new Promise((resolve, reject) => pending.push({ resolve, reject }));
+  const read = (handle = active) => runtime.action(handle, 'chat', id, 'image-full', {});
+  const old = assert.rejects(read(), { code: 'ARTIFACT_SOURCE_CHANGED' });
+  active.artifactHistory = structuredClone(saved);
+  const next = read();
+  assert.equal(pending.length, 2);
+  pending[0].resolve(active.outputSnapshot());
+  await old;
+  const joined = read(), separate = read({ ...active });
+  assert.equal(pending.length, 3);
+  pending[1].resolve(active.outputSnapshot());
+  pending[2].reject(Error('Scan failed'));
+  await assert.rejects(separate, /Scan failed/);
+  assert.ok((await next).ok && (await joined).ok);
+
+  const failed = assert.rejects(read(), /Failed again/);
+  pending[3].reject(Error('Failed again'));
+  await failed;
+  const fresh = read();
+  pending[4].resolve(active.outputSnapshot());
+  assert.equal((await fresh).ok, true);
+});
+
+test('an owner or turn change invalidates all previews waiting on the old inventory', async t => {
+  const f = fixture(t);
+  f.write('preview.png');
+  const saved = f.retain(), active = f.switched(saved), id = saved.items[0].metadata.artifactId;
+  let release;
+  active.outputSnapshotAsync = () => new Promise(resolve => { release = () => resolve(active.outputSnapshot()); });
+  for (const change of [{ deliveryOwner: 'other-account' }, { fileChanges: { turnId: 'next' } }]) {
+    const reads = ['image', 'image-full'].map(action =>
+      assert.rejects(runtime.action(active, 'chat', id, action, {}), { code: 'ARTIFACT_SOURCE_CHANGED' }));
+    Object.assign(active, change);
+    release();
+    await Promise.all(reads);
+  }
+});
+
 test('historical plugin drafts revalidate resources instead of retaining stale install readiness', async t => {
   const f = fixture(t), cache = require('../main/app-resource-cache.cjs');
   t.after(() => cache.close());

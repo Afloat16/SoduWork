@@ -4,32 +4,27 @@
   display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start;
   gap: 4px 16px; min-width: 0;
 }
-:is(.app .content, .modal) :is(
-  .admin-text-action, .rowbtn, tbody .btn,
-  .pg-row-actions > button, .at-card-actions > button, .om-actions > button,
-  .binding-actions > button, .publisher-actions > button, .plugin-version-actions > button,
-  .plugin-card-shelf-actions > button, .model-provider-actions > button
-):not(.admin-card-action) {
+:is(.app .content, .modal) :is(.admin-text-action, .rowbtn, tbody .btn, .pg-row-actions > button,
+  .at-card-actions > button, .binding-actions > button, .publisher-actions > button,
+  .plugin-version-actions > button, .plugin-card-shelf-actions > button,
+  .model-provider-actions > button):not(.admin-card-action) {
   display: inline-flex; align-items: center; justify-content: flex-start; flex: none;
   width: auto; min-width: 0; height: auto; min-height: 30px; margin: 0; padding: 4px 0;
   border: 0; border-radius: 3px; background: transparent; box-shadow: none;
   color: var(--accent); font: 14.5px/1.5 var(--sans); text-align: left;
   white-space: nowrap; text-decoration: none; cursor: pointer;
 }
-:is(.app .content, .modal) :is(
-  .admin-text-action, .rowbtn, tbody .btn,
-  .pg-row-actions > button, .at-card-actions > button, .om-actions > button,
-  .binding-actions > button, .publisher-actions > button, .plugin-version-actions > button,
-  .plugin-card-shelf-actions > button, .model-provider-actions > button
-):is(:hover, :focus-visible):not(:disabled, .admin-card-action) {
+:is(.app .content, .modal) :is(.admin-text-action, .rowbtn, tbody .btn, .pg-row-actions > button,
+  .at-card-actions > button, .binding-actions > button, .publisher-actions > button,
+  .plugin-version-actions > button, .plugin-card-shelf-actions > button,
+  .model-provider-actions > button):is(:hover, :focus-visible):not(:disabled, .admin-card-action) {
   background: transparent; border: 0; box-shadow: none;
   text-decoration: underline; text-underline-offset: 4px;
 }
 :is(.app .content, .modal) :is(.admin-text-action, .rowbtn, tbody .btn):focus-visible {
   outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 3px;
 }
-:is(.app .content, .modal) :is(.admin-text-action, .rowbtn, tbody .btn, .at-card-actions > button, .om-actions > button, .plugin-card-shelf-actions > button, .plugin-version-actions > button, .publisher-actions > button):is(.danger, .is-danger):not(.admin-card-action),
-:is(.app .content, .modal) .pg-row-actions > .pg-danger-link { color: var(--crit); }
+:is(.app .content, .modal) :is(.admin-text-action, .rowbtn, tbody .btn, .at-card-actions > button, .plugin-card-shelf-actions > button, .plugin-version-actions > button, .publisher-actions > button):is(.danger, .is-danger):not(.admin-card-action) { color: var(--crit); }
 :is(.app .content, .modal) :is(.admin-text-action, .rowbtn, tbody .btn, .plugin-card-shelf-actions > button, .plugin-version-actions > button, .publisher-actions > button):disabled:not(.admin-card-action) {
   color: var(--ink-3); opacity: .5; cursor: default; text-decoration: none;
 }
@@ -52,7 +47,7 @@
 :is(.app, .modal) select:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 30%, transparent); outline-offset: 2px; }
 
 /* Summary and filters share one quiet surface on the execution and repository pages. */
-.app .content .execution-network :is(.en-panel-head, .rb-card > .card-head) { border-bottom: 0; }
+.app .content .execution-network :is(.rb-card > .card-head) { border-bottom: 0; }
 .app .content .execution-network .rb-summary { border-top: 0; border-bottom: 0; }
 .app .content .execution-network :is(.en-filters, .rb-filterbar) {
   border: 0; border-radius: 0; box-shadow: none; background: transparent; margin: 0; padding: 10px 16px 16px;
@@ -76,7 +71,7 @@
   display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; gap: 5px;
   width: auto; min-width: 0; height: 30px; min-height: 30px; margin: 0; padding: 4px 10px;
   border: 0; border-radius: 6px; box-shadow: none;
-  background: var(--surface-2); color: var(--ink-2);
+  background: transparent; color: var(--ink-2);
   font: 14.5px/1.4 var(--sans); white-space: nowrap; text-decoration: none; cursor: pointer;
 }
 :is(.app .content, .modal) .admin-card-action.is-primary { color: var(--accent); background: var(--accent-soft); }

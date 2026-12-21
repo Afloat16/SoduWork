@@ -65,6 +65,26 @@ def environment(data_root: str) -> dict:
     return account.environment(data_root, connected=not account.selected_home(data_root))
 
 
+def _reuse_revision(data_root: str, home: str, executable: str) -> tuple | None:
+    """Detect account changes during a delayed status read without reading credential contents."""
+    from .codex_runtime_home import login_source_home
+    source = login_source_home(dict(os.environ))
+    try:
+        revision: list[object] = [account.selected_home(data_root)]
+        for path in (executable, os.path.join(source, "auth.json"), os.path.join(home, "auth.json"),
+                     os.path.join(home, ".soduwork-auth-source")):
+            revision.append(os.path.realpath(path))
+            try:
+                info = os.lstat(path)
+            except FileNotFoundError:
+                revision.append(None)
+            else:
+                revision.append((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+        return tuple(revision)
+    except (OSError, RuntimeError):
+        return None
+
+
 def run(jid: str, executable: str, data_root: str, *, publish, execute=None, isolated=False, reuse=False) -> tuple[bool, str, int]:
     """Only explicit missing authentication starts an official device flow."""
     with _LOCK:
@@ -113,15 +133,31 @@ def run(jid: str, executable: str, data_root: str, *, publish, execute=None, iso
         os.makedirs(env["CODEX_HOME"], mode=0o700, exist_ok=True)
         if cancelled.is_set():
             return was_cancelled()
-        state, _ = account.status(executable, env)
+        connected = reuse and not isolated and env["CODEX_HOME"] == account.connected_home(data_root)
+        revision = _reuse_revision(data_root, env["CODEX_HOME"], executable) if connected else None
+        state, detail = account.status(executable, env)
         if cancelled.is_set():
             return was_cancelled()
+        if connected and not state and detail == account.READ_TIMEOUT:
+            # status() closes the previous app-server before returning. Retry only
+            # the first account read, never the import or a device authorization.
+            if revision is None or revision != _reuse_revision(data_root, env["CODEX_HOME"], executable):
+                return finish("failed", "登录状态已变更，请重新检查", 1, reason="status_unavailable")
+            state, detail = account.status(executable, env)
+            if cancelled.is_set():
+                return was_cancelled()
+            if revision != _reuse_revision(data_root, env["CODEX_HOME"], executable):
+                return finish("failed", "登录状态已变更，请重新检查", 1, reason="status_unavailable")
+            if not state and detail == account.READ_TIMEOUT:
+                return finish("failed", "登录状态读取超时，请重试或使用独立授权", 1, reason="status_timeout")
         if state == "authed":
             return succeeded(reused=True)
         if state != "unauthed":
             return finish("failed", "暂时无法确认 Codex 登录状态，请重新检查程序和本机访问权限", 1,
                           reason="status_unavailable")
-        if reuse and not isolated and env["CODEX_HOME"] == account.connected_home(data_root):
+        if connected:
+            if cancelled.is_set():
+                return was_cancelled()
             # This path is reachable only from the user's explicit reuse action.
             # An already authenticated profile above keeps its own rotated token.
             from .codex_runtime_home import _sync_auth, login_source_home

@@ -264,9 +264,9 @@ async def get_task(
     r = await svc.get_task(session, client.id, tid, include_related=True)
     if r is None:
         from ..services import requirement_review_access
-        if await requirement_review_access.pending_task_ids(session, client.user_ref, [tid]):
-            task = await session.get(Task, tid)
-            return {**requirement_review_access.review_summary(task), "requirementStage": "reviewing", "canReview": True}
+        cards = await requirement_review_access.private_review_cards(session, client, tid=tid)
+        if tid in cards:
+            return cards[tid]
         raise HTTPException(status_code=404, detail="需求不存在")
     if r.get("requirementStage") == "delivering" and r.get("status") == "doing":
         task = await session.get(Task, tid)
@@ -673,11 +673,11 @@ async def conversation_task_turn(
 ):
     from sqlalchemy import select
     from ..services import conversation_turns, task_access
-    if "requirementBot" in body:
+    if "requirementBot" in body or (body.get("action") or "prepare") in ("prepare", "start"):
         await task_access.reserve_task_write(session, tid, client.id)
     task = (await session.execute(select(Task).where(
         Task.id == tid, _task_access.owner_clause(client)
-    ).with_for_update())).scalar_one_or_none()
+    ).with_for_update().execution_options(populate_existing=True))).scalar_one_or_none()
     if task is None:
         raise HTTPException(404, "需求不存在或不属于当前设备")
     if str(body.get("action") or "prepare") not in {"complete", "fail", "wait", "cancel"}:

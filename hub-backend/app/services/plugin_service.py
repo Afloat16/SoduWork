@@ -205,7 +205,7 @@ async def plugin_health(session: AsyncSession, plugin_id: str,
 _POLICY_UNSET = object()
 
 async def plugin_api(session: AsyncSession, p: am.Plugin, detail: bool = False,
-                     catalog_policy=_POLICY_UNSET) -> dict:
+                     catalog_policy=_POLICY_UNSET, *, manage_recommendations=False) -> dict:
     out = {
         "id": p.id, "orgId": p.org_id, "key": p.key, "name": p.name,
         **plugin_identity.public(p),
@@ -215,7 +215,8 @@ async def plugin_api(session: AsyncSession, p: am.Plugin, detail: bool = False,
     }
     if catalog_policy is _POLICY_UNSET:
         catalog_policy = await plugin_marketplace.get(session, p.id)
-    out["catalogPolicy"] = plugin_marketplace.public_policy(catalog_policy)
+    out["catalogPolicy"] = plugin_marketplace.public_policy(
+        catalog_policy, include_cover=manage_recommendations)
     versions = list((await session.execute(select(am.PluginVersion).where(
         am.PluginVersion.plugin_id == p.id
     ).order_by(am.PluginVersion.created_at.desc(), am.PluginVersion.id.desc()))).scalars().all())
@@ -227,6 +228,8 @@ async def plugin_api(session: AsyncSession, p: am.Plugin, detail: bool = False,
             audience_counts.get(row.id, 0))
         for index, row in enumerate(versions)
     ]
+    if manage_recommendations:
+        out.update(plugin_marketplace.recommendation_info(versions))
     out["latestVersion"] = version_rows[0] if version_rows else None
     out["versionCount"] = len(versions)
     if detail:

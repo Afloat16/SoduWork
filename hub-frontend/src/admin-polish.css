@@ -1,28 +1,3 @@
-/* Preserve the continuous blue summary, adding quiet boundaries between metrics. */
-.app .content :is(.gov-metric, .oi-stat, .ugc-metric, .rb-summary > div,
-  .admin-access-summary > .stat, .at-summary > span, .cap-summary > article,
-  .cap-admin-metric, .ops-ledger > article,
-  .ops-metrics > article, .og-summary > div) {
-  position: relative;
-  padding: 18px 22px;
-  font-variant-numeric: tabular-nums;
-}
-.app .content :is(.gov-metric, .oi-stat, .ugc-metric, .rb-summary > div,
-  .admin-access-summary > .stat, .at-summary > span, .cap-summary > article,
-  .cap-admin-metric, .ops-ledger > article,
-  .ops-metrics > article, .og-summary > div):not(:last-child)::after {
-  content: '';
-  position: absolute;
-  inset: 18px 0 18px auto;
-  width: 1px;
-  background: var(--summary-line);
-  pointer-events: none;
-}
-.app .content .gov-metric { grid-template-columns: minmax(0, 1fr); gap: 6px; }
-.app .content .gov-metric > b { grid-column: 1; grid-row: 2; font-size: 28px; line-height: 1.2; }
-.app .content .gov-metric > span { grid-row: 1; }
-.app .content .gov-metric > small { grid-row: 3; }
-
 /* The popup uses the browser top layer, so dialog/body overflow can stay safe. */
 .select-menu-popover.select-menu-searchable {
   position: fixed;
@@ -53,12 +28,6 @@
 .modal.org-editor { min-height: min(440px, calc(100dvh - var(--dialog-gutter) * 2)); }
 .modal.org-editor > .modal-body { flex: 1 1 auto; justify-content: flex-start; }
 
-@media (max-width: 560px) {
-  .app .content :is(.gov-metric, .oi-stat, .ugc-metric, .rb-summary > div,
-    .admin-access-summary > .stat, .at-summary > span, .cap-summary > article,
-    .cap-admin-metric, .ops-ledger > article,
-    .ops-metrics > article, .og-summary > div) { padding: 14px; }
-}
 
 .app > .public-skip { background: var(--surface); color: var(--ink); }
 .app > .landing { grid-column: 1 / -1; overflow-wrap: anywhere; }
@@ -75,7 +44,14 @@
   position: absolute; left: 10px; top: 50%; transform: translateY(-50%);
   width: 16px; height: 16px; color: var(--ink-3); pointer-events: none;
 }
-.app .nav-search input.f-in { width: 100%; padding-inline-start: 32px; }
+.app .nav-search input.f-in { width: 100%; padding-inline-start: 32px; border-radius: 8px; }
+.app .nav-search kbd {
+  position: absolute; inset-inline-end: 9px; top: 50%; transform: translateY(-50%);
+  padding: 0 6px; font: inherit; color: var(--ink-3); pointer-events: none;
+  background: var(--surface-1); border: 1px solid var(--line); border-radius: 4px;
+}
+.app .nav-search:focus-within kbd { display: none; }
+.app .nav-search input:placeholder-shown:not(:focus) { padding-inline-end: 34px; }
 .app .nav .nav-label::after {
   content: ''; width: 6px; height: 6px; margin-inline: auto 4px;
   border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor;
@@ -112,7 +88,7 @@
   .app .topbar .page-title { overflow-wrap: anywhere; }
   .app .topbar .top-actions { flex: none; flex-wrap: nowrap; }
   .app .topbar .env > summary { min-height: 36px; padding: 6px 10px; gap: 5px; }
-  .app .topbar .env .env-product, .app .topbar .env:not(.is-ok) small { display: none; }
+  .app .topbar .env:not(.is-ok) small { display: none; }
   .app .topbar .env .dot { flex: none; }
   .app .topbar .env-details { max-height: calc(100dvh - 150px); overflow: auto; }
   .app .topbar .env-details::before {
@@ -125,8 +101,8 @@
   .app .topbar .env > summary { padding-inline: 8px; }
   .app .topbar .env .dot { width: 9px; height: 9px; }
 }
-@media (max-width: 360px) {
-  .app .topbar .page-mark { display: none; }
+@media (max-width: 1100px) {
+  .app .nav-search kbd { display: none; }
 }
 
 /* Keep the four indicators together above the first chart on phones. */
@@ -134,6 +110,4 @@
   .app .content :is(.gov-ledger, .oi-metrics, .ops-ledger) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .app .content :is(.gov-metric, .oi-stat, .ops-ledger > article) { min-width: 0; overflow-wrap: anywhere; }
   .app .content .ops-ledger small { white-space: normal; }
-  .app .content :is(.gov-metric, .oi-stat, .ops-ledger > article):nth-child(even)::after { display: none; }
-  .app .content :is(.gov-metric, .oi-stat, .ops-ledger > article):nth-child(-n+2) { border-bottom: 1px solid var(--summary-line); }
 }

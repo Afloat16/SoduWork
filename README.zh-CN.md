@@ -35,7 +35,7 @@ cd SoduWork
 
 **[Windows 桌面版](https://github.com/mdiri-ai/SoduWork/releases/latest)** | [官网](https://soduwork.ai) | [在线体验](https://soduwork.ai) | [中文文档](docs/README.zh-CN.md) | [在线文档](https://dev.soduwork.ai/zh-CN/) | [Releases](https://github.com/mdiri-ai/SoduWork/releases) | [Discord](https://discord.gg/AXYNrAYHy)
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/mdiri-ai/SoduWork)](https://github.com/mdiri-ai/SoduWork/releases)
 [![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#快速开始)
 [![Discord](https://img.shields.io/badge/chat-Discord-5865F2.svg)](https://discord.gg/AXYNrAYHy)
@@ -421,6 +421,8 @@ SoduWork 不替代 Agent Harness，而是把它们接进团队工作台，补上
 
 ## 许可与致谢
 
-SoduWork 自有代码的版权属于 MDiRi，按 [MIT 许可](LICENSE) 开源。第三方代码、字体、图形和随附工具保留各自的许可，见[第三方声明](https://dev.soduwork.ai/zh-CN/docs/reference/third-party)。SoduWork 名称和 Logo 是 MDiRi 的商标，不在 MIT 许可范围内。
+MDiRi 以 **[MITNC-1.0（MIT + NO CLAUDE）](LICENSE)** 发布 SoduWork 自有代码。这是一份源码可用许可证，授权范围排除 Anthropic 和第 2 条列明的其他主体。再次分发时，请保留版权声明、许可声明和第 2 条全文。
+
+此前已授予的 MIT 许可继续有效。第三方代码、字体、图形和随附工具保留各自的许可，详见[许可声明](NOTICE.zh-CN.md)。MDiRi 保留 SoduWork 名称和 Logo 的商标权。
 
 感谢 Electron、React、FastAPI、SQLAlchemy 等开源项目，以及 SoduWork 接入的各个 Agent 项目。列在这里不代表这些项目为 SoduWork 背书。

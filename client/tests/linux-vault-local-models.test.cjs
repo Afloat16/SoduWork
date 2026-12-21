@@ -157,7 +157,10 @@ test('desktop startup rebinds only local model stores after vault unlock', () =>
   assert.match(source, /app-settings-ipc\.cjs'\)\.install\(\{ app, ipcMain, safeStorage,/);
   assert.match(source, /_cloudComputerCredentials\.install\(\{ app, ipcMain, deviceAuth: _deviceAuth, safeStorage \}\)/);
   assert.match(source, /_personalPlugins\.install\(\{ app, ipcMain, dialog: require\('electron'\)\.dialog, safeStorage,/);
-  assert.match(source, /platform-connections\/index\.cjs'\)\.install\(\{ app, ipcMain, identityOf: _sessionIdentity, safeStorage, shell \}\)/);
+  const platform = source.match(/platform-connections\/index\.cjs'\)\.install\(\{([^}]+)\}\)/)?.[1] || '';
+  assert.match(platform, /\bidentityOf:\s*_sessionIdentity\b/);
+  assert.match(platform, /\bonSessionIssued:\s*_deviceAuth\.onSessionIssued\b/);
+  assert.match(platform, /(?:^|,)\s*safeStorage\s*(?:,|$)/);
 });
 
 test('unlocked vault encrypts local model credentials that native safeStorage cannot read', async t => {

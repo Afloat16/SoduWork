@@ -6,7 +6,7 @@ import { translateText } from '../src/i18n.js'
 
 test('a changed impact clears the typed ID and requires a fresh confirmation', async t => {
   const result = {
-    providerName: 'Sample', providerRevision: 'provider-revision', impactRevision: 'initial',
+    providerId: 'provider-id', providerName: 'Sample', providerRevision: 'provider-revision', impactRevision: 'initial',
     models: [], members: [], tasks: [], canListMembers: true, canListTasks: true,
   }
   const requests = []
@@ -50,6 +50,29 @@ test('a changed impact clears the typed ID and requires a fresh confirmation', a
     ['provider-id', 'provider-revision', 'initial', 'provider-id'],
     ['provider-id', 'provider-revision', 'updated', 'provider-id'],
   ])
+})
+
+test('a missing or mismatched impact list keeps deletion unavailable and can be retried', async t => {
+  const results = [{ providerId: 'sample', models: undefined }, { providerId: 'other' }, { providerId: 'sample' }]
+  const api = { modelProviderDeletionImpact: async () => ({
+    providerRevision: 'r', impactRevision: 'i', models: [], members: [], tasks: [], ...results.shift(),
+  }) }
+  const page = await createComponentHarness(new URL('../src/screens/ModelProviderDeletion.jsx', import.meta.url), {
+    dependencies: { '../api.js': { api }, '../ui.jsx': { Modal: 'dialog', ErrorState: 'ErrorState', Loading: 'div' } },
+    props: { providerId: 'sample', onClose() {} },
+  })
+  t.after(() => page.unmount())
+  page.render()
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await page.flush()
+    const retry = page.nodes(node => node.type === 'ErrorState')[0]
+    assert.ok(retry)
+    assert.equal(page.nodes(node => node.type === 'input').length, 0)
+    assert.equal(page.nodes(node => node.props.className === 'btn btn-danger', page.render().props.foot)[0].props.disabled, true)
+    page.act(() => retry.props.onRetry())
+  }
+  await page.flush()
+  assert.equal(page.nodes(node => node.type === 'input').length, 1)
 })
 
 test('deletion prompts use all four locales and preserve the service identifier', () => {

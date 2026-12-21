@@ -84,13 +84,6 @@
       h(title || '企业级流程，按公司规范执行') + '">' + h(info.label) + '</em>';
   }
 
-  /* Render delivery-environment metadata only for enterprise workflows. */
-  function processMetaHtml(item) {
-    const info = processInfo(item);
-    return info && info.environments.length
-      ? '<i>·</i><em>交付环境：' + h(info.environments.join('、')) + '</em>' : '';
-  }
-
   /* Omit the enterprise workflow details section when no information is available. */
   function processSectionHtml(item) {
     const info = processInfo(item);
@@ -101,16 +94,17 @@
       h(text) + '</p></section>';
   }
 
-  function provenanceName(item) {
-    const row = item && item.provenance || {};
-    if (item && item.personal) return '本机个人来源';
-    if (row.signatureState === 'platform') return 'SoduWork 平台来源';
-    if (row.signatureState === 'verified') return '签名已验证';
-    return '企业审核来源';
+  // Only the Hub's normalized WebP snapshot is suitable for a recommendation.
+  // Never fetch a mutable manifest or legacy cover URL from an employee device.
+  function marketCover(item) {
+    const image = item?.marketPolicy?.coverImage;
+    const limit = 'data:image/webp;base64,'.length + 64 * 1024; // 48 KiB after base64 decoding.
+    return typeof image === 'string' && image.length <= limit &&
+      /^data:image\/webp;base64,[A-Za-z0-9+/]+={0,2}$/.test(image) ? image : '';
   }
 
   global.SoduWorkPluginCatalogFormat = {
-    icons: ICON, h, copyText, sourceName, nodeName, trustName, componentText, riskName, provenanceName,
-    processInfo, processBadge, processMetaHtml, processSectionHtml,
+    icons: ICON, h, copyText, sourceName, nodeName, trustName, componentText, riskName,
+    processInfo, processBadge, processSectionHtml, marketCover,
   };
 })(window);

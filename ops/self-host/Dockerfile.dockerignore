@@ -29,6 +29,7 @@
 !client/
 !client/core/
 !client/core/connector-brand.js
+!client/core/connector-setup.js
 !client/core/locales/
 !client/core/locales/builtin-skills.js
 !client/components/

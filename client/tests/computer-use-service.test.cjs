@@ -22,6 +22,29 @@ test('begin only acknowledges after HUD is ready; repeated actions retain HUD un
   h.finish(); assert.equal(h.calls.includes('hide'), true);
   await h.service.dispose();
 });
+test('only active click-capable leases report individual releases on their status heartbeat', async t => {
+  let now = 0, clicks = 0;
+  const h = setup({ now: () => now, overlay: { click: () => { clicks++; } } });
+  t.after(() => h.service.dispose());
+  for (const action of ['click', 'dblclick', 'rclick', 'batch', 'move', 'focus', 'key', 'type']) {
+    const before = clicks;
+    const { scope, leaseId } = await h.service.dispatch('/begin', { ...h.input, action });
+    const status = { scope, leaseId };
+    for (const click of [undefined, false, 'true', 1]) await h.service.dispatch('/status', { ...status, click });
+    assert.equal(clicks, before);
+    const count = action === 'dblclick' || action === 'batch' ? 2 : 1;
+    for (let i = 0; i < count; i++) {
+      assert.equal((await h.service.dispatch('/status', { ...status, click: true })).cancelled, false);
+    }
+    await h.service.dispatch('/end', status);
+    assert.equal((await h.service.dispatch('/status', { ...status, click: true })).cancelled, true);
+    assert.equal(clicks - before, ['click', 'dblclick', 'rclick', 'batch'].includes(action) ? count : 0, action);
+  }
+  const { scope, leaseId } = await h.service.dispatch('/begin', h.input);
+  now = 5001;
+  assert.equal((await h.service.dispatch('/status', { scope, leaseId, click: true })).cancelled, true);
+  assert.equal(clicks, 6);
+});
 test('Escape revokes only active computer-control scopes and stops their owner, while a new user turn can run', async () => {
   const h = setup(), lease = await h.service.dispatch('/begin', h.input);
   h.service.cancel();

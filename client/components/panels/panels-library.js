@@ -895,24 +895,21 @@
     const trashed = state.scope === 'trash';
     const name = displayName(item);
     const image = isImageItem(item);
-    const delivery = item.extra?.soduWorkDelivery;
     const sourceType = String(item.sourceType || '');
     const sessionId = String(item.sessionId || '');
     const conversationTitle = String(item.conversationTitle || '').trim();
     const conversation = sourceType === 'conversation' || sourceType === 'cloud_conversation';
-    const cloud = sourceType === 'cloud_conversation';
     const sourceText = conversation && sessionId
       ? tx('来自会话：{title}', { title: conversationTitle || String(sessionId).slice(0, 12) })
       : tx('上传');
     const sourceChip = !trashed && conversation && sessionId
       ? '<button type="button" class="library-source-chip" data-library-open-session="' + esc(sessionId) + '" title="' + esc(conversationTitle || sessionId) + '">' + esc(sourceText) + '</button>'
       : '<span class="library-source-chip is-static">' + esc(sourceText) + '</span>';
-    const deliveryLabel = '';
     const action = trashed ? ' disabled' : ' data-library-file-preview="' + esc(item.id) + '"';
     const iconKind = image ? 'image' : ['document', 'note'].includes(String(item.kind || '').toLowerCase()) ? 'document' : item.kind;
     const preview = (image && !trashed ? '<img class="library-card-image" data-library-image="' + esc(item.id) + '" alt="" hidden>' : '') + '<span class="library-file-glyph" data-library-image-fallback>' + global.SoduWorkLibraryFileIcons.markup(item) + '</span>';
     return '<article class="library-card library-file-card kind-' + esc(iconKind || 'document') + '"><label class="library-row-select"><input type="checkbox" data-library-select="' + esc(item.id) + '" data-user-attributes="aria-label" aria-label="' + esc(tx('选择资料：{name}', { name })) + '"' + (state.selected.has(item.id) ? ' checked' : '') + '></label><button class="library-card-main"' + action + '>' +
-      '<span class="library-card-name"><span class="library-card-preview kind-' + esc(iconKind) + '">' + preview + '</span><span class="library-card-copy"><b data-user-content>' + esc(name) + '</b><small data-user-content>' + esc(formatSize(item.size) + deliveryLabel) + (item.favorite ? ' · ' + tx('已收藏') : '') + '</small><span class="library-download-status" data-library-download-status="' + esc(item.id) + '" role="status" aria-live="polite" hidden></span></span></span>' +
+      '<span class="library-card-name"><span class="library-card-preview kind-' + esc(iconKind) + '">' + preview + '</span><span class="library-card-copy"><b data-user-content>' + esc(name) + '</b><small data-user-content>' + esc(formatSize(item.size)) + (item.favorite ? ' · ' + tx('已收藏') : '') + '</small><span class="library-download-status" data-library-download-status="' + esc(item.id) + '" role="status" aria-live="polite" hidden></span></span></span>' +
       '<span class="library-card-date">' + esc(formatDate(trashed ? item.deletedAt : item.updatedAt)) + '</span><span class="library-card-size">' + esc(formatSize(item.size)) + '</span><span class="library-card-grid-date">' + tx('已修改') + ' · ' + esc(formatGridDate(trashed ? item.deletedAt : item.updatedAt)) + '</span></button>' + '<div class="library-source-cell">' + sourceChip + '</div>' + itemActions(item) + '</article>';
   }
   function folderRow(folder) {

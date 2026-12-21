@@ -10,10 +10,10 @@ const METRICS = localeMap(() => ({
 }))
 const shortDate = (value) => String(value || '').slice(5).replace('-', '/')
 const number = (value) => Number(value || 0).toLocaleString(getLocale())
-const axisNumber = (value) => value >= 10000 ? tx("{0}万", [number(Math.round(value / 1000) / 10)]) : number(value)
+const axisNumber = value => new Intl.NumberFormat(getLocale(), { notation: 'compact', maximumFractionDigits: 1 }).format(value)
 
 export function UsageTrend({ trend }) {
-  const uiLocale = useLocale();
+  useLocale();
   const [metric, setMetric] = useState('aiSessions')
   const [active, setActive] = useState(null)
   const [width, setWidth] = useState(640)
@@ -25,7 +25,7 @@ export function UsageTrend({ trend }) {
   const step = 10 ** Math.floor(Math.log10(Math.max(1, peak / 4)))
   const tickSize = Math.max(1, [1, 2, 3, 5, 10].find((size) => size * step >= peak / 4) * step)
   const ceiling = tickSize * 4
-  const height = 226, left = 40, right = 14, top = 18, bottom = 28
+  const height = 226, left = 54, right = 14, top = 18, bottom = 28
   const plotWidth = width - left - right, baseline = height - bottom
   const x = (i) => left + (values.length > 1 ? i / (values.length - 1) : 0.5) * plotWidth
   const y = (value) => baseline - value / ceiling * (baseline - top)
@@ -57,7 +57,7 @@ export function UsageTrend({ trend }) {
     })
   }
 
-  return <section className="ops-panel oi-panel oi-usage">
+  return <section className="ops-panel oi-panel oi-usage" data-metric={metric}>
     <header className="oi-panel-header">
       <div className="oi-panel-title"><span className="oi-panel-icon"><Icon name="activity" /></span><div><h3>{tx("使用趋势")}</h3><p>{tx("近 30 个自然日（北京时间 UTC+8，含今天）")}</p></div></div>
       <div className="oi-trend-tabs" role="group" aria-label={tx("趋势指标")}>
@@ -72,11 +72,11 @@ export function UsageTrend({ trend }) {
         <svg viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" tabIndex="0" role="img"
           aria-label={tx("{0}每日趋势，使用左右方向键查看日期，Home 和 End 跳到首尾。{1}", [meta.label, selected != null && selected >= 0 ? `${shortDate(trend[selected].date)}，${number(values[selected])}${meta.unit}。` : ''])}
           onMouseMove={inspect} onMouseLeave={() => setActive(null)} onFocus={() => setActive(values.length - 1)} onBlur={() => setActive(null)} onKeyDown={onKeyDown}>
-          <defs><linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="var(--accent)" stopOpacity=".21" /><stop offset="100%" stopColor="var(--accent)" stopOpacity=".015" /></linearGradient></defs>
+          <defs><linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="var(--trend-color)" stopOpacity=".21" /><stop offset="100%" stopColor="var(--trend-color)" stopOpacity=".015" /></linearGradient></defs>
           {[0, 1, 2, 3, 4].map((tick) => <g key={tick} className="oi-plot-grid"><line x1={left} x2={width - right} y1={y(ceiling * tick / 4)} y2={y(ceiling * tick / 4)} /><text x={left - 10} y={y(ceiling * tick / 4) + 4} textAnchor="end">{axisNumber(ceiling * tick / 4)}</text></g>)}
           {peak > 0 && <polygon points={`${x(0)},${baseline} ${points} ${x(values.length - 1)},${baseline}`} fill={`url(#${gradientId})`} />}
           <polyline className={'oi-trend-line' + (peak ? '' : ' is-zero')} points={points} />
-          {values.length === 1 && peak > 0 && <circle className="oi-trend-dot" cx={x(0)} cy={y(values[0])} r="3" />}
+          {peak > 0 && selected == null && <circle className="oi-trend-dot" cx={x(values.indexOf(peak))} cy={y(peak)} r="4" />}
           {ticks.map((i) => <text key={i} className="oi-plot-date" x={x(i)} y={height - 5} textAnchor={i === 0 ? 'start' : i === values.length - 1 ? 'end' : 'middle'}>{shortDate(trend[i].date)}</text>)}
           {selected != null && selected >= 0 && <g><line className="oi-trend-guide" x1={x(selected)} x2={x(selected)} y1={top} y2={baseline} /><circle className="oi-trend-dot" cx={x(selected)} cy={y(values[selected])} r="4" /></g>}
         </svg>

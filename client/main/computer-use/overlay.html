@@ -12,7 +12,18 @@
     <i class="edge-light edge-bottom"></i><i class="edge-light edge-left"></i>
     <i class="edge-trace"></i>
   </div>
-  <div class="cursor-halo" aria-hidden="true"><i></i></div>
+  <div class="click-feedback" aria-hidden="true"></div>
+  <svg class="control-pointer" aria-hidden="true" width="30" height="32" viewBox="0 0 30 32">
+    <defs>
+      <linearGradient id="pointer-surface" x1="0" y1="0" x2=".68" y2="1">
+        <stop offset="0" class="pointer-light"/>
+        <stop offset=".52" class="pointer-blue"/>
+        <stop offset="1" class="pointer-violet"/>
+      </linearGradient>
+    </defs>
+    <path class="pointer-shape" d="M0 0 26.6 12.3Q29 13.5 26.5 14.7L15 18.3 9.2 29Q7.8 31.3 7 28.6Z"/>
+    <path class="pointer-facet" d="M0 0 15 18.3 9.2 29Q7.8 31.3 7 28.6Z"/>
+  </svg>
   <div class="control-pill" role="status" aria-live="polite">
     <span class="soduwork-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3.5v3m0 11v3M3.5 12h3m11 0h3M6 6l2 2m8 8 2 2M6 18l2-2m8-8 2-2"/><circle cx="12" cy="12" r="3.2"/></svg></span>
     <span id="controlLabel">SoduWork 正在操作电脑</span>

@@ -621,13 +621,16 @@
     return Boolean(probes[key]?.ok);
   }
 
-  async function restoreSelection(adapterId, isCurrent = () => true) {
+  async function restoreSelection(adapterId, isCurrent = () => true, { piReady = false } = {}) {
     if (!boundOptions) return false;
     const owner = ownerScope(), selectedLocation = location, selection = ++selectionGeneration;
     const valid = () => isCurrent() && owner === ownerScope() && selectedLocation === location && selection === selectionGeneration;
     await catalogForSelection(boundOptions, adapterId);
     if (!valid() || !catalog.some(row => row.id === adapterId)) return false;
-    const available = await probe(adapterId, boundOptions, false);
+    // A directory restore follows this draft's Pi probe. Recheck the live
+    // result (including any intervening refresh) before applying permissions.
+    const available = piReady && location === 'local' && adapterId === 'pi' && current === adapterId
+      ? await ready() : await probe(adapterId, boundOptions, false);
     if (!valid() || !available || boundOptions.allowAccess?.(adapterId) === false) return false;
     selectCurrent(adapterId); changed();
     boundOptions.refresh(); paint(boundOptions.root);

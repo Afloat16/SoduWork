@@ -146,9 +146,6 @@
   function createdAt(row) {
     return timestamp(row && (row.createdAt ?? row.created ?? row.at ?? row.updatedAt));
   }
-  function newestFirst(rows) {
-    return rows.slice().sort((left, right) => createdAt(right) - createdAt(left));
-  }
   function applicationFields(value) {
     if (typeof value?.appId !== 'string' || !value.appId.trim()) return {};
     const appIcon = applicationIcon(value.appIcon);

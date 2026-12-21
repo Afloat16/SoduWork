@@ -123,23 +123,24 @@ module.exports = async function ({js, click, type, navigate, until, report, win,
     await click('[data-archive-sort=alpha]'); assert.equal(await js('document.querySelector("#archiveHistoryList").textContent.includes("No archived match")'), false);
   });
   await scenario('skin', 'local skin switches and theme tokens', async () => {
+    await click('#fontSeg [data-font=large]');
     await click('.skin-card[data-id=jade-orb]'); assert.equal(await js('document.documentElement.dataset.theme'), 'jade');
     await click('.skin-card[data-id=bear-ruby]'); assert.equal(await js('document.documentElement.dataset.theme'), 'ruby');
   });
-  await scenario('settings', 'display flags, reminder/font, work root and locale', async () => {
+  await scenario('settings', 'display flags, work root and locale', async () => {
     for (const id of ['petVisibleChk','dockVisibleChk','trayVisibleChk']) {
       const before = await js(`document.getElementById('${id}').checked`); await click('#' + id);
       assert.equal(await js(`document.getElementById('${id}').checked`), !before);
     }
-    await click('#remindSeg [data-remind=off]'); await click('#fontSeg [data-font=large]');
-    assert.equal(await js('document.querySelector("#workRootInput").readOnly'), true);
+    assert.equal(await js('document.querySelector("#remindSeg") === null'), true);
+    assert.equal(await js('document.querySelector("#workRootPath").matches("output")'), true);
     await js('fixtureOverrides.pickWorkdir=async()=>({ok:true,dir:"D:/isolated/page-audit/custom"});void 0;');
     await click('#workRootSave');
     assert.equal(await js('workRoot()'), 'D:/isolated/page-audit/custom');
     await js('fixtureOverrides.pickWorkdir=async()=>({ok:false,canceled:true});void 0;');
     await click('#workRootSave');
     assert.equal(await js('workRoot()'), 'D:/isolated/page-audit/custom');
-    assert.equal(await js('document.querySelector("#workRootInput").value'), 'D:/isolated/page-audit/custom');
+    assert.equal(await js('document.querySelector("#workRootPath").value'), 'D:/isolated/page-audit/custom');
     await js('SoduWorkI18n.setLocale("en-US");void 0;'); await delay(50);
     await js('SoduWorkI18n.setLocale("zh-CN");void 0;');
   });

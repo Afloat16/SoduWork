@@ -66,7 +66,8 @@ try{
  async function toolbar(name){
   const result=await page.run(()=>{
    const box=document.querySelector('.cp-box').getBoundingClientRect();
-   const selectors=['#cpMore','#cpPermission','#cpWorkspace','#cpModelBtn','#cpRuntime','#cpMic','#cpGo'];
+   const selectors=['#cpMore','[data-execution-menu]','#cpPermission','#cpWorkspace','#cpModelBtn','#cpRuntime','#cpGo'];
+   const label=document.querySelector('#cpModelName');
    const controls=selectors.map(selector=>{const el=document.querySelector(selector),r=el.getBoundingClientRect();
     return{selector,left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height,
      clickable:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),visible:el.checkVisibility()};});
@@ -74,15 +75,23 @@ try{
     const a=controls[i],b=controls[j];if(Math.min(a.right,b.right)-Math.max(a.left,b.left)>1&&Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>1)overlaps.push([a.selector,b.selector]);}
    return{controls,overlaps,box:{left:box.left,right:box.right,top:box.top,bottom:box.bottom,width:box.width},width:innerWidth,
     overflow:document.documentElement.scrollWidth>innerWidth+1,goalInMenu:!!document.querySelector('#cpMorePop #cpIntentMenu'),
+    micWidth:document.querySelector('#cpMic').getBoundingClientRect().width,
+    label:label.innerText,clipped:!label.checkVisibility()||label.scrollWidth>label.clientWidth+1||label.scrollHeight>label.clientHeight+1,
     draft:document.querySelector('#cpInput').value,acceptance:document.querySelector('#cpIntentAcceptance').value};
   });
   checks.push({name,...result});assert.deepEqual(result.overlaps,[],name+' overlap');
   for(const row of result.controls){assert.ok(row.visible&&row.clickable,name+' inaccessible '+row.selector);
    assert.ok(row.left>=result.box.left-1&&row.right<=result.box.right+1&&row.top>=result.box.top-1&&row.bottom<=result.box.bottom+1,name+' outside composer '+JSON.stringify(row));}
   assert.equal(result.overflow,false,name+' page overflow');assert.ok(result.goalInMenu,name+' goal is inside plus menu');
-  const c=result.controls;assert.ok(c[0].right<=c[1].left+1&&c[1].right<=c[2].left+1,name+' left group order');
-  for(let i=3;i<6;i++)assert.ok(c[i].right<=c[i+1].left+1&&Math.abs(c[i].top-c[i+1].top)<3,name+' right group order');
-  assert.ok(c[3].width<=120.5,name+' model trigger exceeds 120px');
+  const c=result.controls;
+  for(let i=0;i<3;i++)assert.ok(c[i].right<=c[i+1].left+1,name+' left group order');
+  const [model,runtime,send]=c.slice(4);
+  assert.ok(runtime.right<=send.left+1&&Math.abs(runtime.top-send.top)<3,name+' Agent before send');
+  if(result.box.width<=620)assert.ok(model.bottom<=runtime.top,name+' model above Agent');
+  else assert.ok(model.right<=runtime.left+1&&Math.abs(model.top-runtime.top)<3,name+' model before Agent');
+  assert.equal(result.micWidth,0,name+' hidden voice control reserves no space');
+  assert.equal(result.label,'企业默认模型 · 超长名称验证工具栏收缩');
+  assert.equal(result.clipped,false,name+' full model name');
  }
  assert.equal(await page.run(()=>document.querySelectorAll('#cpRuntime .wc-chevron').length),0);
  await click('#cpRuntime');await page.waitFor(()=>document.querySelector('#cpRuntimePop').classList.contains('show'));
@@ -138,16 +147,21 @@ try{
  await open();await key('Escape');assert.ok(await page.run(()=>document.querySelector('#cpMorePop').hidden));
  assert.equal(await page.run(()=>document.activeElement.id),'cpMore');
  await key('ArrowDown');assert.equal(await page.run(()=>document.activeElement.id),'cpMoreFile');
- await key('ArrowDown');assert.equal(await page.run(()=>document.activeElement.id),'cpMoreExecution');
+ await key('ArrowDown');assert.equal(await page.run(()=>document.activeElement.id),'cpScreenshot');
+ await key('ArrowDown');assert.ok(await page.run(()=>document.activeElement.matches('[data-screenshot-hide]')));
  await key('ArrowDown');assert.equal(await page.run(()=>document.activeElement.id),'cpIntentMenu');
  await key('Escape');checks.push({name:'Keyboard open, navigate, Escape and focus return'});
- await page.run(()=>catalogFails=true);await click('#cpMore');await page.waitFor(()=>!!document.querySelector('[data-more-retry]'));
+ await click('[data-execution-menu]');await key('ArrowDown');
+ assert.equal(await page.run(()=>document.activeElement.dataset.execution),'cloud');
+ await key('Escape');assert.ok(await page.run(()=>document.activeElement.matches('[data-execution-menu][data-location="local"]')));
+ await page.run(()=>{catalogFails=true;dispatchEvent(new Event('soduwork:plugins-changed'))});
+ await click('#cpMore');await page.waitFor(()=>!!document.querySelector('[data-more-retry]'));
  await shot('menu-retry');await page.run(()=>catalogFails=false);await click('[data-more-retry]');
  await page.waitFor(()=>document.querySelectorAll('[data-more-plugin]').length===10);checks.push({name:'Catalog failure is visible and retry recovers'});
  await click('#cpAbility');await audit('capability submenu');await key('Escape');
- const skins=await page.run(()=>SkinRegistry.getSkins().map(s=>({id:s.id,theme:s.palette,skin:s.material})));
+ const skins=await page.run(()=>SkinRegistry.getSkins().map(s=>({id:s.id,theme:s.palette,skin:s.material,character:s.character})));
  for(const skin of skins){
-  await page.run(s=>{document.documentElement.dataset.theme=s.theme;document.documentElement.dataset.skin=s.skin},skin);await delay(300);
+  await page.run(s=>{document.documentElement.dataset.theme=s.theme;document.documentElement.dataset.skin=s.skin;document.documentElement.dataset.character=s.character},skin);await delay(300);
   await page.call('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
   await open();await audit(skin.id);if(['bear-cnbm','flat-azure','soduwork-signature'].includes(skin.id))await shot(skin.id+'-menu');
   await click('#cpMore');
@@ -169,6 +183,12 @@ try{
   await open();await audit(name+' menu');await shot(name+'-menu');await click('#cpMore');
   assert.equal(await page.run(()=>document.querySelector('#cpInput').value),draft.text);
   await click('#cpRuntime');await page.waitFor(()=>document.querySelector('#cpRuntimePop').classList.contains('show'));
+  const picker=await page.run(()=>{
+   const menu=document.querySelector('#cpRuntimePop'), bounds=menu.getBoundingClientRect();
+   const panel=menu.closest('.desk-panel').getBoundingClientRect();
+   return {left:bounds.left,right:bounds.right,min:Math.max(0,panel.left),max:Math.min(innerWidth,panel.right)};
+  });
+  assert.ok(picker.left>=picker.min&&picker.right<=picker.max,name+' Agent picker clipped '+JSON.stringify(picker));
   await click('[data-runtime="codex-harness"]');assert.equal(await page.run(()=>ComposeRuntime.value()),'codex-harness');
   assert.equal(await page.run(()=>document.querySelector('#cpRuntimePop').classList.contains('show')),false);
   await toolbar(name+'-harness');await shot(name+'-toolbar');

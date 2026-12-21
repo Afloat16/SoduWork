@@ -14,6 +14,8 @@ function composer(){
 
 function creationMenu(activeChat = true) {
   const { window, context, api } = composer();
+  for (const file of ['core/creator-registry', 'components/panels/package-creators', 'components/panels/mcp-studio-creator'])
+    vm.runInContext(read(file + '.js'), context);
   const calls = [], disabled = new Set();
   const node = () => ({
     dataset: {}, children: [], listeners: {},
@@ -28,7 +30,7 @@ function creationMenu(activeChat = true) {
   window.SoduWorkCapabilities = { openPlatform: key => calls.push(['auth', key]) };
   api.bindCreation(button, menu, close, {
     onCreate: (kind, brief) => calls.push([kind, brief]),
-    ...(activeChat ? { scope: () => state.session, isConnecting: () => state.connected } : {}),
+    ...(activeChat ? { scope: () => state.session, activeCreator: () => state.connected ? 'connector' : undefined } : {}),
   });
   function open() {
     button.listeners.pointerdown?.();
@@ -202,4 +204,23 @@ test('delete action is visible in the chat menu and preserves the existing delet
  const css=read('components/workspace/workspace-shell.css');
  assert.match(css,/\.ws-chat-delete svg\{width:17px;height:17px;stroke-width:1\.5\}/);
  assert.match(css,/\.ws-chat-menu \.ws-chat-delete\{width:100%;height:auto/);
+});
+
+test('invalid shortcut lists do not hide creation actions or run stale callbacks', () => {
+  const chat = creationMenu(), registry = chat.window.SoduWorkCreatorRegistry;
+  chat.state.connected = true;
+  const old = registry.get('connector');
+  for (const shortcuts of [() => { throw Error(); }, async () => { throw Error(); }, () => [null]]) {
+    registry.remove(registry.get('connector'));
+    registry.register({ ...old, shortcuts });
+    assert.deepEqual(Object.keys(chat.open()), ['plugin', 'skill', 'connector']);
+    chat.menu.hidden = true;
+  }
+  registry.remove(registry.get('connector'));
+  let callback;
+  registry.register({ ...old, shortcut(item, create) { callback = create; } });
+  chat.open().dingtalk.listeners.click();
+  chat.state.session = 'other';
+  callback('connector', 'stale');
+  assert.deepEqual(chat.calls, []);
 });

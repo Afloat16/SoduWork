@@ -114,6 +114,26 @@ test('an owner preview shows the saved permission and changes it through the aut
   assert.equal(f.ctx._snap.accessPolicy.revision, 8);
   assert.equal(f.calls.length, 0, 'Existing sessions use session-bound consent');
 });
+test('opening Pi history reads its resident permissions without probing unrelated Runners until the picker opens', async () => {
+  const f = fixture(), requests = [];
+  f.ctx._ref = 'preview';
+  f.ctx._snap = { adapterId: 'pi', localReplica: true, execution: { canContinueOnDevice: true } };
+  const pi = { id: 'pi', accessControl: f.support };
+  f.api.runtimes = async options => {
+    requests.push(options?.catalogOnly === true ? 'catalog' : 'discovery');
+    return options?.catalogOnly ? { ok: true, runtimes: [pi, { id: 'qwen' }] }
+      : { ok: true, availableRuntimes: [pi, { id: 'qwen' }] };
+  };
+  f.controls.state();
+  await tick();
+  assert.deepEqual(requests, ['catalog']);
+  assert.equal(f.controls.state().accessPolicy.mode, 'readonly');
+  assert.equal(f.controls.state().accessControl.modes.includes('full'), false);
+  assert.equal((await f.controls.selectRuntime('qwen')).ok, false);
+  assert.equal((await f.controls.runtimes()).availableRuntimes.length, 2);
+  assert.deepEqual(requests, ['catalog', 'discovery']);
+  f.controls.destroy();
+});
 test('a Pi history continuation respects the current permission while unrelated Runner discovery is pending', async () => {
   const f = fixture();
   f.ctx._ref = 'preview';

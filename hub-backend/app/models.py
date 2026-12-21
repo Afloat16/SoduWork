@@ -102,7 +102,22 @@ class Client(Base):
     skills: Mapped[list] = mapped_column(JSON, default=list)
     # Personal MCP connections are separate from administrator-published AppSetting.mcp_servers.
     # Inject them only into the owner's tasks; env, headers, and passwords remain write-only.
-    mcp_servers: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
+    _mcp_catalog: Mapped[dict | list] = mapped_column("mcp_servers", JSON, default=list, server_default="[]")
+
+    @property
+    def mcp_servers(self) -> list:
+        from .services import connector_storage
+        if not self.user_ref:
+            return []
+        return connector_storage.profiles(self.id, self._mcp_catalog).get(self.user_ref, [])
+
+    @mcp_servers.setter
+    def mcp_servers(self, rows: list) -> None:
+        from .services import connector_storage
+        if not self.user_ref:
+            raise connector_storage.CatalogError("请先绑定连接器所属账号")
+        self._mcp_catalog = connector_storage.personal(self.id, self.user_ref, self._mcp_catalog, rows)
+
     # Selected names from the organization MCP catalog form the task's connection allowlist.
     # Do not expose every organization connection or credential to every conversation.
     mcp_enabled: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")

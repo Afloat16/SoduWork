@@ -1,5 +1,8 @@
 /* A reading surface for work updates, colleague messages and their shared files. */
 .notice-panel{container-type:inline-size}
+#noticePanel .np-read-all{min-height:32px;height:32px;white-space:nowrap}
+.notice-panel .np-read-all[hidden]{display:none}
+.notice-panel .np-read-all[aria-busy="true"]{cursor:progress}
 .notice-panel .np-toolbar{flex:none;padding:16px 24px 6px;background:var(--bg-0)}
 .notice-panel .np-tabs{display:flex;align-self:auto;width:max-content;max-width:100%;margin:0 auto;padding:4px;gap:3px;border:1px solid var(--line-2);border-radius:12px;background:var(--bg-1);box-shadow:none}
 .notice-panel .np-tabs button{min-height:34px;padding:0 17px;font:500 var(--ui-font-14-5, 14.5px) var(--font-ui);border-radius:8px;color:var(--ink-3)}

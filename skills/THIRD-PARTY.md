@@ -12,8 +12,8 @@ The development catalog retains selected skills at fixed upstream revisions:
 
 Each skill retains the original license and an `UPSTREAM.md` record. Adapted
 packages additionally describe their changes in `ADAPTATIONS.md` or `SODUWORK.md`. Redistribution
-must preserve those records and the original notices; the project MIT license
-does not replace upstream terms. Upstream project names do not imply endorsement.
+must preserve those records and the original notices. The project's MITNC-1.0
+license leaves upstream terms intact. Upstream project names do not imply endorsement.
 
 The public source profile declares the included directories. The third-party
 manifest records reviewed license and resource hashes using UTF-8/LF so Git's

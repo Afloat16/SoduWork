@@ -322,6 +322,7 @@ def spawn(
 
     def close_broker() -> None:
         from . import access_broker
+        mcp.close()
         with _LOCK:
             owned = (_RUNS.get(ref) or {}).get('_workerIdentity') is owner
         # The broker takes its own condition locks and may publish run state.
@@ -415,7 +416,16 @@ def spawn(
             pass
         return True
 
+    from .runner_mcp_lease import Lease, isolated_launch
+    mcp = Lease()
+
     def worker() -> None:
+        try:
+            launch()
+        finally:
+            mcp.close()
+
+    def launch() -> None:
         gate_error = gate_check(prof or {}, cfg or {})
         if gate_error:
             _append_raw(ref, '\n[预检] ' + gate_error + '\n')
@@ -501,7 +511,9 @@ def spawn(
         spool: dict = {}
         launch_state = None
         try:
+            mcp.attach(cfg or {}, env)
             spool, launch = local_spool.prepare(_store_dir(ref), argv, ws)
+            launch = isolated_launch(launch, env)
             with _LOCK:
                 cancelled = preparation_cancelled()
                 prepared = _RUNS.get(ref)
@@ -541,7 +553,7 @@ def spawn(
                     cwd=ws,
                     env=env,
                     bufsize=0,
-                    **({} if _WIN else {'start_new_session': True}),
+                    start_new_session=not _WIN,
                 )
                 with _LOCK:
                     current = _RUNS.get(ref) or {}
@@ -591,6 +603,8 @@ def spawn(
         )
 
         def feed() -> None:
+            if proc.stdin is None:
+                return
             try:
                 proc.stdin.write((guide + prompt).encode('utf-8'))
                 proc.stdin.close()

@@ -1,21 +1,10 @@
 export async function briefsJourney(ctx) {
   const { journey, navigate, assert, requirementTitle, findTaskOnServer, cleanupNamedTask } = ctx;
   await journey('UJ-08', '简报菜单隐藏，现有日报与周报仍可读取', async () => {
-    await ctx.main.run(() => {
-      const button = document.querySelector('#wsMine');
-      if (!button) return false;
-      button.click();
-      return true;
-    });
-    await ctx.main.waitFor(() => document.querySelector('[data-rail-menu="more"]'), null, 3000);
-    const hidden = await ctx.main.run(() => {
-      document.querySelector('[data-rail-menu="more"]').click();
-      return !document.querySelector('#wsRailMoreMenu [data-rail-view="briefs"]');
-    });
+    const hidden = await ctx.main.run(() => !document.querySelector('[data-rail-view="briefs"], #wsNav [data-view="briefs"]'));
     assert(hidden, '简报入口应暂时隐藏');
     // Exercise the retained panel explicitly rather than inventing a visible menu.
     await ctx.main.run(() => {
-      document.querySelector('[data-rail-menu="more"]').click();
       WorkspaceHost.open('briefs');
       return true;
     });

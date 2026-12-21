@@ -13,15 +13,16 @@ from __future__ import annotations
 
 import hashlib
 import http.client
+import ipaddress
 import json
 import re
+import socket
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
-
 
 _TIMEOUT = 30
 _MAX_RESPONSE_BYTES = 2_000_000
@@ -36,9 +37,47 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _opener():
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    """Keep the original authority for Host and TLS, pinning only TCP destinations."""
+
+    def __init__(self, addresses):
+        super().__init__()
+        self.addresses = tuple(ipaddress.ip_address(value) for value in addresses)
+        if not self.addresses:
+            raise ValueError("MCP 地址无法安全解析")
+
+    def _connect(self, destination, timeout, _source_address):
+        deadline = time.monotonic() + timeout
+        for address in self.addresses:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError()
+            family = socket.AF_INET6 if address.version == 6 else socket.AF_INET
+            try:
+                sock = socket.socket(family, socket.SOCK_STREAM)
+            except OSError:
+                continue
+            try:
+                sock.settimeout(remaining)
+                sock.connect((str(address), destination[1]))
+                sock.settimeout(timeout)
+                return sock
+            except OSError:
+                sock.close()
+        raise OSError("No approved address was reachable")
+
+    def _connection(self, host, timeout):
+        connection = http.client.HTTPSConnection(host, timeout=timeout, context=self._context)
+        connection._create_connection = self._connect
+        return connection
+
+    def https_open(self, req):
+        return self.do_open(self._connection, req)
+
+
+def _opener(*handlers):
     return urllib.request.build_opener(
-        urllib.request.ProxyHandler({}), _NoRedirect())
+        urllib.request.ProxyHandler({}), _NoRedirect(), *handlers)
 
 
 def _read_bounded(response, label: str = "MCP") -> bytes:
@@ -232,6 +271,14 @@ class _ExpiredSession(ValueError):
     pass
 
 
+class AuthorizationRejected(ValueError):
+    """The remote MCP returned an explicit HTTP authorization failure."""
+
+    def __init__(self, message, *, status=None):
+        super().__init__(message)
+        self.status = status
+
+
 @dataclass
 class HttpSession:
     spec: dict
@@ -242,6 +289,16 @@ class HttpSession:
     generation: int = 0
     initialized: bool = False
     _lock: object = field(default_factory=threading.RLock, repr=False)
+    pinned_ips: tuple[str, ...] | None = field(default=None, kw_only=True, repr=False)
+
+    def __post_init__(self):
+        if self.pinned_ips is not None:
+            if (not self.url.startswith("https://") or self.spec.get("keycloak")
+                    or any(str(k).strip().lower() == "host" for k in self.spec.get("headers", {}))):
+                raise ValueError("受管 MCP 必须使用已批准的 HTTPS 地址")
+            self._transport = _opener(_PinnedHTTPSHandler(self.pinned_ips))
+        else:
+            self._transport = _opener()
 
     @property
     def url(self) -> str:
@@ -286,7 +343,7 @@ class HttpSession:
         timeout = min(120, max(3, float(self.timeout)))
         deadline = time.monotonic() + timeout
         try:
-            with _opener().open(req, timeout=timeout) as resp:
+            with self._transport.open(req, timeout=timeout) as resp:
                 if notification:
                     # No response is expected. Closing urllib releases the socket
                     # even for a peer that omits a body length and keeps it open.
@@ -307,7 +364,7 @@ class HttpSession:
             if code == 404 and self.session_id and method != "initialize":
                 raise _ExpiredSession("MCP 会话已过期，请重新连接；本次工具调用不会自动重试") from None
             if code in (401, 403):
-                raise ValueError(f"MCP 鉴权或权限被拒绝（HTTP {code}），请检查连接授权") from None
+                raise AuthorizationRejected(f"MCP 鉴权或权限被拒绝（HTTP {code}），请检查连接授权", status=code) from None
             raise ValueError(f"MCP 调用被拒绝（HTTP {code}）") from None
         except urllib.error.URLError as exc:
             raise ValueError(f"MCP 连接失败（{type(exc.reason).__name__}），未自动重试") from None
@@ -361,7 +418,7 @@ class HttpSession:
                 if self.session_id:
                     req = urllib.request.Request(
                         self.url, headers=self._request_headers(), method="DELETE")
-                    with _opener().open(req, timeout=min(2, max(1, float(self.timeout)))):
+                    with self._transport.open(req, timeout=min(2, max(1, float(self.timeout)))):
                         pass
             except urllib.error.HTTPError as exc:
                 exc.close()
@@ -391,13 +448,13 @@ def _clean_tool(value: dict) -> dict:
     return out
 
 
-def list_tools(spec: dict, timeout: int = _TIMEOUT) -> list[dict]:
+def list_tools(spec: dict, timeout: int = _TIMEOUT, *, pinned_ips: tuple[str, ...] | None = None) -> list[dict]:
     """Return a complete bounded catalog; never report partial discovery as success."""
     tools: list[dict] = []
     cursor = ""
     seen: set[str] = set()
     names: set[str] = set()
-    with HttpSession(dict(spec or {}), timeout) as session:
+    with HttpSession(dict(spec or {}), timeout, pinned_ips=pinned_ips) as session:
         generation, recoveries = session.generation, 0
         for _page in range(20):
             try:
@@ -471,8 +528,8 @@ def normalize_tool_result(result: dict):
 
 
 def call(spec: dict, tool: str, arguments: dict | None = None,
-         timeout: int = _TIMEOUT):
-    with HttpSession(dict(spec or {}), timeout) as session:
+         timeout: int = _TIMEOUT, *, pinned_ips: tuple[str, ...] | None = None):
+    with HttpSession(dict(spec or {}), timeout, pinned_ips=pinned_ips) as session:
         result = session.call(
             "tools/call", {"name": str(tool or ""), "arguments": arguments or {}})
     return normalize_tool_result(result)

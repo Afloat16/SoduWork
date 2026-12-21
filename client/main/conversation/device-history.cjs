@@ -43,7 +43,7 @@ function pendingTailChanged() {
 function historyChanged() {
   return Object.assign(Error('历史记录已变化，请重新读取'), { code: 'HISTORY_CONCURRENT_UPDATE' });
 }
-function create({ app, session, store, resolve, guard, authorize, authorizeContinuation = authorize,
+function create({ app, session, store, resolve, guard, authorize, authorizeContinuation = authorize, allowsReplyFiles = () => false,
   onToolsSettled = () => {}, onArtifactsChanged = () => {}, requiresNativeEvidence = () => false, usesDeviceDialogue = () => false, allowsArtifacts = () => false, workRoot, identityOf, register, runtime }) {
   const pending = new Map(), writers = new Map();
   const indexedMessages = new WeakMap();
@@ -166,10 +166,14 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       const collected = await artifacts.capture({ row: { ...row, cwd: root },
         previous: prior, journal: journal.cwd === root ? journal : { ...journal, cwd: root },
         verifiedTurn: true, snapshot, executionCwd: workspace?.projectRoot || root });
-      if (!collected) return;
       check();
       const profile = app.getPath('userData');
-      const history = await archive.preserve(profile, row.id, collected, prior, check, { pinLegacyDeliveries: !row.deviceTransferId });
+      const history = collected ? await archive.preserve(profile, row.id, collected, prior, check,
+        { pinLegacyDeliveries: !row.deviceTransferId }) : prior;
+      const replies = require('./reply-files.cjs');
+      const replyFiles = !requirement && !priorBody?.imported && !row.deviceTransferId && allowsReplyFiles(check.evidence())
+        ? replies.capture(root, journal, snapshot, history?.archive).filter(file => replies.safeSource(root, file)) : [];
+      if (!collected && !replyFiles.length) return;
       if (row.deviceTransferId) history.transferId = row.deviceTransferId;
       const { digest: oldDigest, savedAt, ...body } = priorBody || {
         snapshot: native.publicSnapshot(snapshot), coverage: { complete: false, sources: [] },
@@ -177,10 +181,12 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       check();
       const saved = await store.saveDeviceHistory(row.id, { ...body, ...(requirement ? { historyProtection: 'account' } : {}), localArtifactHistory: history }, {
         expectedRevision: row.replicaRevision, expectedTransferId: row.deviceTransferId || '', expectedHistoryDigest: oldDigest ?? null,
+        replyFiles,
       });
-      await archive.retire(profile, row.id, prior?.archive, history.archive, saved.ok).catch(() => {});
+      if (collected) await archive.retire(profile, row.id, prior?.archive, history.archive, saved.ok).catch(() => {});
       check();
       if (!saved.ok) throw Error('会话成果保存时历史已变化');
+      if (!collected) return;
       artifactsChanged(row.id, priorBody?.localArtifactHistory, history);
       let publicationError;
       if (workspace && history.archive && !journal.failedTurn) {
@@ -240,12 +246,12 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       } else await archive.retire(profile, row.id, prior?.archive, backup?.archive, false).catch(() => {});
     }
   }
-  async function refresh(id, { verify, journal, allowOversizedPrefix = false, updateCatalog = true, checkSource } = {}, priorBody) {
+  async function refresh(id, { verify, journal, allowOversizedPrefix = false, updateCatalog = true, checkSource, idlePi } = {}, priorBody) {
     // A stricter caller must inspect its own native ownership receipt instead
     // of borrowing a background read authorized only for the local desktop.
     // A desktop preview may return an incomplete prefix. Never share that job
     // with callers reading a complete native history for export or transfer.
-    const key = verify || checkSource || journal || allowOversizedPrefix || !updateCatalog ? Symbol(id) : id;
+    const key = verify || checkSource || journal || allowOversizedPrefix || !updateCatalog || idlePi ? Symbol(id) : id;
     if (pending.has(key)) return pending.get(key);
     const work = (async () => {
       // Preserve per-turn file receipts when an independent strict read overlaps a capture.
@@ -281,7 +287,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
         ? piRecovery.frozen(manifest, previous) : undefined;
       const ordinaryPi = frozenPi !== undefined && usesDeviceDialogue(check.evidence());
       try {
-        data = await native.read({ app, session, row, guard: check, runtime, previousToolReceipts, frozenPi,
+        data = await native.read({ app, session, row, guard: check, runtime, previousToolReceipts, frozenPi, idlePi,
           previousBusyRunnerIds: previous?.localBusyRunnerIds,
           expectedManifest: manifest, retainsScope: () => !ordinaryPi || usesDeviceDialogue(check.evidence()),
           mayVerifyLegacyRetired: () => !previous?.imported && usesDeviceDialogue(check.evidence()),
@@ -289,9 +295,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
             if (!previous?.digest || !previous.coverage?.complete || !previous.coverage.sources?.length ||
                 previous.imported || previous.nativeConflict || previous.historyProtection || row.deviceTransferId ||
                 !row.cwd || !record.cwd || path.relative(row.cwd, record.cwd) ||
-                !record.prefix?.messages?.length ||
-                !isDeepStrictEqual(record.prefix.messages, previous.snapshot?.messages) ||
-                !isDeepStrictEqual(record.prefix.tools, previous.snapshot?.tools) ||
+                !piRecovery.matchesPrefix(record.prefix, previous.snapshot) ||
                 !await verifySources()) return false;
             if (hasUnresolvedTools(previous)) {
               // A reserved segment can close before its first send. Only the exact
@@ -553,6 +557,8 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
         data = await refresh(row.id, {
           verify: freshNativeRead || checkTail || verifyReceipts ? check : verify, allowOversizedPrefix, updateCatalog,
           checkSource: retry?.check,
+          idlePi: continuationPreview && manifest?.active?.adapterId === 'pi' && manifest.active.started === false
+            ? session.findBySessionId?.(row.id) : options.idlePi,
         }, priorBody);
         refreshed = true;
         if (checkTail || continuationPreview) inspected = false;
@@ -941,7 +947,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     }
     return sources;
   }
-  async function prepareContinuation(id, { refresh = false, allowUndispatchedTail = false, allowRetiredTools = false, expectedPendingUserDigest } = {}) {
+  async function prepareContinuation(id, { refresh = false, allowUndispatchedTail = false, allowRetiredTools = false, expectedPendingUserDigest, idlePi } = {}) {
     const row = await resolve(id);
     if (!row || row.deleted || row.cached) throw Error('这条历史不能继续执行');
     authorizeContinuation(row);
@@ -950,7 +956,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     const manifest = refresh ? null : require('./runtime-segments').read(app, row.id, true);
     const recheck = refresh || require('./unstarted-pi-recovery.cjs').applies(manifest);
     const recoveredInputs = new Map(), piDisplayRanges = [];
-    const check = guard(row), data = await saved(row.id, { refresh: recheck, freshNativeRead: true,
+    const check = guard(row), data = await saved(row.id, { refresh: recheck, freshNativeRead: true, idlePi,
       waitForTranscript: refresh && (expectedPendingUserDigest === null || expectedPendingUserDigest === undefined),
       allowUndispatchedTail: refresh && allowUndispatchedTail, recoveredInputs, piDisplayRanges }); check();
     // Desktop sends bind to the state shown when the user chose to continue.

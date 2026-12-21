@@ -25,8 +25,8 @@ const FIELDS = localeMap(() => ([
   ['connectTimeout', '连接超时（秒）', 1, 60],
 ]))
 
-export default function ModelRuntime({ providers, models, catalogActions, catalogSummary, catalogCounts }) {
-  const uiLocale = useLocale();
+export default function ModelRuntime({ providers, models, catalogSearch, catalogActions, catalogSummary, catalogCounts }) {
+  useLocale();
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   const [updatedAt, setUpdatedAt] = useState(null)
@@ -64,37 +64,38 @@ export default function ModelRuntime({ providers, models, catalogActions, catalo
     { key: 'rateLimited', label: tx("上游限流"), value: data ? metrics.rateLimited || 0 : null, unit: tx("次"), note: 'HTTP 429', issue: true },
   ]
   return <section className="model-runtime" aria-label={tx("模型运行情况")}>
-    <div className="model-runtime-head"><div><h3>{tx("模型运行情况")}</h3></div>
+    <div className="model-runtime-head">{catalogSearch || <h3>{tx("模型运行情况")}</h3>}
       <div className="model-runtime-actions">{catalogActions}
         <button className="btn btn-ghost xs" disabled={!data || !!error} onClick={() => setEdit(data)}>
           <Icon name="settings" />{tx("并发与等待")}</button></div></div>
     <div className="model-runtime-compact">
       <dl className="model-runtime-quick-stats">
         {catalogSummary && <>
-          <div><dt>{tx("服务总数")}</dt><dd>{catalogCounts?.providers ?? '—'}</dd></div>
-          <div><dt>{tx("模型总数")}</dt><dd>{catalogCounts?.models ?? '—'}</dd></div>
+          <div><dt><Icon name="plug" aria-hidden="true" />{tx("服务总数")}</dt><dd>{catalogCounts?.providers ?? '—'}</dd></div>
+          <div><dt><Icon name="layers" aria-hidden="true" />{tx("模型总数")}</dt><dd>{catalogCounts?.models ?? '—'}</dd></div>
         </>}
         {loads.map(item => <div key={item.key} className={data && item.limit > 0 && item.value >= item.limit ? 'is-full' : ''}>
-          <dt>{item.label}</dt><dd>{data ? item.value : '—'}</dd>
+          <dt><Icon name={item.key === 'running' ? 'pulse' : 'activity'} aria-hidden="true" />{item.label}</dt>
+          <dd>{item.value ?? '—'}</dd>
         </div>)}
       </dl>
       <button type="button" className="model-runtime-overview-toggle" aria-expanded={overviewOpen}
-        aria-controls={overviewId} onClick={() => setOverviewOpen(open => !open)}>
+        aria-controls={overviewId} title={tx("查看目录配置，以及经 SoduWork 代理的实时请求与近一小时统计。")}
+        onClick={() => setOverviewOpen(open => !open)}>
         {overviewOpen ? tx("收起概览") : tx("展开概览")}<Icon name="chevron" aria-hidden="true" />
       </button>
     </div>
     {error && <div className="model-runtime-state" role="alert"><div><b>{data ? tx("刷新失败，以下显示上次成功读取的数据。") : tx("运行状态暂不可用")}</b><span>{error}</span></div><button className="btn btn-ghost xs" onClick={() => refreshRef.current?.()}>{tx("重试")}</button></div>}
     <div id={overviewId} className="model-runtime-overview-body" hidden={!overviewOpen}>
-    <p className="model-dimension-note">{tx("查看目录配置，以及经 SoduWork 代理的实时请求与近一小时统计。")}</p>
     <div className={'model-runtime-metrics' + (catalogSummary ? ' with-catalog' : '')}>
       {catalogSummary}
       <section className="model-runtime-live model-runtime-dimension" aria-label={tx("实时负载")}>
         <header className="model-dimension-head"><Icon name="activity" /><h4>{tx("实时负载")}</h4><small>{tx("每 5 秒刷新")}</small></header>
         <div className="model-runtime-loads">
           {loads.map(item => <div key={item.key} className={'model-load-card' + (data && item.limit > 0 && item.value >= item.limit ? ' is-full' : '')}>
-            <div className="model-load-value"><span>{item.label}</span><strong>{data ? item.value : '—'}</strong></div>
+            <div className="model-load-value"><span>{item.label}</span><strong>{item.value ?? '—'}</strong></div>
             <small>{item.limitLabel}</small>
-            {data && item.limit > 0 ? <progress max={item.limit} value={Math.min(item.value, item.limit)} aria-label={item.label} /> : <div className="model-load-track" aria-hidden="true" />}
+            {Number.isFinite(item.value) && item.limit > 0 ? <progress max={item.limit} value={Math.min(item.value, item.limit)} aria-label={item.label} /> : <div className="model-load-track" aria-hidden="true" />}
           </div>)}
         </div>
         <p className="model-dimension-note">{tx("服务、密钥、模型和用户的并发上限同时生效。")}</p>
@@ -132,7 +133,7 @@ export default function ModelRuntime({ providers, models, catalogActions, catalo
 }
 
 function CapacityForm({ initial, providers, models, onClose, onSaved }) {
-  const uiLocale = useLocale();
+  useLocale();
   const [policy, setPolicy] = useState(() => structuredClone(initial.policy))
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -203,14 +204,14 @@ function CapacityForm({ initial, providers, models, onClose, onSaved }) {
         {providers.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</SelectMenu></label>
       <label className="f-lbl">{tx("服务并发上限")}
       <input aria-label={tx("服务并发上限")} className="f-in" type="number" min="1" max={MAX_POLICY_CONCURRENCY} placeholder={tx("留空使用默认值")}
-        disabled={busy || !provider} value={policy.providers[provider] ?? ''} {...validation('providers')}
+        disabled={busy || !provider} value={policy.providers?.[provider] ?? ''} {...validation('providers')}
         onChange={e => override('providers', provider, e.target.value)} />{feedback('providers')}</label>
       <label className="f-lbl">{tx("模型")}<SelectMenu className="f-in" disabled={busy || !models.length} value={model}
         onChange={e => { setInvalid(null); setModel(e.target.value) }}>
         {models.map(m => <option key={m.id} value={m.id}>{m.providerId} / {m.label || m.name}</option>)}</SelectMenu></label>
       <label className="f-lbl">{tx("模型并发上限")}
       <input aria-label={tx("模型并发上限")} className="f-in" type="number" min="1" max={MAX_POLICY_CONCURRENCY} placeholder={tx("留空使用默认值")}
-        disabled={busy || !model} value={policy.models[model] ?? ''} {...validation('models')}
+        disabled={busy || !model} value={policy.models?.[model] ?? ''} {...validation('models')}
         onChange={e => override('models', model, e.target.value)} />{feedback('models')}</label>
       </div>
     </details>

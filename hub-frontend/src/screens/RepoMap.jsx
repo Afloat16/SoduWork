@@ -12,7 +12,7 @@ import './repositories.css'
  */
 export default function RepoMap() {
   const groupsRef = useViewportHeight(340)
-  const uiLocale = useLocale();
+  useLocale();
   const pend = useAsync(() => api.repoMapPending(), AUTO)
   const binds = useAsync(() => api.repoBindings(), AUTO)
   const ints = useAsync(() => api.integrations(), 0)
@@ -31,14 +31,13 @@ export default function RepoMap() {
   return (
     <>
       <div className="toolbar integration-toolbar">
-        <span className="hintline">{tx("外部平台推 bug 时带的「工程」在这儿对到 SoduWork 的工程。")}<b>{tx("对不上的 bug 不会瞎猜归属")}</b>{tx("—— 它们留在未分配池，并出现在下面「等着配映射」里。")}</span>
+        <FilterInput type="search" value={query} onChange={(e) => setQuery(e.target.value)}
+          placeholder={tx("搜索外部工程或 SoduWork 工程")} />
         <div className="integration-toolbar-actions">
           <LiveDot />
           <button className="btn btn-ghost" onClick={reload}><Icon name="refresh" />{tx("刷新")}</button>
         </div>
       </div>
-
-      <div className="admin-filterbar"><FilterInput value={query} onChange={(e) => setQuery(e.target.value)} placeholder={tx("搜索外部工程或 SoduWork 工程")} aria-label={tx("搜索外部工程或 SoduWork 工程")} /></div>
 
       <div ref={groupsRef} className="rm-map-groups">
         <div className="card rm-map-list">
@@ -85,7 +84,7 @@ export default function RepoMap() {
 }
 
 function PendingRow({ g, repos, intName, onSaved }) {
-  const uiLocale = useLocale();
+  useLocale();
   const [rid, setRid] = useState('')
   const [busy, setBusy] = useState(false)
   async function save() {
@@ -129,12 +128,12 @@ function PendingRow({ g, repos, intName, onSaved }) {
  */
 export function AutoBatch() {
   const listRef = useViewportHeight(240)
-  const uiLocale = useLocale();
+  useLocale();
   const [d, setD] = useState(null)
   const [err, setErr] = useState('')
   const load = () => api.autobatch(false).then((x) => { setD(x); setErr('') }).catch((e) => setErr(e.message))
   useEffect(() => { load() }, [])
-  if (err) return <div className="card"><div className="empty">{tx("拿不到：")}{err}</div></div>
+  if (err) return <ErrorState msg={err} onRetry={load} />
   if (!d) return <Loading />
   const ready = (d.all || []).filter((g) => g.ready)
   const notReady = (d.all || []).filter((g) => !g.ready)
@@ -142,7 +141,11 @@ export function AutoBatch() {
   return (
     <>
       <div className="toolbar integration-toolbar">
-        <span className="hintline">{tx("按「负责人 + 工程」把待处理的 bug 归堆：攒够 ")}<b>{d.min}</b>{tx(" 条、或最早一条等了 ")}<b>{d.waitMin}</b>{tx(" 分钟 且至少 2 条，就合并成一单派给 AI 一次性处理。")}</span>
+        <details className="integration-setup">
+          <summary><Icon name="chevron" />{tx("批量归并")} · {tx("说明")}</summary>
+          <p>{tx("按「负责人 + 工程」把待处理的 bug 归堆：攒够 ")}<b>{d.min}</b>{tx(" 条、或最早一条等了 ")}<b>{d.waitMin}</b>{tx(" 分钟 且至少 2 条，就合并成一单派给 AI 一次性处理。")}</p>
+          {!d.enabled && <p>{tx("总开关在服务端配置里：")}<code>AUTOBATCH_ENABLED=true</code>{tx("（hub-backend/.env，改完要重启后端）。 开之前建议先在这儿确认「够条件」的那几堆是你想让 AI 动的活。")}</p>}
+        </details>
         <div className="integration-toolbar-actions">
           <span className={'rm-sw' + (d.enabled ? ' on' : '')}>
             {d.enabled ? tx("总开关：已开（会真派）") : tx("总开关：关（只预览）")}
@@ -150,7 +153,6 @@ export function AutoBatch() {
           <button className="btn btn-ghost" onClick={load}><Icon name="refresh" />{tx("刷新")}</button>
         </div>
       </div>
-      {!d.enabled && <div className="card"><div className="int-hint">{tx("总开关在服务端配置里：")}<code>AUTOBATCH_ENABLED=true</code>{tx("（hub-backend/.env，改完要重启后端）。 开之前建议先在这儿确认「够条件」的那几堆是你想让 AI 动的活。")}</div></div>}
 
       <div ref={listRef} className="admin-viewport-list integration-batches" tabIndex={0} role="region" aria-label={tx("批量归并")}>
       <div className="card" style={{ marginTop: 12 }}>
@@ -171,7 +173,7 @@ export function AutoBatch() {
 }
 
 function BatchGroup({ g, tone }) {
-  const uiLocale = useLocale();
+  useLocale();
   return (
     <div className={'rm-pend ' + tone}>
       <div className="rm-pend-top">

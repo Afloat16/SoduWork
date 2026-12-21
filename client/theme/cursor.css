@@ -11,7 +11,7 @@ html { cursor: default !important; }
 /*
  * Use text cursors for inputs and conversation text, inherited through inline descendants.
  */
-input:not(:disabled), textarea:not(:disabled),
+input:not(:disabled):not([type="checkbox"], [type="radio"], [role="switch"]), textarea:not(:disabled),
 [contenteditable="true"],
 .nmd, .ntext, .nbubble {
   cursor: text !important;
@@ -25,7 +25,8 @@ input:not(:disabled), textarea:not(:disabled),
 :where(button:not(:disabled):not([aria-disabled="true"]),
   [role="button"]:not([aria-disabled="true"]):not([disabled]),
   a:not([aria-disabled="true"]), summary:not([aria-disabled="true"]),
-  input[type="checkbox"]:not(:disabled), input[type="radio"]:not(:disabled), select:not(:disabled)) {
+  input[type="checkbox"]:not(:disabled), input[type="radio"]:not(:disabled),
+  [role="switch"]:not(:disabled):not([aria-disabled="true"]), select:not(:disabled)) {
   cursor: pointer;
 }
 

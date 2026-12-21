@@ -153,6 +153,13 @@ const _markDirty=()=>{
  * without observing the entire subtree.
  */
 var _mo=new MutationObserver(function(muts){
+  // Dragging changes coordinates, not the selector list or panel stacking.
+  // Keep checking tile bounds, but do not restart 500ms of tracking on every move.
+  if(_capturedOverlayDrag() && muts.every(m=>m.type==='attributes' && m.attributeName==='style' &&
+      (m.target.id==='pet' || m.target.id==='edgeDock'))){
+    _queueOverlayShape(0);
+    return;
+  }
   _markDirty();
   for(var i=0;i<muts.length;i++){ if(muts[i].type==='childList'){ _observeInteractive(); break; } }
 });
@@ -160,7 +167,7 @@ var _shapeRO=typeof ResizeObserver==='function'?new ResizeObserver(function(){_q
 var _observedInteractive=new Set();
 function _observeInteractive(){
   var next=new Set();
-  var sels=['#pet','.img-viewer','.ring-btn','.panel',
+  var sels=['#pet','#petUnreadBadge','.img-viewer','.ring-btn','.panel',
             '.dock-more','.edge-dock','.edge-dock .ed-grip','.edge-dock .ed-view',
             '.ctx-menu','.pet-bubble','.desk-toast'];
   for(var i=0;i<sels.length;i++){
@@ -192,8 +199,12 @@ _initMO();
 const interactiveEls=()=>{
   if(!_interactiveCacheDirty&&_interactiveCache)return _interactiveCache;
   const pet=document.getElementById('pet');
+  // The badge can sit outside the silhouette. During a drag the pet's
+  // painting tile already includes it and must not follow each pixel.
+  const badge=pet && !_dragMode ? document.getElementById('petUnreadBadge') : null;
   _interactiveCache=[
     pet,
+    badge?.hidden ? null : badge,
     document.querySelector('.img-viewer.show'),   /* The image overlay needs a full-screen interactive region for close and open actions. */
     /* Register the overflow menu separately because it extends outside the dock. */
     document.querySelector('.dock-more.show'),
@@ -232,6 +243,9 @@ const DRAG_TILE_PAD=140;    /* Padding on each side of the element inside its ti
 const DRAG_TILE_SLACK=40;   /* Retile when the remaining edge clearance reaches this value (travel per tile: PAD-SLACK = 100px). */
 var _dragMode=false,_dragTiles=null;
 const _overlayPointerCancels=new Set();
+function _capturedOverlayDrag(){
+  return _dragMode && _overlayPointerCancels.size>0 && typeof window.soduWorkAPI?.setOverlayDragging==='function';
+}
 /* Capture the pressed element before the first move. Document listeners alone
    lose fast moves outside a shaped native region. Keeping the original target
    also preserves ordinary dock/ring button clicks. */
@@ -240,17 +254,22 @@ function captureOverlayPointer(event,onLost){
   if(!target||typeof target.setPointerCapture!=='function')return ()=>{};
   try{target.setPointerCapture(event.pointerId);}catch(_){return ()=>{};}
   const report=flag=>{if(IS_ELECTRON&&soduWorkAPI.setOverlayDragging)soduWorkAPI.setOverlayDragging(flag);};
-  let active=true;
+  let active=true,nativeBlur=false;
   const release=()=>{
     if(!active)return;
     active=false;
+    const restore=!nativeBlur && _capturedOverlayDrag() && _overlayPointerCancels.size===1;
     _overlayPointerCancels.delete(cancel);
     target.removeEventListener('lostpointercapture',lost);
     try{target.releasePointerCapture(event.pointerId);}catch(_){}
-    report(false);
+    // Return precise targets before the native guard resumes hit testing.
+    // A geometry blur has its own revision acknowledgement after all owners cancel.
+    if(restore)window.endOverlayDrag(true);
+    else report(false);
   };
-  const cancel=()=>{
+  const cancel=(fromBlur=false)=>{
     if(!active)return;
+    nativeBlur=fromBlur;
     try{if(typeof onLost==='function')onLost();}finally{release();}
   };
   const lost=e=>{if(e.pointerId===event.pointerId)cancel();};
@@ -263,7 +282,7 @@ if(IS_ELECTRON&&typeof soduWorkAPI.onOverlayWindowBlur==='function')soduWorkAPI.
   // Native geometry can revoke dragging while this window never owned focus.
   // Cancel both gesture owners before later consumers acknowledge the revision.
   for(const cancel of [..._overlayPointerCancels]){
-    try{cancel();}catch(_){/* One failing owner must not retain another capture. */}
+    try{cancel(true);}catch(_){/* One failing owner must not retain another capture. */}
   }
   if(_dragMode&&typeof window.endOverlayDrag==='function')window.endOverlayDrag();
   // This can be the first consumer of a blur retained before DOM readiness.
@@ -319,29 +338,56 @@ function _petPriorityRects(){
     return {x:r.left,y:r.top,width:r.width,height:r.height};
   };
   const body=pet&&exact(pet);
-  const targets=body?[body,...Array.from(document.querySelectorAll('#pet.ring-open .ring-btn'),exact).filter(Boolean)]:[];
+  const bodyRects=body && globalThis.CompanionHost?.hitRects(body);
+  const targets=body?[...(bodyRects||[body]),...Array.from(document.querySelectorAll('#pet.ring-open .ring-btn'),exact).filter(Boolean)]:[];
+  const badge=body && document.getElementById('petUnreadBadge');
+  const notice=badge && !badge.hidden && exact(badge);
+  if(notice)targets.unshift(notice);
   targets.push(...Array.from(document.querySelectorAll('.edge-dock.show .ed-grip,.edge-dock.show .ed-view'),exact).filter(Boolean));
   return targets;
 }
+// The open ring needs its existing hover bridge between the character and
+// buttons. Only the character silhouette and visible controls get priority.
+function _companionInputRects(el,rect){
+  // The main process intersects priority targets with these input regions.
+  // Retain the button itself, never its padded painting envelope.
+  if(el.id==='petUnreadBadge'){
+    if(el.hidden)return [];
+    const {left:x,top:y,width,height}=rect || el.getBoundingClientRect();
+    return [{x,y,width,height}];
+  }
+  if (_dragMode || el.id !== 'pet') return null;
+  // The legacy ring may be disabled even though hovering scales the pet.
+  if (el.classList.contains('ring-open') && document.getElementById('petRing')?.getClientRects().length) return null;
+  return globalThis.CompanionHost?.hitRects(rect || el.getBoundingClientRect());
+}
 function _syncOverlayShape(settled){
   if(!IS_ELECTRON||!window.soduWorkAPI||!soduWorkAPI.setOverlayShape)return;
-  const els=interactiveEls(),rects=[];
+  const els=interactiveEls(),rects=[],visualRects=[];
   for(let i=0;i<els.length;i++){
     const r=_shapeRect(els[i]);
     if(!r)continue;
-    rects.push(_dragMode?_dragTile(els[i],r):_shapeEnvelope(els[i],r,settled));
+    const visual=_dragMode?_dragTile(els[i],r):_shapeEnvelope(els[i],r,settled);
+    visualRects.push(visual);
+    const bands=_companionInputRects(els[i]);
+    if(bands)rects.push(...bands);
+    else rects.push(visual);
   }
   // Ordinary feedback bubbles stay visible without becoming mouse targets. They
   // can outlive the pet or dock, so native visibility cannot use hit regions alone.
-  const visualRects=rects.slice();
   for(const bubble of document.querySelectorAll('.pet-bubble.show,.desk-toast.show')){
     if(els.includes(bubble))continue;
     const r=_shapeRect(bubble);
     if(r)visualRects.push(_shapeEnvelope(bubble,r,settled));
   }
   const shapeKey=items=>items.map(r=>r.x+','+r.y+','+r.width+','+r.height).join('|');
+  // While native capture owns input, only a changed tile or another visible
+  // surface needs a report. Otherwise even a one-pixel move changes every band.
+  const captured=_capturedOverlayDrag();
+  const regions=shapeKey(rects)+';'+shapeKey(visualRects);
+  if(captured && regions===_lastShapeKey)return;
   const petPriorityRects=_petPriorityRects();
-  const key=shapeKey(rects)+';'+shapeKey(visualRects)+';'+shapeKey(petPriorityRects);
+  const key=captured?regions:regions+';'+shapeKey(petPriorityRects);
   if(key===_lastShapeKey)return;
   _lastShapeKey=key;
   _lastShapeRects=rects;
@@ -359,7 +405,7 @@ if(typeof window!=='undefined')window.beginOverlayDrag=function(){
   /* Keep the main-process input guard from cutting input while the drag crosses work windows or display edges. */
   if(IS_ELECTRON&&window.soduWorkAPI&&soduWorkAPI.setOverlayDragging)soduWorkAPI.setOverlayDragging(true);
 };
-if(typeof window!=='undefined')window.endOverlayDrag=function(){
+if(typeof window!=='undefined')window.endOverlayDrag=function(syncBeforeRelease=false){
   if(!_dragMode)return;
   _dragMode=false;
   _shapeEnvelopes=new WeakMap();
@@ -367,7 +413,11 @@ if(typeof window!=='undefined')window.endOverlayDrag=function(){
   _lastShapeKey=null;                      /* Force a fresh region calculation on release despite cached keys. */
   _interactiveCacheDirty=true;
   _queueOverlayShape(200);
-  if(IS_ELECTRON&&window.soduWorkAPI&&soduWorkAPI.setOverlayDragging)soduWorkAPI.setOverlayDragging(false);
+  try{
+    if(syncBeforeRelease)_syncOverlayShape(true);
+  }finally{
+    if(IS_ELECTRON&&window.soduWorkAPI&&soduWorkAPI.setOverlayDragging)soduWorkAPI.setOverlayDragging(false);
+  }
 };
 function _queueOverlayShape(trackMs){
   if(!IS_ELECTRON||!window.soduWorkAPI||!soduWorkAPI.setOverlayShape)return;
@@ -412,6 +462,11 @@ function isPointInteractive(x,y){
   for(let i=0;i<els.length;i++){
     const el=els[i],r=el.getBoundingClientRect();
     if(!r.width&&!r.height)continue;              /* Ignore hidden zero-size boxes to avoid marking the viewport origin interactive. */
+    const bands=_companionInputRects(el,r);
+    if(bands){
+      if(bands.some(b=>x>=b.x && x<=b.x+b.width && y>=b.y && y<=b.y+b.height))return true;
+      continue;
+    }
     /*
      * Expand the open pet ring's hit region by 90px to cover gaps between the pet and its
      * actions.

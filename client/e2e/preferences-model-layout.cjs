@@ -106,7 +106,7 @@ module.exports = async ({ workspace, openPreferences, close, js, click, until, o
   assert.equal(await js('document.querySelector("[data-pname]").readOnly'), false);
   assert.equal(await js('document.querySelector(".md-detail-tabs [aria-selected=true]").textContent'), '连接设置');
   assert.ok(await js('document.querySelector("[data-pname]").getClientRects().length'));
-  await click('#wsSettingsDialog [data-view="settings"]');
+  await click('#wsSettingsDialog [data-view="skin"]');
   await click('#fontSeg [data-font="large"]');
   await click('#wsSettingsDialog [data-view="models"]');
   await until('document.querySelector("[data-mdselect=personal]")');
@@ -115,7 +115,7 @@ module.exports = async ({ workspace, openPreferences, close, js, click, until, o
   await checkText();
   assert.ok(await js('document.querySelector(".cfg-detail-title h2").getBoundingClientRect().height > parseFloat(getComputedStyle(document.querySelector(".cfg-detail-title h2")).lineHeight)*1.9'));
   await shot('models-large-text');
-  await click('#wsSettingsDialog [data-view="settings"]');
+  await click('#wsSettingsDialog [data-view="skin"]');
   await click('#fontSeg [data-font="medium"]');
   await click('#wsSettingsDialog [data-view="models"]');
   await until('document.querySelector("[data-mdselect=aliyun]")');

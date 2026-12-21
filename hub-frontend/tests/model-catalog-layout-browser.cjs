@@ -78,7 +78,7 @@ app.whenReady().then(async () => {
       }
       if (req.method !== 'GET') { res.writeHead(405); res.end(); return }
       const response = key === '/admin/me' ? user : key === '/admin/model-catalog' ? catalog :
-        key === '/admin/model-providers/custom/deletion-impact' ? { providerName: 'ZZ custom service',
+        key === '/admin/model-providers/custom/deletion-impact' ? { providerId: 'custom', providerName: 'ZZ custom service',
           providerRevision: 'fixture', impactRevision: 'impact-fixture', models: catalog.models,
           canListMembers: true, members: [], canListTasks: true, tasks: [] } :
         key === '/admin/model-runtime' ? runtime : key === '/healthz' ? { ok: true } : []

@@ -26,6 +26,7 @@ from .task_access import publish_owner
 
 log = logging.getLogger("uvicorn.error")
 
+ISSUE_NO_CHANGES = "Issue 没有相对工作区基线的新代码改动，不能作为已交付"
 EV_COMMITTED = "ai.committed"
 EV_MERGED = "ai.merged"        # Keep event names compatible with historical merge records.
 EV_DEPLOYED = "ai.deployed"
@@ -275,7 +276,7 @@ async def _check_locked(session: AsyncSession, t, repo, state: dict, who: str,
             if not known_delivery and (not hinted.get("commits") or not hinted.get("files")
                                        or work_base and hinted.get("changesFromWorkBase") is not True):
                 return {**state, "stage": "none", "branch": br,
-                        "error": "Issue 没有相对工作区基线的新代码改动，不能作为已交付"}
+                        "error": ISSUE_NO_CHANGES}
         if not hinted.get("ok") or not hinted.get("commits"):
             # Zero commits ahead may mean either no work or content already merged into the target.
             # Conflict resolution may have completed and pushed the merge before this check.

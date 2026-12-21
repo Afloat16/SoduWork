@@ -70,7 +70,7 @@ async def main():
                    "components/panels/panels-capability-plugins.js",
                    "components/panels/panels-capability-mcp.js",
                    "components/panels/connector-export.js",
-                   "components/panels/connector-config.js",
+                   "core/connector-setup.js", "components/panels/connector-config.js",
                    "components/panels/connector-auth.js",
                    "components/panels/connector-editor.js",
                    "components/panels/connector-selection.js",
@@ -87,7 +87,9 @@ async def main():
             '</head><body><div id="fixture-toast"></div>' +
             '<script>window.petSay=text=>document.getElementById("fixture-toast").textContent=text;</script>' +
             "".join('<script src="/client/' + x + '"></script>' for x in scripts) +
-            '<script>openCapabilityPanel();</script></body></html>')
+            # The desktop normally restores its secure device session before mounting
+            # capability pages. Reproduce that startup boundary in the browser fixture.
+            '<script>SoduWorkAPI.registerClient().finally(() => openCapabilityPanel());</script></body></html>')
     app.mount("/client", StaticFiles(directory=str(repo / "client")))
     app.mount("/assets", StaticFiles(directory=str(repo / "hub-frontend" / "dist" / "assets")))
     @app.get("/admin")

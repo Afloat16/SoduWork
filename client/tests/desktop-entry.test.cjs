@@ -156,6 +156,15 @@ for (const action of ['click', 'double-click', 'show-menu']) {
   });
 }
 
+test('the tray and desktop settings use the same name for the companion switch', () => {
+  const { tray, preferences } = trayRecoveryFixture('empty');
+  const display = tray.menu.find(entry => entry.label === '桌面显示');
+  const companion = display.submenu.find(entry => entry.label === '桌面伙伴');
+  assert.equal(companion.type, 'checkbox');
+  assert.equal(companion.checked, preferences.pet);
+  assert.ok(read('desk.html').includes('id="petVisibleChk">' + companion.label + '</label>'));
+});
+
 test('tray hide delegates explicit hiding to the overlay controller', () => {
   const f = trayRecoveryFixture('empty');
   f.menu('隐藏 SoduWork');
@@ -170,7 +179,7 @@ test('renderer desk-flags receiver writes cfg directly, no transient channel', (
   const onFlags = bridge.slice(start, start + 900);
   assert.doesNotMatch(onFlags, /f\.transient|_deskTransient/,
     '临时唤回通道已退役，不得残留');
-  assert.match(onFlags, /if \('dock' in f\) Store\._cfg\.dockVisible = !!f\.dock;/,
+  assert.match(onFlags, /if \('dock' in f\) \{ Store\._cfg\.dockVisible = !!f\.dock;/,
     '托盘/设置页改动直接落 cfg 真值');
   assert.match(onFlags, /saveCfg\(\)/, '收到改动必须 saveCfg 持久化');
 });
@@ -316,6 +325,24 @@ test('workspace cold start opens the home page and remembers the last page for t
   state.set('skills');
   assert.equal(boot(state).view, 'skills');
   assert.equal(boot(createWorkspaceState()).view, 'create');
+});
+
+test('workspace and settings accept the activating macOS click without opting in approval windows', () => {
+  const main = read('main.js');
+  const start = main.indexOf('function openDeskWindow(');
+  const end = main.indexOf('  _workWindows.set(windowKey, win);', start);
+  assert.ok(start >= 0 && end > start);
+  const context = {
+    __dirname, path, _appIcon() {}, rendererRoot: () => __dirname,
+    _desktopOverlay: { notifyBlur() {} }, _workspaceTitlebar: { windowOptions: () => ({}) },
+    _geom: { get() {}, restore: () => ({}), limits: () => ({}) },
+    _WORK_SPEC: require('../main/window-specs'), _workWindows: new Map(), _workspaceState: createWorkspaceState(),
+    BrowserWindow: function (options) { return options; },
+  };
+  vm.runInNewContext(main.slice(start, end) + 'return win; }', context);
+  for (const panel of ['workspace', 'preferences', 'settings', 'approvals']) {
+    assert.equal(context.openDeskWindow({ panel }, null).acceptFirstMouse, panel !== 'approvals', panel);
+  }
 });
 
 test('tray reveal without a target does not navigate an already open workspace', () => {

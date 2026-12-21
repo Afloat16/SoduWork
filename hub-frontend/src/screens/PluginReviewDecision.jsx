@@ -4,17 +4,16 @@ import { Icon, Modal } from '../ui.jsx'
 import PluginAppTag from './PluginAppTag.jsx'
 
 export function PluginRiskConfirm({ request, busy, onClose, onConfirm }) {
-  const uiLocale = useLocale();
+  useLocale();
   const [note, setNote] = useState('')
   const cancelling = request.kind === 'cancel-evaluation'
   const rejecting = request.kind === 'reject-version'
   const revoking = request.kind === 'revoke-version'
-  const quick = request.kind === 'quick-bind'
   const requiresNote = rejecting || revoking
   const dangerous = cancelling || requiresNote
   const version = request.version || {}
   const title = cancelling ? tx("停止这次发布评测？") : rejecting ? tx("退回给发布者修改？") : revoking ? tx("撤销这个插件版本？") : tx("缺少发布评测证据")
-  const action = cancelling ? tx("停止评测") : rejecting ? tx("确认退回") : revoking ? tx("撤销版本") : quick ? tx("确认风险并启用") : tx("仍然启用")
+  const action = cancelling ? tx("停止评测") : rejecting ? tx("确认退回") : revoking ? tx("撤销版本") : tx("仍然启用")
   const copy = cancelling
     ? tx("停止后不会继续消耗执行资源；已经产生的会话、检查与证据仍会保留，便于后续复核。")
     : rejecting
@@ -32,7 +31,6 @@ export function PluginRiskConfirm({ request, busy, onClose, onConfirm }) {
     </section>
     <div className="plugin-risk-facts">
       <span><small>{tx("插件版本")}</small><b>v{version.version || '—'}</b></span>
-      {quick && <span><small>{tx("启用范围")}</small><b>{request.projectName || tx("当前项目")}</b></span>}
       {revoking && <span><small>{tx("受影响绑定")}</small><b>{request.bindingCount || 0}{tx(" 个将停用")}</b></span>}
       <span><small>{tx("审计记录")}</small><b>{tx("完整保留")}</b></span>
     </div>

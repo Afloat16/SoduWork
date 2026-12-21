@@ -82,6 +82,66 @@ class AgentPlatformInstallationTests(unittest.TestCase):
             self.assertEqual(npm.runtime_target(key='codex'), ('win32', 'arm64'))
             self.assertEqual(agent_setup_runtime._codex_native_name(), '@openai/codex-win32-arm64')
 
+    def test_bundled_pi_health_is_shared_by_inventory_dispatch_and_explicit_checks(self):
+        from app.services import agent_setup_runtime as runtime
+        cli, node = self.root / "dist" / "cli.js", self.root / "electron"
+        cli.parent.mkdir()
+        cli.touch()
+        node.touch()
+        (self.root / "package.json").write_text(
+            '{"name":"@earendil-works/pi-coding-agent","version":"1.10.0"}')
+        with (patch.dict(os.environ, SODUWORK_BUNDLED_NODE=str(node), SODUWORK_BUNDLED_PI_CLI=str(cli)),
+              patch.object(runtime, "_short", side_effect=["1.10.0", "", "1.10.0", ""]) as run,
+              patch.object(agent_setup, "_spawn", side_effect=lambda jid, fn: fn(jid))):
+            profile = local_base._PROFILES["pi"]
+            self.assertTrue(agent_setup.detect("pi", probes={})["installed"])
+            self.assertFalse(profile["runtime_probe"]())
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(run.call_args.args, (str(node), [str(cli), "--version"]))
+            check = agent_setup.start_install("pi", "check")
+            self.assertFalse(agent_setup.job(check)["ok"])
+            broken = agent_setup.detect("pi", probes={})
+            self.assertEqual(broken["setupState"], "broken")
+            self.assertFalse(broken["installed"] or broken["canUninstall"] or broken["canUpdate"])
+            self.assertTrue(profile["runtime_issue"]())
+            self.assertEqual(run.call_count, 2)
+            (self.root / "node_modules").mkdir()
+            self.assertTrue(agent_setup.detect("pi", probes={})["installed"])
+            cli.write_text("changed")
+            self.assertTrue(profile["runtime_probe"]())
+            self.assertEqual(run.call_count, 4)
+
+    def test_bundled_pi_keeps_timeout_reason_until_expiry_and_honors_refresh(self):
+        from app.services import agent_setup_runtime as runtime
+        cli, node = self.root / "dist" / "cli.js", self.root / "electron"
+        cli.parent.mkdir()
+        cli.touch()
+        node.touch()
+        (self.root / "package.json").write_text(
+            '{"name":"@earendil-works/pi-coding-agent","version":"1.10.0"}')
+
+        def timeout(*_args, on_timeout, **_kwargs):
+            on_timeout()
+            return ""
+
+        with (patch.dict(os.environ, SODUWORK_BUNDLED_NODE=str(node), SODUWORK_BUNDLED_PI_CLI=str(cli)),
+              patch.object(runtime.agent_version_probe, "time") as clock,
+              patch.object(runtime, "_short", side_effect=timeout) as run):
+            clock.monotonic.return_value = 0
+            issue = runtime.bundled_pi_issue(refresh=True)
+            self.assertIn("超时", issue)
+            clock.monotonic.return_value = 14
+            self.assertEqual(agent_setup.detect("pi", probes={})["runtimeIssue"], issue)
+            self.assertEqual(local_base._PROFILES["pi"]["runtime_probe"](), issue)
+            self.assertEqual(run.call_count, 1)
+            run.side_effect = ["", "1.10.0"]
+            clock.monotonic.return_value = 15
+            self.assertIn("重新安装", runtime.bundled_pi_issue())
+            self.assertIn("重新安装", runtime.bundled_pi_issue())
+            self.assertEqual(runtime.bundled_pi_issue(refresh=True), "")
+            self.assertTrue(agent_setup.detect("pi", probes={})["installed"])
+            self.assertEqual(run.call_count, 3)
+
     def test_pi_with_a_partial_desktop_bundle_uses_its_installed_runtime(self):
         entry = str(self.root / 'cli.js')
         with patch.object(local_base, '_bundled_pi_node', return_value='desktop-electron'), \

@@ -10,6 +10,7 @@
     preparing:'准备中',connecting:'连接中',awaiting_user:'等待确认',error:'需检查连接',offline:'执行机离线',unknown:'尚未验证'};
   const icon = '<span class="cap-card-icon cap-plugin-brand cap-ability-icon icon-mcp" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 3v5m8-5v5M6 8h12v4a6 6 0 0 1-12 0zM12 18v3"/></svg></span>';
   const states = new Map(), pending = new Map(), checked = new Map(), revisions = new Map(), listeners = new Set();
+  const removals = new Map();
   let epoch = 0;
   const api = () => global.soduWorkAPI?.platformConnections;
   const stamp = () => Date.now();
@@ -34,7 +35,7 @@
     return () => listeners.delete(listener);
   }
   function reset() {
-    epoch++;states.clear();pending.clear();checked.clear();revisions.clear();notify('', 'reset');
+    epoch++;states.clear();pending.clear();checked.clear();revisions.clear();removals.clear();notify('', 'reset');
   }
   function update(key, value, reason) {
     const id = slot(key, value?.connectionId);
@@ -47,25 +48,58 @@
       ['preparing','connecting','awaiting_user'].includes(state) || !!value?.account;
     const next = {state,connected,added,disconnected,installed:value?.installed ?? previous.installed ?? false,
       connectionId:value?.connectionId || 'default',draft:value?.draft === true,
-      draftToken:value?.draftToken,
-      tags:global.SoduWorkConnectorTags?.safe(value?.tags ?? previous.tags) || [],
+      draftToken:value?.draftToken,removalToken:value?.removalToken,
+      tags:global.SoduWorkConnectorTags?.safe(value?.tags ?? (added ? previous.tags : [])) || [],
       recoveryRequired:value?.recoveryRequired === true,
       checkedAt:String(value?.checkedAt ?? previous.checkedAt ?? '').slice(0,100),
-      account:disconnected?'':String(value?.account ?? previous.account ?? '').slice(0,200),
+      account:disconnected || !added?'':String(value?.account ?? previous.account ?? '').slice(0,200),
       registrationId:String(value?.registrationId ?? previous.registrationId ?? '').slice(0,36),
       message:String(value?.message || value?.reason || '').slice(0,500)};
     states.set(id,next);checked.set(key,stamp());
     if (JSON.stringify(previous) !== JSON.stringify(next)) notify(key, reason);
     return previous;
   }
+  function invalidate(key) {
+    revisions.set(key, (revisions.get(key) || 0) + 1);
+    pending.delete(key);
+    checked.delete(key);
+  }
+  async function uninstall(item, onRetry) {
+    const { key, connectionId, removalToken } = item;
+    const generation = epoch, id = slot(key, connectionId), current = states.get(id);
+    if (!exists(key) || !connectionId || !removalToken || !current?.added ||
+        current.removalToken !== removalToken) throw Error('连接已变化，请刷新后重试。');
+    const result = await api().uninstall(key, { connectionId, removalToken });
+    if (generation !== epoch) return;
+    // A list started before removal must not republish a deleted account.
+    invalidate(key);
+    const matches = result?.provider === key && result.connectionId === connectionId;
+    if (!result?.ok || !result.removed || !matches) {
+      // Only this request's disconnect receipt can authorize a retry against the new revision.
+      const token = states.get(id)?.removalToken;
+      if (matches && result.disconnected && result.removalToken && [removalToken, result.removalToken].includes(token)) {
+        update(key, result, 'status');
+        onRetry?.(result.removalToken);
+      } else void load({force:true});
+      throw Error(result?.reason || '卸载未完成，请重试。');
+    }
+    removals.set(id, (removals.get(id) || 0) + 1);
+    if (states.get(id)?.removalToken === removalToken) {
+      states.delete(id);
+      notify(key, 'removed');
+    } else {
+      // A concurrent list may have observed cleanup in progress or a replacement.
+      await load({force:true});
+    }
+    if (generation === epoch && connectionId === 'default' && !states.get(id)?.added)
+      global.SoduWorkPlatformConnections?.forget?.(key);
+  }
   function applyTags(key, value) {
     const id = slot(key, value.connectionId);
     const current = states.get(id);
     if (!current || current.draftToken !== value.draftToken) return;
     // Detach any list started before the write without replacing sibling accounts.
-    revisions.set(key, (revisions.get(key) || 0) + 1);
-    pending.delete(key);
-    checked.delete(key);
+    invalidate(key);
     states.set(id, {...current, tags: global.SoduWorkConnectorTags.safe(value.tags)});
     notify(key, 'tags');
   }
@@ -100,11 +134,12 @@
   }
   function open(key, ctx = {}, item = {}) {
     if (!exists(key) || !global.SoduWorkPlatformConnections?.openProvider) return;
-    const generation = epoch;
-    const active = () => generation === epoch && (!ctx.isCurrent || ctx.isCurrent());
+    const generation = epoch, id = slot(key,item?.connectionId), version = removals.get(id);
+    const active = () => generation === epoch && version === removals.get(id) && (!ctx.isCurrent || ctx.isCurrent());
     return global.SoduWorkPlatformConnections.openProvider(key,{openModal:ctx.openModal,closeModal:ctx.closeModal},{
       connectionId:item?.connectionId, tags:item?.tags, draft:item?.draft === true,
       draftToken:item?.draftToken, createdHere:item?.createdHere === true,
+      onRuntimeDispose:item?.onRuntimeDispose,
       onDiscard:() => { if(active()) void load({force:true}); },
       manageConflict:ctx.manageConflict && ((id,live) => ctx.manageConflict(id,() => active() && live())),
       onState(value) {
@@ -112,8 +147,8 @@
         revisions.set(key,(revisions.get(key)||0)+1);
         const previous = update(key,value,'dialog');
         ctx.onChanged?.();
-        if (value.ok === true && value.state === 'connected' && value.connected === true && !value.disconnected)
-          ctx.onConnected?.();
+        if (value.ok === true && value.state === 'connected' && value.connected === true && !value.disconnected &&
+            ctx.onConnected?.(value) === true) ctx.closeModal?.();
         if (!!value.connected !== !!previous.connected || !!value.disconnected !== !!previous.disconnected ||
             value.disconnected && value.state !== previous.state) ctx.onConnectionChanged?.();
       },
@@ -156,5 +191,5 @@
     });});
     void load();
   }
-  global.SoduWorkPlatformDirectory={entries,load,subscribe,open,render,reset,connectedCount,ownsRegistration,applyTags};
+  global.SoduWorkPlatformDirectory={entries,load,subscribe,open,render,reset,connectedCount,ownsRegistration,applyTags,uninstall};
 })(window);

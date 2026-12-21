@@ -31,6 +31,24 @@ test('availableRuntimes probes every registered adapter, keeps Pi, and separates
   await bridge.dispose();
 });
 
+test('an unsupported platform adapter cannot mask a cold Runner or cache transient absence', async t => {
+  let online = false;
+  const bridge = createPiSessionBridge({
+    adapter: adapter('pi', { ok: true }),
+    runnerAdapters: [
+      adapter('freehand', { ok: false, state: 'unsupported' }),
+      adapter('qwen', () => online ? { ok: true } : { ok: false, state: 'error' }),
+    ],
+    sessionModule: { open() {} },
+  });
+  t.after(() => bridge.dispose());
+  assert.equal((await bridge.availableRuntimes(null)).retryable, true);
+  online = true;
+  const ready = await bridge.availableRuntimes(null);
+  assert.deepEqual(ready.availableRuntimes.map(row => row.id), ['pi', 'qwen']);
+  assert.strictEqual(await bridge.availableRuntimes(null), ready);
+});
+
 test('chooser probes stay within Runner discovery capacity and preserve catalog order', async () => {
   const ids = ['opencode', 'codex', 'qwen', 'dsh', 'kimi'];
   let active = 0, peak = 0;

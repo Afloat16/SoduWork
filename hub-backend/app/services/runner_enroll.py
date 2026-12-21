@@ -281,7 +281,8 @@ def _current_windows_package(path: Path) -> bool:
 
 
 def _src_sources() -> list[Path]:
-    out = [_BACKEND / "runner_main.py", _BACKEND / "requirements-runner.txt", _PROJECT / "LICENSE"]
+    out = [_BACKEND / "runner_main.py", _BACKEND / "requirements-runner.txt"]
+    out.extend(_PROJECT / name for name in runner_sources.PROJECT_NOTICES)
     out += [p for p in (_BACKEND / "app").rglob("*.py") if "__pycache__" not in p.parts]
     out += runner_sources.runtime_resources(_BACKEND)
     skills = _PROJECT / "skills"
@@ -340,8 +341,9 @@ def source_package() -> Path | None:
             return info
 
         with tarfile.open(tmp, "w:gz") as t:
-            if (_PROJECT / "LICENSE").is_file():
-                t.add(_PROJECT / "LICENSE", arcname="LICENSE")
+            for name in runner_sources.PROJECT_NOTICES:
+                if (_PROJECT / name).is_file():
+                    t.add(_PROJECT / name, arcname=name)
             t.add(_BACKEND / "runner_main.py", arcname="hub-backend/runner_main.py")
             t.add(_BACKEND / "requirements-runner.txt",
                   arcname="hub-backend/requirements-runner.txt")

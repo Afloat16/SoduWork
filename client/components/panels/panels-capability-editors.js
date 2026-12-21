@@ -36,10 +36,8 @@
     const openModal = ctx.openModal;
     const closeModal = ctx.closeModal;
     const load = ctx.load;
-    const render = ctx.render;
     const ICON = { warn: ctx.warnIcon };
     let mcp = ctx.mcp;
-    const companyMcp = ctx.companyMcp;
     let data = ctx.data;
 
     function skillReadError(error, fallback) {
@@ -249,40 +247,61 @@
     } catch (error) { say(errorText(error, '无法读取要删除的技能')); }
   }
 
-  function openDeleteMcp(item) {
+  function openDeleteMcp(item, isCurrent) {
     if (!item?.id || item.canDelete !== true || !mcp?.personal?.includes(item)) {
       say('此连接器不能删除；SoduWork 内置连接器只能启用或停用');
       return;
     }
-    confirmDelete('连接器', item, () => SoduWorkAPI.deleteMyMcpServer(item.id));
+    confirmDelete('连接器', item, () => SoduWorkAPI.deleteMyMcpServer(item.id), isCurrent);
   }
 
-  function confirmDelete(kind, item, remove) {
-    const layer = openModal('删除' + kind, '仅删除你自己创建或导入的内容',
+  function openUninstallPlatform(item, isCurrent) {
+    const translate = text => global.SoduWorkI18n?.t?.(text) || text;
+    const account = item.account || (item.connectionId === 'default' ? translate('默认账号') : item.connectionId.slice(0, 8));
+    const name = [translate(item.label), account, global.SoduWorkConnectorTags?.format(item.tags)].filter(Boolean).join(' · ');
+    const selected = {...item};
+    confirmDelete('连接器', {name}, () => global.SoduWorkPlatformDirectory.uninstall(selected,
+      token => { selected.removalToken = token; }), isCurrent);
+  }
+
+  function confirmDelete(kind, item, remove, isCurrent = () => true) {
+    const connector = kind === '连接器';
+    const confirm = connector ? '确认卸载' : '确认删除';
+    const detail = connector ? '将移除此连接的配置、凭据和标签，其他账号不受影响。第三方平台上的授权请在对应平台管理。' :
+      '删除后，新任务和对话不再使用这项能力。已共享的公司版本、历史会话和成果不会被删除。';
+    const layer = openModal(connector ? '卸载连接器' : '删除' + kind, connector ? '' : '仅删除你自己创建或导入的内容',
       '<div class="cap-delete-summary"><span class="cap-delete-symbol" aria-hidden="true">' + ctx.warnIcon + '</span>' +
-      "<div><b data-user-content>" + h(item.name) + '</b><p>删除后，新任务和对话不再使用这项能力。已共享的公司版本、历史会话和成果不会被删除。</p></div></div>' +
+      "<div><b data-user-content>" + h(item.name) + '</b><p>' + detail + '</p></div></div>' +
       '<p class="cap-delete-error" data-delete-error role="alert" hidden></p>',
       '<button type="button" class="btn-mini" data-delete-cancel>保留</button><span class="push"></span>' +
-      '<button type="button" class="btn-mini cap-delete-confirm" data-delete-confirm>确认删除</button>');
+      '<button type="button" class="btn-mini cap-delete-confirm" data-delete-confirm>' + confirm + '</button>');
     layer.querySelector('.cap-modal').classList.add('cap-delete-modal');
     layer.querySelector('[data-delete-cancel]').onclick = closeModal;
     const button = layer.querySelector('[data-delete-confirm]');
+    const ownsModal = () => !layer.hidden && button === layer.querySelector('[data-delete-confirm]');
     button.onclick = async () => {
-      if (button.disabled) return;
-      button.disabled = true; layer._deletePending = true; button.textContent = '正在删除…';
+      if (button.disabled || !ownsModal() || !isCurrent()) return;
+      button.disabled = true; layer._deletePending = true; button.textContent = connector ? '正在卸载' : '正在删除…';
       layer.querySelector('[data-delete-error]').hidden = true;
       try {
         if (ctx.beforeDelete) await ctx.beforeDelete();
+        if (!ownsModal() || !isCurrent()) return;
         await remove();
-        layer._deletePending = false; closeModal();
-        await load();
-        say('已删除个人' + kind + '「' + item.name + '」，公司共享版本和历史成果已保留');
       } catch (error) {
+        if (!ownsModal() || !isCurrent()) return;
         const message = layer.querySelector('[data-delete-error]');
-        message.textContent = errorText(error, '删除失败，请重试'); message.hidden = false;
+        message.textContent = errorText(error, connector ? '卸载未完成，请重试。' : '删除失败，请重试'); message.hidden = false;
+        return;
       } finally {
-        layer._deletePending = false; button.disabled = false; button.textContent = '确认删除';
+        layer._deletePending = false; button.disabled = false; button.textContent = confirm;
+        if (ownsModal() && !isCurrent()) closeModal();
       }
+      if (!isCurrent()) return;
+      if (ownsModal()) closeModal();
+      // A failed catalog refresh cannot undo a successful removal.
+      try { await load(); }
+      catch (_) { if (isCurrent()) say('已移除，请刷新列表。'); return; }
+      if (isCurrent()) say(connector ? '已卸载连接器' : '已删除个人' + kind + '「' + item.name + '」，公司共享版本和历史成果已保留');
     };
   }
 
@@ -527,7 +546,7 @@
     return global.SoduWorkConnectorEditor.open(ctx, initial, template, options);
   }
 
-    return { openCreateSkill, chooseSkillPackage, openImportPreview, openSkillDetails, skillCard, openMcpEditor, openDeleteSkill, openDeleteMcp };
+    return { openCreateSkill, chooseSkillPackage, openImportPreview, openSkillDetails, skillCard, openMcpEditor, openDeleteSkill, openDeleteMcp, openUninstallPlatform };
   }
 
   global.SoduWorkCapabilityEditors = { create };

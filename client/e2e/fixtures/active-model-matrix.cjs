@@ -50,9 +50,14 @@ async function verify({ js, click, until, key, search }) {
     };
     void 0;
   `);
-  async function openList() {
+  async function openList(direct = false) {
     await click('.nmodel-button');
     await until(`document.querySelector('.nmodel-pop:not([hidden]) [data-model-name], .nmodel-pop:not([hidden]) [data-native-list]')`);
+    if (direct) {
+      assert.equal(await js('Boolean(document.querySelector(".nmodel-pop [data-native-list], .nmodel-pop [data-native-back], .nmodel-pop [data-effort-slider]"))'), false,
+        'a managed provider without effort support opens the model list directly');
+      assert.equal(await js('document.querySelector(".nmodel-pop [data-thinking-toggle]")?.disabled'), true);
+    }
     if (await js('Boolean(document.querySelector(".nmodel-pop:not([hidden]) [data-native-list]"))'))
       await click('[data-native-list]');
     await until('document.querySelector(".nmodel-pop:not([hidden]) [data-model-name]")');
@@ -69,7 +74,8 @@ async function verify({ js, click, until, key, search }) {
       selection:{name:${JSON.stringify(first)},providerId:${JSON.stringify(isManaged ? 'org-a' : '')},model:{id:${JSON.stringify(first)},label:'Original choice'}},
       thinking:${spec.id === 'pi' ? "matrixThinking('low')" : '{}'}});
       matrixCalls.length=0;controls.render();void 0`);
-    await openList();
+    const direct = !account && spec.managedProvider && !spec.managedReasoning?.length;
+    await openList(direct);
     if (spec.id === 'codex-harness') {
       assert.equal(await js('document.querySelector("[data-thinking-label]").innerText'), '由底座自身管理');
       assert.equal(await js('document.querySelector("[data-thinking-toggle]:enabled")'), null);
@@ -96,9 +102,11 @@ async function verify({ js, click, until, key, search }) {
       await key('End');
       assert.deepEqual(await js('matrixCalls.at(-1)'), {ref,level:'high'}, spec.id + ' effort route');
       await key('Escape');
-    } else if (spec.managedProvider) {
-      assert.equal(await js('document.querySelector("[data-effort-slider]")?.disabled'), true, spec.id + ' unsupported effort');
-      await key('Escape');
+    } else if (direct) {
+      assert.equal(await js('document.querySelector(".nmodel-pop").hidden'), true, spec.id + ' closes after selection');
+      assert.equal(await js('document.querySelector(".nmodel-button").getAttribute("aria-expanded")'), 'false');
+      assert.equal(await js('matrixCalls.length'), 1, spec.id + ' commits the model only once');
+      assert.equal(await js('Boolean(document.querySelector(".nmodel-pop [data-effort-slider]"))'), false);
     }
     if (spec.vendorModels && isManaged) {
       await openList();
@@ -186,6 +194,18 @@ async function verify({ js, click, until, key, search }) {
   await js(`Object.assign(state,{ref:'matrix-new-view',selection:{name:'binary',providerId:'org-a',model:models[3]}});
     controls.render();finishSelection(true);void 0`);
   assert.equal(await js('state.selection.name'), 'binary', 'a receipt from a previous chat cannot replace the current selection');
+
+  // A failed turn can leave a single, already checked enterprise model.
+  await js(`models = [{name:'only',label:'Shared model',providerId:'org-a',providerKind:'openai-compat'}];
+    Object.assign(state,{ref:'failed-zeroclaw',adapterId:'zeroclaw',status:'failed',thinking:{supported:false},
+      selection:{name:'only',providerId:'org-a',model:models[0]}});
+    matrixCalls.length=0;controls.render();void 0`);
+  await openList(true);
+  assert.equal(await js('document.querySelectorAll(".nmodel-pop [data-model-name]").length'), 1);
+  await click('[data-model-name="only"][aria-selected="true"]');
+  await until('document.querySelector(".nmodel-pop").hidden');
+  assert.deepEqual(await js('matrixCalls'), [{ref:'failed-zeroclaw',name:'only',providerId:'org-a'}]);
+  assert.deepEqual(await js('sent'), [], 'choosing the current model cannot retry the failed message');
   assert.deepEqual(await js('errors'), []);
   return covered;
 }

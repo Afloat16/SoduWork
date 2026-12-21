@@ -11,9 +11,10 @@ test('account center keeps profile editing behind the account summary entry', ()
   const source = read('components/client-auth/account-center.js');
   const auth = read('components/client-auth/client-auth.js');
   assert.match(source, /function openProfileEditor\s*\(/);
-  assert.match(source, /data-account-profile-editor/);
-  assert.match(source, /openProfileEditor/);
-  assert.match(auth, /data-account-profile-editor/);
+  assert.match(source, /openProfileEditor,\s*refreshDevices/);
+  assert.match(source, /dialog\.openProfileEditor = openProfileEditor/);
+  assert.match(auth, /card\.querySelector\('\[data-account-profile-editor\]'\)/);
+  assert.match(auth, /global\.AccountCenter\?\.openProfileEditor\?\.\(\)/);
   assert.doesNotMatch(auth, /soduwork-account-menu-btn|soduwork-account-menu-wrap|data-action="(?:change-password|logout)"/);
 });
 
@@ -51,11 +52,11 @@ test('workspace and account avatars use circular clipping surfaces', () => {
   const workspaceCss = read('components/workspace/workspace-navigation.css');
   const accountCss = read('components/client-auth/personal-account.css');
   assert.match(authCss, /\.soduwork-account-avatar\s*\{[\s\S]*?border-radius:\s*50%/);
-  assert.match(workspaceCss, /\.ws-avatar\{[\s\S]*?border-radius:50%/);
+  assert.match(workspaceCss, /\.ws-rail-avatar\{[\s\S]*?border-radius:50%/);
   assert.match(accountCss, /#personalAccountPanel \.soduwork-account-avatar\s*\{[\s\S]*?border-radius:\s*50%/);
 });
 
-test('personal account header shares workspace dimensions and centers the page title without helper text', () => {
+test('personal account header shares workspace dimensions and includes the account helper text', () => {
   const css = read('components/client-auth/personal-account.css');
   const header = css.match(/#personalAccountPanel > \.personal-account-head\s*\{([^}]*)\}/)?.[1];
   assert.ok(header, 'account header rule should exist');
@@ -63,8 +64,8 @@ test('personal account header shares workspace dimensions and centers the page t
   assert.match(header, /padding:\s*12px\s+var\(--ws-head-gutter,\s*28px\)/);
   assert.match(header, /flex-wrap:\s*wrap/);
   assert.match(css, /--account-text:\s*max\(var\(--font-min-readable,\s*14\.5px\),\s*calc\(14\.5px\s*\*\s*var\(--font-scale,\s*1\)\)\)/);
-  assert.match(css, /#personalAccountPanel \.personal-account-head h1\s*\{[^}]*var\(--account-max-width\)[^}]*margin:\s*0 auto/);
-  assert.match(read('desk.html'), /id="personalAccountTitle">个人信息<\/h1>\s*<\/header>/);
+  assert.match(css, /#personalAccountContent\s*\{[^}]*grid-template-columns: minmax\(0, 1fr\)/);
+  assert.match(read('desk.html'), /id="personalAccountTitle">个人信息<\/h1><p>管理账号资料与登录设备<\/p>/);
 });
 
 test('personal account uses the shared workspace frame below the optional window titlebar', () => {

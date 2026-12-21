@@ -70,8 +70,21 @@ function fixture(t, options = {}) {
       return id === row.id && !options.missingArchive ? row : null;
     },
     attachView: view => { views.push(view); return view; },
-    open: async value => { opens.push(value); const handle = nativeHandle(); handle.deliveryWorkspace = value.deliveryWorkspace; live.set(row.id, handle);
-      return { ok: true, session: handle }; },
+    open: async value => {
+      opens.push(value);
+      if (value.deviceContinuationGrant) {
+        // The production bridge persists the execution identity before attaching the handle.
+        await require('../main/conversation/runtime-segments').save(app, {
+          version: 1, id: row.id, owner: row.workOwner, deviceShared: true,
+          executionOwner: ownership.scope(value.identity), executionHub: new URL(value.identity.hub).origin,
+          segments: [], active: { sessionId: 'continued', adapterId: row.adapterId },
+        });
+      }
+      const handle = nativeHandle();
+      handle.deliveryWorkspace = value.deliveryWorkspace;
+      live.set(row.id, handle);
+      return { ok: true, session: handle };
+    },
     get: () => null,
   };
   let context;

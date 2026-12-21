@@ -41,6 +41,381 @@ function fixture(saved, api = {}) {
     saved: () => JSON.parse(values.get(cfgKey)), broadcasts: () => broadcasts };
 }
 
+function companionFixture(saved, api) {
+  const f = fixture(saved, api);
+  f.run(fs.readFileSync(path.join(root, 'components/pet/companion-registry.js'), 'utf8'));
+  f.run(fs.readFileSync(path.join(root, 'components/pet/companion-behavior.js'), 'utf8'));
+  f.run(`
+    window.effects = [];
+    window.updatePet = () => effects.push('update');
+    window.applyPetVisible = () => effects.push('visibility');
+    window.CompanionHost = {sync: () => effects.push('host')};
+    window.refreshCompanionSettings = () => effects.push('settings');
+  `);
+  return { ...f, pet: () => f.run('CompanionRegistry.current(cfg).id'),
+    preferences: () => ({ ...f.run('CompanionBehavior.preferences(cfg)') }),
+    configure: patch => f.run('applyCompanionBehavior(' + JSON.stringify(patch) + ')'),
+    choose: id => f.run('applyPetStyle(' + JSON.stringify(id) + ')') };
+}
+
+const behaviorDefaults = { enabled: true, follow: 'gaze', click: true, idle: true, idleMinutes: 5 };
+const adjustedBehavior = { enabled: true, follow: 'fixed', click: false, idle: true, idleMinutes: 10 };
+
+function attachWindowBridge(f) {
+  f.run(`
+    window.addEventListener = () => {};
+    window.soduWorkAPI = {onBroadcast(fn) {window.receive = fn;}};
+  `);
+  f.run(fs.readFileSync(path.join(root, 'core/win-bridge.js'), 'utf8'));
+}
+
+test('companion defaults remain implicit and only the five behavior preferences survive a restart', () => {
+  const f = companionFixture();
+  assert.deepEqual(f.preferences(), behaviorDefaults);
+  f.configure({ enabled: true });
+  assert.equal(f.broadcasts(), 0);
+  assert.equal(f.values.has(cfgKey), false);
+  f.run('effects.length = 0');
+  f.configure({ follow: 'fixed', click: false, idleMinutes: 10, sleeping: true, x: 34 });
+  assert.deepEqual(f.saved().petBehavior, adjustedBehavior);
+  assert.deepEqual(Array.from(f.run('effects')), ['host', 'settings']);
+  assert.equal(f.broadcasts(), 1);
+  f.configure({ idleMinutes: 10 });
+  assert.equal(f.broadcasts(), 1, 'reselecting the same duration does not queue a write');
+  f.configure({ enabled: false });
+  const restart = companionFixture(f.saved());
+  restart.apply();
+  assert.deepEqual(restart.preferences(), { ...adjustedBehavior, enabled: false });
+  assert.equal(restart.broadcasts(), 0);
+  restart.configure({ enabled: true });
+  assert.deepEqual(restart.saved().petBehavior, adjustedBehavior);
+});
+
+test('theme, companion and behavior edits preserve one another and the desktop visibility setting', () => {
+  const f = companionFixture({ petVisible: false, petStyleId: 'office-hamster', hubX: 450, hubY: 680 });
+  f.configure(adjustedBehavior);
+  f.select('jade-orb');
+  f.choose('tianqing');
+  assert.deepEqual(f.saved().petBehavior, adjustedBehavior);
+  assert.equal(f.run('currentSkinId()'), 'jade-orb');
+  assert.equal(f.pet(), 'tianqing');
+  assert.equal(f.saved().petVisible, false);
+  const before = f.saved();
+  f.configure({ idle: false });
+  assert.deepEqual(f.saved(), { ...before, petBehavior: { ...adjustedBehavior, idle: false } });
+  f.choose('box-biz');
+  f.select('bear-ruby');
+  const restart = companionFixture(f.saved());
+  restart.apply();
+  assert.equal(restart.pet(), 'box-biz');
+  assert.equal(restart.run('currentSkinId()'), 'bear-ruby');
+  assert.deepEqual(restart.preferences(), { ...adjustedBehavior, idle: false });
+  assert.equal(restart.broadcasts(), 0);
+});
+
+test('Hub restore and a live behavior-only patch refresh the preview and desktop without queuing a write', async () => {
+  const f = companionFixture({ petStyleId: 'red-panda' }, {
+    getConfig: async () => ({ petBehavior: adjustedBehavior })
+  });
+  f.Store._loadConfig(0);
+  await f.Store._configPromise;
+  assert.deepEqual(f.preferences(), adjustedBehavior);
+  assert.ok(f.events.some(event => event.type === 'soduwork-config-hydrated' && event.detail.configChanged));
+  assert.equal(f.broadcasts(), 0);
+  const next = { ...adjustedBehavior, idleMinutes: 30 };
+  f.Store.applyServerEvent({ type: 'config.patch', patch: { petBehavior: next } });
+  assert.deepEqual(f.preferences(), next);
+  assert.deepEqual(f.saved().petBehavior, next);
+  assert.equal(f.pet(), 'red-panda');
+  assert.deepEqual(new Set(f.run('effects')), new Set(['settings', 'host', 'update', 'visibility']));
+  assert.equal(f.values.has(cfgKey + '_sync_pending'), false);
+  assert.equal(f.syncs.length, 0);
+});
+
+test('a slow Hub GET cannot roll back a local interaction edit or sync the old preferences', async () => {
+  let respond;
+  const response = new Promise(resolve => { respond = resolve; });
+  const f = companionFixture({ petStyleId: 'tianqing', petBehavior: behaviorDefaults }, {
+    getConfig: () => response, taskStorageKey: () => 'test-device'
+  });
+  f.Store._loadConfig(0);
+  const pending = f.Store._configPromise;
+  await Promise.resolve();
+  f.configure(adjustedBehavior);
+  respond({ petBehavior: behaviorDefaults });
+  await pending;
+  assert.deepEqual(f.preferences(), adjustedBehavior);
+  assert.deepEqual(f.saved().petBehavior, adjustedBehavior);
+  assert.equal(f.syncs.length, 1);
+  assert.deepEqual({ ...f.syncs[0].petBehavior }, adjustedBehavior);
+  assert.equal(f.syncs[0].petStyleId, 'tianqing');
+});
+
+test('a second window keeps newer behavior through a delayed Hub GET, with or without WinSync delivery', async () => {
+  for (const notified of [true, false]) {
+    const f = companionFixture({ petStyleId: 'office-hamster', petBehavior: behaviorDefaults }, {
+      getConfig: async () => ({ petBehavior: behaviorDefaults, fontScale: 'large' })
+    });
+    attachWindowBridge(f);
+    f.Store._loadConfig(0);
+    f.values.set(cfgKey, JSON.stringify({ ...f.saved(), petBehavior: adjustedBehavior }));
+    if (notified) {
+      f.run("receive('cfg')");
+      assert.deepEqual(f.preferences(), adjustedBehavior);
+      assert.deepEqual(new Set(f.run('effects')), new Set(['settings', 'host', 'update', 'visibility']));
+    }
+    await f.Store._configPromise;
+    assert.deepEqual(f.preferences(), adjustedBehavior);
+    assert.deepEqual(f.saved().petBehavior, adjustedBehavior);
+    assert.equal(f.saved().fontScale, 'large');
+    assert.equal(f.pet(), 'office-hamster');
+    assert.equal(f.syncs.length, 0);
+  }
+});
+
+test('before WinSync arrives each picker preserves newer choices made on the other surfaces', () => {
+  for (const edit of [f => f.select('diamond-ice'), f => f.choose('tianqing')]) {
+    const f = companionFixture({ petStyleId: 'office-hamster', petBehavior: behaviorDefaults });
+    f.values.set(cfgKey, JSON.stringify({ ...f.saved(), petBehavior: adjustedBehavior }));
+    edit(f);
+    assert.deepEqual(f.saved().petBehavior, adjustedBehavior);
+    assert.deepEqual(f.preferences(), adjustedBehavior);
+  }
+  const f = companionFixture({ petStyleId: 'red-panda', petVisible: false });
+  const latest = { ...f.Store.cfg, petStyleId: 'silver-boy', petVisible: true,
+    _lastSkinId: 'jade-orb', character: 'flatball', theme: 'jade' };
+  f.values.set(cfgKey, JSON.stringify(latest));
+  f.configure(adjustedBehavior);
+  assert.deepEqual(f.saved(), { ...latest, petBehavior: adjustedBehavior });
+});
+
+test('a pending WinSync delivery cannot erase independent interactions when only the nap switch changes', () => {
+  const f = companionFixture({ petStyleId: 'office-hamster' });
+  f.values.set(cfgKey, JSON.stringify({ ...f.saved(), petBehavior: adjustedBehavior }));
+  f.configure({ idle: false });
+  assert.deepEqual(f.saved().petBehavior, { ...adjustedBehavior, idle: false });
+  assert.deepEqual(f.preferences(), { ...adjustedBehavior, idle: false });
+});
+
+test('choosing an already saved option in a stale window refreshes its behavior without another write', () => {
+  const f = companionFixture({ petStyleId: 'office-hamster', petBehavior: behaviorDefaults });
+  const newer = { ...f.saved(), petBehavior: adjustedBehavior };
+  f.values.set(cfgKey, JSON.stringify(newer));
+  f.configure({ follow: 'fixed' });
+  assert.deepEqual(f.preferences(), adjustedBehavior);
+  assert.deepEqual(f.saved(), newer);
+  assert.equal(f.broadcasts(), 0);
+  assert.equal(f.Store._cfgRevision, 0);
+  assert.deepEqual(Array.from(f.run('effects')), ['host', 'settings']);
+});
+
+test('a theme-only Hub patch preserves newer companion choices still awaiting WinSync', () => {
+  const f = companionFixture({ petStyleId: 'office-hamster', petBehavior: behaviorDefaults });
+  f.values.set(cfgKey, JSON.stringify({ ...f.saved(), petStyleId: 'red-panda', petBehavior: adjustedBehavior }));
+  f.Store.applyServerEvent({ type: 'config.patch', patch: {
+    _lastSkinId: 'box-biz', character: 'box', theme: 'vivid'
+  } });
+  assert.equal(f.run('currentSkinId()'), 'box-biz');
+  assert.deepEqual(new Set(f.run('effects')), new Set(['settings', 'host', 'update', 'visibility']));
+  assert.equal(f.saved().petStyleId, 'red-panda');
+  assert.equal(f.pet(), 'red-panda');
+  assert.deepEqual(f.saved().petBehavior, adjustedBehavior);
+  assert.deepEqual(f.preferences(), adjustedBehavior);
+});
+
+test('a live interaction patch wins for its own field while keeping newer theme, visibility and companion', () => {
+  const f = companionFixture({ petStyleId: 'office-hamster', petVisible: false, petBehavior: behaviorDefaults });
+  const newer = { ...f.Store.cfg, _lastSkinId: 'jade-orb', character: 'flatball', theme: 'jade',
+    petStyleId: 'silver-boy', petVisible: true, petBehavior: adjustedBehavior };
+  f.values.set(cfgKey, JSON.stringify(newer));
+  const remote = { ...adjustedBehavior, idleMinutes: 30 };
+  f.Store.applyServerEvent({ type: 'config.patch', patch: { petBehavior: remote } });
+  assert.equal(f.run('currentSkinId()'), 'jade-orb');
+  assert.equal(f.attributes['data-theme'], 'jade');
+  assert.deepEqual(new Set(f.run('effects')), new Set(['settings', 'host', 'update', 'visibility']));
+  assert.equal(f.pet(), 'silver-boy');
+  assert.deepEqual(f.preferences(), remote);
+  assert.deepEqual(f.saved(), { ...newer, petBehavior: remote });
+});
+
+test('the original seven companions stay selected across theme changes and restarts', () => {
+  for (const skin of fixture().run('SkinRegistry.getSelectableSkins()')) {
+    const f = companionFixture({_lastSkinId: skin.id, theme: skin.palette, character: skin.character,
+      petVisible: false, hubX: 230, hubY: 506});
+    f.apply();
+    assert.equal(f.pet(), skin.id);
+    assert.equal(f.broadcasts(), 0);
+    const theme = skin.id === 'jade-orb' ? 'box-biz' : 'jade-orb';
+    f.select(theme);
+    assert.equal(f.saved().petStyleId, skin.id);
+    assert.equal(f.saved()._lastSkinId, theme);
+    const untouched = {...f.saved(), petStyleId: 'red-panda'};
+    assert.equal(f.choose('removed-companion'), false);
+    assert.equal(f.pet(), skin.id);
+    assert.equal(f.choose('red-panda'), true);
+    assert.deepEqual(f.saved(), untouched);
+    assert.equal(f.broadcasts(), 2);
+    const restart = companionFixture(f.saved());
+    restart.apply();
+    assert.equal(restart.pet(), 'red-panda');
+    assert.equal(restart.run('currentSkinId()'), theme);
+    assert.equal(restart.broadcasts(), 0);
+  }
+});
+
+test('all eight animated companions can be chosen and restored independently of the theme', () => {
+  const catalog = companionFixture().run('CompanionRegistry.list()');
+  const animals = ['soduwork-signature', 'red-panda', 'basketball-chick', 'office-hamster'];
+  const assistants = ['tianqing', 'yaochuan', 'silver-boy', 'silver-girl'];
+  const ids = group => Array.from(catalog.filter(item => item.group === group), item => item.id);
+  assert.deepEqual(ids('still'), ['soduwork-logo', 'bear-vivid', 'box-biz', 'diamond-ice', 'bear-ruby', 'jade-orb']);
+  assert.deepEqual(ids('animal'), animals);
+  assert.deepEqual(ids('assistant'), assistants);
+  assert.equal(catalog.length, 14);
+  for (const id of [...animals, ...assistants]) {
+    const choice = catalog.find(item => item.id === id);
+    assert.equal(choice.renderer, 'three');
+    assert.equal(choice.capabilities.gaze, 'eyes');
+    assert.equal(choice.capabilities.speech, true);
+    const f = companionFixture({ petStyleId: 'soduwork-logo', petVisible: true, petBehavior: adjustedBehavior });
+    f.select('jade-orb');
+    const before = f.saved();
+    assert.equal(f.choose(id), true);
+    assert.deepEqual(f.saved(), { ...before, petStyleId: id });
+    f.select('bear-ruby');
+    const restart = companionFixture(f.saved());
+    restart.apply();
+    assert.equal(restart.pet(), id);
+    assert.equal(restart.run('currentSkinId()'), 'bear-ruby');
+    assert.deepEqual(restart.preferences(), adjustedBehavior);
+    assert.equal(restart.broadcasts(), 0);
+  }
+});
+
+test('retired companion IDs resolve for display without rewriting saved preferences or allowing reselection', () => {
+  const retired = {
+    penguin: 'soduwork-signature', 'floating-boy': 'yaochuan', 'floating-girl': 'tianqing',
+    fairy: 'tianqing', robot: 'yaochuan', headset: 'tianqing', 'space-bot': 'yaochuan'
+  };
+  for (const [id, replacement] of Object.entries(retired)) {
+    const f = companionFixture({ petStyleId: id, petVisible: false, petBehavior: adjustedBehavior });
+    f.apply();
+    const registry = f.run('CompanionRegistry');
+    assert.equal(f.pet(), replacement);
+    assert.equal(f.saved().petStyleId, id);
+    assert.equal(registry.get(id), null);
+    assert.equal(registry.list().some(item => item.id === id), false);
+    assert.equal(f.choose(id), false);
+    assert.equal(f.broadcasts(), 0);
+    assert.equal(f.syncs.length, 0);
+    assert.equal(f.values.has(cfgKey + '_sync_pending'), false);
+    f.select('jade-orb');
+    assert.equal(f.saved().petStyleId, id, 'an unrelated edit preserves the original ID');
+    assert.equal(f.choose(replacement), true);
+    assert.equal(f.saved().petStyleId, replacement, 'explicitly picking the replacement updates the preference');
+    assert.equal(f.choose(id), false);
+    assert.equal(f.saved().petStyleId, replacement);
+  }
+});
+
+test('a remote skin cannot restore a retired ID to the companion picker', async () => {
+  const f = companionFixture({ petStyleId: 'silver-girl' });
+  const result = await f.run(`window.fetch = async () => ({ok:true,json:async () => ({skins:[
+    {id:'penguin',name:'Retired',character:'penguin'},
+    {id:'custom-fox',name:'Fox',character:'fox'}
+  ]})}); SkinRegistry.loadRemote('fixture')`);
+  const registry = f.run('CompanionRegistry');
+  assert.equal(result.ok, true);
+  assert.equal(registry.get('penguin'), null, 'remote entries cannot reintroduce retired options');
+  assert.equal(f.choose('penguin'), false);
+  assert.equal(f.choose('custom-fox'), true, 'an unrelated remote companion remains available');
+  assert.equal(f.pet(), 'custom-fox');
+  f.Store.applyServerEvent({ type: 'config.patch', patch: { petStyleId: 'floating-girl' } });
+  assert.equal(f.saved().petStyleId, 'floating-girl');
+  assert.equal(f.pet(), 'tianqing');
+});
+
+test('new full-body choices persist by ID across restarts, live updates and theme changes', () => {
+  const f = companionFixture({ petStyleId: 'silver-boy', petBehavior: adjustedBehavior, petVisible: true });
+  f.select('jade-orb');
+  const initial = f.saved();
+  assert.equal(f.choose('basketball-chick'), true);
+  assert.deepEqual(f.saved(), { ...initial, petStyleId: 'basketball-chick' });
+  const restored = companionFixture(f.saved());
+  restored.apply();
+  assert.equal(restored.pet(), 'basketball-chick');
+  assert.equal(restored.broadcasts(), 0, 'restart must not announce an edit');
+  restored.Store.applyServerEvent({ type: 'config.patch', patch: { petStyleId: 'yaochuan' } });
+  assert.equal(restored.pet(), 'yaochuan');
+  assert.equal(restored.broadcasts(), 1, 'notify sibling windows once for the new selection');
+  assert.equal(restored.syncs.length, 0, 'a Hub update is not uploaded back to the Hub');
+  assert.equal(restored.values.has(cfgKey + '_sync_pending'), false);
+  restored.select('box-biz');
+  const next = companionFixture(restored.saved());
+  next.apply();
+  assert.equal(next.pet(), 'yaochuan');
+  assert.equal(next.run('currentSkinId()'), 'box-biz');
+  assert.equal(next.saved().petVisible, true);
+  assert.deepEqual(next.preferences(), adjustedBehavior);
+});
+
+test('restore the legacy Hub choice before pinning it, without publishing a fresh default', async () => {
+  const f = companionFixture(null, {getConfig: async () => ({character: 'bear', theme: 'ruby'})});
+  f.apply();
+  assert.equal(f.pet(), 'soduwork-logo');
+  assert.equal(f.broadcasts(), 0);
+  f.Store._loadConfig(0);
+  await f.Store._configPromise;
+  assert.equal(f.saved().petStyleId, 'bear-ruby');
+  assert.equal(f.broadcasts(), 0);
+  f.Store._applyConfigPatch({_lastSkinId: 'box-biz'});
+  assert.equal(f.pet(), 'bear-ruby');
+  f.Store._applyConfigPatch({petStyleId: 'office-hamster', petVisible: true});
+  assert.equal(f.pet(), 'office-hamster');
+  assert.equal(f.saved()._lastSkinId, 'box-biz');
+  assert.equal(f.saved().petVisible, true);
+  assert.deepEqual(new Set(f.run('effects')), new Set(['settings', 'host', 'update', 'visibility']));
+});
+
+test('a live theme patch preserves the previous local choice before the first Hub restore', () => {
+  const f = companionFixture({_lastSkinId: 'soduwork-signature'});
+  f.Store._applyConfigPatch({_lastSkinId: 'box-biz'});
+  assert.equal(f.saved().petStyleId, 'soduwork-signature');
+  assert.equal(f.run('currentSkinId()'), 'box-biz');
+});
+
+test('a delayed config response cannot undo a new companion selection in the same window', async () => {
+  const f = companionFixture(null, {getConfig: async () => ({petStyleId: 'office-hamster'})});
+  f.Store._loadConfig(0);
+  f.choose('red-panda');
+  await f.Store._configPromise;
+  assert.equal(f.saved().petStyleId, 'red-panda');
+  assert.equal(f.pet(), 'red-panda');
+});
+
+test('a delayed config response or unrelated save in a second window keeps a newer companion', async () => {
+  const f = companionFixture({petStyleId: 'office-hamster'}, {
+    getConfig: async () => ({petStyleId: 'office-hamster', fontScale: 'large'})
+  });
+  attachWindowBridge(f);
+  f.Store._loadConfig(0);
+  f.values.set(cfgKey, JSON.stringify({petStyleId: 'red-panda'}));
+  f.run("receive('cfg')");
+  assert.equal(f.pet(), 'red-panda');
+  assert.deepEqual(new Set(f.run('effects')), new Set(['settings', 'host', 'update', 'visibility']));
+  await f.Store._configPromise;
+  assert.equal(f.saved().petStyleId, 'red-panda');
+  assert.equal(f.saved().fontScale, 'large');
+  f.values.set(cfgKey, JSON.stringify({...f.saved(), petStyleId: 'office-hamster'}));
+  f.select('diamond-ice');
+  assert.equal(f.saved().petStyleId, 'office-hamster');
+  assert.equal(f.saved()._lastSkinId, 'diamond-ice');
+  const latest = {...f.saved(), _lastSkinId: 'jade-orb', character: 'flatball', theme: 'jade', petVisible: true};
+  f.values.set(cfgKey, JSON.stringify(latest));
+  f.choose('tianqing');
+  assert.deepEqual(f.saved(), {...latest, petStyleId: 'tianqing'});
+});
+
 test('fresh installs show the new default without queuing a config write', () => {
   const f = fixture();
   f.apply(); f.apply();
@@ -203,7 +578,7 @@ test('switches silently and resolves loaded extensions through the same picker c
   assert.equal(f.saved()._lastSkinId, 'soduwork-logo');
 });
 
-test('appearance and pet pickers share seven skins and restore every choice without changing scale', () => {
+test('the theme picker restores all seven skins without changing scale', () => {
   const f = fixture({fontScale:'small', uiScale:'large'});
   const ids = ['soduwork-logo','bear-vivid','box-biz','diamond-ice','bear-ruby','jade-orb','soduwork-signature'];
   assert.deepEqual(Array.from(f.run('SkinRegistry.getSelectableSkins()'), s => s.id), ids);

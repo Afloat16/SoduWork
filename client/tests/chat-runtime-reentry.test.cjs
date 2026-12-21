@@ -314,6 +314,46 @@ test('a later application redirect cancels an older pending ordinary history pre
   assert.equal(opened.length, 0); assert.equal(reset.length, 0);
 });
 
+test('creating work from shared history enters an independent draft and never restores the source execution context', async () => {
+  const {ctx, api, opened, reset} = fixture();
+  let owner = 'current', finish;
+  const writes = [], requests = [];
+  ctx.crypto = require('node:crypto').webcrypto;
+  ctx.window = ctx.global;
+  ctx.global.SoduWorkAPI = { taskStorageKey: () => owner };
+  api.workCards = async id => ({ok:true, sharedOnDevice:id==='shared', workOnly:id!=='shared', cards:[]});
+  api.reserveWorkConversation = async request => {
+    requests.push(request);
+    return {ok:true, sessionId:'new-form'};
+  };
+  api.saveWorkCard = async (id, card) => {writes.push([id, card]); return {ok:true, card};};
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../components/panels/chat-work-cards.js'), 'utf8'), ctx);
+  ctx._workCards = ctx.global.ChatWorkCards.create(ctx);
+  assert.equal(await ctx.enter('', 'shared'), true);
+  ctx._sessionOptions.cwd = 'source-workspace';
+  const command = {id:'work.requirement.create', text:'Current request'};
+  const seed = await ctx._workCards.prepare(command, {projectId:'previous', bindingContext:{repoId:'prior'}});
+  assert.equal(ctx._sessionId, 'new-form');
+  assert.equal(ctx._snap.workOnly, true);
+  assert.deepEqual(reset, ['shared']);
+  assert.deepEqual(opened.map(row=>row.id), ['shared'], 'a new form must not launch the Agent');
+  assert.equal(requests[0].cwd, undefined);
+  assert.equal(requests[0].draftSelection.modelName, '');
+  assert.equal(seed.projectId, undefined);
+  assert.equal(Object.keys(seed.bindingContext).length, 0);
+  await ctx._workCards.flush();
+  assert.deepEqual(writes.map(([id])=>id), ['new-form']);
+  assert.equal(await ctx.enter('', 'shared'), true);
+  api.reserveWorkConversation = () => new Promise(resolve => {finish=resolve;});
+  const pending = ctx._workCards.prepare(command);
+  owner = 'different';
+  ctx._workCards.clearScope();
+  finish({ok:true, sessionId:'stale-form'});
+  assert.equal(await pending, null);
+  assert.equal(ctx._sessionId, 'shared');
+  assert.deepEqual(writes.map(([id])=>id), ['new-form']);
+});
+
 test('re-entering the same work-only conversation preserves its choices for the first ordinary send', async () => {
   const { ctx, opened, reset, api } = fixture('qwen');
   ctx.window = ctx.global;

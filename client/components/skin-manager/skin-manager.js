@@ -32,17 +32,19 @@ function _getSections() {
   }
   return builtin;
 }
-const SKIN_SECTIONS = _getSections();
 
 /* Render the skin grid. */
 function renderSkinGrid() {
-  const body = document.getElementById('skinBody');
+  const body = document.getElementById('skinCatalog') || document.getElementById('skinBody');
   if (!body) return;
   const curId = currentSkinId();
   const sections = _getSections();
   const current = SkinRegistry.getSkin(curId);
   const focused = body.contains(document.activeElement) && document.activeElement.closest('.skin-card');
-  let html = current ? skinHero(current) : '';
+  const preview = document.getElementById('skinPreview');
+  const hero = current ? skinHero(current) : '';
+  if (preview) preview.innerHTML = hero;
+  let html = preview ? '' : hero;
   sections.forEach(sec => {
     let list;
     if (sec.mine) {
@@ -81,10 +83,11 @@ function renderSkinGrid() {
   });
 }
 
-/* Each built-in has two compositions. Keep all labels and controls in the DOM. */
-function skinScene(s, kind = 'card') {
-  const src = SkinArt.source(s.id, kind);
-  return src ? '<img class="skin-scene" src="' + src + '" alt="" draggable="false">' : '';
+/* Theme samples show interface colors only. The old flattened banners contain
+   a pet that no longer changes when a different theme is selected. */
+function skinScene() {
+  return '<span class="skin-scene" aria-hidden="true"><span class="skin-sample">' +
+    '<i></i><i></i><i></i></span></span>';
 }
 
 function skinSwatches() {
@@ -93,7 +96,7 @@ function skinSwatches() {
 
 function skinHero(s) {
   const featured = !s._remote && !s.legacy;
-  const scene = featured ? skinScene(s, 'hero') : !s._remote && s.shotFile
+  const scene = featured ? skinScene() : !s._remote && s.shotFile
     ? '<img class="skin-legacy" alt="" src="components/skin-manager/previews/' + esc(s.shotFile) + '.png">'
     : '';
   const prefix = featured && s.id === 'soduwork-signature' ? '<span class="skin-brand">SoduWork · </span>' : '';
@@ -111,7 +114,7 @@ function renderSkinCard(s, curId) {
   const active = s.id === curId;
   if (!s._remote && !s.legacy) {
     return '<button type="button" class="skin-card skin-choice' + (active ? ' active' : '') +
-      '" aria-pressed="' + active + '" data-id="' + esc(s.id) + '">' + skinScene(s) +
+      '" aria-pressed="' + active + '" data-id="' + esc(s.id) + '">' + skinScene() +
       '<span class="skin-caption"><span class="skin-label">' + esc(s.name) + '</span>' + skinSwatches() + '</span></button>';
   }
   const tubeStyles = (typeof SkinRegistry !== 'undefined') ? SkinRegistry.getTubeStyles() : TUBE_STYLES;
@@ -216,6 +219,10 @@ window.addEventListener('soduwork-locale-change', () => {
 function openSkinManager() {
   const sm = document.getElementById('skinManager');
   if (!sm) return;
+  if (typeof _syncSeg === 'function' && typeof cfg !== 'undefined') {
+    _syncSeg('scaleSeg', 'scale', cfg.uiScale || 'medium');
+    _syncSeg('fontSeg', 'font', cfg.fontScale || 'medium');
+  }
   renderSkinGrid();
   sm.classList.add('show');
   if (typeof expandForOverlay === 'function') expandForOverlay();

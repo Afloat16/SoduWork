@@ -111,7 +111,7 @@ navigation_groups = [
 ]
 home_groups, settings_groups = navigation_groups[:2]
 chk("左侧菜单使用高频优先的信息架构与克制字重",
-    all(label in shell_js for label in ("新对话", "自动化", "插件", "通知", "需求池", "团队", "AI 团队", "简报"))
+    all(label in shell_js for label in ("新任务", "自动化", "插件", "通知", "需求池", "团队", "AI 团队", "简报"))
     and "['', ['schedules', 'skills', 'library', 'notices']]" in home_groups
     and 'wsSideScroll' in shell_js and 'ws-new-chat' in shell_js
     and "['协作', ['history'], 'collaboration']" in home_groups
@@ -120,7 +120,6 @@ chk("左侧菜单使用高频优先的信息架构与克制字重",
     and "width:15px;height:15px" in nav_css)
 chk("AI 团队暂时隐藏菜单并保留已有页面注册",
     all("'aidesk'" not in group for group in navigation_groups)
-    and "['memory', '记忆', 'memory']" in navigation_groups[-1]
     and "aidesk: 'aiDeskPanel'" in boot
     and "aidesk:    role('workspace'" in specs)
 chk("客户端统一使用 Codex 式可变字体与开源中文字体，且不再回退微软雅黑",
@@ -150,12 +149,16 @@ chk("Public identity preserves protocol and user-data compatibility",
 # Avoid exact whole-list assertions that fail when unrelated navigation entries are added.
 chk("创建任务是任务页操作而非独立导航",
     "'add'" not in home_groups and "'history'" in home_groups, home_groups.replace("\n", " ")[:200])
-chk("通知在主菜单，我的按账号、AI 与工作区分组",
+chk("通知在主菜单，侧栏保留通知和个人信息入口",
     "'notices'" in home_groups and "'notices'" not in settings_groups
-    and all(f"'{key}'" not in home_groups for key in ("account", "usage", "agents", "models", "cloud", "codeacct"))
-    and "['账号与用量', ['account', 'usage'], 'accountUsage']" in settings_groups
-    and "['AI 与执行', ['agents', 'models', 'cloud', 'codeacct'], 'aiExecution']" in settings_groups
-    and "['工作区', ['archive', 'settings', 'skin', 'shortcuts'], 'workspace']" in settings_groups
+    and 'data-rail-view="notices"' in shell_file and 'data-rail-view="account"' in shell_file)
+chk("设置按个人账户、AI 与执行、记忆与数据、偏好设置分组",
+    all(f"'{key}'" not in home_groups for key in ("account", "usage", "agents", "models", "cloud", "codeacct", "memory"))
+    and all("'memory'" not in group for group in navigation_groups[2:])
+    and "['个人账户', ['account', 'usage'], 'personalAccount']" in settings_groups
+    and "['AI 与执行', ['models', 'agents', 'cloud', 'codeacct'], 'aiExecution']" in settings_groups
+    and "['记忆与数据', ['memory', 'archive'], 'memoryData']" in settings_groups
+    and "['偏好设置', ['settings', 'skin', 'companions', 'shortcuts'], 'settingsPreferences']" in settings_groups
     and "agents: '引擎管理'" in shell_file)
 chk("工作区不再额外叠一层重复页头",
     "ws-context" not in shell_js and "top:68px!important" not in shell_css
@@ -168,7 +171,7 @@ chk("首屏装好后才显示工作窗口",
     "deskContentReady" in preload and "desk-content-ready" in main
     and "_deskContentReady" in main and "contentReady();" in boot)
 chk("工作区面板首帧即铺满且不挂旧拖动抓手",
-    "#aiDeskPanel,#historyBoard,#settingsPanel,#shortcutsPanel,#skinManager" in shell_css
+    "#aiDeskPanel,#historyBoard,#settingsPanel,#shortcutsPanel,#companionsPanel,#skinManager" in shell_css
     and "#apPanel" not in shell_css
     and "--window-main:1" in shell_css
     and "global.__deskPanel === 'workspace'" in drag)

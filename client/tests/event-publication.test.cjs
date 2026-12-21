@@ -191,6 +191,7 @@ function passiveHistoryTransport() {
   let authorized = true;
   const context = {
     require(name) {
+      if (name === '../conversation/connector-checkpoint.cjs') return require('../main/conversation/connector-checkpoint.cjs');
       if (name === './skill-failure-context.cjs') return require('../main/pi-session/skill-failure-context.cjs');
       if (name === '../../core/token-quota') return require('../core/token-quota');
       if (name === '../conversation/app-surfaces.cjs') return { all: windows => windows };

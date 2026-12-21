@@ -382,8 +382,6 @@
   background:var(--bg-0,#fff);color:var(--ink-3);font-size:max(var(--font-min-readable, 14.5px), 12px);font-weight:530}
 .cap-plugin-install-state.installed{border-color:color-mix(in srgb,var(--cap-green) 20%,var(--line));
   background:color-mix(in srgb,var(--cap-green) 7%,var(--bg-0));color:var(--cap-green)}
-.cap-plugin-card.is-personal .cap-plugin-side::after{content:'打开';padding:5px 10px;border:1px solid var(--line-2);
-  border-radius:9px;background:var(--bg-0,#fff);color:var(--ink-3);font-size:max(var(--font-min-readable, 14.5px), 12px);line-height:1.2}
 
 .cap-plugin-brand{isolation:isolate;overflow:hidden;width:48px;height:48px;flex:0 0 48px;
   border:1px solid rgba(255,255,255,.82);border-radius:13px;color:#fff;
@@ -506,13 +504,13 @@
 @media(prefers-reduced-motion:reduce){.cap-plugin-next,.cap-plugin-lifecycle{transition:none}}
 
 /* Unified plugin brand geometry and catalog type rhythm. */
-:is(.cap-plugin-brand,.cap-directory-icon):has(> .cap-plugin-custom-icon:not([hidden])) {
+.cap-plugin-brand:has(> .cap-plugin-custom-icon:not([hidden])) {
   position: relative;
   background: var(--bg-0) !important;
   border-color: var(--line-2);
   color: var(--ink-3);
 }
-:is(.cap-plugin-brand,.cap-directory-icon) > .cap-plugin-custom-icon {
+.cap-plugin-brand > .cap-plugin-custom-icon {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -523,8 +521,8 @@
   border-radius: inherit;
   background: var(--bg-0);
 }
-:is(.cap-plugin-brand,.cap-directory-icon) > .cap-plugin-custom-icon[hidden] { display: none; }
-:is(.cap-plugin-brand,.cap-directory-icon):has(> .cap-plugin-custom-icon:not([hidden])) > svg { visibility: hidden; }
+.cap-plugin-brand > .cap-plugin-custom-icon[hidden] { display: none; }
+.cap-plugin-brand:has(> .cap-plugin-custom-icon:not([hidden])) > svg { visibility: hidden; }
 .cap-plugin-brand {
   width: 42px;
   height: 42px;
@@ -650,7 +648,6 @@
   .cap-publish-summary { grid-template-columns: 1fr; }
 }
 
-:root[lang="en-US"] .cap-plugin-card.is-personal .cap-plugin-side::after{content:"Open"}
 .cap-local-install-modal{width:min(540px,calc(100vw - 24px));border-radius:18px}
 .cap-local-install-modal .cap-modal-head{padding:19px 22px 16px}.cap-local-install-modal .cap-modal-head span{font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px));color:var(--ink-3)}
 .cap-local-install-modal .cap-modal-body{padding:20px 22px;gap:16px;background:var(--bg-0)}

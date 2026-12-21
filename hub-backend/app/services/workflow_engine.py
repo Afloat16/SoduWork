@@ -780,12 +780,12 @@ async def _push_failed(session: AsyncSession, run: am.WorkflowRun, node: dict) -
         log.warning("推送流程失败通知失败：%s", type(e).__name__)
 
 
-async def _claimed_issue_access(session, run, task, node_type, kind):
+async def _claimed_issue_access(session, run, task, node_type, kind) -> tuple[dict, models.Client | None]:
     """A personal grant cannot follow reassignment, executor changes or review nodes."""
     context = run.context or {}
     access = context.get("issueExecutionAccess")
     if node_type != "ai" or not access:
-        return {}
+        return {}, None
     owner = context.get("issueDeliveryOwner") or {}
     device = await session.get(models.Client, task.owner_client_id, populate_existing=True)
     if (not _is_issue_delivery(run) or run.task_id != task.id or not run.initiated_by
@@ -795,7 +795,7 @@ async def _claimed_issue_access(session, run, task, node_type, kind):
             or task.assignee_user_id != run.initiated_by or owner.get("userId") != run.initiated_by
             or kind != "local:" + access["agentId"]):
         raise workflow_contracts.WorkflowConfigurationError("接单人、设备或执行底座已变化，请重新安排执行")
-    return access
+    return access, device
 
 
 async def _execute_ai(session: AsyncSession, run: am.WorkflowRun, nr: am.NodeRun,
@@ -993,9 +993,23 @@ async def _execute_ai(session: AsyncSession, run: am.WorkflowRun, nr: am.NodeRun
     extra = await ai_exec.with_project_context(session, extra, task, repo)
     dispatch_files = await _all_files(
         session, task.id, exclude_names=input_exclusions)
-    access = await _claimed_issue_access(session, run, task, nr.node_type, kind)
+    access, device = await _claimed_issue_access(session, run, task, nr.node_type, kind)
     if access:
+        if (device is None or picked.get("clientId") != device.id or selection["resolvedKind"] != kind
+                or (picked.get("runnerOwnerUserId") and picked["runnerOwnerUserId"] != device.user_ref)):
+            raise workflow_contracts.WorkflowConfigurationError("接单设备或执行底座已变化，请重新安排执行")
         extra["issueExecutionAccess"] = access
+        # Only the claimant's own implementation node can borrow that device's
+        # model defaults. Keep project pins and configured Hub defaults intact.
+        if (kind in agent_execution_options.GATEWAY_MODEL_KINDS and not gateway_model
+                and not route["model"] and not ai_exec.model_choices(ctx)["default"]):
+            from . import task_execution_model
+            try:
+                ctx, extra["agentExecution"] = await task_execution_model.prepare(
+                    session, device, ctx, picked, reasoning_effort=route.get("reasoningEffort") or "")
+            except task_execution_model.ManagedModelUnavailable:
+                raise workflow_contracts.WorkflowConfigurationError(
+                    "接单设备的执行模型不可用，请检查该底座的默认模型和模型授权") from None
     try:
         result = await asyncio.to_thread(
             ai_exec.dispatch_sync, ctx, task, dispatch_files, picked, extra)
@@ -2538,7 +2552,10 @@ async def tick(session: AsyncSession) -> dict:
                     e, workflow_contracts.WorkflowContractError) else ""
                 nr.state, nr.error, nr.finished_at = "failed", str(e)[:1200], _now()
                 if failure_kind:
-                    nr.output = workflow_contracts.failure_output(failure_kind)
+                    details = {}
+                    if isinstance(e, github_issue_pull_requests.ReviewAuthorizationError):
+                        details = {"failureCode": e.code, "artifactVersionId": e.artifact_id}
+                    nr.output = workflow_contracts.failure_output(failure_kind, **details)
                 _event(session, run_id, "node.failed", node_id=nr.id,
                        detail={"node": nr.node_key, "error": nr.error})
                 cfg = await _node_config(session, run, nr.node_key)

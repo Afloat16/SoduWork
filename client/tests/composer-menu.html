@@ -14,6 +14,8 @@
 <link rel="stylesheet" href="components/panels/panels-compose-model-picker.css">
 <link rel="stylesheet" href="components/panels/conversation-attachments.css">
 <link rel="stylesheet" href="components/panels/work-intent.css">
+<link rel="stylesheet" href="components/panels/compose-execution.css">
+<link rel="stylesheet" href="theme/box-theme.css">
 <link rel="stylesheet" href="theme/cursor.css">
 <style>
 body{margin:0;font-family:var(--font-ui);background:var(--bg-1)}
@@ -40,13 +42,14 @@ window.SoduWorkAPI={
  myModels:async()=>({usable:[{name:'demo-model',label:'企业默认模型 · 超长名称验证工具栏收缩'}],
   defaultModel:'demo-model',defaultModels:{pi:'demo-model','codex-harness':'demo-model'},defaultModelErrors:{}})
 };
+const fixtureRuntimes=[{id:'pi',displayName:'Pi',summary:'日常办公与连续对话',goalMode:'native'},
+ {id:'codex-harness',displayName:'Codex Harness',summary:'工程任务与完整交付',goalMode:'native'}];
 window.soduWorkAPI={conversationSession:{
  workdir:async()=>({ok:true,dir:'C:/isolated'}),setMode:async(mode)=>({ok:true,mode:mode||'full'}),
  capabilities:async()=>({ok:true,items:[{id:'browser',label:'浏览器',description:'在网页中检索与验证信息',selectable:true,selected:true}]}),
  probe:async(id)=>{fixtureCalls.push(['probe',id]);return{ok:true,
   accessControl:{supported:true,schema:'soduwork.access-policy/v1',modes:['standard','readonly','full']}}},
- runtimes:async()=>({ok:true,runtimes:[{id:'pi',displayName:'Pi',summary:'日常办公与连续对话',goalMode:'native'},
-  {id:'codex-harness',displayName:'Codex Harness',summary:'工程任务与完整交付',goalMode:'native'}]}),
+ runtimes:async()=>({ok:true,runtimes:fixtureRuntimes,availableRuntimes:fixtureRuntimes,missing:[],checkedAt:Date.now()}),
  deleteHistory:async(id)=>{fixtureCalls.push(['delete',id]);return{ok:false,cancelled:true}},
  archiveHistory:async(id)=>{fixtureCalls.push(['archive',id]);return{ok:false,cancelled:true}},
  history:async()=>({ok:true,chats:[]})
@@ -70,6 +73,7 @@ window.NativeChat={hasSession:()=>false,reset:()=>{},refreshHistory:()=>{},
 <script src="components/panels/chat-plugin-mention-model.js"></script>
 <script src="components/panels/chat-plugin-mention.js"></script>
 <script src="components/panels/panels-compose-runtime.js"></script>
+<script src="components/panels/compose-execution.js"></script>
 <script src="components/panels/panels-compose-capabilities.js"></script>
 <script src="components/panels/panels-compose-model-picker.js"></script>
 <script src="components/panels/compose-surface.js"></script>

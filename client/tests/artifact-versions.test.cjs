@@ -11,6 +11,18 @@ const history = require('../main/conversation/device-history-artifacts.cjs');
 const storage = require('../main/conversation/device-artifact-archive.cjs');
 const versions = require('../main/conversation/artifact-versions.cjs');
 
+test('a plain conversation has no artifact versions and still checks access', async () => {
+  let closed = false;
+  const provider = versions.createReaderProvider('', 'text-only', undefined, () => {
+    if (closed) throw Error('closed');
+  });
+  assert.deepEqual(await provider('list'), []);
+  assert.deepEqual(await provider(), []);
+  assert.deepEqual(await provider(new Set(['missing'])), []);
+  closed = true;
+  assert.throws(() => provider('list'), /closed/);
+});
+
 function fixture(t) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-version-')));
   const profile = path.join(root, 'profile'), workspace = path.join(root, 'project'), id = 'chat-1';
@@ -416,13 +428,40 @@ test('reopened cards reveal and package their own turn after the workspace is re
   assert.equal(calls[0][0], 'reveal');
   assert.ok(calls[0][1].startsWith(path.join(f.profile, 'delivery-archives') + path.sep));
   assert.deepEqual(fs.readFileSync(calls[0][1]), single.bytes);
+  assert.deepEqual(await click('open-local', [ids[0]], { locationOnly: true }), { ok: true, path: calls[0][1] });
+  assert.equal(calls.length, 1);
   assert.deepEqual(await click('open-archive', ids, { revision: bundle.manifest.revision }), { ok: true });
   assert.equal(calls[1][0], 'open');
   assert.deepEqual(fs.readFileSync(calls[1][1]), bundle.bytes);
   assert.equal((await click('open-archive', [ids[0]])).ok, false);
   allowed = false;
   assert.equal((await click('open-local', ids)).ok, false);
+  assert.equal((await click('open-local', [ids[0]], { locationOnly: true })).ok, false);
   assert.equal(calls.length, 2);
+});
+
+test('native media toolbar opens only a verified copy of the selected version', async t => {
+  const f = fixture(t), runtime = require('../main/conversation/artifact-runtime');
+  const archive = await f.deliver('movie', { 'photo.png': 'original', 'clip.mp4': 'clip', 'app.html': '<b>app</b>' });
+  const view = { sessionId: f.id, localReplica: true };
+  let authorized = true;
+  runtime.bindTurnArchives(view, () => versions.readers(f.profile, f.id, archive, () => {
+    if (!authorized) throw Error('Expired');
+  }));
+  const opened = [];
+  require('../main/attachment-files').install({
+    app: { getPath: () => f.root, once: (_event, cleanup) => t.after(cleanup) }, ipcMain: { handle() {} },
+    shell: { openPath: async target => { opened.push(target); return ''; } },
+  });
+  const open = name => runtime.action(view, 'media', 'version:' + versions.list(archive).find(row => row.relative === name).versionId, 'open-media-copy', {});
+  fs.writeFileSync(path.join(f.cwd, 'photo.png'), 'different');
+  assert.equal((await open('photo.png')).external, true);
+  assert.equal(fs.readFileSync(opened[0], 'utf8'), 'original');
+  assert.equal((await open('clip.mp4')).external, true);
+  assert.equal((await open('app.html')).ok, false);
+  authorized = false;
+  await assert.rejects(open('photo.png'), /Expired/);
+  assert.equal(opened.length, 2);
 });
 
 test('native document viewers receive an independent copy of the clicked turn', async t => {

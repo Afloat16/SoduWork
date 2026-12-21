@@ -13,6 +13,7 @@ const { fetchWithDeviceAuthRetry } = require('../device-auth-request');
 const { previewPath } = require('../pi-session/attachment-contract');
 const liveOutput = require('./task-live-output');
 const executionProjection = require('./cloud-execution-projection');
+const remoteHistory = require('./remote-history.cjs');
 const digest = value => crypto.createHash('sha256').update(value).digest('hex');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -266,16 +267,15 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     const sessionId = String(row.sessionId || row.id || ('cloud-task:' + taskId)).trim();
     const adapterId = String(row.adapterId || row.target?.agentId || 'pi').trim();
     const model = String(row.model || row.target?.model || '').trim();
-    const rawState = String(row.remoteState || row.state || 'queued').trim();
-    const remoteState = ['running', 'queued', 'dispatching', 'done', 'completed', 'failed', 'stopped'].includes(rawState)
-      ? rawState : 'queued';
+    const reported = remoteHistory.directoryState(row.remoteState || row.state, '');
     const numericAt = Number(row.at);
     const owner = scope(current), previous = remoteRecords.get(sessionId);
     return { sessionId, transferId: 'remote:' + taskId, owner, entryKind: 'cloud',
       remoteProjection: true, phase: 'committed',
       ...directoryTitle(row, previous?.owner === owner && previous.taskId === taskId ? previous : null),
       at: Number.isFinite(numericAt) ? numericAt : Date.parse(row.at) || 0,
-      taskId, ref: String(row.ref || '').trim(), adapterId, remoteState,
+      taskId, ref: String(row.ref || '').trim(), adapterId, remoteState: reported || 'queued',
+      hasDirectoryState: Boolean(reported),
       ownerClientId: String(row.ownerClientId || ''),
       conversationReview: row.conversationReview || null,
       target: row.target || null, options: { model }, activeExecutionSelection: row.activeExecutionSelection || null,
@@ -346,8 +346,8 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
   }
   async function history({ includeAliases = false } = {}) {
     const owner = scope(await identity());
-    const hiddenTasks = new Set();
-    const local = await cloudStart.history(hiddenTasks);
+    const hiddenTasks = new Set(), executions = new Map();
+    const local = await cloudStart.history(hiddenTasks, executions);
     if (!remoteDirectory) return local;
     let remote;
     try { remote = await refreshRemoteDirectory(); }
@@ -371,6 +371,14 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     const tasks = new Set(localRows.map(row => row.taskId).filter(Boolean));
     const cached = localRows.map(row => {
       const aliases = remote.filter(alias => !alias.issueExecution && alias.taskId === row.taskId && alias.owner === owner);
+      // Keep the replayable ID, but don't let a stale receipt hide a later Hub
+      // result. A task can have several runs. Never merge across refs or runners.
+      const execution = executions.get(row.id);
+      let latest;
+      if (execution) for (const alias of aliases) {
+        if (alias.ref !== execution.ref || (execution.runnerId && execution.runnerId !== alias.target?.runnerId)) continue;
+        if (alias.at > (latest?.at ?? execution.stateAt)) latest = alias;
+      }
       const owned = aliases.find(alias => alias.ownerClientId);
       let title = aliases.find(alias => alias.conversationReview);
       if (!title && aliases.length && (row.titleFromContent || isDirectoryLabel(row.title))) {
@@ -380,6 +388,8 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
       // Only authenticated directory provenance can associate an account sync
       // row with a replay receipt; the receipt's local ID alone is not proof.
       return { ...row, ...(owned ? { owner: owned.owner, ownerClientId: owned.ownerClientId } : {}),
+        ...(latest && !row.needsAttention && latest.hasDirectoryState ? { state: latest.remoteState } : {}),
+        ...(latest?.target?.runnerKind ? remoteHistory.locationFields(latest.target) : {}),
         ...(title ? { title: title.title, titleFromContent: title.titleFromContent } : {}),
         historyAliasIds: aliases.filter(alias => alias.sessionId !== row.id).map(alias => alias.sessionId) };
     });
@@ -667,7 +677,7 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
         executionSelectionPending: Boolean(record.pendingExecutionSelection),
         modelSelection: { name: model, providerId, model: { id: model, name: model, label: label || model || '执行机默认模型' } },
         status: queued ? 'queued' : running ? 'streaming'
-          : remote?.status === 'failed' ? 'error' : 'idle',
+          : ['failed', 'error'].includes(remote?.status) ? 'error' : 'idle',
         statusText: watch?.error || (record.syncArtifactError ? require('./cloud-execution-sync').ARTIFACT_RETRY_MESSAGE : '') ||
           (remote?.historyGap ? require('./cloud-execution-sync').HISTORY_GAP_MESSAGE : '') ||
           ((record.cloudMessages || []).length ? '消息已保存，正在等待执行机确认，请勿重复发送。'
@@ -681,7 +691,7 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
           queuePosition: queued && Number.isSafeInteger(queuePosition) && queuePosition > 0 ? queuePosition : 0,
           queueClass: queued ? String(remote?.queueClass || '') : '',
           ...(queueUnconfirmed ? { queueLeaseStatus: 'unconfirmed', queueLeaseReason: String(remote.queueLeaseReason || '') } : {}),
-          stopped: remote?.status === 'stopped', queue: [],
+          stopped: ['stopped', 'interrupted', 'cancelled', 'canceled'].includes(remote?.status), queue: [],
           configured: false, visible: false, quality: null, harness: null,
           cloud: true, taskId: record.taskId, runId: record.ref },
       } : {}) };
@@ -877,6 +887,7 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
             (page.activeExecutionSelection && JSON.stringify(live.activeExecutionSelection) !== JSON.stringify(page.activeExecutionSelection))) {
           // Reading execution state is not new conversation activity.
           await save({ ...latest, ...source, ...title, remoteState: page.status,
+            remoteStateAt: Date.parse(page.updatedAt) || latest.remoteStateAt,
             ...(latest.issueExecution ? { workflowRecovery: recovery, workflowAttempt: attempt, canStartFollowup: followup, canOpenHistoryCopy: historyCopy } : {}),
             ...(details ? { cloudApprovals: details.approvals || [], cloudMessages: details.messages || [] } : {}),
             ...(page.activeExecutionSelection ? { activeExecutionSelection: page.activeExecutionSelection } : {}) });
@@ -935,7 +946,7 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
           const again = watch.more || watch.refreshRequested; watch.refreshRequested = false;
           armPoll(again ? 0 :
             pushConfirmed() ? 60000 :
-              Date.now() < watch.wakeUntil || ['running', 'queued'].includes(watch.state?.status) ||
+              Date.now() < watch.wakeUntil || remoteHistory.isActive(watch.state?.status) ||
                 ['queued', 'dispatching', 'running'].includes(read(handle.sessionId)?.workflowAttempt?.state)
                 ? interval : read(handle.sessionId)?.workflowRecovery?.canRetry ? 5000 : 30000);
         }

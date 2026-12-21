@@ -1,0 +1,79 @@
+/* Desktop companions are trusted data contributions. The shell owns interaction,
+   task state and persistence. Manifests cannot grant executable capabilities. */
+(function (host) {
+  'use strict';
+
+  const catalog = new Map();
+  const base = 'assets/pet-skins/companions/';
+  const states = Object.freeze(['resting', 'ready', 'working', 'complete']);
+
+  function register(manifest) {
+    const item = { width: 72, height: 72, renderer: 'static', group: 'still', ...manifest };
+    if (!/^[a-z][a-z0-9-]{0,63}$/.test(item.id) || !item.name || catalog.has(item.id) ||
+        !['still', 'animal', 'assistant'].includes(item.group) ||
+        !['static', 'three'].includes(item.renderer) ||
+        ![item.width, item.height].every(n => Number.isInteger(n) && n > 0 && n <= 256)) {
+      throw new Error('Invalid or duplicate desktop companion: ' + item.id);
+    }
+    item.capabilities = Object.freeze({
+      gaze: item.renderer === 'three' ? 'eyes' : 'none',
+      speech: item.renderer === 'three'
+    });
+    catalog.set(item.id, Object.freeze(item));
+  }
+
+  // Original IDs are migration keys, not references to the current color palette.
+  for (const [id, name] of [
+    ['soduwork-logo', 'SoduWork'], ['bear-vivid', '玻璃球'], ['box-biz', '五彩盒子'],
+    ['diamond-ice', '冰晶'], ['bear-ruby', '朱砂红'], ['jade-orb', '青玉']
+  ]) register({ id, name });
+
+  // The picker uses short local clips rendered from the rigs. Only the
+  // selection and the active overlay ever allocate WebGL contexts.
+  for (const [id, name, group, width] of [
+    ['soduwork-signature', '背包海獭', 'animal', 144],
+    ['red-panda', '围巾小熊猫', 'animal', 136],
+    ['basketball-chick', '篮球小鸡', 'animal', 136],
+    ['office-hamster', '加班仓鼠', 'animal', 144],
+    ['tianqing', '天青', 'assistant', 96],
+    ['yaochuan', '曜川', 'assistant', 96],
+    ['silver-boy', '银蓝少年', 'assistant', 120],
+    ['silver-girl', '银蓝少女', 'assistant', 120]
+  ]) {
+    register({ id, name, group, renderer: 'three', width, height: 152,
+      portrait: base + id + '.png', clip: base + id + '.webp', poses: base + id + '-poses.webp' });
+  }
+
+  // Resolve retired choices locally without rewriting a synced preference.
+  const replacements = new Map([
+    ['penguin', 'soduwork-signature'], ['floating-boy', 'yaochuan'], ['floating-girl', 'tianqing'],
+    ['fairy', 'tianqing'], ['robot', 'yaochuan'], ['headset', 'tianqing'], ['space-bot', 'yaochuan']
+  ]);
+
+  function legacyCompanions() {
+    if (typeof SkinRegistry === 'undefined') return [];
+    return SkinRegistry.getSelectableSkins().filter(s => s._remote && !catalog.has(s.id) && !replacements.has(s.id)).map(s => ({
+      id: s.id, name: s.name, group: 'still', renderer: 'static', width: 72, height: 72,
+      remote: true, character: s.character
+    }));
+  }
+
+  function get(id) {
+    return catalog.get(id) || legacyCompanions().find(c => c.id === id) || null;
+  }
+
+  function current(config) {
+    const id = config.petStyleId || (typeof SkinRegistry !== 'undefined'
+      ? SkinRegistry.resolveSkin(config).id : config._lastSkinId);
+    return get(replacements.get(id) || id) || catalog.get('soduwork-logo');
+  }
+
+  host.CompanionRegistry = Object.freeze({
+    states, get, current,
+    list: () => [...catalog.values(), ...legacyCompanions()],
+    mount(container, id, options = {}) {
+      const item = get(id) || catalog.get('soduwork-logo');
+      return host.CompanionRenderer.mount(container, item, options);
+    }
+  });
+})(globalThis);

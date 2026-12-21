@@ -187,7 +187,7 @@ if (typeof electron === 'string') {
     await delay(180);
     assert.equal(await js("document.querySelectorAll('.ag-row').length"),0);
     assert.equal(await js("!!document.querySelector('.ag-drawer')"),false);
-    assert.match(await js("document.getElementById('agBody').textContent"),/本机底座暂不可用.*云端底座请在「云端电脑」中管理/);
+    assert.match(await js("document.getElementById('agBody').textContent"),/本机引擎暂不可用.*请在「云端环境」中管理远程执行机/);
     const before = await js('requests.length');
     await js("_agRun('fixture-cloud~opencode','install')");
     assert.equal(await js('requests.length'),before);

@@ -97,7 +97,7 @@ html[data-desk-panel="workspace"] #wsSettingsContent > [id] > :is(.ws-page-head,
 /* Match the native scroll gutters on the fixed header and the scrolling body.
    Archive and Settings scroll the entire panel, so they need only one pair. */
 #wsSettingsContent > :is(#archivePanel,#settingsPanel),
-#wsSettingsContent > [id] > :is(.personal-account-body,.usage-body,.sch-body,.sm-body,.shortcuts-main),
+#wsSettingsContent > [id] > :is(.personal-account-body,.usage-body,.sch-body,.sm-body,.shortcuts-main,.cmem-document-layout),
 #wsSettingsContent > [id]:not(#archivePanel,#settingsPanel) > :is(.ws-page-head,.shortcuts-toolbar) {
   scrollbar-gutter: stable both-edges;
   scrollbar-color: auto;
@@ -106,6 +106,7 @@ html[data-desk-panel="workspace"] #wsSettingsContent > [id] > :is(.ws-page-head,
   overflow: hidden;
 }
 #wsSettingsDialog #wsSettingsContent > [id] > :is(.personal-account-body,.usage-body,.sch-body) > * { max-width: none; }
+#wsSettingsContent .cmem-detail { max-width: none; padding-inline: var(--settings-inset); }
 #wsSettingsContent > #settingsPanel::-webkit-scrollbar { width: 5px; }
 #wsSettingsContent #agPanel .sch-h-acts:not(:has(.btn-mini:not([hidden]))) { display: none !important; }
 #wsSettingsContent .archive-history-toolbar,

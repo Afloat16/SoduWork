@@ -28,12 +28,6 @@
 html[data-window-titlebar="overlay"] .pui-layer.wes-plugin-surface{
   padding-top:10px
 }
-.wes-head{
-  display:grid;grid-template-columns:38px minmax(0,1fr) 34px;align-items:start;gap:11px;
-  min-height:74px;padding:14px 16px 12px;border-bottom:1px solid var(--line-2);background:var(--bg-0)
-}
-
-
 
 .wes-head{
   display:grid;grid-template-columns:38px minmax(0,1fr) 34px;align-items:start;gap:11px;
@@ -112,7 +106,6 @@ html[data-window-titlebar="overlay"] .pui-layer.wes-plugin-surface{
 .wes-attach-tray .catt-copy>small:not(.catt-library-state){white-space:nowrap;color:var(--ink-4)}
 .wes-attach-tray .catt-library-state{min-width:0}
 .wes-attach-tray .catt-library-state>span{min-width:0;overflow-wrap:anywhere}
-.wes-attach-tray .catt-library-retry{flex:none}
 .wes-attach-tray .catt-copy b{font-size:max(var(--font-min-readable, 14.5px), 10.5px)}.wes-attach-tray .catt-copy small{font-size:max(var(--font-min-readable, 14.5px), 9px)}
 .wes-task-host{display:block}
 .wes-task-host .cp-loading{

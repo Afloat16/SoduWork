@@ -18,6 +18,8 @@
   const THUMB_CACHE_LIMIT = 48;
   const thumbCache = new Map();
   const thumbPending = new Map();
+  const thumbBound = new WeakMap();
+  let thumbQueue;
   let dismissSentImage = null;
   const fileKinds = new WeakMap(); // Keep directory identity when a failed send restores the same File.
   // Only files created by this input controller carry prompt identity. An
@@ -200,11 +202,10 @@
     while (thumbCache.size > THUMB_CACHE_LIMIT) thumbCache.delete(thumbCache.keys().next().value);
   }
 
-  async function thumbnail(api, ref, token) {
-    const key = String(ref || '') + '\n' + String(token || '');
+  async function thumbnail(api, ref, token, key) {
     if (thumbCache.has(key)) return thumbCache.get(key);
     if (thumbPending.has(key)) return thumbPending.get(key);
-    const request = Promise.resolve(api.attachmentImage(ref, token, 'thumbnail'))
+    const request = Promise.resolve().then(() => api.attachmentImage(ref, token, 'thumbnail'))
       .then((reply) => {
         const value = dataUrl(reply);
         if (value) rememberThumb(key, value);
@@ -215,14 +216,33 @@
   }
 
   function hydrateMessageImages(root, options) {
-    const o = options || {};
-    const api = o.api;
-    if (!root || !api || typeof api.attachmentImage !== 'function' || !o.ref) return;
-    root.querySelectorAll('[data-catt-message-image]').forEach(async (node) => {
-      if (node.dataset.cattThumbState) return;
-      node.dataset.cattThumbState = 'loading';
-      const value = await thumbnail(api, o.ref, node.getAttribute('data-catt-message-image'));
-      if (!node.isConnected) return;
+    const { api, ref } = options || {};
+    thumbQueue?.sweep();
+    if (!root || typeof api?.attachmentImage !== 'function' || !ref) return;
+    const nodes = root.querySelectorAll('[data-catt-message-image]');
+    if (!nodes.length) return;
+    const queue = thumbQueue ||= global.ChatMedia?.createImageQueue?.();
+    const scope = global.SoduWorkAPI?.taskStorageKey?.('ops');
+    nodes.forEach(async (node) => {
+      // Do not mutate offscreen markup: a structural repaint can then retain
+      // the waiting DOM node and its observer instead of queuing it again.
+      const token = node.getAttribute('data-catt-message-image');
+      const key = JSON.stringify([scope, ref, token]);
+      const prior = thumbBound.get(node);
+      if (prior === key) return;
+      if (prior && node.dataset.cattThumbState === 'ready') {
+        const image = node.querySelector('.nuser-att-thumb img');
+        if (image) { image.hidden = true; image.removeAttribute('src'); }
+        node.classList.remove('has-thumb');
+        delete node.dataset.cattThumbState;
+      }
+      thumbBound.set(node, key);
+      const current = () => node.isConnected && thumbBound.get(node) === key && token === node.getAttribute('data-catt-message-image') &&
+        scope === global.SoduWorkAPI?.taskStorageKey?.('ops');
+      const read = async () => current() ? thumbnail(api, ref, token, key) : '';
+      // Already decoded thumbnails should reappear on the same paint.
+      const value = thumbCache.get(key) || await (queue ? queue.enqueue(node, read) : read());
+      if (!current()) return;
       if (!value) { node.dataset.cattThumbState = 'unavailable'; return; }
       const image = node.querySelector('.nuser-att-thumb img');
       if (image) {

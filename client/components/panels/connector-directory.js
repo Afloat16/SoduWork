@@ -6,6 +6,14 @@
   const entries = () => platform()?.entries?.() || [];
   const guided = () => global.SoduWorkCreation?.enabled('connector') === true;
   const tags = () => global.SoduWorkConnectorTags;
+  const managed = item => tags()?.isManaged?.(item.templateKey);
+  function openManaged(ctx, item, reconnectId) {
+    if (!guided() || ctx.isCurrent?.() === false) return;
+    ctx.closeModal?.();
+    return global.SoduWorkCreation.open('connector', { templateKey: item.key || item.templateKey,
+      assetId: reconnectId, brief: reconnectId ? tSegment('重新授权当前连接') :
+        tSegment('连接企业服务') + '「' + (item.label || item.name) + '」' });
+  }
   const display = item => tags()?.format(item?.tags) || '';
   const text = (tag, cls, value) => { const el=document.createElement(tag); el.className=cls||''; if(value!==undefined)el.textContent=value; return el; };
   function button(label, handler, cls='btn-mini') { const el=text('button',cls,label);el.type='button';el.onclick=handler;return el; }
@@ -17,6 +25,7 @@
   }
   const short = value => global.SoduWorkConnectorConfig?.summary(value) || String(value||'').split('。')[0];
   function productName(item, templates) {
+    if (managed(item)) return '';
     const label = item.label || item.templateName || templates.get(item.templateKey);
     if (label) return label;
     // An installed account can outlive its catalog entry, for example while the Hub is offline.
@@ -42,7 +51,12 @@
         return {kind:'native',key:'native:'+item.key+(extra?':'+item.connectionId:''),item,
           name:item.account||suffix||item.label,description:item.description,source:'本机'};
       }),
-      ...(mcp.personal||[]).filter(x=>!nativeFeishu.some(owner=>platform()?.ownsRegistration?.(owner,x) ?? String(x.id).startsWith('soduwork-feishu-'))).map(item=>({kind:'personal',key:'personal:'+item.id,item,name:item.displayName||item.name,description:item.description,source:item.builtIn?'系统提供 · 本机':'本机'})),
+      ...(mcp.personal||[]).filter(x=>!nativeFeishu.some(owner=>platform()?.ownsRegistration?.(owner,x) ?? String(x.id).startsWith('soduwork-feishu-'))).map(item=>{
+        const binding = (mcp.managedBindings || []).find(entry => entry.id === item.templateKey);
+        const source = managed(item) ? [tSegment('企业提供'), binding?.environment,
+          binding?.actor === 'service' && tSegment('团队账号')].filter(Boolean).join(' · ') : item.builtIn ? '系统提供 · 本机' : '本机';
+        return {kind:'personal',key:'personal:'+item.id,item,name:item.displayName||item.name,description:item.description,source};
+      }),
       ...(mcp.company||[]).filter(x=>(mcp.enabledCompany||[]).includes(x.name)).map(item=>({kind:'company',key:'company:'+item.id,item,name:item.displayName||item.name,description:item.description,source:'企业提供'+(item.type==='http'?'':' · 本机')})),
     ];
   }
@@ -74,7 +88,8 @@
     return chip;
   }
   function managePersonal(ctx,item,template) {
-    if(!item.builtIn&&item.canEdit!==false)return ctx.openMcpEditor(item,template,{allowAdditional:true});
+    if (managed(item) && guided() && item.enabled) return openManaged(ctx, item, item.id);
+    if(!managed(item)&&!item.builtIn&&item.canEdit!==false)return ctx.openMcpEditor(item,template,{allowAdditional:true});
     const layer=ctx.openModal(item.name,'此连接由系统维护','<p class="connector-readonly-copy">'+ctx.h(short(item.description)||'此连接可供本机任务按需使用。')+'</p><p data-readonly-state role="status"></p>',
       '<button class="btn-mini" data-readonly-toggle></button>');
     const action=layer.querySelector('[data-readonly-toggle]'),note=layer.querySelector('[data-readonly-state]');
@@ -171,6 +186,41 @@
     };
     input.focus();
   }
+  function editName(ctx, model) {
+    const original = String(model.item.name || '').trim();
+    const layer = ctx.openModal('编辑连接名称', '',
+      '<label class="cap-field"><span>连接名称</span><input class="cap-input" data-connection-name maxlength="60" autocomplete="off"></label>' +
+      '<p role="status" data-name-error></p>',
+      '<button class="btn-mini" data-name-cancel>取消</button><button class="btn-mini primary" data-name-save>保存名称</button>');
+    layer.classList.add('cap-hub-drawer');
+    const input = layer.querySelector('[data-connection-name]');
+    const save = layer.querySelector('[data-name-save]');
+    const cancel = layer.querySelector('[data-name-cancel]');
+    const error = layer.querySelector('[data-name-error]');
+    input.value = original;
+    const live = () => ctx.isCurrent?.() !== false && !layer.hidden && layer.querySelector('[data-connection-name]') === input;
+    cancel.onclick = () => ctx.closeModal();
+    save.onclick = async () => {
+      if (!live() || save.disabled) return;
+      const name = input.value.trim();
+      if (!name || name.length > 60) { error.textContent = '连接名称不能为空，且最多 60 个字符。'; return; }
+      const current = findModel(ctx, model.key);
+      if (!current || current.kind !== 'personal' || current.item.name !== original) {
+        error.textContent = '连接列表已变化，请刷新后重试。'; return;
+      }
+      save.disabled = input.disabled = true;
+      try {
+        const result = await ctx.editorContext().api.renameMyMcpServer(current.item.id, name, original);
+        const saved = result?.personal?.find(row => row.id === current.item.id);
+        if (!result?.ok || !saved || saved.name !== name) throw Error();
+        if (ctx.isCurrent()) ctx.onNameSaved(current.item.id, saved.name);
+        if (live()) ctx.closeModal();
+      } catch {
+        if (live()) { error.textContent = '名称未保存，请刷新连接列表后重试。'; save.disabled = input.disabled = false; }
+      }
+    };
+    input.focus(); input.select();
+  }
   function menu(label='更多操作') {
     const el=text('details','connector-row-menu');const summary=text('summary');summary.setAttribute('aria-label',label);summary.append(global.SoduWorkMcpManagement.moreIcon());
     const body=text('div','connector-menu-body');el.append(summary,body);
@@ -218,10 +268,12 @@
       const native = model.kind === 'native';
       const personal = model.kind === 'personal' && !model.item.builtIn && model.item.canEdit !== false;
       if(editable) action('编辑标签', now=>editTags(ctx,now)).dataset.editConnectionTags=model.key;
+      if(personal) action('编辑名称', now=>editName(ctx,now)).dataset.editConnectionName=model.key;
       const system = model.kind === 'personal' && tags()?.isSystem(model.item.templateKey);
-      if(guided() && (personal || system || native && global.soduWorkAPI?.platformConnections?.create))
+      if(guided() && (managed(model.item) || personal || system || native && global.soduWorkAPI?.platformConnections?.create))
         action(system ? '新增连接' : '连接其他账号', now=>{
           if(native) return ctx.createConnection(null,now.item);
+          if(managed(now.item)) return openManaged(ctx,now.item);
           const template=ctx.data?.mcpTemplates?.find(x=>x.key===now.item.templateKey);
           if(!template && (now.item.type==='http'||now.item.apiDefinition) &&
              !Object.keys(now.item.keycloak||{}).length && !String(now.item.url||'').includes('?'))
@@ -231,24 +283,34 @@
       if(native){
         if(model.key==='native:wecom' && global.SoduWorkIMRemote && ctx.editorContext().api.im)
           action('机器人聊天设置',()=>document.querySelector('.im-remote-open')?.click()).dataset.wecomChatSettings='';
-        if (model.item.draft) action('放弃未完成的连接',async now=>{
-          if (!now.item.draft || !now.item.draftToken || now.item.draftToken !== model.item.draftToken) return;
+        const discard = action('放弃未完成的连接',async now=>{
+          if (!now.item.draft || now.item.removalToken || !now.item.draftToken || now.item.draftToken !== model.item.draftToken) return;
           const result=await global.soduWorkAPI.platformConnections.discard(now.item.key,
             {connectionId:now.item.connectionId,draftToken:now.item.draftToken});
           if(ctx.isCurrent?.()!==false && result?.ok) await platform().load({force:true});
-        }).classList.add('danger');
+        });
+        discard.dataset.discardConnection = model.key;
+        discard.classList.add('danger');
+        if (global.soduWorkAPI?.platformConnections?.uninstall) {
+          const remove = action('卸载连接器', now => {
+            if (now.item.removalToken)
+              ctx.capabilityEditors().openUninstallPlatform(now.item, ctx.isCurrent);
+          });
+          remove.dataset.uninstallConnection = model.key;
+          remove.classList.add('danger');
+        }
       }else if(model.kind==='personal'){
-        const toggle=action('停用',now=>ctx.toggle('personal',now.item.id));toggle.dataset.toggleMcp=model.item.id;
-        if(guided()&&model.item.canEdit&&!model.item.builtIn)action('用对话改进',now=>{
+        const toggle=action(model.item.enabled?'停用':'启用',now=>ctx.toggle('personal',now.item.id));toggle.dataset.toggleMcp=model.item.id;
+        if(guided()&&managed(model.item)&&model.item.enabled)action('重新授权',now=>openManaged(ctx,now.item,now.item.id));
+        if(guided()&&!managed(model.item)&&model.item.canEdit&&!model.item.builtIn)action('用对话改进',now=>{
           if(!now.item.canEdit||now.item.builtIn||!guided())return;
           // Offer a new candidate without forwarding the existing endpoint, environment, or credentials.
           const template=ctx.data?.mcpTemplates?.find(x=>x.key===now.item.templateKey);
           const brief=global.SoduWorkI18n?.t?.('为「{name}」制作改进版，保留原连接。',null,{name:now.name})||'为「'+now.name+'」制作改进版，保留原连接。';
           global.SoduWorkCreation.open('connector',{operation:'improve',assetId:now.item.id,brief,templateKey:template?.key});
         });
-        action('导出配置',now=>global.SoduWorkConnectorExport?.open(ctx.editorContext(),{ids:[now.item.id]}));
-        if(model.item.canEdit&&!model.item.builtIn)action('共享到公司',now=>actions.share(now.item));
-        if(model.item.canDelete === true)action('删除连接',now=>ctx.capabilityEditors().openDeleteMcp(now.item)).classList.add('danger');
+        if(!managed(model.item))action('导出配置',now=>global.SoduWorkConnectorExport?.open(ctx.editorContext(),{ids:[now.item.id]}));
+        if(model.item.canDelete === true)action('卸载连接器',now=>ctx.capabilityEditors().openDeleteMcp(now.item,ctx.isCurrent)).classList.add('danger');
       }else action('移出我的连接器',now=>ctx.toggle('company',now.item.name));
       if(!more.body.children.length)more.el.remove();
     }
@@ -299,6 +361,7 @@
       badge.textContent = state.label;
       badge.className = 'connector-state '+state.tone;
       row.querySelector('.connector-row-name').textContent = model.name;
+      row.querySelector('.connector-row-menu summary')?.setAttribute('aria-label', model.name+'的更多操作');
       row.querySelector('.connector-row-description').textContent = model.service === model.name ? model.source : model.service;
       const labels = tags()?.safe(item.tags) || [];
       const chips = row.querySelector('.connector-row-tags');
@@ -312,13 +375,20 @@
       time.textContent = model.checked || '—';
       const toggle = row.querySelector('[data-toggle-mcp]');
       if (toggle) toggle.textContent = item.enabled ? '停用' : '启用';
+      const discard = row.querySelector('[data-discard-connection]');
+      if (discard) discard.hidden = !item.draft || !item.draftToken || !!item.removalToken;
+      const uninstall = row.querySelector('[data-uninstall-connection]');
+      if (uninstall) {
+        uninstall.hidden = !item.removalToken;
+        uninstall.disabled = ['preparing','connecting','awaiting_user'].includes(item.state);
+      }
       const manage = row.querySelector('.connector-manage');
       manage.title = [model.name,short(model.description),display(item)].filter(Boolean).join(' · ');
       manage.setAttribute('aria-label',tSegment(model.kind==='native'&&!item.connected?'重新连接':'管理')+' '+model.name);
       const quick = row.querySelector('.connector-quick');
       const needsAuth = (item.connectionState || item.health?.connectionState || item.state) === 'needs_auth';
       quick.textContent = model.group==='disabled' ? '启用' :
-        needsAuth && (model.kind==='native' || model.kind==='personal' && !item.builtIn && item.canEdit!==false) ? '重新授权' :
+        needsAuth && (managed(item) || model.kind==='native' || model.kind==='personal' && !item.builtIn && item.canEdit!==false) ? '重新授权' :
         model.kind==='native' && item.state==='disconnected' ? '重新连接' : '';
       quick.hidden = !quick.textContent;
     });
@@ -458,13 +528,15 @@
   function manageTemplate(item,ctx,fromDirectory=false) {
     if(ctx.isCurrent?.()===false)return;
     const rows=selected(ctx,item.key);
+    if(tags()?.isManaged?.(item.key) && !rows.length)return openManaged(ctx,item);
     if(!rows.length)return fromDirectory&&guided()?ctx.createConnection(item):ctx.openMcpEditor(null,item);
     if(rows.length===1&&fromDirectory)return managePersonal(ctx,rows[0],item);
     const chooser=ctx.openModal(item.name,'选择要管理的连接','<div data-connector-accounts></div>','<button class="btn-mini" data-connector-another>连接其他账号</button>');
     chooser.querySelector('.cap-modal').classList.add('cap-connector-library');
     for(const row of rows)chooser.querySelector('[data-connector-accounts]').append(button([row.displayName||row.name,display(row)].filter(Boolean).join(' · '),()=>managePersonal(ctx,row,item),'connector-account-choice'));
     // The guide has already collected intent. Do not send "another account" back to the guide.
-    chooser.querySelector('[data-connector-another]').onclick=()=>fromDirectory&&guided()?ctx.createConnection(item):ctx.openMcpEditor(null,item);
+    chooser.querySelector('[data-connector-another]').onclick=()=>tags()?.isManaged?.(item.key)?openManaged(ctx,item):
+      fromDirectory&&guided()?ctx.createConnection(item):ctx.openMcpEditor(null,item);
   }
   function mountLibrary(content,ctx) {
     const editor=ctx.editorContext(),api=editor.api,owner=api.taskStorageKey?.('ops');
@@ -496,6 +568,11 @@
     }
     function contentActions(){return content?._connectorActions||global.SoduWorkMcpManagement.enhance(document.createElement('div'),{...ctx.editorContext(),compactConnections:true});}
     entries().filter(item=>!item.connectionId||item.connectionId==='default').forEach(item=>addCard('native',item));
+    if (guided()) for (const item of ctx.getMcp().managedBindings || []) {
+      if (tags()?.isManaged?.(item.id)) addCard('template', { key: item.id, name: item.label,
+        category: tSegment('企业提供'), risk: 'read',
+        description: [item.environment, tSegment(item.actor === 'service' ? '团队账号' : '个人')].filter(Boolean).join(' · ') });
+    }
     (ctx.getMcp().company||[]).forEach(item=>addCard('company',item));
     [...(ctx.data?.mcpTemplates||[])].sort((a,b)=>Number(String(b.key||'').startsWith('connector-'))-Number(String(a.key||'').startsWith('connector-'))).forEach(item=>addCard('template',item));
     function refresh(){

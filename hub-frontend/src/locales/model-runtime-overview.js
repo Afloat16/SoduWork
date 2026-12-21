@@ -1,7 +1,5 @@
 // Model catalog configuration, live load and request-history definitions.
 export default {
-  "所选服务已停用或配置不完整，请重新选择。": "This service is disabled or not fully configured. Choose another service.",
-  "返回首次对话清单": "Back to the first chat checklist",
   "已配置但无模型": "Configured, no models",
   "无已启用的对话模型": "No chat models enabled",
   "可对话（{0}）": "Chat ready ({0})",
@@ -88,8 +86,6 @@ export default {
 }
 
 export const ja = {
-  "所选服务已停用或配置不完整，请重新选择。": "このサービスは無効か、設定が完了していません。別のサービスを選択してください。",
-  "返回首次对话清单": "初回チャットのチェックリストに戻る",
   "已配置但无模型": "設定済み・モデルなし",
   "无已启用的对话模型": "有効なチャットモデルなし",
   "可对话（{0}）": "チャット可能（{0}件）",
@@ -176,8 +172,6 @@ export const ja = {
 }
 
 export const ko = {
-  "所选服务已停用或配置不完整，请重新选择。": "이 서비스가 비활성화되었거나 설정이 완료되지 않았습니다. 다른 서비스를 선택하세요.",
-  "返回首次对话清单": "첫 대화 체크리스트로 돌아가기",
   "已配置但无模型": "설정 완료 · 모델 없음",
   "无已启用的对话模型": "활성 채팅 모델 없음",
   "可对话（{0}）": "채팅 가능({0}개)",

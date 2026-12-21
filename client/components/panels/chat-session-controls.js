@@ -103,7 +103,7 @@
         if (name && name.textContent !== title) name.textContent = title;
         if (brand && lastAgent !== id) { lastAgent = id; brand.innerHTML = global.AgentBrand?.html(taskRuntime && !global.AgentBrand?.LABELS[id] ? 'custom' : id, { className: 'runtime-brand' }) || ''; }
       }
-      const mode = state.accessPolicy?.mode;
+      const mode = state.accessPolicy?.mode || state.previewAccessMode;
       const selectedMode = state.nextAccessPolicy?.mode || mode;
       const canSelect = supported(state);
       const info = !mode && global.WorkComposer.permissionInfo?.(state.accessControl,
@@ -126,8 +126,9 @@
         button.title += ' · ' + notice + '：' + global.WorkComposer.permissionLabel(selectedMode);
         button.setAttribute('aria-label', button.title);
       }
-      button.setAttribute('aria-busy', String(saving));
-      button.disabled = Boolean(state.cloudHandoff);
+      button.setAttribute('aria-busy', String(Boolean(saving || state.restoringHistory)));
+      button.disabled = Boolean(state.cloudHandoff || state.restoringHistory);
+      if (state.restoringHistory && !pop.hidden) close();
       if (state.cloudHandoff) {
         const personal = state.cloudHandoff.target?.runnerKind === 'work-computer';
         label.textContent = personal ? '电脑权限' : '云端权限';

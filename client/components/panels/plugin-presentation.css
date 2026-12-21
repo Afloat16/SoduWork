@@ -16,7 +16,6 @@
 .cap-plugin-card .cap-plugin-side{flex:none;align-self:stretch;min-width:0;max-width:none;display:flex;flex-direction:row;
   align-items:center;justify-content:space-between;gap:12px;padding:10px 16px;border-top:1px solid var(--line-2);
   background:color-mix(in srgb,var(--bg-1) 65%,var(--bg-0))}
-.cap-plugin-card.is-personal .cap-plugin-side::after{content:none}
 .cap-plugin-card-status{display:flex;align-items:center;gap:7px;font-size:max(var(--font-min-readable, 14.5px), 12px);line-height:1.5;color:var(--ink-3)}
 .cap-plugin-card-status::before{content:'';width:6px;height:6px;flex:0 0 6px;border-radius:50%;background:var(--ink-4)}
 .cap-plugin-card-status.is-success::before{background:var(--cap-green,var(--s-done))}
@@ -137,7 +136,7 @@
 
 /* One library, one representation per plugin. Filters respond to panel width. */
 .cap-tab-plugins .cap-content{container-type:inline-size;padding-top:22px}
-.cap-plugin-library{max-width:1280px;margin:0 auto}
+.cap-plugin-library{max-width:var(--cap-catalog-width,1280px);margin:0 auto}
 .cap-library-toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding-bottom:18px;border-bottom:1px solid var(--line-2)}
 .cap-library-sources{display:flex;align-items:center;gap:4px;flex:none}
 .cap-library-sources button{display:flex;align-items:center;gap:8px;min-height:36px;padding:6px 12px;
@@ -185,12 +184,12 @@
 .cap-library-empty>.btn-mini{min-height:36px;padding-inline:14px;font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px))}
 @container(max-width:1120px){.cap-plugin-library .cap-plugin-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @container(max-width:850px){
-  .cap-library-sources{flex:1;order:0}.cap-library-records{order:1}.cap-library-filters{order:2;margin-left:0;flex-basis:100%}
+  .cap-library-sources{flex:1;order:0}
   .cap-library-select select{width:170px}.cap-library-toolbar{gap:12px;padding-bottom:14px}
 }
 @container(max-width:650px){
   .cap-plugin-library .cap-plugin-grid{grid-template-columns:minmax(0,1fr)}
-  .cap-library-tip{display:none}.cap-library-select{flex:1}.cap-library-select select{width:100%}
+  .cap-library-tip{display:none}
 }
 @container(max-width:350px){
   .cap-library-sources{gap:2px}.cap-library-sources button{padding-inline:6px;gap:4px}.cap-library-select>span{display:none}

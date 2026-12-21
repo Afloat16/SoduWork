@@ -143,11 +143,11 @@ if (typeof electron === 'string') {
 
     await js(`fixture.providers=['delete-target','keep-draft'].map(id=>({id,name:id,personal:true,baseUrl:'https://fixture.invalid/v1',modelNames:[]}));
       fixture.myModels=[];_mdData=structuredClone(fixture);_mdMyModels=[];_mdOpen='keep-draft';_mdRender()`);
-    await selectTab('models');await click('.md-model-editor>summary');await click('.md-model-editor>summary');
+    await selectTab('models');await click('[data-mdadd]');await click('.md-model-editor>summary');
     await click('[data-mdselect="delete-target"]');await open();
     assert.equal(await js('document.querySelector("#mdDeleteError").hidden'),true,'an untouched editor must not block deletion');
     await click('[data-md-delete-cancel]');
-    await click('[data-mdselect="keep-draft"]');await selectTab('models');await click('.md-model-editor>summary');
+    await click('[data-mdselect="keep-draft"]');await selectTab('models');await click('[data-mdadd]');
     await js(`fill('[data-padd]','pending-other-model')`);
     await click('[data-mdselect="delete-target"]');await selectTab('connection');await click('[data-pdelete]');
     await until('document.querySelector("#mdDeleteError")?.hidden === false');

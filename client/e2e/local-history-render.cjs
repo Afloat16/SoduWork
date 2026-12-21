@@ -76,12 +76,13 @@ if (typeof electron === 'string') {
     const openedRetired = await history.open(row.id);
     assert.ok(openedRetired?.snapshot().messages.some(message => message.text.includes('Native saved answer')));
     fs.unlinkSync(backup);
-    assert.throws(() => openedRetired.snapshot(), /账号|归属/);
-    assert.throws(() => openedRetired.uiSnapshot(), /账号|归属/);
-    assert.equal((await history.list()).items.some(item => item.id === row.id), false);
+    assert.ok(openedRetired.snapshot().messages.some(message => message.text.includes('Native saved answer')));
+    assert.ok(openedRetired.uiSnapshot().messages.some(message => message.text.includes('Native saved answer')));
+    assert.equal((await history.list()).items.some(item => item.id === row.id), true);
+    assert.equal((await openedRetired.send('Do not execute')).accepted, false);
     await openedRetired.close();
     fs.unlinkSync(bind);
-    report.cases.push('Revoking retired registration proof closes access to a previously opened history view.');
+    report.cases.push('Removing a retired registration preserves the local transcript without activating an execution handle.');
     for (const next of [fixtureIdentity('two'), { ...fixtureIdentity(), hub: 'https://another-fixture.invalid' }, null]) {
       currentIdentity = next;
       const visible = (await history.list()).items;

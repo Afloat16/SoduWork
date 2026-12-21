@@ -19,6 +19,64 @@ def row(id_="one", **patch):
 
 
 class ConnectorReferenceTests(unittest.TestCase):
+    def test_reply_receipt_must_confirm_the_original_gmail_thread(self):
+        from app.services import connector_broker
+        from app.services.plugin_mcp_gateway import _confirmed_result
+        args = {"reply": {"threadId": "original-thread"}}
+        spec = {"command": "soduwork-connector", "args": ["gmail"]}
+        for task in (False, True):
+            with self.assertRaisesRegex(ValueError, "交互确认"):
+                connector_broker.invoke("Work", {**spec, "_threadApproved": task}, "send_message", args, 2, task=task)
+        for thread in [None, "another-thread", "original-thread"]:
+            self.assertEqual(_confirmed_result("gmail", args, {"id": "new-message", "threadId": thread}),
+                             thread == "original-thread")
+        self.assertTrue(_confirmed_result("gmail", {}, {"id": "new-message"}))
+
+    def test_conversation_writes_intersect_reviewed_operations_and_enabled_policy(self):
+        from app.services import conversation_reads as policy
+        expected = {"gmail": "send_message", "postgres": "insert_row", "mysql": "insert_row",
+                    "sqlite": "insert_row", "github": "create_issue", "jira": "create_issue",
+                    "linear": "create_issue", "confluence": "create_page"}
+        from app.services.connector_insert_schema import INSERT_LIST
+        for template in capability_catalog.MCP_TEMPLATES:
+            kind = template.get("providerId")
+            if not kind:
+                continue
+            env = {"ALLOW_WRITES": "true"}
+            if kind in INSERT_LIST:
+                env[INSERT_LIST[kind]] = "orders"
+            item = {**template["template"], "templateKey": template["key"], "enabled": True, "env": env}
+            with self.subTest(provider=kind):
+                self.assertEqual(policy.write_tool(item), expected.get(kind, ""))
+                if kind not in expected:
+                    continue
+                for denied in ({"enabled": False}, {"env": {}}, {"enabledTools": ["other"]},
+                               {"disabledTools": [expected[kind]]}, {"args": ["other"]},
+                               {"oauth": {"provider": "linear"}}, {"type": "http"}):
+                    self.assertFalse(policy.write_tool({**item, **denied}))
+                if kind in INSERT_LIST:
+                    self.assertFalse(policy.write_tool({**item, "env": {"ALLOW_WRITES": "true"}}))
+
+    def test_database_matching_uses_only_reviewed_catalog_metadata(self):
+        from app.services import mcp_tags
+
+        template = {"key": "connector-warehouse", "providerId": "warehouse", "name": "Warehouse",
+                    "trust": "reviewed", "setup": {"kind": "database"}}
+        custom = {"name": "Team", "templateKey": template["key"], "tags": ["订单"]}
+        native = {"name": "Current", "command": "soduwork-connector", "args": ["warehouse"], "tags": ["订单"]}
+        forged = {"name": "Redis", "setup": {"kind": "database"}, "tags": ["订单"]}
+        query = "查询数据库 #订单"
+        with patch.object(capability_catalog, "MCP_TEMPLATES", (template,)):
+            for valid in (custom, native):
+                self.assertIs(mcp_tags.match(query, [forged, valid]), valid)
+            with self.assertRaises(mcp_tags.SelectionRequired):
+                mcp_tags.match(query, [custom, native])
+            with self.assertRaises(mcp_tags.SelectionRequired):
+                mcp_tags.match(query, [forged, {**custom, "args": ["gmail"]}])
+        for invalid in ((), ({**template, "trust": "custom"},), ({**template, "setup": {"kind": "service"}},)):
+            with patch.object(capability_catalog, "MCP_TEMPLATES", invalid), self.assertRaises(mcp_tags.SelectionRequired):
+                mcp_tags.match(query, [forged, custom])
+
     def test_github_issue_numbers_are_not_account_selectors(self):
         from app.services import mcp_tags
         accounts = [row("work", templateKey="connector-github", tags=["工作"]),
@@ -68,6 +126,34 @@ class PersonalWriteTests(unittest.IsolatedAsyncioTestCase):
             client = await session.get(models.Client, "device-alice")
             return copy.deepcopy(client.mcp_servers), list(client.mcp_enabled)
 
+    async def test_writes_recheck_device_binding_before_refresh(self):
+        from fastapi import Depends
+        from sqlalchemy import update
+        from app.db import get_session
+        from app.deps import authenticated_client, current_client
+
+        async def stale_client(client=Depends(authenticated_client), session=Depends(get_session)):
+            # Simulate a change after authentication, leaving the request's ORM snapshot intact.
+            await session.execute(update(models.Client).where(models.Client.id == client.id)
+                                  .values(**change).execution_options(synchronize_session=False))
+            return client
+
+        self.app.dependency_overrides[current_client] = stale_client
+        before = await self.stored()
+        upload = b'{"mcpServers":{"added":{"type":"http","url":"https://fixture.invalid/mcp"}}}'
+        for change in ({"user_ref": "bob"}, {"auth_version": models.Client.auth_version + 1},
+                       {"auth_state": "revoked"}):
+            for method, path, payload in (
+                ("POST", "/upsert", {"json": {"server": row("added")}}),
+                ("PUT", "", {"json": {"servers": [row("added")]}}),
+                ("PATCH", "/selection", {"json": {"changes": [{"kind": "personal", "id": "one", "enabled": True}]}}),
+                ("POST", "/import?confirmed=true", {"files": {"file": ("connections.json", upload)}}),
+            ):
+                with self.subTest(change=list(change), path=path):
+                    denied = await self.req(method, "/mcp-servers" + path, **payload)
+                    self.assertEqual(denied.status_code, 401, denied.text)
+                    self.assertEqual(await self.stored(), before)
+
     async def test_tag_patch_preserves_raw_private_configuration_and_editor_compatibility(self):
         before = [row(extra={"legacy": True}, enabledTools=["read"]), row("two", enabled=True), {"id": "hidden"}]
         await self.seed(before)
@@ -94,6 +180,23 @@ class PersonalWriteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cleared.status_code, 200)
         self.assertEqual((await self.stored())[0][0]["tags"], [])
 
+    async def test_name_patch_preserves_private_configuration_and_rejects_stale_or_duplicate_names(self):
+        await self.seed([row(headers={"Authorization": "Bearer private-name-secret"}), row("other")])
+        response = await self.req("PATCH", "/mcp-servers/one/name",
+                                  json={"name": "Orders production", "originalName": "one"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertNotIn("private-name-secret", response.text)
+        stored, selected = await self.stored()
+        self.assertEqual(stored[0]["name"], "Orders production")
+        self.assertEqual(stored[0]["headers"], {"Authorization": "Bearer private-name-secret"})
+        self.assertEqual(selected, ["unrelated-company"])
+        for payload, code in (({"name": "other", "originalName": "Orders production"}, 409),
+                              ({"name": "stale", "originalName": "one"}, 409),
+                              ({"name": "", "originalName": "Orders production"}, 400),
+                              ({"name": "new", "originalName": "Orders production", "env": {}}, 400)):
+            failed = await self.req("PATCH", "/mcp-servers/one/name", json=payload)
+            self.assertEqual(failed.status_code, code, failed.text)
+
     async def test_tags_reject_stale_edits_cross_device_writes_and_unrelated_fields(self):
         await self.seed([row(tags=["old"])])
         for who, payload, code in (("bob", {"tags": ["foreign"]}, 404),
@@ -109,17 +212,17 @@ class PersonalWriteTests(unittest.IsolatedAsyncioTestCase):
         denied = await self.req("PATCH", "/mcp-servers/company/tags", json={"tags": ["personal"]})
         self.assertEqual(denied.status_code, 404)
 
-    async def test_tags_are_normalized_on_creation_and_never_exported_or_shared(self):
+    async def test_tags_are_normalized_on_creation_and_never_exported(self):
         value = "𐐀" * 24
         created = await self.save(row("third", tags=["个人标记", value, "Ａ", "a"]))
         self.assertEqual(created.status_code, 200, created.text)
         self.assertEqual(created.json()["personal"][-1]["tags"], ["个人标记", value, "A"])
-        for method, path, payload in (("POST", "/mcp-servers/export", {"ids": ["third"]}),
-                                      ("POST", "/mcp-servers/third/share", {"confirmed": True})):
-            result = await self.req(method, path, json=payload)
-            self.assertEqual(result.status_code, 200, result.text)
-            self.assertNotIn("个人标记", result.text)
-            self.assertNotIn("tags", result.text)
+        result = await self.req("POST", "/mcp-servers/export", json={"ids": ["third"]})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertNotIn("个人标记", result.text)
+        self.assertNotIn("tags", result.text)
+        removed = await self.req("POST", "/mcp-servers/third/share", json={"confirmed": True})
+        self.assertEqual(removed.status_code, 404, removed.text)
         for tags in (None, {}, "one", [""], [1], ["-start"], ["end."], ["a\nb"], ["a#b"], ["a\u200bb"],
                      ["password"], ["密钥"], ["sk-test"], [value + "a"], list("abcdefghijk")):
             with self.subTest(tags=tags):
@@ -536,6 +639,508 @@ class PersonalWriteTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 await plugin_mcp_gateway.authorized_servers(session, alice, claims)
 
+    async def test_only_versioned_grants_can_disambiguate_a_shadowed_personal_account(self):
+        from app.api import plugin_client_catalog
+        from app.auth import verify_claims
+        from app.services import plugin_mcp_gateway as gateway
+        self.app.include_router(plugin_client_catalog.router)
+        name = "unrelated-company"
+        await self.seed([{"id": "same", "name": name, "templateKey": "connector-google-drive",
+                          "enabled": True, "approved": True, "approvedTarget": "connector-google-drive",
+                          "env": {"GOOGLE_ACCESS_TOKEN": "personal-fixture"}}])
+        async with self.sessions() as session:
+            await mcp_servers.save(session, [row("same", name=name, enabled=True)])
+            await session.commit()
+        catalog = (await self.req("GET", "/mcp-servers?conversation=true")).json()
+        spec = catalog["personal"][0]
+        selection = {"id": "same", "name": name, "kind": "personal", "mode": "read",
+                     "revision": spec["readRevision"]}
+        body = {"personalMcpServers": [name], "connectorSelection": selection}
+        reply = await self.req("POST", "/plugins/conversation-grant", json=body)
+        self.assertEqual(reply.status_code, 200, reply.text)
+        claims = verify_claims(reply.json()["mcpGrant"]["ticket"], token_type="plugin-mcp")
+        async with self.sessions() as session:
+            client = await session.get(models.Client, "device-alice")
+            scoped = (await gateway.authorized_servers(session, client, claims))[name]
+            self.assertEqual(scoped["env"]["GOOGLE_ACCESS_TOKEN"], "personal-fixture")
+            _, legacy = await mcp_servers.runtime_for_dispatch(session, [name], client=client, materialize=False)
+            self.assertEqual(legacy["servers"][name]["type"], "http")
+        await self.seed([])
+        async with self.sessions() as session:
+            client = await session.get(models.Client, "device-alice")
+            with self.assertRaises(ValueError):
+                await gateway.authorized_servers(session, client, claims)
+
+    async def test_conversation_probe_resolves_only_the_current_stored_target(self):
+        from app.api.capabilities import _personal_mcp_spec
+        from test_connector_database_extra import sql_spec
+        from types import SimpleNamespace
+
+        database = {**sql_spec("mysql", MYSQL_DATABASE="catalog_fixture", MYSQL_USER="private_reader"),
+                    "id": "db", "name": "Reporting", "templateKey": "connector-mysql", "type": "stdio",
+                    "approved": True, "approvedTarget": "connector-mysql", "enabled": True, "tags": ["east"]}
+        await self.seed([database, row(enabled=True)])
+        view = await self.req("GET", "/mcp-servers?conversation=true")
+        self.assertEqual(view.status_code, 200)
+        for marker in ("catalog_fixture", "private_reader", "localhost", "mcp.example.test", "private-fixture"):
+            self.assertNotIn(marker, view.text)
+        db, http = view.json()["personal"]
+        self.assertEqual((db["name"], db["tags"]), ("Reporting", ["east"]))
+        self.assertNotIn("url", http)
+        client = SimpleNamespace(id="device-alice", mcp_servers=[database])
+        body = {"id": db["id"], "conversationRef": True, "readRevision": db["readRevision"]}
+        self.assertEqual(_personal_mcp_spec({**body, "env": {"MYSQL_HOST": "other.invalid"}},
+                                            client)["env"]["MYSQL_USER"], "private_reader")
+        database["env"]["MYSQL_USER"] = "changed"
+        with self.assertRaises(ValueError):
+            _personal_mcp_spec(body, client)
+
+    async def test_masked_credentials_cannot_follow_a_destination_change(self):
+        await self.seed([row(enabled=True)])
+        old, = await self.view()
+        target = "https://other.example.test/api"
+        changed = {**old, "url": target, "approvedTarget": target}
+        for response in (await self.save(changed, old),
+                         await self.req("POST", "/mcp-servers/preflight", json=changed),
+                         await self.req("PUT", "/mcp-servers", json={"servers": [changed]})):
+            self.assertEqual(response.status_code, 400)
+            self.assertNotIn("private-fixture", response.text)
+        self.assertEqual((await self.view())[0], old)
+        new = {**changed, "headers": {"Authorization": "Bearer replacement-fixture"}}
+        self.assertEqual((await self.save(new, old)).status_code, 200)
+
+    async def test_conversation_read_requires_current_revision_and_never_grants_writes(self):
+        from app.api import plugin_client_catalog
+        from app.auth import verify_claims
+        from app.services import plugin_mcp_gateway as gateway
+        self.app.include_router(plugin_client_catalog.router)
+        template = "connector-google-drive"
+        await self.seed([{"id": "drive", "name": "Work", "templateKey": template, "approved": True,
+                          "approvedTarget": template, "enabled": True, "tags": ["work"],
+                          "env": {"GOOGLE_ACCESS_TOKEN": "synthetic-only", "ALLOW_WRITES": "true"},
+                          "disabledTools": ["get_file"]}])
+        self.assertNotIn("readRevision", (await self.view())[0])
+        catalog = (await self.req("GET", "/mcp-servers?conversation=true")).json()
+        self.assertEqual(catalog["conversationReads"], 1)
+        self.assertNotIn("synthetic-only", str(catalog))
+        spec = catalog["personal"][0]
+        self.assertTrue(spec["readAvailable"])
+        selection = {"id": "drive", "name": "Work", "kind": "personal", "mode": "read",
+                     "revision": spec["readRevision"]}
+        body = {"personalMcpServers": ["Work"], "connectorSelection": selection}
+        for patch_ in ({"mode": "write"}, {"revision": "1" * 64}, {"kind": "company"}, {"extra": True}):
+            rejected = await self.req("POST", "/plugins/conversation-grant",
+                                      json={**body, "connectorSelection": {**selection, **patch_}})
+            self.assertEqual(rejected.status_code, 409, patch_)
+        reply = await self.req("POST", "/plugins/conversation-grant", json=body)
+        self.assertEqual(reply.status_code, 200, reply.text)
+        grant = reply.json()["mcpGrant"]
+        self.assertEqual(grant["connectorSelection"], selection)
+        claims = verify_claims(grant["ticket"], token_type="plugin-mcp")
+        async with self.sessions() as session:
+            client = await session.get(models.Client, "device-alice")
+            scoped = (await gateway.authorized_servers(session, client, claims))["Work"]
+            self.assertEqual(scoped["env"]["ALLOW_WRITES"], "false")
+            self.assertTrue(gateway._allowed(scoped, "list_files"))
+            self.assertFalse(gateway._allowed(scoped, "get_file"))
+            with patch.object(gateway, "_connector_call", AsyncMock()) as call:
+                for name in ("upload_file", "future_unreviewed_tool"):
+                    with self.assertRaises(ValueError):
+                        await gateway.call_tool(session, client, claims, "Work", name)
+                call.assert_not_awaited()
+        # Replacing a masked credential under an unchanged name and id invalidates both the
+        # outstanding offer and any previously issued ticket.
+        saved, _ = await self.stored()
+        saved[0]["env"]["GOOGLE_ACCESS_TOKEN"] = "other-fixture"
+        await self.seed(saved)
+        self.assertEqual((await self.req("POST", "/plugins/conversation-grant", json=body)).status_code, 409)
+        async with self.sessions() as session:
+            client = await session.get(models.Client, "device-alice")
+            with self.assertRaises(ValueError):
+                await gateway.authorized_servers(session, client, claims)
+
+    async def confirm_grant(self, item, operation, who="alice"):
+        await self.seed([item], who)
+        row = (await self.req("GET", "/mcp-servers?conversation=true", who=who)).json()["personal"][0]
+        selection = {"id": row["id"], "name": row["name"], "kind": "personal", "mode": "confirm",
+                     "revision": row["readRevision"], "operationId": operation}
+        body = {"personalMcpServers": [row["name"]], "connectorSelection": selection}
+        response = await self.req("POST", "/plugins/conversation-grant", who=who, json=body)
+        self.assertEqual(response.status_code, 200, response.text)
+        grant = response.json()["mcpGrant"]
+        self.assertEqual(grant["connectorSelection"], {**selection, "writeTool": row["writeTool"]})
+        self.assertEqual(grant["writeConfirmation"], 1)
+        return grant["ticket"], body
+
+    async def approve(self, ticket, tool, arguments, who="alice"):
+        response = await self.req("POST", "/plugins/confirm-connector-write", who=who,
+                                  json={"ticket": ticket, "server": "Work", "tool": tool, "arguments": arguments})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        return response.json()["ticket"]
+
+    async def invoke_write(self, ticket, tool, arguments):
+        response = await self.http.post("/api/v1/mcp", headers={"Authorization": "Bearer " + ticket}, json={
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "plugin_mcp_call", "arguments": {
+                "server": "Work", "tool": tool, "arguments": arguments}}})
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()["result"]
+
+    async def test_write_confirmation_is_bound_to_device_original_grant_revision_and_preview(self):
+        from app.api import plugin_client_catalog, task_mcp
+        from app.auth import verify_claims
+        from app.services import plugin_mcp_gateway as gateway
+
+        self.app.include_router(plugin_client_catalog.router)
+        self.app.include_router(task_mcp.router)
+        item = {"id": "mail", "name": "Work", "templateKey": "connector-gmail", "approved": True,
+                "approvedTarget": "connector-gmail", "enabled": True,
+                "env": {"ALLOW_WRITES": "true", "GOOGLE_ACCESS_TOKEN": "private-fixture-token"}}
+        original, _ = await self.confirm_grant(item, "c" * 64)
+        args = {"to": "recipient@example.invalid", "subject": "private-subject", "body": "private-content"}
+        body = {"ticket": original, "server": "Work", "tool": "send_message", "arguments": args}
+        path = "/plugins/confirm-connector-write"
+        for who, change in (("bob", {}), ("alice", {"server": "Other"}), ("alice", {"tool": "other"}),
+                            ("alice", {"arguments": {}}), ("alice", {"arguments": {"body": "x" * 16385}})):
+            result = await self.req("POST", path, who=who, json={**body, **change})
+            self.assertEqual(result.status_code, 409)
+        with patch.object(gateway, "_connector_call", return_value={"id": "receipt"}) as call:
+            self.assertTrue((await self.invoke_write(original, "send_message", args))["isError"])
+            child = await self.approve(original, "send_message", args)
+            parent = verify_claims(original, token_type="plugin-mcp")
+            claims = verify_claims(child, token_type="plugin-mcp")
+            self.assertEqual(parent["jti"], claims["jti"])
+            self.assertLessEqual(claims["exp"], min(parent["exp"], claims["iat"] + 60))
+            self.assertNotIn("private-", str(claims))
+            self.assertEqual((await self.req("POST", path, json={**body, "ticket": child})).status_code, 409)
+            for change in ({"body": "changed"}, {"to": "other@example.invalid"}):
+                self.assertTrue((await self.invoke_write(child, "send_message", {**args, **change}))["isError"])
+            call.assert_not_awaited()
+            self.assertFalse((await self.invoke_write(child, "send_message", dict(reversed(args.items()))))["isError"])
+            self.assertTrue((await self.invoke_write(child, "send_message", args))["isError"])
+            call.assert_awaited_once()
+            await self.seed([{**item, "disabledTools": ["send_message"]}])
+            self.assertEqual((await self.req("POST", path, json=body)).status_code, 409)
+
+    async def test_confirmed_write_once_across_device_runner_restart(self):
+        import asyncio
+        import json
+        import secrets
+        import socket
+        import sqlite3
+        import sys
+        from contextlib import asynccontextmanager, closing
+        from pathlib import Path
+
+        import uvicorn
+        from fastapi import FastAPI
+        from app import db
+        from app.api import plugin_client_catalog, runner_ws, task_mcp
+        from app.services import device_auth, runner_hub, skills
+        from app.services.runner_lifecycle import CONFIG_PREFIX
+
+        self.app.include_router(plugin_client_catalog.router)
+        self.app.include_router(task_mcp.router)
+        root = Path(self.temp.name)
+        backend = Path(__file__).resolve().parent
+        self.enterContext(patch.object(skills, "bundled_root", return_value=str(backend.parent / "skills")))
+        # The WebSocket handshake opens its own sessions outside FastAPI's request dependencies.
+        self.enterContext(patch.object(runner_ws, "SessionLocal", self.sessions))
+        self.enterContext(patch.object(db, "SessionLocal", self.sessions))
+        self.enterContext(patch.object(runner_hub, "_LOOP", None))
+        self.enterContext(patch.object(runner_hub, "_RUNNERS", {}))
+        device, secret = "device-alice", secrets.token_hex(32)
+        async with self.sessions() as session:
+            client = await session.get(models.Client, device)
+            client.secret_hash = device_auth.hash_secret(secret)
+            await session.commit()
+
+        file = root / "orders.sqlite"
+        with closing(sqlite3.connect(file)) as conn:
+            conn.execute("CREATE TABLE orders(id INTEGER PRIMARY KEY, stock INTEGER)")
+        item = {"id": "database", "name": "Work", "templateKey": "connector-sqlite",
+                "approvedTarget": "connector-sqlite", "approved": True, "enabled": True,
+                "enabledTools": ["database_change", "read_rows", "describe_table"],
+                "env": {"ALLOW_WRITES": "true", "DATA_WRITE_SCOPE": "orders", "SQLITE_PATH": str(file)}}
+        sock = self.enterContext(socket.socket())
+        sock.bind(("127.0.0.1", 0))
+        ws_app = FastAPI()
+        ws_app.add_api_websocket_route("/api/v1/runner", runner_ws.runner_ws)
+        server = uvicorn.Server(uvicorn.Config(ws_app, lifespan="off", log_config=None, access_log=False))
+        config = {"hub": f"http://127.0.0.1:{sock.getsockname()[1]}", "clientId": device, "secret": secret,
+                  "runnerId": secrets.token_hex(12), "tags": [runner_hub.CLIENT_TAG],
+                  "workRoot": str(root / "work"), "dataRoot": str(root / "runner")}
+        # Use the desktop pipe, an isolated home and a minimal environment even on Windows.
+        env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR", "PATHEXT") if key in os.environ}
+        env.update(dict.fromkeys(("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TMP", "TEMP", "TMPDIR"), str(root)))
+        env.update(PATH=os.defpath, DATABASE_URL="sqlite+aiosqlite:///:memory:", AUTH_SECRET=secrets.token_hex(32),
+                   SODUWORK_DATA_ROOT=config["dataRoot"], PYTHONDONTWRITEBYTECODE="1")
+        executable = sys.executable
+        if os.name == "nt" and sys.prefix != sys.base_prefix:
+            # Own the worker process directly instead of killing only the Windows venv launcher.
+            executable = getattr(sys, "_base_executable", sys.executable)
+            env["PYTHONPATH"] = str(Path(sys.prefix) / "Lib" / "site-packages")
+
+        @asynccontextmanager
+        async def connected():
+            proc = await asyncio.create_subprocess_exec(
+                executable, str(backend / "runner_main.py"), "--config-stdin", cwd=root, env=env,
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+            try:
+                proc.stdin.write((CONFIG_PREFIX + json.dumps(config) + "\n").encode())
+                await proc.stdin.drain()
+                async with asyncio.timeout(20):
+                    while not (runner := runner_hub.for_client(device)):
+                        self.assertIsNone(proc.returncode, "Runner exited before the handshake")
+                        await asyncio.sleep(.03)
+                self.assertEqual(runner.id, config["runnerId"])
+                yield runner
+            finally:
+                proc.stdin.close()
+                try:
+                    await asyncio.wait_for(proc.wait(), 10)
+                except TimeoutError:
+                    proc.kill()
+                    await asyncio.wait_for(proc.wait(), 5)
+                    self.fail("Runner did not stop after its parent pipe closed")
+                self.assertEqual(proc.returncode, 0)
+                async with asyncio.timeout(5):
+                    while runner_hub.for_client(device):
+                        await asyncio.sleep(.03)
+
+        serving = asyncio.create_task(server.serve(sockets=[sock]))
+        try:
+            async with asyncio.timeout(10):
+                while not server.started:
+                    if serving.done():
+                        await serving
+                        self.fail("WebSocket server stopped before startup")
+                    await asyncio.sleep(.02)
+            tool = "database_change"
+            args = {"table": "orders", "operation": "insert", "values": {"stock": 17}}
+            operation = secrets.token_hex(32)
+            async with connected() as runner:
+                first, body = await self.confirm_grant(item, operation)
+                second, _ = await self.confirm_grant(item, operation)
+                with patch.object(runner, "call", wraps=runner.call) as rpc:
+                    self.assertTrue((await self.invoke_write(first, tool, args))["isError"])
+                    rpc.assert_not_awaited()
+                    tickets = [await self.approve(ticket, tool, args) for ticket in (first, second)]
+                    results = await asyncio.gather(*(self.invoke_write(t, tool, args) for t in tickets))
+                    self.assertCountEqual([r["isError"] for r in results], [True, False])
+                    self.assertEqual(rpc.await_count, 1)
+            async with connected():
+                self.assertTrue((await self.invoke_write(tickets[0], tool, args))["isError"])
+                pending, _ = await self.confirm_grant(item, secrets.token_hex(32))
+                approved = await self.approve(pending, tool, args)
+                selection = body["connectorSelection"]
+                selection.pop("operationId")
+                selection["mode"] = "read"
+                fresh = await self.req("POST", "/plugins/conversation-grant", json=body)
+                self.assertEqual(fresh.status_code, 200)
+                read = fresh.json()["mcpGrant"]["ticket"]
+                page = await self.invoke_write(read, "read_rows", {"table": "orders"})
+                self.assertEqual(json.loads(page["content"][0]["text"])["result"]["rows"], [[1, 17]])
+                self.assertEqual((await self.req("DELETE", "/mcp-servers/database")).status_code, 200)
+                self.assertTrue((await self.invoke_write(read, "read_rows", {"table": "orders"}))["isError"])
+                self.assertTrue((await self.invoke_write(approved, tool, args))["isError"])
+                with closing(sqlite3.connect(file)) as conn:
+                    self.assertEqual(conn.execute("SELECT stock FROM orders").fetchall(), [(17,)])
+        finally:
+            server.should_exit = True
+            await asyncio.wait_for(serving, 10)
+
+    async def test_confirmed_database_lifecycle_through_hub_and_runner(self):
+        import json
+        import sqlite3
+        from contextlib import closing
+        from pathlib import Path
+        from app.api import plugin_client_catalog, task_mcp
+        from app.services import runner_hub, skills
+        from runner_main import Runner
+
+        class LocalRunner:
+            def alive(self):
+                return True
+
+            async def call(self, op, body, **kwargs):
+                return await Runner._mcp(self, {"op": op, **body})
+
+        self.app.include_router(plugin_client_catalog.router)
+        self.app.include_router(task_mcp.router)
+        file = Path(self.temp.name) / "orders.sqlite"
+        with closing(sqlite3.connect(file)) as conn:
+            conn.execute("CREATE TABLE keep (title TEXT)")
+        item = {"id": "database", "name": "Work", "templateKey": "connector-sqlite",
+                "approvedTarget": "connector-sqlite", "approved": True, "enabled": True,
+                "enabledTools": ["database_change", "read_rows", "list_tables", "describe_table"],
+                "env": {"ALLOW_WRITES": "true", "DATA_WRITE_SCOPE": "orders", "SCHEMA_WRITE_SCOPE": "orders",
+                        "SQLITE_PATH": str(file)}}
+        tool = "database_change"
+        steps = [
+            dict(operation="create_table", columns={"id": "integer", "title": "text"}, primary_key="id"),
+            dict(operation="add_column", columns={"stock": "integer"}),
+            dict(operation="insert", values={"id": 1, "title": "item"}),
+            dict(operation="update", where={"id": 1}, values={"stock": 8}),
+            dict(operation="delete", where={"id": 1}),
+            dict(operation="drop_column", column="stock"), dict(operation="drop_table"),
+        ]
+        with patch.object(skills, "bundled_root", return_value=str(Path(__file__).resolve().parents[1] / "skills")), \
+                patch.object(runner_hub, "for_client", return_value=LocalRunner()):
+            for number, step in enumerate(steps):
+                args = {**step, "table": "orders"}
+                ticket, _ = await self.confirm_grant(item, f"{number:064x}")
+                if number == 0:
+                    self.assertTrue((await self.invoke_write(ticket, tool, args))["isError"])
+                    forbidden = await self.req("POST", "/plugins/confirm-connector-write", json={
+                        "ticket": ticket, "server": "Work", "tool": tool,
+                        "arguments": {"operation": "drop_table", "table": "keep"}})
+                    self.assertEqual(forbidden.status_code, 409)
+                approved = await self.approve(ticket, tool, args)
+                if step["operation"] == "update":
+                    tampered = {**args, "values": {"stock": 99}}
+                    self.assertTrue((await self.invoke_write(approved, tool, tampered))["isError"])
+                reply = await self.invoke_write(approved, tool, args)
+                self.assertFalse(reply["isError"], (number, reply))
+                receipt = json.loads(reply["content"][0]["text"])["result"]
+                if step["operation"] in ("update", "delete"):
+                    self.assertEqual(receipt["readback"], "verified")
+                    self.assertNotIn("rows", receipt)
+                else:
+                    self.assertNotIn("readback", receipt)
+                if step["operation"] == "insert":
+                    page = await self.invoke_write(ticket, "read_rows", {"table": "orders"})
+                    envelope = json.loads(page["content"][0]["text"])
+                    self.assertEqual(envelope["result"]["primaryKey"], ["id"])
+                    self.assertEqual(envelope["result"]["rows"][0][0], 1)
+                if step["operation"] == "update":
+                    with closing(sqlite3.connect(file)) as conn:
+                        self.assertEqual(conn.execute("SELECT stock FROM orders").fetchall(), [(8,)])
+                    self.assertTrue((await self.invoke_write(approved, tool, args))["isError"])
+            with closing(sqlite3.connect(file)) as conn:
+                self.assertEqual(conn.execute("SELECT name FROM sqlite_schema WHERE type='table'").fetchall(), [("keep",)])
+
+    async def test_confirmed_insert_has_a_durable_dispatch_fence_across_renewals(self):
+        import asyncio
+        import sqlite3
+        from contextlib import closing
+        from pathlib import Path
+        from sqlalchemy import select
+        from app.api import plugin_client_catalog, task_mcp
+        from app.services import runner_hub, skills
+        from runner_main import Runner
+        self.app.include_router(plugin_client_catalog.router)
+        self.app.include_router(task_mcp.router)
+        file = Path(self.temp.name) / "orders.sqlite"
+        with closing(sqlite3.connect(file)) as conn:
+            conn.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY, title TEXT NOT NULL)")
+        item = {"id": "database", "name": "Work", "templateKey": "connector-sqlite",
+                "approvedTarget": "connector-sqlite", "approved": True, "enabled": True,
+                "env": {"ALLOW_WRITES": "true", "SQLITE_INSERT_TABLES": "orders", "SQLITE_PATH": str(file)}}
+        ticket, body = await self.confirm_grant(item, "a" * 64)
+        renewed, _ = await self.confirm_grant(item, "a" * 64)
+        self.assertNotEqual(ticket, renewed)
+        for update in ({"operationId": None}, {"operationId": "g" * 64}, {"operationId": "a" * 63},
+                       {"mode": "read"}, {"mode": "write"}, {"writeTool": "delete_row"}):
+            denied = await self.req("POST", "/plugins/conversation-grant",
+                                    json={**body, "connectorSelection": {**body["connectorSelection"], **update}})
+            self.assertEqual(denied.status_code, 409, update)
+
+        class LocalRunner:
+            async def call(self, op, body, **kwargs):
+                return await Runner._mcp(self, {"op": op, **body})
+
+            def alive(self):
+                return True
+
+        args = {"table": "orders", "values": {"title": "private-business-data"}}
+        with patch.object(skills, "bundled_root", return_value=str(Path(__file__).resolve().parents[1] / "skills")), \
+                patch.object(runner_hub, "for_client", return_value=LocalRunner()):
+            # A pre-selection client and a name-only grant must both remain read-only.
+            for selection in ({}, {"connectorSelection": {"id": item["id"], "name": item["name"]}}):
+                legacy = await self.req("POST", "/plugins/conversation-grant",
+                                        json={"personalMcpServers": ["Work"], **selection})
+                token = legacy.json()["mcpGrant"]["ticket"]
+                self.assertFalse((await self.invoke_write(token, "list_tables", {}))["isError"])
+                denied = await self.invoke_write(token, "insert_row", args)
+                with closing(sqlite3.connect(file)) as conn:
+                    count = conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0]
+                self.assertEqual((denied["isError"], count), (True, 0))
+            read = await self.invoke_write(ticket, "list_tables", {})
+            self.assertFalse(read["isError"], read)
+            disallowed = await self.invoke_write(ticket, "insert_row", {**args, "table": "unapproved"})
+            self.assertTrue(disallowed["isError"])
+            ticket = await self.approve(ticket, "insert_row", args)
+            renewed = await self.approve(renewed, "insert_row", args)
+            replies = await asyncio.gather(*(self.invoke_write(token, "insert_row", args)
+                                             for token in (ticket, renewed)))
+            self.assertCountEqual([reply["isError"] for reply in replies], [True, False], replies)
+            repeat = await self.invoke_write(renewed, "insert_row", {**args, "values": {"title": "other"}})
+            self.assertTrue(repeat["isError"])
+            self.assertIn("未执行新请求", str(repeat))
+            self.assertIn("已完成", str(await self.invoke_write(ticket, "insert_row", args)))
+        with closing(sqlite3.connect(file)) as conn:
+            self.assertEqual(conn.execute("SELECT title FROM orders").fetchall(), [("private-business-data",)])
+        async with self.sessions() as session:
+            rows = list(await session.scalars(select(models.AuditLog).where(
+                models.AuditLog.target_type == "connector_write")))
+            self.assertCountEqual([r.detail["state"] for r in rows], ["unknown", "completed"])
+            self.assertEqual(len({r.target_id for r in rows}), 1)
+            self.assertEqual(len({r.detail["ticketDigest"] for r in rows}), 1)
+            self.assertNotIn("private-business-data", str([r.detail for r in rows]))
+            self.assertNotIn(str(file), str([r.detail for r in rows]))
+
+    async def test_confirmed_send_timeout_is_not_replayed_or_transferred_to_a_second_user(self):
+        from sqlalchemy import select
+        from app.api import plugin_client_catalog, task_mcp
+        from app.services import plugin_mcp_gateway as gateway
+        self.app.include_router(plugin_client_catalog.router)
+        self.app.include_router(task_mcp.router)
+        item = {"id": "mail", "name": "Work", "templateKey": "connector-gmail", "approved": True,
+                "approvedTarget": "connector-gmail", "enabled": True, "disabledTools": ["get_message"],
+                "env": {"ALLOW_WRITES": "true", "GOOGLE_ACCESS_TOKEN": "private-fixture-token"}}
+        alice, body = await self.confirm_grant(item, "b" * 64)
+        renewed, _ = await self.confirm_grant(item, "b" * 64)
+        bob, _ = await self.confirm_grant(item, "b" * 64, who="bob")
+        args = {"to": "recipient@example.invalid", "body": "private-content", "subject": "private-title"}
+        alice = await self.approve(alice, "send_message", args)
+        renewed = await self.approve(renewed, "send_message", args)
+        bob = await self.approve(bob, "send_message", args, who="bob")
+        started = []
+
+        async def send(server, spec, tool, sent, timeout, client, session, claims):
+            async with self.sessions() as check:
+                status = await check.scalar(select(models.AuditLog).where(
+                    models.AuditLog.actor_id == client.user_ref, models.AuditLog.target_type == "connector_write"))
+                started.append((client.user_ref, status.detail["state"], spec["enabledTools"]))
+            if client.user_ref == "alice":
+                raise TimeoutError("private-provider-timeout")
+            return {"id": "private-provider-receipt"}
+
+        with patch.object(gateway, "_connector_call", side_effect=send) as call:
+            for token in (alice, renewed):
+                response = await self.invoke_write(token, "send_message", args)
+                self.assertTrue(response["isError"])
+                self.assertIn("待核对", str(response))
+                self.assertNotIn("private-", str(response))
+            response = await self.invoke_write(bob, "send_message", args)
+            self.assertFalse(response["isError"], response)
+            self.assertEqual(call.await_count, 2)
+            self.assertEqual(started, [(user, "unknown", ["list_labels", "list_messages", "send_message"])
+                                       for user in ("alice", "bob")])
+            await self.seed([{**item, "disabledTools": ["send_message"]}])
+            rejected = await self.req("POST", "/plugins/conversation-grant", json=body)
+            self.assertEqual(rejected.status_code, 409)
+            self.assertTrue((await self.invoke_write(alice, "send_message", args))["isError"])
+            self.assertEqual(call.await_count, 2)
+        async with self.sessions() as session:
+            entries = list(await session.scalars(select(models.AuditLog)))
+            self.assertNotIn("private-", str([entry.detail for entry in entries]))
+            self.assertCountEqual([(r.actor_id, r.detail["state"]) for r in entries
+                                   if r.target_type == "connector_write"],
+                                  [("alice", "unknown"), ("bob", "unknown"), ("bob", "completed")])
+
     async def test_capacity_and_company_collision_are_still_enforced(self):
         await self.seed([row(str(i)) for i in range(20)])
         denied = await self.save(row("new"))
@@ -548,6 +1153,31 @@ class PersonalWriteTests(unittest.IsolatedAsyncioTestCase):
         denied = await self.save(row("new", name="reserved"))
         self.assertEqual(denied.status_code, 409, denied.text)
         self.assertEqual((await self.stored())[0], [])
+
+    async def test_legacy_database_edits_preserve_omitted_restrictions_and_explicit_tls(self):
+        from test_connector_database_extra import sql_spec
+        spec = {**sql_spec("postgres", READ_TABLES="orders", VERIFY_TABLE="orders", LOCAL_TLS="true"),
+                "id": "local", "templateKey": "connector-postgres", "type": "stdio",
+                "approved": True, "approvedTarget": "connector-postgres", "enabled": False}
+        await self.seed([spec])
+        original, = await self.view()
+        legacy = copy.deepcopy(original)
+        for key in ("LOCAL_TLS", "READ_TABLES", "VERIFY_TABLE"):
+            legacy["env"].pop(key)
+        saved = await self.save(legacy, original)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(saved.json()["personal"][0]["env"], original["env"])
+        batch = await self.req("PUT", "/mcp-servers", json={"servers": [legacy]})
+        self.assertEqual(batch.status_code, 200, batch.text)
+        self.assertEqual(batch.json()["personal"][0]["env"], original["env"])
+        remote = {**legacy, "env": {**legacy["env"], "PG_HOST": "remote.fixture.invalid"}}
+        self.assertNotIn("LOCAL_TLS", mcp_servers.restore(remote, original)["env"])
+        legacy["env"].update(DISABLE_TLS="true", READ_TABLES="", VERIFY_TABLE="")
+        edited = await self.save(legacy, original)
+        self.assertEqual(edited.status_code, 200, edited.text)
+        actual = edited.json()["personal"][0]["env"]
+        self.assertEqual(actual["DISABLE_TLS"], "true")
+        self.assertFalse({"LOCAL_TLS", "READ_TABLES", "VERIFY_TABLE"}.intersection(actual))
 
     async def test_legacy_template_defaults_are_normalized_for_snapshot_comparison(self):
         template = capability_catalog.mcp_template("connector-tencent-meeting")

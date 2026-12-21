@@ -325,6 +325,15 @@ for (const kind of ['pi', 'runner']) {
     });
 }
 
+test('a plain Pi turn without a plugin selection skips personal plugin discovery', async t => {
+  const h = await harness(t, 'pi');
+  const prune = t.mock.method(personal, 'pruneUnavailableInherited');
+  const session = await h.open('ordinary');
+  const result = await session.send('Plain message');
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(prune.mock.callCount(), 0);
+});
+
 test('local builtins and remote selections remain authoritative when the personal library is missing', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-plugin-selection-'));
   t.after(() => fs.rmSync(root, {recursive: true, force: true}));

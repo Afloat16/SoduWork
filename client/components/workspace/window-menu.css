@@ -59,8 +59,8 @@ html[data-desk-panel="workspace"][data-theme] .window-menu{
   color:var(--titlebar-ink,contrast-color(var(--titlebar-base,var(--accent))));
   isolation:isolate;
 }
-/* Electron paints native caption buttons with one solid color. Finish each
-   material on that same base before the rendered strip meets the controls. */
+/* Minimal mode uses opaque native buttons. Fade the static material to
+   their base color. Flow artwork is rendered separately above this layer. */
 html[data-desk-panel="workspace"][data-theme] .window-menu::before{
   content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;
   bottom:var(--titlebar-rim,0px);
@@ -68,50 +68,22 @@ html[data-desk-panel="workspace"][data-theme] .window-menu::before{
   opacity:var(--titlebar-surface-opacity,1);
   mask-image:linear-gradient(to right,black var(--titlebar-fade-start,88%),transparent 99%);
 }
-/* Fractional display scales can expose a pixel above the OS caption buttons. */
+/* Back the entire strip, including left or right native buttons, below the
+   artwork. Keep the menu and its drag region inside the OS safe area. */
 html[data-desk-panel="workspace"][data-window-titlebar="overlay"] .window-menu::after{
-  content:"";position:absolute;left:100%;top:0;height:100%;
-  width:max(0px,calc(100vw - 100% - env(titlebar-area-x,0px)));
-  background-color:inherit;pointer-events:none;
+  content:"";position:fixed;inset:0 0 auto;height:var(--window-menu-height);z-index:-2;
+  background-color:inherit;pointer-events:none;-webkit-app-region:initial;
 }
 html[data-skin="box"]:is([data-theme="vivid"],[data-theme="enlarged"]) .window-menu{
   --titlebar-base:var(--bg-0);
   --titlebar-ink:var(--ink-2);
 }
-/* Keep the default SoduWork titlebar plain. Other skins use the unlettered
-   waves of their banners, cropped to exclude the preview window and mascot. */
-@media (prefers-reduced-motion:no-preference){
-  html[data-desk-panel="workspace"]:is([data-theme="vivid"]:not([data-character="soduwork"]),
-    [data-theme="ruby"],[data-theme="jade"],[data-theme="signature"]) .window-menu::before{
-    animation:wm-tide 14s ease-in-out infinite alternate
-  }
-  @keyframes wm-tide{to{transform:translateX(-5%)}}
-}
 html[data-skin="box"][data-character="box"][data-theme="vivid"] .window-menu{
   --titlebar-base:color-mix(in srgb,var(--boxlid-4) 7%,var(--bg-0));
-  --titlebar-surface:url("../skin-manager/previews/featured/box-biz-hero.png") left bottom / 205% 261% no-repeat;
-  --titlebar-glaze:linear-gradient(to bottom,transparent 50%,color-mix(in srgb,var(--bg-0) 38%,transparent));
-  --titlebar-rim:3px;
-  background-image:linear-gradient(90deg,var(--boxlid-1) 21%,var(--boxlid-2) 29% 46%,
-    var(--boxlid-3) 54% 71%,var(--boxlid-4) 79% 88%,transparent 99%);
-  background-position:bottom;background-size:100% var(--titlebar-rim);background-repeat:no-repeat;
-}
-html:is([data-skin="glass"],[data-skin="diamond"])[data-theme="vivid"] .window-menu{
-  --titlebar-base:color-mix(in srgb,var(--box-c2-hi) 28%,white);
-  --titlebar-ink:#16334a;
-}
-html[data-skin="diamond"][data-theme="vivid"] .window-menu{
-  --titlebar-surface:url("../skin-manager/previews/featured/diamond-ice-hero.png") left 81% / 205% 163% no-repeat;
-  --titlebar-glaze:linear-gradient(123deg,transparent 36%,var(--bg-0) 36.1%,transparent 42%),
-    linear-gradient(57deg,transparent 84%,color-mix(in srgb,var(--bg-0) 75%,transparent) 84.2%,transparent 92%);
-}
-html[data-character="bear"][data-skin="glass"][data-theme="vivid"] .window-menu{
-  --titlebar-surface:url("../skin-manager/previews/featured/bear-vivid-hero.png") left 97% / 205% 146% no-repeat;
 }
 /* theme-allow: Ruby window glass palette */
 html[data-character="bear"][data-skin="ruby"][data-theme="ruby"] .window-menu{
   --titlebar-base:#fbe9e4;--titlebar-ink:var(--ink);
-  --titlebar-surface:url("../skin-manager/previews/featured/bear-ruby-hero.png") left 98% / 205% 217% no-repeat;
 }
 html[data-character="bear"][data-skin="flat"][data-theme="azure"] .window-menu{
   --glass-light:#75aef1;--glass-body:var(--accent-hover);--glass-shadow:#194c9d;
@@ -136,21 +108,13 @@ html[data-skin="flat"][data-theme="azure"] .window-menu{
 html[data-theme="jade"] .window-menu{
   --titlebar-base:#e4f2ea;
   --titlebar-ink:var(--ink);
-  /* Sample the translucent mineral vein inside the jade, away from the sphere edge. */
-  --titlebar-surface:url("../skin-manager/previews/featured/jade-orb-hero.png") 79.2% 54% / 800% 320% no-repeat;
-  --titlebar-glaze:linear-gradient(112deg,var(--titlebar-base),color-mix(in srgb,var(--titlebar-base) 52%,transparent) 65%,var(--titlebar-base));
-}
-html[data-theme="signature"] .window-menu{
-  --titlebar-base:color-mix(in srgb,var(--soduwork-pet-blue,var(--accent)) 16%,white);
-  --titlebar-ink:var(--box-ink);
-  --titlebar-surface:url("../skin-manager/previews/featured/soduwork-signature-hero.png") left bottom / 191% 175% no-repeat;
 }
 html[data-theme="enlarged"] .window-menu button{
   height:30px;font-size:var(--text-sm);font-weight:500;
 }
 html[data-theme="enlarged"] .wm-sidebar svg{width:20px;height:20px}
 @media(max-width:400px){
-  html[data-window-titlebar="overlay"][data-theme="enlarged"] .window-menu nav button{padding-inline:4px}
+  html[data-window-titlebar="overlay"] .window-menu nav button{padding-inline:3px}
 }
 html[data-desk-panel="workspace"][data-theme] .window-menu button:is(:hover,[aria-expanded="true"]):not(:disabled){
   background:color-mix(in srgb,currentColor 8%,transparent);

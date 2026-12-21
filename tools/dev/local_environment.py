@@ -391,7 +391,7 @@ def prepare_environment(state: Path) -> dict[str, str]:
     cache = state / "cache"
     temporary = cache / "tmp"
     temporary.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ)
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("CONNECTOR_")}
     # Windows environment names and npm configuration keys are case-insensitive.
     for key, value in (("npm_config_cache", cache / "npm"), ("PIP_CACHE_DIR", cache / "pip"),
                        ("electron_config_cache", cache / "electron")):
@@ -526,7 +526,7 @@ def prepare(state: Path, log: Path) -> tuple[Path, Path]:
         if (source / name).is_dir():
             files.extend(source_files(source / name))
     files.extend((ROOT / "client" / name) for name in (
-        "core/connector-brand.js", "core/locales/builtin-skills.js", "components/panels/connector-config.js",
+        "core/connector-brand.js", "core/connector-setup.js", "core/locales/builtin-skills.js", "components/panels/connector-config.js",
         "components/client-auth/legal-html.js", "components/client-auth/legal-html.css"))
     files.extend(source_files(ROOT / "client/assets/connector-brands"))
     wanted = digest_files(files, ROOT)

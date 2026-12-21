@@ -17,7 +17,7 @@ function mergeOptions(previous, next, key, label) {
 }
 
 export default function UsageCenter() {
-  const uiLocale = useLocale();
+  useLocale()
   const [days, setDays] = useState(30)
   const [userId, setUserId] = useState('')
   const [source, setSource] = useState('')
@@ -94,24 +94,30 @@ export default function UsageCenter() {
 }
 
 function Pulse({ data }) {
-  const uiLocale = useLocale();
+  useLocale()
   const summary = data.summary || {}
-  const activeUsers = (data.users || []).filter((item) => item.userId && numeric(item.tokens) > 0).length
+  const activeUsers = new Set((data.users || []).filter(item => item.userId && numeric(item.tokens) > 0).map(item => item.userId)).size
+  const cost = data.costQuality
+  const priced = cost?.knownUsd > 0 && cost.currency === 'USD' && cost.knownMicrousd != null
+  const dollars = priced ? numeric(cost.knownMicrousd) / 1e6 : null
   return <section className="ugc-metrics" aria-label={tx("用量概览")}>
     <Metric icon="activity" label={tx("Token 总用量")} value={count(summary.tokens)} unit="Tokens" note={tx("近 {0} 天 · {1} 条用量记录", [data.days || 30, precise(summary.sessions)])} detail={`${precise(summary.tokens)} Tokens`} />
+    {cost && <Metric icon="chart" label={tx("已知模型成本")}
+      value={priced ? dollars.toLocaleString(getLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 6 }) : '—'}
+      note={tx("USD · 仅包含已知价格的成本")} detail={tx("仅展示已知价格的成本；未计价的用量仍会计入 Token。")} />}
     <Metric icon="users" label={tx("活跃成员")} value={precise(activeUsers)} unit={tx("人")} note={tx("当前范围内产生 Token 用量的成员")} />
     <Metric icon="monitor" label={tx("AI 活跃时长")} value={duration(summary.durationMs)} note={tx("{0} 次模型请求", [precise(summary.requests)])} />
   </section>
 }
 
 function Metric({ icon, label, value, unit, note, detail }) {
-  const uiLocale = useLocale();
+  useLocale()
   return <article className="ugc-metric"><div className="ugc-metric-head"><span>{label}</span><i><Icon name={icon} /></i></div>
     <div className="ugc-metric-value" title={detail}><b>{value}</b>{unit && <span>{unit}</span>}</div><p>{note}</p></article>
 }
 
 function Pager({ page, pages, total, onChange, label = tx("记录"), pageSize, onPageSize }) {
-  const uiLocale = useLocale();
+  useLocale()
   if (pages <= 1 && !onPageSize) return null
   return <footer className="ugc-pager"><span>{tx("共 {0} 条{1} · 第 {2} / {3} 页", [precise(total), label, page, pages])}</span><div>
     {onPageSize && <select aria-label={tx("每页条数")} value={pageSize} onChange={e => onPageSize(Number(e.target.value))}>
@@ -190,19 +196,19 @@ function UsageDetails({ data, total, userId, agent, onMember, onAgent }) {
           </tr>
         })}</tbody></table></div> : <Empty text={term ? tx("没有匹配的结果") : members ? tx("当前范围还没有成员用量") : tx("当前范围还没有 Agent 用量")}
           note={term ? tx("试试其他关键词") : undefined} />}
-      {!!rows.length && <Pager page={current} pages={pages} total={matches.length} onChange={setPage} pageSize={pageSize}
+      {!!matches.length && <Pager page={current} pages={pages} total={matches.length} onChange={setPage} pageSize={pageSize}
         onPageSize={size => { setPageSize(size); setPage(1) }} label={members ? tx("成员记录") : tx("模型组合")} />}
     </div>
   </section>
 }
 
 function RecentLedger({ rows, names }) {
-  const uiLocale = useLocale();
+  useLocale()
   const [page, setPage] = useState(1)
   const pages = Math.max(1, Math.ceil(rows.length / 8)), current = Math.min(page, pages)
   useEffect(() => setPage(1), [rows])
   return <section className="ugc-panel ugc-recent">
-    <PanelHead icon="file" title={tx("最近用量记录")} description={tx("核对消耗来源与异常峰值")} meta={tx("最近 {0} 条", [rows.length])} />
+    <PanelHead icon="file" title={tx("最近用量记录")} meta={tx("最近 {0} 条", [rows.length])} />
     {!rows.length ? <Empty text={tx("当前范围还没有最近记录")} /> : <>
       <div className="ugc-table-wrap" tabIndex="0" role="region" aria-label={tx("最近用量记录，可横向滚动")}><table className="ugc-recent-table">
         <thead><tr><th>{tx("工作内容 / 场景")}</th><th>{tx("成员")}</th><th>{tx("Agent / 模型")}</th><th className="num">{tx("Token 用量")}</th><th className="num">{tx("时间")}</th></tr></thead>
@@ -219,19 +225,20 @@ function RecentLedger({ rows, names }) {
 }
 
 function QualityFooter({ quality }) {
-  const uiLocale = useLocale();
-  const coverage = Math.min(100, numeric(quality.coveragePct))
+  useLocale()
   const total = ['reported', 'reconciled', 'estimated', 'unknown'].reduce((sum, key) => sum + numeric(quality[key]), 0)
-  return <footer className="ugc-quality"><div className="ugc-quality-heading"><Icon name="shield" /><b>{tx("数据口径")}</b>
-    <span className={'ugc-coverage ' + (total ? coverage >= 90 ? 'good' : 'partial' : '')}>{total ? tx("上报 / 核对覆盖率 {0}%", [coverage]) : tx("暂无用量记录")}</span></div>
+  const covered = numeric(quality.reported) + numeric(quality.reconciled)
+  const coverage = share(covered, total, 1)
+  return <details className="ugc-quality"><summary className="ugc-quality-heading"><Icon name="shield" /><b>{tx("数据口径")}</b>
+    <span className={'ugc-coverage ' + (total ? covered >= 0.9 * total ? 'good' : 'partial' : '')}>{total ? tx("上报 / 核对覆盖率 {0}%", [coverage.slice(0, -1)]) : tx("暂无用量记录")}</span></summary>
     <div className="ugc-quality-counts"><span>{tx("已上报 ")}<b>{precise(quality.reported)}</b></span><span>{tx("已核对 ")}<b>{precise(quality.reconciled)}</b></span>
       <span>{tx("估算 ")}<b>{precise(quality.estimated)}</b></span><span>{tx("未知 ")}<b>{precise(quality.unknown)}</b></span></div>
     <p>{tx("成本按美元归集，仅包含已知价格的记录；未计价用量不代表免费。")}</p>
-  </footer>
+  </details>
 }
 
 function UsageSkeleton() {
-  const uiLocale = useLocale();
-  return <div className="ugc-skeleton" aria-label={tx("正在加载企业用量")}><div className="ugc-sk-metrics">{[0, 1, 2].map((i) => <span key={i} />)}</div>
+  useLocale()
+  return <div className="ugc-skeleton" aria-label={tx("正在加载企业用量")}><div className="ugc-sk-metrics">{[0, 1, 2, 3].map((i) => <span key={i} />)}</div>
     <div className="ugc-sk-panels"><span /><span /></div></div>
 }

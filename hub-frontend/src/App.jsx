@@ -130,6 +130,7 @@ export default function App() {
   const [navQuery, setNavQuery] = useState('')
   const menuButton = useRef(null)
   const menu = useRef(null)
+  const navSearch = useRef(null)
   const mainContent = useRef(null)
   const [collapsedGroups, setCollapsedGroups] = useState({})
   const [profileOpen, setProfileOpen] = useState(false)
@@ -189,6 +190,23 @@ export default function App() {
       document.removeEventListener('focusin', dismiss)
     }
   }, [menuOpen])
+
+  useEffect(() => {
+    if (!authed || !permissionsReady) return
+    const focusSearch = event => {
+      if (event.key !== '/' || event.defaultPrevented || event.isComposing || event.repeat ||
+          event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ||
+          event.target.closest?.('input, textarea, select, [contenteditable], [role="textbox"]') ||
+          document.querySelector('[aria-modal="true"], dialog[open]')) return
+      const input = navSearch.current
+      if (!input?.getClientRects().length) return
+      event.preventDefault()
+      input.focus({ preventScroll: true })
+      input.select()
+    }
+    window.addEventListener('keydown', focusSearch)
+    return () => window.removeEventListener('keydown', focusSearch)
+  }, [authed, permissionsReady])
 
   const closeHealth = useCallback(() => {
     if (healthRef.current) healthRef.current.open = false
@@ -329,7 +347,7 @@ export default function App() {
   const healthOk = health.state === 'ok'
   const healthTitle = healthOk ? t('health.ok') : health.state === 'checking' ? t('health.checking') : t('health.error')
   const healthVersion = healthReleaseLabel(health.version)
-  const healthSub = healthOk ? <><span className={healthVersion ? 'env-product' : undefined}>{t('health.hub')}{healthVersion && ' · '}</span>{healthVersion}</> :
+  const healthSub = healthOk ? healthVersion || t('health.hub') :
     health.state === 'checking' ? tx("正在读取真实健康状态") :
       tx("请检查后台地址或网络")
 
@@ -379,16 +397,25 @@ export default function App() {
         <a className="brand brand-home" href={publicHomeHref} target="_blank" rel="noreferrer"
           title={tx("查看公开首页（新标签页）")} aria-label={tx("查看公开首页（新标签页）")}>
           <img src="/soduwork.png" alt="" className="logo-box" />
-          <span className="brand-copy"><b>{t('brand.title')}</b><small>{tx("企业智能工作台")}</small></span>
-          <span className="brand-edition">{tx("企业")}</span>
+          <span className="brand-copy"><b>{t('brand.title')}</b></span>
         </a>
         <button className="btn admin-menu-toggle" type="button" ref={menuButton}
           aria-controls="admin-nav" aria-expanded={menuOpen}
           onClick={() => setMenuOpen(open => !open)}>{t('nav.menu')}</button>
-        <nav id="admin-nav" ref={menu} className={'nav' + (menuOpen ? ' is-open' : '')} aria-label={t('nav.aria')}>
+        <nav id="admin-nav" ref={menu} className={'nav' + (menuOpen ? ' is-open' : '')} aria-label={t('nav.aria')}
+          onKeyDown={event => {
+            if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey ||
+                !['ArrowDown', 'ArrowUp'].includes(event.key)) return
+            const targets = [navSearch.current, ...menu.current.querySelectorAll('div:not([hidden]) > .nav-item')]
+            const index = targets.indexOf(event.target)
+            if (index < 0 || targets.length === 1) return
+            event.preventDefault()
+            const next = index + (event.key === 'ArrowDown' ? 1 : -1)
+            targets[(next + targets.length) % targets.length].focus()
+          }}>
           <div className="nav-search">
             <Icon name="search" />
-            <input type="search" className="f-in" value={navQuery} aria-label={t('nav.search')}
+            <input ref={navSearch} type="search" aria-keyshortcuts="/" className="f-in" value={navQuery} aria-label={t('nav.search')}
               placeholder={t('nav.search')} onChange={event => setNavQuery(event.target.value)}
               onKeyDown={event => {
                 if (event.nativeEvent.isComposing || event.keyCode === 229) {
@@ -403,6 +430,7 @@ export default function App() {
                   menu.current.querySelector('.nav-item')?.click()
                 }
               }} />
+            {!navQuery && <kbd aria-hidden="true">/</kbd>}
           </div>
           {matchingItems.length === 0 && <p role="status">{t('nav.empty')}</p>}
           {groups.map((g, index) => {
@@ -473,9 +501,8 @@ export default function App() {
       <div className="main">
         <header className="topbar">
           <div className="topbar-inner">
-            <span className="page-mark"><Icon name={(cur && cur.icon) || 'grid'} /></span>
             <div className="page-title">
-              <div className="page-route"><span>{t('brand.title')}</span><i>/</i><span>{cur && groupLabel(cur.group)}</span></div>
+              <span className="page-route">{cur && groupLabel(cur.group)}</span>
               <h1>{cur && navLabel(cur)}</h1>
             </div>
             <div className="top-actions">

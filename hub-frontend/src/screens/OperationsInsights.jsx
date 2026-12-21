@@ -9,13 +9,6 @@ import ListPager from '../ListPager.jsx'
 import './operations-center.css'
 import './operations-insights.css'
 
-
-
-
-
-
-
-
 const CATEGORY = localeMap(() => ({
   dev: '研发与交付', office: '办公文稿', research: '信息与研究', errand: '日常零活',
 }))
@@ -54,15 +47,14 @@ const dateLabel = (ymd) => {
 }
 
 /* SVG sparkline with area fill and the latest point highlighted. */
-function Spark({ points, tone = 'accent', height = 32 }) {
-  const uiLocale = useLocale();
-  const w = 120
+function Spark({ points, tone }) {
+  const w = 120, height = 32
   const max = Math.max(1, ...points)
-  const step = points.length > 1 ? w / (points.length - 1) : w
+  const step = w / (points.length - 1)
   const xy = points.map((v, i) => [i * step, height - 3 - (v / max) * (height - 8)])
   const line = xy.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ')
   const area = `0,${height} ${line} ${w},${height}`
-  const [lx, ly] = xy[xy.length - 1] || [0, height]
+  const [lx, ly] = xy[xy.length - 1]
   const hasActivity = points.some((v) => v > 0)
   return <svg className={`oi-spark tone-${tone}`} viewBox={`0 0 ${w} ${height}`} preserveAspectRatio="none" aria-hidden="true">
     {hasActivity ? <>
@@ -75,23 +67,21 @@ function Spark({ points, tone = 'accent', height = 32 }) {
 
 /* Compare against the preceding seven days; hide zero-to-zero changes and label zero-to-positive as new. */
 function Delta({ now, prev }) {
-  const uiLocale = useLocale();
   if (!prev && !now) return null
   if (!prev) return <em className="oi-delta up">{tx("新增 ")}{now}</em>
-  const pct = Math.round((now - prev) * 100 / prev)
+  const pct = (now - prev) * 100 / prev
   if (pct === 0) return <em className="oi-delta flat">{tx("与上周持平")}</em>
   return <em className={'oi-delta ' + (pct > 0 ? 'up' : 'down')}>
-    {pct > 0 ? '↑' : '↓'} {Math.abs(pct)}%<i>{tx("vs 上周")}</i></em>
+    {pct > 0 ? '↑' : '↓'} {Math.abs(pct) < .1 ? '<0.1' : Math.abs(pct).toLocaleString(getLocale(), { maximumFractionDigits: 1 })}%<i>{tx("vs 上周")}</i></em>
 }
 
 function Stat({ label, value, sub, description, delta, spark, tone = 'accent', icon, unit }) {
-  const uiLocale = useLocale();
   /* Metric cards align labels, values, same-baseline deltas, descriptions, and full-width trends. */
   return <article className={`oi-stat tone-${tone}`}>
     <div className="oi-stat-head"><span className="oi-stat-label">{label}</span><span className="oi-stat-icon"><Icon name={icon} /></span></div>
     <div className="oi-stat-line"><b>{value == null ? '—' : Number(value).toLocaleString(getLocale())}</b><span className="oi-stat-unit">{unit}</span>{delta}</div>
     <small className="oi-stat-sub" title={description || (typeof sub === 'string' ? sub : undefined)} tabIndex={description ? 0 : undefined} aria-label={description ? `${sub} · ${description}` : undefined}>{sub}</small>
-    {spark && <Spark points={spark} tone={tone} />}
+    {spark?.length > 1 && <Spark points={spark} tone={tone} />}
   </article>
 }
 
@@ -99,11 +89,10 @@ function Stat({ label, value, sub, description, delta, spark, tone = 'accent', i
  * Share segmented bars across departments and runtimes; zero values use neutral stubs
  * rather than positive-colored minimum widths.
  */
-function BarRow({ name, segments, value, unit, sub, title }) {
-  const uiLocale = useLocale();
+function BarRow({ name, segments, value, unit, sub }) {
   const empty = segments.every((s) => !s.w)
   return <div className="oi-row">
-    <b className="oi-row-name" title={title || name}>{name}</b>
+    <b className="oi-row-name" title={name}>{name}</b>
     <span className="oi-track">
       {empty ? <i className="zero" /> : segments.map((s, i) =>
         s.w > 0 && <i key={i} className={s.cls || ''} style={{ width: `${Math.min(100, s.w)}%` }} />)}
@@ -118,7 +107,6 @@ function BarRow({ name, segments, value, unit, sub, title }) {
  * neutral 2px stub.
  */
 function StackBars({ trend }) {
-  const uiLocale = useLocale();
   const [tip, setTip] = useState(null)
   const peak = Math.max(0, ...trend.map((d) => d.automationRuns))
   const max = Math.max(1, peak)
@@ -171,15 +159,24 @@ function StackBars({ trend }) {
   </div>
 }
 
+function percentOf(part, total) {
+  if (!total) return null
+  const value = 100 * part / total
+  if (value > 0 && value < .1) return '<0.1'
+  if (value > 99.9 && value < 100) return '>99.9'
+  return value.toLocaleString(getLocale(), { maximumFractionDigits: 1 })
+}
+
+const uses = p => (p.runs30d ?? 0) + (p.conversationUses30d ?? 0)
 const SORTS = {
-  use: (a, b) => (b.runs30d + b.conversationUses30d) - (a.runs30d + a.conversationUses30d) || b.installs - a.installs,
+  use: (a, b) => uses(b) - uses(a) || b.installs - a.installs,
   installs: (a, b) => b.installs - a.installs,
   rate: (a, b) => (b.successRate ?? -1) - (a.successRate ?? -1),
-  name: (a, b) => a.name.localeCompare(b.name, 'zh'),
+  name: (a, b) => (a.name || a.key || '').localeCompare(b.name || b.key || '', getLocale()),
 }
 
 export default function OperationsInsights() {
-  const uiLocale = useLocale();
+  useLocale()
   const query = useAsync(() => api.operationsInsights(), { ...AUTO, pauseWhenHidden: true })
   const [category, setCategory] = useState('')
   const [search, setSearch] = useState('')
@@ -193,11 +190,11 @@ export default function OperationsInsights() {
   const trend = data ? data.trend || [] : []
   const sessions = summarizeTrend(trend, 'aiSessions')
   const spark = useMemo(() => ({
-    clients: trend.map((d) => d.activeClients || 0),
-    tasks: trend.map((d) => d.tasksCreated),
+    clients: trend.slice(-7).map((d) => d.activeClients || 0),
+    tasks: trend.map((d) => d.tasksCreated || 0),
     sessions: sessions.values,
-    automation: trend.map((d) => d.automationRuns),
-  }), [trend, uiLocale])
+    automation: trend.map((d) => d.automationRuns || 0),
+  }), [trend])
 
   if (query.error) return <div className="ops-loading ops-load-error"><Icon name="alert" /><b>{tx("运营数据没有加载出来")}</b><small>{query.error.message}</small><button className="btn btn-ghost" onClick={query.reload}>{tx("重新加载")}</button></div>
   if (!data) return <div className="ops-page oi-page oi-skeleton" aria-busy="true" aria-label={tx("正在加载运营分析")}>
@@ -211,22 +208,22 @@ export default function OperationsInsights() {
   const automation = data.automation || {}
   const output = data.output || {}
   const departments = data.departments || []
-  const runsTotal = trend.reduce((n, d) => n + d.automationRuns, 0)
-  const failTotal = trend.reduce((n, d) => n + d.automationFailed, 0)
+  const runsTotal = trend.reduce((n, d) => n + (d.automationRuns || 0), 0)
+  const failTotal = trend.reduce((n, d) => n + (d.automationFailed || 0), 0)
   const completedTotal = trend.reduce((n, d) => n + (d.automationCompleted || 0), 0)
-  const failRate = completedTotal > 0 ? Math.round(failTotal * 100 / completedTotal) : 0
-  const donePct = output.tasksCreated30d ? Math.round((output.tasksDone30d || 0) * 100 / output.tasksCreated30d) : 0
+  const failRate = completedTotal > 0 ? failTotal * 100 / completedTotal : 0
+  const donePct = percentOf(output.tasksDone30d || 0, output.tasksCreated30d)
   const failing = automation.failing || []
   const topErrors = automation.topErrors || []
 
   const cats = [...new Set(plugins.map((p) => p.category).filter(Boolean))]
-  const used = plugins.filter((p) => p.runs30d + p.conversationUses30d > 0).length
-  const idle = plugins.filter((p) => p.installs > 0 && p.runs30d + p.conversationUses30d === 0).length
+  const used = plugins.filter((p) => uses(p) > 0).length
+  const idle = plugins.filter((p) => p.installs > 0 && uses(p) === 0).length
   const q = search.trim().toLowerCase()
   const filtered = plugins
     .filter((p) => !category || p.category === category)
-    .filter((p) => !idleOnly || (p.installs > 0 && p.runs30d + p.conversationUses30d === 0))
-    .filter((p) => !q || p.name.toLowerCase().includes(q) || p.key.toLowerCase().includes(q))
+    .filter((p) => !idleOnly || (p.installs > 0 && uses(p) === 0))
+    .filter((p) => !q || p.name?.toLowerCase().includes(q) || p.key?.toLowerCase().includes(q))
     .sort(SORTS[sort])
   const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))
   const current = Math.min(page, pages)
@@ -242,17 +239,17 @@ export default function OperationsInsights() {
         delta={<Delta now={adoption.activeClients7d || 0} prev={adoption.activeClientsPrev7d || 0} />}
         spark={spark.clients} tone="accent" />
       <Stat label={tx("近 30 天新建需求")} value={output.tasksCreated30d || 0} icon="box" unit={tx("项")}
-        sub={tx("完成 {0}（{1}%） · 上线 {2} 次", [output.tasksDone30d || 0, donePct, output.deployments30d || 0])}
+        sub={donePct == null ? tx("上线 {0} 次", [output.deployments30d || 0]) : tx("完成 {0}（{1}%） · 上线 {2} 次", [output.tasksDone30d || 0, donePct, output.deployments30d || 0])}
         spark={spark.tasks} tone="ok" />
       <Stat label={tx("近 30 个自然日 AI 会话")} value={sessions.total} icon="webhook" unit={tx("场")}
         sub={sessions.average == null ? tx("暂无趋势数据") : tx("日均 {0} 场", [sessions.average.toLocaleString(getLocale())])}
         description={trend.length ? tx("{0} 至 {1} · 北京时间 UTC+8（含今天），日均按 {2} 个自然日计算。", [trend[0].date, trend[trend.length - 1].date, trend.length]) : undefined}
-        spark={spark.sessions} tone="accent" />
+        spark={spark.sessions} tone="violet" />
       <Stat label={tx("近 30 天自动化触发")} value={runsTotal} icon="activity" unit={tx("次")}
-        sub={runsTotal > 0
-          ? <>{tx("失败 ")}<em className={failRate >= 30 ? 'oi-crit' : ''}>{failTotal}{tx(" 次（已结束运行的 ")}{failRate}%）</em></>
-          : tx("暂无自动化运行记录")}
-        spark={spark.automation} tone={failRate >= 50 ? 'crit' : failRate >= 20 ? 'warn' : 'accent'} />
+        sub={completedTotal > 0
+          ? <>{tx("失败 ")}<em className={failRate >= 30 ? 'oi-crit' : ''}>{failTotal}{tx(" 次（已结束运行的 ")}{percentOf(failTotal, completedTotal)}%）</em></>
+          : runsTotal ? tx("进行中") : tx("暂无自动化运行记录")}
+        spark={spark.automation} tone={failRate >= 50 ? 'crit' : failRate >= 20 ? 'warn' : 'teal'} />
     </div>
 
     <div className="oi-overview-grid">
@@ -261,11 +258,11 @@ export default function OperationsInsights() {
         <header className="oi-panel-header"><div className="oi-panel-title"><span className="oi-panel-icon"><Icon name="users" /></span><div><h3>{tx("部门采用")}</h3><p>{tx("近 7 天活跃人数")}</p></div></div>
           <span className="oi-total-badge">{departments.length}{tx(" 个部门")}</span></header>
         <div className="oi-body oi-dept-body" tabIndex={0} role="region" aria-label={tx("部门采用")}>
-          {departments.length === 0 && <div className="oi-chart-empty"><Icon name="users" /><b>{tx("暂无部门使用记录")}</b><span>{tx("部门成员开始对话后，即可查看采用情况。")}</span></div>}
+          {departments.length === 0 && <div className="oi-chart-empty"><Icon name="users" /><b>{tx("暂无部门使用记录")}</b></div>}
           {departments.map((d) => <BarRow key={d.org} name={d.org}
             segments={[{ w: d.activeUsers7d * 100 / maxDept }]}
             value={d.activeUsers7d} unit={tx("人")}
-            sub={tx("30 天 {0} 需求{1}", [d.tasks30d, d.tasks30d > 0 ? tx(" · 完成 {0}%", [Math.round(d.done30d * 100 / d.tasks30d)]) : ''])} />)}
+            sub={tx("30 天 {0} 需求{1}", [d.tasks30d, d.tasks30d > 0 ? tx(" · 完成 {0}%", [percentOf(d.done30d, d.tasks30d)]) : ''])} />)}
         </div>
       </section>
 
@@ -276,7 +273,7 @@ export default function OperationsInsights() {
       <header className="oi-panel-header"><div className="oi-panel-title"><span className="oi-panel-icon"><Icon name="activity" /></span><div><h3>{tx("自动化健康")}</h3><p>{automation.enabled || 0}{tx(" 条已启用 / 共 ")}{automation.schedules || 0}{tx(" 条计划")}</p></div></div>
         <span className={'oi-health-badge ' + (automation.failed7d ? 'warn' : automation.runs7d ? 'ok' : '')}>{automation.failed7d ? tx("近 7 天失败 {0} 次", [automation.failed7d]) : automation.runs7d ? tx("近 7 天无失败") : tx("暂无运行")}</span></header>
       <div className="oi-body oi-auto-grid">
-        <StackBars trend={trend} />
+        {runsTotal > 0 && <StackBars trend={trend} />}
         {failing.length > 0 && <div className="oi-fail-list" tabIndex={0} role="region" aria-label={tx("最近失败的计划")}>
             <span className="oi-label">{tx("最近失败的计划 ")}<em>{tx("近 7 天")}</em></span>
             {failing.map((f, i) => {
@@ -300,7 +297,7 @@ export default function OperationsInsights() {
             </div>)}
           </details>}
         {failing.length === 0 && topErrors.length === 0 &&
-          <div className={'oi-healthy' + (automation.runs7d ? '' : ' is-empty')}><Icon name={automation.runs7d ? 'check' : 'activity'} /><span><b>{automation.runs7d ? tx("近 7 天运行平稳") : tx("暂无自动化运行记录")}</b><small>{automation.runs7d ? tx("已触发 {0} 次，未记录失败。", [automation.runs7d]) : tx("计划运行后，这里会展示触发情况与异常。")}</small></span></div>}
+          <div className={'oi-healthy' + (automation.runs7d ? '' : ' is-empty')}><Icon name={automation.runs7d ? 'check' : 'activity'} /><span><b>{automation.runs7d ? tx("近 7 天运行平稳") : tx("暂无自动化运行记录")}</b>{automation.runs7d > 0 && <small>{tx("已触发 {0} 次，未记录失败。", [automation.runs7d])}</small>}</span></div>}
       </div>
     {failureDetail && <Modal wide title={tx("自动化失败详情")} icon="alert" onClose={() => setFailureDetail(null)}>
       <div className="oi-failure-modal">
@@ -316,7 +313,7 @@ export default function OperationsInsights() {
       <header className="oi-panel-header"><div className="oi-panel-title"><span className="oi-panel-icon"><Icon name="monitor" /></span><div><h3>{tx("执行环境")}</h3><p>{tx("Agent 安装与登录状态")}</p></div></div>
         <span className="oi-total-badge">{adoption.runnersOnline || 0} / {adoption.runnersTotal || 0}{tx(" 台在线")}</span></header>
       <div className="oi-body">
-        {Object.keys(agents).length === 0 && <div className="oi-chart-empty"><Icon name="monitor" /><b>{tx("暂无执行环境")}</b><span>{tx("连接执行机后，即可查看 Agent 可用情况。")}</span></div>}
+        {Object.keys(agents).length === 0 && <div className="oi-chart-empty"><Icon name="monitor" /><b>{tx("暂无执行环境")}</b></div>}
         {Object.entries(agents).map(([key, item]) => {
           const hasAuth = item.authed + item.unauthed > 0
           const unknown = Math.max(0, item.installed - item.authed - item.unauthed)
@@ -329,7 +326,7 @@ export default function OperationsInsights() {
             value={item.installed} unit={tx("台")}
             sub={hasAuth ? <>{tx("已登录 ")}<em className="ok">{item.authed}</em>{item.unauthed > 0 && <>{tx(" · 待登录 ")}<em className="warn">{item.unauthed}</em></>}{unknown > 0 && tx(" · 待上报 {0}", [unknown])}</> : tx("已安装")} />
         })}
-        <p className="oi-note"><Icon name="shield" />{tx("Codex 需在对应电脑上完成账号登录。")}</p>
+        {agents.codex?.unauthed > 0 && <p className="oi-note"><Icon name="shield" />{tx("Codex 需在对应电脑上完成账号登录。")}</p>}
       </div>
     </section>
     </div>

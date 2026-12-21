@@ -74,7 +74,7 @@ function openAgentsPanel(options) {
       '<div class="sch-head ws-page-head">' +
       '<span class="sch-h-ico">' + _AG_ICON + '</span>' +
       '<div class="sch-h-txt"><span class="sch-h-kicker" id="agKicker" data-i18n="eyebrow.agent_runtime">AGENT RUNTIME</span>' +
-      '<b class="sch-h-title" id="agTitle">Agent 管理</b>' +
+      '<b class="sch-h-title" id="agTitle">引擎管理</b>' +
       '<i class="sch-h-sub" id="agSubtitle">管理本机的 Agent、模型与可用状态</i></div>' +
       '<nav class="ag-tabs" role="tablist" aria-label="Agent 管理视图">' +
         '<button role="tab" data-agtab="agents">Agent</button>' +
@@ -207,7 +207,7 @@ function _agSyncHeader() {
   const addRuntime = p.querySelector('#agAddRuntime');
   if (addRuntime) addRuntime.hidden = true;
   if (kicker) kicker.textContent = runners ? 'EXECUTION CONTROL' : 'AGENT RUNTIME';
-  if (title) title.textContent = runners ? 'Runner 管理' : 'Agent 管理';
+  if (title) title.textContent = '引擎管理';
   if (subtitle) subtitle.textContent = runners
     ? '节点健康与接单状态'
     : '管理本机的 Agent、模型与可用状态';
@@ -249,7 +249,7 @@ async function _agLoad(force, target, notified = false) {
   if (!loaded) {
     if (runners) { _agOpen = ''; _agConfirm = ''; _agDrawerSync(); }
     box.innerHTML = '<div class="ag-load"><i></i><i></i><i></i>' +
-      '<span>' + (runners ? '正在读取运行节点…' : '正在查看本机底座…') + '</span></div>';
+      '<span>' + (runners ? '正在读取运行节点…' : '正在检测本机引擎…') + '</span></div>';
     _agTranslate(box);
   }
   let flight = !force && _agFlights[view], result;
@@ -470,6 +470,10 @@ function _agPresentation(a, ak) {
     : state === 'broken' ? issue || _agMessage(a.whyMessage || a.why, '安装组件无法正常启动，请修复后重试。')
     : state === 'runnerUpdate' ? _agMessage(a.why || a.whyMessage, '请更新执行机以使用企业模型')
     : state === 'unknown' ? _agMessage(null, '状态暂时无法识别，请重新探测。') : _agMessage(a.whyMessage || a.why, issue || '');
+  if (a.bundled && needsSetup) {
+    return { state, label, tone: info.tone || state, reason, issue, installed, canProbe, probe, probeCurrent,
+      primaryAction: 'check', primaryLabel: '检查内置组件', guideLabel, configMode };
+  }
   return { state, missingAdapter, label, tone: info.tone || state, reason, issue, installed, canProbe,
     primaryAction, primaryLabel: configMode === 'account' ? '引导配置厂商账号' : configMode === 'cli' ? '引导配置 CLI' : primaryLabel,
     configMode, guideLabel, probe, probeCurrent };
@@ -505,9 +509,9 @@ function _agRender() {
   const machines = _agMachines();
   box.innerHTML = '<div id="agCustomAgents"></div>' +
     (machines.length ? machines.map(_agMachineHtml).join('')
-      : '<div class="ag-blank">' + _AG_ICON + '<b>本机底座暂不可用</b><span>' +
-        esc(_agData.env?.why || '当前客户端的 Runner 尚未连接，连接后会显示本机底座。') +
-        '</span><span>云端底座请在「云端电脑」中管理。</span>' +
+      : '<div class="ag-blank">' + _AG_ICON + '<b>本机引擎暂不可用</b><span>' +
+        esc(_agData.env?.why || '本机 Runner 尚未连接，连接后会显示可用引擎。') +
+        '</span><span>请在「云端环境」中管理远程执行机。</span>' +
         '<button class="btn-mini" data-arefresh>重新探测</button></div>');
   _agDrawerSync();
   const wrap = document.getElementById('agDrawerWrap');
@@ -623,7 +627,7 @@ function _agRowHtml(a, m) {
 
     '<div class="ag-quick">' +
       (status.primaryAction === 'probe' ? _agProbeButton(ak) :
-        '<button type="button" class="btn-mini primary" ' + ({ install: 'data-ainstall',
+        '<button type="button" class="btn-mini primary" ' + ({ install: 'data-ainstall', check: 'data-acheck',
           details: 'data-atoggle', refresh: 'data-arefresh', configure: 'data-aconfigure', uninstall: 'data-aunin' }[status.primaryAction]) + '="' + esc(ak) + '"' +
           (status.configMode ? ' data-config-mode="' + status.configMode + '"' : '') +
           (busy ? ' disabled' : '') + '>' + status.primaryLabel + '</button>') +
@@ -750,9 +754,9 @@ function _agModelHtml(a) {
 
 function _agUninstallConfirmation(a, ak, externalSetup) {
   if (_agConfirm !== ak || !_agCanUninstall(a)) return '';
-  return '<div class="sch-confirm"><div>真的把 ' + esc(a.name) + ' 从执行机上卸掉？' +
+  return '<div class="sch-confirm"><div>确定卸载 SoduWork 管理的 ' + esc(a.name) + ' 副本？' +
     '<i>' + (externalSetup ? '将移除 SoduWork 管理的副本。此执行机目前无法一键重装。'
-      : '这台机器上所有人都会少一个能派活的助手；手上正在跑的活会失败。装回来只要点一次「装上」。') + '</i></div>' +
+      : '使用此副本的任务可能会中断。其他渠道安装的程序会保留。') + '</i></div>' +
     '<div class="sch-c-ops">' +
     '<button class="btn-mini" data-acancel="1">算了</button>' +
     '<button class="btn-mini danger-solid" data-adoun="' + esc(ak) + '">确定卸载</button>' +
@@ -807,7 +811,7 @@ function _agBodyHtml(a, s, ak) {
     (status.missingAdapter && a.desktopAppDetected !== true ? '<div class="ag-note">' +
       esc(_agTx('如果你已安装 DeepSeek Harness App，还需安装命令行适配器，SoduWork 才能调用它。')) + '</div>' : '') +
     (status.issue && status.issue !== why ? '<div class="ag-note">' + esc(status.issue) + '</div>' : '') +
-    (warn && !status.installed ? '<div class="ag-note">' + esc(warn) + '</div>' : '') +
+    (warn && !status.installed && warn !== why && warn !== status.issue ? '<div class="ag-note">' + esc(warn) + '</div>' : '') +
     /* Group model settings with configuration instructions in the drawer. */
     _agModelHtml(a) +
     (status.installed && s !== 'runnerUpdate' && (a.modelPick || accountConfig || cliConfig) ? '<div class="ag-ops">' +
@@ -853,7 +857,8 @@ function _agBodyHtml(a, s, ak) {
       (/^https:\/\//i.test(a.source || '') ? '<button class="btn-mini" data-aguide="' +
         esc(a.source) + '">' + esc(a.source) + '</button>' : '') +
       '<button class="btn-mini" data-arefresh' + dis + '>重新探测</button>' + upgrade + uninstall + '</div>'
-    : bundled ? '' : (a.installHow && !status.installed ? '<div class="ag-cfg"><b>' + _agTx('安装说明') +
+    : bundled ? '<div class="ag-ops"><button class="btn-mini" data-acheck="' + esc(ak) + '"' + dis + '>检查内置组件</button></div>'
+    : (a.installHow && !status.installed ? '<div class="ag-cfg"><b>' + _agTx('安装说明') +
       '</b><span>' + esc(_agTx(a.installHow)) + '</span></div>' : '') + '<div class="ag-ops">' +
       (status.installed || s === 'broken'
         ? '<button class="btn-mini" data-acheck="' + esc(ak) + '"' + dis + '>检查版本</button>' +
@@ -869,7 +874,7 @@ function _agBodyHtml(a, s, ak) {
      * Confirm uninstallation inline with its consequences rather than window.confirm.
      */
     _agUninstallConfirmation(a, ak, externalSetup) +
-    (job ? _agJobHtml(job) : '') +
+    (job ? _agJobHtml(job, bundled ? why : '') : '') +
     /* Place diagnostic paths and configuration files at the bottom. */
     '<details class="cfg-details"><summary>安装与配置信息</summary>' +
       '<div class="ag-facts">' +
@@ -887,7 +892,7 @@ function _agBodyHtml(a, s, ak) {
   '</div>';
 }
 
-function _agJobHtml(job) {
+function _agJobHtml(job, shownReason = '') {
   if (['login', 'login-reuse', 'login-isolated'].includes(job.action)) return '<div class="ag-cfg"><b>Codex 账号</b><span>请在授权窗口中查看登录进度。</span></div>';
   const running = job.state === 'running';
   const title = { install: '正在安装', repair: '正在修复安装', update: '正在安装', uninstall: '正在卸载',
@@ -900,12 +905,13 @@ function _agJobHtml(job) {
   /* Log lines live inside <pre data-alog>, which the DOM adapter deliberately
    * leaves alone; translate each line here instead. The head-model filter in
    * _agPoll still matches the original Chinese prefix on raw j.lines. */
+  const detail = _agTx(job.detail || (running ? runningHint : ''));
   const lines = (job.lines || []).slice(-40).map(l => esc(_agTx(l))).join('\n');
   return '<div class="ag-job">' +
     '<div class="ag-job-h">' +
       (running ? '<span class="ag-spin"></span>' : '') +
       '<b>' + (running ? _agTx(title) + '…' : _agTx(job.state === 'lost' ? '作业记录已失效' : job.ok ? '完成' : failed)) + '</b>' +
-      '<span>' + esc(_agTx(job.detail || (running ? runningHint : ''))) + '</span>' +
+      '<span>' + esc(detail === shownReason ? '' : detail) + '</span>' +
       (job.state === 'lost' ? '<button class="btn-mini" data-arefresh>重新探测</button>' : '') +
       (running ? '' : '<button class="ag-job-t btn-mini" data-aclose="' + esc(job.key) + '">收起</button>') +
     '</div>' +
@@ -1073,6 +1079,7 @@ async function _agRun(ak, action) {
   if (_agJobs[ak]?.state === 'running') return;
   if (Object.hasOwn(_AG_GUIDED, action)) {
     const status = _agPresentation(agent, ak);
+    if (agent.bundled && ['install', 'repair', 'update'].includes(action)) return;
     if (action === 'install' && status.state === 'broken') action = 'repair';
     if (action === 'install' && status.installed) action = 'update';
     if (action === 'update' && (!status.installed || !_agCanUpdate(agent))) return;

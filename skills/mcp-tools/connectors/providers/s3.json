@@ -5,6 +5,14 @@
   "category": "云存储",
   "description": "S3 兼容对象存储通用连接器：桶列表、对象列表、对象读取与写入。鉴权为 AWS Signature V4（请求级签名），由运行器专用运行时计算，连接器不持有静态 Bearer。兼容 AWS S3 与 MinIO 自托管端点。",
   "runtimeKind": "s3",
+  "setup": {
+    "kind": "service",
+    "tls": {
+      "mode": "scheme",
+      "key": "S3_ENDPOINT",
+      "localOnly": true
+    }
+  },
   "officialDocs": [
     "https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListBuckets.html",
     "https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html",

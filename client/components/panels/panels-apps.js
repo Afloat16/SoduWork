@@ -49,7 +49,6 @@ function removeFavoriteApp(key) {
 }
 
 /* Creation still selects an app type; catalog cards identify only the local installation source. */
-const APP_KIND_LABELS = { web: '网页即用', desktop: '桌面客户端', lite: '轻即用' };
 function appSourceTagHtml(app) {
   return app.item.personal ? '<span class="appsx-source-tag">本机</span>' : '';
 }
@@ -262,7 +261,7 @@ function appsSectionsFor(list) {
       const local = installed.find(candidate => candidate.item.personal && (
         candidate.item.sourcePluginId === app.item.pluginId ||
         (candidate.item.key && candidate.item.key === app.item.key && /^https?:/.test(candidate.row.source?.url || '') && candidate.row.source.url === app.row.source?.url)));
-      return local ? { ...local, item: { ...local.item, coverUrl: app.item.coverUrl || local.item.coverUrl } } : app;
+      return local ? { ...local, recommendation: app.item } : app;
     }).filter(app => !query || (app.title + ' ' + app.desc).toLowerCase().includes(query));
   // Recommendations are independent exposure groups and may include a favorited installed application.
   // Favorites and the remaining personal list are mutually exclusive to avoid duplicates.
@@ -316,8 +315,7 @@ function appsCardHtml(app, index, recommended, conversation) {
   const favorite = '<button class="appsx-act appsx-fav' + (faved ? ' is-fav' : '') + '" type="button" aria-pressed="' + faved + '" title="' +
     (faved ? '取消常用' : '收藏为常用') + '" aria-label="' + (faved ? '取消常用' : '收藏为常用') + '">' + APPS_ICONS.star + '</button>';
   const needsSync = !app.item.personal && (!app.item.installed || app.item.updateAvailable);
-  let cover = '';
-  try { const url = new URL(app.item.coverUrl || app.item.marketPolicy?.coverUrl || ''); if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password) cover = url.href; } catch (_) {}
+  const cover = recommended && window.SoduWorkPluginCatalogFormat?.marketCover(app.recommendation || app.item);
   if (recommended) return '<div class="appsx-card appsx-cover-card" data-app-index="' + index + '" role="button" tabindex="0" aria-label="' + escapeAppsHtml(app.title) + '">' +
     '<div class="appsx-cover">' + (cover ? '<img src="' + escapeAppsHtml(cover) + '" alt="" loading="lazy" referrerpolicy="no-referrer">' : '<span>' + APPS_GLYPH + '</span>') +
     '</div><div class="appsx-cover-info"><div class="appsx-cover-copy"><div class="appsx-cover-meta"><span class="appsx-app-ico' + (customIcon ? ' has-img' : '') + '">' + (customIcon || APPS_GLYPH) + '</span>' +
@@ -637,21 +635,6 @@ async function openConversationApplication(pluginId) { return openAppFromItem((a
 async function settingsConversationApplication(pluginId) { return openAppSettings(await conversationApplication(pluginId)); }
 function conversationCardHtml(item) {
   return appsCardHtml({ item, title: String(item.name || '即用'), desc: String(item.description || '') }, 0, false, true);
-}
-
-/*
- * Route plugin management through workspace navigation to update sidebar selection;
- * standalone windows fall back to the plugin panel.
- */
-function openAppsPluginsPage() {
-  if (document.documentElement.getAttribute('data-desk-panel') === 'workspace' &&
-      window.WorkspaceHost && typeof window.WorkspaceHost.open === 'function') {
-    window.WorkspaceHost.open('skills');
-    return;
-  }
-  if (typeof openSkillPanel !== 'function') { sayAppsMessage('插件页暂时不可用，请更新客户端'); return; }
-  closeAppsPanel();
-  openSkillPanel();
 }
 
 /* Local installation uses the personal-plugin package selection, preflight, and save flow. */

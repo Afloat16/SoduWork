@@ -5,6 +5,7 @@ import { Icon, Modal, SelectMenu } from '../ui.jsx'
 import ConnectorIcon from '../components/ConnectorIcon.jsx'
 import './McpConnectionForm.css'
 import { parseArguments, formatArguments } from './mcp-arguments.js'
+import '../../../client/core/connector-setup.js'
 import '../../../client/components/panels/connector-config.js'
 
 const blank = () => ({ id: '', name: '', type: 'http', command: 'npx', args: [], env: {},
@@ -48,6 +49,7 @@ export function McpForm({ initial, template, onClose, onSave, busy, publishLabel
   const [v, setV] = useState(() => ({ ...blank(), ...initial }))
   const [argsText, setArgsText] = useState(() => formatArguments(initial?.args))
   const [envText, setEnvText] = useState(toPairs(initial?.env))
+  const [tlsChoice, setTlsChoice] = useState(null)
   const [hdrText, setHdrText] = useState(toPairs(initial?.headers))
   const [allowed, setAllowed] = useState((initial?.enabledTools || []).join('\n'))
   const [denied, setDenied] = useState((initial?.disabledTools || []).join('\n'))
@@ -56,18 +58,34 @@ export function McpForm({ initial, template, onClose, onSave, busy, publishLabel
   const [connecting, setConnecting] = useState(false)
   const guard = useRef({ id: 0, alive: true, pending: false, verified: '', result: null })
   const isHttp = v.type === 'http'
-  const fields = template?.connectionFields || []
-  const typed = !!template?.configurable && fields.length > 0
-  const env = parsePairs(envText)
+  const config = window.SoduWorkConnectorConfig
+  const setup = config.setup(template)
+  const fields = setup && Array.isArray(template?.connectionFields) ? template.connectionFields : []
+  const typed = !setup || !!template?.configurable && fields.length > 0
+  const tls = setup?.tls
+  const endpoint = tls?.mode === 'scheme' && fields.find(f => f.key === tls.key)
+  const tlsToggle = tls && !endpoint
+  const visibleFields = fields.filter(f => !tlsToggle || (f.key !== tls.key && f.key !== tls.local))
+  const raw = parsePairs(envText)
+  const saved = initial?.id ? initial.env || {} : null
+  const { env, enabled: tlsEnabled } = config.formTls(setup || {}, raw, saved, tlsChoice)
+  const canChangeTls = !!setup && config.canChangeTls(setup, raw, endpoint)
+  const changeTls = enabled => {
+    if (endpoint) setEnvText(toPairs(config.withTls(setup, raw, enabled, endpoint)))
+    else setTlsChoice(enabled)
+  }
+  const needsCa = tlsToggle && tlsEnabled && !config.tlsEnabled(setup, env)
   const set = key => e => setV(old => ({ ...old, [key]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }))
   const setKc = key => e => setV(old => ({ ...old, keycloak: { ...old.keycloak, [key]: e.target.value } }))
-  const setEnv = (key, value) => setEnvText(toPairs({ ...env, [key]: value }))
+  const setEnv = (key, value) => setEnvText(toPairs({ ...raw, [key]: value }))
   let args = [], argsError = ''
   try { args = parseArguments(argsText) } catch (error) { argsError = tx(error.message) }
   const spec = { ...v, name: v.name.trim(), args,
     env, headers: isHttp ? parsePairs(hdrText) : {}, keycloak: isHttp ? v.keycloak : {},
     startupTimeoutSeconds: Number(v.startupTimeoutSeconds || 10), toolTimeoutSeconds: Number(v.toolTimeoutSeconds || 60),
     enabledTools: names(allowed), disabledTools: names(denied) }
+  const invalidSetup = !setup || !!setup.kind && (!typed || isHttp || spec.command !== 'soduwork-connector' ||
+    args.length !== 1 || template.key !== 'connector-' + args[0])
   const fingerprint = JSON.stringify({ spec, argsText })
   const current = useRef(fingerprint); current.current = fingerprint
   useEffect(() => {
@@ -78,6 +96,12 @@ export function McpForm({ initial, template, onClose, onSave, busy, publishLabel
   const validate = () => {
     if (!isHttp && argsError) throw Error(argsError)
     if (!spec.name) throw Error(tx('请填写连接名称'))
+    if (invalidSetup) throw Error(tx('连接器目录不可用，请刷新后重试'))
+    if (endpoint && !config.endpointAllowed(setup, env[endpoint.key], endpoint))
+      throw Error(tx('连接地址无效，请检查后重试'))
+    if (needsCa) throw Error(tx('当前 Hub 需要 CA 证书才能在本机使用 TLS。请在高级设置中填写。'))
+    if (!tlsEnabled && tls?.ca && env[tls.ca])
+      throw Error(tx('请先清除高级设置中的 CA 证书，再关闭 TLS。'))
     if (isHttp ? !spec.url.trim() : !spec.command.trim()) throw Error(tx(isHttp ? '请填写连接地址' : '请填写启动命令'))
     const missing = fields.find(f => f.required && !String(env[f.key] || '').trim())
     if (missing) throw Error(tx('请填写') + missing.label)
@@ -114,22 +138,31 @@ export function McpForm({ initial, template, onClose, onSave, busy, publishLabel
             if (value !== null) { e.preventDefault(); setEnv(f.key, value) } }}
           onChange={e => setEnv(f.key, e.target.value)} placeholder={f.example || ''} /></label>
   return (
-    <Modal draft={{ v, argsText, envText, hdrText, allowed, denied }} className="connector-form-modal" title={tx(initial?.id ? '管理连接' : '添加连接器')} icon="plug" busy={busy} onClose={onClose}
+    <Modal draft={{ v, argsText, envText, tlsChoice, hdrText, allowed, denied }} className="connector-form-modal" title={tx(initial?.id ? '管理连接' : '添加连接器')} icon="plug" busy={busy} onClose={onClose}
       foot={dismiss => <><button className="btn btn-ghost" disabled={busy} onClick={dismiss}>{tx('取消')}</button><span className="ml-auto" />{extraAction}
-        <button className="btn btn-primary" disabled={busy || testing} onClick={() => run()}>
+        <button className="btn btn-primary" disabled={busy || testing || invalidSetup} onClick={() => run()}>
           {busy || connecting ? tx('正在连接…') : publishLabel || tx(initial?.id ? '保存并连接' : '连接')}</button></>}>
       <div className="connector-form">
         <div className="connector-form-intro"><ConnectorIcon value={template || v} /><div>
           <strong>{template?.name || tx('连接你的业务工具')}</strong>
           <p>{template?.description?.replace(/^.*?通用连接器[^：]*：/,'').split('。')[0] || tx('连接一次，在对话、插件和自动化中使用')}</p></div></div>
-        <fieldset disabled={busy || connecting}>
+        {invalidSetup && <div className="connector-status bad" role="alert">{tx('连接器目录不可用，请刷新后重试')}</div>}
+        <fieldset disabled={busy || connecting || invalidSetup}>
           {!typed && <div className="df-grid">
             <label className="df-field"><span className="f-lbl">{tx('连接名称')}</span><input className="f-in" value={v.name} onChange={set('name')} autoFocus placeholder={tx('例如：团队知识库')} /></label>
             <label className="df-field"><span className="f-lbl">{tx('连接方式')}</span><SelectMenu className="f-in connector-transport" aria-label={tx('连接方式')} value={v.type} onChange={e => {
               setV(old => ({ ...old, type: e.target.value }))
             }}><option value="http">{tx('远程连接')}</option><option value="stdio">{tx('设备上的工具')}</option></SelectMenu></label>
           </div>}
-          {typed ? <div className="connector-fields">{fields.filter(f => f.required && f.type !== 'boolean').map(field)}</div>
+          {typed ? <div className="connector-fields">{visibleFields.filter(f => f.required && f.type !== 'boolean').map(field)}
+            {canChangeTls && <label className="chk-inline connector-write">
+              <input type="checkbox" checked={tlsEnabled} onChange={e => changeTls(e.target.checked)} />
+              <span>{tx('使用 TLS 加密')}
+                {!tlsEnabled && <small>{tx('关闭后，数据将以明文传输。')}</small>}
+                {needsCa && <small>{tx('当前 Hub 需要 CA 证书才能在本机使用 TLS。请在高级设置中填写。')}</small>}
+              </span>
+            </label>}
+          </div>
             : isHttp ? <>
               <label className="df-field"><span className="f-lbl">{tx('连接地址')}</span><input className="f-in" value={v.url} onChange={e => {
                 setV(old => ({ ...old, url: e.target.value, keycloak: {} })); setHdrText('')
@@ -148,7 +181,7 @@ export function McpForm({ initial, template, onClose, onSave, busy, publishLabel
           <details className="connector-advanced"><summary>{tx('高级设置')}<Icon name="chevron" /></summary><div className="connector-advanced-body">
             {typed && <label className="df-field"><span className="f-lbl">{tx('连接名称')}</span><input className="f-in" value={v.name} onChange={set('name')} /></label>}
             <label className="df-field"><span className="f-lbl">{tx('说明')} <em>{tx('选填')}</em></span><input className="f-in" value={v.description} onChange={set('description')} /></label>
-            {typed ? fields.filter(f => !f.required || f.type === 'boolean').map(field)
+            {typed ? visibleFields.filter(f => !f.required || f.type === 'boolean').map(field)
               : !isHttp && <label className="df-field"><span className="f-lbl">{tx('环境变量，每行一项')}</span><textarea className="f-in" rows={3} value={envText} onChange={e => setEnvText(e.target.value)} placeholder="API_TOKEN=…" autoComplete="off" /></label>}
             {isHttp && <details className="connector-auth"><summary>{tx('动态令牌')}</summary><div className="df-grid">
               {AUTH_FIELDS.map(([key,label]) =>

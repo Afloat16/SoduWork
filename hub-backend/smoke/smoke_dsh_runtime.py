@@ -85,8 +85,9 @@ def _native_fixtures(folder: str) -> dict[str, dict]:
 
 def _runtime_tree(root: str, fixtures: dict[str, dict],
                   *, install_native: bool) -> None:
+    _manifest(os.path.join(root, "package.json"), {"name": "@openma/deepseek-harness-acp-runtime"})
     _manifest(os.path.join(root, "node_modules", "@deepseek-ai", "dsh",
-                           "package.json"), {"version": VERSION})
+                           "package.json"), {"name": dsh_runtime.PACKAGE, "version": VERSION})
     for owner, version in (("sharp", "0.35.5"), ("koffi", "3.1.1"), ("@vscode/ripgrep", "1.18.0")):
         selected = {name: item["version"] for name, item in fixtures.items()
                     if ("sharp" if "/sharp-" in name else "koffi" if "/koffi-" in name else "@vscode/ripgrep") == owner}
@@ -252,6 +253,8 @@ def main() -> int:
     _long_path_extraction()
     checks = _native_platform_matrix()
     with tempfile.TemporaryDirectory(prefix="soduwork-dsh-runtime-") as data_root:
+        # macOS temporary directories may be reached through the /var alias.
+        data_root = os.path.realpath(data_root)
         fixtures = _native_fixtures(os.path.join(data_root, "native-fixtures"))
         issue = dsh_runtime.runtime_issue(data_root, VERSION)
         assert "尚未准备好" in issue
@@ -567,7 +570,8 @@ def main() -> int:
             dsh_runtime.subprocess.Popen = original_popen
             dsh_runtime._kill_tree = original_kill
 
-        dsh_runtime.remove_host(data_root)
+        with dsh_runtime.lock_host(root, exclusive=True):
+            dsh_runtime.remove_host(data_root)
         assert not os.path.exists(root)
         checks += 1
 

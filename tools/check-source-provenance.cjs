@@ -6,7 +6,15 @@ const crypto = require('node:crypto');
 const ROOT = path.resolve(__dirname, '..');
 const INVENTORY = 'third-party/source-files.json';
 const ROOTS = ['client/vendor/', 'client/assets/connector-brands/'];
-const LICENSES = new Set(['MIT', 'BSD-3-Clause', 'Apache-2.0', 'CC0-1.0']);
+const UPSTREAM_LICENSES = new Set(['MIT', 'BSD-3-Clause', 'Apache-2.0', 'CC0-1.0']);
+function reviewedLicense(component) {
+  // A source record can describe a third-party icon even when we maintain its metadata.
+  if (component.notices.some(notice => notice?.path === 'LICENSE')) {
+    return component.source.startsWith('project:') && component.notices.length === 1 &&
+      component.license === 'LicenseRef-MITNC-1.0';
+  }
+  return UPSTREAM_LICENSES.has(component.license);
+}
 const validPath = name => typeof name === 'string' && name.length > 0 &&
   !/[\\:\0]/.test(name) && !name.startsWith('/') &&
   name.split('/').every(part => part && part !== '.' && part !== '..');
@@ -40,7 +48,7 @@ function check(root = ROOT) {
   for (const component of inventory.components) {
     if (!component || typeof component.id !== 'string' || !component.id || ids.has(component.id) ||
         typeof component.source !== 'string' || !component.source || !component.reviewBasis ||
-        !LICENSES.has(component.license) || !Array.isArray(component.notices) || !component.notices.length ||
+        !Array.isArray(component.notices) || !component.notices.length || !reviewedLicense(component) ||
         !Array.isArray(component.files) || !component.files.length) {
       errors.push('Incomplete or unreviewed component: ' + (component?.id || 'unknown')); continue;
     }

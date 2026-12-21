@@ -23,11 +23,10 @@ html[data-skin="box"]:not([data-theme="vivid"]:is([data-character="box"],[data-c
   /* The preferences window and workspace share the same controls. Keep these
      tokens local so switching to settings never recolors a conversation. */
   & :is(
-    #wsSettingsDialog,.ws-rail-settings,.workspace-shell[data-layout="settings"] :is(#wsNav,.ws-profile),
+    #wsSettingsDialog,.ws-rail-settings,.workspace-shell[data-layout="settings"] #wsNav,
     #personalAccountPanel,#usagePanel,#agPanel,#agDrawerWrap,#mdPanel,.md-delete-dialog,
     #sessionMemoryPanel,[data-rail-view="memory"],[data-view="memory"],
-    :root[data-workspace-view="memory"] [data-rail-menu="more"],
-    #cloudEnvironmentPanel,.ce-dialog,#caPanel,#archivePanel,#settingsPanel,#skinManager,#shortcutsPanel,
+    #cloudEnvironmentPanel,.ce-dialog,#caPanel,#archivePanel,#settingsPanel,#skinManager,#shortcutsPanel,#companionsPanel,
     .ws-nav-group .ws-nav-item:has(.ws-settings-icon)
   ){
     --box-ui-color:color-mix(in srgb,var(--box-ui-blue) 84%,var(--ink));

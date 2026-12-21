@@ -4,9 +4,7 @@ const secretFile = require('../../core/connector-secret-file');
 
 // Only host-owned catalog IDs confer a creation context. A name, key, prompt,
 // renderer flag or reference to a creator in an attachment cannot activate it.
-const BUILDER_ID = 'local:plugin-builder';
-const SKILL_STUDIO_ID = 'local:skill-studio';
-const MCP_STUDIO_ID = 'local:mcp-studio';
+const { plugin: BUILDER_ID, skill: SKILL_STUDIO_ID, connector: MCP_STUDIO_ID } = require('../../core/creator-registry');
 const creators = new Set([BUILDER_ID, SKILL_STUDIO_ID, MCP_STUDIO_ID]);
 const secretWarning = '创建材料中可能含有凭据。请移除密码、密钥或令牌，改用占位符，授权时再安全填写。';
 
@@ -30,6 +28,10 @@ function check(ids, turn, text, open) {
     return failure('创建时一次只能使用一个创建助手，请取消其他插件和技能后重试。');
   if (turn.source === 'automation' || turn.controlled || turn.taskExecution?.acceptanceOnly)
     return failure('请另开普通对话进行创建。');
+  if (ids[0] === MCP_STUDIO_ID && [text, turn.inputPreparation?.userText, turn.promptText, open?.sessionTitle,
+    ...(Array.isArray(open?.contextPrompts) ? open.contextPrompts : []),
+    ...(turn.pluginInputs || []).flatMap(row => Object.values(row.inputValues || {}))].some(value => credentials.configuration(value, true)))
+    return failure('请只发送连接名称和标签，在卡片中填写连接配置。');
   if ([text, turn.inputPreparation?.userText, turn.promptText, open?.sessionTitle].some(credentials.contains) ||
       (Array.isArray(open?.contextPrompts) && open.contextPrompts.some(credentials.contains)) ||
       turn.pluginInputs?.some(row => Object.entries(row.inputValues || {}).some(([key, value]) =>

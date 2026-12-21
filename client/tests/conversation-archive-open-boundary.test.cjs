@@ -75,6 +75,33 @@ test('desktop preview keeps its transcript, draft and handle across failed activ
   assert.equal(f.sends.length, 0);
 });
 
+test('a shared desktop task opens and continues the original transcript without reviving a previous review or task queue', async () => {
+  const row = { ...opened('original'), sharedOnDevice: true,
+    taskBindings: [{ taskId: 'old-task' }], activeTaskId: 'old-task',
+    acceptanceSession: { approvalId: 'old-review', acceptanceMode: 'manual' } };
+  const preview = { ...row, ref: 'shared-preview', localReplica: true,
+    snapshot: { ...row.snapshot, localReplica: true, execution: { readOnly: true, canContinueOnDevice: true } } };
+  const f = fixture((_options, n) => n === 1 ? preview : row);
+  f.owner('account-b');
+  f.ctx._sessionOptions = { passiveHistory: true, taskSession: true, projectId: 'sidebar-project' };
+  const restored = [];
+  f.ctx._bindCollaborationTask = id => restored.push(id);
+  f.ctx._restoreCollaboration = id => restored.push(id);
+  assert.equal(await f.controller._ensure('original'), true);
+  assert.deepEqual(f.opens[0], { chatId: 'original', historyIntent: 'view' });
+  assert.equal(f.ctx._snap.messages[0].text, 'original saved history');
+  assert.equal(await f.controller._ensure('original', preview.ref), true);
+  assert.equal(f.opens[1].historyIntent, 'continue');
+  assert.equal(f.opens[1].chatId, 'original');
+  assert.deepEqual(restored, []);
+  for (const key of ['projectId', 'taskSession', 'taskRef', 'approvalId', 'acceptanceSession']) {
+    assert.equal(f.opens[1][key], undefined, key);
+    assert.equal(f.ctx._sessionOptions[key], undefined, key);
+  }
+  assert.equal(f.ctx._ref, row.ref);
+  assert.equal(f.ctx._boundFromServer, false);
+});
+
 test('sidebar requirement browsing paints the local snapshot once and activates its authorized binding only on continuation', async () => {
   const preview = { ...opened('original'), ref: 'req-preview', localReplica: true,
     taskBindings: [{taskId:'task', title:'Saved task'}], activeTaskId:'task',

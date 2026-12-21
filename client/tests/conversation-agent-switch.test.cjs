@@ -381,7 +381,7 @@ test('retiring a recovered segment waits for its actual user receipt before free
   assert.equal(segments.read(f.app, row.id).historyRecovery.transcriptTail, undefined);
 });
 
-for (const outcome of ['ended', 'interrupted before restart']) test(
+for (const outcome of ['ended', 'interrupted before restart', 'parallel writes interrupted', 'partial batch interrupted']) test(
   'Pi turn ' + outcome + ' with an unknown publication accepts only new messages in the original chat', async t => {
   const f = fixture(t, { persistPiTurns: true }), actor = identity('alice'), id = 'original-pi';
   const file = path.join(f.root, 'pi-agent', 'sessions', 'fixture', id + '.jsonl');
@@ -403,6 +403,11 @@ for (const outcome of ['ended', 'interrupted before restart']) test(
     { type: 'message', id: 'operation', parentId: 'policy', message: { role: 'assistant', stopReason: 'toolUse',
       content: [{ type: 'thinking', thinking: 'fixture' }, { type: 'text', text: 'Publishing the fixture' },
         { type: 'toolCall', id: 'lost-call', name: 'bash', arguments: { command: 'publish-fixture-agent' } }] } }];
+  if (outcome.endsWith('interrupted')) {
+    entries.at(-1).message.content.push({ type: 'toolCall', id: 'parallel-write', name: 'write', arguments: { path: 'output.txt' } });
+    if (outcome === 'partial batch interrupted') entries.push({ type: 'message', id: 'partial', parentId: 'operation',
+      message: { role: 'toolResult', toolCallId: 'parallel-write', toolName: 'write', content: [{ type: 'text', text: 'Saved' }] } });
+  }
   fs.writeFileSync(file, entries.map(entry => JSON.stringify(entry)).join('\n') + '\n');
   f.archives.set(file, { raw: { sessionId: id, historyRow: () => row }, messages: [] });
   const openHistory = () => require('../main/conversation/shared-history.cjs').create({ app: f.app, session: f.bridge,
@@ -443,6 +448,10 @@ for (const outcome of ['ended', 'interrupted before restart']) test(
     const newArchive = f.archives.get(handle.resumeLocation());
     assert.deepEqual(newArchive.messages, []);
     assert.equal(handle.snapshot().tools.find(tool => tool.callId === 'lost-call').state, 'unknown');
+    if (outcome.endsWith('interrupted')) {
+      assert.equal(handle.snapshot().tools.find(tool => tool.id === id + ':parallel-write').state,
+        outcome === 'partial batch interrupted' ? 'done' : 'unknown');
+    }
     assert.ok(!f.openings[0].contextPrompts.join('\n').includes('publish-fixture-agent'));
     f.busy = true;
     await assert.rejects(history.verifyRetiredToolSend(id, active, sources), { code: 'HISTORY_UNRESOLVED_TOOLS' });

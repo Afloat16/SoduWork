@@ -759,9 +759,11 @@ class ExecutionLaunchIsolationTests(unittest.TestCase):
     def test_real_surviving_descendant_keeps_failed_launch_cleanup_active(self):
         entered, release = threading.Event(), threading.Event()
         child_file = Path(self.folder, 'isolated-child-pid')
+        # The polling thread treats existence as readiness. Publish only a complete PID.
         source = ('import pathlib,subprocess,sys; '
                   'p=subprocess.Popen([sys.executable,"-c","import time; time.sleep(60)"], '
-                  'start_new_session=True); pathlib.Path(sys.argv[1]).write_text(str(p.pid))')
+                  'start_new_session=True); target=pathlib.Path(sys.argv[1]); '
+                  'tmp=target.with_suffix(".tmp"); tmp.write_text(str(p.pid)); tmp.replace(target)')
         argv = [sys.executable, '-c', source, str(child_file)]
         self.prepare.return_value = ({'id': 'fixture-spool'}, argv)
         self.kill.return_value = False

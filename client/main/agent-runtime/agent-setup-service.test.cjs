@@ -5,9 +5,20 @@ const assert = require('node:assert/strict');
 const { create, valid } = require('./agent-setup-service.cjs');
 const { definitions, name, prepare, currentTurn } = require('../pi-session/agent-setup-tool.cjs');
 const policies = require('../access-control/policy');
+const progress = require('../pi-session/tool-progress');
 
 const identity = { hub: 'https://hub.example', clientId: 'device', session: 'fixture-session' };
 const target = { runnerId: 'office-1', agentKey: 'copilot' };
+test('only a guided broken account Codex install requests component repair', async () => {
+  for (const state of ['broken', 'missing']) {
+    const f = fixture({ agent: { key: 'codex', setupState: state } });
+    const result = await f.run('install', { agentKey: 'codex' });
+    assert.equal(result.state, 'running');
+    assert.deepEqual(f.calls.at(-1).body, { runnerId: target.runnerId, key: 'codex',
+      ...(state === 'broken' ? { action: 'update', repair: true } : { action: 'install' }) });
+  }
+});
+
 function fixture(options = {}) {
   const agent = { key: target.agentKey, setupState: 'missing', installed: false, installer: 'npm',
     dependencyEnvironment: { scope: 'agent', runtime: 'node', version: '22.23.3', supported: true }, ...options.agent };
@@ -18,7 +29,7 @@ function fixture(options = {}) {
   const cloud = { id: target.runnerId, online: true, canManage: true, ...options.cloud };
   let owner = identity, submitted = 0;
   const calls = [];
-  const service = create({ identity, current: () => owner, pollWindowMs: 0,
+  const service = create({ identity, current: () => owner, pollWindowMs: 0, app: options.app, sessionId: options.sessionId,
     privateSelection: options.useLocalStore ? undefined : options.privateSelection || (() => null),
     privateProbe: options.privateProbe,
     async request(user, url, init) {
@@ -76,9 +87,12 @@ test('exact Runner binding, private dependency plan and independent install/prob
   assert.deepEqual(received, [{ key: 'copilot', runnerId: 'office-1', action: 'install' }]);
   assert.equal(f.calls.filter(c => c.path === 'agent-setup').length, 2, 'polling must not reprobe every runtime');
   Object.assign(f.job, { state: 'done', ok: true });
+  const pendingCheck = await f.run('status');
+  assert.equal(pendingCheck.state, 'unverified');
+  assert.equal(pendingCheck.ok, false);
+  Object.assign(f.agent, { installed: true, setupState: 'ready' });
   const done = await f.run('status');
   assert.equal(done.ok, true); assert.equal(done.operation, 'install'); assert.equal(done.probeKind, undefined);
-  Object.assign(f.agent, { installed: true, setupState: 'ready' });
   assert.equal((await f.run('install')).state, 'guidance');
   assert.equal((await f.run('probe')).operation, 'probe');
   f.job.action = 'probe';
@@ -86,6 +100,96 @@ test('exact Runner binding, private dependency plan and independent install/prob
   assert.equal(checked.probeKind, 'agent-execution'); assert.equal(checked.ok, true);
   assert.ok(f.calls.some(c => c.path === 'agent-setup/job/runner%7Coffice-1%7Crun1'));
 });
+
+test('progress uses runner time across log rotation and exposes only approved fields', async () => {
+  const f = fixture({ job: { phase: 'supplement', lines: Array(400).fill('secret'),
+    elapsedSeconds: 120, idleSeconds: 90, detail: 'secret' } });
+  await f.run('install');
+  const first = await f.run('status');
+  assert.equal(first.phase, 'supplement');
+  assert.match(first.message, /补齐.*120.*90.*等待/);
+  f.job.idleSeconds = 0;
+  assert.match((await f.run('status')).message, /刚有新进展/);
+  Object.assign(f.job, { phase: 'secret', idleSeconds: 'secret', elapsedSeconds: 'secret' });
+  const unknown = await f.run('status');
+  assert.equal(unknown.progressLines, 400);
+  Object.assign(f.job, { state: 'done', ok: false, code: 17, failureKind: 'network', phase: 'install' });
+  const failure = await f.run('status');
+  assert.match(failure.message, /退出码 17.*网络/);
+  assert.doesNotMatch(JSON.stringify([first, unknown, failure]), /secret|run1/);
+  assert.equal(f.submitted, 1);
+});
+
+test('repaired status requires the same Runner, current inventory and no automatic reinstallation', async () => {
+  const f = fixture({ agent: { setupState: 'broken' }, job: { action: 'update' } });
+  const install = () => f.service.run({ ...target, action: 'install' }, undefined, undefined, 'turn');
+  await install();
+  Object.assign(f.job, { state: 'done', ok: true });
+  assert.equal((await f.run('status')).state, 'unverified');
+  for (const setupState of ['broken', 'unknown', 'unauthed', 'nollm', 'ready', 'broken']) {
+    Object.assign(f.agent, { setupState, installed: setupState !== 'broken' });
+    await f.run('inspect');
+    const result = await install();
+    assert.equal(result.ok, ['unauthed', 'nollm', 'ready'].includes(setupState));
+    if (setupState === 'unauthed') assert.match(result.message, /授权/);
+    if (setupState === 'nollm') assert.match(result.message, /模型/);
+  }
+  f.machine.scope = 'bound-runner';
+  assert.equal((await f.run('status')).state, 'unavailable');
+  assert.equal(f.submitted, 1);
+});
+
+test('only completion retries a stale inventory once and checks ownership after the read', async () => {
+  let reads = 0;
+  const f = fixture({ onRequest: ({ path }) => {
+    if (path !== 'agent-setup') return;
+    if (++reads === 3) Object.assign(f.agent, { setupState: 'ready', installed: true });
+    if (reads === 4) f.replaceOwner();
+  } });
+  await f.run('install');
+  await f.run('status');
+  assert.equal(reads, 1);
+  Object.assign(f.job, { state: 'done', ok: true });
+  assert.equal((await f.run('status')).ok, true);
+  assert.equal(reads, 3);
+  assert.notEqual((await f.run('status')).ok, true);
+  assert.equal(f.submitted, 1);
+});
+
+for (const action of ['install', 'update']) {
+  test(action + ' can wait through repeated status results without disabling loop protection', async t => {
+    const f = fixture({ agent: action === 'update' ? { installed: true, setupState: 'ready', canUpdate: true,
+      version: '1.0.0', catalogVersion: '1.0.1' } : {}, job: { action } });
+    const state = progress.create();
+    let count = 0;
+    async function call(action) {
+      const args = { ...target, action }, toolCallId = String(++count);
+      const event = { toolCallId, toolName: name, args };
+      progress.observe(state, { ...event, type: 'tool_execution_start' });
+      // Check one poll at a time without the tool's automatic follow loop.
+      const details = await f.service.run(args);
+      const result = { content: [{ type: 'text', text: JSON.stringify(details) }], details };
+      progress.observe(state, { ...event, type: 'tool_execution_end', result, isError: false });
+      return result.details;
+    }
+    const start = Date.now();
+    t.mock.method(Date, 'now', () => start);
+    assert.equal((await call(action)).operation, action);
+    for (let i = 0; i < 80; i++) {
+      assert.equal((await call('status')).state, 'running');
+      assert.equal(progress.blocked(state), false);
+    }
+    Date.now.mock.mockImplementation(() => start + 30 * 60 * 1000);
+    for (let i = 0; i <= progress.MAX_NO_PROGRESS; i++) {
+      assert.equal((await call('status')).state, 'wait-timeout');
+    }
+    assert.ok(progress.blocked(state));
+    Object.assign(f.job, { state: 'done', ok: true });
+    Object.assign(f.agent, { installed: true, setupState: 'ready', version: '1.0.1', canUpdate: false });
+    assert.equal((await f.run('status')).ok, true, 'a later check still sees completion');
+    assert.equal(f.submitted, 1);
+  });
+}
 
 test('update targets the owned installation and is idempotent for an ordinary turn', async () => {
   const f = fixture({ agent: { installed: true, setupState: 'ready', canUpdate: true, version: '1.0.0', catalogVersion: '1.0.1' },
@@ -97,6 +201,7 @@ test('update targets the owned installation and is idempotent for an ordinary tu
   f.job.state = 'done'; f.job.ok = true;
   const result = await f.run('status');
   assert.equal(result.operation, 'update'); assert.match(result.message, /版本/);
+  assert.equal(result.state, 'unverified');
   assert.deepEqual(await run(), result); assert.equal(f.submitted, 1);
   f.agent.version = '1.0.1';
   assert.equal((await f.run('update')).version, '1.0.1');
@@ -372,4 +477,76 @@ test('local model probe stays on the private Runner channel, excludes credential
   const g = fixture({ machine: { scope: 'bound-runner' }, agent: { modelPick: true, installed: true, setupState: 'ready' },
     privateSelection: () => { throw Error('remote test accessed local store'); } });
   assert.equal((await g.run('probe')).state, 'running'); assert.equal(g.submitted, 1);
+});
+
+
+test('one tool call streams progress without exposing logs or posting again', async () => {
+  const f = fixture({ job: { phase: 'install', elapsedSeconds: 8, idleSeconds: 3 } });
+  const updates = [];
+  const [tool] = definitions({ identity, policy: { mode: 'standard' },
+    invoke: args => f.service.run(args), wait: async () => {
+      if (updates.length === 2) f.job.phase = 'verify';
+      if (updates.length === 3) {
+        Object.assign(f.agent, { installed: true, setupState: 'nollm' });
+        Object.assign(f.job, { state: 'done', ok: true });
+      }
+    } });
+  const { details } = await tool.execute('call', { ...target, action: 'install' }, null, row => updates.push(row.details));
+  assert.deepEqual(updates.map(row => row.phase), [undefined, 'install', 'verify']);
+  assert.doesNotMatch(JSON.stringify(updates), /run1|vendor output|status/);
+  assert.equal(details.ok, true);
+  assert.equal(details.runtimeState, 'nollm');
+  assert.notEqual(details.next, 'probe');
+  assert.equal(f.submitted, 1);
+});
+
+test('an interrupted tool can reconnect after restart only within the authorized conversation', async t => {
+  const fs = require('node:fs'), path = require('node:path');
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'agent-setup-test-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const options = { app: { getPath: () => root }, sessionId: 'conversation-1' };
+  const initial = fixture(options), abort = new AbortController();
+  const [tool] = definitions({ identity, policy: { mode: 'standard' },
+    invoke: (input, signal) => initial.service.run(input, signal), wait: async () => abort.abort() });
+  await assert.rejects(tool.execute('start', { ...target, action: 'install' }, abort.signal), /abort/i);
+  assert.equal(initial.submitted, 1);
+  const files = fs.readdirSync(path.join(root, 'agent-setup-jobs'));
+  assert.equal(files.length, 1);
+  const data = fs.readFileSync(path.join(root, 'agent-setup-jobs', files[0]), 'utf8');
+  assert.doesNotMatch(data, /fixture-session|office-1|conversation-1|vendor output/);
+  const other = fixture({ ...options, sessionId: 'conversation-2' });
+  assert.equal((await other.run('status')).state, 'no-job');
+  const denied = fixture({ ...options, machine: { canManage: false } });
+  assert.equal((await denied.run('status')).state, 'denied');
+  assert.equal(denied.calls.some(c => c.path.includes('/job/')), false);
+  const restored = fixture(options);
+  assert.equal((await restored.run('install')).state, 'running');
+  assert.equal(restored.submitted, 0);
+  Object.assign(restored.job, { state: 'done', ok: false, failureKind: 'disk' });
+  assert.match((await restored.run('status')).message, /磁盘/);
+  assert.equal((await fixture(options).run('status')).state, 'no-job');
+});
+
+test('temporary progress loss retries only reads and eventually pauses', async () => {
+  const f = fixture({ onRequest: ({ path }) => path.includes('/job/') ? new Response(null, { status: 404 }) : null });
+  const updates = [];
+  const [tool] = definitions({ identity, policy: { mode: 'standard' }, invoke: args => f.service.run(args), wait: async () => {} });
+  const result = await tool.execute('start', { ...target, action: 'install' }, null, part => updates.push(part.details));
+  assert.equal(result.details.state, 'unavailable');
+  assert.equal(updates.length, 4);
+  assert.match(updates[1].message, /重连/);
+  assert.match(result.details.message, /未确认/);
+  assert.equal(f.submitted, 1);
+});
+
+test('two concurrent guides for one conversation cannot race to submit a second install', async t => {
+  const fs = require('node:fs'), path = require('node:path');
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'agent-race-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const options = { app: { getPath: () => root }, sessionId: 'one-chat' };
+  const first = fixture(options), second = fixture(options);
+  await Promise.all([first.run('install'), second.run('install')]);
+  assert.equal(first.submitted + second.submitted, 1);
+  assert.equal((await second.run('install')).state, 'running');
+  assert.equal(first.submitted + second.submitted, 1);
 });

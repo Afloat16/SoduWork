@@ -39,7 +39,67 @@ function fixture(t) {
     identity: () => current, setIdentity: value => { current = value; }, deny: () => { denied = true; },
     async restart() { await history.close(); open(); } };
 }
-test('binding an ordinary chat hides its entire requirement from other accounts, preserving earlier independently continued chat branches', async t => {
+test('Pi retries a torn final record from a fresh verified snapshot only', async t => {
+  const f = fixture(t);
+  f.write(2);
+  const { readPiArchive } = require('../main/conversation/device-history-native.cjs');
+  const original = fs.readFileSync(f.file, 'utf8');
+  const read = () => readPiArchive(f.app, f.session, 'one', () => {});
+  const lookup = f.session.historyEntry;
+  let calls = 0;
+  t.mock.method(f.session, 'historyEntry', async (...args) => {
+    if (++calls === 2) fs.writeFileSync(f.file, original);
+    return lookup(...args);
+  });
+  fs.writeFileSync(f.file, original.slice(0, -5));
+  const complete = await read();
+  assert.equal(calls, 2);
+  assert.equal(complete.entries.at(-1).message.role, 'toolResult');
+  fs.writeFileSync(f.file, original + '{"type":');
+  await assert.rejects(read, { code: 'NATIVE_HISTORY_UNAVAILABLE', incompletePiTail: true });
+  assert.equal(calls, 5);
+  fs.writeFileSync(f.file, original + '{"type":\n{}\n');
+  await assert.rejects(read, { code: 'NATIVE_HISTORY_UNAVAILABLE' });
+  assert.equal(calls, 6, 'Malformed interior records are never retried');
+});
+
+test('a torn Pi archive without a backup offers a separate device chat without replaying a prefix', async t => {
+  const f = fixture(t);
+  f.write(2);
+  await f.history.register([f.row]);
+  fs.appendFileSync(f.file, '{"type":');
+  const bytes = fs.readFileSync(f.file);
+  const view = await f.history.open('one', { historyPreview: true, allowContinuation: true });
+  const snapshot = view.snapshot();
+  assert.equal(snapshot.execution.canForkOnDevice, true);
+  assert.equal(snapshot.execution.canContinueOnDevice, false);
+  assert.equal(snapshot.messages.length, 0);
+  await view.close();
+  assert.deepEqual(fs.readFileSync(f.file), bytes);
+});
+
+test('a verified Pi backup stays visible until the native writer finishes and the same chat can reopen', async t => {
+  const f = fixture(t);
+  f.write(2);
+  await f.history.register([f.row]);
+  await f.history.backfill('one');
+  const complete = fs.readFileSync(f.file);
+  fs.appendFileSync(f.file, '{"type":');
+  const open = () => f.history.open('one', { historyPreview: true, allowContinuation: true });
+  const preview = await open();
+  assert.equal(preview.snapshot().messages[0].text, 'Message 0');
+  assert.equal(preview.snapshot().execution.canContinueOnDevice, false);
+  assert.equal(preview.snapshot().execution.canForkOnDevice, true);
+  assert.equal(preview.snapshot().historyRecovery.reasonCode, 'HISTORY_INCOMPLETE');
+  await preview.close();
+  fs.writeFileSync(f.file, complete);
+  const reopened = await open();
+  assert.equal(reopened.sessionId, 'one');
+  assert.equal(reopened.snapshot().execution.canContinueOnDevice, true);
+  await reopened.close();
+});
+
+test('local requirements remain visible across accounts alongside independently continued chat branches', async t => {
   const f = fixture(t), partitions = require('../main/conversation/requirement-partitions.cjs');
   const access = require('../main/conversation/history-access');
   f.write(2);
@@ -54,16 +114,16 @@ test('binding an ordinary chat hides its entire requirement from other accounts,
   const pageIds = async () => (await f.history.page({})).chats.map(row => row.id);
   assert.deepEqual(await pageIds(), [f.row.id]);
   f.setIdentity(identity('two'));
-  assert.deepEqual(await pageIds(), []);
+  assert.deepEqual(await pageIds(), [part.logicalId]);
   const other = access.actor(f.app, f.identity());
-  assert.throws(() => partitions.assertVisible(f.app, part.logicalId, other));
+  partitions.assertVisible(f.app, part.logicalId, other);
   assert.throws(() => partitions.assertVisible(f.app, part.ordinaryId, other));
   // Older releases marked the ordinary branch active only after accepting a new message.
   const key = require('node:crypto').createHash('sha256').update(f.row.id).digest('hex');
   fs.writeFileSync(path.join(f.root, 'requirement-chat-partitions', key + '.json'), JSON.stringify({ ...part, ordinaryActive:true }));
-  assert.deepEqual(await pageIds(), [part.ordinaryId]);
+  assert.deepEqual(new Set(await pageIds()), new Set([part.ordinaryId, part.logicalId]));
   partitions.assertVisible(f.app, part.ordinaryId, other);
-  assert.throws(() => partitions.assertVisible(f.app, part.logicalId, other));
+  partitions.assertVisible(f.app, part.logicalId, other);
   f.setIdentity(owner);
   assert.deepEqual(new Set(await pageIds()), new Set([part.ordinaryId, part.logicalId]));
 });
@@ -86,9 +146,11 @@ test('pure requirements never create empty sidebar conversations and old empty s
     { ...base, id: 'normal', count: 1, title: 'Normal', at: 10 }]);
   f.setIdentity(identity('two'));
   const result = await f.history.page({ limit: 1 });
-  assert.deepEqual(result.chats.map(row => row.id), ['normal']);
-  assert.deepEqual(result.localCatalog.items.map(row => row.id), ['normal']);
-  assert.equal(result.next, null);
+  const expected = [f.row.id, 'normal'].sort();
+  assert.deepEqual(result.localCatalog.items.map(row => row.id).sort(), expected);
+  const second = await f.history.page({ limit: 1, after: result.next });
+  assert.deepEqual([...result.chats, ...second.chats].map(row => row.id).sort(), expected);
+  assert.equal(second.next, null);
   const actor = require('../main/conversation/history-access').actor(f.app, f.identity());
   assert.deepEqual(partitions.visibleRows(f.app, [{ id: part.ordinaryId, messageCount: 0 }], actor), []);
   f.setIdentity(owner);
@@ -417,7 +479,7 @@ test('a legacy Pi digest accepts genuine appends with or without a final line en
   });
 });
 
-test('Pi history conflicts retain newly discovered account restrictions after the native archive disappears', async t => {
+test('Pi history conflicts retain a local copy without granting cross-account export after the archive disappears', async t => {
   const f = fixture(t);
   fs.writeFileSync(f.file, piArchive(['first', 'reply', 'second', 'final']));
   await f.history.register([f.row]);
@@ -430,8 +492,10 @@ test('Pi history conflicts retain newly discovered account restrictions after th
   fs.unlinkSync(f.file);
   await f.restart();
   f.setIdentity(identity('two'));
-  await assert.rejects(f.history.open(f.row.id, { historyPreview: true }));
-  await assert.rejects(f.history.prepareContinuation(f.row.id));
+  const shared = await f.history.open(f.row.id, { historyPreview: true });
+  assert.equal(shared.snapshot().messages.length, before.snapshot.messages.length);
+  await shared.close();
+  await assert.rejects(f.history.exportPortable(f.row.id));
 });
 
 test('a slower Pi reader cannot replace a newer complete snapshot committed by another writer', async t => {

@@ -102,24 +102,25 @@ if (typeof electron === 'string') {
           const trigger = document.querySelector('[data-edit-hub]');
           const submit = document.querySelector('.soduwork-auth-submit');
           password.value = 'synthetic-only';
-          trigger.focus();
+          const service = document.querySelector('.ac-service-toggle');
+          service.click(); trigger.focus();
           const top = submit.getBoundingClientRect().top;
           trigger.click();
           const dialog = document.querySelector('.ac-hub-dialog');
           const modal = dialog.matches(':modal') && document.activeElement === dialog.querySelector('input');
           dialog.querySelector('.ac-hub-cancel').click();
-          return { modal, closed: !dialog.open, focused: document.activeElement === trigger,
+          return { modal, closed: !dialog.open, focused: document.activeElement === service,
             preserved: password.value === 'synthetic-only', stable: submit.getBoundingClientRect().top === top };
         })()`);
         assert.deepEqual(modalState, { modal: true, closed: true, focused: true, preserved: true, stable: true });
-        await win.webContents.executeJavaScript('document.querySelector("[data-edit-hub]").click()');
+        await win.webContents.executeJavaScript('document.querySelector(".ac-service-toggle").click();document.querySelector("[data-edit-hub]").click()');
         win.webContents.debugger.attach('1.3');
         for (const type of ['keyDown', 'keyUp']) {
           await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent', {
             type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27
           });
         }
-        await until(win, '!document.querySelector(".ac-hub-dialog").open && document.activeElement.matches("[data-edit-hub]")');
+        await until(win, '!document.querySelector(".ac-hub-dialog").open && document.activeElement.matches(".ac-service-toggle")');
         // Native scrollbar dragging requires a displayed compositor surface.
         win.showInactive();
         await win.webContents.executeJavaScript(`document.querySelector('[data-auth-mode="register"]').click();
@@ -144,9 +145,13 @@ if (typeof electron === 'string') {
               target.dispatchEvent(event);
               return event.defaultPrevented;
             }
+            // Keep exercising the native-control wheel exception without a login language picker.
+            const select = gate.appendChild(document.createElement('select'));
+            const nativeWheel = tick(100, {}, select);
+            select.remove();
             const first = tick(100), repeated = tick(100), reversed = tick(-100);
             return { first, repeated, reversed, zoom: tick(100, { ctrlKey: true }),
-              precise: tick(-2), select: tick(100, {}, gate.querySelector('select')) };
+              precise: tick(-2), select: nativeWheel };
           })()`);
           assert.deepEqual(wheel, { first: true, repeated: true, reversed: true,
             zoom: false, precise: false, select: false });
@@ -180,12 +185,12 @@ if (typeof electron === 'string') {
             type: 'mouseWheel', x: 40, y: 260, deltaX: 0, deltaY
           });
           await until(win, deltaY > 0
-            ? 'document.querySelector(".ac-auth-footer").getBoundingClientRect().bottom <= innerHeight'
+            ? 'document.querySelector(".ac-auth-back").checkVisibility() && document.querySelector(".ac-auth-back").getBoundingClientRect().bottom <= innerHeight'
             : 'document.querySelector(".soduwork-auth-gate").scrollTop === 0');
         }
         win.hide();
-        report.checks.push('Small-window registration scrolls to the footer and back from the page margin');
-        await win.webContents.executeJavaScript(`document.querySelector('[data-edit-hub]').click();
+        report.checks.push('Small-window registration scrolls to the return button and back from the page margin');
+        await win.webContents.executeJavaScript(`document.querySelector('.ac-service-toggle').click(); document.querySelector('[data-edit-hub]').click();
           fixtureUser = { id: 'synthetic-restored-user' };
           dispatchEvent(new CustomEvent('soduwork-device-auth', { detail: { state: 'active', user: fixtureUser } })); void 0;`);
         await until(win, 'document.getElementById("soduWorkClientAuthGate").hidden && !document.querySelector("dialog:modal")');

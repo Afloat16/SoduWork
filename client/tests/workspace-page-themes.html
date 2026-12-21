@@ -78,7 +78,6 @@ window.tasks=[
 {id:'task-b',title:'验证官网导航与移动端展示',source:'我的',status:'doing',myRoles:['executor'],createdAt:Date.now()},
 {id:'task-d',title:'补充上线前的验收说明',source:'我的',status:'todo',myRoles:['assignee'],createdAt:Date.now()},
 {id:'task-c',title:'输出本周用户反馈简报',source:'我的',status:'done',myRoles:['creator'],createdAt:Date.now()}];
-window.statusRaw=s=>'var(--s-'+s+')';
 window._fmtDate=value=>new Date(value).toLocaleDateString('zh-CN');
 window.WorkspaceHost={open:(...args)=>fixtureCalls.push(args)};
 window.WorkEntrySheet={openTask:o=>fixtureCalls.push(['requirement',o])};

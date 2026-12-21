@@ -56,7 +56,16 @@
   padding: 11px 16px;
   margin-top: auto;
 }
-.model-card-danger-group { margin-left: auto; }
+.model-search-empty {
+  display: flex;
+  grid-column: 1 / -1;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 40px 16px;
+  color: var(--ink-3);
+}
 @media (max-width: 460px) {
   .model-chip-identity { flex-basis: 100%; }
   .model-chip-actions { margin-left: 0; }

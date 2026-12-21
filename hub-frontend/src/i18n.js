@@ -181,6 +181,16 @@ export function localeMap(factory) {
     },
   })
 }
+// Device heartbeats and integration timestamps come from the Hub in milliseconds.
+export function timeAgoMs(timestamp, now = Date.now()) {
+  if (!timestamp) return '—'
+  const seconds = Math.max(0, Math.floor((now - timestamp) / 1000))
+  if (seconds < 60) return seconds + translateText(" 秒前")
+  if (seconds < 3600) return Math.floor(seconds / 60) + translateText(" 分钟前")
+  if (seconds < 86400) return Math.floor(seconds / 3600) + translateText(" 小时前")
+  return Math.floor(seconds / 86400) + translateText(" 天前")
+}
+
 export function localeOptions() {
   return Object.entries(LOCALES).map(([value, label]) => ({ value, label }))
 }

@@ -56,8 +56,11 @@ chk("统一组件暴露任务执行链路接口，并保留旧名兼容",
 chk("需求详情按执行权限展开共享证据，折叠时释放订阅；决策与活动记录不重复展示",
     "task.canViewExecution === false" in requirement
     # Activity records have their own panel; reopening evidence refreshes lifecycle facts without duplicating decisions or history.
-    and "TaskExecutionJourney?.mount(journey,{taskId:task.id,compact:true,suppressInlineApproval:true,suppressTimeline:true,force:true})"
-    in re.sub(r"\s+", "", requirement)
+    and ("TaskExecutionJourney?.mount(journey,{taskId:task.id,compact:true,"
+         "suppressInlineApproval:true,suppressTimeline:true,force:true,"
+         "...(delivery?.issueBlocked?{suppressRetry:!delivery.issueOwner,onChanged:issueGateChanged}:{})})"
+         in re.sub(r"\s+", "", requirement))
+    and "!opts.suppressRetry && card.canRetry" in trace
     and "TaskExecutionJourney?.unmount(journey)" in requirement)
 chk("AI 办公区进入统一任务会话，不再另造半屏详情",
     "openTaskConversation(focusTaskId" in desk

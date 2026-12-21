@@ -102,6 +102,11 @@ def _normalise(name: str, raw: dict, kind: str) -> dict:
     if raw_type in ("sse", "websocket", "ws"):
         errors.append("当前仅支持 stdio 和 Streamable HTTP；该旧传输方式需先迁移")
     type_ = "http" if url or raw_type in _SUPPORTED_HTTP else "stdio"
+    # File import cannot resolve a Studio login against the user's approved Hub policies.
+    if raw.get("authHint") == "login":
+        errors.append("此连接需要登录，请在「连接器快速配置」对话中继续授权")
+    elif "authHint" in raw and (raw["authHint"] != "static" or type_ != "http" or raw_type == "stdio" or command):
+        errors.append("文件导入仅支持 HTTP 连接的静态凭据提示")
     if type_ == "http" and not url:
         errors.append("HTTP 连接缺少 url")
     if type_ == "http" and url:
@@ -157,7 +162,7 @@ def _normalise(name: str, raw: dict, kind: str) -> dict:
     unsupported = sorted(key for key in _IGNORED_FIELDS if key in raw)
     if unsupported:
         warnings.append("未导入底座专属策略：" + "、".join(unsupported))
-    known = {"apiDefinition",
+    known = {"apiDefinition", "authHint",
         "args", "bearer_token_env_var", "command", "description", "enabled",
         "env", "env_http_headers", "env_vars", "headers", "http_headers",
         "type", "url", "startup_timeout_sec", "tool_timeout_sec",

@@ -1,7 +1,3 @@
-
-
-
-
 .con-panel{
   /*
    * Inset the console slightly within the workbench. Use fixed edge offsets instead of
@@ -92,7 +88,7 @@
   font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-xs) * var(--font-scale,1)))}
 .con-k{flex-shrink:0;width:1.2em;text-align:center;color:var(--ink-5);
   font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-xs) * var(--font-scale,1)))}
-.con-x2,.con-row .con-x{min-width:0;word-break:break-word;color:var(--ink-2);
+.con-row .con-x{min-width:0;word-break:break-word;color:var(--ink-2);
   font-size:max(var(--font-min-readable, 14.5px), calc(var(--text-sm) * var(--font-scale,1)));
   background:none;border:none;padding:0;cursor:auto}
 .con-row .con-x b{color:var(--accent);font-weight:600;margin-right:4px}
@@ -132,7 +128,6 @@
   display:flex;align-items:center;gap:10px;padding:6px 12px;flex-shrink:0;
   border-top:1px solid #222a36;background:#0e1218;
 }
-
 
 .con-termdir{
   flex:1;min-width:0;color:#7f8ba3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;

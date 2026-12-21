@@ -45,8 +45,10 @@ function begin(app, key, scope, disconnected, recoverRegistration) {
     try { previous = read(app, key, scope); }
     catch (error) {
       if (!disconnected || error.code !== INVALID_STATE || !recoverRegistration) throw error;
-      previous = { recovering: true, registration: recoverRegistration() };
+      previous = { recovering: true };
     }
+    // Keep a verified legacy binding available across credential cleanup and retries.
+    if (disconnected && !previous.registration && recoverRegistration) previous.registration = recoverRegistration();
   }
   return write(app, key, scope, { revision: crypto.randomUUID(), disconnected, connecting: !disconnected, cleanupPending: disconnected,
     ...(previous?.registration ? { registration: previous.registration } : {}),
@@ -67,6 +69,12 @@ function completeDisconnect(app, key, scope, revision) {
   if (current.revision !== revision || !current.disconnected) throw Error('连接状态已变化，请重新检查');
   return write(app, key, scope, { ...current, cleanupPending: false });
 }
+function requireRegistrationReview(app, scope, revision) {
+  const current = read(app, 'feishu', scope);
+  if (current.revision !== revision || !current.disconnected || !current.cleanupPending)
+    throw Error('连接状态已变化，请重新检查');
+  return write(app, 'feishu', scope, { ...current, recovering: true });
+}
 function current(app, key, scope, revision) {
   const value = read(app, key, scope);
   return value.revision === revision && !value.disconnected;
@@ -75,10 +83,11 @@ function clear(app, key, scope) {
   const p = location(app, key, scope);
   const account = fs.realpathSync(p.account), root = fs.realpathSync(p.root);
   if (!runtime.inside(root, account) || account === root) throw Error('连接授权目录越界');
-  const targets = fs.readdirSync(p.account).filter(name => name !== MARKER && name !== '.soduwork-hub-binding.json').map(name => path.join(p.account, name));
+  // Traverse from the canonical root throughout. macOS can expose /private/var as /var.
+  const targets = fs.readdirSync(account).filter(name => name !== MARKER && name !== '.soduwork-hub-binding.json').map(name => path.join(account, name));
   const check = target => {
     if (!runtime.inside(account, path.resolve(target)) || path.resolve(target) === account) throw Error('连接授权目录越界');
-    assertNoLinks(p.root, target);
+    assertNoLinks(root, target);
     const info = fs.lstatSync(target);
     if (info.isSymbolicLink()) throw Error('连接授权目录不能包含链接');
     if (info.isDirectory()) for (const name of fs.readdirSync(target)) check(path.join(target, name));
@@ -88,4 +97,4 @@ function clear(app, key, scope) {
   targets.forEach(check);
   targets.forEach(target => fs.rmSync(target, { recursive: true, force: false }));
 }
-module.exports = { read, begin, finish, completeDisconnect, bindRegistration, current, clear, MARKER, INVALID_STATE };
+module.exports = { read, begin, finish, completeDisconnect, bindRegistration, requireRegistrationReview, current, clear, MARKER, INVALID_STATE };

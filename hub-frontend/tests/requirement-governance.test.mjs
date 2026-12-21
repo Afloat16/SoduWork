@@ -146,3 +146,14 @@ test('switching plugin bindings keeps version-specific inputs with their origina
   await host.render().props.foot.props.children[1].props.onClick()
   assert.deepEqual(calls, [['issue-1', { bindingId: 'beta', inputs: { suite: 'unit' } }]])
 })
+
+test('delivery rate does not round unfinished work to full delivery', () => {
+  const tasks = Array.from({ length: 500 }, (_, i) => row(i, { status: i ? 'done' : 'todo' }))
+  assert.equal(governance.requirementSummary(tasks).rate, 99.8)
+  assert.equal(governance.requirementPercent(499, 500), '99.8%')
+  assert.equal(governance.requirementPercent(1999, 2000), '>99.9%')
+  assert.equal(governance.requirementPercent(1, 2000), '<0.1%')
+  assert.equal(governance.requirementPercent(0, 0), '—')
+  assert.equal(governance.requirementPercent(0, 1), '0%')
+  assert.equal(governance.requirementPercent(1, 1), '100%')
+})

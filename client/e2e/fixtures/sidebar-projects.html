@@ -11,7 +11,12 @@
 <script>
 window.errors=[];addEventListener('error',event=>errors.push(event.message));
 window.opens=[];window.petSay=message=>window.lastNotice=message;
-window.WorkspaceHost={open:(key,options)=>{opens.push({key,options});WorkspaceShell.setActive(key)}};
+window.WorkspaceHost={open:(key,options)=>{
+  opens.push({key,options});
+  WorkspaceShell.setActive(key);
+  // Mirror the chat panel's selection callback when the sidebar opens a saved chat.
+  if(key==='create'&&options?.chatId)WorkspaceShell.setActiveChat(options.chatId);
+}};
 window.fixtureAccount='employee';
 window.SoduWorkAPI={hubBase:()=> 'https://sidebar-fixture.invalid',clientAuthSnapshot:()=>({clientId:'fixture-device',user:{id:fixtureAccount}})};
 </script>

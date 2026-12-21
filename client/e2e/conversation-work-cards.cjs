@@ -32,7 +32,7 @@ if (typeof electron === 'string') {
         uploadAttachment:async(id,file)=>{calls.uploads++;return {id:'attachment-'+calls.uploads,filename:file.name,size:file.size};},
         taskExecutionOptions:async()=>({substrates:[{key:'local:pi',name:'Pi',cli:'pi',available:true}],repos:[{id:'repo-a',name:'示例工程'}]}),
         preflightSchedule:async()=>({state:'ready'}),createSchedule:async body=>{calls.schedule++;if(window.holdSchedule)await new Promise(r=>window.finishSchedule=r);return {...body,id:'schedule-'+calls.schedule};}};
-      window.native={reserveWorkConversation:async({title,draftSelection})=>{calls.reserve++;const sessionId='session-'+calls.reserve;
+      window.native={reserveWorkConversation:async({title,draftSelection})=>{calls.reserve++;const sessionId=authScope+'-session-'+calls.reserve;
           draftSelections[sessionId]={draftSelection:structuredClone(draftSelection),draftSelectionRevision:1};
           return {ok:true,sessionId,title,...structuredClone(draftSelections[sessionId]),snapshot:{status:'idle',messages:[],tools:[],workOnly:true}};},
         workCards:async id=>({ok:true,workOnly:true,cards:Object.values(store[id]||{}),presence:{title:'工作记录'},...structuredClone(draftSelections[id]||{})}),
@@ -56,6 +56,32 @@ if (typeof electron === 'string') {
       window.go=async id=>{leave();ctx._sessionId=id;await cards.restore(id);};void 0;`);
     for (const name of scripts) await js(fs.readFileSync(path.join(client,'components/panels',name+'.js'),'utf8')+'\nvoid 0;');
     await js(fs.readFileSync(path.join(client,'components/requirements/requirement-fields.js'),'utf8')+'\nwindow.cards=ChatWorkCards.create(ctx);void 0;');
+  }
+  async function sharedCards(sessionId, cards) {
+    // Exercise the desktop projection with the real local card file and a second synthetic account.
+    const { identity } = require('../tests/helpers/platform-session-fixture.cjs');
+    const { scope } = require('../main/platform-connections/runtime.cjs');
+    const access = require('../main/conversation/history-access');
+    const context = require('../main/conversation/requirement-context');
+    const forms = require('../main/conversation/work-conversation-cards');
+    const store = require('../main/conversation/replica-store.cjs').createWorker(path.join(tmp, 'shared.sqlite'));
+    const original = context.cachedIdentity, creator = identity(), reader = identity('two');
+    try {
+      context.cachedIdentity = () => reader;
+      await store.register([{ id: sessionId, adapterId: 'pi', workOwner: scope(creator), workOnly: true,
+        creator: { account: 'one', hub: creator.hub } }]);
+      const file = forms.location(app, sessionId);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify({ version: 1, sessionId, owner: scope(creator), cards }));
+      const service = forms.create({ app, sharedHistory: {store}, session: {},
+        identityOf: () => assert.fail('Reading a shared card must not contact the Hub') });
+      const projection = await service.read(sessionId, access.actor(app));
+      assert.equal(projection.ok, true, projection.reason);
+      assert.equal(projection.sharedOnDevice, true);
+      assert.equal(projection.sameHub, true);
+      assert.ok(projection.cards.every(card => !card.state.ownerScope && !card.state.submission && !card.files.length));
+      return projection;
+    } finally { context.cachedIdentity = original; await store.close(); }
   }
   app.whenReady().then(async()=>{
     const desk=fs.readFileSync(path.join(client,'desk.html'),'utf8');
@@ -117,6 +143,72 @@ if (typeof electron === 'string') {
     assert.ok(await js('document.querySelector(".waz-saved").getBoundingClientRect().height > 0'));
     await delay(250);
     fs.writeFileSync(path.join(out,'restored-cards.png'),(await win.webContents.capturePage()).toPNG());
+    const projection = await sharedCards(a, Object.values(persisted[a]));
+    await win.loadFile(page); await boot();
+    // Business text can match an existing UI label and must not be translated.
+    projection.cards.find(card => card.actionId === 'work.requirement.create').state.receipt.title = '查看需求';
+    const read = file => fs.readFileSync(path.join(client, file), 'utf8');
+    for (const file of JSON.parse(read('core/locales/manifest.json'))) await js(read('core/locales/' + file));
+    for (const file of ['core/i18n-dom.js', 'core/i18n.js']) await js(read(file) + '\nvoid 0;');
+    await js(`(async () => {
+      authScope='bob';
+      const read=native.workCards;
+      native.workCards=async id => id===${JSON.stringify(a)} ? (${JSON.stringify(projection)}) : read(id);
+      ctx.enter=async (_text,id)=>{await go(id);return true;};
+      window.viewed=[];window.RequirementsDetail={open:id=>viewed.push([authScope,id])};
+      window.drafts=[];window.WorkspaceHost={open:(view,payload)=>drafts.push([view,payload])};
+      await go(${JSON.stringify(a)});await cards.restoreActive();await cards.restoreRequirements();await cards.flush();
+    })()`);
+    assert.equal(await js('document.querySelectorAll(".nchat-work-record").length'),2);
+    assert.equal(await js('document.querySelectorAll("#cpCreate,#wazForm,.cp-ok,.waz-saved").length'),0);
+    assert.equal(await js('viewed.length + drafts.length'),0);
+    for (const locale of ['en-US', 'ja-JP', 'ko-KR', 'zh-CN']) {
+      const view = await js(`(() => {
+        const i18n = SoduWorkI18n;
+        i18n.setLocale('${locale}', { persist: false, broadcast: false });
+        const records = [...document.querySelectorAll('.nchat-work-record')];
+        return { actions: records.map(node => node.querySelector('button').textContent).sort(),
+          expected: ['查看需求', '复制到新对话'].map(text => i18n.translateText(text)).sort(),
+          prefixes: records.map(node => node.querySelector('.nchat-work-prompt').firstChild.textContent).sort(),
+          expectedPrefixes: ['【需求】：', '【自动化】：'].map(text => i18n.translateText(text)).sort(),
+          titles: records.map(node => node.querySelector('strong').textContent) };
+      })()`);
+      assert.deepEqual(view.actions, view.expected, locale);
+      assert.deepEqual(view.prefixes, view.expectedPrefixes, locale);
+      if (locale !== 'zh-CN') assert.ok(view.actions.every(action => !['查看需求', '复制到新对话'].includes(action)));
+      assert.ok(view.titles.includes('查看需求'), locale + ' original title');
+    }
+    const receipt = projection.cards.find(card => card.actionId === 'work.requirement.create').state.receipt;
+    await js(`for (const button of document.querySelectorAll('.nchat-work-record button')) { button.focus(); button.click(); } void 0;`);
+    assert.deepEqual(await js('viewed'),[['bob',receipt.id]]);
+    assert.equal(await js('drafts[0][1].pluginId'),'work.automation.create');
+    assert.equal(await js('drafts[0][1].newSession'),true);
+    assert.equal(await js('Object.values(calls).reduce((total,count)=>total+count,0)'),0);
+    assert.deepEqual(await js('store'),{});
+    assert.deepEqual(await js('toasts'),[]);
+    report.cases.push('Shared receipts open through the current account. Automation copies to a new draft without submitting or saving.');
+    fs.writeFileSync(path.join(out,'shared-cards.png'),(await win.webContents.capturePage()).toPNG());
+    for (const [actionId, text, selector] of [['work.requirement.create','当前账号的新需求','#cpTitle'],
+      ['work.automation.create','2030年10月21日中午12点生成新报告','#wazForm']]) {
+      const routed = await js(`(async () => {
+        await go(${JSON.stringify(a)});
+        const input=document.querySelector('#nchatInput'), action={actionId:${JSON.stringify(actionId)}};
+        input.value=${JSON.stringify(text)};
+        return ChatWorkActions.route({text:input.value,input,mention:{action:()=>action},bindingContext:{projectId:'old-project'}},
+          {open:ctx._openWorkAction});
+      })()`);
+      assert.deepEqual(routed,{handled:true,accepted:true});
+      await until(`Boolean(document.querySelector('${selector}'))`);
+      assert.equal(await js('(async()=> (await cards.flush()).ok)()'),true);
+      assert.match(await js('ctx._sessionId'),/^bob-session-/);
+      assert.deepEqual(await js('Object.values(store[ctx._sessionId])[0].seed.bindingContext'),{});
+      assert.equal(await js('Object.values(store[ctx._sessionId])[0].actionId'),actionId);
+      assert.match(await js('toasts.at(-1)'),/当前账号的新会话/);
+    }
+    assert.equal(await js('calls.reserve'),2);
+    assert.equal(await js('calls.create+calls.schedule+calls.uploads'),0);
+    assert.equal(await js(`Object.hasOwn(store,${JSON.stringify(a)})`),false);
+    report.cases.push('Explicit requirement and automation actions open separate drafts for the active account without inheriting project bindings.');
     assert.deepEqual(report.errors,[]);report.ok=true;
   }).catch(async error=>{report.error=String(error.stack||error);
     report.failure=await js('({text:document.body.innerText,toasts,calls,sessionId:ctx._sessionId,store})').catch(()=>null);

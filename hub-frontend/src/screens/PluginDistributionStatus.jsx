@@ -5,7 +5,7 @@ import { buildPluginDistributionState, INSTALLATION_LABEL } from './plugin-distr
 import './plugin-distribution-status.css'
 
 export function PluginDistributionStatus({ plugin, version, evaluationData, audienceData, lightweight = false }) {
-  const uiLocale = useLocale();
+  useLocale();
   if (!plugin || !version) return null
   const { policy, approved, bindings, catalogOpen, taskOpen, next, audience } =
     buildPluginDistributionState({ plugin, version, evaluationData, audienceData, lightweight })

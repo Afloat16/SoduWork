@@ -1,11 +1,11 @@
-import { translateText as tx, localeMap, useLocale } from '../i18n.js'
+import { translateText as tx, localeMap, useLocale, timeAgoMs } from '../i18n.js'
 import { createRefreshLoop } from '../polling.js'
 import React, { useCallback, useMemo, useRef, useState, useEffect } from 'react'
 import { api, can } from '../api.js'
 import { FilterInput, FilterSelect } from '../FilterControls.jsx'
 import ListPager from '../ListPager.jsx'
 import { useViewportHeight } from '../viewport-height.js'
-import { Icon, Modal, toast, Confirm, SelectMenu } from '../ui.jsx'
+import { Icon, Modal, toast, Confirm, SelectMenu, takeNav } from '../ui.jsx'
 import RunnerBoard from './RunnerBoard.jsx'
 import ClientAccessPolicy from './ClientAccessPolicy.jsx'
 import MailSettings from './MailSettings.jsx'
@@ -13,8 +13,6 @@ import { skinConfig, selectedSkin } from '../client-appearance.js'
 import './client-updates.css'
 import './execution-network.css'
 
-const AVA = ['#4f8ff5', '#1ec79b', '#ff9f2e', '#ef5f92', '#7c6cf0']
-function avaColor(s) { let h = 0; for (const c of (s || '?')) h = (h * 31 + c.charCodeAt(0)) % 997; return AVA[h % AVA.length] }
 function updateMaintenance(item) {
   const value = item && item.detail && item.detail.updateMaintenance
   return value && typeof value === 'object' ? value : null
@@ -37,15 +35,6 @@ const AUTH_STATES = localeMap(() => ({
 function authState(value) {
   const key = Object.hasOwn(AUTH_STATES, value) ? value : 'pending'
   return { key, ...AUTH_STATES[key] }
-}
-
-function ago(ms) {
-  if (!ms) return '—'
-  const s = Math.floor((Date.now() - ms) / 1000)
-  if (s < 60) return s + tx(" 秒前")
-  if (s < 3600) return Math.floor(s / 60) + tx(" 分钟前")
-  if (s < 86400) return Math.floor(s / 3600) + tx(" 小时前")
-  return Math.floor(s / 86400) + tx(" 天前")
 }
 
 const PAGE_SIZE = 25
@@ -227,7 +216,7 @@ function DeviceFleet() {
     {state === 'history' && <p className="en-history-note">{tx("这里保留已退出或被替换的离线登记，以及同一终端的其他账号登记。它们不计入当前终端。")}</p>}
     {error && <div className="en-state bad" role="alert"><Icon name="alert" /><div><b>{tx("终端数据没有加载出来")}</b><span>{error}</span></div>
       <button className="btn btn-ghost xs" onClick={() => load(false)}>{tx("重试")}</button></div>}
-    {loading && !data && <div className="en-state"><span className="en-spinner" /><div><b>{tx("正在读取终端")}</b><span>{tx("只加载当前筛选和当前页")}</span></div></div>}
+    {loading && !data && <div className="en-state"><span className="en-spinner" /><div><b>{tx("正在读取终端")}</b></div></div>}
     {data && !items.length && <div className="en-empty"><Icon name="monitor" /><b>{tx("没有符合条件的终端")}</b>
       <span>{counts.all || counts.history ? tx("换一个筛选条件或清空搜索词。") : tx("员工在桌面端成功登录或管理员完成配对后，设备会显示在这里。")}</span></div>}
     {!!items.length && <div ref={listRef} className="en-table-wrap admin-viewport-list" tabIndex={0} role="region" aria-label={tx("员工终端")}><table className="en-table" aria-busy={loading}>
@@ -247,15 +236,15 @@ function DeviceFleet() {
         const auth = authState(c.authState)
         const name = c.ownerName || tx("未分配")
         return <tr key={c.id} className={c.online ? 'is-online' : ''} onDoubleClick={() => setDetail(c)}>
-          <td><div className="en-device"><i /><span className="en-avatar" style={{ background: avaColor(name) }}>{name.slice(0, 1)}</span>
+          <td><div className="en-device"><span className="en-avatar" aria-hidden="true"><Icon name="monitor" /></span>
             <span><b title={c.name || tx("未命名终端")}>{c.name || tx("未命名终端")}</b><small className="mono" title={c.id}>{c.id}</small></span></div></td>
           <td><span className="en-stack"><b className={c.ownerName ? '' : 'muted'}>{name}</b>
             {state !== 'history' && c.otherRegistrations > 0 && <small title={tx("历史及其他登记")}>{tx("另有 {0} 条登记", [c.otherRegistrations])}</small>}
           </span></td>
           <td><span className={'status-dot ' + (c.online ? 'on' : 'off')}><i />{c.online ? tx("在线") : tx("离线")}</span></td>
           <td><span className={'device-auth-badge ' + auth.key}>{auth.label}</span></td>
-          <td><span className="en-stack"><b title={platformLabel(c.platform)}>{platformLabel(c.platform)}{isMobile(c.platform) && <em className="en-form-badge">{tx("移动端")}</em>}</b><small title={c.version ? `v${c.version}` : '—'}>v{c.version || '—'}</small></span></td>
-          <td>{ago(c.lastSeen)}</td>
+          <td><span className="en-stack"><b title={platformLabel(c.platform)}>{platformLabel(c.platform)}{isMobile(c.platform) && <em className="en-form-badge">{tx("移动端")}</em>}</b><small>{c.version ? `v${c.version}` : '—'}</small></span></td>
+          <td>{timeAgoMs(c.lastSeen)}</td>
           <td><div className="admin-row-actions"><button className="admin-text-action" onClick={() => setDetail(c)}>{tx("管理")}</button></div></td>
         </tr>
       })}</tbody>
@@ -267,23 +256,37 @@ function DeviceFleet() {
 }
 
 export default function Clients() {
-  const uiLocale = useLocale();
-  const [tab, setTab] = useState('devices')
-  const tabs = [['devices', tx("员工终端"), 'monitor', tx("设备身份与版本")],
-    ['runners', tx("Runner 执行机"), 'activity', tx("实际执行的位置")],
-    ...((can('client.assign') || can('identity.manage')) ? [['access', tx("登录与额度"), 'shield', tx("自动注册、可信设备与月度额度")]] : [])]
+  useLocale()
+  const [tab, setTab] = useState(() => takeNav('clients')?.tab === 'runners' ? 'runners' : 'devices')
+  const tabs = [['devices', tx("员工终端"), 'monitor'], ['runners', tx("Runner 执行机"), 'activity']]
+  if (can('client.assign') || can('identity.manage')) tabs.push(['access', tx("登录策略"), 'shield'])
+
+  function navigateTabs(event, index) {
+    const count = tabs.length
+    const next = { ArrowLeft: (index + count - 1) % count, ArrowRight: (index + 1) % count, Home: 0, End: count - 1 }[event.key]
+    if (next === undefined) return
+    event.preventDefault()
+    setTab(tabs[next][0])
+    event.currentTarget.parentElement.children[next].focus()
+  }
+
   return <div className="execution-network">
-    <div className="en-tabs" role="tablist">{tabs.map(([key, label, icon, sub]) =>
-      <button key={key} role="tab" aria-selected={tab === key} className={tab === key ? 'on' : ''} onClick={() => setTab(key)}>
-        <span><Icon name={icon} /></span><b title={label}>{label}</b><small title={sub}>{sub}</small></button>)}</div>
-    {tab === 'devices' && <DeviceFleet />}
-    {tab === 'runners' && <RunnerBoard />}
-    {tab === 'access' && <><div>{can('client.assign') && <ClientAccessPolicy />}</div>{can('identity.manage') && <MailSettings />}</>}
+    <div className="en-tabs" role="tablist" aria-label={tx('执行网络')}>{tabs.map(([key, label, icon], index) =>
+      <button key={key} id={'en-tab-' + key} type="button" role="tab" aria-selected={tab === key}
+        aria-controls="en-panel" tabIndex={tab === key ? 0 : -1} className={tab === key ? 'on' : ''}
+        onKeyDown={event => navigateTabs(event, index)} onClick={() => setTab(key)}>
+        <Icon name={icon} /><b>{label}</b></button>)}</div>
+    <div className="en-tab-content" id="en-panel" role="tabpanel" aria-labelledby={'en-tab-' + tab}>
+      {tab === 'devices' && <DeviceFleet />}
+      {tab === 'runners' && <RunnerBoard />}
+      {tab === 'access' && can('client.assign') && <ClientAccessPolicy />}
+      {tab === 'access' && can('identity.manage') && <MailSettings />}
+    </div>
   </div>
 }
 
 function ClientDetail({ client, onClose, onChanged }) {
-  const uiLocale = useLocale();
+  useLocale()
   const [d, setD] = useState(null)
   const [notice, setNotice] = useState('')
   const [owner, setOwner] = useState(client.ownerUserId || '')
@@ -479,8 +482,8 @@ function ClientDetail({ client, onClose, onChanged }) {
               <div><div className="f-lbl">{tx("设备 ID")}</div><span className="mono">{d.id}</span></div>
               <div><div className="f-lbl">{tx("版本")}</div>{d.version || '—'}</div>
               <div><div className="f-lbl">{tx("平台")}</div>{d.platform || '—'}</div>
-              <div><div className="f-lbl">{tx("需求(未完成/总)")}</div><b>{d.taskOpen}</b> / {d.taskTotal}</div>
-              <div><div className="f-lbl">{tx("皮肤/视图")}</div>{(cfg.character || '?') + ' / ' + (cfg.mode || '?')}</div>
+              <div><div className="f-lbl">{tx("需求(未完成/总)")}</div><b>{d.taskOpen ?? '—'}</b> / {d.taskTotal ?? '—'}</div>
+              <div><div className="f-lbl">{tx("皮肤/视图")}</div>{[cfg.character, cfg.mode].filter(Boolean).join(' / ') || '—'}</div>
             </div>
           )}
 

@@ -202,7 +202,8 @@ test('IPC forwards only bounded ids, main process re-resolves them and events re
     promptText: 'Untrusted guidance', modelSource: 'device', inheritedPluginSelection: true, source: 'forged-source' };
   const options = (taskTurn, automationTurn = false) => require('node:vm').runInNewContext(optionsSource + '\nsendOptions;', {
     rawOptions, taskTurn, taskLifecycle: false, nativeRework: false, pluginIds: ['resolved-plugin'], pluginInputs: {},
-    clearPluginSelection: false, selectedSkills: [], automationTurn,
+    clearPluginSelection: false, selectedSkills: [], automationTurn, s: {}, appRequest: false,
+    ownAppId: '', taskId: '', guardFirstSend: false, ordinaryWorkflowSend: () => false,
   });
   const ordinary = options(null);
   assert.equal(ordinary.submissionId, 'raw' + 'x'.repeat(61));

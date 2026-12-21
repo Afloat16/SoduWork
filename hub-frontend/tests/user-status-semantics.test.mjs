@@ -58,12 +58,24 @@ test('account availability and login history produce three disjoint statuses and
   const dots = statusDot(page)
   assert.deepEqual(dots.map(textOf), [tx('启用'), tx('未激活'), tx('已停用'), tx('启用')])
   assert.deepEqual(dots.map(node => node.props.title), [undefined, tx('停用且无登录记录'), tx('停用且有登录记录'), undefined])
-  const cards = page.nodes(node => node.props.className === 'stat')
+  const cards = page.nodes(node => node.props.className === 'access-metric')
   assert.deepEqual(cards.map(textOf), ['4' + tx('用户总数'), '2' + tx('启用中'), '1' + tx('未激活'), '1' + tx('已停用')])
   setValue(page, '状态', 'inactive')
   assert.deepEqual(accounts(page), ['testorg' + tx('疑似测试账号')])
   setValue(page, '状态', 'disabled')
   assert.deepEqual(accounts(page), ['bob'])
+})
+
+test('status counts reflect other filters and stay stable when selecting a status', async t => {
+  const page = await mount(t)
+  const tabs = () => page.nodes(node => node.props.className === 'access-metric')
+  toggleTests(page)
+  const expected = ['2' + tx('用户总数'), '1' + tx('启用中'), '1' + tx('未激活'), '0' + tx('已停用')]
+  assert.deepEqual(tabs().map(textOf), expected)
+  page.act(() => tabs()[2].props.onClick())
+  assert.equal(tabs()[2].props['aria-pressed'], true)
+  assert.deepEqual(accounts(page), ['testorg' + tx('疑似测试账号')])
+  assert.deepEqual(tabs().map(textOf), expected)
 })
 
 test('explicit account markers take precedence over conservative legacy name hints', async t => {

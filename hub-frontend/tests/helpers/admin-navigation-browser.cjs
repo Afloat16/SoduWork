@@ -14,8 +14,19 @@ async function checkAdminNavigation({ win, js, waitFor, sleep, changeLocale, ori
       && search.top >= nav.top - 1
   })()`)
   win.setContentSize(1366, 768)
+  await visit('operations', '.ops-topology header button')
+  await js('document.querySelector(".ops-topology header button").click()')
+  await waitFor('!!document.querySelector("#en-tab-runners[aria-selected=true]")', 'monitor to runner board')
+  record('node management opens the runner tab', await js('location.hash === "#/clients"'))
   await visit('audit', '.nav-item.active')
   record('deep link keeps the current page and menu search visible', await currentInView())
+  const key = value => js('document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: ' + JSON.stringify(value) + ' }))')
+  await key('/')
+  record('slash focuses navigation', await js('document.activeElement.matches("#admin-nav input")'))
+  await key('ArrowDown')
+  record('down moves to the first visible page', await js('document.activeElement === document.querySelector(".nav-item")'))
+  await key('ArrowUp')
+  record('up returns to search', await js('document.activeElement.matches("#admin-nav input")'))
   await js(`(() => {
     const input = document.querySelector('#admin-nav input')
     const label = document.querySelector('.nav-item[href="#/overview"] .nav-copy').textContent

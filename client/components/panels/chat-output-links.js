@@ -88,37 +88,78 @@
   }
   // Ownership and edits require the exact workspace path. A basename fallback
   // is useful for prose links, but must never attach another directory's diff.
-  function workspaceFileTarget(value, files, cwd) {
-    const clean = value => {
-      let text = String(value || '');
-      if (/^file:\/\//i.test(text)) try {
-        const uri = new URL(text); text = decodeURIComponent(uri.pathname);
-        if (uri.hostname && uri.hostname !== 'localhost') text = '//' + uri.hostname + text;
-        else if (/^\/[a-z]:\//i.test(text)) text = text.slice(1);
-      } catch (_) { return ''; }
-      text = text.replace(/\\/g, '/').replace(/^\.\//, '');
-      return /^(?:[a-z]:)?\/$/i.test(text) ? text : text.replace(/\/$/, '');
-    };
-    const root = clean(cwd), raw = clean(value);
+  function cleanWorkspacePath(value) {
+    let text = String(value || '');
+    if (/^file:\/\//i.test(text)) try {
+      const uri = new URL(text); text = decodeURIComponent(uri.pathname);
+      if (uri.hostname && uri.hostname !== 'localhost') text = '//' + uri.hostname + text;
+      else if (/^\/[a-z]:\//i.test(text)) text = text.slice(1);
+    } catch (_) { return ''; }
+    text = text.replace(/\\/g, '/').replace(/^\.\//, '');
+    return /^(?:[a-z]:)?\/$/i.test(text) ? text : text.replace(/\/$/, '');
+  }
+  const absolutePath = text => /^(?:[a-z]:\/|\/)/i.test(text);
+  const stagedPath = target => target.split('/').includes('.soduwork-drafts');
+  function workspacePaths(cwd, raw = '') {
+    const root = cleanWorkspacePath(cwd);
     const prefix = root.endsWith('/') ? root : root + '/';
     const windows = /^[a-z]:\//i.test(root || raw) || (root || raw).startsWith('//');
     const fold = text => windows ? text.toLowerCase() : text;
-    const absolute = text => /^(?:[a-z]:\/|\/)/i.test(text);
     const relative = text => {
-      text = clean(text);
+      text = cleanWorkspacePath(text);
       if (text.split('/').includes('..')) return '';
-      if (!absolute(text)) return fold(text);
+      if (!absolutePath(text)) return fold(text);
       return root && fold(text).startsWith(fold(prefix)) ? fold(text.slice(prefix.length)) : '';
     };
-    const target = relative(raw);
-    if (!absolute(raw) && target.split('/').includes('.soduwork-drafts')) return stagedTarget(raw, files);
+    const inScope = file => !(root && file.path && absolutePath(cleanWorkspacePath(file.path)) && !relative(file.path));
+    const fileKey = file => inScope(file) ? relative(file.relative || file.path || file.name) : '';
+    // Absolute paths may also match file.path directly. Staging paths need a
+    // live delivery receipt. Keep both on the original exact-match path.
+    const journalKey = value => {
+      const path = cleanWorkspacePath(value);
+      const target = relative(path);
+      return absolutePath(path) || stagedPath(target) ? null : target;
+    };
+    return { fold, relative, inScope, fileKey, journalKey };
+  }
+  function workspaceFileTarget(value, files, cwd) {
+    const raw = cleanWorkspacePath(value);
+    const { fold, relative, inScope, fileKey } = workspacePaths(cwd, raw);
+    const target = relative(raw), absolute = absolutePath(raw);
+    if (!absolute && stagedPath(target)) return stagedTarget(raw, files);
     const matches = asFiles(files).filter(file => {
-      if (root && file.path && absolute(clean(file.path)) && !relative(file.path)) return false;
-      if (absolute(raw) && file.path && fold(clean(file.path)) === fold(raw)) return true;
-      const name = file.relative || file.path || file.name;
-      return target && relative(name) === target;
+      if (absolute && file.path && fold(cleanWorkspacePath(file.path)) === fold(raw)) return inScope(file);
+      return target && fileKey(file) === target;
     });
     return matches.length === 1 ? matches[0] : null;
+  }
+  function workspaceLookup(files, cwd) {
+    const { journalKey, fileKey } = workspacePaths(cwd);
+    const byPath = new Map();
+    let scanned = 0;
+    return value => {
+      const target = journalKey(value);
+      if (target === null) return workspaceFileTarget(value, files, cwd);
+      if (!target) return null;
+      // A merge only appends files. Duplicate paths stay ambiguous.
+      while (scanned < files.length) {
+        const file = files[scanned++], path = fileKey(file);
+        if (path) byPath.set(path, byPath.has(path) ? null : file);
+      }
+      return byPath.get(target) || null;
+    };
+  }
+  // Delivery checks ask whether each individual file has a journal entry.
+  // Unlike a lookup across files, they do not choose among duplicate names.
+  function workspaceJournalMatcher(values, cwd) {
+    const { journalKey, fileKey } = workspacePaths(cwd);
+    const keys = new Set(), special = [];
+    for (const value of values) {
+      const target = journalKey(value);
+      if (target === null) special.push(value);
+      else if (target) keys.add(target);
+    }
+    return file => keys.has(fileKey(file)) || special.some(value => workspaceFileTarget(value, [file], cwd) === file);
   }
   function fileTarget(value, files, pathOf = normalize) {
     files = asFiles(files);
@@ -239,15 +280,18 @@
     const journalOrigin = { cwd: changeSet.cwd, turnId: changeSet.turnId, userMessageIndex: changeSet.userMessageIndex };
     const frozen = changeSet.turnId ? current.filter(file => file.versionId && file.turnId === changeSet.turnId)
       .map(({ artifactId, relative, deliveryRelativePath }) => ({ artifactId, relative, deliveryRelativePath })) : [];
+    const lookup = rows => changes.length > 1 ? workspaceLookup(rows, changeSet.cwd)
+      : value => workspaceFileTarget(value, rows, changeSet.cwd);
+    const findWorkspace = lookup(workspace), findFrozen = frozen.length && lookup(frozen);
     changes.forEach(change => {
       const raw = String(change && change.path || '');
       const target = normalize(raw);
       if (!target) return;
       // The journal describes working files. Several immutable versions can
       // have the very same path. They must never receive a later edit or delete.
-      let file = workspaceFileTarget(raw, workspace, changeSet.cwd);
+      let file = findWorkspace(raw);
       if (!file) {
-        if (workspaceFileTarget(raw, frozen, changeSet.cwd) || archivedSites.length && archivedJournalWebsite({ change, journalOrigin }, archivedSites)) return;
+        if (findFrozen && findFrozen(raw) || archivedSites.length && archivedJournalWebsite({ change, journalOrigin }, archivedSites)) return;
         const name = raw.split(/[\\/]/).pop() || raw;
         const after = change.after || {};
         const root = String(changeSet.cwd || '').replace(/\\/g, '/').replace(/\/$/, '');
@@ -728,7 +772,13 @@
     const hasTurnFiles = files.some(file => file.versionId || file.publishedTurnId || file.turnId && (isImage(file) || isVideo(file)));
     if (snapshot && (hasTurnFiles || snapshot.historyRecovery?.prefixMessageCount) &&
         root.querySelector?.('.nmsg.ai[data-chat-node]:not([data-delivery-turn])')) assignDeliveryTurns(root, snapshot, files);
-    if (!files.length) return 0;
+    const replies = new Map();
+    for (const file of snapshot?.replyFiles || []) {
+      const owner = String(file.messageIndex);
+      if (!replies.has(owner)) replies.set(owner, []);
+      replies.get(owner).push(file);
+    }
+    if (!files.length && !replies.size) return 0;
     const owns = mediaOwnership(root, snapshot);
     function canLink(node, file) {
       if (!isImage(file) && !isVideo(file)) return true;
@@ -736,11 +786,17 @@
       return !message || owns(message, file);
     }
     const doc = root.ownerDocument, filter = doc.defaultView?.NodeFilter || global.NodeFilter;
-    const byMessage = new Map(), versioned = hasTurnFiles || Boolean(root.querySelector?.('[data-delivery-restored]'));
+    const byMessage = new Map(), versioned = hasTurnFiles || replies.size || Boolean(root.querySelector?.('[data-delivery-restored]'));
     function localFiles(node) {
       if (!versioned) return scoped(node, files);
       const owner = node.closest('[data-output-task]');
-      if (!byMessage.has(owner)) byMessage.set(owner, scoped(node, files));
+      if (!byMessage.has(owner)) {
+        let available = scoped(node, files);
+        const older = replies.get(owner?.dataset.messageOwner);
+        if (older && (snapshot.localReplica || owner.dataset.deliveryCurrent === 'false'))
+          available = available.filter(file => !file.change || file.artifactId || !older.some(row => row.relative === file.relative));
+        byMessage.set(owner, available);
+      }
       return byMessage.get(owner);
     }
     let count=0;
@@ -764,7 +820,9 @@
     const turnIndexes = new Map();
     const walker=doc.createTreeWalker(root,filter.SHOW_TEXT,{acceptNode(node){
       const parent=node.parentElement;
-      return parent && !parent.closest('a,button,pre,textarea,input,[data-media-candidate],[data-staged-output],[contenteditable="true"],[data-media-candidate],.user,.ntool,.nthink,.ndelivery,.noutput-library,.noutput-image,.noutput-video,.nplugin-draft') &&
+      // Diagnostics can abbreviate an unmatched absolute path to its basename.
+      // Only the original declaration may resolve it against a refreshed index.
+      return parent && !parent.closest('a,button,pre,textarea,input,[data-media-candidate],[data-staged-output],[contenteditable="true"],[data-media-diagnostic],.user,.ntool,.nthink,.ndelivery,.noutput-library,.noutput-image,.noutput-video,.nplugin-draft') &&
         String(node.nodeValue||'').trim() ? filter.FILTER_ACCEPT : filter.FILTER_REJECT;
     }});
     const nodes=[]; while(walker.nextNode())nodes.push(walker.currentNode);
@@ -799,6 +857,22 @@
         frag.appendChild(button(doc,hit.file,hit.text));cursor=hit.end;count++;});
       frag.appendChild(doc.createTextNode(text.slice(cursor)));node.replaceWith(frag);
     });
+    // Only exact, host-authorized remnants of the ordinary link pass. Keep
+    // them separate from output cards, package membership and library saves.
+    if (replies.size) for (const message of root.querySelectorAll('.nmsg.ai[data-message-owner][data-delivery-final="true"]')) {
+      const rows = replies.get(message.dataset.messageOwner);
+      if (!rows || message.dataset.outputTask || !snapshot.localReplica && message.dataset.deliveryCurrent === 'true') continue;
+      for (const node of message.querySelectorAll('.ntext a,.ntext code')) {
+        if (node.closest('blockquote,del,pre,button,.ntool,.nthink') || node.querySelector('a,button')) continue;
+        const name = node.tagName === 'A' ? markdownPath(node.getAttribute('data-output-href') || node.getAttribute('href')) : node.textContent;
+        const file = workspaceFileTarget(name, rows);
+        if (!file) continue;
+        const link = button(doc, { artifactId: 'reply:' + file.token, name: file.relative }, node.textContent);
+        link.title = '查看当时的版本：' + file.relative;
+        node.replaceWith(link);
+        count++;
+      }
+    }
     return count;
   }
   /* Fingerprint of the live decorator cards in previousRoot. The settled carry
@@ -860,7 +934,7 @@
       return decorateMemo.decorated;
     const localMedia = html.includes('data-local-media-declaration') || snapshot.localReplica === true && html.includes('<pre>');
     const mediaLines = html.includes('data-media-candidate=') || html.includes('soduwork-media') && /language-(?:image|gallery|video)/.test(html);
-    if (!files.length && !localMedia && !mediaLines && !snapshot?.artifactUrl && !snapshot?.cloudHandoff?.artifactUrl && !snapshot?.execution?.artifactUrl && !carrySig) return html;
+    if (!files.length && !snapshot.replyFiles?.length && !localMedia && !mediaLines && !snapshot?.artifactUrl && !snapshot?.cloudHandoff?.artifactUrl && !snapshot?.execution?.artifactUrl && !carrySig) return html;
     const root = document.createElement('div'); root.innerHTML = html;
     const hasVersions = files.some(file => file.versionId);
     if (hasVersions || files.some(file => file.publishedTurnId || file.requirementScreenshot || file.turnId && (isImage(file) || isVideo(file))) ||
@@ -889,7 +963,7 @@
     // attachments. Still run the delivery decorator so that URL-only output
     // is visible and clickable in the conversation.
     if (mediaLines) recoverMediaLines(root, files, ref, snapshot);
-    if (files.length) linkify(root,files,(ref || '') + '\u0000' + filesSig,snapshot.localReplica === true,snapshot);
+    if (files.length || snapshot.replyFiles?.length) linkify(root,files,(ref || '') + '\u0000' + filesSig,snapshot.localReplica === true,snapshot);
     if (files.length || localMedia) inlineImages(root, files, ref, snapshot);
     if (files.length) {
       inlineVideos(root,files,ref,snapshot);
@@ -960,7 +1034,8 @@
     const summary = [translate(draft.type === 'template' ? '内置连接器' : draft.type === 'api' ? '接口连接器' : '远程 MCP')];
     if (draft.type !== 'http') summary.push('Runner');
     if (draft.authentication === 'oauth') summary.push('OAuth');
-    if (draft.requiredFields) summary.push(translate(draft.authentication === 'headers' ? '鉴权头' : '待补字段') + ' ' + draft.requiredFields);
+    if (draft.authHint === 'login') summary.push(translate('授权登录'));
+    else if (draft.requiredFields) summary.push(translate(draft.authentication === 'headers' ? '鉴权头' : '待补字段') + ' ' + draft.requiredFields);
     if (draft.reads) summary.push(translate('只读工具') + ' ' + draft.reads);
     if (draft.writes) summary.push(translate('写入默认关闭'));
     hint.textContent = summary.join(' · ');
@@ -1146,27 +1221,6 @@
     const hint = doc.createElement('small'); hint.textContent = file.processEvidence ? '验证截图' : '右侧查看';
     caption.append(name,hint); card.append(caption);
     return card;
-  }
-  function localMediaFiles(source, files, types, limit) {
-    if (!source.startsWith('{') || source.length > limit) return null;
-    let value;
-    try { value = JSON.parse(source); } catch (_) { return null; }
-    if (!types.includes(value?.type) || Object.keys(value).some(name => !['type', 'items'].includes(name)) ||
-        !Array.isArray(value.items) || !value.items.length || value.items.length > 100 ||
-        (value.type !== 'gallery' && value.items.length !== 1)) return null;
-    const isMedia = value.type === 'video' ? isVideo : isImage;
-    const found = [];
-    for (const item of value.items) {
-      const url = item?.url;
-      if (typeof url !== 'string' || /[:\\?#\u0000-\u001f]/.test(url) ||
-          Object.keys(item).some(name => !['url', 'title'].includes(name))) return null;
-      const relative = url.replace(/^\.\//, '');
-      if (relative.split('/').some(part => !part || part === '.' || part === '..')) return null;
-      const matches = files.filter(file => file.artifactId && !file.deleted && isMedia(file) && file.relative === relative);
-      if (matches.length !== 1) return null;
-      found.push(matches[0]);
-    }
-    return { type: value.type, files: found };
   }
   function localImageDeclaration(code) {
     const explicit = code.hasAttribute('data-local-media-declaration');
@@ -1441,9 +1495,13 @@
     return {...row,url:hub.attachmentUrl(row)};
   }
   async function readPreview(file, api, ref, mode='read', current = () => true) {
-    if (file.cloudPending && !file.processEvidence) file = await materialize(file, api, ref, { previewOnly: true });
+    if (file.cloudPending && !file.processEvidence) {
+      file = await materialize(file, api, ref, { previewOnly: true });
+      if (!current()) return { ok: false };
+    }
     if (file.taskId && file.attachmentId) {
       const row = await taskAttachment(file,global.SoduWorkAPI);
+      if (!current()) return { ok: false };
       if (mode === 'preview' && isVideo(file)) {
         const url = String(row.url || '');
         return videoUrl({ok:true,url}) ? {ok:true,url,mimeType:row.mimeType||''} :
@@ -1488,42 +1546,29 @@
     return () => owner.isConnected && owner.dataset.outputScope === options.ref &&
       owner.dataset.outputVersion === version && owner.dataset.outputSource === source && scope === global.SoduWorkAPI?.taskStorageKey?.('ops');
   }
-  // Verification galleries can contain many full-resolution captures. Keep the
-  // lightweight cards mounted, and read image bytes as they approach the viewport.
-  const waitingScreenshots = new Map();
-  let screenshotObserver;
-  function loadScreenshot(node, load) {
-    if (!global.IntersectionObserver || !node.closest('[data-requirement-evidence]')) { load(); return; }
-    if (node.querySelector('img[src]') || node.dataset.mediaState === 'loading' || waitingScreenshots.has(node)) return;
-    if (!screenshotObserver) screenshotObserver = new global.IntersectionObserver(entries => {
-      for (const entry of entries) {
-        const start = waitingScreenshots.get(entry.target);
-        if (!start || !entry.isIntersecting) continue;
-        waitingScreenshots.delete(entry.target);
-        screenshotObserver.unobserve(entry.target);
-        if (entry.target.isConnected) start();
-      }
-    }, { rootMargin: '320px' });
-    waitingScreenshots.set(node, load);
-    screenshotObserver.observe(node);
-  }
+  // History and evidence galleries share the same full-resolution preview
+  // bridge. Keep only nearby cards eligible, including while waiting for a slot.
+  let imageQueue;
   function hydrateImages(root, files, options = {}) {
-    for (const node of waitingScreenshots.keys()) {
-      if (!node.isConnected) { waitingScreenshots.delete(node); screenshotObserver?.unobserve(node); }
-    }
     if (global.ChatMedia) {
-      root.querySelectorAll('[data-output-image] .nmedia-item').forEach(node => {
-        const file = asFiles(files).find(item => key(item) === node.closest('[data-output-image]').dataset.outputImage);
-        if (file) {
-          const owner = node.closest('[data-output-image]');
-          if (owner.dataset.outputScope !== options.ref) return;
-          const current = mediaOwnerCurrent(owner, options);
-          owner.onkeydown = event => { if (event.target === owner && ['Enter', ' '].includes(event.key)) { event.preventDefault(); owner.click(); } };
-          loadScreenshot(node, () => global.ChatMedia.load(node, async () => {
-            const reply = await readPreview(file, options.api, options.ref, 'image-full', current);
-            return current() ? imageUrl(reply) : '';
-          }));
-        }
+      imageQueue?.sweep();
+      const cards = root.querySelectorAll('[data-output-image] .nmedia-item');
+      if (!cards.length) return;
+      const queue = imageQueue ||= global.ChatMedia.createImageQueue(global), index = new Map();
+      for (const file of asFiles(files)) if (!index.has(key(file))) index.set(key(file), file);
+      cards.forEach(node => {
+        const owner = node.closest('[data-output-image]');
+        const id = owner.dataset.outputImage, file = index.get(id);
+        if (!file || owner.dataset.outputScope !== options.ref) return;
+        const owned = mediaOwnerCurrent(owner, options);
+        const current = () => imageQueue === queue && node.isConnected && node.closest('[data-output-image]') === owner &&
+          owner.dataset.outputImage === id && owned();
+        owner.onkeydown = event => { if (event.target === owner && ['Enter', ' '].includes(event.key)) { event.preventDefault(); owner.click(); } };
+        global.ChatMedia.load(node, () => current() ? queue.enqueue(node, async () => {
+          if (!current()) return '';
+          const reply = await readPreview(file, options.api, options.ref, 'image-full', current);
+          return current() ? imageUrl(reply) : '';
+        }) : '');
       });
       return;
     }
@@ -1636,7 +1681,7 @@
   async function load(api, ref, taskIds, previous, hub, options = {}) {
     const index = options.requirementDeliveryReceipts;
     let local;
-    try { local = await api.outputs(ref); }
+    try { local = options.onReplyFiles ? await api.outputs(ref, { replyFiles: true }) : await api.outputs(ref); }
     catch (error) { if (!index) throw error; }
     if (!local || local.ok === false) {
       // An unavailable working directory does not invalidate delivery receipts
@@ -1644,6 +1689,7 @@
       if (!index) throw Error('成果索引暂时不可用');
       local = { artifacts: [] };
     }
+    if (Array.isArray(local.replyFiles)) options.onReplyFiles?.(local.replyFiles);
     if (!index) return withTaskOutputs(local, taskIds, previous, hub, options);
     const receipts = new Map(Object.entries(index.tasks || {}));
     const lookup = { listAttachments: taskId => receipts.get(taskId) || [] };
@@ -1930,10 +1976,10 @@
   // and the WeakMap drops entries for replaced nodes on its own.
   function resetDecorateCache() {
     decorateMemo = null;
-    screenshotObserver?.disconnect();
-    waitingScreenshots.clear();
+    imageQueue?.reset();
+    imageQueue = null;
   }
-  const api={presentDeliveryPaths,filesForTurn,deliveryTurns,scoped,taskOutputId,fileTarget,workspaceFileTarget,markdownPath,packageLink,mergeFileChanges,archivedJournalWebsite,mentions,linkify,decorate,sanitize,load,taskAttachment,openTaskFile,materialize,materializeTask,shouldRefresh,liveFilesChanged,
+  const api={presentDeliveryPaths,filesForTurn,deliveryTurns,scoped,taskOutputId,fileTarget,workspaceFileTarget,workspaceJournalMatcher,markdownPath,packageLink,mergeFileChanges,archivedJournalWebsite,mentions,linkify,decorate,sanitize,load,taskAttachment,openTaskFile,materialize,materializeTask,shouldRefresh,liveFilesChanged,
     isImage,isVideo,readPreview,imageUrl,videoUrl,hydrateImages,hydrateVideos,recoverMediaLines,restorePreviousImages,
     isPluginDraft,pluginDrafts,connectorDrafts,failedPluginDrafts,mediaCarryCheck,_supersededDraftCard:supersededDraftCard,_claimInlineMedia:claimInlineMedia,
     _buildLinkIndex:buildLinkIndex,_decorateStateSignature:decorateStateSignature,resetDecorateCache};

@@ -393,9 +393,38 @@ html[data-desk-panel="chatbar"] [data-chat-result-count]{position:static;transfo
 .nask-ui{display:none;border:1px solid color-mix(in srgb,var(--accent) 32%,transparent);
   background:color-mix(in srgb,var(--accent) 5%,var(--bg-0));border-radius:12px;padding:12px 14px}
 .nask-ui.show{display:block}
+/* Keep the connector guide's outline at one device pixel on Retina displays. */
+@media (min-resolution:2dppx){
+  [data-creation-dialogue="connector"] .nask-ui{position:relative;border-width:0;padding:13px 15px}
+  [data-creation-dialogue="connector"] .nask-ui::before{
+    content:"";position:absolute;top:0;left:0;width:200%;height:200%;box-sizing:border-box;
+    border:1px solid;border-color:inherit;border-radius:24px;transform:scale(.5);transform-origin:top left;pointer-events:none}
+}
 .nask-ui b{display:block;font-weight:500;font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13-5, 13.5px));color:var(--ink);margin-bottom:2px}
 .nask-ui i{display:block;font-style:normal;font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-12-5, 12.5px));color:var(--ink-4);line-height:1.7}
+.connector-login-preview{box-sizing:border-box;padding:24px;overflow:auto;overflow-wrap:anywhere;color:var(--ink)}
+.connector-login-preview small{display:block;margin:18px 0 4px;color:var(--ink-3)}
+.connector-login-preview p{color:var(--ink-2);margin:18px 0}
+.connector-login-actions{display:flex;flex-wrap:wrap;gap:8px}
+.connector-login-preview button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.nask-ui .connector-preview{white-space:pre-wrap;overflow-wrap:anywhere;max-height:40vh;overflow:auto;color:var(--ink)}
+.connector-sql .connector-target{color:var(--ink);font-weight:500;overflow-wrap:anywhere}
+.connector-sql .connector-warning{color:var(--ink-2);white-space:pre-wrap;overflow-wrap:anywhere}
+.connector-sql pre{margin:8px 0 0;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg-0);
+  font-family:var(--mono,ui-monospace,Consolas,monospace);font-size:max(var(--font-min-readable,14.5px),var(--ui-font-13,13px));line-height:1.6}
+.connector-sql pre:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .nask-ui .nask-btns{display:flex;flex-wrap:wrap;gap:7px;margin-top:10px}
+.nask-ui .creation-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:10px 14px;margin-top:10px}
+.nask-ui .creation-fields label{display:grid;align-content:end;gap:4px;min-width:0;color:var(--ink-2);overflow-wrap:anywhere;
+  font-size:max(var(--font-min-readable,14.5px),var(--ui-font-12-5,12.5px))}
+.nask-ui .creation-fields .connector-field{box-sizing:border-box;width:100%}
+.nask-ui .connector-field{flex:1 1 180px;min-width:0;padding:6px 10px;border:1px solid var(--line-3);
+  border-radius:8px;background:var(--bg-0);color:var(--ink);font:inherit}
+.nask-ui .connector-field:focus{outline:2px solid var(--accent);outline-offset:1px}
+.nask-ui .connector-field::placeholder{color:var(--ink-3)}
+.nask-ui .connector-field~button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.nask-ui .connector-field~.sw-btn{font-size:max(var(--font-min-readable, 14.5px),var(--ui-font-12-5,12.5px))}
+.nask-ui [role="status"]{margin-top:7px;color:var(--ink-2)}
 .nask-btn{appearance:none;border:1px solid color-mix(in srgb,var(--line) 90%,transparent);
   background:var(--bg-0);font:inherit;font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-12-5, 12.5px));color:var(--ink-2);
   padding:5px 14px;border-radius:8px;cursor:pointer;transition:background-color .14s ease,color .14s ease}
@@ -540,8 +569,8 @@ html[data-desk-panel="chatbar"] [data-chat-result-count]{position:static;transfo
 .nctx-pop .nctx-total{color:var(--ink);overflow-wrap:anywhere}
 @keyframes nctx-in{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
 .nbox .wc-actions{gap:3px}.nbox .wc-voice{margin-right:8px}
-.nmodel{position:relative;min-width:0;max-width:136px;max-width:164px;flex:0 1 auto}
-.nmodel-button{appearance:none;box-sizing:border-box;min-width:0;max-width:100%;border:0;background:transparent;display:flex;align-items:center;gap:4px;gap:5px;height:32px;padding:5px 7px;border-radius:10px;color:var(--ink-3);font:inherit;font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px));line-height:1.35;cursor:pointer;transition:background-color .16s ease,color .16s ease,box-shadow .16s ease}
+.nmodel{position:relative;min-width:0;max-width:164px;flex:0 1 auto}
+.nmodel-button{appearance:none;box-sizing:border-box;min-width:0;max-width:100%;border:0;background:transparent;display:flex;align-items:center;gap:5px;height:32px;padding:5px 7px;border-radius:10px;color:var(--ink-3);font:inherit;font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px));line-height:1.35;cursor:pointer;transition:background-color .16s ease,color .16s ease,box-shadow .16s ease}
 .nmodel-button>span{flex:1;min-width:0;max-width:118px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .nmodel-button>svg{width:12px;height:12px;flex:none;stroke:var(--ink-4);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;fill:none}
 .nmodel-button:hover,.nmodel-button[aria-expanded="true"]{background:color-mix(in srgb,var(--accent) 8%,var(--bg-1));color:var(--ink-2);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 16%,transparent)}
@@ -557,7 +586,7 @@ html[data-desk-panel="chatbar"] [data-chat-result-count]{position:static;transfo
 .nmeta:focus-visible,.nmodel button:focus-visible,.nmodel input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .nmodel-pop .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 @media(max-width:720px){.nmodel{max-width:142px}}
-@media(max-width:480px){.nmodel{max-width:96px;max-width:112px}.nmodel-pop{width:calc(100vw - 24px);min-width:0}}
+@media(max-width:480px){.nmodel{max-width:112px}.nmodel-pop{width:calc(100vw - 24px);min-width:0}}
 @media(prefers-reduced-motion:reduce){.nmeta.show-detail .nctx-pop{animation:none}.nmodel-button,.nmodel-switch,.nmodel-pop,.nmodel-thinking-dot{transition:none;animation:none}}
 /* Compact create-task action matching the model picker. */
 .ntask{appearance:none;border:0;background:transparent;font:inherit;font-size:max(var(--font-min-readable, 14.5px), 11.5px);color:var(--ink-4);
@@ -590,11 +619,6 @@ html[data-desk-panel="chatbar"] [data-chat-result-count]{position:static;transfo
 .nts-close svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round}
 .nts-close:focus-visible,.nchat-draft .cp-card-close:focus-visible{
   outline:2px solid color-mix(in srgb,var(--accent) 55%,transparent);outline-offset:2px}
-.nts-plugin-picker{appearance:none;margin-left:auto;padding:7px 11px;border:1px solid color-mix(in srgb,var(--accent) 26%,var(--line));border-radius:8px;
-  background:var(--bg-0);color:var(--accent);font:500 max(var(--font-min-readable,14.5px),12px)/1.2 var(--font-ui);cursor:pointer;white-space:nowrap;
-  transition:background-color .14s ease,border-color .14s ease,box-shadow .14s ease}
-.nts-plugin-picker:hover{background:color-mix(in srgb,var(--accent) 9%,var(--bg-0));border-color:color-mix(in srgb,var(--accent) 45%,var(--line));box-shadow:0 2px 8px color-mix(in srgb,var(--accent) 10%,transparent)}
-.nts-plugin-picker:focus-visible{outline:2px solid color-mix(in srgb,var(--accent) 48%,transparent);outline-offset:2px}
 
 .nchat-task-suggest.is-agent-dispatch{container:task-agent-dispatch/inline-size;padding:10px 12px;background:var(--bg-0)}
 .nts-dispatch-layout{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;align-items:center;gap:10px;width:100%}
@@ -666,8 +690,7 @@ html[data-desk-panel="chatbar"] [data-chat-result-count]{position:static;transfo
 .nchat-draft .cp-card-chat .cp-card-head{padding-right:0}
 @media(max-width:720px){
   .nchat-draft{padding-left:14px;padding-right:14px}
-  .nchat-task-suggest{align-items:flex-start;flex-wrap:wrap}.nts-copy{min-width:180px}.nts-create{margin-left:40px}.nts-plugin-picker{margin-left:auto}
-  .cp-quick-meta span{max-width:150px}
+  .nchat-task-suggest{align-items:flex-start;flex-wrap:wrap}.nts-copy{min-width:180px}.nts-create{margin-left:40px}  .cp-quick-meta span{max-width:150px}
 }
 .nsend{appearance:none;border:0;width:30px;height:30px;border-radius:10px;flex:none;
   display:grid;place-items:center;background:var(--accent);color:#fff;cursor:pointer;
@@ -694,9 +717,6 @@ html[data-desk-panel="chatbar"] [data-chat-result-count]{position:static;transfo
   font-family:var(--mono,ui-monospace,Consolas,monospace);font-size:max(var(--font-min-readable, 14.5px), 11.5px);line-height:1.65;
   max-height:260px;overflow:auto;white-space:pre-wrap;word-break:break-all}
 .ntool-pre.cmd{background:#20242c;color:#e6e9ee;border-radius:0}
-.nd-stat{display:flex;gap:10px;padding:6px 12px;font-size:max(var(--font-min-readable, 14.5px), 11.5px);font-weight:600;
-  border-bottom:1px solid var(--line,rgba(0,0,0,.06))}
-.nd-stat .add{color:#1a7f37}.nd-stat .del{color:#cf222e}
 /* Monospace diff rows with semantic +/- backgrounds and horizontal scrolling for long lines. */
 .nd{max-height:420px;overflow:auto;font-family:var(--mono,ui-monospace,Consolas,monospace);
   font-size:max(var(--font-min-readable, 14.5px), 11.5px);line-height:1.6}
@@ -712,11 +732,6 @@ html[data-desk-panel="chatbar"] [data-chat-result-count]{position:static;transfo
 .nd-none{padding:10px 12px;font-size:max(var(--font-min-readable, 14.5px), 11.5px);color:var(--ink-3,#8a8f98)}
 .nd-hunk{padding:4px 12px;font-size:max(var(--font-min-readable, 14.5px), 11px);font-weight:600;color:var(--ink-3,#8a8f98);
   background:var(--surface-2,#f7f8fa);border-top:1px solid var(--line,rgba(0,0,0,.06))}
-
-
-
-
-
 
 .nmd>*:first-child{margin-top:0}
 .nmd>*:last-child{margin-bottom:0}
@@ -760,7 +775,6 @@ html[data-desk-panel="chatbar"] [data-chat-result-count]{position:static;transfo
 .ntool-body .d2h-file-wrapper{border:0;margin:0;border-radius:0 0 8px 8px;overflow:hidden}
 .ntool-body .d2h-file-diff{max-height:420px;overflow:auto}
 .ntool-body .d2h-diff-table{width:100%;font-size:max(var(--font-min-readable, 14.5px), 11.5px)}
-
 
 /*
  * Keep workspace and permission controls beside the composer.
@@ -884,7 +898,6 @@ html[data-desk-panel="chatbar"] [data-chat-result-count]{position:static;transfo
   .nchat.ncw-open .ncw{width:100%}.ncw-mark{display:none}.ncw-top{padding-left:5px}.ncw-tabwrap{min-width:86px}
   .nqueue-copy{display:block}
   .nqueue-copy i{display:block;line-height:1.2}.nqueue-copy b{display:block;margin-top:2px}
-  .nqueue-files{display:none}
 
 }
 @media(prefers-reduced-motion:reduce){

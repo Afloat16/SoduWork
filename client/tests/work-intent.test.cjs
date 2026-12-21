@@ -391,7 +391,7 @@ test('primary navigation preserves its order while AI team stays hidden', () => 
   const more = shell.match(/const RAIL_MORE_ITEMS = \[([\s\S]*?)\];/);
   assert.ok(more, 'more menu must be declared');
   assert.doesNotMatch(primary + more[1], /\['aidesk'/);
-  assert.match(more[1], /\['memory', '记忆', 'memory'\]/);
+  assert.doesNotMatch(more[1], /\['memory', '记忆', 'memory'\]/);
   assert.doesNotMatch(shell, /const RAIL_COLLAB_ITEMS = \[/);
   assert.doesNotMatch(shell, /ws-rail-separator/);
   assert.match(shell, /const CONVERSATION_KEYS = new Set\(\['create', 'pichat'\]\)/);

@@ -17,12 +17,11 @@ html[data-color-scheme="dark"] {
 * { box-sizing: border-box; }
 html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: transparent; }
 body {
-  padding: 6px;
   color: var(--ink);
   font: max(12px, calc(13px * var(--font-scale, 1))) / 1.45 var(--font-ui);
   -webkit-font-smoothing: antialiased;
 }
-body.anchored { background: rgba(24, 27, 33, .25); padding: 0; }
+body.anchored { background: rgba(24, 27, 33, .25); }
 button, input { font: inherit; }
 button, summary { cursor: pointer; }
 button:disabled { cursor: default; }
@@ -33,9 +32,10 @@ svg {
 .consent {
   container-type: inline-size;
   display: flex; flex-direction: column; height: 100%; overflow: hidden;
-  background: var(--bg-0); border: 1px solid color-mix(in srgb, var(--ink) 22%, var(--bg-0)); border-radius: 15px;
-  box-shadow: 0 2px 5px rgba(12, 19, 30, .18), 0 10px 30px rgba(12, 19, 30, .16);
+  background: var(--bg-0); border-radius: var(--r-lg);
 }
+/* The native window already casts a shadow. Only the embedded view needs one. */
+body.anchored .consent { box-shadow: var(--shadow-lg); }
 .consent-header { display: flex; align-items: center; gap: 10px; flex: none; padding: 15px 17px 0; }
 .warning-icon {
   display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: 9px;
@@ -97,7 +97,7 @@ h1 {
 .consent-adjustment { margin: 7px 0 0; font-size: max(12px, calc(12px * var(--font-scale, 1))); }
 .consent-footer { flex: none; padding: 10px 17px 14px; border-top: 1px solid var(--line); }
 .acknowledgement { display: flex; align-items: flex-start; gap: 8px; position: relative; color: var(--ink-2); cursor: pointer; }
-.acknowledgement input { position: absolute; top: 2px; left: 0; width: 15px; height: 15px; margin: 0; opacity: 0; }
+.acknowledgement input { position: absolute; top: 2px; left: 0; width: 15px; height: 15px; margin: 0; opacity: 0; cursor: pointer; }
 .checkbox-icon {
   display: grid; place-items: center; width: 15px; height: 15px; flex: none; margin-top: 2px;
   border: 1.5px solid var(--ink-3); border-radius: 4px; background: var(--bg-0);
@@ -106,17 +106,18 @@ h1 {
 .acknowledgement input:checked + .checkbox-icon { background: var(--ink); border-color: var(--ink); }
 .acknowledgement input:checked + .checkbox-icon svg { opacity: 1; }
 .consent-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 7px; margin-top: 10px; }
-.consent-actions button { min-height: 32px; max-width: 100%; padding: 5px 12px; border-radius: 7px; font-weight: 600; line-height: 1.3; }
-.cancel-button { border: 1px solid var(--line-3); color: var(--ink-2); background: var(--bg-0); }
+.consent-actions button { min-height: 34px; max-width: 100%; padding: 6px 13px; font-weight: 550; line-height: 1.3; }
+.cancel-button { color: var(--ink-2); }
 .allow-button {
   border: 1px solid color-mix(in srgb, var(--risk) 42%, var(--bg-0));
   background: color-mix(in srgb, var(--risk) 11%, var(--bg-0)); color: var(--risk);
 }
-.allow-button:hover:enabled { background: color-mix(in srgb, var(--risk) 19%, var(--bg-0)); }
+.allow-button:hover:enabled { border-color: var(--risk); background: color-mix(in srgb, var(--risk) 19%, var(--bg-0)); }
 .allow-button:disabled { background: var(--bg-2); color: var(--ink-3); border-color: var(--line); }
 button:focus-visible, summary:focus-visible, .acknowledgement input:focus-visible + .checkbox-icon {
-  outline: 2px solid var(--files); outline-offset: 2px;
+  outline: 2px solid var(--accent); outline-offset: 2px;
 }
+.consent-actions button:focus-visible { outline-offset: -2px; }
 @container (max-width: 340px) {
   .consent-header { gap: 8px; padding: 10px 11px 0; }
   .consent-content { padding: 0 11px 9px; }

@@ -146,11 +146,13 @@ test('automation and UI really call the same chat open/send pipeline; internal c
     fs.writeFileSync(bindingFile, JSON.stringify({ owner: bindingOwner, hub: new URL(identity.hub).origin, ids: ['memory-id'] }));
     identity = { ...identity, session: require('./helpers/platform-session-fixture.cjs').sessions().two };
     trustedOwner = require('../main/platform-connections/runtime.cjs').scope(identity);
-    const foreign = await handlers.get('pi-session-open')(event, { chatId: 'archived-chat' });
-    assert.equal(foreign.ok, false);
-    assert.match(foreign.reason, /当前账号或服务/);
-    assert.equal(foreign.ref, undefined, 'a foreign account receives neither a transcript nor a new handle');
-    assert.equal(opens.length, count, 'foreign history must not resume another account runtime');
+    const foreign = await handlers.get('pi-session-open')(event, { chatId: 'archived-chat', historyIntent: 'view' });
+    assert.equal(foreign.ok, true, foreign.reason);
+    assert.equal(foreign.sharedOnDevice, true);
+    assert.equal(foreign.snapshot.messages[0].text, 'Shared local history');
+    assert.equal((await service.open({ chatId: 'archived-chat' }, identity)).ok, false,
+      'An unattended automation cannot inherit a desktop sharing grant');
+    assert.equal(opens.length, count, 'previewing local history must not resume another account runtime');
     const foreignSend = await handlers.get('pi-session-send')({ sender: {} }, archived.ref, 'Must not execute', [], {});
     assert.equal(foreignSend.ok, false);
     // Exercise the registered production entry points. Loading a capability

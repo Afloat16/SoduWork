@@ -133,6 +133,25 @@ class ScheduleDeviceLivenessTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(result["code"], "AUTOMATION_TARGET_OFFLINE")
                     prepare.assert_not_awaited()
 
+    async def test_unclaimed_scheduled_envelope_skips_but_lost_worker_still_fails(self):
+        age = liveness.ACCEPT_TIMEOUT_SECONDS + 30
+        for rid, worker, expected in (("unclaimed", "", "skipped"), ("accepted", "worker", "failed")):
+            await self.add_run(rid, age=age, receipt={
+                "scheduledAt": (self.now - timedelta(seconds=age)).isoformat(), "worker": worker})
+            async with self.sessions() as session:
+                client = await session.get(models.Client, "device")
+                response = await chats.claim(session, client, rid, "late")
+                self.assertTrue(response.get("terminal"))
+                self.assertEqual(response["state"], expected)
+                self.assertNotIn("input", response)
+                await session.commit()
+            run = await self.read_run(rid)
+            self.assertEqual(run.state, expected)
+            if expected == "skipped":
+                self.assertEqual(run.receipt["skipReason"], "AUTOMATION_NOT_ACCEPTED")
+                self.assertFalse(run.error)
+                self.assertNotIn("errorCode", run.receipt)
+
     async def test_expired_unclaimed_runs_close_on_tick_inbox_and_claim_without_replay(self):
         age = liveness.ACCEPT_TIMEOUT_SECONDS + 30
         for entry in ("tick", "inbox", "claim"):

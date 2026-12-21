@@ -53,7 +53,8 @@
 
   const vendorRef = name => global.SoduWorkModelChoice?.parseVendorModelRef?.(name);
   const directoryMode = row => row.modelMode === 'managed' || !cloud() && row.vendorModels === true;
-  const sharedEffort = row => !cloud() && (row.vendorModels === true || row.managedProvider || Array.isArray(row.managedReasoning) ||
+  // A managed provider defines the model protocol, not support for effort levels.
+  const sharedEffort = row => !cloud() && (row.vendorModels === true || (Array.isArray(row.managedReasoning) && row.managedReasoning.length > 0) ||
     row.id === 'pi' && Boolean(piEffortLevels(pickedModel(state(row.id))).length));
 
   function sourceLabel(row, item, remote) {

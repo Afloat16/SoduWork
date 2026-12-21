@@ -29,7 +29,7 @@ function abilityText(node) {
 }
 
 export function PluginAuthorGuide({ onClose, adminOnly = false }) {
-  const uiLocale = useLocale();
+  useLocale();
   const [busy, setBusy] = useState(false)
 
   async function download() {
@@ -84,10 +84,10 @@ export function PluginAuthorGuide({ onClose, adminOnly = false }) {
   </Modal>
 }
 
-export function WorkflowContractPanel({ nodes = [], compact = false }) {
-  const uiLocale = useLocale();
+export function WorkflowContractPanel({ nodes = [] }) {
+  useLocale();
   if (!nodes.length) return null
-  return <section className={'workflow-contract-panel' + (compact ? ' compact' : '')}>
+  return <section className="workflow-contract-panel">
     <div className="author-section-head"><span><b>{tx("节点协议")}</b><small>{tx("输入、产出和能力是版本快照的一部分")}</small></span><i>{nodes.length}{tx("契约")}</i></div>
     <div className="workflow-contract-list">{nodes.map((node, index) => {
       const inputs = node.inputs || []; const outputs = node.outputs || []; const abilities = abilityText(node)

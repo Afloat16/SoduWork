@@ -133,35 +133,6 @@ html:is([data-window-titlebar="overlay"], [data-window-titlebar="hidden-inset"])
   display: grid;
   gap: 14px;
 }
-.soduwork-auth-preferences {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 16px;
-  -webkit-app-region: no-drag;
-}
-.soduwork-auth-preferences[hidden] { display: none; }
-.soduwork-auth-gate .soduwork-auth-preferences label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  cursor: pointer;
-}
-.soduwork-auth-form .soduwork-auth-preferences input[type="checkbox"] {
-  flex: none;
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  padding: 0;
-  accent-color: var(--accent, var(--auth-blue));
-}
-.soduwork-auth-preferences p {
-  flex-basis: 100%;
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--ink-3, var(--auth-muted));
-}
 .soduwork-auth-connection {
   padding: 12px 14px;
   border: 1px solid #e4e9f1;
@@ -447,42 +418,6 @@ html:is([data-window-titlebar="overlay"], [data-window-titlebar="hidden-inset"])
   color: #7b8699;
   font-weight: 500;
 }
-.soduwork-account-settings .set-kline {
-  margin-bottom: 12px;
-}
-.soduwork-account-badge {
-  padding: 3px 8px;
-  border-radius: 999px;
-  color: #158c6b;
-  background: #eaf8f3;
-  font-size: max(var(--font-min-readable, 14.5px), 10px);
-}
-.soduwork-account-person {
-  display: grid;
-  grid-template-columns: 36px 1fr auto;
-  align-items: center;
-  gap: 10px;
-}
-.soduwork-account-person > span:nth-child(2) {
-  display: grid;
-  min-width: 0;
-}
-.soduwork-account-person b,
-.soduwork-account-person small {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.soduwork-account-person b {
-  color: var(--text, #1f2937);
-  font-size: max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px));
-  font-weight: 600;
-}
-.soduwork-account-person small {
-  margin-top: 2px;
-  color: var(--muted, #8a94a4);
-  font-size: max(var(--font-min-readable, 14.5px), 10px);
-}
 .soduwork-account-avatar {
   display: grid;
   width: 36px;
@@ -495,13 +430,6 @@ html:is([data-window-titlebar="overlay"], [data-window-titlebar="hidden-inset"])
   font-size: max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px));
   font-weight: 650;
 }
-.soduwork-account-logout {
-  color: #687387 !important;
-  background: #fff !important;
-}
-.soduwork-account-person[data-account-profile-editor] { cursor: pointer; }
-.soduwork-account-person[data-account-profile-editor]:focus-visible { outline: 2px solid var(--settings-accent, #397fe9); outline-offset: 4px; border-radius: 12px; }
-
 .ac-confirm-copy { margin: 0; color: var(--ink-2, #24324a); font-size: var(--ui-font-14, 14px); line-height: 1.7; }
 .ac-confirm-actions { margin-top: 20px; }
 
@@ -633,9 +561,6 @@ html:is([data-window-titlebar="overlay"], [data-window-titlebar="hidden-inset"])
 .soduwork-pwd-done svg { width: 44px; height: 44px; color: var(--s-success, #2e9e6b); }
 .soduwork-pwd-done b { display: block; margin-top: 8px; color: var(--s-success, #2e9e6b); font: 650 var(--ui-font-15-5, 15.5px)/1.5 var(--font-ui, sans-serif); }
 .soduwork-pwd-done span { display: block; margin-top: 4px; color: var(--ink-3, #64748b); font-size: var(--ui-font-13, 13px); }
-.soduwork-account-quota {
-  margin-top: 10px;
-}
 @keyframes soduwork-auth-spin {
   to { transform: rotate(360deg); }
 }

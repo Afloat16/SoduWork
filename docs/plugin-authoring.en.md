@@ -37,6 +37,18 @@ My submissions retains each submitted version and its review history when a newe
 - Organization installation state follows the user's account across clients and pins the accepted version. A new version needs explicit upgrade acceptance.
 - Personal disabling/deletion does not remove a published version. Tasks and organization automations remain governed by bindings.
 
+### Plugin marketplace carousel covers
+
+In **Plugins and apps** in the Hub, choose **Recommend**. A plugin with a saved cover can be recommended directly. The Hub validates an existing link, including an approved version’s `coverUrl`, on first use. If the cover is missing or fails validation, upload an image or enter a public HTTP(S) image URL in recommendation settings. Use a standard port and a direct link that requires no redirects or sign-in.
+
+- Use a static PNG, JPEG, or WebP up to 2 MB. Width must be 800–2400 pixels, height 320–1200 pixels, and aspect ratio 16:9 to 3:1. The suggested size is 1200 × 500 pixels.
+- Choose subdued colors and keep the subject centered with space around the edges. The carousel already displays the plugin name, description, and button on the left. Small bright accents are fine, but large areas of vivid color are rejected.
+- The Hub slightly reduces saturation and saves a static preview. Clients display this image even if the remote file changes. Removing a recommendation keeps the cover for reuse.
+
+All marketplace categories share the same carousel, which shows recommendations visible to the employee in catalog order. Switching categories or selecting **Not installed** filters only the list below. Recommended plugins also appear in **All** and in their own category. Searching hides the carousel.
+
+Select a bar at the bottom of the banner to switch plugins. Select the active bar to pause or resume rotation. A single recommendation stays still. Ordinary plugins are recommended only in the marketplace. Workspace apps can still be recommended independently on the Apps page, in chat, and in the main sidebar.
+
 ## Package and version format
 
 A `.soduwork-plugin` ZIP contains root `plugin.json` and up to 300 entries. Ordinary entries and ZIP overhead have a 10 MiB compressed budget. Inline resources have an 8 MiB aggregate budget. Legacy package extensions remain import-compatible. Optional `workflow.json` may hold the workflow.

@@ -621,6 +621,19 @@ test('folded composer text takes precedence over a task fallback and is not conc
   assert.equal(f.requests[1][1], original);
 });
 
+test('annotations cannot bypass credential screening or discard an unsent composer draft', async () => {
+  const sample = '连接 Demo demo://user:fixture@db.invalid';
+  for (const [input, text] of [[sample, 'Adjust the page'], ['Draft', sample]]) {
+    const f = fixture();
+    f.ctx.global.CreationCredentials = require('../core/creation-credentials');
+    f.ctx.ChatWorkbenchAnnotations = {format: notes => notes[0].text};
+    f.input.value = input;
+    assert.equal(await f.ctx._sendCore(undefined, {annotationBatch: {notes: [{text}]}}), false);
+    assert.equal(f.input.value, input);
+    assert.equal(f.requests.length, 0);
+  }
+});
+
 test('annotation-only submissions retain an empty composer draft instead of the generated annotation payload', async () => {
   const f = fixture();
   f.ctx.ChatWorkbenchAnnotations = {format: () => 'Generated annotation instructions'};
@@ -1536,4 +1549,70 @@ test('a local admission failure retries only its cancelled rework receipt after 
   assert.equal(starts[0].options.submissionId, '');
   assert.equal(starts[0].options.taskExecution.expectedReworkRequestId, 'review-a');
   assert.equal(starts[0].options.taskExecution.retryOfTurnId, submitted);
+});
+
+test('a creator removed while attachments are being prepared cannot reach the send bridge', async () => {
+  const prepared = deferred(), f = fixture({ attachments: prepared.promise });
+  let available = true;
+  const selection = { kind: 'skill' };
+  f.ctx.global.SoduWorkCreation = {
+    current: () => selection, prepare: () => selection, guard: () => () => available, intent: () => 'skill',
+    resolve: async () => ({ pluginId: 'local:skill-studio' }), selected: () => false,
+  };
+  f.input.value = '创建技能';
+  const sending = f.ctx._sendCore();
+  await flush();
+  assert.equal(f.input.value, '');
+  available = false;
+  prepared.resolve([{ id: 'attachment' }]);
+  assert.equal(await sending, false);
+  assert.equal(f.requests.length, 0);
+  assert.equal(f.input.value, '创建技能');
+});
+
+test('sensitive drafts stay in memory even without a registered creator', () => {
+  const f = fixture({ files: [] });
+  f.ctx.global.CreationCredentials = require('../core/creation-credentials');
+  for (const text of ['连接 PostgreSQL jdbc:postgresql://db.invalid/reports', '连接 Demo host=db.invalid user=reader',
+    '连接 Demo demo://db.invalid/reports?%70wd=x', '连接 Demo DEMO_AUTH=synthetic-only',
+    '连接 Demo\nX-MCP-Key: synthetic-only', '连接 Demo\n密码：abc']) {
+    f.input.value = text;
+    f.ctx._rememberConversationDraft();
+    assert.equal(f.ctx._conversationDrafts.get('archive-a').memoryOnly, true);
+    f.input.value = '请帮我整理周报';
+    f.ctx._rememberConversationDraft();
+    assert.equal(f.ctx._conversationDrafts.get('archive-a').memoryOnly, undefined);
+  }
+});
+
+test('a device dialogue continues from its composer without inheriting the old runtime or repeating a tool', async () => {
+  const f = fixture(), submitted = [];
+  const method = name => require('./renderer-source.cjs').factoryFunction('chat-session-controller.js', 'ChatSessionController', name);
+  vm.runInContext(method('_send') + method('_openHistoryDraft'), f.ctx);
+  f.ctx.global.ChatStatus = require('../components/panels/panels-chat-status.js');
+  f.ctx.global.submitHistoryContinuation = (draft, current) => {
+    assert.equal(current(), true);
+    submitted.push(structuredClone(draft));
+    return true;
+  };
+  f.ctx._snap = { localReplica: true, execution: { readOnly: true, canForkOnDevice: true, canContinueOnDevice: false },
+    historyRecovery: { reasonCode: 'HISTORY_INCOMPLETE' }, tools: [{ name: 'write', state: 'unknown' }] };
+  f.ctx._sessionOptions = { adapterId: 'pi', taskRef: 'old', accessMode: 'full', cwd: '/old' };
+  f.bridge.newChatWorkdir = async (ref, dialogueOnly) => {
+    assert.equal(ref, 'ref-a');
+    assert.equal(dialogueOnly, true);
+    return { ok: true, contextPrompt: 'Visible dialogue', cwd: '/old' };
+  };
+  f.input.value = 'Check what happened';
+  assert.equal(await f.ctx._send(), true);
+  assert.deepEqual(submitted, [{ newSession: true, tab: 'chat', historyDraftText: 'Check what happened',
+    contextPrompts: ['Visible dialogue'] }]);
+  assert.equal(f.requests.length, 0);
+  f.bridge.newChatWorkdir = async () => {
+    f.input.value = 'New draft';
+    return { ok: true, contextPrompt: 'Stale dialogue' };
+  };
+  assert.equal(await f.ctx._send(), false);
+  assert.equal(submitted.length, 1);
+  assert.equal(f.input.value, 'New draft');
 });

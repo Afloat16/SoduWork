@@ -1,5 +1,7 @@
 // Capability policy and submission attribution copy.
 export default {
+  "在用设备": "Devices in use",
+  "开放状态": "Access",
   "已完成包结构、SKILL.md 和路径安全检查。相同版本保持原开放状态，新建或更新的 Skill 需由管理员开放。": "Package structure, SKILL.md and path safety checks passed. Identical versions keep their current access. An administrator must enable new or updated Skills.",
   "无法预览开放策略：": "Could not preview the access policy: ",
   "开放策略变更预览": "Review access policy changes",
@@ -23,6 +25,7 @@ export default {
   "已发现 Skill": "Discovered Skills",
   "已开放": "Enabled",
   "个人提交": "Personal submissions",
+  "搜索连接器模板": "Search connector templates",
   "推荐连接器": "Recommended connectors",
   "连接器": "Connectors",
   "搜索名称、用途或来源": "Search names, purposes or sources",
@@ -32,7 +35,6 @@ export default {
   "保存开放策略": "Save access policy",
   "公司开放策略已保存，员工下一次执行生效": "Access policy saved. It applies to the next execution.",
   "已发现的 Skill": "Discovered Skills",
-  "自动扫描 SoduWork 内置、公司导入与标准技能目录": "Scans built-in Skills, company imports and standard skill directories",
   "项": "items",
   "没有匹配的 Skill": "No matching Skills",
   "导入标准技能包，或调整搜索条件。": "Import a standard skill package or adjust your search.",
@@ -59,6 +61,8 @@ export default {
 }
 
 export const ja = {
+  "在用设备": "使用中の端末",
+  "开放状态": "公開状態",
   "已完成包结构、SKILL.md 和路径安全检查。相同版本保持原开放状态，新建或更新的 Skill 需由管理员开放。": "パッケージ構成、SKILL.md、パスの安全性を確認しました。同じバージョンは現在の公開状態を維持します。新規または更新した Skill は管理者による公開が必要です。",
   "无法预览开放策略：": "公開ポリシーをプレビューできません：",
   "开放策略变更预览": "公開ポリシーの変更を確認",
@@ -82,6 +86,7 @@ export const ja = {
   "已发现 Skill": "検出された Skill",
   "已开放": "公開済み",
   "个人提交": "個人の提出",
+  "搜索连接器模板": "コネクターテンプレートを検索",
   "推荐连接器": "推奨コネクター",
   "连接器": "コネクター",
   "搜索名称、用途或来源": "名前、用途、提供元で検索",
@@ -91,7 +96,6 @@ export const ja = {
   "保存开放策略": "公開ポリシーを保存",
   "公司开放策略已保存，员工下一次执行生效": "公開ポリシーを保存しました。従業員の次回実行から適用されます。",
   "已发现的 Skill": "検出された Skill",
-  "自动扫描 SoduWork 内置、公司导入与标准技能目录": "SoduWork 内蔵、組織のインポート、標準 Skill ディレクトリを自動検出",
   "项": "件",
   "没有匹配的 Skill": "一致する Skill がありません",
   "导入标准技能包，或调整搜索条件。": "標準 Skill パッケージをインポートするか、検索条件を変更してください。",
@@ -118,6 +122,8 @@ export const ja = {
 };
 
 export const ko = {
+  "在用设备": "사용 중인 기기",
+  "开放状态": "공개 상태",
   "已完成包结构、SKILL.md 和路径安全检查。相同版本保持原开放状态，新建或更新的 Skill 需由管理员开放。": "패키지 구조, SKILL.md 및 경로 안전성 검사를 완료했습니다. 동일한 버전은 기존 공개 상태를 유지합니다. 새로 추가하거나 업데이트한 Skill은 관리자가 공개해야 합니다.",
   "无法预览开放策略：": "공개 정책을 미리 볼 수 없습니다: ",
   "开放策略变更预览": "공개 정책 변경 미리보기",
@@ -141,6 +147,7 @@ export const ko = {
   "已发现 Skill": "발견된 Skill",
   "已开放": "공개됨",
   "个人提交": "개인 제출",
+  "搜索连接器模板": "커넥터 템플릿 검색",
   "推荐连接器": "추천 커넥터",
   "连接器": "커넥터",
   "搜索名称、用途或来源": "이름, 용도 또는 출처 검색",
@@ -150,7 +157,6 @@ export const ko = {
   "保存开放策略": "공개 정책 저장",
   "公司开放策略已保存，员工下一次执行生效": "공개 정책이 저장되었습니다. 직원의 다음 실행부터 적용됩니다.",
   "已发现的 Skill": "발견된 Skill",
-  "自动扫描 SoduWork 内置、公司导入与标准技能目录": "SoduWork 기본 제공 Skill, 조직에서 가져온 Skill 및 표준 Skill 디렉터리 자동 검색",
   "项": "건",
   "没有匹配的 Skill": "일치하는 Skill 없음",
   "导入标准技能包，或调整搜索条件。": "표준 Skill 패키지를 가져오거나 검색 조건을 변경하세요.",

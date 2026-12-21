@@ -285,3 +285,51 @@ test('an ordinary hard-link I/O failure is reported without attempting fallback 
   link.mock.restore(); rename.mock.restore();
   assert.equal(await create(f.input), f.target);
 });
+
+test('long bundle extraction uses a compact Windows path and preserves both legacy locations', async t => {
+  const f = await fixture(t);
+  const name = 'Web demo 测试 🧭 ' + 'a'.repeat(68) + '.zip';
+  f.result.filename = name;
+  const legacy = path.join(path.dirname(f.target), name);
+  const compact = await create(f.input);
+  if (process.platform !== 'win32') {
+    assert.equal(compact, legacy);
+    return;
+  }
+  assert.equal(legacy.length - compact.length, 65);
+  assert.equal(await create(f.input), compact);
+  assert.notEqual(await create({ ...f.input, owner: 'another-user' }), compact);
+  const next = { ...f.result, manifest: { ...f.result.manifest, revision: '1'.repeat(64) } };
+  assert.notEqual(await create({ ...f.input, result: next }), compact);
+  const digest = createHash('sha256').update(f.result.manifest.revision + '\0' + name).digest('hex');
+  const fallback = path.join(path.dirname(path.dirname(legacy)), 'archive-' + digest, name);
+  for (const file of [fallback, legacy]) {
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, f.result.bytes);
+    assert.equal(await create(f.input), file);
+    const edited = Buffer.from(f.result.bytes);
+    edited[0] ^= 1;
+    await fs.writeFile(file, edited);
+    await assert.rejects(create(f.input), { code: 'DELIVERY_ARCHIVE_INVALID' });
+    assert.deepEqual(await fs.readFile(file), edited);
+  }
+  assert.deepEqual(await fs.readFile(compact), f.result.bytes);
+});
+
+test('deep members affect automatic bundles only and link fallback keeps renamed files separate', async t => {
+  const f = await fixture(t);
+  const folder = path.dirname(f.target);
+  const files = [{ path: 'assets/'.repeat(20) + 'index.js' }];
+  const manifest = { ...f.result.manifest, files };
+  const original = { ...f.result, filename: 'upload.zip', manifest: { ...manifest, kind: 'file' } };
+  assert.equal(await create({ ...f.input, result: original }), path.join(folder, 'upload.zip'));
+  t.mock.method(fs, 'link', async () => { throw Object.assign(Error('No links'), { code: 'EPERM' }); });
+  const publish = filename => create({ ...f.input, result: { ...f.result, filename, manifest } });
+  const [one, two] = await Promise.all([publish('web.zip'), publish('web.zip')]);
+  assert.equal(one, two);
+  const renamed = await publish('rename.ZIP');
+  assert.notEqual(path.dirname(one), path.dirname(renamed));
+  const parent = path.dirname(path.dirname(one));
+  assert.equal(parent, process.platform === 'win32' ? path.dirname(path.dirname(folder)) : path.dirname(folder));
+  for (const file of [one, renamed]) assert.deepEqual(await fs.readFile(file), f.result.bytes);
+});

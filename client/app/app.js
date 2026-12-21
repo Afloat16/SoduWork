@@ -72,7 +72,6 @@ document.addEventListener('focusout', () => {
   if (typeof applyTheme === 'function') applyTheme();
   /* Synchronize active states on settings segment buttons. */
   if (typeof _syncSeg === 'function') {
-    _syncSeg('remindSeg', 'remind', cfg.remind);
     _syncSeg('scaleSeg', 'scale', cfg.uiScale);
     _syncSeg('fontSeg', 'font', cfg.fontScale || 'medium');
   }

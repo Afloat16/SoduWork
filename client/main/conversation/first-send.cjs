@@ -9,7 +9,7 @@ const creation = require('../pi-session/creation-turn.cjs');
 const idPattern = /^first-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const allowedOpen = ['adapterId', 'modelName', 'thinkingLevel', 'reasoningEffort', 'capabilities', 'cwd',
   'workspaceLabel', 'mode', 'accessMode', 'projectId', 'repoId', 'memoryIds', 'contextPrompts',
-  'pluginEditId', 'intent', 'goal', 'acceptance', 'budgetMinutes', 'maxSteps', 'sessionTitle'];
+  'pluginEditId', 'intent', 'goal', 'acceptance', 'budgetMinutes', 'maxSteps', 'sessionTitle', 'localForkId'];
 const select = (object, keys) => Object.fromEntries(keys.filter(key => Object.hasOwn(object || {}, key)).map(key => [key, object[key]]));
 const interrupted = '客户端在发送前已关闭，可恢复这条消息。';
 const uncertain = '暂时无法确认执行底座是否收到消息，请先查看原会话。';
@@ -19,7 +19,7 @@ const isProvenRefusal = value => value?.notSent === true || (value?.retrySafe ==
 
 // Only the ordinary new-chat entry uses this journal. The runtime still owns
 // permission prompts, model resolution, plugin preparation and turn admission.
-function create({ root, actor, assertCurrent, open, send, received, notify }) {
+function create({ root, actor, assertCurrent, open, send, received, notify, interruptedConnection, releaseFork }) {
   const flights = new Map(), probes = new Map(), admitted = new Set();
   function paths(owner, id) {
     if (!/^[a-f0-9]{32}$/.test(owner) || !idPattern.test(id)) throw Error('首条消息标识无效');
@@ -75,7 +75,7 @@ function create({ root, actor, assertCurrent, open, send, received, notify }) {
       'modelName', 'acceptedAt', 'attachmentNames', 'confirmed', 'sidebarProjectId']), ...(preparation?.userText ?
         { text: preparation.userText } : {}), canAttachFailed,
       ...(starter ? { draftOptions: { ...select(row.options, ['adapterId', 'modelName', 'thinkingLevel', 'reasoningEffort',
-        'capabilities', 'cwd', 'workspaceLabel', 'mode', 'accessMode', 'projectId', 'repoId', 'memoryIds']),
+        'capabilities', 'cwd', 'workspaceLabel', 'mode', 'accessMode', 'projectId', 'repoId', 'memoryIds', 'localForkId']),
         sidebarProjectId: row.sidebarProjectId || '' } } : {}),
       canRestoreText: Boolean(canAttachFailed || starter) && Boolean(row.text?.trim()) && !row.attachmentNames?.length &&
         !row.turn?.plugins?.length && !row.turn?.skills?.length && !row.options?.pluginEditId && !row.needsSelection &&
@@ -142,7 +142,7 @@ function create({ root, actor, assertCurrent, open, send, received, notify }) {
       await assertCurrent(context);
       const freshOptions = { ...row.options, attachments: row.files, ...select(request.open, ['accessDraftId', 'accessConsentId']) };
       const opened = request.ref ? { ok: true, ref: request.ref, sessionId: row.sessionId }
-        : await open(context, row.sessionId ? { chatId: row.sessionId } : freshOptions);
+        : await open(context, row.sessionId ? { chatId: row.sessionId } : freshOptions, row.intentId);
       if (!opened?.ok || !opened.ref || !opened.sessionId) throw Error(opened?.reason || '会话尚未打开');
       if (row.sessionId && row.sessionId !== opened.sessionId) throw Error('原会话标识已变化，请重新打开');
       await assertCurrent(context);
@@ -228,7 +228,7 @@ function create({ root, actor, assertCurrent, open, send, received, notify }) {
       const pluginInputs = require('../pi-session/plugin-context').inputSelections(turn.plugins, ids);
       const invalid = creation.check(ids, { ...turn, pluginInputs }, text, options);
       if (invalid) return { ...invalid, notSent: true };
-      try { checkedItems = await require('../pi-session/creation-inputs.cjs').prepare(items); }
+      try { checkedItems = await require('../pi-session/creation-inputs.cjs').prepare(items, ids[0] === creation.MCP_STUDIO_ID); }
       catch (error) { return { ok: false, notSent: true, reason: error.message }; }
       await assertCurrent(context);
     }
@@ -251,6 +251,7 @@ function create({ root, actor, assertCurrent, open, send, received, notify }) {
       retry = { expected: raw.retryAttempt.expected, attemptId: raw.retryAttempt.next, sessionId: '' };
     }
     if (retry && (!active || previous.status !== 'failed' || flights.has(files.key) ||
+        !retry.ref && previous.options?.localForkId !== options.localForkId ||
         previous.sessionId !== retry.sessionId || attemptOf(previous) !== retry.expected))
       return { ok: false, code: 'FIRST_SEND_RETRY_STALE', reason: '这条首发请求的状态已变化，请查看侧栏记录' };
     if (previous && !retry) {
@@ -294,6 +295,11 @@ function create({ root, actor, assertCurrent, open, send, received, notify }) {
     return { ok: true, row: publicRow(row), ...(attachmentWarnings?.length ? { attachmentWarnings } : {}) };
   }
   function recover(files, row, context) {
+    if (!row.confirmed && !flights.has(files.key) && ['sending', 'accepted', 'uncertain'].includes(row.status) &&
+        interruptedConnection?.(context.owner, row)) {
+      update(files, row, { status: 'failed', refusedAt: Date.now(), reason: '连接已暂停，恢复消息后可继续。' });
+      return;
+    }
     if (!flights.has(files.key) && (row.status === 'opening' || row.status === 'sending')) {
       update(files, row, row.status === 'opening' ? { status: 'failed', reason: interrupted } :
         { status: 'uncertain', reason: uncertain });
@@ -343,6 +349,7 @@ function create({ root, actor, assertCurrent, open, send, received, notify }) {
     if (!row || row.status !== 'failed' || row.sessionId || row.confirmed ||
         attemptOf(row) !== expectedAttempt || flights.has(files.key))
       throw Error('发送状态已变化，请刷新后重试');
+    if (row.options?.localForkId) releaseFork?.(context.owner, row.options.localForkId, row.intentId);
     retire(files, row, true);
     notify();
     return { ok: true };

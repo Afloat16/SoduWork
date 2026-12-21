@@ -15,7 +15,7 @@ const deferred = () => {
   return { promise, resolve }
 }
 
-async function fixture(t, detailGate, pluginRuns = async () => ({ items: [] })) {
+async function fixture(t, detailGate, pluginRuns = async () => ({ items: [] }), overrides = {}) {
   const items = ['a', 'b'].map(id => ({ id, name: id, orgId: 'fixture-org', catalogPolicy: { ...policy },
     versions: [{ id: id + '-v1', manifest: {}, enabled: true, trustState: 'approved' }] }))
   const api = {
@@ -26,6 +26,7 @@ async function fixture(t, detailGate, pluginRuns = async () => ({ items: [] })) 
       if (id === 'b' && detailGate) await detailGate.promise
       return structuredClone(items.find(item => item.id === id))
     },
+    ...overrides,
   }
   // Only host the parent: child rendering, dialogs and styles are covered by
   // browser checks. Exercise the real navigation effects and save callbacks.
@@ -34,7 +35,8 @@ async function fixture(t, detailGate, pluginRuns = async () => ({ items: [] })) 
   Object.assign(dependencies, {
     '../api.js': { api, can: () => true },
     '../plugin-locales.js': { catalogPlugin },
-    '../ui.jsx': { Icon: 'Icon', Loading: 'Loading', takeNav: () => null },
+    '../ui.jsx': { Icon: 'Icon', Loading: 'Loading', toast() {} },
+    './PluginReviewDecision.jsx': { PluginRiskConfirm: 'PluginRiskConfirm' },
     './plugin-catalog-model.js': { pluginIssues },
     './PluginCatalogIndex.jsx': { __esModule: true, default: 'PluginCatalogIndex' },
     './PluginDetailDrawer.jsx': { __esModule: true, default: 'PluginDetailDrawer' },
@@ -55,6 +57,32 @@ async function fixture(t, detailGate, pluginRuns = async () => ({ items: [] })) 
   }
   return { page, index, workspace, open, close }
 }
+
+test('enabling an unevaluated platform plugin requires explicit confirmation for the selected version', async t => {
+  const calls = []
+  const version = { id: 'a-v1', manifest: {}, enabled: false, trustState: 'quarantined' }
+  const f = await fixture(t, null, undefined, {
+    pluginDetail: async () => ({ id: 'a', name: 'Delivery', versions: [version] }),
+    pluginEvaluations: async () => ({ gate: { caseCount: 0 } }),
+    trustPluginVersion: async (...args) => { calls.push(args) },
+  })
+  await f.open('a')
+  const prompt = () => f.page.nodes(node => node.type === 'PluginRiskConfirm')[0]
+  async function enable() {
+    await f.workspace().props.actions.trust(version, true, { type: 'click' })
+    await f.page.flush()
+  }
+  await enable()
+  assert.deepEqual(calls, [])
+  assert.equal(prompt().props.request.version.id, version.id)
+  f.page.act(() => prompt().props.onClose())
+  assert.equal(prompt(), undefined)
+  assert.deepEqual(calls, [])
+  await enable()
+  await prompt().props.onConfirm()
+  await f.page.flush()
+  assert.deepEqual(calls, [[version.id, true, true, '']])
+})
 
 test('a late run history response cannot replace the newly selected plugin history', async t => {
   const first = deferred()

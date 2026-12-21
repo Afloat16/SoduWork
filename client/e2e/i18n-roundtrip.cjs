@@ -16,14 +16,10 @@ const js = code => win.webContents.executeJavaScript(code);
 const tick = () => js('new Promise(resolve => setTimeout(resolve, 35))');
 async function locale(value) { await js(`SoduWorkI18n.setLocale(${JSON.stringify(value)})`); await tick(); }
 async function checkHiddenTeamNavigation() {
-  await js(`document.querySelector('[data-rail-menu="more"]').click();void 0`);
-  assert.equal(await js(`document.querySelectorAll('#wsNav [data-view="aidesk"], #wsRail [data-rail-view="aidesk"], #wsRailMoreMenu [data-rail-view="aidesk"]').length`), 0);
-  assert.equal(await js(`document.querySelector('#wsRailMoreMenu [data-rail-view="memory"]').checkVisibility()`), true);
-  await js(`document.querySelector('[data-rail-menu="more"]').click();void 0`);
+  assert.equal(await js(`document.querySelectorAll('[data-rail-menu="more"], #wsNav [data-view="aidesk"], #wsRail [data-rail-view="aidesk"]').length`), 0);
 }
 const profileView = `({
-  name: document.querySelector('#wsMine .ws-profile-copy b')?.textContent,
-  avatars: ['#wsRailMine', '#wsMine'].map(selector => {
+  avatars: ['#wsRailMine'].map(selector => {
     const node = document.querySelector(selector + ' [data-soduwork-user-initial]');
     return node ? { text: node.textContent, images: Array.from(node.querySelectorAll('img'), image => image.getAttribute('src')) } : null;
   })
@@ -43,12 +39,12 @@ async function expectProfile(action, expected, label) {
   report.profileChecks = (report.profileChecks || 0) + 1;
 }
 async function checkProfileLocales() {
-  for (const [value, name] of [['en-US', 'My'], ['zh-CN', '我的'], ['en-US', 'My']]) {
+  for (const [value, name] of [['en-US', 'Personal info'], ['zh-CN', '个人信息'], ['en-US', 'Personal info']]) {
     await locale(value);
-    assert.equal(await js(`document.querySelector('#wsMine .ws-profile-copy b').textContent`), name,
+    assert.equal(await js(`document.querySelector('#wsRailMine').title`), name,
       'Anonymous account label follows ' + value);
   }
-  report.cases.push('Anonymous account labels still switch between My and 我的');
+  report.cases.push('Anonymous account labels still switch with the locale');
 
   const users = [
     { id: 'profile-name', displayName: ' Example User ', username: 'fixture-user' },
@@ -75,7 +71,7 @@ async function checkProfileLocales() {
     const name = user.displayName.trim() || user.username.trim();
     const avatar = user.avatarUrl ? { text: '', images: [user.avatarUrl] }
       : { text: Array.from(name)[0].toLocaleUpperCase(), images: [] };
-    const expected = { name, avatars: [avatar, avatar] };
+    const expected = { avatars: [avatar] };
     await expectProfile(`window.profileUser=${JSON.stringify(user)};
       dispatchEvent(new CustomEvent('soduwork-device-auth', {detail:{state:'active', user:profileUser}}))`,
     expected, user.id + ' authenticates');
@@ -85,11 +81,11 @@ async function checkProfileLocales() {
     }
     await expectProfile('WorkspaceShell.refreshNav()', expected, user.id + ' refreshes navigation');
   }
-  report.cases.push('Real account names, username fallbacks, UI-like names and both avatars survive four-language switching and navigation refresh without user interaction');
+  report.cases.push('Real account names, username fallbacks, UI-like names and the rail avatar survive four-language switching and navigation refresh without user interaction');
 }
 async function checkPendingLocaleNotifications() {
   report.localeTransitions = [];
-  for (const [previous, selected, label] of [['en-US', 'zh-CN', '新对话'], ['zh-CN', 'en-US', 'New chat']]) {
+  for (const [previous, selected, label] of [['en-US', 'zh-CN', '新任务'], ['zh-CN', 'en-US', 'New task']]) {
     await locale(previous);
     // Replay queued native notifications after one user choice, observing every repaint.
     const transitions = await js(`(() => {
@@ -138,17 +134,18 @@ async function run() {
     WorkspaceShell.setTasks([{id:'task-zh',title:'删除',status:'todo'},{id:'task-en',title:'Settings',status:'done'}]);`);
   await tick();
   await checkHiddenTeamNavigation();
-  assert.equal(await js(`document.querySelector('.ws-new-chat [data-view="create"] span').textContent`), 'New chat');
+  assert.equal(await js(`document.querySelector('.ws-new-chat [data-view="create"] span').textContent`), 'New task');
+  assert.equal(await js(`document.querySelector('.ws-new-chat').getAttribute('aria-label')`), 'New task');
   assert.equal(await js(`document.querySelector('[data-i18n="nav.history"]').textContent`), 'Issues');
   assert.equal(await js(`document.querySelector('#wsRecentToggle span').textContent`), 'Recent issues');
   await locale('zh-CN');
   await checkHiddenTeamNavigation();
-  report.cases.push('AI team stays absent from navigation and More in both locales while Memory remains available');
-  assert.equal(await js(`document.querySelector('.ws-new-chat [data-view="create"] span').textContent`), '新对话');
-  assert.equal(await js(`document.querySelector('.ws-new-chat').getAttribute('aria-label')`), '新对话');
+  report.cases.push('AI team and the empty More menu stay hidden in both locales');
+  assert.equal(await js(`document.querySelector('.ws-new-chat [data-view="create"] span').textContent`), '新任务');
+  assert.equal(await js(`document.querySelector('.ws-new-chat').getAttribute('aria-label')`), '新任务');
   assert.equal(await js(`document.querySelector('[data-i18n="nav.history"]').textContent`), '需求池');
   assert.equal(await js(`document.querySelector('#wsRecentToggle span').textContent`), '最近需求');
-  assert.equal(await js(`document.querySelector('#wsHubState').textContent`), '已连接 SoduWork 服务');
+  assert.equal(await js(`document.querySelector('#wsHubState').hidden`), true);
   report.cases.push('English-first sidebar returns to Chinese and preserves the actual connection state');
 
   await locale('en-US');
@@ -162,7 +159,11 @@ async function run() {
   assert.equal(await js(`document.querySelector('[data-chat-id="literal-zh"]').getAttribute('aria-label')`), '保存, Execution failed, Pi');
   await locale('zh-CN');
   assert.equal(await js(`document.querySelector('[data-chat-id="literal-zh"]').getAttribute('aria-label')`), '保存，执行失败，Pi');
-  assert.equal(await js(`document.querySelector('#wsNav [data-view="settings"] span').textContent`), '设置');
+  assert.equal(await js(`document.querySelector('#wsNav [data-view="settings"] span').textContent`), '通用设置');
+  for (const [lang, label] of [['en-US', 'Personal memory'], ['ja-JP', '個人メモリ'], ['ko-KR', '개인 메모리'], ['zh-CN', '个人记忆']]) {
+    await locale(lang);
+    assert.equal(await js(`document.querySelector('#wsNav [data-view="memory"] span').textContent`), label);
+  }
   await js(`WorkspaceShell.setActive('library');WorkspaceShell.setActive('create');document.querySelector('#wsChatsToggle').click();`);
   await tick();
   assert.equal(await js(`document.querySelector('#wsChatsToggle').title`), '展开最近聊天');
@@ -180,7 +181,7 @@ async function run() {
     await locale('zh-CN');
     assert.equal(await js(`document.querySelector('#dynamicUi').title`), '复制页面地址');
     assert.equal(await js(`document.querySelector('#dynamicUi').textContent`), '复制');
-    assert.equal(await js(`document.querySelector('.ws-new-chat [data-view="create"] span').textContent`), '新对话');
+    assert.equal(await js(`document.querySelector('.ws-new-chat [data-view="create"] span').textContent`), '新任务');
   }
   assert.equal(await js(`document.querySelector('#draft').value`), '未发送 draft');
   assert.equal(await js(`document.querySelector('#fileName').textContent`), '保存.md');

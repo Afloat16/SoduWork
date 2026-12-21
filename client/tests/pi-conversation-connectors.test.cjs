@@ -5,6 +5,7 @@ const modelConfig = require('../main/pi-session/model-config');
 const { piProvider } = require('../main/conversation/model-selection');
 const connectors = require('../main/conversation-connectors.cjs');
 const grants = require('../main/pi-session/plugin-grant');
+const { connectionScope } = require('../main/platform-connections/runtime.cjs');
 const { identity } = require('./helpers/platform-session-fixture.cjs');
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(fn) { for (let i = 0; i < 1000; i++) { if (fn()) return; await pause(5); } throw Error('boundary timeout'); }
@@ -65,19 +66,24 @@ test('native Pi ordinary turns use fresh connector scope, hide guidance, survive
     return { ...await load(...args), extensionsDeferred: false };
   });
   t.mock.method(require('../main/pi-session/media-artifacts'), 'recover', async () => ({ files: [], errors: [] }));
+  const checkpoint = require('../main/conversation/connector-checkpoint.cjs');
+  const pendingView = () => checkpoint.project(session, session.snapshot()).pendingUi;
   const resolveConnectors = connectors.resolver({ app, identity: identity(), identityOf: async () => identity(),
     allowed: true, bridgePath: () => '/fixture/mcp.mjs', platformGuidance: async () => '',
     fetchPolicy: async () => ({ ok: true, skills: [{ name: 'mcp-tools' }], enabled: ['mcp-tools'], revoked: [] }),
+    interact: checkpoint.create({ app, openingConnection: connectionScope(identity()), identityOf: async () => identity(),
+      getHandle: () => session, publish() {} }),
+    probe: async () => 'verified',
     catalog: async () => {
       if (holdDirectory) { directoryWaiting = true; return new Promise(() => {}); }
       if (unavailable) throw Error('Private provider diagnostic');
-      return { company: [], enabledCompany: [], personal: ['primary', 'secondary'].map(name => ({
-        name, enabled: true, approved: true, templateKey: 'connector-mysql', tags: ['orders', name],
+      return { conversationReads: 1, company: [], enabledCompany: [], personal: ['primary', 'secondary'].map(name => ({
+        name, id: name, readRevision: 'd'.repeat(64), readAvailable: true, enabled: true, approved: true, templateKey: 'connector-mysql', tags: ['orders', name],
       })) };
     },
     request: async (_owner, body) => {
       granted.push(body.personalMcpServers);
-      return { mcpGrant: { ticket: 'private-pi-ticket-' + (++issued), servers: body.personalMcpServers } };
+      return { mcpGrant: { ticket: 'private-pi-ticket-' + (++issued), servers: body.personalMcpServers, connectorSelection: body.connectorSelection } };
     },
   });
   const driver = require('../main/pi-session/session');
@@ -89,16 +95,21 @@ test('native Pi ordinary turns use fresh connector scope, hide guidance, survive
     }) });
   assert.equal(opened.ok, true, opened.reason);
   const session = opened.session; sessions.push(session);
-  async function send(text) {
-    const result = await session.submit(text).completion; assert.equal(result.ok, true, result.reason);
+  async function send(text, submissionId) {
+    const options = submissionId ? { interactiveConnectors: true, submissionId } : {};
+    const result = await session.submit(text, [], options).completion; assert.equal(result.ok, true, result.reason);
     await until(() => !session.inFlight()); assert.deepEqual(grantFiles(), []); return result;
   }
-  await send('Read the first fixture'); await send('Read it again without selecting a plugin');
+  await send('Read the first fixture');
+  await send('Read #primary');
+  assert.deepEqual(granted, []);
+  await send('Read #primary', 'primary-1'); await send('Read #primary again', 'primary-2');
+  assert.deepEqual(granted, [['primary'], ['primary']]);
   assert.equal(toolCalls.length, 2); assert.notEqual(toolCalls[0], toolCalls[1]);
   assert.equal(issued, 2); assert.deepEqual(session.snapshot().activePlugins, []);
   assert.doesNotMatch(JSON.stringify(session.snapshot()), /soduwork-conversation-connectors|plugin_mcp_list|private-pi-ticket/);
   assert.deepEqual(session.snapshot().messages.filter(row => row.role === 'user').map(row => row.text),
-    ['Read the first fixture', 'Read it again without selecting a plugin']);
+    ['Read the first fixture', 'Read #primary', 'Read #primary', 'Read #primary again']);
   unavailable = true;
   await send('Normal conversation without external data');
   assert.equal(toolCalls.length, 2); assert.equal(issued, 2);
@@ -107,7 +118,7 @@ test('native Pi ordinary turns use fresh connector scope, hide guidance, survive
   await send('Read #orders');
   assert.equal(issued, 2);
   assert.match(JSON.stringify(requests.at(-1)), /请先让用户确认/);
-  await send('Read #orders #secondary');
+  await send('Read #orders #secondary', 'secondary-1');
   assert.equal(issued, 3);
   assert.deepEqual(granted.at(-1), ['secondary']);
   assert.equal(toolCalls.length, 3);
@@ -119,6 +130,23 @@ test('native Pi ordinary turns use fresh connector scope, hide guidance, survive
   assert.equal(requests.length, previous, 'a conflicting fixed grant must not reach the model');
   assert.equal(pluginCleanups, 1);
   assert.equal(session.inFlight(), false);
+  const beforeChoice = requests.length;
+  const original = 'Search MySQL for today’s orders';
+  const waiting = session.submit(original, [], { clearPluginSelection: true, interactiveConnectors: true, submissionId: 'ui-pick' });
+  await until(() => pendingView()?.kind === 'select');
+  assert.equal(requests.length, beforeChoice);
+  const answer = { requestId: pendingView().requestId, action: 'select', key: '1' };
+  assert.equal(checkpoint.answer(session, answer).ok, true);
+  assert.equal(checkpoint.answer(session, answer).ok, false);
+  assert.ok((await waiting.completion).ok);
+  assert.deepEqual(granted.at(-1), ['secondary']);
+  assert.equal(session.snapshot().messages.filter(item => item.text === original).length, 1);
+  assert.equal(toolCalls.length, 4);
+  const cancelRead = session.submit('Read MySQL orders', [], { interactiveConnectors: true, submissionId: 'ui-cancel' });
+  await until(() => pendingView()?.kind === 'select');
+  checkpoint.answer(session, { requestId: pendingView().requestId, action: 'cancel' });
+  assert.equal((await cancelRead.completion).cancelled, true);
+  assert.equal(toolCalls.length, 4);
   holdDirectory = true;
   const before = requests.length, pending = session.submit('cancel before model', [], { clearPluginSelection: true });
   await until(() => directoryWaiting);

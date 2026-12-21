@@ -130,6 +130,7 @@
     get _openTool() { return _openTool; },
     get _openToolGroup() { return _openToolGroup; },
     get _outs() { return _outs; }, set _outs(value) { _outs = value; },
+    get _replyFiles() { return _replyFiles; },
     get _outAt() { return _outAt; },
     get _pendingSentAt() { return _pendingSentAt; }, set _pendingSentAt(value) { _pendingSentAt = value; },
     get _pendingBaseline() { return _pendingBaseline; }, set _pendingBaseline(value) { _pendingBaseline = value; },
@@ -179,12 +180,27 @@
   };
   const _readingPosition = global.ChatReadingPosition?.create(context);
   const _workCards = global.ChatWorkCards?.create(context);
-  const { _dismissHistoryWait, _ensureOnce, _ensure, _retryOpenChat, _openHistoryDraft, _retryRemoteWorkflow, _awaitBounded, _send, _sendCore, _paintOpening } = global.ChatSessionController.create(context);
-  const { _bind, _mount, _loadChatSkills, _openPluginBuilder, _toggleChatMic } = global.ChatComposerBindings.create(context);
-  const { _offerReworkDraft, _collabState, _ensureCollabView, _collabAction, _openTaskPicker, _selectCollabTask, _loadCollabTask, _clearFinishedAcceptanceContext, _loadCollabRun, _scheduleCollabPoll, _taskSnapshotIsStale, _isEmptyStalledSnapshot, _collabTerminal, _collabRunning, _collabStatus, _collabEntryStatus, _collabEntries, _collabQueueMode, _collabProjectId, _setCollabEntryStatus, _nextCollabEntry, _persistTaskBinding, _bindCollaborationTask, _restoreCollaboration, _openTask, _renderTaskStartPrompt, _startTask, _startTaskCommand, enqueueTask } = global.ChatTaskController.create(context);
-  const { reset: _resetMessageRenderer, _historyMessageHtml, _historyReviewCards, _commandTimeline, _messageFooter, _finalReplyIndexes, rich, _richPlain, CARET, _ensureHlCss, _inject, _blockHtml, _MCP_SAY, _friendlyTool, _toolHtml, _render, _ctxText, _tokenText, _ctxHtml, _uiHtml } = global.ChatMessageRenderer.create(context);
-  const { _queueRows, _renderQueue, _queueAction, _updateQueueOrder, _cancelQueued } = global.ChatSendQueue.create(context);
-  const { _chatDraftBridge, _workModel, _workConversationContext, _openPluginDebug, _openWorkAction, _pickProposal, _maybeProposal, _renderProposal, _dismissProposal, _proposalAction } = global.ChatWorkIntent.create(context);
+  const {
+    _dismissHistoryWait, _ensure, _retryOpenChat, _openHistoryDraft, _retryRemoteWorkflow, _send,
+    _sendCore, _paintOpening,
+  } = global.ChatSessionController.create(context);
+  const { _mount } = global.ChatComposerBindings.create(context);
+  const {
+    _offerReworkDraft, _collabState, _ensureCollabView, _collabAction, _openTaskPicker,
+    _selectCollabTask, _loadCollabTask, _clearFinishedAcceptanceContext, _isEmptyStalledSnapshot,
+    _collabTerminal, _collabStatus, _collabEntryStatus, _collabEntries, _setCollabEntryStatus,
+    _bindCollaborationTask, _restoreCollaboration, _openTask, _renderTaskStartPrompt, _startTask,
+    _startTaskCommand, enqueueTask,
+  } = global.ChatTaskController.create(context);
+  const {
+    reset: _resetMessageRenderer, _historyMessageHtml, _historyReviewCards, _commandTimeline,
+    _messageFooter, _finalReplyIndexes, rich, _ensureHlCss, _toolHtml, _render, _tokenText,
+  } = global.ChatMessageRenderer.create(context);
+  const { _renderQueue, _queueAction, _updateQueueOrder, _cancelQueued } = global.ChatSendQueue.create(context);
+  const {
+    _chatDraftBridge, _workModel, _workConversationContext, _openPluginDebug, _openWorkAction,
+    _maybeProposal, _dismissProposal, _proposalAction,
+  } = global.ChatWorkIntent.create(context);
   const { firstSendEditState, restoreFirstSendForEdit, _hasConversationDraft, _composerRework, _setComposerRework, _discardComposerRework, _withConversationDraftRestore, _draftKeyForCurrentSession, _draftOwnerScope, _clearConversationDraftScope, _flushConversationDrafts, _rememberConversationText, _rememberConversationDraft, _conversationDraftText, _conversationDraftSkills, _clearConversationDraft, _moveConversationDraft, _restoreConversationDraft, _retainFailedConversationDraft, _restoreRetainedConversationFailure, _restoreRetryDraft, _openPluginAuthRecovery, _restoreFailedDraft } = global.ChatDraftRecovery.create(context);
   let _ref = '';            // Current conversation reference.
   let _sessionId = '';      // Persistent Pi session ID for resuming the same live session.
@@ -254,9 +270,14 @@
     // A passive history must be admitted again before showing its transcript
     // or enabling its controls. Only its badge is needed for that first paint.
     const preview = snapshot.localReplica && snapshot.execution?.readOnly;
-    const badge = preview && owner && snapshot.execution.canContinueOnDevice && selection?.name ? {
-      adapterId: snapshot.adapterId, modelSelection: { name: selection.name,
-        model: { id: selection.name, label: snapshot.modelSelection.model?.label || selection.name } },
+    const saved = snapshot.execution?.continuationAccess;
+    const previewAccessMode = saved && saved.adapterId === snapshot.adapterId &&
+      ['standard', 'readonly', 'full'].includes(saved.mode) ? saved.mode : undefined;
+    const badge = preview && owner && snapshot.execution.canContinueOnDevice && (selection?.name || previewAccessMode) ? {
+      // Display only. Never copy a grant, a policy or a continuation handle into the opening state.
+      adapterId: snapshot.adapterId, previewAccessMode,
+      modelSelection: selection?.name ? { name: selection.name,
+        model: { id: selection.name, label: selection.model?.label || selection.name } } : null,
       messages: [], tools: []
     } : null;
     _conversationSnapshots.set(key, { owner, adapterId: snapshot.adapterId, modelName: selection?.name, providerId,
@@ -301,7 +322,6 @@
   const _collabTasks = new Map();
   let _activeCollabTaskId = '';
   let _collabPicker = { open: false, loading: false, tasks: [] };
-  let _collabLoadSeq = 0;
   let _collabView = null;
   let _taskSession = null;
   let _taskOpenError = '';
@@ -310,7 +330,6 @@
   let _sessionOpenedAt = 0;
   let _boundFromServer = false;
   let _collaborationTrace = null;
-  let _collaborationHistoryAnnounced = false;
   let _taskStartPrompt = null;
   const _collabStarts = new Set();
   let _collabPollTimer = null;
@@ -328,6 +347,7 @@
       document: global.document, esc, tokenText: _tokenText, workStatus: _workStatus,
     })) : null;
   let _outs = [];
+  let _replyFiles = [];
   let _outAt = '';
   let _outRequest = 0, _outRetryTimer = null;
   function refreshTaskOutputs() {
@@ -384,10 +404,11 @@
     clearTimeout(_outRetryTimer); _outRetryTimer = null;
     const requirementPreview = _snap?.execution?.requirementPreview === true;
     const isCurrent = () => request === _outRequest && ref === _ref && epoch === _viewEpoch;
+    let replyFiles = [];
     const paint = files => {
       if (!isCurrent()) return;
-      const key = JSON.stringify(files);
-      if (key !== _outAt) { _outAt = key; _outs = files.slice(); _render(); }
+      const key = JSON.stringify(replyFiles.length ? [files, replyFiles] : files);
+      if (key !== _outAt) { _outAt = key; _outs = files.slice(); _replyFiles = replyFiles; _render(); }
     };
     let shouldRetry = false;
     const latestUser = (_snap?.messages || []).findLastIndex(message => message?.role === 'user');
@@ -419,6 +440,7 @@
           conversationId: _sessionId, currentTurnId: latestUser >= 0
             ? _snap.messages[latestUser].submissionId : _snap?.history?.leadingUserSubmissionId,
           historyOnly: Boolean(_snap?.localReplica),
+          onReplyFiles: rows => { replyFiles = rows; },
           ...(requirementPreview ? {
             requirementDeliveryReceipts: _snap.requirementDeliveryReceipts || {},
             onLocal: files => { if (files.length) paint(files); }, isCurrent,
@@ -650,9 +672,18 @@
     _pendingAttachmentNames = [];
     _retryDraft = draft;
     _pluginAuthorization = failure && failure.pluginAuthorization ? failure.pluginAuthorization : null;
+    const failureKind = failure?.failureKind || '';
+    const failurePhase = failure?.phase || '';
+    const failureCode = failure?.code || quota?.code || '';
+    const diagnosticId = failure?.diagnosticId || '';
     _snap = { ...(_snap || {}), status: quota ? 'quota' : 'unreachable',
               statusText: quota ? '' : text + (detail ? '（' + detail + '）' : ''),
-              code: quota?.code || '', quota: quota?.quota || null,
+              code: failureCode, quota: quota?.quota || null,
+              ...(failureKind ? { failureKind } : {}),
+              ...(failurePhase ? { failurePhase } : {}),
+              ...(failure?.retrySafe !== undefined ? { retrySafe: failure.retrySafe === true } : {}),
+              ...(failure?.notSent !== undefined ? { notSent: failure.notSent === true } : {}),
+              ...(diagnosticId ? { diagnosticId } : {}),
               messages: keep, tools, usage: (_snap && _snap.usage) || null, pendingUi: null };
     _render();
     _restoreFailedDraft(draft);
@@ -841,7 +872,9 @@
       : '';
     const nextDraftKey = inputFiles.length ? 'file-input' : String(chatId || launchOptions.sessionId || launchOptions.conversationId ||
       homeDraft?.key || activeDraftKey || 'new').trim() || 'new';
-    if (chatId && (_ref || _sessionId || _busy) && (String(chatId) !== _sessionId || (_busy && !_ref))) reset();
+    // An unsent fork owns a transcript and input listeners before it has a native handle.
+    if (chatId && (_ref || _sessionId || _busy || _sessionOptions.localForkId) &&
+        (String(chatId) !== _sessionId || (_busy && !_ref))) reset();
     else if (chatId && String(chatId) !== _sessionId) {
       // New navigation invalidates earlier asynchronous history restoration, even from an empty page.
       _viewEpoch += 1;
@@ -972,6 +1005,8 @@
     return true;
   }
   function reset() {
+    global.LocalChatFork?.closeHistory?.();
+    if (_sessionOptions.localForkId) global.LocalChatFork?.finish(_sessionOptions.localForkId);
     _dismissHistoryWait();
     global.ConversationAttachments?.closeMessagePreview?.();
     if (_ref && _sessionId) _readingPosition?.leave?.(_sessionId, _draftOwnerScope());
@@ -1021,7 +1056,7 @@
     _wd = { dir: '', name: '准备工作区' }; _mode = 'full'; _sessionCaps = []; _sessionInputs = [];
     _pendingProposal = null; _proposalMuted = false;
     clearTimeout(_outRetryTimer); _outRetryTimer = null; _outRequest++;
-    _outs = []; _outAt = ''; _lastStatus = '';
+    _outs = []; _replyFiles = []; _outAt = ''; _lastStatus = '';
     if (_messageAttachments) _messageAttachments.clear();
     _messageAttachments = null;
     _skillPicker = null; // The composer is removed below; do not persist its old input as a new-chat draft.
@@ -1034,13 +1069,11 @@
     _collabTasks.clear(); _activeCollabTaskId = ''; _collabPicker = { open: false, loading: false, tasks: [] };
     _collaborationTaskId = '';
     _collaborationTrace = null;
-    _collaborationHistoryAnnounced = false;
     _taskSession = null;
     _taskOpenError = '';
     _taskOpenPending = false;
     _sessionOpenedAt = 0;
     _boundFromServer = false;
-    _collabLoadSeq += 1;
     _taskStartPrompt = null;
     _queueEdit = null;
     _queueHistoryOpen = false;
@@ -1101,6 +1134,19 @@
     };
   }
   function hasSession() { return !!(_ref || _sessionId); }
+  function openLocalFork(row) {
+    reset();
+    _draftKey = 'local-fork:' + row.id;
+    _sessionOptions = { localForkId: row.id, adapterId: 'pi', cwd: row.cwd, mode: 'chat' };
+    _wd = { dir: row.cwd, name: row.commit ? '独立 Git 工作树' : row.cwd || '临时工作区' };
+    prepare(_sessionOptions);
+    _restoreConversationDraft(_draftKey);
+    global.ChatChrome?.resume?.(row.title || '聊天分支');
+    _render();
+    global.LocalChatFork.history(row, context);
+    global.LocalChatFork.edit(row, document.getElementById('nchatInput'));
+    return true;
+  }
   function openFirstSendDraft(row) {
     if (firstSendEditState(row, false) !== 'starter') return false;
     reset();
@@ -1186,7 +1232,7 @@
       const state = creator?.current(context);
       if (ref !== _ref || state?.kind !== kind) return;
       return () => {
-        if (ref === _ref && state === creator.current(context)) creator.exit(context, state);
+        if (ref === _ref && state === creator.current(context)) creator.exit(context, state, true);
       };
     },
     async focusApproval(taskId, approvalId) {
@@ -1211,6 +1257,16 @@
     refreshWorkflowComposer(ref) { if (ref && ref === _ref) _scheduleRender(); },
     isBusy: _runtimeBusy,
     hasSession, sessionInfo, refreshHistory, prepare,
+    localForkSelection(id) {
+      if (!_ref || _sessionId !== id || !_snap?.execution?.canContinueOnDevice) return;
+      const opts = _sessionOptions;
+      const adapterId = _snap.adapterId || opts.adapterId;
+      const original = _snap.execution.continuationAccess;
+      const effort = adapterId === 'codex' || globalThis.SoduWorkModelChoice?.parseVendorModelRef?.(opts.modelName);
+      return { ref: _ref, adapterId, name: opts.modelName || '', providerId: opts.modelProviderId || '',
+        thinkingLevel: (effort ? opts.reasoningEffort : opts.thinkingLevel) ?? _snap.thinking?.level,
+        mode: opts.accessMode || (original?.adapterId === adapterId ? original.mode : undefined) };
+    },
     readingPosition: () => _readingPosition?.capture(),
     restoreReadingPosition: (reading, isCurrent) => _readingPosition?.restore(reading, isCurrent),
     revealSearchMatch: (query, isCurrent) => _readingPosition?.revealSearchMatch(query, isCurrent),
@@ -1218,7 +1274,7 @@
     rememberComposerDraft: _rememberConversationDraft,
     restoreComposerDraft: _restoreConversationDraft,
     withDraftRestore: _withConversationDraftRestore,
-    firstSendEditState, restoreFirstSendForEdit, openFirstSendDraft,
+    firstSendEditState, restoreFirstSendForEdit, openFirstSendDraft, openLocalFork,
     getDraft: (key) => _conversationDraftText(key),
     getDraftSkills: (key) => _conversationDraftSkills(key),
     clearDraft: (key) => _clearConversationDraft(key),

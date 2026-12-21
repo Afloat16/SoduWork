@@ -1,8 +1,6 @@
 /* Quiet folder hierarchy; all color/type choices follow the active SoduWork theme. */
-.ws-projects{margin:18px 0}
 .ws-projects-heading,.ws-project-heading{display:flex;align-items:center;gap:2px;min-width:0}
 .ws-projects-heading>.ws-section-toggle{flex:1;width:auto;justify-content:flex-start}
-.ws-projects-heading>.ws-section-toggle svg{margin-left:0}
 .ws-project-icon-button{appearance:none;border:0;background:transparent;color:var(--ink-4);font:inherit;
   width:26px;height:26px;flex:none;padding:5px;display:grid;place-items:center;border-radius:7px;cursor:pointer}
 .ws-project-icon-button svg,.ws-project-toggle svg,.ws-project-dialog svg{width:17px;height:17px;fill:none;
@@ -15,6 +13,9 @@
   border:0;border-radius:8px;padding:0 10px;background:transparent;color:var(--ws-list-ink,var(--ink-2));
   font:inherit;font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-14, 14px));font-weight:400;text-align:left}
 .ws-project-toggle span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.ws-project-toggle[aria-expanded="true"]{font-weight:550;color:var(--ink)}
+.ws-project-toggle[aria-expanded="true"] svg{color:var(--accent);fill:var(--accent-soft)}
+.ws-project-toggle[aria-expanded="false"] svg{color:var(--ink-3)}
 .ws-project-toggle>img{width:18px;height:18px;object-fit:contain;flex:none;border-radius:4px}
 .ws-project-toggle:hover{background:var(--ws-row-hover,color-mix(in srgb,var(--bg-3) 72%,transparent))}
 .ws-project-edit{opacity:0;margin-right:6px}
@@ -22,9 +23,11 @@
 .ws-project-heading:hover .ws-project-edit,.ws-project-heading:hover .ws-project-create,
 .ws-project-heading:focus-within .ws-project-edit,.ws-project-heading:focus-within .ws-project-create{opacity:1}
 .ws-project-create:disabled{opacity:.35;cursor:default}
-.ws-project-chats>.ws-chat-row .ws-chat{padding-left:29px}
+.ws-project-chats{--chat-row-height:33px;margin:1px 0 4px 18px;padding-left:7px;
+  border-left:1px solid color-mix(in srgb,var(--ink-3) 22%,transparent)}
+.ws-project-chats .ws-chat:not(.is-active,:hover){color:var(--ink-3)}
 .ws-project-chats[hidden],#wsProjectsList[hidden]{display:none}
-.ws-project-chats>.ws-list-empty{padding:5px 12px 9px 29px;font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-4)}
+.ws-project-chats>.ws-list-empty{padding:5px 12px 9px 10px;font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-4)}
 .ws-project-empty{appearance:none;border:0;background:transparent;color:var(--ink-4);font:inherit;font-size:max(var(--font-min-readable, 14.5px), 12px);
   text-align:left;padding:7px 10px 10px;border-radius:8px}
 .ws-project-empty:hover{color:var(--ink-2);background:var(--ws-row-hover,var(--bg-2))}

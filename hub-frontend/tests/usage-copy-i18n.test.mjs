@@ -132,3 +132,31 @@ for (const locale of ['zh-CN', 'en-US', 'ja-JP', 'ko-KR']) {
     assert.ok(recent.nodes(node => node.type === 'b').some(node => textOf(node) === 'Pi'))
   })
 }
+
+test('usage reports known model cost in dollars, distinguishes unknown and free, and counts active members once', async t => {
+  const props = knownUsd => ({ data: {
+    costQuality: { currency: 'USD', knownUsd, knownMicrousd: knownUsd > 1 ? 12340000 : 0 },
+    users: [{ userId: 'a', tokens: 7 }, { userId: 'a', tokens: 4 }, { userId: 'b', tokens: 0 }],
+  } })
+  const pulse = await mount(t, screen, {
+    privateExports: ['Pulse'], exportName: 'Pulse', dependencies: dependencies({}), props: props(2),
+  })
+  const metrics = () => pulse.nodes(node => node.type?.name === 'Metric').map(node => node.props.value)
+  assert.equal(metrics()[1], '12.34')
+  assert.equal(metrics()[2], '1')
+  pulse.render(props(1))
+  assert.equal(metrics()[1], '0.00')
+  pulse.render(props(0))
+  assert.equal(metrics()[1], '—')
+})
+
+test('coverage tones use raw ratios while percentages stay localized', async t => {
+  const footer = await mount(t, screen, {
+    privateExports: ['QualityFooter'], exportName: 'QualityFooter', dependencies: dependencies({}),
+    props: { quality: { reported: 8, reconciled: 1, estimated: 1 } },
+  })
+  const tone = () => footer.nodes(node => node.props.className?.startsWith('ugc-coverage'))[0].props.className
+  assert.equal(tone(), 'ugc-coverage good')
+  footer.render({ quality: { reported: 8, estimated: 2 } })
+  assert.equal(tone(), 'ugc-coverage partial')
+})

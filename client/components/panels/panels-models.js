@@ -110,7 +110,7 @@ function openModelsPanel(options) {
       '<span class="sch-h-ico">' + _MD_ICON + '</span>' +
       '<div class="sch-h-txt"><b class="sch-h-title">我的模型</b></div>' +
       '<div class="sch-h-acts">' +
-      '<button class="btn-mini primary" id="mdSave" disabled>保存</button>' +
+      '<button class="sw-btn sw-btn-primary btn-mini primary" id="mdSave" disabled>保存</button>' +
       '<button class="np-close" id="mdClose">✕</button></div></div>' +
       '<div class="sch-body" id="mdBody"></div>';
     document.body.appendChild(p);
@@ -154,7 +154,7 @@ async function _mdLoad(options) {
   _mdLoadState = 'loading';
   box.setAttribute('aria-busy', 'true');
   _mdMark();
-  if (!_mdData) box.innerHTML = '<div class="md-load"><i></i><i></i><i></i><span>正在看有哪些模型能用…</span></div>';
+  if (!_mdData) box.innerHTML = '<div class="md-load"><i></i><i></i><i></i><span>正在读取模型服务…</span></div>';
   try {
     const r = await Promise.race([
       // The ordinary save calls this loader itself. Only its external reloads wait for it.
@@ -350,7 +350,7 @@ function _mdRender() {
       '<div class="cfg-master-actions">' +
         '<label class="cfg-master-search"><span>搜索模型服务</span>' +
           '<svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"></circle><path d="m16 16 4.5 4.5"></path></svg>' +
-          '<input id="mdQ" class="md-q" value="' + esc(_mdQuery) + '" placeholder="服务或模型"></label></div>' +
+          '<input id="mdQ" type="search" autocomplete="off" class="md-q" value="' + esc(_mdQuery) + '" placeholder="服务或模型"></label></div>' +
       '<div class="cfg-master-scroll">' + (visible.length
         ? _mdNavGroupHtml('未保存', visible.filter(p => _mdState(p) === 'draft')) +
           _mdNavGroupHtml('正在使用', active) +
@@ -408,12 +408,13 @@ function _mdNavItemHtml(p) {
   const host = _mdHost(p.baseUrl);
   const own = _mdCanEdit(p) ? _mdMyModels.filter((m) => m.providerId === p.id) : [];
   const count = _mdCatalogModels(p).length + own.length;
+  const displayName = _mdNew?.id === p.id ? p.name.trim() || _mdText('未命名服务') : p.name || p.id;
   const selected = String(_mdOpen) === String(p.id);
   return '<button type="button" class="cfg-nav-item md-nav-item st-' + state +
     (selected ? ' is-selected' : '') + '" data-mdselect="' + esc(p.id) + '" aria-pressed="' +
     (selected ? 'true' : 'false') + '">' +
       '<span class="md-provider-icon">' + _mdProviderIcon(p) + '</span><span class="cfg-nav-copy"><b' + _mdProviderNameAttrs(p) +
-        ' title="' + esc(p.name || p.id) + '">' + esc(p.name || p.id) + '</b>' +
+        ' title="' + esc(displayName) + '">' + esc(displayName) + '</b>' +
         (host && (!p.builtin || count) ? '<small data-user-content>' + esc(host) + '</small>' : '') + '</span>' +
       '<span class="cfg-nav-meta"' + (count ? '' : ' hidden') + '><em>' + _mdMessage('models.count', '{count} 模型', { count }) + '</em><small>' + _MD_ST[state].t + '</small></span>' +
     '</button>';
@@ -472,15 +473,22 @@ function _mdPiGuidance(p, count) {
     else if ((_mdData.myModels || []).some(row => row.providerId === p.id && _mdType(row.modality) === 'chat')) {
       hint = msg('review', '已有对话模型尚未出现在选择器中，请检查模型配置。');
       action = button('data-mdreviewchat', msg('reviewAction', '查看已有对话模型'));
+    } else if (!count) {
+      return '<div class="md-pi-guidance is-empty md-empty-list">' + _MD_ICON +
+        '<div><b>还没有添加模型</b><p class="md-model-help">点击右上角的「添加模型」，配置第一个模型。</p></div></div>';
     } else {
-      hint = msg('empty', '服务已保存。添加一个对话模型后，即可在本地 Pi 对话中选择。');
-      action = button('data-mdaddchat', msg('add', '添加对话模型'));
+      return '';
     }
   }
   const empty = !count && !_mdCanEdit(p) && hint;
   return '<section class="md-pi-guidance' + (empty ? ' is-empty' : '') + '">' +
     (empty ? _MD_ICON : '') + '<div><b>' + (empty ? '暂无可用模型' : title) + '</b>' +
     (hint ? '<p class="md-model-help">' + hint + '</p>' : '') + '</div>' + action + '</section>';
+}
+
+function _mdAddButton(p) {
+  if (!_mdCanEdit(p) || _mdNew?.id === p.id || _mdDrafts.get(p.id)?.original) return '';
+  return '<button type="button" class="sw-btn sw-btn-subtle md-add-trigger" data-mdadd="' + esc(p.id) + '" aria-controls="md-models-panel"><span aria-hidden="true">+</span><span>添加模型</span></button>';
 }
 
 function _mdDetailHtml(p) {
@@ -502,10 +510,10 @@ function _mdDetailHtml(p) {
         '<p><span' + (host ? ' data-user-content' : '') + '>' + (host ? _mdHostHtml(host) : '尚未连接') +
         '</span></p></div>' +
       '<span class="cfg-state is-' + state + '">' + status + '</span>' +
-      '<div role="tablist" class="md-detail-tabs" aria-labelledby="md-service-name">' +
-        tab('models', '<b>模型清单</b>' + (count ? '<span>' + _mdMessage('models.itemCount', '{count} 个', { count }) + '</span>' : '')) +
+      '<div class="md-tab-row"><div role="tablist" class="md-detail-tabs" aria-labelledby="md-service-name">' +
         tab('connection', '<b>连接设置</b>') +
-      '</div></header>' +
+        tab('models', '<b>模型清单</b>' + (count ? '<span>' + _mdMessage('models.itemCount', '{count} 个', { count }) + '</span>' : '')) +
+      '</div>' + _mdAddButton(p) + '</div></header>' +
     '<div class="cfg-detail-scroll">' +
       '<div class="md-editor-form st-' + state + '">' + _mdBodyHtml(p, state, models, own, test, active) + '</div>' +
     '</div>';
@@ -515,8 +523,12 @@ function _mdBodyHtml(p, state, models, own, test, active) {
   const count = models.length + own.length;
   const panel = (id, cls, content) => '<section class="' + cls + '" id="md-' + id + '-panel" role="tabpanel" ' +
     'aria-labelledby="md-' + id + '-tab" tabindex="0"' + (active === id ? '' : ' hidden') + '>' + content + '</section>';
-  const catalog = panel('models', 'cfg-subsection', _mdPiGuidance(p, count) +
-    (count ? _mdModelListHtml(p, models, own) : '') + _mdModelEditorHtml(p));
+  const editing = _mdDrafts.get(p.id)?.original;
+  const catalog = panel('models', 'cfg-subsection', _mdNew?.id === p.id
+    ? '<div class="md-pi-guidance is-empty"><span>请先保存模型服务，再添加模型。</span>' +
+      '<button type="button" class="sw-btn sw-btn-primary" data-mdsetup>前往连接设置</button></div>'
+    : _mdPiGuidance(p, count) + (editing ? '' : _mdModelEditorHtml(p)) +
+      (count ? _mdModelListHtml(p, models, own) : ''));
   const connection = panel('connection', 'md-connection', _mdCanEdit(p) ? _mdConnectionHtml(p, test) :
     '<section class="md-settings-section"><header class="md-section-heading"><b>服务端同步，只读</b>' +
       '<small>' + (state === 'org' ? '使用公司统一额度' : '凭据由管理员维护') + '</small></header>' +
@@ -533,6 +545,7 @@ function _mdConnectionHtml(p, t) {
   const invalid = field => validation?.field === field ? ' aria-invalid="true"' : '';
   const error = field => '<small id="md-' + field + '-error" class="md-field-error" role="alert"' +
     (validation?.field === field ? '' : ' hidden') + '>' + esc(validation?.field === field ? validation.detail : '') + '</small>';
+  const showStored = p.myKeySet && !_mdKeyEdits[p.id];
   const clearKeyLabel = p.localOnly ? '移除本地密钥' : '停止使用个人额度';
   return '<section class="md-settings-section">' +
     '<div class="md-connect-fields">' +
@@ -561,12 +574,14 @@ function _mdConnectionHtml(p, t) {
     (p.authMode !== 'none'
       ? '<label class="md-key-label" for="md-key-input">' + (p.localOnly ? '本地 API Key' : '个人 API Key') + '</label>' +
         '<div class="md-keyrow">' +
-          '<input type="password" class="md-in" id="md-key-input" data-pkey="' + esc(p.id) + '" ' +
+          (showStored ? '<span class="md-key-mask" aria-hidden="true">••••••••</span>' +
+            '<button type="button" class="sw-btn" data-preplace>更换密钥</button>' : '') +
+          '<input type="password"' + (showStored ? ' hidden' : '') + ' class="md-in" id="md-key-input" data-pkey="' + esc(p.id) + '" ' +
             'autocomplete="new-password" placeholder="' +
             (p.myKeySet ? '输入新的以替换，留空则不改' : '粘贴你自己的 API Key') + '">' +
-          '<button type="button" class="md-eye" data-peye="' + esc(p.id) + '" aria-pressed="false" aria-label="只显示本次输入的内容" title="只显示本次输入的内容">' +
+          '<button type="button"' + (showStored ? ' hidden' : '') + ' class="md-eye" data-peye="' + esc(p.id) + '" aria-pressed="false" aria-label="只显示本次输入的内容" title="只显示本次输入的内容">' +
             '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="md-eye-slash" d="M3 3l18 18"/></svg></button>' +
-          '<button class="md-test primary" data-ptest="' + esc(p.id) + '"' + (t && t.state === 'ing' ? ' disabled' : '') + '>' + (t && t.state === 'ing' ? '测试中…' : '保存并测试连接') + '</button>' +
+          '<button class="md-test primary" data-ptest="' + esc(p.id) + '"' + (t && t.state === 'ing' ? ' disabled' : '') + '>' + (t && t.state === 'ing' ? '测试中…' : '保存并测试') + '</button>' +
         '</div>' +
         '<div class="md-meta">' +
           (p.myKeySet ? '<div class="md-personal-key-card"><div class="md-personal-key-copy">' +
@@ -579,10 +594,11 @@ function _mdConnectionHtml(p, t) {
                  (t.state === 'ing' ? '正在测…' : esc(t.detail || '')) + '</span>' : '') +
         '</div>'
       : '<div class="md-keyrow md-noauth"><span>免密连接</span><small>适用于本机 Ollama、vLLM 等可信服务</small>' +
-          '<button class="md-test primary" data-ptest="' + esc(p.id) + '"' + (t && t.state === 'ing' ? ' disabled' : '') + '>保存并测试连接</button></div>' +
+          '<button class="md-test primary" data-ptest="' + esc(p.id) + '"' + (t && t.state === 'ing' ? ' disabled' : '') + '>保存并测试</button></div>' +
           (t ? '<span role="status" class="md-test-r is-' + t.state + '">' + esc(t.detail || '正在测试…') + '</span>' : '')) +
     '</section>' +
-    (p.personal ? '<div class="md-editor-danger">' +
+    (_mdNew?.id === p.id ? '<div class="md-editor-danger"><button type="button" class="sw-btn sw-btn-subtle" data-pdelete="' +
+      esc(p.id) + '">取消添加</button></div>' : p.personal ? '<div class="md-editor-danger">' +
       '<button type="button" class="md-delete-service" data-pdelete="' + esc(p.id) + '">' +
         '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15m-9 4v7m4-7v7"/></svg><span>删除模型服务</span></button></div>' : '');
 }
@@ -617,6 +633,13 @@ function _mdTouchProvider(pid, patch) {
   const p = _mdProvider(pid);
   if (!_mdCanEdit(p)) return;
   Object.assign(p, patch || {});
+  if (_mdNew?.id === pid && 'name' in patch) {
+    const title = document.getElementById('mdBody')?.querySelector?.('.md-nav-item.is-selected .cfg-nav-copy b');
+    if (title) {
+      title.toggleAttribute('data-user-content', !!p.name.trim());
+      title.title = title.textContent = p.name.trim() || _mdText('未命名服务');
+    }
+  }
   const field = _mdValidation?.field;
   if (_mdValidation?.providerId === pid && Object.prototype.hasOwnProperty.call(patch || {}, field === 'url' ? 'baseUrl' : 'name')) {
     _mdValidation = null;
@@ -658,6 +681,17 @@ function _mdSelectTab(box, next) {
 }
 
 function _mdBind(box) {
+  box.querySelectorAll('[data-mdsetup]').forEach(button => button.addEventListener('click', () => {
+    box.querySelector('#md-connection-tab').click();
+    box.querySelector('[data-pname]')?.focus();
+  }));
+  box.querySelectorAll('[data-preplace]').forEach(button => button.addEventListener('click', () => {
+    const row = button.closest('.md-keyrow');
+    button.hidden = row.querySelector('.md-key-mask').hidden = true;
+    const input = row.querySelector('[data-pkey]');
+    input.hidden = row.querySelector('[data-peye]').hidden = false;
+    input.focus();
+  }));
   const tabs = [...box.querySelectorAll('[data-model-tab]')];
   tabs.forEach((button, index) => {
     button.addEventListener('click', () => _mdSelectTab(box, button));
@@ -679,19 +713,11 @@ function _mdBind(box) {
     if (button.isConnected && index >= 0)
       box.querySelector('[data-mdedit="' + CSS.escape(pid + '|' + index) + '"]')?.focus();
   }));
-  box.querySelectorAll('[data-mdaddchat]').forEach(button => button.addEventListener('click', () => {
-    const pid = button.dataset.mdaddchat;
+  box.querySelectorAll('[data-mdadd]').forEach(button => button.addEventListener('click', () => {
+    const pid = button.dataset.mdadd;
     const editor = box.querySelector('[data-mdeditor]');
     if (!button.isConnected || editor?.dataset.mdeditor !== pid || !_mdCanEdit(_mdProvider(pid))) return;
     editor.open = true;
-    const draft = _mdDrafts.get(pid), type = editor.querySelector('[data-paddtype]');
-    // Keep an in-progress edit intact if the user returns via the shortcut.
-    if (draft?.original || (draft?.changed && type.value !== 'chat')) {
-      const source = '请先完成或取消当前模型编辑，再添加对话模型。';
-      petSay(globalThis.SoduWorkI18n?.t?.('models.pi.finishEdit', source) || source);
-    } else if (type.value !== 'chat') {
-      type.value = 'chat'; type.dispatchEvent(new Event('change', { bubbles: true }));
-    }
     editor.querySelector('[data-padd]').focus();
   }));
   // Re-rendering after search or service switching must not hide an unsaved key.
@@ -700,13 +726,17 @@ function _mdBind(box) {
   if (addInline) addInline.addEventListener('click', _mdAddService);
   const q = document.getElementById('mdQ');
   if (q) {
-    q.addEventListener('input', () => {
+    // Replacing the field during IME composition cancels the candidate list.
+    const search = event => {
+      if (event.isComposing || _mdQuery === q.value) return;
       _mdQuery = q.value;
       const at = q.selectionStart;
       _mdRender();
       const q2 = document.getElementById('mdQ');
       if (q2) { q2.focus({ preventScroll: true }); try { q2.setSelectionRange(at, at); } catch (e) { /* Keep focus if selection restoration is unsupported. */ } }
-    });
+    };
+    q.addEventListener('input', search);
+    q.addEventListener('compositionend', search);
   }
   box.querySelectorAll('[data-mdselect]').forEach((el) => el.addEventListener('click', () => {
     _mdOpen = el.getAttribute('data-mdselect');
@@ -869,13 +899,19 @@ function _mdMark() {
   document.getElementById('mdBody')?.querySelectorAll?.('input,select,textarea,button').forEach(control => {
     if (_mdSaveFlight && !control.disabled) { control.disabled = true; control._mdSaveDisabled = true; }
     else if (!_mdSaveFlight && control._mdSaveDisabled) { control.disabled = false; delete control._mdSaveDisabled; }
-    if (_mdAddingModel && control.dataset?.madd === _mdAddingModel) control.textContent = '添加中…';
+    if (_mdAddingModel && control.dataset?.madd === _mdAddingModel) control.textContent = _mdDrafts.get(_mdAddingModel)?.original ? '保存中…' : '添加中…';
+    const pid = control.dataset?.ptest;
+    if (pid && !_mdSaveFlight && _mdTest[pid]?.state !== 'ing') {
+      const needsSave = _mdNeedsSave(pid);
+      control.textContent = _mdText(needsSave ? '保存并测试' : '测试连接');
+      control.title = needsSave ? _mdText('保存全部并测试连接') : '';
+    }
   });
   const btn = document.getElementById('mdSave');
   if (!btn) return;
   const dirty = _mdDirty || _mdLocalDirty || _mdManagedDirty || Object.keys(_mdKeyEdits).length > 0;
   btn.disabled = !!_mdSaveFlight || !dirty || _mdLoadState !== 'ready';
-  btn.textContent = _mdSaveFlight && !_mdAddingModel ? '保存中…' : dirty || _mdLoadState !== 'ready' ? '保存' : '已保存';
+  btn.textContent = _mdSaveFlight && !_mdAddingModel ? '保存中…' : dirty || _mdLoadState !== 'ready' ? _mdText('保存全部设置') : '已保存';
 }
 
 function _mdPayload(excludeDraft = false) {
@@ -940,8 +976,8 @@ function _mdSave(closeAfter) {
     if (saved && newId && !_mdNew && _mdOpen === newId && !closeAfter &&
         scope === SoduWorkAPI.taskStorageKey?.('ops') && _mdLoadState === 'ready') {
       const box = document.getElementById('mdBody');
-      const next = box?.querySelector?.('[data-mdaddchat]');
-      if (next?.dataset.mdaddchat === newId && _mdTest[newId]?.state !== 'ing') {
+      const next = box?.querySelector?.('[data-mdadd]');
+      if (next?.dataset.mdadd === newId && _mdTest[newId]?.state !== 'ing') {
         _mdSelectTab(box, box.querySelector('[data-model-tab="models"]'));
         next.focus();
       }
@@ -1036,6 +1072,10 @@ async function _mdRefreshSavedModels() {
 }
 
 // Source-owned messages keep count updates and language changes independent.
+function _mdText(label) {
+  return globalThis.SoduWorkI18n?.t?.(label, label) || label;
+}
+
 function _mdMessage(key, fallback, params) {
   if (globalThis.SoduWorkI18n?.html) return SoduWorkI18n.html(key, fallback, params);
   return esc(fallback.replace(/\{(\w+)\}/g, (all, name) => params[name] ?? all));
@@ -1088,6 +1128,8 @@ function _mdScopeChanged() {
   _mdDirty = _mdLocalDirty = _mdManagedDirty = _mdManagedNeedsReload = false;
   if (document.getElementById('mdPanel')?.classList.contains('show')) void _mdLoad({ fresh: true });
 }
+// Refresh dynamic action labels in place so unsaved credentials and focus survive locale changes.
+window.addEventListener?.('soduwork-locale-change', _mdMark);
 window.addEventListener?.('soduwork-data-scope-changed', _mdScopeChanged);
 window.addEventListener?.('pagehide', _mdStopModelChecks);
 window.addEventListener?.('soduwork-domain-changed', event => {

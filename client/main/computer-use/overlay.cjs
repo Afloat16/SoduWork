@@ -14,13 +14,15 @@ function create({ BrowserWindow, screen, ipcMain, globalShortcut, onCancel, test
       label: locale.translate(stopping ? '正在停止电脑操作…' : 'SoduWork 正在操作电脑'),
       cancelLabel: locale.translate('取消操作'), cursor: contains ? { x: point.x - b.x, y: point.y - b.y } : null };
   }
-  function publish() {
+  function publish(click = false) {
     if (!active) return;
     const point = screen.getCursorScreenPoint(), display = screen.getDisplayNearestPoint(point);
     for (const row of windows.values()) {
       if (!row.ready || row.window.isDestroyed()) continue;
       const value = state(row.display, point, display.id), key = JSON.stringify(value);
-      if (row.last === key) continue;
+      // A second click at the same point is an event, not persistent state.
+      if (click === true && value.cursor && !stopping) value.clicked = true;
+      else if (row.last === key) continue;
       row.last = key; row.window.webContents.send('computer-overlay-state', value);
     }
   }
@@ -96,6 +98,7 @@ function create({ BrowserWindow, screen, ipcMain, globalShortcut, onCancel, test
       } catch (error) { hide(); throw error; }
       finally { clearTimeout(timeout); }
     },
+    click() { publish(true); },
     hide, windows: () => [...windows.values()].map(row => row.window),
     dispose() { hide(); ipcMain.removeListener('computer-overlay-ready', ready); for (const name of ['display-added', 'display-removed', 'display-metrics-changed']) screen.removeListener(name, changed); },
   };

@@ -6,7 +6,7 @@
 .ag-tabs button.active{background:var(--bg-0);color:var(--ink);box-shadow:0 1px 2px rgba(25,45,75,.08)}
 .rn-section{display:flex;flex-direction:column;gap:16px;border:1px solid var(--line);border-radius:12px;background:var(--bg-0)}
 .rn-control-section{container:runner-controls / inline-size;min-width:0;gap:12px;border:0;border-radius:0;background:transparent}
-.rn-control-section>*{width:100%;max-width:1100px;margin-inline:auto;box-sizing:border-box}
+.rn-control-section>*{width:100%;box-sizing:border-box}
 .rn-route{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;min-height:32px;padding:0 2px}
 .rn-route h3{margin:0;color:var(--ink);font:600 var(--ui-font-16,16px)/1.5 var(--font-ui)}
 .rn-route>span,.rn-route-note{color:var(--ink-3);font-size:var(--ui-font-13,13px);line-height:1.55;font-variant-numeric:tabular-nums}
@@ -130,7 +130,6 @@
 .rn-component-job pre{max-height:112px;margin:5px 0 0;padding:6px;overflow:auto;border:1px solid var(--line-2);
   border-radius:6px;background:var(--bg-1);white-space:pre-wrap;word-break:break-word;font:var(--ui-font-14-5, 14.5px)/1.45 var(--font-mono);color:var(--ink-4)}
 .rn-capabilities.is-pending p{margin:0;font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-12-5, 12.5px));line-height:1.5;color:var(--ink-3)}
-.rn-empty-line{font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-12-5, 12.5px));color:var(--ink-3)}
 .rn-sessions{display:flex;flex-direction:column;gap:6px;padding-top:2px}.rn-subtitle{font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-12-5, 12.5px));font-weight:610;color:var(--ink-4)}
 .rn-session{display:flex;align-items:stretch;gap:6px;min-width:0}.rn-session-main{flex:1;min-width:0;display:flex;align-items:center;gap:8px;
   padding:7px 9px;border:1px solid var(--line-2);border-radius:9px;background:var(--bg-0);font:inherit;text-align:left}

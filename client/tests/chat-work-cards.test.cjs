@@ -195,6 +195,71 @@ test('多张需求卡使用原生消息索引，历史分页加载后回到各�
     [{id:first.cardId,index:2},{id:second.cardId,index:3},{id:third.cardId,index:3}]);
 });
 
+function element() {
+  return {
+    isConnected:true, dataset:{}, children:[],
+    append(...nodes) { this.children.push(...nodes); },
+    appendChild(node) { this.append(node); },
+    replaceChildren() { this.children.length = 0; },
+    querySelector(selector) { return this.children.find(node => selector === '.nchat-work-record' && node.className.includes('nchat-work-record')); },
+  };
+}
+
+test('shared work cards remain visible without restoring or retrying a previous account submission', async () => {
+  const h = boot();
+  h.account('bob');
+  const cards = [
+    { id: 'saved', actionId: command.id, prompt: 'Saved work', seed: {}, closed: true,
+      state: { phase: 'succeeded', receipt: { id: 'task', title: 'Previous result' } } },
+    { id: 'draft', actionId: command.id, prompt: 'Draft work', seed: {}, closed: true,
+      state: { phase: 'submitting', draft: { title: 'Report', note: 'Updated note' } } },
+  ];
+  const reads = [], opened = [], drafts = [];
+  h.g.SoduWorkAPI.getTask = id => reads.push(id);
+  h.g.RequirementsDetail = { open: id => opened.push(id) };
+  h.g.WorkspaceHost = { open: (tab, payload) => drafts.push([tab, { ...payload }]) };
+  h.g.document.createElement = element;
+  h.api.workCards = async () => ({ ok: true, sharedOnDevice: true, sameHub: true, workOnly: false, cards });
+  h.ctx._snap = { messages: [] };
+  await h.cards.restore('shared');
+  await h.cards.restoreActive();
+  await h.cards.restoreRequirements();
+  assert.deepEqual(h.calls.opened, []);
+  assert.deepEqual(reads, []);
+  assert.equal(h.cards.hasCreatedTask('task'), false);
+  assert.equal((await h.cards.flush({sessionId: 'shared', taskId: 'task'})).ok, false);
+  assert.equal((await h.cards.flush()).ok, true);
+  assert.deepEqual(h.calls.saved, []);
+  assert.deepEqual(h.calls.selections, []);
+  assert.equal(h.cards.timeline([]).length, 2);
+  const buttons = () => {
+    const slots = cards.map(card => { const slot = element(); slot.dataset.workCardSlot = card.id; return slot; });
+    h.cards.paintPage({querySelectorAll: () => slots});
+    return slots.map(slot => slot.children[0].children.at(-1));
+  };
+  const [detail, draft] = buttons();
+  assert.equal(detail.textContent, '查看需求');
+  detail.onclick();
+  assert.deepEqual(opened, ['task']);
+  h.ctx._hasConversationDraft = () => true;
+  draft.onclick();
+  assert.deepEqual(drafts, [], 'an existing starter draft is preserved');
+  h.ctx._hasConversationDraft = () => false;
+  draft.onclick();
+  assert.deepEqual(drafts, [['create', { newSession: true, tab: 'chat', pluginId: command.id, historyDraftText: 'Report\n\nUpdated note' }]]);
+  h.account('other-hub');
+  detail.onclick();
+  assert.deepEqual(opened, ['task'], 'a stale click cannot target a different Hub');
+  h.api.workCards = async () => ({ ok: true, sharedOnDevice: true, sameHub: false, workOnly: false, cards });
+  await h.cards.restore('shared');
+  const [other] = buttons();
+  assert.equal(other.textContent, '复制到新对话');
+  other.onclick();
+  assert.deepEqual(opened, ['task'], 'a matching task ID on another Hub does not authorize navigation');
+  assert.equal(drafts[1][1].historyDraftText, 'Saved work');
+  assert.deepEqual(h.calls.saved, []);
+});
+
 test('mounted earlier pages use their own absolute indices and retain interactive creation receipts', async () => {
   const h = boot();
   h.ctx._sessionId = 'paged'; h.ctx._ref = 'native-ref';
@@ -216,13 +281,6 @@ test('mounted earlier pages use their own absolute indices and retain interactiv
   assert.deepEqual(JSON.parse(JSON.stringify(reopened.cards.timeline(page.messages, 0, page))),
     ids.map(id => ({id,index:1})));
 
-  const element = () => ({
-    isConnected:true, dataset:{}, children:[],
-    append(...nodes) { this.children.push(...nodes); },
-    appendChild(node) { this.append(node); },
-    replaceChildren() { this.children.length = 0; },
-    querySelector(selector) { return this.children.find(node => selector === '.nchat-work-record' && node.className.includes('nchat-work-record')); },
-  });
   reopened.g.document.createElement = element;
   const slots = ids.map(id => { const node = element(); node.dataset.workCardSlot = id; return node; });
   const container = {querySelectorAll:() => slots};

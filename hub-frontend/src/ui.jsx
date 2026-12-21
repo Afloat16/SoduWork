@@ -8,6 +8,8 @@ import { createRefreshLoop } from './polling.js'
 
 /* Icons. */
 const P = {
+  close: '<path d="m6 6 12 12M6 18 18 6"/>',
+  more: '<g fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></g>',
   sparkle: '<path d="M12 3l1.8 4.6L18.5 9.4 13.8 11.2 12 16l-1.8-4.8L5.5 9.4l4.7-1.8z"/><path d="M18 15l.7 1.8 1.8.7-1.8.7L18 20l-.7-1.8-1.8-.7 1.8-.7z"/>',
   grid: '<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>',
   box: '<rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="M8 9.5l1.5 1.5 3-3M8 15h8"/>',
@@ -52,10 +54,12 @@ const P = {
 /* Shared dialogs. */
 const DialogAncestors = React.createContext([])
 // Share Escape dismissal between Modal and custom dialogs.
-export function useEscClose(onClose) {
+export function useEscClose(onClose, layer) {
   const close = useRef(onClose)
   close.current = onClose
-  useEffect(() => registerDialogLayer({ onClose: () => close.current?.() }), [])
+  useEffect(() => registerDialogLayer({
+    ...layer, root: layer?.root?.current, onClose: () => close.current?.(),
+  }), [])
 }
 
 function draftSnapshot(value) {
@@ -68,11 +72,10 @@ function draftSnapshot(value) {
 }
 
 export function Modal({ title, icon, onClose, children, foot, footer, wide, size, scope = '', className = '', draft, dirty = false, busy = false }) {
-  const uiLocale = useLocale();
+  useLocale();
   const dialog = useRef(null)
   const titleId = useId()
   const ancestors = React.useContext(DialogAncestors)
-  const close = useRef(onClose)
   const trigger = useRef(typeof document === 'undefined' ? null : document.activeElement)
   const dialogSize = size || (wide ? 'wide' : '')
   const actions = foot !== undefined ? foot : footer
@@ -87,8 +90,7 @@ export function Modal({ title, icon, onClose, children, foot, footer, wide, size
     if (dirty || (draft !== undefined && draftSnapshot(draft) !== initialDraft)) setConfirmDiscard(true)
     else onClose()
   }
-  close.current = dismiss
-  useEffect(() => registerDialogLayer({ id: titleId, ancestors, root: dialog.current, onClose: () => close.current?.(), returnFocus: trigger.current }), [])
+  useEscClose(dismiss, { id: titleId, ancestors, root: dialog, returnFocus: trigger.current })
   const content = (
     <DialogAncestors.Provider value={[...ancestors, titleId]}>
     {/*
@@ -104,8 +106,8 @@ export function Modal({ title, icon, onClose, children, foot, footer, wide, size
       <div ref={dialog} className={['modal', dialogSize && `modal-${dialogSize}`, scope, className].filter(Boolean).join(' ')}
         role="dialog" aria-modal={true} aria-labelledby={titleId} tabIndex={-1}>
         <div className="modal-head">
-          {icon && <span className="int-ico" style={{ width: 26, height: 26 }}><Icon name={icon} /></span>}
-          <span id={titleId} className="modal-title">{title}</span><button type="button" className="mx" aria-label={tx("关闭")} disabled={busy} onClick={dismiss}>✕</button>
+          {icon && <span className="int-ico" aria-hidden="true"><Icon name={icon} /></span>}
+          <span id={titleId} className="modal-title">{title}</span><button type="button" className="mx" aria-label={tx("关闭")} disabled={busy} onClick={dismiss}><Icon name="close" aria-hidden="true" /></button>
         </div>
         <div className="modal-body">{children}</div>
         {actions && <div className="modal-foot">{typeof actions === 'function' ? actions(dismiss) : actions}</div>}
@@ -121,7 +123,7 @@ export function Modal({ title, icon, onClose, children, foot, footer, wide, size
 
 /* Application confirmation dialog supports asynchronous onConfirm. */
 export function Confirm({ title, text, danger, confirmText = tx("确定"), cancelText = tx("取消"), focusCancel, onConfirm, onClose }) {
-  const uiLocale = useLocale();
+  useLocale();
   const [busy, setBusy] = useState(false)
   async function go() { setBusy(true); try { await onConfirm() } catch (e) { toast(tx("失败：") + (e.message || e)) } finally { setBusy(false) } }
   return (
@@ -135,7 +137,7 @@ export function Confirm({ title, text, danger, confirmText = tx("确定"), cance
   )
 }
 export function Icon({ name, ...rest }) {
-  const uiLocale = useLocale();
+  useLocale();
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" dangerouslySetInnerHTML={{ __html: P[name] || '' }} {...rest} />
   )
@@ -147,7 +149,7 @@ export function Icon({ name, ...rest }) {
  * in-page for consistent styling.
  */
 export function SelectMenu({ value, onChange, children, className = '', disabled = false, autoFocus = false, style, id, 'aria-label': ariaLabel, 'aria-labelledby': ariaLabelledBy, 'aria-describedby': ariaDescribedBy, required = false, placeholder = tx("请选择"), clearable = false, resetValue = '', clearLabel, searchable = false, searchPlaceholder = tx("搜索部门名称或路径"), emptyText = tx("没有匹配的部门") }) {
-  const uiLocale = useLocale();
+  useLocale();
   const listboxId = React.useId()
   const [open, setOpen] = useState(false)
   const rootRef = useRef(null)
@@ -309,7 +311,7 @@ export function SelectMenu({ value, onChange, children, className = '', disabled
 }
 
 export function ThemeToggle() {
-  const uiLocale = useLocale();
+  useLocale();
   const readTheme = () => {
     if (typeof document === 'undefined') return 'light'
     return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light'
@@ -424,14 +426,14 @@ export function useAsync(fn, opts) {
 const REFRESH_MS = 15000
 /* Live indicator shows automatic refresh activity. */
 export function LiveDot() {
-  const uiLocale = useLocale();
+  useLocale();
   return <span className="livedot" title={tx("每 {0} 秒自动刷新", [REFRESH_MS / 1000])}><span className="d" />{tx("实时")}</span>
 }
 export const AUTO = { interval: REFRESH_MS }
 
 /* Presentation helpers. */
 export function ClientCell({ id, clients }) {
-  const uiLocale = useLocale();
+  useLocale();
   if (!id) return <span className="muted" style={{ fontStyle: 'italic' }}>{tx("未分配")}</span>
   const c = (clients || []).find((x) => x.id === id)
   const nm = (c && c.name) || id
@@ -443,17 +445,17 @@ export function ClientCell({ id, clients }) {
   return <span className="cli"><span className="ava">{nm.slice(0, 1)}</span><span className="nm">{nm}</span></span>
 }
 export function SourceChip({ task }) {
-  const uiLocale = useLocale();
+  useLocale();
   const o = task.origin
   if (o === 'local') return <span className="chip src-local"><span className="dot" />{tx("本地新建")}</span>
   if (o === 'dispatch') return <span className="chip src-dispatch"><span className="dot" />{tx("平台下发")}</span>
   return <span className="chip src-ext"><span className="dot" />{task.source || o}</span>
 }
 export function Loading() {
-  const uiLocale = useLocale(); return <div className="center"><span className="spin" />{tx("加载中…")}</div> }
+  useLocale(); return <div className="center"><span className="spin" />{tx("加载中…")}</div> }
 /* Distinguish load failure from empty data and offer retry. */
 export function ErrorState({ onRetry, msg }) {
-  const uiLocale = useLocale();
+  useLocale();
   return (
     <div className="card"><div className="empty">
       <div style={{ color: 'var(--crit)', marginBottom: onRetry ? 10 : 0 }}>{msg || tx("没加载出来，后端可能没连上")}</div>

@@ -244,6 +244,12 @@ async function prepare({ identity, taskId, turnId = '', instruction = '', reques
   if (requestedOptional.some(id => !optionalById.has(id)))
     throw Error('本次验收过程文件已变化，请回到需求详情重新选择');
   const selectedIds = [...new Set([...(context.attachmentIds || []).map(String), ...referenceIds, ...requestedOptional])];
+  // A review assignment alone grants access only to this fixed delivery.
+  const reviewOnly = task.canViewExecution === false;
+  if (reviewOnly && (task.id !== taskId || attachments.length !== selectedIds.length ||
+      attachments.some(file => file.taskId !== taskId || !deliveryIds.includes(file.id)) ||
+      selectedIds.some(id => !deliveryIds.includes(id))))
+    throw Error('本次验收材料已变化或不可读，请刷新需求后重新分析');
   const selectedOptional = requestedOptional.filter(id => !referenceIds.includes(id))
     .map(id => optionalById.get(id)).filter(Boolean);
   const bundle = context.deliveryBundle;
@@ -287,6 +293,7 @@ async function prepare({ identity, taskId, turnId = '', instruction = '', reques
   if (reviewerInstruction) lines.push(reviewerInstruction);
   const submissionId = String(turnId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || crypto.randomUUID();
   const result = { acceptanceOnly: true, submissionId, task, attachmentIds: selectedIds,
+    ...(reviewOnly ? { reviewAttachments: attachments } : {}),
     deliveryBundle: bundle || null, referenceAttachmentIds: referenceIds,
     optionalAttachmentIds: requestedOptional.filter(id => !referenceIds.includes(id)),
     beforeTurn: async () => {
@@ -330,9 +337,12 @@ async function prepare({ identity, taskId, turnId = '', instruction = '', reques
       const currentIdentity = await reviewIdentity();
       assertReviewRuntime(selected, runtime.handle);
       if (!acknowledged) {
+        // Pi and Runner expose the authorized selection on the live snapshot.
+        // This callback runs before the queue can activate the next turn.
+        const plugins = runtime.handle.snapshot?.()?.activePlugins;
+        const pluginId = Array.isArray(plugins) ? plugins.filter(id => typeof id === 'string').join(',') : '';
         const receipt = await request(currentIdentity, route + '/auto-review', { ...snapshot, report,
-          execution: { conversationId: runtime.handle.sessionId, agent: runtime.handle.adapterId || 'pi',
-            pluginId: (runtime.handle.pluginIds || []).join(',') } });
+          execution: { conversationId: runtime.handle.sessionId, agent: runtime.handle.adapterId || 'pi', pluginId } });
         const allowed = report.verdict === 'reject' ? ['rejected'] : ['approved', 'pending'];
         if (receipt?.ok !== true || !allowed.includes(receipt.verdict) || (receipt.closed && receipt.verdict === 'pending'))
           throw Error('无法读取会话确认回执');

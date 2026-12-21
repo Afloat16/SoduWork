@@ -27,7 +27,8 @@ function recordInterruptedPi(profile) {
     { type: 'message', id: 'question', parentId: 'access', message: { role: 'user', content: '检查已保存的笔记' } },
     { type: 'message', id: 'operation', parentId: 'question', message: { role: 'assistant', stopReason: 'toolUse',
       content: [{ type: 'text', text: '先检查文件。' }, { type: 'toolCall', id: 'pending-bash', name: 'bash',
-        arguments: { command: 'cat notes.md' } }] } }];
+        arguments: { command: 'cat notes.md' } }, { type: 'toolCall', id: 'pending-write', name: 'write',
+        arguments: { path: 'notes.md', content: 'Unconfirmed update' } }] } }];
   fs.writeFileSync(journal, entries.map(entry => JSON.stringify(entry)).join('\n') + '\n');
 }
 
@@ -176,7 +177,8 @@ if (typeof electron === 'string') {
         assert.equal(opts.adapterId, 'pi');
         assert.equal(opts.modelName, 'fixture-pi');
         assert.equal(opts.accessMode, 'standard');
-        assert.equal(recovered.prefix.tools.find(tool => tool.callId === 'pending-bash')?.state, 'unknown');
+        for (const call of ['pending-bash', 'pending-write'])
+          assert.equal(recovered.prefix.tools.find(tool => tool.callId === call)?.state, 'unknown');
       }
       const modelSelection = { name: opts.modelName, model: { id: opts.modelName, label: opts.modelName } };
       const handle = activating || resumingPi ? {
@@ -321,6 +323,20 @@ if (typeof electron === 'string') {
     assert.deepEqual(await js('drafts.at(-1)'), { route: 'create', options: {
       newSession: true, tab: 'chat', cwd: project, historyDraftText: question,
     } });
+    await js('window.submitHistoryContinuation=(draft, isCurrent)=>isCurrent() && WorkspaceHost.open("create",draft); void 0');
+    await js('document.querySelector("#nchatInput").select()');
+    await win.webContents.insertText('Continue from the verified history.');
+    await until(() => js('!document.querySelector("#nchatSend").disabled'), 'the unavailable segment accepts new input');
+    await click('#nchatSend');
+    await until(() => js('drafts.length === 5'), 'device dialogue handover');
+    const fork = await js('drafts.pop()');
+    assert.equal(fork.route, 'create');
+    const { contextPrompts, ...forkOptions } = fork.options;
+    assert.deepEqual(forkOptions, { newSession: true, tab: 'chat', historyDraftText: 'Continue from the verified history.' });
+    assert.equal(contextPrompts.length, 1);
+    assert.match(contextPrompts[0], /Verified original question/);
+    assert.ok(!contextPrompts[0].includes(project));
+    assert.equal(sends.length, 0);
     // A conversation can switch runtimes and lose its active Runner journal
     // while the earlier Pi segment and verified project still exist.
     await enter('live');
@@ -382,7 +398,6 @@ if (typeof electron === 'string') {
     const view = [...handles.values()].find(handle => handle.sessionId === unresolvedPi);
     assert.equal(view.snapshot().execution.canContinueOnDevice, false);
     assert.equal(view.snapshot().historyRecovery.reasonCode, 'HISTORY_UNRESOLVED_TOOLS');
-    await js('window.submitHistoryContinuation=(draft, isCurrent)=>isCurrent() && WorkspaceHost.open("create",draft); void 0');
     await until(() => js('!document.querySelector("#nchatInput").disabled'),
       'unconfirmed Pi history uses the usual composer');
     assert.equal(await js('document.querySelectorAll("[data-new-chat-from-history]").length'), 0);

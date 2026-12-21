@@ -58,10 +58,6 @@
   content:"";position:absolute;left:-1px;top:10px;bottom:10px;width:3px;border-radius:0 3px 3px 0;
   background:var(--accent)
 }
-.cfg-nav-dot{width:8px;height:8px;flex:0 0 8px;border-radius:50%;background:var(--ink-4);box-shadow:0 0 0 4px color-mix(in srgb,var(--ink-4) 10%,transparent)}
-.md-nav-item.st-local .cfg-nav-dot,.md-nav-item.st-mine .cfg-nav-dot,.md-nav-item.st-org .cfg-nav-dot{background:var(--s-done);box-shadow:0 0 0 4px color-mix(in srgb,var(--s-done) 12%,transparent)}
-.md-nav-item:is(.st-open,.st-draft) .cfg-nav-dot{background:var(--s-doing);box-shadow:0 0 0 4px color-mix(in srgb,var(--s-doing) 12%,transparent)}
-.md-nav-item.st-noaddr .cfg-nav-dot{background:var(--s-urgent);box-shadow:0 0 0 4px color-mix(in srgb,var(--s-urgent) 12%,transparent)}
 .cfg-nav-copy{display:flex;min-width:0;flex:1;flex-direction:column;gap:2px}
 .cfg-nav-copy b{overflow:hidden;color:var(--ink-2);font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px));font-weight:610;line-height:1.35;text-overflow:ellipsis;white-space:nowrap}
 .cfg-nav-copy small{overflow:hidden;color:var(--ink-3);font:400 var(--ui-font-14-5, 14.5px)/1.4 var(--font-latin);text-overflow:ellipsis;white-space:nowrap}
@@ -94,10 +90,6 @@
 .cfg-detail-facts b{display:block;overflow:hidden;margin-top:3px;color:var(--ink-2);font-size:max(var(--font-min-readable, 14.5px), 12px);font-weight:570;line-height:1.4;text-overflow:ellipsis;white-space:nowrap}
 .cfg-detail-scroll{min-height:0;flex:1;overflow:auto;padding:22px 24px 32px;scrollbar-width:thin;scrollbar-color:var(--ink-5) transparent}
 .cfg-detail-scroll::-webkit-scrollbar{width:7px}.cfg-detail-scroll::-webkit-scrollbar-thumb{border-radius:7px;background:var(--ink-5)}
-.cfg-detail-intro{display:flex;flex-direction:column;gap:3px;margin-bottom:14px}
-.cfg-detail-intro>span{color:var(--accent);font:700 var(--ui-font-14-5, 14.5px)/1.2 var(--font-latin);letter-spacing:.09em}
-.cfg-detail-intro b{color:var(--ink-2);font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-14, 14px));font-weight:640}
-.cfg-detail-intro small{color:var(--ink-3);font-size:max(var(--font-min-readable, 14.5px), 12px);line-height:1.6}
 .cfg-detail-section{
   padding:18px;border:1px solid var(--line);border-radius:12px;background:var(--bg-0);box-shadow:0 4px 16px rgba(34,43,57,.035)
 }
@@ -112,7 +104,6 @@
 .cfg-detail-empty{display:flex;min-height:100%;align-items:center;justify-content:center;flex-direction:column;padding:40px;color:var(--ink-3);text-align:center}
 .cfg-detail-empty>svg{width:34px;height:34px;margin-bottom:12px;fill:none;stroke:var(--ink-4);stroke-width:1.5}
 .cfg-detail-empty b{color:var(--ink-2);font-size:var(--ui-font-15, 15px)}.cfg-detail-empty span{margin:5px 0 15px;font-size:max(var(--font-min-readable, 14.5px), 12px)}
-
 
 #caPanel .cfg-master{background:color-mix(in srgb,var(--bg-1) 65%,var(--bg-0))}
 #caPanel .cfg-master-head{padding-block:18px 14px}
@@ -210,7 +201,15 @@ html[data-desk-panel] :is(#mdPanel,#caPanel):not(#wsSettingsContent > *) .sch-bo
 #mdPanel .cfg-state:is(.is-local,.is-mine,.is-org)::before{background:var(--s-done)}
 #mdPanel .cfg-state:is(.is-open,.is-draft,.is-noaddr)::before{background:var(--s-doing)}
 #mdPanel .cfg-state.is-managed::before{width:14px;height:14px;border-radius:0;background:currentColor;clip-path:path("M2 6H3V4a4 4 0 0 1 8 0v2h1v8H2Zm2.5 0h5V4a2.5 2.5 0 0 0-5 0Zm2 2v3h1V8Z")}
-#mdPanel .md-detail-tabs{display:flex;align-items:stretch;flex:1 0 100%;min-width:0;gap:clamp(14px,3cqi,30px);margin-top:3px}
+#mdPanel .md-tab-row{display:flex;flex:1 0 100%;align-items:center;justify-content:space-between;gap:8px;min-width:0;margin-top:3px}
+#mdPanel .md-detail-tabs{display:flex;align-items:stretch;min-width:0;gap:clamp(14px,3cqi,30px)}
+#mdPanel .md-add-trigger{gap:4px;font:500 var(--ui-font-14,14px)/1.4 var(--font-ui);white-space:nowrap}
+#mdPanel .md-tab-row .md-add-trigger{padding:5px 8px;margin-bottom:4px;background:transparent}
+#mdPanel .md-tab-row:has(#md-connection-tab[aria-selected=true]) .md-add-trigger,
+#mdPanel .cfg-detail:has(.md-model-editor[open]) .md-add-trigger,
+#mdPanel #md-models-panel>.md-model-editor:not([open]){display:none}
+#mdPanel .cfg-subsection:has(.md-model-editor[open]) .md-empty-list{display:none}
+
 #mdPanel .md-detail-tabs button{display:flex;gap:7px;align-items:center;justify-content:center;position:relative;min-width:0;min-height:44px;padding:8px 1px 12px;background:none;border:0;color:var(--ink-3);cursor:pointer;font:500 var(--ui-font-14-5,14.5px)/1.4 var(--font-ui);white-space:normal;overflow-wrap:anywhere}
 #mdPanel .md-detail-tabs b{font-weight:inherit}
 #mdPanel .md-detail-tabs button>span{font:500 var(--ui-font-12,12px)/1.5 var(--font-ui);border-radius:5px;background:var(--bg-2);padding:1px 6px;white-space:nowrap;font-variant-numeric:tabular-nums}
@@ -226,15 +225,17 @@ html[data-desk-panel] :is(#mdPanel,#caPanel):not(#wsSettingsContent > *) .sch-bo
 #mdPanel .md-section-heading{display:flex;flex-wrap:wrap;align-items:baseline;gap:5px 12px;margin-bottom:12px}
 #mdPanel .md-section-heading b{font:600 var(--ui-font-16,16px)/1.5 var(--font-ui);color:var(--ink)}
 #mdPanel .md-section-heading small{font:400 var(--ui-font-13,13px)/1.5 var(--font-ui);color:var(--ink-3)}
-#mdPanel .md-connect-fields{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);padding:0;margin:0;border:0;gap:12px 16px;align-items:start}
+#mdPanel .md-connect-fields{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);padding:0;margin:0;border:0;gap:16px;align-items:start}
 #mdPanel .md-field{gap:5px}
 #mdPanel .md-field>span,#mdPanel .md-key-label{display:block;color:var(--ink-2);font:500 var(--ui-font-14,14px)/1.4 var(--font-ui)}
-#mdPanel .md-in,#mdPanel .md-addin{min-height:36px;border:1px solid var(--line-3);border-radius:7px;background:var(--bg-0);color:var(--ink);font:400 var(--ui-font-14-5,14.5px)/1.4 var(--font-ui);padding:7px 10px}
+#mdPanel .md-in,#mdPanel .md-addin,#mdPanel .md-addselect{box-sizing:border-box;min-width:0;min-height:36px;border:1px solid var(--line-3);border-radius:7px;background:var(--bg-0);color:var(--ink);font:400 var(--ui-font-14-5,14.5px)/1.4 var(--font-ui);padding:7px 10px}
 #mdPanel .md-in[readonly]{background:var(--bg-1);color:var(--ink-3)}
-#mdPanel :is(.md-in,.md-addin,.md-q):focus{outline:0;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+#mdPanel :is(.md-in,.md-addin,.md-addselect,.md-q):focus{outline:0;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
 #mdPanel .md-in[aria-invalid="true"]{border-color:var(--s-urgent,#d34c58);box-shadow:0 0 0 3px color-mix(in srgb,var(--s-urgent,#d34c58) 10%,transparent)}
 #mdPanel .md-field-error{margin:0;color:var(--s-urgent,#d34c58);font:400 var(--ui-font-14-5, 14.5px)/1.5 var(--font-ui);overflow-wrap:anywhere}
 #mdPanel .md-field-error[hidden]{display:none}
+#mdPanel .md-keyrow>[hidden]{display:none}
+#mdPanel .md-key-mask{letter-spacing:2px;color:var(--ink-3);overflow:hidden}
 #mdPanel .md-keyrow{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;margin-top:5px;align-items:center}
 #mdPanel .md-eye,#mdPanel .md-test{min-height:36px;border-radius:7px;font:500 var(--ui-font-14,14px)/1.4 var(--font-ui);padding:7px 13px;border:1px solid var(--line-3);background:var(--bg-0);color:var(--ink-2)}
 #mdPanel .md-eye{display:grid;place-items:center;padding:6px 9px}
@@ -254,11 +255,14 @@ html[data-desk-panel] :is(#mdPanel,#caPanel):not(#wsSettingsContent > *) .sch-bo
 #mdPanel .md-clear-key svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round}
 #mdPanel :is(.md-clear-key,.md-delete-service):hover:not(:disabled){color:var(--s-urgent);background:color-mix(in srgb,var(--s-urgent) 8%,var(--bg-0))}
 #mdPanel .md-clear-key:disabled{color:var(--ink-4);cursor:wait}
-#mdPanel .md-test-help{margin-inline-start:auto;color:var(--ink-3);font:400 var(--ui-font-13,13px)/1.55 var(--font-ui)}
-#mdPanel .md-test-help summary{width:fit-content;cursor:pointer;margin-inline-start:auto}
+#mdPanel .md-test-help{min-width:0;overflow-wrap:anywhere;color:var(--ink-3);font:400 var(--ui-font-13,13px)/1.55 var(--font-ui)}
+#mdPanel .md-test-help[open]{flex-basis:100%}
+#mdPanel .md-test-help summary{width:fit-content;cursor:pointer}
+#mdPanel .md-test-help summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 #mdPanel .md-test-help summary:hover{color:var(--ink)}
-#mdPanel .md-test-help p{margin:4px 0 0;max-width:70ch}
+#mdPanel .md-test-help p{margin:6px 0 0;max-width:76ch}
 #mdPanel .md-test-r{display:block;flex-basis:100%;margin:8px 0 0;font-size:max(var(--font-min-readable, 14.5px), 12px);overflow-wrap:anywhere}
+#mdPanel .md-test-r:empty{display:none}
 #mdPanel .md-test-r.is-ok{color:color-mix(in srgb,var(--s-done) 65%,var(--ink))}
 #mdPanel .md-test-r.is-bad{color:var(--s-urgent)}
 #mdPanel .md-noauth{grid-template-columns:minmax(0,1fr) auto;margin-top:0;padding:12px;background:var(--bg-1);border:1px solid var(--line)}
@@ -281,7 +285,6 @@ html[data-desk-panel] :is(#mdPanel,#caPanel):not(#wsSettingsContent > *) .sch-bo
 #mdPanel .md-addwrap{display:flex;min-width:0;width:100%;gap:8px}
 #mdPanel .md-addgrid{display:grid;grid-template-columns:112px minmax(160px,1fr) minmax(220px,1.1fr) auto;gap:8px;width:100%;min-width:0}
 #mdPanel .md-addin{width:auto;flex:1;min-width:0;border-style:solid}
-#mdPanel .md-addselect{min-width:0;min-height:42px;border:1px solid var(--line-3);border-radius:var(--r-md);background:var(--bg-1);color:var(--ink);padding:9px 10px;font:500 var(--ui-font-14-5, 14.5px)/1.5 var(--font-ui)}
 #mdPanel .md-addthinking{grid-column:2/5;display:flex;align-items:center;gap:8px;min-width:0;color:var(--ink-3);font:500 var(--ui-font-14-5, 14.5px)/1.4 var(--font-ui)}
 #mdPanel .md-addthinking>span{white-space:nowrap}
 #mdPanel .md-addthinking .md-addselect{flex:1;min-width:150px}

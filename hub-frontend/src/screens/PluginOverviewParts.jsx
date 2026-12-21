@@ -19,7 +19,7 @@ const failureLabel = (detail) => ({
 }[detail.failureKind] || tx("失败"))
 
 export function PluginHealth({ data }) {
-  const uiLocale = useLocale();
+  useLocale();
   if (!data) return null
   const rate = data.successRate == null ? '—' : data.successRate + '%'
   const hotspot = (data.failureHotspots || [])[0]
@@ -83,7 +83,7 @@ function governanceDetail(row, plugin) {
 }
 
 export function PluginInvocationActivity({ plugin }) {
-  const uiLocale = useLocale();
+  useLocale();
   const pluginId = plugin && plugin.id
   const [reload, setReload] = useState(0)
   const [view, setView] = useState('governance')
@@ -142,7 +142,7 @@ export function PluginInvocationActivity({ plugin }) {
 }
 
 export function PluginVersionHistory({ plugin, selectedId, busy, canManage, onSelect, onSimulate, onEnable, onReject, onRevoke }) {
-  const uiLocale = useLocale();
+  useLocale();
   const versions = plugin.versions || []
   if (!versions.length) return null
   const bindings = plugin.bindings || []
@@ -178,7 +178,7 @@ export function PluginVersionHistory({ plugin, selectedId, busy, canManage, onSe
 }
 
 export function PluginAudienceReview({ data, onRetry }) {
-  const uiLocale = useLocale();
+  useLocale();
   if (!data || data.loading) return <section className="plugin-audience-review is-loading"><span className="plugin-audience-mark"><Icon name="shield" /></span><div><b>{tx("正在核对定向范围…")}</b><small>{tx("只有插件管理员可以看到具体范围")}</small></div></section>
   if (data.error) return <section className="plugin-audience-review is-error"><span className="plugin-audience-mark"><Icon name="alert" /></span><div><b>{tx("定向范围暂时没有加载出来")}</b><small>{data.error}</small></div><button type="button" onClick={onRetry}>{tx("重试")}</button></section>
   const items = data.items || []
@@ -194,11 +194,11 @@ export function PluginAudienceReview({ data, onRetry }) {
 }
 
 export function Capability({ icon, label, value }) {
-  const uiLocale = useLocale();
+  useLocale();
   return <span className="capability"><Icon name={icon} /><span><small>{label}</small><b title={value}>{value}</b></span></span>
 }
 
 export function LoadIssue({ message, onRetry }) {
-  const uiLocale = useLocale();
+  useLocale();
   return <div className="plugin-load-issue"><Icon name="alert" /><span>{message}</span><button type="button" onClick={onRetry}>{tx("重试")}</button></div>
 }

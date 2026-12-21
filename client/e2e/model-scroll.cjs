@@ -65,7 +65,9 @@ if (typeof electron === 'string') {
     await stable();
     assert.ok((await position()).right > 0, 'editing must not return to the connection form');
     assert.equal(await js('document.activeElement.matches("[data-padd]")'), true);
+    assert.equal(await js('document.querySelectorAll(".md-model-list > :nth-child(9) [data-padd]").length'), 1);
     await click('[data-mdcancel]'); await stable();
+    assert.equal(await js('document.activeElement.dataset.mdedit'), 'personal|8');
     assert.ok((await position()).right > 0);
     console.log('PASS native edit and cancel preserve the scrolled view');
 

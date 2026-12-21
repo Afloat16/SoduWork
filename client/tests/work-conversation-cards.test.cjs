@@ -89,7 +89,13 @@ test('saving only a requirement card publishes its native conversation in ordina
     assert.equal(page.chats[0].workOnly, true);
     assert.equal(page.chats[0].count, 0);
     f.changeIdentity(identity('account-b'));
-    assert.deepEqual((await shared.page({})).chats, []);
+    assert.deepEqual((await shared.page({})).chats.map(row => row.id), [made.sessionId]);
+    t.mock.method(require('../main/conversation/requirement-context'), 'cachedIdentity', f.current);
+    const sharedCards = await controller.read(made.sessionId, require('../main/conversation/history-access').actor(f.app));
+    assert.equal(sharedCards.sharedOnDevice, true, sharedCards.reason);
+    assert.equal(sharedCards.sameHub, true, 'A local form without a catalog creator recovers its verified Hub');
+    assert.equal(sharedCards.cards[0].state.receipt.id, 'task');
+    assert.equal((await controller.save(made.sessionId, saved.card)).ok, false);
   } finally { await shared.close(); }
 });
 
@@ -371,7 +377,7 @@ test('legacy work-card protection hashes bounded contents beyond the header desp
   } finally { fs.lstatSync = original; }
 });
 
-test('a legacy work card that disappears after the header read still restricts device history', t => {
+test('an incomplete legacy work-card header read still blocks desktop history until metadata stabilizes', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-work-cards-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const app = { getPath: () => root }, cards = require('../main/conversation/work-conversation-cards');
@@ -383,7 +389,8 @@ test('a legacy work card that disappears after the header read still restricts d
   fs.mkdirSync(path.dirname(file));
   fs.writeFileSync(file, JSON.stringify({ version: 1, sessionId: id, owner: scope(identity()),
     cards: [{ actionId: 'work.requirement.create' }] }));
-  assert.deepEqual(visible(), []);
+  assert.deepEqual(visible(), [row]);
+  assert.deepEqual(access.visible(app, [row], viewer), []);
 
   const read = metadata.read;
   t.mock.method(metadata, 'read', (root, target, options) => {
@@ -737,6 +744,36 @@ test('读取选项期间已初始化的会话不能返回旧草稿选择', async
   } });
   const read = await racing.read(made.sessionId);
   assert.equal(read.workOnly, false); assert.equal(read.draftSelection, null); assert.equal(read.draftSelectionRevision, 0);
+});
+
+test('draft and workspace updates stay atomic on volumes rejecting cross-extension renames', async t => {
+  const touched = new Set();
+  function sameExtension(rename) {
+    return (from, to) => {
+      const dir = path.basename(path.dirname(to));
+      if (dir === 'conversation-work-cards' || dir === 'conversation-workspaces') {
+        touched.add(dir);
+        if (path.extname(from) !== path.extname(to))
+          throw Object.assign(Error('cross-extension rename'), { code: 'EXDEV' });
+      }
+      return rename(from, to);
+    };
+  }
+  t.mock.method(fsp, 'rename', sameExtension(fsp.rename));
+  t.mock.method(fs, 'renameSync', sameExtension(fs.renameSync));
+  const f = await fixture(t);
+  const made = await f.store.reserve({ title: 'Draft', draftSelection: draftSelection() });
+  assert.equal(made.ok, true, made.reason);
+  const selection = draftSelection({ modelName: 'second-choice' });
+  const saved = await f.store.saveDraftSelection(made.sessionId, { selection, revision: 1 });
+  assert.equal(saved.ok, true, saved.reason);
+  assert.deepEqual((await f.module.create(f.dependencies).read(made.sessionId)).draftSelection, selection);
+  assert.deepEqual([...touched].sort(), ['conversation-work-cards', 'conversation-workspaces']);
+  for (const dir of touched) {
+    const files = await fsp.readdir(path.join(f.root, dir));
+    assert.equal(files.length, 1);
+    assert.match(files[0], /^[a-f0-9]{64}\.json$/);
+  }
 });
 
 test('草稿选择写盘失败与切账号均不覆盖，恢复后可用同 revision 重试', async t => {

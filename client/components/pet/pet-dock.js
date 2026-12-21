@@ -23,9 +23,6 @@
   const AUTOMATION_SVG = dockSvg('automation');
   const TASKBOARD_SVG = dockSvg('taskboard');
   const NOTICE_SVG = dockSvg('notice');
-  /* Quick skin selection from the dock. */
-  const SKIN_SVG = '<svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18h1.8a2.2 2.2 0 0 0 1.6-3.7 2.2 2.2 0 0 1 1.6-3.7H19a2 2 0 0 0 2-2A8.6 8.6 0 0 0 12 3z"/>' +
-    '<circle cx="7.6" cy="10.4" r="1.15"/><circle cx="11.1" cy="7.4" r="1.15"/><circle cx="15.6" cy="8.2" r="1.15"/></svg>';
   const DOCK_SNAP = 28;
 
   let dragActive = false, dragPointerId = null, dragMoved = false;
@@ -313,7 +310,7 @@
       cfg.dockY = Math.round(Math.max(limits.top, Math.min(pendingTop, limits.maxY)));
       const x = Math.max(limits.left, Math.min(pendingLeft, limits.maxX));
       cfg.dockX = x >= limits.maxX - DOCK_SNAP ? null : Math.round(x);
-      if (typeof saveCfg === 'function') saveCfg();
+      if (typeof saveCfg === 'function') saveCfg('dockX', 'dockY');
     }
     if (dock) placeDock(dock);
     if (typeof shrinkFromOverlay === 'function') shrinkFromOverlay();

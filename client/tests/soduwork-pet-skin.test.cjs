@@ -244,9 +244,28 @@ test('a missing pet preference does not start animation or frame loading', () =>
   f.skin.destroy();
 });
 
-for (const hiddenBy of ['setting', 'document']) {
+test('a napping brand companion wakes on the ready frame and pauses animation with its native window', () => {
+  const f = resumablePet();
+  f.skin.setState('resting'); f.complete();
+  assert.match(f.frame(), /resting\/frame-01\.png$/);
+  f.skin.setAwake(true); f.complete();
+  assert.match(f.frame(), /ready\/frame-01\.png$/);
+  assert.equal(f.timers.size, 0);
+  f.skin.setState('ready');
+  assert.equal(f.timers.size, 1);
+  f.context.CompanionHost = { nativeVisible: false };
+  f.skin.sync();
+  assert.equal(f.timers.size, 0);
+  f.context.CompanionHost.nativeVisible = true;
+  f.skin.sync();
+  assert.equal(f.timers.size, 1);
+  f.skin.destroy();
+});
+
+for (const hiddenBy of ['setting', 'document', 'native window']) {
   function hide(f, hidden) {
     if (hiddenBy === 'setting') f.context.cfg.petVisible = !hidden;
+    else if (hiddenBy === 'native window') f.context.CompanionHost = { nativeVisible: !hidden };
     else f.context.document.hidden = hidden;
     f.skin.sync();
   }

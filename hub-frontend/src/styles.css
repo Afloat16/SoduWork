@@ -48,7 +48,6 @@ button{font-family:inherit}
 /* SoduWork product logo */
 .logo-box{display:block;width:28px;height:28px;object-fit:contain;flex-shrink:0}
 
-
 /* ---------- app shell ---------- */
 .app{display:grid;grid-template-columns:236px 1fr;min-height:100vh}
 .sidebar{background:var(--surface);border-right:1px solid var(--line);display:flex;flex-direction:column;position:sticky;top:0;height:100vh}
@@ -86,26 +85,13 @@ button{font-family:inherit}
 .icon-btn svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .content{padding:24px 26px 40px;max-width:1680px;width:100%;margin-inline:auto}
 
-/* ---------- tiles ---------- */
-.tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:22px}
-.tile{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:16px 17px;box-shadow:var(--shadow-sm)}
-.tile .lbl{font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-2);font-weight:500;display:flex;align-items:center;gap:7px}
-.tile .lbl .d{width:8px;height:8px;border-radius:3px;flex-shrink:0}
-.tile .val{font-size:29px;font-weight:750;letter-spacing:-.5px;margin-top:9px;line-height:1}
-.tile .val small{font-size:15px;font-weight:600;color:var(--ink-3);letter-spacing:0}
-.tile .sub{font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-3);margin-top:6px}
-
 /* ---------- cards / sections ---------- */
-.grid-2{display:grid;grid-template-columns:1.55fr 1fr;gap:16px}
 .split{display:grid;grid-template-columns:1fr 1fr;gap:16px}   /* Stretch paired cards to equal height. */
 .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow-sm);overflow:hidden}
 .card-head{display:flex;align-items:center;gap:10px;padding:14px 17px;border-bottom:1px solid var(--line-2)}
 .card-head h3{font-size:max(var(--font-min-readable, 14.5px), 14px);font-weight:650}
 .card-head .hint{font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-3)}
 .card-head .right{margin-left:auto;display:flex;gap:8px;align-items:center}
-.card-body{padding:6px 8px}
-.track{height:8px;border-radius:5px;background:var(--surface-2);overflow:hidden}
-.track > i{display:block;height:100%;border-radius:5px}
 
 /* ---------- toolbar ---------- */
 .toolbar{display:flex;align-items:center;gap:9px;margin-bottom:15px;flex-wrap:wrap}
@@ -127,9 +113,6 @@ thead th{text-align:left;font-size:max(var(--font-min-readable, 14.5px), 12px);l
 tbody td{padding:12px 16px;border-bottom:1px solid var(--line-2);vertical-align:middle}
 tbody tr:last-child td{border-bottom:none}
 tbody tr:hover{background:var(--surface-2)}
-.t-title{font-weight:600;color:var(--ink);display:flex;flex-direction:column;gap:2px}
-.t-title .note{font-weight:400;color:var(--ink-3);font-size:max(var(--font-min-readable, 14.5px), 12px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:240px}
-.t-sub{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;font-size:max(var(--font-min-readable, 14.5px), 12px);font-weight:400;margin-top:1px}
 .tag{font-size:max(var(--font-min-readable, 14.5px), 12px);font-weight:600;color:var(--accent,#3b6ef5);background:var(--accent-soft,rgba(59,110,245,.1));padding:2px 7px;border-radius:999px}
 .mono{font-family:var(--mono);font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-2)}
 .muted{color:var(--ink-3)}
@@ -150,8 +133,8 @@ tbody tr:hover{background:var(--surface-2)}
 .cli .nm{font-weight:600}
 .status-dot{display:inline-flex;align-items:center;gap:7px;font-size:max(var(--font-min-readable, 14.5px), 12.5px);color:var(--ink-2);white-space:nowrap}
 .status-dot i{width:8px;height:8px;border-radius:50%;flex-shrink:0}
-.on i{background:var(--online);box-shadow:0 0 0 3px var(--ok-soft)}
-.off i{background:var(--offline)}
+.status-dot.on > i{background:var(--online);box-shadow:0 0 0 3px var(--ok-soft)}
+.status-dot.off > i{background:var(--offline)}
 .handler{display:inline-flex;align-items:center;gap:6px;font-size:max(var(--font-min-readable, 14.5px), 12.5px);color:var(--ink-2)}
 .toggle{width:38px;height:22px;border-radius:20px;background:var(--accent);position:relative;cursor:pointer;flex-shrink:0;border:none;transition:background .15s}
 .toggle::after{content:"";position:absolute;top:2px;left:18px;width:18px;height:18px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.3);transition:left .15s}
@@ -183,12 +166,6 @@ tbody tr:hover{background:var(--surface-2)}
 /* Shared organization and access controls. */
 .btn-danger{background:var(--crit);color:#fff}
 .btn-danger:hover{filter:brightness(.94)}
-/* Summary header. */
-.statrow{display:flex;gap:12px;margin-bottom:16px;flex-wrap:wrap}
-.stat{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:12px 17px;min-width:118px;box-shadow:var(--shadow-sm)}
-.stat .sv{font-size:23px;font-weight:750;color:var(--ink);line-height:1}
-.stat .sl{font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-3);margin-top:6px;display:flex;align-items:center;gap:6px}
-.stat .sd{width:8px;height:8px;border-radius:3px;flex-shrink:0}
 /* Search and filters. */
 .f-sel{height:36px;border:1px solid var(--line);border-radius:9px;background:var(--surface);color:var(--ink-2);font-size:max(var(--font-min-readable, 14.5px), 13px);padding:0 10px;font-family:inherit;cursor:pointer}
 /* Grouped role permissions. */
@@ -205,8 +182,6 @@ tbody tr:hover{background:var(--surface-2)}
 .endpoint{background:var(--raised);border:1px solid var(--line-2);border-radius:9px;padding:9px 11px;display:flex;align-items:center;gap:9px;font-family:var(--mono);font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-2);overflow:hidden}
 .endpoint .m{color:var(--ok);font-weight:700}
 .endpoint .tok{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.endpoint .cp{margin-left:auto;color:var(--ink-3);cursor:pointer;flex-shrink:0}
-.endpoint .cp:hover{color:var(--accent)}
 .int-stats{display:flex;gap:20px;padding-top:12px;border-top:1px solid var(--line-2)}
 .int-stats .k{font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-3)}
 .int-stats .v{font-size:15px;font-weight:700}
@@ -261,8 +236,7 @@ select.f-in{cursor:pointer}
 
 @media (max-width:920px){.app{grid-template-columns:1fr}.sidebar{position:sticky;top:0;z-index:30;height:auto;display:grid;grid-template-columns:auto minmax(0,1fr);overflow:hidden;border-right:0;border-bottom:1px solid var(--line)}
   .brand{padding:10px 14px;white-space:nowrap}.brand small{display:none}.nav{min-width:0;flex-direction:row;padding:8px;gap:4px;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin}
-  .nav-item{width:auto;min-width:max-content;white-space:nowrap;padding:8px 10px}.nav-label,.side-foot,.nav-item .count{display:none}
-  .tiles{grid-template-columns:repeat(2,1fr)}.grid-2,.split,.intgrid{grid-template-columns:1fr}}
+  .nav-item{width:auto;min-width:max-content;white-space:nowrap;padding:8px 10px}.nav-label,.side-foot,.nav-item .count{display:none}.split,.intgrid{grid-template-columns:1fr}}
 
 /* Integration type selection, configuration, and actions. */
 .pullbadge{display:inline-block;margin-left:7px;font-size:max(var(--font-min-readable, 14.5px), 12px);font-weight:800;color:var(--ok);background:var(--ok-soft);padding:1px 6px;border-radius:5px;vertical-align:middle}
@@ -281,23 +255,10 @@ select.f-in{cursor:pointer}
 .typecard span{font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-3);line-height:1.35}
 .int-hint{font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--warn);background:var(--warn-soft);border-radius:8px;padding:8px 11px;margin-top:2px}
 
-/* Audit log. */
-.audit-list{display:flex;flex-direction:column}
-.audit-row{display:flex;align-items:center;gap:12px;padding:11px 16px;border-bottom:1px solid var(--line-2)}
-.audit-row:last-child{border-bottom:none}
-.audit-act{flex-shrink:0;font-size:max(var(--font-min-readable, 14.5px), 12px);font-weight:700;color:#fff;padding:3px 9px;border-radius:6px;min-width:76px;text-align:center}
-.audit-main{flex:1;min-width:0}
-.audit-line{font-size:max(var(--font-min-readable, 14.5px), 13px);color:var(--ink-2)}
-.audit-line b{color:var(--ink);font-weight:700}
-.audit-target{color:var(--ink);font-weight:600}
-.audit-detail{font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-3);margin-top:2px}
-.audit-time{flex-shrink:0;font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-3);font-family:var(--mono)}
-
 /* Live status and filters. */
 .livedot{display:inline-flex;align-items:center;gap:6px;font-size:max(var(--font-min-readable, 14.5px), 12px);font-weight:600;color:var(--ok)}
 .livedot .d{width:7px;height:7px;border-radius:50%;background:var(--ok);animation:livepulse 2s infinite}
 @keyframes livepulse{0%{box-shadow:0 0 0 0 var(--ok-soft)}70%{box-shadow:0 0 0 6px transparent}100%{box-shadow:0 0 0 0 transparent}}
-.filterbar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:2px 0 12px}
 /* Integration health badges. */
 .int-health{display:inline-flex;align-items:center;gap:5px;margin-left:8px;font-size:max(var(--font-min-readable, 14.5px), 12px);font-weight:700;
   padding:1.5px 8px;border-radius:999px;vertical-align:middle}
@@ -323,9 +284,6 @@ select.f-in{cursor:pointer}
 .linkbtn:hover{text-decoration:underline}
 .domrow{display:flex;align-items:center;gap:8px;margin-bottom:7px}
 .domrow .f-in{flex:1}
-
-/* Retain flow-chip for inbox domain badges after retiring legacy workflow styles. */
-.chip.flow-chip{background:var(--accent-soft);color:var(--accent);font-weight:700}
 
 /* Top-level navigation for combined management pages. */
 .hubtabs{display:flex;gap:4px;margin:0 0 16px;padding:4px;background:var(--surface-2);
@@ -354,7 +312,6 @@ select.f-in{cursor:pointer}
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:300px}
 .repo-branch{font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-3)}
 .repo-nogit{font-size:max(var(--font-min-readable, 14.5px), 12px);color:var(--ink-4)}
-.repo-edit{padding:10px 2px;border-bottom:1px solid var(--line)}
 .btn.btn-sm{padding:4px 10px;font-size:max(var(--font-min-readable, 14.5px), 12px)}
 
 /* Issue-resolution page styles live in styles-bugloop.css. */

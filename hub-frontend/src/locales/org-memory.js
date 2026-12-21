@@ -1,6 +1,5 @@
 export default {
   "自动记忆会持续更新，补充内容将单独保留。": "Automatic memory keeps updating. Your additions are preserved separately.",
-  "从团队已交付的共享工作中自动积累，持续汇成一份组织记忆。": "Completed shared team work automatically accumulates into one organization memory.",
   "补充与修正": "Add or correct",
   "等待团队工作沉淀": "Waiting for completed team work",
   "共享需求完成交付后会自动形成记忆，无需手动创建。也可以补充团队约定。": "Memory forms automatically when shared work is delivered. You can also add team agreements.",

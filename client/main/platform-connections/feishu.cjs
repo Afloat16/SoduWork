@@ -19,6 +19,11 @@ function credentialFile(app, scope) {
   assertNoLinks(p.root, file);
   return file;
 }
+function hasCredential(app, scope) {
+  // Pre-profile installations may have only the encrypted app registration.
+  const { account } = runtime.paths(app, 'feishu', scope);
+  return fs.lstatSync(path.join(account, 'connection.json'), { throwIfNoEntry: false })?.isFile() === true;
+}
 function secureStorage(safeStorage) {
   if (!safeStorage.isEncryptionAvailable() ||
       (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text')) {
@@ -80,11 +85,11 @@ async function verifyCredentials(appId, appSecret, fetchImpl = fetch) {
   }
   return true;
 }
-async function request(identity, method, route, body) {
+async function request(identity, method, route, body, headers = {}) {
   let response, data;
   try {
     response = await require('../device-auth-request').fetchWithDeviceAuthRetry(identity, identity.hub.replace(/\/+$/, '') + '/api/v1' + route, {
-      method, headers: { Authorization: 'Device ' + identity.session, 'Content-Type': 'application/json' },
+      method, headers: { ...headers, Authorization: 'Device ' + identity.session, 'Content-Type': 'application/json' },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       redirect: 'error', signal: AbortSignal.timeout(40000),
     });
@@ -94,6 +99,7 @@ async function request(identity, method, route, body) {
   if (!response.ok || data.ok === false) {
     if (route === '/mcp-servers/upsert' && [404,405].includes(response.status))
       throw Error('当前 Hub 不支持单条连接更新，请升级 Hub 后再检查连接');
+    if (method === 'DELETE' && response.status === 409) throw registrationConflict();
     if (route === '/mcp-servers/upsert' && response.status === 409)
       throw Error('连接已在其他位置修改，请刷新后再检查连接');
     if (route.endsWith('/tags') && response.status === 409)
@@ -117,19 +123,40 @@ function spec(scope, value, profile) {
     type: 'http', url, headers: { Authorization: 'Bearer ' + value.bearer },
     enabled: true, approved: true, approvedTarget: url, startupTimeoutSeconds: 20 };
 }
-async function register(identity, scope, value, guard = async () => {}, verifyLocal = null, profile) {
-  await guard();
+async function registrationSnapshot(identity, scope, profile, restoring) {
   const current = await request(identity, 'GET', '/mcp-servers');
   if (!Array.isArray(current.personal) || !Array.isArray(current.company)) throw Error('无法确认现有连接，请刷新后重试');
   const personal = current.personal;
-  const selected = spec(scope, value, profile);
-  if (current.company.some(x => String(x.name).toLowerCase() === selected.name)) {
+  const name = profiles.registrationName(scope, profile);
+  if (current.company.some(x => String(x.name).toLowerCase() === name)) {
     throw Error('已有公司飞书连接，请在连接器设置中使用公司连接');
   }
-  const named = personal.filter(x => String(x.name).toLowerCase() === selected.name);
-  const exact = personal.find(x => x.id === selected.id);
-  if ((exact && exact.name !== selected.name) || named.length > 1) throw Error('飞书登记已变化，请刷新连接器列表');
+  const named = personal.filter(x => String(x.name).toLowerCase() === name);
+  const exact = personal.find(x => x.id === registrationId(scope));
+  if ((exact && exact.name !== name) || named.length > 1) throw Error('飞书登记已变化，请刷新连接器列表');
   const existing = named[0];
+  if (restoring) {
+    // A cold start cannot undo a Hub-side removal, revocation or replacement.
+    const binding = restoring.registration;
+    if (binding && (!existing || existing.id !== binding.id || existing.url !== binding.url))
+      throw Error('原飞书连接已移除或更改，请核对后重新连接');
+    if (existing && (existing.enabled !== true || existing.approved !== true ||
+        existing.approvedTarget !== existing.url || existing.type !== 'http' ||
+        !/^http:\/\/127\.0\.0\.1:\d{1,5}\/mcp$/.test(existing.url)))
+      throw Error('飞书连接已停用或尚未批准，请核对后重新连接');
+  }
+  return existing || null;
+}
+async function register(identity, scope, value, guard = async () => {}, verifyLocal = null, profile, snapshot) {
+  await guard();
+  const existing = snapshot === undefined ? await registrationSnapshot(identity, scope, profile) : snapshot;
+  const selected = spec(scope, value, profile);
+  // The Hub replaces a whole row on upsert. Keep its policy even during a new consent.
+  if (existing) {
+    for (const field of ['enabledTools', 'disabledTools', 'startupTimeoutSeconds', 'toolTimeoutSeconds']) {
+      if (Object.hasOwn(existing, field)) selected[field] = existing[field];
+    }
+  }
   if (existing && existing.id !== selected.id) {
     const conflict = Object.assign(Error('已有同名个人连接。可管理原连接并更名，然后点击检查连接。'), { conflictId: existing.id });
     // Only try the stored masked credential on this exact loopback endpoint.
@@ -218,20 +245,27 @@ function createProxy(upstream, scope, value, app, identityOf, accessToken, accep
     } catch (_) { if (!res.headersSent) res.writeHead(502); res.end('Connection unavailable'); }
   });
 }
-async function start(app, identity, scope, value, safeStorage, identityOf, signal, profile) {
+async function start(app, identity, scope, value, safeStorage, identityOf, signal, profile, options) {
   if (servers.has(scope)) return servers.get(scope);
   if (starting.has(scope)) return starting.get(scope);
-  const pending = startService(app, identity, scope, value, safeStorage, identityOf, signal, profile);
+  const pending = startService(app, identity, scope, value, safeStorage, identityOf, signal, profile, options);
   starting.set(scope, pending);
   try { return await pending; } finally { starting.delete(scope); }
 }
-async function startService(app, identity, scope, value, safeStorage, identityOf, signal, profile) {
+async function startService(app, identity, scope, value, safeStorage, identityOf, signal, profile, { onActivated, snapshot }) {
   secureStorage(safeStorage);
   const ctl = new AbortController();
   const active = AbortSignal.any([signal || new AbortController().signal, ctl.signal]);
   const guard = () => sameOwner(app, scope, identityOf, active, profile);
-  await guard();
-  await ensureToken(app, scope, value, safeStorage, identityOf, active, profile);
+  // Use a fresh grant only in memory until the probe succeeds. A cancelled
+  // authorization must not become restorable on the next check or restart.
+  async function accessToken() {
+    if (!onActivated) return ensureToken(app, scope, value, safeStorage, identityOf, active, profile);
+    await guard();
+    if (!value.accessToken || !(value.expiresAt > Date.now())) throw auth.failure('invalid_grant');
+    return value.accessToken;
+  }
+  await accessToken();
   const p = runtime.paths(app, 'feishu', scope);
   const adapter = await runtime.adapter('feishu');
   const upstream = await freePort();
@@ -253,12 +287,11 @@ async function startService(app, identity, scope, value, safeStorage, identityOf
     return { url:'http://127.0.0.1:' + boundPort + proof.path, confirmed:() => proof.seen,
       close:() => { if (challenge === proof) challenge = null; } };
   };
-  const proxy = createProxy(upstream, scope, value, app, identityOf,
-    () => ensureToken(app, scope, value, safeStorage, identityOf, active, profile), path => {
-      if (!challenge || challenge.path !== path) return false;
-      challenge.seen = true;
-      return true;
-    }, profile);
+  const proxy = createProxy(upstream, scope, value, app, identityOf, accessToken, path => {
+    if (!challenge || challenge.path !== path) return false;
+    challenge.seen = true;
+    return true;
+  }, profile);
   let stopFailed = false;
   const stop = () => {
     for (const action of [() => child.cancel(), () => proxy.closeAllConnections(), () => proxy.close()]) {
@@ -268,9 +301,12 @@ async function startService(app, identity, scope, value, safeStorage, identityOf
   active.addEventListener('abort', stop, { once: true });
   let result;
   try {
-    try { boundPort = await listen(proxy, value.port || 0); }
+    const preferredPort = Number.isInteger(value.port) ? value.port : 0;
+    try { boundPort = await listen(proxy, preferredPort); }
     catch (error) {
-      if (error.code !== 'EADDRINUSE') throw error;
+      // Windows can reserve a previously usable port between launches (EACCES).
+      if (!preferredPort || !['EADDRINUSE', 'EACCES'].includes(error.code)) throw error;
+      await guard();
       boundPort = await listen(proxy);
     }
     let ready = false;
@@ -284,18 +320,35 @@ async function startService(app, identity, scope, value, safeStorage, identityOf
       await new Promise(resolve => setTimeout(resolve, 100));
     }
     if (!ready) throw Error('飞书服务启动超时');
-    // Token refresh reloads credential storage during the probe. The address
-    // belongs to this listening socket even if storage still has the old port.
-    result = await register(identity, scope, {...value,port:boundPort}, guard, verifyLocal, profile);
+    // The live socket may have moved since the last successful registration.
+    result = await register(identity, scope, {...value,port:boundPort}, guard, verifyLocal, profile, snapshot);
     await guard();
     value.port = boundPort;
     value.registration = { id: result.registrationId, url: spec(scope, value, profile).url };
     save(app, scope, value, safeStorage);
     lifecycle.bindRegistration(app, scope, value.registration.id, value.registration.url);
+    onActivated?.();
+    onActivated = null;
   } catch (error) {
     ctl.abort(); active.removeEventListener('abort', stop); stop(); throw error;
   }
   const handle = { connected: !result.warning, ...result, verifyLocal, port: boundPort,
+    async verify() {
+      const token = await accessToken();
+      const account = await auth.userInfo(token, active);
+      verifyAccount(value, account);
+      await guard();
+    },
+    owns(identity, row) {
+      if (active.aborted || !handle.connected || !proxy.listening ||
+          !profiles.matches(app, identity, 'feishu', scope, profile)) return false;
+      const saved = lifecycle.read(app, 'feishu', scope);
+      return !saved.disconnected && !saved.connecting && row?.enabled === true && row.approved === true &&
+        row.type === 'http' && row.id === handle.registrationId && row.id === saved.registration?.id &&
+        row.name === profiles.registrationName(scope, profile) &&
+        row.url === saved.registration.url && row.url === row.approvedTarget &&
+        row.url === 'http://127.0.0.1:' + boundPort + '/mcp';
+    },
     close() { ctl.abort(); active.removeEventListener('abort', stop); stop(); handle.connected = false;
       if (stopFailed) throw Error('飞书本机运行程序停止失败，请重试断开');
       if (servers.get(scope) === handle) servers.delete(scope); } };
@@ -310,11 +363,17 @@ async function sameOwner(app, scope, identityOf, signal, profile) {
   if (lifecycle.read(app, 'feishu', scope).disconnected) throw Error('本机连接已断开，请重新连接');
   auth.check(signal);
 }
+function verifyAccount(value, account) {
+  if ((value.openId && value.openId !== account.openId) ||
+      (value.registrationOpenId && value.registrationOpenId !== account.openId) ||
+      (value.tenantKey && value.tenantKey !== account.tenantKey)) throw auth.failure('identity_mismatch');
+}
 async function ensureToken(app, scope, value, safeStorage, identityOf, signal, profile) {
   await sameOwner(app, scope, identityOf, signal, profile);
   if (!value.openId || !value.accessToken) throw auth.failure('invalid_grant');
   const stored = read(app, scope, safeStorage, profile);
   if (stored?.appId !== value.appId || stored?.openId !== value.openId) throw auth.failure('invalid_grant');
+  verifyAccount(value, stored);
   Object.assign(value, stored);
   if (value.expiresAt > Date.now() + 60000) return value.accessToken;
   if (refreshes.has(scope)) {
@@ -322,15 +381,16 @@ async function ensureToken(app, scope, value, safeStorage, identityOf, signal, p
     await sameOwner(app, scope, identityOf, signal, profile);
     const latest = read(app, scope, safeStorage, profile);
     if (latest?.appId !== value.appId || latest?.openId !== value.openId) throw auth.failure('invalid_grant');
+    verifyAccount(value, latest);
     Object.assign(value, latest);
     return value.accessToken;
   }
   const pending = (async () => {
     const next = await auth.refresh(value, signal);
     const account = await auth.userInfo(next.accessToken, signal);
-    if (account.openId !== value.openId) throw auth.failure('identity');
+    verifyAccount(value, account);
     await sameOwner(app, scope, identityOf, signal, profile);
-    const updated = { ...value, ...next };
+    const updated = { ...value, ...next, ...account };
     save(app, scope, updated, safeStorage);
     Object.assign(value, updated);
     return value.accessToken;
@@ -339,7 +399,7 @@ async function ensureToken(app, scope, value, safeStorage, identityOf, signal, p
   try { return await pending; } finally { if (refreshes.get(scope) === pending) refreshes.delete(scope); }
 }
 async function connect(app, identity, scope, options, safeStorage, identityOf) {
-  const { signal, profile, progress = () => {} } = options || {};
+  const { signal, profile, progress = () => {}, onActivated = () => {} } = options || {};
   secureStorage(safeStorage);
   await sameOwner(app, scope, identityOf, signal, profile);
   if (starting.has(scope)) await starting.get(scope).catch(() => {});
@@ -362,11 +422,22 @@ async function connect(app, identity, scope, options, safeStorage, identityOf) {
   progress({ state: 'connecting', phase: 'verifying', authUrl: '', userCode: '', expiresAt: 0,
     message: '扫码已完成，正在验证个人身份与工具连接…' });
   const account = await auth.userInfo(granted.accessToken, signal);
-  if (value.openId && value.openId !== account.openId) throw auth.failure('identity');
+  verifyAccount(value, account);
   await sameOwner(app, scope, identityOf, signal, profile);
   value = { ...value, ...granted, ...account, authMode: 'user' };
-  save(app, scope, value, safeStorage);
-  const result = await start(app, identity, scope, value, safeStorage, identityOf, signal, profile);
+  let result;
+  try {
+    result = await start(app, identity, scope, value, safeStorage, identityOf, signal, profile, { onActivated });
+  } catch (error) {
+    // A verified grant can be retried after an unrelated Runner or Hub failure.
+    // Recheck both ownership and cancellation before making it restorable.
+    await sameOwner(app, scope, identityOf, signal, profile);
+    if (!error.authIssue) {
+      save(app, scope, value, safeStorage);
+      onActivated();
+    }
+    throw error;
+  }
   return { connected: result.connected, tags: result.tags, account: value.name,
     description: result.warning || '个人账号与工具目录已验证；具体文档权限以飞书授权为准' };
 }
@@ -378,21 +449,29 @@ async function restore(app, identity, scope, safeStorage, identityOf, signal, pr
   if (value.authMode !== 'user' || !value.openId || !value.accessToken) {
     return { connected: false, description: '应用配置已保存，请扫码授权个人账号' };
   }
+  // Check the original binding before rotating a grant or starting the CLI.
+  // The same masked snapshot guards the conditional write against concurrent edits.
+  const snapshot = await registrationSnapshot(identity, scope, profile, value);
   await ensureToken(app, scope, value, safeStorage, identityOf, signal, profile);
   const account = await auth.userInfo(value.accessToken, signal);
-  if (account.openId !== value.openId) throw auth.failure('identity');
+  verifyAccount(value, account);
   await sameOwner(app, scope, identityOf, signal, profile);
-  const result = await start(app, identity, scope, value, safeStorage, identityOf, signal, profile);
+  if (!value.tenantKey && account.tenantKey) {
+    value.tenantKey = account.tenantKey;
+    save(app, scope, value, safeStorage);
+  }
+  const result = await start(app, identity, scope, value, safeStorage, identityOf, signal, profile, { snapshot });
   if (result.warning) {
-    const checked = await register(identity, scope, {...value,port:result.port}, () => sameOwner(app, scope, identityOf, signal, profile), result.verifyLocal, profile);
+    const latest = await registrationSnapshot(identity, scope, profile, value);
+    const checked = await register(identity, scope, {...value,port:result.port}, () => sameOwner(app, scope, identityOf, signal, profile), result.verifyLocal, profile, latest);
     Object.assign(result, checked, { connected: !checked.warning });
   }
   return { connected: result.connected, tags: result.tags, account: value.name || '飞书用户', description: result.warning };
 }
 
-function recoverRegistration(app, scope, safeStorage) {
+function recoverRegistration(app, scope, safeStorage, profile) {
   let value;
-  try { value = read(app, scope, safeStorage); }
+  try { value = read(app, scope, safeStorage, profile); }
   catch (_) { return null; }
   if (!value?.bearer || !Number.isInteger(value.port) || value.port < 1 || value.port > 65535) return null;
   const { id, url } = spec(scope, value);
@@ -428,7 +507,50 @@ async function disableRegistration(identity, scope, guard = async () => {}, bind
   if (!Array.isArray(result.personal) || result.personal.some(item => item.id === id && item.enabled !== false))
     throw Error('本机授权已清理，后台飞书连接仍未停用，请重试断开');
 }
+function registrationConflict() {
+  return Object.assign(Error('无法确认原飞书登记，请核对连接器后重试卸载'), { registrationConflict: true });
+}
+async function removeRegistration(identity, scope, guard, binding, profile) {
+  await guard();
+  const current = await request(identity, 'GET', '/mcp-servers', undefined, { 'X-SoduWork-Deletion-Revision': '1' });
+  if (!Array.isArray(current.personal)) throw Error('无法确认现有连接，请刷新后重试');
+  const name = profiles.registrationName(scope, profile);
+  const rows = current.personal.filter(row => (binding?.id && row.id === binding.id) ||
+    (row.name === name && scopedRegistration(row.id, scope)));
+  // An already removed registration is a successful retry. A name alone never proves ownership.
+  if (!rows.length) return;
+  const [row] = rows;
+  if (rows.length !== 1 || !binding || row.id !== binding.id || !scopedRegistration(row.id, scope) ||
+      row.name !== name || row.type !== 'http' || row.url !== binding.url ||
+      !/^http:\/\/127\.0\.0\.1:\d{1,5}\/mcp$/.test(row.url))
+    throw registrationConflict();
+  if (typeof row.deletionRevision !== 'string' || !row.deletionRevision)
+    throw Error('当前 Hub 不支持安全移除飞书登记，请升级 Hub 后重试卸载');
+  await guard();
+  const result = await request(identity, 'DELETE', '/mcp-servers/' + encodeURIComponent(row.id), { original: row });
+  await guard();
+  if (!Array.isArray(result.personal) || result.personal.some(item => item.id === row.id))
+    throw Error('后台飞书登记仍未移除，请重试卸载');
+}
 function closeScope(scope) { servers.get(scope)?.close(); }
 
+// A name and a loopback URL in a personal directory are not evidence that
+// the current desktop started the official MCP process for this account.
+async function ownsActiveRegistration(identity, row, { verify = false } = {}) {
+  for (const handle of servers.values()) {
+    if (row?.id !== handle.registrationId) continue;
+    try {
+      if (!handle.owns(identity, row)) continue;
+      if (!verify) return true;
+      await handle.verify();
+      return handle.owns(identity, row);
+    } catch (error) {
+      if (error.authIssue === 'network') throw error;
+      // A changed account, draft or damaged marker fails closed.
+    }
+  }
+  return false;
+}
+
 function closeAll() { for (const server of [...servers.values()]) server.close(); }
-module.exports = { verifyCredentials, read, save, connect, restore, closeAll, closeScope, registrationId, recoverRegistration, disableRegistration, register, updateTags, createProxy, ensureToken };
+module.exports = { verifyCredentials, hasCredential, read, save, connect, restore, closeAll, closeScope, registrationId, recoverRegistration, disableRegistration, removeRegistration, register, updateTags, createProxy, ensureToken, ownsActiveRegistration };

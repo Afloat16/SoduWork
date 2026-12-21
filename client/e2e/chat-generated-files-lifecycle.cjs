@@ -74,7 +74,8 @@ if (typeof electron === 'string') {
       .replace('<script src="../../components/panels/chat-message-renderer.js">', ['library-file-icons', 'chat-decorate-carry', 'chat-media', 'chat-deliveries',
         'chat-turn-summary', 'chat-plugin-mention-model', 'chat-plugin-mention'].map(name =>
         '<script src="../../components/panels/' + name + '.js"></script>').join('') + '<script src="../../components/panels/chat-message-renderer.js">')
-      .replace('</title>', '</title><link rel="stylesheet" href="../../components/panels/panels-library.css"><link rel="stylesheet" href="../../components/panels/chat-deliveries.css"><link rel="stylesheet" href="../../components/panels/chat-media.css">');
+      .replace('</title>', '</title>' + ['panels-library', 'chat-deliveries', 'chat-media', 'chat-collaboration']
+        .map(name => '<link rel="stylesheet" href="../../components/panels/' + name + '.css">').join(''));
     win = new BrowserWindow({ show: false, width: 1120, height: 800, webPreferences: {
       preload: path.join(client, 'preload.js'), nodeIntegration: false, contextIsolation: true, backgroundThrottling: false } });
     await win.webContents.session.protocol.handle('file', request => request.url === desk

@@ -134,8 +134,8 @@ test('cloud-only and legacy backend inventories cannot become a local fallback',
     f.run('_agData=' + payload);
     f.context._agRender();
     assert.equal(f.run('_agMachines().length'), 0);
-    assert.match(f.body.innerHTML, /本机底座暂不可用/);
-    assert.match(f.body.innerHTML, /云端底座请在「云端电脑」中管理/);
+    assert.match(f.body.innerHTML, /本机引擎暂不可用/);
+    assert.match(f.body.innerHTML, /请在「云端环境」中管理远程执行机/);
     assert.doesNotMatch(f.body.innerHTML, /data-ak=|一个模型都用不了/);
   }
 });
@@ -268,6 +268,20 @@ test('a delayed older inventory cannot undo a newer refresh and revive a stale s
   assert.equal(run('_agData.machines[0].agents[0].bin'), updated.bin);
   assert.equal(run('_agJobs["computer~opencode"].state'), 'lost');
   assert.equal(run('_agProbeResults.size'), 0);
+});
+
+test('a broken desktop Pi offers a bundled check without standalone repair', () => {
+  const f = fixture();
+  const pi = { ...base, key: 'pi', name: 'Pi', bundled: true, installed: false,
+    setupState: 'broken', runtimeIssue: 'Bundle failed to start', warn: 'Bundle failed to start' };
+  f.run("_agJobs['computer~pi']={ action:'check', state:'done', ok:false, detail:'Bundle failed to start' }");
+  const detail = f.context._agBodyHtml(pi, 'broken', 'computer~pi');
+  const card = f.context._agRowHtml(pi, { runnerId: 'computer' });
+  for (const html of [detail, card]) {
+    assert.match(html, /data-acheck="computer~pi"/);
+    assert.doesNotMatch(html, /data-ainstall=|data-aupdate=|data-aunin=|data-aprobe=/);
+  }
+  assert.equal(detail.split('Bundle failed to start').length, 2);
 });
 
 test('Pi cannot be uninstalled when old runners omit bundled metadata or its payload is broken', async () => {

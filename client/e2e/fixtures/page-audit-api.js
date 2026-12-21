@@ -78,7 +78,7 @@
     workPreview: {destroy: empty, occlude: empty, onNavigate: () => noop, onNavigation: () => noop, onComposerRefresh: () => noop, hide: empty},
     fileOpen: {list: empty, ack: empty, onPending: () => noop},
     recentWorkspace: {get: empty},
-    accessPreferences: {get: async () => ({ok: true, mode: 'standard'}), onChanged: () => noop},
+    accessPreferences: {get: async () => ({ok: true, mode: 'standard', revision: 0}), onChange: () => noop},
     getDefaultWorkRoot: async () => 'D:/isolated/page-audit',
     deviceAuthBootstrap: async () => ({ok: true, user: {id: 'fixture-user'}}),
     hubConnectionInfo: async () => ({hub: 'http://127.0.0.1:19999', internalTest: true, editable: false}),

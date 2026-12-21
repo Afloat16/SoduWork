@@ -104,3 +104,86 @@ test('a symlinked archive directory is rejected before the SDK can create anythi
   await assert.rejects(plan(f.app, f.cwd, 'Denied path', owner), { code: 'INVALID_ARCHIVE_PLAN' });
   assert.deepEqual(fs.readdirSync(external), []);
 });
+
+test('a fork is an immediately resumable native session without a new model turn', async t => {
+  const f = await fixture(t);
+  const turns = [['first', 'done'], ['second', '🧪'.repeat(72000)]];
+  const result = await commit(f.app, f.planned, turns);
+  const sdk = await import('@earendil-works/pi-coding-agent');
+  const manager = sdk.SessionManager.open(result.file, path.dirname(result.file));
+  assert.equal(manager.getSessionId(), f.planned.id);
+  const rows = manager.buildSessionContext().messages;
+  assert.deepEqual(rows.map(m => m.role), ['user', 'assistant', 'user', 'assistant']);
+  assert.deepEqual(rows.map(m => m.content[0].text), turns.flat());
+  assert.equal(manager.getEntries().filter(e => e.soduworkInherited).length, 4);
+  assert.equal(fs.existsSync(path.join(f.root, 'pi-agent', 'models.json')), false);
+  assert.equal(abandon(f.app, f.planned).abandoned, true);
+});
+
+test('full access cannot be minted from a picker value or another fork confirmation', async t => {
+  for (const confirmedFullAccessFor of [undefined, 'other-child']) {
+    const f = await fixture(t);
+    await assert.rejects(commit(f.app, f.planned, [['first', 'done']],
+      { adapterId: 'freehand', mode: 'full', confirmedFullAccessFor }), { code: 'INVALID_ARCHIVE_PLAN' });
+    assert.equal(fs.existsSync(f.planned.file), false);
+    abandon(f.app, f.planned);
+  }
+});
+
+test('fork reopens with the exact provider and a fresh policy scoped to its own directory', async t => {
+  const archive = require('../pi-session/session');
+  const rules = require('../access-control/policy');
+  for (const mode of ['readonly', 'standard', 'full']) {
+    const f = await fixture(t);
+    const selection = { name: 'shared-name', providerId: 'second-provider', thinkingLevel: 'high' };
+    const prefs = { ...selection, mode, grants: ['not-transferable'], workspaceRoot: f.root };
+    if (mode === 'full') prefs.confirmedFullAccessFor = f.planned.id;
+    const result = await commit(f.app, f.planned, [['first', 'done']], prefs);
+    const entries = fs.readFileSync(result.file, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    const metadata = entries.filter(entry => entry.type === 'custom');
+    assert.deepEqual(metadata.map(entry => entry.customType), ['soduwork.model.selection', 'soduwork.access.policy']);
+    assert.deepEqual(metadata[0].data, selection);
+    const scoped = rules.create(mode, f.cwd);
+    assert.deepEqual(metadata[1].data, scoped);
+    assert.deepEqual(await archive.archivedModelSelection(f.app, result.id), selection);
+    assert.equal(await archive.archivedModelName(f.app, result.id), selection.name);
+    assert.deepEqual(await archive.archivedAccessPolicy(f.app, result.id, f.cwd), scoped);
+  }
+});
+
+test('fork keeps the local catalog reference when a display label differs from the wire model', async t => {
+  const archive = require('../pi-session/session');
+  const store = require('../local-model-store.cjs');
+  const { createSafeStorage } = require('../../tests/helpers/device-safe-storage-fixture.cjs');
+  const f = await fixture(t);
+  store.configure({ app: f.app, safeStorage: createSafeStorage() });
+  t.after(() => store.configure(null));
+  const providers = [{ id: 'private', name: 'Fixture', baseUrl: 'https://fixture.invalid/v1' }];
+  const models = [{ providerId: 'private', name: 'fixture-medium', label: 'fixture-medium' },
+    { providerId: 'private', name: 'o1', label: 'fixture-large' }];
+  const saved = store.save({ providers, models, keys: { private: 'synthetic-only' } });
+  for (const entry of saved.myModels) {
+    const planned = await plan(f.app, f.cwd, 'Local model', owner);
+    const result = await commit(f.app, planned, [['first', 'done']], { name: entry.id, mode: 'standard' });
+    const choice = await archive.archivedModelSelection(f.app, result.id, { preview: true });
+    assert.equal(choice.name, entry.id);
+    assert.equal(store.historyModel(choice.name).label, entry.label);
+    assert.equal(store.resolve(choice.name).name, models.find(model => model.label === entry.label).name);
+    assert.doesNotMatch(fs.readFileSync(result.file, 'utf8'), /synthetic-only|fixture\.invalid/);
+  }
+  store.save({ providers, models: [] });
+  for (const entry of saved.myModels) {
+    assert.equal(store.historyModel(entry.id).unavailable, true);
+    assert.equal(store.resolve(entry.id), null);
+  }
+});
+
+test('fork archive restores every catalog runtime, including a vendor default without a model ID', async t => {
+  const archive = require('../pi-session/session');
+  for (const { id } of [...require('./runtime-catalog').runnerRuntimes(), { id: 'custom-agent' }]) {
+    const f = await fixture(t);
+    const selection = { adapterId: id, name: '' };
+    const result = await commit(f.app, f.planned, [['first', 'done']], { ...selection, mode: 'standard' });
+    assert.deepEqual(await archive.archivedModelSelection(f.app, result.id, { preview: true }), selection);
+  }
+});

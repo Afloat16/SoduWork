@@ -22,6 +22,7 @@ async function openPackage({ app, shell, handle, ids, options, action, owner, gu
     throw fail('DELIVERY_INVALID_SELECTION', '这份成果不是 ZIP 压缩包');
   }
   const archive = await require('./local-delivery-archive').create({ app, owner, result, guard, revealFile });
+  if (revealFile && options.locationOnly === true && ids.length === 1) return { ok: true, path: archive };
   if (action === 'open-archive') {
     const error = await shell.openPath(archive);
     if (error) throw fail('DELIVERY_OPEN_FAILED', '无法打开压缩包，请使用打开所在位置查看文件');

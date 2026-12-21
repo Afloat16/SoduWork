@@ -255,6 +255,27 @@ async def team_inbox(
     return await inbox_svc.list_inbox(session, client)
 
 
+@router.post("/team/inbox/claim-next")
+async def claim_next_requirement(
+    body: dict = Body(...),
+    client: Client = Depends(current_client),
+    session: AsyncSession = Depends(get_session),
+):
+    """Claim one project requirement on the authenticated member's own desktop."""
+    from ..agent_catalog import supports_standard_dispatch
+    from ..services import project_pickup
+    project_id = body.get("projectId")
+    if (set(body) - {"agentId", "accessMode"} != {"projectId", "includePool"} or type(body["includePool"]) is not bool
+            or not isinstance(project_id, str) or not project_id or len(project_id) > 36
+            or project_id != project_id.strip()):
+        raise HTTPException(422, "请指定一个项目和接单范围")
+    agent_id, mode = body.get("agentId", ""), body.get("accessMode", "")
+    if ("agentId" in body or "accessMode" in body) and (
+            not isinstance(agent_id, str) or not supports_standard_dispatch(agent_id) or mode not in ("standard", "full")):
+        raise HTTPException(422, "请指定接单底座和有效的执行权限")
+    return await project_pickup.claim_next(session, client, project_id, body["includePool"], agent_id, mode)
+
+
 @router.post("/team/inbox/{tid}/claim")
 async def claim_inbox_task(
     tid: str,

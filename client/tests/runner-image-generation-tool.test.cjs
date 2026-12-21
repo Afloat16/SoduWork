@@ -1,4 +1,5 @@
 'use strict';
+const leaseFiles = require('../../skills/mcp-tools/scripts/lease-file.cjs');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -95,7 +96,7 @@ test('ordinary Runner turns can invoke the configured local generator through th
         const ask = async text => {
           const result = await session.send({ text }).completion;
           assert.equal(result.ok, true, result.reason);
-          for (const config of configs) assert.equal(fs.existsSync(config), false);
+          for (const config of configs) assert.equal(fs.existsSync(leaseFiles.location(config)), false);
         };
         await ask('What is the time?');
         assert.equal(requests.length, start, 'tool discovery must never bill the provider');
@@ -196,8 +197,8 @@ test('retiring the active turn, workspace owner or worker account revokes in-fli
       selected: image, isCurrent: () => active, onFile: () => assert.fail('A revoked turn must not publish a file') });
     sub.after(lease.cleanup);
     const configPath = bridgeSpec(lease.guide).args[2];
-    const config = JSON.parse(fs.readFileSync(configPath)).servers['soduwork-images'];
-    if (process.platform !== 'win32') assert.equal(fs.statSync(configPath).mode & 0o777, 0o600);
+    const config = leaseFiles.load(configPath).servers['soduwork-images'];
+    if (process.platform !== 'win32') assert.equal(fs.statSync(leaseFiles.location(configPath)).mode & 0o777, 0o600);
     assert.ok(!lease.guide.includes(config.headers.Authorization.slice(7)));
     const call = fetch(config.url, { method: 'POST', headers: config.headers,
       body: JSON.stringify({ id: 1, method: 'tools/call', params: { name: 'generate_image', arguments: { prompt: 'A boat' } } }) });
@@ -208,7 +209,7 @@ test('retiring the active turn, workspace owner or worker account revokes in-fli
     else active = false;
     handle.emit();
     await Promise.all([pending, rejected]);
-    assert.equal(fs.existsSync(configPath), false);
+    assert.equal(fs.existsSync(leaseFiles.location(configPath)), false);
     await assert.rejects(fetch(config.url, { method: 'POST', headers: config.headers }));
     if (reason === 'account') {
       await assert.rejects(grant.acquire({ app: { getPath: () => root }, handle, identity: {},

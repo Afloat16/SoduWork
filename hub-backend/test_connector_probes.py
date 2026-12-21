@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 from app.services import connector_database, connector_database_extra as extra, connector_health, mcp_servers
-from test_connector_database_extra import health, spec
+from test_connector_database_extra import health, spec, sql_spec
 
 
 class ProbeTests(unittest.IsolatedAsyncioTestCase):
@@ -56,23 +56,67 @@ class ProbeTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["ok"])
         self.assertEqual(result["connectionState"], "offline")
 
-    def test_database_health_only_runs_constant_readonly_query(self):
+    def test_database_health_checks_database_and_effective_identity_without_enumeration(self):
         for kind in ("postgres", "mysql"):
+            login, role = ("reader", "reader") if kind == "postgres" else ("reader@localhost", "reader@%")
             with self.subTest(kind=kind):
                 connection = MagicMock()
                 cursor = connection.cursor.return_value
-                cursor.fetchone.return_value = (1,)
-                with patch.object(connector_database, "config", return_value=(kind, {})), patch.object(connector_database, "connect", return_value=connection):
-                    result = json.loads(connector_database.execute({}, "health"))
+                cursor.fetchone.return_value = (1, "orders", login, role)
+                with patch.object(connector_database, "connect", return_value=connection):
+                    result = health(sql_spec(kind))
                 self.assertEqual(result["connectionState"], "verified")
+                self.assertEqual(result["verificationScope"], "database")
                 self.assertTrue(result["authenticationTested"])
                 self.assertTrue(result["connectivityTested"])
+                self.assertNotRegex(json.dumps(result), "orders|reader")
                 sql = [str(call.args[0]) for call in cursor.execute.call_args_list]
                 self.assertTrue(any("READ ONLY" in value for value in sql))
-                self.assertEqual(sql[-1], "SELECT 1")
+                self.assertIn("CURRENT_USER", sql[-1])
+                self.assertNotIn("FROM", sql[-1])
                 cursor.fetchmany.assert_not_called()
                 connection.rollback.assert_called_once()
                 connection.close.assert_called_once()
+            for row in ((1, "other", login, role), (1, "orders", "different", role),
+                        (1, "orders", login, "different"), (1, "orders", login, "@localhost"),
+                        (True, "orders", login, role), (1, "orders", login, "")):
+                with self.subTest(kind=kind, row=row), patch.object(connector_database, "connect") as connect:
+                    connect.return_value.cursor.return_value.fetchone.return_value = row
+                    self.assertFalse(health(sql_spec(kind))["ok"])
+
+    def test_database_target_checks_are_optional_read_only_and_fail_closed(self):
+        for kind in ("postgres", "mysql"):
+            postgres = kind == "postgres"
+            target = sql_spec(kind, VERIFY_TABLE="shop.invoices" if postgres else "invoices")
+            identity = (1, "orders", "reader", "reader") if postgres else (1, "orders", "reader@host", "reader@%")
+            with self.subTest(kind=kind), patch.object(connector_database, "connect") as connect:
+                cursor = connect.return_value.cursor.return_value
+                cursor.fetchone.side_effect = [identity, (True,)] if postgres else [identity, (1,), None]
+                status = health(target)
+                self.assertTrue(status["ok"])
+                self.assertEqual(status["verificationScope"], "table_read")
+                self.assertNotRegex(json.dumps(status), "reader|orders|invoices")
+                if postgres:
+                    self.assertIn("has_table_privilege", cursor.execute.call_args.args[0])
+                    self.assertEqual(cursor.execute.call_args.args[1], ("shop", "invoices"))
+                else:
+                    self.assertEqual(cursor.execute.call_args_list[-2].args[1], ("invoices",))
+                    cursor.execute.assert_called_with("SELECT * FROM `invoices` LIMIT 0")
+                cursor.fetchmany.assert_not_called()
+                connect.return_value.commit.assert_not_called()
+                connect.return_value.rollback.assert_called_once()
+                connect.return_value.close.assert_called_once()
+            with patch.object(connector_database, "connect") as connect:
+                connect.return_value.cursor.return_value.fetchone.side_effect = [identity, None]
+                status = health(target)
+                self.assertFalse(status["ok"])
+                self.assertEqual(status["connectionState"], "needs_auth")
+                self.assertEqual(status["verificationScope"], "configuration")
+            with patch.object(connector_database, "connect") as connect:
+                self.assertFalse(health({**target, "disabledTools": ["read_rows"]})["ok"])
+                with self.assertRaises(ValueError):
+                    health(sql_spec(kind, VERIFY_TABLE="orders;DROP TABLE orders"))
+                connect.assert_not_called()
 
     def test_database_health_classifies_auth_without_returning_driver_details(self):
         cases = [(Exception(1045, "private-account"), "needs_auth"),
@@ -82,20 +126,19 @@ class ProbeTests(unittest.IsolatedAsyncioTestCase):
                  (ImportError("private-driver"), "error"),
                  (RuntimeError("private-network"), "error")]
         for error, state in cases:
-            with self.subTest(state=state), patch.object(connector_database, "config", return_value=("postgres", {})), patch.object(connector_database, "connect", side_effect=error):
-                result = json.loads(connector_database.execute({}, "health"))
+            with self.subTest(state=state), patch.object(connector_database, "connect", side_effect=error):
+                result = json.loads(connector_database.execute(sql_spec("postgres"), "health"))
             self.assertEqual(result["connectionState"], state)
             self.assertFalse(result["ok"])
             self.assertNotIn("private-", json.dumps(result))
 
-    def test_database_health_requires_exact_constant_result(self):
+    def test_database_health_rejects_constant_only_or_malformed_results(self):
         for kind in ("postgres", "mysql"):
-            for row in (None, [], (False,), (True,), (1.0,), ("1",), (1, 2), {1: "private-row"}):
-                with self.subTest(kind=kind, row=row), patch.object(connector_database, "config", return_value=(kind, {})), \
-                        patch.object(connector_database, "connect") as connect:
+            for row in (None, [], (1,), (False,), (True,), (1.0,), ("1",), (1, 2), {1: "private-row"}):
+                with self.subTest(kind=kind, row=row), patch.object(connector_database, "connect") as connect:
                     connection = connect.return_value
                     connection.cursor.return_value.fetchone.return_value = row
-                    result = json.loads(connector_database.execute({}, "health"))
+                    result = health(sql_spec(kind))
                     self.assertFalse(result["ok"])
                     self.assertFalse(result["connectivityTested"])
                     self.assertNotIn("private-", json.dumps(result))
@@ -145,20 +188,28 @@ class ProbeTests(unittest.IsolatedAsyncioTestCase):
         target = spec("clickhouse", CH_URL="https://fixture.invalid", CH_DATABASE="fixture",
                       CH_USER="private-user", CH_PASSWORD="private-password")
         with patch.object(extra, "_http") as request:
-            request.return_value = {"data": [{"connected": 1}]}
+            row = {"connected": 1, "db": "fixture", "principal": "private-user"}
+            request.return_value = {"data": [row]}
             result = health(target)
             self.assertTrue(result["connectivityTested"])
             self.assertTrue(result["authenticationTested"])
             self.assertNotIn("private", json.dumps(result))
             self.assertIn("readonly=1", request.call_args.args[3])
             self.assertIn("database=fixture", request.call_args.args[3])
-            self.assertEqual(request.call_args.args[4], b"SELECT 1 AS connected FORMAT JSON")
-            for reply in ({"data": [{"connected": True}]}, {"data": [{"connected": 1}], "error": "private"},
-                          {"data": []}, {"data": [{"connected": 1}], "exception": "private"}):
+            self.assertIn(b"currentDatabase() AS db, currentUser() AS principal", request.call_args.args[4])
+            for reply in ({"data": [{**row, "connected": True}]}, {"data": [row], "error": "private"},
+                          {"data": [{**row, "db": "other"}]}, {"data": [{**row, "principal": "other"}]},
+                          {"data": []}, {"data": [row], "exception": "private"}):
                 request.return_value = reply
                 result = health(target)
                 self.assertFalse(result["connectivityTested"])
                 self.assertNotIn("private", json.dumps(result))
+            target["env"]["VERIFY_TABLE"] = "events"
+            request.side_effect = [{"data": [row]}, {"meta": [{"name": "id"}], "data": []}]
+            self.assertEqual(health(target)["verificationScope"], "table_read")
+            self.assertEqual(request.call_args.args[4], b"SELECT * FROM `fixture`.`events` LIMIT 0 FORMAT JSON")
+            request.side_effect = [{"data": [row]}, {"meta": [{"name": "id"}], "data": [{"id": 1}]}]
+            self.assertFalse(health(target)["ok"])
 
     def test_clickhouse_rejects_exception_headers_even_on_http_success(self):
         target = spec("clickhouse", CH_URL="http://fixture.invalid", CH_DATABASE="fixture")
@@ -214,6 +265,43 @@ class ProbeTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(result["ok"])
             self.assertFalse(result["connectivityTested"])
         self.assertFalse(connector_health.metadata({"ok": True, "connectionState": []})["ok"])
+
+    async def test_target_scope_survives_runner_and_hub_without_disclosing_queried_names(self):
+        from app.api import capabilities, mcp_management
+        from app.services import connector_oauth as oauth, runner_hub
+        from runner_main import Runner
+
+        class LocalRunner:
+            id, host, version = "fixture", "fixture", "1.12.91"
+
+            async def call(self, op, body, **kwargs):
+                return await Runner._mcp(self, {"op": op, **body})
+
+        client = SimpleNamespace(id="fixture")
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "private_fixture.db"
+            with closing(sqlite3.connect(file)) as conn:
+                conn.execute("CREATE TABLE private_orders (id INTEGER)")
+                conn.execute("CREATE VIEW private_view AS SELECT * FROM private_orders")
+            before = file.read_bytes()
+            fields = dict(id="fixture", name="fixture", enabled=True, type="stdio", approved=True,
+                          templateKey="connector-sqlite", approvedTarget="connector-sqlite")
+            default = mcp_servers.personal_spec({**fields, "env": {"SQLITE_PATH": str(file), "VERIFY_TABLE": ""}})
+            self.assertNotIn("VERIFY_TABLE", default["env"])
+            for table in ("private_orders", "private_view", "private_missing", "sqlite_schema"):
+                item = mcp_servers.personal_spec({**fields, "env": {"SQLITE_PATH": str(file), "VERIFY_TABLE": table}})
+                with self.subTest(table=table), patch.object(runner_hub, "for_client", return_value=LocalRunner()), \
+                        patch.object(mcp_servers, "load", AsyncMock(return_value=[item])), \
+                        patch.object(capabilities, "_personal_mcp_spec", return_value=item), \
+                        patch.object(oauth, "resolve", AsyncMock(return_value=item)):
+                    personal = await capabilities.probe_my_mcp_server(item, client=client, session=object())
+                    company = await mcp_management.probe_company("fixture", client=client, session=object())
+                    for status in (personal, company):
+                        self.assertIs(status["ok"], table == "private_orders")
+                        self.assertFalse(status["authenticationTested"])
+                        self.assertEqual(status["verificationScope"], "table_read" if status["ok"] else "configuration")
+                        self.assertNotIn("private_", json.dumps(status))
+                    self.assertEqual(file.read_bytes(), before)
 
     async def test_redis_probe_survives_runner_and_personal_and_company_api_boundaries(self):
         from app.api import capabilities, mcp_management

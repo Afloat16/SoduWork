@@ -49,6 +49,7 @@ AUDIT_EXEMPT = {
     ("POST", "/api/v1/admin/mcp-servers/probe"): "non-persistent probe",
     ("POST", "/api/v1/admin/model-providers/test-connection"): "read-only model list probe using draft settings",
     ("POST", "/api/v1/admin/plugins/preflight"): "preflight only",
+    ("POST", "/api/v1/admin/plugins/{plugin_id}/cover-preview"): "read-only cover validation and preview",
     ("POST", "/api/v1/admin/plugins/versions/{version_id}/simulate"): "simulation only",
     ("POST", "/api/v1/admin/quotas/members/{uid}/preview"): "preview only",
     ("POST", "/api/v1/admin/quotas/plans/preview"): "preview only",

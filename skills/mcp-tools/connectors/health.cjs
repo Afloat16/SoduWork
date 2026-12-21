@@ -60,8 +60,11 @@ async function probe(spec, options = {}) {
       throw Error('平台身份响应无效');
     if (def.id === 'gmail' && (typeof body.emailAddress !== 'string' || !/^[^@\s]+@[^@\s]+$/.test(body.emailAddress)))
       throw Error('平台身份响应缺少账号标识');
-    if (def.id === 'google-drive' && !body.user?.permissionId || GRAPH.has(def.id) && !body.id)
-      throw Error('平台身份响应缺少账号标识');
+    if (def.id === 'google-drive' || GRAPH.has(def.id)) {
+      const subject = def.id === 'google-drive' ? body.user?.permissionId : body.id;
+      if (typeof subject !== 'string' || !/^[^\s\x00-\x1f\x7f]{1,256}$/.test(subject) || body.error || body.errors)
+        throw Error('平台身份响应缺少账号标识');
+    }
     // Validate responses in process without exposing them to UI, logs, or models; identity success does not verify every tool permission.
     return status(true, 'verified', true, probe ? '只读连接已验证；其他资源权限以实际操作为准' : '账号授权已验证；具体资源与写入权限以实际操作为准');
   } catch (error) {

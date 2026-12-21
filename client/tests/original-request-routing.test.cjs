@@ -19,7 +19,7 @@ function fixture(mode = 'chat') {
     ComposeDraft: { open: text => calls.push(['task', text]) },
   };
   scope.window = scope; scope.global = scope; vm.createContext(scope);
-  for (const name of ['conversation-attachments', 'panels-compose-skills', 'compose-directory-preferences']) vm.runInContext(read(name), scope);
+  for (const name of ['conversation-attachments', 'panels-compose-skills', 'compose-directory-preferences', 'compose-surface']) vm.runInContext(read(name), scope);
   scope._attachments = scope.ConversationAttachments.create({ input });
   const source = read('panels-compose'), start = source.indexOf('  async function makeDraft()');
   const accessStart = source.indexOf('  function allowDraftAccess(');

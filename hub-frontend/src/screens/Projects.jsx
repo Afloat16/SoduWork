@@ -12,7 +12,7 @@ import { RepoSkills } from './Skills.jsx'
 import ProjectIssueDelivery, { canConfigureIssueDelivery, IssueDeliveryFields, issueDeliveryDraft } from './ProjectIssueDelivery.jsx'
 import './project-governance.css'
 import './project-detail.css'
-import { requirementSummary, requirementStage, REQUIREMENT_LABELS } from './requirement-governance.js'
+import { requirementPercent, requirementSummary, requirementStage, REQUIREMENT_LABELS } from './requirement-governance.js'
 
 const NODE_COLOR = { todo: 'var(--ink-4)', doing: 'var(--c-blue)', done: 'var(--ok)', cancel: 'var(--offline)' }
 const REPO_KIND = localeMap(() => ({ backend: '后端服务', frontend: '前端应用', mobile: '移动应用', infra: '基础设施', other: '其他模块' }))
@@ -35,7 +35,7 @@ function computeLevels(tasks) {
 function isWaiting(t, byId) { return !['closed', 'delivered'].includes(requirementStage(t)) && (t.deps || []).some((id) => byId[id] && byId[id].status !== 'done') }
 
 function ProjectGraph({ tasks }) {
-  const uiLocale = useLocale();
+  useLocale()
   if (!tasks.length) return <EmptyPanel icon="sitemap" title={tx("还没有项目需求")} text={tx("创建第一项需求后，可通过前置依赖组织串行与并行关系。")} />
   const byId = {}; tasks.forEach((t) => { byId[t.id] = t })
   const levels = computeLevels(tasks); const max = Math.max(0, ...Object.values(levels))
@@ -59,17 +59,17 @@ function ProjectGraph({ tasks }) {
 }
 
 function EmptyPanel({ icon, title, text, action }) {
-  const uiLocale = useLocale();
+  useLocale()
   return <div className="pg-empty"><span><Icon name={icon} /></span><b>{title}</b><p>{text}</p>{action}</div>
 }
 
 function Field({ label, note, children, wide }) {
-  const uiLocale = useLocale();
+  useLocale()
   return <label className={'pg-field' + (wide ? ' wide' : '')}><span>{label}</span>{children}{note && <small>{note}</small>}</label>
 }
 
 function ProjectModal({ project, owners, orgs, onClose, onSave }) {
-  const uiLocale = useLocale();
+  useLocale()
   const [form, setForm] = useState(project ? { ...project, orgId: project.orgId || '' } : { name: '', group: '', desc: '', repoUrl: '', ownerUserId: '', orgId: '' })
   const [delivery, setDelivery] = useState(() => issueDeliveryDraft())
   const [busy, setBusy] = useState(false); const set = (k) => (e) => setForm({ ...form, [k]: e.target.value })
@@ -112,7 +112,7 @@ function ProjectModal({ project, owners, orgs, onClose, onSave }) {
 }
 
 function AddTaskModal({ pid, tasks, clients, onClose, onDone }) {
-  const uiLocale = useLocale();
+  useLocale()
   const [title, setTitle] = useState(''); const [target, setTarget] = useState(''); const [deps, setDeps] = useState([]); const [busy, setBusy] = useState(false)
   const toggle = (id) => setDeps((x) => x.includes(id) ? x.filter((v) => v !== id) : [...x, id])
   async function add() {
@@ -127,7 +127,7 @@ function AddTaskModal({ pid, tasks, clients, onClose, onDone }) {
 }
 
 function ProjectOwner({ project, owners, onSaved, compact = false }) {
-  const uiLocale = useLocale();
+  useLocale()
   const [value, setValue] = useState(project.ownerUserId || ''); const [busy, setBusy] = useState(false)
   useEffect(() => setValue(project.ownerUserId || ''), [project.ownerUserId])
   async function save() { if (!value) return toast(tx("请选择项目负责人")); setBusy(true); try { const r = await api.updateProject(project.id, { ownerUserId: value }); toast(((r.pendingRerouted || {}).requests || 0) ? tx("负责人已更新，待审批事项已重新分配") : tx("负责人已更新")); onSaved() } catch (e) { toast(tx("负责人没有保存：") + e.message) } finally { setBusy(false) } }
@@ -144,17 +144,17 @@ function ProjectOwner({ project, owners, onSaved, compact = false }) {
 }
 
 function RepoEditor({ repo, isNew, dfDefault, dfSteps, onCancel, onSave }) {
-  const uiLocale = useLocale();
+  useLocale()
   const [form, setForm] = useState(repo); const [tab, setTab] = useState('base'); const [flowOpen, setFlowOpen] = useState(false); const [busy, setBusy] = useState(false)
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value })
   async function save() { if (!form.name.trim()) return toast(tx("请填写仓库名称")); setBusy(true); try { await onSave(form) } catch (e) { toast(tx("仓库没有保存：") + e.message) } finally { setBusy(false) } }
   const flowKeys = Object.values(form.devFlow || {}).filter((v) => Array.isArray(v) ? v.length : String(v || '').trim()).length
   const tabs = [['base', tx("仓库信息")], ['delivery', tx("AI 交付")], ['flow', tx("研发规则")], ['skills', tx("能力配置")]]
   return <div className="pg-repo-editor">
-    <header><button className="btn btn-ghost btn-sm" onClick={onCancel}><Icon name="chevron-left" />{tx("返回仓库列表")}</button><div><small>{isNew ? tx("新建仓库") : tx("仓库设置")}</small><h3>{isNew ? tx("登记代码仓库") : form.name}</h3><p>{tx("把代码位置、交付策略和 AI 工作方法配置在同一个资产上下文中。")}</p></div><span className="ml-auto" /><button className="btn btn-primary" disabled={busy} onClick={save}>{busy ? tx("保存中…") : tx("保存配置")}</button></header>
+    <header><button className="btn btn-ghost btn-sm" onClick={onCancel}><Icon name="chevron-left" />{tx("返回仓库列表")}</button><div><small>{isNew ? tx("新建仓库") : tx("仓库设置")}</small><h3>{isNew ? tx("登记代码仓库") : form.name}</h3></div><span className="ml-auto" /><button className="btn btn-primary" disabled={busy} onClick={save}>{busy ? tx("保存中…") : tx("保存配置")}</button></header>
     <nav className="pg-subtabs">{tabs.map(([id, label]) => <button className={tab === id ? 'on' : ''} onClick={() => setTab(id)} key={id}>{label}{id === 'flow' && flowKeys > 0 ? <i>{flowKeys}</i> : null}</button>)}</nav>
     <div className="pg-editor-body">
-      {tab === 'base' && <><div className="pg-section-title"><b>{tx("代码资产身份")}</b><span>{tx("这些信息用于定位仓库和构建真实工作目录。")}</span></div><div className="pg-form-grid">
+      {tab === 'base' && <><div className="pg-section-title"><b>{tx("代码资产身份")}</b></div><div className="pg-form-grid">
         <Field label={tx("仓库名称")}><input autoFocus className="f-in" value={form.name || ''} onChange={set('name')} placeholder={tx("例如：Web 前端")} /></Field><Field label={tx("模块类型")}><SelectMenu className="f-in" value={form.kind || 'other'} onChange={set('kind')}>{Object.entries(REPO_KIND).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</SelectMenu></Field>
         <Field label={tx("Git 仓库地址")} wide><input className="f-in" value={form.gitUrl || ''} onChange={set('gitUrl')} placeholder="https://gitlab.example.com/team/repo.git" /></Field><Field label={tx("基线分支")}><input className="f-in" value={form.branch || ''} onChange={set('branch')} placeholder="main" /></Field><Field label={tx("工作目录内的相对子目录")}><input className="f-in" value={form.localDir || ''} onChange={set('localDir')} placeholder={tx("例如：apps/web")} /></Field>
         {isNew && <SourceField value={form.dataSource || ''} onChange={dataSource => setForm({ ...form, dataSource: dataSource || undefined })} />}
@@ -169,10 +169,11 @@ function RepoEditor({ repo, isNew, dfDefault, dfSteps, onCancel, onSave }) {
 }
 
 function StatusChip({ ok, label }) {
-  const uiLocale = useLocale(); return <span className={'pg-status-chip ' + (ok ? 'ok' : 'muted')}><i />{label}</span> }
+  useLocale()
+  return <span className={'pg-status-chip ' + (ok ? 'ok' : 'muted')}><i />{label}</span> }
 
 function CatalogRepoModal({ pid, clients, onClose, onDone }) {
-  const uiLocale = useLocale();
+  useLocale()
   const [integrations, setIntegrations] = useState([])
   const [sourceId, setSourceId] = useState('')
   const [clientId, setClientId] = useState((clients.find((c) => c.online) || clients[0] || {}).id || '')
@@ -314,7 +315,7 @@ function CatalogRepoModal({ pid, clients, onClose, onDone }) {
 }
 
 function CopyRepoModal({ repo, pid, projects, onClose, onDone }) {
-  const uiLocale = useLocale();
+  useLocale()
   const targets = (projects || []).filter((project) => project.id !== pid && !project.isArchived)
   const [form, setForm] = useState({ projectId: targets[0] ? targets[0].id : '', name: repo.name, branch: repo.branch || 'main', mergeBranch: repo.mergeBranch || repo.branch || 'main', localDir: '' })
   const [busy, setBusy] = useState(false)
@@ -342,7 +343,7 @@ function CopyRepoModal({ repo, pid, projects, onClose, onDone }) {
 }
 
 function RepoSection({ pid, projectArchived, repos, loading, reload, clients, projects }) {
-  const uiLocale = useLocale();
+  useLocale()
   const [editing, setEditing] = useState(null); const [isNew, setIsNew] = useState(false); const [del, setDel] = useState(null); const [copying, setCopying] = useState(null); const [catalogOpen, setCatalogOpen] = useState(false); const [dfDefault, setDfDefault] = useState(null); const [dfSteps, setDfSteps] = useState([])
   useEffect(() => { api.devFlow().then((r) => { setDfDefault(r.cfg); setDfSteps(r.defaultSteps || []) }).catch(() => setDfDefault(null)) }, [])
   const [query, setQuery] = useState('')
@@ -353,7 +354,7 @@ function RepoSection({ pid, projectArchived, repos, loading, reload, clients, pr
   const blank = { name: '', kind: 'other', localDir: '', branch: 'main', gitUrl: '', note: '', serverDir: '', mergeBranch: '', aiWorkDir: '', devFlow: {} }
   if (editing) return <RepoEditor repo={editing} isNew={isNew} dfDefault={dfDefault} dfSteps={dfSteps} onCancel={() => { setEditing(null); setIsNew(false) }} onSave={async (form) => { if (isNew) await api.addRepo(pid, form); else await api.updateRepo(editing.id, form); await reload(); setEditing(null); setIsNew(false); toast(isNew ? tx("代码仓库已登记") : tx("仓库配置已保存")) }} />
   const openCatalog = () => setCatalogOpen(true)
-  return <section className="pg-work-panel"><header className="pg-panel-head"><div><h3>{tx("代码仓库")}</h3><p>{tx("管理项目分支、研发规则与交付配置。")}</p></div>{can('task.dispatch') && !projectArchived && <div className="pg-repo-head-actions"><button className="btn btn-ghost" onClick={() => { setEditing(blank); setIsNew(true) }}>{tx("手动登记")}</button><button className="btn btn-primary" onClick={openCatalog}><Icon name="plus" />{tx("从仓库目录添加")}</button></div>}</header>
+  return <section className="pg-work-panel"><header className="pg-panel-head"><div><h3>{tx("代码仓库")}</h3></div>{can('task.dispatch') && !projectArchived && <div className="pg-repo-head-actions"><button className="btn btn-ghost" onClick={() => { setEditing(blank); setIsNew(true) }}>{tx("手动登记")}</button><button className="btn btn-primary" onClick={openCatalog}><Icon name="plus" />{tx("从仓库目录添加")}</button></div>}</header>
     <FilterInput type="search" aria-label={tx("搜索仓库名称或路径")} value={query} onChange={e => setQuery(e.target.value)} placeholder={tx("搜索仓库名称或路径")} />
     {records.toolbar}
     {loading ? <Loading /> : repos.length === 0 ? <EmptyPanel icon="box" title={tx("还没有项目代码映射")} text={tx("从仓库目录选择仓库和分支，需求才能准确落到对应工程。")} action={can('task.dispatch') && !projectArchived ? <button className="btn btn-primary" onClick={openCatalog}>{tx("从仓库目录添加")}</button> : null} /> : !shown.length ? <div className="pg-catalog-none" role="status">{tx("没有匹配的仓库")}</div> : <div className="pg-repo-list">{shown.map((r) => {
@@ -374,7 +375,7 @@ function RepoSection({ pid, projectArchived, repos, loading, reload, clients, pr
   </section>
 }
 
-function AiProjectLink({ pid, current, onSaved }) {
+function AiProjectLink({ current, onSaved }) {
   useLocale()
   const { data, error, reload } = useAsync(() => api.aiProjects())
   const [value, setValue] = useState(current || '')
@@ -417,23 +418,31 @@ function AiProjectLink({ pid, current, onSaved }) {
 }
 
 function ReadinessRail({ project, repos, repoStatus, onOpen }) {
-  const uiLocale = useLocale();
+  useLocale()
   const items = [
     { id: 'owner', icon: 'users', label: tx("项目负责人"), detail: project.ownerName || tx("待指定负责人"), ok: !!project.ownerName, tab: 'overview' },
     { id: 'code', icon: 'box', label: tx("代码仓库"), detail: repos.length ? tx("{0} 个仓库已登记", [repos.length]) : tx("待登记仓库"), ok: repos.length > 0, tab: 'repos' },
     { id: 'delivery', icon: 'sitemap', label: tx("自动化交付"), detail: tx("检查同步、执行与交付"), tab: 'delivery' },
     { id: 'release', icon: 'monitor', label: tx("发布目标"), detail: repos.some((r) => (r.deployTargets || []).length) ? tx("已配置发布目标") : tx("待接入发布环境"), ok: repos.some((r) => (r.deployTargets || []).length), tab: 'repos' },
   ]
-  return <section className="pg-readiness"><header><div><h3>{tx("交付配置")}</h3><p>{tx("查看责任归属、代码与环境准备情况。")}</p></div><span>{tx("配置状态")}</span></header><div>{items.map((item) => {
+  return <section className="pg-readiness"><header><div><h3>{tx("交付配置")}</h3></div></header><div>{items.map((item) => {
     const pending = ['code', 'release'].includes(item.id) && repoStatus
     return <button key={item.id} className={!pending && item.ok ? 'done' : ''} onClick={() => onOpen(item.tab)}><span><Icon name={item.icon} /></span><div><b>{item.label}</b><small>{pending || item.detail}</small></div><Icon name="chevron" /></button>
   })}</div></section>
 }
 
 function ProjectOverview({ project, repos, owners, repoStatus, onReload, onTab }) {
-  const uiLocale = useLocale();
+  useLocale()
   const summary = requirementSummary(project.tasks)
   const { total, done } = summary
+  const progress = summary.rate
+  const phases = [
+    ['delivered', tx("已完成"), done],
+    ['reviewing', tx("待验收"), summary.stages.reviewing],
+    ['delivering', tx("交付中"), summary.stages.delivering],
+    ['ready', tx("待交付"), summary.stages.ready],
+    ['preparing', tx("待整理与澄清"), summary.preparing],
+  ]
   const byId = Object.fromEntries(project.tasks.map((task) => [task.id, task]))
   const blocked = summary.active.filter((task) => isWaiting(task, byId)).length
   return <div className="pg-overview">
@@ -441,9 +450,17 @@ function ProjectOverview({ project, repos, owners, repoStatus, onReload, onTab }
       <ProjectOwner project={project} owners={owners} onSaved={onReload} />
       <section className="pg-task-summary">
         <header><h3>{tx("需求交付进度")}</h3><button className="admin-text-action" onClick={() => onTab('tasks')}>{tx("查看需求池 ")}<Icon name="chevron" /></button></header>
-        <div className="pg-task-completion"><b>{done}<small> / {total}</small></b><span>{tx("需求已交付")}</span><em>{blocked}{tx(" 项等待前置需求")}</em></div>
-        <div className="pg-task-progress" role="progressbar" aria-label={tx("需求交付进度")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={total ? Math.round(done / total * 100) : 0}><i style={{ width: `${total ? done / total * 100 : 0}%` }} /></div>
-        <dl>{[[tx("待整理与澄清"), summary.preparing], [tx("待交付"), summary.stages.ready], [tx("交付中"), summary.stages.delivering], [tx("已关闭"), summary.closed]].map(([label, count]) => <div key={label}><dt>{label}</dt><dd>{count}</dd></div>)}</dl>
+        <div className="pg-task-completion">
+          <b>{requirementPercent(done, total)}</b>
+          <span>{done} / {total} {tx("需求已交付")}</span>
+          {blocked > 0 && <em>{blocked}{tx(" 项等待前置需求")}</em>}
+        </div>
+        <div className="pg-task-progress" role="progressbar" aria-label={tx("需求交付进度")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress}>
+          {phases.filter(([, , count]) => count > 0).map(([phase, label, count]) =>
+            <span key={phase} data-phase={phase} title={label + ' · ' + count} style={{ flexGrow: count }} />)}
+        </div>
+        <dl>{[...phases, ['closed', tx("已关闭"), summary.closed]].map(([phase, label, count]) =>
+          <div key={phase} data-phase={phase}><dt>{label}</dt><dd>{count}</dd></div>)}</dl>
       </section>
     </div>
     <ReadinessRail project={project} repos={repos} repoStatus={repoStatus} onOpen={onTab} />
@@ -451,7 +468,7 @@ function ProjectOverview({ project, repos, owners, repoStatus, onReload, onTab }
 }
 
 function ProjectDetail({ pid, clients, owners, orgs, projects, onBack, onChanged, initialDelivery, onDeliverySaved }) {
-  const uiLocale = useLocale();
+  useLocale()
   const [project, setProject] = useState(null); const [allRepos, setRepos] = useState([]); const [reposLoading, setReposLoading] = useState(true); const [error, setError] = useState(false); const [tab, setTab] = useState(initialDelivery ? 'delivery' : 'overview'); const [taskOpen, setTaskOpen] = useState(false); const [editOpen, setEditOpen] = useState(false); const [confirmDel, setConfirmDel] = useState(false); const snapshot = useRef('')
   const [reposError, setReposError] = useState(false)
   const loadProject = useCallback(async (quiet = false) => { try { const next = await api.projectDetail(pid); const raw = JSON.stringify(next); if (snapshot.current !== raw) { snapshot.current = raw; setProject(next) } setError(false) } catch (_e) { if (!quiet) setError(true) } }, [pid])
@@ -480,11 +497,11 @@ function ProjectDetail({ pid, clients, owners, orgs, projects, onBack, onChanged
         <div className="pg-detail-title"><div className="pg-detail-name"><h2>{project.name}</h2><RecordSource row={project} /><span className="pg-detail-state">{statusLabel}</span></div><div className="pg-detail-meta"><span>{project.group || tx("未分组")}</span>{project.orgName ? <span>{project.orgName}</span> : null}<span>{tx("负责人 · ")}{project.ownerName || tx("待指定")}</span></div></div>
         <div className="pg-detail-actions"><button className="btn btn-ghost btn-sm" onClick={() => { loadProject(); loadRepos() }}><Icon name="refresh" />{tx("刷新")}</button>{can('task.dispatch') && <><button className="btn btn-ghost btn-sm" onClick={() => setEditOpen(true)}><Icon name="pencil" />{tx("编辑项目")}</button><button className="admin-text-action danger" onClick={() => setConfirmDel(true)}>{tx("删除项目")}</button></>}</div>
       </div>
-      <p className="pg-detail-description">{project.desc || tx("尚未补充项目说明")}</p>
-      <dl className="pg-detail-metrics">{metrics.map(([label, value, note]) => <div key={label}><dt>{label}</dt><dd>{value}<small>{note}</small></dd></div>)}</dl>
+      {project.desc && <p className="pg-detail-description">{project.desc}</p>}
+      <dl className="pg-detail-metrics">{metrics.map(([label, value, note]) => <div key={label} title={note}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
     </header>
     <nav className="pg-tabs" aria-label={tx("项目详情")}>{tabs.map(([id, label, count, icon]) => <button key={id} className={tab === id ? 'on' : ''} aria-pressed={tab === id} onClick={() => setTab(id)}><Icon name={icon} />{label}{count != null && <i>{count}</i>}</button>)}</nav>
-    <main className="pg-detail-body">
+    <div className="pg-detail-body">
       {reposError && <div className="pg-detail-warning" role="alert"><Icon name="alert" /><span>{tx("仓库配置读取失败，相关汇总暂不可用。")}</span><button className="admin-text-action" onClick={loadRepos}>{tx("重新读取")}</button></div>}
       {tab === 'overview' && <ProjectOverview project={project} repos={repos} owners={owners} repoStatus={repoStatus} onReload={() => { loadProject(); onChanged() }} onTab={setTab} />}
       {tab === 'delivery' && <ProjectIssueDelivery project={project} initial={initialDelivery} people={owners}
@@ -493,8 +510,8 @@ function ProjectDetail({ pid, clients, owners, orgs, projects, onBack, onChanged
       </ProjectIssueDelivery>}
       {tab === 'repos' && <RepoSection pid={pid} projectArchived={project.isArchived} repos={allRepos} loading={reposLoading} reload={loadRepos} clients={clients} projects={projects} />}
       {tab === 'tasks' && <section className="pg-work-panel"><header className="pg-panel-head"><div><h3>{tx("需求依赖")}</h3><p>{tx("按前置依赖分阶段查看需求，同阶段可并行执行。")}</p></div>{can('task.dispatch') && <button className="btn btn-primary" onClick={() => setTaskOpen(true)}><Icon name="plus" />{tx("添加需求")}</button>}</header><ProjectGraph tasks={project.tasks} /></section>}
-      {tab === 'link' && <AiProjectLink pid={pid} current={project.extProjectId} onSaved={async (value) => { await api.updateProject(pid, { extProjectId: value }); loadProject(); onChanged() }} />}
-    </main>
+      {tab === 'link' && <AiProjectLink current={project.extProjectId} onSaved={async (value) => { await api.updateProject(pid, { extProjectId: value }); loadProject(); onChanged() }} />}
+    </div>
     {taskOpen && <AddTaskModal pid={pid} tasks={project.tasks} clients={clients} onClose={() => setTaskOpen(false)} onDone={() => { setTaskOpen(false); loadProject(); onChanged() }} />}
     {editOpen && <ProjectModal project={project} owners={owners} orgs={orgs} onClose={() => setEditOpen(false)} onSave={saveProject} />}
     {confirmDel && <Confirm title={tx("删除项目")} text={tx("确定删除「{0}」？项目内需求会保留，只解除项目归属。", [project.name])} danger confirmText={tx("删除项目")} onConfirm={async () => { await api.deleteProject(pid); setConfirmDel(false); onChanged(); onBack() }} onClose={() => setConfirmDel(false)} />}
@@ -502,14 +519,25 @@ function ProjectDetail({ pid, clients, owners, orgs, projects, onBack, onChanged
 }
 
 function ProjectRow({ project, checkbox, onOpen }) {
-  const uiLocale = useLocale();
-  const pct = project.total ? Math.round(project.done / project.total * 100) : 0; const state = !project.total ? tx("尚未开始") : pct === 100 ? tx("已完成") : project.done ? tx("推进中") : tx("待启动")
+  useLocale()
+  const complete = project.total > 0 && project.done >= project.total
+  const pct = project.total > 0 ? Math.min(100, project.done / project.total * 100) : 0
+  const state = !project.total ? tx("尚未开始") : complete ? tx("已完成") : project.done ? tx("推进中") : tx("待启动")
+  const group = [(project.group || '').trim() || tx("未分组"), project.orgName].filter(Boolean).join(' · ')
   return <article className="pg-project-row">
-    {checkbox || <span className={'pg-project-avatar state-' + (pct === 100 ? 'done' : project.done ? 'active' : 'idle')}><Icon name="box" /></span>}
-    <div className="pg-project-name"><div><b>{project.name}</b><span>{[project.group || tx("未分组"), project.orgName].filter(Boolean).join(' · ')}</span></div><p><RecordSource row={project} /> {project.desc || tx("尚未补充项目说明")}</p></div>
+    {checkbox || <span className={'pg-project-avatar state-' + (complete ? 'done' : project.done ? 'active' : 'idle')}><Icon name="box" /></span>}
+    <div className="pg-project-name">
+      <div><b title={project.name}>{project.name}</b><span title={group}>{group}</span></div>
+      <p title={project.desc || undefined}><RecordSource row={project} /> {project.desc}</p>
+    </div>
     <div className="pg-owner-cell"><b title={tx("负责人")}>{project.ownerName || tx("待指定")}</b></div>
-    <div className="pg-progress-cell"><div><span>{project.done} / {project.total}{tx(" 项完成")}</span><b>{pct}%</b></div><i aria-label={tx("需求交付进度")}><em style={{ width: pct + '%' }} /></i></div>
-    <span className={'pg-project-state ' + (pct === 100 ? 'done' : '')}><i />{state}</span>
+    <div className="pg-progress-cell">
+      {project.total > 0 ? <>
+        <div><span>{project.done} / {project.total}{tx(" 项完成")}</span><b>{requirementPercent(project.done, project.total)}</b></div>
+        <i role="progressbar" aria-label={tx("需求交付进度")} aria-valuenow={pct}><em style={{ width: pct + '%' }} /></i>
+      </> : <span>—</span>}
+    </div>
+    <span className={'pg-project-state ' + (complete ? 'done' : project.done ? 'active' : 'idle')}><i />{state}</span>
     <div className="pg-project-actions admin-row-actions">
       <button type="button" className="admin-text-action" onClick={onOpen}>{tx("查看详情")}</button>
       {project.repoUrl && <a className="admin-text-action" href={project.repoUrl} target="_blank" rel="noreferrer" title={tx("在新标签页打开主代码仓库")}>{tx("打开仓库")}</a>}
@@ -519,11 +547,11 @@ function ProjectRow({ project, checkbox, onOpen }) {
 
 export default function Projects() {
   const listRef = useViewportHeight(180)
-  const uiLocale = useLocale();
+  useLocale()
   const projects = useAsync(() => api.projects(true), AUTO); const clients = useAsync(() => api.clients().catch(() => []), AUTO); const owners = useAsync(() => api.projectOwners().catch(() => []), AUTO); const orgs = useAsync(() => api.orgs().catch(() => []), AUTO)
   const [open, setOpen] = useState(null); const [creating, setCreating] = useState(false); const [query, setQuery] = useState(''); const [group, setGroup] = useState('all')
   const list = projects.data || []; const people = owners.data || []; const groups = [...new Set(list.map((p) => (p.group || '').trim() || tx("未分组")))].sort((a, b) => (a === tx("未分组")) - (b === tx("未分组")))
-  const keyword = query.trim().toLowerCase(); const matchingProjects = list.filter((p) => (group === 'all' || (p.group || tx("未分组")) === group) && (!keyword || [p.name, p.desc, p.group, p.ownerName].some((x) => String(x || '').toLowerCase().includes(keyword))))
+  const keyword = query.trim().toLowerCase(); const matchingProjects = list.filter((p) => (group === 'all' || ((p.group || '').trim() || tx("未分组")) === group) && (!keyword || [p.name, p.desc, p.group, p.orgName, p.ownerName].some((x) => String(x || '').toLowerCase().includes(keyword))))
   const records = useBusinessRecords({ kind: 'projects', rows: matchingProjects, reload: projects.reload, canManage: can('task.dispatch') })
   const shown = matchingProjects.filter(records.matches)
   if (projects.loading) return <Loading />

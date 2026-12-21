@@ -1,0 +1,103 @@
+/* One local canvas or sprite per visible character. The parent owns sizing. */
+.companion-visual {
+  display: grid;
+  position: absolute;
+  inset: 0;
+  container-type: size;
+  place-items: center;
+  pointer-events: none;
+  user-select: none;
+}
+.companion-picture {
+  display: block;
+  position: relative;
+  width: min(100cqw,100cqh);
+  height: min(100cqw,100cqh);
+  overflow: hidden;
+}
+.companion-picture img {
+  display: block;
+  position: absolute;
+  max-width: none;
+  max-height: none;
+  object-fit: contain;
+}
+.companion-visual[data-model-portrait] .companion-picture {
+  width: min(100cqw, calc(100cqh * var(--model-ratio)));
+  height: auto;
+  aspect-ratio: var(--model-ratio);
+}
+.companion-visual:has(canvas) .companion-picture { display: none; }
+.companion-visual canvas { position: absolute; inset: 0; }
+.companion-visual[data-character-id="soduwork-logo"] .companion-picture {
+  width: min(83cqw,83cqh);
+  height: min(83cqw,83cqh);
+  border-radius: 33%;
+  /* theme-allow: fixed SoduWork logo glass, independent of window palette */
+  border: 1px solid #8fb8ff;
+  /* theme-allow: matching brand shell in characters.js */
+  background: linear-gradient(150deg,#ffffff,#dfeaff);
+}
+.companion-visual[data-character-id="soduwork-logo"] img { box-sizing: border-box; padding: 13%; }
+.pet.companion-active .pet-svg { display: none; }
+.pet.companion-active .companion-visual { z-index: 1; }
+.pet.companion-active .pet-ring { z-index: 2; }
+.pet.companion-active .pet-shadow { bottom: -2px; }
+.pet.companion-active[data-companion-id="basketball-chick"] .pet-unread-badge { top: 4%; right: 20%; }
+@media (prefers-reduced-motion: no-preference) {
+  .companion-visual[data-pose] .companion-picture, .pet.soduwork-sprite-active .soduwork-pet-sprite {
+    translate: var(--companion-x,0%) var(--companion-y,0%);
+    rotate: var(--companion-turn,0deg);
+    transition: translate .18s ease-out, rotate .2s ease-out;
+  }
+  .companion-visual[data-pose="resting"] .companion-picture {
+    animation: companion-hover 5s ease-in-out infinite;
+  }
+  .companion-visual[data-pose="ready"] .companion-picture {
+    animation: companion-attention 3.2s ease-in-out infinite;
+  }
+  .companion-visual[data-pose="working"] .companion-picture {
+    animation: companion-focus 2.2s ease-in-out infinite;
+  }
+  .companion-visual[data-pose="complete"] .companion-picture {
+    animation: companion-cheer .9s ease-out;
+  }
+  .pet.dragging .companion-visual .companion-picture { animation-play-state: paused; }
+  :is(.companion-visual[data-pose],.pet.soduwork-sprite-active) :is(.companion-picture,.soduwork-pet-sprite)[data-gesture="hop"] {
+    animation: companion-hop .62s ease-out;
+  }
+  :is(.companion-visual[data-pose],.pet.soduwork-sprite-active) :is(.companion-picture,.soduwork-pet-sprite)[data-gesture="cheer"] {
+    animation: companion-cheer .85s ease-out;
+  }
+  .companion-visual[data-pose] [data-gesture="drag"] { rotate: -9deg; translate: 0 5%; }
+  .companion-visual[data-pose] [data-gesture="sleep"] { animation: companion-doze 4.6s ease-in-out infinite; }
+}
+@keyframes companion-hop {
+  0%,60%,100% { transform: translateY(0); }
+  30% { transform: translateY(-8%) rotate(3deg); }
+  80% { transform: translateY(-2%); }
+}
+@keyframes companion-doze {
+  0%,100% { transform: translateY(0); }
+  50% { transform: translateY(1.5%) rotate(-1deg); }
+}
+@keyframes companion-hover {
+  0%,100% { transform: translateY(0); }
+  50% { transform: translateY(-2.5%); }
+}
+@keyframes companion-attention {
+  0%,28%,100% { transform: none; }
+  11% { transform: translateY(-3%) rotate(4deg); }
+  19% { transform: rotate(-2deg); }
+}
+@keyframes companion-focus {
+  0%,40%,100% { transform: none; }
+  18%,28% { transform: translateY(1%) rotate(-2deg); }
+  23% { transform: translateY(-1%); }
+}
+@keyframes companion-cheer {
+  0%,48%,77%,100% { transform: none; }
+  24% { transform: translateY(-9%) rotate(-5deg); }
+  62% { transform: translateY(-3%) rotate(3deg); }
+  87% { transform: translateY(-1%); }
+}

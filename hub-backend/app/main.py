@@ -87,7 +87,7 @@ from .config import get_settings
 from .db import SessionLocal, init_db
 from .log_safety import install_log_redaction
 from .models import TaskOwnershipChanged
-from .services import rbac
+from .services import connector_storage, rbac
 from .services import work_catalog as work_catalog_service
 from .services.database_telemetry import DatabaseTimingMiddleware
 from .services.poller import poller_loop
@@ -135,6 +135,8 @@ async def lifespan(app: FastAPI):
         bus.validate()
     async with cluster_control.bootstrap_lock():
         from .services import storage
+        async with SessionLocal() as session:
+            await connector_storage.migrate(session)
         async with SessionLocal() as session:
             await storage.migrate_local_attachments(session)
         async with SessionLocal() as session:  # Initialize the root department, default roles, and bootstrap administrator when needed.
@@ -203,6 +205,7 @@ async def lifespan(app: FastAPI):
         cloud_message_recovery,
         cloud_recovery,
         dispatch_reconcile,
+        managed_grant_cleanup,
         pty_term,
         repository_catalog,
         repository_issue_worker,
@@ -228,6 +231,7 @@ async def lifespan(app: FastAPI):
     factories = [
         ("account_mail", account_mail.worker_loop),
         ("account_privacy", account_privacy.tick_loop),
+        ("managed_grant_cleanup", managed_grant_cleanup.sweep_loop),
         ("task_notifications", task_notifications.loop),
         ("runner_execution_notifications", task_notifications.execution_loop),
         ("organization_memory", org_memory.loop),
@@ -408,6 +412,11 @@ async def readyz():
 @app.exception_handler(TaskOwnershipChanged)
 async def task_ownership_conflict_handler(request: Request, exc: TaskOwnershipChanged):
     return JSONResponse(status_code=409, content={"detail": str(exc)})
+
+
+@app.exception_handler(connector_storage.CatalogError)
+async def connector_storage_unavailable(_request: Request, exc: connector_storage.CatalogError):
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
 
 
 @app.exception_handler(AuthCacheUnavailable)

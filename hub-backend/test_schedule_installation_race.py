@@ -39,8 +39,8 @@ class NativeScheduleAdmissionTests(unittest.IsolatedAsyncioTestCase):
         self.session.add(self.client)
         await self.session.flush()
         self.plan = models.AiSchedule(id="plan", owner_client_id="device", owner_user_id="owner", title="Fixture",
-            every="hourly", time_zone="UTC", at_minute=0, enabled=True,
-            assignee_id="local:pi", created_at=now - timedelta(days=1))
+            every="hourly", time_zone="UTC", at_minute=now.minute, enabled=True,
+            assignee_id="local:pi", created_at=now - timedelta(minutes=5))
         self.session.add(self.plan)
         await self.session.commit()
 
@@ -136,7 +136,7 @@ class NativeScheduleAdmissionTests(unittest.IsolatedAsyncioTestCase):
         run = await self.assert_pause_wins(reenable=True)
         self.assertEqual(schedules._utc(self.plan.last_run_at), schedules._utc(run.started_at))
         self.assertFalse(schedules.due(self.plan, schedules._utc(run.started_at)))
-        following = self.plan.last_run_at.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+        following = self.plan.last_run_at.replace(minute=self.plan.at_minute, second=0, microsecond=0) + timedelta(hours=1)
         self.assertTrue(schedules.due(self.plan, following))
 
     async def test_reenabling_after_unpublished_claim_withdrawal_advances_past_its_key(self):

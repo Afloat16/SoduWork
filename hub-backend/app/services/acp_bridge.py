@@ -29,6 +29,7 @@ if TYPE_CHECKING or __package__:
         acp_model_options,
         codex_acp_outcome,
         codex_generated_image,
+        dsh_runtime,
         opencode_model_selection,
         opencode_runtime_config,
         opencode_session_migration,
@@ -46,6 +47,7 @@ else:  # direct script entry used by source Runner
     import acp_model_options
     import codex_acp_outcome
     import codex_generated_image
+    import dsh_runtime
     import opencode_model_selection
     import opencode_runtime_config
     import opencode_session_migration
@@ -295,6 +297,7 @@ class AcpBridge:
         if not os.path.isdir(self.cwd):
             raise BridgeError("Task workspace does not exist")
         self.agent_name = agent_name
+        self._dsh_lease = None
         self.access = BridgeAccess(agent_name=agent_name)
         # A probe or unattended job has no human to authorize host mutations.
         if permission == "request":
@@ -388,6 +391,10 @@ class AcpBridge:
             self.outcome.on_usage = _emit_usage
             agent_env = self.outcome.environment(agent_env)
         try:
+            if self.agent_name == "dsh" and (host := agent_env.get("DSH_PATH")):
+                # Standalone adapters can run without a managed runtime directory.
+                if os.path.isdir(os.path.dirname(host)):
+                    self._dsh_lease = dsh_runtime.lock_host(host)
             self.proc = subprocess.Popen(
                 self.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, cwd=self.cwd, env=agent_env,
@@ -1449,6 +1456,9 @@ class AcpBridge:
                 except (OSError, BridgeError) as exc:
                     errors.append(exc)
         finally:
+            if self._dsh_lease:
+                self._dsh_lease.close()
+                self._dsh_lease = None
             self.access.close()
             if self.outcome:
                 self.outcome.close()

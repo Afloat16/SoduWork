@@ -1,8 +1,6 @@
 'use strict';
 
 const preferredWidth = 448;
-// Transparent body padding around .consent in full-access-consent.css.
-const shadowInset = 6;
 
 // CSS coordinates belong to the requesting WebContents, not its BrowserWindow.
 function ownerArea(parent) {
@@ -58,12 +56,11 @@ function create(parent, options, screen, ownerRelative = false) {
     const anchorHeight = Math.max(0, Number(anchor?.height) || 0) * zoom;
     if (fromMenu) {
       // Keep the visible corner nearest the trigger stationary as details expand.
-      const inset = ownerRelative ? 0 : shadowInset;
       const above = anchor.menuEdge <= anchor.top;
-      const edge = rawTop + (anchor.menuEdge - anchor.top) * zoom + (above ? inset : -inset);
+      const edge = rawTop + (anchor.menuEdge - anchor.top) * zoom;
       const room = above ? edge - region.y : region.bottom - edge;
       const height = Math.max(1, Math.min(Math.max(220, Math.round(naturalHeight)), Math.floor(room) - 8, region.bottom - region.y - 16));
-      return { x: Math.round(Math.max(region.x + 12, Math.min(left - inset, region.right - width - 12))),
+      return { x: Math.round(Math.max(region.x + 12, Math.min(left, region.right - width - 12))),
         y: Math.round(Math.max(region.y, Math.min(above ? edge - height : edge, region.bottom - height))), width, height };
     }
     // A control near the top of an embedded view may have room only below it.

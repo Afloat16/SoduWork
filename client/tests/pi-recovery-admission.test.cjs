@@ -6,8 +6,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { archivedPiChat } = require('./fixture/archived-pi-chat.cjs');
 
-async function unstartedPiContinuation(t, legacy = true, { unknownPublication = false } = {}) {
-  const chat = await archivedPiChat(t, { unknownPublication });
+async function unstartedPiContinuation(t, legacy = true, options = {}) {
+  const chat = await archivedPiChat(t, options);
   const { f, id, segments, continueChat, close } = chat;
   const allocation = await continueChat();
   assert.equal(allocation.ok, true, allocation.reason);
@@ -15,7 +15,7 @@ async function unstartedPiContinuation(t, legacy = true, { unknownPublication = 
   await close(allocation.ref);
   let record = segments.read(f.app, id);
   assert.equal(record.deviceHistoryComplete, true);
-  assert.deepEqual(record.segments.map(part => part.sessionId), unknownPublication ? [id] : []);
+  assert.deepEqual(record.segments.map(part => part.sessionId), options.unknownPublication ? [id] : []);
   assert.equal(record.active.started, false);
   assert.notEqual(record.active.sessionId, id);
   assert.equal(fs.existsSync(record.active.path), false);
@@ -27,6 +27,63 @@ async function unstartedPiContinuation(t, legacy = true, { unknownPublication = 
   assert.deepEqual(f.turns, []);
   return { ...chat, record };
 }
+
+test('Pi prefix verification only accepts the exact snapshot or its persisted privacy projection', () => {
+  const { matchesPrefix } = require('../main/conversation/unstarted-pi-recovery.cjs');
+  const message = { role: 'assistant', text: 'Saved.', usageModel: 'local:model-' + 'b'.repeat(32),
+    usageProvider: 'soduwork', usageLocalOnly: true };
+  const snapshot = { messages: [message], tools: [{ id: 'write-once', state: 'done' }] };
+  const stored = { ...snapshot, messages: [{ ...message, usageProvider: 'local' }] };
+  assert.equal(matchesPrefix(snapshot, snapshot), true);
+  assert.equal(matchesPrefix(stored, snapshot), true);
+  assert.equal(message.usageProvider, 'soduwork');
+  for (const change of [{ text: 'Changed.' }, { usageProvider: 'different' }, { usageModel: 'local:model-' + 'c'.repeat(32) }]) {
+    assert.equal(matchesPrefix({ ...stored, messages: [{ ...stored.messages[0], ...change }] }, snapshot), false);
+  }
+  assert.equal(matchesPrefix({ ...stored, tools: [] }, snapshot), false);
+  for (const fields of [{ usageLocalOnly: false }, { quotaUsageToken: 'managed-fixture' }]) {
+    assert.equal(matchesPrefix({ ...stored, messages: [{ ...stored.messages[0], ...fields }] },
+      { ...snapshot, messages: [{ ...message, ...fields }] }), false);
+  }
+});
+
+test('checking a legacy Pi prefix does not create a missing model alias', t => {
+  const { matchesPrefix } = require('../main/conversation/unstarted-pi-recovery.cjs');
+  const store = require('../main/local-model-store.cjs');
+  const resolve = t.mock.method(store, 'canonicalReference', () => '');
+  const saved = { messages: [{ usageProvider: 'local', usageModel: 'local:model-' + 'a'.repeat(32) }], tools: [] };
+  const previous = { messages: [{ usageProvider: 'soduwork', usageModel: 'local:fixture:missing' }], tools: [] };
+  assert.equal(matchesPrefix(saved, previous), false);
+  assert.equal(resolve.mock.calls[0].arguments[1].rememberMissing, false);
+});
+
+test('local model privacy redaction keeps the original Pi chat writable after an unused allocation', async t => {
+  const replies = [{ role: 'assistant', stopReason: 'stop', model: 'local:model-' + 'a'.repeat(32),
+    provider: 'soduwork', usageLocalOnly: true, content: [{ type: 'text', text: 'The delivery is ready.' }] }];
+  const { f, id, segments, file, archiveBytes, openView, continueChat, close } =
+    await unstartedPiContinuation(t, false, { replies });
+  // Startup masks local providers in the manifest, not in the independent replica.
+  require('../main/local-model-privacy.cjs').ensure(f.app);
+  const record = segments.read(f.app, id);
+  const store = f.installed.deviceHistory.store;
+  const before = await store.deviceHistory(id);
+  assert.equal(before.snapshot.messages.at(-1).usageProvider, 'soduwork');
+  assert.equal(record.prefix.messages.at(-1).usageProvider, 'local');
+  const preview = await openView();
+  assert.equal(preview.ok, true, preview.reason);
+  assert.equal(preview.snapshot.execution.canContinueOnDevice, true, preview.snapshot.historyRecovery?.reasonCode);
+  const outputs = await f.handlers.get('pi-session-outputs')(f.event, preview.ref);
+  assert.ok(outputs.artifacts.some(item => item.relative === 'delivery.txt'));
+  await close(preview.ref);
+  const active = await continueChat();
+  assert.equal(active.ok, true, active.reason);
+  assert.equal(active.sessionId, id);
+  assert.deepEqual(f.turns, []);
+  assert.equal((await f.send(f.bridge.get(active.ref), 'Check the delivery.', f.event)).ok, true);
+  await close(active.ref);
+  assert.deepEqual(f.turns, [{ adapter: 'pi', text: 'Check the delivery.' }]);
+  assert.deepEqual(fs.readFileSync(file), archiveBytes);
+});
 
 test('an unopened Pi recovery segment allows a new turn in the same chat without replaying its finished work', async t => {
   const { f, id, file, archiveBytes, artifact, openView, continueChat, close } = await unstartedPiContinuation(t);
@@ -117,6 +174,69 @@ test('a fenced Pi allocation remains usable after unrelated workspace chat activ
   assert.deepEqual(admissions, [{ sessionId: nativeId, started: true }]);
   assert.deepEqual(f.turns, [{ adapter: 'pi', text: 'Perform this turn once.' }]);
   await close(resumed.ref);
+});
+
+test('an idle Pi continuation can reattach after a tool-result tail, without retiring the live allocation or replaying tools', async t => {
+  const replies = [
+    { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'text', text: 'Checking the delivery.' },
+      ...['first', 'second'].map(id => ({ type: 'toolCall', id, name: 'bash', arguments: { command: id } }))] },
+    ...['first', 'second'].map(toolCallId => ({ role: 'toolResult', toolCallId, toolName: 'bash',
+      content: [{ type: 'text', text: 'ok' }], isError: false })),
+  ];
+  const { f, id, file, archiveBytes, segments, admissions, continueChat, openView, close } = await archivedPiChat(t, { replies });
+  const allocation = await continueChat();
+  assert.equal(allocation.ok, true, allocation.reason);
+  const live = f.bridge.get(allocation.ref), original = live.snapshot();
+  // The fixture models only inference. A real Pi handle also reports its selection.
+  live.snapshot = () => ({ ...original, modelSelection: { name: 'fixture-model', activeName: 'fixture-model' } });
+  const record = segments.read(f.app, id);
+  assert.equal(record.active.started, false);
+  const release = await f.handlers.get('pi-session-release')(f.event, live.ref);
+  assert.equal(release.kept, true);
+  const resumed = await continueChat();
+  assert.equal(resumed.ok, true, resumed.reason);
+  assert.equal(resumed.ref, live.ref);
+  const preview = await openView();
+  assert.equal(preview.snapshot.execution.canContinueOnDevice, true, preview.snapshot.historyRecovery?.reason);
+  await close(preview.ref);
+  const history = f.installed.deviceHistory;
+  const recover = idlePi => history.prepareContinuation(id, { refresh: true, idlePi });
+  await assert.rejects(recover(), { code: 'HISTORY_INCOMPLETE' });
+  await assert.rejects(recover({ ...live }), { code: 'HISTORY_INCOMPLETE' });
+  const verified = await recover(live);
+  const recovery = require('../main/conversation/unstarted-pi-recovery.cjs');
+  assert.equal(recovery.covers(verified, record), true);
+  await assert.rejects(recovery.retire(record, verified), { code: 'NATIVE_HISTORY_CHANGED' });
+  assert.equal(segments.read(f.app, id).active.sessionId, record.active.sessionId);
+  assert.deepEqual(admissions, []);
+  assert.deepEqual(f.turns, []);
+  const text = 'Start only this new turn.';
+  const sent = await f.send(live, text, f.event);
+  assert.equal(sent.ok, true, sent.reason);
+  await close(resumed.ref);
+  assert.deepEqual(admissions, [{ sessionId: record.active.sessionId, started: true }]);
+  assert.deepEqual(f.turns, [{ adapter: 'pi', text }]);
+  assert.deepEqual(fs.readFileSync(file), archiveBytes);
+});
+
+test('a reused idle Pi allocation still blocks changed journals and admitted work', async t => {
+  const { f, file, archiveBytes, admissions, continueChat, close } = await archivedPiChat(t);
+  const allocation = await continueChat();
+  const live = f.bridge.get(allocation.ref), original = live.snapshot();
+  let queued = true;
+  live.snapshot = () => ({ ...original, queue: queued ? ['pending'] : [],
+    modelSelection: { name: 'fixture-model', activeName: 'fixture-model' } });
+  assert.equal((await continueChat()).ok, false);
+  queued = false;
+  fs.appendFileSync(file, JSON.stringify({ type: 'custom', customType: 'soduwork.task.binding',
+    data: { taskId: 'new-private-task' } }) + '\n');
+  const changed = fs.readFileSync(file);
+  assert.notDeepEqual(changed, archiveBytes);
+  assert.equal((await continueChat()).ok, false);
+  assert.deepEqual(fs.readFileSync(file), changed);
+  assert.deepEqual(admissions, []);
+  assert.deepEqual(f.turns, []);
+  await close(allocation.ref);
 });
 
 test('a later Pi recovery rechecks a new private binding on the original logical chat after another segment has run', async t => {

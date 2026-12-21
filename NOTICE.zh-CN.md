@@ -2,7 +2,9 @@
 
 **简体中文** · [English](NOTICE.md) · [文档导航](docs/README.zh-CN.md)
 
-自有源码使用 [MIT 许可证](LICENSE)。第三方源码、技能、字体和素材适用各自原始许可证。具体来源、版本与原文见[第三方清单](third-party/manifest.json)、[客户端第三方声明](client/THIRD_PARTY_NOTICES.md) 以及技能目录内的 LICENSE、UPSTREAM.md、ADAPTATIONS.md。
+[MITNC-1.0（MIT + NO CLAUDE）](LICENSE) 适用于 MDiRi 自有或已获授权按该协议发布的内容。[原 MIT 声明](third-party/licenses/soduwork-legacy-MIT.txt) 仅适用于此前已按 MIT 发布的内容。除非权利人同意变更，既有贡献保留原许可。
+
+第三方源码、字体、素材和单独授权的技能适用各自的原始许可。具体来源、版本与原文见[第三方清单](third-party/manifest.json)、[客户端第三方声明](client/THIRD_PARTY_NOTICES.md) 以及各组件目录内的 LICENSE、UPSTREAM.md、ADAPTATIONS.md。
 
 [连接器图标清单](client/assets/connector-brands/sources.json) 记录了各个图标的来源。开源许可不等同于第三方商标授权。
 

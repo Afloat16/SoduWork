@@ -25,6 +25,18 @@ app.whenReady().then(async()=>{try{
  await click('#capMcpSave');await wait('saved.length===2');assert.equal(await js('saved[1].oauth.connectionId'),'fixture-binding');assert.equal(await js('saved[1].env.GOOGLE_ACCESS_TOKEN'),'');assert.equal(await js('saved[1].env.ALLOW_WRITES'),'false');results.push('OAuth binding auto-connect without renderer token');await sleep(1100);assert.equal(await js('oauthCancelled'),1);
  await click('[data-template="connector-google-drive"]');await click('#capModalBody details summary');await click('#capMcpAnother');await wait('document.querySelector("#capMcpSave").textContent==="登录并连接"');await js('oauthState="pending"');await click('#capMcpSave');await sleep(50);await click('#capModalCancel');await sleep(1700);assert.equal(await js('saved.length'),2);assert.equal(await js('oauthCancelled'),2);results.push('closing OAuth cancels pending flow');
  await js('oauthState="connected";failProbe=true');await click('[data-template="connector-google-drive"]');await click('#capModalBody details summary');await click('#capMcpAnother');await wait('document.querySelector("#capMcpSave").textContent==="登录并连接"');await click('#capMcpSave');await wait('document.querySelector("#capMcpProbe").textContent.includes("授权已失效")');await click('#capModalCancel');await sleep(1100);assert.equal(await js('oauthCancelled'),3);assert.equal(await js('saved.length'),2);results.push('unsaved successful OAuth is cleaned after failed check');
+ await click('[data-template="connector-google-drive"]');
+ await wait('!!document.querySelector("[data-reauthorize]")');
+ await js('oauthState="account_changed"');
+ await click('[data-reauthorize]');
+ await click('#capMcpSave');
+ await wait('document.querySelector("#capMcpProbe").textContent.includes("连接未完成")');
+ await click('#capModalBody details summary');
+ await click('#capMcpDraft');
+ await sleep(100);
+ assert.equal(await js('saved.length'),2);
+ results.push('a declined account change cannot remove the saved grant through a disabled draft');
+ await click('#capModalCancel');
  await js('oauthAvailable=false');await click('[data-template="connector-google-drive"]');await click('#capModalBody details summary');await click('#capMcpAnother');await wait('document.querySelector("[data-connector-oauth]").textContent.includes("管理员")');assert.equal(await js('document.querySelector("[data-connector-field=GOOGLE_ACCESS_TOKEN]").closest("label").hidden'),false);results.push('unconfigured login reports setup and preserves token path');await click('#capModalCancel');await open();
 
  await click('#capModalCancel');
@@ -46,7 +58,8 @@ app.whenReady().then(async()=>{try{
  for(const [w,h]of [[390,740],[900,640]]){win.setContentSize(w,h);await sleep(80);const g=await js('(()=>{const r=document.querySelector(".cap-connector-editor").getBoundingClientRect();return{left:r.left,right:r.right,top:r.top,bottom:r.bottom,w:innerWidth,h:innerHeight,scroll:document.documentElement.scrollWidth}})()');assert.ok(g.left>=0&&g.right<=g.w+1&&g.top>=0&&g.bottom<=g.h+1&&g.scroll<=g.w+1,JSON.stringify(g));await shot('client-'+w);results.push('layout '+w)}
  await click('#capModalCancel');
  const definition=require('../../skills/mcp-tools/connectors/providers/redis.json');
- const redis={key:'connector-redis',name:'Redis',configurable:true,template:{command:'soduwork-connector'},connectionFields:definition.fields};
+ const redis={key:'connector-redis',name:'Redis',configurable:true,template:{command:'soduwork-connector',args:['redis']},
+  setup:definition.setup,connectionFields:definition.fields};
  await js('originalEditorOpen(apiEditorContext,null,'+JSON.stringify(redis)+')');
  const field=key=>'[data-connector-field="'+key+'"]';
  assert.equal(await js('document.querySelector('+JSON.stringify(field('REDIS_PORT'))+').value'),'6379');
@@ -60,6 +73,33 @@ app.whenReady().then(async()=>{try{
  await click('#capMcpSave');await wait('saved.length===5');
  assert.equal(await js('saved[4].env.REDIS_TLS'),'false');assert.equal(await js('saved[4].env.REDIS_PORT'),'16379');
  results.push('visible catalog port and native Redis TLS input persist through probe and save');
+ const source=require('../../skills/mcp-tools/connectors/providers/clickhouse.json');
+ const endpoint={key:'connector-clickhouse',name:source.name,configurable:true,officialDocs:source.officialDocs,
+  template:{command:'soduwork-connector',args:['clickhouse']},setup:source.setup,connectionFields:source.fields};
+ await js('originalEditorOpen(apiEditorContext,null,'+JSON.stringify(endpoint)+')');
+ assert.equal(await js('document.querySelector("#capMcpEndpointTls").hidden'),true);
+ await fill(field('CH_URL'),'https://analytics.invalid:9440');
+ await fill(field('CH_DATABASE'),'orders');
+ win.webContents.debugger.attach('1.3');
+ await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled',{enabled:true});
+ await js('document.querySelector("[data-connector-field=CH_DATABASE]").focus()');
+ const press=keyCode=>{for(const type of ['keyDown','keyUp'])win.webContents.sendInputEvent({type,keyCode})};
+ press('Tab');
+ await wait('document.activeElement.id==="capMcpScheme"');
+ const outline=()=>js('getComputedStyle(document.activeElement).outlineColor');
+ const azure=await outline();
+ await js('Object.assign(document.documentElement.dataset,{theme:"vivid",character:"box"});void 0');
+ await wait('getComputedStyle(document.documentElement).getPropertyValue("--action-primary").includes("linear-gradient")');
+ assert.equal(await js('getComputedStyle(document.activeElement).outlineStyle'),'solid');
+ assert.notEqual(await outline(),azure);
+ await shot('endpoint-tls-keyboard');
+ press('Space');
+ await wait('document.querySelector("[data-connector-field=CH_URL]").value==="http://analytics.invalid:9440"');
+ await click('#capModalBody details summary');await click('#capMcpCheck');
+ await wait('requests.at(-1)?.action==="probe" && requests.at(-1).spec.env.CH_URL==="http://analytics.invalid:9440"');
+ await click('#capModalCancel');
+ win.webContents.debugger.detach();
+ results.push('endpoint TLS honors keyboard focus and theme changes and preserves the selected port');
  for(const name of ['platform-plugin-connect.js','platform-connection-directory.js']){
   await js(fs.readFileSync(path.join(__dirname,'../components/panels',name),'utf8'));
  }

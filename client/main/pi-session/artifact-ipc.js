@@ -185,6 +185,22 @@ function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession
     return result;
   }
 
+  async function replyFiles(event, ref, token) {
+    if (!require('../access-control/preferences').isTrusted(event)) throw Error('请在会话中打开文件');
+    const request = inputRequest(event, ref);
+    const result = await artifactRuntime.replyFiles(await resolveSession(request.handle), token);
+    request.assertActive();
+    return result;
+  }
+  ipcMain.handle('pi-session-read-reply-file', async (event, ref, token) => {
+    try {
+      if (typeof token === 'string' && /^[a-f0-9]{64}$/.test(token)) {
+        const file = await replyFiles(event, ref, token);
+        if (typeof file?.text === 'string') return { ok: true, ...file };
+      }
+    } catch { /* Never expose archive paths or ownership details. */ }
+    return { ok: false };
+  });
   ipcMain.handle('pi-session-outputs', async (event, ref, options) => {
     const original = session.get(ref);
     if (!original) return { ok: false, reason: '会话不在了' };
@@ -194,16 +210,17 @@ function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession
         ? deliveryContract.handoffManifestRevision(deliveryContract.readManifest(deliveryRoot(handle.cwd, handle.deliveryWorkspace)))
         : undefined;
       const { got, delivery, items } = await artifactRuntime.viewSnapshotAsync(handle);
+      const links = options?.replyFiles === true ? { replyFiles: await replyFiles(event, ref).catch(() => []) } : {};
       if (handle.historyArtifacts) {
         const artifacts = artifactRuntime.decorate(ref, { items }, handle);
         const primary = new Set(delivery.items.map(item => item.artifactId));
         const deliverables = artifacts.filter(item => primary.has(item.artifactId));
         await handle.historyArtifacts.authorize();
         const missing = options?.handoff === true ? handle.historyArtifacts.missingOutputs?.(items) : undefined;
-        return { ok: true, files: [], deliverables, artifacts, ...(missing?.length ? { missing } : {}), delivery: { ...delivery, items: deliverables }, truncated: false };
+        return { ok: true, files: [], deliverables, artifacts, ...links, ...(missing?.length ? { missing } : {}), delivery: { ...delivery, items: deliverables }, truncated: false };
       }
       const artifacts = await artifactRuntime.decorateForSharing(ref, { items }, handle);
-      return { ok: true, files: got.files || [], deliverables: delivery.items || [], artifacts, delivery,
+      return { ok: true, files: got.files || [], deliverables: delivery.items || [], artifacts, delivery, ...links,
         ...(listedManifestRevision && { listedManifestRevision }),
         cloudOutputs: got.cloudOutputs, truncated: Boolean(got.truncated) };
     } catch (error) { return { ok: false, reason: String(error.message || error) }; }

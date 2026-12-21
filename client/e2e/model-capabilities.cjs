@@ -25,7 +25,16 @@ async function run(){
  await js('selectService("company");selectService("personal")');
  assert.equal(await js('document.querySelector("[data-mdfield=maxOutputTokens]").value'),'32768');
  await scroll();await shot('client-edit-zh');
- await js('document.querySelector("[data-madd]").click()');
+ assert.equal(await js('document.querySelectorAll(".md-model-row").length'),0);
+ assert.ok(await js('document.querySelector(".md-inline-edit [data-padd]")'));
+ await js('saveFailure=true;document.querySelector("[data-madd]").click()');
+ await until('!_mdSaveFlight');
+ assert.equal(await js('document.querySelector("[data-mdfield=maxOutputTokens]").value'),'32768');
+ assert.equal(await js('_mdMyModels[0].config.maxOutputTokens'),8192);
+ await js('saveFailure=false;document.querySelector("[data-madd]").click()');
+ await until('!_mdSaveFlight && document.querySelector("[data-mdedit]")');
+ assert.equal(await js('saved.length'),1);
+ assert.equal(await js('saved[0].providers'),undefined);
  assert.equal(await js('_mdMyModels[0].config.thinkingFormat'),'zai');
  assert.equal(await js('_mdMyModels[0].config.thinkingMode'),'always');
  assert.equal(await js('_mdMyModels[0].config.maxOutputTokens'),32768);
@@ -38,8 +47,9 @@ async function run(){
  await until('document.querySelector(".md-cap-report")');
  assert.equal(await js('capabilityCalls.length'),1);
  assert.equal(await js('saved.at(-1).models[0].config.maxOutputTokens'),32768);
+ assert.equal(await js('document.querySelector(".md-cap-report summary span").textContent'),'全部检测通过');
  await js('document.querySelector(".md-cap-report").open=true');await scroll();await shot('client-results-zh');
- report.cases.push('capability checks save applied changes first, prevent duplicate submissions and display per-capability evidence');
+ report.cases.push('model edits save directly and capability checks prevent duplicate submissions and display per-capability evidence');
  await js('capabilityFailure=true;document.querySelector("[data-mdcheck]").click()');await until('document.querySelector(".md-cap-error")');
  await js('capabilityFailure=false;document.querySelector("[data-mdcheck]").click()');await until('document.querySelector(".md-cap-report")');
  await js('document.querySelector("[data-mdcheck]").click();fill("[data-purl]","https://changed.example.test/v1")');await wait(350);

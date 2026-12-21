@@ -56,7 +56,7 @@ test('unchanged connector upload may refresh authentication and retries exact or
 });
 test('connector credential mutations and probes refuse a different account discovered during bootstrap',async()=>{
  const operations=[a=>a.importMyMcp(file()),a=>a.previewMyMcpImport(file()),a=>a.saveMyMcpServer({id:'one'}),
-  a=>a.shareMyMcp('one','company'),a=>a.probeMyMcpServer({headers:{Authorization:'private'}}),a=>a.preflightMyMcpServer({}),a=>a.probeCompanyMcp('one')];
+  a=>a.probeMyMcpServer({headers:{Authorization:'private'}}),a=>a.preflightMyMcpServer({}),a=>a.probeCompanyMcp('one')];
  for(const operation of operations){const h=harness();await assert.rejects(operation(h.api),stale);assert.equal(h.calls.length,0);}
 });
 
